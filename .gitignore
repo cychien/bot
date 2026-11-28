@@ -1,7 +1,21 @@
-node_modules/
-dist/
-.DS_Store
+# Secrets: real credentials stay local, their examples are committed
 .env
 .env.*
 !.env.example
+
+# Python and tool caches
 __pycache__/
+*.py[cod]
+.ruff_cache/
+.pytest_cache/
+.mypy_cache/
+.venv/
+
+# Local agent state and working notes
+.claude/
+docs/
+
+# OS and build output
+.DS_Store
+node_modules/
+dist/
