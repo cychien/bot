@@ -30,6 +30,10 @@ class SpendGate(unittest.TestCase):
             import sys
             sys.path.insert(0, {str(GUARD_SCRIPTS)!r})
             from guard_lib import spend
+            if sys.argv[1] == "publish":
+                spend.require(0, "publish", "push the page live", ask=True)
+                print("PUBLISHED")
+                raise SystemExit(0)
             usd = float(sys.argv[1])
             scope = sys.argv[2] if len(sys.argv) > 2 else None
             spend.require(usd, "DemoAPI", f"demo call {{usd}}", scope=scope, budget_usd=1.0 if scope else None)
@@ -64,7 +68,7 @@ class SpendGate(unittest.TestCase):
         return out["permissionDecisionReason"]
 
     def ticket(self, reason):
-        return reason.split("spend ok ")[1].split()[0]
+        return reason.split("\n   ok ")[1].split()[0]
 
     def test_a_paid_call_waits_for_the_users_own_message_and_runs_once(self):
         reason = self.denied(f"python3 {self.script} 0.5")
@@ -77,6 +81,14 @@ class SpendGate(unittest.TestCase):
         refused = self.pay("0.5")
         self.assertNotEqual(refused.returncode, 0)
         self.assertIn("needs the user's approval", refused.stderr)
+
+    def test_a_free_action_marked_ask_also_waits_for_the_user(self):
+        reason = self.denied(f"python3 {self.script} publish")
+        self.assertIn("publish: push the page live", reason)
+        self.assertNotEqual(self.pay("publish").returncode, 0)
+        self.say(f"ok {self.ticket(reason)}")
+        self.assertIsNone(self.hook(f"python3 {self.script} publish"))
+        self.assertIn("PUBLISHED", self.pay("publish").stdout)
 
     def test_only_a_message_that_starts_with_the_approval_counts(self):
         ticket = self.ticket(self.denied(f"python3 {self.script} 0.5"))

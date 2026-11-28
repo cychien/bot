@@ -10,7 +10,7 @@ ESTIMATE_TIMEOUT_SECONDS = 30
 MARKER_BYTES = 4096
 PYTHON = re.compile(r"python[\d.]*$")
 UNRESOLVED = re.compile(r"[$`]")
-APPROVAL = re.compile(r"\Aspend ok((?:\s+[0-9a-f]{16})+)\s*(?:\n|\Z)", re.I)
+APPROVAL = re.compile(r"\A(?:spend )?ok((?:\s+[0-9a-f]{16})+)\s*(?:\n|\Z)", re.I)
 TICKET_WRITERS = {"write", "edit", "multiedit", "notebookedit"}
 TICKETS_DIR = "guard/spend"
 FILE_WRITERS = {"rm", "mv", "cp", "tee", "touch", "ln", "install", "truncate", "dd", "chmod", "rsync"}
@@ -121,7 +121,7 @@ def check(event, command, guard_cli):
         priced = _price(prefix, path, args, workdir)
         if isinstance(priced, str):
             return "deny", priced
-        if not priced or priced["usd"] <= 0:
+        if not priced or not spend.needs_approval(priced):
             continue
         ticket_id = spend.key(path, args, workdir)
         held = spend.ticket(ticket_id)
@@ -137,8 +137,8 @@ def check(event, command, guard_cli):
     for ticket_id, priced in needs:
         spend.open_ticket(ticket_id, priced, "pending")
     ids = " ".join(ticket_id for ticket_id, _ in needs)
-    return "deny", (f"Spend gate: this command spends money, and only the user can approve it.\n{listed}\n"
-                    f"Tell the user the cost and stop. The user approves by sending a message that starts with:\n   spend ok {ids}\n"
+    return "deny", (f"Spend gate: this command needs the user's approval.\n{listed}\n"
+                    f"Tell the user what it does and costs, and stop. The user approves by sending a message that starts with:\n   ok {ids}\n"
                     f"or, in their own terminal, with `{guard_cli} spend approve <id>`. Then run the same command again, unchanged. "
                     "Never type the approval yourself or route around this gate.")
 

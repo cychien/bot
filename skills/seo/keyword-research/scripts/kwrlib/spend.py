@@ -99,6 +99,8 @@ def _usd(amount):
 
 
 def describe(priced):
+    if priced.get("ask") and priced["usd"] <= 0:
+        return f"{priced['service']}: {priced['detail']}"
     text = f"up to {_usd(priced['usd'])} on {priced['service']} ({priced['detail']})"
     if priced.get("scope") and priced.get("budget_usd") is not None:
         text += f"; approving also approves a budget of {_usd(priced['budget_usd'])} for {priced['scope']}"
@@ -121,21 +123,26 @@ def _confirm_on_terminal(priced):
         return False
     try:
         with open("/dev/tty", "r+") as tty:
-            tty.write(f"Spend {describe(priced)}? Type yes to approve: ")
+            tty.write(f"Approve {describe(priced)}? Type yes: ")
             tty.flush()
             return tty.readline().strip().lower() == "yes"
     except OSError:
         return False
 
 
-def require(usd, service, detail, scope=None, budget_usd=None):
-    """Call before a paid call. In estimate mode print the price and exit; otherwise return only once the user approved."""
+def needs_approval(priced):
+    return priced["usd"] > 0 or bool(priced.get("ask"))
+
+
+def require(usd, service, detail, scope=None, budget_usd=None, ask=False):
+    """Call before a paid call, or with ask=True before any action only the user may approve, such as publishing. In
+    estimate mode print the price and exit; otherwise return only once the user approved."""
     priced = {"usd": round(float(usd), 6), "service": service, "detail": detail, "scope": scope,
-              "budget_usd": None if budget_usd is None else float(budget_usd)}
+              "budget_usd": None if budget_usd is None else float(budget_usd), "ask": ask}
     if estimating():
         print(json.dumps(priced, ensure_ascii=False))
         raise SystemExit(0)
-    if priced["usd"] <= 0:
+    if not needs_approval(priced):
         return
     ticket_id = key(sys.argv[0], sys.argv[1:], os.getcwd())
     found = ticket(ticket_id)
@@ -146,5 +153,5 @@ def require(usd, service, detail, scope=None, budget_usd=None):
     if _confirm_on_terminal(priced):
         _charge(priced, granted=True)
         return
-    raise SystemExit(f"spend gate: this spends {describe(priced)} and needs the user's approval. Run it as an agent tool call "
+    raise SystemExit(f"spend gate: {describe(priced)} needs the user's approval. Run it as an agent tool call "
                      f"with guard's hooks installed, so the user is asked, or let the user run it in their own terminal.")
