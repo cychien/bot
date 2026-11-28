@@ -103,6 +103,7 @@ An agent can skip a sentence and cannot skip a failing check, so a rule that liv
 3. Prove the check fails on a real past mistake before you rely on it, because a check that has never failed guards nothing.
 4. When no check can be built now, because the thing to check lives in another repo or costs more than the rule is worth today, still state the rule in one line and name the check that should replace it in your Output. Until a check exists, that line is all that stands.
 5. Keep prose for judgment no script can verify, and say why the rule matters.
+6. A script that spends money joins guard's spend gate (the guard skill's "Spend gate" section), so the user approves every paid call in code, never only in prose.
 
 ### Output format
 

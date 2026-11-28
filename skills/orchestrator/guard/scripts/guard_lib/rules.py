@@ -10,7 +10,7 @@ import subprocess
 import sys
 import time
 
-from . import pr, procs, quota, shell, skills, state, verifiers, watch
+from . import pr, procs, quota, shell, skills, spending, state, verifiers, watch
 
 PASS = ("pass", None)
 SLASH = re.compile(r"^\s*/([a-z0-9][a-z0-9-]*)\b")
@@ -116,7 +116,13 @@ def handle(event):
     if not event.session:
         return PASS
     if event.kind == "prompt":
-        return on_prompt(event)
+        approved = spending.approve_from_prompt(event.prompt)
+        decision = on_prompt(event)
+        if not approved:
+            return decision
+        if decision[0] == "context":
+            return "context", f"{approved}\n\n{decision[1]}"
+        return ("context", approved) if event.can_inject else ("note", approved)
     if event.kind == "subagent_start" and event.agent_id:
         delegate_starts(event)
         return PASS
@@ -444,6 +450,9 @@ def on_pre_tool(event):
     spent = verifiers.over_budget(prompt)
     if spent:
         return "deny", spent
+    paid = spending.check(event, command, cli(event)[0])
+    if paid:
+        return paid
     if spawn:
         swept = sweep_leftovers(event)
         if swept and swept[0] == 1:

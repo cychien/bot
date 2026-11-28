@@ -35,7 +35,7 @@ import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from guard_lib import autonomy, gates, lint, order, procs, proof, quota, skills, state, watch  # noqa: E402
+from guard_lib import autonomy, gates, lint, order, procs, proof, quota, skills, spend, state, watch  # noqa: E402
 
 MARKS = {"open": "[ ]", "waiting": "[?]", "done": "[x]", "skipped": "[-]"}
 NOT_RUN_DEPRECATED = ("guard: --not-run is deprecated and ignored: an item no longer needs the skills it names read first. "
@@ -293,6 +293,29 @@ def run_watch(args):
                        cpu_floor=args.cpu_floor))
 
 
+def run_spend(args):
+    if args.action == "list":
+        found = spend.pending()
+        print("\n".join(f"{t['id']}  {spend.describe(t)}" for t in found) or "No spend waits for approval.")
+        return
+    held = spend.ticket(args.id)
+    if not held:
+        sys.exit(f"guard: no open spend ticket {args.id}; it expired or was used. Run the command again to price it.")
+    try:
+        if not sys.stdin.isatty():
+            raise OSError("no terminal")
+        with open("/dev/tty", "r+") as tty:
+            tty.write(f"Approve spending {spend.describe(held)}? Type yes: ")
+            tty.flush()
+            answer = tty.readline().strip().lower()
+    except OSError:
+        sys.exit("guard: only the user approves a spend, in their own terminal; this shell has none.")
+    if answer != "yes":
+        sys.exit("guard: not approved.")
+    spend.approve(args.id)
+    print(f"Approved {spend.describe(held)}. The agent can run the command again.")
+
+
 def main():
     parser = argparse.ArgumentParser()
     sub = parser.add_subparsers(dest="cmd", required=True)
@@ -355,10 +378,15 @@ def main():
     w.add_argument("--cpu-floor", type=float, default=watch.CPU_FLOOR,
                    help="share of one core a job's processes must use between samples for CPU time to count as progress, "
                         "so idle timers and pollers do not (default %(default)g)")
+    s = sub.add_parser("spend", description="Spend approvals: what waits for the user, and the user's approval of one.")
+    s.add_argument("action", choices=["list", "approve"])
+    s.add_argument("id", nargs="?")
     args = parser.parse_args()
+    if args.cmd == "spend" and args.action == "approve" and not args.id:
+        parser.error("spend approve takes a ticket id")
     if args.cmd == "delegates" and args.action == "end" and not (args.id and args.reason):
         parser.error("delegates end takes an id and --reason")
-    {"todo": run_todo, "lint": run_lint, "quota": run_quota, "delegates": run_delegates, "watch": run_watch}[args.cmd](args)
+    {"todo": run_todo, "lint": run_lint, "quota": run_quota, "delegates": run_delegates, "watch": run_watch, "spend": run_spend}[args.cmd](args)
 
 
 if __name__ == "__main__":
