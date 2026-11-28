@@ -249,7 +249,8 @@ def on_stop(event, run, role):
     if event.waiting_on_background:
         return PASS
     if event.hold:
-        until = time.strftime("%H:%M", time.localtime(event.hold["until"]))
+        moment = time.localtime(event.hold["until"])
+        until = time.strftime("%H:%M" if time.strftime("%Y-%m-%d", moment) == time.strftime("%Y-%m-%d") else "%Y-%m-%d %H:%M", moment)
         return "note", f"autorun: run {run.id} paused on a timed hold until {until}: {event.hold.get('reason')}"
     if role != "root":
         if event.stop_hook_active or not policy.ends_with_question(event.last_message):

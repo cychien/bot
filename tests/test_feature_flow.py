@@ -211,11 +211,13 @@ class FeatureFlow(unittest.TestCase):
         self.run_cli([sys.executable, str(HOOK), "start", "--run", run, "--session", "claude:s1", "--done", "the PR is open"])
         self.todo("from", "feature")
         self.assertEqual(self.hook("Stop", {"last_assistant_message": "Waiting for the codex limit."})["decision"], "block")
-        later = (datetime.datetime.now() + datetime.timedelta(minutes=90)).strftime("%H:%M")
-        self.assertIn(f"Held until {later}", self.todo("hold", "--until", later, "--reason", "codex limit for E1"))
+        moment = datetime.datetime.now() + datetime.timedelta(minutes=90)
+        later = moment.strftime("%H:%M")
+        shown = later if moment.date() == datetime.date.today() else moment.strftime("%Y-%m-%d %H:%M")
+        self.assertIn(f"Held until {shown}", self.todo("hold", "--until", later, "--reason", "codex limit for E1"))
         out = self.hook("Stop", {"last_assistant_message": "Waiting for the codex limit."})
         self.assertNotIn("decision", out)
-        self.assertRegex(out["systemMessage"], rf"paused on a timed hold until {re.escape(later)}: codex limit for E1")
+        self.assertRegex(out["systemMessage"], rf"paused on a timed hold until {re.escape(shown)}: codex limit for E1")
         self.assertIn("[ ] 1.", self.todo("check", ok=False))
 
 

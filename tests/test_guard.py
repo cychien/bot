@@ -806,9 +806,11 @@ class Guard(unittest.TestCase):
     def test_a_hold_lets_the_turn_end_with_open_items_until_it_expires(self):
         self.todo("add", "Run the codex check")
         self.assertEqual(self.stop("Waiting for the codex limit.")["decision"], "block")
-        later = (datetime.datetime.now() + datetime.timedelta(minutes=90)).strftime("%H:%M")
+        moment = datetime.datetime.now() + datetime.timedelta(minutes=90)
+        later = moment.strftime("%H:%M")
+        shown = later if moment.date() == datetime.date.today() else moment.strftime("%Y-%m-%d %H:%M")
         out = self.todo("hold", "--until", later, "--reason", "codex usage limit resets")
-        self.assertIn(f"Held until {later}: codex usage limit resets", out)
+        self.assertIn(f"Held until {shown}: codex usage limit resets", out)
         self.assertIsNone(self.stop("Waiting for the codex limit."))
         self.assertIn("has already passed", self.todo("hold", "--until", "2020-01-01T00:00", "--reason", "x", ok=False))
         self.assertIn("HH:MM or an ISO time", self.todo("hold", "--until", "soon", "--reason", "x", ok=False))
@@ -820,7 +822,9 @@ class Guard(unittest.TestCase):
         self.assertNotIn("Held until", self.todo("list"))
 
     def test_a_hold_ends_with_the_list_it_was_set_on(self):
-        later = (datetime.datetime.now() + datetime.timedelta(minutes=90)).strftime("%H:%M")
+        moment = datetime.datetime.now() + datetime.timedelta(minutes=90)
+        later = moment.strftime("%H:%M")
+        shown = later if moment.date() == datetime.date.today() else moment.strftime("%Y-%m-%d %H:%M")
         self.todo("add", "Run the codex check")
         self.todo("hold", "--until", later, "--reason", "codex usage limit resets")
         self.todo("done", "1")
@@ -842,12 +846,14 @@ class Guard(unittest.TestCase):
         self.todo("add", "Run the codex check")
         for _ in range(2):
             self.assertEqual(self.stop("Waiting for the codex limit.")["decision"], "block")
-        later = (datetime.datetime.now() + datetime.timedelta(minutes=90)).strftime("%H:%M")
+        moment = datetime.datetime.now() + datetime.timedelta(minutes=90)
+        later = moment.strftime("%H:%M")
+        shown = later if moment.date() == datetime.date.today() else moment.strftime("%Y-%m-%d %H:%M")
         self.todo("hold", "--until", later, "--reason", "codex usage limit resets")
         for _ in range(5):
             out = self.stop("Waiting for the codex limit.")
             self.assertNotIn("decision", out)
-            self.assertEqual(out["systemMessage"], f"autorun: run {run} paused on a timed hold until {later}: codex usage limit resets")
+            self.assertEqual(out["systemMessage"], f"autorun: run {run} paused on a timed hold until {shown}: codex usage limit resets")
         self.assertEqual(self.stop("Waiting \u2014 for the limit.")["decision"], "block")
         self.assertEqual(self.hook("SubagentStop", {"agent_id": "ex-1", "last_assistant_message": "Waiting?"})["decision"], "block")
         self.todo("add", "Sub item", "--agent", "ex-1")
