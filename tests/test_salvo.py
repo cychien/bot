@@ -13,7 +13,7 @@ import time
 import unittest
 from unittest import mock
 
-SCRIPT = pathlib.Path(__file__).resolve().parents[1] / "skills/orchestrator/salvo/scripts/salvo.py"
+SCRIPT = pathlib.Path(__file__).resolve().parents[1] / "skills/utils/salvo/scripts/salvo.py"
 spec = importlib.util.spec_from_file_location("salvo", SCRIPT)
 salvo = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(salvo)

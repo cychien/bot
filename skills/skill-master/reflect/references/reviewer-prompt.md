@@ -17,7 +17,7 @@ A skill counts as used when the transcript shows a read of its `SKILL.md`, a sub
 Three finding shapes are valid:
 
 - The session followed a skill and you found a real gap in its body. Route to that skill's section.
-- A skill would have helped but never ran. If it is auto-invocable, route as `tune description: <skill path>`. If it is manual-only (`disable-model-invocation: true`), it is reached through a switchboard, so route as `tune route: <switchboard SKILL.md path>`.
+- A skill would have helped but never ran. If it is auto-invocable, route as `tune description: <skill path>`. If it is manual-only (`disable-model-invocation: true`), only the user's `/name` reaches it, so route as `tune invocation: <skill path>`.
 - No existing skill is a real home and the pattern recurs. Route as `new skill: <kebab-name>`.
 
 Drop everything else.

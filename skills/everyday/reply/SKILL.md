@@ -1,6 +1,6 @@
 ---
 name: reply
-description: How to write the reply to the user at the end of a task or playbook - short declarative sentences, evidence on every claim, impact before implementation. Use for /reply, or when a playbook or switchboard asks for it.
+description: How to write the reply to the user at the end of a task or playbook - short declarative sentences, evidence on every claim, impact before implementation. Use for /reply, or when a playbook asks for it.
 disable-model-invocation: true
 ---
 

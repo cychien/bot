@@ -1,14 +1,9 @@
 # skills
 
-Agent skills that work in Claude Code, Codex, Cursor, Gemini CLI, GitHub Copilot, and any other agent that reads the [Agent Skills](https://agentskills.io) format. Each lives at `skills/<category>/<name>/SKILL.md`.
-
-**[switchboard](./skills/switchboard/)**
-
-- [justin-do](./skills/switchboard/justin-do/) - take any task, decide whether it runs autonomously or interactively, and route it to its category's switchboard. Holds what every category shares.
+Agent skills that work in Claude Code, Codex, Cursor, Gemini CLI, GitHub Copilot, and any other agent that reads the [Agent Skills](https://agentskills.io) format. Each lives at `skills/<category>/<name>/SKILL.md`. Call a playbook by its name, as in `/bug-fix`; auto-invocable skills also load on their own when a task matches.
 
 **[eng](./skills/eng/)** - software engineering
 
-- [eng-do](./skills/eng/eng-do/) - the engineering switchboard: routes engineering work to its playbook
 - [principles](./skills/eng/principles/) - the engineering principles playbooks read before they design or build
 - [code-comments](./skills/eng/code-comments/) - how code is commented in every file a playbook produces
 - [plan-feature](./skills/eng/plan-feature/) - plan a big or vague feature: requirements and what proves them, the riskiest unknowns settled, one living spec and a skeleton, phases
@@ -33,26 +28,14 @@ Agent skills that work in Claude Code, Codex, Cursor, Gemini CLI, GitHub Copilot
 
 **[writing](./skills/writing/)**
 
-- [writing-do](./skills/writing/writing-do/) - the writing switchboard
 - [rewrite](./skills/writing/rewrite/) - rewrite a draft so it is clear, succinct, and worth reading to the end
 - [feynman](./skills/writing/feynman/) - learn a topic, then outline an article to write about it yourself
 
 **[everyday](./skills/everyday/)** - general skills, often called by other skills
 
-- [everyday-do](./skills/everyday/everyday-do/) - the switchboard for tasks that belong to no other category
 - [reply](./skills/everyday/reply/) - how to write the reply at the end of a task
 - [teach](./skills/everyday/teach/) - explain a body of work plainly so a person actually understands it
 - [unslop](./skills/everyday/unslop/) - cut AI tells from writing
-
-**[orchestrator](./skills/orchestrator/)** - coordinating multiple agents across a task
-
-- [orchestrator-do](./skills/orchestrator/orchestrator-do/) - the orchestration switchboard: model roles, the model config, and orchestration playbooks
-- [setup-orchestrator](./skills/orchestrator/setup-orchestrator/) - choose the agent, model, and effort for each role from the user's subscriptions
-- [update-orchestrator](./skills/orchestrator/update-orchestrator/) - move the model config onto newly released models, keeping subscriptions and role shape
-- [salvo](./skills/orchestrator/salvo/) - run one task on several models in parallel
-- [arena](./skills/orchestrator/arena/) - several candidates at one task, a cross-judge, then pick a base and graft
-- [guard](./skills/orchestrator/guard/) - hard rules that enforce skill conventions through hooks: ordered playbook steps with read tokens and gates, short hand-backs, a watchdog that asks about silent background jobs, usage-limit fallback, a spend gate that leaves every paid call to the user, no em dash, PR rules
-- [autorun](./skills/orchestrator/autorun/) - autonomous mode: keep an agent working until the task is verifiably done, enforced by hooks
 
 **[seo](./skills/seo/)** - search engine optimization, every number from a live API and every paid or publishing step approved by the user
 
@@ -66,9 +49,17 @@ Agent skills that work in Claude Code, Codex, Cursor, Gemini CLI, GitHub Copilot
 - [seo-page](./skills/seo/seo-page/) - one page end to end: brief, write, check, review, repair, publish with approval, follow-ups
 - [seo-monitor](./skills/seo/seo-monitor/) - the weekly Search Console review: lost rankings against lost clicks, new top-10 queries, follow-ups, actions
 
+**[utils](./skills/utils/)** - what every skill builds on: the rules it runs under, enforced by hooks rather than prompts so an agent cannot skip them, running work on several models, and which model fills each role
+
+- [guard](./skills/utils/guard/) - an agent works a skill's steps in order and cannot skip or close one without its proof or check script, every paid call (and every action only the user may approve, such as publishing) waits for the user's own approval through the spend gate, plus a watchdog for silent background jobs, usage-limit fallback, short hand-backs, no em dash, and the PR rules
+- [autorun](./skills/utils/autorun/) - autonomous mode: an agent keeps working until the task is verifiably done, its questions answered by a classifier and an independent reviewer instead of the user, for when the user is away
+- [salvo](./skills/utils/salvo/) - run one task on several models in parallel
+- [arena](./skills/utils/arena/) - several candidates at one task, a cross-judge, then pick a base and graft
+- [setup-model](./skills/utils/setup-model/) - choose the agent, model, and effort for each role from the user's subscriptions
+- [update-model](./skills/utils/update-model/) - move the model config onto newly released models, keeping subscriptions and role shape
+
 **[skill-master](./skills/skill-master/)** - authoring and improving skills
 
-- [skill-master-do](./skills/skill-master/skill-master-do/) - the skill-authoring switchboard
 - [create-skill](./skills/skill-master/create-skill/) - create a new skill or improve an existing one
 - [eval-skill](./skills/skill-master/eval-skill/) - test whether a skill changes agent behavior with a blind experiment
 - [reflect](./skills/skill-master/reflect/) - turn a finished session into approved skill edits, plus a backlog of rules that need a hard check
@@ -79,7 +70,7 @@ Agent skills that work in Claude Code, Codex, Cursor, Gemini CLI, GitHub Copilot
 npx skills add cychien/skills -g --skill '*'
 ```
 
-This installs every skill for each agent it finds on your machine. Install the whole set, because some skills load others (`feynman` loads `teach`, `eval-skill` drives `salvo`, `justin-do` loads each category's switchboard, and those load their category's skills). Drop `-g` to install into the current project instead.
+This installs every skill for each agent it finds on your machine. Install the whole set, because some skills load others (`feynman` loads `teach`, `eval-skill` drives `salvo`, and the SEO skills share `seo-data`). Drop `-g` to install into the current project instead.
 
 `autorun` also needs its hooks registered once per machine (they also run `guard`'s rules): `python3 ~/.agents/skills/autorun/scripts/autorun.py install` (the path of wherever the skill was installed).
 

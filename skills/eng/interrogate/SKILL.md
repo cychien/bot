@@ -26,7 +26,7 @@ Before spawning reviewers, state the intent in one clear paragraph from the user
 
 ## Step 3, Spawn Reviewers
 
-Launch all reviewers in one run of the **salvo** skill (`../salvo/SKILL.md`), one per distinct model in the planner role of the orchestrator config (`<project>/.agents/orchestrator/models.json`, falling back to `~/.agents/orchestrator/models.json`), labeled Reviewer A, B, and so on to match the entry count. If there is no config, ask the user to run the **setup-orchestrator** skill (`../setup-orchestrator/SKILL.md`) or to name the models.
+Launch all reviewers in one run of the **salvo** skill (`../salvo/SKILL.md`), one per distinct model in the planner role of the orchestrator config (`<project>/.agents/orchestrator/models.json`, falling back to `~/.agents/orchestrator/models.json`), labeled Reviewer A, B, and so on to match the entry count. If there is no config, ask the user to run the **setup-model** skill (`../setup-model/SKILL.md`) or to name the models.
 Read `references/reviewer-prompt.md` and fill in the same template for every reviewer with the stated intent, the diff or file contents, the rubric from `references/rubric.md`, and the code-quality lens from `references/code-quality-review.md`.
 
 ## Step 4, Synthesize

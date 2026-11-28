@@ -1,6 +1,6 @@
 ---
 name: plan-feature
-description: "Turn a big or vague feature into a plan the feature skill builds: settle the requirements and what proves them, settle the riskiest unknowns, design through the architect skill into one living spec and a skeleton, and cut it into phases that each land as one PR. Use for /plan-feature, or when a switchboard routes a feature that spans several PRs or is too vague to build."
+description: "Turn a big or vague feature into a plan the feature skill builds: settle the requirements and what proves them, settle the riskiest unknowns, design through the architect skill into one living spec and a skeleton, and cut it into phases that each land as one PR. Use for /plan-feature."
 disable-model-invocation: true
 ---
 

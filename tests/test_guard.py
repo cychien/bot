@@ -18,8 +18,8 @@ import unittest
 from unittest import mock
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
-HOOK = ROOT / "skills" / "orchestrator" / "autorun" / "scripts" / "autorun.py"
-GUARD = ROOT / "skills" / "orchestrator" / "guard" / "scripts" / "guard.py"
+HOOK = ROOT / "skills" / "utils" / "autorun" / "scripts" / "autorun.py"
+GUARD = ROOT / "skills" / "utils" / "guard" / "scripts" / "guard.py"
 
 
 class Guard(unittest.TestCase):

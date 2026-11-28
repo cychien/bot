@@ -1,6 +1,6 @@
 ---
 name: quick-feature
-description: "Build a small change about as fast as asking an agent to do it: make the change yourself, test it, run it once on the real surface, open a PR. No design step and no review. Use for /quick-feature, or when a switchboard routes a small change here."
+description: "Build a small change about as fast as asking an agent to do it: make the change yourself, test it, run it once on the real surface, open a PR. No design step and no review. Use for /quick-feature."
 disable-model-invocation: true
 ---
 

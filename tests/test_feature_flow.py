@@ -12,8 +12,8 @@ import textwrap
 import unittest
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
-GUARD = ROOT / "skills" / "orchestrator" / "guard" / "scripts" / "guard.py"
-HOOK = ROOT / "skills" / "orchestrator" / "autorun" / "scripts" / "autorun.py"
+GUARD = ROOT / "skills" / "utils" / "guard" / "scripts" / "guard.py"
+HOOK = ROOT / "skills" / "utils" / "autorun" / "scripts" / "autorun.py"
 VERIFY = ROOT / "skills" / "eng" / "verify" / "scripts" / "verify.py"
 FEATURE = ROOT / "skills" / "eng" / "feature" / "SKILL.md"
 

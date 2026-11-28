@@ -1,6 +1,6 @@
 ---
 name: feature
-description: "Build big new or changed behavior: settle what proves it, design it, build it with its tests, run it where users meet it and from what they install, then a cross-family code review and one fix review before the PR. Builds every phase of a plan-feature plan folder in one session, one stacked PR per phase. Use for /feature, or when a switchboard routes a feature here that needs a design or reaches past its diff."
+description: "Build big new or changed behavior: settle what proves it, design it, build it with its tests, run it where users meet it and from what they install, then a cross-family code review and one fix review before the PR. Builds every phase of a plan-feature plan folder in one session, one stacked PR per phase. Use for /feature."
 disable-model-invocation: true
 ---
 

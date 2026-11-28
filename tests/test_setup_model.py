@@ -6,7 +6,7 @@ import tempfile
 import unittest
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
-WRITE_CONFIG = ROOT / "skills" / "orchestrator" / "setup-orchestrator" / "scripts" / "write_config.py"
+WRITE_CONFIG = ROOT / "skills" / "utils" / "setup-model" / "scripts" / "write_config.py"
 
 
 def write_config(path, *args):

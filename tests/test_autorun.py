@@ -8,7 +8,7 @@ import tempfile
 import textwrap
 import unittest
 
-SCRIPT = pathlib.Path(__file__).resolve().parents[1] / "skills" / "orchestrator" / "autorun" / "scripts" / "autorun.py"
+SCRIPT = pathlib.Path(__file__).resolve().parents[1] / "skills" / "utils" / "autorun" / "scripts" / "autorun.py"
 sys.path.insert(0, str(SCRIPT.parent))
 
 

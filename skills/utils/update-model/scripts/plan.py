@@ -16,7 +16,7 @@ import subprocess
 import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-SETUP_SCRIPTS = os.path.join(HERE, "..", "..", "setup-orchestrator", "scripts")
+SETUP_SCRIPTS = os.path.join(HERE, "..", "..", "setup-model", "scripts")
 EFFORT_ORDER = ["none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"]
 VERSION = re.compile(r"\d+(\.\d+)*")
 SNAPSHOT = re.compile(r"\d{8}")
@@ -102,7 +102,7 @@ def main():
     path = os.path.abspath(os.path.expanduser(args.config))
     config = json.load(open(path))
     if "subscriptions" not in config:
-        sys.exit(f"{path} has no subscriptions; run setup-orchestrator instead")
+        sys.exit(f"{path} has no subscriptions; run setup-model instead")
     if args.catalogs:
         detected = json.load(open(args.catalogs))
     else:

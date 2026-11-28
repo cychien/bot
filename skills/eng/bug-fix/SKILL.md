@@ -1,6 +1,6 @@
 ---
 name: bug-fix
-description: "Fix a bug scientifically: reproduce it on main on the surface the user hit it, binary-search the root cause with runtime evidence, delegate the smallest fix, review it before one e2e run by an independent verifier, and land the failing repro before the fix. Use for /bug-fix, or when a switchboard routes a bug, regression, or broken behavior here."
+description: "Fix a bug scientifically: reproduce it on main on the surface the user hit it, binary-search the root cause with runtime evidence, delegate the smallest fix, review it before one e2e run by an independent verifier, and land the failing repro before the fix. Use for /bug-fix."
 disable-model-invocation: true
 ---
 

@@ -9,7 +9,7 @@ import unittest
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 SCRIPTS = {"verify.py": ROOT / "skills" / "eng" / "verify" / "scripts" / "verify.py",
-           "guard.py": ROOT / "skills" / "orchestrator" / "guard" / "scripts" / "guard.py"}
+           "guard.py": ROOT / "skills" / "utils" / "guard" / "scripts" / "guard.py"}
 SPAN = re.compile(r"`([^`\n]+)`")
 FENCE = re.compile(r"^\s*```")
 SCRIPT_REF = re.compile(r"(<[^<>]*>/)?((?:[\w.-]+/)*)(verify\.py|guard\.py)(?: path>)?")

@@ -866,7 +866,7 @@ def autorun_store():
     """The autorun skill's run store module, when the skill is installed beside this one, else None."""
     here = pathlib.Path(__file__).resolve()
     home = pathlib.Path.home()
-    candidates = [here.parents[3] / "orchestrator" / "autorun", here.parents[2] / "autorun"] if len(here.parents) > 3 else []
+    candidates = [here.parents[3] / "utils" / "autorun", here.parents[2] / "autorun"] if len(here.parents) > 3 else []
     candidates += [home / root / "autorun" for root in (".claude/skills", ".agents/skills", ".codex/skills")]
     for skill in candidates:
         path = skill / "scripts" / "autorun_lib" / "store.py"

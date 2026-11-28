@@ -18,7 +18,7 @@ Apply every criterion to every finding:
 - **Convergence.** A finding two or more reviewers raised carries more weight. A singleton must clear a higher bar on the other criteria.
 - **Decision-changing.** A future agent does something different because of the edit, not just reads more text.
 - **Mechanism over prose.** List in Backlog any rule a check could enforce reliably: a hook rule, a validator check in the skill repo, a gate script a skill step runs, or a lint, type, or test in the product repo. An agent can skip prose and cannot skip a failing check. When the target skill does not yet state the rule, also keep a one-line prose row in Accepted as the interim fix, and name the Backlog item it will give way to. When the skill already states it, do not add prose: the miss was execution, so only the Backlog row stays.
-- **Skill was used.** Accept a body edit only for a skill the session followed. A skill that should have run but did not becomes `tune description:` (auto-invocable) or `tune route:` (manual-only, reached through a switchboard). Otherwise reject as `skill-not-used`.
+- **Skill was used.** Accept a body edit only for a skill the session followed. A skill that should have run but did not becomes `tune description:` (auto-invocable) or `tune invocation:` (manual-only, so the user reaches it only by `/name`: propose making it auto-invocable, or telling the user when to call it). Otherwise reject as `skill-not-used`.
 - **Already covered.** Read the target skill before accepting a body edit. If the proposal duplicates clear, well-placed guidance, reject as `already-covered`, because the problem was execution, not the skill. If the guidance exists but is buried or easy to skip, accept it reframed as a wording or placement change that makes it fire.
 
 Output exactly the format below. No preamble. One sentence per cell, so each Problem and Proposal pair reads in five seconds.
@@ -28,7 +28,7 @@ Output exactly the format below. No preamble. One sentence per cell, so each Pro
 | # | Problem | Proposal | Routing |
 |---|---|---|---|
 | 1 | <failure in a skill the session followed> | <change to that skill's body> | <skill path + section> |
-| 2 | <skill should have run but did not> | <change its description or its switchboard route> | <tune description: path, or tune route: path> |
+| 2 | <skill should have run but did not> | <change its description, or how it is invoked> | <tune description: path, or tune invocation: path> |
 | 3 | <recurring pattern with no home> | <draft a new skill> | <new skill: kebab-name> |
 
 ## Backlog
