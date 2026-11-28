@@ -2,11 +2,12 @@ from __future__ import annotations
 
 import csv
 import io
+import json
 import re
-import unicodedata
 from collections import Counter
 from dataclasses import dataclass, field
-from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
+
+from seodata.records import dfs_items as _dfs_items, dfs_results as _dfs_results, in_market, norm, organic_pages as _organic_pages
 
 MONTHS = {name: i for i, name in enumerate(
     ["JANUARY", "FEBRUARY", "MARCH", "APRIL", "MAY", "JUNE", "JULY", "AUGUST", "SEPTEMBER", "OCTOBER", "NOVEMBER", "DECEMBER"], 1)}
@@ -29,18 +30,8 @@ CLUSTER_COLUMNS = [
 PATTERN_COLUMNS = ["pattern", "keyword_count", "pattern_volume", "avg_kd", "dominant_intent", "quick_wins", "keywords"]
 COMPETITOR_COLUMNS = ["domain", "avg_position", "median_position", "rating", "etv", "keywords_count"]
 SOURCE_COLUMNS = ["file", "source", "operation", "fetched_at", "window", "calls", "keywords", "cost_usd"]
-UGC_DOMAINS = ("threads.com", "threads.net", "facebook.com", "instagram.com", "youtube.com", "tiktok.com", "x.com", "twitter.com",
-               "reddit.com", "linkedin.com", "quora.com", "ptt.cc", "dcard.tw", "mobile01.com", "pixnet.net", "medium.com")
-TRACKING_PARAMS = re.compile(r"^(utm_\w+|srsltid|gclid|fbclid|msclkid)$", re.I)
 
 
-CJK = "぀-ヿ㐀-鿿豈-﫿가-힯"
-CJK_GAP = re.compile(f"(?<=[{CJK}]) | (?=[{CJK}])")
-
-
-def norm(keyword):
-    spaced = " ".join(unicodedata.normalize("NFKC", str(keyword)).lower().split())
-    return CJK_GAP.sub("", spaced)
 
 
 def _int(value):
@@ -51,21 +42,32 @@ def _micros(value):
     return None if value in (None, "") else round(int(value) / 1_000_000, 2)
 
 
+class Research:
+    """The keyword research state in a project's .seo/keywords/, built from the project's raw records in its market."""
+
+    def __init__(self, project):
+        self.project = project
+        self.root = project.root / "keywords"
+
+    @property
+    def settings(self):
+        path = self.root / "research.json"
+        return json.loads(path.read_text()) if path.is_file() else {"runs": []}
+
+    def save_settings(self, settings):
+        self.root.mkdir(parents=True, exist_ok=True)
+        (self.root / "research.json").write_text(json.dumps(settings, ensure_ascii=False, indent=1) + "\n")
+
+    def records(self):
+        market = self.project.market
+        return [(p, r) for p, r in self.project.records() if in_market(r, market)]
+
+
 @dataclass
 class Observation:
     keyword: str
     fields: dict = field(default_factory=dict)
     sets: dict = field(default_factory=dict)
-
-
-def _dfs_results(response):
-    for task in response.get("tasks") or []:
-        yield from task.get("result") or []
-
-
-def _dfs_items(response):
-    for result in _dfs_results(response):
-        yield from result.get("items") or []
 
 
 def _labs(item):
@@ -177,54 +179,6 @@ def observations(record):
                         yield Observation(text, fields)
 
 
-def _organic_pages(result, top=10):
-    pages = []
-    for item in result.get("items") or []:
-        if item.get("type") == "organic" and (item.get("rank_group") or 0) <= top:
-            page = _page_identity(item)
-            if page[1] and page not in pages:
-                pages.append(page)
-    return pages
-
-
-def _page_identity(item):
-    url = item.get("url") or ""
-    host = urlsplit(url).hostname or ""
-    if host.removeprefix("www.") == "google.com" and urlsplit(url).path.startswith("/goto"):
-        # Google's redirect links hide the target and change per session; the breadcrumb keeps the site.
-        crumb = item.get("breadcrumb") or ""
-        target_host = urlsplit(crumb.split("›")[0].split("·")[0].strip()).hostname or ""
-        return target_host, f"{crumb.strip()}|{(item.get('title') or '').strip()}" if crumb else ""
-    return host, _clean_url(url)
-
-
-def _clean_url(url):
-    parts = urlsplit(url.split("#")[0])
-    query = urlencode([(k, v) for k, v in parse_qsl(parts.query, keep_blank_values=True) if not TRACKING_PARAMS.match(k)])
-    return urlunsplit((parts.scheme, parts.netloc, parts.path.rstrip("/"), query, ""))
-
-
-def top_page_urls(run, keyword):
-    """The resolved pages of the newest saved SERP for keyword, best rank first, without social and forum posts, which
-    keyword databases rarely track."""
-    for _, record in reversed(run.records()):
-        if record["source"] != "dataforseo" or record["operation"] != "serp":
-            continue
-        for call in record["calls"]:
-            if norm(call["request"]["keyword"]) != keyword:
-                continue
-            for result in _dfs_results(call["response"]):
-                organic = sorted((i for i in result.get("items") or [] if i.get("type") == "organic"), key=lambda i: i.get("rank_group") or 99)
-                pages = []
-                for item in organic:
-                    url = item.get("url") or ""
-                    host = (urlsplit(url).hostname or "").removeprefix("www.").removeprefix("m.")
-                    if not urlsplit(url).path.startswith("/goto") and not any(host == d or host.endswith("." + d) for d in UGC_DOMAINS):
-                        pages.append(_clean_url(url))
-                return list(dict.fromkeys(pages))
-    return []
-
-
 def _gsc_pages(records):
     latest = [r for _, r in records if r["source"] == "gsc" and r["operation"] == "query_page"][-1:]
     pages = {}
@@ -279,8 +233,8 @@ class Dataset:
     sources: list
 
 
-def assemble(run):
-    records = run.records()
+def assemble(research):
+    records = research.records()
     rows, sources, competitors = {}, [], {}
     for path, record in records:
         seen = set()
@@ -311,7 +265,7 @@ def assemble(run):
             row["discovered_by"].add("requested")
 
     pages = _gsc_pages(records)
-    judgments = read_judgments(run.root)
+    judgments = read_judgments(research.root)
     for key, row in rows.items():
         row.update(judgments.get(key, {}))
         if row.get("ads_volume") is not None:
@@ -337,7 +291,7 @@ def assemble(run):
             row["priority_score"] = round(volume * relevance / 3 * value / 3 * (100 - kd) / 100)
 
     serp_pages = {k: r["serp_pages"] for k, r in rows.items() if r.get("serp_pages")}
-    clusters = _cluster(rows, serp_pages, int(run.brief.get("serp_min_overlap", 3)))
+    clusters = _cluster(rows, serp_pages, int(research.settings.get("serp_min_overlap", 3)))
     return Dataset(rows, clusters, competitors, sources)
 
 
@@ -434,8 +388,8 @@ def _sort_key(row):
             -(row.get("labs_volume") or 0), row["keyword"])
 
 
-def render(run):
-    data = assemble(run)
+def render(research):
+    data = assemble(research)
     keyword_rows = sorted(data.rows.values(), key=_sort_key)
     cluster_rows = sorted((_cluster_row(cid, group, data.rows) for cid, group in data.clusters),
                           key=lambda r: (-(r["priority_score"] or -1), -(r["cluster_volume"] or -1), r["cluster_id"]))
@@ -451,8 +405,8 @@ def render(run):
     }
 
 
-def kept_keywords(run, top=None):
-    rows = [r for r in assemble(run).rows.values() if (r.get("relevance") or 0) >= MIN_RELEVANCE_KEPT]
+def kept_keywords(research, top=None):
+    rows = [r for r in assemble(research).rows.values() if (r.get("relevance") or 0) >= MIN_RELEVANCE_KEPT]
     rows.sort(key=lambda r: (-(r.get("volume") if r.get("volume") is not None else r.get("labs_volume") or 0), r["keyword"]))
     return [r["keyword"] for r in (rows[:top] if top else rows)]
 
@@ -528,16 +482,16 @@ def _check_report(report, outputs):
     return errors
 
 
-def check(run):
+def check(research):
     errors = []
-    if not run.records():
-        return [f"{run.raw_dir}: no API records; every number must come from a kwr.py fetch"]
-    outputs = render(run)
+    if not research.records():
+        return [f"{research.project.raw_dir}: no API records in this market; every number must come from a seo_data.py fetch"]
+    outputs = render(research)
     for name, text in outputs.items():
-        path = run.root / name
+        path = research.root / name
         if not path.is_file() or path.read_text() != text:
             errors.append(f"{path}: stale or edited by hand; run `kwr.py build` and never edit it")
-    report = run.root / "report.md"
+    report = research.root / "report.md"
     if not report.is_file():
         errors.append(f"{report}: missing; write the report from the template")
     else:

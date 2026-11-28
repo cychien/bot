@@ -11,9 +11,10 @@ from .http import ApiError
 
 DATAFORSEO_BASE = "https://api.dataforseo.com/v3"
 DATAFORSEO_OK = 20000
-GOOGLE_ADS_VERSION = os.environ.get("KWR_GOOGLE_ADS_VERSION", "v26")
+GOOGLE_ADS_VERSION = os.environ.get("SEO_GOOGLE_ADS_VERSION", "v26")
 GOOGLE_ADS_BASE = f"https://googleads.googleapis.com/{GOOGLE_ADS_VERSION}"
 SEARCH_CONSOLE_BASE = "https://www.googleapis.com/webmasters/v3"
+URL_INSPECTION_URL = "https://searchconsole.googleapis.com/v1/urlInspection/index:inspect"
 GOOGLE_SUGGEST_URL = "https://suggestqueries.google.com/complete/search"
 
 
@@ -68,7 +69,7 @@ class GoogleAds:
             return http.request("POST", f"{GOOGLE_ADS_BASE}/customers/{self.customer_id}{method}", headers=self._headers(), json_body=body)
         except ApiError as e:
             if "HTTP 404" in str(e):
-                raise ApiError(f"{e}\nGoogle Ads API {GOOGLE_ADS_VERSION} may be sunset: set KWR_GOOGLE_ADS_VERSION to the current version") from None
+                raise ApiError(f"{e}\nGoogle Ads API {GOOGLE_ADS_VERSION} may be sunset: set SEO_GOOGLE_ADS_VERSION to the current version") from None
             reasons = _google_ads_reasons(str(e))
             raise ApiError(f"Google Ads {method.lstrip(':/')}: {reasons}" if reasons else str(e)) from None
 
@@ -108,6 +109,9 @@ class SearchConsole:
     def sites(self):
         resp = http.request("GET", f"{SEARCH_CONSOLE_BASE}/sites", headers=self._headers())
         return [s["siteUrl"] for s in resp.get("siteEntry", []) if s.get("permissionLevel") != "siteUnverifiedUser"]
+
+    def inspect(self, body):
+        return http.request("POST", URL_INSPECTION_URL, headers=self._headers(), json_body=body)
 
     def query(self, site_url, body):
         site = urllib.parse.quote(site_url, safe="")

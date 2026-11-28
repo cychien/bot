@@ -54,9 +54,17 @@ Agent skills that work in Claude Code, Codex, Cursor, Gemini CLI, GitHub Copilot
 - [guard](./skills/orchestrator/guard/) - hard rules that enforce skill conventions through hooks: ordered playbook steps with read tokens and gates, short hand-backs, a watchdog that asks about silent background jobs, usage-limit fallback, a spend gate that leaves every paid call to the user, no em dash, PR rules
 - [autorun](./skills/orchestrator/autorun/) - autonomous mode: keep an agent working until the task is verifiably done, enforced by hooks
 
-**[seo](./skills/seo/)** - search engine optimization
+**[seo](./skills/seo/)** - search engine optimization, every number from a live API and every paid or publishing step approved by the user
 
-- [keyword-research](./skills/seo/keyword-research/) - find, measure, cluster, and prioritize the keywords a site should target, every number pulled live from Google Ads, DataForSEO, and Search Console and checked against the saved API responses
+- [seo-data](./skills/seo/seo-data/) - the shared data layer: account credentials, Search Console, Google Ads, DataForSEO, and autocomplete fetches saved in the project's `.seo/`, behind guard's spend gate
+- [seo-site](./skills/seo/seo-site/) - a site's SEO profile: `.seo/site.md` (business, product facts, voice, proof, house rules, how pages are built and published) and the page inventory
+- [keyword-research](./skills/seo/keyword-research/) - find, measure, cluster, and prioritize the keywords a site should target, refreshed in place and checked against the saved API responses
+- [seo-brief](./skills/seo/seo-brief/) - plan one page: create or optimize, the live top 10, the brief and results-page analysis, the user's approval
+- [seo-write](./skills/seo/seo-write/) - write the page in the project from its approved brief, with brand facts, real images, internal links, and a diff gate
+- [seo-tech-check](./skills/seo/seo-tech-check/) - what Google receives: raw HTML, canonical, hreflang, structured data, sitemap, inbound links, index status
+- [seo-review](./skills/seo/seo-review/) - an independent editor review in a fresh session, with evidence-based defects and a two-round repair limit
+- [seo-page](./skills/seo/seo-page/) - one page end to end: brief, write, check, review, repair, publish with approval, follow-ups
+- [seo-monitor](./skills/seo/seo-monitor/) - the weekly Search Console review: lost rankings against lost clicks, new top-10 queries, follow-ups, actions
 
 **[skill-master](./skills/skill-master/)** - authoring and improving skills
 

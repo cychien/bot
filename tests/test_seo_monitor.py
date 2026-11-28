@@ -1,0 +1,69 @@
+import datetime as dt
+import json
+import pathlib
+import shlex
+import sys
+import unittest
+
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+
+from seo_fakes import SeoTestCase, monitor  # noqa: E402
+
+PAGES = {
+    "now": [("https://coffee.example/a", 20, 1000, 0.02, 9.5), ("https://coffee.example/b", 30, 2000, 0.015, 4.0),
+            ("https://coffee.example/c", 5, 300, 0.016, 6.0), ("https://coffee.example/new", 1, 120, 0.008, 12.0)],
+    "before": [("https://coffee.example/a", 50, 1100, 0.045, 5.1), ("https://coffee.example/b", 60, 2000, 0.03, 4.2),
+               ("https://coffee.example/c", 5, 100, 0.05, 6.0)],
+}
+QUERIES = {"now": [("咖啡豆推薦", 10, 400, 0.025, 8.0), ("手沖咖啡", 3, 900, 0.003, 14.0)],
+           "before": [("咖啡豆推薦", 2, 200, 0.01, 15.0), ("手沖咖啡", 3, 900, 0.003, 13.0)]}
+
+
+class Monitor(SeoTestCase):
+    def setUp(self):
+        super().setUp()
+        self.init()
+        self.current, self.previous = monitor.windows(28)
+        self.apis.gsc_rows = self.rows
+
+    def rows(self, body):
+        label = "now" if body["startDate"] == self.current[0].isoformat() else "before"
+        data = PAGES if body["dimensions"] == ["page"] else QUERIES
+        return [{"keys": [k], "clicks": c, "impressions": i, "ctr": ctr, "position": p} for k, c, i, ctr, p in data[label]]
+
+    def fetch_windows(self):
+        commands = [line.strip() for line in self.monitor("windows").splitlines() if line.strip().startswith("seo_data.py")]
+        self.assertEqual(len(commands), 4)
+        for command in commands:
+            self.data(*shlex.split(command)[1:])
+
+    def test_the_report_needs_both_windows(self):
+        self.assertIn("missing Search Console data", self.monitor("report", code=1))
+
+    def test_the_report_tells_a_lost_ranking_from_a_lost_click_through(self):
+        self.fetch_windows()
+        self.monitor("report")
+        report = (self.seo / "monitor" / f"{dt.date.today()}.md").read_text()
+        self.assertIn("| https://coffee.example/a | 50 | 20 | 5.1 | 9.5 | 4.5 | 2.0 | ranking dropped: improve the page |", report)
+        self.assertIn("| https://coffee.example/b | 60 | 30 | 4.2 | 4.0 | 3.0 | 1.5 | CTR dropped at the same rank", report)
+        self.assertIn("| https://coffee.example/new | 0 | 120 | 12.0 |", report)
+        self.assertIn("| 咖啡豆推薦 | 15.0 | 8.0 | 400 |", report)
+        self.assertNotIn("| 手沖咖啡 |", report)
+
+    def test_recent_edits_wait_and_due_follow_ups_are_recorded_once(self):
+        today = dt.date.today()
+        (self.seo / "inventory.csv").write_text(f"url,last_edited\nhttps://coffee.example/a,{today - dt.timedelta(days=10)}\n"
+                                                f"https://coffee.example/b,{today - dt.timedelta(days=90)}\n")
+        page = self.seo / "pages" / "new" / "page.json"
+        page.parent.mkdir(parents=True)
+        page.write_text(json.dumps({"url": "https://coffee.example/new", "published": str(today - dt.timedelta(days=15))}))
+        self.fetch_windows()
+        out = self.monitor("report")
+        self.assertIn("1 recently edited, 1 follow-ups recorded", out)
+        checks = json.loads(page.read_text())["checks"]
+        self.assertEqual((list(checks), checks["day14"]["impressions"]), (["day14"], 120))
+        self.assertIn("0 follow-ups recorded", self.monitor("report"))
+
+
+if __name__ == "__main__":
+    unittest.main()
