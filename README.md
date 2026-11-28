@@ -54,6 +54,10 @@ Agent skills that work in Claude Code, Codex, Cursor, Gemini CLI, GitHub Copilot
 - [guard](./skills/orchestrator/guard/) - hard rules that enforce skill conventions through hooks: ordered playbook steps with read tokens and gates, short hand-backs, a watchdog that asks about silent background jobs, usage-limit fallback, no em dash, PR rules
 - [autorun](./skills/orchestrator/autorun/) - autonomous mode: keep an agent working until the task is verifiably done, enforced by hooks
 
+**[seo](./skills/seo/)** - search engine optimization
+
+- [keyword-research](./skills/seo/keyword-research/) - find, measure, cluster, and prioritize the keywords a site should target, every number pulled live from Google Ads, DataForSEO, and Search Console and checked against the saved API responses
+
 **[skill-master](./skills/skill-master/)** - authoring and improving skills
 
 - [skill-master-do](./skills/skill-master/skill-master-do/) - the skill-authoring switchboard
