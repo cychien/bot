@@ -1,10 +1,11 @@
-"""Guard's spend gate: price a call to a script that spends money before it runs, and leave the approval to the user."""
+"""Guard's spend gate: price a call to a script that spends money before it runs. The user approves it, or, in an
+autonomous run, the gate approves it itself while today's spend stays within the daily budget the user set."""
 import json
 import os
 import re
 import subprocess
 
-from . import shell, spend
+from . import autonomy, shell, spend
 
 ESTIMATE_TIMEOUT_SECONDS = 30
 MARKER_BYTES = 4096
@@ -22,6 +23,8 @@ SPELL_OUT = ("Spend gate: this command runs a script that spends money with an a
              "so guard cannot price it. Run the script with every argument written out, not through a variable or a function.")
 UNKNOWN_DIR = ("Spend gate: this command runs a script that spends money after a `cd` guard cannot follow, so it cannot price the "
                "call. Run it from its directory without the leading cd.")
+BUDGET_LOCKED = ("Spend gate: only the user changes the daily budget, and never during an autonomous run. Keep working within "
+                 "today's budget, or without paid calls.")
 TAMPERING = ("Spend tickets record the user's approvals, and only guard and the paying script write them. Price a call by "
              "running the script itself; to see pending approvals, run `guard.py spend list`.")
 
@@ -101,6 +104,31 @@ def _writes_tickets(line, depth=0):
     return False
 
 
+def _over_budget(needed, spent, budget):
+    left = max(budget - spent, 0.0)
+    head = (f"Spend gate (autonomous run): this needs {spend._usd(needed)}, and today's spend is {spend._usd(spent)} of the "
+            f"{spend._usd(budget)} daily budget, leaving {spend._usd(left)}." if budget > 0 else
+            f"Spend gate (autonomous run): this needs {spend._usd(needed)}, and no daily budget is set, so this run spends nothing.")
+    return (f"{head} Do not ask the user and do not stop for this. First look for a cheaper way to get what the work needs within "
+            f"{spend._usd(left)}: fewer keywords or pages, `--stale-days` to reuse data already fetched, the optional calls dropped. "
+            "If none fits, do it without paid calls, from free sources, and say in your report what the paid data would have added.")
+
+
+def _changes_budget(command):
+    for tokens in shell.commands(command):
+        name, rest = shell.script(tokens)
+        if name == "guard.py" and rest[:2] == ["spend", "daily-budget"] and len(rest) > 2:
+            return True
+    return False
+
+
+def _autonomous(event):
+    try:
+        return autonomy.active_run(event.agent, event.session) is not None
+    except Exception:
+        return False
+
+
 def check(event, command, guard_cli):
     """(action, message) for a command that runs a spend-gated script and needs the user's approval, else None."""
     tampering = _touches_tickets(event, command)
@@ -108,8 +136,10 @@ def check(event, command, guard_cli):
         return "deny", tampering
     if not command:
         return None
+    if _changes_budget(command) and _autonomous(event):
+        return "deny", BUDGET_LOCKED
     workdir = shell.workdir(command, event.cwd)
-    calls = [found for tokens in shell.commands(command) if (found := _gated_script(tokens, workdir or event.cwd or "."))]
+    calls = [found for tokens in shell.commands(command) if (found := _gated_script(shell.without_redirects(tokens), workdir or event.cwd or "."))]
     if not calls:
         return None
     if workdir is None:
@@ -132,6 +162,15 @@ def check(event, command, guard_cli):
             continue
         needs.append((ticket_id, priced))
     if not needs:
+        return None
+    if not any(p.get("ask") for _, p in needs) and _autonomous(event):
+        needed = sum(p["usd"] for _, p in needs)
+        detail = "; ".join(spend.describe(p) for _, p in needs)
+        charged, spent, budget = spend.reserve_within_daily_budget(needed, detail, [ticket_id for ticket_id, _ in needs])
+        if not charged:
+            return "deny", _over_budget(needed, spent, budget)
+        for ticket_id, priced in needs:
+            spend.open_ticket(ticket_id, priced, "approved", charged=True)
         return None
     listed = "\n".join(f"- {spend.describe(p)}" for _, p in needs)
     for ticket_id, priced in needs:

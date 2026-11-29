@@ -105,6 +105,10 @@ class SpendGate(unittest.TestCase):
     def test_a_relative_path_after_a_cd_is_priced_where_it_runs(self):
         self.denied(f"cd {self.base} && python3 paid.py 0.2")
 
+    def test_redirections_belong_to_the_shell_not_the_script(self):
+        self.assertIsNone(self.hook(f"python3 {self.script} 0 2>&1"))
+        self.assertIn("up to $0.50 on DemoAPI", self.denied(f"python3 {self.script} 0.5 > out.log 2>&1"))
+
     def test_arguments_the_shell_fills_in_cannot_be_priced(self):
         self.assertIn("written out", self.denied(f'X=0.5; python3 {self.script} "$X"'))
 
@@ -148,6 +152,51 @@ class SpendGate(unittest.TestCase):
         for harmless in (f"cat {tickets}", f"ls {tickets.parent}", "python3 - <<'EOF'\nprint('tickets live in ~/.agents/guard/spend/')\nEOF",
                          "git commit -m 'document ~/.agents/guard/spend/ > tickets'"):
             self.assertIsNone(self.hook(harmless), harmless)
+
+    def autonomous(self):
+        env = {**self.env, "AUTORUN_BOUNDARY_PID": str(os.getppid())}
+        r = subprocess.run([sys.executable, str(HOOK), "start", "--session", "claude:s1", "--done", "pages ship"], capture_output=True,
+                           text=True, env=env, cwd=self.tmp.name)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
+    def guard(self, *args):
+        return subprocess.run([sys.executable, str(GUARD), *args], capture_output=True, text=True, env=self.env, stdin=subprocess.DEVNULL)
+
+    def test_an_autonomous_run_spends_within_the_daily_budget_without_asking(self):
+        self.guard("spend", "daily-budget", "1")
+        self.autonomous()
+        self.assertIsNone(self.hook(f"python3 {self.script} 0.6"))
+        self.assertIn("SPENT 0.6", self.pay("0.6").stdout)
+        today = self.guard("spend", "today").stdout
+        self.assertIn("spent $0.60 of the $1.00 daily budget", today)
+        self.assertEqual(today.count("$0.60  autonomous"), 1, today)
+        reason = self.denied(f"python3 {self.script} 0.5")
+        self.assertIn("leaving $0.40", reason)
+        self.assertIn("Do not ask the user and do not stop", reason)
+        self.assertNotIn("\n   ok ", reason)
+        self.assertIsNone(self.hook(f"python3 {self.script} 0.4"))
+
+    def test_an_autonomous_run_without_a_daily_budget_spends_nothing(self):
+        self.autonomous()
+        reason = self.denied(f"python3 {self.script} 0.1")
+        self.assertIn("no daily budget is set, so this run spends nothing", reason)
+        self.assertIn("without paid calls", reason)
+        self.assertIsNone(self.hook(f"python3 {self.script} 0"))
+
+    def test_only_the_user_changes_the_daily_budget_and_never_mid_run(self):
+        self.autonomous()
+        self.assertIn("only the user changes the daily budget", self.denied(f"python3 {GUARD} spend daily-budget 50"))
+        self.assertIsNone(self.hook(f"python3 {GUARD} spend daily-budget"))
+        self.assertIsNone(self.hook(f"python3 {GUARD} spend today"))
+
+    def test_a_spend_the_user_approved_counts_toward_the_day(self):
+        self.guard("spend", "daily-budget", "1")
+        reason = self.denied(f"python3 {self.script} 0.7")
+        self.say(f"ok {self.ticket(reason)}")
+        self.assertIn("SPENT 0.7", self.pay("0.7").stdout)
+        self.assertIn("spent $0.70 of the $1.00 daily budget", self.guard("spend", "today").stdout)
+        self.autonomous()
+        self.assertIn("leaving $0.30", self.denied(f"python3 {self.script} 0.5"))
 
     def test_the_skill_copies_of_the_protocol_match_guards(self):
         canonical = (GUARD_SCRIPTS / "guard_lib" / "spend.py").read_text()

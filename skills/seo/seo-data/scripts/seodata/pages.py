@@ -12,6 +12,7 @@ STAGES = ["brief", "approved", "written", "checked", "reviewed", "published"]
 SLUG = re.compile(r"^[a-z0-9]+(-[a-z0-9]+)*$")
 PLACEHOLDER = re.compile(r"<[^<>\n]*[A-Za-z][^<>\n]*>")
 COMMENT = re.compile(r"<!--.*?-->", re.S)
+CODE_SPAN = re.compile(r"`[^`\n]*`")
 
 
 class PageFolder:
@@ -54,13 +55,24 @@ class PageFolder:
             f.write(f"- {now_iso()} {line}\n")
 
 
-def gaps(path, sections):
-    """What keeps a filled template from being complete: missing sections and leftover placeholders."""
+def template_placeholders(template):
+    """The placeholders a template asks to fill, such as `<keyword>`: only these count as unfilled, so a filled page may
+    quote HTML such as `<table>` or a component such as `<Shot>`."""
+    return set(PLACEHOLDER.findall(COMMENT.sub("", Path(template).read_text())))
+
+
+def leftover_placeholders(line, placeholders):
+    return [p for p in PLACEHOLDER.findall(CODE_SPAN.sub("", line)) if p in placeholders]
+
+
+def gaps(path, sections, template):
+    """What keeps a filled template from being complete: missing sections and the template's own placeholders left in."""
     if not path.is_file():
         return [f"{path}: missing"]
     text = COMMENT.sub("", path.read_text())
+    placeholders = template_placeholders(template)
     found = [f"{path}: section `## {s}` is missing" for s in sections if not re.search(rf"^## {re.escape(s)}\s*$", text, re.M)]
     for number, line in enumerate(text.splitlines(), 1):
-        found += [f"{path}: line {number} still holds the placeholder {p}" for p in PLACEHOLDER.findall(line)]
+        found += [f"{path}: line {number} still holds the placeholder {p}" for p in leftover_placeholders(line, placeholders)]
     return found
 

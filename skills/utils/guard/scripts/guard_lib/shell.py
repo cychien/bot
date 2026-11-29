@@ -13,6 +13,7 @@ HEREDOC = re.compile(r"<<-?\s*(['\"]?)(\w+)\1([^\n]*)\n.*?\n\s*\2\b", re.S)
 SEPARATORS = set(";&|\n()")
 KEYWORDS = {"if", "then", "elif", "else", "while", "until", "do", "!", "{", "}", "coproc"}
 REDIRECT = re.compile(r"^(?:\d+|&)?(?:<<<|>>|>&|>\||<>|<&|>|<)(.*)$")
+TRAILING_REDIRECT = re.compile(r"^(?:\d+|&)?(?:>>?|>&|>\||<>|<&|<)$|^(?:\d+|&)?>&(?:\d+|-)$|^(?:\d+|&)?>>?[^<>&\s]+$")
 PREFIXES = {"nohup", "exec", "command", "caffeinate", "sudo", "builtin"}
 SHELLS = {"sh", "bash", "zsh", "dash", "ksh"}
 SHELL_VALUED = {"-o", "+o", "-O", "+O"}
@@ -159,6 +160,19 @@ def argv(segment):
         else:
             break
     return tokens
+
+
+def without_redirects(tokens):
+    """Drop redirections after the command name (`2>&1`, `> out.log`, `2>/dev/null`): they are the shell's, not argv."""
+    kept, skip = tokens[:1], False
+    for token in tokens[1:]:
+        if skip:
+            skip = False
+        elif TRAILING_REDIRECT.match(token):
+            skip = REDIRECT.match(token).group(1) == ""
+        else:
+            kept.append(token)
+    return kept
 
 
 def program(tokens):

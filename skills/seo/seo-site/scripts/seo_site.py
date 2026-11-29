@@ -21,10 +21,10 @@ sys.path.insert(0, str(SEO_DATA))
 
 from seodata.project import Project  # noqa: E402
 from seodata.records import clean_url  # noqa: E402
+from seodata.pages import leftover_placeholders, template_placeholders  # noqa: E402
 
 TEMPLATE = Path(__file__).resolve().parents[1] / "assets" / "site-template.md"
 REQUIRED_SECTIONS = ["Business", "Product facts", "Voice", "Calls to action", "Stack and publishing", "House rules"]
-PLACEHOLDER = re.compile(r"<[^<>\n]*[A-Za-z][^<>\n]*>")
 COMMENT = re.compile(r"<!--.*?-->", re.S)
 MANUAL_COLUMNS = ["target_keyword", "cluster_id", "page_type", "status", "last_edited", "notes"]
 COLUMNS = ["url", "in_sitemap", "lastmod", "gsc_clicks", "gsc_impressions", "gsc_ctr_pct", "gsc_position", "top_query", *MANUAL_COLUMNS]
@@ -143,8 +143,9 @@ def problems(site_md):
         return [f"{site_md}: missing; create it with `seo_site.py init` or copy the template"]
     text = COMMENT.sub("", site_md.read_text())
     found = [f"{site_md}: section `## {s}` is missing" for s in REQUIRED_SECTIONS if not re.search(rf"^## {re.escape(s)}\s*$", text, re.M)]
+    placeholders = template_placeholders(TEMPLATE)
     for line_no, line in enumerate(text.splitlines(), 1):
-        for placeholder in PLACEHOLDER.findall(line):
+        for placeholder in leftover_placeholders(line, placeholders):
             found.append(f"{site_md}: line {line_no} still holds the placeholder {placeholder}; fill it from the project, the site, or the user")
     return found
 

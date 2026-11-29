@@ -24,17 +24,16 @@ class Publish(SeoTestCase):
         self.assertIn("has failures", self.publish("publish", "beans-guide", "--command", "touch live.flag", code=1))
         self.assertFalse((self.site / "live.flag").exists())
 
-    def test_an_approved_publish_runs_the_command_and_starts_the_follow_ups(self):
+    def test_a_checked_page_publishes_without_waiting_for_the_user_and_starts_the_follow_ups(self):
         self.reviewed(self.page, "pass")
         self.review("record")
         (self.page / "tech.md").write_text("| result | check | evidence |\n|---|---|---|\n| PASS | exactly one H1 | 1 H1 |\n")
         data = json.loads((self.page / "page.json").read_text())
         data["diff_gate"] = {"lost": ["component <Quiz>: 1 before, 0 now"]}
         (self.page / "page.json").write_text(json.dumps(data))
-        self.publish("publish", "beans-guide", "--command", "touch live.flag", "--url", "https://coffee.example/beans-guide")
-        (usd, service, detail), options = self.approvals[-1]
-        self.assertEqual((service, options["ask"]), ("publish", True))
-        self.assertIn("component <Quiz>: 1 before, 0 now", detail)
+        out = self.publish("publish", "beans-guide", "--command", "touch live.flag", "--url", "https://coffee.example/beans-guide")
+        self.assertFalse(any(options.get("ask") for _, options in self.approvals))
+        self.assertIn("component <Quiz>: 1 before, 0 now", out)
         self.assertTrue((self.site / "live.flag").exists())
         page = json.loads((self.page / "page.json").read_text())
         self.assertEqual((page["stage"], page["url"]), ("published", "https://coffee.example/beans-guide"))

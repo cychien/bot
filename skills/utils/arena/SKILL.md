@@ -16,7 +16,7 @@ Every candidate gets the same prompt, so the prompt is the contract.
 
 1. State the artifact each candidate is producing.
 2. Derive the rubric, 3-6 concrete gradeable criteria for what success looks like on *this* task. It is the picker's tool in Phase D. Candidates only see the task.
-3. Pick the runners: one per distinct model in the role that fits the artifact in the orchestrator config (`<project>/.agents/orchestrator/models.json`, falling back to `~/.agents/orchestrator/models.json`), the planner role for designs, plans, specs, and reviews, the executor role for code. If there is no config, ask the user to run the **setup-model** skill (`../setup-model/SKILL.md`) or to name the models. Spawn more runners when the arena covers multiple design directions. Use the same model N times when the work is generation-bound rather than judgment-sensitive.
+3. Pick the runners: one per distinct model in the role that fits the artifact in the orchestrator config (`<project>/.agents/orchestrator/models.json`, falling back to `~/.agents/orchestrator/models.json`), the planner role for designs, plans, specs, and reviews, the executor role for code. If there is no config, ask the user to run the **setup-config** skill (`../setup-config/SKILL.md`) or to name the models. Spawn more runners when the arena covers multiple design directions. Use the same model N times when the work is generation-bound rather than judgment-sensitive.
 4. Give each candidate its own output location, per the Separate Before Serializing Shared State principle (`../principles/references/principles/separate-before-serializing-shared-state.md`). The **salvo** skill (`../salvo/SKILL.md`) gives each run its own workspace.
 
 ## Phase B: Fan out

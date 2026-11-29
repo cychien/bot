@@ -55,8 +55,9 @@ Agent skills that work in Claude Code, Codex, Cursor, Gemini CLI, GitHub Copilot
 - [autorun](./skills/utils/autorun/) - autonomous mode: an agent keeps working until the task is verifiably done, its questions answered by a classifier and an independent reviewer instead of the user, for when the user is away
 - [salvo](./skills/utils/salvo/) - run one task on several models in parallel
 - [arena](./skills/utils/arena/) - several candidates at one task, a cross-judge, then pick a base and graft
-- [setup-model](./skills/utils/setup-model/) - choose the agent, model, and effort for each role from the user's subscriptions
-- [update-model](./skills/utils/update-model/) - move the model config onto newly released models, keeping subscriptions and role shape
+- [setup-config](./skills/utils/setup-config/) - choose the agent, model, and effort for each role from the user's subscriptions, and the daily budget autonomous runs may spend
+- [image-gen](./skills/utils/image-gen/) - generate illustrations, covers, and hero art through Codex's image_gen tool, briefed and judged like a visual designer
+- [update-config](./skills/utils/update-config/) - move the model config onto newly released models, keeping subscriptions and role shape
 
 **[skill-master](./skills/skill-master/)** - authoring and improving skills
 

@@ -294,6 +294,23 @@ def run_watch(args):
 
 
 def run_spend(args):
+    if args.action == "daily-budget":
+        if args.id is not None:
+            try:
+                spend.set_daily_budget(float(args.id))
+            except ValueError:
+                sys.exit("guard: the daily budget is a number of US dollars, such as 2 or 0.5")
+        budget = spend.daily_budget()
+        print(f"Daily budget: {spend._usd(budget)} a day for autonomous runs." if budget is not None else
+              "No daily budget is set, so autonomous runs spend nothing. Set one with `guard.py spend daily-budget <usd>`.")
+        return
+    if args.action == "today":
+        found = spend.ledger()
+        budget = spend.daily_budget()
+        print(f"{found['day']}: spent {spend._usd(found['spent_usd'])}" + (f" of the {spend._usd(budget)} daily budget" if budget is not None else ""))
+        for entry in found["entries"]:
+            print(f"  {entry['at']}  {spend._usd(entry['usd'])}  {entry['how']}: {entry['detail']}")
+        return
     if args.action == "list":
         found = spend.pending()
         print("\n".join(f"{t['id']}  {spend.describe(t)}" for t in found) or "No spend waits for approval.")
@@ -378,9 +395,10 @@ def main():
     w.add_argument("--cpu-floor", type=float, default=watch.CPU_FLOOR,
                    help="share of one core a job's processes must use between samples for CPU time to count as progress, "
                         "so idle timers and pollers do not (default %(default)g)")
-    s = sub.add_parser("spend", description="Spend approvals: what waits for the user, and the user's approval of one.")
-    s.add_argument("action", choices=["list", "approve"])
-    s.add_argument("id", nargs="?")
+    s = sub.add_parser("spend", description="Spend approvals: what waits for the user, the user's approval of one, the daily "
+                                             "budget an autonomous run may spend, and today's spend.")
+    s.add_argument("action", choices=["list", "approve", "daily-budget", "today"])
+    s.add_argument("id", nargs="?", help="approve: the ticket id; daily-budget: the new budget in USD")
     args = parser.parse_args()
     if args.cmd == "spend" and args.action == "approve" and not args.id:
         parser.error("spend approve takes a ticket id")

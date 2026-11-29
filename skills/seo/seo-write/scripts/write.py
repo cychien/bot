@@ -23,6 +23,8 @@ BRIEF_SECTIONS = ["Target", "Searcher", "Page type", "Promise", "Proof", "Title 
                   "Open questions"]
 SERP_SECTIONS = ["Results read", "Format", "Structure", "Proof seen", "Gaps", "AI answers", "Keep", "Make ours"]
 OUTLINE_SECTIONS = ["Sections", "Images", "Links"]
+BRIEF_ASSETS = Path(__file__).resolve().parents[2] / "seo-brief" / "assets"
+OUTLINE_TEMPLATE = Path(__file__).resolve().parents[1] / "assets" / "outline-template.md"
 COMPONENT = re.compile(r"<([A-Z][A-Za-z0-9.]*)\b")
 HTML_ELEMENT = re.compile(r"<(form|iframe|video|audio|table|details|button|select)\b", re.I)
 MD_TABLE = re.compile(r"^\s*\|.*\|\s*\n\s*\|\s*:?-{3,}", re.M)
@@ -71,20 +73,20 @@ def elements(text):
 def cmd_ready(args):
     project = Project.locate()
     page = PageFolder(project, args.slug or latest_slug(project))
-    found = gaps(page.root / "brief.md", BRIEF_SECTIONS) + gaps(page.root / "serp.md", SERP_SECTIONS)
+    found = gaps(page.root / "brief.md", BRIEF_SECTIONS, BRIEF_ASSETS / "brief-template.md") + gaps(page.root / "serp.md", SERP_SECTIONS, BRIEF_ASSETS / "serp-template.md")
     if not page.stage_at_least("approved"):
-        found.append(f"{page.path}: the brief is not approved; the seo-brief skill gets the user's approval first")
+        found.append(f"{page.path}: the brief is not final; finish it with the seo-brief skill first")
     for problem in found:
         print(problem)
     if found:
         raise SystemExit(1)
-    print(f"{page.slug}: brief approved; write from {page.root / 'brief.md'}")
+    print(f"{page.slug}: brief final; write from {page.root / 'brief.md'}")
 
 
 def cmd_outline(args):
     project = Project.locate()
     page = PageFolder(project, args.slug or latest_slug(project))
-    found = gaps(page.root / "outline.md", OUTLINE_SECTIONS)
+    found = gaps(page.root / "outline.md", OUTLINE_SECTIONS, OUTLINE_TEMPLATE)
     for problem in found:
         print(problem)
     if found:
@@ -124,7 +126,7 @@ def cmd_mark(args):
     if missing:
         raise SystemExit(f"no such source file: {', '.join(missing)}")
     if not page.stage_at_least("approved"):
-        raise SystemExit(f"{page.slug}: the brief is not approved yet")
+        raise SystemExit(f"{page.slug}: the brief is not final yet")
     page.save(sources=args.source, preview_url=args.preview)
     if not page.stage_at_least("written"):
         page.advance("written", f"written in {', '.join(args.source)}")
@@ -135,7 +137,7 @@ def cmd_mark(args):
 def parser():
     p = argparse.ArgumentParser(prog="write.py", description=__doc__)
     sub = p.add_subparsers(dest="command", required=True)
-    for name, fn, text in (("ready", cmd_ready, "fail unless the page's brief is complete and approved"),
+    for name, fn, text in (("ready", cmd_ready, "fail unless the page's brief is complete and final"),
                            ("outline", cmd_outline, "fail while outline.md misses a section or holds a placeholder")):
         s = sub.add_parser(name, help=f"{text}; without a slug, the most recently updated page")
         s.add_argument("slug", nargs="?")

@@ -11,9 +11,9 @@ A green build only proves the URL exists. A writer reviewing its own page defend
 
 ## Steps
 
-1. Run `REVIEW prompt <slug>` for a page in `.seo/pages/`, or `REVIEW prompt --url <url>` for any other page, adding `--parent <model page, git:<rev>:<path>, or URL>` when the page copied or replaced one and its page folder does not name it. It sets up the report file and prints the reviewer's prompt with every field filled.
-2. Give that prompt, unchanged, to a fresh subagent with no part of this conversation, and wait for its verdict. Use a model family other than the writer's when one is available, because a different model misses different things.
-3. Mandatory: run `../seo-review/scripts/review.py record`, adding the slug or `--file <report>` when the page is not the most recent one. It fails while the report is incomplete; send the gaps back to the reviewer, never fill them yourself. For a page folder it records the verdict, and after a third failing review it stops the repair loop: show the user the defects and ask how to proceed.
+1. Run `REVIEW prompt <slug>` for a page in `.seo/pages/`, or `REVIEW prompt --url <url>` for any other page, adding `--parent <git:<rev>:<path> or URL>` when the page copied or replaced one and its page folder does not name it. A page that only borrowed a model page's layout has no parent. It sets up the report file and prints the reviewer's prompt with every field filled.
+2. Give that prompt, unchanged, to a fresh subagent with no part of this conversation, and wait for its verdict. Keep the preview server running as a tracked background job and close your own browser session first, because guard refuses to spawn an agent while your earlier processes linger. Use a model family other than the writer's when one is available, because a different model misses different things.
+3. Mandatory: run `../seo-review/scripts/review.py record`, adding the slug or `--file <report>` when the page is not the most recent one. It fails while the report is incomplete; send the gaps back to the reviewer, never fill them yourself. For a page folder it records the verdict, and a third failing review ends the repair loop: the page stays unpublished, and its defects go in the final output instead of a question to the user, so an unattended run still finishes.
 4. Present the verdict and the defects as the reviewer wrote them; a defect you disagree with goes to the user with your reason, not out of the report.
 
 ## Output

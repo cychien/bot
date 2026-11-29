@@ -511,7 +511,14 @@ def runs_todo(command):
 
 
 def polls_for_subagent(command):
-    return all(p.search(command) for p in (POLL_LOOP, POLL_SLEEP, POLL_TARGET))
+    """A loop that sleeps and reads a task's output or a turn's end inside the loop itself; reading a task's output after
+    the loop has ended, as a wait for a server's port might, polls nothing."""
+    loop = POLL_LOOP.search(command)
+    if not loop:
+        return False
+    end = command.rfind("done")
+    region = command[loop.start():end] if end > loop.start() else command[loop.start():]
+    return bool(POLL_SLEEP.search(region) and POLL_TARGET.search(region))
 
 
 def polls_verify_run(command):

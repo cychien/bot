@@ -31,16 +31,15 @@ class Brief(SeoTestCase):
         self.assertIn("decision: no page ranks for or targets it; create a new page", out)
         self.assertIn("seo_data.py serp --keyword 咖啡豆", out)
 
-    def test_approval_needs_a_complete_brief_and_goes_through_the_gate(self):
+    def test_a_complete_brief_becomes_final_without_waiting_for_the_user(self):
         self.brief("new", "beans-guide", "--keyword", "咖啡豆")
         self.assertIn("brief.md: line", self.brief("check", code=1))
         self.assertIn("the brief is not complete", self.brief("approve", "beans-guide", code=1))
         self.fill(self.page / "brief.md")
         self.fill(self.page / "serp.md")
         self.brief("check")
-        self.brief("approve", "beans-guide")
-        (usd, service, detail), options = self.approvals[-1]
-        self.assertEqual((usd, service, options["ask"]), (0, "approve brief", True))
+        self.assertIn("final; the writer may start", self.brief("approve", "beans-guide"))
+        self.assertFalse(any(options.get("ask") for _, options in self.approvals))
         page = json.loads((self.page / "page.json").read_text())
         self.assertEqual((page["stage"], page["history"][-1]["stage"]), ("approved", "approved"))
         self.assertIn("past its brief", self.brief("new", "beans-guide", "--keyword", "咖啡豆", code=1))

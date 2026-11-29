@@ -123,7 +123,8 @@ def steps(path):
 
 
 def title(text):
-    text = text.replace("**", "")
+    """The step's first sentence, past a one-word label such as `Mandatory:`, which names no step."""
+    text = re.sub(r"^\s*\w+:\s+", "", text.replace("**", ""), count=1)
     m = re.match(r"(.+?[.:])(\s|$)", text)
     return (m.group(1) if m else text)[:160]
 

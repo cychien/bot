@@ -17,7 +17,7 @@ Paths like `../salvo/SKILL.md` point to skills installed beside this one, relati
    1. Read `<project>/.agents/orchestrator/models.json`, falling back to `~/.agents/orchestrator/models.json`.
    2. Pick the role: `planner` for planning and design tasks (plans, specs, architecture, choosing an approach), `executor` for everything else.
    3. If the user named models, use exactly those. For each, take the effort the user gave, else the effort that role lists for the model, else none.
-   4. Otherwise use every entry in that role, once per distinct model, keeping the first effort listed for it. If there is no config, stop and ask the user to run the **setup-model** skill (`../setup-model/SKILL.md`) or to name the models.
+   4. Otherwise use every entry in that role, once per distinct model, keeping the first effort listed for it. If there is no config, stop and ask the user to run the **setup-config** skill (`../setup-config/SKILL.md`) or to name the models.
 3. **Launch.** From the directory the task is about, run:
 
    ```

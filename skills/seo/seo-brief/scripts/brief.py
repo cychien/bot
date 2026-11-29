@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # guard: spend-gate
-"""A page's brief in .seo/pages/<slug>/: the data behind the decision, brief.md and serp.md, their completeness, and the
-user's approval, which guard's gate takes only from the user."""
+"""A page's brief in .seo/pages/<slug>/: the data behind the decision, brief.md and serp.md, their completeness, and
+the record that the brief is final. Only money waits for the user, so finalizing a brief never does."""
 from __future__ import annotations
 
 import argparse
@@ -92,7 +92,7 @@ def cmd_context(args):
 
 def problems(page):
     data = page.data
-    found = gaps(page.root / "brief.md", BRIEF_SECTIONS) + gaps(page.root / "serp.md", SERP_SECTIONS)
+    found = gaps(page.root / "brief.md", BRIEF_SECTIONS, ASSETS / "brief-template.md") + gaps(page.root / "serp.md", SERP_SECTIONS, ASSETS / "serp-template.md")
     if data.get("action") == "optimize" and not data.get("url"):
         found.append(f"{page.path}: an optimize brief names the page to optimize")
     return found
@@ -121,13 +121,10 @@ def cmd_approve(args):
     found = problems(page)
     if found:
         raise SystemExit("the brief is not complete:\n" + "\n".join(found))
-    data = page.data
-    spend.require(0, "approve brief", f"{data['action']} a page for \"{data['keyword']}\" as .seo/pages/{args.slug}/brief.md describes",
-                  ask=True)
     if not page.stage_at_least("approved"):
-        page.advance("approved", "the user approved the brief")
-    page.log("brief approved by the user")
-    print(f"brief {args.slug} approved; the writer may start")
+        page.advance("approved", "the brief is final")
+    page.log("brief final")
+    print(f"brief {args.slug} final; the writer may start")
 
 
 def parser():
@@ -142,7 +139,7 @@ def parser():
     for name, fn, text in (("context", cmd_context, "print the data behind the brief: keyword metrics, ranking pages, inventory, SERP"),
                            ("check", cmd_check, "fail while brief.md or serp.md misses a section or holds a placeholder; "
                                                 "without a slug, the most recently updated page"),
-                           ("approve", cmd_approve, "record the user's approval of the brief; guard asks the user first")):
+                           ("approve", cmd_approve, "record that the complete brief is final, so the writer may start")):
         s = sub.add_parser(name, help=text)
         s.add_argument("slug", nargs="?" if name == "check" else None)
         s.set_defaults(func=fn)
@@ -151,7 +148,7 @@ def parser():
 
 def main(argv=None):
     args = parser().parse_args(argv)
-    if spend.estimating() and args.command != "approve":
+    if spend.estimating():
         spend.require(0, "nothing", f"{args.command} is free")
     args.func(args)
     return 0

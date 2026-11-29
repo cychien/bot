@@ -45,7 +45,7 @@ def units(text):
 class Page(HTMLParser):
     def __init__(self):
         super().__init__(convert_charrefs=True)
-        self.title, self.lang, self.description, self.robots, self.canonical = None, None, None, "", None
+        self.title, self.lang, self.description, self.robots, self.canonical, self.og_image = None, None, None, "", None, None
         self.hreflang, self.h1, self.images, self.links, self.json_ld, self.text = {}, [], [], [], [], []
         self._stack, self._capture, self._buffer, self._link = [], None, [], None
 
@@ -59,6 +59,8 @@ class Page(HTMLParser):
             self.description = a.get("content", "")
         elif tag == "meta" and a.get("name", "").lower() in ("robots", "googlebot"):
             self.robots += " " + a.get("content", "").lower()
+        elif tag == "meta" and a.get("property", "").lower() == "og:image":
+            self.og_image = a.get("content", "")
         elif tag == "link" and "canonical" in rel:
             self.canonical = a.get("href")
         elif tag == "link" and "alternate" in rel and a.get("hreflang"):
@@ -135,8 +137,47 @@ class Report:
         return f"# Technical check: {url}\n\nChecked {when}.\n\n| result | check | evidence |\n|---|---|---|\n{rows}\n"
 
 
-def check_page(url, keyword, report):
+class Origins:
+    """The site's production origin and the origin being checked. On a preview (a local or staging build), a canonical,
+    hreflang, or link that names the production address is right, and the pages it names are fetched from the preview."""
+
+    def __init__(self, site, checked):
+        self.site, self.checked = _origin(site), _origin(checked)
+
+    @property
+    def preview(self):
+        return bool(self.site) and _host(self.checked) != _host(self.site)
+
+    def production(self, url):
+        return self.site + _rest(url) if self.preview and _host(_origin(url)) == _host(self.checked) else url
+
+    def local(self, url):
+        return self.checked + _rest(url) if self.preview and _host(_origin(url)) == _host(self.site) else url
+
+    def key(self, url):
+        return clean_url(self.production(url)).replace("://www.", "://", 1)
+
+    def same(self, a, b):
+        return self.key(a) == self.key(b)
+
+
+def _origin(url):
+    parts = urlsplit(url or "")
+    return f"{parts.scheme}://{parts.netloc}" if parts.scheme and parts.netloc else ""
+
+
+def _host(origin):
+    return urlsplit(origin).netloc.lower().removeprefix("www.")
+
+
+def _rest(url):
+    parts = urlsplit(url)
+    return (parts.path or "/") + (f"?{parts.query}" if parts.query else "")
+
+
+def check_page(url, keyword, report, origins=None):
     status, final, headers, body = fetch(url)
+    origins = origins or Origins("", final)
     report.add("PASS" if status == 200 else "FAIL", "HTTP status", f"{status} for {url}" + (f", redirected to {final}" if final != url else ""))
     page = parse(body)
     robots = page.robots + " " + str(headers.get("X-Robots-Tag", "")).lower()
@@ -161,15 +202,18 @@ def check_page(url, keyword, report):
     if not canonical:
         report.add("FAIL", "canonical", "no <link rel=canonical>")
     else:
-        report.add("PASS" if clean_url(canonical) == clean_url(final) else "FAIL", "canonical points to itself", f"{canonical} for {final}")
+        preview = origins.preview and clean_url(canonical) != clean_url(final)
+        report.add("PASS" if origins.same(canonical, final) else "FAIL", "canonical points to itself",
+                   f"{canonical} for {final}" + (" (a preview: it names the production address)" if preview and origins.same(canonical, final) else ""))
     report.add("PASS" if page.lang else "WARN", "html lang", page.lang or "no lang attribute")
+    check_share_image(page, final, origins, report)
     for lang, href in sorted(page.hreflang.items()):
         alternate = urljoin(final, href)
-        if clean_url(alternate) == clean_url(final):
+        if origins.same(alternate, final):
             continue
-        _, alt_final, _, alt_body = fetch(alternate)
-        back = {clean_url(urljoin(alt_final, h)) for h in parse(alt_body).hreflang.values()}
-        report.add("PASS" if clean_url(final) in back else "FAIL", f"hreflang {lang} links back", alternate)
+        _, alt_final, _, alt_body = fetch(origins.local(alternate))
+        back = {origins.key(urljoin(alt_final, h)) for h in parse(alt_body).hreflang.values()}
+        report.add("PASS" if origins.key(final) in back else "FAIL", f"hreflang {lang} links back", alternate)
     types = []
     for block in page.json_ld:
         try:
@@ -191,6 +235,22 @@ def check_page(url, keyword, report):
     return final
 
 
+def check_share_image(page, final, origins, report):
+    """A page's own og:image: a link to it pasted anywhere then shows the page, not the site's default card."""
+    if not page.og_image:
+        report.add("WARN", "share image", "no og:image, so a pasted link shows no picture")
+        return
+    image = urljoin(final, page.og_image)
+    home = urljoin(final, "/")
+    if origins.same(home, final):
+        report.add("PASS", "share image", image)
+        return
+    _, home_final, _, home_body = fetch(origins.local(home))
+    default = parse(home_body).og_image
+    same = bool(default) and origins.same(urljoin(home_final, default), image)
+    report.add("WARN" if same else "PASS", "share image", f"{image}" + (" is the home page's default; give the page its own" if same else ""))
+
+
 def check_sitemap(project, final, report):
     pages, failed = sitemap_urls(project.config["site"])
     if failed and not pages:
@@ -199,19 +259,26 @@ def check_sitemap(project, final, report):
     report.add("PASS" if clean_url(final) in pages else "FAIL", "in the sitemap", f"{len(pages)} sitemap URLs")
 
 
-def check_inbound(project, final, report):
+def check_inbound(project, final, report, origins):
+    """Count the site's pages that link here: the inventory's pages, and the pages the checked origin's own sitemap lists, so
+    a page added in the same change (a new hub) counts before it is live. On a preview every page is fetched from it."""
     path = project.root / "inventory.csv"
     if not path.is_file():
         report.add("FAIL", "internal links pointing here", "no .seo/inventory.csv; run the seo-site skill's inventory first")
         return
-    urls = [r["url"] for r in csv.DictReader(io.StringIO(path.read_text())) if clean_url(r["url"]) != clean_url(final)][:INBOUND_PAGE_LIMIT]
+    known = {origins.key(r["url"]): r["url"] for r in csv.DictReader(io.StringIO(path.read_text()))}
+    built, _ = sitemap_urls(origins.checked if origins.preview else project.config["site"])
+    for url in built:
+        known.setdefault(origins.key(url), origins.production(url))
+    urls = [u for key, u in known.items() if key != origins.key(final)][:INBOUND_PAGE_LIMIT]
     linking = []
     for url in urls:
-        status, page_final, _, body = fetch(url)
-        if status == 200 and any(clean_url(t) == clean_url(final) for link in parse(body).links if (t := internal(link["href"], page_final))):
+        status, page_final, _, body = fetch(origins.local(url))
+        if status == 200 and any(origins.same(t, final) for link in parse(body).links
+                                 if (t := internal(origins.local(urljoin(page_final, link["href"])), page_final))):
             linking.append(url)
     report.add("PASS" if len(linking) >= MIN_INBOUND else "FAIL", "internal links pointing here",
-               f"{len(linking)} of {len(urls)} inventory pages link here, minimum {MIN_INBOUND}" + (f": {', '.join(linking[:8])}" if linking else ""))
+               f"{len(linking)} of {len(urls)} site pages link here, minimum {MIN_INBOUND}" + (f": {', '.join(linking[:8])}" if linking else ""))
 
 
 def check_index(project, final, report):
@@ -234,22 +301,34 @@ def check_index(project, final, report):
 def cmd_check(args):
     project = Project.locate()
     report = Report()
-    final = check_page(args.url, args.keyword, report)
+    origins = Origins(project.config.get("site", ""), args.url)
+    final = check_page(args.url, args.keyword, report, origins)
     if not args.skip_sitemap:
         check_sitemap(project, final, report)
     if args.inbound:
-        check_inbound(project, final, report)
+        check_inbound(project, final, report, origins)
     check_index(project, final, report)
     when = dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")
     folder = project.root / "pages" / args.slug if args.slug else project.root / "tech"
     folder.mkdir(parents=True, exist_ok=True)
     name = "tech.md" if args.slug else re.sub(r"[^a-z0-9]+", "-", f"{urlsplit(final).netloc}{urlsplit(final).path}".lower()).strip("-") + ".md"
-    (folder / name).write_text(report.markdown(final, when))
+    target = folder / name
+    kept = _added_sections(target)
+    target.write_text(report.markdown(final, when) + kept)
     for status, check, evidence in report.lines:
         print(f"{status:<5} {check}: {evidence}")
     print(f"saved {folder / name}")
     if report.failed:
         raise SystemExit(1)
+
+
+def _added_sections(path):
+    """The sections a person or skill added below the generated table, such as `## Mobile audit`, kept on a rerun."""
+    if not path.is_file():
+        return ""
+    text = path.read_text()
+    start = text.find("\n## ")
+    return "\n" + text[start + 1:] if start >= 0 else ""
 
 
 def parser():

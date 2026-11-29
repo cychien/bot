@@ -68,5 +68,39 @@ class TechCheck(SeoTestCase):
         self.assertIn("PASS  internal links pointing here: 5 of 6", self.tech("check", "https://coffee.example/gear", "--inbound"))
 
 
+    def test_a_preview_that_names_the_production_address_passes_and_counts_its_own_new_pages(self):
+        preview = "http://localhost:4331"
+        self.pages = {f"{preview}/gear": GOOD, f"{preview}/en/gear": ENGLISH}
+        hub = '<html><body><a href="/gear">gear</a></body></html>'
+        urls = [f"https://coffee.example/p{i}" for i in range(4)]
+        (self.seo / "inventory.csv").write_text("url\n" + "\n".join(urls) + "\n")
+        for url in urls:
+            self.pages[url.replace("https://coffee.example", preview)] = LINKING
+        self.pages[f"{preview}/hub"] = hub
+        built = b"""<?xml version="1.0"?><urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"><url><loc>http://localhost:4331/hub</loc></url></urlset>"""
+        sitemaps = {f"{preview}/robots.txt": b"", f"{preview}/sitemap.xml": built, f"{preview}/sitemap-index.xml": b""}
+        with mock.patch("seo_site.fetch", side_effect=lambda url, timeout=30: sitemaps.get(url, b"")):
+            out = self.tech("check", f"{preview}/gear", "--skip-sitemap", "--inbound", "--slug", "gear")
+        self.assertIn("PASS  canonical points to itself: https://coffee.example/gear for http://localhost:4331/gear (a preview", out)
+        self.assertIn("PASS  hreflang en links back", out)
+        self.assertIn("PASS  internal links pointing here: 5 of 5", out)
+
+    def test_a_page_with_the_home_pages_share_image_is_warned(self):
+        home = '<html><head><meta property="og:image" content="https://coffee.example/og.png"></head><body></body></html>'
+        self.pages["https://coffee.example/"] = home
+        self.pages["https://coffee.example/gear"] = GOOD.replace("</head>", '<meta property="og:image" content="/og.png"></head>')
+        self.assertIn("WARN  share image: https://coffee.example/og.png is the home page's default", self.tech("check", "https://coffee.example/gear"))
+        self.pages["https://coffee.example/gear"] = GOOD.replace("</head>", '<meta property="og:image" content="/og/gear.jpg"></head>')
+        self.assertIn("PASS  share image: https://coffee.example/og/gear.jpg", self.tech("check", "https://coffee.example/gear"))
+
+    def test_sections_added_below_the_report_survive_a_rerun(self):
+        self.tech("check", "https://coffee.example/gear", "--slug", "gear")
+        report = self.seo / "pages" / "gear" / "tech.md"
+        report.write_text(report.read_text() + "\n## Mobile audit\n\n- CLS 0.00\n")
+        self.tech("check", "https://coffee.example/gear", "--slug", "gear")
+        self.assertIn("## Mobile audit\n\n- CLS 0.00", report.read_text())
+        self.assertEqual(report.read_text().count("## Mobile audit"), 1)
+
+
 if __name__ == "__main__":
     unittest.main()

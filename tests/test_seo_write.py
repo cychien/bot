@@ -33,11 +33,11 @@ class Write(SeoTestCase):
         super().setUp()
         self.init()
 
-    def test_writing_waits_for_an_approved_brief(self):
+    def test_writing_waits_for_a_final_brief(self):
         self.brief("new", "beans-guide", "--keyword", "咖啡豆")
-        self.assertIn("the brief is not approved", self.write("ready", code=1))
+        self.assertIn("the brief is not final", self.write("ready", code=1))
         self.approved_page()
-        self.assertIn("brief approved", self.write("ready"))
+        self.assertIn("brief final", self.write("ready"))
 
     def test_the_outline_must_be_filled(self):
         page = self.approved_page()

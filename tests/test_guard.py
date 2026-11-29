@@ -495,6 +495,8 @@ class Guard(unittest.TestCase):
         self.env["GUARD_HEADLESS"] = "0"
         self.assertIsNone(self.hook("PreToolUse", server))
         self.assertIsNone(self.hook("PreToolUse", {"tool_name": "Bash", "tool_input": {"command": "sleep 5"}}))
+        server_then_log = "for i in $(seq 1 40); do curl -sf localhost:5176/ && break; sleep 2; done; tail -8 /tmp/x/tasks/b76affl5i.output"
+        self.assertIsNone(self.hook("PreToolUse", {"tool_name": "Bash", "tool_input": {"command": server_then_log}}))
 
     def test_reading_a_skill_that_no_item_cites_still_asks_for_a_todo_decision(self):
         self.write_skill("flow", "---\nname: flow\ndescription: x\n---\n\n1. Wrap up.\n")

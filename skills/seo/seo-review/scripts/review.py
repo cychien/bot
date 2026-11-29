@@ -42,6 +42,12 @@ def _review_file(project, slug, url):
     return project.root / "reviews" / f"{name}.md"
 
 
+def parent_comparison(parent):
+    if not parent:
+        return 'It replaces and copies no page, so there is no parent: write "no parent" in that section.'
+    return f"Compare it with {parent}, block by block, for anything the new page lost."
+
+
 def cmd_prompt(args):
     project = Project.locate()
     page = PageFolder(project, args.slug) if args.slug else None
@@ -60,7 +66,7 @@ def cmd_prompt(args):
             f"{page.root / 'brief.md'} and {page.root / 'serp.md'}" if page else "none: judge against the live results page",
         "<site.md path>": str(project.root / "site.md"),
         "<page url>": url,
-        "<parent page or previous version, or \"no parent\">": args.parent or (data.get("diff_gate") or {}).get("old") or "no parent",
+        "<parent comparison>": parent_comparison(args.parent or (data.get("diff_gate") or {}).get("old")),
         "<language>": args.language or project.config.get("language_code", "en"),
         "<review file>": str(review),
         "<template path>": str(review),
@@ -75,7 +81,7 @@ def cmd_record(args):
     project = Project.locate()
     slug = None if args.file else (args.slug or latest_slug(project))
     path = Path(args.file) if args.file else PageFolder(project, slug).root / "review.md"
-    found = gaps(path, SECTIONS)
+    found = gaps(path, SECTIONS, TEMPLATE)
     text = path.read_text() if path.is_file() else ""
     verdict = VERDICT.search(text)
     if path.is_file() and not verdict:
@@ -102,8 +108,12 @@ def cmd_record(args):
         return
     failed = len([r for r in reviews if r["verdict"] == "fail"])
     if failed >= MAX_FAILED_REVIEWS:
-        raise SystemExit(f"{slug}: {failed} reviews failed, two repair rounds spent; stop, show the user the defects in {path}, "
-                         "and ask how to proceed")
+        page.save(repairs_exhausted=True)
+        page.log(f"repair loop over after {failed} failed reviews; the page stays unpublished")
+        print(f"{slug}: {failed} reviews failed and the {MAX_FAILED_REVIEWS - 1} repair rounds are spent, so repairing stops here. "
+              f"Do not publish and do not wait for the user: finish the run, and list each defect from {path} in the final "
+              "output with the smallest fix it names, so the user can decide.")
+        return
     print(f"{slug}: review failed ({failed} of {MAX_FAILED_REVIEWS - 1} repair rounds used); fix the defects locally and review again")
 
 
@@ -112,6 +122,9 @@ def cmd_passed(args):
     page = PageFolder(project, args.slug or latest_slug(project))
     data = page.data
     reviews = data.get("reviews") or []
+    if data.get("repairs_exhausted") and (not reviews or reviews[-1]["verdict"] != "pass"):
+        raise SystemExit(f"{page.slug}: the repair rounds are spent and the latest review did not pass; the page stays unpublished, "
+                         "and its defects go in the final output")
     if not reviews or reviews[-1]["verdict"] != "pass":
         raise SystemExit(f"{page.slug}: the latest review did not pass; fix the defects and review again")
     # Review times are whole seconds, so a file saved within the review's second is not newer than it.
@@ -122,13 +135,26 @@ def cmd_passed(args):
     print(f"{page.slug}: the latest review passed and the page has not changed since")
 
 
+def cmd_settled(args):
+    """Exit 0 once the review loop has an outcome: a pass the source still matches, or spent repair rounds."""
+    project = Project.locate()
+    page = PageFolder(project, args.slug or latest_slug(project))
+    data = page.data
+    reviews = data.get("reviews") or []
+    if data.get("repairs_exhausted") and (not reviews or reviews[-1]["verdict"] != "pass"):
+        print(f"{page.slug}: settled without a pass: the repair rounds are spent, so the page stays unpublished and its defects "
+              "go in the final output")
+        return
+    cmd_passed(args)
+
+
 def parser():
     p = argparse.ArgumentParser(prog="review.py", description=__doc__)
     sub = p.add_subparsers(dest="command", required=True)
     s = sub.add_parser("prompt", help="print the filled prompt for a fresh reviewer and set up its report file")
     s.add_argument("slug", nargs="?")
     s.add_argument("--url", help="the live or preview URL; defaults to the page's preview, then its URL")
-    s.add_argument("--parent", help="the model page or previous version to compare with")
+    s.add_argument("--parent", help="the page this one copied or replaced, or its previous version, to compare with")
     s.add_argument("--language")
     s.set_defaults(func=cmd_prompt)
     s = sub.add_parser("record", help="check the review report and record its verdict; without a slug, the most recent page")
@@ -138,6 +164,9 @@ def parser():
     s = sub.add_parser("passed", help="fail unless the latest review passed and the page has not changed since")
     s.add_argument("slug", nargs="?")
     s.set_defaults(func=cmd_passed)
+    s = sub.add_parser("settled", help="pass once the review loop has an outcome: a pass the page still matches, or spent repair rounds")
+    s.add_argument("slug", nargs="?")
+    s.set_defaults(func=cmd_settled)
     return p
 
 

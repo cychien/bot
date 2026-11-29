@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 # guard: spend-gate
 """Publish a page that passed its checks: only after a passing review of the current source and a technical check with no
-failure, only with the user's approval through guard's gate, and recorded so the monitor runs its day-14 and day-28 checks."""
+failure, and recorded with its date and URL, which the seo-monitor skill reads when the user runs it. Only money waits for
+the user, so publishing does not."""
 from __future__ import annotations
 
 import argparse
@@ -46,9 +47,8 @@ def cmd_publish(args):
         raise SystemExit(f"{args.slug} cannot be published yet:\n- " + "\n- ".join(found))
     data = page.data
     lost = (data.get("diff_gate") or {}).get("lost") or []
-    detail = (f"publish {data.get('url') or args.slug} by running `{args.command}`; review passed {data['reviews'][-1]['at'][:10]}, "
-              f"technical check clean" + (f"; the diff gate lists {len(lost)} lost elements: {'; '.join(lost)}" if lost else ""))
-    spend.require(0, "publish", detail, ask=True)
+    if lost:
+        print(f"publishing although the diff gate lists {len(lost)} lost elements: {'; '.join(lost)}")
     result = subprocess.run(args.command, shell=True)
     if result.returncode:
         page.log(f"publish command failed with exit {result.returncode}: {args.command}")
@@ -56,13 +56,13 @@ def cmd_publish(args):
     page.save(published=dt.date.today().isoformat(), url=args.url or data.get("url"), publish_command=args.command)
     page.advance("published", f"published with `{args.command}`")
     page.log(f"published with `{args.command}`")
-    print(f"{args.slug}: published; the seo-monitor skill records its day-14 and day-28 checks")
+    print(f"{args.slug}: published")
 
 
 def parser():
     p = argparse.ArgumentParser(prog="publish.py", description=__doc__)
     sub = p.add_subparsers(dest="command_name", required=True)
-    s = sub.add_parser("publish", help="run the project's publish command once the page passed its checks and the user approved")
+    s = sub.add_parser("publish", help="run the project's publish command once the page passed its checks")
     s.add_argument("slug")
     s.add_argument("--command", required=True, help="what makes the page live, from .seo/site.md")
     s.add_argument("--url", help="the live URL, when page.json does not already name it")
@@ -75,7 +75,7 @@ def parser():
 
 def main(argv=None):
     args = parser().parse_args(argv)
-    if spend.estimating() and args.command_name != "publish":
+    if spend.estimating():
         spend.require(0, "nothing", f"{args.command_name} is free")
     args.func(args)
     return 0

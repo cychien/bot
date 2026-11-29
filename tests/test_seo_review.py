@@ -41,24 +41,39 @@ class Review(SeoTestCase):
         self.fill(page / "review.md")
         self.assertIn("all seven criteria scored 1 to 10", self.review("record", code=1))
 
+    def test_a_report_may_quote_html_but_not_keep_a_template_placeholder(self):
+        page = self.written_page()
+        self.reviewed(page, "pass")
+        report = page / "review.md"
+        report.write_text(report.read_text() + "\nThe table element <table> and <Shot of=\"x\"> render; `<output data-url>` is empty.\n")
+        self.review("record")
+        report.write_text(report.read_text().replace("Verdict: pass", "Verdict: <pass or fail>", 1))
+        self.assertIn("still holds the placeholder <pass or fail>", self.review("record", code=1))
+
     def test_a_pass_advances_the_page_and_a_later_edit_needs_a_new_review(self):
         page = self.written_page()
         self.reviewed(page, "pass")
         self.review("record")
         self.assertEqual(json.loads((page / "page.json").read_text())["stage"], "reviewed")
         self.review("passed")
+        self.review("settled")
         later = time.time() + 5
         os.utime(self.site / "page.mdx", (later, later))
         self.assertIn("changed after the last review", self.review("passed", code=1))
+        self.assertIn("changed after the last review", self.review("settled", code=1))
 
-    def test_the_third_failing_review_stops_the_repair_loop(self):
+    def test_the_third_failing_review_ends_the_repair_loop_without_waiting_for_the_user(self):
         page = self.written_page()
         for round_ in (1, 2):
             self.reviewed(page, "fail")
             self.assertIn(f"{round_} of 2 repair rounds used", self.review("record"))
         self.reviewed(page, "fail")
-        self.assertIn("two repair rounds spent; stop", self.review("record", code=1))
-        self.assertIn("did not pass", self.review("passed", code=1))
+        out = self.review("record")
+        self.assertIn("repairing stops here", out)
+        self.assertIn("do not wait for the user", out)
+        self.assertTrue(json.loads((page / "page.json").read_text())["repairs_exhausted"])
+        self.assertIn("stays unpublished", self.review("passed", code=1))
+        self.assertIn("settled without a pass", self.review("settled"))
 
 
 if __name__ == "__main__":
