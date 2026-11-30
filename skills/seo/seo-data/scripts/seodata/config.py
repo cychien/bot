@@ -76,6 +76,11 @@ def save(cfg, path=None):
     tmp.replace(path)
 
 
+def is_set(cfg, var):
+    section, key = ENV_FIELDS[var]
+    return bool(cfg.get(section, {}).get(key))
+
+
 def dataforseo_credentials(cfg):
     dfs = cfg.get("dataforseo", {})
     return (dfs["login"], dfs["password"]) if dfs.get("login") and dfs.get("password") else None

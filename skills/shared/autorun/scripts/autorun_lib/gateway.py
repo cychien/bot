@@ -139,7 +139,8 @@ def call(method, path, body=None, run=AUTO, timeout=120, attempts=3):
         if 200 <= status < 300:
             return answer
         problems = "; ".join(answer.get("problems") or [])
-        message = answer.get("message") or answer.get("status_message") or answer.get("error") or f"HTTP {status}"
+        error = answer.get("error")
+        message = answer.get("message") or answer.get("status_message") or (error.get("message") if isinstance(error, dict) else error) or f"HTTP {status}"
         raise GatewayError(message + (f" ({problems})" if problems else ""), status, answer)
 
 

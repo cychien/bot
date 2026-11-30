@@ -2,7 +2,7 @@
 
 A Cloudflare Worker that holds the credentials of paid services, so no agent on any machine, laptop or cloud sandbox, ever holds them. A skill asks the gateway to run one call from a fixed menu; the gateway checks the call's fields, prices it itself, and runs it only when the owner allowed it with a passkey. Every call lands in an audit table and in Workers Logs.
 
-The first service is DataForSEO, used by the `seo-data` skill.
+It serves the `seo-data` skill: DataForSEO, which is paid, and Google Search Console and Google Ads, which are free. For Google it holds the OAuth client and a refresh token whose Ads scope could also change the Ads account, so it offers only read-only calls: Search Console's sites, performance query, and URL inspection, and Google Ads' accessible accounts, query, keyword ideas, and historical metrics.
 
 ## Who allows what
 
@@ -15,7 +15,7 @@ The gateway cannot tell an interactive session from an autonomous one by what an
 
 ## How a call runs
 
-1. The skill sends one task to `POST /v1/dataforseo/<operation>` with the machine token (`Authorization: Bearer sg_...`) and, inside a run the owner allowed, the run token (`X-Skills-Run: sr_...`).
+1. The skill sends one task to `POST /v1/<dataforseo or google>/<operation>` with the machine token (`Authorization: Bearer sg_...`) and, inside a run the owner allowed, the run token (`X-Skills-Run: sr_...`).
 2. The gateway rejects any field, size, or operation outside the menu (`GET /v1/operations` lists it), then prices the call from its own table.
 3. If the owner approved this exact request, or the run's grant has room for its price, the gateway reserves the price in the ledger (a Durable Object, so parallel calls cannot overspend), calls DataForSEO with the credentials only it holds, and charges what DataForSEO reports.
 4. Otherwise it answers `402` with the approval link.
@@ -30,13 +30,15 @@ npm test
 npx wrangler deploy
 ```
 
-Every route refuses until it is configured: client calls need a token, the owner's pages need Access, approvals need a passkey, and DataForSEO calls need its credentials.
+Every route refuses until it is configured: client calls need a token, the owner's pages need Access, approvals need a passkey, and DataForSEO and Google calls need their credentials.
 
 **Secrets.** Set each with `npx wrangler secret put <NAME>`:
 
 | Name | Value |
 |---|---|
 | `DATAFORSEO_LOGIN`, `DATAFORSEO_PASSWORD` | DataForSEO's API login and password (dashboard, API Access) |
+| `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `GOOGLE_REFRESH_TOKEN` | The Google OAuth desktop client and the refresh token `seo_data.py connect google` obtains (seo-data's `references/setup.md`) |
+| `GOOGLE_ADS_VERSION` | Optional: the Google Ads API version, such as `v26`, when Google sunsets the gateway's default |
 | `NTFY_TOPIC` | A long random topic name; subscribe to it in the ntfy app to get approval pushes |
 | `TIMEZONE` | The IANA zone the admin page counts days in, such as `Asia/Taipei` (default UTC) |
 | `ACCESS_TEAM_DOMAIN` | Your Zero Trust team domain, such as `myteam.cloudflareaccess.com` |

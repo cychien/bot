@@ -6,14 +6,26 @@ interface Field {
   required?: boolean;
 }
 
+export type Provider = "dataforseo" | "google";
+export type GoogleApi = "search-console" | "url-inspection" | "google-ads";
+
+export interface Target {
+  api: GoogleApi;
+  path: string;
+  body?: unknown;
+  headers?: Record<string, string>;
+}
+
 export interface Operation {
   name: string;
+  provider: Provider;
   method: "GET" | "POST";
   path: string;
   summary: string;
   pricing: string;
   fields: Record<string, Field>;
   price(task: Task): number;
+  target?(task: Task): Target;
 }
 
 const LABS_TASK_USD = 0.012;
@@ -62,7 +74,7 @@ const labsPrice = (task: Task) => LABS_TASK_USD + LABS_ITEM_USD * (task.limit as
 const perKeyword = (task: Task) => LABS_TASK_USD + LABS_ITEM_USD * (task.keywords as unknown[]).length;
 const labsPricing = `${LABS_TASK_USD} USD per task plus ${LABS_ITEM_USD} USD per item of limit`;
 
-const all: Operation[] = [
+const dataforseo: Omit<Operation, "provider">[] = [
   {
     name: "keyword-ideas",
     method: "POST",
@@ -170,6 +182,115 @@ const all: Operation[] = [
   },
 ];
 
+const customerId: Check = (v) => (typeof v === "string" && /^\d{3}-?\d{3}-?\d{4}$/.test(v) ? null : "a Google Ads customer id of 10 digits");
+const objectOf =
+  (...keys: string[]): Check =>
+  (v) =>
+    v && typeof v === "object" && !Array.isArray(v) && Object.keys(v).every((k) => keys.includes(k)) && JSON.stringify(v).length <= 20_000
+      ? null
+      : `an object of up to 20000 characters with only these fields: ${keys.join(", ")}`;
+const digits = (v: unknown) => String(v).replace(/-/g, "");
+const customer = { customer_id: { check: customerId, required: true }, login_customer_id: { check: customerId } };
+const asCustomer = (task: Task, suffix: string, body: unknown): Target => ({
+  api: "google-ads",
+  path: `/customers/${digits(task.customer_id)}${suffix}`,
+  body,
+  headers: task.login_customer_id ? { "login-customer-id": digits(task.login_customer_id) } : {},
+});
+const free = { pricing: "free", price: () => 0 };
+
+const google: Omit<Operation, "provider">[] = [
+  {
+    name: "gsc-sites",
+    method: "GET",
+    path: "webmasters/v3/sites",
+    summary: "The Search Console properties the connected Google user can read",
+    fields: {},
+    ...free,
+    target: () => ({ api: "search-console", path: "/sites" }),
+  },
+  {
+    name: "gsc-query",
+    method: "POST",
+    path: "webmasters/v3/sites/{site_url}/searchAnalytics/query",
+    summary: "Search Console performance rows for one property: queries, pages, clicks, impressions, positions",
+    fields: {
+      site_url: { check: text(300), required: true },
+      body: {
+        check: objectOf("startDate", "endDate", "dimensions", "type", "searchType", "dataState", "rowLimit", "startRow", "dimensionFilterGroups", "aggregationType"),
+        required: true,
+      },
+    },
+    ...free,
+    target: (task) => ({ api: "search-console", path: `/sites/${encodeURIComponent(String(task.site_url))}/searchAnalytics/query`, body: task.body }),
+  },
+  {
+    name: "gsc-inspect",
+    method: "POST",
+    path: "searchconsole/v1/urlInspection/index:inspect",
+    summary: "Search Console's index status of one URL",
+    fields: { inspectionUrl: { check: text(2000), required: true }, siteUrl: { check: text(300), required: true }, languageCode: { check: language } },
+    ...free,
+    target: (task) => ({ api: "url-inspection", path: "", body: task }),
+  },
+  {
+    name: "ads-customers",
+    method: "GET",
+    path: "googleads/customers:listAccessibleCustomers",
+    summary: "The Google Ads accounts the connected Google user can open",
+    fields: {},
+    ...free,
+    target: () => ({ api: "google-ads", path: "/customers:listAccessibleCustomers" }),
+  },
+  {
+    name: "ads-search",
+    method: "POST",
+    path: "googleads/customers/{customer_id}/googleAds:search",
+    summary: "A read-only Google Ads Query Language query of one account",
+    fields: { ...customer, query: { check: text(4000), required: true } },
+    ...free,
+    target: (task) => asCustomer(task, "/googleAds:search", { query: task.query }),
+  },
+  {
+    name: "ads-keyword-ideas",
+    method: "POST",
+    path: "googleads/customers/{customer_id}:generateKeywordIdeas",
+    summary: "Keyword Planner ideas with their volume of record",
+    fields: {
+      ...customer,
+      body: {
+        check: objectOf(
+          "language", "geoTargetConstants", "includeAdultKeywords", "keywordPlanNetwork", "keywordSeed", "urlSeed", "keywordAndUrlSeed",
+          "siteSeed", "pageSize", "pageToken", "historicalMetricsOptions", "keywordAnnotation", "aggregateMetrics",
+        ),
+        required: true,
+      },
+    },
+    ...free,
+    target: (task) => asCustomer(task, ":generateKeywordIdeas", task.body),
+  },
+  {
+    name: "ads-historical-metrics",
+    method: "POST",
+    path: "googleads/customers/{customer_id}:generateKeywordHistoricalMetrics",
+    summary: "Keyword Planner's historical volume of given keywords",
+    fields: {
+      ...customer,
+      body: {
+        check: objectOf("keywords", "language", "geoTargetConstants", "includeAdultKeywords", "keywordPlanNetwork", "historicalMetricsOptions", "aggregateMetrics"),
+        required: true,
+      },
+    },
+    ...free,
+    target: (task) => asCustomer(task, ":generateKeywordHistoricalMetrics", task.body),
+  },
+];
+
+const all: Operation[] = [
+  ...dataforseo.map((op): Operation => ({ ...op, provider: "dataforseo" })),
+  ...google.map((op): Operation => ({ ...op, provider: "google" })),
+];
+
 export const OPERATIONS: ReadonlyMap<string, Operation> = new Map(all.map((op) => [op.name, op]));
 
 export function validate(op: Operation, task: unknown): string[] {
@@ -191,8 +312,9 @@ export function validate(op: Operation, task: unknown): string[] {
 }
 
 export function menu() {
-  return all.map(({ name, method, summary, pricing, fields }) => ({
+  return all.map(({ name, provider, method, summary, pricing, fields }) => ({
     name,
+    provider,
     method,
     summary,
     pricing,

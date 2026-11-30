@@ -4,6 +4,10 @@ export interface Env {
   LEDGER: DurableObjectNamespace<Ledger>;
   DATAFORSEO_LOGIN?: string;
   DATAFORSEO_PASSWORD?: string;
+  GOOGLE_CLIENT_ID?: string;
+  GOOGLE_CLIENT_SECRET?: string;
+  GOOGLE_REFRESH_TOKEN?: string;
+  GOOGLE_ADS_VERSION?: string;
   NTFY_TOPIC?: string;
   ACCESS_TEAM_DOMAIN?: string;
   ACCESS_AUD?: string;

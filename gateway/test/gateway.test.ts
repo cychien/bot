@@ -10,6 +10,7 @@ const VOLUME = { location_code: 2158, language_code: "zh_TW", keywords: ["線上
 type Call = { url: string; init?: RequestInit; body?: string };
 let calls: Call[] = [];
 let upstream: (url: string, body?: string) => Response;
+let google: (url: string, init?: RequestInit) => Response;
 let keyPair: CryptoKeyPair;
 let jwk: JsonWebKey & { kid: string };
 const realFetch = globalThis.fetch;
@@ -22,8 +23,8 @@ function gateway(path: string, init: RequestInit = {}) {
   return exports.default.fetch(new Request(`${ORIGIN}${path}`, { redirect: "manual", ...init }));
 }
 
-function call(op: string, task: unknown, token: string, runToken?: string, method = "POST") {
-  return gateway(`/v1/dataforseo/${op}`, {
+function call(op: string, task: unknown, token: string, runToken?: string, method = "POST", provider = "dataforseo") {
+  return gateway(`/v1/${provider}/${op}`, {
     method,
     headers: { authorization: `Bearer ${token}`, "content-type": "application/json", ...(runToken ? { "x-skills-run": runToken } : {}) },
     body: method === "POST" ? JSON.stringify(task) : undefined,
@@ -112,6 +113,10 @@ let token: string;
 beforeEach(async () => {
   calls = [];
   upstream = () => ok(0.075);
+  google = (url) =>
+    url === "https://oauth2.googleapis.com/token"
+      ? new Response(JSON.stringify({ access_token: "at-1", expires_in: 3600 }))
+      : new Response(JSON.stringify({ rows: [{ keys: ["線上課程"], clicks: 3 }] }));
   vi.spyOn(globalThis, "fetch").mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = input instanceof Request ? input.url : String(input);
     const body = typeof init?.body === "string" ? init.body : undefined;
@@ -119,6 +124,8 @@ beforeEach(async () => {
     if (url === `https://${TEAM}/cdn-cgi/access/certs`) return new Response(JSON.stringify({ keys: [jwk] }));
     if (url.startsWith("https://ntfy.sh/")) return new Response("{}");
     if (url.startsWith("https://api.dataforseo.com/v3/")) return upstream(url, body);
+    if (/^https:\/\/([a-z0-9]+\.)?googleapis\.com\//.test(url)) return google(url, init);
+    if (/google/.test(url)) throw new Error(`unmocked Google request ${url}`);
     return realFetch(input, init);
   });
   owner = await SoftAuthenticator.create();
@@ -243,6 +250,60 @@ describe("per-call approval", () => {
     await approve(ticket, owner);
     expect((await call("search-volume", VOLUME, token)).status).toBe(200);
     expect((await book().status()).spent_usd).toBe(0);
+  });
+});
+
+describe("Google", () => {
+  const google_ = (op: string, task: unknown, method = "POST") => call(op, task, token, undefined, method, "google");
+  const query = { startDate: "2026-11-01", endDate: "2026-11-28", dimensions: ["query"], rowLimit: 25000, startRow: 0 };
+
+  it("runs read-only Search Console and Google Ads calls with credentials only the gateway holds", async () => {
+    const answer = await google_("gsc-query", { site_url: "sc-domain:coursekit.com", body: query });
+    expect(answer.status).toBe(200);
+    const text = await answer.text();
+    expect(JSON.parse(text).rows[0].clicks).toBe(3);
+    for (const secret of ["client-secret", "refresh-1", "at-1"]) expect(text).not.toContain(secret);
+    const refresh = calls.find((c) => c.url === "https://oauth2.googleapis.com/token")!;
+    expect(new URLSearchParams(refresh.body).get("refresh_token")).toBe("refresh-1");
+    const sent = calls.find((c) => c.url.includes("searchAnalytics"))!;
+    expect(sent.url).toBe("https://www.googleapis.com/webmasters/v3/sites/sc-domain%3Acoursekit.com/searchAnalytics/query");
+    expect(new Headers(sent.init?.headers).get("authorization")).toBe("Bearer at-1");
+    expect(JSON.parse(sent.body!)).toEqual(query);
+
+    const ideas = { language: "languageConstants/1018", geoTargetConstants: ["geoTargetConstants/2158"], keywordSeed: { keywords: ["線上課程"] } };
+    expect((await google_("ads-keyword-ideas", { customer_id: "123-456-7890", login_customer_id: "9876543210", body: ideas })).status).toBe(200);
+    const ads = calls.find((c) => c.url.includes("generateKeywordIdeas"))!;
+    expect(ads.url).toBe("https://googleads.googleapis.com/v26/customers/1234567890:generateKeywordIdeas");
+    expect(new Headers(ads.init?.headers).get("login-customer-id")).toBe("9876543210");
+    expect((await google_("gsc-sites", undefined, "GET")).status).toBe(200);
+    expect(calls.filter((c) => c.url === "https://oauth2.googleapis.com/token")).toHaveLength(1);
+  });
+
+  it("offers no call that changes anything, and refuses fields Google calls do not take", async () => {
+    const menu = (await (await gateway("/v1/operations", { headers: { authorization: `Bearer ${token}` } })).json()) as { operations: { name: string }[] };
+    expect(menu.operations.map((o) => o.name).filter((n) => /^(gsc|ads)-/.test(n)).sort()).toEqual(
+      ["ads-customers", "ads-historical-metrics", "ads-keyword-ideas", "ads-search", "gsc-inspect", "gsc-query", "gsc-sites"],
+    );
+    const refused = await google_("ads-search", { customer_id: "12345", query: "SELECT campaign.id FROM campaign", operations: [{ remove: "x" }] });
+    expect(refused.status).toBe(400);
+    expect(((await refused.json()) as { problems: string[] }).problems).toEqual(
+      expect.arrayContaining(["operations: not a field of ads-search", "customer_id: must be a Google Ads customer id of 10 digits"]),
+    );
+    expect((await google_("gsc-query", { site_url: "sc-domain:x.com", body: { ...query, mutate: true } })).status).toBe(400);
+    expect((await call("gsc-sites", undefined, token, undefined, "GET", "dataforseo")).status).toBe(404);
+    expect(calls.some((c) => c.url.includes("googleapis"))).toBe(false);
+  });
+
+  it("answers 503 until the owner gives it Google's credentials", async () => {
+    const saved = env.GOOGLE_REFRESH_TOKEN;
+    (env as { GOOGLE_REFRESH_TOKEN?: string }).GOOGLE_REFRESH_TOKEN = undefined;
+    try {
+      const answer = await google_("gsc-sites", undefined, "GET");
+      expect(answer.status).toBe(503);
+      expect(((await answer.json()) as { message: string }).message).toContain("GOOGLE_REFRESH_TOKEN");
+    } finally {
+      (env as { GOOGLE_REFRESH_TOKEN?: string }).GOOGLE_REFRESH_TOKEN = saved;
+    }
   });
 });
 

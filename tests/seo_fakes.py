@@ -120,6 +120,7 @@ class FakeApis:
         self.gateway_holds = False
         self.gateway_grant = None
         self.run_headers = []
+        self.gateway_google = []
 
     def __call__(self, method, url, headers=None, json_body=None, form=None, **_):
         self.calls.append((method, url, headers, json_body, form))
@@ -162,6 +163,8 @@ class FakeApis:
         path = url[len(GATEWAY_URL):]
         if path == "/v1/status":
             return 200, {"token": "laptop", "day": "2026-11-30", "spent_usd": 0.42, "grant": self.gateway_grant}
+        if path.startswith("/v1/google/"):
+            return self.google_through_gateway(path.removeprefix("/v1/google/"), body or {})
         operation = path.removeprefix("/v1/dataforseo/")
         if self.gateway_holds and method == "POST":
             return 402, {"error": "approval_required", "ticket": "t_abc", "price_usd": 0.096, "approve_url": f"{GATEWAY_URL}/approve/t_abc",
@@ -171,6 +174,32 @@ class FakeApis:
         upstream = {name: path for path, name in GATEWAY_PATHS.items()}
         upstream.update({"user-data": "appendix/user_data", "google-ads-languages": "keywords_data/google_ads/languages"})
         return 200, self.dataforseo(upstream[operation], body or {})
+
+    def google_through_gateway(self, operation, task):
+        """What the gateway answers for a Google operation: Google's own answer, or its error with Google's status."""
+        ads = f"https://googleads.googleapis.com/v26/customers/{str(task.get('customer_id', '')).replace('-', '')}"
+        site = urllib.parse.quote(str(task.get("site_url", "")), safe="")
+        method, url, body = {
+            "gsc-sites": ("GET", "https://www.googleapis.com/webmasters/v3/sites", None),
+            "gsc-query": ("POST", f"https://www.googleapis.com/webmasters/v3/sites/{site}/searchAnalytics/query", task.get("body")),
+            "gsc-inspect": ("POST", "https://searchconsole.googleapis.com/v1/urlInspection/index:inspect", task),
+            "ads-customers": ("GET", "https://googleads.googleapis.com/v26/customers:listAccessibleCustomers", None),
+            "ads-search": ("POST", f"{ads}/googleAds:search", {"query": task.get("query")}),
+            "ads-keyword-ideas": ("POST", f"{ads}:generateKeywordIdeas", task.get("body")),
+            "ads-historical-metrics": ("POST", f"{ads}:generateKeywordHistoricalMetrics", task.get("body")),
+        }[operation]
+        self.gateway_google.append((operation, task))
+        try:
+            return 200, self._google(method, url, body)
+        except ApiError as e:
+            status, _, answer = str(e).partition(" -> HTTP ")[2].partition(": ")
+            return int(status), json.loads(answer)
+
+    def _google(self, method, url, body):
+        before = len(self.calls)
+        answer = self(method, url, json_body=body)
+        del self.calls[before:]
+        return answer
 
     def dataforseo(self, path, task):
         if path == "appendix/user_data":

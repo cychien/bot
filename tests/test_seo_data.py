@@ -101,7 +101,8 @@ class Gateway(SeoTestCase):
 
     def setUp(self):
         super().setUp()
-        self.env_file.write_text("\n".join(line for line in self.env_file.read_text().splitlines() if not line.startswith("DATAFORSEO_")) + "\n")
+        secrets = ("DATAFORSEO_", "SEO_GOOGLE_CLIENT_", "SEO_GOOGLE_REFRESH_")
+        self.env_file.write_text("\n".join(line for line in self.env_file.read_text().splitlines() if not line.startswith(secrets)) + "\n")
         patch = mock.patch.dict(os.environ, {"SKILLS_GATEWAY_URL": f"{GATEWAY_URL}/", "SKILLS_GATEWAY_TOKEN": GATEWAY_TOKEN})
         patch.start()
         self.addCleanup(patch.stop)
@@ -155,6 +156,41 @@ class Gateway(SeoTestCase):
         with open(self.env_file, "a") as f:
             f.write("DATAFORSEO_LOGIN=me@example.com\nDATAFORSEO_PASSWORD=dfs-secret\n")
         self.assertIn("dataforseo  warning  DATAFORSEO_LOGIN and DATAFORSEO_PASSWORD are still set", self.data("doctor"))
+
+
+class GoogleThroughGateway(Gateway):
+    """With a gateway, Search Console and Google Ads go through it too, and this machine holds no Google secret."""
+
+    def google_urls(self):
+        return [url for _, url, *_ in self.apis.calls if "googleapis.com" in url]
+
+    def test_search_console_and_keyword_planner_calls_go_only_to_the_gateway(self):
+        self.data("gsc", "--dimensions", "query")
+        self.data("inspect", "--url", "https://coffee.example/blog/a")
+        self.data("ads-metrics", "--keyword", "咖啡豆")
+        self.assertEqual(self.google_urls(), [])
+        operations = [op for op, _ in self.apis.gateway_google]
+        self.assertEqual(sorted(set(operations)), ["ads-historical-metrics", "ads-search", "gsc-inspect", "gsc-query", "gsc-sites"])
+        self.assertEqual(self.records("query")[0]["calls"][0]["response"]["rows"][0]["keys"], ["咖啡豆推薦"])
+        query = next(task for op, task in self.apis.gateway_google if op == "gsc-query")
+        self.assertEqual((query["site_url"], query["body"]["dimensions"]), ("sc-domain:coffee.example", ["query"]))
+        metrics = next(task for op, task in self.apis.gateway_google if op == "ads-historical-metrics")
+        self.assertEqual((metrics["customer_id"], metrics["body"]["keywords"]), ("1234567890", ["咖啡豆"]))
+
+    def test_googles_own_refusal_comes_back_through_the_gateway(self):
+        self.apis.ads_test_access_only = True
+        out = self.data("ads-metrics", "--keyword", "咖啡豆", code=1)
+        self.assertIn("CLOUD_PROJECT_NOT_APPROVED_FOR_PRODUCTION", out)
+
+    def test_doctor_reports_google_through_the_gateway_and_warns_about_google_secrets_left_here(self):
+        out = self.data("doctor")
+        self.assertIn("google_ads  ok       customer 1234567890, keyword planning allowed, through the gateway", out)
+        self.assertIn("gsc         ok       1 properties: sc-domain:coffee.example, through the gateway", out)
+        self.assertNotIn("warning", out)
+        with open(self.env_file, "a") as f:
+            f.write("SEO_GOOGLE_CLIENT_ID=cid\nSEO_GOOGLE_CLIENT_SECRET=google-secret\nSEO_GOOGLE_REFRESH_TOKEN=refresh\n")
+        self.assertIn("google      warning  SEO_GOOGLE_CLIENT_ID, SEO_GOOGLE_CLIENT_SECRET, SEO_GOOGLE_REFRESH_TOKEN are still set", self.data("doctor"))
+        self.assertEqual(self.google_urls(), [])
 
 
 class Fetching(SeoTestCase):

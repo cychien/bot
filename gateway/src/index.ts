@@ -1,7 +1,7 @@
 import { AccessError, adminEmail, sameOrigin } from "./access";
 import type { Env } from "./env";
 import { type GrantStatus, Ledger, type Passkey, grantRequestProblem, tokenNameProblem } from "./ledger";
-import { type Operation, OPERATIONS, type Task, menu, validate } from "./operations";
+import { type GoogleApi, type Operation, OPERATIONS, type Provider, type Task, menu, validate } from "./operations";
 import { PasskeyError, assertionOptions, register, registrationOptions, verifyAssertion } from "./passkey";
 import { adminPage, approvalPage, decidedPage, grantPage, messagePage, tokenCreatedPage } from "./pages";
 import { canonical, grantAsks, json, sha256, usd } from "./util";
@@ -10,6 +10,14 @@ export { Ledger };
 
 const DATAFORSEO_BASE = "https://api.dataforseo.com/v3";
 const DATAFORSEO_OK = 20000;
+const GOOGLE_TOKEN_URL = "https://oauth2.googleapis.com/token";
+const GOOGLE_ADS_VERSION = "v26";
+const PROVIDERS: Record<Provider, { label: string; secrets: (keyof Env)[] }> = {
+  dataforseo: { label: "DataForSEO", secrets: ["DATAFORSEO_LOGIN", "DATAFORSEO_PASSWORD"] },
+  google: { label: "Google", secrets: ["GOOGLE_CLIENT_ID", "GOOGLE_CLIENT_SECRET", "GOOGLE_REFRESH_TOKEN"] },
+};
+const TOKEN_MARGIN_MS = 60_000;
+let googleToken: { refresh: string; value: string; expires: number } | null = null;
 const RUN_HEADER = "x-skills-run";
 
 function ledger(env: Env) {
@@ -57,11 +65,51 @@ function heldMessage(price: number, ticketUrl: string, grant: GrantStatus | null
   return `This run's spending grant has ended. ${one}`;
 }
 
-async function dataforseo(request: Request, env: Env, ctx: ExecutionContext, name: string): Promise<Response> {
+function googleBase(api: GoogleApi, env: Env): string {
+  if (api === "search-console") return "https://www.googleapis.com/webmasters/v3";
+  if (api === "url-inspection") return "https://searchconsole.googleapis.com/v1/urlInspection/index:inspect";
+  return `https://googleads.googleapis.com/${env.GOOGLE_ADS_VERSION || GOOGLE_ADS_VERSION}`;
+}
+
+async function googleAccess(env: Env): Promise<string> {
+  const refresh = env.GOOGLE_REFRESH_TOKEN!;
+  if (googleToken && googleToken.refresh === refresh && googleToken.expires - TOKEN_MARGIN_MS > Date.now()) return googleToken.value;
+  const answer = await fetch(GOOGLE_TOKEN_URL, {
+    method: "POST",
+    headers: { "content-type": "application/x-www-form-urlencoded" },
+    body: new URLSearchParams({ client_id: env.GOOGLE_CLIENT_ID!, client_secret: env.GOOGLE_CLIENT_SECRET!, refresh_token: refresh, grant_type: "refresh_token" }).toString(),
+  });
+  const body = (await answer.json().catch(() => ({}))) as { access_token?: string; expires_in?: number; error?: string; error_description?: string };
+  if (!answer.ok || !body.access_token) {
+    throw new Error(`Google refused the gateway's refresh token (${body.error ?? answer.status}${body.error_description ? `: ${body.error_description}` : ""}); reconnect Google and update GOOGLE_REFRESH_TOKEN`);
+  }
+  googleToken = { refresh, value: body.access_token, expires: Date.now() + (body.expires_in ?? 3600) * 1000 };
+  return googleToken.value;
+}
+
+async function send(op: Operation, task: Task, env: Env): Promise<Response> {
+  if (op.provider === "dataforseo") {
+    return fetch(`${env.DATAFORSEO_BASE || DATAFORSEO_BASE}/${op.path}`, {
+      method: op.method,
+      headers: { authorization: `Basic ${btoa(`${env.DATAFORSEO_LOGIN}:${env.DATAFORSEO_PASSWORD}`)}`, "content-type": "application/json" },
+      body: op.method === "POST" ? JSON.stringify([task]) : undefined,
+    });
+  }
+  const target = op.target!(task);
+  const answer = await fetch(`${googleBase(target.api, env)}${target.path}`, {
+    method: op.method,
+    headers: { authorization: `Bearer ${await googleAccess(env)}`, "content-type": "application/json", ...target.headers },
+    body: op.method === "POST" ? JSON.stringify(target.body) : undefined,
+  });
+  if (answer.status === 401) googleToken = null;
+  return answer;
+}
+
+async function execute(request: Request, env: Env, ctx: ExecutionContext, provider: Provider, name: string): Promise<Response> {
   const token = await client(request, env);
   if (token instanceof Response) return token;
   const op = OPERATIONS.get(name);
-  if (!op) return json({ error: "unknown_operation", message: `No operation ${name}; GET /v1/operations lists them.` }, 404);
+  if (!op || op.provider !== provider) return json({ error: "unknown_operation", message: `No ${provider} operation ${name}; GET /v1/operations lists them.` }, 404);
   if (request.method !== op.method) return json({ error: "method_not_allowed", message: `${name} takes ${op.method}.` }, 405);
   let task: Task = {};
   if (op.method === "POST") {
@@ -73,8 +121,9 @@ async function dataforseo(request: Request, env: Env, ctx: ExecutionContext, nam
   }
   const problems = validate(op, task);
   if (problems.length) return json({ error: "invalid_params", operation: name, problems }, 400);
-  if (!env.DATAFORSEO_LOGIN || !env.DATAFORSEO_PASSWORD) {
-    return json({ error: "not_configured", message: "The gateway has no DataForSEO credentials; set DATAFORSEO_LOGIN and DATAFORSEO_PASSWORD." }, 503);
+  const { label, secrets } = PROVIDERS[provider];
+  if (secrets.some((secret) => !env[secret])) {
+    return json({ error: "not_configured", message: `The gateway has no ${label} credentials; set ${secrets.join(", ")}.` }, 503);
   }
   const price = op.price(task);
   const detail = describe(op, task);
@@ -100,7 +149,7 @@ async function dataforseo(request: Request, env: Env, ctx: ExecutionContext, nam
   }
   if (decision.kind === "approval") {
     const ticketUrl = `${origin}/approve/${decision.ticket}`;
-    if (decision.created) ctx.waitUntil(notify(env, "Approve spending", `${usd(price)} for DataForSEO ${detail}`, ticketUrl));
+    if (decision.created) ctx.waitUntil(notify(env, "Approve spending", `${usd(price)} for ${label} ${detail}`, ticketUrl));
     return json(
       {
         error: "approval_required",
@@ -114,17 +163,12 @@ async function dataforseo(request: Request, env: Env, ctx: ExecutionContext, nam
       402,
     );
   }
-  const auth = btoa(`${env.DATAFORSEO_LOGIN}:${env.DATAFORSEO_PASSWORD}`);
   let upstream: Response;
   try {
-    upstream = await fetch(`${env.DATAFORSEO_BASE || DATAFORSEO_BASE}/${op.path}`, {
-      method: op.method,
-      headers: { authorization: `Basic ${auth}`, "content-type": "application/json" },
-      body: op.method === "POST" ? JSON.stringify([task]) : undefined,
-    });
+    upstream = await send(op, task, env);
   } catch (error) {
     await ledger(env).settle(decision.charge, null, false);
-    return json({ error: "upstream_unreachable", message: `DataForSEO did not answer: ${String(error)}` }, 502);
+    return json({ error: "upstream_unreachable", message: `${label} did not answer: ${error instanceof Error ? error.message : String(error)}` }, 502);
   }
   const text = await upstream.text();
   let body: { status_code?: number; cost?: number } = {};
@@ -133,14 +177,14 @@ async function dataforseo(request: Request, env: Env, ctx: ExecutionContext, nam
   } catch {
     body = {};
   }
-  const charged = typeof body.cost === "number" ? body.cost : null;
-  const ok = upstream.ok && body.status_code === DATAFORSEO_OK;
+  const charged = provider === "dataforseo" && typeof body.cost === "number" ? body.cost : null;
+  const ok = upstream.ok && (provider !== "dataforseo" || body.status_code === DATAFORSEO_OK);
   await ledger(env).settle(decision.charge, charged, ok);
   console.log(
     JSON.stringify({
       "event.name": "gateway.execute_tool",
       "gen_ai.operation.name": "execute_tool",
-      "gen_ai.tool.name": `dataforseo.${name}`,
+      "gen_ai.tool.name": `${provider}.${name}`,
       "gateway.token": token,
       "gateway.via": decision.via,
       "gateway.grant": decision.grant ?? null,
@@ -353,8 +397,8 @@ export default {
       const grant = runToken ? await ledger(env).grantByToken(runToken) : null;
       return json({ token, ...(await ledger(env).status()), grant: grant && { id: grant.id, status: grant.status, cap_usd: grant.cap_usd, spent_usd: grant.spent_usd } });
     }
-    const op = /^\/v1\/dataforseo\/([a-z-]+)$/.exec(path);
-    if (op) return dataforseo(request, env, ctx, op[1]);
+    const op = /^\/v1\/(dataforseo|google)\/([a-z-]+)$/.exec(path);
+    if (op) return execute(request, env, ctx, op[1] as Provider, op[2]);
     const decided = /^\/v1\/(tickets|grants)\/([tg]_[A-Za-z0-9_-]+)$/.exec(path);
     if (decided && request.method === "GET") return decisionStatus(request, env, decided[1] as "tickets" | "grants", decided[2]);
     if (path === "/v1/grants" || path.startsWith("/v1/grants/")) return grants(request, env, ctx, path);

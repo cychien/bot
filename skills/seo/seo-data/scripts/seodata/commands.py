@@ -13,7 +13,7 @@ from urllib.parse import urlsplit
 from . import config, gateway, google_auth, project as projects, records, spend
 from .http import ApiError
 from .project import Project
-from .sources import DataForSEO, DataForSEOGateway, GoogleAds, SearchConsole, google_suggest
+from .sources import DataForSEO, DataForSEOGateway, GoogleAds, GoogleAdsGateway, SearchConsole, SearchConsoleGateway, google_suggest
 
 LABS_TASK_USD = 0.012
 LABS_ITEM_USD = 0.00012
@@ -74,12 +74,22 @@ def _google_tokens():
     return google_auth.TokenProvider(google)
 
 
+def _google_ads_client(account):
+    if gateway.config():
+        return GoogleAdsGateway(account["customer_id"], account.get("login_customer_id"))
+    return GoogleAds(_google_tokens(), account["customer_id"], account.get("login_customer_id"))
+
+
 def _google_ads(project=None):
     override = project.config.get("google_ads_customer_id") if project else None
     account = config.google_ads_account(_credentials(), override)
     if not account:
         raise SystemExit(f"no Google Ads customer id; the user must run `seo_data.py connect google --customer-id ...` ({SETUP_DOC})")
-    return GoogleAds(_google_tokens(), account["customer_id"], account.get("login_customer_id"))
+    return _google_ads_client(account)
+
+
+def _search_console():
+    return SearchConsoleGateway() if gateway.config() else SearchConsole(_google_tokens())
 
 
 def _budget_line(project):
@@ -285,27 +295,31 @@ def _doctor():
     else:
         required_ok = False
         print(f"dataforseo  missing  required; the user runs `seo_data.py connect dataforseo` ({SETUP_DOC})")
-    if not config.google_credentials(cfg):
+    local_google = [var for var in ("SEO_GOOGLE_CLIENT_ID", "SEO_GOOGLE_CLIENT_SECRET", "SEO_GOOGLE_REFRESH_TOKEN") if config.is_set(cfg, var)]
+    if connected and local_google:
+        print(f"google      warning  {', '.join(local_google)} are still set on this machine; the gateway holds them now, so remove "
+              "them from the .env files listed above")
+    if not connected and not config.google_credentials(cfg):
         print(f"google_ads  missing  optional; the user runs `seo_data.py connect google` ({SETUP_DOC})")
         print(f"gsc         missing  optional; the user runs `seo_data.py connect google` ({SETUP_DOC})")
         return required_ok
-    tokens = _google_tokens()
+    via = ", through the gateway" if connected else ""
     override = project.config.get("google_ads_customer_id") if project else None
     account = config.google_ads_account(cfg, override)
     if not account:
         print("google_ads  missing  no customer id; the user reruns `seo_data.py connect google --customer-id ...`")
     else:
-        ads = GoogleAds(tokens, account["customer_id"], account.get("login_customer_id"))
+        ads = _google_ads_client(account)
         try:
             ads.historical_metrics({"keywords": ["seo"], "language": "languageConstants/1000",
                                     "geoTargetConstants": ["geoTargetConstants/2840"], "keywordPlanNetwork": "GOOGLE_SEARCH"})
-            print(f"google_ads  ok       customer {ads.customer_id}, keyword planning allowed")
+            print(f"google_ads  ok       customer {ads.customer_id}, keyword planning allowed{via}")
         except ApiError as e:
             hint = f" ({SETUP_DOC}, Google Ads API step 4)" if "NOT_APPROVED" in str(e) or "explorer access" in str(e).lower() else ""
             print(f"google_ads  error    {str(e).splitlines()[0][:400]}{hint}")
     try:
-        sites = SearchConsole(tokens).sites()
-        print(f"gsc         ok       {len(sites)} properties: {', '.join(sites[:8])}")
+        sites = _search_console().sites()
+        print(f"gsc         ok       {len(sites)} properties: {', '.join(sites[:8])}{via}")
     except ApiError as e:
         print(f"gsc         error    {str(e).splitlines()[0][:300]}")
     return required_ok
@@ -389,7 +403,7 @@ def _gsc_window(args):
 
 def fetch_gsc(project, dimensions, start, end, page=None, explicit_property=None, max_rows=50000):
     """Fetch Search Console rows for one window and save them as a record; (record path, calls)."""
-    gsc = SearchConsole(_google_tokens())
+    gsc = _search_console()
     prop = _gsc_property(project, gsc, explicit_property)
     meta = {"property": prop, "start_date": start.isoformat(), "end_date": end.isoformat(), "page": page}
     calls, start_row = [], 0
@@ -415,7 +429,7 @@ def cmd_gsc(args):
 
 def cmd_inspect(args):
     project = Project.locate()
-    gsc = SearchConsole(_google_tokens())
+    gsc = _search_console()
     prop = _gsc_property(project, gsc, args.property)
     calls = []
     for url in dict.fromkeys(args.url):

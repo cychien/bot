@@ -153,12 +153,19 @@ def _google_ads_reasons(error_text):
         body = json.loads(error_text.split(" -> HTTP ", 1)[1].split(": ", 1)[1])
     except (IndexError, ValueError):
         return None
+    return _google_reasons(body)
+
+
+def _google_reasons(body):
+    """Google's own reasons in an error answer, such as CLOUD_PROJECT_NOT_APPROVED_FOR_PRODUCTION, or its message."""
+    if not isinstance(body, dict) or not isinstance(body.get("error"), dict):
+        return None
     reasons = []
     for detail in body.get("error", {}).get("details", []):
         for err in detail.get("errors", []):
             code = next(iter((err.get("errorCode") or {}).values()), "")
             reasons.append(f"{code}: {err.get('message', '')}".strip(": "))
-    return "; ".join(reasons) or None
+    return "; ".join(reasons) or body["error"].get("message") or None
 
 
 class SearchConsole:
@@ -178,6 +185,55 @@ class SearchConsole:
     def query(self, site_url, body):
         site = urllib.parse.quote(site_url, safe="")
         return http.request("POST", f"{SEARCH_CONSOLE_BASE}/sites/{site}/searchAnalytics/query", headers=self._headers(), json_body=body)
+
+
+def _google_via_gateway(method, operation, task=None):
+    try:
+        return gateway.call(method, f"/v1/google/{operation}", task)
+    except gateway.GatewayError as e:
+        reasons = _google_reasons(e.body)
+        if e.status == 404 and operation.startswith("ads-") and not reasons:
+            reasons = "the gateway's Google Ads API version may be sunset: set GOOGLE_ADS_VERSION on the gateway to the current version"
+        raise ApiError(f"Google {operation} through the gateway: {reasons or e}") from None
+
+
+class GoogleAdsGateway:
+    """Google Ads through the skills gateway, which holds the OAuth client and refresh token and offers only read-only
+    calls, so no agent on this machine can change the Ads account. Same interface as GoogleAds."""
+
+    def __init__(self, customer_id, login_customer_id=None):
+        self.customer_id = customer_id.replace("-", "")
+        self._login_customer_id = (login_customer_id or "").replace("-", "") or None
+
+    def _post(self, operation, **task):
+        account = {"customer_id": self.customer_id, **({"login_customer_id": self._login_customer_id} if self._login_customer_id else {})}
+        return _google_via_gateway("POST", operation, {**account, **task})
+
+    def accessible_customers(self):
+        return _google_via_gateway("GET", "ads-customers").get("resourceNames", [])
+
+    def search(self, query):
+        return self._post("ads-search", query=query).get("results", [])
+
+    def keyword_ideas(self, body):
+        return self._post("ads-keyword-ideas", body=body)
+
+    def historical_metrics(self, body):
+        return self._post("ads-historical-metrics", body=body)
+
+
+class SearchConsoleGateway:
+    """Search Console through the skills gateway. Same interface as SearchConsole."""
+
+    def sites(self):
+        resp = _google_via_gateway("GET", "gsc-sites")
+        return [s["siteUrl"] for s in resp.get("siteEntry", []) if s.get("permissionLevel") != "siteUnverifiedUser"]
+
+    def inspect(self, body):
+        return _google_via_gateway("POST", "gsc-inspect", body)
+
+    def query(self, site_url, body):
+        return _google_via_gateway("POST", "gsc-query", {"site_url": site_url, "body": body})
 
 
 def google_suggest(query, language, country=None):
