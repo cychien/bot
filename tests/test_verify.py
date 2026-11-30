@@ -2020,11 +2020,11 @@ class FixAttempts(RepoFixture):
         self.assertEqual(len(entry["product_patch"]), 64)
 
     def test_feature_plans_are_never_product_changes(self):
-        self.put(".feature-plan/billing/spec.md", "# Billing\n")
-        self.put(".feature-plan/search/plan.md", "# Search\n")
+        self.put("docs/plans/billing/spec.md", "# Billing\n")
+        self.put("docs/plans/search/plan.md", "# Search\n")
         self.commit("plans")
-        self.put(".feature-plan/billing/spec.md", "# Billing\n\n## Change log\n")
-        self.put(".feature-plan/search/plan.md", "# Search, revised\n")
+        self.put("docs/plans/billing/spec.md", "# Billing\n\n## Change log\n")
+        self.put("docs/plans/search/plan.md", "# Search, revised\n")
         self.verify("rerun", "--only", "B1")
         entry = json.loads((self.where / "rerun.ledger.json").read_text())["B1"]
         self.assertEqual(entry["product_dirty"], [])
