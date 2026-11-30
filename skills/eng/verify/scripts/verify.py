@@ -61,7 +61,7 @@ directory.
               changed and why>", which an autonomous run cannot give: only the user may agree a check was wrong.
   lock        freeze the plan before any code exists: refuses while the working tree changes product files since the
               base (the commit `adopt` recorded, else the merge-base with main), leaving the project's verification
-              skill, the project's feature plans (docs/plans/), and the adopted plan folder aside. Once locked, passes while the plan is unchanged or every change
+              skill, the project's feature plans (docs/features/), and the adopted plan folder aside. Once locked, passes while the plan is unchanged or every change
               is a recorded revision, and fails for a plan first frozen after code existed.
   oracles     every oracle check has its expected value, computed from the spec after the freeze. --from first copies
               each <id>.expected.json the plan's oracle checks name, mtime kept, from the oracle's workspace: the folder
@@ -285,7 +285,7 @@ VERDICTS = ("PASS", "FAIL", "INCONCLUSIVE")
 DECISION_HEADER = ["id", "hypothesis", "change", "before", "after", "delta", "gate", "verdict", "note"]
 DECISION_VERDICTS = ("kept", "reverted")
 DRIVER_DIRS = (".agents/skills/verify-", ".claude/skills/verify-")
-FEATURE_PLANS = "docs/plans/"
+FEATURE_PLANS = "docs/features/"
 FIELD = re.compile(r"^- ([A-Z][a-z]+):\s*(.*)$")
 HEADING = re.compile(r"^### (\S+)\. \S")
 BACKTICKED = re.compile(r"`([^`\n]+)`")
