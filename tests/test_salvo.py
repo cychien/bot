@@ -290,7 +290,7 @@ class Lifecycle(Harness):
     def test_clean_kills_what_ignores_sigterm(self):
         run, _, _ = self.salvo("ok", "claude:m")
         p = self.straggler(run["work"], ignore_term=True)
-        with mock.patch.object(salvo, "KILL_WAIT_S", 0.5):
+        with mock.patch.object(salvo.leftovers, "KILL_WAIT_S", 0.5):
             code, _ = self.clean()
         self.assertIsNone(code)
         self.assertTrue(gone(p.pid))
@@ -308,7 +308,7 @@ class Lifecycle(Harness):
     def test_clean_deletes_nothing_while_a_process_survives(self):
         run, _, _ = self.salvo("ok", "claude:m")
         p = self.straggler(run["work"])
-        with mock.patch.object(salvo, "signal_processes"), mock.patch.object(salvo, "KILL_WAIT_S", 0.2):
+        with mock.patch.object(salvo.leftovers, "signal_processes"), mock.patch.object(salvo.leftovers, "KILL_WAIT_S", 0.2):
             code, _ = self.clean()
         self.assertIn(str(p.pid), code)
         self.assertTrue(self.out.exists())

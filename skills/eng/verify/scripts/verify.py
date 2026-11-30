@@ -266,6 +266,21 @@ import threading
 import time
 import uuid
 
+
+def shared_scripts(name):
+    """A shared skill's scripts folder: beside this skill when installed, under skills/shared/ in this repository."""
+    here = pathlib.Path(__file__)
+    for skills in (here.absolute().parents[2], here.resolve().parents[2]):
+        for scripts in (skills / name / "scripts", skills.parent / "shared" / name / "scripts"):
+            if (scripts / f"{name}.py").is_file():
+                return str(scripts)
+    sys.exit(f"verify needs the {name} skill from the shared bundle; reinstall it with skit")
+
+
+sys.path.insert(0, shared_scripts("leftovers"))
+import leftovers  # noqa: E402
+from leftovers import KILL_WAIT_S, PS_ENV, CannotScan, busiest_lines, lineage, process_table, reap  # noqa: E402
+
 CHECK_FIELDS = ("Scenario", "Surface", "Evidence", "Pass")
 PERF_FIELDS = ("Path", "Metric", "Probe", "Baseline", "Rule")
 ORACLE_FIELDS = ("Seed", "Shape")
@@ -364,7 +379,6 @@ NATIVE_BUILDS = {
 }
 SHELLS = {"sh", "bash", "zsh", "dash", "fish"}
 GLOB_MAGIC = re.compile(r"[*?\[]")
-KILL_WAIT_S = 3.0
 ADMIT_POLL_S = 1.0
 READY_LINE = "verify: ready"
 STEP_FORMAT = "verify: step <name> within <seconds>"
@@ -383,26 +397,13 @@ SUMMARY = ".summary"
 CAPACITY_POLL_S = 15.0
 CAPACITY_WAIT_S = 600.0
 LINEAGE_POLL_S = 0.5
-# ps prints lstart in the locale and time zone it runs under; every reader must see the same text for one process.
-PS_ENV = {"LC_ALL": "C", "TZ": "UTC"}
 RUN = uuid.uuid4().hex
-# ps rounds elapsed time to the second, so a start can read up to a second early.
-ELAPSED_SLACK_S = 1.0
-ELAPSED = re.compile(r"^(?:(?:(\d+)-)?(\d+):)?(\d+):(\d+)$")
-TOP_CPU = 5
-SALVO_GLOBS = ("/tmp/salvo-*", "/private/tmp/salvo-*")
-LEAD_MARK = "VERIFY_LEAD=1"
-LEAD_IN_COMMAND = re.compile(rf"(?<![\w=]){re.escape(LEAD_MARK)}(?!\w)")
 # A scratch tree borrows the checkout's installed dependencies through symlinks, which pnpm 11's pre-run deps check rejects.
 SCRATCH_ENV = {"pnpm_config_verify_deps_before_run": "false"}
 
 
 class Failed(Exception):
     code = 1
-
-
-class CannotScan(Failed):
-    code = 2
 
 
 def remote_git(*args, what):
@@ -3021,250 +3022,21 @@ class OutputStream:
         return "".join(self.lines) + (HELD_OUTPUT_NOTE.format(seconds=HELD_OUTPUT_S) if held else "")
 
 
-def started_at(elapsed, now):
-    """When a process started, from ps's elapsed time ([[dd-]hh:]mm:ss), or None when it does not parse."""
-    m = ELAPSED.match(elapsed)
-    if not m:
-        return None
-    days, hours, minutes, seconds = (int(g or 0) for g in m.groups())
-    return now - (((days * 24 + hours) * 60 + minutes) * 60 + seconds)
-
-
-def process_table():
-    """Every process with its parent, group, state, elapsed time, CPU share, command line, and its start as ps prints it
-    ('born'), which names one process for its whole life, so a reused pid never passes for it."""
-    try:
-        done = subprocess.run(["ps", "-ww", "-axo", "pid=,ppid=,pgid=,stat=,etime=,pcpu=,lstart=,command="], capture_output=True, text=True,
-                              timeout=15, env={**os.environ, **PS_ENV})
-    except (OSError, subprocess.TimeoutExpired) as e:
-        raise CannotScan(f"cannot list processes with ps: {e}")
-    now, rows = time.time(), []
-    for line in done.stdout.splitlines():
-        parts = line.split(None, 11)
-        if len(parts) >= 11 and parts[0].isdigit():
-            rows.append({"pid": int(parts[0]), "ppid": int(parts[1]), "pgid": int(parts[2]), "stat": parts[3],
-                         "elapsed": parts[4], "started": started_at(parts[4], now), "cpu": float(parts[5]),
-                         "born": " ".join(parts[6:11]), "command": parts[11] if len(parts) > 11 else ""})
-    if done.returncode or not rows:
-        raise CannotScan(f"cannot list processes with ps: exit {done.returncode}: {done.stderr.strip() or 'no rows'}")
-    return rows
-
-
-def process_cwds(proc=pathlib.Path("/proc")):
-    """Working directory of every process this user can see; a deleted one keeps the path it had."""
-    if (proc / "self").is_dir():
-        cwds = {}
-        for entry in proc.iterdir():
-            if not entry.name.isdigit():
-                continue
-            with contextlib.suppress(OSError):
-                cwds[int(entry.name)] = os.readlink(entry / "cwd").removesuffix(" (deleted)")
-        return cwds
-    try:
-        out = subprocess.run(["lsof", "-a", "-d", "cwd", "-Fpn"], capture_output=True, text=True, timeout=30).stdout
-    except (OSError, subprocess.TimeoutExpired) as e:
-        raise CannotScan(f"cannot read process working directories with lsof: {e}")
-    cwds, pid = {}, None
-    for line in out.splitlines():
-        if line.startswith("p"):
-            pid = int(line[1:])
-        elif line.startswith("n") and pid is not None:
-            cwds[pid] = line[1:]
-    return cwds
-
-
-def environ_holds(pid, mark, proc=pathlib.Path("/proc")):
-    """Whether a process's environment holds mark, where /proc exposes it (Linux); macOS's ps shows no other process's environment."""
-    with contextlib.suppress(OSError):
-        return mark.encode() in (proc / str(pid) / "environ").read_bytes().split(b"\0")
-    return False
-
-
-def lead_test(table, proc=pathlib.Path("/proc")):
-    """A test of whether the lead started a pid: it or an ancestor holds LEAD_MARK in its environment or command line."""
-    parents = {row["pid"]: row["ppid"] for row in table}
-    commands = {row["pid"]: row["command"] for row in table}
-    marked = {}
-
-    def is_marked(pid):
-        if pid not in marked:
-            marked[pid] = bool(LEAD_IN_COMMAND.search(commands.get(pid, ""))) or environ_holds(pid, LEAD_MARK, proc)
-        return marked[pid]
-
-    def from_lead(pid):
-        seen = set()
-        while pid and pid > 1 and pid not in seen:
-            if is_marked(pid):
-                return True
-            seen.add(pid)
-            pid = parents.get(pid)
-        return False
-    return from_lead
-
-
-def lineage(table):
-    """This process and its ancestors, which must never count as leftovers."""
-    parents = {row["pid"]: row["ppid"] for row in table}
-    chain, pid = set(), os.getpid()
-    while pid and pid not in chain:
-        chain.add(pid)
-        pid = parents.get(pid)
-    return chain
-
-
-def worktree_paths():
-    try:
-        out = git("worktree", "list", "--porcelain")
-    except (Failed, OSError):
-        return []
-    return [line.removeprefix("worktree ") for line in out.splitlines() if line.startswith("worktree ")]
-
-
-SESSION_ENV = {"claude": "CLAUDE_CODE_SESSION_ID", "codex": "CODEX_THREAD_ID", "gemini": "GEMINI_SESSION_ID"}
-
-
-def this_session(given):
-    """AGENT:ID of the session asking, from --session, else from the agent's environment, else None."""
-    return given or next((f"{agent}:{os.environ[var]}" for agent, var in SESSION_ENV.items() if os.environ.get(var)), None)
-
-
-def salvo_dirs(session):
-    """The salvo output folders this session owns, plus any that record no owner. Another session's salvo runs are its
-    own work in progress, never this run's leftovers."""
-    found = []
-    for pattern in SALVO_GLOBS:
-        for folder in sorted(glob.glob(pattern)):
-            try:
-                owner = json.loads((pathlib.Path(folder) / "salvo.json").read_text()).get("owner")
-            except (OSError, ValueError):
-                owner = None
-            if not session or not owner or owner == session:
-                found.append(folder)
-    return found
-
-
 def default_roots(directory, session=None):
     named = [directory, "~/.cache/parlor-verify-hello", os.environ.get("PARLOR_VERIFY_HOME"), os.environ.get("VERIFY_SCRATCHPAD"),
-             *salvo_dirs(this_session(session))]
+             *leftovers.salvo_dirs(leftovers.this_session(session))]
     return [str(pathlib.Path(r).expanduser()) for r in named if r]
 
 
-def root_patterns(roots):
-    """A test of (working directory, command line) against the roots and their real paths; * in a root matches within one path segment."""
-    skipped = {"/", str(pathlib.Path.home())}
-    paths = {p.rstrip("/") for r in roots for p in (r, os.path.realpath(r)) if p.rstrip("/") not in skipped | {""}}
-    body = "|".join("[^/]*".join(re.escape(piece) for piece in p.split("*")) for p in sorted(paths))
-    if not body:
-        return lambda cwd, command: False
-    in_cwd, in_command = re.compile(rf"^(?:{body})(?:/|$)"), re.compile(rf"(?<![\w./-])(?:{body})(?=/|$|[^\w.-])")
-    return lambda cwd, command: bool((cwd and in_cwd.search(cwd)) or in_command.search(command))
-
-
-def scan_processes(roots, orphan_roots=()):
-    """(leftovers, lead's): processes under any root, plus orphans (parent init) under orphan roots, where the user's own
-    shells and editors live, split by whether the lead started them."""
-    under, orphaned_under = root_patterns(roots), root_patterns(orphan_roots)
-    table = process_table()
-    skip = lineage(table)
-    cwds = process_cwds()
-    found = [{**row, "cwd": cwds.get(row["pid"])} for row in table
-             if row["pid"] not in skip and not row["stat"].startswith("Z")
-             and (under(cwds.get(row["pid"]), row["command"]) or (row["ppid"] == 1 and orphaned_under(cwds.get(row["pid"]), row["command"])))]
-    from_lead = lead_test(table)
-    lead = [p for p in found if from_lead(p["pid"])]
-    return [p for p in found if p not in lead], lead
-
-
-def find_leftovers(roots, orphan_roots=()):
-    return scan_processes(roots, orphan_roots)[0]
-
-
-def signal_processes(found, sig):
-    table = process_table()
-    skip = lineage(table)
-    protected = {row["pgid"] for row in table if row["pid"] in skip}
-    from_lead = lead_test(table)
-    members = collections.defaultdict(list)
-    for row in table:
-        members[row["pgid"]].append(row["pid"])
-    for proc in found:
-        group = proc["pgid"]
-        with contextlib.suppress(ProcessLookupError, PermissionError):
-            if group in protected or group <= 1 or any(from_lead(pid) for pid in members[group]):
-                os.kill(proc["pid"], sig)
-            else:
-                os.killpg(group, sig)
-
-
-def stop_processes(found):
-    """SIGTERM, then SIGKILL after a grace period, to each process group; returns when they are gone or the waits ran out."""
-    for sig in (signal.SIGTERM, signal.SIGKILL):
-        signal_processes(found, sig)
-        deadline = time.time() + KILL_WAIT_S
-        while found and time.time() < deadline:
-            time.sleep(0.1)
-            running = {row["pid"] for row in process_table() if not row["stat"].startswith("Z")}
-            found = [p for p in found if p["pid"] in running]
-        if not found:
-            return
-
-
-def reap(*roots):
-    """Kill whatever still runs under these paths; returns the processes it found."""
-    found = find_leftovers(roots)
-    if found:
-        stop_processes(found)
-    return found
-
-
-def describe(proc):
-    return f"pid {proc['pid']} ppid {proc['ppid']} pgid {proc['pgid']} elapsed {proc['elapsed']} cwd {proc.get('cwd') or '-'}  {proc['command'][:160]}"
-
-
-def busiest_lines():
-    busiest = sorted((row for row in process_table() if row["cpu"] > 0), key=lambda row: -row["cpu"])[:TOP_CPU]
-    cwds = process_cwds()
-    return [f"  {describe({**row, 'cwd': cwds.get(row['pid'])})} cpu {row['cpu']:.0f}%"
-            + ("  <- likely leftover: its parent is init" if row["ppid"] == 1 else "") for row in busiest]
-
-
-def load_report():
-    load, cores = os.getloadavg()[0], os.cpu_count() or 1
-    if load <= cores:
-        return ""
-    return "\n".join([f"load {load:.1f} exceeds {cores} cores and no leftovers matched; busiest processes:", *busiest_lines()])
-
-
-def split_in_use(found, running_since):
-    """(leftovers, in use): a process started since a delegate that is still running began may be that delegate's."""
-    if running_since is None:
-        return found, []
-    busy = [p for p in found if p.get("started") is not None and p["started"] >= running_since - ELAPSED_SLACK_S]
-    return [p for p in found if p not in busy], busy
-
-
-def scan_leftovers(roots, orphan_roots, running_since):
-    found, lead = scan_processes(roots, orphan_roots)
-    return (*split_in_use(found, running_since), lead)
-
-
 def cmd_leftovers(directory, args):
-    roots, orphan_roots = [*default_roots(directory, args.session), *(args.root or [])], worktree_paths()
-    found, busy, lead = scan_leftovers(roots, orphan_roots, args.running_since)
-    killed = len(found) if args.kill else 0
-    if found and args.kill:
-        stop_processes(found)
-        found, busy, lead = scan_leftovers(roots, orphan_roots, args.running_since)
-    spared = ([f"{len(busy)} in use by a running agent, started after it began, so neither counted nor killed:"]
-              + [describe(p) for p in busy]) if busy else []
-    spared += ([f"{len(lead)} spared, started by the lead ({LEAD_MARK}), so neither counted nor killed:"]
-               + [describe(p) for p in lead]) if lead else []
+    roots = [*default_roots(directory, args.session), *(args.root or [])]
+    script = shlex.quote(str(pathlib.Path(__file__).resolve()))
+    found, report = leftovers.sweep(roots, kill=args.kill, running_since=args.running_since, orphan_roots=leftovers.worktree_paths(),
+                                    again=f"python3 {script} leftovers --kill")
     if found:
-        script = shlex.quote(str(pathlib.Path(__file__).resolve()))
-        raise Failed("\n" + "\n".join([*(describe(p) for p in found),
-                                        f"{len(found)} still running. Stop them with: python3 {script} leftovers --kill", *spared]))
-    lines = ["leftovers: " + (f"killed {killed}, " if killed else "") + "none remain", *spared]
-    return "\n".join([*lines, load_report()]).strip()
+        raise Failed("\n" + report)
+    return report
+
 
 
 @contextlib.contextmanager
@@ -3494,7 +3266,7 @@ def main():
             return
         if out := COMMANDS[args.command](directory, args):
             print(out)
-    except Failed as e:
+    except (Failed, CannotScan) as e:
         print(f"verify {args.command}: {e}")
         sys.exit(e.code)
 

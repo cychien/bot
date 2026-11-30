@@ -309,19 +309,28 @@ def files_read(event):
     return paths
 
 
+def sweep_command(cwd):
+    """verify's leftovers sweep, which adds its own places to the shared one's, else the shared leftovers skill's."""
+    for name, script, command in (("verify", "verify.py", ["leftovers"]), ("leftovers", "leftovers.py", [])):
+        found = skills.find(name, cwd)
+        path = found.parent / "scripts" / script if found else None
+        if path and path.is_file():
+            return [str(path), *command]
+    return None
+
+
 def sweep_leftovers(event, *flags):
-    """Run the verify skill's leftovers sweep, sparing what a running delegate may own. Returns (exit code, output), or None when it cannot run, which is logged and never blocks the agent."""
-    found = skills.find("verify", event.cwd)
-    script = found.parent / "scripts" / "verify.py" if found else None
-    if not script or not script.is_file():
-        return skipped("the verify skill is not installed")
+    """Run the leftovers sweep, sparing what a running delegate may own. Returns (exit code, output), or None when it cannot run, which is logged and never blocks the agent."""
+    command = sweep_command(event.cwd)
+    if not command:
+        return skipped("the leftovers skill is not installed")
     since = running_since(event)
     if since is not None:
         flags = (*flags, "--running-since", f"{since:.3f}")
     if event.agent and event.session:
         flags = (*flags, "--session", f"{event.agent}:{event.session}")
     try:
-        r = subprocess.run([sys.executable, str(script), "leftovers", *flags], cwd=event.cwd, capture_output=True, text=True, timeout=LEFTOVERS_TIMEOUT)
+        r = subprocess.run([sys.executable, *command, *flags], cwd=event.cwd, capture_output=True, text=True, timeout=LEFTOVERS_TIMEOUT)
     except (OSError, subprocess.SubprocessError) as e:
         return skipped(f"{type(e).__name__}: {e}")
     output = (r.stdout + r.stderr).strip()

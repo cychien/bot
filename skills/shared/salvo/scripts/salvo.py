@@ -51,11 +51,14 @@ import tomllib
 import time
 from concurrent.futures import ThreadPoolExecutor
 
+sys.path[:0] = [os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(f))), "leftovers", "scripts")
+                for f in (os.path.abspath(__file__), os.path.realpath(__file__))]
+import leftovers  # noqa: E402
+
 AGENTS = ("claude", "codex")
 # Byproducts of running code; excluded even when the repo forgets to ignore them.
 ARTIFACTS = ["__pycache__", "*.pyc", "node_modules", ".DS_Store", ".pytest_cache", ".venv"]
 LIMIT_RESUMES = 3
-KILL_WAIT_S = 3.0
 RESET_MARGIN_S = 60
 MAX_LIMIT_WAIT_S = 24 * 3600
 CONTINUE_PROMPT = ("Your usage limit has reset. Continue the task you were working on when the limit was reached; "
@@ -310,7 +313,7 @@ class Stop:
             groups = self.groups.copy()
             for pgid in groups:
                 kill_group(pgid, signal.SIGTERM)
-            reaper = threading.Timer(KILL_WAIT_S, lambda: [kill_group(pgid) for pgid in groups])
+            reaper = threading.Timer(leftovers.KILL_WAIT_S, lambda: [kill_group(pgid) for pgid in groups])
             reaper.daemon = True
             reaper.start()
 
@@ -323,90 +326,13 @@ class Stop:
 STOP = Stop()
 
 
-def process_table():
-    out = subprocess.run(["ps", "-axo", "pid=,ppid=,pgid=,stat=,command="], capture_output=True, text=True, timeout=15).stdout
-    rows = []
-    for line in out.splitlines():
-        parts = line.split(None, 4)
-        if len(parts) == 5 and parts[0].isdigit():
-            rows.append({"pid": int(parts[0]), "ppid": int(parts[1]), "pgid": int(parts[2]), "stat": parts[3], "command": parts[4]})
-    return rows
-
-
-def process_cwds():
-    """Working directory of every process this user can see; a deleted one keeps the path it had."""
-    if os.path.exists("/proc/self/cwd"):
-        cwds = {}
-        for name in os.listdir("/proc"):
-            try:
-                cwds[int(name)] = os.readlink(f"/proc/{name}/cwd").removesuffix(" (deleted)")
-            except (ValueError, OSError):
-                pass
-        return cwds
-    try:
-        out = subprocess.run(["lsof", "-a", "-d", "cwd", "-Fpn"], capture_output=True, text=True, timeout=30).stdout
-    except (OSError, subprocess.TimeoutExpired) as e:
-        sys.exit(f"cannot read process working directories with lsof: {e}")
-    cwds, pid = {}, None
-    for line in out.splitlines():
-        if line.startswith("p"):
-            pid = int(line[1:])
-        elif line.startswith("n") and pid is not None:
-            cwds[pid] = line[1:]
-    return cwds
-
-
-def lineage(table):
-    parents = {row["pid"]: row["ppid"] for row in table}
-    chain, pid = set(), os.getpid()
-    while pid and pid not in chain:
-        chain.add(pid)
-        pid = parents.get(pid)
-    return chain
-
-
-def processes_under(roots):
-    """Processes whose working directory or command line is under any root, excluding this process and its ancestors."""
-    paths = {p.rstrip("/") for r in roots if r for p in (r, os.path.realpath(r))} - {""}
-    if not paths:
-        return []
-    body = "|".join(re.escape(p) for p in sorted(paths))
-    in_cwd, in_command = re.compile(rf"^(?:{body})(?:/|$)"), re.compile(rf"(?<![\w./-])(?:{body})(?=/|$|[^\w.-])")
-    table = process_table()
-    skip = lineage(table)
-    cwds = process_cwds()
-    return [{**row, "cwd": cwds.get(row["pid"])} for row in table
-            if row["pid"] not in skip and not row["stat"].startswith("Z")
-            and ((cwds.get(row["pid"]) and in_cwd.search(cwds[row["pid"]])) or in_command.search(row["command"]))]
-
-
-def signal_processes(found, sig):
-    table = process_table()
-    skip = lineage(table)
-    protected = {row["pgid"] for row in table if row["pid"] in skip}
-    for proc in found:
-        try:
-            if proc["pgid"] in protected or proc["pgid"] <= 1:
-                os.kill(proc["pid"], sig)
-            else:
-                os.killpg(proc["pgid"], sig)
-        except (ProcessLookupError, PermissionError):
-            pass
-
-
 def stop_processes_under(roots):
     """SIGTERM, then SIGKILL after a grace period, to every process under the roots; returns those still running."""
-    found = processes_under(roots)
-    for sig in (signal.SIGTERM, signal.SIGKILL):
-        if not found:
-            break
-        signal_processes(found, sig)
-        deadline = time.time() + KILL_WAIT_S
-        while found and time.time() < deadline:
-            time.sleep(0.1)
-            running = {row["pid"] for row in process_table() if not row["stat"].startswith("Z")}
-            found = [p for p in found if p["pid"] in running]
-    return processes_under(roots)
+    roots = [r for r in roots if r]
+    found = leftovers.find_leftovers(roots)
+    if found:
+        leftovers.stop_processes(found)
+    return leftovers.find_leftovers(roots)
 
 
 def sleep_until(wake):

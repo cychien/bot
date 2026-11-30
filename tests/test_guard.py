@@ -655,6 +655,20 @@ class Guard(unittest.TestCase):
         self.hook("PostToolUse", {"tool_name": "TaskStop", "tool_input": {"task_id": "bg2"}})
         self.assertEqual(self.last_sweep(calls), ["leftovers", "--kill", "--session", "claude:s1"])
 
+    def test_without_verify_the_sweep_runs_the_shared_leftovers_skill(self):
+        self.write_skill("leftovers", "---\nname: leftovers\ndescription: x\n---\n\n# Leftovers\n")
+        scripts = self.skills / "leftovers" / "scripts"
+        scripts.mkdir(exist_ok=True)
+        (scripts / "leftovers.py").write_text(textwrap.dedent("""\
+            import pathlib, sys
+            with open(pathlib.Path(__file__).with_name("calls.txt"), "a") as f:
+                f.write(" ".join(sys.argv[1:]) + "\\n")
+            print("leftovers: killed 1, none remain")
+            """))
+        out = self.hook("PostToolUse", {"tool_name": "TaskStop", "tool_input": {"task_id": "b1"}})["hookSpecificOutput"]["additionalContext"]
+        self.assertIn("killed 1", out)
+        self.assertEqual((scripts / "calls.txt").read_text().strip(), "--kill --session claude:s1")
+
     def test_the_leftovers_sweep_fails_open_and_says_why(self):
         self.assertIsNone(self.hook("PreToolUse", {"tool_name": "Agent", "tool_input": {"prompt": "x"}}))
         self.assertIn("not installed", self.errors_log())

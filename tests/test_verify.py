@@ -2588,73 +2588,11 @@ class Leftovers(unittest.TestCase):
 
     def test_kill_fails_while_a_process_survives(self):
         p = self.spawn(self.root)
-        with mock.patch.object(verify, "signal_processes"), mock.patch.object(verify, "KILL_WAIT_S", 0.2), \
-                mock.patch.object(verify, "default_roots", return_value=[]), mock.patch.object(verify, "worktree_paths", return_value=[]):
+        with mock.patch.object(verify.leftovers, "signal_processes"), mock.patch.object(verify.leftovers, "KILL_WAIT_S", 0.2), \
+                mock.patch.object(verify, "default_roots", return_value=[]), mock.patch.object(verify.leftovers, "worktree_paths", return_value=[]):
             with self.assertRaises(verify.Failed) as raised:
                 verify.cmd_leftovers(None, mock.Mock(root=[str(self.root)], kill=True, running_since=None))
         self.assertIn(str(p.pid), str(raised.exception))
-
-    def test_high_load_with_nothing_left_names_the_top_cpu_processes(self):
-        table = [
-            {"pid": 900, "ppid": 1, "pgid": 900, "stat": "R", "elapsed": "3-02:00:00", "cpu": 310.0, "command": "node drizzle-kit studio"},
-            {"pid": 901, "ppid": 4242, "pgid": 901, "stat": "R", "elapsed": "00:10", "cpu": 90.0, "command": "vitest run"},
-            {"pid": 902, "ppid": 1, "pgid": 902, "stat": "S", "elapsed": "01:00", "cpu": 0.0, "command": "idle"},
-        ]
-        cwds = {900: "/work/app", 901: "/work/app"}
-        with mock.patch.object(verify, "process_table", return_value=table), mock.patch.object(verify, "process_cwds", return_value=cwds), \
-                mock.patch.object(verify.os, "getloadavg", return_value=(50.0, 40.0, 30.0)), mock.patch.object(verify.os, "cpu_count", return_value=8), \
-                mock.patch.object(verify, "default_roots", return_value=[]), mock.patch.object(verify, "worktree_paths", return_value=[]):
-            out = verify.cmd_leftovers(None, mock.Mock(root=[str(self.root)], kill=False, running_since=None))
-        self.assertIn("load 50.0 exceeds 8 cores", out)
-        first, second = [line for line in out.splitlines() if "drizzle-kit" in line or "vitest" in line]
-        self.assertIn("900", first)
-        self.assertIn("likely leftover", first)
-        self.assertIn("/work/app", first)
-        self.assertNotIn("likely leftover", second)
-        self.assertNotIn("idle", out)
-
-    def test_a_scan_that_cannot_run_exits_2_not_1(self):
-        with mock.patch.object(verify.subprocess, "run", side_effect=FileNotFoundError("ps")):
-            with self.assertRaises(verify.CannotScan):
-                verify.process_table()
-        self.assertEqual((verify.Failed.code, verify.CannotScan.code), (1, 2))
-
-    def test_normal_load_prints_no_cpu_report(self):
-        with mock.patch.object(verify.os, "getloadavg", return_value=(0.5, 0.5, 0.5)), \
-                mock.patch.object(verify, "default_roots", return_value=[]), mock.patch.object(verify, "worktree_paths", return_value=[]):
-            out = verify.cmd_leftovers(None, mock.Mock(root=[str(self.root)], kill=False, running_since=None))
-        self.assertNotIn("exceeds", out)
-
-
-class ProcCwds(unittest.TestCase):
-    def test_reads_only_numbered_process_entries_from_proc(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            proc = pathlib.Path(tmp)
-            for name, cwd in (("41", "/srv/app"), ("42", "/srv/gone (deleted)")):
-                (proc / name).mkdir()
-                (proc / name / "cwd").symlink_to(cwd)
-            (proc / "self").symlink_to(proc / "41")
-            (proc / "thread-self").mkdir()
-            (proc / "sys").mkdir()
-            self.assertEqual(verify.process_cwds(proc), {41: "/srv/app", 42: "/srv/gone"})
-
-
-class LeadProcesses(unittest.TestCase):
-    def row(self, pid, ppid, command):
-        return {"pid": pid, "ppid": ppid, "pgid": pid, "stat": "S", "elapsed": "00:10", "cpu": 0.0, "command": command}
-
-    def test_a_marked_environment_or_command_line_marks_the_process_and_every_descendant(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            proc = pathlib.Path(tmp)
-            for pid, environ in ((10, b"HOME=/h\0VERIFY_LEAD=1\0"), (20, b"VERIFY_LEAD=10\0"), (40, b"PATH=/bin\0")):
-                (proc / str(pid)).mkdir()
-                (proc / str(pid) / "environ").write_bytes(environ)
-            table = [self.row(10, 1, "node watch.js"), self.row(11, 10, "sh -c tail"), self.row(12, 11, "tail -f log"),
-                     self.row(20, 1, "sleep 9"), self.row(30, 1, "sh -c 'VERIFY_LEAD=1 tail -f log'"), self.row(31, 30, "tail -f log"),
-                     self.row(40, 1, "echo XVERIFY_LEAD=1 VERIFY_LEAD=12"), self.row(50, 40, "sleep 1")]
-            from_lead = verify.lead_test(table, proc)
-            self.assertEqual({row["pid"] for row in table if from_lead(row["pid"])}, {10, 11, 12, 30, 31})
-
 
 class Capacity(unittest.TestCase):
     BUSY = {"pid": 900, "ppid": 1, "pgid": 900, "stat": "R", "elapsed": "01:00", "cpu": 200.0, "command": "node vitest"}
@@ -2663,7 +2601,8 @@ class Capacity(unittest.TestCase):
         return {"pid": pid, "ppid": 4242, "pgid": pid, "stat": "R", "elapsed": "00:30", "cpu": 50.0, "command": command}
 
     def capacity(self, load, table, *, native=False, cores=10, env=None):
-        with mock.patch.object(verify, "process_table", return_value=table), mock.patch.object(verify, "process_cwds", return_value={}), \
+        with mock.patch.object(verify, "process_table", return_value=table), mock.patch.object(verify.leftovers, "process_table", return_value=table), \
+                mock.patch.object(verify.leftovers, "process_cwds", return_value={}), \
                 mock.patch.object(verify.os, "getloadavg", return_value=(load, load, load)), mock.patch.object(verify.os, "cpu_count", return_value=cores), \
                 mock.patch.dict(os.environ):
             os.environ.pop("VERIFY_MAX_LOAD_RATIO", None)
@@ -3087,24 +3026,6 @@ class RunGroup(unittest.TestCase):
         tree.mkdir()
         ok, tail = verify.run_spec(tree, 'printf "%s" "$pnpm_config_verify_deps_before_run"', 30)
         self.assertEqual((ok, tail.strip()), (True, "false"))
-
-
-
-class SalvoOwnership(unittest.TestCase):
-    def test_leftovers_counts_only_this_sessions_salvo_runs_and_ones_with_no_owner(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            for name, owner in (("mine", "claude:s-1"), ("theirs", "claude:s-2"), ("legacy", None), ("unwritten", ...)):
-                folder = pathlib.Path(tmp) / f"salvo-{name}"
-                folder.mkdir()
-                if owner is not ...:
-                    (folder / "salvo.json").write_text(json.dumps({"status": "running", "owner": owner}))
-            with mock.patch.object(verify, "SALVO_GLOBS", (f"{tmp}/salvo-*",)):
-                names = lambda session: sorted(pathlib.Path(p).name for p in verify.salvo_dirs(session))  # noqa: E731
-                self.assertEqual(names("claude:s-1"), ["salvo-legacy", "salvo-mine", "salvo-unwritten"])
-                self.assertEqual(names(None), ["salvo-legacy", "salvo-mine", "salvo-theirs", "salvo-unwritten"])
-            with mock.patch.dict(os.environ, {"CLAUDE_CODE_SESSION_ID": "s-9"}, clear=False):
-                self.assertEqual(verify.this_session(None), "claude:s-9")
-                self.assertEqual(verify.this_session("codex:t-1"), "codex:t-1")
 
 
 if __name__ == "__main__":
