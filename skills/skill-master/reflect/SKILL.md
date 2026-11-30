@@ -1,33 +1,34 @@
 ---
 name: reflect
-description: "Mine the current session for durable learnings with three parallel reviewers, route each to a concrete edit on an existing skill, and list the rules that need a hard check as a backlog. Use for /reflect, or when the user says 'reflect' after a session worth learning from."
+description: "Review a finished session from its transcript: what each stretch of time did, how long it took, and what it cost, then make the skills behind the slow or wasteful stretches faster and cheaper, the way Uber tunes its agent skills from real traces. Use for /reflect, or when the user says 'reflect' after a session worth learning from."
 disable-model-invocation: true
 ---
 
 # Reflect
 
-**You own the routing and the user owns the approval.** Reviewers find learnings, a synthesizer sorts them, you apply only what the user approves.
+Improve skills from what a session measurably did, not from what anyone remembers of it. A script reads the transcript, however large, and you read only the stretches it points at.
 
-Paths like `../create-skill/SKILL.md` point to skills installed beside this one, relative to this file's folder.
+1. Build the timeline: `python3 scripts/timeline.py current` from the project's directory, or the transcript's path; `--since '<words of a prompt>'` scopes one task. Each stretch starts at a prompt, a skill, or a todo step, with its wall time, turns, tool wait, errors, output tokens, context growth, subagents, and flags: slow calls, one kind of call four or more turns in a row, repeated errors, turns spent on background notifications, results too big to keep re-reading, idle gaps.
+2. For each flagged stretch, and the longest ones, read `python3 scripts/timeline.py current --excerpt <n>` and name what cost the time and which skill step or instruction caused it. Skip what was worth its time or will not recur, such as a long build the task needed.
+3. Choose the fix. A cause no skill owns, such as the user's preference, goes to their own instructions (the user-level `AGENTS.md` or `CLAUDE.md`) or memory, not a skill or the project's files.
 
-Skip when the session was trivial, off-topic, or followed its skills correctly. One-offs are not learnings.
+   | Cause | Fix |
+   |---|---|
+   | A missing, wrong, or ignored instruction | Edit the skill's text where the agent reads it |
+   | The model ran deterministic steps call by call | A script that makes them at once (Batch in Code, `../principles/references/principles/batch-in-code.md`) |
+   | A large lookup whose result every later turn pays for | A subagent on a cheaper model that returns a bounded summary |
+   | A short, always-needed result read in a turn of its own | Run it as part of the step that needs it |
+   | Polling, or turns spent answering notifications | A background wait (the `sentinel` skill) |
+   | A rule the agent skipped although the skill states it | A check: a guard rule, a gate script, or a validator |
+   | Words that no longer change what the agent does | Cut them |
+   | One fix several skills need | A shared skill or script in the skills repo's `shared` bundle |
 
-Open a todolist whose first items are the steps below, copied in verbatim, before any task-specific todos. The `guard` skill's `todo from reflect` does this; without guard, use your agent's todo tool. A step you choose not to do stays in the list with a one-line `skip: <reason>`.
-
-1. Locate the transcript. When the user points at one, use it. Otherwise run `scripts/profile.py current --path`, from the project's directory: it takes the transcript the session id in the environment names, and without one it needs `--first '<opening words of this session>'` and looks only at this project's newest transcripts, because other folders hold private chats from unrelated work. When it prints no match, pick from the previews it lists, and if none is this session, write a tight digest of the session instead. In Cursor, look in the `agent-transcripts/` folder the system prompt names. Then run `scripts/profile.py <transcript>` (with `--since '<text>'` to scope one task) and ground every time or token finding in its numbers: wall and idle time, per-agent tokens, tool waits and timeouts, the slowest calls. Compare with earlier runs in `~/.agents/profile/runs.jsonl`, because a change that does not move these numbers did not help.
-2. Spawn three reviewers in parallel, one per lens in `references/lenses.md`: Judgment, Tooling, and Divergent. Fill `references/reviewer-prompt.md` for each with that lens's section and the transcript path or digest. Take models from the orchestrator config (`<project>/.agents/orchestrator/models.json`, falling back to `~/.agents/orchestrator/models.json`): planner-role entries for Judgment and Divergent, an executor-role entry for Tooling, on different model families where the config allows, because different models miss different things. Use a native subagent when your agent can run that model, otherwise the **salvo** skill (`../salvo/SKILL.md`) with that one entry. If there is no config, use each installed agent CLI at its own default model (`claude:default`, `codex:default`, whichever `command -v` finds) and say in your report that the **setup-config** skill (`../setup-config/SKILL.md`) would choose better models; never stop for it, because a run without a config should still finish.
-3. Synthesize. Spawn one more agent on a planner-role entry with `references/synthesizer.md`, each reviewer's full output pasted where marked. It returns Accepted, Backlog, and Rejected.
-4. Check each Accepted row against its target. Resolve the skill's real path, following symlinks, and edit that source. Move a row whose source is not editable (a plugin cache, a generated or read-only copy) to Backlog with where its source lives. List any row a check would enforce more reliably than prose in Backlog too, per the Encode Lessons in Structure principle (`../principles/references/principles/encode-lessons-in-structure.md`). Keep its one-line prose edit in Accepted as well when the skill does not yet say it, because the check may be weeks away and until then the skill must not leave the user's most repeated correction unwritten.
-5. Present the full Accepted, Backlog, and Rejected output and wait for the user's approval before editing anything, because a skill edit changes every future agent that reads it. The user may approve a subset or redirect a routing. In an autonomous run, apply nothing: skip step 6 and end with the three lists as the report, Accepted marked as awaiting the user's approval.
-6. Apply each approved Accepted row per its routing. Make a trivial edit (one bullet, a tightened sentence, a stale fact) directly. Hand a substantive edit (a new section, a new table, more than about ten lines), a description or route tuning, and a new skill to the **create-skill** skill (`../create-skill/SKILL.md`), which tests the change, instead of inventing its shape here. Run the skill repo's validator, if it has one, on every touched skill.
-7. Leave the Backlog in the report. Implement a Backlog item only when the user asks, through the skill or repo its Where column names.
+4. Propose the fixes as a table: stretch, minutes and tokens it cost, cause, fix, and the file it changes. Wait for the user's approval before editing, because a skill edit changes every future session that reads it. In an autonomous run, apply them without waiting, one commit each where the skills live in git, so the user can revert any one from the report.
+5. Apply the approved fixes and prove each one the cheapest way that shows it works: run the script it adds on the session's own inputs, or the validator for a text change. The session is the test case, so an edit to an existing skill needs no eval round; only a new skill goes through the **create-skill** skill (`../create-skill/SKILL.md`). Rerun the situation through the **salvo** skill (`../salvo/SKILL.md`), on one model, only when the fix changes what the agent decides and the situation can run without live services, and compare its timeline with the original's. Delete any temporary case afterwards, so the test suite does not grow with one-off repros. Run the skills repo's validator on every skill you touched.
+6. Record this run for the next comparison: `python3 scripts/profile.py current --record reflect`.
 
 ## Output
 
-A short report, no preamble:
-
-- **Applied.** Each edited skill path and what changed, one line each.
-- **New skills.** Each path, one line each.
-- **Backlog.** The synthesizer's Backlog table as it stands after step 4, so the rules that need a hard check stay visible until someone builds them.
-- **Dropped.** One line per rejected finding with the synthesizer's reason.
-- **Profile.** This run's numbers beside the last comparable run's.
+- **Timeline.** The five costliest stretches: minutes, tokens, and what they did.
+- **Changed.** Each file and what changed, with the before and after numbers of its rerun.
+- **Proposed, not applied.** The rows the user declined or the run could not apply.

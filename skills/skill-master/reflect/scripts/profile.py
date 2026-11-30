@@ -28,8 +28,6 @@ PREVIEW = 80
 SESSION_ID = re.compile(r"[A-Za-z0-9_-]+")
 COMMAND_NAME = re.compile(r"<command-name>(.*?)</command-name>", re.S)
 COMMAND_ARGS = re.compile(r"<command-args>(.*?)</command-args>", re.S)
-SUITE = re.compile(r"pnpm (?:-r )?(?:test|typecheck)\b|pnpm -r typecheck|vitest run(?! \S+\.spec)")
-INSTANCE_UP = re.compile(r"hello\.mjs\"? up\b|\$H up\b|\bup (?:web|mac|ios)\b")
 READ_CMD = re.compile(r"\b(?:cat|sed -n|head|tail)\s+(?:-\S+\s+)*(\S+\.(?:md|ts|tsx|mjs|py|json))")
 
 
@@ -234,7 +232,7 @@ def profile_agent(rows, window, slow_s):
         return None
     usage, seen = Counter(), set()
     pending, tool_calls = {}, []
-    reads, suites, ups, model = Counter(), 0, 0, None
+    reads, model = Counter(), None
     for row in rows:
         message = row.get("message")
         if not isinstance(message, dict):
@@ -251,8 +249,6 @@ def profile_agent(rows, window, slow_s):
             if part.get("type") == "tool_use":
                 arguments = json.dumps(part.get("input"))
                 pending[part["id"]] = (ts(row["timestamp"]), part.get("name"), arguments)
-                suites += len(SUITE.findall(arguments))
-                ups += bool(INSTANCE_UP.search(arguments))
                 if part.get("name") == "Read":
                     reads[(part.get("input") or {}).get("file_path", "")] += 1
                 for match in READ_CMD.findall(arguments):
@@ -275,8 +271,6 @@ def profile_agent(rows, window, slow_s):
             for seconds, name, arguments in sorted(tool_calls, reverse=True)
             if seconds >= slow_s and name not in ("Agent", "AskUserQuestion")
         ][:8],
-        "suite_runs": suites,
-        "instance_ups": ups,
         "reads": dict(reads),
         "tokens": dict(usage),
     }
@@ -330,7 +324,7 @@ def main():
         print(json.dumps(agents, indent=2))
         return
     total = Counter()
-    print(f"{'agent':<18} {'model':<18} {'wall':>6} {'wait':>6} {'calls':>5} {'t/o':>3} {'suite':>5} {'ups':>3} {'out_k':>6} {'in_k':>7}  description")
+    print(f"{'agent':<18} {'model':<18} {'wall':>6} {'wait':>6} {'calls':>5} {'t/o':>3} {'out_k':>6} {'in_k':>7}  description")
     for name, agent in sorted(agents.items(), key=lambda item: item[1]["start"]):
         tokens = agent["tokens"]
         fresh = tokens.get("input_tokens", 0) + tokens.get("cache_creation_input_tokens", 0)
@@ -338,7 +332,7 @@ def main():
             total[key] += value
         print(
             f"{name[:18]:<18} {str(agent['model'])[:18]:<18} {agent['wall_min']:>5}m {agent['tool_wait_min']:>5}m "
-            f"{agent['tool_calls']:>5} {agent['timeouts']:>3} {agent['suite_runs']:>5} {agent['instance_ups']:>3} "
+            f"{agent['tool_calls']:>5} {agent['timeouts']:>3} "
             f"{tokens.get('output_tokens', 0) / 1000:>6.0f} {(fresh + tokens.get('cache_read_input_tokens', 0)) / 1000:>7.0f}  "
             f"{agent.get('description', '')[:40]}"
         )
