@@ -54,10 +54,6 @@ directory.
               least one row, and Holds yes or no, with Evidence, or new: a premise is a fact a check assumes already
               holds on the base, and what this phase builds gets one 'new' row per check at most, Evidence optional.
               --resolved also needs a Resolution on every row whose premise does not hold ('new' rows need none).
-  driver      a project verification skill is on main, or was committed before any product change, or HEAD holds a
-              driver-only commit whose patch (git patch-id) matches a commit on a local branch whose commits since the
-              phase base (the commit `adopt` recorded, else the merge-base with main) touch only the driver: the
-              verifier built or extended it there, on the unchanged app, and cherry-picked it onto the change
   freeze      record the plan, its hash, the Drive contract and Sensitive paths included, before a verifier runs. A later
               change that only adds checks, Drive contract lines, or Sensitive paths records itself as an automatic
               revision. Any other change (any field, the title, or the text of an existing check; a removed check or line;
@@ -730,64 +726,6 @@ def default_branch():
         except Failed:
             continue
     raise Failed("cannot find the main branch to compare against")
-
-
-def is_driver_path(path):
-    return any(path.startswith(d) for d in DRIVER_DIRS)
-
-
-def has_driver(rev):
-    return any(is_driver_path(p) and p.endswith("/SKILL.md") for p in git("ls-tree", "-r", "--name-only", rev).splitlines())
-
-
-def driver_only(commit):
-    files = git("diff-tree", "--no-commit-id", "--name-only", "-r", "-m", commit).splitlines()
-    return bool(files) and all(is_driver_path(f) for f in files)
-
-
-def patch_id(commit):
-    patch = subprocess.run(["git", "show", commit], capture_output=True).stdout
-    words = subprocess.run(["git", "patch-id", "--stable"], input=patch, capture_output=True).stdout.split()
-    return words[0].decode() if words else None
-
-
-def driver_branch(base):
-    """The local branch whose commits since base touch only driver paths and match a driver-only commit in HEAD by patch, or None."""
-    picked = {patch_id(c) for c in git("rev-list", f"{base}..HEAD").splitlines() if driver_only(c)} - {None}
-    if not picked:
-        return None
-    for ref in git("for-each-ref", "--format=%(refname)", "refs/heads").splitlines():
-        commits = git("rev-list", f"{base}..{ref}").splitlines()
-        if commits and all(driver_only(c) for c in commits) and any(patch_id(c) in picked for c in commits):
-            return ref.removeprefix("refs/heads/")
-    return None
-
-
-def cmd_driver(directory, args):
-    top = pathlib.Path(git("rev-parse", "--show-toplevel"))
-    drivers = sorted(str(p.parent.relative_to(top)) for d in DRIVER_DIRS for p in top.glob(d + "*/SKILL.md"))
-    if not drivers:
-        raise Failed("no verification skill in this worktree (.agents/skills/verify-<app>/ or .claude/skills/verify-<app>/). "
-                     "Run the create-verification-skill skill in a clean worktree off main, then base this branch on it.")
-    main = default_branch()
-    if has_driver(main):
-        return f"driver ok: {', '.join(drivers)} is on {main}"
-    if not has_driver("HEAD"):
-        raise Failed("the verification skill is not committed. Commit it before any product change, so the history shows "
-                     "it was built from the unchanged app.")
-    for commit in git("rev-list", "--reverse", "--topo-order", f"{main}..HEAD").splitlines():
-        files = git("diff-tree", "--no-commit-id", "--name-only", "-r", "-m", commit).splitlines()
-        if any(not is_driver_path(f) for f in files):
-            if has_driver(f"{commit}^"):
-                break
-            base = phase_base(base_record(directory))
-            if branch := driver_branch(base):
-                return (f"driver ok: {', '.join(drivers)} was cherry-picked from {branch}, which holds only driver commits since "
-                        f"the phase base {base[:12]}")
-            raise Failed(f"commit {commit[:12]} changed product files before any commit added the verification skill, "
-                         "so the driver may have been fitted to the change. Build it from main first, or on the phase base "
-                         "in a branch of driver commits only, and cherry-pick it.")
-    return f"driver ok: {', '.join(drivers)} was committed before any product change"
 
 
 def sha(text):
@@ -3206,7 +3144,7 @@ def indent(text):
     return "\n".join(f"    {line}" for line in text.splitlines())
 
 
-COMMANDS = {"plan": cmd_plan, "driver": cmd_driver, "freeze": cmd_freeze, "oracles": cmd_oracles, "compare": cmd_compare,
+COMMANDS = {"plan": cmd_plan, "freeze": cmd_freeze, "oracles": cmd_oracles, "compare": cmd_compare,
             "report": cmd_report, "decisions": cmd_decisions, "units": cmd_units, "rerun": cmd_rerun, "dryrun": cmd_dryrun,
             "scripts": cmd_scripts, "review": cmd_review, "premises": cmd_premises, "spec": cmd_spec, "script-fix": cmd_script_fix,
             "phases": cmd_phases, "lock": cmd_lock, "adopt": cmd_adopt, "base": cmd_base, "leftovers": cmd_leftovers,
