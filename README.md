@@ -4,7 +4,6 @@ Agent skills that work in Claude Code, Codex, Cursor, Gemini CLI, GitHub Copilot
 
 **[eng](./skills/eng/)** - software engineering
 
-- [principles](./skills/eng/principles/) - the engineering principles playbooks read before they design or build
 - [code-comments](./skills/eng/code-comments/) - how code is commented in every file a playbook produces
 - [plan-feature](./skills/eng/plan-feature/) - plan a big or vague feature: requirements and what proves them, the riskiest unknowns settled, one living spec and a skeleton, phases
 - [feature](./skills/eng/feature/) - build big new or changed behavior: settle what proves it, design, build with its tests, run it where users meet it and from a fresh install, a cross-family review and one fix review, open a PR; builds every phase of a plan-feature plan in one session, one stacked PR per phase
@@ -29,7 +28,6 @@ Agent skills that work in Claude Code, Codex, Cursor, Gemini CLI, GitHub Copilot
 **[writing](./skills/writing/)**
 
 - [rewrite](./skills/writing/rewrite/) - rewrite a draft so it is clear, succinct, and worth reading to the end
-- [feynman](./skills/writing/feynman/) - learn a topic, then outline an article to write about it yourself
 
 **[general](./skills/general/)** - general-purpose skills
 
@@ -47,7 +45,7 @@ Agent skills that work in Claude Code, Codex, Cursor, Gemini CLI, GitHub Copilot
 - [seo-page](./skills/seo/seo-page/) - one page end to end: brief, write, check, review, repair, publish with approval, follow-ups
 - [seo-monitor](./skills/seo/seo-monitor/) - the weekly Search Console review: lost rankings against lost clicks, new top-10 queries, follow-ups, actions
 
-**[shared](./skills/shared/)** - what every skill builds on: the rules it runs under, enforced by hooks rather than prompts so an agent cannot skip them, running work on several models, which model fills each role, and how every skill writes for the user
+**[shared](./skills/shared/)** - what every skill builds on: the rules it runs under, enforced by hooks rather than prompts so an agent cannot skip them, running work on several models, which model fills each role, the principles skills design by, and how every skill writes for the user
 
 - [guard](./skills/shared/guard/) - an agent works a skill's steps in order and cannot skip or close one without its proof or check script, every paid call (and every action only the user may approve, such as publishing) waits for the user's own approval through the spend gate, a silence sentinel over background work, usage-limit fallback, no em dash, and the PR rules
 - [sentinel](./skills/shared/sentinel/) - wait in the background without spending tokens and wake the agent when it must act: a local job gone silent, CI finishing, a command's result changing
@@ -57,6 +55,7 @@ Agent skills that work in Claude Code, Codex, Cursor, Gemini CLI, GitHub Copilot
 - [arena](./skills/shared/arena/) - several candidates at one task, a cross-judge, then pick a base and graft
 - [setup-config](./skills/shared/setup-config/) - set up or update the agent, model, and effort for each role from the user's subscriptions, move them onto newly released models, and set the daily budget autonomous runs may spend
 - [image-gen](./skills/shared/image-gen/) - generate illustrations, covers, and hero art through Codex's image_gen tool, briefed and judged like a visual designer
+- [principles](./skills/shared/principles/) - the engineering principles skills read before they design or build
 - [reply](./skills/shared/reply/) - how to write the reply at the end of a task
 - [unslop](./skills/shared/unslop/) - cut AI tells from writing
 
