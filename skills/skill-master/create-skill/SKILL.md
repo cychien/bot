@@ -77,7 +77,7 @@ skill-name/
 └── assets/           files used in the output: templates, icons, fonts
 ```
 
-Every file the body references must exist. When every test run writes the same helper or takes the same multi-step detour, write it once in `scripts/` and tell the skill to run it. A step that makes several calls of the same kind with nothing to decide between them (queries, API requests, per-item lookups) ships a script that makes them all, prints only the answer, and writes the full output to a file it names, per Batch in Code in `../principles/references/principles/batch-in-code.md`.
+Every file the body references must exist. When every test run writes the same helper or takes the same multi-step detour, write it once in `scripts/` and tell the skill to run it. A step that makes several calls of the same kind with nothing to decide between them (queries, API requests, per-item lookups), or a chain of calls that each take a value from the last result, ships a script that makes them all, prints only the answer, and writes the full output to a file it names, per Batch in Code in `../principles/references/principles/batch-in-code.md`.
 
 ### Frontmatter
 
@@ -125,7 +125,7 @@ A failed test means the skill does not work yet, so revise it and run the eval a
 
 - Change only the skill's own files. Making runs pass by editing anything else, such as the project the skill works on, proves nothing about the skill and ships changes nobody asked for. Propose such changes to the user instead.
 - When runs never opened the skill, the problem is triggering, not the instructions. Revise the description once, per the trigger test below. If a model still does not load the skill, report that as a finding and stop; never plant the skill's rules, or pointers to it, anywhere else to get around it, because the eval would then measure the copy instead of the skill.
-- If a rule keeps failing, first ask whether a script could check it, per "Check what a script can check". Otherwise reframe it or change the working pattern instead of making it stricter. If a transcript shows the agent doing unproductive work, cut the part of the skill that causes it. eval-skill's audit lists, per run, where the agent made the same kind of call four or more turns in a row; when one of the skill's steps caused it, that step ships a script, per Batch in Code.
+- If a rule keeps failing, first ask whether a script could check it, per "Check what a script can check". Otherwise reframe it or change the working pattern instead of making it stricter. If a transcript shows the agent doing unproductive work, cut the part of the skill that causes it. eval-skill's audit lists, per run, where the agent made the same kind of call four or more turns in a row, or relayed each result into the next call for four or more turns; when one of the skill's steps caused it, that step ships a script, per Batch in Code.
 - Keep the prompt and criteria the same in every round, so each round measures the same thing. Changing them mid-loop moves the goalposts; do it only with the user's agreement.
 - Stop when the eval promotes, or when a revision no longer improves the result, and report the latter as a finding. A disagreement the experiment could not settle is a call for the user.
 

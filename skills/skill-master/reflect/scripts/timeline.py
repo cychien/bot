@@ -8,7 +8,8 @@ usage:
 A stretch starts at each user prompt, each skill the session loads (a /command or a read of a SKILL.md), and each todo
 step guard shows. Per stretch: wall time, lead turns, tool calls and their wait, tool errors, output tokens, how much the
 lead's context grew, and the subagents it started, with flags for what usually wastes a session: a slow call, one kind
-of call four or more turns in a row, repeated tool errors, turns spent on background notifications, a tool result too
+of call four or more turns in a row, four or more turns that only carried a result into the next call (a relay
+code could chain), repeated tool errors, turns spent on background notifications, a tool result too
 big to keep re-reading, and idle gaps. --excerpt prints one stretch as a compact transcript, so only flagged stretches
 are ever read in full. current finds this session's transcript the way profile.py does.
 """
@@ -114,8 +115,9 @@ def subagents(session):
 
 
 def repeats(rows):
-    """Runs of one kind of call four or more lead turns in a row, found the way eval-skill's audit finds them."""
-    return chains.runs(chains.claude_turns(rows), REPEAT_TURNS)
+    """Runs of one kind of call, and relays that only carried a result into the next call, four or more lead turns long,
+    found the way eval-skill's audit finds them."""
+    return chains.runs(chains.claude_turns(rows), REPEAT_TURNS) + chains.relays(rows, REPEAT_TURNS)
 
 
 def build(rows, session, slow_s):
@@ -174,7 +176,9 @@ def build(rows, session, slow_s):
         if stretch.turns and stretch.notifications / stretch.turns >= NOTIFY_SHARE:
             stretch.flags.append(f"{stretch.notifications} of {stretch.turns} turns answered background notifications")
         for run in repeats(stretch.rows):
-            stretch.flags.append(f"{run['turns']} turns in a row of {run['kind']}")
+            relay = run["kind"].removeprefix("relay: ")
+            stretch.flags.append(f"{run['turns']} turns relaying results between calls: {relay}" if relay != run["kind"]
+                                 else f"{run['turns']} turns in a row of {run['kind']}")
     return stretches
 
 

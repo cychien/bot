@@ -290,7 +290,8 @@ def pack(args):
         key["labels"][letter] = {"arm": run["arm"], "spec": run["spec"], "run_dir": run["dir"],
                                  "skills": audit_skills(run, args.skill, places, user_levels),
                                  "repeats": [{k: r[k] for k in ("scope", "kind", "turns", "calls", "first_turn")}
-                                             for r in chains.runs(chains.turns_of(read_events(run["transcript"])))]}
+                                             for events in [read_events(run["transcript"])]
+                                             for r in chains.runs(chains.turns_of(events)) + chains.relays(events)]}
     os.makedirs(os.path.dirname(key_path), exist_ok=True)
     with open(key_path, "w") as f:
         json.dump(key, f, indent=2)
