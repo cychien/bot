@@ -10,7 +10,7 @@ disable-model-invocation: true
 
 Paths like `../how/SKILL.md` point to skills installed beside this one, relative to this file's folder.
 
-This is the tier for work that needs a design or reaches past its diff. A change that copies a pattern the code already has belongs to the **quick-feature** skill (`../quick-feature/SKILL.md`), unless the user asked for this one. A feature that spans several PRs or is too vague to build is planned first by the **plan-feature** skill (`../plan-feature/SKILL.md`).
+This is the tier for work that needs a design or reaches past its diff. A small, simple change belongs to the **quick-feature** skill (`../quick-feature/SKILL.md`), unless the user asked for this one. A feature that spans several PRs or is too vague to build is planned first by the **plan-feature** skill (`../plan-feature/SKILL.md`).
 
 **With a plan folder** from the plan-feature skill, build every phase that has not landed, in its order, in this one session. Run the steps once per phase, starting each phase with a fresh `todo from feature`. Read `plan.md` (its Decisions, the phase's entry, and the Acceptance items it proves) and `spec.md` before each phase. When the code has to differ from `spec.md`, change it and the later phase entries the change affects, with a line in its `## Change log` naming the phase, what changed, why, and the phases it affects. Log design changes only, never implementation detail, so the log stays worth reading. Open one PR per phase, the first against main and each later one against the phase before it.
 

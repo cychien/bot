@@ -7,7 +7,7 @@ Agent skills that work in Claude Code, Codex, Cursor, Gemini CLI, GitHub Copilot
 - [code-comments](./skills/eng/code-comments/) - how code is commented in every file a playbook produces
 - [plan-feature](./skills/eng/plan-feature/) - plan a big or vague feature: requirements and what proves them, the riskiest unknowns settled, one living spec and a skeleton, phases
 - [feature](./skills/eng/feature/) - build big new or changed behavior: settle what proves it, design, build with its tests, run it where users meet it and from a fresh install, a cross-family review and one fix review, open a PR; builds every phase of a plan-feature plan in one session, one stacked PR per phase
-- [quick-feature](./skills/eng/quick-feature/) - build a small change about as fast as asking an agent: do it yourself, test it, run it once, open a PR; no design step or review
+- [quick-feature](./skills/eng/quick-feature/) - build a small, simple change about as fast as asking an agent: do it yourself, test it, run it once, open a PR; no design step or review
 - [bug-fix](./skills/eng/bug-fix/) - fix a bug: reproduce on main, find the root cause from runtime evidence, review the fix before one e2e run, land the failing repro before the fix
 - [perf-issue](./skills/eng/perf-issue/) - fix a slowness against a vetted baseline, cheapest performance mantra first
 - [hillclimb](./skills/eng/hillclimb/) - improve one metric against a target: frozen harness, keep or revert, decision log

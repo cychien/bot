@@ -1,6 +1,6 @@
 ---
 name: quick-feature
-description: "Build a small change about as fast as asking an agent to do it: make the change yourself, test it, run it once on the real surface, open a PR. No design step and no review. Use for /quick-feature."
+description: "Build a small, simple change about as fast as asking an agent to do it: make the change yourself, test it, run it once on the real surface, open a PR. No design step and no review. Use for /quick-feature."
 disable-model-invocation: true
 ---
 
@@ -14,9 +14,9 @@ Paths like `../open-pr/SKILL.md` point to skills installed beside this one, rela
 
 Open a todolist whose first items are the steps below, copied in verbatim. The `guard` skill's `todo from quick-feature` does this; print each step with guard's `todo show <n>` and close it with the token that prints. Without guard, use your agent's todo tool.
 
-1. Understand the change and make it. Read the code it touches and find the pattern it copies, a file and a symbol, then make the change yourself instead of delegating it, because a delegate costs a start and a hand-off. Ask the user only what the request leaves truly ambiguous, all in one message, because each extra round is idle time. In an autonomous run, route each such question through the `autorun` skill's `ask`, build with what it returns, and list the deferred ones in the reply.
+1. Understand the change and make it. Read the code it touches and, when the code already does something like it, the closest example to follow, a file and a symbol, then make the change yourself instead of delegating it, because a delegate costs a start and a hand-off. Ask the user only what the request leaves truly ambiguous, all in one message, because each extra round is idle time. In an autonomous run, route each such question through the `autorun` skill's `ask`, build with what it returns, and list the deferred ones in the reply.
 2. Test it. Write or update the unit tests for the behavior the change adds or alters, with literal expected values, and run only the specs it touches. Then run the project's lint and typecheck. Fix what fails before you go on.
 3. Run it once. When the change shows on a surface (a page, a CLI, an API), drive it once on the real app, through the project's verification skill (`.agents/skills/verify-<app>/` or `.claude/skills/verify-<app>/`) when there is one, else directly (the browser, a terminal, curl). Keep a screenshot or a transcript for the PR. Skip this step with the reason when nothing user-visible changed.
 4. Open the PR with the **open-pr** skill (`../open-pr/SKILL.md`), with the screenshot or transcript from step 3 in its Verification section. Never merge, because the user lands every PR.
 
-**Reply** in a few lines: what changed, the pattern it copied, how you tested and ran it, the PR link, and any question left open.
+**Reply** in a few lines: what changed, the example it followed if any, how you tested and ran it, the PR link, and any question left open.
