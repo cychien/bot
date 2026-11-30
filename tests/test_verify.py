@@ -2019,6 +2019,16 @@ class FixAttempts(RepoFixture):
         self.assertEqual(entry["script"], hashlib.sha256((self.where / "B1.check.sh").read_bytes()).hexdigest())
         self.assertEqual(len(entry["product_patch"]), 64)
 
+    def test_feature_plans_are_never_product_changes(self):
+        self.put(".feature-plan/billing/spec.md", "# Billing\n")
+        self.put(".feature-plan/search/plan.md", "# Search\n")
+        self.commit("plans")
+        self.put(".feature-plan/billing/spec.md", "# Billing\n\n## Change log\n")
+        self.put(".feature-plan/search/plan.md", "# Search, revised\n")
+        self.verify("rerun", "--only", "B1")
+        entry = json.loads((self.where / "rerun.ledger.json").read_text())["B1"]
+        self.assertEqual(entry["product_dirty"], [])
+
     def side_by_side_reruns(self):
         """Two `rerun --only B1` processes whose scripts each wait until both have started, so both read the ledger before
         either records its run."""

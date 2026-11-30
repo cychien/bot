@@ -1,6 +1,6 @@
 # Plan folder
 
-A plan folder holds `plan.md` (decisions, acceptance, phases), `spec.md` (the design), and, when the design has one, `skeleton.patch` with its rationale. The feature skill reads `plan.md` phase by phase, so every phase entry keeps every field.
+A plan folder, `.feature-plan/<feature>/` at the project's root, holds `plan.md` (decisions, acceptance, phases), `spec.md` (the design), and, when the design has one, `skeleton.patch` with its rationale. The feature skill reads `plan.md` phase by phase, so every phase entry keeps every field.
 
 ## plan.md
 

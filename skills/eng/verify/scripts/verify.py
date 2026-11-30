@@ -61,7 +61,7 @@ directory.
               changed and why>", which an autonomous run cannot give: only the user may agree a check was wrong.
   lock        freeze the plan before any code exists: refuses while the working tree changes product files since the
               base (the commit `adopt` recorded, else the merge-base with main), leaving the project's verification
-              skill and the adopted plan folder aside. Once locked, passes while the plan is unchanged or every change
+              skill, the project's feature plans (.feature-plan/), and the adopted plan folder aside. Once locked, passes while the plan is unchanged or every change
               is a recorded revision, and fails for a plan first frozen after code existed.
   oracles     every oracle check has its expected value, computed from the spec after the freeze. --from first copies
               each <id>.expected.json the plan's oracle checks name, mtime kept, from the oracle's workspace: the folder
@@ -104,10 +104,10 @@ directory.
               and the runner's pid), while a run lasts.
   report      every plan check has a verdict backed by evidence on disk, and oracle verdicts match the comparison; the
               report's Head is HEAD or a commit with HEAD's product code (a regrouped history, or later commits that touch
-              only the adopted plan folder or the project's verification skills). A PASS is backed by its tier's
+              only feature plans, the adopted plan folder, or the project's verification skills). A PASS is backed by its tier's
               evidence: e2e by its <id>.check.<ext> script and an <id>.rerun.log from a passing run after the freeze whose
-              recorded head has no product change before HEAD (any path outside the project's verification skills and
-              the adopted plan folder, as `lock` counts them) and that graded no uncommitted product change; unit by the
+              recorded head has no product change before HEAD (any path outside the project's verification skills,
+              its feature plans, and the adopted plan folder, as `lock` counts them) and that graded no uncommitted product change; unit by the
               last `units` result, after the freeze, passing, on HEAD's product code, with a spec that names the check id; walk
               by a screenshot or video in evidence/<id>/ written after the freeze. Every row has an observation; a FAIL
               row's starts with 'defect:', an INCONCLUSIVE row's with 'blocker:', and an INCONCLUSIVE row needs no
@@ -285,6 +285,7 @@ VERDICTS = ("PASS", "FAIL", "INCONCLUSIVE")
 DECISION_HEADER = ["id", "hypothesis", "change", "before", "after", "delta", "gate", "verdict", "note"]
 DECISION_VERDICTS = ("kept", "reverted")
 DRIVER_DIRS = (".agents/skills/verify-", ".claude/skills/verify-")
+FEATURE_PLANS = ".feature-plan/"
 FIELD = re.compile(r"^- ([A-Z][a-z]+):\s*(.*)$")
 HEADING = re.compile(r"^### (\S+)\. \S")
 BACKTICKED = re.compile(r"`([^`\n]+)`")
@@ -953,7 +954,7 @@ def plan_skip(directory):
 
 def product_only(names, skip, top):
     skipped = [str(pathlib.Path(s).resolve().relative_to(top.resolve())) for s in skip if under(str(pathlib.Path(s).resolve()), str(top.resolve()))]
-    return sorted(n for n in names if n and not n.startswith(DRIVER_DIRS) and not any(n == d or n.startswith(d + "/") for d in skipped))
+    return sorted(n for n in names if n and not n.startswith((*DRIVER_DIRS, FEATURE_PLANS)) and not any(n == d or n.startswith(d + "/") for d in skipped))
 
 
 def product_changes(base, skip, cwd=None):
