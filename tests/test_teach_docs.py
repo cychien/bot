@@ -10,7 +10,7 @@ import threading
 import unittest
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
-DOCS = ROOT / "skills" / "everyday" / "teach" / "scripts" / "docs.py"
+DOCS = ROOT / "skills" / "general" / "teach" / "scripts" / "docs.py"
 
 PAGE = """\
 <!doctype html>

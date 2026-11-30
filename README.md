@@ -31,11 +31,9 @@ Agent skills that work in Claude Code, Codex, Cursor, Gemini CLI, GitHub Copilot
 - [rewrite](./skills/writing/rewrite/) - rewrite a draft so it is clear, succinct, and worth reading to the end
 - [feynman](./skills/writing/feynman/) - learn a topic, then outline an article to write about it yourself
 
-**[everyday](./skills/everyday/)** - general skills, often called by other skills
+**[general](./skills/general/)** - general-purpose skills
 
-- [reply](./skills/everyday/reply/) - how to write the reply at the end of a task
-- [teach](./skills/everyday/teach/) - explain a body of work plainly so a person actually understands it
-- [unslop](./skills/everyday/unslop/) - cut AI tells from writing
+- [teach](./skills/general/teach/) - explain a body of work plainly so a person actually understands it
 
 **[seo](./skills/seo/)** - search engine optimization, every number from a live API and every paid or publishing step approved by the user
 
@@ -49,7 +47,7 @@ Agent skills that work in Claude Code, Codex, Cursor, Gemini CLI, GitHub Copilot
 - [seo-page](./skills/seo/seo-page/) - one page end to end: brief, write, check, review, repair, publish with approval, follow-ups
 - [seo-monitor](./skills/seo/seo-monitor/) - the weekly Search Console review: lost rankings against lost clicks, new top-10 queries, follow-ups, actions
 
-**[shared](./skills/shared/)** - what every skill builds on: the rules it runs under, enforced by hooks rather than prompts so an agent cannot skip them, running work on several models, and which model fills each role
+**[shared](./skills/shared/)** - what every skill builds on: the rules it runs under, enforced by hooks rather than prompts so an agent cannot skip them, running work on several models, which model fills each role, and how every skill writes for the user
 
 - [guard](./skills/shared/guard/) - an agent works a skill's steps in order and cannot skip or close one without its proof or check script, every paid call (and every action only the user may approve, such as publishing) waits for the user's own approval through the spend gate, a silence sentinel over background work, usage-limit fallback, no em dash, and the PR rules
 - [sentinel](./skills/shared/sentinel/) - wait in the background without spending tokens and wake the agent when it must act: a local job gone silent, CI finishing, a command's result changing
@@ -59,11 +57,14 @@ Agent skills that work in Claude Code, Codex, Cursor, Gemini CLI, GitHub Copilot
 - [arena](./skills/shared/arena/) - several candidates at one task, a cross-judge, then pick a base and graft
 - [setup-config](./skills/shared/setup-config/) - set up or update the agent, model, and effort for each role from the user's subscriptions, move them onto newly released models, and set the daily budget autonomous runs may spend
 - [image-gen](./skills/shared/image-gen/) - generate illustrations, covers, and hero art through Codex's image_gen tool, briefed and judged like a visual designer
+- [reply](./skills/shared/reply/) - how to write the reply at the end of a task
+- [unslop](./skills/shared/unslop/) - cut AI tells from writing
+
 **[skill-master](./skills/skill-master/)** - authoring and improving skills
 
 - [create-skill](./skills/skill-master/create-skill/) - create a new skill or improve an existing one
 - [eval-skill](./skills/skill-master/eval-skill/) - test whether a skill changes agent behavior with a blind experiment
-- [reflect](./skills/skill-master/reflect/) - turn a finished session into approved skill edits, plus a backlog of rules that need a hard check
+- [reflect](./skills/skill-master/reflect/) - read a finished session's timeline and fix the skills that cost it time, from repeated calls to polling
 
 ## Install
 
