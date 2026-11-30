@@ -63,7 +63,7 @@ When the project already keeps skills elsewhere, ask before moving them, because
 
 ## Write the SKILL.md
 
-When updating an existing skill, first copy it to a scratch directory as the baseline for testing unless the change is small, and keep its folder name and `name` field.
+When updating an existing skill, first copy it to a scratch directory as the eval's baseline unless the change is small, and keep its folder name and `name` field.
 
 ### Anatomy
 
@@ -119,7 +119,7 @@ When the user reviews the result, end the `SKILL.md` with an `## Output` section
 
 ## Test
 
-Test with the **eval-skill** skill (`../eval-skill/SKILL.md`): load it and follow it directly. Run every round in full, judge included: you wrote the skill, so your own grading alone is not a test. Every eval run is unattended, and a skill that stalls an autonomous run fails however well it scores. Each round ends with eval-skill's report and recommendation. Promote means the test passed; Revise or Reject means it failed. If eval-skill is not installed, tell the user the skill cannot be tested and stop; in an autonomous run, record it with autorun's `ask --kind dead-end` and end the run as blocked. The eval checks what the skill makes agents do, not when they load it, so it does not replace the trigger test below; run both.
+Test with the **eval-skill** skill (`../eval-skill/SKILL.md`): load it and follow it directly. Run every round in full, judge included: you wrote the skill, so your own grading alone is not a test. Every eval run is unattended, and a skill that stalls an autonomous run fails however well it scores. Each round ends with eval-skill's report and recommendation. Promote means the test passed; Revise or Reject means it failed. If eval-skill is not installed, tell the user the skill cannot be tested and stop; in an autonomous run, record it with autorun's `ask --kind dead-end` and end the run as blocked. The eval checks what the skill makes agents do, not when they load it, so it does not replace the trigger test below; run both. When `AUTORUN_BOUNDARY_PID` is set in your environment, you are a run inside someone else's experiment, where salvo's `--clean-room` and `trigger.py` refuse to start: skip both the eval and the trigger test, and say so in your Output, per eval-skill's Cost.
 
 A failed test means the skill does not work yet, so revise it and run the eval again:
 

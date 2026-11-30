@@ -148,6 +148,30 @@ class Blind(unittest.TestCase):
         reads = json.loads((self.exp / "key.json").read_text())["labels"]["A"]["skills"]["notes"]["reads"]
         self.assertEqual([r["copy"] for r in reads], ["unresolved"])
 
+    def test_a_slash_command_load_and_a_script_run_from_inside_the_skill_folder_count(self):
+        def events(ws):
+            found = claude_transcript(("Bash", {"command": "cd .agents/skills/notes && python3 scripts/tidy.py ../../../notes.txt"}, "ok", False))
+            found[0]["slash_commands"] = ["notes", "compact"]
+            return found
+        variant = self.arm("variant", [("slash", "claude:opus-x", events, True)])
+        (self.exp / "variant-runs" / "task.md").write_text("/notes tidy notes.txt, I'm going to bed\n")
+        proc = self.blind("pack", "--packet", str(self.exp / "packet"), "--key", str(self.exp / "key.json"), "--skill", "notes", variant)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        notes = json.loads((self.exp / "key.json").read_text())["labels"]["A"]["skills"]["notes"]
+        self.assertTrue(notes["loaded"])
+        self.assertEqual([(r["via"], r["copy"], r["file"]) for r in notes["reads"]], [("slash", "own", "SKILL.md"), ("shell", "own", "scripts/tidy.py")])
+
+    def test_a_prompt_that_only_mentions_the_skill_is_no_load(self):
+        def events(ws):
+            found = claude_transcript()
+            found[0]["slash_commands"] = ["notes"]
+            return found
+        variant = self.arm("variant", [("mention", "claude:opus-x", events, True)])
+        (self.exp / "variant-runs" / "task.md").write_text("Tidy notes.txt like /notes would\n")
+        proc = self.blind("pack", "--packet", str(self.exp / "packet"), "--key", str(self.exp / "key.json"), "--skill", "notes", variant)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(json.loads((self.exp / "key.json").read_text())["labels"]["A"]["skills"]["notes"], {"loaded": False, "reads": []})
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -127,21 +127,39 @@ def write_label(run, dest):
 
 
 SKILL_BASE = re.compile(r"Base directory for this skill: (\S+)")
+SKILL_FILE = r"(SKILL\.md|(?:references|scripts|assets|agents)/[^\s'\"`;|&<>()]+)"
+CD_THEN = re.compile(r"\bcd\s+['\"]?([^\s'\"`;|&<>()]+)['\"]?\s*(?:&&|;|\n)(.*)", re.DOTALL)
+RELATIVE_FILE = re.compile(r"(?<![\w./-])" + SKILL_FILE)
 
 
-def skill_reads(events, agent, name):
-    """Each Skill call naming `name` and each successful read of a file in any copy of that skill, in order."""
-    in_copy = re.compile(r"(?<![^\s'\"`;|&<>()=])((?:[^\s'\"`;|&<>()=]*/)?" + re.escape(name)
-                         + r")/(SKILL\.md|(?:references|scripts|assets|agents)/[^\s'\"`;|&<>()]+)")
+def in_copy(name):
+    return re.compile(r"(?<![^\s'\"`;|&<>()=])((?:[^\s'\"`;|&<>()=]*/)?" + re.escape(name) + r")/" + SKILL_FILE)
+
+
+def shell_reads(command, name):
+    """Skill files a shell command names, by a path through a copy of the skill or relative to a `cd` into one."""
+    paths = [f"{root}/{file}" for root, file in in_copy(name).findall(command)]
+    for folder, rest in CD_THEN.findall(command):
+        if os.path.basename(folder.rstrip("/")) == name:
+            paths += [f"{folder.rstrip('/')}/{file}" for file in RELATIVE_FILE.findall(rest)]
+    return [{"via": "shell", "path": path} for path in paths]
+
+
+def skill_reads(events, agent, name, prompt=""):
+    """Each load of `name` (a Skill call, or the prompt opening with its slash command) and each successful read of a
+    file in any copy of that skill, in order."""
     reads = []
     if agent == "codex":
         for e in events:
             item = e.get("item") or {}
             if e.get("type") == "item.completed" and item.get("type") == "command_execution" and item.get("exit_code") == 0:
-                reads += [{"via": "shell", "path": f"{root}/{file}"} for root, file in in_copy.findall(item.get("command", ""))]
+                reads += shell_reads(item.get("command", ""), name)
         return reads
+    by_slash = re.match(rf"\s*/{re.escape(name)}(?:\s|$)", prompt)
     calls = {}
     for e in events:
+        if by_slash and e.get("type") == "system" and e.get("subtype") == "init" and name in (e.get("slash_commands") or []):
+            reads.append({"via": "slash", "path": None})
         content = (e.get("message") or {}).get("content")
         for c in content if isinstance(content, list) else [{"type": "text", "text": content or ""}]:
             if not isinstance(c, dict):
@@ -159,9 +177,9 @@ def skill_reads(events, agent, name):
                 if tool == "Skill" and str(args.get("skill", "")).split(":")[-1] == name:
                     reads.append({"via": "skill", "path": None})
                 elif tool == "Read":
-                    reads += [{"via": "read", "path": f"{root}/{file}"} for root, file in in_copy.findall(str(args.get("file_path", "")))]
+                    reads += [{"via": "read", "path": f"{root}/{file}"} for root, file in in_copy(name).findall(str(args.get("file_path", "")))]
                 elif tool == "Bash":
-                    reads += [{"via": "shell", "path": f"{root}/{file}"} for root, file in in_copy.findall(str(args.get("command", "")))]
+                    reads += shell_reads(str(args.get("command", "")), name)
     return reads
 
 
@@ -194,10 +212,12 @@ def copy_of(path, run, arm_places, user_level):
 
 def audit_skills(run, skills, arm_places, user_levels):
     events = read_events(run["transcript"])
+    task = os.path.join(os.path.dirname(run["dir"]), "task.md")
+    prompt = open(task).read() if os.path.exists(task) else ""
     audit = {}
     for name in skills:
         reads = []
-        for r in skill_reads(events, run["agent"], name):
+        for r in skill_reads(events, run["agent"], name, prompt):
             file = "SKILL.md" if r["path"] is None else r["path"].rsplit(f"/{name}/", 1)[-1]
             reads.append({**r, "file": file, "copy": copy_of(r["path"], run, arm_places, user_levels[name])})
         audit[name] = {"loaded": any(r["file"] == "SKILL.md" for r in reads), "reads": reads}
