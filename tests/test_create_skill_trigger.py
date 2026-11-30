@@ -214,6 +214,13 @@ class Claude(Harness):
         self.assertIn("disable-model-invocation", proc.stderr)
         self.assertEqual(self.calls(), [])
 
+    def test_it_refuses_to_start_inside_another_isolated_run(self):
+        self.env = {**self.env, "AUTORUN_BOUNDARY_PID": "1"}
+        proc, results, out = self.run_trigger([("fix the build", False)])
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertIn("inside another isolated run", proc.stderr)
+        self.assertEqual((self.calls(), out.exists()), ([], False))
+
     def test_bad_queries_name_the_item(self):
         path = self.root / "bad.json"
         path.write_text(json.dumps([{"query": "ok", "trigger": True}, {"query": "no flag"}]))

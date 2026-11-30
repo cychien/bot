@@ -133,6 +133,8 @@ def on_prompt(event):
             return PASS
         mark_briefed(run, event.session)
         return "context", delegate_briefing(run)
+    if os.environ.get("AUTORUN_DELEGATE"):
+        return PASS
     trigger = policy.enter_trigger(prompt)
     store.clear_undecided(event.agent, event.session)
     if not trigger:

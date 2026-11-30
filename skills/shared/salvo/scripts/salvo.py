@@ -34,6 +34,7 @@ outranks a project skill of the same name. Codex keeps its real home and has tho
 skills disabled by path.
 """
 import argparse
+import contextlib
 import datetime
 import fcntl
 import json
@@ -45,6 +46,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+import threading
 import tomllib
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -152,6 +154,10 @@ def build_shadow_home(root, hidden):
 # spends money, and never pushes an approval request to the owner's phone.
 CALLER_ONLY = {"AUTORUN_RUN", "SKILLS_GATEWAY_URL", "SKILLS_GATEWAY_TOKEN", "SKILLS_RUN_TOKEN"}
 DEFAULT_MODEL = "default"
+DEADLINE_ENV = "SALVO_DEADLINE"
+BOUNDARY_ENV = "AUTORUN_BOUNDARY_PID"
+NESTED_REFUSAL = (f"refusing --clean-room inside another isolated run (${BOUNDARY_ENV} is set): an experiment nested in one "
+                  "multiplies its cost and cannot finish within its time. Skip this step and say so in your report.")
 SESSION_ENV = {"claude": "CLAUDE_CODE_SESSION_ID", "codex": "CODEX_THREAD_ID", "gemini": "GEMINI_SESSION_ID"}
 
 
@@ -270,11 +276,51 @@ def limit_until(entry):
         return 0
 
 
-def kill_group(pgid):
+def kill_group(pgid, sig=signal.SIGKILL):
     try:
-        os.killpg(pgid, signal.SIGKILL)
+        os.killpg(pgid, sig)
     except (ProcessLookupError, PermissionError):
         pass
+
+
+class Stop:
+    """Turns a signal to salvo into a stop of every run it started: their runners live in sessions of their own, so
+    nothing else would reach them once salvo is gone."""
+    SIGNALS = (signal.SIGTERM, signal.SIGHUP, signal.SIGINT)
+
+    def __init__(self):
+        self.signal = None
+        self.groups = set()
+        self.event = threading.Event()
+
+    @contextlib.contextmanager
+    def armed(self):
+        self.__init__()
+        previous = {sig: signal.signal(sig, self.handle) for sig in self.SIGNALS}
+        try:
+            yield
+        finally:
+            for sig, handler in previous.items():
+                signal.signal(sig, handler)
+
+    def handle(self, signum, _frame):
+        if self.signal is None:
+            self.signal = signal.Signals(signum)
+            self.event.set()
+            groups = self.groups.copy()
+            for pgid in groups:
+                kill_group(pgid, signal.SIGTERM)
+            reaper = threading.Timer(KILL_WAIT_S, lambda: [kill_group(pgid) for pgid in groups])
+            reaper.daemon = True
+            reaper.start()
+
+    def track(self, pgid):
+        self.groups.add(pgid)
+        if self.signal:
+            kill_group(pgid)
+
+
+STOP = Stop()
 
 
 def process_table():
@@ -364,8 +410,8 @@ def stop_processes_under(roots):
 
 
 def sleep_until(wake):
-    while (left := wake - time.time()) > 0:
-        time.sleep(min(left, 60))
+    while (left := wake - time.time()) > 0 and not STOP.event.wait(min(left, 60)):
+        pass
 
 
 def clock(ts):
@@ -386,8 +432,19 @@ def record_changes(run, manifest):
     run["patch"] = patch if names else None
 
 
+def effective_timeout(timeout, now):
+    """The run's timeout, cut to what is left of the deadline a calling salvo run passed down, so runs nested inside a run
+    end with it instead of outliving it."""
+    inherited = os.environ.get(DEADLINE_ENV)
+    left = float(inherited) - now if inherited else None
+    if left is None:
+        return timeout
+    return max(1, int(left)) if timeout is None else max(1, min(timeout, int(left)))
+
+
 def execute(run, prompt, manifest, timeout, hidden, wait_for_reset=False):
     agent, model, effort = run["agent"], run["model"], run["effort"]
+    timeout = effective_timeout(timeout, time.time())
     log_path = os.path.join(run["dir"], "transcript.jsonl")
     err_path = os.path.join(run["dir"], "stderr.log")
     result_path = os.path.join(run["dir"], "result.md")
@@ -395,10 +452,14 @@ def execute(run, prompt, manifest, timeout, hidden, wait_for_reset=False):
     env = {**os.environ, "HOME": manifest["shadow_home"]} if agent == "claude" and manifest.get("shadow_home") else None
     if manifest.get("clean_room"):
         env = {k: v for k, v in (env or os.environ).items() if k not in CALLER_ONLY}
-        env["AUTORUN_BOUNDARY_PID"] = str(os.getpid())
+        env[BOUNDARY_ENV] = str(os.getpid())
         env["GATEWAY_HOME"] = os.path.join(run["dir"], "gateway")
-    print(f"started  {run['label']}", flush=True)
+    else:
+        env = {**(env or os.environ), "AUTORUN_DELEGATE": "1"}
     start = time.time()
+    if timeout is not None:
+        env = {**(env or os.environ), DEADLINE_ENV: str(start + timeout)}
+    print(f"started  {run['label']}", flush=True)
     session, waits = None, []
     while True:
         offset = os.path.getsize(log_path) if os.path.exists(log_path) else 0
@@ -406,6 +467,7 @@ def execute(run, prompt, manifest, timeout, hidden, wait_for_reset=False):
         run.pop("agent_error", None)
         with open(log_path, "a") as out, open(err_path, "a") as err, \
                 subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=out, stderr=err, text=True, cwd=run["work"], env=env, start_new_session=True) as proc:
+            STOP.track(proc.pid)
             try:
                 proc.communicate(prompt, timeout=timeout)
                 code, timed_out = proc.returncode, False
@@ -413,12 +475,15 @@ def execute(run, prompt, manifest, timeout, hidden, wait_for_reset=False):
                 code, timed_out = None, True
             finally:
                 kill_group(proc.pid)
+                # A process the runner started in a session of its own survives the group kill; its workspace gives it away.
+                stop_processes_under([run["work"]])
+                STOP.groups.discard(proc.pid)
         session, is_error, resume = collect(agent, run, log_path, result_path)
         ok = code == 0 and not is_error and os.path.exists(result_path) and os.path.getsize(result_path) > 0
-        reset = None if ok or timed_out else limit_reset(agent, read_events(log_path, offset), time.time())
+        reset = None if ok or timed_out or STOP.signal else limit_reset(agent, read_events(log_path, offset), time.time())
         if reset is not None:
             record_limit(agent, reset, f"salvo run {run['label']} hit the {agent} usage limit")
-        if reset is None or not wait_for_reset or len(waits) == LIMIT_RESUMES or reset - time.time() > MAX_LIMIT_WAIT_S:
+        if reset is None or STOP.signal or not wait_for_reset or len(waits) == LIMIT_RESUMES or reset - time.time() > MAX_LIMIT_WAIT_S:
             break
         wake = max(reset, time.time()) + RESET_MARGIN_S
         print(f"waiting  {run['label']} for its usage limit to reset, resuming at {clock(wake)}", flush=True)
@@ -431,7 +496,9 @@ def execute(run, prompt, manifest, timeout, hidden, wait_for_reset=False):
         run["limit_waits"] = waits
     run.update(session_id=session, resume=resume if session else None)
     record_changes(run, manifest)
-    if timed_out:
+    if STOP.signal:
+        run["error"] = f"stopped by {STOP.signal.name}"
+    elif timed_out:
         run["error"] = f"timed out after {timeout}s"
     elif not ok:
         with open(err_path, errors="ignore") as f:
@@ -466,6 +533,8 @@ def summary(manifest, manifest_path):
 
 
 def run_salvo(args):
+    if args.clean_room and os.environ.get(BOUNDARY_ENV):
+        sys.exit(NESTED_REFUSAL)
     prompt_task = sys.stdin.read().strip()
     if not prompt_task:
         sys.exit("task text is empty; pipe it on stdin")
@@ -543,11 +612,13 @@ def run_salvo(args):
             run.update(ok=False, error=f"{type(e).__name__}: {e}")
             return run
 
-    with ThreadPoolExecutor(max_workers=len(manifest["runs"])) as pool:
+    with STOP.armed(), ThreadPoolExecutor(max_workers=len(manifest["runs"])) as pool:
         list(pool.map(one, manifest["runs"]))
-    manifest["status"] = "done"
+    manifest["status"] = "stopped" if STOP.signal else "done"
     save()
     print(json.dumps(manifest, indent=2) if args.json else summary(manifest, manifest_path))
+    if STOP.signal:
+        sys.exit(128 + STOP.signal)
     sys.exit(0 if all(r.get("ok") for r in manifest["runs"]) else 1)
 
 

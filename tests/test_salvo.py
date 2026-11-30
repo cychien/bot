@@ -5,6 +5,7 @@ import io
 import json
 import os
 import pathlib
+import signal
 import subprocess
 import sys
 import tempfile
@@ -26,8 +27,17 @@ FAKE_AGENT = textwrap.dedent('''\
     calls = os.path.join(home, "calls.jsonl")
     n = sum(1 for _ in open(calls)) if os.path.exists(calls) else 0
     with open(calls, "a") as f:
-        f.write(json.dumps({{"argv": sys.argv, "stdin": prompt, "env": {{k: os.environ.get(k) for k in ("GATEWAY_HOME", "SKILLS_GATEWAY_URL", "SKILLS_RUN_TOKEN", "AUTORUN_RUN")}}}}) + "\\n")
+        f.write(json.dumps({{"argv": sys.argv, "stdin": prompt, "env": {{k: os.environ.get(k) for k in ("GATEWAY_HOME", "SKILLS_GATEWAY_URL", "SKILLS_RUN_TOKEN", "AUTORUN_RUN", "SALVO_DEADLINE", "AUTORUN_DELEGATE")}}}}) + "\\n")
     outcome = os.environ["FAKE_PLAN"].split(",")[n]
+    if outcome == "nest":
+        nested = subprocess.run([sys.executable, os.environ["FAKE_SALVO"], "run", "--clean-room", "--out", os.path.join(home, "nested-out"), "claude:m"],
+                                input="Run it again.", capture_output=True, text=True)
+        open(os.path.join(home, "nested.json"), "w").write(json.dumps({{"code": nested.returncode, "stderr": nested.stderr}}))
+        outcome = "ok"
+    if outcome == "detach":
+        orphan = subprocess.Popen(["sleep", "300"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+        open(os.path.join(home, "grandchild.pid"), "w").write(str(orphan.pid))
+        outcome = "ok"
     if outcome in ("hang", "leak"):
         grandchild = subprocess.Popen(["sleep", "300"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         open(os.path.join(home, "grandchild.pid"), "w").write(str(grandchild.pid))
@@ -305,6 +315,28 @@ class Lifecycle(Harness):
         self.assertTrue(os.path.isdir(run["work"]))
         self.assertTrue(alive(p.pid))
 
+    def test_stopping_salvo_stops_every_run_it_started(self):
+        for sig in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):
+            with self.subTest(sig=sig.name):
+                pid_file = self.root / "grandchild.pid"
+                pid_file.unlink(missing_ok=True)
+                (self.root / "calls.jsonl").unlink(missing_ok=True)
+                out = self.root / f"stopped-{sig.name}"
+                proc = subprocess.Popen([sys.executable, str(SCRIPT), "run", "--out", str(out), "claude:m"], stdin=subprocess.PIPE,
+                                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, text=True, env={**os.environ, "FAKE_PLAN": "hang"})
+                self.addCleanup(lambda p=proc: p.poll() is None and p.kill())
+                proc.stdin.write("Write a haiku.")
+                proc.stdin.close()
+                deadline = time.time() + 10
+                while not pid_file.exists() and time.time() < deadline:
+                    time.sleep(0.05)
+                proc.send_signal(sig)
+                self.assertEqual(proc.wait(timeout=20), 128 + sig)
+                self.assertTrue(gone(int(pid_file.read_text())))
+                manifest = json.loads((out / "salvo.json").read_text())
+                self.assertEqual(manifest["status"], "stopped")
+                self.assertEqual(manifest["runs"][0]["error"], f"stopped by {sig.name}")
+
     def test_clean_leaves_a_process_elsewhere_alone(self):
         self.salvo("ok", "claude:m")
         elsewhere = self.root / "elsewhere"
@@ -323,6 +355,50 @@ class CleanRoom(Harness):
         env = calls[0]["env"]
         self.assertEqual(env["GATEWAY_HOME"], os.path.join(run["dir"], "gateway"))
         self.assertEqual((env["SKILLS_GATEWAY_URL"], env["SKILLS_RUN_TOKEN"], env["AUTORUN_RUN"]), (None, None, None))
+
+
+class Delegates(Harness):
+    def test_a_runner_is_marked_a_delegate_unless_it_runs_in_a_clean_room(self):
+        _, calls, _ = self.salvo("ok", "claude:m")
+        self.assertEqual(calls[0]["env"]["AUTORUN_DELEGATE"], "1")
+        _, calls, _ = self.salvo("ok", "claude:m", "--clean-room")
+        self.assertIsNone(calls[0]["env"]["AUTORUN_DELEGATE"])
+
+
+class Nesting(Harness):
+    def test_a_clean_room_run_cannot_start_another_clean_room_run(self):
+        os.environ["FAKE_SALVO"] = str(SCRIPT)
+        run, calls, _ = self.salvo("nest,ok", "claude:m", "--clean-room")
+        nested = json.loads((self.root / "nested.json").read_text())
+        self.assertTrue(run["ok"], run)
+        self.assertEqual(len(calls), 1)
+        self.assertNotEqual(nested["code"], 0)
+        self.assertIn("inside another isolated run", nested["stderr"])
+        self.assertFalse((self.root / "nested-out").exists())
+
+    def test_a_run_inside_a_clean_room_run_may_still_delegate_without_one(self):
+        with mock.patch.dict(os.environ, {"AUTORUN_BOUNDARY_PID": "1"}):
+            run, _, _ = self.salvo("ok", "claude:m")
+        self.assertTrue(run["ok"], run)
+
+
+class Deadline(Harness):
+    def test_a_process_the_runner_detached_into_its_own_session_dies_with_the_run(self):
+        self.salvo("detach", "claude:m")
+        self.assertTrue(gone(int((self.root / "grandchild.pid").read_text())))
+
+    def test_a_nested_run_ends_by_the_deadline_its_caller_passed_down(self):
+        with mock.patch.dict(os.environ, {"SALVO_DEADLINE": str(time.time() + 2)}):
+            started = time.time()
+            run, calls, _ = self.salvo("hang", "claude:m", "--timeout", "600")
+        self.assertLess(time.time() - started, 20)
+        self.assertIn("timed out", run["error"])
+        self.assertLessEqual(float(calls[0]["env"]["SALVO_DEADLINE"]), started + 3)
+
+    def test_a_run_with_a_timeout_hands_its_deadline_to_what_it_starts(self):
+        started = time.time()
+        _, calls, _ = self.salvo("ok", "claude:m", "--timeout", "120")
+        self.assertAlmostEqual(float(calls[0]["env"]["SALVO_DEADLINE"]), started + 120, delta=5)
 
 
 class Owner(Harness):

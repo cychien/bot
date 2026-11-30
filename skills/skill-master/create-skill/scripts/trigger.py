@@ -36,6 +36,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 
 ARTIFACTS = ["__pycache__", "*.pyc", "node_modules", ".DS_Store", ".pytest_cache", ".venv"]
+BOUNDARY_ENV = "AUTORUN_BOUNDARY_PID"
 LIVE = set()
 LIVE_LOCK = threading.Lock()
 
@@ -331,6 +332,9 @@ def main():
     parser.add_argument("--max-turns", type=int, default=10, help="turns before a claude session that has not loaded the skill stops")
     parser.add_argument("--timeout", type=int, default=600, help="seconds before a session that has not loaded the skill stops")
     args = parser.parse_args()
+    if os.environ.get(BOUNDARY_ENV):
+        sys.exit(f"refusing to start inside another isolated run (${BOUNDARY_ENV} is set): trigger sessions nested in one "
+                 "multiply its cost and cannot finish within its time. Skip the trigger test and say so in your report.")
     skill_dir = os.path.abspath(args.skill)
     name = read_skill(skill_dir)
     queries = read_queries(args.queries)
@@ -344,7 +348,7 @@ def main():
     try:
         template, in_git, project = build_template(setup, os.getcwd(), skill_dir, name)
         env = {k: v for k, v in os.environ.items() if k != "AUTORUN_RUN"}
-        env["AUTORUN_BOUNDARY_PID"] = str(os.getpid())
+        env[BOUNDARY_ENV] = str(os.getpid())
         if args.agent == "claude" and os.path.lexists(os.path.expanduser(f"~/.claude/skills/{name}")):
             env["HOME"] = build_shadow_home(os.path.join(setup, "home"), name)
         ctx = {"args": args, "name": name, "out": out, "template": template, "in_git": in_git, "project": project, "env": env,

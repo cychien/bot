@@ -97,6 +97,12 @@ class AutorunFlow(Harness):
         self.assertIsNone(self.hook("PreToolUse", {"tool_name": "AskUserQuestion", "tool_input": {}}))
         self.assertIsNone(self.hook("Stop", {"last_assistant_message": "Should I continue?"}))
 
+    def test_a_delegate_never_starts_a_run_of_its_own_from_its_task_text(self):
+        self.env = {**self.env, "AUTORUN_DELEGATE": "1"}
+        self.assertIsNone(self.hook("UserPromptSubmit", {"prompt": "Grade this task: fix the flaky test, I'm going to bed"}))
+        self.assertIsNone(self.hook("Stop", {"last_assistant_message": "Graded."}))
+        self.assertFalse((self.home / "active").exists() and any((self.home / "active").iterdir()))
+
     def test_invoking_a_skill_by_name_gates_tools_until_the_mode_is_decided(self):
         (self.home / "skills" / "feature").mkdir(parents=True)
         (self.home / "skills" / "feature" / "SKILL.md").write_text("---\nname: feature\n---\n")
