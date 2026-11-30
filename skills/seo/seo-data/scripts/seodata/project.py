@@ -5,6 +5,7 @@ import datetime as dt
 import json
 import os
 import secrets
+import subprocess
 from pathlib import Path
 
 from . import spend
@@ -32,13 +33,32 @@ def _write_json(path, data):
     tmp.replace(path)
 
 
+def git(start, *args):
+    done = subprocess.run(["git", *args], cwd=start, capture_output=True, text=True)
+    return done.stdout.strip() if done.returncode == 0 else None
+
+
+def checkouts(here):
+    """here, then the same place in the repository's main checkout when here is in a linked worktree, which lacks the
+    untracked .seo/ that lives only in the main checkout."""
+    found = [here]
+    top, common = git(here, "rev-parse", "--show-toplevel"), git(here, "rev-parse", "--path-format=absolute", "--git-common-dir")
+    if top and common and Path(common).name == ".git" and Path(common).parent != Path(top):
+        found.append(Path(common).parent / here.relative_to(Path(top).resolve()))
+    return found
+
+
 def find(start=None):
-    """The nearest .seo/ folder at or above start, like git finds .git."""
-    here = Path(start or os.getcwd()).resolve()
-    for folder in (here, *here.parents):
-        if (folder / SEO_DIR / "config.json").is_file():
-            return folder / SEO_DIR
+    """The nearest .seo/ folder at or above start, like git finds .git, in this checkout or the repository's main one."""
+    for here in checkouts(Path(start or os.getcwd()).resolve()):
+        for folder in (here, *here.parents):
+            if (folder / SEO_DIR / "config.json").is_file():
+                return folder / SEO_DIR
     return None
+
+
+def privacy():
+    return "commit it with the project, or keep it local by adding the line /.seo/ to .git/info/exclude, which no commit carries"
 
 
 class Project:

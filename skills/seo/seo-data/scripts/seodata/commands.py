@@ -313,7 +313,7 @@ def _doctor():
 
 def cmd_init(args):
     root = Project.create(args.dir or ".", args.site, args.location, args.language).root
-    print(f"created {root}; commit it with the project, or add .seo/ to .gitignore to keep it local")
+    print(f"created {root}; {projects.privacy()}")
 
 
 def cmd_config(args):

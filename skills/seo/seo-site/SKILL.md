@@ -30,4 +30,4 @@ Reply in the user's language with:
 
 - What `site.md` now says about the offer, the product's limits, and how pages are built and published, with every fact you could not source and had to ask about.
 - The inventory's size, its Search Console window, pages with impressions missing from the sitemap, and sitemaps that failed to load.
-- That `.seo/` is meant to be committed with the project, and that adding it to `.gitignore` keeps it local.
+- That `.seo/` is meant to be committed with the project, and that adding the line `/.seo/` to `.git/info/exclude` keeps it local without committing an ignore rule.

@@ -11,7 +11,7 @@ The other SEO skills fetch every number through this skill, so the credentials l
 
 ## Project
 
-A site's SEO state lives in `.seo/` at its project root, committed with the project by default; a user who wants it local adds `.seo/` to `.gitignore`. `DATA` finds the nearest `.seo/` at or above the working directory, the way git finds `.git`, and refuses to run without one, so one site's data never lands in another's. `DATA init --site <url>` creates it, with the market defaulting to Taiwan (`--location 2158`) and Traditional Chinese (`--language zh-TW`); `DATA config --set key=value` changes the site, market, device, Search Console property, or the project's Google Ads customer id.
+A site's SEO state lives in `.seo/` at its project root, committed with the project by default; a user who wants it local adds the line `/.seo/` to the repository's `.git/info/exclude`, which no commit carries, unlike `.gitignore`. `DATA` finds the nearest `.seo/` at or above the working directory, the way git finds `.git`, and in a linked worktree, which lacks an uncommitted `.seo/`, the one in the main checkout, and refuses to run without one, so one site's data never lands in another's. `DATA init --site <url>` creates it, with the market defaulting to Taiwan (`--location 2158`) and Traditional Chinese (`--language zh-TW`); `DATA config --set key=value` changes the site, market, device, Search Console property, or the project's Google Ads customer id.
 
 - `.seo/config.json` holds those settings, and the Search Console property the first fetch detects.
 - `.seo/raw/` holds every API response, one file per fetch, never edited. Each record carries its market, so changing the market starts a clean slate without deleting history.

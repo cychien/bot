@@ -19,7 +19,7 @@ if not (SEO_DATA / "seodata").is_dir():
     sys.exit(f"seo-site needs the seo-data skill installed beside it (looked in {SEO_DATA.parent})")
 sys.path.insert(0, str(SEO_DATA))
 
-from seodata.project import Project  # noqa: E402
+from seodata.project import Project, privacy  # noqa: E402
 from seodata.records import clean_url  # noqa: E402
 from seodata.pages import leftover_placeholders, template_placeholders  # noqa: E402
 
@@ -104,12 +104,13 @@ def gsc_pages(project):
 def cmd_init(args):
     folder = Path(args.dir or ".").resolve()
     existing = folder / ".seo" / "config.json"
-    project = Project(existing.parent) if existing.is_file() else Project.create(folder, args.site, args.location, args.language)
+    created = not existing.is_file()
+    project = Project.create(folder, args.site, args.location, args.language) if created else Project(existing.parent)
     site_md = project.root / "site.md"
     if site_md.exists():
         raise SystemExit(f"{site_md} already exists; edit it instead")
     site_md.write_text(TEMPLATE.read_text())
-    print(f"{project.root} has {site_md.name} to fill in; commit .seo/ with the project, or add it to .gitignore to keep it local")
+    print(f"{project.root} has {site_md.name} to fill in" + (f"; {privacy()}" if created else ""))
 
 
 def cmd_inventory(args):

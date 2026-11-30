@@ -19,6 +19,26 @@ class Project(SeoTestCase):
         self.assertEqual((cfg["site"], cfg["location_code"], cfg["language_code"]), ("https://www.coffee.example", 2158, "zh-TW"))
         self.assertEqual((self.seo / ".gitignore").read_text(), ".env\n")
 
+    def git(self, *args, cwd=None):
+        subprocess.run(["git", *args], cwd=cwd or self.site, check=True, capture_output=True)
+
+    def test_init_says_how_to_keep_the_project_out_of_commits_without_a_committed_ignore_file(self):
+        self.git("init", "-q")
+        out = self.data("init", "--site", "https://www.coffee.example")
+        self.assertIn("/.seo/ to .git/info/exclude", out)
+        self.assertFalse((self.site / ".gitignore").exists())
+
+    def test_a_worktree_uses_the_main_checkouts_project(self):
+        self.git("init", "-q")
+        (self.site / "index.html").write_text("<h1>Coffee</h1>\n")
+        self.git("add", "-A")
+        self.git("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "site")
+        self.init()
+        (self.site / ".git" / "info" / "exclude").write_text("/.seo/\n")
+        self.git("worktree", "add", "-q", str(self.dir / "site-wt"))
+        os.chdir(self.dir / "site-wt")
+        self.assertIn(str(self.seo), self.data("status"))
+
     def test_commands_find_the_project_from_a_subfolder_and_refuse_outside_one(self):
         self.assertIn("no .seo/ project", self.data("status", code=1))
         self.init()
