@@ -18,8 +18,6 @@ Agent skills that work in Claude Code, Codex, Cursor, Gemini CLI, GitHub Copilot
 - [prototype](./skills/eng/prototype/) - settle a design or behavioral decision with throwaway variants observed on the real surface
 - [interrogate](./skills/eng/interrogate/) - adversarial review of changes by several models
 - [verify](./skills/eng/verify/) - prove a change works: a plan of checkable predicates, scripts dry-run on the base, a review before one e2e run by an independent verifier, an evidence audit
-- [create-verification-skill](./skills/eng/create-verification-skill/) - generate a project-local `verify-<app>` skill that launches and drives the app
-- [maintain-verification-skill](./skills/eng/maintain-verification-skill/) - keep a verification skill and its feature map honest as the app changes
 - [benchmark-checklist](./skills/eng/benchmark-checklist/) - vet a performance number before you report or act on it, measured on read-only production when available
 - [blast-radius](./skills/eng/blast-radius/) - find what a change breaks beyond its diff, and prove the fact it is safe because of
 - [no-comments](./skills/eng/no-comments/) - strip comments that should be code
