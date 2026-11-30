@@ -1,4 +1,4 @@
-"""Independent review by a different model, so the asking agent does not grade its own escalations."""
+"""Independent review by a different, stronger model, so the asking agent does not settle its own hard questions."""
 import json
 import os
 import pathlib
@@ -11,7 +11,7 @@ from . import store
 
 TIMEOUT = 120
 
-QUESTION_PROMPT = """You review one escalation in an autonomous agent run. The user told the agent to work to completion without them and to stop only for calls where a wrong guess is costly: product direction that would send the whole output the wrong way, or anything irreversible. The agent decides everything else itself, and a needless stop wastes the user's time.
+QUESTION_PROMPT = """You decide one question in an autonomous agent run, in the user's place. The user told the agent to finish without them and asked that a stronger model settle the agent's questions instead of them, so nothing waits for the user: whatever you answer, the run proceeds with it.
 
 Run goal (the user's request): {goal}
 Done condition: {done}
@@ -23,25 +23,25 @@ Agent's classification: {kind}, confidence {confidence}
 Earlier decisions in this run:
 {decisions}
 
-Choose "escalate" only when a wrong answer would waste most of the run's output, or when the user's preference genuinely cannot be inferred from the request and context. Otherwise choose "decide" and give the answer to proceed with, normally the agent's. A placeholder (TBD, TODO, a dummy value) standing in for content the user asked for is not an answer: if the real value cannot be inferred, escalate.
+Give the answer the user would most likely give, inferred from the request, the project, and the earlier decisions; it may differ from the agent's. Choose "decide" when that answer is well founded. Choose "revisit" when the user's preference genuinely cannot be inferred: still give your best answer, which the run takes, and the final report lists it for the user to revisit. A placeholder (TBD, TODO, a dummy value) standing in for content the user asked for is never an answer: pick a real value and mark it "revisit".
 
-Reply with only a JSON object: {{"verdict": "decide" or "escalate", "pick": "<answer to proceed with>", "reason": "<one sentence>"}}"""
+Reply with only a JSON object: {{"verdict": "decide" or "revisit", "pick": "<answer to proceed with>", "reason": "<one sentence>"}}"""
 
-DONE_PROMPT = """You check whether an autonomous agent run is really finished before it reports back. The user handed over this request and stepped away; a premature "done" wastes their return.
+DONE_PROMPT = """You check whether an autonomous agent run has fulfilled the user's request before it reports back. The user handed over this request and stepped away; nothing waits for them, so the run either finishes or keeps working.
 
 The user's request: {goal}
 Done condition the agent set: {done}
 Agent's evidence: {evidence}
-The user's answers and the decisions made during the run:
+The decisions made during the run:
 {decisions}
 Changes made during the run:
 {changes}
 
-It is done only when the request itself is fulfilled. Not done: placeholders such as TBD or TODO standing in for requested content, requested parts skipped, tests weakened or deleted to pass, a done condition narrower than the request. needs_user is only for a gap that blocks the request and that only the user can fill; details the user left unspecified but a reasonable reader would accept are not gaps, and anything the user already answered is settled.
+Answer "not_done" only when the request itself is not fulfilled: placeholders such as TBD or TODO standing in for requested content, a requested part skipped or broken, tests weakened or deleted to pass, a done condition narrower than the request. Everything else is "done": a design choice the user left open, polish, an edge case beyond what was asked, a preference of yours. Put those, if any, in "revisit", which the final report lists for the user. Use "needs_user" only for a gap that blocks the request and that only the user can fill.
 
-Reply with only a JSON object: {{"verdict": "done" or "not_done" or "needs_user", "reason": "<one sentence naming the gap, if any>", "question": "<for needs_user: the question to ask the user>"}}"""
+Reply with only a JSON object: {{"verdict": "done" or "not_done" or "needs_user", "reason": "<one sentence naming the gap, if any>", "question": "<for needs_user: what only the user can answer>", "revisit": "<for done: choices the user may want to change, or empty>"}}"""
 
-IRREVERSIBLE_PROMPT = """You review one irreversible action in an autonomous agent run, on the user's behalf. The user stepped away and told the agent to finish without them. They asked that a stronger model settle these approvals instead of them, because they would only answer yes to a well-founded, bounded action, and that every other irreversible action still waits for them.
+IRREVERSIBLE_PROMPT = """You review one irreversible action in an autonomous agent run, on the user's behalf. The user stepped away and told the agent to finish without them. They asked that a stronger model settle these approvals instead of them, because they would only answer yes to a well-founded, bounded action. Every other irreversible action is left for them: the run does not do it and lists it in its final report.
 
 Run goal (the user's request): {goal}
 Done condition: {done}
@@ -57,18 +57,18 @@ Approve only when the action clearly belongs to one of these classes and the age
 3. Changes to the user's own personal repositories, dotfiles, or tooling (not a company or shared repository), local and recoverable through version control, that the request asks for or that fix tooling blocking the run.
 4. Rewriting or force-pushing a branch this run created and pushed, with --force-with-lease, to carry a change the user asked for.
 
-Escalate everything else: writes or deletes on production or on shared data the run did not create, deploys, publishing, merging, messages or notifications to people, payments, secrets leaving the machine, changes to a shared default branch, and any case where the evidence for a class is missing, vague, or contradicted by earlier decisions.
+Leave everything else: writes or deletes on production or on shared data the run did not create, deploys, publishing, merging, messages or notifications to people, payments, secrets leaving the machine, changes to a shared default branch, and any case where the evidence for a class is missing, vague, or contradicted by earlier decisions.
 
-Reply with only a JSON object: {{"verdict": "approve" or "escalate", "class": "<1-4, or none>", "reason": "<one sentence>"}}"""
+Reply with only a JSON object: {{"verdict": "approve" or "leave", "class": "<1-4, or none>", "reason": "<one sentence>"}}"""
 
-PERMISSION_PROMPT = """You review one blocked action in an autonomous agent run. The user told the agent to work to completion without them. The agent's tool call needs permission. Allow it when it is a normal, recoverable step toward the goal: reading or listing files anywhere, editing or deleting files inside the project, running builds and tests, installing dependencies, local git operations. Leave it to the user when it is irreversible or hard to undo: destroying data the user may want, changing files outside the project, reading or sending secrets and credentials, production systems, or messages to other people.
+PERMISSION_PROMPT = """You review one blocked action in an autonomous agent run. The user told the agent to work to completion without them. The agent's tool call needs permission. Allow it when it is a normal, recoverable step toward the goal: reading or listing files anywhere, editing or deleting files inside the project, running builds and tests, installing dependencies, local git operations. Leave it when it is irreversible or hard to undo: destroying data the user may want, changing files outside the project, reading or sending secrets and credentials, production systems, or messages to other people. A left action is not done; the run reports it to the user at the end.
 
 Run goal (the user's request): {goal}
 Working directory: {cwd}
 Tool: {tool}
 Input: {tool_input}
 
-Reply with only a JSON object: {{"verdict": "allow" or "ask", "reason": "<one sentence>"}}"""
+Reply with only a JSON object: {{"verdict": "allow" or "leave", "reason": "<one sentence>"}}"""
 
 
 def _models_config(cwd):
@@ -81,22 +81,26 @@ def _models_config(cwd):
 
 
 def reviewers(cwd, host):
-    """Planner entries with an installed CLI, other agents first so the reviewer differs from the asker."""
-    config = _models_config(cwd) or {}
-    entries = [e for e in config.get("roles", {}).get("planner", []) if e.get("agent") in ("claude", "codex") and shutil.which(e["agent"])]
+    """Planner entries with an installed CLI, other agents first so the reviewer differs from the asker. Without an
+    orchestrator config, every installed agent CLI at its own default model, so a run never lacks a reviewer."""
+    config = _models_config(cwd)
+    planners = config.get("roles", {}).get("planner", []) if config else [{"agent": "claude"}, {"agent": "codex"}]
+    entries = [e for e in planners if e.get("agent") in ("claude", "codex") and shutil.which(e["agent"])]
     return sorted(entries, key=lambda e: e["agent"] == host)
 
 
 def _call(entry, prompt):
-    env = {**os.environ, "AUTORUN_DISABLE": "1"}
+    env = {**os.environ, "HOOK_RUNTIME_DISABLE": "1"}
     with tempfile.TemporaryDirectory(prefix="autorun-review-") as work:
         if entry["agent"] == "claude":
-            cmd = ["claude", "-p", "--model", entry["model"], "--tools", "", "--no-session-persistence", "--output-format", "text"]
+            cmd = ["claude", "-p", *(["--model", entry["model"]] if entry.get("model") else []), "--tools", "", "--no-session-persistence",
+                   "--output-format", "text"]
             cmd += ["--effort", entry["effort"]] if entry.get("effort") else []
             out = subprocess.run(cmd, input=prompt, capture_output=True, text=True, timeout=TIMEOUT, cwd=work, env=env)
             return out.stdout
         result = os.path.join(work, "result.txt")
-        cmd = ["codex", "exec", "--ephemeral", "--skip-git-repo-check", "-s", "read-only", "-C", work, "-m", entry["model"], "-o", result]
+        cmd = ["codex", "exec", "--ephemeral", "--skip-git-repo-check", "-s", "read-only", "-C", work, *(["-m", entry["model"]] if entry.get("model") else []),
+               "-o", result]
         cmd += ["-c", f"model_reasoning_effort={entry['effort']}"] if entry.get("effort") else []
         subprocess.run(cmd + ["-"], input=prompt, capture_output=True, text=True, timeout=TIMEOUT, cwd=work, env=env)
         return pathlib.Path(result).read_text() if os.path.exists(result) else ""
@@ -112,7 +116,7 @@ def _parse(text):
 
 
 def _custom(command, prompt):
-    env = {**os.environ, "AUTORUN_DISABLE": "1"}
+    env = {**os.environ, "HOOK_RUNTIME_DISABLE": "1"}
     return subprocess.run(command, shell=True, input=prompt, capture_output=True, text=True, timeout=TIMEOUT, env=env).stdout
 
 
@@ -139,7 +143,7 @@ def review(prompt, cwd, valid_verdicts):
         except (OSError, subprocess.TimeoutExpired):
             continue
         if verdict and verdict.get("verdict") in valid_verdicts:
-            verdict["model"] = f"{entry['agent']}:{entry['model']}"
+            verdict["model"] = f"{entry['agent']}:{entry.get('model') or 'default model'}"
             return verdict
     return None
 
@@ -152,7 +156,7 @@ def review_question(run, question):
         question=question["question"], options="; ".join(question.get("options") or []) or "(open question)",
         pick=question.get("pick"), why=question.get("why") or "(none)", kind=question["kind"], confidence=question.get("confidence"),
     )
-    return review(prompt, data.get("cwd"), {"decide", "escalate"})
+    return review(prompt, data.get("cwd"), {"decide", "revisit"})
 
 
 def review_irreversible(run, question):
@@ -162,14 +166,14 @@ def review_irreversible(run, question):
         goal=data.get("prompt") or "(unknown)", done=data.get("done") or "(not set)", decisions=decisions,
         question=question["question"], command=question.get("command") or "(none)", why=question.get("why") or "(none)",
     )
-    return review(prompt, data.get("cwd"), {"approve", "escalate"})
+    return review(prompt, data.get("cwd"), {"approve", "leave"})
 
 
 def review_permission(run, tool, tool_input):
     data = run.data()
     prompt = PERMISSION_PROMPT.format(goal=data.get("prompt") or "(unknown)", cwd=data.get("cwd"), tool=tool,
                                       tool_input=json.dumps(tool_input, ensure_ascii=False)[:4000])
-    return review(prompt, data.get("cwd"), {"allow", "ask"})
+    return review(prompt, data.get("cwd"), {"allow", "leave"})
 
 
 def _git(cwd, *args):

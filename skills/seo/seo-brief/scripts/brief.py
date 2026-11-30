@@ -21,6 +21,8 @@ from seodata.pages import PageFolder, gaps  # noqa: E402
 from seodata.project import Project  # noqa: E402
 from seodata.records import clean_url, latest_serp, norm, organic_pages  # noqa: E402
 
+import serp_pages  # noqa: E402
+
 ASSETS = Path(__file__).resolve().parents[1] / "assets"
 BRIEF_SECTIONS = ["Target", "Searcher", "Page type", "Promise", "Proof", "Title and description", "Sections", "Internal links",
                   "Open questions"]
@@ -90,6 +92,60 @@ def cmd_context(args):
     print(f"distinct top-10 pages: {len(organic_pages(serp))}")
 
 
+def cmd_serp_pages(args):
+    project = Project.locate()
+    page = PageFolder(project, args.slug)
+    keyword = page.data["keyword"]
+    if args.urls_file:
+        listed = _listed_results(Path(args.urls_file), args.top)
+        page.log(f"results page read by hand from {args.urls_file}")
+    else:
+        serp = latest_serp(project, keyword)
+        if not serp:
+            raise SystemExit(f"no saved SERP for {keyword}; fetch it with `seo_data.py serp --keyword {keyword}`, or, without paid "
+                             "data, save the top results you read in a browser one URL per line in rank order and pass --urls-file")
+        listed = serp_pages.organic_results(serp, args.top)
+    results = serp_pages.read_all(listed, project.config["language_code"])
+    folder = page.root / "serp"
+    shutil.rmtree(folder, ignore_errors=True)
+    folder.mkdir(parents=True)
+    for result in results:
+        if result.readable:
+            result.file = f"{result.rank:02d}.md"
+            (folder / result.file).write_text(serp_pages.page_markdown(result))
+    (folder / "structure.csv").write_text(serp_pages.structure_csv(results))
+    readable = [r for r in results if r.readable]
+    shown = folder.relative_to(project.folder)
+    print(f"read {len(readable)} of {len(results)} top results for {keyword} without JavaScript: each page's outline and text in "
+          f"{shown}/<rank>.md, the structure of all of them in {shown}/structure.csv")
+    print(f"{'#':>2}  {'words':>6}  {'h2':>3}  {'updated':<10}  url  [schema]")
+    for r in readable:
+        updated = r.modified or r.published or "-"
+        print(f"{r.rank:>2}  {r.words:>6}  {len(r.h2s):>3}  {updated:<10}  {r.url}  [{', '.join(r.schema_types) or 'none'}]")
+    shared = serp_pages.shared_headings(readable)
+    if shared:
+        print(f"H2s shared by {serp_pages.SHARED_BY}+ results: " + "; ".join(f"{text} (results {', '.join(map(str, ranks))})"
+                                                                         for _, text, ranks in shared))
+    unread = [r for r in results if not r.readable]
+    if unread:
+        print("not read; open these in a browser instead:")
+        for r in unread:
+            print(f"{r.rank:>2}  {r.status}: {r.detail}  {r.url}")
+
+
+def _listed_results(path, top):
+    if not path.is_file():
+        raise SystemExit(f"no {path}")
+    text = path.read_text()
+    malformed = [line for line in text.splitlines() if line.strip() and not line.lstrip().startswith(("#", "http://", "https://"))]
+    if malformed:
+        raise SystemExit(f"{path} holds lines that are not URLs; write one result URL per line, notes after #:\n" + "\n".join(malformed))
+    results = serp_pages.listed_results(text, top)
+    if not results:
+        raise SystemExit(f"{path} lists no result URL")
+    return results
+
+
 def problems(page):
     data = page.data
     found = gaps(page.root / "brief.md", BRIEF_SECTIONS, ASSETS / "brief-template.md") + gaps(page.root / "serp.md", SERP_SECTIONS, ASSETS / "serp-template.md")
@@ -136,6 +192,13 @@ def parser():
     s.add_argument("--action", choices=["create", "optimize"], default="create")
     s.add_argument("--url", help="the page to optimize, or the URL a new page will have")
     s.set_defaults(func=cmd_new)
+    s = sub.add_parser("serp-pages", help="read the saved SERP's top results as their raw HTML reads without JavaScript, into "
+                                          ".seo/pages/<slug>/serp/, naming the ones that could not be read")
+    s.add_argument("slug")
+    s.add_argument("--top", type=int, default=10, help="the ranks to read")
+    s.add_argument("--urls-file", help="read these results instead of the saved SERP: one URL per line in rank order, as read in "
+                                       "a browser when no paid SERP is available; # lines are notes")
+    s.set_defaults(func=cmd_serp_pages)
     for name, fn, text in (("context", cmd_context, "print the data behind the brief: keyword metrics, ranking pages, inventory, SERP"),
                            ("check", cmd_check, "fail while brief.md or serp.md misses a section or holds a placeholder; "
                                                 "without a slug, the most recently updated page"),

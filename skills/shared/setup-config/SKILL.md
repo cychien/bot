@@ -1,6 +1,6 @@
 ---
 name: setup-config
-description: Set up the agent configuration every skill reads - which agent, model, and reasoning effort each orchestrator role uses, and the daily budget an autonomous run may spend on paid APIs. Use this whenever the user wants to set up or reconfigure the orchestrator, pick or change models for planning or execution, tell it which subscriptions they have so models match their plans, set or change the daily spending budget, or when a skill reports a missing model config or that no daily budget is set.
+description: Set up or update the agent configuration every skill reads - which agent, model, and reasoning effort each orchestrator role uses, and the daily budget an autonomous run may spend on paid APIs. Use this whenever the user wants to set up or reconfigure the orchestrator, pick or change models for planning or execution, move the config onto newly released models or off retired ones, tell it which subscriptions they have so models match their plans, set or change the daily spending budget, or when a skill reports a missing model config, a configured model that no longer exists, or that no daily budget is set.
 disable-model-invocation: true
 ---
 
@@ -11,7 +11,13 @@ Two settings shape how skills run without the user:
 - **Models.** Orchestrator skills hand work to other agents. This skill decides which agent, model, and reasoning effort fill each role, verifies every choice with a real call, and writes the result to a config file (steps 1-7).
 - **Daily budget.** In an autonomous run nothing waits for the user over money: guard's spend gate approves a paid call itself while the day's spend stays within this budget, and the agent works from free sources past it. Without a budget an autonomous run spends nothing (step 8).
 
-Run only the part the user asks about: a user who wants to change the budget gets step 8 alone, and one who wants to change models gets steps 1-7.
+Run only the part the user asks for, and ask which when it is unclear:
+
+- **Set up models** (steps 1-7): no config yet, a version 1 file, a changed subscription, or the user wants to choose the models again.
+- **Update models** (`references/update-models.md`): a config exists and the user wants the newer releases of its models, or a configured model stopped working. It swaps models within their line and keeps everything else.
+- **Daily budget** (step 8): the user wants to see or change it.
+
+This skill is interactive by design, because every choice in it is the user's. An autonomous run never starts it: it lists in its final report the setup that is needed (no config, a configured model that fails, no daily budget) and carries on without it, as each skill's own fallback says.
 
 ## Roles
 
@@ -59,7 +65,7 @@ Talk to the user in plain terms: which subscriptions they have, which models wor
    1. Run `python3 scripts/detect.py`. It reports agent CLIs on `PATH`, the model catalogs Claude Code and Codex keep for the signed-in account (with each model's effort levels), and usage history.
    2. For any other agent CLI it found, use that CLI's own model-listing command if it has one.
    3. Probe every catalog model at its lowest effort with `python3 scripts/verify.py <agent>:<model>:<effort> ...` (omit `:<effort>` when the model has none). A catalog lists what exists, not what this account can run, so only probed models are candidates. Probing is slow, so start it in the background and ask step 2 while it runs.
-   4. If no model passes, ask the user to paste the model ids they can use, then probe those.
+   4. If no model passes, ask the user to paste the model ids they can use, then probe those. An autonomous run never gets here, since it never starts setup.
 2. **Ask which subscriptions the user has.**
    1. When a config exists, read its `subscriptions` and ask only whether they changed.
    2. Otherwise ask with your structured question tool (`AskUserQuestion` in Claude Code), falling back to plain text only when there is none, in one call: a multi-select of the providers behind the agent CLIs step 1 found, then one question per provider for its plan. Offer the plans in `references/plans.md` and let the user type another. For a metered API key, ask the monthly spend they are comfortable with.
@@ -95,7 +101,7 @@ Talk to the user in plain terms: which subscriptions they have, which models wor
       Keep these, or change which models?
       ```
 
-5. **Verify.** Run `scripts/verify.py` on every entry exactly as it will be written, effort included. If any fails, stop and ask the user for a replacement from the verified candidates, with the failing entry and its error in the question itself. Repeat until every entry passes. Never write an entry that has not passed.
+5. **Verify.** Run `scripts/verify.py` on every entry exactly as it will be written, effort included. If any fails, stop and ask the user for a replacement from the verified candidates, with the failing entry and its error in the question itself. An autonomous run never gets here, since it never starts setup. Repeat until every entry passes. Never write an entry that has not passed.
 6. **Write.** Run `python3 scripts/write_config.py <path> --subscription <agent>:<plan>[:<monthly usd>] ... --planner <agent>:<model>[:<effort>] ... --executor ...` with the user's subscriptions and the verified entries in order, plus `--gitignore` for a project-level file. It overwrites the whole file in one fixed format, so the same answers always produce the same file.
 7. **Confirm.** Tell the user the config path, that the settings apply to new sessions, and that rerunning this skill updates them.
 8. **Set the daily budget.**

@@ -1,6 +1,6 @@
 # Results page: <keyword>
 
-<!-- Write in the user's language, from the saved SERP and the ranking pages you read. Never copy a result's sentences, tables, or structure. Delete these comments. -->
+<!-- Write in the user's language, from the saved SERP, `serp/structure.csv`, and the ranking pages you read. Never copy a result's sentences, tables, or structure. Delete these comments. -->
 
 ## Results read
 

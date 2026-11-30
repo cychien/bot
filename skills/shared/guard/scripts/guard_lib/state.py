@@ -46,14 +46,9 @@ def load(agent, session):
         return fresh()
 
 
-def watch_path(agent, session):
-    """The pid file of the session's watchdog."""
-    return SESSIONS / f"{key(agent, session)}.watch.pid"
-
-
 @contextlib.contextmanager
 def lock(agent, session):
-    """The session's lock, held by every change to its state and its watchdog's pid file."""
+    """The session's lock, held by every change to its state."""
     SESSIONS.mkdir(parents=True, exist_ok=True)
     with open(SESSIONS / f".{key(agent, session)}.lock", "w") as held:
         fcntl.flock(held, fcntl.LOCK_EX)

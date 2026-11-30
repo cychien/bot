@@ -76,8 +76,6 @@ QUESTION_ENDING = re.compile(
 
 
 SKILL_COMMAND = re.compile(r"^\s*/([a-z0-9][a-z0-9-]*)\b")
-ASKS_BACK = re.compile(r"([?？]|嗎|吗|呢|如何|怎樣|怎样|怎麼樣|怎么样)\s*$")
-SENTENCE_END = re.compile(r"(?<=[。！!？?])|\n+")
 
 
 def skill_command(prompt, cwd):
@@ -90,12 +88,6 @@ def skill_command(prompt, cwd):
     roots = [pathlib.Path(p) for p in configured.split(os.pathsep)] if configured else \
         [base / ".claude/skills", base / ".agents/skills", home / ".claude/skills", home / ".agents/skills", home / ".codex/skills"]
     return m.group(1) if any((r / m.group(1) / "SKILL.md").is_file() for r in roots) else None
-
-
-def asks_back(prompt):
-    """A message whose every sentence is a question asks something back and answers no gate."""
-    sentences = [x.strip(" ，,") for x in SENTENCE_END.split(users_own_words(prompt or "")) if x.strip(" ，,")]
-    return bool(sentences) and all(ASKS_BACK.search(x) for x in sentences)
 
 
 def config():

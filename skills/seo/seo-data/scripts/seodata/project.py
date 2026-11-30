@@ -7,6 +7,8 @@ import os
 import secrets
 from pathlib import Path
 
+from . import spend
+
 SEO_DIR = ".seo"
 GITIGNORE = ".env\n"
 
@@ -142,8 +144,13 @@ class Project:
             return
         spent = self.spent(budget["id"])
         if spent + estimate_usd > budget["usd"] + 1e-9:
-            raise BudgetError(f"this call needs up to ${estimate_usd:.3f} but ${spent:.3f} of the ${budget['usd']:.2f} budget "
-                              f"\"{budget['label']}\" is spent; ask the user, then start a larger one with `seo_data.py budget start`")
+            short = (f"this call needs up to ${estimate_usd:.3f} but ${spent:.3f} of the ${budget['usd']:.2f} budget "
+                     f"\"{budget['label']}\" is spent")
+            if spend.autonomous():
+                raise BudgetError(f"{short}. That budget is an interactive session's, and an autonomous run spends under its own grant "
+                                  "or the daily budget instead: close it with `seo_data.py budget close` and run the command again, "
+                                  "without asking the user")
+            raise BudgetError(f"{short}; ask the user, then start a larger one with `seo_data.py budget start`")
 
     def spend_scope(self):
         """(scope, budget) the spend gate approves once for the open budget, or (None, None) to approve each call."""

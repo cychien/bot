@@ -11,7 +11,7 @@ if not (SEO_DATA / "seodata").is_dir():
     sys.exit(f"keyword-research needs the seo-data skill installed beside it (looked in {SEO_DATA.parent})")
 sys.path.insert(0, str(SEO_DATA))
 
-from kwrlib import build  # noqa: E402
+from kwrlib import build, free  # noqa: E402
 from seodata.project import Project, now_iso  # noqa: E402
 
 KEPT_FILE = "kept.txt"
@@ -46,14 +46,59 @@ def cmd_kept(args):
     print(f"wrote {len(keywords)} kept keywords to {path}")
 
 
+def cmd_free_candidates(args):
+    research = build.Research(Project.locate())
+    found = free.pool(research)
+    if not found:
+        raise SystemExit("no free discovery records: fetch Search Console queries, Google Ads ideas, and autocomplete first")
+    keywords = sorted(k for k in found if free.measurable(k))
+    research.root.mkdir(parents=True, exist_ok=True)
+    path = research.root / free.CANDIDATES_FILE
+    path.write_text("\n".join(keywords) + "\n")
+    by_source = {s: sum(1 for k in keywords if s in found[k]) for s in free.DISCOVERY.values()}
+    print(f"wrote {len(keywords)} candidates to {path}: " + ", ".join(f"{n} from {s}" for s, n in by_source.items()))
+    if len(keywords) < len(found):
+        print(f"left out {len(found) - len(keywords)} over {free.MAX_CHARS} characters or {free.MAX_WORDS} words, which Google Ads cannot measure")
+
+
+def cmd_free_rank(args):
+    research = build.Research(Project.locate())
+    candidates = free.rank(research)
+    ranking, selection = research.root / free.RANKING_FILE, research.root / free.SELECTION_FILE
+    ranking.write_text(free.ranking_csv(candidates))
+    selection.write_text(free.selection_md(candidates, selection.read_text() if selection.is_file() else ""))
+    counts = {}
+    for candidate in candidates:
+        counts[candidate.status] = counts.get(candidate.status, 0) + 1
+    print(f"{len(candidates)} candidates: " + ", ".join(f"{n} {status}" for status, n in counts.items()))
+    unmeasured = counts.get("not measured", 0)
+    if unmeasured:
+        print(f"{unmeasured} have no Google Ads volume on record: run `seo_data.py ads-metrics --keywords-file "
+              f"{research.root / free.CANDIDATES_FILE}`")
+    unrated = [c for c in candidates if c.status == "unrated"]
+    if unrated:
+        print(f"rate relevance in {research.root / 'judgments.csv'}, highest volume first (all {len(unrated)} in {ranking}):")
+        for candidate in unrated[:args.show]:
+            print(f"  {candidate.keyword}  {candidate.monthly_searches} searches  {';'.join(sorted(candidate.found_by))}")
+    ranked = [c for c in candidates if c.status == free.RANKED][:free.TOP]
+    if ranked:
+        print(f"top {len(ranked)}, written to {selection}:")
+    for c in ranked:
+        print(f"  {c.rank}. {c.keyword}  {c.monthly_searches} searches  relevance {c.relevance}  score {c.score}  "
+              f"{c.gsc_impressions} impressions")
+
+
 def cmd_check(args):
     research = build.Research(Project.locate())
-    errors = build.check(research)
+    errors = free.check(research) if args.free else build.check(research)
     for error in errors:
         print(error)
     if errors:
         raise SystemExit(1)
-    print(f"{research.root}: every number in report.md tables matches the API-derived CSVs")
+    if args.free:
+        print(f"{research.root / free.SELECTION_FILE}: the ranking matches the API records and the pick is recorded")
+    else:
+        print(f"{research.root}: every number in report.md tables matches the API-derived CSVs")
 
 
 def parser():
@@ -72,7 +117,16 @@ def parser():
     s.add_argument("--top", type=int)
     s.add_argument("--out")
     s.set_defaults(func=cmd_kept)
+    s = sub.add_parser("free-candidates", help="pool the keywords Search Console, Google Ads ideas, and autocomplete returned "
+                                               f"into {free.CANDIDATES_FILE}")
+    s.set_defaults(func=cmd_free_candidates)
+    s = sub.add_parser("free-rank", help=f"rank the candidates judged relevant into {free.SELECTION_FILE}, every candidate's "
+                                         f"status into {free.RANKING_FILE}")
+    s.add_argument("--show", type=int, default=20, help="unrated candidates to print")
+    s.set_defaults(func=cmd_free_rank)
     s = sub.add_parser("check", help="verify the CSVs are fresh and every number in report.md tables matches them")
+    s.add_argument("--free", action="store_true", help=f"check the free-source selection instead: {free.RANKING_FILE} and "
+                                                       f"{free.SELECTION_FILE} fresh, a candidate ranked, and the pick recorded")
     s.set_defaults(func=cmd_check)
     return p
 

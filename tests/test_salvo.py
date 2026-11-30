@@ -13,7 +13,7 @@ import time
 import unittest
 from unittest import mock
 
-SCRIPT = pathlib.Path(__file__).resolve().parents[1] / "skills/utils/salvo/scripts/salvo.py"
+SCRIPT = pathlib.Path(__file__).resolve().parents[1] / "skills/shared/salvo/scripts/salvo.py"
 spec = importlib.util.spec_from_file_location("salvo", SCRIPT)
 salvo = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(salvo)
@@ -26,7 +26,7 @@ FAKE_AGENT = textwrap.dedent('''\
     calls = os.path.join(home, "calls.jsonl")
     n = sum(1 for _ in open(calls)) if os.path.exists(calls) else 0
     with open(calls, "a") as f:
-        f.write(json.dumps({{"argv": sys.argv, "stdin": prompt}}) + "\\n")
+        f.write(json.dumps({{"argv": sys.argv, "stdin": prompt, "env": {{k: os.environ.get(k) for k in ("GATEWAY_HOME", "SKILLS_GATEWAY_URL", "SKILLS_RUN_TOKEN", "AUTORUN_RUN")}}}}) + "\\n")
     outcome = os.environ["FAKE_PLAN"].split(",")[n]
     if outcome in ("hang", "leak"):
         grandchild = subprocess.Popen(["sleep", "300"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -187,6 +187,42 @@ class LimitWait(Harness):
         self.assertIsNone(salvo.codex_reset("soon", now))
 
 
+class Output(Harness):
+    def cli(self, plan, *argv):
+        os.environ["FAKE_PLAN"] = plan
+        out = self.root / f"out-{len(list(self.root.glob('out-*')))}"
+        r = subprocess.run([sys.executable, "-I", str(SCRIPT), "run", "--out", str(out), *argv], input="Write a haiku.",
+                           capture_output=True, text=True, cwd=self.source)
+        (self.root / "calls.jsonl").unlink()
+        return r, out
+
+    def test_salvo_prints_one_line_per_run_and_the_manifest_path(self):
+        r, out = self.cli("ok,ok", "claude:m-one", "codex:m-two:high")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        final = r.stdout.splitlines()[-3:]
+        self.assertRegex(final[0], rf"^1-m-one claude:m-one ok \d+s files=0 result={out}/1-m-one/result\.md$")
+        self.assertRegex(final[1], rf"^2-m-two codex:m-two:high ok \d+s files=0 result={out}/2-m-two/result\.md$")
+        self.assertEqual(final[2], f"manifest: {out}/salvo.json")
+        self.assertNotIn("{", r.stdout)
+        manifest = json.loads((out / "salvo.json").read_text())
+        self.assertEqual((manifest["status"], [run["ok"] for run in manifest["runs"]]), ("done", [True, True]))
+
+    def test_a_failed_run_shows_its_limit_and_the_first_line_of_its_error(self):
+        r, out = self.cli("limit:3600", "codex:m")
+        self.assertEqual(r.returncode, 1)
+        line, error, manifest = r.stdout.splitlines()[-3:]
+        run = json.loads((out / "salvo.json").read_text())["runs"][0]
+        self.assertIn(f"1-m codex:m FAILED {run['duration_s']}s files=0 result={run['result']} limited_until={run['limited_until']}", line)
+        self.assertEqual(error, "  error: " + run["error"].splitlines()[0][:200])
+        self.assertEqual(manifest, f"manifest: {out}/salvo.json")
+
+    def test_json_prints_the_whole_manifest(self):
+        r, out = self.cli("ok", "--json", "claude:m")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        printed = json.loads(r.stdout[r.stdout.index("{"):])
+        self.assertEqual(printed, json.loads((out / "salvo.json").read_text()))
+
+
 def alive(pid):
     try:
         os.kill(pid, 0)
@@ -276,6 +312,34 @@ class Lifecycle(Harness):
         p = self.straggler(elsewhere)
         self.assertIsNone(self.clean()[0])
         self.assertTrue(alive(p.pid))
+
+
+
+class CleanRoom(Harness):
+    def test_a_clean_room_run_reaches_neither_the_callers_run_nor_the_owners_gateway(self):
+        caller = {"SKILLS_GATEWAY_URL": "https://gateway.example", "SKILLS_RUN_TOKEN": "sr_caller", "AUTORUN_RUN": "r-caller"}
+        with mock.patch.dict(os.environ, caller):
+            run, calls, _ = self.salvo("ok", "claude:m", "--clean-room")
+        env = calls[0]["env"]
+        self.assertEqual(env["GATEWAY_HOME"], os.path.join(run["dir"], "gateway"))
+        self.assertEqual((env["SKILLS_GATEWAY_URL"], env["SKILLS_RUN_TOKEN"], env["AUTORUN_RUN"]), (None, None, None))
+
+
+class Owner(Harness):
+    def test_the_manifest_names_the_session_that_launched_the_runs(self):
+        with mock.patch.dict(os.environ, {"CLAUDE_CODE_SESSION_ID": "s-lead"}):
+            self.salvo("ok", "claude:m")
+        self.assertEqual(json.loads((self.out / "salvo.json").read_text())["owner"], "claude:s-lead")
+
+
+class Commands(unittest.TestCase):
+    def test_a_default_model_leaves_the_choice_to_the_agent_cli(self):
+        claude = salvo.command("claude", "default", None, "/w", "/w/r.md", [])
+        codex = salvo.command("codex", "default", "high", "/w", "/w/r.md", [])
+        self.assertNotIn("--model", claude)
+        self.assertNotIn("-m", codex)
+        self.assertIn("model_reasoning_effort=high", codex)
+        self.assertEqual(salvo.command("claude", "opus", None, "/w", "/w/r.md", [])[2:4], ["--model", "opus"])
 
 
 if __name__ == "__main__":

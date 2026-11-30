@@ -6,7 +6,7 @@ import tempfile
 import unittest
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
-PLAN = ROOT / "skills" / "utils" / "update-config" / "scripts" / "plan.py"
+PLAN = ROOT / "skills" / "shared" / "setup-config" / "scripts" / "plan.py"
 EFFORTS = ["low", "medium", "high", "xhigh", "max"]
 
 CLAUDE = [

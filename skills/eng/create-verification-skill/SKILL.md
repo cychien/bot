@@ -14,7 +14,7 @@ Paths like `../open-pr/SKILL.md` point to skills installed beside this one, rela
 
 Work in a clean worktree off main, never on a branch that carries unmerged changes. A driver and a feature map read from changed code describe the change as the app's behavior, so they pass the change's bugs instead of catching them.
 
-Answer these from the codebase. Ask the user only what you cannot observe.
+Answer these from the codebase. Ask the user only what you cannot observe. In an autonomous run, route such a question through the `autorun` skill's `ask` and proceed with what it returns. Login or test credentials only the user has are the exception no reviewer can answer: seed a local test account from the repo's fixtures or seed scripts when the app allows it, else write the flow up as unreachable in the generated skill and in the report.
 
 - **Surface.** What does a user touch: a web UI, a CLI or TUI, a desktop app, an API, a mobile app, a library? A repo can have several. Pick the primary one and note the rest.
 - **Run.** How does the app start locally? Prefer the repo's own documented dev command (package scripts, Makefile, README quickstart). Note ports, env vars, seed data, and auth.

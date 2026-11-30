@@ -1,4 +1,5 @@
-"""Every verify.py and guard.py command a skill text names is one the real CLI accepts, read from the CLI's own help."""
+"""Every verify.py, guard.py, sentinel.py, and hook_runtime.py command a skill text names is one the real CLI accepts, read
+from the CLI's own help."""
 import functools
 import pathlib
 import re
@@ -9,17 +10,19 @@ import unittest
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 SCRIPTS = {"verify.py": ROOT / "skills" / "eng" / "verify" / "scripts" / "verify.py",
-           "guard.py": ROOT / "skills" / "utils" / "guard" / "scripts" / "guard.py"}
+           "guard.py": ROOT / "skills" / "shared" / "guard" / "scripts" / "guard.py",
+           "sentinel.py": ROOT / "skills" / "shared" / "sentinel" / "scripts" / "sentinel.py",
+           "hook_runtime.py": ROOT / "skills" / "shared" / "hook-runtime" / "scripts" / "hook_runtime.py"}
 SPAN = re.compile(r"`([^`\n]+)`")
 FENCE = re.compile(r"^\s*```")
-SCRIPT_REF = re.compile(r"(<[^<>]*>/)?((?:[\w.-]+/)*)(verify\.py|guard\.py)(?: path>)?")
+SCRIPT_REF = re.compile(r"(<[^<>]*>/)?((?:[\w.-]+/)*)(verify\.py|guard\.py|sentinel\.py|hook_runtime\.py)(?: path>)?")
 ALIAS = re.compile(r"^\s*([A-Za-z_]\w*)\s*\(\)\s*\{[^}]*\bguard\.py\b")
 GUARD_WORDS = ("todo", "quota")
 CHOICES = re.compile(r"^\s+\{([\w,-]+)\}\s*$", re.M)
 OPTION = re.compile(r"^\s+(?:-\w, )?(--[\w-]+)", re.M)
 FLAG = re.compile(r"^\[?(--[A-Za-z][\w-]*)")
 SYNOPSIS = re.compile(r"^\s*(?:usage: )?verify\.py (\S+)(.*)$", re.M)
-STOP = {"&&", "||", "|", ";", ">", "<", "2>&1"}
+STOP = {"&&", "||", "|", ";", ">", "<", "2>&1", "--"}
 
 
 def documents():
@@ -127,16 +130,16 @@ def problems(script, words):
         return [f"verify.py {command} takes no {flag}" for flag in flags if flag not in options or flag not in allowed]
     path = []
     for word in positional:
-        choices, _ = cli("guard.py", *path)
+        choices, _ = cli(script, *path)
         if choices is None or placeholder(word):
             break
         if word not in choices:
-            return [f"{' '.join(['guard.py', *path])} has no command {word!r}"]
+            return [f"{' '.join([script, *path])} has no command {word!r}"]
         path.append(word)
-    choices, options = cli("guard.py", *path)
+    choices, options = cli(script, *path)
     if choices is not None:
         return []
-    return [f"{' '.join(['guard.py', *path])} takes no {flag}" for flag in flags if flag not in options]
+    return [f"{' '.join([script, *path])} takes no {flag}" for flag in flags if flag not in options]
 
 
 class SkillReferences(unittest.TestCase):
@@ -166,6 +169,11 @@ class SkillReferences(unittest.TestCase):
         self.assertTrue(problems("guard.py", ["todo", "done", "1", "--not-run", "x"]))
         self.assertTrue(problems("guard.py", ["todo", "finish", "1"]))
         self.assertTrue(problems("guard.py", ["quota", "pick", "--agent", "x"]))
+        self.assertEqual(problems("sentinel.py", ["until", "--exit", "0", "--every", "15s"]), [])
+        self.assertTrue(problems("sentinel.py", ["watch"]))
+        self.assertTrue(problems("sentinel.py", ["change", "--interval", "5"]))
+        self.assertEqual(problems("hook_runtime.py", ["check", "--agent", "claude"]), [])
+        self.assertTrue(problems("hook_runtime.py", ["install", "--force"]))
 
 
 if __name__ == "__main__":

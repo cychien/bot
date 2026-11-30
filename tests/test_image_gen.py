@@ -5,10 +5,11 @@ import subprocess
 import sys
 import tempfile
 import textwrap
+import time
 import unittest
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
-GENERATE = ROOT / "skills" / "utils" / "image-gen" / "scripts" / "generate.py"
+GENERATE = ROOT / "skills" / "shared" / "image-gen" / "scripts" / "generate.py"
 PNG = bytes.fromhex("89504e470d0a1a0a0000000d4948445200000001000000010806000000")
 
 
@@ -22,8 +23,9 @@ class ImageGen(unittest.TestCase):
         fake = bin_dir / "codex"
         fake.write_text(textwrap.dedent(f"""\
             #!{sys.executable}
-            import json, os, pathlib, sys
+            import json, os, pathlib, sys, time
             prompt = sys.stdin.read()
+            time.sleep(float(os.environ.get("FAKE_CODEX_SECONDS", "0")))
             pathlib.Path({str(self.base / "seen.txt")!r}).write_text(" ".join(sys.argv[1:]) + "\\n" + prompt)
             count = int(prompt.split("Make ")[1].split(" ")[0])
             folder = pathlib.Path(os.environ["CODEX_HOME"]) / "generated_images" / "thread-1"
@@ -38,8 +40,9 @@ class ImageGen(unittest.TestCase):
     def tearDown(self):
         self.tmp.cleanup()
 
-    def gen(self, *args, ok=True):
-        r = subprocess.run([sys.executable, str(GENERATE), *args], capture_output=True, text=True, env=self.env)
+    def gen(self, *args, ok=True, env=None):
+        r = subprocess.run([sys.executable, str(GENERATE), *args], capture_output=True, text=True, env={**self.env, **(env or {})},
+                           timeout=60)
         self.assertEqual(r.returncode == 0, ok, r.stdout + r.stderr)
         return r.stdout + r.stderr
 
@@ -63,6 +66,14 @@ class ImageGen(unittest.TestCase):
         self.assertEqual(out.read_bytes(), b"keep")
         self.gen("--out", str(out), "--prompt", "x", "--force")
         self.assertNotEqual(out.read_bytes(), b"keep")
+
+    def test_a_codex_run_past_its_timeout_is_stopped_with_a_clear_error(self):
+        out = self.base / "slow.png"
+        started = time.monotonic()
+        printed = self.gen("--out", str(out), "--prompt", "x", "--timeout", "1", ok=False, env={"FAKE_CODEX_SECONDS": "30"})
+        self.assertLess(time.monotonic() - started, 20)
+        self.assertIn("did not finish within 1s", printed)
+        self.assertFalse(out.exists())
 
 
 if __name__ == "__main__":

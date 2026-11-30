@@ -49,16 +49,16 @@ Agent skills that work in Claude Code, Codex, Cursor, Gemini CLI, GitHub Copilot
 - [seo-page](./skills/seo/seo-page/) - one page end to end: brief, write, check, review, repair, publish with approval, follow-ups
 - [seo-monitor](./skills/seo/seo-monitor/) - the weekly Search Console review: lost rankings against lost clicks, new top-10 queries, follow-ups, actions
 
-**[utils](./skills/utils/)** - what every skill builds on: the rules it runs under, enforced by hooks rather than prompts so an agent cannot skip them, running work on several models, and which model fills each role
+**[shared](./skills/shared/)** - what every skill builds on: the rules it runs under, enforced by hooks rather than prompts so an agent cannot skip them, running work on several models, and which model fills each role
 
-- [guard](./skills/utils/guard/) - an agent works a skill's steps in order and cannot skip or close one without its proof or check script, every paid call (and every action only the user may approve, such as publishing) waits for the user's own approval through the spend gate, plus a watchdog for silent background jobs, usage-limit fallback, short hand-backs, no em dash, and the PR rules
-- [autorun](./skills/utils/autorun/) - autonomous mode: an agent keeps working until the task is verifiably done, its questions answered by a classifier and an independent reviewer instead of the user, for when the user is away
-- [salvo](./skills/utils/salvo/) - run one task on several models in parallel
-- [arena](./skills/utils/arena/) - several candidates at one task, a cross-judge, then pick a base and graft
-- [setup-config](./skills/utils/setup-config/) - choose the agent, model, and effort for each role from the user's subscriptions, and the daily budget autonomous runs may spend
-- [image-gen](./skills/utils/image-gen/) - generate illustrations, covers, and hero art through Codex's image_gen tool, briefed and judged like a visual designer
-- [update-config](./skills/utils/update-config/) - move the model config onto newly released models, keeping subscriptions and role shape
-
+- [guard](./skills/shared/guard/) - an agent works a skill's steps in order and cannot skip or close one without its proof or check script, every paid call (and every action only the user may approve, such as publishing) waits for the user's own approval through the spend gate, a silence sentinel over background work, usage-limit fallback, no em dash, and the PR rules
+- [sentinel](./skills/shared/sentinel/) - wait in the background without spending tokens and wake the agent when it must act: a local job gone silent, CI finishing, a command's result changing
+- [hook-runtime](./skills/shared/hook-runtime/) - the one hook registration per agent that runs every installed skill's hook rules, with install, check, and uninstall
+- [autorun](./skills/shared/autorun/) - autonomous mode: an agent keeps working until the task is verifiably done and never waits for the user; a stronger model decides its questions, irreversible actions are left for the user, and the final report lists both, for when the user is away
+- [salvo](./skills/shared/salvo/) - run one task on several models in parallel
+- [arena](./skills/shared/arena/) - several candidates at one task, a cross-judge, then pick a base and graft
+- [setup-config](./skills/shared/setup-config/) - set up or update the agent, model, and effort for each role from the user's subscriptions, move them onto newly released models, and set the daily budget autonomous runs may spend
+- [image-gen](./skills/shared/image-gen/) - generate illustrations, covers, and hero art through Codex's image_gen tool, briefed and judged like a visual designer
 **[skill-master](./skills/skill-master/)** - authoring and improving skills
 
 - [create-skill](./skills/skill-master/create-skill/) - create a new skill or improve an existing one
@@ -67,24 +67,40 @@ Agent skills that work in Claude Code, Codex, Cursor, Gemini CLI, GitHub Copilot
 
 ## Install
 
+Install with `skit`, this repository's installer. It needs only `python3` (3.9+) and `git`:
+
 ```
-npx skills add cychien/skills -g --skill '*'
+curl -fsSL https://raw.githubusercontent.com/cychien/skills/main/install.py | python3 - seo
 ```
 
-This installs every skill for each agent it finds on your machine. Install the whole set, because some skills load others (`feynman` loads `teach`, `eval-skill` drives `salvo`, and the SEO skills share `seo-data`). Drop `-g` to install into the current project instead.
+Name bundles (the folders above: `eng`, `seo`, `writing`, ...), single skills, or `all`. The `shared` bundle comes with every install, because the other skills build on it. skit puts the skills in `~/.agents/skills`, which Codex, Cursor, and Gemini CLI read, links each one into `~/.claude/skills` for Claude Code, and registers the hooks that `guard` and `autorun` enforce their rules through. It installs for the agents it finds; `--agent claude --agent codex` picks them, and `--no-hooks` leaves every agent config alone. The command also puts `skit` in `~/.local/bin`.
 
-`autorun` also needs its hooks registered once per machine (they also run `guard`'s rules): `python3 ~/.agents/skills/autorun/scripts/autorun.py install` (the path of wherever the skill was installed).
+## Update and check
 
-## Update
+```
+skit install writing    # add a bundle or a skill
+skit update             # fetch the newest skills: new ones arrive, changed ones update, deleted ones go
+skit doctor             # what is broken, and the command that fixes it
+skit list --available   # what is installed, and every bundle
+skit remove writing     # remove a bundle or a skill selected by name
+skit uninstall          # remove every skill, link, and hook skit installed
+```
 
-Rerun the install command. It updates every skill and adds new ones. `npx skills update -g` updates installed skills only.
+A skill you edit after installing keeps your edit through updates until the source changes that skill too; then `skit update` stops and names it, and `--force` backs up your edit before taking the source's version. skit never replaces a skill it did not install unless `--force` is given, and backs that up too.
+
+To work on the skills themselves, install your working tree by link, so every edit is live: `python3 install.py --source . --link all`.
+
+## Gateway for paid services
+
+`gateway/` is a Cloudflare Worker that holds the credentials of paid services (DataForSEO today), so no agent ever holds them: skills ask it to run calls from a fixed menu, it prices each call itself, and runs it only when the owner approved that call with a passkey or allowed the autonomous run it belongs to, until that run ends. [gateway/README.md](./gateway/README.md) has the setup.
 
 ## Authoring
 
 Installers drop the category folder, so:
 
-- Skill names are unique across categories.
+- Skill names are unique across categories, and no skill shares its name with a category or is named `all`, so `skit install <name>` means one thing.
+- A skill can count on the skills in its own category and in `shared`, the ones skit installs with it. A skill that skills in several categories rely on belongs in `shared`.
 - A skill reaches an auto-invocable skill by name ("load the `teach` skill"). It reaches a manual-only skill, which agents cannot see, by its path beside it once installed ("read `../how/SKILL.md`").
 - A manual-only skill also needs `agents/openai.yaml` setting `policy.allow_implicit_invocation: false`, so Codex treats it as manual-only too.
 
-`python3 scripts/validate.py` checks all of this, and `python3 -m unittest discover -s tests` runs the script tests. Both run in CI.
+`python3 scripts/validate.py` checks all of this, and `python3 scripts/test.py` runs the script tests in parallel, one process per batch of a test class. Both run in CI.

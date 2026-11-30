@@ -10,10 +10,10 @@ import time
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from . import config, google_auth, project as projects, records, spend
+from . import config, gateway, google_auth, project as projects, records, spend
 from .http import ApiError
 from .project import Project
-from .sources import DataForSEO, GoogleAds, SearchConsole, google_suggest
+from .sources import DataForSEO, DataForSEOGateway, GoogleAds, SearchConsole, google_suggest
 
 LABS_TASK_USD = 0.012
 LABS_ITEM_USD = 0.00012
@@ -57,7 +57,11 @@ def _credentials():
 
 
 def _dataforseo():
-    creds = config.dataforseo_credentials(_credentials())
+    cfg = _credentials()
+    connected = gateway.config()
+    if connected:
+        return DataForSEOGateway(connected[0])
+    creds = config.dataforseo_credentials(cfg)
     if not creds:
         raise SystemExit(f"DataForSEO is not connected; the user must run `seo_data.py connect dataforseo` ({SETUP_DOC})")
     return DataForSEO(*creds)
@@ -109,6 +113,10 @@ def _fetch_all(project, source, operation, jobs, workers=1, meta=None, market=No
 
 def _approve(project, usd, detail):
     project.reserve(usd)
+    if gateway.config():
+        spend.require(0, "DataForSEO through the skills gateway",
+                      f"{detail}; the gateway prices it and runs it once the user approved it or the run's grant covers it")
+        return
     scope, budget = project.spend_scope()
     spend.require(usd, "DataForSEO", detail, scope=scope, budget_usd=budget)
 
@@ -161,10 +169,18 @@ def _keywords(project, args, source, operation):
     return keywords
 
 
-def _seeds(args):
-    if not args.seed:
-        raise SystemExit("no seeds: pass --seed")
-    return list(dict.fromkeys(args.seed))
+def _seeds(args, required=True):
+    """The --seed and --seeds-file seeds, in order, without repeats."""
+    seeds = list(args.seed or [])
+    if args.seeds_file:
+        path = Path(args.seeds_file)
+        if not path.is_file():
+            raise SystemExit(f"{path}: no such seeds file")
+        seeds += [line.split("\t", 1)[0].strip() for line in path.read_text().splitlines()]
+    seeds = list(dict.fromkeys(s for s in seeds if s))
+    if required and not seeds:
+        raise SystemExit("no seeds: pass --seed or --seeds-file")
+    return seeds
 
 
 def _connect_dataforseo(cfg, login, path):
@@ -241,7 +257,24 @@ def _doctor():
     print(f"project     {project.root if project else 'none in this folder or above'}")
     cfg = _credentials()
     required_ok = True
-    if config.dataforseo_credentials(cfg):
+    connected = gateway.config()
+    if connected:
+        try:
+            dfs = _dataforseo()
+            status = dfs.status()
+            dfs.check_access()
+            grant = status.get("grant")
+            run = "each paid call waits for the user's passkey" if not grant or grant["status"] != "active" else (
+                f"this run may spend ${grant['cap_usd'] - grant['spent_usd']:.2f} more without asking")
+            print(f"gateway     ok       {connected[0]} as {status['token']}; today ${status['spent_usd']:.2f} spent; {run}")
+            print(f"dataforseo  ok       through the gateway, balance ${dfs.balance():.2f}")
+        except (ApiError, KeyError) as e:
+            required_ok = False
+            print(f"gateway     error    {str(e).splitlines()[0]}")
+        if config.dataforseo_credentials(cfg):
+            print("dataforseo  warning  DATAFORSEO_LOGIN and DATAFORSEO_PASSWORD are still set on this machine; the gateway holds "
+                  "them now, so remove them from the .env files listed above")
+    elif config.dataforseo_credentials(cfg):
         try:
             dfs = _dataforseo()
             dfs.check_access()
@@ -354,25 +387,30 @@ def _gsc_window(args):
     return end - dt.timedelta(days=args.days - 1), end
 
 
-def cmd_gsc(args):
-    project = Project.locate()
+def fetch_gsc(project, dimensions, start, end, page=None, explicit_property=None, max_rows=50000):
+    """Fetch Search Console rows for one window and save them as a record; (record path, calls)."""
     gsc = SearchConsole(_google_tokens())
-    prop = _gsc_property(project, gsc, args.property)
-    start, end = _gsc_window(args)
-    dimensions = [d.strip() for d in args.dimensions.split(",") if d.strip()]
-    meta = {"property": prop, "start_date": start.isoformat(), "end_date": end.isoformat(), "page": args.page}
+    prop = _gsc_property(project, gsc, explicit_property)
+    meta = {"property": prop, "start_date": start.isoformat(), "end_date": end.isoformat(), "page": page}
     calls, start_row = [], 0
-    while start_row < args.max_rows:
+    while start_row < max_rows:
         body = {"startDate": meta["start_date"], "endDate": meta["end_date"], "dimensions": dimensions,
                 "type": "web", "dataState": "final", "rowLimit": GSC_ROWS_PER_PAGE, "startRow": start_row}
-        if args.page:
-            body["dimensionFilterGroups"] = [{"filters": [{"dimension": "page", "operator": "equals", "expression": args.page}]}]
+        if page:
+            body["dimensionFilterGroups"] = [{"filters": [{"dimension": "page", "operator": "equals", "expression": page}]}]
         response = gsc.query(prop, body)
         calls.append({"endpoint": "searchAnalytics.query", "request": body, "response": response, "cost_usd": 0.0})
         if len(response.get("rows") or []) < GSC_ROWS_PER_PAGE:
             break
         start_row += GSC_ROWS_PER_PAGE
-    _report(project, project.save_record("gsc", "_".join(dimensions), calls, meta), calls)
+    return project.save_record("gsc", "_".join(dimensions), calls, meta), calls
+
+
+def cmd_gsc(args):
+    project = Project.locate()
+    start, end = _gsc_window(args)
+    dimensions = [d.strip() for d in args.dimensions.split(",") if d.strip()]
+    _report(project, *fetch_gsc(project, dimensions, start, end, args.page, args.property, args.max_rows))
 
 
 def cmd_inspect(args):
@@ -405,9 +443,11 @@ def cmd_autocomplete(args):
     project = Project.locate()
     language = project.config["language_code"]
     country = COUNTRY_BY_LOCATION.get(int(project.config["location_code"]))
+    seeds = _seeds(args, required=not args.letters_for)
+    lettered = set(args.letters_for or [])
     calls, failures = [], []
-    for seed in _seeds(args):
-        for query in _autocomplete_queries(seed, language, args.letters):
+    for seed in dict.fromkeys([*seeds, *(args.letters_for or [])]):
+        for query in _autocomplete_queries(seed, language, args.letters or seed in lettered):
             request = {"q": query, "hl": language, "gl": country}
             try:
                 calls.append({"endpoint": "suggestqueries", "request": request, "response": google_suggest(query, language, country),
@@ -551,20 +591,24 @@ def _ads_base(project, context):
 
 def cmd_ads_ideas(args):
     project = Project.locate()
+    seeds = _seeds(args, required=False)
+    if not (seeds or args.url or args.site):
+        raise SystemExit("pass --seed, --seeds-file, --url, or --site")
+    if args.per_seed and args.url:
+        raise SystemExit("--per-seed asks for each seed's ideas alone; it does not combine with --url")
+    if args.url and len(seeds) > ADS_SEEDS_PER_CALL:
+        raise SystemExit(f"--url combines with at most {ADS_SEEDS_PER_CALL} seeds; Google Ads ignores the rest")
     ads = _google_ads(project)
     context = _ads_context(project, ads)
     base = {**_ads_base(project, context), "includeAdultKeywords": False, "pageSize": args.limit}
-    seeds = list(dict.fromkeys(args.seed or []))
-    if args.site:
-        bodies = [{**base, "siteSeed": {"site": args.site}}]
-    elif args.url and seeds:
-        bodies = [{**base, "keywordAndUrlSeed": {"url": args.url, "keywords": seeds[:ADS_SEEDS_PER_CALL]}}]
+    bodies = [{**base, "siteSeed": {"site": args.site}}] if args.site else []
+    if args.url and seeds:
+        bodies.append({**base, "keywordAndUrlSeed": {"url": args.url, "keywords": seeds}})
     elif args.url:
-        bodies = [{**base, "urlSeed": {"url": args.url}}]
+        bodies.append({**base, "urlSeed": {"url": args.url}})
     elif seeds:
-        bodies = [{**base, "keywordSeed": {"keywords": chunk}} for chunk in _chunks(seeds, ADS_SEEDS_PER_CALL)]
-    else:
-        raise SystemExit("pass --seed, --url, or --site")
+        groups = [[seed] for seed in seeds] if args.per_seed else _chunks(seeds, ADS_SEEDS_PER_CALL)
+        bodies += [{**base, "keywordSeed": {"keywords": group}} for group in groups]
     jobs = [(json.dumps(b, ensure_ascii=False)[:120],
              lambda b=b: {"endpoint": "generateKeywordIdeas", "request": b, "response": ads.keyword_ideas(b), "cost_usd": 0.0})
             for b in bodies]

@@ -32,6 +32,10 @@ def parser():
         if stale:
             s.add_argument("--stale-days", type=int, help="skip keywords this command fetched within this many days")
 
+    def seed_selection(s):
+        s.add_argument("--seed", action="append", help="a seed keyword; repeatable")
+        s.add_argument("--seeds-file", help="a file with one seed per line; anything after a tab on a line is a note")
+
     s = command("connect", commands.cmd_connect, "store account credentials (the user runs this; it prompts or opens a browser)")
     s.add_argument("service", choices=["dataforseo", "google"])
     s.add_argument("--login", help="DataForSEO API login")
@@ -80,19 +84,20 @@ def parser():
     s.add_argument("--property")
 
     s = command("autocomplete", commands.cmd_autocomplete, "Google autocomplete suggestions for each seed; free")
-    s.add_argument("--seed", action="append")
-    s.add_argument("--letters", action="store_true", help="also try the seed followed by each letter and digit")
+    seed_selection(s)
+    s.add_argument("--letters", action="store_true", help="also try each seed followed by each letter and digit")
+    s.add_argument("--letters-for", action="append", metavar="SEED", help="also try this seed followed by each letter and digit; repeatable")
 
     s = command("labs-ideas", commands.cmd_labs_ideas, "DataForSEO Labs keyword ideas from seeds")
-    s.add_argument("--seed", action="append")
+    seed_selection(s)
     s.add_argument("--limit", type=int, default=commands.LIMITS["labs-ideas"])
 
     s = command("labs-suggestions", commands.cmd_labs_suggestions, "DataForSEO Labs long-tail suggestions containing each seed")
-    s.add_argument("--seed", action="append")
+    seed_selection(s)
     s.add_argument("--limit", type=int, default=commands.LIMITS["labs-suggestions"])
 
     s = command("labs-related", commands.cmd_labs_related, "DataForSEO Labs related searches for each seed")
-    s.add_argument("--seed", action="append")
+    seed_selection(s)
     s.add_argument("--depth", type=int, default=1, choices=range(0, 5))
     s.add_argument("--limit", type=int, default=commands.LIMITS["labs-related"])
 
@@ -101,11 +106,12 @@ def parser():
     s.add_argument("--limit", type=int, default=commands.LIMITS["labs-ranked"])
 
     s = command("labs-competitors", commands.cmd_labs_competitors, "domains that rank across the seeds' SERPs")
-    s.add_argument("--seed", action="append")
+    seed_selection(s)
     s.add_argument("--limit", type=int, default=commands.LIMITS["labs-competitors"])
 
-    s = command("ads-ideas", commands.cmd_ads_ideas, "Google Ads keyword planner ideas; free")
-    s.add_argument("--seed", action="append")
+    s = command("ads-ideas", commands.cmd_ads_ideas, "Google Ads keyword planner ideas from seeds, a page, or a site; free")
+    seed_selection(s)
+    s.add_argument("--per-seed", action="store_true", help="ask for each seed's ideas on its own instead of the seeds' shared ideas")
     s.add_argument("--url")
     s.add_argument("--site")
     s.add_argument("--limit", type=int, default=commands.LIMITS["ads-ideas"])

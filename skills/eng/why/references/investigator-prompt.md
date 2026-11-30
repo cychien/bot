@@ -1,6 +1,6 @@
 # Investigator Prompt Template
 
-Fill in the placeholders. Append the one category playbook `sources/<source>.md` for this investigator's evidence category (index: `source-playbook.md`). If the target code looks defensive (null checks, retry logic, timeout handling, rate limiting, feature flags, egress guards, OOM handlers), also append `sources/incident-postmortem.md` so the investigator runs incident-flavored queries inside its own source.
+Fill in the placeholders. `{ANCHOR}` is the `anchor.md` that `scripts/anchor.py` wrote, verbatim. Append the one category playbook `sources/<source>.md` for this investigator's evidence category (index: `source-playbook.md`). If the target code looks defensive (null checks, retry logic, timeout handling, rate limiting, feature flags, egress guards, OOM handlers), also append `sources/incident-postmortem.md` so the investigator runs incident-flavored queries inside its own source.
 
 ---
 
@@ -14,16 +14,9 @@ Work like a **careful, cautious, and precise investigator**. Surface evidence an
 
 ## The Code Anchor
 
-**Target files:** {FILES_WITH_LINE_RANGES}
-
 **Key symbols:** {SYMBOLS}
 
-**Initial commits touching this code (most recent first):**
-{COMMIT_LIST}
-
-**PR numbers extracted from commit messages:** {PR_NUMBERS}
-
-**Ticket IDs mentioned in commits or PR bodies (if any):** {TICKET_IDS}
+{ANCHOR}
 
 ## Your Assigned Source
 

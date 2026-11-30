@@ -12,8 +12,9 @@ import textwrap
 import unittest
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
-GUARD = ROOT / "skills" / "utils" / "guard" / "scripts" / "guard.py"
-HOOK = ROOT / "skills" / "utils" / "autorun" / "scripts" / "autorun.py"
+GUARD = ROOT / "skills" / "shared" / "guard" / "scripts" / "guard.py"
+AUTORUN = ROOT / "skills" / "shared" / "autorun" / "scripts" / "autorun.py"
+RUNTIME = ROOT / "skills" / "shared" / "hook-runtime" / "scripts" / "hook_runtime.py"
 VERIFY = ROOT / "skills" / "eng" / "verify" / "scripts" / "verify.py"
 FEATURE = ROOT / "skills" / "eng" / "feature" / "SKILL.md"
 
@@ -59,12 +60,12 @@ class FeatureFlow(unittest.TestCase):
         self.addCleanup(self.tmp.cleanup)
         base = self.root = pathlib.Path(self.tmp.name).resolve()
         self.repo = base / "calc"
-        self.env = {**os.environ, "HOME": str(base / "home"), "GUARD_HOME": str(base / "guard"), "AUTORUN_HOME": str(base / "autorun"),
+        self.env = {**os.environ, "HOME": str(base / "home"), "GUARD_HOME": str(base / "guard"), "AUTORUN_HOME": str(base / "autorun"), "GATEWAY_HOME": str(base / "autorun" / "gateway-home"), "HOOK_RUNTIME_HOME": str(base / "hook-runtime"),
                     "ORCHESTRATOR_HOME": str(base / "orchestrator"), "VERIFY_HOME": str(base / "verify"),
                     "GUARD_SKILL_ROOTS": os.pathsep.join(str(p) for p in sorted(ROOT.glob("skills/*")) if p.is_dir()),
                     "GUARD_HEADLESS": "0", "VERIFY_MAX_LOAD_RATIO": "1000",
                     "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t", "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@t"}
-        for k in ("AUTORUN_RUN", "AUTORUN_DISABLE", "CURSOR_VERSION", "CLAUDE_CODE_SESSION_ID", "CODEX_THREAD_ID", "PARLOR_VERIFY_HOME",
+        for k in ("AUTORUN_RUN", "HOOK_RUNTIME_DISABLE", "CURSOR_VERSION", "CLAUDE_CODE_SESSION_ID", "CODEX_THREAD_ID", "PARLOR_VERIFY_HOME",
                   "VERIFY_SCRATCHPAD", "VERIFY_LEAD", "VERIFY_DRYRUN", "VERIFY_DIR"):
             self.env.pop(k, None)
         (base / "home").mkdir()
@@ -122,10 +123,10 @@ class FeatureFlow(unittest.TestCase):
 
     def hook(self, event, payload, agent="claude"):
         payload = {"session_id": "s1", "cwd": str(self.repo), **payload}
-        r = subprocess.run([sys.executable, str(HOOK), "hook", agent, event], input=json.dumps(payload), capture_output=True, text=True,
+        r = subprocess.run([sys.executable, str(RUNTIME), "hook", agent, event], input=json.dumps(payload), capture_output=True, text=True,
                            env=self.env, cwd=self.repo)
         self.assertEqual(r.returncode, 0, r.stderr)
-        errors = pathlib.Path(self.env["AUTORUN_HOME"]) / "errors.log"
+        errors = pathlib.Path(self.env["HOOK_RUNTIME_HOME"]) / "errors.log"
         self.assertFalse(errors.exists(), errors.read_text() if errors.exists() else "")
         return json.loads(r.stdout) if r.stdout.strip() else None
 
@@ -208,7 +209,7 @@ class FeatureFlow(unittest.TestCase):
         (home / "config.json").write_text(json.dumps({"review": False}))
         self.hook("UserPromptSubmit", {"prompt": "going to bed, build the mul feature"})
         run = next((home / "active").iterdir()).name
-        self.run_cli([sys.executable, str(HOOK), "start", "--run", run, "--session", "claude:s1", "--done", "the PR is open"])
+        self.run_cli([sys.executable, str(AUTORUN), "start", "--run", run, "--session", "claude:s1", "--done", "the PR is open"])
         self.todo("from", "feature")
         self.assertEqual(self.hook("Stop", {"last_assistant_message": "Waiting for the codex limit."})["decision"], "block")
         moment = datetime.datetime.now() + datetime.timedelta(minutes=90)

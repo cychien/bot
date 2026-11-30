@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 # guard: spend-gate
 """Publish a page that passed its checks: only after a passing review of the current source and a technical check with no
-failure, and recorded with its date and URL, which the seo-monitor skill reads when the user runs it. Only money waits for
-the user, so publishing does not."""
+failure, and recorded with its date and URL, which the seo-monitor skill reads when the user runs it. It never waits for
+the user; in an autonomous run, the seo-page skill runs it only when the user allowed the exact command up front."""
 from __future__ import annotations
 
 import argparse

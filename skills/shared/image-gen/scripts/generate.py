@@ -8,12 +8,14 @@ import argparse
 import json
 import os
 import shutil
+import signal
 import subprocess
 import sys
 import time
 from pathlib import Path
 
 CODEX_HOME = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex")
+SECONDS_PER_VARIANT = 600
 INSTRUCTIONS = """Use your built-in image_gen tool, not the CLI fallback and not code. Make {variants} separate image_gen call(s), one image per call, each a fresh take on the brief below.
 {references}Do not edit, copy, move, or describe the files afterwards: the caller collects them. When done, reply with only the word DONE.
 
@@ -21,7 +23,8 @@ Brief:
 {brief}"""
 
 
-def run_codex(prompt, references, workdir, model):
+def run_codex(prompt, references, workdir, model, timeout):
+    """(exit code or None when it timed out, stdout, stderr, thread id, start time) of one codex exec run."""
     command = ["codex", "exec", "--skip-git-repo-check", "--ephemeral", "--json", "-s", "read-only", "-C", str(workdir)]
     if model:
         command += ["-m", model]
@@ -29,16 +32,24 @@ def run_codex(prompt, references, workdir, model):
         command += ["-i", str(reference)]
     command.append("-")
     started = time.time()
-    result = subprocess.run(command, input=prompt, capture_output=True, text=True)
+    process = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                               start_new_session=True)
+    try:
+        stdout, stderr = process.communicate(prompt, timeout=timeout)
+        code = process.returncode
+    except subprocess.TimeoutExpired:
+        os.killpg(process.pid, signal.SIGKILL)
+        stdout, stderr = process.communicate()
+        code = None
     thread = None
-    for line in result.stdout.splitlines():
+    for line in stdout.splitlines():
         try:
             event = json.loads(line)
         except ValueError:
             continue
         if event.get("type") == "thread.started":
             thread = event.get("thread_id")
-    return result, thread, started
+    return code, stdout, stderr, thread, started
 
 
 def generated(thread, started):
@@ -66,6 +77,7 @@ def main(argv=None):
     p.add_argument("--variants", type=int, default=1, help="how many separate takes to generate (default 1)")
     p.add_argument("--model", help="the Codex model that drives the tool, when not the configured default")
     p.add_argument("--force", action="store_true", help="overwrite existing files at the output paths")
+    p.add_argument("--timeout", type=float, help=f"seconds before codex is stopped (default {SECONDS_PER_VARIANT} per variant)")
     args = p.parse_args(argv)
 
     if shutil.which("codex") is None:
@@ -87,12 +99,16 @@ def main(argv=None):
 
     workdir = Path(args.out).resolve().parent
     workdir.mkdir(parents=True, exist_ok=True)
-    result, thread, started = run_codex(prompt, references, workdir, args.model)
+    timeout = args.timeout or SECONDS_PER_VARIANT * args.variants
+    code, stdout, stderr, thread, started = run_codex(prompt, references, workdir, args.model, timeout)
     images = generated(thread, started)
-    if result.returncode != 0 and not images:
-        sys.exit(f"codex exited {result.returncode}: {(result.stderr or result.stdout).strip()[-800:]}")
+    if code is None and len(images) < len(paths):
+        sys.exit(f"codex did not finish within {timeout:g}s and made {len(images)} image(s) of {len(paths)} asked; it was stopped and "
+                 "nothing saved. Run it again, with fewer --variants or a larger --timeout.")
+    if code and not images:
+        sys.exit(f"codex exited {code}: {(stderr or stdout).strip()[-800:]}")
     if len(images) < len(paths):
-        sys.exit(f"codex made {len(images)} image(s) of {len(paths)} asked; nothing saved. Its last output:\n{result.stdout.strip()[-800:]}")
+        sys.exit(f"codex made {len(images)} image(s) of {len(paths)} asked; nothing saved. Its last output:\n{stdout.strip()[-800:]}")
     for source, path in zip(images[-len(paths):], paths):
         shutil.copyfile(source, path)
         print(path)

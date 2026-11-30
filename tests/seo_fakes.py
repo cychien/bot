@@ -37,8 +37,11 @@ import tech  # noqa: E402
 import write  # noqa: E402
 from seodata import config, google_auth, spend  # noqa: E402
 from seodata.http import ApiError  # noqa: E402
+from seodata.sources import GATEWAY_OPERATIONS as GATEWAY_PATHS  # noqa: E402
 
 REAL_REQUIRE = spend.require
+GATEWAY_URL = "https://gw.test"
+GATEWAY_TOKEN = "sg_test-token"
 MONTH_NAMES = ["JANUARY", "FEBRUARY", "MARCH", "APRIL", "MAY", "JUNE", "JULY", "AUGUST", "SEPTEMBER", "OCTOBER", "NOVEMBER", "DECEMBER"]
 LAST_12 = [(2025, 11), (2025, 12)] + [(2026, m) for m in range(1, 11)]
 BEANS_MONTHLY = [4400] * 9 + [5400, 6600, 8100]
@@ -54,6 +57,12 @@ LABS_ITEMS = [
     ("手沖咖啡", 8100, 40, "informational"),
     ("咖啡機", 12100, 55, "transactional"),
 ]
+ADS_IDEAS = {
+    "咖啡豆": [("咖啡豆", 5400), ("咖啡豆推薦", 2900), ("咖啡豆 保存", 880)],
+    "手沖咖啡": [("手沖咖啡", 8100), ("手沖咖啡 器具", 1300)],
+    "coffee.example": [("咖啡豆 訂閱", 390), ("咖啡機", 12100)],
+}
+IDEA_HISTORY = {"咖啡豆保存": 880, "手沖咖啡器具": 1300, "咖啡豆訂閱": 390, "咖啡機": 12100}
 SKILL_ENV = ("DATAFORSEO_LOGIN=login\nDATAFORSEO_PASSWORD='dfs-secret'\n"
              "SEO_GOOGLE_CLIENT_ID=cid\nSEO_GOOGLE_CLIENT_SECRET=google-secret\nSEO_GOOGLE_REFRESH_TOKEN=refresh\n"
              "SEO_GOOGLE_ADS_CUSTOMER_ID=1234567890\nOTHER_SKILL_KEY=kept\n")
@@ -108,11 +117,16 @@ class FakeApis:
         self.unknown_pages = set()
         self.gsc_rows = gsc_rows
         self.pages = {}
+        self.gateway_holds = False
+        self.gateway_grant = None
+        self.run_headers = []
 
     def __call__(self, method, url, headers=None, json_body=None, form=None, **_):
         self.calls.append((method, url, headers, json_body, form))
         if url == google_auth.TOKEN_URL:
             return {"access_token": "access", "expires_in": 3600}
+        if url.startswith(GATEWAY_URL):
+            return self.gateway(method, url, headers, json_body)
         if "api.dataforseo.com" in url:
             return self.dataforseo(url.split("/v3/", 1)[1], (json_body or [{}])[0])
         if "googleads.googleapis.com" in url:
@@ -138,6 +152,25 @@ class FakeApis:
                 "lastCrawlTime": "2026-11-20T10:00:00Z", "googleCanonical": json_body["inspectionUrl"],
                 "userCanonical": json_body["inspectionUrl"]}}}
         raise AssertionError(f"unexpected call {method} {url}")
+
+    def send_gateway(self, method, url, headers, body, timeout):
+        """seodata.gateway's transport: (status, JSON body), the way the gateway answers."""
+        self.calls.append((method, url, headers, body, None))
+        assert headers["Authorization"] == f"Bearer {GATEWAY_TOKEN}", headers
+        assert headers["User-Agent"] == "skills-gateway-client", "Cloudflare answers 1010 to Python's default user agent"
+        self.run_headers.append(headers.get("X-Skills-Run"))
+        path = url[len(GATEWAY_URL):]
+        if path == "/v1/status":
+            return 200, {"token": "laptop", "day": "2026-11-30", "spent_usd": 0.42, "grant": self.gateway_grant}
+        operation = path.removeprefix("/v1/dataforseo/")
+        if self.gateway_holds and method == "POST":
+            return 402, {"error": "approval_required", "ticket": "t_abc", "price_usd": 0.096, "approve_url": f"{GATEWAY_URL}/approve/t_abc",
+                         "grant": self.gateway_grant,
+                         "message": f"Needs the user's approval. Approve this one call ($0.10) with the user's passkey at "
+                                    f"{GATEWAY_URL}/approve/t_abc; then rerun the same request."}
+        upstream = {name: path for path, name in GATEWAY_PATHS.items()}
+        upstream.update({"user-data": "appendix/user_data", "google-ads-languages": "keywords_data/google_ads/languages"})
+        return 200, self.dataforseo(upstream[operation], body or {})
 
     def dataforseo(self, path, task):
         if path == "appendix/user_data":
@@ -165,6 +198,10 @@ class FakeApis:
             assert task["target"] == "https://b.tw/top10" if self.unknown_pages else task["target"] == "https://a.tw/beans", task
             return dfs([{"items": [{"keyword_data": labs_item("咖啡豆 評價", 720, 12, "commercial")},
                                    {"keyword_data": labs_item("咖啡豆哪裡買", 480, 9, "transactional")}]}], cost=0.024)
+        if path.endswith("ranked_keywords/live"):
+            ranked = {"a.tw": [("咖啡豆", 2), ("咖啡豆推薦", 1)], "b.tw": [("咖啡豆推薦", 3), ("手沖咖啡", 7)]}[task["target"]]
+            return dfs([{"items": [{"keyword_data": labs_item(k, 1000, 20, "commercial"),
+                                    "ranked_serp_element": {"serp_item": {"rank_group": rank}}} for k, rank in ranked]}], cost=0.072)
         if path.endswith("serp_competitors/live"):
             return dfs([{"items": [{"domain": "a.tw", "avg_position": 2.5, "median_position": 2, "rating": 120, "etv": 950.4, "keywords_count": 3}]}])
         if path.endswith("organic/live/advanced"):
@@ -184,6 +221,11 @@ class FakeApis:
             if "geo_target_constant" in query:
                 return {"results": [{"geoTargetConstant": {"id": "2158", "name": "Taiwan"}}]}
             return {"results": [{"customer": {"currencyCode": "TWD"}}]}
+        if url.endswith(":generateKeywordIdeas"):
+            seeds = (body.get("keywordSeed") or {}).get("keywords") or [(body.get("siteSeed") or {}).get("site")]
+            ideas = dict.fromkeys(idea for seed in seeds for idea in ADS_IDEAS.get(seed, []))
+            return {"results": [{"text": text, "keywordIdeaMetrics": {"avgMonthlySearches": str(volume), "competition": "MEDIUM"}}
+                                for text, volume in ideas]}
         if url.endswith(":generateKeywordHistoricalMetrics"):
             if body["keywords"] == ["seo"]:
                 return {"results": [{"text": "seo", "keywordMetrics": {"avgMonthlySearches": "1000"}}]}
@@ -193,6 +235,8 @@ class FakeApis:
                 results.append({"text": "咖啡豆", "keywordMetrics": ads_metrics(5400, BEANS_MONTHLY)})
             if "咖啡豆推薦" in body["keywords"]:
                 results.append({"text": "咖啡豆 推薦", "closeVariants": ["咖啡豆推薦"], "keywordMetrics": {"competition": "LOW"}})
+            results += [{"text": k, "keywordMetrics": ads_metrics(IDEA_HISTORY[k], [IDEA_HISTORY[k]] * 12)}
+                        for k in body["keywords"] if k in IDEA_HISTORY]
             return {"results": results}
         raise AssertionError(f"unexpected Google Ads call {url}")
 
@@ -210,9 +254,12 @@ class SeoTestCase(unittest.TestCase):
         self.apis = FakeApis()
         self.approvals = []
         isolated = {var: "" for var in config.ENV_FIELDS}
-        patches = [mock.patch.dict(os.environ, {**isolated, "SEO_ENV_FILE": str(self.env_file), "GUARD_SPEND_ESTIMATE": "",
-                                                "GUARD_HOME": str(self.dir / "guard")}),
+        unset = {var: "" for var in ("SKILLS_GATEWAY_URL", "SKILLS_GATEWAY_TOKEN", "SKILLS_RUN_TOKEN", "AUTORUN_RUN", "CLAUDE_CODE_SESSION_ID",
+                                     "CODEX_THREAD_ID", "GEMINI_SESSION_ID")}
+        patches = [mock.patch.dict(os.environ, {**isolated, **unset, "SEO_ENV_FILE": str(self.env_file), "GUARD_SPEND_ESTIMATE": "",
+                                                "GUARD_HOME": str(self.dir / "guard"), "GATEWAY_HOME": str(self.dir / "gateway")}),
                    mock.patch("seodata.http.request", new=self.apis),
+                   mock.patch("seodata.gateway._send", new=self.apis.send_gateway),
                    mock.patch("seodata.commands.spend.require", side_effect=lambda *a, **k: self.approvals.append((a, k))),
                    mock.patch("seodata.commands.time.sleep")]
         for p in patches:

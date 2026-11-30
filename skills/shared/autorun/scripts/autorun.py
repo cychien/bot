@@ -2,84 +2,34 @@
 """Autonomous mode: keep an agent working until done, routing its questions instead of blocking on the user.
 
 usage:
-  autorun.py hook <agent> <event>        entry point for agent hooks (reads the hook payload on stdin)
-  autorun.py start [--run ID] --done TEXT [--check CMD] [--goal TEXT] [--cwd DIR] [--narrows GATE] [--backlog PATH]
+  autorun.py start [--run ID] --done TEXT [--check CMD] [--goal TEXT] [--cwd DIR] [--backlog PATH]
+                   [--spend USD --spend-basis TEXT] [--allow COMMAND ...]
   autorun.py ask [--run ID] --kind KIND --question TEXT [--option TEXT ...] --pick TEXT --why TEXT --confidence LEVEL [--command TEXT] [--backlog PATH]
   autorun.py done [--run ID] --evidence TEXT
-  autorun.py status | report | stop [--run ID]
-  autorun.py install [--agent NAME ...] [--print] | uninstall [--agent NAME ...]
+  autorun.py stop [--run ID] [--blocked TEXT]
+  autorun.py status | report [--run ID]
+
+Nothing here waits for the user: a question is decided, deferred for the final report, or left for the user to act on.
 """
 import argparse
-import json
 import os
 import pathlib
+import runpy
 import subprocess
 import sys
-import traceback
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from autorun_lib import store  # noqa: E402
 
 
-def hook(agent, native_event):
-    if os.environ.get("AUTORUN_DISABLE"):
-        return
-    if agent == "claude" and os.environ.get("CURSOR_VERSION"):
-        return  # Cursor also runs Claude Code's hooks; its own registration handles the event.
-    raw = sys.stdin.read()
-    guard = load_guard()
-    autonomous = native_event in PROMPT_EVENTS or store.any_active() or store.any_undecided()
-    if not autonomous and not guard:
-        return
-    from autorun_lib import adapters, hooks
-
-    payload = json.loads(raw) if raw.strip() else {}
-    event = adapters.parse(agent, native_event, payload)
-    if not event:
-        return
-    if guard and event.kind in ("stop", "subagent_stop"):
-        event.hold = guard.active_hold(event)
-    decisions = ([hooks.handle(event)] if autonomous else []) + ([guard.handle(event)] if guard else [])
-    decision = combine(decisions)
-    out, code = adapters.render(agent, native_event, event, decision)
-    if os.environ.get("AUTORUN_TRACE"):
-        with open(store.HOME / "trace.jsonl", "a") as f:
-            f.write(json.dumps({"at": store.now(), "agent": agent, "event": native_event, "session": event.session,
-                                "agent_id": event.agent_id, "tool": event.tool, "action": decision[0],
-                                "message": (decision[1] or "")[:200]}, ensure_ascii=False) + "\n")
-    if out is not None:
-        print(json.dumps(out, ensure_ascii=False))
-    sys.exit(code)
-
-
-def load_guard():
-    """The guard skill's rules, when guard is installed beside this skill. Both share this hook runtime."""
-    here = os.path.dirname(os.path.abspath(sys.argv[0]))
-    for scripts in (os.path.join(here, "..", "..", "guard", "scripts"),
-                    os.path.join(os.path.dirname(os.path.realpath(sys.argv[0])), "..", "..", "guard", "scripts")):
-        if os.path.isfile(os.path.join(scripts, "guard_lib", "rules.py")):
-            sys.path.insert(0, os.path.abspath(scripts))
-            from guard_lib import rules
-
-            return rules
-    return None
-
-
-ORDER = ["deny", "refuse", "block", "allow", "retry", "context", "note"]
-
-
-def combine(decisions):
-    """Merge rule sets' decisions: the strictest action wins, and every message for it reaches the agent."""
-    acted = [d for d in decisions if d and d[0] != "pass"]
-    if not acted:
-        return ("pass", None)
-    action = min((a for a, _ in acted), key=ORDER.index)
-    messages = [m for a, m in acted if a == action and m]
-    return action, "\n\n".join(messages) or None
-
-
-PROMPT_EVENTS = {"UserPromptSubmit", "beforeSubmitPrompt", "userPromptSubmitted", "BeforeAgent"}
+def legacy_hook():
+    """Hooks registered before the hook-runtime skill call `autorun.py hook`; hand them to the runtime beside this skill."""
+    for scripts in (os.path.dirname(os.path.abspath(__file__)), os.path.dirname(os.path.realpath(__file__))):
+        runtime = os.path.join(scripts, "..", "..", "hook-runtime", "scripts", "hook_runtime.py")
+        if os.path.isfile(runtime):
+            runpy.run_path(os.path.abspath(runtime), run_name="__main__")
+            return
 
 
 def cli_session(ref):
@@ -106,6 +56,9 @@ def cmd_start(args):
     run = store.resolve_cli(args.run) if args.run else (bound or store.resolve_cli(None))
     if run:
         refuse_delegate(run, (agent, session, proc), "sets the done condition")
+    if (args.spend is None) != (args.spend_basis is None) or (args.spend is not None and args.spend <= 0):
+        sys.exit("autorun: pass --spend <dollars above 0> and --spend-basis \"<which paid calls it counts>\" together, or neither")
+    allow = [c.strip() for c in args.allow or [] if c.strip()]
     cwd = os.path.realpath(args.cwd or os.getcwd())
     if not os.path.isdir(cwd):
         sys.exit(f"autorun: --cwd {args.cwd}: no such directory")
@@ -113,11 +66,10 @@ def cmd_start(args):
         run = store.create_run(agent, session, cwd, "start command", args.goal, proc)
         if not session:
             store.add_pending(run, (proc and store.proc_cwd(proc["pid"])) or cwd)
-    narrowed_by = narrowing_gate(run, args)
+    refuse_narrowing(run, args)
     with run.update() as d:
         if d.get("done") and (d["done"], d.get("check")) != (args.done, args.check):
-            d.setdefault("done_history", []).append({"at": store.now(), "done": d["done"], "check": d.get("check"),
-                                                     **({"narrowed_by": narrowed_by} if narrowed_by else {})})
+            d.setdefault("done_history", []).append({"at": store.now(), "done": d["done"], "check": d.get("check")})
         d["done"], d["check"] = args.done, args.check
         if d.get("cwd") != cwd:
             d["cwd"] = cwd
@@ -128,6 +80,12 @@ def cmd_start(args):
         if args.backlog:
             d["backlog"] = os.path.realpath(os.path.expanduser(args.backlog))
     print(f"Run {run.id} is active. Done condition: {args.done}" + (f" (verified by: {args.check})" if args.check else ""))
+    from autorun_lib import grants
+
+    spend = (args.spend, args.spend_basis) if args.spend is not None else None
+    spending = grants.request(run, agent, session, args.goal or args.done, spend, allow)
+    if spending:
+        print(spending)
     print(f"Working directory: {cwd}")
     print(f"Decisions log: {run.decisions_path}")
 
@@ -143,37 +101,22 @@ def extends(old, new):
     return squash(old["done"]) in squash(new["done"]) and segments(old.get("check")) <= segments(new.get("check"))
 
 
-def narrowing_gate(run, args):
-    """The user gate that authorizes replacing the done condition with one that is not a pure extension, else None."""
+def refuse_narrowing(run, args):
+    """Only the user may relax what done means, and an autonomous run never waits for them, so it never narrows."""
     data = run.data()
     current = {"done": data.get("done"), "check": data.get("check")}
     if not current["done"] or extends(current, {"done": args.done, "check": args.check}):
-        return None
-    if not args.narrows:
-        sys.exit(f"""autorun: the new done condition narrows run {run.id}: it drops or rewrites part of the current one ("{current['done']}"{f", checked by `{current['check']}`" if current['check'] else ""}). Shipping less than was asked is the user's call, so an agent cannot decide it, not even through a direction verdict.
-1. Ask: {ask_command(run.id)} --kind irreversible --question "Drop <what> from the done condition?" --pick "<your answer>" --why "..." --confidence <level>
-2. Once the user has answered, repeat this start with --narrows <gate id>.
-To only add conditions, keep the current text and the current check and append to them.""")
-    gate = next((g for g in run.gates() if g["id"] == args.narrows), None)
-    if not gate:
-        sys.exit(f"autorun: --narrows {args.narrows}: no gate with that id in run {run.id}.")
-    if gate["kind"] != "irreversible":
-        sys.exit(f"autorun: gate {gate['id']} is a {gate['kind']} gate. Narrowing the done condition needs an irreversible gate the user answered.")
-    if gate["status"] != "answered":
-        sys.exit(f"autorun: gate {gate['id']} is not answered yet ({gate['status']}). Wait for the user's answer.")
-    if any(h.get("narrowed_by") == gate["id"] for h in data.get("done_history", [])):
-        sys.exit(f"autorun: gate {gate['id']} was already used to narrow the done condition. Ask again for another narrowing.")
-    return gate["id"]
+        return
+    sys.exit(f"""autorun: the new done condition narrows run {run.id}: it drops or rewrites part of the current one ("{current['done']}"{f", checked by `{current['check']}`" if current['check'] else ""}). Shipping less than was asked is the user's call, so a run never narrows it.
+To only add conditions, keep the current text and the current check and append to them. If the current condition cannot be met, end the run as blocked: {cli_path()} stop --run {run.id} --blocked "<what cannot be met and why>".""")
 
 
-def ask_command(run_id):
-    return f"python3 {os.path.abspath(sys.argv[0])} ask --run {run_id}"
+def cli_path():
+    return f"python3 {os.path.abspath(sys.argv[0])}"
 
 
 def cmd_ask(args):
-    from autorun_lib import review
-
-    from autorun_lib import policy
+    from autorun_lib import policy, review
 
     run = _active_run(args.run)
     if args.kind == "dead-end" and policy.about_usage_limit(args.question, args.pick, args.why):
@@ -193,68 +136,72 @@ def cmd_ask(args):
                   f"Reviewer: {verdict.get('reason')}\n{LOGGED.format(path=run.decisions_path)}")
             return
         if verdict:
-            question["review"] = {"model": verdict["model"], "reason": verdict.get("reason")}
-        backlog = args.backlog or run.data().get("backlog")
-        if backlog:
-            defer(run, question, backlog)
-            return
-    if args.kind == "irreversible" and policy.config().get("review_irreversible") and not policy.user_only(args.command):
-        verdict = review.review_irreversible(run, question)
-        if verdict and verdict["verdict"] == "approve" and str(verdict.get("class")) in BOUNDED_CLASSES:
-            run.record_decision({**question, "basis": f"reviewer {verdict['model']} approved, class {verdict.get('class')}: {verdict.get('reason')}"})
-            if args.command:
-                run.add_approval(args.command)
-            then = "run the exact --command now; it goes through once." if args.command else "proceed with it."
-            print(f"APPROVED by independent review ({verdict['model']}): {then}\n"
-                  f"Reviewer: {verdict.get('reason')}\n{LOGGED.format(path=run.decisions_path)}")
-            return
-        if verdict:
-            question["review"] = {"model": verdict["model"], "reason": verdict.get("reason")}
-    escalate(run, question)
+            question.update(pick=verdict.get("pick") or args.pick, review={"model": verdict["model"], "reason": verdict.get("reason")})
+        defer(run, question, args.backlog or run.data().get("backlog"))
+        return
+    if args.kind == "irreversible":
+        if policy.config().get("review_irreversible") and not policy.user_only(args.command):
+            verdict = review.review_irreversible(run, question)
+            if verdict and verdict["verdict"] == "approve" and str(verdict.get("class")) in BOUNDED_CLASSES:
+                run.record_decision({**question, "basis": f"reviewer {verdict['model']} approved, class {verdict.get('class')}: {verdict.get('reason')}"})
+                if args.command:
+                    run.add_approval(args.command)
+                then = "run the exact --command now; it goes through once." if args.command else "proceed with it."
+                print(f"APPROVED by independent review ({verdict['model']}): {then}\n"
+                      f"Reviewer: {verdict.get('reason')}\n{LOGGED.format(path=run.decisions_path)}")
+                return
+            if verdict:
+                question["review"] = {"model": verdict["model"], "reason": verdict.get("reason")}
+        leave(run, question)
+        return
+    run.record_decision({**question, "basis": "dead end"})
+    print(f"""DEAD END recorded in {run.decisions_path}.
+- Main agent: if no other approach is left, end the run as blocked and reply with the report it prints, which says where it stopped: {cli_path()} stop --run {run.id} --blocked "<what blocks it>"
+- Subagent or delegate: end your task now, saying what is done and what blocks it; the main agent decides what comes next.""")
 
 
 def defer(run, question, backlog):
-    path = pathlib.Path(backlog).expanduser().resolve()
-    path.parent.mkdir(parents=True, exist_ok=True)
-    text = path.read_text() if path.exists() else "# Backlog\n"
-    if DEFERRED_SECTION not in text:
-        text = text.rstrip("\n") + f"\n\n{DEFERRED_SECTION}\n"
+    """Proceed with the best answer and keep the question for the user to revisit when the run is over."""
     review = question.get("review")
-    fields = [f"- Source: autonomous run {run.id}, {store.now()[:10]}",
-              *([f"- Options: {'; '.join(question['options'])}"] if question.get("options") else []),
-              f"- Taken: {question['pick']}",
-              f"- Why: {question['why']}",
-              *([f"- Reviewer: {review['model']}: {review.get('reason')}"] if review else []),
-              "- Revisit: confirm what was taken, or say what to change; the run did not wait for an answer."]
-    path.write_text(text.rstrip("\n") + f"\n\n### {question['question']}\n\n" + "\n".join(fields) + "\n")
-    run.record_decision({**question, "basis": f"deferred to the backlog at {path}"})
-    print(f"DEFERRED: proceed with: {question['pick']}\nThe question is in the backlog at {path}, so the user can revisit it. "
-          f"{LOGGED.format(path=run.decisions_path)}")
+    if backlog:
+        path = pathlib.Path(backlog).expanduser().resolve()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        text = path.read_text() if path.exists() else "# Backlog\n"
+        if DEFERRED_SECTION not in text:
+            text = text.rstrip("\n") + f"\n\n{DEFERRED_SECTION}\n"
+        fields = [f"- Source: autonomous run {run.id}, {store.now()[:10]}",
+                  *([f"- Options: {'; '.join(question['options'])}"] if question.get("options") else []),
+                  f"- Taken: {question['pick']}",
+                  f"- Why: {question['why']}",
+                  *([f"- Reviewer: {review['model']}: {review.get('reason')}"] if review else []),
+                  "- Revisit: confirm what was taken, or say what to change; the run did not wait for an answer."]
+        path.write_text(text.rstrip("\n") + f"\n\n### {question['question']}\n\n" + "\n".join(fields) + "\n")
+    run.record_decision({**question, "basis": "deferred for the user to revisit" + (f", in the backlog at {backlog}" if backlog else ""),
+                         "revisit": True})
+    print(f"DEFERRED: proceed with: {question['pick']}\nNobody could settle it for the user, so the run takes this answer and "
+          "the final report lists it for them to revisit. " + LOGGED.format(path=run.decisions_path))
+
+
+def leave(run, question):
+    """An irreversible action nobody but the user may approve: the run does not do it and reports it instead."""
+    run.record_decision({**question, "basis": "left for the user", "left": True})
+    print(f"LEFT FOR THE USER: do not do it, and do not look for another way to the same effect. Carry on with everything that "
+          f"does not depend on it; the final report lists it for the user. {LOGGED.format(path=run.decisions_path)}")
 
 
 DEFERRED_SECTION = "## Deferred by autonomous runs"
+DONE_REJECTIONS = 2  # the done review may send a run back this often; after that its objection goes to the report
+LAST_WORD = ("Before you reply, cancel every wakeup or schedule you set and stop every background wait or sentinel you started, "
+             "because the user reads only your last message: if anything wakes you after the report anyway, reply with the "
+             "report again, never a status line.")
 BOUNDED_CLASSES = {"1", "2", "3", "4"}
 
 
 LOGGED = "Recorded in {path}. List it in your final report; do not stop for it."
-NOT_A_GATE = ("NOT A GATE: a usage limit resets on its own, so it is neither a dead end nor a question for the user. "
+NOT_A_GATE = ("NOT A DEAD END: a usage limit resets on its own, so it is neither a dead end nor a question for the user. "
               "Do not ask. Finish the piece in hand and end your turn with a status line, not a question: "
               "Claude Code waits and continues the task after the reset, while a pending question holds the session until the user answers. "
               "After the reset, resume a subagent that stopped on the limit with SendMessage. Salvo runs wait for the reset and resume on their own.")
-
-
-def escalate(run, question, code=0):
-    from autorun_lib import hooks
-
-    gate = run.new_gate(question)
-    hooks.notify(run, f"autorun needs you: {question['question']}")
-    options = "".join(f"\n  - {o}" for o in question.get("options") or [])
-    recommendation = f"\nRecommendation: {question['pick']} - {question.get('why')}" if question.get("pick") else ""
-    print(f"""ESCALATED as gate {gate['id']}. Stop this line of work now.
-- Main agent: ask the user now, in your question tool (it is unlocked for this) or in plain text, then end your turn. Include the options and your recommendation. Their reply is recorded automatically.
-- Subagent or delegate: end your turn now. Start your final message with "AUTORUN-BLOCKED gate={gate['id']}", then the question, what is done, and what is left.
-Question: {question['question']}{options}{recommendation}""")
-    sys.exit(code)
 
 
 def cmd_done(args):
@@ -265,9 +212,6 @@ def cmd_done(args):
     data = run.data()
     if not data.get("done"):
         sys.exit("NOT DONE: no done condition is set. Set one with start first.")
-    waiting = run.gates("open", "asked")
-    if waiting:
-        sys.exit(f"NOT DONE: gate(s) {', '.join(g['id'] for g in waiting)} are still waiting for the user.")
     if data.get("check"):
         result = subprocess.run(data["check"], shell=True, cwd=data.get("cwd") or None, capture_output=True, text=True)
         if result.returncode != 0:
@@ -276,15 +220,25 @@ def cmd_done(args):
     verdict = review.review_done(run, args.evidence)
     if verdict:
         if verdict["verdict"] == "not_done":
-            sys.exit(f"NOT DONE according to independent review ({verdict['model']}): {verdict.get('reason')}\n"
-                     "Keep working. If you disagree, fix the gap the reviewer names or explain it in --evidence.")
+            with run.update() as d:
+                d["done_rejections"] = rejections = d.get("done_rejections", 0) + 1
+            if rejections <= DONE_REJECTIONS:
+                sys.exit(f"NOT DONE according to independent review ({verdict['model']}): {verdict.get('reason')}\n"
+                         "Keep working. If you disagree, fix the gap the reviewer names or explain it in --evidence.")
+            run.record_decision({"kind": "done review", "question": f"the done review still objects: {verdict.get('reason')}",
+                                 "pick": "finished anyway", "why": f"rejected {rejections} times; a run never loops on review",
+                                 "basis": f"done review {verdict['model']}", "revisit": True})
+        elif verdict.get("revisit"):
+            run.record_decision({"kind": "done review", "question": verdict["revisit"], "pick": "left as built",
+                                 "why": verdict.get("reason"), "basis": f"done review {verdict['model']}", "revisit": True})
         if verdict["verdict"] == "needs_user":
-            escalate(run, {"kind": "direction", "question": verdict.get("question") or verdict.get("reason"),
-                           "why": verdict.get("reason"), "source": f"done review {verdict['model']}"}, code=1)
+            run.record_decision({"kind": "gap", "question": verdict.get("question") or verdict.get("reason"), "pick": "(left open)",
+                                 "why": verdict.get("reason"), "basis": f"done review {verdict['model']}: only the user can fill it",
+                                 "left": True})
     with run.update() as d:
         d["evidence"] = args.evidence
-    run.set_status("done")
-    print(f"Run {run.id} is done. Autonomous mode is off.\n")
+    ended = run.set_status("done")
+    print(f"Run {run.id} is done. Autonomous mode is off" + (f"; {ended}" if ended else "") + f". {LAST_WORD}\n")
     print(report(run))
 
 
@@ -299,8 +253,14 @@ def cmd_status(args):
 def cmd_stop(args):
     run = _active_run(args.run)
     refuse_delegate(run, None, "stops the run")
-    run.set_status("stopped")
-    print(f"Run {run.id} stopped. Autonomous mode is off.")
+    if args.blocked:
+        with run.update() as d:
+            d["blocked"] = args.blocked
+    ended = run.set_status("blocked" if args.blocked else "stopped")
+    print(f"Run {run.id} {'ended as blocked' if args.blocked else 'stopped'}. Autonomous mode is off" + (f"; {ended}" if ended else "") + ".")
+    if args.blocked:
+        print(f"Reply to the user with this report. {LAST_WORD}\n")
+        print(report(run))
 
 
 def report(run):
@@ -308,16 +268,21 @@ def report(run):
     lines = [f"# Autonomous run {run.id} ({data.get('status')})", "",
              f"- Done condition: {data.get('done') or '(not set)'}" + (f", checked by `{data['check']}`" if data.get("check") else "")]
     for old in data.get("done_history", []):
-        lines.append(f"- Replaced at {old['at']}: {old['done']}" + (f", checked by `{old['check']}`" if old.get("check") else "")
-                     + (f" (narrowed with the user's answer to gate {old['narrowed_by']})" if old.get("narrowed_by") else ""))
+        lines.append(f"- Replaced at {old['at']}: {old['done']}" + (f", checked by `{old['check']}`" if old.get("check") else ""))
     if data.get("evidence"):
         lines.append(f"- Evidence: {data['evidence']}")
-    decisions = [d for d in run.decisions() if d.get("basis") != "user answer"]
-    lines += ["", f"## Decisions made without the user ({len(decisions)})", ""]
-    lines += [f"- {d.get('question')} -> {d.get('pick')} ({d.get('basis')})" for d in decisions] or ["- none"]
-    gates = run.gates()
-    lines += ["", f"## Escalations ({len(gates)})", ""]
-    lines += [f"- {g['id']} [{g['status']}] {g['question']}" + (f" -> {g['answer']}" if g.get("answer") else "") for g in gates] or ["- none"]
+    if data.get("blocked"):
+        lines.append(f"- Blocked: {data['blocked']}")
+    decisions = run.decisions()
+    left = [d for d in decisions if d.get("left")]
+    revisit = [d for d in decisions if d.get("revisit")]
+    settled = [d for d in decisions if not d.get("left") and not d.get("revisit")]
+    lines += ["", f"## Left for you ({len(left)})", ""]
+    lines += [f"- {d.get('question')}" + (f": `{d['command']}`" if d.get("command") else "") + f" ({d.get('why')})" for d in left] or ["- none"]
+    lines += ["", f"## Decided without you, to revisit ({len(revisit)})", ""]
+    lines += [f"- {d.get('question')} -> {d.get('pick')} ({d.get('basis')})" for d in revisit] or ["- none"]
+    lines += ["", f"## Decided without you ({len(settled)})", ""]
+    lines += [f"- {d.get('question')} -> {d.get('pick')} ({d.get('basis')})" for d in settled] or ["- none"]
     lines += ["", f"Files: {run.dir}"]
     return "\n".join(lines)
 
@@ -349,28 +314,9 @@ def _active_run(run_id):
     return run
 
 
-def cmd_install(args):
-    from autorun_lib import install
-
-    install.install(os.path.abspath(sys.argv[0]), args.agent, args.print)
-
-
-def cmd_uninstall(args):
-    from autorun_lib import install
-
-    install.uninstall(args.agent)
-
-
 def main():
-    if len(sys.argv) >= 4 and sys.argv[1] == "hook":
-        try:
-            hook(sys.argv[2], sys.argv[3])
-        except SystemExit:
-            raise
-        except Exception:
-            store.HOME.mkdir(parents=True, exist_ok=True)
-            with open(store.HOME / "errors.log", "a") as f:
-                f.write(f"{store.now()} hook {sys.argv[2]} {sys.argv[3]}\n{traceback.format_exc()}\n")
+    if len(sys.argv) >= 2 and sys.argv[1] == "hook":
+        legacy_hook()
         return
     parser = argparse.ArgumentParser(description="Autonomous mode for coding agents")
     sub = parser.add_subparsers(dest="cmd", required=True)
@@ -381,8 +327,10 @@ def main():
     p.add_argument("--check")
     p.add_argument("--goal")
     p.add_argument("--cwd")
-    p.add_argument("--narrows", metavar="GATE")
     p.add_argument("--backlog", metavar="PATH")
+    p.add_argument("--spend", type=float, metavar="USD")
+    p.add_argument("--spend-basis", metavar="TEXT")
+    p.add_argument("--allow", action="append", metavar="COMMAND", help="an exact user-only command the run will need, such as its deploy")
     p = sub.add_parser("mode")
     p.add_argument("mode", choices=["interactive"])
     p.add_argument("--reason", required=True)
@@ -400,15 +348,14 @@ def main():
     p = sub.add_parser("done")
     p.add_argument("--run")
     p.add_argument("--evidence", required=True)
-    for name in ("status", "report", "stop"):
+    for name in ("status", "report"):
         sub.add_parser(name).add_argument("--run")
-    p = sub.add_parser("install")
-    p.add_argument("--agent", action="append")
-    p.add_argument("--print", action="store_true")
-    sub.add_parser("uninstall").add_argument("--agent", action="append")
+    p = sub.add_parser("stop")
+    p.add_argument("--run")
+    p.add_argument("--blocked", metavar="TEXT", help="end the run because this blocks it, with the report")
     args = parser.parse_args()
     {"start": cmd_start, "mode": cmd_mode, "ask": cmd_ask, "done": cmd_done, "status": cmd_status, "report": cmd_status,
-     "stop": cmd_stop, "install": cmd_install, "uninstall": cmd_uninstall}[args.cmd](args)
+     "stop": cmd_stop}[args.cmd](args)
 
 
 if __name__ == "__main__":

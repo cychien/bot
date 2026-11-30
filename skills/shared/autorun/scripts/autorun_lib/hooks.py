@@ -1,11 +1,9 @@
-"""Agent-neutral hook decisions. Each handler returns (action, message); adapters render it per agent."""
+"""Autorun's hook decisions. Each handler returns (action, message); the hook-runtime skill renders it per agent."""
 import os
 import re
-import time
 import shlex
 import subprocess
-import sys
-from dataclasses import dataclass, field
+import time
 
 from . import policy, store
 
@@ -14,30 +12,11 @@ RUN_CONTROL = re.compile(r"\bpython3?\s+\S*autorun\.py['\"]?\s+(start|done|stop)
 MODE_DECISION = re.compile(r"autorun\.py['\"]?\s+(start|mode)\b|guard\.py['\"]?\s+todo\b")
 PRE_TOOL_ALLOWS = {"claude"}  # agents whose pre-tool hook can grant a call; elsewhere the permission hook does
 KINDS = "detail | choice | direction | irreversible | dead-end"
-
-
-@dataclass
-class Event:
-    agent: str
-    kind: str
-    session: str = None
-    cwd: str = None
-    agent_id: str = None
-    prompt: str = ""
-    tool: str = None
-    tool_input: dict = field(default_factory=dict)
-    tool_response: object = None
-    last_message: str = ""
-    stop_hook_active: bool = False
-    waiting_on_background: bool = False
-    background_tasks: list = None
-    can_inject: bool = True
-    stop_status: str = None
-    hold: dict = None
+AUTORUN = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "autorun.py")
 
 
 def cli():
-    return f"python3 {shlex.quote(os.path.abspath(sys.argv[0]))}"
+    return f"python3 {shlex.quote(AUTORUN)}"
 
 
 def ask_usage(run_id):
@@ -51,9 +30,9 @@ def root_briefing(run, trigger):
     return f"""Autonomous mode is on (run {run.id}, triggered by "{trigger}"). The user wants this finished without them. Load the `autorun` skill for the full protocol. In short:
 1. First state a checkable done condition and record it:
    {cli()} start --run {run.id} --done "<condition>" [--check "<command that exits 0 only when done>"]
-2. Never ask the user directly, in a question tool or in plain text. When you would ask, route it:
+2. Never ask the user, in a question tool or in plain text. When you would ask, route it:
    {ask_usage(run.id)}
-   It answers "proceed with X" or tells you to stop and ask.
+   It never waits for the user: it tells you what to proceed with, or that an irreversible action is left for them.
 3. When the done condition holds: {cli()} done --run {run.id} --evidence "<proof>"
 Stopping before that is blocked."""
 
@@ -61,7 +40,7 @@ Stopping before that is blocked."""
 def delegate_briefing(run):
     return f"""You are working inside an autonomous run ({run.id}). The user is not available to you. Never ask them, in a question tool or in plain text; finish your task. When you would ask, route it:
    {ask_usage(run.id)}
-If it says to escalate, end your turn with "AUTORUN-BLOCKED gate=<id>" followed by the question, what is done, and what is left."""
+It never waits for the user. If it leaves an action for the user or records a dead end, finish what you can and say so in your final message."""
 
 
 def mode_hint(skill, event):
@@ -94,7 +73,7 @@ def ask_protocol(run, role):
 Classify the question and route it instead:
    {ask_usage(run.id)}
 detail = a reversible execution detail. choice = picking among options. direction = product direction where a wrong call sends the whole output the wrong way. irreversible = cannot be undone. dead-end = you cannot make progress.
-Always give your own best answer in --pick and an honest --confidence: only a high-confidence detail or choice proceeds without independent review. The command tells you to proceed or to escalate."""
+Always give your own best answer in --pick and an honest --confidence: only a high-confidence detail or choice proceeds without independent review. The command never waits for the user: it tells you what to proceed with."""
 
 
 def notify(run, text):
@@ -147,22 +126,6 @@ def on_prompt(event):
             return "context", "Autonomous mode is off. Work normally and ask the user when you need to."
         if policy.is_system_prompt(prompt):
             return PASS
-        waiting = run.gates("open", "asked")
-        if waiting and policy.skill_command(prompt, event.cwd):
-            ids = ", ".join(g["id"] for g in waiting)
-            return "context", (f"This message runs a command and does not answer gate(s) {ids}; they still wait for the user. "
-                               "Do what the command asks, then ask the gate's question again.")
-        if waiting and policy.asks_back(prompt):
-            ids = ", ".join(g["id"] for g in waiting)
-            return "context", (f"This message asks something back and does not answer gate(s) {ids}; they still wait for the user. "
-                               "Answer it, then ask the gate's question again.")
-        if waiting:
-            answer_gates(run, waiting, prompt)
-            ids = ", ".join(g["id"] for g in waiting)
-            return "context", (
-                f"This message answers escalated gate(s) {ids}. Apply the answer and continue run {run.id} toward its done condition. "
-                "If a gate came from a subagent, give the original task plus this answer to a fresh subagent."
-            )
         done = run.data().get("done")
         return "context", f"Autonomous mode is still on (run {run.id}). Done condition: {done or 'not set yet, set it with start'}."
     if run:
@@ -186,15 +149,6 @@ def on_prompt(event):
     return "context", root_briefing(run, trigger)
 
 
-def answer_gates(run, gates, answer):
-    for gate in gates:
-        gate.update(status="answered", answer=answer, answered=store.now())
-        run.save_gate(gate)
-        run.record_decision({"question": gate["question"], "pick": answer, "kind": gate["kind"], "basis": "user answer", "gate": gate["id"]})
-        if gate.get("command"):
-            run.add_approval(gate["command"])
-
-
 def on_pre_tool(event, run, role):
     with run.update() as d:
         d["activity"] = d.get("activity", 0) + 1
@@ -207,22 +161,31 @@ def on_pre_tool(event, run, role):
             return "allow", None
         return PASS
     if policy.is_question_tool(event.tool):
-        waiting = run.gates("open")
-        if role == "root" and waiting:
-            for gate in waiting:
-                gate["status"] = "asked"
-                run.save_gate(gate)
-            return PASS
         return "deny", ask_protocol(run, role)
     hit = policy.irreversible(event.tool, event.tool_input)
     if hit:
-        label = hit[0]
+        if allowed_by_user(run, subject):
+            return ("allow", None) if event.agent in PRE_TOOL_ALLOWS else PASS
         return "deny", (
-            f"Autonomous mode blocks irreversible actions until the reviewer or the user approves them. This looks like {label}. "
-            f"If it is needed, escalate it with --kind irreversible and --command set to exactly the text below; "
-            f"once it is approved, the identical call goes through.\n   {ask_usage(run.id)} --command {shlex.quote(subject)}"
+            f"Autonomous mode holds irreversible actions. This looks like {hit[0]}. If it is needed, route it with --kind irreversible "
+            f"and --command set to exactly the text below: a reviewer approves bounded ones, and the rest is left for the user and "
+            f"listed in the final report.\n   {ask_usage(run.id)} --command {shlex.quote(subject)}"
         )
     return PASS
+
+
+def allowed_by_user(run, subject):
+    """Whether the user allowed this exact command for the run, on the gateway grant page when the run started."""
+    from . import grants
+
+    return grants.allows(run, subject)
+
+
+def leave_for_user(run, subject, why):
+    run.record_decision({"kind": "irreversible", "question": f"run `{subject}`", "command": subject, "pick": "(not done)", "why": why,
+                         "basis": "left for the user", "left": True})
+    return "refuse", (f"Left for the user: {why}. Do not retry it or look for another way to the same effect. Carry on with everything "
+                      "that does not depend on it; the final report lists it.")
 
 
 def on_post_tool(event, run, role):
@@ -230,18 +193,6 @@ def on_post_tool(event, run, role):
     if event.can_inject and not is_briefed(run, event.session):
         mark_briefed(run, event.session)
         notes.append(root_briefing(run, run.data().get("trigger")) if role == "root" else delegate_briefing(run))
-    if role == "root":
-        if policy.is_question_tool(event.tool):
-            response = event.tool_response
-            answer_gates(run, run.gates("asked"), response.get("answers", response) if isinstance(response, dict) else response)
-        for gate in run.gates("open"):
-            if not gate.get("surfaced"):
-                gate["surfaced"] = True
-                run.save_gate(gate)
-                notes.append(
-                    f"Gate {gate['id']} needs the user: {gate['question']} (recommended: {gate.get('pick')}). "
-                    "If nobody has asked yet, stop other work, ask the user now, and end your turn."
-                )
     return ("context", "\n\n".join(notes)) if notes and event.can_inject else PASS
 
 
@@ -259,9 +210,6 @@ def on_stop(event, run, role):
             "You are in an autonomous run and ended on a question nobody will answer. "
             f"Decide it yourself or route it:\n   {ask_usage(run.id)}\nThen finish your task."
         )
-    if run.gates("open", "asked"):
-        notify(run, "autorun is waiting for your answer")
-        return PASS
     data = run.data()
     with run.update() as d:
         idle = d.get("activity", 0) == d.get("activity_at_last_block", -1)
@@ -269,10 +217,12 @@ def on_stop(event, run, role):
         d["activity_at_last_block"] = d.get("activity", 0)
         idle_blocks = d["idle_blocks"]
     if idle_blocks >= policy.config()["stop_idle_limit"]:
-        gate = run.new_gate({"kind": "dead-end", "question": "The run stopped making progress. How should it continue?",
-                             "why": (event.last_message or "")[-1500:], "source": "stop hook"})
-        notify(run, f"autorun stalled: gate {gate['id']}")
-        return PASS
+        with run.update() as d:
+            d["blocked"] = f"it stopped {idle_blocks} times in a row without progress"
+        run.set_status("blocked")
+        notify(run, f"autorun run {run.id} ended as blocked")
+        return "block", (f"Run {run.id} stopped {idle_blocks} times in a row without progress, so it has ended as blocked and autonomous "
+                         f"mode is off. Reply to the user with its report, `{cli()} report --run {run.id}`, and say where it got stuck.")
     if not data.get("done"):
         return "block", (
             f"Autonomous mode is on (run {run.id}) and no done condition is set. Set one, then keep working:\n"
@@ -287,7 +237,8 @@ def on_stop(event, run, role):
 
 
 def on_permission(event, run):
-    """A permission prompt mid-run: allow what a reviewer judges routine, show the prompt to the user otherwise."""
+    """A permission prompt mid-run: allow what the user allowed or a reviewer judges routine, and leave the rest for the user
+    instead of showing a prompt nobody is there to answer."""
     if policy.is_question_tool(event.tool):
         return PASS  # its prompt is the question itself; granting it would dismiss the dialog unanswered
     subject = policy.subject(event.tool, event.tool_input)
@@ -295,12 +246,10 @@ def on_permission(event, run):
         return "allow", None
     hit = policy.irreversible(event.tool, event.tool_input)
     if hit:
-        notify(run, f"autorun needs your approval: {hit[0]}")
-        return PASS
+        return ("allow", None) if allowed_by_user(run, subject) else leave_for_user(run, subject, f"it looks like {hit[0]}")
     if review_permission(event, run, subject):
         return "allow", None
-    notify(run, f"autorun needs your approval: {subject}")
-    return PASS
+    return leave_for_user(run, subject, "the reviewer would not allow it without the user")
 
 
 def on_permission_denied(event, run):
@@ -322,6 +271,7 @@ def review_permission(event, run, subject):
 
     verdict = review.review_permission(run, event.tool, event.tool_input)
     allowed = bool(verdict) and verdict["verdict"] == "allow"
-    run.record_decision({"question": f"permission: {subject}", "pick": "allow" if allowed else "left to the user", "kind": "permission",
-                         "basis": f"reviewer {verdict['model']}: {verdict.get('reason')}" if verdict else "no reviewer available"})
+    if allowed:
+        run.record_decision({"question": f"permission: {subject}", "pick": "allow", "kind": "permission",
+                             "basis": f"reviewer {verdict['model']}: {verdict.get('reason')}"})
     return allowed

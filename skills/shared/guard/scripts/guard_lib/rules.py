@@ -1,7 +1,5 @@
 """Guard's hard rules. Each hook event returns (action, message); the shared hook runtime renders it per agent."""
-import contextlib
 import glob
-import hashlib
 import os
 import pathlib
 import re
@@ -10,7 +8,7 @@ import subprocess
 import sys
 import time
 
-from . import pr, procs, quota, shell, skills, spending, state, verifiers, watch
+from . import autonomy, pr, quota, sentinel, shell, skills, spending, state, verifiers
 
 PASS = ("pass", None)
 SLASH = re.compile(r"^\s*/([a-z0-9][a-z0-9-]*)\b")
@@ -60,9 +58,6 @@ LEFTOVERS_DENIED = ("Processes from earlier delegates or tasks are still running
 BACKGROUND_DENIED = ("A subagent cannot run an agent in the background: when your turn ends, the harness kills your background children "
                      "mid-work. Run it in the foreground; for parallel work, put several foreground Agent calls in one message.")
 TODO_CLI = re.compile(r"guard\.py['\"]?\s+(?:todo\b|\"\$@\")")
-HANDBACK_LIMIT = 300
-HANDBACK_TARGET = 200
-CJK = re.compile(r"[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uac00-\ud7af\uf900-\ufaff]")
 HANDBACK_TOOLS = {"subagenthandback"}
 EXIT_CODE = re.compile(r"^\s*(?:Error:\s*)?Exit code:?\s*(\d+)\b")
 EXIT_KEYS = ("exit_code", "exitCode", "returncode", "exit_status")
@@ -85,10 +80,11 @@ QUESTION_END = re.compile(r"[?？]\s*\**\s*$")
 IDLE_LIMIT = 3
 HEADLESS = re.compile(r"(^|/)claude\b.*\s(-p|--print)\b|(^|/)codex\s+exec\b")
 LOCAL_WORK = {"shell", "subagent", "monitor", "workflow"}
-UNWATCHED = ("Background work is in flight ({work}) and no watchdog watches it, so a job that hangs without a sound would never "
-             "reach you. Start the watchdog as a background job of your own (Claude Code: Bash with run_in_background), then "
+UNWATCHED = ("Background work is in flight ({work}) and no silence sentinel watches it, so a job that hangs without a sound "
+             "would never reach you. Start it as a background job of your own (Claude Code: Bash with run_in_background), then "
              "end the turn:\n   {command}\nIt costs nothing while every job progresses, and it exits with a report when one goes "
-             "silent; time only ever asks you, it never stops a job.")
+             "silent; time only ever asks you, it never stops a job. To wait on something outside this machine, such as CI, "
+             "run the sentinel skill's `change` or `until` instead of a polling loop.")
 HANDED_BACK = ("These delegates handed back, but their work still runs, holding the machine and hiding which job causes a later "
                "problem:\n{work}\nStop each with your agent's task-stop tool (Claude Code: TaskStop with the id), then end the turn.")
 
@@ -99,6 +95,9 @@ def headless():
     the turn ends with only a scheduled cron left, and it does not wait for a shell a delegate left after its hand-back."""
     if os.environ.get("GUARD_HEADLESS"):
         return os.environ["GUARD_HEADLESS"] == "1"
+    if not sentinel.modules():
+        return False
+    procs, _ = sentinel.modules()
     try:
         rows = procs.table()
     except procs.Unseen:
@@ -143,9 +142,9 @@ def handle(event):
         return on_stop(event)
     if event.kind in ("stop", "subagent_stop") and event.agent_id:
         decision = on_subagent_stop(event)
-        if decision == PASS:
+        if decision == PASS and not event.waiting_on_background:
             delegates_end(event, {event.agent_id})
-            hands_back(event)
+            hands_back(event, "stop")
         return decision
     return PASS
 
@@ -164,12 +163,15 @@ def delegate_starts(event):
         now = time.time()
         data.setdefault("delegates", {})[event.agent_id] = {"since": now, "last": now, "running": True, "via": "start"}
         data.get("handed_back", {}).pop(event.agent_id, None)
+        data.get("handed_back_via", {}).pop(event.agent_id, None)
 
 
-def hands_back(event):
-    """A delegate's report reached its lead: its SubagentHandback call went through, or its stop did."""
+def hands_back(event, via):
+    """A delegate's report reached its lead: its SubagentHandback call went through (via "tool"), or its stop did
+    (via "stop")."""
     with state.update(event.agent, event.session) as data:
         data.setdefault("handed_back", {})[event.agent_id] = time.time()
+        data.setdefault("handed_back_via", {})[event.agent_id] = via
 
 
 def note_background(event):
@@ -178,7 +180,7 @@ def note_background(event):
     if not event.agent_id:
         return
     if (event.tool or "").lower() in HANDBACK_TOOLS and response.get("success") is True:
-        hands_back(event)
+        hands_back(event, "tool")
     elif isinstance(task := response.get("backgroundTaskId"), str):
         with state.update(event.agent, event.session) as data:
             data.setdefault("launched", {})[task] = event.agent_id
@@ -194,6 +196,7 @@ def resumes(event):
         with state.update(event.agent, event.session) as data:
             for agent_id in named:
                 data.get("handed_back", {}).pop(agent_id, None)
+                data.get("handed_back_via", {}).pop(agent_id, None)
 
 
 def delegate_acts(event):
@@ -213,20 +216,16 @@ def delegate_acts(event):
 
 
 def delegates_end(event, ids=None):
-    """Mark these subagents, or all of them, no longer running, and forget the hand-backs they were let through: a lead
-    stop with no background work outlives every delegate."""
+    """Mark these subagents, or all of them, no longer running: a lead stop with no background work outlives every delegate."""
     if not state.exists(event.agent, event.session):
         return
     data = state.load(event.agent, event.session)
     ending = [i for i, d in data.get("delegates", {}).items() if d.get("running") and (ids is None or i in ids)]
-    passed = [i for i in data.get("handbacks", {}) if ids is None or i in ids]
-    if not ending and not passed:
+    if not ending:
         return
     with state.update(event.agent, event.session) as data:
         for agent_id in ending:
             data["delegates"][agent_id]["running"] = False
-        for agent_id in passed:
-            data.get("handbacks", {}).pop(agent_id, None)
 
 
 def running_since(event):
@@ -319,6 +318,8 @@ def sweep_leftovers(event, *flags):
     since = running_since(event)
     if since is not None:
         flags = (*flags, "--running-since", f"{since:.3f}")
+    if event.agent and event.session:
+        flags = (*flags, "--session", f"{event.agent}:{event.session}")
     try:
         r = subprocess.run([sys.executable, str(script), "leftovers", *flags], cwd=event.cwd, capture_output=True, text=True, timeout=LEFTOVERS_TIMEOUT)
     except (OSError, subprocess.SubprocessError) as e:
@@ -437,10 +438,6 @@ def on_pre_tool(event):
         return "deny", OWN_LIST.format(agent_id=event.agent_id, cmd=cmd, sess=sess)
     if event.agent_id and any(rest[:2] == ["delegates", "end"] for rest in shell.invocations(command, "guard.py")):
         return "deny", DELEGATES_END_DENIED
-    if (event.tool or "").lower() in HANDBACK_TOOLS and isinstance(event.tool_input, dict):
-        long = oversized_handback(event, event.tool_input.get("message"))
-        if long:
-            return "deny", long
     stalled = quota.spawn_problem(command, event.cwd, event.agent) if command else None
     if stalled:
         return "deny", stalled
@@ -677,10 +674,14 @@ def on_stop(event):
 
 def handed_back_work(event, data):
     """Why the lead's turn cannot end: work of a delegate that already handed back is still in flight. Only an agent whose
-    stop payload lists the in-flight work can show it."""
-    handed, launched = data.get("handed_back", {}), data.get("launched", {})
-    left = [(task, owner) for task in event.background_tasks or [] if isinstance(task, dict)
-            for owner in [task.get("id") if task.get("id") in handed else launched.get(task.get("id"))] if owner in handed]
+    stop payload lists the in-flight work can show it. A delegate whose turn ended without the hand-back tool while it is
+    itself still in flight stopped to wait on its own work and resumes when that ends, so its work is not left over."""
+    handed, via, launched = data.get("handed_back", {}), data.get("handed_back_via", {}), data.get("launched", {})
+    tasks = [task for task in event.background_tasks or [] if isinstance(task, dict)]
+    waiting = {task.get("id") for task in tasks if task.get("type") == "subagent" and via.get(task.get("id")) == "stop"}
+    left = [(task, owner) for task in tasks
+            for owner in [task.get("id") if task.get("id") in handed else launched.get(task.get("id"))]
+            if owner in handed and owner not in waiting]
     if not left:
         return None
     work = "\n".join(f"   {task['id']}: {task.get('type', 'task')} {' '.join(str(task.get('command') or task.get('description') or '').split())[:120]}"
@@ -689,20 +690,24 @@ def handed_back_work(event, data):
 
 
 def unwatched_work(event, data):
-    """Why the lead's turn cannot end: local background work is in flight and no watchdog of the session watches it. Where
-    the stop payload lists no in-flight work, nothing is asked; in a non-interactive session a watchdog left alone is
-    stopped instead, because the session would wait on it forever."""
+    """Why the lead's turn cannot end: local background work is in flight and no silence sentinel of the session watches
+    it. A sentinel job wakes the lead on its own, so it needs no watching. Where the stop payload lists no in-flight work,
+    or the sentinel skill is not installed, nothing is asked; in a non-interactive session a silence sentinel left with
+    nothing to watch is stopped instead, because the session would wait on it forever."""
     local = [t for t in event.background_tasks or [] if isinstance(t, dict) and t.get("type") in LOCAL_WORK]
-    if not local or data.get("watch_unavailable"):
+    if not local or not sentinel.modules() or sentinel.unavailable(event.agent, event.session):
         return None
-    watchdogs = [t for t in local if watch.runs_watchdog(t.get("command"))]
-    if watchdogs:
-        if len(watchdogs) == len(local) and headless():
-            with contextlib.suppress(procs.Unseen):
-                watch.stop(event.agent, event.session)
+    procs, _ = sentinel.modules()
+    watched = [t for t in local if not sentinel.runs_sentinel(t.get("command"))]
+    if not watched:
+        if headless() and any(sentinel.runs_sentinel(t.get("command"), "silence") for t in local):
+            sentinel.stop_silence(event.agent, event.session)
         return None
     try:
-        if watch.alive(event.agent, event.session):
+        if any(sentinel.runs_sentinel(t.get("command"), "silence") for t in local) or sentinel.silence_alive(event.agent, event.session):
+            if data.get("watch_blocks"):
+                with state.update(event.agent, event.session) as d:
+                    d["watch_blocks"] = 0
             return None
     except procs.Unseen:
         return None
@@ -710,41 +715,17 @@ def unwatched_work(event, data):
         d["watch_blocks"] = blocks = d.get("watch_blocks", 0) + 1
     if blocks > IDLE_LIMIT:
         return None
-    names = ", ".join(" ".join(str(t.get("command") or t.get("description") or t.get("id")).split())[:60] for t in local[:3])
-    more = f" and {len(local) - 3} more" if len(local) > 3 else ""
-    return UNWATCHED.format(work=names + more, command=watch.cli(event.agent, event.session))
+    names = ", ".join(" ".join(str(t.get("command") or t.get("description") or t.get("id")).split())[:60] for t in watched[:3])
+    more = f" and {len(watched) - 3} more" if len(watched) > 3 else ""
+    return UNWATCHED.format(work=names + more, command=sentinel.silence_command(event.agent, event.session))
 
 
 def on_subagent_stop(event):
-    """A subagent's turn holds on its own list, never the lead's, and on a hand-back too long for the lead's context."""
-    long = oversized_handback(event, event.last_message)
-    problems = [long] if long else []
-    if state.exists(event.agent, event.session):
-        problems += open_item_problems(event, event.last_message or "", state.load(event.agent, event.session), others=bool(problems))
+    """A subagent's turn holds on its own list, never the lead's."""
+    if not state.exists(event.agent, event.session):
+        return PASS
+    problems = open_item_problems(event, event.last_message or "", state.load(event.agent, event.session), others=False)
     return ("block", "\n\n".join(problems)) if problems else PASS
-
-
-def words(text):
-    """Words in text, each CJK character counting as half a word."""
-    cjk = len(CJK.findall(text))
-    return len(CJK.sub(" ", text).split()) + cjk / 2
-
-
-def oversized_handback(event, message):
-    """Once per hand-back: why a subagent's hand-back is too long. The same text passes the second time, so an agent type
-    that cannot write files is not looped; the pass lasts until the delegate ends."""
-    message = (message or "").strip()
-    count = words(message)
-    if not event.agent_id or count <= HANDBACK_LIMIT:
-        return None
-    digest = hashlib.sha256(message.encode()).hexdigest()
-    with state.update(event.agent, event.session) as data:
-        seen = data.setdefault("handbacks", {})
-        if seen.get(event.agent_id) == digest:
-            return None
-        seen[event.agent_id] = digest
-    return (f"Your hand-back is {count:g} words, over the {HANDBACK_LIMIT}-word limit, and every word of it stays in the lead's context "
-            f"for the rest of the run. Put the details in a file and hand back at most {HANDBACK_TARGET} words with the file path.")
 
 
 def open_item_problems(event, message, data, others):
@@ -773,7 +754,11 @@ def open_item_problems(event, message, data, others):
         lines = ["The todo list has open items:"] + [f"   {i['n']}. {i['title']}" for i in items]
         problems.append("\n".join(lines) + f"\nDo each one and mark it `{cmd} todo done <n> --token <token> {sess}` (an item from a skill takes the token `todo show <n>` prints), or skip it with `{cmd} todo skip <n> {sess} --reason \"...\"`. To end the turn on a question only the user can answer, even one asked in plain text after they declined a question tool, first mark the items that wait on the answer with `{cmd} todo wait <n> {sess} --reason \"<what the user must answer>\"`; they reopen when the user replies.")
     if idle_blocks >= IDLE_LIMIT and mandatory:
-        problems.append("Item(s) {} are mandatory, so stopping repeatedly does not release them. If something outside your control "
-                        "keeps one from closing, ask the user a question that names the item and what blocks it.".format(
-                            ", ".join(str(i["n"]) for i in mandatory)))
+        numbers = ", ".join(str(i["n"]) for i in mandatory)
+        run = autonomy.active_run(event.agent, event.session)
+        way_out = (f"record it as a dead end with `{autonomy.ask_command(run)} --kind dead-end ...`, which tells you how "
+                   "the run ends as blocked with its report; then mark the item with `todo wait`" if run else
+                   "ask the user a question that names the item and what blocks it")
+        problems.append(f"Item(s) {numbers} are mandatory, so stopping repeatedly does not release them. If something outside your "
+                        f"control keeps one from closing, {way_out}.")
     return problems

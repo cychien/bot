@@ -19,3 +19,6 @@ docs/
 .DS_Store
 node_modules/
 dist/
+
+# Wrangler local state
+.wrangler/

@@ -15,6 +15,8 @@ The most trustworthy source, tied directly to the code, and the most complete. E
 
 ## How to search it
 
+Start from the anchor's folder: it already holds the blame of the target lines, each file's full `git log --follow -p`, every commit's message and changed files, and the PR JSON with comments and reviews. Spend your own calls on what it does not cover.
+
 Expand the seed commit list:
 
 ```bash

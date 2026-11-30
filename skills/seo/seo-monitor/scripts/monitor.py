@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
-"""Weekly Search Console review: the last 28 days against the 28 before, from records seo-data saved, written to
-.seo/monitor/<date>.md, with the day-14 and day-28 checks of new pages recorded in their page.json."""
+# guard: spend-gate
+"""Weekly Search Console review: the last 28 days against the 28 before, fetched through seo-data (free) unless already
+saved, written to .seo/monitor/<date>.md, with the day-14 and day-28 checks of new pages recorded in their page.json."""
 from __future__ import annotations
 
 import argparse
@@ -16,6 +17,8 @@ if not (SEO_DATA / "seodata").is_dir():
     sys.exit(f"seo-monitor needs the seo-data skill installed beside it (looked in {SEO_DATA.parent})")
 sys.path.insert(0, str(SEO_DATA))
 
+from seodata import commands, spend  # noqa: E402
+from seodata.http import ApiError  # noqa: E402
 from seodata.project import Project  # noqa: E402
 from seodata.records import clean_url  # noqa: E402
 
@@ -24,6 +27,7 @@ WAIT_AFTER_EDIT_DAYS = 60
 POSITION_MOVE = 1.0
 FOLLOW_UPS = (14, 28)
 TOP = 10
+DIMENSIONS = ("page", "query")
 
 
 def windows(days, today=None):
@@ -33,17 +37,29 @@ def windows(days, today=None):
     return current, previous
 
 
-def fetch_commands(current, previous):
-    return [f"seo_data.py gsc --dimensions {dims} --start {start} --end {end}"
-            for start, end in (current, previous) for dims in ("page", "query")]
-
-
 def _record(project, dims, window):
     for _, record in reversed(project.records("gsc", dims)):
         meta = record["meta"]
         if (meta.get("start_date"), meta.get("end_date")) == tuple(d.isoformat() for d in window) and not meta.get("page"):
             return record
     return None
+
+
+def _records(project, current, previous):
+    """The page and query records of both windows, fetching from Search Console only the ones not saved yet."""
+    found, fetched = {}, 0
+    for dims in DIMENSIONS:
+        for label, window in (("now", current), ("before", previous)):
+            record = _record(project, dims, window)
+            if not record:
+                try:
+                    path, _ = commands.fetch_gsc(project, [dims], *window)
+                except ApiError as e:
+                    raise SystemExit(f"could not fetch Search Console {dims} rows for {window[0]}..{window[1]}, so no report "
+                                     f"was written: {e}") from None
+                record, fetched = json.loads(path.read_text()), fetched + 1
+            found[(dims, label)] = record
+    return found, fetched
 
 
 def _rows(record):
@@ -100,20 +116,11 @@ def follow_ups(project, pages_now, today):
     return due
 
 
-def cmd_windows(args):
-    current, previous = windows(args.days)
-    print(f"current {current[0]}..{current[1]}, previous {previous[0]}..{previous[1]}; fetch with:")
-    for command in fetch_commands(current, previous):
-        print(f"  {command}")
-
-
 def cmd_report(args):
     project = Project.locate()
     today = dt.date.today()
     current, previous = windows(args.days, today)
-    found = {(dims, label): _record(project, dims, window) for dims in ("page", "query") for label, window in (("now", current), ("before", previous))}
-    if not all(found.values()):
-        raise SystemExit("missing Search Console data for these windows; fetch it first:\n  " + "\n  ".join(fetch_commands(current, previous)))
+    found, fetched = _records(project, current, previous)
     pages_now, pages_before = _rows(found[("page", "now")]), _rows(found[("page", "before")])
     queries_now, queries_before = _rows(found[("query", "now")]), _rows(found[("query", "before")])
     inventory = _inventory(project)
@@ -160,6 +167,7 @@ def cmd_report(args):
     folder.mkdir(parents=True, exist_ok=True)
     path = folder / f"{today}.md"
     path.write_text("\n".join(sections))
+    print(f"fetched {fetched} of {len(found)} Search Console records, reused the rest from .seo/raw/")
     print(f"wrote {path}: {len(lost)} pages lost clicks, {len(gained)} gained impressions, {len(entered)} queries entered the top 10, "
           f"{len(recent)} recently edited, {len(due)} follow-ups recorded")
 
@@ -167,16 +175,16 @@ def cmd_report(args):
 def parser():
     p = argparse.ArgumentParser(prog="monitor.py", description=__doc__)
     sub = p.add_subparsers(dest="command", required=True)
-    for name, fn, text in (("windows", cmd_windows, "print the two windows and the seo_data.py fetches they need"),
-                           ("report", cmd_report, "write .seo/monitor/<date>.md from the fetched windows")):
-        s = sub.add_parser(name, help=text)
-        s.add_argument("--days", type=int, default=28)
-        s.set_defaults(func=fn)
+    s = sub.add_parser("report", help="fetch the windows not saved yet (free) and write .seo/monitor/<date>.md")
+    s.add_argument("--days", type=int, default=28)
+    s.set_defaults(func=cmd_report)
     return p
 
 
 def main(argv=None):
     args = parser().parse_args(argv)
+    if spend.estimating():
+        spend.require(0, "nothing", f"{args.command} is free")
     args.func(args)
     return 0
 

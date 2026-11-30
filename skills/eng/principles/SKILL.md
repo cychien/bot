@@ -46,6 +46,7 @@ Each entry's file is its title in kebab case, hyphens kept and other punctuation
 **Delegation**
 
 - **Guard the Context Window.** Context fills up: large outputs, long files, repeated reads, fan-out planning. Route bulk to subagents, keep summaries in the main thread.
+- **Batch in Code.** A step needs several calls of the same kind (queries, API requests, lookups, per-file checks) with nothing to decide between them. Write one script that makes them all and prints only the answer, with the full output in a file.
 - **Never Block on the Human.** Tempted to ask "should I do X?" on reversible work. Proceed, present the result, let the human course-correct.
 
 **Meta**

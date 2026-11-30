@@ -63,7 +63,7 @@ Before the design, test every check's premises against the code as it is, becaus
 | <id> | <a fact the check assumes already holds> | <yes, no, or new> | <file:line, or the command and its output> | <empty until the design; for a no: what the design adds, how the check changes, or where it moves> |
 ```
 
-`verify.py premises` passes when both files name the phase's base in their `Base:` line (the commit `verify.py adopt` recorded, else the merge-base with main), every check id has a row, and every `yes` or `no` row has its Evidence. What the change itself builds is not a premise: a check whose behavior is new gets one row with Holds `new`, never one `no` per missing piece, because a table full of planned work buries the assumptions that are actually false, and the gate refuses a second `new` row for a check. The design fills the Resolution of every `no` row, and `verify.py premises --resolved` checks it. Never resolve a premise by guessing. A check the code cannot satisfy changes with the user's agreement, or the design adds what it needs.
+`verify.py premises` passes when both files name the phase's base in their `Base:` line (the commit `verify.py adopt` recorded, else the merge-base with main), every check id has a row, and every `yes` or `no` row has its Evidence. What the change itself builds is not a premise: a check whose behavior is new gets one row with Holds `new`, never one `no` per missing piece, because a table full of planned work buries the assumptions that are actually false, and the gate refuses a second `new` row for a check. The design fills the Resolution of every `no` row, and `verify.py premises --resolved` checks it. Never resolve a premise by guessing. A check the code cannot satisfy changes with the user's agreement, or the design adds what it needs. In an autonomous run, the design adds what it needs, or the check stays and reports FAIL.
 
 ## Drive contract
 
@@ -83,7 +83,7 @@ Every plan decides its perf acceptance, because a correct result that is too slo
 - **Baseline.** `main` when main already has the path; the verifier measures main first. `none: <why>` when main lacks it.
 - **Rule.** The number that fails. Against a `main` baseline, a relative limit such as "p50 more than 5% slower than main" or "any added query". With no baseline, absolute budgets for both the work the change adds and the end state the user waits for, such as "the list is usable within 1 s with 10,000 rows". Never claim a ratio between unlike scenarios.
 
-Propose the budgets from the user's stated expectations, comparable paths in the same app, and common thresholds (about 100 ms feels instant, about 1 s keeps the user in flow), and let the user decide. "Not slower than main" on a path the change leaves untouched is `n/a`, because nothing could have moved it. When the change alters nothing a user waits on, write `n/a: <reason>` under the Perf heading. The user sees it and can reject it.
+Propose the budgets from the user's stated expectations, comparable paths in the same app, and common thresholds (about 100 ms feels instant, about 1 s keeps the user in flow), and let the user decide. In an autonomous run, route the proposed budgets through the `autorun` skill's `ask --kind direction` and write the ones it returns. "Not slower than main" on a path the change leaves untouched is `n/a`, because nothing could have moved it. When the change alters nothing a user waits on, write `n/a: <reason>` under the Perf heading. The user sees it and can reject it.
 
 ## Surface by change
 
@@ -98,11 +98,11 @@ Propose the budgets from the user's stated expectations, comparable paths in the
 | Refactor | The surface the code serves | Same inputs give the same outputs before and after |
 | Performance | A benchmark | Interleave main and head, vetted with the benchmark-checklist skill |
 
-A check that compares against a baseline treats the baseline as the spec. Capture it before the change, and never edit the baseline, the harness, or the component to make a diff pass. If the baseline looks wrong, stop and ask.
+A check that compares against a baseline treats the baseline as the spec. Capture it before the change, and never edit the baseline, the harness, or the component to make a diff pass. If the baseline looks wrong, stop and ask. In an autonomous run, route it through the `autorun` skill's `ask --kind direction` with the evidence, and when it finds the capture wrong, capture the baseline again from the base; never edit it.
 
 ## Revising the plan
 
-A design, a prototype, or a false premise can show that a predicate or a budget was wrong, or that a check is missing. Revise the plan then, with the user's agreement, before the lock. After the lock, `verify.py freeze` sorts each change on its own. A change that only adds checks, Drive contract names, or Sensitive paths is recorded as an addition and passes, because it narrows nothing. Any other change, to any field, the title, or the text of an existing check, a removed check or line, any other added line, or the perf decision and its n/a reason, happens only under the verify skill's Fixed goalposts rule, recorded with `verify.py freeze --revision "<what and why>"` and, in an autonomous run, `--gate <id>` of the autorun gate the user answered, never to make a check pass. The report lists every revision.
+A design, a prototype, or a false premise can show that a predicate or a budget was wrong, or that a check is missing. Revise the plan then, with the user's agreement, before the lock; in an autonomous run, where the user cannot agree, keep the check and let it report FAIL or INCONCLUSIVE. After the lock, `verify.py freeze` sorts each change on its own. A change that only adds checks, Drive contract names, or Sensitive paths is recorded as an addition and passes, because it narrows nothing. Any other change, to any field, the title, or the text of an existing check, a removed check or line, any other added line, or the perf decision and its n/a reason, happens only under the verify skill's Fixed goalposts rule, recorded with `verify.py freeze --revision "<what and why>"`, never to make a check pass and never in an autonomous run. The report lists every revision.
 
 ## Autonomous runs
 

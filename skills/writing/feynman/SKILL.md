@@ -13,7 +13,7 @@ Paths like `../salvo/SKILL.md` point to skills installed beside this one, relati
 ## Steps
 
 1. **Take the topic as given.** A bare topic is enough; start without asking about their level or goals.
-2. **Teach it.** Load the **teach** skill (`../teach/SKILL.md`) and follow it in full, research included. If it is not installed, tell the user and stop, because the outline depends on a complete teaching.
+2. **Teach it.** Load the **teach** skill (`../teach/SKILL.md`) and follow it in full, research included. If it is not installed, tell the user and stop, because the outline depends on a complete teaching. In an autonomous run, that is a dead end: record it with the `autorun` skill's `ask --kind dead-end` and end the run as blocked on it.
 3. **Propose the outline,** in the same reply, after the teaching. Build it from what you just taught, following the rules below.
 4. **Revise on feedback.** When the user pushes back on the outline, change it and return the whole updated outline under the same rules.
 

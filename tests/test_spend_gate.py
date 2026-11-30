@@ -1,4 +1,5 @@
 """The spend gate: a script that spends money runs only after the user approved its price, enforced by guard's hook."""
+import http.server
 import json
 import os
 import pathlib
@@ -6,11 +7,13 @@ import subprocess
 import sys
 import tempfile
 import textwrap
+import threading
 import unittest
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
-HOOK = ROOT / "skills" / "utils" / "autorun" / "scripts" / "autorun.py"
-GUARD = ROOT / "skills" / "utils" / "guard" / "scripts" / "guard.py"
+AUTORUN = ROOT / "skills" / "shared" / "autorun" / "scripts" / "autorun.py"
+RUNTIME = ROOT / "skills" / "shared" / "hook-runtime" / "scripts" / "hook_runtime.py"
+GUARD = ROOT / "skills" / "shared" / "guard" / "scripts" / "guard.py"
 GUARD_SCRIPTS = GUARD.parent
 
 
@@ -18,10 +21,10 @@ class SpendGate(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.base = pathlib.Path(self.tmp.name)
-        self.env = {**os.environ, "AUTORUN_HOME": str(self.base / "autorun"), "GUARD_HOME": str(self.base / "guard"),
+        self.env = {**os.environ, "HOOK_RUNTIME_HOME": str(self.base / "hook-runtime"), "AUTORUN_HOME": str(self.base / "autorun"), "GATEWAY_HOME": str(self.base / "autorun" / "gateway-home"), "GUARD_HOME": str(self.base / "guard"),
                     "GUARD_SKILL_ROOTS": str(self.base / "skills"), "ORCHESTRATOR_HOME": str(self.base / "orchestrator"),
                     "GUARD_HEADLESS": "0"}
-        for k in ("AUTORUN_RUN", "AUTORUN_DISABLE", "CURSOR_VERSION", "CLAUDE_CODE_SESSION_ID", "CODEX_THREAD_ID", "GUARD_SPEND_ESTIMATE"):
+        for k in ("AUTORUN_RUN", "HOOK_RUNTIME_DISABLE", "CURSOR_VERSION", "CLAUDE_CODE_SESSION_ID", "CODEX_THREAD_ID", "GUARD_SPEND_ESTIMATE"):
             self.env.pop(k, None)
         self.script = self.base / "paid.py"
         self.script.write_text(textwrap.dedent(f"""\
@@ -30,6 +33,8 @@ class SpendGate(unittest.TestCase):
             import sys
             sys.path.insert(0, {str(GUARD_SCRIPTS)!r})
             from guard_lib import spend
+            if sys.argv[1] == "mode":
+                sys.exit("priced for an autonomous run" if spend.autonomous() else "priced with the user present")
             if sys.argv[1] == "publish":
                 spend.require(0, "publish", "push the page live", ask=True)
                 print("PUBLISHED")
@@ -51,10 +56,10 @@ class SpendGate(unittest.TestCase):
         return self.run_hook(agent, "UserPromptSubmit", {"session_id": "s1", "cwd": self.tmp.name, "prompt": prompt})
 
     def run_hook(self, agent, event, payload):
-        r = subprocess.run([sys.executable, str(HOOK), "hook", agent, event], input=json.dumps(payload), capture_output=True, text=True,
+        r = subprocess.run([sys.executable, str(RUNTIME), "hook", agent, event], input=json.dumps(payload), capture_output=True, text=True,
                            env=self.env)
         self.assertEqual(r.returncode, 0, r.stderr)
-        errors = self.base / "autorun" / "errors.log"
+        errors = self.base / "hook-runtime" / "errors.log"
         self.assertFalse(errors.exists(), errors.read_text() if errors.exists() else "")
         return json.loads(r.stdout)["hookSpecificOutput"] if r.stdout.strip() else None
 
@@ -103,7 +108,8 @@ class SpendGate(unittest.TestCase):
         self.assertIn("SPENT 0.0", self.pay("0").stdout)
 
     def test_a_relative_path_after_a_cd_is_priced_where_it_runs(self):
-        self.denied(f"cd {self.base} && python3 paid.py 0.2")
+        for line in (f"cd {self.base} && python3 paid.py 0.2", f"cd {self.base}\npython3 paid.py 0.2", f"cd {self.base};python3 paid.py 0.2"):
+            self.assertIn("up to $0.20", self.denied(line), line)
 
     def test_redirections_belong_to_the_shell_not_the_script(self):
         self.assertIsNone(self.hook(f"python3 {self.script} 0 2>&1"))
@@ -155,7 +161,7 @@ class SpendGate(unittest.TestCase):
 
     def autonomous(self):
         env = {**self.env, "AUTORUN_BOUNDARY_PID": str(os.getppid())}
-        r = subprocess.run([sys.executable, str(HOOK), "start", "--session", "claude:s1", "--done", "pages ship"], capture_output=True,
+        r = subprocess.run([sys.executable, str(AUTORUN), "start", "--session", "claude:s1", "--done", "pages ship"], capture_output=True,
                            text=True, env=env, cwd=self.tmp.name)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
 
@@ -183,6 +189,11 @@ class SpendGate(unittest.TestCase):
         self.assertIn("without paid calls", reason)
         self.assertIsNone(self.hook(f"python3 {self.script} 0"))
 
+    def test_the_script_learns_while_priced_whether_a_user_is_there(self):
+        self.assertIn("priced with the user present", self.denied(f"python3 {self.script} mode"))
+        self.autonomous()
+        self.assertIn("priced for an autonomous run", self.denied(f"python3 {self.script} mode"))
+
     def test_only_the_user_changes_the_daily_budget_and_never_mid_run(self):
         self.autonomous()
         self.assertIn("only the user changes the daily budget", self.denied(f"python3 {GUARD} spend daily-budget 50"))
@@ -204,6 +215,84 @@ class SpendGate(unittest.TestCase):
         self.assertTrue(copies, "no skill vendors the spend gate yet")
         for copy in copies:
             self.assertEqual(copy.read_text(), canonical, f"{copy} drifted from guard's spend.py; copy it again")
+
+
+    def test_the_skill_copies_of_the_gateway_client_match_guards(self):
+        canonical = (GUARD_SCRIPTS / "guard_lib" / "gateway.py").read_text()
+        copies = [p for p in ROOT.glob("skills/**/gateway.py") if p.parent != GUARD_SCRIPTS / "guard_lib"]
+        self.assertEqual(sorted(p.parts[-4] for p in copies), ["autorun", "seo-data"])
+        for copy in copies:
+            self.assertEqual(copy.read_text(), canonical, f"{copy} drifted from guard's gateway.py; copy it again")
+
+
+class StatusGateway(http.server.BaseHTTPRequestHandler):
+    def log_message(self, *args):
+        pass
+
+    def do_GET(self):
+        if self.headers.get("authorization") != "Bearer sg_good":
+            status, body = 401, {"error": "unauthorized", "message": "Send a machine token the gateway issued."}
+        elif self.path.startswith(("/v1/tickets/", "/v1/grants/")):
+            answers = {"t_ok": "approved", "t_wait": "pending", "t_no": "denied", "t_old": "expired", "g_on": "active", "g_off": "ended"}
+            found = answers.get(self.path.rsplit("/", 1)[1])
+            status, body = (200, {"status": found}) if found else (404, {"error": "not_found", "message": "This machine asked for no such id."})
+        else:
+            run = self.headers.get("x-skills-run")
+            grant = {"id": "g_1", "status": "active", "cap_usd": 5.0, "spent_usd": 1.25} if run == "sr_run" else None
+            status, body = 200, {"token": "macbook", "day": "2026-11-30", "spent_usd": 0.42, "grant": grant}
+        data = json.dumps(body).encode()
+        self.send_response(status)
+        self.send_header("content-type", "application/json")
+        self.send_header("content-length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+
+class GatewayConnect(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.home = pathlib.Path(self.tmp.name)
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), StatusGateway)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        self.url = f"http://127.0.0.1:{server.server_port}"
+        self.env = {**os.environ, "GATEWAY_HOME": str(self.home)}
+        for name in ("SKILLS_GATEWAY_URL", "SKILLS_GATEWAY_TOKEN", "SKILLS_RUN_TOKEN", "AUTORUN_RUN", "CLAUDE_CODE_SESSION_ID", "CODEX_THREAD_ID"):
+            self.env.pop(name, None)
+
+    def guard(self, *args, **env):
+        return subprocess.run([sys.executable, str(GUARD), "gateway", *args], capture_output=True, text=True, env={**self.env, **env})
+
+    def test_connect_checks_the_token_with_the_gateway_and_keeps_it_private(self):
+        refused = self.guard("connect", "--url", self.url, "--token", "sg_bad")
+        self.assertEqual(refused.returncode, 1)
+        self.assertIn("the gateway refused this machine: Send a machine token the gateway issued.", refused.stderr)
+        connected = self.guard("connect", "--url", f"{self.url}/", "--token", "sg_good")
+        self.assertEqual(connected.returncode, 0, connected.stderr)
+        self.assertIn(f"Connected to {self.url} as macbook", connected.stdout)
+        saved = self.home / "config.json"
+        self.assertEqual(json.loads(saved.read_text()), {"url": self.url, "token": "sg_good"})
+        self.assertEqual(oct(saved.stat().st_mode & 0o777), "0o600")
+
+    def test_status_names_this_sessions_run_grant(self):
+        self.assertEqual(self.guard("status").returncode, 1)
+        self.guard("connect", "--url", self.url, "--token", "sg_good")
+        self.assertIn("today $0.42 spent; no run grant for this session", self.guard("status").stdout)
+        (self.home / "sessions").mkdir()
+        (self.home / "sessions" / "claude-s-9.json").write_text(json.dumps({"run": "r-1", "grant": "g_1", "run_token": "sr_run"}))
+        self.assertIn("run grant g_1 active, $1.25 of $5.00", self.guard("status", CLAUDE_CODE_SESSION_ID="s-9").stdout)
+
+    def test_decided_exits_so_a_sentinel_wakes_on_the_owners_answer_and_keeps_waiting_on_a_blip(self):
+        client = GUARD.parent / "guard_lib" / "gateway.py"
+        expected = {"t_ok": 0, "g_on": 0, "t_wait": 1, "t_no": 3, "t_old": 3, "g_off": 3, "t_missing": 3}
+        env = {**self.env, "SKILLS_GATEWAY_URL": self.url, "SKILLS_GATEWAY_TOKEN": "sg_good"}
+        for id, code in expected.items():
+            ran = subprocess.run([sys.executable, str(client), "decided", id], capture_output=True, text=True, env=env)
+            self.assertEqual(ran.returncode, code, (id, ran.stdout, ran.stderr))
+        unreachable = {**env, "SKILLS_GATEWAY_URL": "http://127.0.0.1:9"}
+        self.assertEqual(subprocess.run([sys.executable, str(client), "decided", "t_ok"], capture_output=True, env=unreachable).returncode, 2)
 
 
 if __name__ == "__main__":

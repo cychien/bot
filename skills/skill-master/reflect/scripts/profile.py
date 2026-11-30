@@ -1,9 +1,13 @@
 #!/usr/bin/env python3
 """Profile where a Claude Code session spent its wall-clock time and tokens.
 
-usage: profile.py <session.jsonl> [--since TEXT] [--until TEXT] [--json] [--slow SECONDS] [--context] [--record LABEL]
+usage: profile.py <session.jsonl | current> [--first TEXT] [--path] [--since TEXT] [--until TEXT] [--json] [--slow SECONDS]
+                  [--context] [--record LABEL]
 
 Reads the session transcript and every subagent transcript beside it (<session>/subagents/*.jsonl).
+current is this session's transcript: the one named by the session id in the environment (CLAUDE_CODE_SESSION_ID,
+CODEX_THREAD_ID), else the newest of this project's latest transcripts whose first user message contains --first.
+--path prints only the transcript's path and exits.
 --since starts the window at the first user message containing TEXT.
 --until ends it before the first later user message containing TEXT.
 --context prints only the lead's current context size in tokens and exits.
@@ -19,6 +23,11 @@ from collections import Counter
 from pathlib import Path
 
 TOOL_TIMEOUT_S = 590
+NEWEST = 10
+PREVIEW = 80
+SESSION_ID = re.compile(r"[A-Za-z0-9_-]+")
+COMMAND_NAME = re.compile(r"<command-name>(.*?)</command-name>", re.S)
+COMMAND_ARGS = re.compile(r"<command-args>(.*?)</command-args>", re.S)
 SUITE = re.compile(r"pnpm (?:-r )?(?:test|typecheck)\b|pnpm -r typecheck|vitest run(?! \S+\.spec)")
 INSTANCE_UP = re.compile(r"hello\.mjs\"? up\b|\$H up\b|\bup (?:web|mac|ios)\b")
 READ_CMD = re.compile(r"\b(?:cat|sed -n|head|tail)\s+(?:-\S+\s+)*(\S+\.(?:md|ts|tsx|mjs|py|json))")
@@ -90,6 +99,107 @@ def first_prompt(rows, text, after):
                 and text in text_of(message.get("content"))):
             return moment
     return None
+
+
+def claude_projects():
+    return Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude") / "projects"
+
+
+def codex_sessions():
+    return Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex") / "sessions"
+
+
+def by_session_id():
+    """The transcript the environment's session id names; the most recently written when an agent runs inside another."""
+    found = []
+    claude, codex = os.environ.get("CLAUDE_CODE_SESSION_ID", ""), os.environ.get("CODEX_THREAD_ID", "")
+    if SESSION_ID.fullmatch(claude):
+        found += claude_projects().glob(f"*/{claude}.jsonl")
+    if SESSION_ID.fullmatch(codex):
+        found += codex_sessions().glob(f"*/*/*/rollout-*-{codex}.jsonl")
+    return max(found, key=lambda path: path.stat().st_mtime, default=None)
+
+
+def project_dirs():
+    """The places this project's sessions start: the working directory, and its ancestors up to the repository root."""
+    cwd = Path.cwd()
+    for depth, directory in enumerate([cwd, *cwd.parents]):
+        if (directory / ".git").exists():
+            return [cwd, *cwd.parents][:depth + 1]
+    return [cwd]
+
+
+def codex_cwd(path):
+    with open(path, errors="replace") as handle:
+        try:
+            row = json.loads(handle.readline())
+        except json.JSONDecodeError:
+            return None
+    return row.get("payload", {}).get("cwd") if isinstance(row, dict) and row.get("type") == "session_meta" else None
+
+
+def project_transcripts():
+    """This project's newest transcripts, newest first. Other projects' folders hold unrelated private chats."""
+    dirs = project_dirs()
+    newest = lambda paths: sorted(paths, key=lambda path: path.stat().st_mtime, reverse=True)
+    for directory in dirs:
+        folder = claude_projects() / re.sub(r"[^A-Za-z0-9]", "-", str(directory))
+        if folder.is_dir():
+            return newest(folder.glob("*.jsonl"))[:NEWEST]
+    roots = {str(directory) for directory in dirs}
+    found = []
+    for path in newest(codex_sessions().glob("*/*/*/rollout-*.jsonl")):
+        if codex_cwd(path) in roots:
+            found.append(path)
+            if len(found) == NEWEST:
+                break
+    return found
+
+
+def typed(text):
+    """What the user typed in this message: '/name args' for a slash command, nothing for the echo of a local command."""
+    if text.startswith("<local-command-"):
+        return ""
+    if text.startswith("<command-"):
+        name, args = COMMAND_NAME.search(text), COMMAND_ARGS.search(text)
+        args = args.group(1).strip() if args else ""
+        return f"{name.group(1) if name else ''} {args}".lstrip() if args else ""
+    return text
+
+
+def opening_prompt(path):
+    with open(path, errors="replace") as handle:
+        for line in handle:
+            try:
+                row = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if not isinstance(row, dict):
+                continue
+            payload, message = row.get("payload"), row.get("message")
+            if row.get("type") == "event_msg" and isinstance(payload, dict) and payload.get("type") == "user_message":
+                return str(payload.get("message") or "")
+            if row.get("type") == "user" and not row.get("isMeta") and isinstance(message, dict):
+                text = typed(text_of(message.get("content")).strip())
+                if text:
+                    return text
+    return ""
+
+
+def current_session(first):
+    found = by_session_id()
+    if found:
+        return found
+    candidates = project_transcripts()
+    prompts = {path: opening_prompt(path) for path in candidates}
+    if first:
+        for path in candidates:
+            if first in prompts[path]:
+                return path
+    why = (f"no recent transcript of this project has {first!r} in its first user message" if first else
+           "no session id in the environment (CLAUDE_CODE_SESSION_ID, CODEX_THREAD_ID); pass --first '<opening words of this session>'")
+    previews = "\n".join(f"  {path}  {' '.join(prompts[path].split())[:PREVIEW]}" for path in candidates)
+    sys.exit(f"profile: {why}\n" + (f"this project's newest transcripts:\n{previews}" if candidates else "this project has no transcripts"))
 
 
 def record_run(args, main_rows, window, spans, agents):
@@ -174,7 +284,9 @@ def profile_agent(rows, window, slow_s):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("session")
+    parser.add_argument("session", help="a transcript, or current for this session's")
+    parser.add_argument("--first", help="with current and no session id: text in this session's first user message")
+    parser.add_argument("--path", action="store_true")
     parser.add_argument("--since")
     parser.add_argument("--until")
     parser.add_argument("--json", action="store_true")
@@ -182,7 +294,10 @@ def main():
     parser.add_argument("--context", action="store_true")
     parser.add_argument("--record", metavar="LABEL")
     args = parser.parse_args()
-    session = Path(args.session)
+    session = current_session(args.first) if args.session == "current" else Path(args.session)
+    if args.path:
+        print(session)
+        return
     main_rows = load(session)
     if args.context:
         print(lead_context(main_rows))

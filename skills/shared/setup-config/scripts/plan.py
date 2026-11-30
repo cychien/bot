@@ -16,7 +16,6 @@ import subprocess
 import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-SETUP_SCRIPTS = os.path.join(HERE, "..", "..", "setup-config", "scripts")
 EFFORT_ORDER = ["none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"]
 VERSION = re.compile(r"\d+(\.\d+)*")
 SNAPSHOT = re.compile(r"\d{8}")
@@ -102,11 +101,11 @@ def main():
     path = os.path.abspath(os.path.expanduser(args.config))
     config = json.load(open(path))
     if "subscriptions" not in config:
-        sys.exit(f"{path} has no subscriptions; run setup-config instead")
+        sys.exit(f"{path} has no subscriptions; set the models up from step 1 instead")
     if args.catalogs:
         detected = json.load(open(args.catalogs))
     else:
-        out = subprocess.run([sys.executable, os.path.join(SETUP_SCRIPTS, "detect.py")], capture_output=True, text=True)
+        out = subprocess.run([sys.executable, os.path.join(HERE, "detect.py")], capture_output=True, text=True)
         detected = json.loads(out.stdout)
     catalogs = {agent: models for agent, models in detected["catalogs"].items() if models}
 
@@ -117,7 +116,7 @@ def main():
         for agent, catalog in catalogs.items()
     }
 
-    command = [sys.executable, os.path.join(SETUP_SCRIPTS, "write_config.py"), path, "--subscription"]
+    command = [sys.executable, os.path.join(HERE, "write_config.py"), path, "--subscription"]
     for s in config["subscriptions"]:
         command.append(f"{s['agent']}:{s['plan']}" + (f":{s['monthly_usd']}" if s.get("monthly_usd") else ""))
     for role, steps in roles.items():

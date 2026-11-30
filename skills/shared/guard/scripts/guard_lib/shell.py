@@ -23,7 +23,7 @@ OPENERS = {"do", "then", "else", "elif", "{", "!"}
 EXITS = {"break", "exit", "return"}
 BODY_WORDS = OPENERS | {"if", "fi", "done", "}"}
 CHAINS = {"&&", "||", "|", "(", ")"}
-LEADING_CD = re.compile(r"\s*cd\s+((?:'[^']*'|\"(?:[^\"\\]|\\.)*\"|\\.|[^\s;&|'\"\\])+)\s*(?:&&|;)")
+LEADING_CD = re.compile(r"\s*cd[ \t]+((?:'[^']*'|\"(?:[^\"\\]|\\.)*\"|\\.|[^\s;&|'\"\\])+)[ \t]*(?:&&|;|\r?\n)")
 LEADING_CD_WORD = re.compile(r"\s*cd(?:\s|;|&|$)")
 UNKNOWN_TARGET = re.compile(r"[$`*?\[]")
 UNQUOTED_TILDE = re.compile(r"^~[\w.-]*(?:/|$)")
@@ -225,8 +225,8 @@ def invocations(line, name):
 
 
 def workdir(line, cwd):
-    """The directory a shell line's commands run in: cwd moved by each leading `cd <dir> &&` or `cd <dir>;`, or None when
-    a leading cd goes where only the shell can know (`cd -`, a variable, a substitution, a glob, an option)."""
+    """The directory a shell line's commands run in: cwd moved by each leading `cd <dir>` that `&&`, `;`, or a newline ends,
+    or None when a leading cd goes where only the shell can know (`cd -`, a variable, a substitution, a glob, an option)."""
     directory, at, line = cwd, 0, line or ""
     while LEADING_CD_WORD.match(line, at):
         found = LEADING_CD.match(line, at)

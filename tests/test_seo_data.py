@@ -8,7 +8,8 @@ from unittest import mock
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 
-from seo_fakes import REAL_REQUIRE, SEO_DATA_SCRIPTS, SeoTestCase, config  # noqa: E402
+from seo_fakes import GATEWAY_TOKEN, GATEWAY_URL, REAL_REQUIRE, SEO_DATA_SCRIPTS, SeoTestCase, config  # noqa: E402
+from seodata import gateway  # noqa: E402
 
 
 class Project(SeoTestCase):
@@ -75,6 +76,67 @@ class Credentials(SeoTestCase):
         self.assertIn("dataforseo  error", self.data("doctor", code=1))
 
 
+class Gateway(SeoTestCase):
+    """With a skills gateway connected, DataForSEO goes through it and this machine holds no DataForSEO credentials."""
+
+    def setUp(self):
+        super().setUp()
+        self.env_file.write_text("\n".join(line for line in self.env_file.read_text().splitlines() if not line.startswith("DATAFORSEO_")) + "\n")
+        patch = mock.patch.dict(os.environ, {"SKILLS_GATEWAY_URL": f"{GATEWAY_URL}/", "SKILLS_GATEWAY_TOKEN": GATEWAY_TOKEN})
+        patch.start()
+        self.addCleanup(patch.stop)
+        self.init()
+
+    def test_paid_calls_go_to_the_gateway_with_its_token_and_never_to_dataforseo(self):
+        self.data("labs-ideas", "--seed", "咖啡豆")
+        urls = [url for _, url, *_ in self.apis.calls]
+        self.assertIn(f"{GATEWAY_URL}/v1/dataforseo/keyword-ideas", urls)
+        self.assertFalse([url for url in urls if "api.dataforseo.com" in url])
+        self.assertEqual(self.apis.run_headers, [None])
+        self.assertEqual(self.records("keyword_ideas")[0]["calls"][0]["endpoint"], "dataforseo_labs/google/keyword_ideas/live")
+        for path in (self.seo / "raw").iterdir():
+            self.assertNotIn(GATEWAY_TOKEN, path.read_text(), path.name)
+
+    def test_a_run_token_rides_along_from_the_cloud_or_from_this_sessions_grant(self):
+        with mock.patch.dict(os.environ, {"SKILLS_RUN_TOKEN": "sr_from-the-orchestrator"}):
+            self.data("labs-ideas", "--seed", "咖啡豆")
+        gateway.save_grant("r-1", {"grant": "g_1", "run_token": "sr_saved-for-the-session"}, [("claude", "s-42")])
+        with mock.patch.dict(os.environ, {"CLAUDE_CODE_SESSION_ID": "s-42"}):
+            self.data("labs-ideas", "--seed", "手沖咖啡")
+        with mock.patch.dict(os.environ, {"CLAUDE_CODE_SESSION_ID": "s-other"}):
+            self.data("labs-ideas", "--seed", "咖啡機")
+        self.assertEqual(self.apis.run_headers, ["sr_from-the-orchestrator", "sr_saved-for-the-session", None])
+
+    def test_the_gateway_alone_approves_the_spending_so_the_local_gate_asks_nothing(self):
+        self.data("labs-ideas", "--seed", "咖啡豆")
+        (usd, service, detail), _ = self.approvals[0]
+        self.assertEqual((usd, service), (0, "DataForSEO through the skills gateway"))
+        self.assertIn("the gateway prices it", detail)
+
+    def test_a_held_call_names_the_approval_link(self):
+        self.apis.gateway_holds = True
+        out = self.data("labs-ideas", "--seed", "咖啡豆", code=1)
+        self.assertIn(f"gateway: Needs the user's approval. Approve this one call ($0.10) with the user's passkey at {GATEWAY_URL}/approve/t_abc", out)
+        self.assertIn("end your turn, and rerun once it wakes you with exit 0", out)
+        self.assertIn("until --exit 0 --exit 3 --every 5s --confirm 1 -- python3 ", out)
+        self.assertIn("gateway.py decided t_abc", out)
+        self.apis.gateway_grant = {"id": "g_1", "status": "pending", "cap_usd": 1.0, "spent_usd": 0}
+        out = self.data("labs-ideas", "--seed", "咖啡豆", code=1)
+        self.assertIn("This run's spending grant is waiting for the user", out)
+        self.assertIn("gateway.py decided g_1", out)
+
+    def test_doctor_checks_the_gateway_and_warns_about_credentials_left_on_the_machine(self):
+        out = self.data("doctor")
+        self.assertIn(f"gateway     ok       {GATEWAY_URL} as laptop; today $0.42 spent; each paid call waits for the user's passkey", out)
+        self.assertIn("dataforseo  ok       through the gateway, balance $49.50", out)
+        self.assertNotIn("warning", out)
+        self.apis.gateway_grant = {"id": "g_1", "status": "active", "cap_usd": 5.0, "spent_usd": 1.25}
+        self.assertIn("this run may spend $3.75 more without asking", self.data("doctor"))
+        with open(self.env_file, "a") as f:
+            f.write("DATAFORSEO_LOGIN=me@example.com\nDATAFORSEO_PASSWORD=dfs-secret\n")
+        self.assertIn("dataforseo  warning  DATAFORSEO_LOGIN and DATAFORSEO_PASSWORD are still set", self.data("doctor"))
+
+
 class Fetching(SeoTestCase):
     def setUp(self):
         super().setUp()
@@ -111,6 +173,18 @@ class Fetching(SeoTestCase):
         self.assertTrue(scope["scope"].endswith("#" + json.loads((self.seo / "budget.json").read_text())["current"]))
         self.assertEqual(scope["budget_usd"], 0.15)
         self.assertIn("budget", self.data("labs-ideas", "--seed", "咖啡豆", "--seed", "手沖咖啡", code=1))
+
+    def test_a_spent_budget_asks_the_user_only_when_one_is_there(self):
+        self.data("budget", "start", "0.01", "--for", "coffee research")
+        self.assertIn("ask the user, then start a larger one", self.data("labs-ideas", "--seed", "咖啡豆", code=1))
+        with mock.patch.dict(os.environ, {"GUARD_SPEND_ESTIMATE": "1", "GUARD_SPEND_AUTONOMOUS": "1"}):
+            out = self.data("labs-ideas", "--seed", "咖啡豆", code=1)
+        self.assertIn("seo_data.py budget close", out)
+        self.assertIn("without asking the user", out)
+        self.assertNotIn("ask the user, then", out)
+        self.data("budget", "close")
+        with mock.patch.dict(os.environ, {"GUARD_SPEND_ESTIMATE": "1", "GUARD_SPEND_AUTONOMOUS": "1"}):
+            self.assertIn("no budget open", self.data("labs-ideas", "--seed", "咖啡豆"))
 
     def test_keywords_come_from_a_file_and_fresh_ones_are_skipped(self):
         (self.site / "kept.txt").write_text("咖啡豆\n咖啡豆 推薦\n\n")
@@ -152,6 +226,54 @@ class Fetching(SeoTestCase):
         for path in (self.seo / "raw").iterdir():
             for secret in ("dfs-secret", "google-secret", "refresh", "Authorization"):
                 self.assertNotIn(secret, path.read_text(), path.name)
+
+
+class SeedLists(SeoTestCase):
+    def setUp(self):
+        super().setUp()
+        self.init()
+        (self.site / "seeds.txt").write_text("咖啡豆\tsite.md: we roast beans\n\n手沖咖啡\tsite.md: pour-over kits\n咖啡豆\tduplicate\n")
+
+    def idea_requests(self):
+        return [c["request"] for r in self.records("keyword_ideas") for c in r["calls"]]
+
+    def test_a_seeds_file_drops_the_notes_blanks_and_repeats(self):
+        self.data("labs-ideas", "--seeds-file", "seeds.txt", "--seed", "咖啡機")
+        self.assertEqual(self.records("keyword_ideas")[0]["calls"][0]["request"]["keywords"], ["咖啡機", "咖啡豆", "手沖咖啡"])
+        self.assertIn("no such seeds file", self.data("autocomplete", "--seeds-file", "missing.txt", code=1))
+
+    def test_ads_ideas_asks_for_the_site_and_each_seed_in_one_free_command(self):
+        out = self.data("ads-ideas", "--site", "coffee.example", "--seeds-file", "seeds.txt", "--per-seed")
+        self.assertIn("3 calls, $0.0000", out)
+        seeds = [r.get("keywordSeed", {}).get("keywords") or r["siteSeed"]["site"] for r in self.idea_requests()]
+        self.assertEqual(sorted(map(str, seeds)), sorted(["coffee.example", "['咖啡豆']", "['手沖咖啡']"]))
+        self.assertEqual(len(self.records("keyword_ideas")), 1)
+        self.assertFalse(self.approvals)
+
+    def test_without_per_seed_the_seeds_share_one_request(self):
+        self.data("ads-ideas", "--seeds-file", "seeds.txt")
+        self.assertEqual([r["keywordSeed"]["keywords"] for r in self.idea_requests()], [["咖啡豆", "手沖咖啡"]])
+
+    def test_a_page_seed_refuses_what_google_ads_would_drop_before_any_call(self):
+        (self.site / "many.txt").write_text("".join(f"seed {i}\n" for i in range(21)))
+        self.assertIn("at most 20 seeds", self.data("ads-ideas", "--url", "https://coffee.example/", "--seeds-file", "many.txt", code=1))
+        self.assertIn("does not combine with --url", self.data("ads-ideas", "--url", "https://coffee.example/", "--seed", "咖啡豆",
+                                                                "--per-seed", code=1))
+        self.assertFalse(self.apis.calls)
+
+    def test_autocomplete_tries_letters_only_for_the_seeds_named(self):
+        self.data("autocomplete", "--seeds-file", "seeds.txt", "--letters-for", "咖啡豆")
+        queries = {c["request"]["q"] for c in self.records("autocomplete")[0]["calls"]}
+        self.assertIn("咖啡豆 a", queries)
+        self.assertIn("手沖咖啡 推薦", queries)
+        self.assertNotIn("手沖咖啡 a", queries)
+
+    def test_the_spend_gate_prices_seed_lists_free_before_any_call(self):
+        with mock.patch("seodata.commands.spend.require", new=REAL_REQUIRE), mock.patch.dict(os.environ, {"GUARD_SPEND_ESTIMATE": "1"}):
+            for command in (["ads-ideas", "--site", "coffee.example", "--seeds-file", "seeds.txt", "--per-seed"],
+                            ["autocomplete", "--seeds-file", "seeds.txt", "--letters-for", "咖啡豆"]):
+                self.assertEqual(json.loads(self.data(*command).strip().splitlines()[-1])["usd"], 0)
+        self.assertFalse(self.apis.calls)
 
 
 class SpendGate(SeoTestCase):

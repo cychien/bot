@@ -18,10 +18,8 @@ usage:
   guard.py quota pick --role <planner|executor> [--avoid AGENT[:MODEL] ...] [--relax]
   guard.py delegates [--session AGENT:ID]                the subagents guard tracks, and whether each still runs
   guard.py delegates end <id> --reason TEXT [--session AGENT:ID]  the lead ends one it confirmed gone
-  guard.py watch [--session AGENT:ID] [--interval S] [--initial S] [--multiple N] [--events N] [--cpu-floor F]
-                                                         run as a background job: exit with a report when a job goes silent
-  guard.py watch --ack <pid> [--session AGENT:ID]        never ask about this intentionally idle process again
-  guard.py watch --stop [--session AGENT:ID]             end the session's watchdog
+  guard.py gateway connect --url URL --token TOKEN       connect this machine to the skills gateway (the user runs it)
+  guard.py gateway status                                the gateway, today's spend, and this session's run grant
 
 A subagent adds --agent ID (its agent id, which guard names when it asks) to every todo command, so its list stays its own.
 An item copied from a skill closes only with the token `todo show` prints for it, and only once the items it waits on resolve.
@@ -35,7 +33,7 @@ import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from guard_lib import autonomy, gates, lint, order, procs, proof, quota, skills, spend, state, watch  # noqa: E402
+from guard_lib import autonomy, gateway, gates, lint, order, proof, quota, skills, spend, state  # noqa: E402
 
 MARKS = {"open": "[ ]", "waiting": "[?]", "done": "[x]", "skipped": "[-]"}
 NOT_RUN_DEPRECATED = ("guard: --not-run is deprecated and ignored: an item no longer needs the skills it names read first. "
@@ -164,8 +162,8 @@ def run_todo(args):
         return
     if args.action == "wait":
         run = autonomy.active_run(agent, sid)
-        if run and not autonomy.waiting_on_user(run):
-            sys.exit(f"guard: this session is in an autonomous run, where the user is not available. Route the question with `{autonomy.ask_command(run)} --kind <kind> --question \"...\" --pick \"...\" --why \"...\" --confidence <level>` and keep working. Once `ask` escalates it to the user, `todo wait` is allowed.")
+        if run:
+            sys.exit(f"guard: this session is in an autonomous run, where nothing waits for the user. Route the question with `{autonomy.ask_command(run)} --kind <kind> --question \"...\" --pick \"...\" --why \"...\" --confidence <level>` and keep working; it tells you what to proceed with.")
     if args.action == "done" and args.reason and not args.not_run:
         sys.exit("guard: --reason on done only goes with the deprecated --not-run. Use --note to annotate.")
     with state.update(agent, sid) as data:
@@ -274,23 +272,34 @@ def run_delegates(args):
         print(f"{agent_id}  {status}  since {quota.clock(delegate['since'])}  last tool call {int(now - last)}s ago")
 
 
-def run_watch(args):
-    agent, sid = session(args.session)
-    if args.ack is not None:
-        print(watch.ack(agent, sid, args.ack))
-        return
-    if args.stop:
+def run_gateway(args):
+    if args.action == "connect":
+        if not args.url or not args.token:
+            sys.exit("guard: gateway connect needs --url and --token (the token the gateway's admin page created for this machine)")
+        before = os.environ.pop("SKILLS_GATEWAY_URL", None), os.environ.pop("SKILLS_GATEWAY_TOKEN", None)
+        gateway.save_config(args.url, args.token)
         try:
-            stopped = watch.stop(agent, sid)
-        except procs.Unseen as e:
-            sys.exit(f"guard: cannot list processes ({e}), so the watchdog's identity cannot be checked and nothing was signaled.")
-        print(f"Stopped the watchdog (pid {stopped})." if stopped else "No watchdog runs for this session.")
+            status = gateway.call("GET", "/v1/status", run=None)
+        except gateway.GatewayError as e:
+            sys.exit(f"guard: saved, but the gateway refused this machine: {e}")
+        finally:
+            for name, value in zip(("SKILLS_GATEWAY_URL", "SKILLS_GATEWAY_TOKEN"), before):
+                if value is not None:
+                    os.environ[name] = value
+        print(f"Connected to {args.url.rstrip('/')} as {status['token']}; saved in {gateway.home() / 'config.json'}.")
         return
-    if args.token is None:
-        # Same pid, now with a token on its own command line that names this watchdog alone.
-        os.execv(sys.executable, [*getattr(sys, "orig_argv", [sys.executable, *sys.argv]), "--token", watch.new_token()])
-    sys.exit(watch.run(agent, sid, args.token, interval=args.interval, initial=args.initial, multiple=args.multiple, events=args.events,
-                       cpu_floor=args.cpu_floor))
+    found = gateway.config()
+    if not found:
+        sys.exit("guard: no skills gateway is connected; run `guard.py gateway connect --url <url> --token <token>`")
+    try:
+        status = gateway.call("GET", "/v1/status")
+    except gateway.GatewayError as e:
+        sys.exit(f"guard: {found[0]} answered: {e}")
+    grant = status.get("grant")
+    run = "no run grant for this session" if not grant else (
+        f"run grant {grant['id']} {grant['status']}, ${grant['spent_usd']:.2f}"
+        + (f" of ${grant['cap_usd']:.2f}" if grant.get("cap_usd") is not None else ""))
+    print(f"{found[0]} as {status['token']}; today ${status['spent_usd']:.2f} spent; {run}")
 
 
 def run_spend(args):
@@ -379,22 +388,11 @@ def main():
     d.add_argument("id", nargs="?")
     d.add_argument("--reason")
     d.add_argument("--session")
-    w = sub.add_parser("watch", description="Ask the lead about background jobs that went silent; never stop one.")
-    w.add_argument("--session")
-    w.add_argument("--ack", type=int, metavar="PID", help="acknowledge an intentionally idle process: never ask about it again")
-    w.add_argument("--stop", action="store_true", help="end the session's watchdog")
-    w.add_argument("--token", help=argparse.SUPPRESS)
-    w.add_argument("--interval", type=float, default=watch.INTERVAL_S, help="seconds between samples (default %(default)g)")
-    w.add_argument("--initial", type=float, default=watch.INITIAL_S,
-                   help="seconds of silence before a question while a job has too few progress events to judge its rhythm, "
-                        "and the least it ever waits (default %(default)g)")
-    w.add_argument("--multiple", type=float, default=watch.MULTIPLE,
-                   help="a job is silent after this many times its longest gap between progress events (default %(default)g)")
-    w.add_argument("--events", type=int, default=watch.EVENTS,
-                   help="progress events a job shows before its own gaps set its threshold (default %(default)d)")
-    w.add_argument("--cpu-floor", type=float, default=watch.CPU_FLOOR,
-                   help="share of one core a job's processes must use between samples for CPU time to count as progress, "
-                        "so idle timers and pollers do not (default %(default)g)")
+    g = sub.add_parser("gateway", description="The skills gateway that holds paid services' credentials: connect this machine, or "
+                                              "show what it allows now.")
+    g.add_argument("action", choices=["connect", "status"])
+    g.add_argument("--url")
+    g.add_argument("--token")
     s = sub.add_parser("spend", description="Spend approvals: what waits for the user, the user's approval of one, the daily "
                                              "budget an autonomous run may spend, and today's spend.")
     s.add_argument("action", choices=["list", "approve", "daily-budget", "today"])
@@ -404,7 +402,7 @@ def main():
         parser.error("spend approve takes a ticket id")
     if args.cmd == "delegates" and args.action == "end" and not (args.id and args.reason):
         parser.error("delegates end takes an id and --reason")
-    {"todo": run_todo, "lint": run_lint, "quota": run_quota, "delegates": run_delegates, "watch": run_watch, "spend": run_spend}[args.cmd](args)
+    {"todo": run_todo, "lint": run_lint, "quota": run_quota, "delegates": run_delegates, "gateway": run_gateway, "spend": run_spend}[args.cmd](args)
 
 
 if __name__ == "__main__":

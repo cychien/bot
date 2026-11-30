@@ -22,11 +22,11 @@ Package the diff or file contents with any surrounding context files the reviewe
 
 ## Step 2, Intent
 
-Before spawning reviewers, state the intent in one clear paragraph from the user's message, commit messages, the PR description if one exists, and the code. If you're unsure about the intent, ask the user before proceeding.
+Before spawning reviewers, state the intent in one clear paragraph from the user's message, commit messages, the PR description if one exists, and the code. If you're unsure about the intent, ask the user before proceeding. In an autonomous run, route it through the `autorun` skill's `ask --kind direction` with your best reading as the pick, and state the intent it returns at the top of the verdict, so the user sees what the reviewers judged against.
 
 ## Step 3, Spawn Reviewers
 
-Launch all reviewers in one run of the **salvo** skill (`../salvo/SKILL.md`), one per distinct model in the planner role of the orchestrator config (`<project>/.agents/orchestrator/models.json`, falling back to `~/.agents/orchestrator/models.json`), labeled Reviewer A, B, and so on to match the entry count. If there is no config, ask the user to run the **setup-config** skill (`../setup-config/SKILL.md`) or to name the models.
+Launch all reviewers in one run of the **salvo** skill (`../salvo/SKILL.md`), one per distinct model in the planner role of the orchestrator config (`<project>/.agents/orchestrator/models.json`, falling back to `~/.agents/orchestrator/models.json`), labeled Reviewer A, B, and so on to match the entry count. If there is no config, use each installed agent CLI at its own default model (`claude:default`, `codex:default`, whichever `command -v` finds) and say in your report that the **setup-config** skill (`../setup-config/SKILL.md`) would choose better models; never stop for it, because a run without a config should still finish.
 Read `references/reviewer-prompt.md` and fill in the same template for every reviewer with the stated intent, the diff or file contents, the rubric from `references/rubric.md`, and the code-quality lens from `references/code-quality-review.md`.
 
 ## Step 4, Synthesize

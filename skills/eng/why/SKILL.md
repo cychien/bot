@@ -26,7 +26,15 @@ If the target is vague ("why do we do it this way?" with no clear referent), mak
 
 ## Step 2. Establish the Code Anchor
 
-Before spawning investigators, build the seed context inline: file paths and line ranges, key symbols (functions, classes, constants), the last few commits touching the target, PR numbers from merge commits (pattern `(#1234)` in the subject line), and any linked ticket IDs. Run `git blame -L <start>,<end> <file>` for last-touch commits, `git log --follow -p -- <file>` for full history with patches through renames, `git log --oneline -20 -- <file>` for recent commits with PR numbers visible, and `git log -1 --format=%B <commit>` to extract PR numbers. Then pull the PR bodies and discussion for any substantive commit: `gh pr view <number> --json title,body,author,createdAt,mergedAt,labels,closingIssuesReferences,comments,reviews`. This anchor goes to every investigator and to the synthesizer.
+Before spawning investigators, build the seed context with one run of `scripts/anchor.py`, from inside the repository:
+
+```bash
+python3 scripts/anchor.py <file>:<start>-<end> [<file>:<start>-<end> ...]   # <file>:<line> or <file> alone also work
+```
+
+It runs `git blame` on each range and `git log --follow` on each file (the full history with patches through renames, and its last 20 commits, `--commits N` for more), reads every commit's full message, extracts PR numbers (`(#1234)`, `Merge pull request #1234`) and ticket IDs, asks GitHub for the PR of each commit whose message names none, and pulls every PR with `gh pr view` (title, body, comments, reviews, closing issues). It prints the anchor and writes it to `anchor.md` in the folder it names, beside the full material: `blame.txt`, `history/<file>.patch`, `commits/<sha>.txt`, and `prs/<number>.json`.
+
+From the printed anchor, pick the substantive commits: the ones that last touched the lines and the ones whose subject bears on the question. Read their full messages and PR discussion from those files, and a slice of the patch when a diff matters, not the whole history. If the anchor says the PRs were skipped because `gh` is missing or signed out, the git part still stands, and Sources Consulted says the PR discussion was not read. Add the key symbols (functions, classes, constants) yourself. The anchor, `anchor.md` verbatim plus the symbols, goes to every investigator and to the synthesizer, and its folder lets them read the full material instead of fetching it again.
 
 ## Step 3. Spawn Parallel Investigators
 

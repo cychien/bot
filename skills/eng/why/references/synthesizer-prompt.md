@@ -1,6 +1,6 @@
 # Synthesizer Prompt Template
 
-Fill in the placeholders.
+Fill in the placeholders. `{ANCHOR}` is the `anchor.md` that `scripts/anchor.py` wrote, verbatim.
 
 ---
 
@@ -12,9 +12,9 @@ You are answering a "why" question about a piece of code by synthesizing finding
 
 ## The Code Anchor
 
-**Target files:** {FILES_WITH_LINE_RANGES}
-
 **Key symbols:** {SYMBOLS}
+
+{ANCHOR}
 
 ## Investigator Findings
 

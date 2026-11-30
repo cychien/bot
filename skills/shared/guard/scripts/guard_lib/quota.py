@@ -8,6 +8,7 @@ import os
 import pathlib
 import re
 import shlex
+import shutil
 import subprocess
 import sys
 import time
@@ -195,7 +196,12 @@ def avoided(entry, avoid):
 
 
 def candidates(cwd, role):
-    return [e for e in ((config(cwd) or {}).get("roles") or {}).get(role, []) if e.get("agent") and e.get("model")]
+    """The role's entries in the orchestrator config; without a config, every installed agent CLI at its default model,
+    so a machine nobody configured still has someone to hand work to."""
+    found = config(cwd)
+    if found is None:
+        return [{"agent": agent, "model": "default"} for agent in ("claude", "codex") if shutil.which(agent)]
+    return [e for e in (found.get("roles") or {}).get(role, []) if e.get("agent") and e.get("model")]
 
 
 def pick(cwd, role, avoid=(), relax=False, now=None):

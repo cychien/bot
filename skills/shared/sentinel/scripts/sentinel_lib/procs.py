@@ -1,4 +1,4 @@
-"""The process table as guard reads it: one ps call, every process with its parent, CPU time, start, and command line."""
+"""The process table: one ps call, every process with its parent, CPU time, start, and command line."""
 import collections
 import os
 import re
@@ -6,11 +6,10 @@ import signal
 import subprocess
 import time
 
-from . import shell
-
 Process = collections.namedtuple("Process", "pid ppid started cpu command")
 DURATION = re.compile(r"^(?:(\d+)-)?(\d+(?:\.\d+)?)(?::(\d+(?:\.\d+)?))?(?::(\d+(?:\.\d+)?))?$")
 SAME_START_S = 2.0
+SHELLS = {"sh", "bash", "zsh", "dash", "ksh", "fish"}
 
 
 def seconds(text):
@@ -72,9 +71,21 @@ def descendants(rows, pid):
     return found
 
 
+def find_agent(rows, me=None):
+    """(the agent process, the pid on this process's chain right below it): the first ancestor of this process's parent
+    shell that is not a shell, or (None, None)."""
+    me = me or os.getpid()
+    below = me
+    for pid in ancestors(rows, me):
+        if not is_shell(rows[pid].command):
+            return rows[pid], below
+        below = pid
+    return None, None
+
+
 def is_shell(command):
     words = command.split()
-    return bool(words) and os.path.basename(words[0]).lstrip("-") in shell.SHELLS
+    return bool(words) and os.path.basename(words[0]).lstrip("-") in SHELLS
 
 
 def same(rows, process):

@@ -1,13 +1,8 @@
-import contextlib
 import datetime
 import hashlib
-import io
 import json
 import os
 import pathlib
-import re
-import shlex
-import signal
 import subprocess
 import sys
 import tempfile
@@ -18,8 +13,10 @@ import unittest
 from unittest import mock
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
-HOOK = ROOT / "skills" / "utils" / "autorun" / "scripts" / "autorun.py"
-GUARD = ROOT / "skills" / "utils" / "guard" / "scripts" / "guard.py"
+AUTORUN = ROOT / "skills" / "shared" / "autorun" / "scripts" / "autorun.py"
+RUNTIME = ROOT / "skills" / "shared" / "hook-runtime" / "scripts" / "hook_runtime.py"
+GUARD = ROOT / "skills" / "shared" / "guard" / "scripts" / "guard.py"
+SENTINEL = ROOT / "skills" / "shared" / "sentinel" / "scripts" / "sentinel.py"
 
 
 class Guard(unittest.TestCase):
@@ -51,10 +48,10 @@ class Guard(unittest.TestCase):
         principles.mkdir(parents=True)
         (principles / "fix-root-causes.md").write_text("# Fix Root Causes\n\nReproduce first.\n")
         (principles / "prove-it-works.md").write_text("# Prove It Works\n\nCheck the real thing.\n")
-        self.env = {**os.environ, "AUTORUN_HOME": str(base / "autorun"), "GUARD_HOME": str(base / "guard"), "GUARD_SKILL_ROOTS": str(self.skills),
+        self.env = {**os.environ, "HOOK_RUNTIME_HOME": str(base / "hook-runtime"), "AUTORUN_HOME": str(base / "autorun"), "GATEWAY_HOME": str(base / "autorun" / "gateway-home"), "GUARD_HOME": str(base / "guard"), "SENTINEL_HOME": str(base / "sentinel"), "GUARD_SKILL_ROOTS": str(self.skills),
                     "ORCHESTRATOR_HOME": str(base / "orchestrator")}
         self.env["GUARD_HEADLESS"] = "0"
-        for k in ("AUTORUN_RUN", "AUTORUN_DISABLE", "CURSOR_VERSION", "CLAUDE_CODE_SESSION_ID", "CODEX_THREAD_ID"):
+        for k in ("AUTORUN_RUN", "HOOK_RUNTIME_DISABLE", "CURSOR_VERSION", "CLAUDE_CODE_SESSION_ID", "CODEX_THREAD_ID"):
             self.env.pop(k, None)
 
     def tearDown(self):
@@ -67,9 +64,9 @@ class Guard(unittest.TestCase):
 
     def hook(self, event, payload, agent="claude"):
         payload = {"session_id": "s1", "cwd": self.tmp.name, **payload}
-        r = subprocess.run([sys.executable, str(HOOK), "hook", agent, event], input=json.dumps(payload), capture_output=True, text=True, env=self.env)
+        r = subprocess.run([sys.executable, str(RUNTIME), "hook", agent, event], input=json.dumps(payload), capture_output=True, text=True, env=self.env)
         self.assertEqual(r.returncode, 0, r.stderr)
-        errors = pathlib.Path(self.env["AUTORUN_HOME"]) / "errors.log"
+        errors = pathlib.Path(self.env["HOOK_RUNTIME_HOME"]) / "errors.log"
         self.assertFalse(errors.exists(), errors.read_text() if errors.exists() else "")
         return json.loads(r.stdout) if r.stdout.strip() else None
 
@@ -108,7 +105,7 @@ class Guard(unittest.TestCase):
                      f"echo 'if `python3 {GUARD} todo none`'"):
             out = self.hook("PreToolUse", {"tool_name": "Bash", "tool_input": {"command": text}})
             self.assertEqual(out and out["hookSpecificOutput"]["permissionDecision"], "deny", text)
-        for allowed in (f"python3 {GUARD} todo none --reason x; ls", f"python3 {HOOK} mode interactive --reason x", f"cat {self.skills}/demo/SKILL.md",
+        for allowed in (f"python3 {GUARD} todo none --reason x; ls", f"python3 {AUTORUN} mode interactive --reason x", f"cat {self.skills}/demo/SKILL.md",
                         f"bash -lc 'python3 {GUARD} todo none --reason x'", f"if python3 {GUARD} todo show 1; then :; fi",
                         f"while ! python3 {GUARD} todo none --reason x; do sleep 1; done", f"{{ python3 {GUARD} todo show 1; }} 2>&1 | tail -3",
                         f"time -p python3 {GUARD} todo show 1", f'shown="$(python3 {GUARD} todo show 1)"'):
@@ -598,7 +595,7 @@ class Guard(unittest.TestCase):
         calls = self.fake_verify("survivors")
         out = self.hook("PostToolUse", {"tool_name": "TaskStop", "tool_input": {"task_id": "b1"}})["hookSpecificOutput"]["additionalContext"]
         self.assertIn("pid 42", out)
-        self.assertEqual(calls.read_text().strip(), "leftovers --kill")
+        self.assertEqual(calls.read_text().strip(), "leftovers --kill --session claude:s1")
         self.fake_verify("clean")
         out = self.hook("PostToolUse", {"tool_name": "TaskStop", "tool_input": {}})["hookSpecificOutput"]["additionalContext"]
         self.assertIn("none remain", out)
@@ -612,7 +609,7 @@ class Guard(unittest.TestCase):
             out = self.hook("PreToolUse", {"tool_name": tool, "tool_input": {"prompt": "verify it"}})["hookSpecificOutput"]
             self.assertEqual(out["permissionDecision"], "deny")
             self.assertIn("pid 42", out["permissionDecisionReason"])
-        self.assertEqual(set(calls.read_text().split("\n")) - {""}, {"leftovers"})
+        self.assertEqual(set(calls.read_text().split("\n")) - {""}, {"leftovers --session claude:s1"})
         calls.unlink()
         self.assertIsNone(self.hook("PreToolUse", {"tool_name": "Bash", "tool_input": {"command": "ls"}}))
         self.assertFalse(calls.exists())
@@ -638,7 +635,7 @@ class Guard(unittest.TestCase):
         self.assertEqual(sweep[:2], ["leftovers", "--running-since"])
         self.assertAlmostEqual(float(sweep[2]), before, delta=5)
         self.assertEqual(self.spawn("bg1"), "deny")
-        self.assertEqual(self.last_sweep(calls), ["leftovers"])
+        self.assertEqual(self.last_sweep(calls), ["leftovers", "--session", "claude:s1"])
         self.assertEqual(self.hook("SubagentStop", {"agent_id": "bg1", "last_assistant_message": "done"}), None)
         self.assertEqual(self.spawn(), "deny")
         self.hook("PreToolUse", {"agent_id": "bg1", "tool_name": "Bash", "tool_input": {"command": "ls"}})
@@ -656,7 +653,7 @@ class Guard(unittest.TestCase):
         self.stop("Done.")
         self.assertEqual(self.spawn(), "deny")
         self.hook("PostToolUse", {"tool_name": "TaskStop", "tool_input": {"task_id": "bg2"}})
-        self.assertEqual(self.last_sweep(calls), ["leftovers", "--kill"])
+        self.assertEqual(self.last_sweep(calls), ["leftovers", "--kill", "--session", "claude:s1"])
 
     def test_the_leftovers_sweep_fails_open_and_says_why(self):
         self.assertIsNone(self.hook("PreToolUse", {"tool_name": "Agent", "tool_input": {"prompt": "x"}}))
@@ -671,7 +668,7 @@ class Guard(unittest.TestCase):
         self.todo("add", "Implement it")
         self.assertIsNone(self.hook("SubagentStop", {"agent_id": "a1", "last_assistant_message": "done \u2014 ok"}))
 
-    def test_todo_wait_is_allowed_once_an_autonomous_run_waits_on_the_user(self):
+    def test_todo_wait_is_refused_while_an_autonomous_run_lasts_and_allowed_once_it_ended_blocked(self):
         home = pathlib.Path(self.env["AUTORUN_HOME"])
         home.mkdir(parents=True, exist_ok=True)
         (home / "config.json").write_text(json.dumps({"review": False}))
@@ -679,12 +676,14 @@ class Guard(unittest.TestCase):
         run = next((home / "active").iterdir()).name
         self.todo("add", "Pick the export format")
         self.assertIn(f"autorun.py ask --run {run}", self.todo("wait", "1", "--reason", "format", ok=False))
-        asked = subprocess.run([sys.executable, str(HOOK), "ask", "--run", run, "--kind", "direction", "--question", "Markdown or HTML export?",
+        asked = subprocess.run([sys.executable, str(AUTORUN), "ask", "--run", run, "--kind", "direction", "--question", "Markdown or HTML export?",
                                 "--pick", "markdown", "--why", "both are plausible", "--confidence", "low"], env=self.env, capture_output=True, text=True)
-        self.assertIn("ESCALATED", asked.stdout)
-        self.assertIn("[?] 1. Pick the export format - waiting on the user: the format, escalated as a gate",
-                      self.todo("wait", "1", "--reason", "the format, escalated as a gate"))
-        self.assertIsNone(self.stop("Escalated the format question; waiting for the answer."))
+        self.assertIn("DEFERRED: proceed with: markdown", asked.stdout)
+        self.assertIn("where nothing waits for the user", self.todo("wait", "1", "--reason", "the format", ok=False))
+        subprocess.run([sys.executable, str(AUTORUN), "stop", "--run", run, "--blocked", "the export spec is missing"],
+                       env={**self.env, "AUTORUN_BOUNDARY_PID": str(os.getppid())}, capture_output=True, check=True)
+        self.assertIn("[?] 1. Pick the export format - waiting on the user: the format",
+                      self.todo("wait", "1", "--reason", "the format"))
 
     def test_a_subagent_cannot_spawn_a_background_agent(self):
         background = {"tool_name": "Agent", "tool_input": {"prompt": "Implement phase 2.", "run_in_background": True}}
@@ -826,7 +825,6 @@ class Guard(unittest.TestCase):
     def test_a_hold_ends_with_the_list_it_was_set_on(self):
         moment = datetime.datetime.now() + datetime.timedelta(minutes=90)
         later = moment.strftime("%H:%M")
-        shown = later if moment.date() == datetime.date.today() else moment.strftime("%Y-%m-%d %H:%M")
         self.todo("add", "Run the codex check")
         self.todo("hold", "--until", later, "--reason", "codex usage limit resets")
         self.todo("done", "1")
@@ -844,7 +842,7 @@ class Guard(unittest.TestCase):
         (home / "config.json").write_text(json.dumps({"review": False}))
         self.hook("UserPromptSubmit", {"prompt": "going to bed, build it"})
         run = next((home / "active").iterdir()).name
-        subprocess.run([sys.executable, str(HOOK), "start", "--run", run, "--session", "claude:s1", "--done", "shipped"], env=self.env, capture_output=True, text=True, cwd=self.tmp.name)
+        subprocess.run([sys.executable, str(AUTORUN), "start", "--run", run, "--session", "claude:s1", "--done", "shipped"], env=self.env, capture_output=True, text=True, cwd=self.tmp.name)
         self.todo("add", "Run the codex check")
         for _ in range(2):
             self.assertEqual(self.stop("Waiting for the codex limit.")["decision"], "block")
@@ -909,37 +907,10 @@ class Guard(unittest.TestCase):
         self.assertNotIn("good/SKILL.md: error", everything)
         self.assertIn("a cycle (", self.todo("from", "bad", ok=False))
 
-    def test_a_long_subagent_hand_back_is_sent_back_once_per_length(self):
-        long = " ".join(["word"] * 320)
-        held = self.hook("SubagentStop", {"agent_id": "ex-1", "last_assistant_message": long})
-        self.assertEqual(held["decision"], "block")
-        self.assertIn("320 words", held["reason"])
-        self.assertIn("Put the details in a file and hand back at most 200 words with the file path.", held["reason"])
+    def test_a_hand_back_of_any_length_goes_through(self):
+        long = " ".join(["word"] * 2000)
         self.assertIsNone(self.hook("SubagentStop", {"agent_id": "ex-1", "last_assistant_message": long}))
-        self.assertEqual(self.hook("SubagentStop", {"agent_id": "ex-1", "last_assistant_message": long + " more"})["decision"], "block")
-        self.assertIsNone(self.hook("SubagentStop", {"agent_id": "ex-2", "last_assistant_message": "字" * 580}))
-        self.assertIn("310 words", self.hook("SubagentStop", {"agent_id": "ex-3", "last_assistant_message": "字" * 620})["reason"])
-        self.assertIsNone(self.stop(long))
-        handback = {"agent_id": "ex-4", "tool_name": "SubagentHandback", "tool_input": {"message": long}}
-        out = self.hook("PreToolUse", handback)["hookSpecificOutput"]
-        self.assertEqual(out["permissionDecision"], "deny")
-        self.assertIn("at most 200 words", out["permissionDecisionReason"])
-        self.assertIsNone(self.hook("PreToolUse", handback))
-
-    def test_a_hand_back_passes_once_per_text_and_only_until_its_delegate_ends(self):
-        long, other = " ".join(["word"] * 320), " ".join(["ward"] * 320)
-        self.hook("PreToolUse", {"agent_id": "ex-1", "tool_name": "Bash", "tool_input": {"command": "ls"}})
-        self.assertEqual(self.hook("SubagentStop", {"agent_id": "ex-1", "last_assistant_message": long})["decision"], "block")
-        self.assertEqual(self.hook("SubagentStop", {"agent_id": "ex-1", "last_assistant_message": other})["decision"], "block")
-        self.assertIsNone(self.hook("SubagentStop", {"agent_id": "ex-1", "last_assistant_message": other}))
-        self.assertNotIn("ex-1", self.state().get("handbacks", {}))
-        self.assertEqual(self.hook("SubagentStop", {"agent_id": "ex-1", "last_assistant_message": other})["decision"], "block")
-        self.hook("SubagentStop", {"agent_id": "ex-1", "last_assistant_message": other})
-        handback = {"agent_id": "ex-1", "tool_name": "SubagentHandback", "tool_input": {"message": other}}
-        self.assertEqual(self.hook("PreToolUse", handback)["hookSpecificOutput"]["permissionDecision"], "deny")
-        self.assertIsNone(self.hook("PreToolUse", handback))
-        self.hook("PostToolUse", {"tool_name": "TaskStop", "tool_input": {"task_id": "ex-1"}})
-        self.assertNotIn("ex-1", self.state().get("handbacks", {}))
+        self.assertIsNone(self.hook("PreToolUse", {"agent_id": "ex-2", "tool_name": "SubagentHandback", "tool_input": {"message": long}}))
 
     def test_a_rerun_waits_until_every_running_fix_group_has_handed_back(self):
         rerun = {"tool_name": "Bash", "tool_input": {"command": "python3 ../verify/scripts/verify.py rerun --only T1 T2"}}
@@ -1155,6 +1126,16 @@ class Guard(unittest.TestCase):
         (pathlib.Path(self.env["ORCHESTRATOR_HOME"]) / "limits.json").unlink()
         self.assertEqual(self.guard("quota", "pick", "--role", "executor").strip(), "codex:e:low")
 
+    def test_quota_pick_without_a_config_falls_back_to_the_installed_agent_clis(self):
+        bin_dir = pathlib.Path(self.tmp.name) / "bin"
+        bin_dir.mkdir()
+        (bin_dir / "codex").write_text("#!/bin/sh\n")
+        (bin_dir / "codex").chmod(0o755)
+        path = f"{bin_dir}:/usr/bin:/bin"
+        out = subprocess.run([sys.executable, str(GUARD), "quota", "pick", "--role", "executor"], env={**self.env, "PATH": path},
+                             capture_output=True, text=True, cwd=self.tmp.name)
+        self.assertEqual(out.stdout.strip(), "codex:default", out.stderr)
+
     def test_quota_pick_relax_walks_the_fallback_order(self):
         self.models(planner=("claude:a:high", "codex:b:high"), executor=("claude:c:high", "codex:d:medium"))
         self.limit("claude")
@@ -1330,43 +1311,46 @@ class Guard(unittest.TestCase):
                         "while true; do (echo tick; grep -c PASS rerun.out); [ -f stop ] && break; sleep 5; done"):
             self.assertIsNone(self.denial(command), command)
 
-    def start_watchdog(self):
-        """A real watchdog of session s1 under this test process, with its pid file in place."""
-        dog = subprocess.Popen([sys.executable, str(GUARD), "watch", "--session", "claude:s1", "--interval", "0.2", "--initial", "60"],
+    def start_silence(self):
+        """A real silence sentinel of session s1 under this test process, with its record in place."""
+        dog = subprocess.Popen([sys.executable, str(SENTINEL), "silence", "--session", "claude:s1", "--interval", "0.2", "--initial", "60"],
                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=self.env)
         self.addCleanup(reap, dog)
-        record = pathlib.Path(self.env["GUARD_HOME"]) / "sessions" / "claude-s1.watch.pid"
+        record = pathlib.Path(self.env["SENTINEL_HOME"]) / "sessions" / "claude-s1" / "silence.pid"
         deadline = time.monotonic() + 10
         while not record.exists() and time.monotonic() < deadline:
             time.sleep(0.05)
         return dog, record
 
-    def watch_shell(self):
-        return {"id": "bw", "type": "shell", "status": "running", "description": "watchdog",
-                "command": f"python3 {GUARD} watch --session claude:s1"}
+    def sentinel_shell(self, *args):
+        return {"id": "bw", "type": "shell", "status": "running", "description": "sentinel",
+                "command": f"python3 {SENTINEL} {' '.join(args) or 'silence --session claude:s1'}"}
 
-    def test_the_lead_cannot_end_its_turn_on_background_work_no_watchdog_watches(self):
+    def test_the_lead_cannot_end_its_turn_on_background_work_no_silence_sentinel_watches(self):
         work = [{"id": "b1", "type": "shell", "status": "running", "description": "rerun", "command": "python3 verify.py rerun"}]
         self.assertIsNone(self.stop("Waiting."))
         self.assertIsNone(self.stop("Waiting.", background_tasks=[]))
         self.assertIsNone(self.stop("Waiting.", background_tasks=[{"id": "m1", "type": "MCP task", "status": "running"}]))
         blocked = self.stop("Waiting.", background_tasks=work)
         self.assertEqual(blocked["decision"], "block")
-        self.assertIn("Background work is in flight (python3 verify.py rerun) and no watchdog watches it", blocked["reason"])
-        self.assertIn(f"python3 {GUARD} watch --session claude:s1\n", blocked["reason"])
-        self.assertIsNone(self.stop("Waiting.", background_tasks=[*work, self.watch_shell()]))
+        self.assertIn("Background work is in flight (python3 verify.py rerun) and no silence sentinel watches it", blocked["reason"])
+        self.assertIn(f"python3 {SENTINEL} silence --session claude:s1\n", blocked["reason"])
+        self.assertIsNone(self.stop("Waiting.", background_tasks=[*work, self.sentinel_shell()]))
         self.assertIsNone(self.hook("SubagentStop", {"agent_id": "a1", "last_assistant_message": "done", "background_tasks": work}))
-        dog, record = self.start_watchdog()
-        token = json.loads(record.read_text())["token"]
-        self.assertRegex(token, r"^[0-9a-f]{32}$")
-        live = subprocess.run(["ps", "-ww", "-o", "command=", "-p", str(dog.pid)], capture_output=True, text=True).stdout.strip()
-        self.assertTrue(live.endswith(f" watch --session claude:s1 --interval 0.2 --initial 60 --token {token}"), live)
+        dog, record = self.start_silence()
+        self.assertRegex(json.loads(record.read_text())["token"], r"^[0-9a-f]{32}$")
         self.assertIsNone(self.stop("Waiting.", background_tasks=work))
-        r = subprocess.run([sys.executable, str(GUARD), "watch", "--stop", "--session", "claude:s1"], capture_output=True, text=True, env=self.env)
-        self.assertEqual(r.stdout, f"Stopped the watchdog (pid {dog.pid}).\n")
+        r = subprocess.run([sys.executable, str(SENTINEL), "stop", "--session", "claude:s1"], capture_output=True, text=True, env=self.env)
+        self.assertEqual(r.stdout, f"Stopped silence (pid {dog.pid}).\n")
         self.assertEqual(dog.wait(10), 0)
         self.assertFalse(record.exists())
         self.assertEqual(self.stop("Waiting.", background_tasks=work)["decision"], "block")
+
+    def test_a_sentinel_waiting_on_ci_wakes_the_lead_itself_and_needs_no_silence_sentinel(self):
+        ci = self.sentinel_shell("until --exit 0 --exit 1 -- gh pr checks 12")
+        self.assertIsNone(self.stop("Waiting for CI.", background_tasks=[ci]))
+        work = [{"id": "b1", "type": "shell", "status": "running", "command": "npm run dev"}]
+        self.assertEqual(self.stop("Waiting.", background_tasks=[ci, *work])["decision"], "block")
 
     def test_the_watchdog_rule_lets_a_stuck_lead_go_after_three_blocks_until_the_next_prompt(self):
         work = [{"id": "b1", "type": "subagent", "status": "running", "description": "verifier"}]
@@ -1376,23 +1360,24 @@ class Guard(unittest.TestCase):
         self.hook("UserPromptSubmit", {"prompt": "go on"})
         self.assertEqual(self.stop("Waiting.", background_tasks=work)["decision"], "block")
 
-    def test_a_session_where_no_watchdog_can_run_is_not_held_and_a_headless_one_stops_a_watchdog_left_alone(self):
-        sessions = pathlib.Path(self.env["GUARD_HOME"]) / "sessions"
-        sessions.mkdir(parents=True)
-        (sessions / "claude-s1.json").write_text(json.dumps({"watch_unavailable": {"at": 1, "why": "no agent"}}))
+    def test_a_session_where_no_silence_sentinel_can_run_is_not_held_and_a_headless_one_stops_one_left_alone(self):
+        unavailable = pathlib.Path(self.env["SENTINEL_HOME"]) / "sessions" / "claude-s1" / "silence.unavailable"
+        unavailable.parent.mkdir(parents=True)
+        unavailable.write_text(json.dumps({"at": 1, "why": "no agent"}))
         self.assertIsNone(self.stop("Waiting.", background_tasks=[{"id": "b1", "type": "shell", "command": "sleep 300"}]))
-        (sessions / "claude-s1.json").write_text("{}")
-        dog, _ = self.start_watchdog()
-        self.assertIsNone(self.stop("Done.", background_tasks=[self.watch_shell()]))
-        self.assertIsNone(dog.poll(), "an interactive session keeps its watchdog between turns")
+        unavailable.unlink()
+        dog, _ = self.start_silence()
+        self.assertIsNone(self.stop("Done.", background_tasks=[self.sentinel_shell()]))
+        self.assertIsNone(dog.poll(), "an interactive session keeps its silence sentinel between turns")
+        ci = self.sentinel_shell("until -- gh pr checks 12")
         with mock.patch.dict(self.env, GUARD_HEADLESS="1"):
-            self.assertIsNone(self.stop("Done.", background_tasks=[self.watch_shell(), {"id": "b1", "type": "shell", "command": "sleep 9"}]))
-            self.assertIsNone(dog.poll(), "a watchdog beside other work keeps watching it")
-            self.assertIsNone(self.stop("Done.", background_tasks=[self.watch_shell()]))
-        self.assertEqual(dog.wait(10), 0, "a non-interactive session would wait on a lone watchdog forever")
+            self.assertIsNone(self.stop("Done.", background_tasks=[self.sentinel_shell(), {"id": "b1", "type": "shell", "command": "sleep 9"}]))
+            self.assertIsNone(dog.poll(), "a silence sentinel beside other work keeps watching it")
+            self.assertIsNone(self.stop("Done.", background_tasks=[self.sentinel_shell(), ci]))
+        self.assertEqual(dog.wait(10), 0, "a non-interactive session would wait forever on a silence sentinel with nothing to watch")
 
     def test_a_delegates_work_left_after_its_hand_back_holds_the_leads_turn_until_it_stops(self):
-        watched = [self.watch_shell()]
+        watched = [self.sentinel_shell()]
 
         def launch(agent_id, task):
             self.hook("PostToolUse", {"agent_id": agent_id, "tool_name": "Bash", "tool_input": {"command": "sleep 47", "run_in_background": True},
@@ -1425,6 +1410,33 @@ class Guard(unittest.TestCase):
             *watched, {"id": "bz", "type": "shell", "status": "running", "command": "sleep 47"}])["reason"])
         self.hook("SubagentStart", {"agent_id": "a3", "agent_type": "general-purpose"})
         self.assertIsNone(self.stop("Waiting.", background_tasks=[*watched, {"id": "bz", "type": "shell", "command": "sleep 47"}]))
+
+    def test_a_delegate_that_stops_to_wait_on_its_own_work_has_not_handed_back(self):
+        tests = {"id": "bt", "type": "shell", "status": "running", "command": "python3 -m unittest tests.test_verify"}
+        self.hook("SubagentStart", {"agent_id": "a4", "agent_type": "general-purpose"})
+        self.hook("PostToolUse", {"agent_id": "a4", "tool_name": "Bash", "tool_input": {"command": tests["command"], "run_in_background": True},
+                                  "tool_response": {"stdout": "", "backgroundTaskId": "bt"}})
+        self.assertIsNone(self.hook("SubagentStop", {"agent_id": "a4", "last_assistant_message": "Waiting on the tests.",
+                                                     "background_tasks": [tests]}))
+        self.assertIsNone(self.stop("Waiting.", background_tasks=[self.sentinel_shell(), tests]))
+        self.assertIsNone(self.hook("SubagentStop", {"agent_id": "a4", "last_assistant_message": "Tests pass; done."}))
+        self.assertIn("   bt: shell python3 -m unittest tests.test_verify, of delegate a4",
+                      self.stop("Waiting.", background_tasks=[self.sentinel_shell(), tests])["reason"])
+
+    def test_a_delegate_still_in_flight_after_a_plain_stop_is_waiting_on_its_own_work(self):
+        tests = {"id": "bu", "type": "shell", "status": "running", "command": "python3 -m unittest tests.test_salvo"}
+        waiting = {"id": "a5", "type": "subagent", "status": "running", "description": "code mode work"}
+        self.hook("SubagentStart", {"agent_id": "a5", "agent_type": "general-purpose"})
+        self.hook("PostToolUse", {"agent_id": "a5", "tool_name": "Bash", "tool_input": {"command": tests["command"], "run_in_background": True},
+                                  "tool_response": {"stdout": "", "backgroundTaskId": "bu"}})
+        self.assertIsNone(self.hook("SubagentStop", {"agent_id": "a5", "last_assistant_message": "Waiting on the tests."}))
+        self.assertIsNone(self.stop("Waiting.", background_tasks=[self.sentinel_shell(), waiting, tests]))
+        self.assertIn("   bu: shell python3 -m unittest tests.test_salvo, of delegate a5",
+                      self.stop("Waiting.", background_tasks=[self.sentinel_shell(), tests])["reason"])
+        self.hook("PostToolUse", {"agent_id": "a5", "tool_name": "SubagentHandback", "tool_input": {"message": "done"},
+                                  "tool_response": {"success": True, "message": "Report delivered to your caller."}})
+        self.assertIn("   bu: shell python3 -m unittest tests.test_salvo, of delegate a5",
+                      self.stop("Waiting.", background_tasks=[self.sentinel_shell(), waiting, tests])["reason"])
 
 
 def reap(proc):
@@ -1468,7 +1480,7 @@ class GatedFlow(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         base = pathlib.Path(self.tmp.name)
-        self.env = {**os.environ, "AUTORUN_HOME": str(base / "autorun"), "GUARD_HOME": str(base / "guard"), "ORCHESTRATOR_HOME": str(base / "orchestrator")}
+        self.env = {**os.environ, "HOOK_RUNTIME_HOME": str(base / "hook-runtime"), "AUTORUN_HOME": str(base / "autorun"), "GATEWAY_HOME": str(base / "autorun" / "gateway-home"), "GUARD_HOME": str(base / "guard"), "ORCHESTRATOR_HOME": str(base / "orchestrator")}
         for k in ("AUTORUN_RUN", "CLAUDE_CODE_SESSION_ID", "CODEX_THREAD_ID"):
             self.env.pop(k, None)
 
@@ -1555,303 +1567,6 @@ class ShippedPlaybooks(unittest.TestCase):
             self.assertEqual(opening, [last[0]], skill)
             self.assertTrue(last[3], skill)
             self.assertLessEqual(final, {" ".join(args) for _, _, args in gates.named(last[2])}, skill)
-
-
-FAKE_AGENT = """\
-import json, os, subprocess, sys, time
-spec = json.loads(sys.argv[1])
-d = spec["dir"]
-
-def publish(name, value):
-    with open(os.path.join(d, name + ".tmp"), "w") as f:
-        f.write(json.dumps(value))
-    os.replace(os.path.join(d, name + ".tmp"), os.path.join(d, name))
-
-jobs = {}
-for name, command in spec["jobs"].items():
-    out = open(os.path.join(d, name + ".out"), "w")
-    jobs[name] = subprocess.Popen(["/bin/sh", "-c", command + "\\nexit $?"], stdout=out, stderr=subprocess.STDOUT,
-                                  start_new_session=True).pid
-publish("jobs.json", jobs)
-while not os.path.exists(os.path.join(d, "go")):
-    time.sleep(0.05)
-for i, watch in enumerate(spec["watch"]):
-    dog = subprocess.Popen(["/bin/sh", "-c", watch + "\\nexit $?"], stdout=open(os.path.join(d, f"watch{i}.out"), "w"),
-                           stderr=subprocess.STDOUT)
-    publish(f"watch{i}.pid", dog.pid)
-    if i + 1 < len(spec["watch"]):
-        time.sleep(1)
-publish("exit.json", dog.wait())
-time.sleep(600)
-"""
-
-
-class Watch(unittest.TestCase):
-    """The watchdog on real processes: a fake agent (a process that is not a shell) runs each job in a shell of its own,
-    with its output in a file, the way an agent harness runs background jobs, then starts the watchdog the same way."""
-
-    SESSION = "claude:w1"
-
-    @classmethod
-    def scenario(cls, tmp, jobs, watch=None, ack=(), initial=1.5):
-        d = pathlib.Path(tmp)
-        env = {**os.environ, "GUARD_HOME": str(d / "guard")}
-        env.pop("CLAUDE_CODE_SESSION_ID", None)
-        command = f"{shlex.quote(sys.executable)} {shlex.quote(str(GUARD))} watch --session {cls.SESSION} --interval 0.2 --initial {initial}"
-        (d / "agent.py").write_text(FAKE_AGENT)
-        spec = {"dir": str(d), "jobs": jobs, "watch": watch or [command]}
-        agent = subprocess.Popen([sys.executable, str(d / "agent.py"), json.dumps(spec)], env=env, start_new_session=True,
-                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        pids = {}
-        try:
-            pids = json.loads(wait_for(d / "jobs.json"))
-            for name in ack:
-                r = subprocess.run([sys.executable, str(GUARD), "watch", "--ack", str(pids[name]), "--session", cls.SESSION],
-                                   capture_output=True, text=True, env=env)
-                assert r.returncode == 0, r.stdout + r.stderr
-        except BaseException:
-            cls.end(agent, pids)
-            raise
-        (d / "go").touch()
-        return agent, pids, env
-
-    @staticmethod
-    def end(agent, pids):
-        for pid in [*pids.values(), agent.pid]:
-            with contextlib.suppress(OSError):
-                os.killpg(pid, signal.SIGKILL)
-        agent.wait()
-
-    @classmethod
-    def setUpClass(cls):
-        cls.tmp = tempfile.TemporaryDirectory()
-        jobs = {"silent": "sleep 30", "printer": "while :; do echo tick $(date +%s); sleep 0.2; done",
-                "busy": f"{shlex.quote(sys.executable)} -c 'while True: pass'",
-                "children": "i=0; while :; do i=$((i+1)); sleep 0.3$i; done", "idle": "sleep 31"}
-        started = time.monotonic()
-        agent, cls.pids, _ = cls.scenario(cls.tmp.name, jobs, ack=["idle"])
-        try:
-            cls.exit = json.loads(wait_for(pathlib.Path(cls.tmp.name) / "exit.json", 20))
-            cls.elapsed = time.monotonic() - started
-            cls.report = (pathlib.Path(cls.tmp.name) / "watch0.out").read_text()
-        finally:
-            cls.end(agent, cls.pids)
-
-    @classmethod
-    def tearDownClass(cls):
-        cls.tmp.cleanup()
-
-    def reported(self):
-        return {int(m) for m in re.findall(r"^pid (\d+) silent", self.report, re.M)}
-
-    def test_a_silent_sleep_job_is_reported_and_the_watchdog_exits_zero(self):
-        self.assertEqual(self.exit, 0, self.report)
-        self.assertIn(self.pids["silent"], self.reported(), self.report)
-        self.assertRegex(self.report, rf"(?m)^pid {self.pids['silent']} silent \d\.\ds \(asks after 1\.5s; no progress since the watchdog "
-                                      rf"started\): sleep 30; last output: \(none\) \[.*silent\.out\]$")
-        self.assertIn(f"acknowledge one meant to idle with `python3 {GUARD} watch --ack <pid> --session {self.SESSION}`", self.report)
-        self.assertLess(self.elapsed, 15)
-
-    def test_a_job_that_prints_steadily_is_not_reported(self):
-        self.assertNotIn(self.pids["printer"], self.reported(), self.report)
-
-    def test_a_silent_job_that_keeps_the_cpu_busy_is_not_reported(self):
-        self.assertNotIn(self.pids["busy"], self.reported(), self.report)
-
-    def test_a_job_whose_children_change_is_not_reported(self):
-        self.assertNotIn(self.pids["children"], self.reported(), self.report)
-
-    def test_an_acknowledged_process_is_not_reported(self):
-        self.assertNotIn(self.pids["idle"], self.reported(), self.report)
-        self.assertEqual(self.reported(), {self.pids["silent"]}, self.report)
-
-    def test_a_second_watchdog_of_the_session_refuses_to_start(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            first = f"{shlex.quote(sys.executable)} {shlex.quote(str(GUARD))} watch --session {self.SESSION} --interval 0.2 --initial 60"
-            agent, pids, _ = self.scenario(tmp, {"silent": "sleep 30"}, watch=[first, first])
-            try:
-                self.assertEqual(json.loads(wait_for(pathlib.Path(tmp) / "exit.json", 20)), 3)
-                self.assertRegex((pathlib.Path(tmp) / "watch1.out").read_text(),
-                                 r"^guard watch: a watchdog already watches this session \(pid \d+\); nothing to start\.\n$")
-                first_dog = json.loads((pathlib.Path(tmp) / "guard" / "sessions" / "claude-w1.watch.pid").read_text())["pid"]
-                self.assertTrue(proc_alive(first_dog))
-            finally:
-                self.end(agent, pids)
-
-    def test_the_watchdog_exits_when_its_agent_process_exits(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            agent, pids, _ = self.scenario(tmp, {"printer": "while :; do echo tick; sleep 0.2; done"}, initial=60)
-            record = pathlib.Path(tmp) / "guard" / "sessions" / "claude-w1.watch.pid"
-            try:
-                dog = json.loads(wait_for(record))["pid"]
-                self.assertTrue(proc_alive(dog))
-                os.kill(agent.pid, signal.SIGKILL)
-                agent.wait()
-                deadline = time.monotonic() + 10
-                while proc_alive(dog) and time.monotonic() < deadline:
-                    time.sleep(0.05)
-                self.assertFalse(proc_alive(dog))
-                self.assertFalse(record.exists())
-            finally:
-                self.end(agent, pids)
-
-    def test_the_threshold_grows_for_a_job_with_long_natural_gaps_and_never_drops_below_the_initial_value(self):
-        sys.path.insert(0, str(GUARD.parent))
-        self.addCleanup(sys.path.remove, str(GUARD.parent))
-        from guard_lib import procs, watch
-        root = procs.Process(10, 1, 0.0, 0.0, "sh -c job")
-
-        def job_with(beats):
-            job, cpu = watch.Job(root, 0.0), 0.0
-            for t in range(0, 200, 5):
-                cpu += 1.0 if t in beats else 0.001
-                job.observe({10: root._replace(cpu=cpu)}, [10], {}, float(t), watch.CPU_FLOOR)
-            return job
-        steady, slow = job_with(set(range(0, 200, 10))), job_with({0, 40, 80, 120})
-        self.assertEqual((steady.events, steady.longest), (19, 10.0))
-        self.assertEqual(steady.threshold(30, 3, 3), 30)
-        self.assertEqual((slow.events, slow.longest), (3, 40.0))
-        self.assertEqual(slow.threshold(30, 3, 3), 120)
-        self.assertEqual(slow.threshold(30, 3, 4), 30, "too few events yet: the initial value")
-        self.assertEqual(job_with(set()).events, 0, "CPU under the floor is no progress")
-
-    def test_with_no_agent_process_above_it_the_watchdog_says_so_and_watches_nothing(self):
-        sys.path.insert(0, str(GUARD.parent))
-        self.addCleanup(sys.path.remove, str(GUARD.parent))
-        from guard_lib import procs, state, watch
-        rows = {pid: procs.Process(pid, parent, 0.0, 0.0, command) for pid, parent, command in
-                ((1, 0, "/sbin/launchd"), (5, 1, "-zsh"), (6, 5, "bash -c x"), (7, 6, "python3 guard.py watch"))}
-        self.assertEqual(watch.find_agent(rows, me=7), (None, None))
-        rows[5] = rows[5]._replace(command="node agent.js")
-        self.assertEqual(watch.find_agent(rows, me=7), (rows[5], 6))
-        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(state, "SESSIONS", pathlib.Path(tmp)), \
-                mock.patch.object(procs, "table", return_value={**rows, 5: rows[5]._replace(command="-zsh")}), \
-                mock.patch.object(os, "getpid", return_value=7), contextlib.redirect_stdout(io.StringIO()) as out:
-            self.assertEqual(watch.run("claude", "w2", "t-me"), watch.NO_AGENT)
-            self.assertIn("found no agent process above this one", out.getvalue())
-            self.assertIn("no agent process", state.load("claude", "w2")["watch_unavailable"]["why"])
-
-
-class WatchIdentity(unittest.TestCase):
-    """The watchdog with a faked process table: what it does when ps fails, and whom its pid file names."""
-
-    def setUp(self):
-        sys.path.insert(0, str(GUARD.parent))
-        self.addCleanup(sys.path.remove, str(GUARD.parent))
-        from guard_lib import procs, state, watch
-        self.procs, self.state, self.watch = procs, state, watch
-        tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(tmp.cleanup)
-        self.enterContext(mock.patch.object(state, "SESSIONS", pathlib.Path(tmp.name)))
-        self.record = state.watch_path("claude", "w3")
-
-    def ps(self, *rows):
-        """A ps run that lists rows of (pid, ppid, seconds since start, command), this process included."""
-        out = "".join(f"{pid} {ppid} {age // 60:02d}:{age % 60:02d} 0:00.01 {command}\n" for pid, ppid, age, command in rows)
-        return subprocess.CompletedProcess(["ps"], 0, out, "")
-
-    def tree(self, other):
-        """An agent (100) with a shell (200) running this process as the watchdog, beside other."""
-        return self.ps((100, 1, 600, "/usr/local/bin/agent"), (200, 100, 300, "-zsh"),
-                       (os.getpid(), 200, 1, "python3 guard.py watch --session claude:w3"), other)
-
-    def write(self, **fields):
-        self.record.parent.mkdir(parents=True, exist_ok=True)
-        self.record.write_text(json.dumps({"pid": 300, "session": "claude:w3", "agent": 100, "since": 0, **fields}))
-
-    def test_a_failed_ps_is_unknown_never_no_processes(self):
-        for failure in (FileNotFoundError("ps"), subprocess.CompletedProcess(["ps"], 1, "", "ps: sysctl failed")):
-            with mock.patch.object(self.procs.subprocess, "run", side_effect=[failure]), self.assertRaises(self.procs.Unseen):
-                self.procs.table()
-
-    def test_a_ps_failure_during_the_claim_never_takes_over_a_live_watchdogs_pid_file(self):
-        self.write(token="t-other")
-        before = self.record.read_text()
-        other = (300, 200, 50, "python3 guard.py watch --session claude:w3 --token t-other")
-        with mock.patch.object(self.procs.subprocess, "run", side_effect=[self.tree(other), FileNotFoundError("ps")]), \
-                contextlib.redirect_stdout(io.StringIO()) as out:
-            self.assertEqual(self.watch.run("claude", "w3", "t-me", interval=0), self.watch.UNSEEN)
-        self.assertIn("cannot tell whether another watchdog of this session runs; nothing started", out.getvalue())
-        self.assertEqual(self.record.read_text(), before)
-
-    def test_a_watchdog_that_cannot_see_processes_exits_with_an_error_instead_of_staying_forever(self):
-        other = (400, 1, 5, "sleep 5")
-        failures = [FileNotFoundError("ps")] * self.watch.UNSEEN_SAMPLES
-        with mock.patch.object(self.procs.subprocess, "run", side_effect=[self.tree(other), self.tree(other), *failures]), \
-                mock.patch.object(self.watch.time, "sleep"), contextlib.redirect_stdout(io.StringIO()) as out:
-            self.assertEqual(self.watch.run("claude", "w3", "t-me", interval=0), self.watch.UNSEEN)
-        self.assertIn(f"cannot list processes: {self.watch.UNSEEN_SAMPLES} samples in a row failed", out.getvalue())
-        self.assertIn("cannot list processes", self.state.load("claude", "w3")["watch_unavailable"]["why"])
-        self.assertFalse(self.record.exists())
-
-    def test_the_pid_file_is_trusted_and_signaled_only_for_the_watchdog_whose_command_line_carries_its_token(self):
-        now, mine = time.time(), "python3 guard.py watch --session claude:w3 --token t-mine"
-
-        def table(command):
-            return mock.patch.object(self.procs, "table", return_value={300: self.procs.Process(300, 200, now - 50, 0.0, command)})
-
-        def ps(command):
-            listed = subprocess.CompletedProcess(["ps"], 0, f"{command}\n", "") if command else subprocess.CompletedProcess(["ps"], 1, "", "")
-            return mock.patch.object(self.procs.subprocess, "run", return_value=listed)
-
-        def no_pidfd():
-            return mock.patch.object(self.procs.os, "pidfd_open", side_effect=OSError(38, "Function not implemented"), create=True)
-        cases = {"a pid reused within seconds by another session's watchdog":
-                 (dict(started=now - 50, token="t-mine"), "python3 guard.py watch --session claude:other --token t-other"),
-                 "the same pid and start with another token": (dict(started=now - 50, token="t-mine"), mine.replace("t-mine", "t-old")),
-                 "a token that is only a prefix of the live one": (dict(started=now - 50, token="t-mi"), mine),
-                 "a record of another session": (dict(started=now - 50, token="t-mine", session="claude:other"), mine),
-                 "a record that names no token": (dict(started=now - 50), mine)}
-        for case, (fields, command) in cases.items():
-            self.write(**fields)
-            with table(command), ps(command), no_pidfd(), mock.patch.object(self.watch.os, "kill") as kill:
-                self.assertIsNone(self.watch.alive("claude", "w3"), case)
-                self.assertIsNone(self.watch.stop("claude", "w3"), case)
-                kill.assert_not_called()
-        self.write(started=now - 50, token="t-mine")
-        for case, then in {"the pid changed hands between the check and the signal": "sleep 60",
-                           "the watchdog ended between the check and the signal": None}.items():
-            with table(mine), ps(then), no_pidfd(), mock.patch.object(self.watch.os, "kill") as kill:
-                self.assertIsNone(self.watch.stop("claude", "w3"), case)
-                kill.assert_not_called()
-        with table(mine), ps(mine), no_pidfd(), mock.patch.object(self.watch.os, "kill") as kill:
-            self.assertEqual(self.watch.alive("claude", "w3")["pid"], 300)
-            self.assertEqual(self.watch.stop("claude", "w3"), 300)
-            kill.assert_called_once_with(300, signal.SIGTERM)
-        for failing in (mock.patch.object(self.procs, "table", side_effect=self.procs.Unseen("ps failed")),
-                        mock.patch.object(self.procs.subprocess, "run", side_effect=FileNotFoundError("ps"))):
-            with table(mine), failing, no_pidfd(), mock.patch.object(self.watch.os, "kill") as kill, self.assertRaises(self.procs.Unseen):
-                self.watch.stop("claude", "w3")
-            kill.assert_not_called()
-
-    def test_where_pidfds_exist_the_signal_goes_through_one_opened_before_the_command_line_is_read(self):
-        calls = mock.Mock()
-        calls.pidfd_open.side_effect = lambda _: os.open(os.devnull, os.O_RDONLY)
-        calls.command.return_value = "python3 guard.py watch --token t-mine"
-        with mock.patch.object(self.procs.os, "pidfd_open", calls.pidfd_open, create=True), \
-                mock.patch.object(self.procs.signal, "pidfd_send_signal", calls.send, create=True), \
-                mock.patch.object(self.procs, "command", calls.command), mock.patch.object(self.procs.os, "kill", calls.kill):
-            self.assertTrue(self.procs.signal_if(4242, lambda command: command.endswith("--token t-mine"), signal.SIGTERM))
-            self.assertFalse(self.procs.signal_if(4242, lambda command: command.endswith("--token t-other"), signal.SIGTERM))
-        self.assertEqual([name for name, *_ in calls.mock_calls], ["pidfd_open", "command", "send", "pidfd_open", "command"])
-        calls.kill.assert_not_called()
-
-
-def wait_for(path, wait=10):
-    deadline = time.monotonic() + wait
-    while time.monotonic() < deadline:
-        with contextlib.suppress(OSError):
-            return path.read_text()
-        time.sleep(0.05)
-    raise AssertionError(f"{path} never appeared")
-
-
-def proc_alive(pid):
-    try:
-        os.kill(pid, 0)
-    except ProcessLookupError:
-        return False
-    return not subprocess.run(["ps", "-o", "stat=", "-p", str(pid)], capture_output=True, text=True).stdout.strip().startswith("Z")
 
 
 if __name__ == "__main__":

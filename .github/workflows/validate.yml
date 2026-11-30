@@ -10,4 +10,20 @@ jobs:
     steps:
       - uses: actions/checkout@v5
       - run: python3 scripts/validate.py
-      - run: python3 -m unittest discover -s tests
+      - run: python3 scripts/test.py
+
+  gateway:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: gateway
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: gateway/package-lock.json
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm test

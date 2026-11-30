@@ -1,7 +1,7 @@
 """Per-agent hook I/O: native event names and payloads in, native decision JSON out."""
 import json
 
-from .hooks import Event
+from .event import Event
 
 EVENTS = {
     "claude": {"UserPromptSubmit": "prompt", "PreToolUse": "pre_tool", "PostToolUse": "post_tool", "PostToolUseFailure": "post_tool_failure",

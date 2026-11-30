@@ -48,8 +48,8 @@ Last known monthly prices, for turning an unlisted plan's price into a multiple.
 
 1. Look up the provider's pricing page for the plan's price and stated usage limits.
 2. Divide the plan's monthly price by the 1x price. Use that multiple in the Levels table.
-3. When the page cannot be reached, ask the user for the monthly price and do the same division.
-4. Enterprise and other negotiated plans have no public price. Ask the user whether the agent has a spending cap, and treat a cap as medium and no cap as unlimited.
+3. When the page cannot be reached, ask the user for the monthly price and do the same division. An autonomous run never gets here, since it never starts setup (`SKILL.md`).
+4. Enterprise and other negotiated plans have no public price. Ask the user whether the agent has a spending cap, and treat a cap as medium and no cap as unlimited. An autonomous run never gets here, since it never starts setup (`SKILL.md`).
 
 ## Metered API keys
 

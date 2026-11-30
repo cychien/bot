@@ -2,14 +2,15 @@
 """Run one task on several agent:model[:effort] specs in parallel, each in its own workspace.
 
 usage:
-  salvo.py run --out <dir> [--clean-room] [--hide-skill <name> ...] [--wait-for-reset] agent:model[:effort] ... < task.md
+  salvo.py run --out <dir> [--clean-room] [--hide-skill <name> ...] [--wait-for-reset] [--json] agent:model[:effort] ... < task.md
   salvo.py clean <dir>
 
 Inside a git repo, every run gets a detached worktree (a standalone clone with
 --clean-room) of a snapshot of the current working tree, uncommitted and untracked
 files included. Outside one, every run gets
-its own empty directory. Blocks until all runs finish, then prints a JSON summary.
-salvo.json in --out says "status": "running" until every run has finished, then "done".
+its own empty directory. Blocks until all runs finish, then prints one line per run and the path of salvo.json, the
+manifest in --out that holds every run's details; --json prints the whole manifest instead.
+salvo.json says "status": "running" until every run has finished, then "done".
 
 Each runner starts in its own session, so a timeout, or the runner finishing, takes down every process it started
 in that session. `clean` stops any process still running from a workspace, the shadow home, or the run directory
@@ -147,16 +148,29 @@ def build_shadow_home(root, hidden):
     return home
 
 
+# A clean-room run must not join the caller's autonomous run, nor reach the owner's skills gateway: an experiment never
+# spends money, and never pushes an approval request to the owner's phone.
+CALLER_ONLY = {"AUTORUN_RUN", "SKILLS_GATEWAY_URL", "SKILLS_GATEWAY_TOKEN", "SKILLS_RUN_TOKEN"}
+DEFAULT_MODEL = "default"
+SESSION_ENV = {"claude": "CLAUDE_CODE_SESSION_ID", "codex": "CODEX_THREAD_ID", "gemini": "GEMINI_SESSION_ID"}
+
+
+def owner_session():
+    """AGENT:ID of the session that launched these runs, so another session's leftover sweep leaves them alone."""
+    return next((f"{agent}:{os.environ[var]}" for agent, var in SESSION_ENV.items() if os.environ.get(var)), None)  # a spec's model that leaves the choice to the agent CLI, for machines with no orchestrator config
+
+
 def command(agent, model, effort, work, result_path, hidden, session=None):
+    chosen = model != DEFAULT_MODEL
     if agent == "claude":
-        cmd = ["claude", "-p", "--model", model, "--permission-mode", "bypassPermissions",
+        cmd = ["claude", "-p", *(["--model", model] if chosen else []), "--permission-mode", "bypassPermissions",
                "--output-format", "stream-json", "--verbose"]
         cmd += ["--effort", effort] if effort else []
         return cmd + (["--resume", session] if session else [])
     # codex exec resume takes neither -C nor -s; it runs in the subprocess cwd.
     head = ["codex", "exec", "resume"] if session else ["codex", "exec"]
     sandbox = ["-c", 'sandbox_mode="workspace-write"'] if session else ["-C", work, "-s", "workspace-write"]
-    cmd = head + ["--skip-git-repo-check", *sandbox, "-m", model, "-c", "sandbox_workspace_write.network_access=true",
+    cmd = head + ["--skip-git-repo-check", *sandbox, *(["-m", model] if chosen else []), "-c", "sandbox_workspace_write.network_access=true",
                   "--json", "-o", result_path]
     cmd += codex_skill_overrides(hidden) if hidden else []
     cmd += ["-c", f"model_reasoning_effort={effort}"] if effort else []
@@ -380,8 +394,9 @@ def execute(run, prompt, manifest, timeout, hidden, wait_for_reset=False):
     run.update(result=result_path, transcript=log_path, stderr=err_path)
     env = {**os.environ, "HOME": manifest["shadow_home"]} if agent == "claude" and manifest.get("shadow_home") else None
     if manifest.get("clean_room"):
-        env = {k: v for k, v in (env or os.environ).items() if k != "AUTORUN_RUN"}
+        env = {k: v for k, v in (env or os.environ).items() if k not in CALLER_ONLY}
         env["AUTORUN_BOUNDARY_PID"] = str(os.getpid())
+        env["GATEWAY_HOME"] = os.path.join(run["dir"], "gateway")
     print(f"started  {run['label']}", flush=True)
     start = time.time()
     session, waits = None, []
@@ -436,6 +451,20 @@ def execute(run, prompt, manifest, timeout, hidden, wait_for_reset=False):
     return run
 
 
+def summary(manifest, manifest_path):
+    lines = []
+    for run in manifest["runs"]:
+        line = (f"{run['label']} {run['spec']} {'ok' if run.get('ok') else 'FAILED'} {run.get('duration_s', '-')}s "
+                f"files={len(run.get('changed_files') or [])} result={run.get('result', '-')}")
+        if run.get("limited_until"):
+            line += f" limited_until={run['limited_until']}"
+        lines.append(line)
+        error = next((text for text in (run.get("error") or "").splitlines() if text.strip()), None)
+        if error:
+            lines.append(f"  error: {error.strip()[:200]}")
+    return "\n".join([*lines, f"manifest: {manifest_path}"])
+
+
 def run_salvo(args):
     prompt_task = sys.stdin.read().strip()
     if not prompt_task:
@@ -452,7 +481,7 @@ def run_salvo(args):
         f.write(prompt_task + "\n")
 
     manifest = {"status": "running", "source": source, "repo": None, "base_tree": None, "shadow_home": None,
-                "clean_room": args.clean_room, "runs": []}
+                "clean_room": args.clean_room, "owner": owner_session(), "runs": []}
     if args.hide_skill and any(spec.startswith("claude:") for spec in args.specs):
         manifest["shadow_root"] = os.path.join("/tmp", secrets.token_hex(4))
         manifest["shadow_home"] = build_shadow_home(manifest["shadow_root"], set(args.hide_skill))
@@ -518,7 +547,7 @@ def run_salvo(args):
         list(pool.map(one, manifest["runs"]))
     manifest["status"] = "done"
     save()
-    print(json.dumps(manifest, indent=2))
+    print(json.dumps(manifest, indent=2) if args.json else summary(manifest, manifest_path))
     sys.exit(0 if all(r.get("ok") for r in manifest["runs"]) else 1)
 
 
@@ -555,6 +584,7 @@ def main():
     p_run.add_argument("--clean-room", action="store_true", help="hide the orchestration from the runs")
     p_run.add_argument("--hide-skill", action="append", default=[], metavar="NAME", help="hide the user-level installs of this skill")
     p_run.add_argument("--wait-for-reset", action="store_true", help="wait for a usage limit to reset and resume, instead of failing")
+    p_run.add_argument("--json", action="store_true", help="print the whole manifest instead of one line per run")
     p_run.add_argument("specs", nargs="+")
     p_clean = sub.add_parser("clean")
     p_clean.add_argument("dir")

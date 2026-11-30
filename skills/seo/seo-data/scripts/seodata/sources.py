@@ -6,7 +6,7 @@ import os
 import time
 import urllib.parse
 
-from . import http
+from . import gateway, http
 from .http import ApiError
 
 DATAFORSEO_BASE = "https://api.dataforseo.com/v3"
@@ -50,6 +50,68 @@ class DataForSEO:
         for task in resp.get("tasks") or []:
             if task.get("status_code") != DATAFORSEO_OK:
                 raise ApiError(f"DataForSEO {path}: task {task.get('status_code')} {task.get('status_message')}")
+
+
+GATEWAY_OPERATIONS = {
+    "dataforseo_labs/google/keyword_ideas/live": "keyword-ideas",
+    "dataforseo_labs/google/keyword_suggestions/live": "keyword-suggestions",
+    "dataforseo_labs/google/related_keywords/live": "related-keywords",
+    "dataforseo_labs/google/ranked_keywords/live": "ranked-keywords",
+    "dataforseo_labs/google/serp_competitors/live": "serp-competitors",
+    "keywords_data/google_ads/search_volume/live": "search-volume",
+    "dataforseo_labs/google/bulk_keyword_difficulty/live": "keyword-difficulty",
+    "dataforseo_labs/google/search_intent/live": "search-intent",
+    "serp/google/organic/live/advanced": "serp",
+}
+
+
+def _how_to_wait(error):
+    """How the agent waits for the user's answer to a held call, so the user never has to tell it they answered."""
+    if error.status != 402 or not error.body.get("ticket"):
+        return ""
+    grant = error.body.get("grant") or {}
+    if grant.get("status") == "pending":
+        return (f" This run's spending grant is waiting for the user: run the sentinel skill's `sentinel.py "
+                f"{gateway.wait_command(grant['id'])}` in the background and rerun once it wakes you with exit 0.")
+    return (f" Outside an autonomous run, run the sentinel skill's `sentinel.py {gateway.wait_command(error.body['ticket'])}` "
+            "in the background, end your turn, and rerun once it wakes you with exit 0. Inside one, follow autorun's spending rule.")
+
+
+class DataForSEOGateway:
+    """DataForSEO through the skills gateway, which holds the credentials, prices each call, and runs it when the user
+    approved it or the run's grant covers it. Same interface as DataForSEO."""
+
+    def __init__(self, url):
+        self.url = url
+
+    def _call(self, method, path, body=None):
+        try:
+            return gateway.call(method, path, body)
+        except gateway.GatewayError as e:
+            raise ApiError(f"gateway: {e}{_how_to_wait(e)}") from None
+
+    def post(self, path, task, attempts=3):
+        operation = GATEWAY_OPERATIONS.get(path)
+        if not operation:
+            raise ApiError(f"the gateway offers no operation for DataForSEO {path}")
+        for attempt in range(attempts):
+            resp = self._call("POST", f"/v1/dataforseo/{operation}", task)
+            DataForSEO._raise_on_error(path, resp)
+            if resp.get("tasks"):
+                return resp
+            time.sleep(2 ** attempt)
+        raise ApiError(f"DataForSEO {path}: answered Ok with no task {attempts} times; retry later")
+
+    def balance(self):
+        resp = self._call("GET", "/v1/dataforseo/user-data")
+        DataForSEO._raise_on_error("appendix/user_data", resp)
+        return resp["tasks"][0]["result"][0].get("money", {}).get("balance")
+
+    def check_access(self):
+        DataForSEO._raise_on_error("keywords_data/google_ads/languages", self._call("GET", "/v1/dataforseo/google-ads-languages"))
+
+    def status(self):
+        return self._call("GET", "/v1/status")
 
 
 class GoogleAds:

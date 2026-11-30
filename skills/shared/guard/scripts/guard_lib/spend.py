@@ -3,7 +3,8 @@
 A script that spends carries the marker line `# guard: spend-gate` near its top and calls require() before each paid call.
 Guard's hook runs the script with GUARD_SPEND_ESTIMATE=1 to price the call and opens a ticket; the user approves it in
 their own message or terminal, or, in an autonomous run, the hook approves it while today's spend stays within the daily
-budget the user set. Every spend is charged to a daily ledger, and the script consumes the ticket. Copy this file unchanged into a skill that spends; guard's tests keep the copies identical. Stdlib only.
+budget the user set, and sets GUARD_SPEND_AUTONOMOUS=1 while it prices, so the script can word a refusal for a run nobody
+watches. Every spend is charged to a daily ledger, and the script consumes the ticket. Copy this file unchanged into a skill that spends; guard's tests keep the copies identical. Stdlib only.
 """
 import contextlib
 import hashlib
@@ -15,6 +16,7 @@ import time
 
 MARKER = "# guard: spend-gate"
 ESTIMATE_ENV = "GUARD_SPEND_ESTIMATE"
+AUTONOMOUS_ENV = "GUARD_SPEND_AUTONOMOUS"
 TICKET_TTL_SECONDS = 24 * 3600
 CENT = 1e-9
 
@@ -56,6 +58,11 @@ def _write(path, data):
 
 def estimating():
     return os.environ.get(ESTIMATE_ENV) == "1"
+
+
+def autonomous():
+    """True while guard prices this call for an autonomous run, where no user is there to answer."""
+    return estimating() and os.environ.get(AUTONOMOUS_ENV) == "1"
 
 
 def ticket(ticket_id):

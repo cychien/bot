@@ -6,7 +6,8 @@ usage: verify.py <command> [--dir DIR]
        verify.py adopt <phase folder> [--base <branch>]
        verify.py base [<branch>]
        verify.py premises [--resolved]
-       verify.py freeze [--revision "<what changed and why>" [--gate <autorun gate id>]]
+       verify.py freeze [--revision "<what changed and why>"]
+       verify.py oracles [--from <the oracle's salvo run directory or workspace>]
        verify.py units [<base>..<head>] [--test-cmd 'CMD {files}'] [--spec PATH ...] [--timeout SECONDS]
        verify.py dryrun --base <worktree at the base> [--only ID ...] [--jobs N] [-- ARGS ...]
        verify.py rerun [--only ID ...] [--jobs N] [--force] [--full-reason "<why; agreed by whom>"] [-- ARGS ...]
@@ -61,13 +62,15 @@ directory.
               change that only adds checks, Drive contract lines, or Sensitive paths records itself as an automatic
               revision. Any other change (any field, the title, or the text of an existing check; a removed check or line;
               any other added or changed line, the perf decision and its n/a reason included) needs --revision "<what
-              changed and why>", and in an autonomous run also --gate <id> of an autorun gate the user answered, each gate
-              backing one revision.
+              changed and why>", which an autonomous run cannot give: only the user may agree a check was wrong.
   lock        freeze the plan before any code exists: refuses while the working tree changes product files since the
               base (the commit `adopt` recorded, else the merge-base with main), leaving the project's verification
               skill and the adopted plan folder aside. Once locked, passes while the plan is unchanged or every change
               is a recorded revision, and fails for a plan first frozen after code existed.
-  oracles     every oracle check has its expected value, computed from the spec after the freeze
+  oracles     every oracle check has its expected value, computed from the spec after the freeze. --from first copies
+              each <id>.expected.json the plan's oracle checks name, mtime kept, from the oracle's workspace: the folder
+              given, its work/ folder, or the one run of a salvo run directory that holds expected values. It copies
+              nothing when the workspace has an expected value the plan does not name or lacks one it does.
   compare     every oracle check's observed value matches its expected value
   review      review.md, written after the freeze when there is a plan, names its 'Reviewer:' (agent:model) under the
               title and holds a '## Review' section and a '## Fix review' section, each with its own 'Head:' line, the
@@ -207,7 +210,8 @@ directory.
               later; without one it checks the folder `adopt` recorded.
   leftovers   list processes still running from this run's places: the verification directory,
               ~/.cache/parlor-verify-hello, $PARLOR_VERIFY_HOME, $VERIFY_SCRATCHPAD (the agent scratchpad),
-              /tmp/salvo-*, each --root, and, when their parent is init, anything under a worktree of this repo
+              /tmp/salvo-* (only this session's, or ones that record no session), each --root, and, when their
+              parent is init, anything under a worktree of this repo
               (the user's own shells and editors live there). A process counts when its working directory
               (deleted ones included) or its command line is under one of them. The caller and its ancestors never
               count. --running-since EPOCH says a delegate that is still running began then (guard passes it before a
@@ -866,7 +870,7 @@ def autorun_store():
     """The autorun skill's run store module, when the skill is installed beside this one, else None."""
     here = pathlib.Path(__file__).resolve()
     home = pathlib.Path.home()
-    candidates = [here.parents[3] / "utils" / "autorun", here.parents[2] / "autorun"] if len(here.parents) > 3 else []
+    candidates = [here.parents[3] / "shared" / "autorun", here.parents[2] / "autorun"] if len(here.parents) > 3 else []
     candidates += [home / root / "autorun" for root in (".claude/skills", ".agents/skills", ".codex/skills")]
     for skill in candidates:
         path = skill / "scripts" / "autorun_lib" / "store.py"
@@ -886,22 +890,6 @@ def autonomous_run():
         return run if run and run.active else None
     except Exception:
         return None
-
-
-def revision_gate(run, gate_id, lock):
-    """The id of an answered gate of this autonomous run that backs a plan revision, or Failed."""
-    revise = "--revision \"<what changed and why>\" --gate <id>"
-    if not gate_id:
-        raise Failed(f"this is autonomous run {run.id}, so a change to a check needs the user's answer: ask it as an autorun "
-                     f"gate (the autorun skill's ask command), and once the user answered, record it with {revise}")
-    gate = next((g for g in run.gates() if g.get("id") == gate_id), None)
-    if not gate:
-        raise Failed(f"--gate {gate_id}: no gate with that id in autonomous run {run.id}")
-    if gate.get("status") != "answered":
-        raise Failed(f"gate {gate_id} is not answered yet ({gate.get('status')}); wait for the user's answer, then record the revision")
-    if used := next((r for r in lock["revisions"] if r.get("gate") == gate_id), None):
-        raise Failed(f"gate {gate_id} already backs the revision of {used['at']}; ask the user again for this change")
-    return gate_id
 
 
 def cmd_freeze(directory, args):
@@ -924,19 +912,19 @@ def cmd_freeze(directory, args):
             raise Failed("the plan changed after it was frozen" + (f", beyond adding checks, Drive contract lines, or Sensitive paths: "
                                                                     f"{listed(needs)}" if needs else "")
                          + ". A check changes only when the user agrees it was wrong (a looser perf budget also "
-                         "needs vetted evidence and a countersign). Record it with --revision \"<what changed and why>\", plus "
-                         "--gate <id> of the autorun gate the user answered in an autonomous run, and the report lists it.")
-        revision["why"] = args.revision.strip()
+                         "needs vetted evidence and a countersign). Record it with --revision \"<what changed and why>\", and the "
+                         "report lists it.")
         if run := autonomous_run():
-            revision["gate"] = revision_gate(run, args.gate, lock)
-        elif args.gate:
-            revision["gate"] = args.gate
+            raise Failed(f"this is autonomous run {run.id}, where nothing waits for the user, and only the user may agree a check was "
+                         "wrong. Restore the plan as it was frozen, leave the check FAIL or INCONCLUSIVE with what you found, keep "
+                         "working on the rest, and list it in the report for the user.")
+        revision["why"] = args.revision.strip()
     lock["revisions"].append(revision)
     lock.update(sha=sha(text), text=text)
     lock_path.write_text(json.dumps(lock, indent=2) + "\n")
     if revision.get("auto"):
         return f"revision recorded automatically: {revision['why']}"
-    return f"revision recorded: {revision['why']}" + (f" (gate {revision['gate']})" if revision.get("gate") else "")
+    return f"revision recorded: {revision['why']}"
 
 
 BASE_RECORD = "base.json"
@@ -1118,7 +1106,7 @@ def compare_oracle(directory, check_id, slack, lock):
     expected, observed = directory / f"{check_id}.expected.json", directory / f"{check_id}.observed.json"
     problems = []
     if not expected.is_file():
-        problems.append(f"{check_id}: no {expected.name}; copy it from the oracle's workspace")
+        problems.append(f"{check_id}: no {expected.name}; collect it with `verify.py oracles --from <the oracle's run>`")
     elif expected.stat().st_mtime < lock["frozen_ts"]:
         problems.append(f"{check_id}: {expected.name} predates the frozen plan")
     if not observed.is_file():
@@ -1130,9 +1118,40 @@ def compare_oracle(directory, check_id, slack, lock):
     return [], differences(load_json(expected), load_json(observed), slack)
 
 
+def oracle_workspaces(source):
+    """The folders an oracle may have written its values in: every run of a salvo run directory, else work/, else source."""
+    if (source / "salvo.json").is_file():
+        return [pathlib.Path(run["work"]) for run in load_json(source / "salvo.json").get("runs", []) if run.get("work")]
+    return [source / "work"] if (source / "work").is_dir() else [source]
+
+
+def collect_expected(directory, source, oracles):
+    source = pathlib.Path(source).expanduser().resolve()
+    if not source.is_dir():
+        raise Failed(f"--from {source} is not a directory")
+    found = {place: {path.name.removesuffix(".expected.json"): path for path in sorted(place.glob("*.expected.json"))}
+             for place in oracle_workspaces(source) if place.is_dir()}
+    holders = [place for place, files in found.items() if files]
+    if len(holders) > 1:
+        raise Failed("several runs hold expected values; pass the oracle's own run directory:\n"
+                     + "\n".join(f"  {place}" for place in holders))
+    place, files = (holders[0], found[holders[0]]) if holders else (next(iter(found), source), {})
+    if place.resolve() == directory.resolve():
+        raise Failed("--from names the verification directory; pass the oracle's workspace")
+    extra, missing = sorted(set(files) - set(oracles)), [check_id for check_id in oracles if check_id not in files]
+    problems = [f"{files[check_id].name}: the plan has no oracle check {check_id}" for check_id in extra]
+    problems += [f"{check_id}: no {check_id}.expected.json in {place}" for check_id in missing]
+    if problems:
+        raise Failed("copied nothing\n" + "\n".join(problems))
+    for check_id in oracles:
+        shutil.copy2(files[check_id], directory / f"{check_id}.expected.json")
+    return f"copied {len(oracles)} expected values from {place}"
+
+
 def cmd_oracles(directory, args):
     _, text, _, oracles, _ = load_plan(directory)
     lock = frozen_lock(directory, text)
+    copied = collect_expected(directory, args.oracle_from, oracles) if args.oracle_from else None
     problems = []
     for check_id in oracles:
         expected = directory / f"{check_id}.expected.json"
@@ -1143,8 +1162,8 @@ def cmd_oracles(directory, args):
         else:
             load_json(expected)
     if problems:
-        raise Failed("\n".join(problems))
-    return f"oracles ok: {len(oracles)} expected values computed after the freeze"
+        raise Failed("\n".join(filter(None, [copied, *problems])))
+    return "\n".join(filter(None, [copied, f"oracles ok: {len(oracles)} expected values computed after the freeze"]))
 
 
 def cmd_compare(directory, args):
@@ -1978,7 +1997,7 @@ def supervised_run(path, args, env, run, cwd=None, directory=None, kind=None):
             LINEAGES.untrack(tracked)
             stopped = directory and (finish_running(directory, check_id) or {}).get("stop")
         if stopped:
-            outcome.update(verdict="STALLED", killed=True, reason=f"stopped by `verify.py stop`"
+            outcome.update(verdict="STALLED", killed=True, reason="stopped by `verify.py stop`"
                                                                   + (f"; last line: {progress['last']}" if progress["last"] else ""))
     return {**outcome, "ready": seen.is_set(), "ready_step": at_ready.get("step"), "step": progress["step"], "last": progress["last"],
             "overruns": progress["overruns"]}
@@ -2905,6 +2924,12 @@ def run_in_group(command, timeout, on_start=None, on_ready=None, progress=None, 
         changed = on_progress or (lambda state: None)
         streams = {proc.stdout.fileno(): OutputStream(True), proc.stderr.fileno(): OutputStream(False)}
 
+        def open_overrun_if_due(now):
+            if progress is not None and not progress["overrun"] and now >= progress["until"]:
+                progress["overrun"] = {"step": progress["step"], "window": progress["window"], "last": progress["last"],
+                                       "until": progress["until"]}
+                changed(progress)
+
         def close_overrun():
             if progress is not None and progress["overrun"]:
                 overrun = progress["overrun"]
@@ -2950,10 +2975,7 @@ def run_in_group(command, timeout, on_start=None, on_ready=None, progress=None, 
                     now = time.monotonic()
                     if deadline is not None and now >= deadline:
                         raise subprocess.TimeoutExpired(command, timeout)
-                    if progress is not None and not progress["overrun"] and now >= progress["until"]:
-                        progress["overrun"] = {"step": progress["step"], "window": progress["window"], "last": progress["last"],
-                                               "until": progress["until"]}
-                        changed(progress)
+                    open_overrun_if_due(now)
                     bounds = [deadline - now] if deadline is not None else [PROGRESS_POLL_S]
                     if progress is not None:
                         bounds += [PROGRESS_POLL_S] + ([] if progress["overrun"] else [progress["until"] - now])
@@ -2970,6 +2992,8 @@ def run_in_group(command, timeout, on_start=None, on_ready=None, progress=None, 
                 held = finish(time.monotonic() + HELD_OUTPUT_S)
                 e.output, e.stderr = streams[proc.stdout.fileno()].text(), streams[proc.stderr.fileno()].text(held)
                 raise
+            # A step can pass its deadline between the last poll and the exit; the poll loop never sees that one.
+            open_overrun_if_due(time.monotonic())
             close_overrun()
             held = finish(time.monotonic() + HELD_OUTPUT_S)
             out, err = streams[proc.stdout.fileno()].text(), streams[proc.stderr.fileno()].text(held)
@@ -3096,8 +3120,32 @@ def worktree_paths():
     return [line.removeprefix("worktree ") for line in out.splitlines() if line.startswith("worktree ")]
 
 
-def default_roots(directory):
-    named = [directory, "~/.cache/parlor-verify-hello", os.environ.get("PARLOR_VERIFY_HOME"), os.environ.get("VERIFY_SCRATCHPAD"), *SALVO_GLOBS]
+SESSION_ENV = {"claude": "CLAUDE_CODE_SESSION_ID", "codex": "CODEX_THREAD_ID", "gemini": "GEMINI_SESSION_ID"}
+
+
+def this_session(given):
+    """AGENT:ID of the session asking, from --session, else from the agent's environment, else None."""
+    return given or next((f"{agent}:{os.environ[var]}" for agent, var in SESSION_ENV.items() if os.environ.get(var)), None)
+
+
+def salvo_dirs(session):
+    """The salvo output folders this session owns, plus any that record no owner. Another session's salvo runs are its
+    own work in progress, never this run's leftovers."""
+    found = []
+    for pattern in SALVO_GLOBS:
+        for folder in sorted(glob.glob(pattern)):
+            try:
+                owner = json.loads((pathlib.Path(folder) / "salvo.json").read_text()).get("owner")
+            except (OSError, ValueError):
+                owner = None
+            if not session or not owner or owner == session:
+                found.append(folder)
+    return found
+
+
+def default_roots(directory, session=None):
+    named = [directory, "~/.cache/parlor-verify-hello", os.environ.get("PARLOR_VERIFY_HOME"), os.environ.get("VERIFY_SCRATCHPAD"),
+             *salvo_dirs(this_session(session))]
     return [str(pathlib.Path(r).expanduser()) for r in named if r]
 
 
@@ -3201,7 +3249,7 @@ def scan_leftovers(roots, orphan_roots, running_since):
 
 
 def cmd_leftovers(directory, args):
-    roots, orphan_roots = [*default_roots(directory), *(args.root or [])], worktree_paths()
+    roots, orphan_roots = [*default_roots(directory, args.session), *(args.root or [])], worktree_paths()
     found, busy, lead = scan_leftovers(roots, orphan_roots, args.running_since)
     killed = len(found) if args.kill else 0
     if found and args.kill:
@@ -3409,7 +3457,6 @@ def main():
     parser.add_argument("--only", action="extend", nargs="*")
     parser.add_argument("--checks", action="store_true")
     parser.add_argument("--resolved", action="store_true")
-    parser.add_argument("--gate")
     parser.add_argument("--write", action="store_true")
     parser.add_argument("--author")
     parser.add_argument("--verifier")
@@ -3418,7 +3465,9 @@ def main():
     parser.add_argument("--timeout", type=int)
     parser.add_argument("--jobs", type=int)
     parser.add_argument("--running-since", type=float)
+    parser.add_argument("--session", help="AGENT:ID of the session asking; leftovers then skips other sessions' salvo runs")
     parser.add_argument("--run", type=int)
+    parser.add_argument("--from", dest="oracle_from", metavar="DIR")
     parser.add_argument("rest", nargs="*")
     argv = sys.argv[1:]
     passthrough = argv[argv.index("--") + 1:] if "--" in argv else []

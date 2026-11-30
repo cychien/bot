@@ -54,11 +54,12 @@ def _gated_script(tokens, workdir):
     return prefix, full, args
 
 
-def _price(prefix, path, args, workdir):
+def _price(prefix, path, args, workdir, autonomous):
     """The script's own price for this call, or a message saying why it could not be priced."""
     shown = " ".join([os.path.basename(path), *args])
+    env = {**os.environ, spend.ESTIMATE_ENV: "1", spend.AUTONOMOUS_ENV: "1" if autonomous else "0"}
     try:
-        r = subprocess.run([*prefix, path, *args], cwd=workdir, env={**os.environ, spend.ESTIMATE_ENV: "1"}, stdin=subprocess.DEVNULL,
+        r = subprocess.run([*prefix, path, *args], cwd=workdir, env=env, stdin=subprocess.DEVNULL,
                            capture_output=True, text=True, timeout=ESTIMATE_TIMEOUT_SECONDS)
     except (OSError, subprocess.TimeoutExpired) as e:
         return f"Spend gate could not price `{shown}`: {e}"
@@ -144,11 +145,12 @@ def check(event, command, guard_cli):
         return None
     if workdir is None:
         return "deny", UNKNOWN_DIR
+    autonomous = _autonomous(event)
     needs = []
     for prefix, path, args in calls:
         if any(UNRESOLVED.search(a) for a in args):
             return "deny", SPELL_OUT
-        priced = _price(prefix, path, args, workdir)
+        priced = _price(prefix, path, args, workdir, autonomous)
         if isinstance(priced, str):
             return "deny", priced
         if not priced or not spend.needs_approval(priced):
@@ -163,7 +165,7 @@ def check(event, command, guard_cli):
         needs.append((ticket_id, priced))
     if not needs:
         return None
-    if not any(p.get("ask") for _, p in needs) and _autonomous(event):
+    if not any(p.get("ask") for _, p in needs) and autonomous:
         needed = sum(p["usd"] for _, p in needs)
         detail = "; ".join(spend.describe(p) for _, p in needs)
         charged, spent, budget = spend.reserve_within_daily_budget(needed, detail, [ticket_id for ticket_id, _ in needs])

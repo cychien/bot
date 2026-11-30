@@ -6,8 +6,10 @@ usage: validate.py [repo root]
 Skills live at skills/<category>/<name>/. Installers drop the category, so names are
 unique across categories and every installed skill sits beside the others. A skill
 reaches an auto-invocable skill by name, and a manual-only one, which agents cannot
-see, by its sibling path ../<name>/SKILL.md.
+see, by its sibling path ../<name>/SKILL.md. Every skill also runs unattended: each
+hand-off to the user says what an autonomous run does instead (create-skill's unattended.py).
 """
+import importlib.util
 import json
 import pathlib
 import re
@@ -17,6 +19,8 @@ NAME = re.compile(r"^[a-z0-9]+(-[a-z0-9]+)*$")
 NAME_REF = re.compile(r"`([a-z0-9-]+)` skill")
 PATH_REF = re.compile(r"\.\./([a-z0-9-]+)/SKILL\.md")
 GATE_REF = re.compile(r"`\.\./([a-z0-9-]+)/scripts/([A-Za-z0-9_-]+\.py)")
+RESERVED = {"all"}
+ALWAYS = "shared"
 CODEX_MANUAL_ONLY = re.compile(r"^policy:\n\s+allow_implicit_invocation:\s*false\s*$", re.M)
 
 
@@ -87,6 +91,15 @@ def check_skill(skill_dir, fields, body, skills):
     return errors
 
 
+def unattended(root):
+    """create-skill's check that every hand-off to the user has an autonomous branch."""
+    path = root / "skills" / "skill-master" / "create-skill" / "scripts" / "unattended.py"
+    spec = importlib.util.spec_from_file_location("unattended", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
 def main():
     root = pathlib.Path(sys.argv[1] if len(sys.argv) > 1 else ".")
     skill_files = sorted(root.glob("skills/**/SKILL.md"))
@@ -108,8 +121,17 @@ def main():
         except ValueError as e:
             errors.append(f"{d}: {e}")
     skills = {name: fields for name, (_, fields, _) in parsed.items()}
+    bundles = {d.parent.name for d, _, _ in parsed.values()}
+    for name in sorted((bundles | set(skills)) & RESERVED):
+        errors.append(f"{name!r} is reserved: `skit install {name}` installs every skill")
+    for name in sorted(bundles & set(skills)):
+        errors.append(f"skill {name!r} shares its name with the bundle skills/{name}/, so `skit install {name}` is ambiguous")
+    if ALWAYS not in bundles:
+        errors.append(f"no skills/{ALWAYS}/ bundle; skit installs it with every bundle")
+    lint = unattended(root)
     for d, fields, text in parsed.values():
         errors += [f"{d}: {e}" for e in check_skill(d, fields, text, skills)]
+        errors += list(lint.problems(d))
     if errors:
         print("\n".join(errors))
         sys.exit(1)

@@ -16,7 +16,7 @@ A generated image is only as good as its brief and the eye that picks it. Brief 
 
 ## Generate
 
-`GEN --out <path>.png --prompt "<brief>" [--ref <image>]... [--variants 3]` saves each take at the path (`<name>-v1.png` ... with `--variants`) and prints the paths. Each take is a separate image_gen call through the Codex CLI, so it uses the user's Codex plan, not paid API credit, and takes one to two minutes. A landscape brief comes back near 16:9 (1672x941), a square one at 1254x1254. It refuses to overwrite a file without `--force`.
+`GEN --out <path>.png --prompt "<brief>" [--ref <image>]... [--variants 3]` saves each take at the path (`<name>-v1.png` ... with `--variants`) and prints the paths. Each take is a separate image_gen call through the Codex CLI, so it uses the user's Codex plan, not paid API credit, and takes one to two minutes; codex is stopped after 10 minutes per take, or `--timeout <seconds>`. A landscape brief comes back near 16:9 (1672x941), a square one at 1254x1254. It refuses to overwrite a file without `--force`.
 
 ## Brief it like a visual designer
 

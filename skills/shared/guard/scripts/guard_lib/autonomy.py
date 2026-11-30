@@ -29,8 +29,3 @@ def active_run(agent, session):
 
 def ask_command(run):
     return f"python3 {os.path.join(autorun_scripts(), 'autorun.py')} ask --run {run.id}"
-
-
-def waiting_on_user(run):
-    """Whether the run escalated a question to the user that is not answered yet."""
-    return bool(run.gates("open", "asked"))

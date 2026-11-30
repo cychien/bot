@@ -16,7 +16,7 @@ Every SEO skill reads two files this skill keeps: `.seo/site.md`, the facts a pa
 3. Fill `site.md` from evidence, in the user's language, naming each fact's source:
    - Read the project: its README, package manifest, framework config, content folders, and two or three existing pages, to fill "Stack and publishing" exactly, including the model page a writer should copy and what makes a page live.
    - Read the live site's main pages (home, product, pricing, about) for the offer, product facts, prices with today's check date, voice, and calls to action.
-   - Ask the user only for what neither shows: usually the goal, the audience when the site is vague about it, what the product does not do, and which proof assets a page may use. Keep "House rules" and add the user's own.
+   - Ask the user only for what neither shows: usually the goal, the audience when the site is vague about it, what the product does not do, and which proof assets a page may use. In an autonomous run, infer each from the site and the project, route the ones you are unsure of through the `autorun` skill's `ask --kind direction`, write what it returns, and name the fact's source as inferred, so the user can correct it. Keep "House rules" and add the user's own.
 4. Mandatory: run `../seo-site/scripts/seo_site.py check` and fill every gap it names, because the other skills stop on an incomplete profile.
 5. With Search Console connected, run `DATA gsc --dimensions page` and `DATA gsc --dimensions query,page` (both free).
 6. Run `SITE inventory`. It merges the sitemap and the newest Search Console data into `.seo/inventory.csv`, keeping the hand-kept columns (`target_keyword`, `cluster_id`, `page_type`, `status`, `last_edited`, `notes`) of pages it already listed.

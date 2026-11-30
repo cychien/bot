@@ -6,6 +6,7 @@ import json
 import os
 import pathlib
 import re
+import selectors
 import shlex
 import shutil
 import signal
@@ -332,6 +333,61 @@ class Verify(unittest.TestCase):
         self.write("A1.expected.json", '{"wholesale": 1200, "retail": 300}')
         self.assertIn("1 expected values", self.run_verify("oracles"))
         self.assertIn("A1: match", self.run_verify("compare"))
+
+    def oracle_run(self, runs):
+        """A salvo run directory whose runs' workspaces hold these files."""
+        out = self.base / "salvo-oracle"
+        manifest = {"status": "done", "runs": []}
+        for label, files in runs.items():
+            work = out / label / "work"
+            work.mkdir(parents=True)
+            for name, text in files.items():
+                (work / name).write_text(text)
+            manifest["runs"].append({"label": label, "work": str(work)})
+        (out / "salvo.json").write_text(json.dumps(manifest))
+        return out
+
+    def test_oracles_from_copies_exactly_the_plans_expected_values_then_gates(self):
+        self.write("plan.md", plan(CHECKS, self.ORACLE, self.ORACLE.replace("A1. Monthly", "A2. Yearly").replace("A1.", "A2."), PERF_NA))
+        self.run_verify("freeze")
+        value = '{"wholesale": 1200, "retail": 300}'
+        out = self.oracle_run({"1-planner": {"A1.expected.json": value, "A2.expected.json": value, "notes.md": "assumed no refunds"}})
+        result = self.run_verify("oracles", "--from", str(out))
+        work = out / "1-planner" / "work"
+        self.assertEqual(result, f"copied 2 expected values from {work}\noracles ok: 2 expected values computed after the freeze\n")
+        for check_id in ("A1", "A2"):
+            self.assertEqual((self.dir / f"{check_id}.expected.json").read_text(), value)
+            self.assertEqual((self.dir / f"{check_id}.expected.json").stat().st_mtime, (work / f"{check_id}.expected.json").stat().st_mtime)
+        self.assertFalse((self.dir / "notes.md").exists())
+        self.assertIn("copied 2 expected values", self.run_verify("oracles", "--from", str(work.parent)))
+        self.assertIn("copied 2 expected values", self.run_verify("oracles", "--from", str(work)))
+
+    def test_oracles_from_copies_nothing_when_the_workspace_and_the_plan_disagree(self):
+        self.oracle_plan()
+        self.run_verify("freeze")
+        value = '{"wholesale": 1200, "retail": 300}'
+        extra = self.oracle_run({"1-planner": {"A1.expected.json": value, "A9.expected.json": value}})
+        out = self.run_verify("oracles", "--from", str(extra), ok=False)
+        self.assertIn("copied nothing", out)
+        self.assertIn("A9.expected.json: the plan has no oracle check A9", out)
+        self.assertFalse((self.dir / "A1.expected.json").exists())
+        shutil.rmtree(extra)
+        missing = self.oracle_run({"1-planner": {"notes.md": "no values yet"}})
+        out = self.run_verify("oracles", "--from", str(missing), ok=False)
+        self.assertIn(f"A1: no A1.expected.json in {missing / '1-planner' / 'work'}", out)
+        shutil.rmtree(missing)
+        two = self.oracle_run({"1-a": {"A1.expected.json": value}, "2-b": {"A1.expected.json": value}})
+        self.assertIn("several runs hold expected values", self.run_verify("oracles", "--from", str(two), ok=False))
+        self.assertFalse((self.dir / "A1.expected.json").exists())
+
+    def test_oracles_from_keeps_a_stale_value_stale(self):
+        self.oracle_plan()
+        out = self.oracle_run({"1-planner": {"A1.expected.json": '{"wholesale": 1}'}})
+        os.utime(out / "1-planner" / "work" / "A1.expected.json", (1, 1))
+        self.run_verify("freeze")
+        result = self.run_verify("oracles", "--from", str(out), ok=False)
+        self.assertIn("copied 1 expected values", result)
+        self.assertIn("A1: A1.expected.json predates the frozen plan", result)
 
     def test_report_compares_observed_with_expected(self):
         self.oracle_plan()
@@ -1591,37 +1647,29 @@ class Lock(RepoFixture):
             path.write_text(changed)
             out = self.verify("freeze", ok=False)
             self.assertIn(f"the plan changed after it was frozen, beyond adding checks, Drive contract lines, or Sensitive paths: {why}", out)
-            self.assertIn("--revision \"<what changed and why>\", plus --gate <id> of the autorun gate the user answered", out)
+            self.assertIn("Record it with --revision \"<what changed and why>\", and the report lists it.", out)
         path.write_text(plan(CHECKS.replace("3 records", "4 records"), PERF_NA))
         self.assertEqual(self.verify("freeze", "--revision", "export holds 4 records now; agreed by the user"),
                          "revision recorded: export holds 4 records now; agreed by the user\n")
         self.verify("lock")
 
-    def autonomous(self, gates):
+    def autonomous(self):
         home = pathlib.Path(self.tmp.name) / "autorun"
         run = home / "runs" / "r-1"
-        (run / "gates").mkdir(parents=True)
+        run.mkdir(parents=True)
         (run / "run.json").write_text(json.dumps({"id": "r-1", "status": "active"}))
-        for gate_id, status in gates.items():
-            (run / "gates" / f"{gate_id}.json").write_text(json.dumps({"id": gate_id, "status": status, "kind": "irreversible",
-                                                                         "created": "2026-10-21T10:00:00+0800", "question": "q"}))
-        return {"AUTORUN_HOME": str(home), "AUTORUN_RUN": "r-1"}
+        return {"AUTORUN_HOME": str(home), "GATEWAY_HOME": str(home / "gateway-home"), "AUTORUN_RUN": "r-1"}
 
-    def test_in_an_autonomous_run_a_revision_needs_a_gate_the_user_answered(self):
+    def test_an_autonomous_run_adds_checks_but_never_changes_one_since_only_the_user_may(self):
         path = self.locked()
-        env = self.autonomous({"g-aaa": "answered", "g-bbb": "open"})
+        env = self.autonomous()
         path.write_text(plan(CHECKS.replace("3 records", "4 records"), PERF_NA))
-        reason = ("--revision", "export holds 4 records now")
-        self.assertIn("this is autonomous run r-1, so a change to a check needs the user's answer",
-                      self.verify("freeze", *reason, env=env, ok=False))
-        self.assertIn("--gate g-zzz: no gate with that id in autonomous run r-1", self.verify("freeze", *reason, "--gate", "g-zzz", env=env, ok=False))
-        self.assertIn("gate g-bbb is not answered yet (open)", self.verify("freeze", *reason, "--gate", "g-bbb", env=env, ok=False))
-        self.assertIn("revision recorded: export holds 4 records now (gate g-aaa)", self.verify("freeze", *reason, "--gate", "g-aaa", env=env))
-        path.write_text(plan(CHECKS.replace("3 records", "5 records"), PERF_NA))
-        self.assertIn("gate g-aaa already backs the revision of", self.verify("freeze", *reason, "--gate", "g-aaa", env=env, ok=False))
-        path.write_text(plan(CHECKS.replace("3 records", "4 records").replace(CONTRACT, CONTRACT + self.CSV), self.B2, PERF_NA))
+        refused = self.verify("freeze", "--revision", "export holds 4 records now", env=env, ok=False)
+        self.assertIn("this is autonomous run r-1, where nothing waits for the user", refused)
+        self.assertIn("leave the check FAIL or INCONCLUSIVE", refused)
+        self.assertEqual(self.revisions(), [])
+        path.write_text(plan(CHECKS.replace(CONTRACT, CONTRACT + self.CSV), self.B2, PERF_NA))
         self.assertIn("revision recorded automatically: additions: B2", self.verify("freeze", env=env))
-        self.assertEqual(self.revisions()[0]["gate"], "g-aaa")
 
 
 class Premises(RepoFixture):
@@ -1924,7 +1972,7 @@ class DryRun(RepoFixture):
         self.assertIn("B1: it was inconclusive on base: (exit 2: blocker: the export needs a license key)", self.verify("scripts", ok=False))
         args = mock.Mock(base=str(self.worktree), only=None, rest=[], jobs=None)
         (self.where / "B1.check.sh").write_text(self.SCRIPT.replace('echo "verify: step export within 10"\n',
-                                                                    'echo "verify: step export within 0.5"\nsleep 1.2\n'))
+                                                                    'echo "verify: step export within 0.5"\nsleep 2\n'))
         with contextlib.chdir(self.repo), mock.patch.multiple(verify, STEP_MARGIN_S=0.3, PROGRESS_POLL_S=0.05):
             out = verify.cmd_dryrun(self.where, args)
         overran = r"overran step export by \d+\.\ds past its 0\.8s deadline \(last line: verify: step export within 0\.5\)"
@@ -2409,8 +2457,13 @@ class Leftovers(unittest.TestCase):
         time.sleep(0.2)
         return pid
 
+    def session(self):
+        return f"claude:{self.id()}"
+
     def leftovers(self, *args, ok=True, cwd=None, env=None):
+        """leftovers as this test's own session, so another test's salvo runs in /tmp never count as this one's."""
         full = {**os.environ, "HOME": str(self.base / "home"), "VERIFY_HOME": str(self.base / "home"), **(env or {})}
+        args = (*args, "--session", self.session())
         r = subprocess.run([sys.executable, "-I", str(VERIFY), "leftovers", *args], cwd=cwd or self.base, capture_output=True, text=True, env=full)
         self.assertEqual(r.returncode == 0, ok, r.stdout + r.stderr)
         return r.stdout
@@ -2493,6 +2546,7 @@ class Leftovers(unittest.TestCase):
         home, scratch = self.base / "hello-home", self.base / "scratchpad"
         salvo = pathlib.Path(tempfile.mkdtemp(prefix="salvo-", dir="/tmp")).resolve()
         self.addCleanup(shutil.rmtree, salvo, True)
+        (salvo / "salvo.json").write_text(json.dumps({"status": "running", "owner": self.session()}))
         for d in (home, scratch):
             d.mkdir()
         procs = [self.spawn(d).pid for d in (home, scratch, salvo)]
@@ -2680,6 +2734,24 @@ class RerunTimeout(unittest.TestCase):
                                   "its deadline is recorded as an overrun, and `verify.py stop <id>` ends a script you judge dead.\n")
 
 
+class StepDeadline(unittest.TestCase):
+    def test_a_step_that_passes_its_deadline_just_before_the_exit_is_still_recorded(self):
+        real_select = selectors.DefaultSelector.select
+        calls = []
+
+        def descheduled(selector, timeout=None):
+            calls.append(timeout)
+            if len(calls) == 2:
+                time.sleep(1.0)
+            return real_select(selector, timeout)
+
+        progress = {}
+        script = 'echo "verify: step export within 0.1"; sleep 0.4; exit 0'
+        with mock.patch.object(selectors.DefaultSelector, "select", descheduled), mock.patch.multiple(verify, STEP_MARGIN_S=0.1):
+            verify.run_in_group(["sh", "-c", script], None, progress=progress)
+        self.assertEqual([o["step"] for o in progress["overruns"]], ["export"])
+
+
 class Supervision(unittest.TestCase):
     """rerun supervises each script by its step lines, with windows shortened so a stall shows in about a second. It runs
     in a repository of its own, because whether a failing run is a fix attempt depends on the product state git reports."""
@@ -2718,7 +2790,7 @@ class Supervision(unittest.TestCase):
         self.assertEqual(verify.load_ledger(self.dir)["B1"]["verdict"], "PASS")
 
     def test_a_script_with_no_step_line_past_the_first_window_is_recorded_and_keeps_running(self):
-        self.script("B1.check.sh", 'echo "starting the instance"\nsleep 1.5\necho "verify: step export within 5"\n'
+        self.script("B1.check.sh", 'echo "starting the instance"\nsleep 2.5\necho "verify: step export within 5"\n'
                                    'echo "FAIL B1: 0 of 1 rows"\nexit 1\n')
         self.assertRegex(self.rerun("B1"), r"^\nB1 FAIL \d+\.\ds step export exit 1: FAIL B1: 0 of 1 rows; overran its first 1s "
                                            r"with no step line by \d+\.\ds \(last line: starting the instance\)\n")
@@ -3015,6 +3087,24 @@ class RunGroup(unittest.TestCase):
         tree.mkdir()
         ok, tail = verify.run_spec(tree, 'printf "%s" "$pnpm_config_verify_deps_before_run"', 30)
         self.assertEqual((ok, tail.strip()), (True, "false"))
+
+
+
+class SalvoOwnership(unittest.TestCase):
+    def test_leftovers_counts_only_this_sessions_salvo_runs_and_ones_with_no_owner(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            for name, owner in (("mine", "claude:s-1"), ("theirs", "claude:s-2"), ("legacy", None), ("unwritten", ...)):
+                folder = pathlib.Path(tmp) / f"salvo-{name}"
+                folder.mkdir()
+                if owner is not ...:
+                    (folder / "salvo.json").write_text(json.dumps({"status": "running", "owner": owner}))
+            with mock.patch.object(verify, "SALVO_GLOBS", (f"{tmp}/salvo-*",)):
+                names = lambda session: sorted(pathlib.Path(p).name for p in verify.salvo_dirs(session))  # noqa: E731
+                self.assertEqual(names("claude:s-1"), ["salvo-legacy", "salvo-mine", "salvo-unwritten"])
+                self.assertEqual(names(None), ["salvo-legacy", "salvo-mine", "salvo-theirs", "salvo-unwritten"])
+            with mock.patch.dict(os.environ, {"CLAUDE_CODE_SESSION_ID": "s-9"}, clear=False):
+                self.assertEqual(verify.this_session(None), "claude:s-9")
+                self.assertEqual(verify.this_session("codex:t-1"), "codex:t-1")
 
 
 if __name__ == "__main__":

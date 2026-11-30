@@ -28,6 +28,7 @@ AGENT_BINARIES = {
 SHELLS = {"sh", "bash", "zsh", "dash", "fish"}
 INTERPRETERS = {"node", "bun", "deno"}
 PENDING_TTL = 600
+ABANDONED_AFTER = 24 * 3600
 
 
 def now():
@@ -56,7 +57,36 @@ def any_undecided():
     return UNDECIDED.is_dir() and any(UNDECIDED.iterdir())
 
 
+def _alive(pid):
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except OSError:
+        return True
+    return True
+
+
+def reap_abandoned(now=None):
+    """End every active run nobody works on any more: all its agent processes are gone and it has been quiet for a day.
+    A run waiting out a usage limit loses its process for hours at most, so a day of silence means the session ended."""
+    if not ACTIVE.is_dir():
+        return
+    now = now or time.time()
+    for marker in list(ACTIVE.iterdir()):
+        run = Run(marker.name)
+        try:
+            quiet = now - run.path.stat().st_mtime
+        except OSError:
+            marker.unlink(missing_ok=True)
+            continue
+        procs = run.data().get("agent_procs") or []
+        if quiet > ABANDONED_AFTER and not any(_alive(p["pid"]) for p in procs if p and p.get("pid")):
+            run.set_status("abandoned")
+
+
 def any_active():
+    reap_abandoned()
     return ACTIVE.is_dir() and any(ACTIVE.iterdir())
 
 
@@ -90,10 +120,6 @@ class Run:
     def decisions_path(self):
         return self.dir / "decisions.jsonl"
 
-    @property
-    def gates_dir(self):
-        return self.dir / "gates"
-
     def data(self):
         return _read_json(self.path) or {}
 
@@ -110,10 +136,18 @@ class Run:
             _write_json(self.path, data)
 
     def set_status(self, status):
+        """End the run, and with it the spending grant the user allowed for it."""
         with self.update() as d:
             d["status"] = status
             d["ended"] = now()
         (ACTIVE / self.id).unlink(missing_ok=True)
+        from . import grants
+
+        outcome = grants.end(self)
+        if outcome:
+            with self.update() as d:
+                d["grant_outcome"] = outcome
+        return outcome
 
     def record_decision(self, entry):
         entry = {"at": now(), **entry}
@@ -128,18 +162,6 @@ class Run:
             with contextlib.suppress(json.JSONDecodeError):
                 out.append(json.loads(line))
         return out
-
-    def new_gate(self, gate):
-        self.gates_dir.mkdir(exist_ok=True)
-        gate = {"id": "g-" + secrets.token_hex(3), "created": now(), "status": "open", "surfaced": False, **gate}
-        _write_json(self.gates_dir / f"{gate['id']}.json", gate)
-        return gate
-
-    def gates(self, *statuses):
-        if not self.gates_dir.is_dir():
-            return []
-        found = [_read_json(p) for p in sorted(self.gates_dir.glob("g-*.json"))]
-        return sorted((g for g in found if g and (not statuses or g["status"] in statuses)), key=lambda g: g["created"])
 
     def add_approval(self, subject):
         with self.update() as d:
@@ -157,8 +179,6 @@ class Run:
             approvals.remove(subject)
             return True
 
-    def save_gate(self, gate):
-        _write_json(self.gates_dir / f"{gate['id']}.json", gate)
 
 
 def create_run(agent, session, cwd, trigger, prompt, agent_proc=None):
@@ -228,6 +248,7 @@ def lookup(agent, session):
 
 
 def active_runs():
+    reap_abandoned()
     if not ACTIVE.is_dir():
         return []
     return [r for r in (Run(p.name) for p in ACTIVE.iterdir()) if r.active]
