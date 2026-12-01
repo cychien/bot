@@ -2,7 +2,8 @@
 
 A trigger counts only as an instruction, never as a topic: "commit this" lands, "這個 commit 在做什麼" and "explain the
 merge conflict" do not. Autorun's filter drops quoted and pasted text, code, and system-made prompts first. What is left
-is cut into sentences and each sentence into clauses at a conjunction, and a clause enters only when it is, whole:
+is cut into sentences and each sentence into clauses at a conjunction or a colon (a colon opens a list, so a negation
+before it still holds over the list), and a clause enters only when it is, whole:
 
     clause := LEAD* [POLITE LEAD*] VERB [OBJECT] TAIL* [POLITE_TAIL] [?]
 
@@ -24,8 +25,8 @@ from typing import Literal, Optional
 
 from . import paths, siblings
 
-SENTENCE_BREAK = r"[\n，。、,.!！；;：:（）()]|\x00"
-CONJUNCTION = r"\s+(?:and then|and|then)\s+|然後|然后|接著|接着|並且|并且|(?<=[了完後后])就"
+SENTENCE_BREAK = r"[\n，。,.!！；;（）()]|\x00"
+CONJUNCTION = r"\s*[:：、]\s*|\s+(?:and then|and|then)\s+|然後|然后|接著|接着|並且|并且|(?<=[了完後后])就"
 
 LEAD_WORD = (r"(?:(?:ok(?:ay)?|sure|yes|yep|yeah|great|good|nice|cool|perfect|alright|all right|lgtm|looks good|now|just|please|"
              r"pls|go ahead and|go ahead|you can|let'?s|so|then|and|also)\b|好的?|好啦|嗯|那就|那|就|請|请|幫我|帮我|幫忙|帮忙|直接|現在|现在|"
@@ -37,6 +38,7 @@ TAIL_WORD = (r"(?:(?:now|please|pls|for me|up|in|too|already|as well|right away|
 TAIL = rf"(?:\s*{TAIL_WORD})*\s*"
 POLITE_TAIL = r"(?:好嗎|好吗|可以嗎|可以吗|好不好|\bok(?:ay)?\b)\s*"
 ASKS = r"(?:[?？]|嗎|吗)?"
+QUESTION_END = r"(?:[?？]|嗎|吗|呢)\s*$"
 NEGATION = (r"(?:\b(?:don'?t|do not|not|never|no need to|shouldn'?t|won'?t|can'?t|cannot|without)\b|不要|不用|別|别|先不|還不|还不|"
             r"暫時不|暂时不|不必|勿|不能|不准)")
 
@@ -116,15 +118,21 @@ def instruction(clause: str, verbs: list[str]) -> Optional[str]:
     return None
 
 
+def _unnegated(sentence: str, pattern: str) -> Optional[re.Match[str]]:
+    """The pattern's match in the sentence when nothing before it there negates it, and the sentence is no question."""
+    found = re.search(pattern, sentence, re.I)
+    if not found or re.search(NEGATION, sentence[:found.start()], re.I) or re.search(QUESTION_END, sentence):
+        return None
+    return found
+
+
 def _bypass(own: str, listed: list[str]) -> tuple[Optional[str], str]:
     """(the bypass sentence, `own` with it cut out) when a sentence that is not a question holds one and nothing before it
     in that sentence negates it ("Do not skip my review this time")."""
     for sentence in sentences(own):
-        if re.search(r"(?:[?？]|嗎|吗|呢)\s*$", sentence):
-            continue
         for pattern in listed:
-            found = re.search(pattern, sentence, re.I)
-            if found and not re.search(NEGATION, sentence[:found.start()], re.I):
+            found = _unnegated(sentence, pattern)
+            if found:
                 cut = found.span("cut") if "cut" in found.re.groupindex and found.group("cut") else found.span()
                 return found.group(0).strip(), own.replace(sentence, sentence[:cut[0]] + sentence[cut[1]:], 1)
     return None, own
@@ -138,12 +146,12 @@ def intent(prompt: str) -> Intent:
         return NONE
     own = words.users_own_words(prompt)
     listed = patterns()
-    if any(re.search(p, own, re.I) for p in listed["exit"]):
+    if any(_unnegated(sentence, p) for sentence in sentences(own) for p in listed["exit"]):
         return Intent(kind="exit")
     bypass, rest = _bypass(own, listed["bypass"])
     for sentence in sentences(rest):
-        slash = SLASH_LAND.search(sentence)
-        if slash and not re.search(NEGATION, sentence[:slash.start()], re.I):
+        slash = _unnegated(sentence, SLASH_LAND.pattern)
+        if slash:
             pr = int(slash.group("pr")) if slash.group("pr") else None
             return Intent(kind="enter", trigger=slash.group(0).strip(), pr=pr, bypass=bypass)
     found = []

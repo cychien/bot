@@ -2011,6 +2011,11 @@ class Phrases(unittest.TestCase):
         self.assertEqual(triggers.intent("幫我 commit 吧").trigger, "commit")
         self.assertEqual(triggers.intent("commit and push").trigger, "push")
 
+    def test_land_off_leaves_only_as_an_instruction(self):
+        """Fix review: a negation before `/land off` in its sentence keeps the landing."""
+        self.assertEqual([p for p in LEAVES if triggers.intent(p).kind != "exit"], [])
+        self.assertEqual([p for p in DOES_NOT_LEAVE if triggers.intent(p).kind == "exit"], [])
+
     def test_land_with_a_number_carries_the_pull_request_and_land_off_leaves(self):
         self.assertEqual(triggers.intent("/land 12"), triggers.Intent("enter", "/land 12", 12))
         self.assertEqual(triggers.intent("/land #34 please"), triggers.Intent("enter", "/land #34", 34))
