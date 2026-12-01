@@ -10,7 +10,8 @@
       `next` has something to do. Exit 8: keep waiting.
   land.py status [<pr>] [--held-ok] [--json]
       Exit 0 when this session has no landing in flight (or, with <pr>, when that PR is merged, parked, or closed).
-      --held-ok also passes a PR that is held for the user's review while its watch runs.
+      --held-ok also passes a PR that is held for the user's review while its watch runs. --landed also fails a session
+      that has no landing yet, for an autonomous run in land mode, whose landing no prompt recorded.
   land.py setup [--repo OWNER/NAME] [--apply] [--design GLOB ...] [--content GLOB ...] [--check NAME ...]
                 [--reviewer LOGIN ...] [--preview CMD]
       Per repository, by the user, with their own `gh` login: print what the merge gate needs, and with --apply make
@@ -26,12 +27,11 @@ import argparse
 import dataclasses
 import json
 import os
-import re
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from land_lib import github, mode, model, setup, siblings, steward, workspace  # noqa: E402
+from land_lib import github, mode, model, policy, setup, siblings, steward, workspace  # noqa: E402
 
 EXIT_OK, EXIT_ACT, EXIT_USAGE = 0, 1, 2
 
@@ -76,7 +76,7 @@ def cmd_next(args: argparse.Namespace) -> int:
                 with open(os.path.abspath(args.body_file), encoding="utf-8") as f:
                     body = f.read()
             problems = tuple(siblings.pr_rules().text_problems(args.title, body))
-            if body is not None and re.search(r"^## Preview\s*$", body, re.M):
+            if body is not None and policy.section(body, policy.PREVIEW_HEADING) is not None:
                 problems += ("Leave `## Preview` out of the description: next writes it, for the head it deployed.",)
     except (ValueError, OSError, siblings.MissingSkill) as e:
         print(f"next: {e}")
@@ -109,7 +109,7 @@ def cmd_status(args: argparse.Namespace) -> int:
     try:
         caller = _caller(args)
         pr = _pr(args.pr) if args.pr else None
-        code, facts = steward.status(os.getcwd(), pr, caller, held_ok=args.held_ok)
+        code, facts = steward.status(os.getcwd(), pr, caller, held_ok=args.held_ok, landed=args.landed)
     except (ValueError, steward.StewardError, workspace.WorkspaceError, github.GitHubError, model.ConfigError, siblings.MissingSkill) as e:
         print(f"status: {e}")
         return EXIT_USAGE
@@ -185,11 +185,12 @@ def cmd_setup(args: argparse.Namespace) -> int:
 
 
 def parser() -> argparse.ArgumentParser:
-    p = argparse.ArgumentParser(prog="land.py", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    # No abbreviated options: land's hook reads `--push` and `--session` by their exact names.
+    p = argparse.ArgumentParser(prog="land.py", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter, allow_abbrev=False)
     p.add_argument("--session", metavar="AGENT:ID", help="the agent session this call works for; default: the one the environment names")
     sub = p.add_subparsers(dest="verb", required=True)
 
-    s = sub.add_parser("next", help="advance the landing as far as it goes without you")
+    s = sub.add_parser("next", allow_abbrev=False, help="advance the landing as far as it goes without you")
     s.add_argument("pr", nargs="?", help="take over this pull request; default: this session's, else this branch's")
     s.add_argument("--title", help="Conventional Commits title; needed once, to open the pull request")
     s.add_argument("--body-file", help="the description, with the open-pr sections; needed once")
@@ -199,18 +200,19 @@ def parser() -> argparse.ArgumentParser:
     s.add_argument("--push", action="store_true", help="local-merge repository only: the user said push, so push the default branch")
     s.set_defaults(func=cmd_next)
 
-    s = sub.add_parser("watch", help="the sentinel's probe: exit 0 when `next` has something to do, 8 while it does not")
+    s = sub.add_parser("watch", allow_abbrev=False, help="the sentinel's probe: exit 0 when `next` has something to do, 8 while it does not")
     s.add_argument("pr", help="owner/name#number")
     s.add_argument("--since", required=True, metavar="BASELINE", help="the fingerprint `next` printed with the sentinel line")
     s.set_defaults(func=cmd_watch)
 
-    s = sub.add_parser("status", help="exit 0 when no landing is in flight")
+    s = sub.add_parser("status", allow_abbrev=False, help="exit 0 when no landing is in flight")
     s.add_argument("pr", nargs="?")
     s.add_argument("--held-ok", action="store_true", help="also exit 0 for a PR held for the user's review whose watch runs")
+    s.add_argument("--landed", action="store_true", help="exit 1 until this session's landing started: a pull request or an outcome")
     s.add_argument("--json", action="store_true")
     s.set_defaults(func=cmd_status)
 
-    s = sub.add_parser("setup", help="put the merge gate on this repository (the user's command)")
+    s = sub.add_parser("setup", allow_abbrev=False, help="put the merge gate on this repository (the user's command)")
     s.add_argument("--repo", metavar="OWNER/NAME", help="default: the checkout's origin")
     s.add_argument("--apply", action="store_true", help="make the changes; without it, only print them")
     s.add_argument("--design", action="append", metavar="GLOB", help="a path whose change waits for the owner's review")

@@ -598,7 +598,7 @@ def advance(cwd: str, request: Request, caller: Optional[tuple[str, str]], make_
                                       f"Nothing more was pushed; the user runs `python3 {LAND_SCRIPT} setup` to put the gate back."))
     if isinstance(p.instruction, model.Fix) and p.instruction.cause == "ci" and bot is not None and snap is not None:
         p = dataclasses.replace(p, instruction=_with_logs(bot, snap, p.instruction))
-    if caller and isinstance(p.instruction, model.Done) and (mode.in_flight(m) or m.pr):
+    if caller and isinstance(p.instruction, model.Done):
         mode.finish(*caller, p.instruction.outcome, number)
     return Result(p, did, snap, seen)
 
@@ -643,11 +643,12 @@ def watch(pr: model.PRRef, baseline: str, cwd: str, bot: Optional[github.Bot] = 
     return WATCH_WAIT, f"{pr.text} is {seen.cls.value}, unchanged"
 
 
-def status(cwd: str, pr: Optional[model.PRRef], caller: Optional[tuple[str, str]], held_ok: bool = False,
+def status(cwd: str, pr: Optional[model.PRRef], caller: Optional[tuple[str, str]], held_ok: bool = False, landed: bool = False,
            bot: Optional[github.Bot] = None) -> tuple[int, dict]:
     """(exit code, facts). With `pr`: 0 when its class is terminal, and {"pr", "class", "url", "merged_at"} read from
     GitHub. Without: 0 when the calling session has no landing in flight, read from its Mode alone (no network).
-    `held_ok` also passes class HELD while `siblings.sentinel_alive` says its watch runs. Otherwise 1."""
+    `held_ok` also passes class HELD while `siblings.sentinel_alive` says its watch runs. `landed` fails a session with
+    neither a pull request nor an outcome. Otherwise 1."""
     if pr is not None:
         bot = bot or github.Bot(pr.repo)
         config = config_for(pr.repo, cwd, bot)
@@ -658,6 +659,8 @@ def status(cwd: str, pr: Optional[model.PRRef], caller: Optional[tuple[str, str]
     m = mode.load(*caller) if caller else model.Mode()
     facts = {"pr": m.pr.text if m.pr else None, "class": m.cls.value if m.cls else None,
              "outcome": m.outcome.value if m.outcome else None, "in_flight": mode.in_flight(m)}
+    if landed and m.pr is None and m.outcome is None:
+        return 1, facts
     if not mode.in_flight(m):
         return 0, facts
     if held_ok and caller and m.pr and m.cls is model.PRClass.HELD and siblings.sentinel_alive(*caller, m.pr):
