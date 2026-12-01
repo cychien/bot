@@ -35,6 +35,7 @@ PROBE_DEADLINE_S = 15  # one probe, gateway and GitHub together; under WATCH_EVE
 WATCH_ACT, WATCH_WAIT = 0, 8
 LAND_SCRIPT = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "land.py")
 LOG_LINES = 40
+OFF_MESSAGE = "the user turned land mode off (/land off) in this session; leave the work where it is"
 SETTLE_TRIES, SETTLE_S = 8, 1.5  # a stale read after a push: about 12 s at most, then plan on what GitHub says
 
 
@@ -53,6 +54,7 @@ class Request:
     replies: tuple[tuple[str, str], ...] = ()   # (thread or comment id, text)
     preview_paths: tuple[str, ...] = ()         # pages to link under the preview URL, such as "/blog/<slug>"
     push: bool = False                          # `--push`: the user said push, for a local-merge repo
+    request_reviews: bool = True                # False once a review request failed in this call: asked again next call
 
 
 # --- pure ----------------------------------------------------------------------------------------------------------------
@@ -243,7 +245,11 @@ def plan(local: workspace.Local, snap: Optional[model.Snapshot], seen: Optional[
     if cls is model.PRClass.CLOSED:
         return model.Plan((), model.Done(model.Outcome.CLOSED, f"{ref.url} was closed without merging."))
     if cls is model.PRClass.PARKED:
-        return model.Plan((), model.Done(model.Outcome.PARKED, f"{ref.url} is parked (`{model.LABEL_PARKED}`): the owner decides."))
+        reviewed = {r.author for r in snap.reviews}
+        unasked = tuple(r for r in reviewers_of(config, ref.repo) if github.plain(r) not in snap.review_requested
+                        and github.plain(r) not in reviewed) if request.request_reviews else ()
+        return model.Plan((model.RequestReview(unasked),) if unasked else (),
+                          model.Done(model.Outcome.PARKED, f"{ref.url} is parked (`{model.LABEL_PARKED}`): the owner decides."))
     actions: list[model.Action] = []
     if request.title or request.body:
         if request.problems:
@@ -315,7 +321,7 @@ def plan(local: workspace.Local, snap: Optional[model.Snapshot], seen: Optional[
     elif cls is model.PRClass.HELD:
         approving = {r.author for r in snap.reviews if r.state == "APPROVED" and r.commit == snap.head}
         wanted = tuple(r for r in reviewers if github.plain(r) not in snap.review_requested and github.plain(r) not in approving)
-        if wanted:
+        if wanted and request.request_reviews:
             actions.append(model.RequestReview(wanted))
     if actions:
         return model.Plan(tuple(actions))
@@ -455,7 +461,10 @@ def apply(action: model.Action, bot: Optional[github.Bot], local: workspace.Loca
         bot.request_review(n, action.reviewers)
         return f"requested review from {', '.join(action.reviewers)}", None
     if isinstance(action, model.Park):
-        bot.park(snap, action)
+        refused = bot.park(snap, action)
+        if refused:
+            return (f"parked {snap.ref.url}: auto-merge off, `{model.LABEL_PARKED}`, a comment; the review request failed "
+                    f"({refused}), and next asks again"), None
         return f"parked {snap.ref.url}: auto-merge off, `{model.LABEL_PARKED}`, a comment, review requested", None
     raise TypeError(f"no apply for {action!r}")
 
@@ -491,15 +500,21 @@ def _with_logs(bot: github.Bot, snap: model.Snapshot, fix: model.Fix) -> model.F
     return dataclasses.replace(fix, how="\n\n".join([fix.how, *tails])) if tails else fix
 
 
-def advance(cwd: str, request: Request, caller: Optional[tuple[str, str]], make_bot=github.Bot) -> Result:
+def advance(cwd: str, request: Request, caller: Optional[tuple[str, str]], make_bot=github.Bot, say=None) -> Result:
     """One `next`: reconcile until only an instruction is left, then record what the hooks need in the caller's Mode.
 
     The session's marker is read when it exists: a landing it binds is the default PR, and its entry word allows the
     push of a local-merge repo. With no marker, `next` runs on the request alone. A session whose user said
-    `/land off` is refused."""
+    `/land off` is refused, at the start and again before each pass's actions. `say` gets each thing done as soon as
+    it is done, so a failure later in the call never hides it."""
+    def note(line: str) -> None:
+        did.append(line)
+        if say:
+            say(line)
+
     m = mode.load(*caller) if caller else model.Mode()
     if m.outcome is model.Outcome.OFF:
-        raise StewardError("the user turned land mode off (/land off) in this session; leave the work where it is")
+        raise StewardError(OFF_MESSAGE)
     local = workspace.read_local(cwd)
     config = local.config
     if request.pr and config is None:
@@ -524,7 +539,7 @@ def advance(cwd: str, request: Request, caller: Optional[tuple[str, str]], make_
                         number = found.ref
                 if number is not None:
                     snap = settled(bot, number.number, config.checks, expect)
-                    if snap.author != github.plain(bot.login):
+                    if snap.author != bot.login:
                         raise StewardError(f"{snap.ref.url} was opened by {snap.author}, not by {bot.login}; land steers only its own")
                     seen = classify(snap, config)
                     stray = unknown_replies(snap, request.replies)
@@ -532,9 +547,14 @@ def advance(cwd: str, request: Request, caller: Optional[tuple[str, str]], make_
                         raise StewardError(f"--reply {', '.join(stray)}: no open thread, comment, or review with that id on {snap.ref.url}")
                     if seen.cls in model.TERMINAL and request.pr is None and snap.branch != local.branch and local.ahead:
                         if caller:
-                            mode.finish(*caller, model.Outcome(seen.cls.value), snap.ref)
+                            wrote = mode.finish(*caller, model.Outcome(seen.cls.value), snap.ref)
                             m = mode.load(*caller)
-                        did.append(f"{snap.ref.url}, this session's last landing, is {seen.cls.value}; landing {local.branch} now")
+                            if m.outcome is model.Outcome.OFF:
+                                raise StewardError(OFF_MESSAGE)
+                            if not wrote:
+                                raise StewardError(f"this session now lands {m.pr.text if m.pr else 'another pull request'}; "
+                                                   f"{snap.ref.url} was not this run's to end")
+                        note(f"{snap.ref.url}, this session's last landing, is {seen.cls.value}; landing {local.branch} now")
                         number = None
                         continue
                     if caller and snap.state is model.PRState.OPEN:
@@ -549,9 +569,17 @@ def advance(cwd: str, request: Request, caller: Optional[tuple[str, str]], make_
                 raise StewardError("--reply answers a pull request's threads and comments, and there is no pull request yet")
             p = plan(local, snap, seen, request, m, t, earlier)
             expect = None
+            if caller and p.actions and mode.load(*caller).outcome is model.Outcome.OFF:
+                raise StewardError(OFF_MESSAGE)
             for action in p.actions:
-                line, opened = apply(action, bot, local, snap)
-                did.append(line)
+                try:
+                    line, opened = apply(action, bot, local, snap)
+                except github.GitHubError as e:
+                    if not isinstance(action, model.RequestReview) or isinstance(e, github.NotGated):
+                        raise
+                    line, opened = f"could not request review from {', '.join(action.reviewers)} ({e}); next asks again", None
+                    request = dataclasses.replace(request, request_reviews=False)
+                note(line)
                 number = opened or number
                 if isinstance(action, model.Reply):
                     request = dataclasses.replace(request, replies=())
@@ -637,10 +665,10 @@ def status(cwd: str, pr: Optional[model.PRRef], caller: Optional[tuple[str, str]
     return 1, facts
 
 
-def render(result: Result) -> str:
+def render(result: Result, streamed: bool = False) -> str:
     """The text `next` prints: what it did, the PR and its class, and last the instruction as an exact command or the
     fix to make. The same wording every time, because an agent acts on it."""
-    lines = [f"- {line}" for line in result.did]
+    lines = [] if streamed else [f"- {line}" for line in result.did]
     snap, seen, i = result.snap, result.seen, result.plan.instruction
     if snap is not None and seen is not None and not isinstance(i, model.Done):
         lines.append(f"{snap.ref.url} is {seen.cls.value} ({seen.rounds_used} of {model.MAX_FIX_ROUNDS} fix rounds used).")

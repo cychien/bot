@@ -85,13 +85,13 @@ def cmd_next(args: argparse.Namespace) -> int:
     request = steward.Request(pr=pr, title=args.title, body=body, problems=problems, replies=tuple(replies),
                               preview_paths=tuple(args.preview_path), push=args.push)
     try:
-        result = steward.advance(os.getcwd(), request, caller)
+        result = steward.advance(os.getcwd(), request, caller, say=lambda line: print(f"- {line}", flush=True))
     except (steward.StewardError, workspace.WorkspaceError, github.GitHubError, model.ConfigError, siblings.MissingSkill) as e:
         print(f"next: {e}")
         if isinstance(e, github.GitHubError) and e.transient:
             print("GitHub or the gateway did not answer; nothing is lost. Run next again in a minute.")
         return EXIT_USAGE
-    print(steward.render(result))
+    print(steward.render(result, streamed=True))
     return EXIT_OK if isinstance(result.plan.instruction, (model.Wait, model.Done)) else EXIT_ACT
 
 

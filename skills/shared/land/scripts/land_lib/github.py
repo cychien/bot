@@ -81,7 +81,7 @@ class Found:
     ref: model.PRRef
     state: model.PRState
     head: str
-    author: str = ""  # login with `[bot]` dropped
+    author: str = ""  # the login as REST names it, `<slug>[bot]` for an app; "" when GitHub names none
 
 
 SILENT_TRACES = {name: "0" for name in ("GIT_TRACE", "GIT_TRACE2", "GIT_TRACE2_EVENT", "GIT_TRACE2_PERF", "GIT_TRACE_CURL",
@@ -256,23 +256,45 @@ def _excerpt(text: str) -> str:
     return text if len(text) <= EXCERPT_CHARS else text[:EXCERPT_CHARS - 3] + "..."
 
 
+def identity(author: Optional[dict]) -> str:
+    """A GraphQL author as REST names it: an app's bot is `<slug>[bot]`, which no person's login can be (brackets are
+    not allowed in one), so a user who took the same slug never passes for the bot. A missing author is nobody."""
+    login = (author or {}).get("login") or ""
+    if login and author.get("__typename") == "Bot" and not login.endswith("[bot]"):
+        return f"{login}[bot]"
+    return login
+
+
+def merge_commits(head: str, listed: list[dict], window: list[dict]) -> list[dict]:
+    """The PR's commits up to and including `head`, from REST's list (GitHub stops at 250) and the snapshot's own window
+    of the newest, so a commit pushed between the two requests is not counted against this head."""
+    seen = {c["oid"] for c in listed}
+    merged = listed + [c for c in window if c["oid"] not in seen]
+    at = next((i for i, c in enumerate(merged) if c["oid"] == head), None)
+    return merged[:at + 1] if at is not None else merged
+
+
 def parse_snapshot(repo: model.Repo, pr: dict, required: tuple[str, ...], bot: str, files: Optional[tuple[str, ...]] = None,
                    commits: Optional[list[dict]] = None) -> model.Snapshot:
-    """A Snapshot from the SNAPSHOT query's `pullRequest` node. `bot` is the bot's login; `files` and `commits` replace
-    the node's own when the caller listed them over REST (renames, or more than the query's window)."""
-    me = plain(bot)
+    """A Snapshot from the SNAPSHOT query's `pullRequest` node. `bot` is the bot's login (`<slug>[bot]`); `files` and
+    `commits` replace the node's own when the caller listed them over REST (renames, or more than the query's window).
+    When the commits seen still fall short of the PR's count, receipts may be missing, so the count is padded up to
+    the cap with unreadable receipts: an unknown round parks, it never buys another push."""
+    me = bot
     if commits is None:
         commits = [n["commit"] for n in nodes(pr["commits"]) if n.get("commit")]
     head_nodes = [n for n in nodes(pr["head"]) if n.get("commit")]
     head_commit = head_nodes[-1]["commit"] if head_nodes else {}
     receipts_found = tuple(r for c in commits if (r := receipts.parse(c["oid"], c.get("message") or "")))
+    if len(commits) < pr["commits"]["totalCount"]:
+        receipts_found += (model.PushedReceipt("", None),) * max(0, model.MAX_FIX_ROUNDS - len(receipts_found))
     threads = []
     for node in nodes(pr["reviewThreads"]):
         comments = nodes(node.get("comments"))
         if not comments:
             continue
         last = comments[-1]
-        author = plain((last.get("author") or {}).get("login"))
+        author = identity(last.get("author"))
         threads.append(model.Thread(id=node["id"], path=node.get("path"), line=node.get("line"), resolved=node["isResolved"],
                                     last_id=last["id"], awaits="user" if author == me else "agent", last_author=author,
                                     excerpt=_excerpt(last.get("body"))))
@@ -281,23 +303,23 @@ def parse_snapshot(repo: model.Repo, pr: dict, required: tuple[str, ...], bot: s
     feedback = []
     for node in nodes(pr["comments"]):
         author = node.get("author") or {}
-        if author.get("__typename") == "User" and plain(author.get("login")) != me:
+        if author.get("__typename") == "User" and identity(author) != me:
             feedback.append(model.Feedback(node["id"], author["login"], node["createdAt"], _excerpt(node.get("body"))))
     for node in nodes(pr["reviews"]):
         author = node.get("author") or {}
         login = plain(author.get("login"))
-        if author.get("__typename") != "User" or login == me:
+        if author.get("__typename") != "User" or identity(author) == me:
             continue
         asks = node["state"] == "CHANGES_REQUESTED" and (latest.get(login) or {}).get("id") == node["id"]
         if asks or (node["state"] in ("COMMENTED", "CHANGES_REQUESTED") and (node.get("body") or "").strip()):
             feedback.append(model.Feedback(node["id"], login, node.get("submittedAt") or "",
                                            _excerpt(node.get("body")) or "(changes requested, no comment)"))
     journal = tuple(entry for node in nodes(pr["comments"])
-                    if plain((node.get("author") or {}).get("login")) == me and (entry := journal_entry(node.get("body"))))
+                    if identity(node.get("author")) == me and (entry := journal_entry(node.get("body"))))
     state = {"OPEN": model.PRState.OPEN, "MERGED": model.PRState.MERGED}.get(pr["state"], model.PRState.CLOSED)
     return model.Snapshot(
         ref=model.PRRef(repo, pr["number"]), state=state, title=pr["title"], body=pr.get("body") or "", branch=pr["headRefName"],
-        base=pr["baseRefName"], author=plain((pr.get("author") or {}).get("login")), head=pr["headRefOid"],
+        base=pr["baseRefName"], author=identity(pr.get("author")), head=pr["headRefOid"],
         receipts=receipts_found, conflicting=pr.get("mergeable") == "CONFLICTING", behind=pr.get("mergeStateStatus") == "BEHIND",
         armed=pr.get("autoMergeRequest") is not None, labels=frozenset(n["name"] for n in nodes(pr["labels"])),
         files=files if files is not None else tuple(n["path"] for n in nodes(pr["files"])),
@@ -313,7 +335,7 @@ query($owner: String!, $name: String!, $number: Int!) {
   repository(owner: $owner, name: $name) {
     pullRequest(number: $number) {
       id number state title body mergedAt
-      author { login }
+      author { login __typename }
       headRefName baseRefName headRefOid
       mergeable mergeStateStatus
       autoMergeRequest { enabledAt }
@@ -328,7 +350,7 @@ query($owner: String!, $name: String!, $number: Int!) {
           ... on StatusContext { context state targetUrl }
         } } }
       } } }
-      reviewThreads(first: 100) { nodes { id isResolved path line comments(last: 1) { nodes { id author { login } body } } } }
+      reviewThreads(first: 100) { nodes { id isResolved path line comments(last: 1) { nodes { id author { login __typename } body } } } }
       latestOpinionatedReviews(first: 50) { nodes { id author { login } state commit { oid } } }
       reviews(last: 50) { nodes { id author { login __typename } state body submittedAt } }
       reviewRequests(first: 20) { nodes { requestedReviewer { ... on User { login } } } }
@@ -491,13 +513,14 @@ class Bot:
         listed = pr["files"]
         if listed["totalCount"] > len(nodes(listed)) or any(n.get("changeType") == "RENAMED" for n in nodes(listed)):
             files = self.files(number)
-        if pr["commits"]["totalCount"] > len(nodes(pr["commits"])):
-            commits = self.commits(number)
+        window = [n["commit"] for n in nodes(pr["commits"]) if n.get("commit")]
+        if pr["commits"]["totalCount"] > len(window):
+            commits = merge_commits(pr["headRefOid"], self.commits(number), window)
         return parse_snapshot(self.repo, pr, required, self.login, files, commits)
 
     def commits(self, number: int) -> list[dict]:
-        """Every commit of the PR, oldest first, as {"oid", "message"}: GitHub lists up to 250, more than the snapshot's
-        window of 100, so no receipt falls out of the count."""
+        """The PR's commits, oldest first, as {"oid", "message"}; GitHub lists at most 250 (`merge_commits` joins them
+        with the snapshot's window and `parse_snapshot` parks when they still fall short)."""
         found, page = [], 1
         while True:
             _, batch = self.rest("read", "GET", f"pulls/{number}/commits?per_page=100&page={page}")
@@ -523,16 +546,15 @@ class Bot:
             return None
         newest = pulls[0]
         state = model.PRState.MERGED if newest.get("merged_at") else model.PRState(newest["state"])
-        return Found(model.PRRef(self.repo, newest["number"]), state, newest["head"]["sha"], plain(newest["user"]["login"]))
+        return Found(model.PRRef(self.repo, newest["number"]), state, newest["head"]["sha"], (newest.get("user") or {}).get("login") or "")
 
     def open_under(self, root: str, head: str, branch: Optional[str]) -> Optional[model.PRRef]:
         """An open PR of the bot whose head commit `head` contains, other than one for `branch`: the earlier phase this
         work was built on. One list call, then local ancestry checks."""
         _, pulls = self.rest("read", "GET", "pulls?state=open&per_page=100")
-        me = plain(self.login)
         for pr in pulls:
             sha = pr["head"]["sha"]
-            if plain(pr["user"]["login"]) != me or pr["head"]["ref"] == branch:
+            if (pr.get("user") or {}).get("login") != self.login or pr["head"]["ref"] == branch:
                 continue
             known = subprocess.run(["git", "-C", root, "cat-file", "-e", f"{sha}^{{commit}}"], capture_output=True).returncode == 0
             if known and subprocess.run(["git", "-C", root, "merge-base", "--is-ancestor", sha, head], capture_output=True).returncode == 0:
@@ -584,7 +606,7 @@ class Bot:
             message = pr.get("message") if isinstance(pr, dict) else pr
             errors = "; ".join(e.get("message", "") for e in pr.get("errors", [])) if isinstance(pr, dict) else ""
             raise GitHubError(f"GitHub would not open a pull request from {branch}: {message} {errors}".strip(), 422)
-        if found.author != plain(self.login):
+        if found.author != self.login:
             raise GitHubError(f"{found.ref.url} from {branch} was opened by {found.author}, not by {self.login}; land adopts only its own")
         self.edit(found.ref.number, title, body)
         return Opened(found.ref, False)
@@ -653,17 +675,22 @@ class Bot:
         if reviewers:
             self.rest("write", "POST", f"pulls/{number}/requested_reviewers", {"reviewers": list(reviewers)})
 
-    def park(self, snap: model.Snapshot, action: model.Park) -> None:
-        """Disarm, the comment (journaled for this head), the reviewers requested, the review waiver taken off (it ended
-        with this landing), and the parked label last. Until the label is on, the PR still classifies as needing a fix
-        and the next `next` parks it again, so a step that failed is retried and none is ever skipped; each is a no-op
-        the second time."""
+    def park(self, snap: model.Snapshot, action: model.Park) -> Optional[str]:
+        """The safety state first: disarm, the comment (journaled for this head), the review waiver taken off (it ended
+        with this landing), and the parked label, after which land/policy fails the PR and the class is terminal. Each
+        is a no-op the second time, and a failure before the label leaves the PR to be parked again. Then the review
+        request, best-effort: a reviewer GitHub refuses never keeps a PR unparked, and `plan` asks again on a parked PR
+        until the request stands. Returns why the request failed, or None."""
         if snap.armed:
             self.disarm(snap.ref.number)
         self.journal(snap, model.Parked(snap.head), park_text(snap, action))
-        self.request_review(snap.ref.number, tuple(r for r in action.reviewers if plain(r) not in snap.review_requested))
         self.label(snap.ref.number, remove=tuple(n for n in (model.LABEL_NO_REVIEW,) if n in snap.labels),
                    add=() if model.LABEL_PARKED in snap.labels else (model.LABEL_PARKED,))
+        try:
+            self.request_review(snap.ref.number, tuple(r for r in action.reviewers if plain(r) not in snap.review_requested))
+        except GitHubError as e:
+            return str(e)
+        return None
 
 
 def park_text(snap: model.Snapshot, action: model.Park) -> str:

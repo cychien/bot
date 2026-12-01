@@ -842,7 +842,7 @@ def checks(test="passed", verdict="passed"):
 def snap(**changes):
     """An open, armed bot PR on feat-x that changes one backend file, with every check green."""
     base = model.Snapshot(ref=REF, state=model.PRState.OPEN, title="feat(app): add x", body="## Scope\n\nx", branch="feat-x",
-                          base="main", author="cychien-land", head=H, receipts=(), conflicting=False, behind=False, armed=True,
+                          base="main", author="cychien-land[bot]", head=H, receipts=(), conflicting=False, behind=False, armed=True,
                           labels=frozenset(), files=("src/app.py",), checks=checks(), threads=(), feedback=(), reviews=(),
                           review_requested=frozenset(), journal=(), preview=None)
     return dataclasses.replace(base, **changes)
@@ -863,7 +863,7 @@ def receipt(n, commit, cause="ci", prior=P, failed=("test",), tried=("fix(app): 
 
 
 def thread(id="PRRT_1", last="PRRC_1", awaits="agent", resolved=False):
-    return model.Thread(id, "src/app.py", 4, resolved, last, awaits, "cychien" if awaits == "agent" else "cychien-land",
+    return model.Thread(id, "src/app.py", 4, resolved, last, awaits, "cychien" if awaits == "agent" else "cychien-land[bot]",
                         "use a set here")
 
 
@@ -1190,7 +1190,7 @@ def pr_node():
     return {
         "id": "PR_1", "number": 12, "state": "OPEN", "title": "feat(app): add x", "mergedAt": None,
         "body": f"## Scope\n\nx\n\n## Preview\n\n{preview}\nBuilt from 111111111111:\n",
-        "author": {"login": "cychien-land"}, "headRefName": "feat-x", "baseRefName": "main", "headRefOid": H,
+        "author": {"login": "cychien-land", "__typename": "Bot"}, "headRefName": "feat-x", "baseRefName": "main", "headRefOid": H,
         "mergeable": "MERGEABLE", "mergeStateStatus": "BEHIND", "autoMergeRequest": {"enabledAt": "2026-12-01T10:00:00Z"},
         "labels": {"nodes": [{"name": "land:no-review"}]},
         "files": {"totalCount": 1, "nodes": [{"path": "design/a.css", "changeType": "MODIFIED"}]},
@@ -1200,9 +1200,9 @@ def pr_node():
                                                                                 event="pull_request_target", job=9)], [suite()])}]},
         "reviewThreads": {"nodes": [
             {"id": "PRRT_1", "isResolved": False, "path": "src/a.py", "line": 3,
-             "comments": {"nodes": [{"id": "PRRC_1", "author": {"login": "cychien"}, "body": "use a set"}]}},
+             "comments": {"nodes": [{"id": "PRRC_1", "author": {"login": "cychien", "__typename": "User"}, "body": "use a set"}]}},
             {"id": "PRRT_2", "isResolved": False, "path": None, "line": None,
-             "comments": {"nodes": [{"id": "PRRC_2", "author": {"login": "cychien-land"}, "body": "Kept on purpose."}]}},
+             "comments": {"nodes": [{"id": "PRRC_2", "author": {"login": "cychien-land", "__typename": "Bot"}, "body": "Kept on purpose."}]}},
             {"id": "PRRT_3", "isResolved": True, "path": "a", "line": 1, "comments": {"nodes": []}}]},
         "latestOpinionatedReviews": {"nodes": [{"id": "PRR_2", "author": {"login": "cychien"}, "state": "CHANGES_REQUESTED",
                                                 "commit": {"oid": P}}]},
@@ -1225,12 +1225,12 @@ class Snapshot(unittest.TestCase):
         got = github.parse_snapshot(SITE, pr_node(), ("test",), "cychien-land[bot]")
         self.assertEqual(got, model.Snapshot(
             ref=REF, state=model.PRState.OPEN, title="feat(app): add x", body=pr_node()["body"], branch="feat-x", base="main",
-            author="cychien-land", head=H, receipts=(model.PushedReceipt(R1, RECEIPT),), conflicting=False, behind=True, armed=True,
+            author="cychien-land[bot]", head=H, receipts=(model.PushedReceipt(R1, RECEIPT),), conflicting=False, behind=True, armed=True,
             labels=frozenset({"land:no-review"}), files=("design/a.css",),
             checks=(model.Check("test", model.CheckState.PASSED, "https://x/job/70", 70),
                     model.Check("land/policy", model.CheckState.FAILED, "https://x/job/9", 9)),
             threads=(model.Thread("PRRT_1", "src/a.py", 3, False, "PRRC_1", "agent", "cychien", "use a set"),
-                     model.Thread("PRRT_2", None, None, False, "PRRC_2", "user", "cychien-land", "Kept on purpose.")),
+                     model.Thread("PRRT_2", None, None, False, "PRRC_2", "user", "cychien-land[bot]", "Kept on purpose.")),
             feedback=(model.Feedback("PRR_2", "cychien", "2026-12-01T09:30:00Z", "(changes requested, no comment)"),
                       model.Feedback("PRR_3", "friend", "2026-12-01T09:40:00Z", "nice"),
                       model.Feedback("IC_1", "cychien", "2026-12-01T09:50:00Z", "rename it")),
@@ -1329,7 +1329,7 @@ class BotWrites(unittest.TestCase):
         found = github.Bot(SITE, gateway=minted("ghs_r"), send=send).find("feature+followup")
         self.assertEqual(calls[0][1], "https://api.github.com/repos/cychien/site/pulls?state=all&head=cychien%3Afeature%2Bfollowup"
                                       "&sort=created&direction=desc&per_page=5")
-        self.assertEqual(found, github.Found(model.PRRef(SITE, 7), model.PRState.OPEN, H, "cychien-land"))
+        self.assertEqual(found, github.Found(model.PRRef(SITE, 7), model.PRState.OPEN, H, "cychien-land[bot]"))
 
     def test_opening_adopts_an_existing_pull_request_only_when_the_bot_opened_it(self):
         exists = (422, {"message": "Validation Failed", "errors": [{"message": "A pull request already exists"}]})
@@ -1358,6 +1358,38 @@ class BotWrites(unittest.TestCase):
         self.assertEqual(got.receipts, (receipt(1, R2, tried=("fix(app): a",)), model.PushedReceipt(R1, RECEIPT)))
         self.assertTrue(steward.classify(dataclasses.replace(got, checks=checks(test="failed")), SITE_CONFIG).must_park)
 
+    def test_commits_newer_than_the_snapshots_head_are_cut_and_a_window_that_falls_short_parks(self):
+        window = [{"oid": P, "message": "feat(app): add x"}, {"oid": H, "message": RECEIPT_MESSAGE}]
+        newer = {"oid": R2, "message": RECEIPT_MESSAGE}
+        self.assertEqual(github.merge_commits(H, [{"oid": R1, "message": "a"}, window[0], window[1], newer], window),
+                         [{"oid": R1, "message": "a"}, window[0], window[1]])
+        node = pr_node()
+        node["commits"]["totalCount"] = 360
+        listed = [{"oid": f"{i:040x}", "message": "x"} for i in range(250)]
+        got = github.parse_snapshot(SITE, node, ("test",), "cychien-land[bot]", commits=github.merge_commits(H, listed, window))
+        self.assertEqual(got.receipts, (model.PushedReceipt(H, RECEIPT), model.PushedReceipt("", None)))
+        node["commits"]["totalCount"] = 252
+        got = github.parse_snapshot(SITE, node, ("test",), "cychien-land[bot]", commits=github.merge_commits(H, listed, window))
+        self.assertEqual(got.receipts, (model.PushedReceipt(H, RECEIPT),))
+
+    def test_only_the_apps_own_login_is_the_bot_and_a_missing_author_is_nobody(self):
+        self.assertEqual([github.identity(a) for a in ({"login": "cychien-land", "__typename": "Bot"}, {"login": "cychien-land", "__typename": "User"},
+                                                       {"login": "cychien-land[bot]", "__typename": "Bot"}, None, {"login": None})],
+                         ["cychien-land[bot]", "cychien-land", "cychien-land[bot]", "", ""])
+        node = pr_node()
+        node["author"] = {"login": "cychien-land", "__typename": "User"}
+        node["comments"]["nodes"][1]["author"] = {"login": "cychien-land", "__typename": "User"}
+        got = github.parse_snapshot(SITE, node, ("test",), "cychien-land[bot]")
+        self.assertEqual((got.author, got.journal), ("cychien-land", ()))
+        same_slug = (200, [{"number": 7, "state": "open", "merged_at": None, "head": {"sha": H}, "user": {"login": "cychien-land", "type": "User"}}])
+        send, calls = fake_send([(422, {"message": "Validation Failed"}), same_slug])
+        with self.assertRaisesRegex(github.GitHubError, "was opened by cychien-land, not by cychien-land\\[bot\\]"):
+            github.Bot(SITE, gateway=minted("ghs_w", "ghs_r"), send=send).open("feat-x", "main", "feat(app): x", "## Scope\n\nx")
+        ghost = (200, [{"number": 3, "state": "closed", "merged_at": None, "head": {"sha": H}, "user": None}])
+        send, _ = fake_send([ghost])
+        self.assertEqual(github.Bot(SITE, gateway=minted("ghs_r"), send=send).find("old"),
+                         github.Found(model.PRRef(SITE, 3), model.PRState.CLOSED, H, ""))
+
     def test_the_default_branch_and_refs_are_never_pushed(self):
         bot = github.Bot(SITE, gateway=minted(), run=lambda *a, **k: self.fail("git ran"))
         for branch in ("main", "", "refs/heads/x"):
@@ -1378,15 +1410,15 @@ class BotWrites(unittest.TestCase):
         github.Bot(SITE, gateway=minted("ghs_w"), send=send).update_branch(12, H)
         self.assertEqual(calls, [("PUT", "https://api.github.com/repos/cychien/site/pulls/12/update-branch", {"expected_head_sha": H}, "Bearer ghs_w")])
 
-    def test_park_disarms_comments_requests_drops_the_waiver_and_labels_last(self):
+    def test_park_disarms_comments_drops_the_waiver_labels_and_then_requests_the_owner(self):
         s = snap(checks=checks(test="failed"), receipts=(receipt(1, R1, tried=("fix(app): a",)), model.PushedReceipt(R2, None)),
                  labels=frozenset({"land:no-review"}))
         send, calls = fake_send([(200, {"data": {"repository": {"pullRequest": {"id": "PR_1"}}}}), (200, {"data": {}}),
                                  (201, {}), (201, {}), (200, {}), (200, {})])
         github.Bot(SITE, gateway=minted("ghs_r", "ghs_w"), send=send).park(s, model.Park(("test",), s.receipts, ("cychien",)))
         self.assertEqual([(c[0], c[1].split("/repos/cychien/site/")[-1]) for c in calls[1:]], [
-            ("POST", "https://api.github.com/graphql"), ("POST", "issues/12/comments"), ("POST", "pulls/12/requested_reviewers"),
-            ("DELETE", "issues/12/labels/land%3Ano-review"), ("POST", "issues/12/labels")])
+            ("POST", "https://api.github.com/graphql"), ("POST", "issues/12/comments"), ("DELETE", "issues/12/labels/land%3Ano-review"),
+            ("POST", "issues/12/labels"), ("POST", "pulls/12/requested_reviewers")])
         self.assertEqual(calls[2][2]["body"], (
             '<!-- land:journal v1 {"head": "' + H + '", "kind": "parked"} -->\n'
             "Parked: 2 fix rounds did not get this pull request through, so land stops here and pushes nothing more.\n\n"
@@ -1395,13 +1427,17 @@ class BotWrites(unittest.TestCase):
             "- 444444444444: a receipt that does not parse, counted as a round\n\n"
             "Auto-merge is off. To hand it back to land, remove the `land:parked` label and run `land.py next cychien/site#12`; "
             "or take it over by hand."))
-        self.assertEqual((calls[3][2], calls[5][2]), ({"reviewers": ["cychien"]}, {"labels": ["land:parked"]}))
-        send, calls = fake_send([(503, {"message": "Service Unavailable"})])
-        failed_request = dataclasses.replace(s, armed=False, labels=frozenset(), journal=(model.Parked(H),))
-        with self.assertRaises(github.GitHubError):
-            github.Bot(SITE, gateway=minted("ghs_w"), send=send).park(failed_request, model.Park(("test",), s.receipts, ("cychien",)))
-        self.assertEqual([c[1].split("/repos/cychien/site/")[-1] for c in calls], ["pulls/12/requested_reviewers"])
-        self.assertEqual(planned(failed_request).actions, (model.Park(("test",), s.receipts, ("cychien",)),))
+        self.assertEqual((calls[4][2], calls[5][2]), ({"labels": ["land:parked"]}, {"reviewers": ["cychien"]}))
+        send, calls = fake_send([(200, {}), (200, {}), (422, {"message": "Reviews may only be requested from collaborators"})])
+        refused = dataclasses.replace(s, armed=False, journal=(model.Parked(H),))
+        why = github.Bot(SITE, gateway=minted("ghs_w"), send=send).park(refused, model.Park(("test",), s.receipts, ("cychien",)))
+        self.assertEqual(why, "POST repos/cychien/site/pulls/12/requested_reviewers: HTTP 422: Reviews may only be requested from collaborators")
+        self.assertEqual([(c[0], c[1].split("/repos/cychien/site/")[-1]) for c in calls], [
+            ("DELETE", "issues/12/labels/land%3Ano-review"), ("POST", "issues/12/labels"), ("POST", "pulls/12/requested_reviewers")])
+        now_parked = dataclasses.replace(refused, labels=frozenset({"land:parked"}))
+        self.assertEqual(planned(now_parked).actions, (model.RequestReview(("cychien",)),))
+        self.assertEqual(planned(now_parked, request=steward.Request(request_reviews=False)).actions, ())
+        self.assertEqual(planned(dataclasses.replace(now_parked, reviews=(model.Review("cychien", "COMMENTED", H),))).actions, ())
         send, calls = fake_send([])
         parked = dataclasses.replace(s, armed=False, labels=frozenset({"land:parked"}), journal=(model.Parked(H),),
                                      review_requested=frozenset({"cychien"}))
@@ -1656,8 +1692,15 @@ class Workspace(GitRepos):
             workspace.deploy_preview(found, REF, "main", head)
         self.git(self.work, "reset", "--quiet", "--hard", head)
         moving = dataclasses.replace(found, config=dataclasses.replace(found.config, preview="git commit -q --allow-empty -m moved; echo https://p.example/x"))
-        with self.assertRaisesRegex(workspace.WorkspaceError, "HEAD moved off"):
+        with self.assertRaisesRegex(workspace.WorkspaceError, "moved off a clean"):
             workspace.deploy_preview(moving, REF, "main", head)
+        self.git(self.work, "reset", "--quiet", "--hard", head)
+        edits = dataclasses.replace(found, config=dataclasses.replace(found.config, preview="echo changed >> README.md; mkdir -p out; echo https://p.example/x"))
+        with self.assertRaisesRegex(workspace.WorkspaceError, f"moved off a clean {head[:12]}"):
+            workspace.deploy_preview(edits, REF, "main", head)
+        self.git(self.work, "checkout", "--quiet", "--", "README.md")
+        builds = dataclasses.replace(found, config=dataclasses.replace(found.config, preview="mkdir -p out; touch out/x; echo https://p.example/x"))
+        self.assertEqual(workspace.deploy_preview(builds, REF, "main", head).url, "https://p.example/x")
 
 
 class FakeGitHub:
@@ -1737,6 +1780,38 @@ class Advance(GitRepos):
         self.assertEqual(steward.unknown_replies(snap(threads=(thread(), thread("PRRT_2", resolved=True)),
                                                       feedback=(model.Feedback("IC_1", "cychien", "t", "x"),)),
                                                  (("PRRT_1", "a"), ("PRRT_2", "b"), ("IC_1", "c"), ("IC_9", "d"))), ("PRRT_2", "IC_9"))
+
+    def test_land_off_said_while_next_runs_stops_it_before_anything_is_pushed(self):
+        mode.bind("claude", "s6", model.PRRef(SITE, 11), model.PRClass.PENDING)
+        self.git(self.work, "switch", "--quiet", "-c", "feat-x")
+        self.commit("src/app.py", "x\n", "feat(app): add x")
+        fake = FakeGitHub(SITE)
+
+        def old_pr_then_off(number, required):
+            with mode.change("claude", "s6") as data:
+                data["outcome"] = "off"
+            return snap(ref=model.PRRef(SITE, 11), branch="feat-old", state=model.PRState.MERGED)
+
+        fake.snapshot = old_pr_then_off
+        with self.assertRaisesRegex(steward.StewardError, "turned land mode off"):
+            steward.advance(str(self.work), steward.Request(title="feat(app): add x", body="## Scope\n\nx\n"), ("claude", "s6"),
+                            make_bot=lambda repo: fake)
+        self.assertEqual((fake.calls, mode.load("claude", "s6").outcome), ([], model.Outcome.OFF))
+
+    def test_what_next_did_is_said_at_once_so_a_later_failure_cannot_hide_it(self):
+        self.git(self.work, "switch", "--quiet", "-c", "feat-x")
+        head = self.commit("src/app.py", "x\n", "feat(app): add x")
+        fake = FakeGitHub(SITE)
+
+        def refuse(number, head):
+            raise github.GitHubError("GraphQL: Something went wrong", 502, transient=True)
+
+        fake.arm = refuse
+        said = []
+        with self.assertRaises(github.GitHubError):
+            steward.advance(str(self.work), steward.Request(title="feat(app): add x", body="## Scope\n\nx\n"), None,
+                            make_bot=lambda repo: fake, say=said.append)
+        self.assertEqual(said, [f"pushed feat-x at {head[:12]} as cychien-land[bot]", "opened https://github.com/cychien/site/pull/12"])
 
     def test_a_session_whose_user_said_land_off_is_refused(self):
         mode.finish("claude", "off", model.Outcome.OFF, None)

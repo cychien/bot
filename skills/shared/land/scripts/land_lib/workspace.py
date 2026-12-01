@@ -274,17 +274,18 @@ class Deployed:
 def deploy_preview(local: Local, pr: model.PRRef, branch: str, head: str) -> Deployed:
     """Run `config.preview` (from the default branch, never the working tree) with the shell in `root`, the env
     `LAND_PR`, `LAND_BRANCH`, and `LAND_HEAD` set, and `config.preview_timeout_s` to finish. HEAD and a clean tree are
-    read from git right before the command and HEAD again right after it, not taken from `local`, which is a pass
-    old: another process in the same checkout may have moved it, and the link must be a preview of exactly `head`."""
+    read from git right before the command, not taken from `local`, which is a pass old, and again right after it: HEAD
+    still `head` and no tracked file changed, so neither another process nor the command itself built something else.
+    Untracked output the command leaves (a build folder) is allowed."""
     config = local.config
     if not (config and config.preview):
         raise WorkspaceError("this repository's config names no preview command")
 
-    def at_head(clean: bool) -> bool:
+    def at_head(untracked: str) -> bool:
         now = git(local.root, "rev-parse", "-q", "--verify", "HEAD^{commit}", check=False).stdout.strip()
-        return now == head and (not clean or not out(local.root, "status", "--porcelain", "--untracked-files=normal"))
+        return now == head and not out(local.root, "status", "--porcelain", f"--untracked-files={untracked}")
 
-    if not at_head(clean=True):
+    if not at_head(untracked="normal"):
         raise WorkspaceError(f"the preview must be built from a clean checkout of {head[:12]}")
     env = {**os.environ, "LAND_PR": str(pr.number), "LAND_BRANCH": branch, "LAND_HEAD": head}
     try:
@@ -295,8 +296,8 @@ def deploy_preview(local: Local, pr: model.PRRef, branch: str, head: str) -> Dep
     except subprocess.TimeoutExpired as e:
         partial = "".join(part.decode(errors="replace") if isinstance(part, bytes) else part for part in (e.stdout or "", e.stderr or ""))
         output, code, urls = f"{partial}\n(timed out after {config.preview_timeout_s} s)", None, []
-    if not at_head(clean=False):
-        raise WorkspaceError(f"HEAD moved off {head[:12]} while the preview built; it is not a preview of that commit")
+    if not at_head(untracked="no"):
+        raise WorkspaceError(f"the checkout moved off a clean {head[:12]} while the preview built; it is not a preview of that commit")
     tail = output[-TAIL_CHARS:]
     if code == 0 and urls:
         return Deployed(True, urls[-1], tail)

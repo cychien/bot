@@ -265,7 +265,7 @@ class Snapshot:
     body: str
     branch: str
     base: str
-    author: str                            # the PR's author, `[bot]` suffix dropped: `next` lands only the bot's own PRs
+    author: str                            # the PR's author as REST names it, `<slug>[bot]` for the bot: `next` lands only its own
     head: str                              # head commit SHA
     receipts: tuple[PushedReceipt, ...]    # fix receipts among the PR's own commits, oldest first
     conflicting: bool
