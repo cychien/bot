@@ -1398,14 +1398,42 @@ class BotWrites(unittest.TestCase):
             with self.assertRaises(github.GitHubError):
                 bot.push("/w", branch, H, "main")
 
-    def test_arm_enables_squash_auto_merge_for_the_expected_head_and_no_method_merges(self):
-        send, calls = fake_send([(200, {"data": {"repository": {"pullRequest": {"id": "PR_1"}}}}), (200, {"data": {}})])
-        github.Bot(SITE, gateway=minted("ghs_r", "ghs_w"), send=send).arm(12, H)
+    def test_U1_arm_enables_squash_auto_merge_for_the_expected_head_and_merges_only_when_github_could_merge_right_now(self):
+        node = (200, {"data": {"repository": {"pullRequest": {"id": "PR_1"}}}})
+        clean = (200, {"data": None, "errors": [{"message": "Pull request Pull request is in clean status"}]})
+        send, calls = fake_send([node, (200, {"data": {}})])
+        self.assertEqual(github.Bot(SITE, gateway=minted("ghs_r", "ghs_w"), send=send).arm(12, H), "armed")
         self.assertEqual([(c[0], c[1], c[2]["variables"], c[3]) for c in calls], [
             ("POST", "https://api.github.com/graphql", {"owner": "cychien", "name": "site", "number": 12}, "Bearer ghs_r"),
             ("POST", "https://api.github.com/graphql", {"id": "PR_1", "head": H}, "Bearer ghs_w")])
-        self.assertIn("mergeMethod: SQUASH", calls[1][2]["query"])
-        self.assertEqual([name for name in dir(github.Bot) if "merge" in name.lower()], [])
+        self.assertIn("enablePullRequestAutoMerge(input: {pullRequestId: $id, mergeMethod: SQUASH, expectedHeadOid: $head})", calls[1][2]["query"])
+
+        send, calls = fake_send([node, clean, (200, {"data": {"mergePullRequest": {"pullRequest": {"merged": True}}}})])
+        self.assertEqual(github.Bot(SITE, gateway=minted("ghs_r", "ghs_w"), send=send).arm(12, H), "merged")
+        self.assertEqual([(c[2]["variables"], c[3]) for c in calls[1:]], [({"id": "PR_1", "head": H}, "Bearer ghs_w")] * 2)
+        self.assertIn("mergePullRequest(input: {pullRequestId: $id, mergeMethod: SQUASH, expectedHeadOid: $head})", calls[2][2]["query"])
+
+        not_allowed = (200, {"data": None, "errors": [{"message": "Pull request Auto merge is not allowed for this repository"}]})
+        send, calls = fake_send([node, not_allowed])
+        with self.assertRaisesRegex(github.GitHubError, "^GraphQL: Pull request Auto merge is not allowed for this repository$"):
+            github.Bot(SITE, gateway=minted("ghs_r", "ghs_w"), send=send).arm(12, H)
+        self.assertEqual(len(calls), 2)
+
+    def test_U2_githubs_refusal_of_the_merge_is_reported_and_never_retried(self):
+        node = (200, {"data": {"repository": {"pullRequest": {"id": "PR_1"}}}})
+        clean = (200, {"data": None, "errors": [{"message": "Pull request Pull request is in clean status"}]})
+        moved = (200, {"data": None, "errors": [{"message": "Head branch was modified. Review and try the merge again."}]})
+        send, calls = fake_send([node, clean, moved])
+        with self.assertRaises(github.GitHubError) as caught:
+            github.Bot(SITE, gateway=minted("ghs_r", "ghs_w"), send=send).arm(12, H)
+        self.assertEqual(str(caught.exception), "GitHub would not arm auto-merge on pull request 12 because it could merge right now, and "
+                                                "refused to merge 111111111111: GraphQL: Head branch was modified. Review and try the merge again.")
+        self.assertEqual(len(calls), 3)
+
+        send, calls = fake_send([node, clean, (200, {"data": {"mergePullRequest": {"pullRequest": {"merged": False}}}})])
+        with self.assertRaisesRegex(github.GitHubError, "^GitHub accepted the merge of pull request 12 at 111111111111 but reports it not merged$"):
+            github.Bot(SITE, gateway=minted("ghs_r", "ghs_w"), send=send).arm(12, H)
+        self.assertEqual(len(calls), 3)
 
     def test_an_update_branch_whose_head_moved_is_left_to_the_next_snapshot(self):
         send, calls = fake_send([(422, {"message": "expected head sha didn't match current head ref"})])
@@ -1772,6 +1800,19 @@ class FakeGitHub:
         return snap(head=self.head, branch=self.branch, armed=self.armed, checks=checks(test="pending"))
 
 
+class CleanGitHub(FakeGitHub):
+    """A bot over one fake pull request whose checks all passed: GitHub could merge it right now, so arming merges it."""
+
+    def arm(self, number, head):
+        self.calls.append(("arm", number, head))
+        self.merged = True
+        return "merged"
+
+    def snapshot(self, number, required):
+        merged = getattr(self, "merged", False)
+        return snap(head=self.head, branch=self.branch, armed=False, state=model.PRState.MERGED if merged else model.PRState.OPEN)
+
+
 class Advance(GitRepos):
     def test_next_pushes_opens_arms_and_hands_back_the_watch_line_then_a_second_run_changes_nothing(self):
         self.git(self.work, "switch", "--quiet", "-c", "feat-x")
@@ -1791,6 +1832,24 @@ class Advance(GitRepos):
         self.assertEqual(rendered[:2], ["https://github.com/cychien/site/pull/12 is pending (0 of 2 fix rounds used).",
                                         "Waiting: required checks are still running. Start this in the background, exactly as printed:"])
         self.assertEqual(rendered[2:], [f"  {result.plan.instruction.sentinel}", "When it exits, run next again."])
+
+    def test_U3_a_green_unarmed_pull_request_left_by_an_interrupted_next_is_merged_by_the_next_next(self):
+        self.git(self.work, "switch", "--quiet", "-c", "feat-x")
+        head = self.commit("src/app.py", "x\n", "feat(app): add x")
+        fake = CleanGitHub(SITE)
+
+        def interrupt(number, h):
+            raise KeyboardInterrupt
+
+        with unittest.mock.patch.object(fake, "arm", interrupt), self.assertRaises(KeyboardInterrupt):
+            steward.advance(str(self.work), steward.Request(title="feat(app): add x", body="## Scope\n\nx\n"), ("claude", "s1"),
+                            make_bot=lambda repo: fake)
+        result = steward.advance(str(self.work), steward.Request(), ("claude", "s1"), make_bot=lambda repo: fake)
+        self.assertEqual(fake.calls, [("push", "feat-x", head), ("open", "feat-x", "main", "feat(app): add x"), ("arm", 12, head)])
+        self.assertEqual(result.did, [f"merged {head[:12]} (squash): GitHub could merge it right now, so it would not arm auto-merge"])
+        self.assertEqual(result.plan.instruction.outcome, model.Outcome.MERGED)
+        parked = snap(armed=False, labels=frozenset({model.LABEL_PARKED}))
+        self.assertFalse(any(isinstance(a, model.Arm) for a in planned(parked).actions))
 
     def test_a_landing_that_ended_unseen_is_closed_and_the_current_branch_lands_in_the_same_call(self):
         mode.bind("claude", "s3", model.PRRef(SITE, 11), model.PRClass.PENDING)
