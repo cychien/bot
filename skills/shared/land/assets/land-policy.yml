@@ -1,0 +1,41 @@
+# Installed by `land.py setup` from the land skill. Do not edit here: change the skill and run setup again.
+#
+# This workflow is the repository's merge gate for what a person must look at. The ruleset requires the check named
+# `land/policy`, and only a run that `pull_request_target` starts for a new head (opened, synchronize, reopened) carries
+# that name, from this file as the default branch holds it. The bot that opens pull requests cannot push workflow files,
+# so no pull request changes the rule it is judged by. Every other event (a review, a label, an edited description) runs
+# `land/refresh`, which only reruns that head's verdict run, found by its run-name, because a second green check does not
+# release a pull request while the first red one stands.
+name: land-policy
+run-name: land/${{ github.event_name }}/${{ github.event.action }}/${{ github.event.pull_request.number }}/${{ github.event.pull_request.head.repo.id }}/${{ github.event.pull_request.head.sha }}
+
+on:
+  pull_request_target:
+    types: [opened, synchronize, reopened, edited, labeled, unlabeled]
+  pull_request_review:
+    types: [submitted, dismissed]
+
+permissions:
+  contents: read
+  pull-requests: read
+  actions: write
+
+concurrency:
+  group: land-policy-${{ github.event.pull_request.number }}-${{ github.event.pull_request.head.sha }}-${{ github.event_name == 'pull_request_target' && contains(fromJSON('["opened","synchronize","reopened"]'), github.event.action) && 'verdict' || 'refresh' }}
+  cancel-in-progress: false
+
+jobs:
+  gate:
+    name: ${{ github.event_name == 'pull_request_target' && contains(fromJSON('["opened","synchronize","reopened"]'), github.event.action) && 'land/policy' || 'land/refresh' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      # No checkout: the verdict reads the pull request and the base commit's .github/land.json through the API, so no
+      # code from the pull request reaches this runner.
+      - name: Decide
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 - <<'LAND_POLICY'
+          # {{policy.py}}  `land.py setup` pastes skills/shared/land/scripts/land_lib/policy.py here, whole.
+          LAND_POLICY

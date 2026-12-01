@@ -1,0 +1,621 @@
+"""`land.py setup`: put the merge gate on one repository, once, and say exactly what changed.
+
+Setup is a diff, not a script: `desired` says what the repository should hold, `read` says what it holds, and `diff`
+is the list of changes between them. Without `--apply` the list is printed and nothing is touched. A second run finds
+no difference and changes nothing.
+
+It runs with the user's own `gh` login, because every step is an admin call the bot must never be able to make.
+
+Order of `--apply`, chosen so the repository is never left looser than it was found. Setup never disables the ruleset:
+  1. repository settings, the workflow token's default, and labels      (harmless alone)
+  2. the workflow and the config. On a repository where no active rule blocks a direct push to the default branch, one
+     commit with the user's login. Otherwise a pull request the user opens with their own login from `land/setup`,
+     auto-merge armed: `land/policy` counts a PR the owner opened and pushed as reviewed by the owner, so it merges when
+     its checks pass, under the gate it changes. A second run adopts that PR instead of opening another.
+  3. the ruleset, created or updated, enforcement active, bypass list empty
+The App's installation is checked, never changed: when it is missing, the report gives the install link.
+"""
+from __future__ import annotations
+
+import dataclasses
+import json
+import pathlib
+import shlex
+import subprocess
+import urllib.parse
+from typing import Callable, Literal, Optional
+
+from . import model, policy, workflows
+
+RULESET_NAME = "land"
+ACTIONS_APP_ID = 15368  # GitHub Actions: the only source the ruleset accepts for land/policy
+SETUP_BRANCH = "land/setup"
+LABELS = (
+    (model.LABEL_PARKED, "b60205", "The agent could not fix it in two rounds; needs the owner"),
+    (model.LABEL_NO_REVIEW, "fbca04", "The owner waived their review for this one pull request"),
+)
+SETTINGS = (("allow_auto_merge", True), ("delete_branch_on_merge", True), ("allow_squash_merge", True),
+            ("allow_merge_commit", False), ("allow_rebase_merge", False))
+ACTIONS = (("default_workflow_permissions", "read"), ("can_approve_pull_request_reviews", False))
+PULL_REQUEST_RULE = {"required_approving_review_count": 0, "dismiss_stale_reviews_on_push": False, "require_code_owner_review": False,
+                     "require_last_push_approval": False, "required_review_thread_resolution": True, "allowed_merge_methods": ["squash"]}
+PUSH_BLOCKERS = {"pull_request", "required_status_checks", "update", "required_deployments", "merge_queue"}
+ASSET = pathlib.Path(__file__).resolve().parents[2] / "assets" / "land-policy.yml"
+POLICY_SOURCE = pathlib.Path(policy.__file__).resolve()
+POLICY_MARKER = "{{policy.py}}"
+DESIGN_DIRS = ("styles", "style", "css", "components", "layouts", "layout", "theme", "themes", "design", "public", "static", "assets")
+DESIGN_EXTENSIONS = (".css", ".scss", ".sass", ".less", ".styl")
+CONTENT_DIRS = ("content", "posts", "_posts", "blog", "articles")
+SKIP_DIRS = ("node_modules", ".git", ".github", "vendor", "dist", "build", ".next")
+
+
+class SetupError(Exception):
+    pass
+
+
+# --- the user's gh login --------------------------------------------------------------------------------------------------
+
+
+class Gh:
+    """`gh api` as the user. `run` is subprocess.run, replaced in tests."""
+
+    def __init__(self, run: Callable = subprocess.run):
+        self.run = run
+
+    def call(self, method: str, path: str, body: object = None, accept: Optional[str] = None) -> tuple[int, object]:
+        args = ["gh", "api", "--method", method, "--include", "-H", "Cache-Control: no-cache", path]
+        if accept:
+            args += ["-H", f"Accept: {accept}"]
+        if body is not None:
+            args += ["--input", "-"]
+        done = self.run(args, input=None if body is None else json.dumps(body), capture_output=True, text=True, timeout=120)
+        head, _, text = done.stdout.replace("\r\n", "\n").partition("\n\n")
+        status_line = head.split("\n", 1)[0]
+        if not status_line.startswith("HTTP/"):
+            raise SetupError(f"gh api {method} {path} failed: {(done.stderr or done.stdout).strip()[:300]}")
+        status = int(status_line.split()[1])
+        if "json" in head.lower() and text.strip():
+            try:
+                return status, json.loads(text)
+            except ValueError:
+                return status, text
+        return status, text
+
+    def ok(self, method: str, path: str, body: object = None, accept: Optional[str] = None):
+        status, data = self.call(method, path, body, accept)
+        if not 200 <= status < 300:
+            message = data.get("message") if isinstance(data, dict) else str(data)[:200]
+            errors = data.get("errors") if isinstance(data, dict) else None
+            raise SetupError(f"{method} {path.split('?')[0]}: HTTP {status} {message}{f' {errors}' if errors else ''}")
+        return data
+
+    def pages(self, path: str) -> list:
+        joiner = "&" if "?" in path else "?"
+        items, page = [], 1
+        while True:
+            batch = self.ok("GET", f"{path}{joiner}per_page=100&page={page}")
+            items += batch
+            if len(batch) < 100:
+                return items
+            page += 1
+
+    def text(self, repo: model.Repo, path: str, ref: str) -> Optional[str]:
+        status, data = self.call("GET", f"repos/{repo.slug}/contents/{path}?ref={urllib.parse.quote(ref, safe='')}",
+                                 accept="application/vnd.github.raw")
+        if status == 404:
+            return None
+        if status != 200:
+            raise SetupError(f"GET {path} at {ref}: HTTP {status}")
+        return data if isinstance(data, str) else json.dumps(data)
+
+
+# --- what setup owns -------------------------------------------------------------------------------------------------------
+
+
+@dataclasses.dataclass(frozen=True)
+class AppStatus:
+    installed: Optional[bool]  # None when the gateway could not be asked
+    detail: str                # the bot's login, the install instruction, or why the gateway could not be asked
+
+
+@dataclasses.dataclass(frozen=True)
+class SetupPR:
+    number: int
+    url: str
+    node_id: str
+    workflow: Optional[str]
+    config_text: Optional[str]
+    armed: bool
+
+
+@dataclasses.dataclass(frozen=True)
+class Found:
+    """What the repository holds now, through the user's login."""
+
+    repo: model.Repo
+    default_branch: str
+    head: str
+    private: bool
+    owner: str
+    paths: tuple[str, ...]
+    config_text: Optional[str]
+    workflow: Optional[str]
+    workflows: tuple[tuple[str, str], ...]
+    settings: tuple[tuple[str, object], ...]
+    actions: tuple[tuple[str, object], ...]
+    ruleset: Optional[dict]
+    direct_push: bool
+    setup_pr: Optional[SetupPR]
+    labels: tuple[tuple[str, str, str], ...]
+    app: AppStatus
+
+
+@dataclasses.dataclass(frozen=True)
+class Desired:
+    config: model.RepoConfig
+    workflow: str
+    settings: tuple[tuple[str, object], ...]
+    actions: tuple[tuple[str, object], ...]
+    ruleset: dict
+    labels: tuple[tuple[str, str, str], ...]
+
+
+@dataclasses.dataclass(frozen=True)
+class Change:
+    what: Literal["settings", "actions", "label", "files", "setup-pr", "ruleset"]
+    summary: str
+
+
+@dataclasses.dataclass(frozen=True)
+class Audit:
+    """`refusals` stop `--apply` until fixed; `notes` are what the user should know before the default token turns
+    read and pushes to the default branch need a pull request."""
+
+    refusals: tuple[str, ...] = ()
+    notes: tuple[str, ...] = ()
+
+
+# --- the desired state ----------------------------------------------------------------------------------------------------
+
+
+def render_workflow() -> str:
+    """`assets/land-policy.yml` with the whole text of `policy.py` pasted in at its marker, indented for the heredoc.
+    The repository's copy therefore changes exactly when the skill's policy does."""
+    asset = ASSET.read_text()
+    source = POLICY_SOURCE.read_text()
+    if "${{" in source:
+        raise SetupError("policy.py must not contain an Actions expression opener")
+    out = []
+    for line in asset.split("\n"):
+        if POLICY_MARKER in line:
+            indent = line[:len(line) - len(line.lstrip())]
+            out += [f"{indent}{src}" if src.strip() else "" for src in source.rstrip("\n").split("\n")]
+        else:
+            out.append(line)
+    return "\n".join(out)
+
+
+def ruleset(config: model.RepoConfig) -> dict:
+    """The ruleset body, built from the config so the two cannot disagree. Approvals are counted and bound to a head by
+    land/policy, not by the ruleset, because only some PRs need one, and because the ruleset's stale-review dismissal
+    would also drop an approval when the steward only merges the base in."""
+    checks = [{"context": check} for check in config.checks]
+    checks.append({"context": model.CHECK_NAME, "integration_id": ACTIONS_APP_ID})
+    return {
+        "name": RULESET_NAME, "target": "branch", "enforcement": "active",
+        "conditions": {"ref_name": {"include": ["~DEFAULT_BRANCH"], "exclude": []}},
+        "bypass_actors": [],
+        "rules": [
+            {"type": "deletion"},
+            {"type": "non_fast_forward"},
+            {"type": "pull_request", "parameters": dict(PULL_REQUEST_RULE)},
+            {"type": "required_status_checks", "parameters": {
+                "strict_required_status_checks_policy": True, "do_not_enforce_on_create": False, "required_status_checks": checks}},
+        ],
+    }
+
+
+def desired(config: model.RepoConfig) -> Desired:
+    return Desired(config=config, workflow=render_workflow(), settings=SETTINGS, actions=ACTIONS, ruleset=ruleset(config), labels=LABELS)
+
+
+def _ruleset_view(rs: Optional[dict]) -> dict:
+    """The fields of a ruleset that setup owns, normalized, so GitHub's own extra fields never read as a change."""
+    if rs is None:
+        return {}
+    rules = {rule["type"]: rule.get("parameters") or {} for rule in rs.get("rules", [])}
+    pr, rsc = rules.get("pull_request"), rules.get("required_status_checks")
+    ref = (rs.get("conditions") or {}).get("ref_name") or {}
+    return {
+        "enforcement": rs.get("enforcement"),
+        "branches": (tuple(sorted(ref.get("include") or [])), tuple(sorted(ref.get("exclude") or []))),
+        "bypass": tuple(sorted((a.get("actor_type"), a.get("actor_id"), a.get("bypass_mode")) for a in rs.get("bypass_actors") or [])),
+        "deletion": "deletion" in rules,
+        "non_fast_forward": "non_fast_forward" in rules,
+        "pull_request": None if pr is None else tuple(
+            (key, sorted(pr.get(key) or []) if key == "allowed_merge_methods" else pr.get(key)) for key in PULL_REQUEST_RULE),
+        "checks": None if rsc is None else tuple(sorted((c.get("context"), c.get("integration_id")) for c in rsc.get("required_status_checks") or [])),
+        "strict": None if rsc is None else bool(rsc.get("strict_required_status_checks_policy")),
+        "enforce_on_create": None if rsc is None else not rsc.get("do_not_enforce_on_create"),
+    }
+
+
+def _describe_checks(checks) -> str:
+    if checks is None:
+        return "none"
+    return ", ".join(f"{context}{' (GitHub Actions)' if source == ACTIONS_APP_ID else ''}" for context, source in checks) or "none"
+
+
+def _describe_bypass(bypass) -> str:
+    return ", ".join(f"{kind} {actor} ({mode})" for kind, actor, mode in bypass) or "nobody"
+
+
+def ruleset_differences(found: Optional[dict], want: dict) -> tuple[str, ...]:
+    """One line per owned field that differs, in the user's terms."""
+    have, need = _ruleset_view(found), _ruleset_view(want)
+    names = {
+        "enforcement": lambda v: str(v),
+        "branches": lambda v: "default branch" if v == (("~DEFAULT_BRANCH",), ()) else f"include {', '.join(v[0]) or 'none'}, exclude {', '.join(v[1]) or 'none'}",
+        "bypass": _describe_bypass,
+        "deletion": lambda v: "blocked" if v else "allowed",
+        "non_fast_forward": lambda v: "blocked" if v else "allowed",
+        "pull_request": lambda v: "none" if v is None else ", ".join(f"{k} {json.dumps(val)}" for k, val in v),
+        "checks": _describe_checks,
+        "strict": lambda v: "on" if v else "off",
+        "enforce_on_create": lambda v: "on" if v else "off",
+    }
+    labels = {"enforcement": "enforcement", "branches": "branches", "bypass": "bypass", "deletion": "branch deletion",
+              "non_fast_forward": "force push", "pull_request": "pull request rule", "checks": "required checks",
+              "strict": "must be up to date", "enforce_on_create": "checks on branch creation"}
+    return tuple(f"{labels[key]}: {names[key](have.get(key))} -> {names[key](need[key])}"
+                 for key in need if have.get(key) != need[key])
+
+
+def ruleset_body(want: dict, found: Optional[dict]) -> dict:
+    """The body to send: the desired ruleset, keeping any rule and parameter of the existing one that setup does not own,
+    so an update never removes a rule the owner added by hand."""
+    if not found:
+        return want
+    old = {rule["type"]: rule for rule in found.get("rules", [])}
+    rules = []
+    for rule in want["rules"]:
+        kept = old.get(rule["type"])
+        if kept and "parameters" in rule:
+            rule = {"type": rule["type"], "parameters": {**(kept.get("parameters") or {}), **rule["parameters"]}}
+        rules.append(rule)
+    owned = {rule["type"] for rule in want["rules"]}
+    rules += [rule for rule in found.get("rules", []) if rule["type"] not in owned]
+    return {**want, "rules": rules}
+
+
+# --- reading the repository -----------------------------------------------------------------------------------------------
+
+
+def _same_config(text: Optional[str], config: model.RepoConfig) -> bool:
+    if text is None:
+        return False
+    try:
+        return model.RepoConfig.from_text(text) == config
+    except model.ConfigError:
+        return False
+
+
+def read(gh: Gh, repo: model.Repo, app: Callable[[model.Repo], AppStatus]) -> Found:
+    """The repository's current state through `gh api` as the user."""
+    info = gh.ok("GET", f"repos/{repo.slug}")
+    default = info["default_branch"]
+    head = gh.ok("GET", f"repos/{repo.slug}/git/ref/heads/{urllib.parse.quote(default)}")["object"]["sha"]
+    tree = gh.ok("GET", f"repos/{repo.slug}/git/trees/{head}?recursive=1")
+    paths = tuple(item["path"] for item in tree.get("tree", []) if item.get("type") == "blob")
+    workflow_paths = [p for p in paths if p.startswith(".github/workflows/") and p.endswith((".yml", ".yaml")) and p.count("/") == 2]
+    texts = tuple((p, gh.text(repo, p, head) or "") for p in workflow_paths)
+    permissions = gh.ok("GET", f"repos/{repo.slug}/actions/permissions/workflow")
+    listed = [rs for rs in gh.pages(f"repos/{repo.slug}/rulesets?includes_parents=false")
+              if rs.get("name") == RULESET_NAME and rs.get("target") == "branch"]
+    found_ruleset = gh.ok("GET", f"repos/{repo.slug}/rulesets/{listed[0]['id']}") if listed else None
+    branch_rules = gh.pages(f"repos/{repo.slug}/rules/branches/{urllib.parse.quote(default)}")
+    pulls = gh.ok("GET", f"repos/{repo.slug}/pulls?state=open&head={urllib.parse.quote(f'{repo.owner}:{SETUP_BRANCH}')}")
+    setup_pr = None
+    if pulls:
+        pr = pulls[0]
+        setup_pr = SetupPR(number=pr["number"], url=pr["html_url"], node_id=pr["node_id"],
+                           workflow=gh.text(repo, model.WORKFLOW_PATH, pr["head"]["sha"]),
+                           config_text=gh.text(repo, model.CONFIG_PATH, pr["head"]["sha"]), armed=bool(pr.get("auto_merge")))
+    labels = tuple((label["name"], label.get("color", "").lower(), label.get("description") or "")
+                   for label in gh.pages(f"repos/{repo.slug}/labels"))
+    return Found(
+        repo=repo, default_branch=default, head=head, private=bool(info.get("private")), owner=info["owner"]["login"], paths=paths,
+        config_text=gh.text(repo, model.CONFIG_PATH, head), workflow=dict(texts).get(model.WORKFLOW_PATH), workflows=texts,
+        settings=tuple((key, info.get(key)) for key, _ in SETTINGS),
+        actions=tuple((key, permissions.get(key)) for key, _ in ACTIONS),
+        ruleset=found_ruleset, direct_push=not any(rule.get("type") in PUSH_BLOCKERS for rule in branch_rules),
+        setup_pr=setup_pr, labels=labels, app=app(repo))
+
+
+# --- deciding ---------------------------------------------------------------------------------------------------------------
+
+
+@dataclasses.dataclass(frozen=True)
+class Proposal:
+    """What setup suggests when the repository has no config yet, for the user to confirm with flags."""
+
+    design: tuple[str, ...]
+    content: tuple[str, ...]
+    checks: tuple[str, ...]
+    preview: Optional[str]
+    reviewers: tuple[str, ...]
+
+    def config(self) -> model.RepoConfig:
+        return model.RepoConfig(mode=model.RepoMode.GATED, design=self.design, content=self.content, checks=self.checks,
+                                reviewers=self.reviewers, preview=self.preview)
+
+
+def _parsed(found: Found) -> tuple[list[workflows.Workflow], list[str]]:
+    parsed, broken = [], []
+    for path, text in found.workflows:
+        if path == model.WORKFLOW_PATH:
+            continue
+        try:
+            parsed.append(workflows.parse(path, text))
+        except workflows.YamlError as e:
+            broken.append(f"{path}: {e}")
+    return parsed, broken
+
+
+def propose(found: Found) -> Proposal:
+    """Globs from the repository's layout, the checks every pull request already runs, and a preview command from the
+    host's config file."""
+    design, content = [], []
+    for path in found.paths:
+        parts = path.split("/")
+        if any(part in SKIP_DIRS for part in parts[:-1]):
+            continue
+        for i, part in enumerate(parts[:-1]):
+            if part in DESIGN_DIRS or part in CONTENT_DIRS:
+                glob = "/".join(parts[:i + 1]) + "/**"
+                target = design if part in DESIGN_DIRS else content
+                if glob not in target and not any(policy.matches(glob[:-3], g) for g in target):
+                    target.append(glob)
+                break
+        else:
+            if path.endswith(DESIGN_EXTENSIONS) and not any(policy.matches(path, g) for g in design):
+                design.append(f"**/*{pathlib.PurePosixPath(path).suffix}")
+            if path.endswith(".mdx") and not any(policy.matches(path, g) for g in content):
+                content.append("**/*.mdx")
+    checks = []
+    parsed, _ = _parsed(found)
+    for wf in parsed:
+        if workflows.skips_prs(wf, found.default_branch) is None:
+            for job in wf.jobs:
+                name = workflows.check_name(job)
+                if name and not job.matrix and name not in (model.CHECK_NAME, policy.REFRESH_NAME) and name not in checks:
+                    checks.append(name)
+    preview = "npx vercel deploy --yes" if any(p in ("vercel.json", ".vercel/project.json") for p in found.paths) else None
+    return Proposal(design=tuple(design), content=tuple(content), checks=tuple(checks), preview=preview, reviewers=(found.owner,))
+
+
+def _jobs(ids: list[str], one: str = "declares", many: str = "declare") -> str:
+    named = ", ".join(f"`{i}`" for i in ids)
+    return f"job {named} {one}" if len(ids) == 1 else f"jobs {named} {many}"
+
+
+def audit(found: Found, want: Desired) -> Audit:
+    """What stops setup, and what the user should know first.
+
+    Refused: a workflow setup cannot read; a workflow on pull requests whose token can write checks or statuses, since it
+    could report a green `land/policy`; a required check whose workflow skips some pull requests, since a skipped
+    required check stays pending and blocks the pull request forever; `land/policy` listed as a check of its own.
+    Noted: workflows whose token goes from write to read; workflows that may push to the default branch; a required
+    check no workflow here reports."""
+    parsed, broken = _parsed(found)
+    refusals = [f"cannot read {problem}; setup checks every workflow before it trusts land/policy" for problem in broken]
+    notes = []
+    for wf in parsed:
+        if any(event in wf.triggers for event in workflows.PR_EVENTS):
+            for job in wf.jobs:
+                perms = workflows.effective_permissions(wf, job)
+                scopes = [s for s in ("checks", "statuses") if workflows.grants_write(perms, s)]
+                if scopes:
+                    refusals.append(f"{wf.path} runs on pull requests and job `{job.id}` can write {' and '.join(scopes)}, so it "
+                                    f"could report a green {model.CHECK_NAME}; drop that permission or the pull request trigger")
+    for check in want.config.checks:
+        if check in (model.CHECK_NAME, policy.REFRESH_NAME):
+            refusals.append(f"{check} is land's own check; do not list it under checks")
+            continue
+        sources = [wf for wf in parsed if any(workflows.produces(job, check) for job in wf.jobs)]
+        if not sources:
+            notes.append(f"no workflow here reports `{check}`; if another service does, it must report on every pull request, "
+                         "or each one waits forever")
+        elif all(workflows.skips_prs(wf, found.default_branch) for wf in sources):
+            why = "; ".join(f"{wf.path}: {workflows.skips_prs(wf, found.default_branch)}" for wf in sources)
+            refusals.append(f"`{check}` may be skipped ({why}); a skipped required check stays pending and blocks the pull "
+                            f"request, so remove the filter or leave `{check}` out")
+    if dict(found.actions).get("default_workflow_permissions") == "write":
+        for wf in parsed:
+            jobs = [job.id for job in wf.jobs if workflows.effective_permissions(wf, job) is None]
+            if jobs:
+                notes.append(f"{wf.path}: {_jobs(jobs)} no permissions, so the token goes from write to read; "
+                             "add a `permissions:` block to any job that writes")
+    for wf in parsed:
+        pushers = [job.id for job in wf.jobs if workflows.grants_write(workflows.effective_permissions(wf, job), "contents")]
+        if pushers:
+            notes.append(f"{wf.path}: {_jobs(pushers, 'can', 'can')} write contents; a push from it to "
+                         f"{found.default_branch} will be refused, because the ruleset has no bypass")
+    return Audit(tuple(refusals), tuple(notes))
+
+
+def diff(found: Found, want: Desired) -> tuple[Change, ...]:
+    """The changes that turn `found` into `want`, in apply order. () means the repository is set up. Pure."""
+    changes = []
+    have = dict(found.settings)
+    changes += [Change("settings", f"{key}: {json.dumps(have.get(key))} -> {json.dumps(value)}") for key, value in want.settings if have.get(key) != value]
+    have = dict(found.actions)
+    changes += [Change("actions", f"{key}: {json.dumps(have.get(key))} -> {json.dumps(value)}") for key, value in want.actions if have.get(key) != value]
+    labels = {name: (color, description) for name, color, description in found.labels}
+    for name, color, description in want.labels:
+        if name not in labels:
+            changes.append(Change("label", f"create label {name}"))
+        elif labels[name] != (color, description):
+            changes.append(Change("label", f"update label {name}"))
+    files_differ = found.workflow != want.workflow or not _same_config(found.config_text, want.config)
+    if files_differ:
+        what = [path for path, same in ((model.WORKFLOW_PATH, found.workflow == want.workflow),
+                                        (model.CONFIG_PATH, _same_config(found.config_text, want.config))) if not same]
+        pr = found.setup_pr
+        if pr and pr.workflow == want.workflow and _same_config(pr.config_text, want.config):
+            if not pr.armed:
+                changes.append(Change("setup-pr", f"arm auto-merge on {pr.url}"))
+        elif pr:
+            changes.append(Change("setup-pr", f"update {pr.url} with {' and '.join(what)}"))
+        elif found.direct_push:
+            changes.append(Change("files", f"commit {' and '.join(what)} to {found.default_branch}"))
+        else:
+            changes.append(Change("setup-pr", f"open a pull request from {SETUP_BRANCH} with {' and '.join(what)}, auto-merge armed"))
+    if found.ruleset is None:
+        changes.append(Change("ruleset", f"create ruleset {RULESET_NAME} on {found.default_branch}: required checks "
+                                         f"{_describe_checks(_ruleset_view(want.ruleset)['checks'])}, up to date, squash only, "
+                                         "resolved conversations, no deletion or force push, no bypass"))
+    elif differences := ruleset_differences(found.ruleset, want.ruleset):
+        changes.append(Change("ruleset", f"update ruleset {RULESET_NAME}: {'; '.join(differences)}"))
+    return tuple(changes)
+
+
+# --- applying ---------------------------------------------------------------------------------------------------------------
+
+
+def _commit_files(gh: Gh, found: Found, want: Desired, parent: str, message: str) -> str:
+    slug = found.repo.slug
+    base_tree = gh.ok("GET", f"repos/{slug}/git/commits/{parent}")["tree"]["sha"]
+    tree = gh.ok("POST", f"repos/{slug}/git/trees", {"base_tree": base_tree, "tree": [
+        {"path": model.WORKFLOW_PATH, "mode": "100644", "type": "blob", "content": want.workflow},
+        {"path": model.CONFIG_PATH, "mode": "100644", "type": "blob", "content": want.config.to_text()}]})
+    return gh.ok("POST", f"repos/{slug}/git/commits", {"message": message, "tree": tree["sha"], "parents": [parent]})["sha"]
+
+
+SETUP_PR_BODY = """## Scope
+
+Installs or updates land's merge gate: `.github/workflows/land-policy.yml` (the `land/policy` check, with the land skill's
+`policy.py` inside) and `.github/land.json` (review paths, required checks, reviewers, preview command).
+
+## Why a pull request
+
+The default branch is already behind the `land` ruleset, so setup changes the gate through it instead of turning it
+off. `land/policy` counts a pull request the owner opened and pushed as reviewed by the owner, so this one merges on
+its own once its checks pass.
+"""
+
+ARM = "mutation($id: ID!) { enablePullRequestAutoMerge(input: {pullRequestId: $id, mergeMethod: SQUASH}) { clientMutationId } }"
+
+
+def _arm(gh: Gh, node_id: str) -> Optional[str]:
+    """Arm squash auto-merge; the reason GitHub refused, or None."""
+    answer = gh.ok("POST", "graphql", {"query": ARM, "variables": {"id": node_id}})
+    errors = answer.get("errors") if isinstance(answer, dict) else None
+    return "; ".join(e.get("message", "") for e in errors) if errors else None
+
+
+def apply(gh: Gh, found: Found, want: Desired, changes: tuple[Change, ...], say: Callable[[str], None] = print) -> None:
+    """Make each change, in the module docstring's order, and stop at the first failure (SetupError). No step loosens
+    the ruleset, so a failure at any point leaves the repository at least as gated as it was found."""
+    slug = found.repo.slug
+    kinds = {change.what for change in changes}
+    if "settings" in kinds:
+        have = dict(found.settings)
+        gh.ok("PATCH", f"repos/{slug}", {key: value for key, value in want.settings if have.get(key) != value})
+        say("set " + ", ".join(c.summary for c in changes if c.what == "settings"))
+    if "actions" in kinds:
+        gh.ok("PUT", f"repos/{slug}/actions/permissions/workflow", dict(want.actions))
+        say("set " + ", ".join(c.summary for c in changes if c.what == "actions"))
+    labels = {name for name, _, _ in found.labels}
+    for name, color, description in want.labels:
+        if any(c.what == "label" and c.summary.endswith(f" {name}") for c in changes):
+            if name in labels:
+                gh.ok("PATCH", f"repos/{slug}/labels/{urllib.parse.quote(name, safe='')}", {"color": color, "description": description})
+            else:
+                gh.ok("POST", f"repos/{slug}/labels", {"name": name, "color": color, "description": description})
+            say(f"{'updated' if name in labels else 'created'} label {name}")
+    if "files" in kinds:
+        commit = _commit_files(gh, found, want, found.head, "ci(land): install the land/policy gate")
+        gh.ok("PATCH", f"repos/{slug}/git/refs/heads/{urllib.parse.quote(found.default_branch)}", {"sha": commit, "force": False})
+        say(f"committed {model.WORKFLOW_PATH} and {model.CONFIG_PATH} to {found.default_branch} as {commit[:12]}")
+    if "setup-pr" in kinds:
+        pr = found.setup_pr
+        if not (pr and pr.workflow == want.workflow and _same_config(pr.config_text, want.config)):
+            commit = _commit_files(gh, found, want, found.head, "ci(land): update the land/policy gate")
+            status, _ = gh.call("GET", f"repos/{slug}/git/ref/heads/{SETUP_BRANCH}")
+            if status == 200:
+                gh.ok("PATCH", f"repos/{slug}/git/refs/heads/{SETUP_BRANCH}", {"sha": commit, "force": True})
+            else:
+                gh.ok("POST", f"repos/{slug}/git/refs", {"ref": f"refs/heads/{SETUP_BRANCH}", "sha": commit})
+            if pr is None:
+                opened = gh.ok("POST", f"repos/{slug}/pulls", {"title": "ci(land): update the land gate", "head": SETUP_BRANCH,
+                                                               "base": found.default_branch, "body": SETUP_PR_BODY})
+                pr = SetupPR(number=opened["number"], url=opened["html_url"], node_id=opened["node_id"], workflow=want.workflow,
+                             config_text=want.config.to_text(), armed=False)
+                say(f"opened {pr.url}")
+            else:
+                say(f"pushed {commit[:12]} to {pr.url}")
+        refused = _arm(gh, pr.node_id)
+        say(f"auto-merge on {pr.url}: {'armed' if refused is None else f'not armed ({refused})'}")
+    if "ruleset" in kinds:
+        body = ruleset_body(want.ruleset, found.ruleset)
+        if found.ruleset is None:
+            status, data = gh.call("POST", f"repos/{slug}/rulesets", body)
+        else:
+            status, data = gh.call("PUT", f"repos/{slug}/rulesets/{found.ruleset['id']}", body)
+        if not 200 <= status < 300:
+            message = data.get("message") if isinstance(data, dict) else str(data)[:200]
+            plan = (" Rulesets on a private repository of a personal account need GitHub Pro."
+                    if found.private and status in (403, 404, 422) else "")
+            raise SetupError(f"GitHub refused the ruleset: HTTP {status} {message}.{plan}")
+        say(f"{'created' if found.ruleset is None else 'updated'} ruleset {RULESET_NAME} (id {data.get('id')})")
+
+
+# --- reporting --------------------------------------------------------------------------------------------------------------
+
+
+def describe(config: model.RepoConfig) -> str:
+    def items(values):
+        return ", ".join(values) or "none"
+    return (f"mode {config.mode.value}; design {items(config.design)}; content {items(config.content)}; checks {items(config.checks)}; "
+            f"reviewers {items(config.reviewers)}; preview {config.preview or 'none'}")
+
+
+def command(script: str, config: model.RepoConfig, repo: Optional[model.Repo] = None) -> str:
+    """The exact `setup --apply` line that writes `config`, so the user confirms a proposal by running it."""
+    parts = ["python3", script, "setup", "--apply"]
+    if repo:
+        parts += ["--repo", repo.slug]
+    for flag, values in (("--design", config.design), ("--content", config.content), ("--check", config.checks), ("--reviewer", config.reviewers)):
+        for value in values:
+            parts += [flag, value]
+    if config.preview:
+        parts += ["--preview", config.preview]
+    return " ".join(shlex.quote(part) for part in parts)
+
+
+def report(found: Found, want: Desired, changes: tuple[Change, ...], checked: Audit) -> str:
+    lines = [f"land setup for {found.repo.slug} (default branch {found.default_branch})", "",
+             f"Config ({model.CONFIG_PATH}): {describe(want.config)}"]
+    if found.ruleset and found.ruleset.get("enforcement") != "active":
+        lines.append(f"Warning: ruleset {RULESET_NAME} is {found.ruleset.get('enforcement')}, so nothing is gated until it is active again.")
+    if found.setup_pr:
+        lines.append(f"Setup pull request: {found.setup_pr.url}")
+    lines.append("")
+    if changes:
+        lines.append("Changes, in apply order:")
+        lines += [f"  - {change.what}: {change.summary}" for change in changes]
+    else:
+        lines.append("Already set up, nothing to change.")
+    if checked.refusals:
+        lines += ["", "Refused until fixed:"] + [f"  - {r}" for r in checked.refusals]
+    if checked.notes:
+        lines += ["", "Notes:"] + [f"  - {n}" for n in checked.notes]
+    lines.append("")
+    if found.app.installed:
+        lines.append(f"App: installed, pushing as {found.app.detail}.")
+    elif found.app.installed is False:
+        lines.append(f"App: {found.app.detail} Nothing lands until it is installed.")
+    else:
+        lines.append(f"App: could not ask the gateway whether it is installed ({found.app.detail}).")
+    return "\n".join(lines)
