@@ -5,7 +5,7 @@ import re
 from . import shell
 
 TITLE = re.compile(r"^(feat|fix|docs|refactor|test|chore|perf|build|ci|style|revert)(\([^)\s]+\))?!?: (?=\S).*[^.]$")
-SECTIONS = ["Not ready to merge", "Why", "What changed", "Scope", "Tradeoffs", "Blast Radius", "Verification"]
+SECTIONS = ["Not ready to merge", "Why", "What changed", "Scope", "Tradeoffs", "Blast Radius", "Verification", "Preview"]
 HEREDOC = re.compile(r"<<-?\s*['\"]?(\w+)['\"]?\n(.*?)\n\s*\1\b", re.S)
 
 
@@ -53,12 +53,17 @@ def problems(command, cwd=None):
 
 def _problems(sub, args, command, cwd):
     found = []
-    title = _value(args, "--title", "-t")
-    if title is not None and not TITLE.match(title.strip()):
-        found.append(f"Title {title!r} is not Conventional Commits `type(scope): subject` with no trailing period.")
     if sub == "create" and ("--draft" in args or "-d" in args):
         found.append("Open every PR ready, never as a draft. Drop `--draft`.")
-    body = _body(args, command, cwd)
+    return found + text_problems(_value(args, "--title", "-t"), _body(args, command, cwd))
+
+
+def text_problems(title, body):
+    """Rule violations in a PR's title and description as text; None for the one a command does not set. The land skill
+    applies these to `land.py next --title --body-file`, since it opens every PR and raw `gh pr create` is denied."""
+    found = []
+    if title is not None and not TITLE.match(title.strip()):
+        found.append(f"Title {title!r} is not Conventional Commits `type(scope): subject` with no trailing period.")
     if body is not None:
         headings = re.findall(r"^## (.+?)\s*$", body, re.M)
         unknown = [h for h in headings if h not in SECTIONS]

@@ -61,6 +61,9 @@ TODO_CLI = re.compile(r"guard\.py['\"]?\s+(?:todo\b|\"\$@\")")
 HANDBACK_TOOLS = {"subagenthandback"}
 EXIT_CODE = re.compile(r"^\s*(?:Error:\s*)?Exit code:?\s*(\d+)\b")
 EXIT_KEYS = ("exit_code", "exitCode", "returncode", "exit_status")
+# The close step of a playbook is the item that names land's CLI, where the pull request opens (`land.py next`). A skill
+# whose steps name none falls back to the item that names the open-pr skill.
+LAND_CLI = "../land/scripts/land.py"
 OPEN_PR = "../open-pr/SKILL.md"
 DELEGATES_END_DENIED = ("Only the lead ends a delegate: report the delegates that hold you to the lead, which checks them and "
                         "ends the ones it confirmed gone.")
@@ -491,7 +494,8 @@ def decides(command):
 def order_problem(event, command):
     """Why a command is early for the flow: a rerun while fix groups still work, or a PR before the close step."""
     rerun = any(rest[:1] == ["rerun"] for rest in shell.invocations(command, "verify.py"))
-    create = any(rest[:2] == ["pr", "create"] for rest in shell.invocations(command, "gh"))
+    create = (any(rest[:2] == ["pr", "create"] for rest in shell.invocations(command, "gh"))
+              or any(rest[:1] == ["next"] for rest in shell.invocations(command, "land.py")))
     if not (rerun or create) or not state.exists(event.agent, event.session):
         return None
     data = state.load(event.agent, event.session)
@@ -499,15 +503,23 @@ def order_problem(event, command):
     if rerun and working:
         return RERUN_DENIED.format(ids=", ".join(working))
     if create:
-        for closing in (i for i in data["todo"] if i["source"] and OPEN_PR in i["text"]):
+        for closing in close_steps(data["todo"]):
             early = [i for i in state.unresolved(data) if i["source"] == closing["source"] and i["n"] < closing["n"]]
             if early:
                 cmd, sess = cli(event)
                 return (f"The PR opens in item {closing['n']} ({closing['title']}), the close step, and earlier steps are unresolved: "
                         + ", ".join(f"{i['n']}. {i['title']}" for i in early)
                         + f". Resolve them first (`{cmd} todo show <n> {sess}`, then `todo done <n> --token <token>` with the token it prints, "
-                        "or `todo skip <n> --reason` for a step that allows it), then open the PR.")
+                        "or `todo skip <n> --reason` for a step that allows it), then land it.")
     return None
+
+
+def close_steps(todo):
+    """The item of each skill in the list where its pull request opens."""
+    from_skills = [i for i in todo if i["source"]]
+    landing = [i for i in from_skills if LAND_CLI in i["text"]]
+    landed = {i["source"] for i in landing}
+    return landing + [i for i in from_skills if OPEN_PR in i["text"] and i["source"] not in landed]
 
 
 def runs_todo(command):
