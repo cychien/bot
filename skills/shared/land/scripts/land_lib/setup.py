@@ -452,8 +452,9 @@ def ruleset_waits(found: Found, want: Desired) -> bool:
     """Whether the ruleset must wait for a setup pull request: the default branch has no land-policy workflow yet, and the
     workflow can only arrive by pull request. Requiring land/policy before then would leave every pull request, the setup
     one included, waiting for a check nothing reports."""
-    required = {context for context, _ in _ruleset_view(found.ruleset).get("checks") or ()}
-    return found.workflow is None and not found.direct_push and model.CHECK_NAME not in required
+    view = _ruleset_view(found.ruleset)
+    required = view.get("enforcement") == "active" and model.CHECK_NAME in {context for context, _ in view.get("checks") or ()}
+    return found.workflow is None and not found.direct_push and not required
 
 
 def pinned(want: dict, found: Optional[dict]) -> dict:
@@ -592,7 +593,8 @@ def apply(gh: Gh, found: Found, want: Desired, changes: tuple[Change, ...], say:
             raise SetupError(f"GitHub would not arm auto-merge on {pr.url}: {refused}")
         say(f"auto-merge on {pr.url}: armed")
     if "ruleset" in kinds:
-        body = ruleset_body(pinned(want.ruleset, found.ruleset), found.ruleset)
+        current = gh.ok("GET", f"repos/{slug}/rulesets/{found.ruleset['id']}") if found.ruleset else None
+        body = ruleset_body(pinned(want.ruleset, current), current)
         if found.ruleset is None:
             status, data = gh.call("POST", f"repos/{slug}/rulesets", body)
         else:

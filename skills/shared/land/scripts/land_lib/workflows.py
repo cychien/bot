@@ -194,8 +194,8 @@ class _Block:
             return None
         if rest[0] in ("&", "*", "!"):
             raise YamlError(f"anchors, aliases, and tags are not supported: {rest[:40]!r}")
-        if rest[0] in ("|", ">") and re.fullmatch(r"[|>][+-]?\d*", rest):
-            return self.literal(indent, folded=rest[0] == ">", chomp=rest[-1] if rest[-1] in "+-" else "")
+        if rest[0] in ("|", ">") and re.fullmatch(r"[|>](?:[+-]?[1-9]?|[1-9][+-])", rest):
+            return self.literal(indent, folded=rest[0] == ">", chomp=next((c for c in rest[1:] if c in "+-"), ""))
         if rest[0] in ("[", "{"):
             text = rest
             while True:

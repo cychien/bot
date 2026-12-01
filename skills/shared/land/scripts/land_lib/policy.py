@@ -177,10 +177,10 @@ def review_reasons(files: tuple[str, ...], r: Rules) -> tuple[str, ...]:
 
 def change_id(diff: str) -> str:
     """A digest of what a unified diff changes, blind to where the base has moved: sha256 over each file, in header
-    order, of its `diff --git` header, its mode and rename lines, and each hunk's lines exactly, context included. Hunk
-    line numbers are left out, so merging base changes away from the PR's lines keeps the id, while any edit of the PR's
-    own lines, the same edit made at another place, or a base change inside a hunk's context changes it. A binary file
-    has no lines, so its blob ids stand in for them."""
+    order, of its `diff --git` header, its mode and rename lines, and each hunk's line ranges and lines exactly, context
+    included. Merging base changes into other files, or below the PR's lines, keeps the id; any edit of the PR's own
+    lines, the same edit made at another place, and a base change above or around them in the same file change it,
+    which asks the reviewer again. A binary file has no lines, so its blob ids stand in for them."""
     files: list[list[str]] = []
     index: dict[int, str] = {}
     binary: set[int] = set()
@@ -193,7 +193,7 @@ def change_id(diff: str) -> str:
             continue
         elif line.startswith("@@"):
             in_hunk = True
-            files[-1].append("@@")
+            files[-1].append(line.split(" @@", 1)[0] + " @@")
         elif in_hunk:
             if line[:1] in ("+", "-", " ", "\\"):
                 files[-1].append(line)
@@ -413,7 +413,10 @@ def read_facts(api: Api, repo: str, number: int, payload: dict) -> tuple[Facts, 
     ids = {commit: api.change_id(repo, base, commit) for commit in {head, *(commit for _, commit in approved)}}
     head_config_readable = CONFIG_PATH not in files or not rules(api.text_at(repo, CONFIG_PATH, head)).unreadable
     same_repo = (pr["head"].get("repo") or {}).get("full_name") == repo
-    pusher = api.pusher(repo, pr["head"]["ref"], head) if same_repo else None
+    try:
+        pusher = api.pusher(repo, pr["head"]["ref"], head) if same_repo else None
+    except RuntimeError:
+        pusher = None
     body = pr.get("body") or ""
     facts = Facts(
         head=head, author=pr["user"]["login"], head_pushed_by=pusher, files=tuple(files),
