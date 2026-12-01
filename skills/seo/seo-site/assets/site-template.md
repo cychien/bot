@@ -44,7 +44,7 @@
 - Images go in: <folder, naming, and how pages reference them>
 - Share image: <how a page gets its own og:image, and any image its listing requires, such as a cover>
 - Preview: <the command that builds the site for production and serves the build locally, and the URL; not the user's own dev server>
-- Publish: <what makes a page live: a merge, a deploy command, a CMS action>
+- Publish: <what makes a page live: land, when .github/land.json says the repository lands through the land skill's pull requests; else a merge, a deploy command, or a CMS action>
 - Sitemap: <how it is generated, and where it is served>
 
 ## House rules
