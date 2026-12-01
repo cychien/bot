@@ -640,8 +640,8 @@ class Bot:
                 raise
             if not merge_if_clean:
                 raise GitHubError(f"GitHub will not arm auto-merge on pull request {number} because it could merge right now, and "
-                                  "its description says it is not ready to merge, so land asks for no merge; run next again once "
-                                  "land/policy has judged the description") from None
+                                  "its description or a label says it is not ready to merge, so land asks for no merge; run next "
+                                  "again once land/policy has judged it") from None
         try:
             merged = self.graphql("write", MERGE, {"id": node, "head": expected_head})["mergePullRequest"]["pullRequest"]["merged"]
         except GitHubError as e:

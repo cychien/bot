@@ -1436,11 +1436,15 @@ class BotWrites(unittest.TestCase):
         self.assertEqual(planned(snap(armed=False), request=request).actions,
                          (model.EditPR("feat(app): add x", not_ready), model.Arm(H, merge_if_clean=False)))
         self.assertEqual(planned(snap(armed=False, labels=frozenset({"do not merge"}))).actions, (model.Arm(H, merge_if_clean=False),))
+        marked_preview = "## Scope\n\nx\n\n## Preview\n\nhttps://preview.example/x\n\n##\tNot ready to merge\n"
+        rescoped = steward.Request(title="feat(app): add x", body="## Scope\n\ny\n")
+        self.assertEqual(planned(snap(armed=False, body=marked_preview), request=rescoped).actions[-1], model.Arm(H, merge_if_clean=False))
         node = (200, {"data": {"repository": {"pullRequest": {"id": "PR_1"}}}})
         clean = (200, {"data": None, "errors": [{"message": "Pull request Pull request is in clean status"}]})
         send, calls = fake_send([node, clean])
         with self.assertRaisesRegex(github.GitHubError, "^GitHub will not arm auto-merge on pull request 12 because it could merge right now, "
-                                                        "and its description says it is not ready to merge, so land asks for no merge"):
+                                                        "and its description or a label says it is not ready to merge, so land asks for no merge; "
+                                                        "run next again once land/policy has judged it$"):
             github.Bot(SITE, gateway=minted("ghs_r", "ghs_w"), send=send).arm(12, H, False)
         self.assertEqual(len(calls), 2)
 

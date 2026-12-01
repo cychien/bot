@@ -317,7 +317,7 @@ def plan(local: workspace.Local, snap: Optional[model.Snapshot], seen: Optional[
     paths = request.preview_paths or (snap.preview.paths if snap.preview else ())
     can_build = t.on_branch and local.head == snap.head and not local.dirty
     if cls is model.PRClass.UNARMED:
-        body_after = next((a.body for a in actions if isinstance(a, model.EditPR)), snap.body)
+        body_after = next((edited_body(snap.body, a.body) for a in actions if isinstance(a, model.EditPR)), snap.body)
         actions.append(model.Arm(snap.head, merge_if_clean=not policy.marked_not_ready(body_after, snap.labels)))
         if _preview_stale(snap, config, seen.review_reasons) and can_build:
             actions.append(model.DeployPreview(snap.head, paths))
@@ -429,11 +429,7 @@ def apply(action: model.Action, bot: Optional[github.Bot], local: workspace.Loca
     assert snap is not None
     n = snap.ref.number
     if isinstance(action, model.EditPR):
-        body = action.body.rstrip("\n")
-        kept = policy.section(snap.body, policy.PREVIEW_HEADING)
-        if kept is not None and kept.strip():
-            body = f"{body}\n\n## {policy.PREVIEW_HEADING}\n\n{kept.strip()}"
-        bot.edit(n, action.title, body)
+        bot.edit(n, action.title, edited_body(snap.body, action.body))
         return "updated the title and description", None
     if isinstance(action, model.Arm):
         if bot.arm(n, action.expected_head, action.merge_if_clean) == "merged":
@@ -478,6 +474,15 @@ def apply(action: model.Action, bot: Optional[github.Bot], local: workspace.Loca
                     f"({refused}), and next asks again"), None
         return f"parked {snap.ref.url}: auto-merge off, `{model.LABEL_PARKED}`, a comment, review requested", None
     raise TypeError(f"no apply for {action!r}")
+
+
+def edited_body(old: str, new: str) -> str:
+    """The description an EditPR writes: `new`, with the old body's `## Preview` section kept."""
+    body = new.rstrip("\n")
+    kept = policy.section(old, policy.PREVIEW_HEADING)
+    if kept is not None and kept.strip():
+        body = f"{body}\n\n## {policy.PREVIEW_HEADING}\n\n{kept.strip()}"
+    return body
 
 
 def log_tail(log: str, lines: int = LOG_LINES) -> str:
