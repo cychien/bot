@@ -1,11 +1,19 @@
 import json
 import pathlib
+import subprocess
 import sys
+import tempfile
+import types
 import unittest
+from unittest import mock
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 
-from seo_fakes import SeoTestCase  # noqa: E402
+from seo_fakes import SeoTestCase, publish  # noqa: E402
+from seodata.pages import PageFolder  # noqa: E402
+
+ROOT = pathlib.Path(__file__).resolve().parents[1]
+PR = "https://github.com/cychien/site/pull/7"
 
 
 class Publish(SeoTestCase):
@@ -45,6 +53,168 @@ class Publish(SeoTestCase):
         (self.page / "tech.md").write_text("| PASS | ok | ok |\n")
         self.assertIn("failed with exit 3", self.publish("publish", "beans-guide", "--command", "exit 3", code=1))
         self.assertEqual(json.loads((self.page / "page.json").read_text())["stage"], "reviewed")
+
+
+class ReadyPage(SeoTestCase):
+    def setUp(self):
+        super().setUp()
+        self.init()
+        self.page = self.written_page()
+        self.reviewed(self.page, "pass")
+        self.review("record")
+        (self.page / "tech.md").write_text("| PASS | exactly one H1 | 1 H1 |\n")
+
+    def page_json(self):
+        return json.loads((self.page / "page.json").read_text())
+
+    def git(self, *args):
+        subprocess.run(["git", "-C", str(self.site), "-c", "user.name=t", "-c", "user.email=t@t", *args], check=True, capture_output=True)
+
+    def land_config(self, text):
+        (self.site / ".github").mkdir(exist_ok=True)
+        (self.site / ".github" / "land.json").write_text(text)
+
+
+class GatedRepository(ReadyPage):
+    def setUp(self):
+        super().setUp()
+        self.git("init", "-q", "-b", "main")
+
+    def test_a_gated_repository_refuses_the_site_md_publish_command_and_names_pr_opened(self):
+        self.land_config(json.dumps({"version": 1, "mode": "gated", "content": ["content/**"]}))
+        out = self.publish("publish", "beans-guide", "--command", "touch live.flag", code=1)
+        self.assertIn(f"beans-guide cannot be published with its own command here: {self.site}/.github/land.json says this "
+                      "repository lands through the land skill's pull requests", out)
+        self.assertIn("then record the pull request with `publish.py pr-opened beans-guide --pr <number>`", out)
+        self.assertFalse((self.site / "live.flag").exists())
+        self.assertEqual(self.page_json()["stage"], "reviewed")
+
+    def test_the_remote_default_branch_gates_a_checkout_that_lacks_the_config(self):
+        self.land_config(json.dumps({"version": 1, "mode": "gated"}))
+        self.git("add", ".github/land.json")
+        self.git("commit", "-qm", "land setup")
+        self.git("update-ref", "refs/remotes/origin/main", "HEAD")
+        self.git("rm", "-q", ".github/land.json")
+        self.git("commit", "-qm", "an older branch")
+        out = self.publish("publish", "beans-guide", "--command", "touch live.flag", code=1)
+        self.assertIn("origin/main:.github/land.json says this repository lands through the land skill's pull requests", out)
+        self.assertFalse((self.site / "live.flag").exists())
+
+    def test_a_config_land_cannot_read_counts_as_gated(self):
+        self.land_config("{\"mode\": ")
+        self.assertIn(f"{self.site}/.github/land.json does not parse, so this repository lands through the land skill's pull requests",
+                      self.publish("publish", "beans-guide", "--command", "touch live.flag", code=1))
+        self.land_config(json.dumps({"version": 1, "landing": "pr"}))
+        self.assertIn(f"{self.site}/.github/land.json names no mode land knows (None), so this repository lands",
+                      self.publish("publish", "beans-guide", "--command", "touch live.flag", code=1))
+        self.assertFalse((self.site / "live.flag").exists())
+
+    def test_a_local_merge_repository_keeps_its_own_publish_command(self):
+        self.land_config(json.dumps({"version": 1, "mode": "local-merge"}))
+        self.assertEqual(self.publish("publish", "beans-guide", "--command", "touch live.flag"), "beans-guide: published\n")
+        self.assertTrue((self.site / "live.flag").exists())
+
+
+class LandedPage(ReadyPage):
+    def setUp(self):
+        super().setUp()
+        self.state = {"class": "held", "merged_at": None}
+        self.asked = []
+        patch = mock.patch.object(publish, "landing", side_effect=self.landing)
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def landing(self, pr):
+        self.asked.append(str(pr))
+        return {"pr": "cychien/site#7", "url": PR, **self.state}
+
+    def test_pr_opened_refuses_a_page_whose_review_did_not_pass(self):
+        (self.site / "page.mdx").write_text("# 咖啡豆\n\nAn edit after the review.\n")
+        out = self.publish("pr-opened", "beans-guide", "--pr", "7", code=1)
+        self.assertIn("beans-guide has no business in a pull request yet:\n- page.mdx changed after the last review", out)
+        self.assertEqual(self.asked, [])
+
+    def test_a_held_pull_request_keeps_the_page_at_pr_opened_until_it_merges(self):
+        self.assertEqual(self.publish("pr-opened", "beans-guide", "--pr", "7"), f"beans-guide: pull request {PR} recorded\n")
+        self.assertEqual(self.publish("pr-opened", "beans-guide", "--pr", PR), f"beans-guide: {PR} is already on record\n")
+        page = self.page_json()
+        self.assertEqual((page["stage"], page["pr"]), ("pr-opened", PR))
+        self.assertEqual([h["stage"] for h in page["history"]].count("pr-opened"), 1)
+        self.assertNotIn("published", page)
+        self.assertEqual(self.publish("landed", "beans-guide", code=1),
+                         f"beans-guide: {PR} is held; it waits for the user's review on GitHub, and goes live when they approve it\n")
+
+        self.state = {"class": "merged", "merged_at": "2026-11-30T12:00:00Z"}
+        out = self.publish("landed", "beans-guide", "--url", "https://coffee.example/beans-guide")
+        self.assertEqual(out, f"beans-guide: published on 2026-11-30, when {PR} merged\n")
+        page = self.page_json()
+        self.assertEqual({k: page[k] for k in ("stage", "published", "merged_at", "url", "publish_command")},
+                         {"stage": "published", "published": "2026-11-30", "merged_at": "2026-11-30T12:00:00Z",
+                          "url": "https://coffee.example/beans-guide", "publish_command": f"land {PR}"})
+        self.assertEqual(self.asked, ["7", PR, PR, PR])
+        self.assertEqual(self.publish("landed", "beans-guide"), "beans-guide: already published on 2026-11-30\n")
+        self.assertEqual(len(self.asked), 4)
+
+    def test_a_closed_pull_request_puts_the_page_back_at_reviewed(self):
+        self.publish("pr-opened", "beans-guide", "--pr", "7")
+        self.state = {"class": "closed", "merged_at": None}
+        self.assertEqual(self.publish("landed", "beans-guide", code=1),
+                         f"beans-guide: {PR} was closed without merging, so the page is unpublished and back at reviewed\n")
+        self.assertEqual(self.page_json()["stage"], "reviewed")
+        self.assertIn("has no open pull request on record", self.publish("landed", "beans-guide", code=1))
+        self.assertIn(f"{PR} is closed; land the page with a pull request that is open", self.publish("pr-opened", "beans-guide", "--pr", "7", code=1))
+
+    def test_a_pull_request_that_merged_before_it_was_recorded_publishes_at_once(self):
+        self.state = {"class": "merged", "merged_at": "2026-11-30T12:00:00Z"}
+        out = self.publish("pr-opened", "beans-guide", "--pr", "7")
+        self.assertEqual(out, f"beans-guide: pull request {PR} recorded\nbeans-guide: published on 2026-11-30, when {PR} merged\n")
+        self.assertEqual(self.page_json()["stage"], "published")
+
+    def test_landed_all_reads_only_the_pages_whose_pull_request_is_open(self):
+        other = self.seo / "pages" / "grinder-guide"
+        other.mkdir(parents=True)
+        (other / "page.json").write_text(json.dumps({"slug": "grinder-guide", "stage": "reviewed"}))
+        self.assertEqual(self.publish("landed", "--all"), "no page waits on a pull request\n")
+        self.publish("pr-opened", "beans-guide", "--pr", "7")
+        self.asked.clear()
+        self.assertEqual(self.publish("landed", "--all"),
+                         f"beans-guide: {PR} is held; it waits for the user's review on GitHub, and goes live when they approve it\n")
+        self.assertEqual(self.asked, [PR])
+        self.assertIn("name one page, or pass --all", self.publish("landed", code=1))
+
+
+class LandCli(SeoTestCase):
+    def test_the_land_cli_is_found_in_the_shared_bundle_of_a_source_checkout(self):
+        self.assertEqual(publish.land_cli(), ROOT / "skills" / "shared" / "land" / "scripts" / "land.py")
+
+    def test_landing_reads_lands_json_answer_and_names_its_failure(self):
+        fake = self.dir / "land.py"
+        fake.write_text("import json, sys\n"
+                        "if sys.argv[1:] == ['status', '7', '--json']:\n"
+                        "    print(json.dumps({'pr': 'cychien/site#7', 'class': 'held', 'url': 'https://github.com/cychien/site/pull/7', 'merged_at': None}))\n"
+                        "    sys.exit(1)\n"
+                        "print('status: not a pull request: x')\n"
+                        "sys.exit(2)\n")
+        with mock.patch.object(publish, "land_cli", return_value=fake):
+            self.assertEqual(publish.landing("7"), {"pr": "cychien/site#7", "class": "held", "url": PR, "merged_at": None})
+            with self.assertRaises(SystemExit) as raised:
+                publish.landing("x")
+        self.assertEqual(str(raised.exception), "land.py status x gave no answer: status: not a pull request: x")
+
+
+class Stages(unittest.TestCase):
+    def test_pr_opened_sits_between_reviewed_and_published_and_every_earlier_answer_holds(self):
+        before = ["brief", "approved", "written", "checked", "reviewed", "published"]
+        with tempfile.TemporaryDirectory() as tmp:
+            page = PageFolder(types.SimpleNamespace(root=pathlib.Path(tmp)), "beans-guide")
+            for stage in before:
+                page.save(stage=stage)
+                for asked in before:
+                    self.assertEqual(page.stage_at_least(asked), before.index(stage) >= before.index(asked), (stage, asked))
+            page.save(stage="pr-opened")
+            self.assertEqual({asked: page.stage_at_least(asked) for asked in [*before, "pr-opened"]},
+                             {"brief": True, "approved": True, "written": True, "checked": True, "reviewed": True,
+                              "published": False, "pr-opened": True})
 
 
 if __name__ == "__main__":

@@ -10,7 +10,8 @@ from pathlib import Path
 
 from .project import now_iso
 
-STAGES = ["brief", "approved", "written", "checked", "reviewed", "published"]
+# "pr-opened": the page's pull request waits behind the land skill's gate, in a repository that ran land's setup.
+STAGES = ["brief", "approved", "written", "checked", "reviewed", "pr-opened", "published"]
 SLUG = re.compile(r"^[a-z0-9]+(-[a-z0-9]+)*$")
 PLACEHOLDER = re.compile(r"<[^<>\n]*[A-Za-z][^<>\n]*>")
 COMMENT = re.compile(r"<!--.*?-->", re.S)
