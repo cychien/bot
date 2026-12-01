@@ -63,7 +63,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 self.end_headers()
                 return
             if path == "/slow":
-                threading.Event().wait(3)
+                threading.Event().wait(8)
             status, content_type, body = PAGES.get(path, (200, "text/html", b"<html>slow</html>"))
             self.send_response(status)
             self.send_header("Content-Type", content_type)
@@ -125,7 +125,7 @@ class SerpPages(SeoTestCase):
         self.addCleanup(self.server.shutdown)
         base = f"http://127.0.0.1:{self.server.server_port}"
         for patch in (mock.patch.dict(SERPS, {"咖啡豆": [base + path for path in ORDER]}),
-                      mock.patch.dict(os.environ, {"NO_PROXY": "127.0.0.1"}), mock.patch.object(serp_pages, "TIMEOUT_SECONDS", 0.5)):
+                      mock.patch.dict(os.environ, {"NO_PROXY": "127.0.0.1"}), mock.patch.object(serp_pages, "TIMEOUT_SECONDS", 3)):
             patch.start()
             self.addCleanup(patch.stop)
         self.init()
@@ -147,7 +147,7 @@ class SerpPages(SeoTestCase):
             5: ("blocked", "HTTP 403"),
             6: ("script-only", "0 words in the HTML; the rest needs JavaScript"),
             7: ("blocked", "a bot check answered instead of the page"),
-            8: ("failed", "timed out after 0.5s"),
+            8: ("failed", "timed out after 3s"),
             9: ("failed", "not a web page (application/pdf)"),
             10: ("failed", "HTTP 404"),
         })
