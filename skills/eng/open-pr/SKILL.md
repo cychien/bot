@@ -1,16 +1,18 @@
 ---
 name: open-pr
-description: "Open pull requests the house way: a worktree off main, small ordered commits, Conventional Commits titles, a one-minute PR description, and failing checks listed on top with a do-not-merge label. Use at the end of every engineering playbook, or for /open-pr."
+description: "Shape a pull request the house way: a worktree off main, small ordered commits, a Conventional Commits title, a one-minute description, and failing checks listed on top so the pull request cannot merge. The land skill pushes, opens, and merges it. Use at the end of every engineering playbook, or for /open-pr."
 disable-model-invocation: true
 ---
 
 # Open a PR
 
-Run at the end of every other engineering playbook.
+Run at the end of every other engineering playbook. This skill shapes the commits, the title, and the description. It never pushes, opens, or merges.
+
+**Who lands it.** The `land` skill owns the push, the pull request, and the merge, and its hooks deny `git push`, `gh pr create`, and `gh pr merge` in every session. Outside land mode, stop once the commits and the description are ready: the work stays committed on its branch, the reply says where, and nothing is asked of the user; an autonomous run in a repository without the land skill's setup ends the same way. `/open-pr` alone does not start land mode, so when the user typed it, end by saying that "開 PR", "ship it", or `/land` opens the pull request. In land mode (the user said commit, 開 PR, merge, ship, or `/land`, or an autonomous run works in a repository that ran setup), hand the title and the description to `python3 ../land/scripts/land.py next --title "<title>" --body-file <file>` and follow what it prints.
 
 Paths like `../how/SKILL.md` point to skills installed beside this one, relative to this file's folder.
 
-**Worktree.** Work from a git worktree off main. Subagents inherit it. Multiple subagents on the same branch each get their own worktree, or `git fetch && git reset --hard origin/<branch>` between them. Dirty branch with unrelated work: patch out, fresh worktree, apply. Snarled worktree: reset from main, redo minimally.
+**Worktree.** Work from a git worktree off main. Subagents inherit it. Multiple subagents on the same branch each get their own worktree, or take turns in one, because the branch is not on the remote until the land skill pushes it. Dirty branch with unrelated work: patch out, fresh worktree, apply. Snarled worktree: reset from main, redo minimally.
 
 **Commits.** Commit liberally. Rebase into small, ordered commits before opening PRs, unless the calling playbook keeps the commits as they were made (the feature and quick-feature skills do, because their review or their run on the real surface read that tree and a regroup would void it). Each commit is landable and ordered to tell the story. Amend when the fix belongs in a just-made commit. New commit when separable. Commit bodies don't restate the subject.
 
@@ -28,18 +30,20 @@ Paths like `../how/SKILL.md` point to skills installed beside this one, relative
 - `## Blast Radius`: 1–2 sentences on who or what it touches and why that is safe or risky. If main is red, state the cost of leaving it red.
 - `## Verification`: 1–3 bullets, each a real run path and its outcome. Perf: one primary number with its unit, `before → after`, and a link to the arena directory for the rest. No sample-size methodology, run recitals, or metric tables. Name each usage-limit relaxation the run made: who replaced whom, for which limit.
 
+Never write a `## Preview` section: the land skill adds it, with a link to a preview of the head commit, when the change touches the repository's design or content paths.
+
 After the sections, attach videos or screenshots when they prove a claim. Full SHAs, arena lane recitals, lever-correction essays, file-by-file checklists, and "CLEAN" verdicts go in a linked artifact, not the body.
 
-**Forge.** Use the GitHub CLI (`gh`) for every PR operation. Do not require Graphite (`gt`).
+**Forge.** The land skill's CLI makes every write to a pull request, as the repository's bot. Read with the GitHub CLI (`gh pr view`, `gh pr checks`, `gh run view --log-failed`). Do not require Graphite (`gt`).
 
-**Not ready to merge.** Opening a PR is not shipping it; the user's merge is. A PR whose report has a FAIL or INCONCLUSIVE row still opens, with the `## Not ready to merge` section and the `do not merge` label, so the run ends instead of waiting on one check. Create the label once per repository when `gh label list` lacks it, with `gh label create "do not merge" --color B60205 --description "A check failed or could not run; see the top of the description"`, then pass `--label "do not merge"` to `gh pr create`. When a later run turns every row PASS, drop the section with `gh pr edit` and remove the label with `gh pr edit <number> --remove-label "do not merge"`.
+**Not ready to merge.** A PR whose report has a FAIL or INCONCLUSIVE row still opens, with the `## Not ready to merge` section, so the run ends instead of waiting on one check. The repository's `land/policy` check fails while the description holds that section, so the pull request cannot merge however green its CI is. When a later run turns every row PASS, pass the description without the section to `land.py next --title "<title>" --body-file <file>` again, and the check passes on its next run.
 
-**Size and stacks.** Open one PR per feature carrying the executor's ordered commits. Stack only when the project's AGENTS.md or the user asks, or a phased feature opens one PR per phase, because every rebase repoints every child PR. A stack is a base-branch chain. The root PR targets trunk. Each child branch rebases onto its parent's exact tip and its PR targets the parent branch. Create a child with `gh pr create --base <parent-branch>`, and retarget one with `gh pr edit <pr> --base <parent-branch>`. A commit that fixes something unrelated to the feature, such as a pre-existing bug fixed on sight, goes in its own PR on a branch cut from trunk, and comes off the feature branch, because it must land or roll back without the feature. Rebase on trunk before substantial stack work.
+**Size, and no stacks.** Open one PR per feature carrying the executor's ordered commits, always against trunk. A phased feature opens one PR per phase and lands each before the next one opens: the land skill merges by squash and deletes the branch, which would break every PR stacked on it, so it holds a phase whose branch builds on an open pull request until that one merges. Build the next phase on the previous phase's branch meanwhile, and rebase it onto trunk once that one merged, before land pushes it. A commit that fixes something unrelated to the feature, such as a pre-existing bug fixed on sight, goes in its own PR on a branch cut from trunk, and comes off the feature branch, because it must land or roll back without the feature.
 
 **Link.** Reply with each PR's link as `https://github.com/<owner>/<repo>/pull/<number>`.
 
-**Readiness.** Open every PR ready, never as a draft. With `gh`, omit `--draft`. If a PR still opens as a draft, run `gh pr ready <number>`. Run `gh pr view <number>` before you refer to PR status.
+**Readiness.** Every PR opens ready, never as a draft; the land skill opens it that way. Run `gh pr view <number>` before you refer to PR status.
 
-**Babysit.** Opening a PR does not start a babysit. Post the URL and keep building. Finish the phase or stack first. Run a separate babysit pass only when the user asks for one after the whole stack exists. A babysit for each new PR stalls the build and spends checks on commits later waves restart. Push back when feedback drifts from intent.
+**After it opens.** The land skill stewards the pull request to its end: it waits on CI with a sentinel, gives you at most two fix rounds for red CI, a conflict, or a review comment, updates a branch that fell behind, and parks the pull request when a third round would be needed. Do not watch or poll it by hand. Push back when feedback drifts from intent, with `land.py next --reply`.
 
-A subagent that opens a PR runs the **interrogate** skill (`../interrogate/SKILL.md`) unless its playbook already had a fresh reviewer review the diff, confirms the **no-comments** pass ran, posts the URL, and returns to the parent without babysitting.
+A subagent never lands: only the lead's session runs `land.py next`. A subagent that prepares a PR runs the **interrogate** skill (`../interrogate/SKILL.md`) unless its playbook already had a fresh reviewer review the diff, confirms the **no-comments** pass ran, commits on the branch, and hands the title and the description back to the parent.

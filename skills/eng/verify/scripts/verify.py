@@ -1515,7 +1515,7 @@ def report_gate(directory):
         raise Failed("\n".join(f"{path}: {p}" for p in problems))
     notes = report_notes(directory, lock)
     if not_ready:
-        notes.insert(0, f"not ready to merge: {', '.join(not_ready)}; the PR lists them at the top and carries the 'do not merge' label")
+        notes.insert(0, f"not ready to merge: {', '.join(not_ready)}; the PR lists them at the top under '## Not ready to merge', which keeps it from merging")
     return "\n  ".join([f"report ok: {len(ids)} checks have verdicts backed by evidence", *([same_tree] if same_tree else []), *notes])
 
 

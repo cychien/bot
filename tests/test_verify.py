@@ -1804,7 +1804,7 @@ class ReportWrite(RepoFixture):
     def test_a_fail_or_inconclusive_row_goes_under_not_ready_to_merge(self):
         self.observe(B1="stdout parsed, 3 records", U1="mul(2, 3) is 6", W1="defect: Export wraps below Share | at 390 px")
         out = self.write("--author", "a:x", "--verifier", "b:y")
-        self.assertIn("not ready to merge: W1 FAIL; the PR lists them at the top and carries the 'do not merge' label", out)
+        self.assertIn("not ready to merge: W1 FAIL; the PR lists them at the top under '## Not ready to merge', which keeps it from merging", out)
         self.assertIn("## Not ready to merge\n\n- W1 FAIL: defect: Export wraps below Share | at 390 px\n\nHead:", self.report())
         self.assertIn("| W1 | FAIL | evidence/W1/ | defect: Export wraps below Share \\| at 390 px |", self.report())
         (self.where / "B1.check.sh").write_text('echo "FAIL B1: 2 records"\nexit 1\n')

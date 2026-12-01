@@ -18,9 +18,13 @@ RUNTIME = ROOT / "skills" / "shared" / "hook-runtime" / "scripts" / "hook_runtim
 VERIFY = ROOT / "skills" / "eng" / "verify" / "scripts" / "verify.py"
 FEATURE = ROOT / "skills" / "eng" / "feature" / "SKILL.md"
 
-AFTER = {1: [], 2: [1], 3: [2], 4: [3], 5: [3], 6: [4, 5]}
-GATES = {1: set(), 2: set(), 3: set(), 4: set(), 5: {"review"}, 6: {"review"}}
-MANDATORY = {5, 6}
+AFTER = {1: [], 2: [1], 3: [2], 4: [3], 5: [3], 6: [4, 5], 7: [6]}
+GATES = {1: set(), 2: set(), 3: set(), 4: set(), 5: {"review"}, 6: {"review"}, 7: set()}
+MANDATORY = {5, 6, 7}
+LANDING_STEP = {"feature": (7, "Land it, or leave it."), "bug-fix": (13, "Land it, or leave it."),
+                "quick-feature": (4, "Commit, then land it or leave it."), "perf-issue": (10, "Land it, or leave it."),
+                "hillclimb": (10, "Land it, or leave it.")}
+LAND_NEXT = "python3 ../land/scripts/land.py next --title 'feat: mul' --body-file pr.md"
 
 CALC = """\
     import json
@@ -148,7 +152,7 @@ class FeatureFlow(unittest.TestCase):
             sys.path.remove(str(GUARD.parent))
 
     def test_the_feature_flow_closes_every_step_in_order_on_its_gate(self):
-        self.assertIn("Copied 6 steps from feature", self.todo("from", "feature"))
+        self.assertIn("Copied 7 steps from feature", self.todo("from", "feature"))
         items = self.items()
         self.assertEqual({n: i["after"] for n, i in items.items()}, AFTER)
         self.assertEqual({n for n, i in items.items() if i["mandatory"]}, MANDATORY)
@@ -180,8 +184,8 @@ class FeatureFlow(unittest.TestCase):
         self.assertIn("claude is limited until", self.denied(self.bash("python3 /x/salvo/scripts/salvo.py run --out /tmp/s claude:opus:high < t.md")))
 
         self.hook("UserPromptSubmit", {"prompt": "ship it"})
-        land = self.bash("python3 ../land/scripts/land.py next --title 'feat: mul' --body-file pr.md")
-        self.assertIn("The PR opens in item 6", self.denied(land))
+        land = self.bash(LAND_NEXT)
+        self.assertIn("The PR opens in item 7 (Land it, or leave it.), the close step", self.denied(land))
         self.assertIn("no review.md", self.close(5, ok=False))
         review = (f"# Code review\n\nReviewer: codex:gpt-5.6\n\n## Review\n\nHead: {head}\n\n"
                   "- calc.py: a non-integer argument raises ValueError. Triage: follow-up: no user flow passes one; in the backlog\n\n"
@@ -194,15 +198,50 @@ class FeatureFlow(unittest.TestCase):
         (where / "review.md").write_text(review)
         self.close(5)
         self.todo("skip", 4, "--reason", "the change is driven by its unit spec here")
-        self.assertIsNone(self.hook("PreToolUse", land))
+        self.assertIn("earlier steps are unresolved: 6. Close.", self.denied(land))
 
         self.put("calc.py", dedent(CALC).replace("return a * b", "return b * a"))
         self.commit("Change mul after the fix review")
         self.assertIn("product files changed after the fix review's fixes", self.close(6, ok=False))
         self.git("revert", "--no-edit", "HEAD")
-        closed = self.close(6)
+        self.close(6)
+        self.assertIsNone(self.hook("PreToolUse", land))
+        self.assertEqual(self.todo("skip", 7, "--reason", "no landing", ok=False), "guard: item 7 is mandatory and cannot be skipped.\n")
+        closed = self.close(7)
         self.assertIn("Every item is resolved", closed)
         self.assertIn("Every item is resolved", self.todo("check"))
+
+    def test_outside_land_mode_a_playbook_ends_on_its_branch_and_opens_no_pull_request(self):
+        self.hook("UserPromptSubmit", {"prompt": "add mul to calc"})
+        self.assertIn("Copied 4 steps from quick-feature", self.todo("from", "quick-feature"))
+        self.git("checkout", "-qb", "feature/mul")
+        self.close(1)
+        self.put("calc.py", dedent(CALC))
+        self.put("tests/test_mul.py", dedent(UNIT_SPEC))
+        self.git("add", "-A")
+        self.assertIsNone(self.hook("PreToolUse", self.bash("git commit -qm 'Add mul'")))
+        self.commit("Add mul")
+        self.close(2)
+        self.todo("skip", 3, "--reason", "nothing user-visible changed")
+        for line in (LAND_NEXT, "git push -u origin feature/mul", "gh pr create --title 'feat: mul' --body x"):
+            denied = self.denied(self.bash(line))
+            self.assertIn("Land mode is off, so this session does not", denied)
+            self.assertIn("The user starts a landing by saying", denied)
+        self.assertIn("Every item is resolved", self.close(4))
+        self.assertEqual(self.git("rev-parse", "--abbrev-ref", "HEAD"), "feature/mul")
+        self.assertNotIn("decision", self.hook("Stop", {"last_assistant_message": "mul is committed on feature/mul."}) or {})
+
+    def test_every_playbook_lands_in_its_last_step_after_every_step_before_it(self):
+        self.hook("UserPromptSubmit", {"prompt": "fix it and ship it"})
+        sessions = pathlib.Path(self.env["GUARD_HOME"]) / "sessions" / "claude-s1.json"
+        for skill, (n, title) in LANDING_STEP.items():
+            with self.subTest(skill):
+                sessions.unlink(missing_ok=True)
+                self.assertIn(f"Copied {n} steps from {skill}", self.todo("from", skill))
+                items = self.items()
+                self.assertEqual((max(items), items[n]["title"]), (n, title))
+                self.assertIn("python3 ../land/scripts/land.py next --title", items[n]["text"])
+                self.assertIn(f"The PR opens in item {n} ({title}), the close step", self.denied(self.bash(LAND_NEXT)))
 
     def test_a_timed_hold_lets_an_autonomous_turn_end_with_open_steps(self):
         home = pathlib.Path(self.env["AUTORUN_HOME"])
