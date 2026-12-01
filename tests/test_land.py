@@ -1593,7 +1593,8 @@ class Watch(unittest.TestCase):
         with tempfile.TemporaryDirectory() as away:
             merged = snap(state=model.PRState.MERGED, merged_at="2026-12-01T10:00:00Z")
             self.assertEqual(steward.status(away, REF, None, bot=FakeBot(merged)), (0, {
-                "pr": "cychien/site#12", "class": "merged", "url": "https://github.com/cychien/site/pull/12", "merged_at": "2026-12-01T10:00:00Z"}))
+                "pr": "cychien/site#12", "class": "merged", "url": "https://github.com/cychien/site/pull/12", "merged_at": "2026-12-01T10:00:00Z",
+                "repo": "cychien/site", "files": ["src/app.py"]}))
             self.assertEqual(steward.status(away, REF, None, bot=FakeBot(snap()))[0], 1)
 
 

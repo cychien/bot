@@ -656,8 +656,8 @@ def watch(pr: model.PRRef, baseline: str, cwd: str, bot: Optional[github.Bot] = 
 
 def status(cwd: str, pr: Optional[model.PRRef], caller: Optional[tuple[str, str]], held_ok: bool = False, landed_since: Optional[float] = None,
            bot: Optional[github.Bot] = None) -> tuple[int, dict]:
-    """(exit code, facts). With `pr`: 0 when its class is terminal, and {"pr", "class", "url", "merged_at"} read from
-    GitHub. Without: 0 when the calling session has no landing in flight, read from its Mode alone (no network).
+    """(exit code, facts). With `pr`: 0 when its class is terminal, and {"pr", "class", "url", "merged_at", "repo", "files"}
+    read from GitHub. Without: 0 when the calling session has no landing in flight, read from its Mode alone (no network).
     `held_ok` also passes class HELD while `siblings.sentinel_alive` says its watch runs. `landed_since` fails a session
     whose landing neither began nor ended at or after that time (`mode.landed_since`). Otherwise 1."""
     if pr is not None:
@@ -665,7 +665,8 @@ def status(cwd: str, pr: Optional[model.PRRef], caller: Optional[tuple[str, str]
         config = config_for(pr.repo, cwd, bot)
         snap = bot.snapshot(pr.number, config.checks)
         seen = classify(snap, config)
-        facts = {"pr": pr.text, "class": seen.cls.value, "url": pr.url, "merged_at": snap.merged_at}
+        facts = {"pr": pr.text, "class": seen.cls.value, "url": pr.url, "merged_at": snap.merged_at,
+                 "repo": pr.repo.slug, "files": list(snap.files)}
         return (0 if seen.cls in model.TERMINAL else 1), facts
     m = mode.load(*caller) if caller else model.Mode()
     facts = {"pr": m.pr.text if m.pr else None, "class": m.cls.value if m.cls else None,
