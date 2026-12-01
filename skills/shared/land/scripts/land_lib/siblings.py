@@ -8,6 +8,9 @@ them pays for none.
 |---------------------|-------------------------------|------------------------------------------------------------|
 | `gateway()`         | guard_lib.gateway             | the gateway client, so land carries no copy of it          |
 | `pr_rules()`        | guard_lib.pr                  | the PR title and body rules `next` applies before it opens |
+| `shell()`           | guard_lib.shell               | the shell parser the hook reads a tool call's argv with    |
+| `words()`           | autorun_lib.policy            | the user's own words: no quotes, code, or pasted blocks    |
+| `autonomous()`      | autorun_lib.store             | the autonomous run a session belongs to, and its role      |
 | `sentinel_script()` | sentinel/scripts/sentinel.py  | the command `next` prints for the agent to wait on         |
 | `sentinel_alive()`  | sentinel_lib.records          | whether this session's `land-<pr>` sentinel still runs     |
 """
@@ -17,9 +20,10 @@ import os
 import pathlib
 import sys
 import types
-from typing import Optional
+from typing import TYPE_CHECKING, Optional
 
-from . import model
+if TYPE_CHECKING:
+    from . import model
 
 
 class MissingSkill(Exception):
@@ -58,6 +62,37 @@ def pr_rules() -> types.ModuleType:
     from guard_lib import pr
 
     return pr
+
+
+def shell() -> types.ModuleType:
+    _on_path("guard", "guard_lib/shell.py")
+    from guard_lib import shell as parser
+
+    return parser
+
+
+def words() -> types.ModuleType:
+    _on_path("autorun", "autorun_lib/policy.py")
+    from autorun_lib import policy
+
+    return policy
+
+
+def autonomous(agent: str, session: str) -> tuple[Optional[str], Optional[str]]:
+    """(run id, role) of the active autonomous run this session belongs to, else (None, None). Only file reads: autorun's
+    own rules ran first on this event and bound the session, so no process scan is needed here."""
+    if scripts_of("autorun", "autorun_lib/store.py") is None:
+        return None, None
+    _on_path("autorun", "autorun_lib/store.py")
+    from autorun_lib import store
+
+    run, role = store.lookup(agent, session)
+    if run:
+        return run.id, role
+    explicit = os.environ.get("AUTORUN_RUN")
+    if explicit and store.Run(explicit).active:
+        return explicit, "delegate"
+    return None, None
 
 
 def sentinel_script() -> pathlib.Path:
