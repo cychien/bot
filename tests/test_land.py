@@ -6,6 +6,7 @@ import io
 import dataclasses
 import datetime
 import json
+import os
 import pathlib
 import re
 import subprocess
@@ -13,6 +14,7 @@ import sys
 import tempfile
 import types
 import unittest
+import unittest.mock
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 LAND_SCRIPTS = ROOT / "skills" / "shared" / "land" / "scripts"
@@ -20,7 +22,7 @@ GATEWAY_GITHUB = ROOT / "gateway" / "src" / "github.ts"
 
 sys.path.insert(0, str(LAND_SCRIPTS))
 
-from land_lib import github, model, policy, setup, workflows  # noqa: E402
+from land_lib import github, mode, model, policy, receipts, setup, siblings, steward, workflows, workspace  # noqa: E402
 
 HEAD = "a" * 40
 OLD = "b" * 40
@@ -814,6 +816,807 @@ class Wiring(unittest.TestCase):
         self.assertIn("--apply", done.stdout)
         done = subprocess.run([sys.executable, str(LAND_SCRIPTS / "land.py"), "setup", "--repo", "not-a-repo"], capture_output=True, text=True)
         self.assertEqual((done.returncode, done.stdout.strip()), (2, "setup: not an owner/name repository: 'not-a-repo'"))
+
+
+# --- phase 2: the loop -------------------------------------------------------------------------------------------------
+
+SITE = model.Repo("cychien", "site")
+REF = model.PRRef(SITE, 12)
+H = "1" * 40
+P = "2" * 40
+R1 = "3" * 40
+R2 = "4" * 40
+SENTINEL = ROOT / "skills" / "shared" / "sentinel" / "scripts" / "sentinel.py"
+LAND = LAND_SCRIPTS / "land.py"
+SITE_CONFIG = model.RepoConfig(model.RepoMode.GATED, design=("design/**",), content=("content/**",), checks=("test",),
+                               reviewers=("cychien",), preview="echo https://preview.example/x")
+NO_SESSION = {k: v for k, v in os.environ.items()
+              if k not in ("CLAUDE_CODE_SESSION_ID", "CODEX_THREAD_ID", "GEMINI_SESSION_ID")}
+
+
+def checks(test="passed", verdict="passed"):
+    return (model.Check("test", model.CheckState(test), "https://github.com/cychien/site/actions/runs/7/job/70", 70),
+            model.Check("land/policy", model.CheckState(verdict)))
+
+
+def snap(**changes):
+    """An open, armed bot PR on feat-x that changes one backend file, with every check green."""
+    base = model.Snapshot(ref=REF, state=model.PRState.OPEN, title="feat(app): add x", body="## Scope\n\nx", branch="feat-x",
+                          base="main", author="cychien-land", head=H, receipts=(), conflicting=False, behind=False, armed=True,
+                          labels=frozenset(), files=("src/app.py",), checks=checks(), threads=(), feedback=(), reviews=(),
+                          review_requested=frozenset(), journal=(), preview=None)
+    return dataclasses.replace(base, **changes)
+
+
+def local(**changes):
+    base = workspace.Local(root="/w", repo=SITE, default_branch="main", branch="feat-x", head=H, dirty=False,
+                           ahead=("feat(app): add x",), config=SITE_CONFIG)
+    return dataclasses.replace(base, **changes)
+
+
+ON_BRANCH = workspace.Track(on_branch=True, has_remote=True, behind_remote=False, unpushed=())
+FIX = workspace.Unpushed("5" * 40, "fix(app): handle an empty cart", "fix(app): handle an empty cart\n")
+
+
+def receipt(n, commit, cause="ci", prior=P, failed=("test",), tried=("fix(app): one",), answers=()):
+    return model.PushedReceipt(commit, model.FixReceipt(n, cause, prior, failed, tried, answers))
+
+
+def thread(id="PRRT_1", last="PRRC_1", awaits="agent", resolved=False):
+    return model.Thread(id, "src/app.py", 4, resolved, last, awaits, "cychien" if awaits == "agent" else "cychien-land",
+                        "use a set here")
+
+
+def planned(s, l=None, t=ON_BRANCH, request=None, m=None, earlier=None):
+    return steward.plan(l or local(), s, steward.classify(s, SITE_CONFIG) if s else None, request or steward.Request(),
+                        m or model.Mode(), t, earlier)
+
+
+def watch_line(n, held, baseline):
+    return (f"python3 {SENTINEL} until --every 20s --confirm 1 --ask-after {'0' if held else '1h'} --label land-cychien-site-{n} "
+            f"-- python3 {LAND} watch 'cychien/site#{n}' --since {baseline}")
+
+
+class Classify(unittest.TestCase):
+    def cls(self, **changes):
+        return steward.classify(snap(**changes), SITE_CONFIG).cls
+
+    def test_classes_are_picked_in_their_documented_order(self):
+        C = model.PRClass
+        red = checks(test="failed")
+        self.assertEqual(self.cls(state=model.PRState.MERGED, conflicting=True), C.MERGED)
+        self.assertEqual(self.cls(state=model.PRState.CLOSED, labels=frozenset({"land:parked"})), C.CLOSED)
+        self.assertEqual(self.cls(labels=frozenset({"land:parked"}), conflicting=True), C.PARKED)
+        self.assertEqual(self.cls(conflicting=True, checks=red), C.CONFLICT)
+        self.assertEqual(self.cls(checks=red, threads=(thread(),), armed=False), C.CI_RED)
+        self.assertEqual(self.cls(threads=(thread(),), armed=False), C.REVIEW)
+        self.assertEqual(self.cls(armed=False, files=("design/a.css",)), C.UNARMED)
+        self.assertEqual(self.cls(files=("design/a.css",), behind=True), C.STALE_PREVIEW)
+        self.assertEqual(self.cls(behind=True, checks=checks(test="pending")), C.BEHIND)
+        self.assertEqual(self.cls(checks=checks(test="pending", verdict="failed")), C.PENDING)
+        self.assertEqual(self.cls(checks=checks(verdict="failed")), C.HELD)
+        self.assertEqual(self.cls(), C.READY)
+
+    def test_a_held_pull_request_that_is_behind_stays_held_until_its_verdict_passes(self):
+        self.assertEqual(self.cls(behind=True, checks=checks(verdict="failed")), model.PRClass.HELD)
+        self.assertEqual(self.cls(behind=True, threads=(thread(awaits="user"),)), model.PRClass.HELD)
+        self.assertEqual(self.cls(behind=True), model.PRClass.BEHIND)
+
+    def test_land_policy_alone_failing_is_held_and_names_the_review_paths(self):
+        seen = steward.classify(snap(checks=checks(verdict="failed"), files=("design/a.css",),
+                                     preview=model.PreviewLink(H, "https://p/x")), SITE_CONFIG)
+        self.assertEqual((seen.cls, seen.failed, seen.review_reasons), (model.PRClass.HELD, (), ("design: design/a.css",)))
+
+    def test_a_required_check_that_never_reported_once_every_run_ended_is_red_and_named(self):
+        never = (model.Check("test", model.CheckState.FAILED, missing=True), model.Check("land/policy", model.CheckState.PASSED))
+        seen = steward.classify(snap(checks=never), SITE_CONFIG)
+        self.assertEqual((seen.cls, seen.failed), (model.PRClass.CI_RED, ("test (never reported)",)))
+
+    def test_every_receipt_commit_on_the_pull_request_is_a_round_an_unparseable_one_included(self):
+        for pushed, used, park in (((), 0, False), ((receipt(1, R1),), 1, False),
+                                   ((receipt(1, R1), model.PushedReceipt(R2, None)), 2, True)):
+            seen = steward.classify(snap(receipts=pushed, checks=checks(test="failed")), SITE_CONFIG)
+            self.assertEqual((seen.rounds_used, seen.must_park), (used, park))
+
+    def test_a_thread_a_receipt_answers_as_of_its_last_comment_stays_answered_until_a_newer_comment(self):
+        answered = (receipt(1, R1, cause="review", answers=(("PRRT_1", "PRRC_1"),)),)
+        seen = steward.classify(snap(threads=(thread(),), receipts=answered), SITE_CONFIG)
+        self.assertEqual((seen.cls, seen.answered), (model.PRClass.READY, ("PRRT_1",)))
+        seen = steward.classify(snap(threads=(thread(last="PRRC_2"),), receipts=answered), SITE_CONFIG)
+        self.assertEqual((seen.cls, seen.answered, seen.answers), (model.PRClass.REVIEW, (), (("PRRT_1", "PRRC_2"),)))
+        self.assertEqual(seen.failed, ("[PRRT_1] cychien on src/app.py:4: use a set here",))
+
+    def test_feedback_a_receipt_or_a_reply_answered_is_not_asked_again(self):
+        fb = model.Feedback("IC_1", "cychien", "2026-12-01T10:00:00Z", "rename the file")
+        seen = steward.classify(snap(feedback=(fb,)), SITE_CONFIG)
+        self.assertEqual((seen.cls, seen.failed, seen.answers),
+                         (model.PRClass.REVIEW, ("[IC_1] cychien: rename the file",), (("IC_1", "IC_1"),)))
+        self.assertEqual(self.cls(feedback=(fb,), journal=(model.Replied(("IC_1",)),)), model.PRClass.READY)
+        self.assertEqual(self.cls(feedback=(fb,), receipts=(receipt(1, R1, answers=(("IC_1", "IC_1"),)),)), model.PRClass.READY)
+
+    def test_a_preview_of_the_head_even_a_failed_one_is_not_stale_and_an_older_one_is(self):
+        design = ("design/a.css",)
+        self.assertEqual(self.cls(files=design, preview=model.PreviewLink(H, None)), model.PRClass.READY)
+        self.assertEqual(self.cls(files=design, preview=model.PreviewLink(P, "https://p/x")), model.PRClass.STALE_PREVIEW)
+        self.assertEqual(self.cls(files=(".github/land.json",)), model.PRClass.READY)
+        self.assertEqual(steward.classify(snap(files=design), dataclasses.replace(SITE_CONFIG, preview=None)).cls, model.PRClass.READY)
+
+
+class Plan(unittest.TestCase):
+    def test_red_ci_with_no_local_commit_asks_for_fix_round_one_with_the_failing_check(self):
+        self.assertEqual(planned(snap(checks=checks(test="failed"))), model.Plan((), model.Fix(
+            1, "ci", ("test",), "Failing on 111111111111:\n- test: https://github.com/cychien/site/actions/runs/7/job/70")))
+
+    def test_a_local_commit_on_red_ci_is_pushed_with_its_receipt_in_one_push(self):
+        p = planned(snap(checks=checks(test="failed")), t=dataclasses.replace(ON_BRANCH, unpushed=(FIX,)))
+        self.assertEqual(p, model.Plan((model.PushFix("feat-x", model.FixReceipt(1, "ci", H, ("test",), ("fix(app): handle an empty cart",))),)))
+
+    def test_a_receipt_committed_before_a_lost_push_is_reused_not_counted_as_a_fix(self):
+        mine = model.FixReceipt(1, "ci", H, ("test",), ("fix(app): handle an empty cart",))
+        top = workspace.Unpushed("6" * 40, receipts.subject(mine), receipts.message(mine))
+        p = planned(snap(checks=checks(test="failed")), t=dataclasses.replace(ON_BRANCH, unpushed=(FIX, top)))
+        self.assertEqual(p.actions, (model.PushFix("feat-x", mine),))
+
+    def test_a_third_round_parks_and_pushes_nothing(self):
+        rounds = (receipt(1, R1), receipt(2, R2, prior=R1))
+        p = planned(snap(checks=checks(test="failed"), receipts=rounds), t=dataclasses.replace(ON_BRANCH, unpushed=(FIX,)))
+        self.assertEqual(p, model.Plan((model.Park(("test",), rounds, ("cychien",)),), model.Done(
+            model.Outcome.PARKED, "https://github.com/cychien/site/pull/12 parked: a fix round 3 would be needed. Still failing: test. "
+                                  "Push nothing more; the owner decides.")))
+
+    def test_a_conflict_asks_for_a_merge_never_a_rebase(self):
+        self.assertEqual(planned(snap(conflicting=True)).instruction, model.Fix(
+            1, "conflict", ("conflicts with main",), "Merge the default branch in on feat-x: `git fetch origin main && git merge "
+            "origin/main`, resolve the conflicts, and commit the merge. Never rebase: nothing in land force-pushes."))
+
+    def test_a_behind_branch_is_updated_and_costs_no_round(self):
+        self.assertEqual(planned(snap(behind=True)), model.Plan((model.UpdateBranch(H),)))
+
+    def test_a_branch_updated_on_github_is_fast_forwarded_here_and_a_diverged_one_asks_for_a_merge(self):
+        behind = workspace.Track(True, False, True, ())
+        self.assertEqual(planned(snap(checks=checks(test="pending")), l=local(head=P), t=behind), model.Plan((model.Sync("feat-x", H),)))
+        diverged = workspace.Track(True, False, False, ())
+        self.assertEqual(planned(snap(), l=local(head=P), t=diverged).instruction, model.Commit(
+            "feat-x", "feat-x moved on GitHub to 111111111111 while this checkout made commits it lacks: `git merge origin/feat-x`"))
+
+    def test_a_fix_from_another_branch_checks_out_the_pull_requests_branch_first(self):
+        away = workspace.Track(False, False, False, ())
+        red = snap(checks=checks(test="failed"))
+        self.assertEqual(planned(red, l=local(branch="main"), t=away), model.Plan((model.Checkout("feat-x", H),)))
+        self.assertEqual(planned(red, l=local(branch="main", dirty=True), t=away).instruction, model.Commit(
+            None, "cychien/site#12 needs its branch feat-x checked out, and this tree has uncommitted changes; commit or stash them"))
+        self.assertIsInstance(planned(snap(checks=checks(test="pending")), l=local(branch="main"), t=away).instruction, model.Wait)
+
+    def test_a_dirty_tree_on_a_red_pull_request_asks_for_the_whole_fix_committed(self):
+        self.assertEqual(planned(snap(checks=checks(test="failed")), l=local(dirty=True)).instruction,
+                         model.Commit("feat-x", "commit the whole fix; `next` pushes only commits"))
+
+    def test_a_reply_without_a_change_costs_no_round(self):
+        r = steward.Request(replies=(("PRRT_1", "Kept on purpose: the order matters."),))
+        self.assertEqual(planned(snap(threads=(thread(),)), request=r), model.Plan((model.Reply(r.replies),)))
+
+    def test_a_fix_that_also_replies_leaves_the_replied_item_out_of_its_receipt(self):
+        fb = model.Feedback("IC_1", "cychien", "2026-12-01T10:00:00Z", "why?")
+        r = steward.Request(replies=(("IC_1", "Because."),))
+        p = planned(snap(threads=(thread(),), feedback=(fb,)), t=dataclasses.replace(ON_BRANCH, unpushed=(FIX,)), request=r)
+        self.assertEqual(p.actions, (model.PushFix("feat-x", model.FixReceipt(
+            1, "review", H, ("[PRRT_1] cychien on src/app.py:4: use a set here", "[IC_1] cychien: why?"),
+            ("fix(app): handle an empty cart",), (("PRRT_1", "PRRC_1"),))), model.Reply(r.replies)))
+
+    def test_a_thread_a_pushed_receipt_answers_is_resolved_and_costs_no_round(self):
+        s = snap(threads=(thread(),), receipts=(receipt(1, R1, cause="review", answers=(("PRRT_1", "PRRC_1"),)),))
+        self.assertEqual(planned(s), model.Plan((model.ResolveAnswered(("PRRT_1",), R1),)))
+
+    def test_review_paths_get_a_preview_for_the_head_and_backend_changes_get_none(self):
+        self.assertEqual(planned(snap(files=("content/post.md",))), model.Plan((model.DeployPreview(H, ()),)))
+        self.assertEqual(planned(snap(files=("content/post.md",)), request=steward.Request(preview_paths=("/blog/post",))).actions,
+                         (model.DeployPreview(H, ("/blog/post",)),))
+        self.assertEqual(planned(snap(files=("content/post.md",)), l=local(head=P), t=workspace.Track(True, True, False, ())).instruction,
+                         model.Commit("feat-x", "the preview must be built from a clean checkout of 111111111111 on feat-x"))
+        self.assertIsInstance(planned(snap()).instruction, model.Wait)
+
+    def test_an_unarmed_pull_request_is_armed_for_its_head_with_a_stale_preview_in_the_same_pass(self):
+        self.assertEqual(planned(snap(armed=False, files=("design/a.css",))), model.Plan((model.Arm(H), model.DeployPreview(H, ()))))
+        self.assertEqual(planned(snap(armed=False)), model.Plan((model.Arm(H),)))
+
+    def test_a_recorded_bypass_adds_the_label_and_no_bypass_never_does(self):
+        bound = model.Mode(bypass=model.Bypass("這次不用給我 review", "t", REF))
+        self.assertEqual(planned(snap(), m=bound), model.Plan((model.AllowNoReview("這次不用給我 review"),)))
+        self.assertIsInstance(planned(snap(labels=frozenset({"land:no-review"})), m=bound).instruction, model.Wait)
+        self.assertIsInstance(planned(snap()).instruction, model.Wait)
+
+    def test_a_bypass_bound_to_another_pull_request_or_to_none_never_adds_the_label(self):
+        for pr in (model.PRRef(SITE, 13), None):
+            self.assertIsInstance(planned(snap(), m=model.Mode(bypass=model.Bypass("skip review", "t", pr))).instruction, model.Wait)
+
+    def test_a_held_pull_request_requests_the_owner_once_and_then_lets_the_turn_end(self):
+        held = checks(verdict="failed")
+        self.assertEqual(planned(snap(checks=held)), model.Plan((model.RequestReview(("cychien",)),)))
+        s = snap(checks=held, review_requested=frozenset({"cychien"}))
+        fp = steward.fingerprint(s, steward.classify(s, SITE_CONFIG))
+        self.assertEqual(planned(s), model.Plan((), model.Wait(watch_line(12, True, fp), fp, "it waits for cychien's review", True)))
+        self.assertIsInstance(planned(snap(checks=held, reviews=(model.Review("cychien", "APPROVED", H),))).instruction, model.Wait)
+
+    def test_planning_a_settled_pull_request_gives_no_action_and_the_watch_line(self):
+        s = snap(checks=checks(test="pending"))
+        fp = steward.fingerprint(s, steward.classify(s, SITE_CONFIG))
+        self.assertEqual(planned(s), model.Plan((), model.Wait(watch_line(12, False, fp), fp, "required checks are still running", False)))
+
+    def test_a_new_title_or_description_edits_the_pull_request_and_a_rejected_one_is_described(self):
+        r = steward.Request(title="feat(app): add x and y", body="## Scope\n\nx and y\n")
+        self.assertEqual(planned(snap(), request=r), model.Plan((model.EditPR("feat(app): add x and y", "## Scope\n\nx and y\n"),)))
+        same = steward.Request(title="feat(app): add x", body="## Scope\n\nx\n")
+        self.assertIsInstance(planned(snap(body="## Scope\n\nx\n\n## Preview\n\nwhatever"), request=same).instruction, model.Wait)
+        bad = steward.Request(title="Add x.", problems=("Title 'Add x.' is not Conventional Commits.",))
+        self.assertEqual(planned(snap(), request=bad), model.Plan((), model.Describe(("Title 'Add x.' is not Conventional Commits.",))))
+
+    def test_terminal_classes_end_the_landing(self):
+        self.assertEqual(planned(snap(state=model.PRState.MERGED, merged_at="2026-12-01T10:00:00Z")).instruction, model.Done(
+            model.Outcome.MERGED, "https://github.com/cychien/site/pull/12 merged at 2026-12-01T10:00:00Z."))
+        self.assertEqual(planned(snap(labels=frozenset({"land:parked"}))).instruction.outcome, model.Outcome.PARKED)
+        self.assertEqual(planned(snap(state=model.PRState.CLOSED)).instruction.outcome, model.Outcome.CLOSED)
+
+
+class Opening(unittest.TestCase):
+    def test_work_on_the_default_branch_moves_to_a_branch_before_anything_is_pushed(self):
+        on_main = local(branch="main", dirty=True, ahead=())
+        self.assertEqual(planned(None, l=on_main, request=steward.Request(title="feat(blog): add the launch post")),
+                         model.Plan((model.MoveToBranch("land/add-the-launch-post"),)))
+
+    def test_a_dirty_tree_asks_for_a_commit_and_a_clean_one_with_nothing_ahead_ends(self):
+        self.assertEqual(planned(None, l=local(dirty=True)).instruction,
+                         model.Commit("feat-x", "commit what should land on feat-x; `next` lands only commits"))
+        self.assertEqual(planned(None, l=local(ahead=())).instruction,
+                         model.Done(model.Outcome.NOTHING, "feat-x has no commit that origin/main lacks."))
+
+    def test_a_title_and_a_valid_body_open_the_pull_request(self):
+        r = steward.Request(title="feat(app): add x", body="## Scope\n\nx\n")
+        self.assertEqual(planned(None, request=r), model.Plan((model.Push("feat-x", H), model.OpenPR("feat-x", "feat(app): add x", "## Scope\n\nx\n"))))
+        self.assertEqual(planned(None).instruction, model.Describe(("`next` needs --title and --body-file once, to open the pull request",)))
+
+    def test_a_branch_built_on_an_open_pull_request_waits_for_it(self):
+        before = snap(ref=model.PRRef(SITE, 11), checks=checks(test="pending"))
+        seen = steward.classify(before, SITE_CONFIG)
+        fp = steward.fingerprint(before, seen)
+        p = planned(None, request=steward.Request(title="feat(app): add x", body="## Scope\n\nx\n"), earlier=(before, seen))
+        self.assertEqual(p, model.Plan((), model.Wait(watch_line(11, False, fp), fp,
+                                                      "https://github.com/cychien/site/pull/11, which this branch builds on, lands first: no stacks", False)))
+
+    def test_a_repo_without_setup_ends_local_and_names_setup(self):
+        self.assertEqual(planned(None, l=local(config=None)), model.Plan((), model.Done(
+            model.Outcome.LOCAL, f"The work is committed on feat-x; nothing was pushed. This repository has no land gate: the user runs "
+                                 f"`python3 {LAND} setup` to add one.")))
+
+    def test_a_local_merge_repo_fast_forwards_and_pushes_only_on_the_users_word(self):
+        ff = local(config=model.RepoConfig(model.RepoMode.LOCAL_MERGE))
+        self.assertEqual(planned(None, l=ff), model.Plan((model.FastForward("feat-x", H, False),), model.Done(
+            model.Outcome.LOCAL, "main fast-forwarded to 111111111111 locally; nothing pushed. When the user says push: `git push origin main`.")))
+        for word in ("push 上去", "/land", "merge it", "ship"):
+            self.assertEqual(planned(None, l=ff, m=model.Mode(entry=model.Entry(word, "t"))), model.Plan(
+                (model.FastForward("feat-x", H, True),), model.Done(model.Outcome.MERGED, "main fast-forwarded to 111111111111 and pushed.")))
+        for word in ("commit", "開 PR"):
+            self.assertEqual(planned(None, l=ff, m=model.Mode(entry=model.Entry(word, "t"))).actions, (model.FastForward("feat-x", H, False),))
+        self.assertEqual(planned(None, l=ff, request=steward.Request(push=True)).actions, (model.FastForward("feat-x", H, True),))
+        self.assertEqual(planned(None, l=local(branch="main", config=model.RepoConfig(model.RepoMode.LOCAL_MERGE))).actions,
+                         (model.FastForward("main", H, False),))
+
+
+class Fingerprint(unittest.TestCase):
+    def fp(self, **changes):
+        s = snap(**changes)
+        return steward.fingerprint(s, steward.classify(s, SITE_CONFIG))
+
+    def test_the_fingerprint_moves_when_ci_turns_green_and_not_when_a_check_starts_running(self):
+        queued = self.fp(checks=checks(test="pending"))
+        self.assertRegex(queued, r"^[0-9a-f]{16}$")
+        self.assertEqual(queued, self.fp(checks=(dataclasses.replace(checks(test="pending")[0], url="https://other/job/71"), checks()[1])))
+        self.assertNotEqual(queued, self.fp())
+        self.assertNotEqual(queued, self.fp(checks=checks(test="pending"), head=P))
+        self.assertNotEqual(queued, self.fp(checks=checks(test="pending"), labels=frozenset({"land:no-review"})))
+
+    def test_a_held_pull_request_does_not_wake_for_the_base_moving_but_does_for_a_review(self):
+        held = checks(verdict="failed")
+        self.assertEqual(self.fp(checks=held), self.fp(checks=held, behind=True))
+        self.assertNotEqual(self.fp(checks=held), self.fp(checks=held, reviews=(model.Review("cychien", "APPROVED", H),)))
+        self.assertNotEqual(self.fp(checks=held), self.fp(checks=held, threads=(thread(awaits="user"),)))
+        self.assertNotEqual(self.fp(checks=checks(test="pending")), self.fp(checks=checks(test="pending"), behind=True))
+
+
+RECEIPT = model.FixReceipt(1, "ci", H, ("test",), ("fix(app): handle an empty cart",), (("PRRT_1", "PRRC_1"),))
+RECEIPT_MESSAGE = ('land: fix round 1 of 2 (ci: test)\n\nLand-Fix-Receipt: {"answers": [["PRRT_1", "PRRC_1"]], "cause": "ci", '
+                   '"failed": ["test"], "prior": "1111111111111111111111111111111111111111", "round": 1, '
+                   '"tried": ["fix(app): handle an empty cart"], "v": 1}\n')
+
+
+class Receipts(unittest.TestCase):
+    def test_the_message_is_a_readable_subject_and_one_sorted_trailer_line(self):
+        self.assertEqual(receipts.message(RECEIPT), RECEIPT_MESSAGE)
+        self.assertEqual(receipts.parse(R1, RECEIPT_MESSAGE), model.PushedReceipt(R1, RECEIPT))
+
+    def test_a_trailer_that_does_not_parse_still_counts_and_no_trailer_is_no_receipt(self):
+        self.assertEqual(receipts.parse(R1, "land: fix round 9\n\nLand-Fix-Receipt: {broken\n"), model.PushedReceipt(R1, None))
+        self.assertEqual(receipts.parse(R1, 'x\n\nLand-Fix-Receipt: {"v": 2, "round": 1}\n'), model.PushedReceipt(R1, None))
+        self.assertIsNone(receipts.parse(R1, "fix(app): mention Land-Fix-Receipt: in prose\n"))
+
+    def test_a_local_receipt_is_reused_only_for_the_same_round_and_head(self):
+        self.assertTrue(receipts.is_receipt_for(RECEIPT_MESSAGE, H, 1))
+        self.assertFalse(receipts.is_receipt_for(RECEIPT_MESSAGE, H, 2))
+        self.assertFalse(receipts.is_receipt_for(RECEIPT_MESSAGE, P, 1))
+        self.assertFalse(receipts.is_receipt_for("fix(app): x\n", H, 1))
+
+
+def check_run(name, status="COMPLETED", conclusion="SUCCESS", event="pull_request", job=70):
+    return {"__typename": "CheckRun", "name": name, "status": status, "conclusion": conclusion, "databaseId": job,
+            "detailsUrl": f"https://x/job/{job}", "checkSuite": {"app": {"slug": "github-actions"}, "workflowRun": {"event": event}}}
+
+
+def suite(status="COMPLETED", app="github-actions"):
+    return {"status": status, "app": {"slug": app}, "workflowRun": {"event": "pull_request"} if app == "github-actions" else None}
+
+
+def head_commit(rollup, suites):
+    return {"statusCheckRollup": {"contexts": {"nodes": rollup}}, "checkSuites": {"nodes": suites}}
+
+
+class Checks(unittest.TestCase):
+    def test_a_required_check_the_rollup_lacks_is_pending_while_any_run_is_unfinished(self):
+        found = github.parse_checks(head_commit([check_run("land/policy", event="pull_request_target", job=9)],
+                                                [suite("IN_PROGRESS"), suite()]), ("test",))
+        self.assertEqual(found, (model.Check("test", model.CheckState.PENDING, missing=True),
+                                 model.Check("land/policy", model.CheckState.PASSED, "https://x/job/9", 9)))
+
+    def test_it_is_red_once_every_actions_run_finished_and_the_verdict_reported_whatever_other_apps_do(self):
+        found = github.parse_checks(head_commit([check_run("land/policy", event="pull_request_target", job=9)],
+                                                [suite(), suite("QUEUED", app="vercel")]), ("test",))
+        self.assertEqual(found[0], model.Check("test", model.CheckState.FAILED, missing=True))
+
+    def test_only_a_pull_request_target_run_is_the_verdict_and_one_red_report_outweighs_a_green_one(self):
+        found = github.parse_checks(head_commit([check_run("land/policy", event="pull_request_review", job=8), check_run("test")],
+                                                [suite()]), ("test",))
+        self.assertEqual(found, (model.Check("test", model.CheckState.PASSED, "https://x/job/70", 70),
+                                 model.Check("land/policy", model.CheckState.PENDING, missing=True)))
+        found = github.parse_checks(head_commit([check_run("test", conclusion="FAILURE", job=1), check_run("test", job=2),
+                                                 {"__typename": "StatusContext", "context": "deploy", "state": "PENDING", "targetUrl": None}],
+                                                [suite()]), ("test", "deploy"))
+        self.assertEqual(found[:2], (model.Check("test", model.CheckState.FAILED, "https://x/job/1", 1),
+                                     model.Check("deploy", model.CheckState.PENDING)))
+
+
+def pr_node():
+    preview = '<!-- land:preview v1 {"head": "' + H + '", "paths": ["/blog/x"], "url": "https://p.example/1"} -->'
+    return {
+        "id": "PR_1", "number": 12, "state": "OPEN", "title": "feat(app): add x", "mergedAt": None,
+        "body": f"## Scope\n\nx\n\n## Preview\n\n{preview}\nBuilt from 111111111111:\n",
+        "author": {"login": "cychien-land"}, "headRefName": "feat-x", "baseRefName": "main", "headRefOid": H,
+        "mergeable": "MERGEABLE", "mergeStateStatus": "BEHIND", "autoMergeRequest": {"enabledAt": "2026-12-01T10:00:00Z"},
+        "labels": {"nodes": [{"name": "land:no-review"}]},
+        "files": {"totalCount": 1, "nodes": [{"path": "design/a.css", "changeType": "MODIFIED"}]},
+        "commits": {"totalCount": 2, "nodes": [{"commit": {"oid": P, "message": "feat(app): add x"}},
+                                               {"commit": {"oid": R1, "message": RECEIPT_MESSAGE}}]},
+        "head": {"nodes": [{"commit": head_commit([check_run("test"), check_run("land/policy", conclusion="FAILURE",
+                                                                                event="pull_request_target", job=9)], [suite()])}]},
+        "reviewThreads": {"nodes": [
+            {"id": "PRRT_1", "isResolved": False, "path": "src/a.py", "line": 3,
+             "comments": {"nodes": [{"id": "PRRC_1", "author": {"login": "cychien"}, "body": "use a set"}]}},
+            {"id": "PRRT_2", "isResolved": False, "path": None, "line": None,
+             "comments": {"nodes": [{"id": "PRRC_2", "author": {"login": "cychien-land"}, "body": "Kept on purpose."}]}},
+            {"id": "PRRT_3", "isResolved": True, "path": "a", "line": 1, "comments": {"nodes": []}}]},
+        "latestOpinionatedReviews": {"nodes": [{"id": "PRR_2", "author": {"login": "cychien"}, "state": "CHANGES_REQUESTED",
+                                                "commit": {"oid": P}}]},
+        "reviews": {"nodes": [
+            {"id": "PRR_1", "author": {"login": "cychien", "__typename": "User"}, "state": "COMMENTED", "body": "", "submittedAt": "2026-12-01T09:00:00Z"},
+            {"id": "PRR_2", "author": {"login": "cychien", "__typename": "User"}, "state": "CHANGES_REQUESTED", "body": "", "submittedAt": "2026-12-01T09:30:00Z"},
+            {"id": "PRR_3", "author": {"login": "friend", "__typename": "User"}, "state": "COMMENTED", "body": "nice", "submittedAt": "2026-12-01T09:40:00Z"},
+            {"id": "PRR_4", "author": {"login": "linter", "__typename": "Bot"}, "state": "COMMENTED", "body": "lint ok", "submittedAt": "2026-12-01T09:41:00Z"}]},
+        "reviewRequests": {"nodes": [{"requestedReviewer": {"login": "cychien"}}, {"requestedReviewer": {}}]},
+        "comments": {"nodes": [
+            {"id": "IC_1", "author": {"login": "cychien", "__typename": "User"}, "body": "rename it", "createdAt": "2026-12-01T09:50:00Z"},
+            {"id": "IC_2", "author": {"login": "cychien-land", "__typename": "Bot"},
+             "body": '<!-- land:journal v1 {"kind": "replied", "to": ["IC_0"]} -->\nanswer', "createdAt": "2026-12-01T09:55:00Z"},
+            {"id": "IC_3", "author": {"login": "vercel", "__typename": "Bot"}, "body": "deployed", "createdAt": "2026-12-01T09:56:00Z"}]},
+    }
+
+
+class Snapshot(unittest.TestCase):
+    def test_the_snapshot_query_parses_into_the_domain_with_every_decision_in_one_place(self):
+        got = github.parse_snapshot(SITE, pr_node(), ("test",), "cychien-land[bot]")
+        self.assertEqual(got, model.Snapshot(
+            ref=REF, state=model.PRState.OPEN, title="feat(app): add x", body=pr_node()["body"], branch="feat-x", base="main",
+            author="cychien-land", head=H, receipts=(model.PushedReceipt(R1, RECEIPT),), conflicting=False, behind=True, armed=True,
+            labels=frozenset({"land:no-review"}), files=("design/a.css",),
+            checks=(model.Check("test", model.CheckState.PASSED, "https://x/job/70", 70),
+                    model.Check("land/policy", model.CheckState.FAILED, "https://x/job/9", 9)),
+            threads=(model.Thread("PRRT_1", "src/a.py", 3, False, "PRRC_1", "agent", "cychien", "use a set"),
+                     model.Thread("PRRT_2", None, None, False, "PRRC_2", "user", "cychien-land", "Kept on purpose.")),
+            feedback=(model.Feedback("PRR_2", "cychien", "2026-12-01T09:30:00Z", "(changes requested, no comment)"),
+                      model.Feedback("PRR_3", "friend", "2026-12-01T09:40:00Z", "nice"),
+                      model.Feedback("IC_1", "cychien", "2026-12-01T09:50:00Z", "rename it")),
+            reviews=(model.Review("cychien", "CHANGES_REQUESTED", P),), review_requested=frozenset({"cychien"}),
+            journal=(model.Replied(("IC_0",)),), preview=model.PreviewLink(H, "https://p.example/1", ("/blog/x",)), merged_at=None))
+
+    def test_journal_marks_round_trip_and_anything_else_is_not_an_entry(self):
+        for entry in (model.BypassRecorded("這次不用給我 review"), model.Replied(("IC_1", "PRR_2")), model.Parked(H)):
+            self.assertEqual(github.journal_entry(github.journal_text(entry) + "\nfor people"), entry)
+        self.assertEqual(github.journal_text(model.Parked(H)), '<!-- land:journal v1 {"head": "' + H + '", "kind": "parked"} -->')
+        for body in ("plain comment", '<!-- land:journal v1 {"kind": "other"} -->', "<!-- land:journal v1 {nope -->"):
+            self.assertIsNone(github.journal_entry(body))
+
+
+class PreviewSection(unittest.TestCase):
+    def test_the_section_is_appended_once_then_replaced_in_place_and_every_other_line_kept(self):
+        body = "## Why\n\nbecause\n\n## Scope\n\nx  \n"
+        link = model.PreviewLink(H, "https://p.example/1/", ("/blog/x",))
+        once = github.with_preview(body, link)
+        mark = '<!-- land:preview v1 {"head": "' + H + '", "paths": ["/blog/x"], "url": "https://p.example/1/"} -->'
+        self.assertEqual(once, f"## Why\n\nbecause\n\n## Scope\n\nx  \n\n## Preview\n\n{mark}\nBuilt from 111111111111:\n\n- https://p.example/1/blog/x")
+        self.assertEqual((policy.preview_head(once), github.preview_link(once), github.without_preview(once)), (H, link, body.rstrip("\n")))
+        middle = once + "\n\n## Verification\n\n- ok\n"
+        newer = model.PreviewLink(P, "https://p.example/2", ())
+        mark2 = '<!-- land:preview v1 {"head": "' + P + '", "paths": [], "url": "https://p.example/2"} -->'
+        self.assertEqual(github.with_preview(middle, newer),
+                         f"## Why\n\nbecause\n\n## Scope\n\nx  \n\n## Preview\n\n{mark2}\nBuilt from 222222222222:\n\n- https://p.example/2\n\n## Verification\n\n- ok\n")
+
+    def test_a_failed_deploy_is_recorded_for_its_head_with_the_output_tail(self):
+        text = github.with_preview("## Scope\n\nx", model.PreviewLink(H, None), "error: no token\n")
+        self.assertEqual(text, "## Scope\n\nx\n\n## Preview\n\n" '<!-- land:preview v1 {"head": "' + H + '", "paths": [], "url": null} -->'
+                               "\nPreview failed for 111111111111. The output's last lines:\n\n```\nerror: no token\n```")
+        self.assertEqual(policy.preview_head(text), H)
+
+
+def fake_send(answers):
+    calls = []
+
+    def send(method, url, headers, data, timeout):
+        calls.append((method, url, json.loads(data) if data else None, headers.get("Authorization")))
+        status, body = answers.pop(0)
+        return status, {"Content-Type": "application/json"}, json.dumps(body)
+
+    return send, calls
+
+
+def minted(*tokens):
+    return gateway_module([{"token": t, "expires_at": "2099-01-01T00:00:00Z", "bot": "cychien-land[bot]"} for t in tokens])
+
+
+class BotWrites(unittest.TestCase):
+    def test_the_token_reaches_git_only_through_the_childs_environment_and_never_its_argv_or_output(self):
+        seen = []
+
+        def run(argv, env=None, **kwargs):
+            seen.append((argv, env))
+            return subprocess.CompletedProcess(argv, 1, "", "fatal: auth failed for ghs_secret")
+
+        bot = github.Bot(SITE, gateway=minted("ghs_secret"), run=run)
+        with self.assertRaises(github.GitHubError) as caught:
+            bot.push("/w", "feat-x", H, "main")
+        argv, env = seen[0]
+        self.assertEqual(argv, ["git", "-C", "/w", "push", "--quiet", "--no-verify", "https://github.com/cychien/site.git", f"{H}:refs/heads/feat-x"])
+        keys = ("GIT_TERMINAL_PROMPT", "GIT_CONFIG_COUNT", "GIT_CONFIG_KEY_0", "GIT_CONFIG_VALUE_0", "GIT_CONFIG_KEY_1", "GIT_CONFIG_VALUE_1")
+        self.assertEqual({k: env[k] for k in keys}, {
+            "GIT_TERMINAL_PROMPT": "0", "GIT_CONFIG_COUNT": "2", "GIT_CONFIG_KEY_0": "credential.helper", "GIT_CONFIG_VALUE_0": "",
+            "GIT_CONFIG_KEY_1": "http.https://github.com/.extraheader", "GIT_CONFIG_VALUE_1": "AUTHORIZATION: basic eC1hY2Nlc3MtdG9rZW46Z2hzX3NlY3JldA=="})
+        self.assertEqual(str(caught.exception), "git push of feat-x: fatal: auth failed for <token>")
+
+    def test_the_default_branch_and_refs_are_never_pushed(self):
+        bot = github.Bot(SITE, gateway=minted(), run=lambda *a, **k: self.fail("git ran"))
+        for branch in ("main", "", "refs/heads/x"):
+            with self.assertRaises(github.GitHubError):
+                bot.push("/w", branch, H, "main")
+
+    def test_arm_enables_squash_auto_merge_for_the_expected_head_and_no_method_merges(self):
+        send, calls = fake_send([(200, {"data": {"repository": {"pullRequest": {"id": "PR_1"}}}}), (200, {"data": {}})])
+        github.Bot(SITE, gateway=minted("ghs_r", "ghs_w"), send=send).arm(12, H)
+        self.assertEqual([(c[0], c[1], c[2]["variables"], c[3]) for c in calls], [
+            ("POST", "https://api.github.com/graphql", {"owner": "cychien", "name": "site", "number": 12}, "Bearer ghs_r"),
+            ("POST", "https://api.github.com/graphql", {"id": "PR_1", "head": H}, "Bearer ghs_w")])
+        self.assertIn("mergeMethod: SQUASH", calls[1][2]["query"])
+        self.assertEqual([name for name in dir(github.Bot) if "merge" in name.lower()], [])
+
+    def test_an_update_branch_whose_head_moved_is_left_to_the_next_snapshot(self):
+        send, calls = fake_send([(422, {"message": "expected head sha didn't match current head ref"})])
+        github.Bot(SITE, gateway=minted("ghs_w"), send=send).update_branch(12, H)
+        self.assertEqual(calls, [("PUT", "https://api.github.com/repos/cychien/site/pulls/12/update-branch", {"expected_head_sha": H}, "Bearer ghs_w")])
+
+    def test_park_disarms_comments_once_labels_and_requests_in_that_order(self):
+        s = snap(checks=checks(test="failed"), receipts=(receipt(1, R1, tried=("fix(app): a",)), model.PushedReceipt(R2, None)))
+        send, calls = fake_send([(200, {"data": {"repository": {"pullRequest": {"id": "PR_1"}}}}), (200, {"data": {}}),
+                                 (201, {}), (200, {}), (201, {})])
+        github.Bot(SITE, gateway=minted("ghs_r", "ghs_w"), send=send).park(s, model.Park(("test",), s.receipts, ("cychien",)))
+        self.assertEqual([(c[0], c[1].rsplit("/", 2)[-2:]) for c in calls[1:]], [
+            ("POST", ["api.github.com", "graphql"]), ("POST", ["12", "comments"]), ("POST", ["12", "labels"]),
+            ("POST", ["12", "requested_reviewers"])])
+        self.assertEqual(calls[2][2]["body"], (
+            '<!-- land:journal v1 {"head": "' + H + '", "kind": "parked"} -->\n'
+            "Parked: 2 fix rounds did not get this pull request through, so land stops here and pushes nothing more.\n\n"
+            "Still failing on 111111111111: test\n\n"
+            "- Round 1 (ci, answering 222222222222): test. Tried: fix(app): a\n"
+            "- 444444444444: a receipt that does not parse, counted as a round\n\n"
+            "Auto-merge is off. To hand it back to land, remove the `land:parked` label and run `land.py next cychien/site#12`; "
+            "or take it over by hand."))
+        self.assertEqual((calls[3][2], calls[4][2]), ({"labels": ["land:parked"]}, {"reviewers": ["cychien"]}))
+        send, calls = fake_send([])
+        parked = dataclasses.replace(s, armed=False, labels=frozenset({"land:parked"}), journal=(model.Parked(H),),
+                                     review_requested=frozenset({"cychien"}))
+        github.Bot(SITE, gateway=minted("ghs_w"), send=send).park(parked, model.Park(("test",), s.receipts, ("cychien",)))
+        self.assertEqual(calls, [])
+
+
+class Mode(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        patcher = unittest.mock.patch.dict("os.environ", {"LAND_HOME": tmp.name})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def test_the_cli_binds_its_pull_request_and_an_unbound_bypass_and_keeps_the_hooks_fields(self):
+        self.assertEqual(mode.load("claude", "s1"), model.Mode())
+        target = mode.path("claude", "s1")
+        target.parent.mkdir(parents=True)
+        target.write_text(json.dumps({"entry": {"by": "ship it", "at": "t0"}, "bypass": {"phrase": "skip review", "at": "t1"}, "briefed": True}))
+        bound = mode.bind("claude", "s1", REF, model.PRClass.PENDING)
+        self.assertEqual(bound, model.Mode(entry=model.Entry("ship it", "t0"), bypass=model.Bypass("skip review", "t1", REF), pr=REF,
+                                           cls=model.PRClass.PENDING))
+        self.assertTrue(json.loads(target.read_text())["briefed"])
+        self.assertEqual(mode.bind("claude", "s1", REF, model.PRClass.HELD).bypass.pr, REF)
+        mode.finish("claude", "s1", model.Outcome.MERGED)
+        ended = mode.load("claude", "s1")
+        self.assertEqual((ended.outcome, ended.bypass, mode.in_flight(ended)), (model.Outcome.MERGED, None, False))
+        fresh = mode.bind("claude", "s1", model.PRRef(SITE, 13), model.PRClass.PENDING)
+        self.assertEqual(fresh, model.Mode(pr=model.PRRef(SITE, 13), cls=model.PRClass.PENDING))
+
+    def test_a_marker_that_does_not_parse_reads_as_outside_land_mode(self):
+        target = mode.path("codex", "t")
+        target.parent.mkdir(parents=True)
+        target.write_text("{not json")
+        self.assertEqual(mode.load("codex", "t"), model.Mode())
+
+    def test_only_push_merge_ship_or_land_allow_an_ungated_push(self):
+        verdicts = {word: mode.may_push(model.Mode(entry=model.Entry(word, "t"))) for word in
+                    ("push", "Push it", "推上去", "merge", "ship it", "/land", "/land 12", "commit", "開 PR", "發 PR")}
+        self.assertEqual(verdicts, {"push": True, "Push it": True, "推上去": True, "merge": True, "ship it": True, "/land": True,
+                                    "/land 12": True, "commit": False, "開 PR": False, "發 PR": False})
+        self.assertFalse(mode.may_push(model.Mode(entry=model.Entry("push", "t"), outcome=model.Outcome.MERGED)))
+
+    def test_the_session_comes_from_the_flag_else_the_agents_environment(self):
+        self.assertEqual(mode.session_of_caller("codex:abc"), ("codex", "abc"))
+        with unittest.mock.patch.dict("os.environ", {"CLAUDE_CODE_SESSION_ID": "", "CODEX_THREAD_ID": "th", "GEMINI_SESSION_ID": ""}):
+            self.assertEqual(mode.session_of_caller(), ("codex", "th"))
+        with self.assertRaises(ValueError):
+            mode.session_of_caller("nocolon")
+
+    def test_status_is_clear_with_no_landing_and_held_ok_needs_a_live_watch(self):
+        self.assertEqual(steward.status("/", None, ("claude", "s2")), (0, {"pr": None, "class": None, "outcome": None, "in_flight": False}))
+        mode.bind("claude", "s2", REF, model.PRClass.HELD)
+        flight = {"pr": "cychien/site#12", "class": "held", "outcome": None, "in_flight": True}
+        self.assertEqual(steward.status("/", None, ("claude", "s2"), held_ok=True)[0], 1)
+        with unittest.mock.patch.object(siblings, "sentinel_alive", lambda agent, session, pr: (agent, session, pr) == ("claude", "s2", REF)):
+            self.assertEqual(steward.status("/", None, ("claude", "s2")), (1, flight))
+            self.assertEqual(steward.status("/", None, ("claude", "s2"), held_ok=True), (0, {**flight, "watched": True}))
+
+
+class FakeBot:
+    """What `watch` and `status` ask of a Bot, answering from a list of snapshots."""
+
+    login = "cychien-land[bot]"
+
+    def __init__(self, *answers):
+        self.answers = list(answers)
+
+    def rest(self, access, method, path, body=None, ok=()):
+        return 404, None
+
+    def snapshot(self, number, required):
+        answer = self.answers.pop(0)
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+
+class Watch(unittest.TestCase):
+    CONFIG = model.RepoConfig(model.RepoMode.GATED)
+
+    def baseline(self, s):
+        return steward.fingerprint(s, steward.classify(s, self.CONFIG))
+
+    def test_it_waits_while_nothing_moved_and_acts_on_a_change_or_on_work_for_next(self):
+        pending = snap(checks=checks(test="pending"))
+        base = self.baseline(pending)
+        with tempfile.TemporaryDirectory() as away:
+            self.assertEqual(steward.watch(REF, base, away, FakeBot(pending)), (8, "cychien/site#12 is pending, unchanged"))
+            self.assertEqual(steward.watch(REF, base, away, FakeBot(snap())), (0, "cychien/site#12 changed and is ready: run next"))
+            self.assertEqual(steward.watch(REF, base, away, FakeBot(snap(checks=checks(test="failed")))), (0, "cychien/site#12 is ci-red: run next"))
+            self.assertEqual(steward.watch(REF, base, away, FakeBot(github.GitHubError("GitHub answered 502", 502, transient=True))),
+                             (8, "cychien/site#12: could not read it this time (GitHub answered 502); still waiting"))
+            self.assertEqual(steward.watch(REF, base, away, FakeBot(github.NotGated("not installed", 404, "not_installed"))),
+                             (0, "cychien/site#12: not installed; run next"))
+
+    def test_status_of_a_pull_request_passes_once_it_is_terminal(self):
+        with tempfile.TemporaryDirectory() as away:
+            merged = snap(state=model.PRState.MERGED, merged_at="2026-12-01T10:00:00Z")
+            self.assertEqual(steward.status(away, REF, None, bot=FakeBot(merged)), (0, {
+                "pr": "cychien/site#12", "class": "merged", "url": "https://github.com/cychien/site/pull/12", "merged_at": "2026-12-01T10:00:00Z"}))
+            self.assertEqual(steward.status(away, REF, None, bot=FakeBot(snap()))[0], 1)
+
+
+class GitRepos(unittest.TestCase):
+    """A bare origin at a path that names github.com/cychien/site, a clone of it, and git with no user config."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.tmp = pathlib.Path(tmp.name)
+        (self.tmp / "gitconfig").write_text("")
+        env = {"GIT_CONFIG_GLOBAL": str(self.tmp / "gitconfig"), "GIT_CONFIG_NOSYSTEM": "1", "GIT_AUTHOR_NAME": "t",
+               "GIT_AUTHOR_EMAIL": "t@example.com", "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@example.com",
+               "LAND_HOME": str(self.tmp / "land")}
+        patcher = unittest.mock.patch.dict("os.environ", env)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.origin = self.tmp / "github.com" / "cychien" / "site.git"
+        self.origin.parent.mkdir(parents=True)
+        self.git(self.tmp, "init", "--quiet", "--bare", "-b", "main", str(self.origin))
+        seed = self.tmp / "seed"
+        self.git(self.tmp, "clone", "--quiet", str(self.origin), str(seed))
+        (seed / ".github").mkdir()
+        config = {"version": 1, "mode": "gated", "design": ["design/**"], "checks": ["test"],
+                  "preview": "echo building; echo https://preview.example/$LAND_PR/$LAND_HEAD"}
+        (seed / ".github" / "land.json").write_text(json.dumps(config))
+        (seed / "README.md").write_text("site\n")
+        self.git(seed, "add", ".")
+        self.git(seed, "commit", "--quiet", "-m", "chore: start")
+        self.git(seed, "push", "--quiet", "origin", "main")
+        self.work = self.tmp / "work"
+        self.git(self.tmp, "clone", "--quiet", str(self.origin), str(self.work))
+
+    def git(self, cwd, *args):
+        return subprocess.run(["git", "-C", str(cwd), *args], capture_output=True, text=True, check=True).stdout.strip()
+
+    def commit(self, name, text, subject):
+        (self.work / name).parent.mkdir(parents=True, exist_ok=True)
+        (self.work / name).write_text(text)
+        self.git(self.work, "add", name)
+        self.git(self.work, "commit", "--quiet", "-m", subject)
+        return self.git(self.work, "rev-parse", "HEAD")
+
+
+class Workspace(GitRepos):
+    def test_read_local_knows_the_repository_the_default_branch_and_its_config(self):
+        self.commit("src/app.py", "x\n", "feat(app): add x")
+        (self.work / "notes.txt").write_text("draft\n")
+        found = workspace.read_local(str(self.work))
+        self.assertEqual((found.repo, found.default_branch, found.branch, found.dirty, found.ahead),
+                         (SITE, "main", "main", True, ("feat(app): add x",)))
+        self.assertEqual(found.config, model.RepoConfig(model.RepoMode.GATED, design=("design/**",), checks=("test",),
+                                                        preview="echo building; echo https://preview.example/$LAND_PR/$LAND_HEAD"))
+
+    def test_work_on_the_default_branch_moves_with_its_commits_and_the_default_branch_goes_back(self):
+        head = self.commit("src/app.py", "x\n", "feat(app): add x")
+        (self.work / "notes.txt").write_text("draft\n")
+        found = workspace.read_local(str(self.work))
+        name = workspace.branch_name(found, "feat(app): add x")
+        workspace.move_to_branch(found, name)
+        moved = workspace.read_local(str(self.work))
+        self.assertEqual((name, moved.branch, moved.head, moved.dirty), ("land/add-x", "land/add-x", head, True))
+        self.assertEqual(self.git(self.work, "rev-parse", "main"), self.git(self.work, "rev-parse", "origin/main"))
+        self.assertEqual(workspace.branch_name(moved, "feat(app): add x"), "land/add-x-2")
+
+    def test_track_lists_unpushed_commits_and_a_receipt_sits_on_the_fix_it_counts(self):
+        self.git(self.work, "switch", "--quiet", "-c", "feat-x")
+        pushed = self.commit("src/app.py", "x\n", "feat(app): add x")
+        self.git(self.work, "push", "--quiet", "origin", "feat-x")
+        self.commit("src/app.py", "y\n", "fix(app): handle an empty cart")
+        found = workspace.read_local(str(self.work))
+        tracked = workspace.track(found, "feat-x", pushed)
+        self.assertEqual((tracked.on_branch, tracked.has_remote, tracked.behind_remote, [u.subject for u in tracked.unpushed]),
+                         (True, True, False, ["fix(app): handle an empty cart"]))
+        mine = dataclasses.replace(RECEIPT, prior=pushed)
+        head = workspace.commit_receipt(found, mine)
+        self.assertTrue(receipts.is_receipt_for(self.git(self.work, "log", "-1", "--format=%B", head), pushed, 1))
+        self.assertEqual(self.git(self.work, "diff", "--stat", "HEAD~1", "HEAD"), "")
+        self.assertEqual(workspace.track(workspace.read_local(str(self.work)), "main", pushed), workspace.Track(False, False, False, ()))
+        (self.work / "x").write_text("dirty")
+        with self.assertRaises(workspace.WorkspaceError):
+            workspace.commit_receipt(workspace.read_local(str(self.work)), mine)
+
+    def test_fast_forward_moves_the_default_branch_where_it_is_checked_out_and_pushes_only_when_told(self):
+        self.git(self.work, "worktree", "add", "--quiet", "-b", "feat-x", str(self.tmp / "wt"))
+        wt = self.tmp / "wt"
+        (wt / "a.txt").write_text("a\n")
+        self.git(wt, "add", "a.txt")
+        self.git(wt, "commit", "--quiet", "-m", "feat: a")
+        head = self.git(wt, "rev-parse", "HEAD")
+        before = self.git(self.origin, "rev-parse", "main")
+        workspace.fast_forward_default(workspace.read_local(str(wt)), push=False)
+        self.assertEqual((self.git(self.work, "rev-parse", "HEAD"), self.git(self.origin, "rev-parse", "main")), (head, before))
+        workspace.fast_forward_default(workspace.read_local(str(wt)), push=True)
+        self.assertEqual(self.git(self.origin, "rev-parse", "main"), head)
+        self.git(self.work, "switch", "--quiet", "-c", "other", before)
+        (self.work / "b.txt").write_text("b\n")
+        self.git(self.work, "add", "b.txt")
+        self.git(self.work, "commit", "--quiet", "-m", "feat: b")
+        with self.assertRaisesRegex(workspace.WorkspaceError, "is not a fast-forward of origin/main"):
+            workspace.fast_forward_default(workspace.read_local(str(self.work)), push=True)
+
+    def test_the_preview_runs_the_default_branchs_command_for_a_clean_head_and_records_a_failure(self):
+        head = self.commit("design/a.css", "a{}\n", "style(design): a")
+        found = workspace.read_local(str(self.work))
+        deployed = workspace.deploy_preview(found, REF, "main", head)
+        self.assertEqual((deployed.ok, deployed.url), (True, f"https://preview.example/12/{head}"))
+        broken = dataclasses.replace(found, config=dataclasses.replace(found.config, preview="echo half; exit 3"))
+        self.assertEqual(workspace.deploy_preview(broken, REF, "main", head), workspace.Deployed(False, None, "half\n\n(exit 3)"))
+        with self.assertRaises(workspace.WorkspaceError):
+            workspace.deploy_preview(found, REF, "main", P)
+
+
+class FakeGitHub:
+    """A bot over one fake pull request whose checks stay pending: enough for `advance` to open, arm, and wait."""
+
+    login = "cychien-land[bot]"
+
+    def __init__(self, repo):
+        self.repo, self.calls, self.pr = repo, [], None
+
+    def find(self, branch):
+        return github.Found(self.pr, model.PRState.OPEN, self.head) if self.pr else None
+
+    def open_under(self, root, head, branch):
+        return None
+
+    def push(self, cwd, branch, head, default):
+        self.calls.append(("push", branch, head))
+        self.head, self.branch = head, branch
+
+    def open(self, branch, base, title, body):
+        self.calls.append(("open", branch, base, title))
+        self.pr, self.armed = model.PRRef(self.repo, 12), False
+        return github.Opened(self.pr, True)
+
+    def arm(self, number, head):
+        self.calls.append(("arm", number, head))
+        self.armed = True
+
+    def snapshot(self, number, required):
+        return snap(head=self.head, branch=self.branch, armed=self.armed, checks=checks(test="pending"))
+
+
+class Advance(GitRepos):
+    def test_next_pushes_opens_arms_and_hands_back_the_watch_line_then_a_second_run_changes_nothing(self):
+        self.git(self.work, "switch", "--quiet", "-c", "feat-x")
+        head = self.commit("src/app.py", "x\n", "feat(app): add x")
+        fake = FakeGitHub(SITE)
+        request = steward.Request(title="feat(app): add x", body="## Scope\n\nx\n")
+        result = steward.advance(str(self.work), request, ("claude", "s1"), make_bot=lambda repo: fake)
+        self.assertEqual(fake.calls, [("push", "feat-x", head), ("open", "feat-x", "main", "feat(app): add x"), ("arm", 12, head)])
+        self.assertEqual(result.did, [f"pushed feat-x at {head[:12]} as cychien-land[bot]", "opened https://github.com/cychien/site/pull/12",
+                                      f"armed squash auto-merge for {head[:12]}"])
+        self.assertIsInstance(result.plan.instruction, model.Wait)
+        self.assertEqual(mode.load("claude", "s1"), model.Mode(pr=REF, cls=model.PRClass.PENDING))
+        again = steward.advance(str(self.work), steward.Request(), ("claude", "s1"), make_bot=lambda repo: fake)
+        self.assertEqual((again.did, again.plan.instruction), ([], result.plan.instruction))
+        self.assertEqual(len(fake.calls), 3)
+        rendered = steward.render(again).split("\n")
+        self.assertEqual(rendered[:2], ["https://github.com/cychien/site/pull/12 is pending (0 of 2 fix rounds used).",
+                                        "Waiting: required checks are still running. Start this in the background, exactly as printed:"])
+        self.assertEqual(rendered[2:], [f"  {result.plan.instruction.sentinel}", "When it exits, run next again."])
+
+    def test_a_session_whose_user_said_land_off_is_refused(self):
+        mode.finish("claude", "off", model.Outcome.OFF)
+        with self.assertRaisesRegex(steward.StewardError, "turned land mode off"):
+            steward.advance(str(self.work), steward.Request(), ("claude", "off"), make_bot=lambda repo: self.fail("no bot"))
+
+    def test_the_cli_ends_local_in_a_repository_with_no_gate_and_pushes_nothing(self):
+        (self.work / ".github" / "land.json").unlink()
+        self.git(self.work, "commit", "--quiet", "-am", "chore: drop the gate")
+        self.git(self.work, "push", "--quiet", "origin", "main")
+        self.git(self.work, "switch", "--quiet", "-c", "feat-y")
+        self.commit("src/y.py", "y\n", "feat(app): add y")
+        done = subprocess.run([sys.executable, str(LAND), "next"], cwd=self.work, capture_output=True, text=True,
+                              env={**NO_SESSION, **{k: v for k, v in os.environ.items() if k.startswith(("GIT_", "LAND_"))}})
+        self.assertEqual((done.returncode, done.stdout.strip()), (0, f"Local: The work is committed on feat-y; nothing was pushed. This "
+                                                                     f"repository has no land gate: the user runs `python3 {LAND} setup` to add one."))
+        self.assertEqual(self.git(self.origin, "branch", "--list", "feat-y"), "")
+
 
 if __name__ == "__main__":
     unittest.main()

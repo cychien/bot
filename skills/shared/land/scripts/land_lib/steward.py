@@ -1,0 +1,611 @@
+"""The steward loop: read the PR, repair everything land owns, tell the agent the one thing only an agent can do.
+
+The loop is a reconciler, not a script. It keeps no position. `classify` names the PR's state from a Snapshot and
+`plan` turns that state into actions, both pure; `advance` applies the actions and reads again until only an
+instruction is left. So `next` may run twice, crash halfway, or run from another machine a week later, and the PR ends
+in the same place. That is the whole takeover story: a later runner calls `advance` with the PR number.
+
+    next -> read_local -> snapshot -> classify -> plan -+-> actions -> apply -> (read again)
+                                                        +-> instruction -> printed for the agent
+
+Fix rounds are counted from the PR's own commits: each round's push carries an empty receipt commit
+(`model.FixReceipt`, `receipts.py`), so the count and the fix arrive together or not at all, and the cap of two
+survives the session, a crash, and a takeover.
+
+`watch` is the sentinel's probe. It compares the PR against the baseline `next` read when it printed the sentinel line,
+so a change made while the sentinel was starting (CI turning green, so the PR becomes HELD and needs its review
+request) still wakes the agent.
+"""
+from __future__ import annotations
+
+import base64
+import dataclasses
+import hashlib
+import json
+import os
+import shlex
+from typing import Optional
+
+from . import github, mode, model, policy, receipts, siblings, workspace
+
+MAX_PASSES = 6         # snapshot-plan-apply rounds in one `next`; a plan that never settles is a bug, not a wait
+WATCH_EVERY = "20s"    # each probe reads the PR, so one confirming check suffices: a wake 0 to 20 s after CI ends
+PROBE_DEADLINE_S = 15  # one probe, gateway and GitHub together; under WATCH_EVERY, so probes never overlap
+WATCH_ACT, WATCH_WAIT = 0, 8
+LAND_SCRIPT = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "land.py")
+LOG_LINES = 40
+
+
+class StewardError(Exception):
+    """`next` cannot go on and no instruction would help: a usage or environment problem, said in one line."""
+
+
+@dataclasses.dataclass(frozen=True)
+class Request:
+    """What the agent passed to `next`. Everything else `next` works out."""
+
+    pr: Optional[model.PRRef] = None            # `next <pr>`: take over that PR; else the session's, else the branch's
+    title: Optional[str] = None                 # needed once, to open the PR
+    body: Optional[str] = None
+    problems: tuple[str, ...] = ()              # the PR rules' verdict on title and body, worked out by the CLI
+    replies: tuple[tuple[str, str], ...] = ()   # (thread or comment id, text)
+    preview_paths: tuple[str, ...] = ()         # pages to link under the preview URL, such as "/blog/<slug>"
+    push: bool = False                          # `--push`: the user said push, for a local-merge repo
+
+
+# --- pure ----------------------------------------------------------------------------------------------------------------
+
+
+def rounds_used(snap: model.Snapshot) -> int:
+    """Every receipt commit on the PR is a round, an unparseable one included. Nothing outside the PR's history is
+    consulted, so there is no record to lose between a push and its bookkeeping."""
+    return len(snap.receipts)
+
+
+def _answer_pairs(snap: model.Snapshot) -> dict[tuple[str, str], str]:
+    """(id, last comment id) -> the receipt commit that answered it."""
+    return {pair: pushed.commit for pushed in snap.receipts if pushed.receipt for pair in pushed.receipt.answers}
+
+
+def answered(snap: model.Snapshot) -> tuple[str, ...]:
+    """Open threads some pushed receipt answers as of their current last comment. A person's newer comment on the
+    thread makes it await the agent again."""
+    pairs = _answer_pairs(snap)
+    return tuple(t.id for t in snap.threads if not t.resolved and (t.id, t.last_id) in pairs)
+
+
+def open_feedback(snap: model.Snapshot) -> tuple[model.Feedback, ...]:
+    """Feedback no receipt answered and no Replied journal entry covers."""
+    done = {pair[0] for pair in _answer_pairs(snap)} | {i for e in snap.journal if isinstance(e, model.Replied) for i in e.to}
+    return tuple(f for f in snap.feedback if f.id not in done)
+
+
+def _check(snap: model.Snapshot, name: str) -> Optional[model.Check]:
+    return next((c for c in snap.checks if c.name == name), None)
+
+
+def _preview_stale(snap: model.Snapshot, config: model.RepoConfig, reasons: tuple[str, ...]) -> bool:
+    wants = any(not reason.startswith("gate:") for reason in reasons)
+    return bool(config.preview) and wants and (snap.preview is None or snap.preview.head != snap.head)
+
+
+def _where(t: model.Thread) -> str:
+    return f"{t.path}:{t.line}" if t.path and t.line else (t.path or "the PR")
+
+
+def classify(snap: model.Snapshot, config: model.RepoConfig) -> model.Assessment:
+    """The first class that holds:
+
+    MERGED, CLOSED     snap.state
+    PARKED             LABEL_PARKED in labels
+    CONFLICT           snap.conflicting                       failed = the base it conflicts with
+    CI_RED             a required check other than land/policy is FAILED, a never-reported one included
+    REVIEW             an open thread awaits the agent and no receipt answers it, or feedback is unanswered
+    UNARMED            not snap.armed
+    STALE_PREVIEW      a preview command, a design or content path changed, and no preview names `head` (a failed
+                       deploy names its head too, so it is not retried)
+    held := land/policy is FAILED, or an open thread awaits the user
+    BEHIND             snap.behind and not held: a PR waiting for the owner is not updated on every merge to main
+    PENDING            any required check is PENDING
+    HELD               held
+    READY              otherwise
+    """
+    reasons = policy.review_reasons(snap.files, policy.Rules(design=config.design, content=config.content))
+    base = dict(rounds_used=rounds_used(snap), answered=answered(snap), review_reasons=reasons)
+    if snap.state is model.PRState.MERGED:
+        return model.Assessment(model.PRClass.MERGED, **base)
+    if snap.state is model.PRState.CLOSED:
+        return model.Assessment(model.PRClass.CLOSED, **base)
+    if model.LABEL_PARKED in snap.labels:
+        return model.Assessment(model.PRClass.PARKED, **base)
+    if snap.conflicting:
+        return model.Assessment(model.PRClass.CONFLICT, failed=(f"conflicts with {snap.base}",), **base)
+    red = tuple(f"{c.name} (never reported)" if c.missing else c.name
+                for c in snap.checks if c.name != model.CHECK_NAME and c.state is model.CheckState.FAILED)
+    if red:
+        return model.Assessment(model.PRClass.CI_RED, failed=red, **base)
+    done = set(base["answered"])
+    threads = [t for t in snap.threads if not t.resolved and t.awaits == "agent" and t.id not in done]
+    feedback = open_feedback(snap)
+    if threads or feedback:
+        failed = tuple(f"[{t.id}] {t.last_author} on {_where(t)}: {t.excerpt}" for t in threads) + \
+            tuple(f"[{f.id}] {f.author}: {f.excerpt}" for f in feedback)
+        answers = tuple((t.id, t.last_id) for t in threads) + tuple((f.id, f.id) for f in feedback)
+        return model.Assessment(model.PRClass.REVIEW, failed=failed, answers=answers, **base)
+    if not snap.armed:
+        return model.Assessment(model.PRClass.UNARMED, **base)
+    if _preview_stale(snap, config, reasons):
+        return model.Assessment(model.PRClass.STALE_PREVIEW, **base)
+    verdict = _check(snap, model.CHECK_NAME)
+    held = (verdict is not None and verdict.state is model.CheckState.FAILED) or \
+        any(not t.resolved and t.awaits == "user" for t in snap.threads)
+    if snap.behind and not held:
+        return model.Assessment(model.PRClass.BEHIND, **base)
+    if any(c.state is model.CheckState.PENDING for c in snap.checks):
+        return model.Assessment(model.PRClass.PENDING, **base)
+    return model.Assessment(model.PRClass.HELD if held else model.PRClass.READY, **base)
+
+
+def fingerprint(snap: model.Snapshot, seen: model.Assessment) -> str:
+    """A short digest of everything `next` would decide differently on. A check moving from queued to running changes
+    none of these, and neither does the base moving under a held PR, which waits for its owner, not for main."""
+    held = seen.cls is model.PRClass.HELD
+    parts = {
+        "cls": seen.cls.value, "state": snap.state.value, "head": snap.head, "base": snap.base, "conflicting": snap.conflicting,
+        "behind": None if held else snap.behind, "armed": snap.armed, "labels": sorted(snap.labels),
+        "checks": sorted([c.name, c.state.value] for c in snap.checks),
+        "reviews": sorted([r.author, r.state, r.commit or ""] for r in snap.reviews),
+        "requested": sorted(snap.review_requested),
+        "threads": sorted([t.id, t.resolved, t.last_id] for t in snap.threads),
+        "feedback": sorted(f.id for f in snap.feedback),
+        "preview": snap.preview.head if snap.preview else None, "rounds": len(snap.receipts)}
+    return hashlib.sha256(json.dumps(parts, sort_keys=True).encode()).hexdigest()[:16]
+
+
+def sentinel_line(pr: model.PRRef, held: bool, baseline: str) -> str:
+    """The exact background command that wakes the agent when the PR next needs it. `watch` exits 0 exactly when the
+    PR left `baseline` or `next` has something to do, so the sentinel needs no list of exit codes, and one confirming
+    check suffices because `watch` itself reads a flaky call as "keep waiting". A held PR is never asked about hourly:
+    only a review, a comment, an approval, or the merge wakes anyone."""
+    sentinel = str(siblings.sentinel_script())
+    return (f"python3 {shlex.quote(sentinel)} until --every {WATCH_EVERY} --confirm 1 --ask-after {'0' if held else '1h'} "
+            f"--label {siblings.sentinel_label(pr)} -- python3 {shlex.quote(LAND_SCRIPT)} watch {shlex.quote(pr.text)} --since {baseline}")
+
+
+def reviewers_of(config: model.RepoConfig, repo: model.Repo) -> tuple[str, ...]:
+    return config.reviewers or (repo.owner,)
+
+
+def fix_how(snap: model.Snapshot, seen: model.Assessment) -> str:
+    if seen.cls is model.PRClass.CONFLICT:
+        return (f"Merge the default branch in on {snap.branch}: `git fetch origin {snap.base} && git merge origin/{snap.base}`, "
+                "resolve the conflicts, and commit the merge. Never rebase: nothing in land force-pushes.")
+    if seen.cls is model.PRClass.CI_RED:
+        lines = [f"- {c.name}: {'its workflow never reported on this head; it may skip this change' if c.missing else c.url or 'failed'}"
+                 for c in snap.checks if c.name != model.CHECK_NAME and c.state is model.CheckState.FAILED]
+        return "Failing on {}:\n{}".format(snap.head[:12], "\n".join(lines))
+    return ("Answer each item with a change, or in words with `--reply <id>=\"<text>\"` (no round spent; the thread stays "
+            "open for the user). Push back when a comment drifts from the change's intent:\n" + "\n".join(f"- {f}" for f in seen.failed))
+
+
+def plan(local: workspace.Local, snap: Optional[model.Snapshot], seen: Optional[model.Assessment], request: Request, m: model.Mode,
+         track: Optional[workspace.Track] = None, earlier: Optional[tuple[model.Snapshot, model.Assessment]] = None) -> model.Plan:
+    """Actions and one instruction for this state. Pure. At most one stage of actions: `advance` reads again after it,
+    except after a Done, which ends the call.
+
+    No PR yet (snap is None):
+      detached HEAD                               -> Commit: switch to a branch
+      on the default branch, dirty or ahead, not local-merge
+                                                  -> [MoveToBranch(land/<slug>)]
+      dirty                                       -> Commit: `next` lands only commits
+      nothing ahead of origin/<default>           -> Done(NOTHING)
+      no config at origin/<default>               -> Done(LOCAL, names `land.py setup`)
+      local-merge                                 -> [FastForward(push = request.push or the entry word)], Done(MERGED
+                                                     when pushed, else LOCAL with the push left to the user)
+      built on an open bot PR (`earlier`)         -> Wait on that PR: no stacks
+      no title or body, or the PR rules reject it -> Describe
+      otherwise                                   -> [Push, OpenPR]
+
+    PR open, by class (after the checkout is brought to the PR's branch where a fix or a preview needs it):
+      MERGED / CLOSED / PARKED                    -> Done(that outcome)
+      title or body given and different           -> + EditPR (rejected by the PR rules -> Describe)
+      NEEDS_FIX, rounds_used >= MAX_FIX_ROUNDS    -> [Park], Done(PARKED): nothing more is pushed
+      NEEDS_FIX, local commits the PR lacks       -> [PushFix(receipt of round rounds_used + 1)] (+ Reply)
+      REVIEW, only replies given                  -> [Reply]: no round spent
+      NEEDS_FIX otherwise                         -> Fix(round, cause, failed, how)
+      local commits the PR lacks, other classes   -> [Push]: not a round, since it answers nothing
+      answered threads                            -> + ResolveAnswered, per receipt commit
+      bypass bound to this PR, label absent       -> + AllowNoReview; never for another PR's bypass, or none
+      UNARMED                                     -> + Arm (and DeployPreview when the preview is stale too)
+      STALE_PREVIEW                               -> + DeployPreview(head, request.preview_paths or the old link's)
+      BEHIND                                      -> + UpdateBranch(expected_head=head)
+      HELD, a reviewer neither requested nor approving this head
+                                                  -> + RequestReview
+      PENDING / HELD / READY, nothing left to do  -> Wait(sentinel_line, turn_may_end = HELD)
+    """
+    config = local.config
+    if snap is None:
+        return _plan_opening(local, request, m, earlier)
+    assert seen is not None and config is not None
+    cls, ref = seen.cls, snap.ref
+    if cls is model.PRClass.MERGED:
+        return model.Plan((), model.Done(model.Outcome.MERGED, f"{ref.url} merged{' at ' + snap.merged_at if snap.merged_at else ''}."))
+    if cls is model.PRClass.CLOSED:
+        return model.Plan((), model.Done(model.Outcome.CLOSED, f"{ref.url} was closed without merging."))
+    if cls is model.PRClass.PARKED:
+        return model.Plan((), model.Done(model.Outcome.PARKED, f"{ref.url} is parked (`{model.LABEL_PARKED}`): the owner decides."))
+    actions: list[model.Action] = []
+    if request.title or request.body:
+        if request.problems:
+            return model.Plan((), model.Describe(request.problems))
+        title = request.title or snap.title
+        body = request.body if request.body is not None else github.without_preview(snap.body)
+        if title != snap.title or body.strip() != github.without_preview(snap.body).strip():
+            actions.append(model.EditPR(title, body))
+    reviewers = reviewers_of(config, ref.repo)
+    if seen.must_park:
+        return model.Plan((*actions, model.Park(seen.failed, snap.receipts, reviewers)),
+                          model.Done(model.Outcome.PARKED, f"{ref.url} parked: a fix round {model.MAX_FIX_ROUNDS + 1} would be needed. "
+                                     f"Still failing: {'; '.join(seen.failed)}. Push nothing more; the owner decides."))
+    t = track or workspace.Track(False, False, False, ())
+    needs_tree = cls in model.NEEDS_FIX or cls is model.PRClass.STALE_PREVIEW or \
+        (cls is model.PRClass.UNARMED and _preview_stale(snap, config, seen.review_reasons))
+    if not t.on_branch:
+        if needs_tree:
+            if local.dirty:
+                return model.Plan(tuple(actions), model.Commit(None, f"{ref.text} needs its branch {snap.branch} checked out, and "
+                                                                     "this tree has uncommitted changes; commit or stash them"))
+            return model.Plan((*actions, model.Checkout(snap.branch, snap.head)))
+    elif not t.has_remote:
+        if t.behind_remote and not local.dirty:
+            return model.Plan((*actions, model.Sync(snap.branch, snap.head)))
+        if not t.behind_remote:
+            return model.Plan(tuple(actions), model.Commit(snap.branch, f"{snap.branch} moved on GitHub to {snap.head[:12]} while this "
+                                                                        f"checkout made commits it lacks: `git merge origin/{snap.branch}`"))
+    unpushed = t.unpushed if t.on_branch and t.has_remote else ()
+    fix_commits = tuple(u for u in unpushed if receipts.parse(u.sha, u.message) is None)
+    if cls in model.NEEDS_FIX:
+        if local.dirty and t.on_branch:
+            return model.Plan(tuple(actions), model.Commit(snap.branch, "commit the whole fix; `next` pushes only commits"))
+        replied = {i for i, _ in request.replies}
+        if fix_commits:
+            receipt = model.FixReceipt(round=seen.rounds_used + 1, cause=model.CAUSE[cls], prior=snap.head, failed=seen.failed,
+                                       tried=tuple(u.subject for u in fix_commits),
+                                       answers=tuple(a for a in seen.answers if a[0] not in replied))
+            return model.Plan((*actions, model.PushFix(snap.branch, receipt), *([model.Reply(request.replies)] if request.replies else [])))
+        if cls is model.PRClass.REVIEW and request.replies:
+            return model.Plan((*actions, model.Reply(request.replies)))
+        n = seen.rounds_used + 1
+        return model.Plan(tuple(actions), model.Fix(n, model.CAUSE[cls], seen.failed, fix_how(snap, seen)))
+    if request.replies:
+        actions.append(model.Reply(request.replies))
+    if fix_commits:
+        return model.Plan((*actions, model.Push(snap.branch, local.head)))
+    by_commit: dict[str, list[str]] = {}
+    pairs = _answer_pairs(snap)
+    for thread in snap.threads:
+        if thread.id in seen.answered:
+            by_commit.setdefault(pairs[(thread.id, thread.last_id)], []).append(thread.id)
+    actions += [model.ResolveAnswered(tuple(ids), commit) for commit, ids in by_commit.items()]
+    if m.bypass and m.bypass.pr == ref and model.LABEL_NO_REVIEW not in snap.labels:
+        actions.append(model.AllowNoReview(m.bypass.phrase))
+    paths = request.preview_paths or (snap.preview.paths if snap.preview else ())
+    can_build = t.on_branch and local.head == snap.head and not local.dirty
+    if cls is model.PRClass.UNARMED:
+        actions.append(model.Arm(snap.head))
+        if _preview_stale(snap, config, seen.review_reasons) and can_build:
+            actions.append(model.DeployPreview(snap.head, paths))
+    elif cls is model.PRClass.STALE_PREVIEW:
+        if not can_build:
+            return model.Plan(tuple(actions), model.Commit(snap.branch, f"the preview must be built from a clean checkout of "
+                                                                        f"{snap.head[:12]} on {snap.branch}"))
+        actions.append(model.DeployPreview(snap.head, paths))
+    elif cls is model.PRClass.BEHIND:
+        actions.append(model.UpdateBranch(snap.head))
+    elif cls is model.PRClass.HELD:
+        approving = {r.author for r in snap.reviews if r.state == "APPROVED" and r.commit == snap.head}
+        wanted = tuple(r for r in reviewers if github.plain(r) not in snap.review_requested and github.plain(r) not in approving)
+        if wanted:
+            actions.append(model.RequestReview(wanted))
+    if actions:
+        return model.Plan(tuple(actions))
+    held = cls is model.PRClass.HELD
+    baseline = fingerprint(snap, seen)
+    why = {model.PRClass.PENDING: "required checks are still running",
+           model.PRClass.HELD: "it waits for " + " or ".join(reviewers) + "'s review" + (
+               f" ({'; '.join(seen.review_reasons[:3])})" if seen.review_reasons else ""),
+           model.PRClass.READY: "every check passed; GitHub merges it on its own"}[cls]
+    return model.Plan((), model.Wait(sentinel_line(ref, held, baseline), baseline, why, held))
+
+
+def _plan_opening(local: workspace.Local, request: Request, m: model.Mode,
+                  earlier: Optional[tuple[model.Snapshot, model.Assessment]]) -> model.Plan:
+    config = local.config
+    local_merge = config is not None and config.mode is model.RepoMode.LOCAL_MERGE
+    if local.branch is None:
+        return model.Plan((), model.Commit(None, "HEAD is detached; switch to a branch that holds the work"))
+    if local.on_default and (local.dirty or local.ahead) and not local_merge:
+        return model.Plan((model.MoveToBranch("land/" + workspace.slug(request.title or (local.ahead[0] if local.ahead else "work"))),))
+    if local.dirty:
+        return model.Plan((), model.Commit(local.branch, f"commit what should land on {local.branch}; `next` lands only commits"))
+    if not local.ahead:
+        against = f"origin/{local.default_branch}" if local.default_branch else "the default branch"
+        return model.Plan((), model.Done(model.Outcome.NOTHING, f"{local.branch} has no commit that {against} lacks."))
+    if config is None:
+        return model.Plan((), model.Done(model.Outcome.LOCAL, f"The work is committed on {local.branch}; nothing was pushed. This "
+                                         f"repository has no land gate: the user runs `python3 {LAND_SCRIPT} setup` to add one."))
+    if local_merge:
+        push = request.push or mode.may_push(m)
+        target = local.default_branch
+        if push:
+            done = model.Done(model.Outcome.MERGED, f"{target} fast-forwarded to {local.head[:12]} and pushed.")
+        else:
+            done = model.Done(model.Outcome.LOCAL, f"{target} fast-forwarded to {local.head[:12]} locally; nothing pushed. When the "
+                                                   f"user says push: `git push origin {target}`.")
+        return model.Plan((model.FastForward(local.branch, local.head, push),), done)
+    if earlier:
+        snap, seen = earlier
+        baseline = fingerprint(snap, seen)
+        return model.Plan((), model.Wait(sentinel_line(snap.ref, False, baseline), baseline,
+                                         f"{snap.ref.url}, which this branch builds on, lands first: no stacks", False))
+    if not (request.title and request.body):
+        return model.Plan((), model.Describe(("`next` needs --title and --body-file once, to open the pull request",)))
+    if request.problems:
+        return model.Plan((), model.Describe(request.problems))
+    return model.Plan((model.Push(local.branch, local.head), model.OpenPR(local.branch, request.title, request.body)))
+
+
+# --- shell ---------------------------------------------------------------------------------------------------------------
+
+
+@dataclasses.dataclass
+class Result:
+    plan: model.Plan
+    did: list[str]
+    snap: Optional[model.Snapshot] = None
+    seen: Optional[model.Assessment] = None
+
+
+def _quote(text: str) -> str:
+    return "\n".join("> " + line for line in text.strip().split("\n"))
+
+
+def apply(action: model.Action, bot: Optional[github.Bot], local: workspace.Local, snap: Optional[model.Snapshot]) -> tuple[str, Optional[model.PRRef]]:
+    """Perform one action; (what it did in one line, the PR it opened or adopted). Every branch is idempotent, so
+    `advance` may stop on a failure and be run again."""
+    if isinstance(action, model.MoveToBranch):
+        name = workspace.branch_name(local, action.branch[len("land/"):])
+        workspace.move_to_branch(local, name)
+        return f"moved the work from {local.branch} to {name}", None
+    if isinstance(action, model.Checkout):
+        workspace.checkout(local, action.branch, action.head)
+        return f"checked out {action.branch} at {action.head[:12]}", None
+    if isinstance(action, model.Sync):
+        if not workspace.sync(local, action.head):
+            raise StewardError(f"could not fast-forward {action.branch} to {action.head[:12]}")
+        return f"fast-forwarded {action.branch} to {action.head[:12]}", None
+    if isinstance(action, model.FastForward):
+        workspace.fast_forward_default(local, action.push)
+        return f"fast-forwarded {local.default_branch} to {action.head[:12]}{' and pushed it' if action.push else ''}", None
+    assert bot is not None
+    if isinstance(action, model.Push):
+        bot.push(local.root, action.branch, action.head, local.default_branch)
+        return f"pushed {action.branch} at {action.head[:12]} as {bot.login}", None
+    if isinstance(action, model.OpenPR):
+        opened = bot.open(action.branch, local.default_branch, action.title, action.body)
+        return f"{'opened' if opened.created else 'adopted'} {opened.ref.url}", opened.ref
+    if isinstance(action, model.PushFix):
+        r = action.receipt
+        top = workspace.out(local.root, "log", "-1", "--format=%B", "HEAD")
+        head = local.head if receipts.is_receipt_for(top, r.prior, r.round) else workspace.commit_receipt(local, r)
+        bot.push(local.root, action.branch, head, local.default_branch)
+        return f"pushed fix round {r.round} of {model.MAX_FIX_ROUNDS} ({r.cause}: {', '.join(r.failed)[:120]}) with its receipt {head[:12]}", None
+    assert snap is not None
+    n = snap.ref.number
+    if isinstance(action, model.EditPR):
+        body = action.body.rstrip("\n")
+        kept = policy.section(snap.body, policy.PREVIEW_HEADING)
+        if kept is not None and kept.strip():
+            body = f"{body}\n\n## {policy.PREVIEW_HEADING}\n\n{kept.strip()}"
+        bot.edit(n, action.title, body)
+        return "updated the title and description", None
+    if isinstance(action, model.Arm):
+        bot.arm(n, action.expected_head)
+        return f"armed squash auto-merge for {action.expected_head[:12]}", None
+    if isinstance(action, model.UpdateBranch):
+        bot.update_branch(n, action.expected_head)
+        return f"merged {snap.base} into {snap.branch} on GitHub (a branch update, not a fix round)", None
+    if isinstance(action, model.DeployPreview):
+        deployed = workspace.deploy_preview(local, snap.ref, snap.branch, action.head)
+        link = model.PreviewLink(action.head, deployed.url, action.paths)
+        bot.write_preview(snap, link, deployed.tail)
+        return (f"preview of {action.head[:12]}: {deployed.url}" if deployed.ok else
+                f"the preview command failed for {action.head[:12]}; the PR says so under ## Preview"), None
+    if isinstance(action, model.ResolveAnswered):
+        bot.resolve_threads(action.threads, action.fixed_in)
+        return f"resolved {len(action.threads)} thread(s) fixed in {action.fixed_in[:12]}", None
+    if isinstance(action, model.Reply):
+        threads = tuple((i, text) for i, text in action.replies if i.startswith("PRRT_"))
+        others = tuple((i, text) for i, text in action.replies if not i.startswith("PRRT_"))
+        bot.reply_threads(threads)
+        if others:
+            quoted = {f.id: f for f in snap.feedback}
+            text = "\n\n".join(f"{_quote(quoted[i].excerpt) + chr(10) + chr(10) if i in quoted else ''}{reply}" for i, reply in others)
+            bot.journal(snap, model.Replied(tuple(i for i, _ in others)), text)
+        return f"answered {len(action.replies)} comment(s) in words (no fix round)", None
+    if isinstance(action, model.AllowNoReview):
+        bot.label(n, add=(model.LABEL_NO_REVIEW,))
+        bot.journal(snap, model.BypassRecorded(action.phrase), f"The owner waived review of this pull request: {_quote(action.phrase)}")
+        return f"labelled {model.LABEL_NO_REVIEW}, as the user said", None
+    if isinstance(action, model.RequestReview):
+        bot.request_review(n, action.reviewers)
+        return f"requested review from {', '.join(action.reviewers)}", None
+    if isinstance(action, model.Park):
+        bot.park(snap, action)
+        return f"parked {snap.ref.url}: auto-merge off, `{model.LABEL_PARKED}`, a comment, review requested", None
+    raise TypeError(f"no apply for {action!r}")
+
+
+def _with_logs(bot: github.Bot, snap: model.Snapshot, fix: model.Fix) -> model.Fix:
+    tails = []
+    for check in snap.checks:
+        if check.name != model.CHECK_NAME and check.state is model.CheckState.FAILED and not check.missing:
+            log = "\n".join(bot.failed_log(check).rstrip().split("\n")[-LOG_LINES:])
+            if log.strip():
+                tails.append(f"Last lines of {check.name}'s log:\n```\n{log}\n```")
+    return dataclasses.replace(fix, how="\n\n".join([fix.how, *tails])) if tails else fix
+
+
+def advance(cwd: str, request: Request, caller: Optional[tuple[str, str]], make_bot=github.Bot) -> Result:
+    """One `next`: reconcile until only an instruction is left, then record what the hooks need in the caller's Mode.
+
+    The session's marker is read when it exists: a landing it binds is the default PR, and its entry word allows the
+    push of a local-merge repo. With no marker, `next` runs on the request alone. A session whose user said
+    `/land off` is refused."""
+    m = mode.load(*caller) if caller else model.Mode()
+    if m.outcome is model.Outcome.OFF:
+        raise StewardError("the user turned land mode off (/land off) in this session; leave the work where it is")
+    local = workspace.read_local(cwd)
+    config = local.config
+    if request.pr and config is None:
+        raise StewardError(f"this checkout's origin/{local.default_branch} has no {model.CONFIG_PATH}; run next in a checkout of {request.pr.repo.slug}")
+    bot = make_bot(local.repo) if config is not None and config.gated else None
+    if config is not None and config.gated and local.repo is None:
+        raise StewardError("this checkout's origin is not on GitHub")
+    number = request.pr or (m.pr if m.outcome is None else None)
+    if number and local.repo and number.repo != local.repo:
+        raise StewardError(f"{number.text} is not in {local.repo.slug}, this checkout's repository")
+    did: list[str] = []
+    snap = seen = None
+    p = model.Plan(())
+    try:
+        for _ in range(MAX_PASSES):
+            snap = seen = t = earlier = None
+            if bot is not None:
+                if number is None and local.branch and not local.on_default:
+                    found = bot.find(local.branch)
+                    if found and (found.state is model.PRState.OPEN or found.head == local.head or
+                                  (local.head and workspace.is_ancestor(local.root, local.head, found.head))):
+                        number = found.ref
+                if number is not None:
+                    snap = bot.snapshot(number.number, config.checks)
+                    if snap.author != github.plain(bot.login):
+                        raise StewardError(f"{snap.ref.url} was opened by {snap.author}, not by {bot.login}; land steers only its own")
+                    seen = classify(snap, config)
+                    if caller and snap.state is model.PRState.OPEN:
+                        m = mode.bind(*caller, snap.ref, seen.cls)
+                    t = workspace.track(local, snap.branch, snap.head)
+                elif local.head and local.ahead and not local.dirty:
+                    under = bot.open_under(local.root, local.head, local.branch)
+                    if under is not None:
+                        before = bot.snapshot(under.number, config.checks)
+                        earlier = (before, classify(before, config))
+            p = plan(local, snap, seen, request, m, t, earlier)
+            for action in p.actions:
+                line, opened = apply(action, bot, local, snap)
+                did.append(line)
+                number = opened or number
+                if isinstance(action, model.Reply):
+                    request = dataclasses.replace(request, replies=())
+            if p.instruction is not None:
+                break
+            local = workspace.read_local(cwd, fetch_default=False)
+        else:
+            state = f"{snap.ref.url} is {seen.cls.value} at {snap.head[:12]}" if snap and seen else "no pull request"
+            raise StewardError(f"next did not settle after {MAX_PASSES} passes ({state}); this is a bug in land, not a wait")
+    except github.NotGated as e:
+        p = model.Plan((), model.Done(model.Outcome.LOCAL, f"The gateway will not give the bot a write token for {local.repo.slug} ({e}). "
+                                      f"Nothing more was pushed; the user runs `python3 {LAND_SCRIPT} setup` to put the gate back."))
+    if isinstance(p.instruction, model.Fix) and p.instruction.cause == "ci" and bot is not None and snap is not None:
+        p = dataclasses.replace(p, instruction=_with_logs(bot, snap, p.instruction))
+    if caller and isinstance(p.instruction, model.Done) and (mode.in_flight(m) or m.pr):
+        mode.finish(*caller, p.instruction.outcome)
+    return Result(p, did, snap, seen)
+
+
+def config_for(repo: model.Repo, cwd: str, bot: github.Bot) -> model.RepoConfig:
+    """The default branch's config as the local clone last fetched it, with no fetch; read through the API when `cwd`
+    is not a checkout of `repo`. A repository with none is read with no review paths and no required CI."""
+    try:
+        local_root = workspace.out(cwd, "rev-parse", "--show-toplevel")
+        if workspace.repo_of_url(workspace.out(local_root, "remote", "get-url", "origin")) == repo:
+            default = workspace.default_branch(local_root)
+            found = workspace.config_at_default(local_root, default) if default else None
+            return found or model.RepoConfig(model.RepoMode.GATED)
+    except workspace.WorkspaceError:
+        pass
+    status, text = bot.rest("read", "GET", f"contents/{model.CONFIG_PATH}", ok=(404,))
+    if status == 404 or not isinstance(text, dict):
+        return model.RepoConfig(model.RepoMode.GATED)
+    return model.RepoConfig.from_text(base64.b64decode(text.get("content", "")).decode())
+
+
+def watch(pr: model.PRRef, baseline: str, cwd: str, bot: Optional[github.Bot] = None) -> tuple[int, str]:
+    """(exit code, one line) for the sentinel: WATCH_ACT when the class is not in model.WAITS or the fingerprint left
+    `baseline`, else WATCH_WAIT. One gateway call and one GraphQL call with a read token, both inside PROBE_DEADLINE_S.
+    A transient error or the deadline is WATCH_WAIT; any other error is WATCH_ACT with the error, so a revoked install
+    or a deleted PR wakes the agent."""
+    bot = bot or github.Bot(pr.repo, deadline_s=PROBE_DEADLINE_S)
+    try:
+        config = config_for(pr.repo, cwd, bot)
+        snap = bot.snapshot(pr.number, config.checks)
+    except github.GitHubError as e:
+        if e.transient:
+            return WATCH_WAIT, f"{pr.text}: could not read it this time ({e}); still waiting"
+        return WATCH_ACT, f"{pr.text}: {e}; run next"
+    except (siblings.MissingSkill, model.ConfigError) as e:
+        return WATCH_ACT, f"{pr.text}: {e}; run next"
+    seen = classify(snap, config)
+    if seen.cls not in model.WAITS:
+        return WATCH_ACT, f"{pr.text} is {seen.cls.value}: run next"
+    if fingerprint(snap, seen) != baseline:
+        return WATCH_ACT, f"{pr.text} changed and is {seen.cls.value}: run next"
+    return WATCH_WAIT, f"{pr.text} is {seen.cls.value}, unchanged"
+
+
+def status(cwd: str, pr: Optional[model.PRRef], caller: Optional[tuple[str, str]], held_ok: bool = False,
+           bot: Optional[github.Bot] = None) -> tuple[int, dict]:
+    """(exit code, facts). With `pr`: 0 when its class is terminal, and {"pr", "class", "url", "merged_at"} read from
+    GitHub. Without: 0 when the calling session has no landing in flight, read from its Mode alone (no network).
+    `held_ok` also passes class HELD while `siblings.sentinel_alive` says its watch runs. Otherwise 1."""
+    if pr is not None:
+        bot = bot or github.Bot(pr.repo)
+        config = config_for(pr.repo, cwd, bot)
+        snap = bot.snapshot(pr.number, config.checks)
+        seen = classify(snap, config)
+        facts = {"pr": pr.text, "class": seen.cls.value, "url": pr.url, "merged_at": snap.merged_at}
+        return (0 if seen.cls in model.TERMINAL else 1), facts
+    m = mode.load(*caller) if caller else model.Mode()
+    facts = {"pr": m.pr.text if m.pr else None, "class": m.cls.value if m.cls else None,
+             "outcome": m.outcome.value if m.outcome else None, "in_flight": mode.in_flight(m)}
+    if not mode.in_flight(m):
+        return 0, facts
+    if held_ok and caller and m.pr and m.cls is model.PRClass.HELD and siblings.sentinel_alive(*caller, m.pr):
+        return 0, {**facts, "watched": True}
+    return 1, facts
+
+
+def render(result: Result) -> str:
+    """The text `next` prints: what it did, the PR and its class, and last the instruction as an exact command or the
+    fix to make. The same wording every time, because an agent acts on it."""
+    lines = [f"- {line}" for line in result.did]
+    snap, seen, i = result.snap, result.seen, result.plan.instruction
+    if snap is not None and seen is not None and not isinstance(i, model.Done):
+        lines.append(f"{snap.ref.url} is {seen.cls.value} ({seen.rounds_used} of {model.MAX_FIX_ROUNDS} fix rounds used).")
+    if isinstance(i, model.Wait):
+        lines += [f"Waiting: {i.why}. Start this in the background, exactly as printed:", f"  {i.sentinel}"]
+        lines.append("The turn may end now: the watch wakes you for a comment, an approval, or the merge, and the pull request "
+                     "stays gated on GitHub meanwhile." if i.turn_may_end else "When it exits, run next again.")
+    elif isinstance(i, model.Fix):
+        lines += [f"Fix round {i.round} of {model.MAX_FIX_ROUNDS} ({i.cause}): {'; '.join(i.failed)}.", i.how,
+                  f"Commit the fix on {snap.branch if snap else 'the branch'}, then run next again: it pushes the fix with "
+                  "an empty receipt commit that counts the round. Leave that commit in place."]
+    elif isinstance(i, model.Commit):
+        lines.append(f"Commit needed{' on ' + i.branch if i.branch else ''}: {i.why}. Then run next again.")
+    elif isinstance(i, model.Describe):
+        lines += ["To open the pull request, next needs a title and description that follow the PR rules:",
+                  *[f"  - {problem}" for problem in i.problems],
+                  "Write them (no `## Preview` section; next owns it) and run next --title \"<title>\" --body-file <file>."]
+    elif isinstance(i, model.Done):
+        lines.append(f"{i.outcome.value.capitalize()}: {i.message}")
+    return "\n".join(lines)

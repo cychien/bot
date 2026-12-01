@@ -1,39 +1,128 @@
 #!/usr/bin/env python3
-"""Land finished work behind a merge gate on GitHub.
+"""Land finished work: commit to merged pull request, without the user, stopping only where the user must look.
 
+  land.py next [<pr>] [--title T --body-file F] [--reply <id>=<text> ...] [--preview-path /p ...] [--push]
+      The whole loop in one command. It pushes and opens the PR as the bot, arms auto-merge, deploys the preview,
+      updates a branch that fell behind, counts fix rounds, parks on the third, and prints the one thing left for you:
+      a fix to make, a commit to create, or the sentinel to start. Run it again after you did that. Safe to repeat.
+  land.py watch <owner>/<repo>#<n> --since <baseline>
+      The sentinel's probe, exactly as `next` printed it. Exit 0: the PR changed since `next` printed the line, or
+      `next` has something to do. Exit 8: keep waiting.
+  land.py status [<pr>] [--held-ok] [--json]
+      Exit 0 when this session has no landing in flight (or, with <pr>, when that PR is merged, parked, or closed).
+      --held-ok also passes a PR that is held for the user's review while its watch runs.
   land.py setup [--repo OWNER/NAME] [--apply] [--design GLOB ...] [--content GLOB ...] [--check NAME ...]
                 [--reviewer LOGIN ...] [--preview CMD]
       Per repository, by the user, with their own `gh` login: print what the merge gate needs, and with --apply make
       it so. Flags replace those fields of the repository's .github/land.json; with no config yet and no flags, it
       prints a proposal as the exact command that applies it.
 
-Exit codes: 0 done or nothing to do, 1 the user must act (confirm a proposal, install the App, fix a refusal), 2 usage,
-environment, or a refused --apply.
+Exit codes: 0 done, waiting, or nothing to do; 1 the instruction printed needs you (setup: the user must act); 2 usage,
+environment, or a refused --apply; 8 `watch` only, keep waiting.
 """
 from __future__ import annotations
 
 import argparse
 import dataclasses
+import json
 import os
-import re
-import subprocess
+import shlex
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from land_lib import github, model, setup, siblings  # noqa: E402
+from land_lib import github, mode, model, setup, siblings, steward, workspace  # noqa: E402
 
 EXIT_OK, EXIT_ACT, EXIT_USAGE = 0, 1, 2
-REMOTE = re.compile(r"github\.com[:/]([^/\s]+)/([^/\s]+?)(?:\.git)?/?$")
 
 
 def repo_of(cwd: str) -> model.Repo:
     """The GitHub repository the checkout at `cwd` pushes to (its `origin`)."""
-    done = subprocess.run(["git", "-C", cwd, "remote", "get-url", "origin"], capture_output=True, text=True)
-    match = REMOTE.search(done.stdout.strip())
-    if done.returncode or not match:
+    try:
+        found = workspace.repo_of_url(workspace.out(cwd, "remote", "get-url", "origin"))
+    except workspace.WorkspaceError:
+        found = None
+    if found is None:
         raise ValueError("this checkout has no GitHub `origin`; pass --repo OWNER/NAME")
-    return model.Repo(match.group(1), match.group(2))
+    return found
+
+
+def _caller(args: argparse.Namespace):
+    return mode.session_of_caller(args.session)
+
+
+def _pr(text: str) -> model.PRRef:
+    try:
+        default = repo_of(os.getcwd())
+    except ValueError:
+        default = None
+    return model.PRRef.parse(text, default)
+
+
+def cmd_next(args: argparse.Namespace) -> int:
+    """steward.advance, print steward.render; exit 0 for a Wait or a Done and 1 for a Fix, Commit, or Describe."""
+    try:
+        caller = _caller(args)
+        pr = _pr(args.pr) if args.pr else None
+        replies = []
+        for item in args.reply:
+            key, sep, text = item.partition("=")
+            if not (sep and key.strip() and text.strip()):
+                raise ValueError(f"--reply wants <id>=<text>, got {item!r}")
+            replies.append((key.strip(), text.strip()))
+        body, problems = None, ()
+        if args.title or args.body_file:
+            line = ["gh", "pr", "create", *(["--title", args.title] if args.title else [])]
+            if args.body_file:
+                path = os.path.abspath(args.body_file)
+                with open(path, encoding="utf-8") as f:
+                    body = f.read()
+                line += ["--body-file", path]
+            problems = tuple(siblings.pr_rules().problems(shlex.join(line)))
+    except (ValueError, OSError, siblings.MissingSkill) as e:
+        print(f"next: {e}")
+        return EXIT_USAGE
+    request = steward.Request(pr=pr, title=args.title, body=body, problems=problems, replies=tuple(replies),
+                              preview_paths=tuple(args.preview_path), push=args.push)
+    try:
+        result = steward.advance(os.getcwd(), request, caller)
+    except (steward.StewardError, workspace.WorkspaceError, github.GitHubError, model.ConfigError, siblings.MissingSkill) as e:
+        print(f"next: {e}")
+        if isinstance(e, github.GitHubError) and e.transient:
+            print("GitHub or the gateway did not answer; nothing is lost. Run next again in a minute.")
+        return EXIT_USAGE
+    print(steward.render(result))
+    return EXIT_OK if isinstance(result.plan.instruction, (model.Wait, model.Done)) else EXIT_ACT
+
+
+def cmd_watch(args: argparse.Namespace) -> int:
+    try:
+        pr = model.PRRef.parse(args.pr)
+    except ValueError as e:
+        print(f"watch: {e}")
+        return EXIT_USAGE
+    code, line = steward.watch(pr, args.since, os.getcwd())
+    print(line)
+    return code
+
+
+def cmd_status(args: argparse.Namespace) -> int:
+    try:
+        caller = _caller(args)
+        pr = _pr(args.pr) if args.pr else None
+        code, facts = steward.status(os.getcwd(), pr, caller, held_ok=args.held_ok)
+    except (ValueError, steward.StewardError, workspace.WorkspaceError, github.GitHubError, model.ConfigError, siblings.MissingSkill) as e:
+        print(f"status: {e}")
+        return EXIT_USAGE
+    if args.json:
+        print(json.dumps(facts, sort_keys=True))
+    elif facts.get("url"):
+        print(f"{facts['url']} is {facts['class']}" + (f", merged at {facts['merged_at']}" if facts.get("merged_at") else ""))
+    elif facts.get("in_flight"):
+        print(f"landing {facts['pr'] or 'not opened yet'}: {facts['class'] or 'unknown'}" + (", watched" if facts.get("watched") else ""))
+    else:
+        print("no landing in flight" + (f" (last: {facts['pr']}, {facts['outcome']})" if facts.get("pr") else ""))
+    return code
 
 
 def app_status(repo: model.Repo) -> setup.AppStatus:
@@ -98,7 +187,30 @@ def cmd_setup(args: argparse.Namespace) -> int:
 
 def parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="land.py", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument("--session", metavar="AGENT:ID", help="the agent session this call works for; default: the one the environment names")
     sub = p.add_subparsers(dest="verb", required=True)
+
+    s = sub.add_parser("next", help="advance the landing as far as it goes without you")
+    s.add_argument("pr", nargs="?", help="take over this pull request; default: this session's, else this branch's")
+    s.add_argument("--title", help="Conventional Commits title; needed once, to open the pull request")
+    s.add_argument("--body-file", help="the description, with the open-pr sections; needed once")
+    s.add_argument("--reply", action="append", default=[], metavar="ID=TEXT",
+                   help="answer a review thread or comment in words, without a change")
+    s.add_argument("--preview-path", action="append", default=[], metavar="PATH", help="a page to link under the preview URL")
+    s.add_argument("--push", action="store_true", help="local-merge repository only: the user said push, so push the default branch")
+    s.set_defaults(func=cmd_next)
+
+    s = sub.add_parser("watch", help="the sentinel's probe: exit 0 when `next` has something to do, 8 while it does not")
+    s.add_argument("pr", help="owner/name#number")
+    s.add_argument("--since", required=True, metavar="BASELINE", help="the fingerprint `next` printed with the sentinel line")
+    s.set_defaults(func=cmd_watch)
+
+    s = sub.add_parser("status", help="exit 0 when no landing is in flight")
+    s.add_argument("pr", nargs="?")
+    s.add_argument("--held-ok", action="store_true", help="also exit 0 for a PR held for the user's review whose watch runs")
+    s.add_argument("--json", action="store_true")
+    s.set_defaults(func=cmd_status)
+
     s = sub.add_parser("setup", help="put the merge gate on this repository (the user's command)")
     s.add_argument("--repo", metavar="OWNER/NAME", help="default: the checkout's origin")
     s.add_argument("--apply", action="store_true", help="make the changes; without it, only print them")
