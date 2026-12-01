@@ -337,7 +337,7 @@ describe("GitHub installation tokens", () => {
   let hub: {
     installed: Set<string>;
     rules: Map<string, Rule[]>;
-    ruleset?: { enforcement: string; rules?: Rule[] };
+    ruleset?: { enforcement: string; rules?: Rule[]; conditions?: unknown };
     ids: Map<string, number>;
     bypass: string;
     expiresIn: number;
@@ -365,7 +365,7 @@ describe("GitHub installation tokens", () => {
         return hub.installed.has(m[1]) ? new Response(JSON.stringify({ id: 7, app_slug: "cychien-land" })) : new Response('{"message":"Not Found"}', { status: 404 });
       }
       if (path === "/app/installations/7/access_tokens" && init?.method === "POST") {
-        const asked = JSON.parse(String(init.body)) as { repositories: string[]; permissions: Record<string, string> };
+        const asked = JSON.parse(String(init.body)) as { repositories?: string[]; repository_ids?: number[]; permissions: Record<string, string> };
         hub.minted += 1;
         const kind = asked.permissions.contents === "write" ? "write" : "read";
         return new Response(
@@ -373,7 +373,7 @@ describe("GitHub installation tokens", () => {
             token: `ghs_${kind}_${hub.minted}`,
             expires_at: new Date(Date.now() + (hub.expires?.[kind] ?? hub.expiresIn)).toISOString(),
             permissions: hub.grants ?? asked.permissions,
-            repositories: [{ id: idOf(`cychien/${asked.repositories[0]}`) }],
+            repositories: [{ id: asked.repository_ids ? asked.repository_ids[0] : idOf(`cychien/${asked.repositories![0]}`) }],
           }),
           { status: 201 },
         );
@@ -383,7 +383,14 @@ describe("GitHub installation tokens", () => {
       if ((m = /^\/repos\/([^/]+\/[^/]+)\/rulesets\/(\d+)$/.exec(path))) {
         const own = (hub.rules.get(m[1]) ?? []).filter((rule) => rule.ruleset_id === Number(m![2])).map(({ type, parameters }) => ({ type, parameters }));
         return new Response(
-          JSON.stringify({ id: Number(m[2]), name: "land", enforcement: hub.ruleset?.enforcement ?? "active", rules: hub.ruleset?.rules ?? own, current_user_can_bypass: hub.bypass }),
+          JSON.stringify({
+            id: Number(m[2]),
+            name: "land",
+            enforcement: hub.ruleset?.enforcement ?? "active",
+            conditions: hub.ruleset?.conditions ?? { ref_name: { include: ["~DEFAULT_BRANCH"], exclude: [] } },
+            rules: hub.ruleset?.rules ?? own,
+            current_user_can_bypass: hub.bypass,
+          }),
         );
       }
       throw new Error(`unmocked GitHub request ${path}`);
@@ -501,6 +508,31 @@ describe("GitHub installation tokens", () => {
       "No write token for cychien/race-loose: main does not require land/policy from GitHub Actions. Run land.py setup there first.",
     );
     expect(ghCalls().filter((c) => c.startsWith("POST"))).toEqual(["POST /app/installations/7/access_tokens", "POST /app/installations/7/access_tokens"]);
+    const conditions: [string, unknown, string | null][] = [
+      ["staging", { ref_name: { include: ["refs/heads/staging"], exclude: [] } }, "ruleset land does not target main"],
+      ["excluded", { ref_name: { include: ["~ALL"], exclude: ["~DEFAULT_BRANCH"] } }, "ruleset land does not target main"],
+      ["none", {}, "ruleset land does not target main"],
+      ["pattern", { ref_name: { include: ["refs/heads/ma*"], exclude: ["refs/heads/release/**"] } }, null],
+      ["named", { ref_name: { include: ["refs/heads/main"], exclude: [] } }, null],
+    ];
+    for (const [name, ruleConditions, reason] of conditions) {
+      setUp(`cychien/cond-${name}`);
+      hub.ruleset = { enforcement: "active", conditions: ruleConditions };
+      const { status, body } = await answer(await mint({ repo: `cychien/cond-${name}`, access: "write" }));
+      expect([name, status, body.message ?? null]).toEqual([
+        name,
+        reason ? 409 : 200,
+        reason ? `No write token for cychien/cond-${name}: ${reason}. Run land.py setup there first.` : null,
+      ]);
+    }
+  });
+
+  it("mints the write token by the repository id the gate verified, never by name", async () => {
+    setUp("cychien/by-id");
+    hub.ids.set("cychien/by-id", 31);
+    expect((await mint({ repo: "cychien/by-id", access: "write" })).status).toBe(200);
+    const asked = calls.filter((c) => c.url.endsWith("/access_tokens")).map((c) => JSON.parse(c.body!));
+    expect(asked.map((body) => body.repository_ids ?? body.repositories)).toEqual([["by-id"], [31]]);
   });
 
   it("never hands out a cached write token minted for the repository a renamed slug used to name", async () => {
@@ -548,7 +580,7 @@ describe("GitHub installation tokens", () => {
     const asked = calls.filter((c) => c.url.endsWith("/access_tokens")).map((c) => JSON.parse(c.body!));
     expect(asked).toEqual([
       { repositories: ["scope"], permissions: PERMISSIONS.read },
-      { repositories: ["scope"], permissions: PERMISSIONS.write },
+      { repository_ids: [100], permissions: PERMISSIONS.write },
     ]);
   });
 

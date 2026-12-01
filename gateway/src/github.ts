@@ -174,10 +174,19 @@ async function installUrl(env: Env, jwt: string): Promise<string | null> {
 
 const rank = (level: string | undefined) => (level === "write" ? 2 : level === "read" ? 1 : 0);
 
-async function mint(installationId: number, repo: RepoName, access: Access, jwt: string): Promise<{ token: string; expires_at: string; repoId: number }> {
+/** A token for exactly one repository: by name for a read, by the id the gate verified for a write, so a slug that moves
+ * to another repository between the gate check and the mint cannot get a write token for the unchecked one. */
+async function mint(
+  installationId: number,
+  repo: RepoName,
+  access: Access,
+  jwt: string,
+  verifiedId?: number,
+): Promise<{ token: string; expires_at: string; repoId: number }> {
+  const target = verifiedId === undefined ? { repositories: [repo.name] } : { repository_ids: [verifiedId] };
   const response = await github(`/app/installations/${installationId}/access_tokens`, jwt, {
     method: "POST",
-    body: { repositories: [repo.name], permissions: PERMISSIONS[access] },
+    body: { ...target, permissions: PERMISSIONS[access] },
   });
   const answer = await expect<{ token: string; expires_at: string; permissions?: Record<string, string>; repositories?: { id: number }[] }>(
     response,
@@ -186,11 +195,27 @@ async function mint(installationId: number, repo: RepoName, access: Access, jwt:
   const beyond = Object.entries(answer.permissions ?? {}).filter(([scope, level]) => rank(level) > rank(PERMISSIONS[access][scope]));
   if (beyond.length) throw new GitHubFailure(response.status, `GitHub granted more than asked: ${beyond.map(([s, l]) => `${s} ${l}`).join(", ")}`);
   const repoId = answer.repositories?.length === 1 ? answer.repositories[0].id : undefined;
-  if (repoId === undefined) throw new GitHubFailure(response.status, "GitHub did not say which repository the token is for");
+  if (repoId === undefined || (verifiedId !== undefined && repoId !== verifiedId)) {
+    throw new GitHubFailure(response.status, "GitHub did not mint the token for the repository the gate checked");
+  }
   return { token: answer.token, expires_at: answer.expires_at, repoId };
 }
 
 type BranchRule = { type: string; ruleset_id: number; parameters?: Record<string, unknown> };
+
+function refMatches(ref: string, pattern: string): boolean {
+  if (pattern === "~ALL") return true;
+  if (pattern === "~DEFAULT_BRANCH") return true;
+  const regex = pattern.replace(/[.+^${}()|[\]\\]/g, "\\$&").replace(/\*\*/g, "\u0000").replace(/\*/g, "[^/]*").replace(/\?/g, "[^/]").replace(/\u0000/g, ".*");
+  return new RegExp(`^${regex}$`).test(ref);
+}
+
+/** Whether a ruleset's ref conditions, read on their own, still cover the default branch. Anything else reads as not. */
+function targets(refName: { include?: string[]; exclude?: string[] } | undefined, branch: string): boolean {
+  const ref = `refs/heads/${branch}`;
+  if (!refName) return false;
+  return (refName.include ?? []).some((p) => refMatches(ref, p)) && !(refName.exclude ?? []).some((p) => refMatches(ref, p));
+}
 
 /** Why one ruleset's rules on the default branch do not make it the land gate; [] when they do. */
 function gaps(rules: BranchRule[], branch: string): string[] {
@@ -233,11 +258,19 @@ export async function gate(repo: RepoName, readToken: string): Promise<{ repoId:
       if (!nearest || missing.length < nearest.length) nearest = missing;
       continue;
     }
-    const ruleset = await expect<{ name: string; enforcement?: string; rules?: BranchRule[]; current_user_can_bypass?: string }>(
-      await github(`${base}/rulesets/${id}`, readToken),
-      "ruleset",
-    );
-    const now = ruleset.enforcement === "active" ? gaps(ruleset.rules ?? [], branch) : [`ruleset ${ruleset.name} is ${ruleset.enforcement}`];
+    const ruleset = await expect<{
+      name: string;
+      enforcement?: string;
+      conditions?: { ref_name?: { include?: string[]; exclude?: string[] } };
+      rules?: BranchRule[];
+      current_user_can_bypass?: string;
+    }>(await github(`${base}/rulesets/${id}`, readToken), "ruleset");
+    const now =
+      ruleset.enforcement !== "active"
+        ? [`ruleset ${ruleset.name} is ${ruleset.enforcement}`]
+        : !targets(ruleset.conditions?.ref_name, branch)
+          ? [`ruleset ${ruleset.name} does not target ${branch}`]
+          : gaps(ruleset.rules ?? [], branch);
     if (now.length) nearest = now;
     else if (ruleset.current_user_can_bypass === "never") return { repoId: info.id, reason: null };
     else nearest = [`the land App can bypass ruleset ${ruleset.name}`];
@@ -267,7 +300,7 @@ export async function installationToken(env: Env, request: TokenRequest, now: nu
     jwt ??= await appJwt(env, now);
     if (found === undefined) found = await installation(repo, jwt);
     if (!found) return null;
-    const token = await mint(found.id, repo, access, jwt);
+    const token = await mint(found.id, repo, access, jwt, repoId);
     const entry = { ...token, bot: found.bot, repo: slug, access, permissions: PERMISSIONS[access], expires: Date.parse(token.expires_at) };
     minted.set(key(access), entry);
     return entry;
