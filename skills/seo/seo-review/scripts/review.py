@@ -60,6 +60,8 @@ def cmd_prompt(args):
         rounds = len(list(review.parent.glob("review-*.md"))) + 1
         review.rename(review.with_name(f"review-{rounds}.md"))
     shutil.copyfile(TEMPLATE, review)
+    if page:
+        page.save(review_started={"at": now_iso(), "sources": source_hashes(data.get("sources") or [])})
     fills = {
         "<brief and serp files, or \"none: judge against the live results page\">":
             f"{page.root / 'brief.md'} and {page.root / 'serp.md'}" if page else "none: judge against the live results page",
@@ -98,7 +100,10 @@ def cmd_record(args):
         return
     page = PageFolder(project, slug)
     data = page.data
-    reviews = [*data.get("reviews", []), {"at": now_iso(), "verdict": result, "sources": source_hashes(data.get("sources") or [])}]
+    read = (data.get("review_started") or {}).get("sources")
+    if read is None:
+        read = source_hashes(data.get("sources") or [])
+    reviews = [*data.get("reviews", []), {"at": now_iso(), "verdict": result, "sources": read}]
     page.save(reviews=reviews)
     page.log(f"review {result}")
     if result == "pass":

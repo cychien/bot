@@ -71,6 +71,15 @@ class Review(SeoTestCase):
         recorded = json.loads((page / "page.json").read_text())["reviews"][-1]["sources"]
         self.assertEqual(recorded, {"page.mdx": "0d19db62ecb7292f6fe436a1f4dc50dedfb10a4c82d530e09bfaccde22aa6c41"})
 
+    def test_an_edit_after_the_reviewer_started_voids_the_pass_it_records(self):
+        page = self.written_page()
+        self.reviewed(page, "pass")
+        (self.site / "page.mdx").write_text("# 咖啡豆\n\nWritten while the reviewer read the page.\n")
+        self.assertEqual(self.review("record"), "beans-guide: review passed\n")
+        recorded = json.loads((page / "page.json").read_text())["reviews"][-1]["sources"]
+        self.assertEqual(recorded, {"page.mdx": "0d19db62ecb7292f6fe436a1f4dc50dedfb10a4c82d530e09bfaccde22aa6c41"})
+        self.assertIn("page.mdx changed after the last review", self.review("passed", code=1))
+
     def test_a_deleted_source_voids_the_review(self):
         page = self.written_page()
         self.reviewed(page, "pass")
