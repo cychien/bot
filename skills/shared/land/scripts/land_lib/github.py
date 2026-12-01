@@ -481,6 +481,13 @@ class Bot:
         status, parsed, _ = self._request(access, method, f"repos/{self.repo.slug}/{path}", body, ok=ok)
         return status, parsed
 
+    def default_branch(self) -> str:
+        """The repository's default branch as GitHub names it now, with a read token."""
+        _, parsed, _ = self._request("read", "GET", f"repos/{self.repo.slug}")
+        if not isinstance(parsed, dict) or not isinstance(parsed.get("default_branch"), str):
+            raise GitHubError(f"GET repos/{self.repo.slug} named no default branch", 0)
+        return parsed["default_branch"]
+
     def graphql(self, access: Access, query: str, variables: dict) -> dict:
         _, answer, _ = self._request(access, "POST", "graphql", {"query": query, "variables": variables})
         if not isinstance(answer, dict):

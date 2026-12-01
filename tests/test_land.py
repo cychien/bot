@@ -1543,6 +1543,9 @@ class FakeBot:
     def rest(self, access, method, path, body=None, ok=()):
         return 404, None
 
+    def default_branch(self):
+        return "trunk"
+
     def snapshot(self, number, required):
         answer = self.answers.pop(0)
         if isinstance(answer, Exception):
@@ -1594,8 +1597,20 @@ class Watch(unittest.TestCase):
             merged = snap(state=model.PRState.MERGED, merged_at="2026-12-01T10:00:00Z")
             self.assertEqual(steward.status(away, REF, None, bot=FakeBot(merged)), (0, {
                 "pr": "cychien/site#12", "class": "merged", "url": "https://github.com/cychien/site/pull/12", "merged_at": "2026-12-01T10:00:00Z",
-                "repo": "cychien/site", "files": ["src/app.py"]}))
+                "repo": "cychien/site", "files": ["src/app.py"], "base": "main", "head": H, "default_branch": "trunk"}))
             self.assertEqual(steward.status(away, REF, None, bot=FakeBot(snap()))[0], 1)
+
+    def test_the_default_branch_is_read_from_the_repository_with_a_read_token(self):
+        bot = github.Bot.__new__(github.Bot)
+        bot.repo = SITE
+        asked = []
+        answers = [{"default_branch": "trunk", "name": "site"}, {"message": "no"}]
+        bot._request = lambda access, method, path, **kw: asked.append((access, method, path)) or (200, answers.pop(0), {})
+        self.assertEqual(bot.default_branch(), "trunk")
+        with self.assertRaises(github.GitHubError) as raised:
+            bot.default_branch()
+        self.assertEqual(str(raised.exception), "GET repos/cychien/site named no default branch")
+        self.assertEqual(asked, [("read", "GET", "repos/cychien/site")] * 2)
 
 
 class GitRepos(unittest.TestCase):
