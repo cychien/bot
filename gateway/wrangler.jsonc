@@ -6,5 +6,5 @@
   "observability": { "enabled": true },
   "durable_objects": { "bindings": [{ "name": "LEDGER", "class_name": "Ledger" }] },
   "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Ledger"] }],
-  "d1_databases": [{ "binding": "TELEMETRY", "database_name": "skills-telemetry", "database_id": "00000000-0000-0000-0000-000000000000", "migrations_dir": "migrations" }]
+  "d1_databases": [{ "binding": "TELEMETRY", "database_name": "skills-telemetry", "database_id": "ef264f9c-12e6-448c-8eb5-02c45e8f4adf", "migrations_dir": "migrations" }]
 }
