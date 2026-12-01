@@ -5,9 +5,11 @@ Two writers, never the same field:
 - the CLI writes `pr`, `cls`, and `outcome`, because only it talks to GitHub, and binds an unbound bypass to the PR it
   binds (never creates, moves, or keeps one past its landing).
 Every change is read-modify-write under the session's flock, written back atomically, and keeps keys it does not know,
-so the two writers never undo each other.
+so the two writers never undo each other. The hooks also keep their own bookkeeping here (`briefed`, and the tool-call
+and stop counters of the idle escape), which nothing else reads.
 
-Until the prompt hook exists, a session has a marker only once `next` binds a PR, and `next` runs on the request alone.
+The agent may not write this folder: `commands.writes_state` flags a file tool or shell command that targets it and the
+pre-tool rule denies it, the same local trust the spend gate's tickets have.
 """
 from __future__ import annotations
 
@@ -18,19 +20,12 @@ import os
 import pathlib
 from typing import Iterator, Optional
 
-from . import model
+from . import model, paths, triggers
 
 SESSION_ENV = {"claude": "CLAUDE_CODE_SESSION_ID", "codex": "CODEX_THREAD_ID", "gemini": "GEMINI_SESSION_ID"}
-PUSH_WORDS = ("push", "推", "merge", "ship", "/land")
 
-
-def home() -> pathlib.Path:
-    return pathlib.Path(os.environ.get("LAND_HOME") or pathlib.Path.home() / ".agents" / "land")
-
-
-def path(agent: str, session: str) -> pathlib.Path:
-    safe = "".join(c if c.isalnum() or c in "-_." else "_" for c in f"{agent}-{session}")
-    return home() / "sessions" / f"{safe}.json"
+home = paths.home
+path = paths.marker
 
 
 def _ref(text: Optional[str]) -> Optional[model.PRRef]:
@@ -88,11 +83,97 @@ def in_flight(mode: model.Mode) -> bool:
     return mode.outcome is None and bool(mode.entry or mode.pr)
 
 
+def active(mode: model.Mode, autonomous_in_gated_repo: bool) -> bool:
+    """Land mode is on: a landing is in flight (the user entered it, or `next` bound a PR it was allowed to land), or the
+    session roots an autonomous run in a repo that ran setup (plan decision: auto mode implies land mode there) and the
+    user has not said `/land off`. The second half is derived on every read and stored nowhere, so it ends with the run;
+    a run that lands a second piece of work after its first PR merged is still in land mode, and `/land off` holds until
+    the user enters land mode again with their own words. Pure."""
+    return in_flight(mode) or (autonomous_in_gated_repo and mode.outcome is not model.Outcome.OFF)
+
+
 def may_push(mode: model.Mode) -> bool:
     """Whether the user's own entry word allows an ungated push of the default branch (RepoMode.LOCAL_MERGE): push,
     merge, ship, or /land, never commit or 開 PR alone."""
-    by = (mode.entry.by if mode.entry and mode.outcome is None else "").strip().lower()
-    return by.startswith(PUSH_WORDS)
+    return triggers.pushes(mode.entry.by if mode.entry and mode.outcome is None else None)
+
+
+# --- written by the prompt hook ------------------------------------------------------------------------------------------
+
+
+def _unbound_bypass(data: dict) -> Optional[dict]:
+    bypass = data.get("bypass")
+    return bypass if isinstance(bypass, dict) and not bypass.get("pr") else None
+
+
+def enter(agent: str, session: str, entry: model.Entry) -> model.Mode:
+    """Start a landing. A marker that already ended (`outcome` set) is replaced whole, so its PR never leaks into the
+    next landing; a bypass said after it ended is for this one and stays. One still in flight keeps its PR and bypass
+    and only records the newer entry."""
+    with change(agent, session) as data:
+        if decode(data).outcome is not None:
+            kept = _unbound_bypass(data)
+            data.clear()
+            if kept:
+                data["bypass"] = kept
+        data["entry"] = {"by": entry.by, "at": entry.at, "pr_hint": entry.pr_hint}
+        data.pop("briefed", None)
+        written = dict(data)
+    return decode(written)
+
+
+def leave(agent: str, session: str) -> model.Mode:
+    """`/land off`: outcome OFF, written even when no marker exists yet, so an autonomous run in a gated repo leaves land
+    mode too. The bypass goes with it. The PR, if any, stays gated on GitHub and `/land <pr>` picks it up again."""
+    with change(agent, session) as data:
+        data["outcome"] = model.Outcome.OFF.value
+        data.pop("bypass", None)
+        written = dict(data)
+    return decode(written)
+
+
+def record_bypass(agent: str, session: str, bypass: model.Bypass) -> model.Mode:
+    """Keep the user's bypass sentence for exactly one PR (model.Bypass): bound to `mode.pr` when a landing with a PR is
+    in flight, else unbound until `bind` meets the next PR this session opens or adopts. A newer sentence replaces an
+    unbound one and never rebinds a bound one."""
+    with change(agent, session) as data:
+        current = decode(data)
+        if not (current.bypass and current.bypass.pr):
+            bound = current.pr if in_flight(current) else None
+            data["bypass"] = {"phrase": bypass.phrase, "at": bypass.at, "pr": bound.text if bound else None}
+        written = dict(data)
+    return decode(written)
+
+
+def briefed(agent: str, session: str) -> bool:
+    try:
+        return bool(json.loads(path(agent, session).read_text()).get("briefed"))
+    except (OSError, ValueError, AttributeError):
+        return False
+
+
+def mark_briefed(agent: str, session: str) -> None:
+    with change(agent, session) as data:
+        data["briefed"] = True
+
+
+def note_activity(agent: str, session: str) -> None:
+    """Count a tool call, so the stop rule can tell stops in a row with nothing done between them from progress."""
+    with change(agent, session) as data:
+        data["activity"] = int(data.get("activity") or 0) + 1
+
+
+def note_block(agent: str, session: str) -> int:
+    """Record one stop block and return how many came in a row with no tool call between them, this one included."""
+    with change(agent, session) as data:
+        activity = int(data.get("activity") or 0)
+        idle = data.get("activity_at_block") == activity
+        data["blocks"] = int(data.get("blocks") or 0) + 1 if idle else 1
+        data["activity_at_block"] = activity
+        return data["blocks"]
+
+
+# --- written by the CLI --------------------------------------------------------------------------------------------------
 
 
 def session_of_caller(given: Optional[str] = None) -> Optional[tuple[str, str]]:
@@ -110,13 +191,17 @@ def session_of_caller(given: Optional[str] = None) -> Optional[tuple[str, str]]:
 def bind(agent: str, session: str, pr: model.PRRef, cls: model.PRClass) -> model.Mode:
     """Record the PR this session lands and its class when the CLI last looked, and bind an unbound bypass to `pr`.
     A marker whose landing ended, or that lands another PR, starts over for this one: its bypass, entry, and outcome
-    belonged to that landing. Returns the Mode as written, which `plan` reads."""
+    belonged to that landing; a bypass said after that landing ended, and so never bound, is for this one. Returns the
+    Mode as written, which `plan` reads."""
     with change(agent, session) as data:
         current = decode(data)
         ended = current.outcome is not None and current.outcome is not model.Outcome.OFF
         if ended or (current.pr is not None and current.pr != pr):
+            kept = _unbound_bypass(data)
             for key in ("entry", "bypass", "outcome"):
                 data.pop(key, None)
+            if kept:
+                data["bypass"] = kept
         data["pr"], data["cls"] = pr.text, cls.value
         bypass = data.get("bypass")
         if isinstance(bypass, dict) and not bypass.get("pr"):
