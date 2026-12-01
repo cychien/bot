@@ -177,6 +177,15 @@ def sentinel_line(pr: model.PRRef, held: bool, baseline: str) -> str:
             f"--label {siblings.sentinel_label(pr)} -- python3 {shlex.quote(LAND_SCRIPT)} watch {shlex.quote(pr.text)} --since {baseline}")
 
 
+def for_caller(line: str, caller: Optional[tuple[str, str]]) -> str:
+    """The sentinel line with `--session` named when sentinel could not find the caller in its own environment (`next`
+    was given `--session`, as Cursor's must be), so the watch is recorded where the stop rule and `status --held-ok`
+    look for it."""
+    if not caller or os.environ.get(mode.SESSION_ENV.get(caller[0], "")) == caller[1]:
+        return line
+    return line.replace(" until ", f" until --session {shlex.quote(caller[0] + ':' + caller[1])} ", 1)
+
+
 def reviewers_of(config: model.RepoConfig, repo: model.Repo) -> tuple[str, ...]:
     return config.reviewers or (repo.owner,)
 
@@ -512,7 +521,7 @@ def advance(cwd: str, request: Request, caller: Optional[tuple[str, str]], make_
         if say:
             say(line)
 
-    m = mode.load(*caller) if caller else model.Mode()
+    m = started = mode.load(*caller) if caller else model.Mode()
     if m.outcome is model.Outcome.OFF:
         raise StewardError(OFF_MESSAGE)
     local = workspace.read_local(cwd)
@@ -599,7 +608,9 @@ def advance(cwd: str, request: Request, caller: Optional[tuple[str, str]], make_
     if isinstance(p.instruction, model.Fix) and p.instruction.cause == "ci" and bot is not None and snap is not None:
         p = dataclasses.replace(p, instruction=_with_logs(bot, snap, p.instruction))
     if caller and isinstance(p.instruction, model.Done):
-        mode.finish(*caller, p.instruction.outcome, number)
+        mode.finish(*caller, p.instruction.outcome, number, started)
+    if isinstance(p.instruction, model.Wait):
+        p = dataclasses.replace(p, instruction=dataclasses.replace(p.instruction, sentinel=for_caller(p.instruction.sentinel, caller)))
     return Result(p, did, snap, seen)
 
 
@@ -643,12 +654,12 @@ def watch(pr: model.PRRef, baseline: str, cwd: str, bot: Optional[github.Bot] = 
     return WATCH_WAIT, f"{pr.text} is {seen.cls.value}, unchanged"
 
 
-def status(cwd: str, pr: Optional[model.PRRef], caller: Optional[tuple[str, str]], held_ok: bool = False, landed: bool = False,
+def status(cwd: str, pr: Optional[model.PRRef], caller: Optional[tuple[str, str]], held_ok: bool = False, landed_since: Optional[float] = None,
            bot: Optional[github.Bot] = None) -> tuple[int, dict]:
     """(exit code, facts). With `pr`: 0 when its class is terminal, and {"pr", "class", "url", "merged_at"} read from
     GitHub. Without: 0 when the calling session has no landing in flight, read from its Mode alone (no network).
-    `held_ok` also passes class HELD while `siblings.sentinel_alive` says its watch runs. `landed` fails a session with
-    neither a pull request nor an outcome. Otherwise 1."""
+    `held_ok` also passes class HELD while `siblings.sentinel_alive` says its watch runs. `landed_since` fails a session
+    whose landing neither began nor ended at or after that time (`mode.landed_since`). Otherwise 1."""
     if pr is not None:
         bot = bot or github.Bot(pr.repo)
         config = config_for(pr.repo, cwd, bot)
@@ -659,7 +670,7 @@ def status(cwd: str, pr: Optional[model.PRRef], caller: Optional[tuple[str, str]
     m = mode.load(*caller) if caller else model.Mode()
     facts = {"pr": m.pr.text if m.pr else None, "class": m.cls.value if m.cls else None,
              "outcome": m.outcome.value if m.outcome else None, "in_flight": mode.in_flight(m)}
-    if landed and m.pr is None and m.outcome is None:
+    if landed_since is not None and not (caller and mode.landed_since(*caller, landed_since)):
         return 1, facts
     if not mode.in_flight(m):
         return 0, facts

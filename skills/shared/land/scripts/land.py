@@ -10,8 +10,9 @@
       `next` has something to do. Exit 8: keep waiting.
   land.py status [<pr>] [--held-ok] [--json]
       Exit 0 when this session has no landing in flight (or, with <pr>, when that PR is merged, parked, or closed).
-      --held-ok also passes a PR that is held for the user's review while its watch runs. --landed also fails a session
-      that has no landing yet, for an autonomous run in land mode, whose landing no prompt recorded.
+      --held-ok also passes a PR that is held for the user's review while its watch runs. --landed-since <epoch> also
+      fails a session whose landing neither began nor ended since then: an autonomous run's check, which no landing of
+      an earlier run and no /land off passes.
   land.py setup [--repo OWNER/NAME] [--apply] [--design GLOB ...] [--content GLOB ...] [--check NAME ...]
                 [--reviewer LOGIN ...] [--preview CMD]
       Per repository, by the user, with their own `gh` login: print what the merge gate needs, and with --apply make
@@ -109,7 +110,7 @@ def cmd_status(args: argparse.Namespace) -> int:
     try:
         caller = _caller(args)
         pr = _pr(args.pr) if args.pr else None
-        code, facts = steward.status(os.getcwd(), pr, caller, held_ok=args.held_ok, landed=args.landed)
+        code, facts = steward.status(os.getcwd(), pr, caller, held_ok=args.held_ok, landed_since=args.landed_since)
     except (ValueError, steward.StewardError, workspace.WorkspaceError, github.GitHubError, model.ConfigError, siblings.MissingSkill) as e:
         print(f"status: {e}")
         return EXIT_USAGE
@@ -208,7 +209,8 @@ def parser() -> argparse.ArgumentParser:
     s = sub.add_parser("status", allow_abbrev=False, help="exit 0 when no landing is in flight")
     s.add_argument("pr", nargs="?")
     s.add_argument("--held-ok", action="store_true", help="also exit 0 for a PR held for the user's review whose watch runs")
-    s.add_argument("--landed", action="store_true", help="exit 1 until this session's landing started: a pull request or an outcome")
+    s.add_argument("--landed-since", type=float, metavar="EPOCH",
+                   help="exit 1 until this session's landing began or ended at or after this time: an autonomous run's check")
     s.add_argument("--json", action="store_true")
     s.set_defaults(func=cmd_status)
 
