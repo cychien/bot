@@ -770,6 +770,8 @@ class Policy(unittest.TestCase):
         bash = lambda c: policy.irreversible("Bash", {"command": c})  # noqa: E731
         self.assertIsNone(bash("python3 /s/land/scripts/land.py next --reply 't1=we never gh pr merge by hand'"))
         self.assertIsNone(bash("python3 /s/land/scripts/land.py watch o/r#4 --since ab12"))
+        self.assertIsNone(bash("python3 /s/land/scripts/land.py --session cursor:c1 next --reply 't1=we never gh pr merge by hand'"))
+        self.assertIsNone(bash("python3 /s/land/scripts/land.py --session=cursor:c1 status --held-ok"))
         self.assertEqual(bash("python3 /s/land.py next && gh pr merge 4")[0], "merging a pull request")
         for command, label in (("python3 /s/land/scripts/land.py setup --apply --check test", "changing a repository's merge gate"),
                                ("python3 /s/land/scripts/land.py --session claude:x setup --apply", "changing a repository's merge gate"),

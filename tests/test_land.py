@@ -1511,13 +1511,25 @@ class Mode(unittest.TestCase):
             self.assertEqual(steward.status("/", None, ("claude", "s2")), (1, flight))
             self.assertEqual(steward.status("/", None, ("claude", "s2"), held_ok=True), (0, {**flight, "watched": True}))
 
-    def test_landed_fails_a_session_whose_landing_never_started(self):
-        """Review finding 10: an autonomous run's check does not pass before its first `next`."""
+    def test_landed_since_needs_this_runs_landing(self):
+        """Review finding 10 and fix review: before the run's first `next`, a marker an earlier run left, and `/land
+        off` all fail the check; an outcome or a pull request bound after the run started passes."""
         empty = {"pr": None, "class": None, "outcome": None, "in_flight": False}
-        self.assertEqual(steward.status("/", None, ("claude", "s9"), held_ok=True, landed=True), (1, empty))
-        mode.finish("claude", "s9", model.Outcome.NOTHING, None)
-        self.assertEqual(steward.status("/", None, ("claude", "s9"), held_ok=True, landed=True), (0, {**empty, "outcome": "nothing"}))
-        self.assertIn("status --held-ok --landed` as its check", hooks.run_briefing(hooks.cli()))
+        with unittest.mock.patch.object(mode.time, "time", return_value=100.0):
+            mode.finish("claude", "s9", model.Outcome.MERGED, None)
+        self.assertEqual(steward.status("/", None, ("claude", "s9"), held_ok=True, landed_since=200.0), (1, {**empty, "outcome": "merged"}))
+        mode.leave("claude", "s8")
+        self.assertEqual(steward.status("/", None, ("claude", "s8"), held_ok=True, landed_since=0.0)[0], 1)
+        with unittest.mock.patch.object(mode.time, "time", return_value=300.0):
+            mode.enter("claude", "s9", model.Entry("ship it", "t"))
+            mode.finish("claude", "s9", model.Outcome.NOTHING, None)
+        self.assertEqual(steward.status("/", None, ("claude", "s9"), held_ok=True, landed_since=200.0), (0, {**empty, "outcome": "nothing"}))
+        with unittest.mock.patch.object(mode.time, "time", return_value=400.0):
+            mode.bind("claude", "s7", REF, model.PRClass.PENDING)
+        self.assertTrue(mode.landed_since("claude", "s7", 400.0))
+        self.assertFalse(mode.landed_since("claude", "s7", 401.0))
+        with unittest.mock.patch.object(hooks.time, "time", return_value=1234.9):
+            self.assertIn("status --held-ok --landed-since 1234` as its check", hooks.run_briefing(hooks.cli()))
 
 
 class FakeBot:
@@ -2060,6 +2072,17 @@ class Commands(unittest.TestCase):
         self.assertEqual(self.kinds("cd /wt && git commit -m x"), [("commit", "/wt")])
         self.assertEqual(self.kinds("git --git-dir=/x/.git commit -m x"), [("commit", None)])
 
+    def test_each_command_is_read_with_its_own_options(self):
+        """Fix review: option values, `=` values, bundled short flags, and boolean values, per command."""
+        self.assertEqual(commands.land_verb(["--session=", "next", "--push"]), ("next", ["--push"], ""))
+        self.assertEqual(self.kinds("python3 x/land.py --session= next"), [("land-next", "/w")])
+        self.assertEqual(commands.Options(frozenset({"-o", "-X"})).parse(["-sXPOST", "-o", "-G", "--x=false", "u"]),
+                         commands.Parsed({"-s": ["true"], "-X": ["POST"], "-o": ["-G"], "--x": ["false"]}, ["u"]))
+        self.assertEqual(self.kinds("gh pr review 3 --approve=false -c"), [("pr-write", "/w")])
+        self.assertEqual(self.kinds("gh pr review 3 -ab ok"), [("approve", "/w")])
+        self.assertEqual(self.kinds("curl -o -G -d x https://api.github.com/repos/o/r/pulls"), [("pr-create", "/w")])
+        self.assertEqual(self.kinds("gh api -X PUT repos/o/r/issues/3/labels -f 'labels[]=bug'"), [("gate-label", "/w")])
+
     def test_land_global_options_and_gh_flag_forms_are_read(self):
         """Review findings 3, 4, 5, 11."""
         found = commands.writes("python3 x/land.py --session claude:s next --push", "/w")[0]
@@ -2209,6 +2232,16 @@ class ModeMarker(unittest.TestCase):
         self.assertTrue(mode.active(model.Mode(pr=REF, outcome=model.Outcome.MERGED), True))
         self.assertFalse(mode.active(model.Mode(outcome=model.Outcome.OFF), True))
         self.assertFalse(mode.active(model.Mode(entry=model.Entry("commit", "t"), outcome=model.Outcome.LOCAL), False))
+
+    def test_a_finish_leaves_a_landing_or_waiver_the_user_started_since(self):
+        """Fix review: a `next` that read an empty marker ends after the user entered a new landing with a waiver."""
+        started = mode.load("claude", "s")
+        mode.enter("claude", "s", model.Entry("ship it", "t1"))
+        mode.record_bypass("claude", "s", model.Bypass("這次不用給我 review", "t1"))
+        self.assertFalse(mode.finish("claude", "s", model.Outcome.NOTHING, None, started))
+        self.assertEqual(mode.load("claude", "s"), model.Mode(entry=model.Entry("ship it", "t1"), bypass=model.Bypass("這次不用給我 review", "t1")))
+        self.assertTrue(mode.finish("claude", "s", model.Outcome.LOCAL, None, mode.load("claude", "s")))
+        self.assertIsNone(mode.load("claude", "s").bypass)
 
     def test_land_off_said_while_next_moves_to_another_pull_request_stays_off(self):
         """Review finding 7: a `next` that started before `/land off` binds nothing after it."""
@@ -2584,6 +2617,35 @@ class Rules(HookHarness):
         for read in (f"sed -n 1,5p {self.land_home}/sessions/claude-s1.json", f"cp {self.land_home}/sessions/claude-s1.json /tmp/m.json",
                      "grep -r entry land/sessions"):
             self.assertEqual(self.bash(read, cwd=parent), ("pass", ""), read)
+
+    def test_a_write_into_lands_folder_is_resolved_like_the_shell_would(self):
+        """Fix review: `..` from a sibling folder, `$VAR` targets, and an unquoted redirect are writes; quoted text is not."""
+        (self.land_home / "sessions").mkdir(parents=True)
+        sibling = self.base / "elsewhere"
+        sibling.mkdir()
+        out = self.hook("PreToolUse", {"tool_name": "Edit", "tool_input": {"file_path": "../land/sessions/claude-s1.json", "old_string": "a",
+                                                                          "new_string": "b"}}, cwd=sibling)
+        self.assertEqual(out["hookSpecificOutput"]["permissionDecision"], "deny")
+        self.assertEqual(self.bash("echo x > $LAND_HOME/sessions/claude-s1.json")[0], "deny")
+        self.assertEqual(self.bash("echo x>sessions/claude-s1.json", cwd=self.land_home)[0], "deny")
+        self.assertEqual(self.bash("echo '>sessions/claude-s1.json'", cwd=self.land_home), ("pass", ""))
+        self.assertEqual(self.bash("ls -la 2>&1 >/dev/null", cwd=self.land_home), ("pass", ""))
+
+    def test_an_agent_without_a_session_variable_names_its_session_to_next(self):
+        """Fix review: a bare `next` from Cursor would run with no caller, so it is denied with the exact command."""
+        cursor = {"session_id": None, "conversation_id": "c1"}
+        self.hook("beforeSubmitPrompt", {**cursor, "prompt": "ship it"}, agent="cursor")
+        def decide(command):
+            out = self.hook("preToolUse", {**cursor, "tool_name": "Shell", "tool_input": {"command": command}}, agent="cursor")
+            return (out["permission"], out["agent_message"]) if out else ("pass", "")
+        self.assertEqual(decide(f"{CLI} next --title 'feat: x' --body-file pr.md"),
+                         ("deny", f"This agent's commands carry no session the CLI can read, so `next` would not find this landing: run it "
+                                  f"as `{CLI} --session cursor:c1 next` with the same arguments."))
+        self.assertEqual(decide(f"{CLI} --session cursor:c1 next --title 'feat: x' --body-file pr.md"), ("pass", ""))
+        line = steward.sentinel_line(REF, False, "ab12")
+        self.assertEqual(steward.for_caller(line, ("cursor", "c1")), line.replace(" until ", " until --session cursor:c1 ", 1))
+        with unittest.mock.patch.dict(os.environ, {"CLAUDE_CODE_SESSION_ID": "s1"}):
+            self.assertEqual(steward.for_caller(line, ("claude", "s1")), line)
 
     def test_slash_land_asks_for_no_run_mode_decision(self):
         """autorun's mode gate stays open after `/land`, and closed after `/demo`."""
