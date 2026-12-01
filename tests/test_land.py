@@ -12,6 +12,8 @@ import re
 import subprocess
 import sys
 import tempfile
+import textwrap
+import time
 import types
 import unittest
 import unittest.mock
@@ -22,7 +24,7 @@ GATEWAY_GITHUB = ROOT / "gateway" / "src" / "github.ts"
 
 sys.path.insert(0, str(LAND_SCRIPTS))
 
-from land_lib import github, mode, model, policy, receipts, setup, siblings, steward, workflows, workspace  # noqa: E402
+from land_lib import commands, github, hooks, mode, model, policy, receipts, setup, siblings, steward, triggers, workflows, workspace  # noqa: E402
 
 HEAD = "a" * 40
 OLD = "b" * 40
@@ -1943,6 +1945,589 @@ REPO_COMMANDS = [  # real commands from the repository's tests and skill docs
     ("deny", "gh pr create --base feature-1"), ("pass", "gh pr edit 12 --base feature-1"), ("pass", "git blame"), ("pass", "git log --follow"),
     ("pass", "git log --follow -p"),
 ]
+
+RUNTIME = ROOT / "skills" / "shared" / "hook-runtime" / "scripts" / "hook_runtime.py"
+SALVO = ROOT / "skills" / "shared" / "salvo" / "scripts" / "salvo.py"
+HOOK_RULES = LAND_SCRIPTS / "hook_rules.py"
+TRIGGERS = "commit, push, 開 PR, 發 PR, merge, ship, or /land"
+CLI = hooks.cli()
+OUTSIDE = "Land mode is off"
+
+
+class Phrases(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        patcher = unittest.mock.patch.dict(os.environ, {"LAND_HOME": self.tmp.name})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def test_an_instruction_enters_and_talk_about_the_word_does_not(self):
+        """The A3 oracle: every ENTERS seed gives kind enter and every DOES_NOT_ENTER seed none. (A2, A3)"""
+        self.assertEqual([p for p in ENTERS if triggers.intent(p).kind != "enter"], [])
+        self.assertEqual([p for p in DOES_NOT_ENTER if triggers.intent(p).kind == "enter"], [])
+
+    def test_the_words_that_ask_for_a_push_are_the_ones_recorded(self):
+        self.assertEqual([p for p in LANDS_WITH_A_PUSH if not triggers.pushes(triggers.intent(p).trigger)], [])
+        self.assertEqual([p for p in LANDS_WITHOUT_A_PUSH if triggers.pushes(triggers.intent(p).trigger)], [])
+        self.assertEqual(triggers.intent("幫我 commit 吧").trigger, "commit")
+        self.assertEqual(triggers.intent("commit and push").trigger, "push")
+
+    def test_land_with_a_number_carries_the_pull_request_and_land_off_leaves(self):
+        self.assertEqual(triggers.intent("/land 12"), triggers.Intent("enter", "/land 12", 12))
+        self.assertEqual(triggers.intent("/land #34 please"), triggers.Intent("enter", "/land #34", 34))
+        self.assertEqual(triggers.intent("/land"), triggers.Intent("enter", "/land"))
+        self.assertEqual(triggers.intent("/land off"), triggers.Intent("exit"))
+
+    def test_the_bypass_sentence_counts_only_in_the_users_own_words(self):
+        """WAIVES_REVIEW and DOES_NOT_WAIVE; a bypass rides with an entry or comes alone. (A10)"""
+        self.assertEqual([p for p in WAIVES_REVIEW if not triggers.intent(p).bypass], [])
+        self.assertEqual([p for p in DOES_NOT_WAIVE if triggers.intent(p).bypass], [])
+        self.assertEqual(triggers.intent("ship it, 這次不用給我 review"), triggers.Intent("enter", "ship it", bypass="這次不用給我 review"))
+        self.assertEqual(triggers.intent("這次不用給我 review"), triggers.Intent(None, bypass="這次不用給我 review"))
+        self.assertEqual(triggers.intent("merge this without my review").trigger, "merge this")
+
+    def test_the_config_replaces_a_list_whole(self):
+        (pathlib.Path(self.tmp.name) / "config.json").write_text(json.dumps({"enter": [r"deploy(?:\s+it)?"], "bypass": "not a list"}))
+        self.assertEqual(triggers.intent("deploy it").trigger, "deploy it")
+        self.assertIsNone(triggers.intent("commit").kind)
+        self.assertEqual(triggers.intent("這次不用給我 review").bypass, "這次不用給我 review")
+
+
+class Commands(unittest.TestCase):
+    def kinds(self, line, cwd="/w"):
+        return [(w.kind.value, w.workdir) for w in commands.writes(line, cwd)]
+
+    def test_global_options_wrappers_and_api_routes_are_read(self):
+        self.assertEqual(self.kinds("git -C sub -c user.name=x commit -m 'push it'"), [("commit", "/w/sub")])
+        self.assertEqual(self.kinds("cd /r && nice -n 5 git push && gh -R o/r pr merge 3 --auto"), [("push", "/r"), ("pr-merge", "/r")])
+        self.assertEqual(self.kinds("find . -name x -exec git push {} +"), [("push", "/w")])
+        self.assertEqual(self.kinds("gh api -X POST repos/o/r/pulls/12/reviews -f event=COMMENT -f body=ok"), [("pr-write", "/w")])
+        self.assertEqual(self.kinds("curl -XPUT https://api.github.com/repos/o/r/contents/a.md -d @body.json"), [("push", "/w")])
+        self.assertEqual(self.kinds("gh api graphql -f query='mutation { createPullRequest(input: {}) { clientMutationId } }'"), [("pr-create", "/w")])
+        self.assertEqual(self.kinds("python3 ../land/scripts/land.py next --push"), [("land-next", "/w")])
+        self.assertTrue(commands.writes("python3 x/land.py next --push", "/w")[0].push)
+        self.assertEqual(self.kinds("python3 x/land.py setup --apply --check test"), [("land-setup", "/w")])
+        self.assertEqual(self.kinds("python3 x/land.py next --help"), [])
+
+    def test_a_cd_that_only_the_shell_can_follow_makes_the_workdir_unknown(self):
+        self.assertEqual(self.kinds("(cd /wt && git commit -m x)"), [("commit", None)])
+        self.assertEqual(self.kinds("pushd /wt && git commit -m x"), [("commit", None)])
+        self.assertEqual(self.kinds("git status; cd /wt; git commit -m x"), [("commit", None)])
+        self.assertEqual(self.kinds("cd /wt && git commit -m x"), [("commit", "/wt")])
+        self.assertEqual(self.kinds("git --git-dir=/x/.git commit -m x"), [("commit", None)])
+
+    def test_only_the_land_cli_alone_is_a_lone_land_call(self):
+        self.assertEqual(commands.lone_land_cli("python3 /s/land/scripts/land.py next --reply 't1=we never gh pr merge'"), "next")
+        for line in ("python3 /s/land.py next && git push", "python3 /s/land.py status > out", "python3 /s/land.py next $(echo x)", "land.py next"):
+            self.assertIsNone(commands.lone_land_cli(line), line)
+
+    def test_a_checkout_asks_git_three_times_at_most_and_a_repo_with_no_origin_has_no_default_branch(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = pathlib.Path(tmp) / "r"
+            subprocess.run(["git", "init", "-q", "-b", "main", str(repo)], check=True)
+            calls = []
+            real = subprocess.run
+            with unittest.mock.patch.object(commands.subprocess, "run", side_effect=lambda *a, **k: calls.append(a[0]) or real(*a, **k)):
+                self.assertEqual(commands.checkout(str(repo)), commands.Checkout(str(repo), "main", None, None))
+            self.assertEqual(len(calls), 2)
+            subprocess.run(["git", "-C", str(repo), "remote", "add", "origin", "https://github.com/o/r.git"], check=True)
+            subprocess.run(["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "x"], check=True)
+            (repo / ".github").mkdir()
+            (repo / ".github" / "land.json").write_text('{"version": 1, "mode": "local-merge"}')
+            calls.clear()
+            with unittest.mock.patch.object(commands.subprocess, "run", side_effect=lambda *a, **k: calls.append(a[0]) or real(*a, **k)):
+                self.assertEqual(commands.checkout(str(repo / ".github")), commands.Checkout(str(repo), "main", "main", "local-merge"))
+            self.assertEqual(len(calls), 3)
+            self.assertTrue(all(c[:3] == ["git", "-C", str(repo / ".github")] for c in calls))
+            self.assertIsNone(commands.checkout(tmp))
+
+
+def write(kind, push=False):
+    return commands.Write(kind, "cmd", "/w", push)
+
+
+AT_MAIN = commands.Checkout("/w", "main", "main", None)
+AT_MAIN_LOCAL_MERGE = commands.Checkout("/w", "main", "main", "local-merge")
+AT_BRANCH = commands.Checkout("/w", "feat-x", "main", None)
+AT_NO_ORIGIN = commands.Checkout("/w", "main", None, None)
+
+
+class DenyTable(unittest.TestCase):
+    """hooks.deny_reason row by row: (kind, active, checkout, autonomous, subagent, may_push) -> denied by which text."""
+
+    def reason(self, kind, active=False, checkout=None, autonomous=False, subagent=False, may_push=False, push=False):
+        return hooks.deny_reason(write(kind, push), active, checkout, autonomous, subagent, may_push, "commit")
+
+    def test_every_row(self):
+        K = commands.WriteKind
+        rows = [
+            (K.STATE, False, None, "written by its hook and CLI only"), (K.STATE, True, None, "written by its hook and CLI only"),
+            (K.APPROVE, False, None, "No agent approves"), (K.APPROVE, True, None, "No agent approves"),
+            (K.GATE, False, None, "only the user changes"), (K.GATE, True, None, "only the user changes"),
+            (K.LAND_SETUP, False, None, None), (K.LAND_SETUP, True, None, None),
+            (K.COMMIT, False, AT_MAIN, "commit on main, the default branch"), (K.COMMIT, True, AT_MAIN, "This would commit on main"),
+            (K.COMMIT, False, AT_BRANCH, None), (K.COMMIT, True, AT_BRANCH, None), (K.COMMIT, False, None, None), (K.COMMIT, False, AT_NO_ORIGIN, None),
+            (K.COMMIT, False, AT_MAIN_LOCAL_MERGE, "commit on main, the default branch"), (K.COMMIT, True, AT_MAIN_LOCAL_MERGE, None),
+            (K.FAST_FORWARD, False, AT_MAIN, OUTSIDE), (K.FAST_FORWARD, False, AT_MAIN_LOCAL_MERGE, None), (K.FAST_FORWARD, True, AT_MAIN_LOCAL_MERGE, None),
+            (K.PUSH, False, None, OUTSIDE), (K.PUSH, True, None, f"run `{CLI} next` instead of `cmd`"),
+            (K.PR_CREATE, False, None, OUTSIDE), (K.PR_CREATE, True, None, f"run `{CLI} next` instead of `cmd`"),
+            (K.PR_MERGE, False, None, "Nothing merges a pull request by hand"), (K.PR_MERGE, True, None, "Nothing merges a pull request by hand"),
+            (K.PR_WRITE, False, None, None), (K.PR_WRITE, True, None, f"run `{CLI} next` instead of `cmd`"),
+            (K.LAND_NEXT, False, None, "does not land work"), (K.LAND_NEXT, True, None, None),
+        ]
+        for kind, active, co, expected in rows:
+            got = self.reason(kind, active, co)
+            if expected is None:
+                self.assertIsNone(got, (kind, active, co))
+            else:
+                self.assertIn(expected, got or "", (kind, active, co))
+        self.assertIn(OUTSIDE, self.reason(K.PR_MERGE))
+        self.assertIn(TRIGGERS, self.reason(K.PUSH))
+
+    def test_setup_apply_is_the_users_in_a_run_and_next_is_the_leads_with_the_users_push_word(self):
+        K = commands.WriteKind
+        self.assertIn("only the user does", self.reason(K.LAND_SETUP, autonomous=True))
+        self.assertIn("Only the session that owns the landing", self.reason(K.LAND_NEXT, active=True, subagent=True))
+        self.assertIn('they said "commit"', self.reason(K.LAND_NEXT, active=True, push=True))
+        self.assertIsNone(self.reason(K.LAND_NEXT, active=True, push=True, may_push=True))
+
+
+class ModeMarker(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        patcher = unittest.mock.patch.dict(os.environ, {"LAND_HOME": self.tmp.name})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def test_enter_replaces_an_ended_landing_but_keeps_a_waiver_said_after_it(self):
+        mode.enter("claude", "s", model.Entry("ship it", "t0"))
+        mode.bind("claude", "s", REF, model.PRClass.PENDING)
+        mode.finish("claude", "s", model.Outcome.MERGED)
+        mode.record_bypass("claude", "s", model.Bypass("這次不用給我 review", "t1"))
+        m = mode.enter("claude", "s", model.Entry("merge it", "t2"))
+        self.assertEqual(m, model.Mode(entry=model.Entry("merge it", "t2"), bypass=model.Bypass("這次不用給我 review", "t1")))
+        bound = mode.bind("claude", "s", model.PRRef(SITE, 13), model.PRClass.PENDING)
+        self.assertEqual(bound.bypass, model.Bypass("這次不用給我 review", "t1", model.PRRef(SITE, 13)))
+
+    def test_a_waiver_binds_to_the_landing_in_flight_and_is_never_rebound(self):
+        mode.enter("claude", "s", model.Entry("ship it", "t0"))
+        mode.bind("claude", "s", REF, model.PRClass.HELD)
+        self.assertEqual(mode.record_bypass("claude", "s", model.Bypass("skip my review this time", "t1")).bypass.pr, REF)
+        self.assertEqual(mode.record_bypass("claude", "s", model.Bypass("這次不用給我 review", "t2")).bypass,
+                         model.Bypass("skip my review this time", "t1", REF))
+        self.assertIsNone(mode.leave("claude", "s").bypass)
+
+    def test_land_mode_is_a_landing_in_flight_or_an_autonomous_run_in_a_gated_repo_unless_the_user_said_off(self):
+        entered = model.Mode(entry=model.Entry("commit", "t"))
+        self.assertTrue(mode.active(entered, False))
+        self.assertTrue(mode.active(model.Mode(pr=REF), False))
+        self.assertFalse(mode.active(model.Mode(), False))
+        self.assertTrue(mode.active(model.Mode(), True))
+        self.assertTrue(mode.active(model.Mode(pr=REF, outcome=model.Outcome.MERGED), True))
+        self.assertFalse(mode.active(model.Mode(outcome=model.Outcome.OFF), True))
+        self.assertFalse(mode.active(model.Mode(entry=model.Entry("commit", "t"), outcome=model.Outcome.LOCAL), False))
+
+    def test_stops_count_in_a_row_only_with_no_tool_call_between(self):
+        self.assertEqual([mode.note_block("claude", "s") for _ in range(3)], [1, 2, 3])
+        mode.note_activity("claude", "s")
+        self.assertEqual(mode.note_block("claude", "s"), 1)
+
+
+class HookHarness(unittest.TestCase):
+    """The real hook runtime as a subprocess, every rule set loaded, with each skill's state in a temp folder and a clone
+    of a bare `origin` whose checkout is on main. The gateway URL refuses connections, so a rule that reached the network
+    would fail."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.base = base = pathlib.Path(self.tmp.name).resolve()
+        self.land_home = base / "land"
+        self.skills = base / "skills"
+        self.env = {**os.environ, "HOOK_RUNTIME_HOME": str(base / "hook-runtime"), "LAND_HOME": str(self.land_home),
+                    "AUTORUN_HOME": str(base / "autorun"), "GUARD_HOME": str(base / "guard"), "SENTINEL_HOME": str(base / "sentinel"),
+                    "GATEWAY_HOME": str(base / "gateway"), "GUARD_SKILL_ROOTS": str(self.skills), "AUTORUN_SKILL_ROOTS": str(self.skills),
+                    "ORCHESTRATOR_HOME": str(base / "orchestrator"), "GUARD_HEADLESS": "0", "SKILLS_GATEWAY_URL": "http://127.0.0.1:9",
+                    "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t", "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@t"}
+        for key in ("AUTORUN_RUN", "AUTORUN_DELEGATE", "HOOK_RUNTIME_DISABLE", "CURSOR_VERSION", "CLAUDE_CODE_SESSION_ID", "CODEX_THREAD_ID",
+                    "SKILLS_GATEWAY_TOKEN"):
+            self.env.pop(key, None)
+        (base / "autorun").mkdir()
+        (base / "autorun" / "config.json").write_text(json.dumps({"review": False}))
+        self.repo = self.clone_on_main(base / "origin.git", base / "repo")
+
+    def git(self, *args, cwd=None):
+        return subprocess.run(["git", *args], cwd=cwd or self.repo, capture_output=True, text=True, check=True, env=self.env).stdout.strip()
+
+    def clone_on_main(self, origin, repo, config=None):
+        self.git("init", "-q", "--bare", "-b", "main", str(origin), cwd=self.base)
+        self.git("clone", "-q", str(origin), str(repo), cwd=self.base)
+        if config:
+            (repo / ".github").mkdir()
+            (repo / ".github" / "land.json").write_text(json.dumps({"version": 1, **config}))
+            self.git("add", "-A", cwd=repo)
+        self.git("commit", "-q", "--allow-empty", "-m", "init", cwd=repo)
+        self.git("push", "-q", "origin", "main", cwd=repo)
+        self.git("remote", "set-head", "origin", "main", cwd=repo)
+        return repo
+
+    def hook(self, event, payload, agent="claude", session="s1", cwd=None):
+        payload = {"session_id": session, "cwd": str(cwd or self.repo), **payload}
+        r = subprocess.run([sys.executable, str(RUNTIME), "hook", agent, event], input=json.dumps(payload), capture_output=True, text=True,
+                           env=self.env)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        errors = self.base / "hook-runtime" / "errors.log"
+        self.assertFalse(errors.exists(), errors.read_text() if errors.exists() else "")
+        return json.loads(r.stdout) if r.stdout.strip() else None
+
+    def bash(self, command, cwd=None, agent="claude", **extra):
+        """("deny", reason) or ("pass", "") for a shell command."""
+        out = self.hook("PreToolUse", {"tool_name": "Bash", "tool_input": {"command": command}, **extra}, agent=agent, cwd=cwd)
+        if not out:
+            return "pass", ""
+        decision = out["hookSpecificOutput"]
+        return decision["permissionDecision"], decision.get("permissionDecisionReason", "")
+
+    def say(self, prompt, agent="claude"):
+        out = self.hook("UserPromptSubmit", {"prompt": prompt}, agent=agent)
+        return (out or {}).get("hookSpecificOutput", {}).get("additionalContext", "")
+
+    def stop(self, **payload):
+        return self.hook("Stop", {"last_assistant_message": "done", **payload})
+
+    def marker(self, session="s1"):
+        path = self.land_home / "sessions" / f"claude-{session}.json"
+        return json.loads(path.read_text()) if path.exists() else None
+
+    def bind(self, number=12, cls=model.PRClass.PENDING, session="s1"):
+        """What `next` records when it opens or adopts a pull request for the session."""
+        with unittest.mock.patch.dict(os.environ, {"LAND_HOME": str(self.land_home)}):
+            return mode.bind("claude", session, model.PRRef(SITE, number), cls)
+
+    def finish(self, outcome, session="s1"):
+        with unittest.mock.patch.dict(os.environ, {"LAND_HOME": str(self.land_home)}):
+            mode.finish("claude", session, outcome)
+
+
+class CommandOracle(HookHarness):
+    def test_the_command_oracle_holds_through_the_real_runtime(self):
+        """SCRIPTS, EVERYDAY, and REPO_COMMANDS, outside land mode, from a clone on main: every decision is the hand-written
+        label. Scripts that run git inside, read-only, sync, and no-op forms pass; pushes, pull requests, merges,
+        approvals, and commits on main are denied. (A1, A18, A19)"""
+        rows = [("pass", c) for c in SCRIPTS] + EVERYDAY + REPO_COMMANDS
+        wrong = [(want, got, command) for want, command in rows if (got := self.bash(command)[0]) != want]
+        self.assertEqual(wrong, [])
+
+
+    def test_a_real_salvo_clean_room_workspace_commits_freely(self):
+        """salvo's --clean-room clone sits on main with its origin removed, and the agent under test commits there. A fake
+        `claude` asks the real hook runtime about its commit from the workspace salvo handed it. (A18)"""
+        bindir = self.base / "bin"
+        bindir.mkdir()
+        decision = self.base / "salvo-decision.json"
+        fake = bindir / "claude"
+        fake.write_text(textwrap.dedent(f"""\
+            #!{sys.executable}
+            import json, os, subprocess, sys
+            sys.stdin.read()
+            payload = {{"session_id": "run-1", "cwd": os.getcwd(), "tool_name": "Bash", "tool_input": {{"command": "git add -A && git commit -m 'fix: the task'"}}}}
+            r = subprocess.run([sys.executable, {str(RUNTIME)!r}, "hook", "claude", "PreToolUse"], input=json.dumps(payload), capture_output=True, text=True)
+            branch = subprocess.run(["git", "branch", "--show-current"], capture_output=True, text=True).stdout.strip()
+            remotes = subprocess.run(["git", "remote"], capture_output=True, text=True).stdout.strip()
+            open({str(decision)!r}, "w").write(json.dumps({{"branch": branch, "remotes": remotes, "hook": r.stdout.strip()}}))
+            print(json.dumps({{"type": "result", "is_error": False, "result": "done", "session_id": "s-1"}}), flush=True)
+            """))
+        fake.chmod(0o755)
+        env = {**self.env, "PATH": f"{bindir}{os.pathsep}{os.environ['PATH']}"}
+        subprocess.run([sys.executable, str(SALVO), "run", "--clean-room", "--out", str(self.base / "salvo-out"), "claude:m"], input="Fix the bug.",
+                       capture_output=True, text=True, cwd=self.repo, env=env, timeout=120)
+        seen = json.loads(decision.read_text())
+        self.assertEqual((seen["branch"], seen["remotes"], seen["hook"]), ("main", "", ""))
+
+
+class Rules(HookHarness):
+    def test_outside_land_mode_push_pr_create_and_merge_are_denied_and_name_the_trigger_words(self):
+        for command in ("git push", "git -C . push origin HEAD", "gh pr create --fill", "gh -R o/r pr merge 1 --auto",
+                        "bash -c 'git push'", "gh api repos/o/r/pulls -f title=x -f head=b -f base=main",
+                        "curl -X PUT https://api.github.com/repos/o/r/pulls/1/merge"):
+            decision, why = self.bash(command)
+            self.assertEqual(decision, "deny", command)
+            self.assertIn(OUTSIDE, why)
+            self.assertIn(TRIGGERS, why)
+
+    def test_outside_land_mode_a_commit_is_denied_on_the_default_branch_only(self):
+        """Denied on main; passes on a worktree branch of the same repository, on a detached worktree, from a leading cd
+        or `git -C` into the worktree, in a repository with no origin, and outside any repository. (A1, A18)"""
+        self.assertEqual(self.bash("git commit -m x")[0], "deny")
+        worktree, detached = self.base / "wt-feature", self.base / "wt-detached"
+        self.git("worktree", "add", "-q", "-b", "feature", str(worktree))
+        self.git("worktree", "add", "-q", "--detach", str(detached))
+        no_origin = self.base / "experiment"
+        self.git("init", "-q", "-b", "main", str(no_origin), cwd=self.base)
+        rows = [
+            ("pass", "git commit -m x", worktree), ("pass", "git commit -m x", detached),
+            ("pass", f"cd {worktree} && git commit -m x", self.repo), ("pass", f"git -C {worktree} commit -m x", self.repo),
+            ("pass", f"(cd {worktree} && git commit -m x)", self.repo), ("pass", f"pushd {worktree} && git commit -m x", self.repo),
+            ("deny", f"cd {self.repo} && git commit -m x", worktree), ("deny", f"git -C {self.repo} merge --ff-only feature", worktree),
+            ("pass", "git add -A && git commit -qm init", no_origin), ("pass", "git commit -m x", self.base),
+        ]
+        self.assertEqual([(want, self.bash(command, cwd=cwd)[0], command) for want, command, cwd in rows],
+                         [(want, want, command) for want, command, _ in rows])
+        (no_origin / "a").write_text("a")
+        self.git("add", "-A", cwd=no_origin)
+        self.git("commit", "-qm", "init", cwd=no_origin)
+        self.assertEqual(self.bash("git add -A && git commit -qm 'install skill'", cwd=no_origin)[0], "pass")
+
+    def test_codex_list_form_and_its_workdir_are_read(self):
+        worktree = self.base / "wt-feature"
+        self.git("worktree", "add", "-q", "-b", "feature", str(worktree))
+        def codex(argv, cwd, **extra):
+            out = self.hook("PreToolUse", {"tool_name": "shell", "tool_input": {"command": argv, **extra}}, agent="codex", cwd=cwd)
+            return out["hookSpecificOutput"]["permissionDecision"] if out else "pass"
+        self.assertEqual(codex(["bash", "-lc", "git push origin main"], worktree), "deny")
+        self.assertEqual(codex(["bash", "-lc", "git commit -m x"], worktree), "pass")
+        self.assertEqual(codex(["git", "commit", "-m", "x"], worktree, workdir=str(self.repo)), "deny")
+        self.assertEqual(codex(["git", "commit", "-m", "x"], self.repo, workdir=str(worktree)), "pass")
+
+    def test_a_trigger_prompt_enters_land_mode_and_next_is_then_allowed(self):
+        """(A2)"""
+        self.assertEqual(self.bash(f"{CLI} next --title 'feat: x' --body-file pr.md")[0], "deny")
+        self.assertEqual(self.say("what does this commit do"), "")
+        self.assertIsNone(self.marker())
+        briefing = self.say("looks good, ship it")
+        self.assertIn('Land mode is on: the user said "ship it"', briefing)
+        self.assertIn(f"`{CLI} next --title", briefing)
+        self.assertEqual(self.marker()["entry"]["by"], "ship it")
+        self.assertEqual(self.bash(f"{CLI} next --title 'feat: x' --body-file pr.md"), ("pass", ""))
+        self.assertIn(f"`{CLI} next 41`", self.say("/land 41"))
+
+    def test_in_land_mode_raw_push_pr_create_merge_and_pr_edit_point_to_next(self):
+        self.say("開個 PR")
+        for command in ("git push -u origin feat-x", "gh pr create --fill", "gh pr edit 12 --add-label land:no-review", "gh pr comment 12 -b ok"):
+            decision, why = self.bash(command)
+            self.assertEqual((decision, f"`{CLI} next` instead of `{command}`" in why), ("deny", True), command)
+        self.assertIn("Nothing merges a pull request by hand", self.bash("gh pr merge 12 --auto --squash")[1])
+        self.assertNotIn(OUTSIDE, self.bash("gh pr merge 12 --auto --squash")[1])
+
+    def test_in_land_mode_a_commit_on_the_default_branch_points_to_next_except_in_a_local_merge_repo(self):
+        self.say("commit")
+        self.assertIn(f"This would commit on main, the default branch. In land mode the work lands from a branch: run `{CLI} next`",
+                      self.bash("git commit -m x")[1])
+        local = self.clone_on_main(self.base / "skills-origin.git", self.base / "skills-repo", {"mode": "local-merge"})
+        self.assertEqual(self.bash("git commit -m x", cwd=local), ("pass", ""))
+        self.assertEqual(self.bash("git push origin main", cwd=local)[0], "deny")
+
+    def test_a_local_merge_repo_fast_forwards_its_default_branch_outside_land_mode_but_never_pushes(self):
+        local = self.clone_on_main(self.base / "skills-origin.git", self.base / "skills-repo", {"mode": "local-merge"})
+        self.assertEqual(self.bash("git merge --ff-only feature", cwd=local), ("pass", ""))
+        self.assertEqual(self.bash("git commit -m x", cwd=local)[0], "deny")
+        self.assertIn(OUTSIDE, self.bash("git push origin main", cwd=local)[1])
+
+    def test_next_push_needs_the_users_push_word(self):
+        local = self.clone_on_main(self.base / "skills-origin.git", self.base / "skills-repo", {"mode": "local-merge"})
+        self.say("commit this")
+        self.assertIn('they said "commit this"', self.bash(f"{CLI} next --push", cwd=local)[1])
+        self.assertEqual(self.bash(f"{CLI} next", cwd=local), ("pass", ""))
+        self.say("ok, push it")
+        self.assertEqual(self.bash(f"{CLI} next --push", cwd=local), ("pass", ""))
+
+    def test_before_a_pull_request_exists_the_stop_rule_asks_nothing(self):
+        """A playbook entered with "build X and commit it" may still end its turn on a question. (A2, blast-radius 8)"""
+        self.say("build the export, then commit")
+        self.assertIsNone(self.stop(last_assistant_message="Which format should the export use?"))
+
+    def test_the_turn_cannot_end_while_a_pull_request_is_in_flight_and_unwatched(self):
+        """Blocked while open and unwatched; passes with background work, with a live land sentinel, for a subagent, held
+        for review, and once the landing has an outcome. (A2)"""
+        self.say("ship it")
+        self.bind(12, model.PRClass.PENDING)
+        out = self.stop()
+        self.assertEqual(out["decision"], "block")
+        self.assertIn(f"{REF.url} is pending with nothing watching it. Run `{CLI} next` and start the sentinel line", out["reason"])
+        self.assertNotIn("Land mode", (self.stop(background_tasks=[{"id": "b1", "type": "shell"}]) or {}).get("reason", ""))
+        self.assertIsNone(self.hook("Stop", {"agent_id": "a1"}))
+        self.assertIsNone(self.hook("SubagentStop", {"agent_id": "a1"}))
+        watch = subprocess.Popen([sys.executable, str(SENTINEL), "until", "--every", "20s", "--label", "land-cychien-site-12", "--session",
+                                  "claude:s1", "--", "sleep", "60"], env=self.env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        self.addCleanup(watch.wait)
+        self.addCleanup(watch.kill)
+        sentinel_record = self.base / "sentinel"
+        for _ in range(50):
+            if self.stop() is None:
+                break
+            time.sleep(0.1)
+        self.assertIsNone(self.stop(), list(sentinel_record.rglob("*")))
+        watch.kill()
+        watch.wait()
+        self.bind(12, model.PRClass.CI_RED)
+        self.hook("PreToolUse", {"tool_name": "Read", "tool_input": {"file_path": "/x"}})
+        self.assertEqual(self.stop()["reason"], f"Land mode is on and {REF.url} is ci-red. Run `{CLI} next` and do what it prints.")
+        self.bind(12, model.PRClass.HELD)
+        self.assertIsNone(self.stop())
+        self.finish(model.Outcome.MERGED)
+        self.assertIsNone(self.stop())
+
+    def test_three_idle_stops_release_the_turn(self):
+        self.say("ship it")
+        self.bind(12, model.PRClass.CI_RED)
+        self.assertEqual([(self.stop() or {}).get("decision") for _ in range(2)], ["block", "block"])
+        self.assertIn("nothing watches it; the turn ends after 3 stops", self.stop()["systemMessage"])
+        self.hook("PreToolUse", {"tool_name": "Read", "tool_input": {"file_path": "/x"}})
+        self.assertEqual(self.stop()["decision"], "block")
+
+    def test_land_off_ends_the_mode_and_push_is_denied_again(self):
+        self.say("ship it")
+        self.bind(12, model.PRClass.HELD)
+        self.assertEqual(self.say("/land off"), f"Land mode is off for this session. {REF.url} stays gated on GitHub; `/land 12` resumes it.")
+        self.assertEqual(self.marker()["outcome"], "off")
+        self.assertIn(OUTSIDE, self.bash("git push")[1])
+        self.assertIn(OUTSIDE, self.bash(f"{CLI} next")[1])
+        self.assertIsNone(self.stop())
+
+    def test_an_autonomous_run_is_in_land_mode_only_in_a_repository_that_ran_setup_and_land_off_ends_it(self):
+        """auto mode implies land mode in a gated repo (plan decision), derived from autorun's run and the tree's config;
+        `/land off` ends it inside the run too. (A4)"""
+        gated = self.clone_on_main(self.base / "site-origin.git", self.base / "site", {"mode": "gated"})
+        self.say("going to bed, finish the export")
+        self.assertEqual(self.bash(f"{CLI} next --title 'feat: x' --body-file pr.md", cwd=gated), ("pass", ""))
+        self.assertIn(f"`{CLI} next` instead of `git push`", self.bash("git push", cwd=gated)[1])
+        self.assertIn(OUTSIDE, self.bash(f"{CLI} next", cwd=self.repo)[1])
+        self.assertIn("only the user does", self.bash(f"{CLI} setup --apply", cwd=gated)[1])
+        self.say("/land off")
+        self.assertIn(OUTSIDE, self.bash(f"{CLI} next", cwd=gated)[1])
+        self.say("ship it")
+        self.assertEqual(self.bash(f"{CLI} next", cwd=gated), ("pass", ""))
+
+    def test_setup_apply_is_the_users_command_only_in_an_autonomous_run(self):
+        self.assertEqual(self.bash(f"{CLI} setup --apply --check test"), ("pass", ""))
+        self.say("going to bed, finish it")
+        decision, why = self.bash(f"{CLI} setup --apply --check test")
+        self.assertEqual(decision, "deny")
+        self.assertIn("changing a repository's merge gate", why)
+        self.assertIn("only the user does", why)
+
+    def test_a_bypass_said_mid_landing_binds_to_that_pull_request_and_ends_with_it(self):
+        """(A10)"""
+        self.say("ship it")
+        self.bind(12, model.PRClass.HELD)
+        self.assertEqual(self.say("這次不用給我 review"), f"The user's review waiver is recorded for {REF.url}. `next` applies it there, and it "
+                                                    "ends with that pull request. It never covers `.github/land.json` or a workflow.")
+        self.assertEqual(self.marker()["bypass"]["pr"], REF.text)
+        self.finish(model.Outcome.MERGED)
+        self.assertNotIn("bypass", self.marker())
+        self.say("ship it")
+        self.assertNotIn("bypass", self.marker())
+
+    def test_a_bypass_said_with_the_entry_waits_for_the_next_pull_request(self):
+        self.assertIn("The user waived their review for the next pull request this session opens", self.say("ship it, 這次不用給我 review"))
+        self.assertIsNone(self.marker()["bypass"]["pr"])
+        self.assertEqual(self.bind(12).bypass.pr, REF)
+
+    def test_the_agent_cannot_write_lands_state_by_file_tool_or_shell(self):
+        target = self.land_home / "sessions" / "claude-s1.json"
+        for tool, tool_input in (("Write", {"file_path": str(target), "content": "{}"}), ("Edit", {"file_path": str(target), "old_string": "a", "new_string": "b"}),
+                                 ("apply_patch", {"input": f"*** Begin Patch\n*** Update File: {target}\n@@\n-a\n+b\n*** End Patch"})):
+            out = self.hook("PreToolUse", {"tool_name": tool, "tool_input": tool_input})
+            self.assertIn("written by its hook and CLI only", out["hookSpecificOutput"]["permissionDecisionReason"], tool)
+        for command in (f"echo '{{}}' > {target}", f"rm -rf {self.land_home}", f"python3 -c 'open(\"{target}\", \"w\")'", f"cp /tmp/x {target}"):
+            self.assertIn("written by its hook and CLI only", self.bash(command)[1], command)
+        self.assertEqual(self.bash(f"cat {target}"), ("pass", ""))
+        self.assertEqual(self.bash(f"LAND_HOME={self.land_home} {CLI} status"), ("pass", ""))
+
+    def test_a_subagent_may_commit_a_fix_but_not_run_next(self):
+        self.say("ship it")
+        worktree = self.base / "wt-fix"
+        self.git("worktree", "add", "-q", "-b", "fix", str(worktree))
+        self.assertEqual(self.bash("git commit -m 'fix: x'", cwd=worktree, agent_id="a1"), ("pass", ""))
+        self.assertIn("Only the session that owns the landing", self.bash(f"{CLI} next", agent_id="a1")[1])
+
+    def test_no_agent_approves_a_pull_request_in_any_mode(self):
+        """(A19)"""
+        approvals = ("gh pr review 12 --approve", "gh pr review 12 -a -b lgtm", "gh api -X POST repos/o/r/pulls/12/reviews -f event=APPROVE",
+                     "gh api graphql -f query='mutation { addPullRequestReview(input: {pullRequestId: \"x\", event: APPROVE}) { clientMutationId } }'")
+        for moment in ("outside", "land mode", "autonomous"):
+            if moment == "land mode":
+                self.say("ship it")
+            if moment == "autonomous":
+                self.say("going to bed, finish it")
+            for command in approvals:
+                decision, why = self.bash(command)
+                self.assertEqual(decision, "deny", (moment, command))
+                self.assertIn("No agent approves a pull request", why)
+
+    def test_slash_land_asks_for_no_run_mode_decision(self):
+        """autorun's mode gate stays open after `/land`, and closed after `/demo`."""
+        for name in ("land", "demo"):
+            (self.skills / name).mkdir(parents=True)
+            (self.skills / name / "SKILL.md").write_text(f"---\nname: {name}\ndescription: x\n---\n\n# {name}\n")
+        self.say("/land")
+        self.assertEqual(self.bash("ls"), ("pass", ""))
+        self.hook("UserPromptSubmit", {"prompt": "/demo build it"}, session="s2")
+        out = self.hook("PreToolUse", {"tool_name": "Bash", "tool_input": {"command": "ls"}}, session="s2")
+        self.assertEqual(out["hookSpecificOutput"]["permissionDecision"], "deny")
+
+    def test_every_agent_gets_the_rule_in_its_own_format(self):
+        gemini = self.hook("BeforeTool", {"tool_name": "run_shell_command", "tool_input": {"command": "git push"}}, agent="gemini")
+        self.assertEqual(gemini["decision"], "deny")
+        self.assertIn(OUTSIDE, gemini["reason"])
+        cursor = {"session_id": None, "conversation_id": "c1"}
+        out = self.hook("preToolUse", {**cursor, "tool_name": "Shell", "tool_input": {"command": "gh pr merge 3"}}, agent="cursor")
+        self.assertEqual((out["permission"], out["user_message"]), ("deny", "A skill's hook rule held this call; the agent was told why."))
+        self.assertIsNone(self.hook("beforeSubmitPrompt", {**cursor, "prompt": "ship it"}, agent="cursor"))
+        briefed = self.hook("postToolUse", {**cursor, "tool_name": "Read", "tool_input": {}}, agent="cursor")
+        self.assertIn("Land mode is on", briefed["additional_context"])
+        self.assertIsNone(self.hook("postToolUse", {**cursor, "tool_name": "Read", "tool_input": {}}, agent="cursor"))
+        copilot = self.hook("preToolUse", {"sessionId": "p1", "cwd": str(self.repo), "toolName": "bash", "toolArgs": json.dumps({"command": "git push"})},
+                            agent="copilot")
+        self.assertEqual(copilot["permissionDecision"], "deny")
+
+    def test_a_delegate_is_not_entered_by_the_words_its_lead_wrote(self):
+        self.env["AUTORUN_DELEGATE"] = "1"
+        self.assertEqual(self.say("fix the test and commit"), "")
+        self.assertIsNone(self.marker())
+
+
+class Cheap(unittest.TestCase):
+    def test_a_tool_call_with_no_git_or_gh_costs_no_parse_and_no_subprocess(self):
+        """`ls`, a Read, an Edit of a project file, a prompt with no landing word, and a stop of a session with no marker
+        pass in the shim: hooks.py, the model, and guard's parser are never imported, and no process starts."""
+        script = textwrap.dedent(f"""\
+            import importlib.util, json, subprocess, sys
+            sys.path.insert(0, {str(RUNTIME.parent)!r})
+            from hook_runtime_lib.event import Event
+            spec = importlib.util.spec_from_file_location("land_rules", {str(HOOK_RULES)!r})
+            rules = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(rules)
+            started = []
+            subprocess.Popen.__init__ = lambda *a, **k: started.append(a)
+            events = [Event("claude", "pre_tool", session="s", cwd="/w", tool="Bash", tool_input={{"command": "ls -la"}}),
+                      Event("claude", "pre_tool", session="s", cwd="/w", tool="Read", tool_input={{"file_path": "/w/app.py"}}),
+                      Event("claude", "pre_tool", session="s", cwd="/w", tool="Edit", tool_input={{"file_path": "/w/app.py", "old_string": "a", "new_string": "b"}}),
+                      Event("claude", "prompt", session="s", cwd="/w", prompt="add a dark mode toggle"),
+                      Event("claude", "post_tool", session="s", cwd="/w", tool="Read", tool_input={{}}),
+                      Event("claude", "stop", session="s", cwd="/w")]
+            print(json.dumps({{"decisions": [rules.handle(e) for e in events], "started": len(started),
+                              "loaded": sorted(m for m in sys.modules if m.startswith(("land_lib", "guard_lib", "autorun_lib")))}}))
+            """)
+        with tempfile.TemporaryDirectory() as tmp:
+            done = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True, env={**os.environ, "LAND_HOME": tmp}, check=True)
+        self.assertEqual(json.loads(done.stdout), {"decisions": [["pass", None]] * 6, "started": 0, "loaded": ["land_lib", "land_lib.paths"]})
+
+    def test_no_rule_reaches_the_network(self):
+        """Prompt, pre-tool, and stop decisions, in and outside land mode, with every socket refused in-process."""
+        with tempfile.TemporaryDirectory() as tmp, unittest.mock.patch.dict(os.environ, {"LAND_HOME": tmp}), \
+                unittest.mock.patch("socket.socket", side_effect=AssertionError("a hook reached the network")):
+            sys.path.insert(0, str(RUNTIME.parent))
+            self.addCleanup(sys.path.remove, str(RUNTIME.parent))
+            from hook_runtime_lib.event import Event
+            session = dict(agent="claude", session="s", cwd=tmp)
+            self.assertEqual(hooks.handle(Event(kind="pre_tool", tool="Bash", tool_input={"command": "git commit -m x && git push"}, **session))[0], "deny")
+            self.assertEqual(hooks.handle(Event(kind="prompt", prompt="ship it", **session))[0], "context")
+            self.assertEqual(hooks.handle(Event(kind="pre_tool", tool="Bash", tool_input={"command": "gh pr create --fill"}, **session))[0], "deny")
+            mode.bind("claude", "s", REF, model.PRClass.PENDING)
+            self.assertEqual(hooks.handle(Event(kind="stop", **session))[0], "block")
 
 
 if __name__ == "__main__":

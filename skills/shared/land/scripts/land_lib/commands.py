@@ -377,7 +377,8 @@ def tree_mode(root: Optional[str]) -> Optional[str]:
     if not root:
         return None
     try:
-        data = json.loads(open(os.path.join(root, ".github", "land.json"), encoding="utf-8").read())
+        with open(os.path.join(root, ".github", "land.json"), encoding="utf-8") as f:
+            data = json.load(f)
     except (OSError, ValueError):
         return None
     found = data.get("mode") if isinstance(data, dict) else None
@@ -401,7 +402,7 @@ def checkout(workdir: Optional[str]) -> Optional[Checkout]:
     if branch is not None and _git_out(workdir, "remote", "get-url", "origin") is not None:
         listed = _git_out(workdir, "for-each-ref", "--format=%(refname)%09%(symref)", "refs/remotes/origin/HEAD", "refs/heads/main",
                           "refs/heads/master") or ""
-        refs = dict(line.split("\t", 1) for line in listed.splitlines() if "\t" in line)
+        refs = dict(line.partition("\t")[::2] for line in listed.splitlines())
         target = refs.get("refs/remotes/origin/HEAD", "")
         if target.startswith("refs/remotes/origin/"):
             default = target[len("refs/remotes/origin/"):]

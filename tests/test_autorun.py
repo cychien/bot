@@ -195,6 +195,24 @@ class AutorunFlow(Harness):
         self.assertEqual(self.hook("PreToolUse", push)["hookSpecificOutput"]["permissionDecision"], "deny")
         self.assertIn("## Left for you (1)\n\n- Which name?: `git push --force origin main`", self.cli("report", "--run", run))
 
+    def test_a_merge_is_held_with_lands_way_and_never_routed_to_ask(self):
+        self.start_run()
+        why = self.hook("PreToolUse", {"tool_name": "Bash", "tool_input": {"command": "gh pr merge 12 --auto --squash"}})["hookSpecificOutput"]
+        self.assertIn("land's setup the run is in land mode: land the work with `python3 ", why["permissionDecisionReason"])
+        self.assertNotIn("--kind irreversible", why["permissionDecisionReason"])
+        self.assertIsNone(self.hook("PreToolUse", {"tool_name": "Bash", "tool_input": {"command": "python3 /s/land/scripts/land.py watch o/r#12 --since ab"}}))
+
+    def test_a_push_is_never_allowed_for_a_run_or_approved_by_its_reviewer(self):
+        out = self.cli("start", "--done", "x", "--allow", "git push origin main", "--allow", "npx vercel deploy --prod")
+        self.assertIn("Not allowed for the run: `git push origin main`.", out)
+        self.assertNotIn("`npx vercel deploy --prod`. The land skill", out)
+        run = next((self.home / "active").iterdir()).name
+        (self.home / "config.json").write_text(json.dumps({"review": False, "review_irreversible": True,
+                                                           "review_command": "cat >/dev/null; echo '{\"verdict\": \"approve\", \"class\": \"4\"}'"}))
+        out = self.ask(run, "irreversible", command="git push --force-with-lease origin run-branch")
+        self.assertIn("so no review can let it through", out)
+        self.assertIn("LEFT FOR THE USER", out)
+
     def test_a_dead_end_ends_the_run_only_when_the_main_agent_says_so(self):
         run = self.start_run()
         self.cli("start", "--run", run, "--done", "tests pass")
@@ -745,6 +763,26 @@ class Policy(unittest.TestCase):
         self.assertTrue(policy.irreversible("mcp__slack__send_message", {}))
         self.assertFalse(policy.irreversible("SendMessage", {"to": "executor", "message": "continue"}))
         self.assertTrue(policy.irreversible("exec_command", {"cmd": ["git", "push", "--force"]}))
+
+    def test_lands_lone_cli_calls_are_not_scanned_and_its_gate_changes_and_approvals_are_the_users(self):
+        from autorun_lib import policy
+
+        bash = lambda c: policy.irreversible("Bash", {"command": c})  # noqa: E731
+        self.assertIsNone(bash("python3 /s/land/scripts/land.py next --reply 't1=we never gh pr merge by hand'"))
+        self.assertIsNone(bash("python3 /s/land/scripts/land.py watch o/r#4 --since ab12"))
+        self.assertEqual(bash("python3 /s/land.py next && gh pr merge 4")[0], "merging a pull request")
+        for command, label in (("python3 /s/land/scripts/land.py setup --apply --check test", "changing a repository's merge gate"),
+                               ("gh api -X DELETE repos/o/r/rulesets/7", "changing a repository's merge gate"),
+                               ("gh pr review 4 --approve", "approving a pull request"),
+                               ("gh api -X POST repos/o/r/pulls/4/reviews -f event=APPROVE", "approving a pull request")):
+            self.assertEqual(bash(command)[0], label, command)
+            self.assertEqual(policy.user_only(command), label, command)
+        self.assertIsNone(bash("gh api repos/o/r/rulesets/7"))
+        self.assertIsNone(bash("python3 /s/land/scripts/land.py setup"))
+        self.assertEqual(policy.skill_command("/land 12", "/w"), None)
+        self.assertTrue(policy.held_by_land("git push --force origin main"))
+        self.assertTrue(policy.held_by_land("gh -R o/r pr merge 3 --auto"))
+        self.assertFalse(policy.held_by_land("gh release create v1"))
 
     def test_own_cli_is_recognized_only_when_alone(self):
         from autorun_lib import policy

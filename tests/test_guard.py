@@ -1556,6 +1556,19 @@ class ShippedPlaybooks(unittest.TestCase):
         path = ROOT / "skills" / "eng" / skill / "SKILL.md"
         return {n: {" ".join(args) for _, _, args in gates.named(text)} for n, _, text, mandatory in skills.steps(path) if mandatory}
 
+    def test_a_skill_that_names_lands_cli_opens_its_pull_request_there_and_one_that_does_not_at_open_pr(self):
+        sys.path.insert(0, str(GUARD.parent))
+        self.addCleanup(sys.path.remove, str(GUARD.parent))
+        from guard_lib import pr, rules
+        item = lambda n, source, text: {"n": n, "source": source, "text": text}  # noqa: E731
+        todo = [item(1, "feature", "Close. Write it per `../open-pr/SKILL.md`."), item(2, "feature", "Land it: `python3 ../land/scripts/land.py next`."),
+                item(3, "perf-issue", "Run the open-pr skill (`../open-pr/SKILL.md`)."), item(4, None, "my own note about ../land/scripts/land.py")]
+        self.assertEqual([i["n"] for i in rules.close_steps(todo)], [2, 3])
+        self.assertEqual(pr.text_problems("feat: x", "## Why\ny\n\n## Scope\nx\n\n## Preview\n\nhttps://p.example"), [])
+        self.assertEqual(pr.text_problems(None, None), [])
+        self.assertEqual(pr.text_problems("Add x.", "## Preview\nx"), ["Title 'Add x.' is not Conventional Commits `type(scope): subject` with no trailing period.",
+                                                                     "The description needs a `## Scope` section; it is always required."])
+
     def test_quick_feature_is_four_steps_with_no_gates_and_ends_on_the_pr(self):
         sys.path.insert(0, str(GUARD.parent))
         self.addCleanup(sys.path.remove, str(GUARD.parent))
