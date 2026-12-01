@@ -2043,6 +2043,25 @@ class Commands(unittest.TestCase):
             self.assertIsNone(commands.checkout(tmp))
 
 
+class NextArguments(unittest.TestCase):
+    def requested(self, title, body):
+        import land
+        seen = []
+        with tempfile.TemporaryDirectory() as tmp:
+            path = pathlib.Path(tmp) / "pr.md"
+            path.write_text(body)
+            with unittest.mock.patch.object(land.steward, "advance", side_effect=lambda cwd, request, caller: seen.append(request) or
+                                            steward.Result(model.Plan((), model.Describe(request.problems)), [], None, None)), \
+                    contextlib.redirect_stdout(io.StringIO()):
+                land.main(["--session", "claude:s", "next", "--title", title, "--body-file", str(path)])
+        return seen[0]
+
+    def test_next_applies_guards_text_rules_and_keeps_the_preview_section_its_own(self):
+        self.assertEqual(self.requested("feat(app): add x", "## Why\nw\n\n## Scope\ns\n").problems, ())
+        self.assertEqual(self.requested("feat(app): add x", "## Scope\ns\n\n## Preview\nhttps://fake.example\n").problems,
+                         ("Leave `## Preview` out of the description: next writes it, for the head it deployed.",))
+
+
 def write(kind, push=False):
     return commands.Write(kind, "cmd", "/w", push)
 
