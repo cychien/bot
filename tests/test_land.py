@@ -2728,7 +2728,8 @@ class Cheap(unittest.TestCase):
         self.assertEqual(heavy & set(seen["loaded"]), set())
 
     def test_built_false_turns_every_land_rule_off(self):
-        """The one-line off switch: with BUILT = False a push outside land mode and a landing prompt both pass."""
+        """With BUILT = False a push outside land mode and a landing prompt pass, and the user's `/land off` still ends the
+        landing, so turning the rules back on never revives a landing or waiver the user cancelled."""
         script = textwrap.dedent(f"""\
             import importlib.util, json, sys
             sys.path.insert(0, {str(RUNTIME.parent)!r})
@@ -2736,15 +2737,21 @@ class Cheap(unittest.TestCase):
             spec = importlib.util.spec_from_file_location("land_rules", {str(HOOK_RULES)!r})
             rules = importlib.util.module_from_spec(spec)
             spec.loader.exec_module(rules)
+            from land_lib import mode
             events = [Event("claude", "pre_tool", session="s", cwd="/w", tool="Bash", tool_input={{"command": "git push"}}),
-                      Event("claude", "prompt", session="s", cwd="/w", prompt="ship it")]
+                      Event("claude", "prompt", session="s", cwd="/w", prompt="ship it, 這次不用給我 review")]
             on = [rules.handle(e)[0] for e in events]
             rules.BUILT = False
-            print(json.dumps({{"on": on, "off": [rules.handle(e) for e in events]}}))
+            off = [rules.handle(e) for e in events]
+            left = rules.handle(Event("claude", "prompt", session="s", cwd="/w", prompt="/land off"))[0]
+            m = mode.load("claude", "s")
+            print(json.dumps({{"on": on, "off": off, "left": left, "active": mode.active(m, False), "bypass": m.bypass is not None}}))
             """)
+        env = {k: v for k, v in os.environ.items() if k != "AUTORUN_DELEGATE"}
         with tempfile.TemporaryDirectory() as tmp:
-            done = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True, env={**os.environ, "LAND_HOME": tmp}, check=True)
-        self.assertEqual(json.loads(done.stdout), {"on": ["deny", "context"], "off": [["pass", None]] * 2})
+            done = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True, env={**env, "LAND_HOME": tmp}, check=True)
+        self.assertEqual(json.loads(done.stdout),
+                         {"on": ["deny", "context"], "off": [["pass", None]] * 2, "left": "context", "active": False, "bypass": False})
 
     def test_no_rule_reaches_the_network(self):
         """Prompt, pre-tool, and stop decisions, in and outside land mode, with every socket refused in-process."""

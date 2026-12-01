@@ -16,7 +16,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from land_lib import paths  # noqa: E402
 
-BUILT = True  # False turns every land hook rule off: the shim then passes every event
+BUILT = True  # False turns land's hook rules off; only the user's `/land off` is still recorded
 PASS = ("pass", None)
 MENTIONS = ("git", "gh ", "gh\t", "curl", "land.py")
 PROMPT_WORDS = ("commit", "push", "推", "merge", "ship", "pr", "pull request", "/land", "review")
@@ -40,7 +40,7 @@ def _may_write_files(text) -> bool:
 
 def relevant(event) -> bool:
     """Whether hooks.handle could decide anything but a pass for this event, without importing it."""
-    if not BUILT or not event.session:
+    if not event.session:
         return False
     if event.kind == "prompt":
         prompt = (event.prompt or "").lower()
@@ -66,8 +66,16 @@ def relevant(event) -> bool:
     return False
 
 
+def _leaves(event) -> bool:
+    if event.kind != "prompt" or not event.session or "land" not in (event.prompt or "").lower():
+        return False
+    from land_lib import triggers
+
+    return triggers.intent(event.prompt).kind == "exit"
+
+
 def handle(event):
-    if not relevant(event):
+    if not (relevant(event) if BUILT else _leaves(event)):
         return PASS
     from land_lib import hooks
 

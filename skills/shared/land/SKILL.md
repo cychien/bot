@@ -91,4 +91,3 @@ It also lists, before anything changes, the workflows whose token goes from writ
 
 - The skills gateway connected on this machine (`guard.py gateway connect`). When the App is not installed on the repository, setup gives the install link; nothing lands until it is installed. When the gateway is down, `next` says so and pushes nothing; run it again later.
 - GitHub Pro for a private repository of a personal account, which rulesets need.
-- Land's hook rules registered through the `hook-runtime` skill. They are on for every session on the machine; `BUILT = False` in `scripts/hook_rules.py` turns them all off with one edit, and GitHub's ruleset still holds every gated repository.
