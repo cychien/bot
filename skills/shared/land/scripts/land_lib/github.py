@@ -189,15 +189,20 @@ def _check_state(node: dict) -> model.CheckState:
     return model.CheckState.PASSED if node.get("conclusion") in PASSED_CONCLUSIONS else model.CheckState.FAILED
 
 
+def nodes(connection: Optional[dict]) -> list[dict]:
+    """A GraphQL connection's nodes, nulls dropped: GitHub answers null for a node the token may not see, such as
+    another app's check suite."""
+    return [node for node in ((connection or {}).get("nodes") or []) if node]
+
+
 def parse_checks(commit: dict, required: tuple[str, ...]) -> tuple[model.Check, ...]:
     """One Check per name in `required + (CHECK_NAME,)`, from the head commit's rollup. For land/policy only a check run
     from an Actions run on `pull_request_target` counts. A name reported more than once is FAILED when any report
     failed (a second green run does not release a red one, P5), else PENDING when any runs. A name nobody reported is
     PENDING while any Actions run on the head is unfinished or land/policy has not reported, and FAILED once all have:
     a skipped required check would otherwise wait forever."""
-    rollup = (commit.get("statusCheckRollup") or {}).get("contexts", {}).get("nodes", [])
-    suites = [s for s in (commit.get("checkSuites") or {}).get("nodes", [])
-              if (s.get("app") or {}).get("slug") == ACTIONS_APP and s.get("workflowRun")]
+    rollup = nodes((commit.get("statusCheckRollup") or {}).get("contexts"))
+    suites = [s for s in nodes(commit.get("checkSuites")) if (s.get("app") or {}).get("slug") == ACTIONS_APP and s.get("workflowRun")]
     names = tuple(dict.fromkeys((*required, model.CHECK_NAME)))
     reports: dict[str, list[dict]] = {name: [] for name in names}
     for node in rollup:
@@ -237,13 +242,13 @@ def parse_snapshot(repo: model.Repo, pr: dict, required: tuple[str, ...], bot: s
     """A Snapshot from the SNAPSHOT query's `pullRequest` node. `bot` is the bot's login; `files` replaces the node's
     paths when the caller listed them over REST (renames, or more than 100)."""
     me = plain(bot)
-    commits = [n["commit"] for n in pr["commits"]["nodes"]]
-    head_nodes = pr["head"]["nodes"]
+    commits = [n["commit"] for n in nodes(pr["commits"]) if n.get("commit")]
+    head_nodes = [n for n in nodes(pr["head"]) if n.get("commit")]
     head_commit = head_nodes[-1]["commit"] if head_nodes else {}
     receipts_found = tuple(r for c in commits if (r := receipts.parse(c["oid"], c.get("message") or "")))
     threads = []
-    for node in pr["reviewThreads"]["nodes"]:
-        comments = node["comments"]["nodes"]
+    for node in nodes(pr["reviewThreads"]):
+        comments = nodes(node.get("comments"))
         if not comments:
             continue
         last = comments[-1]
@@ -251,14 +256,14 @@ def parse_snapshot(repo: model.Repo, pr: dict, required: tuple[str, ...], bot: s
         threads.append(model.Thread(id=node["id"], path=node.get("path"), line=node.get("line"), resolved=node["isResolved"],
                                     last_id=last["id"], awaits="user" if author == me else "agent", last_author=author,
                                     excerpt=_excerpt(last.get("body"))))
-    latest = {plain((r.get("author") or {}).get("login")): r for r in pr["latestOpinionatedReviews"]["nodes"]}
+    latest = {plain((r.get("author") or {}).get("login")): r for r in nodes(pr["latestOpinionatedReviews"])}
     reviews = tuple(model.Review(author, r["state"], (r.get("commit") or {}).get("oid")) for author, r in latest.items())
     feedback = []
-    for node in pr["comments"]["nodes"]:
+    for node in nodes(pr["comments"]):
         author = node.get("author") or {}
         if author.get("__typename") == "User" and plain(author.get("login")) != me:
             feedback.append(model.Feedback(node["id"], author["login"], node["createdAt"], _excerpt(node.get("body"))))
-    for node in pr["reviews"]["nodes"]:
+    for node in nodes(pr["reviews"]):
         author = node.get("author") or {}
         login = plain(author.get("login"))
         if author.get("__typename") != "User" or login == me:
@@ -267,18 +272,18 @@ def parse_snapshot(repo: model.Repo, pr: dict, required: tuple[str, ...], bot: s
         if asks or (node["state"] in ("COMMENTED", "CHANGES_REQUESTED") and (node.get("body") or "").strip()):
             feedback.append(model.Feedback(node["id"], login, node.get("submittedAt") or "",
                                            _excerpt(node.get("body")) or "(changes requested, no comment)"))
-    journal = tuple(entry for node in pr["comments"]["nodes"]
+    journal = tuple(entry for node in nodes(pr["comments"])
                     if plain((node.get("author") or {}).get("login")) == me and (entry := journal_entry(node.get("body"))))
     state = {"OPEN": model.PRState.OPEN, "MERGED": model.PRState.MERGED}.get(pr["state"], model.PRState.CLOSED)
     return model.Snapshot(
         ref=model.PRRef(repo, pr["number"]), state=state, title=pr["title"], body=pr.get("body") or "", branch=pr["headRefName"],
         base=pr["baseRefName"], author=plain((pr.get("author") or {}).get("login")), head=pr["headRefOid"],
         receipts=receipts_found, conflicting=pr.get("mergeable") == "CONFLICTING", behind=pr.get("mergeStateStatus") == "BEHIND",
-        armed=pr.get("autoMergeRequest") is not None, labels=frozenset(n["name"] for n in pr["labels"]["nodes"]),
-        files=files if files is not None else tuple(n["path"] for n in pr["files"]["nodes"]),
+        armed=pr.get("autoMergeRequest") is not None, labels=frozenset(n["name"] for n in nodes(pr["labels"])),
+        files=files if files is not None else tuple(n["path"] for n in nodes(pr["files"])),
         checks=parse_checks(head_commit, required), threads=tuple(threads),
         feedback=tuple(sorted(feedback, key=lambda f: f.at)), reviews=reviews,
-        review_requested=frozenset(plain((n.get("requestedReviewer") or {}).get("login")) for n in pr["reviewRequests"]["nodes"]
+        review_requested=frozenset(plain((n.get("requestedReviewer") or {}).get("login")) for n in nodes(pr["reviewRequests"])
                                    if (n.get("requestedReviewer") or {}).get("login")),
         journal=journal, preview=preview_link(pr.get("body") or ""), merged_at=pr.get("mergedAt"))
 
@@ -464,7 +469,7 @@ class Bot:
         self._nodes[number] = pr["id"]
         files = None
         listed = pr["files"]
-        if listed["totalCount"] > len(listed["nodes"]) or any(n.get("changeType") == "RENAMED" for n in listed["nodes"]):
+        if listed["totalCount"] > len(nodes(listed)) or any(n.get("changeType") == "RENAMED" for n in nodes(listed)):
             files = self.files(number)
         return parse_snapshot(self.repo, pr, required, self.login, files)
 

@@ -1234,6 +1234,17 @@ class Snapshot(unittest.TestCase):
             reviews=(model.Review("cychien", "CHANGES_REQUESTED", P),), review_requested=frozenset({"cychien"}),
             journal=(model.Replied(("IC_0",)),), preview=model.PreviewLink(H, "https://p.example/1", ("/blog/x",)), merged_at=None))
 
+    def test_a_null_node_the_token_may_not_see_is_skipped_in_every_connection(self):
+        node = pr_node()
+        for path in (("commits",), ("reviewThreads",), ("latestOpinionatedReviews",), ("reviews",), ("comments",), ("labels",),
+                     ("files",), ("reviewRequests",)):
+            node[path[0]]["nodes"].append(None)
+        commit = node["head"]["nodes"][0]["commit"]
+        commit["checkSuites"]["nodes"].insert(0, None)
+        commit["statusCheckRollup"]["contexts"]["nodes"].append(None)
+        self.assertEqual(github.parse_snapshot(SITE, node, ("test",), "cychien-land[bot]"),
+                         github.parse_snapshot(SITE, pr_node(), ("test",), "cychien-land[bot]"))
+
     def test_journal_marks_round_trip_and_anything_else_is_not_an_entry(self):
         for entry in (model.BypassRecorded("這次不用給我 review"), model.Replied(("IC_1", "PRR_2")), model.Parked(H)):
             self.assertEqual(github.journal_entry(github.journal_text(entry) + "\nfor people"), entry)
