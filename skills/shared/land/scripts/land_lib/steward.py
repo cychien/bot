@@ -179,6 +179,13 @@ def reviewers_of(config: model.RepoConfig, repo: model.Repo) -> tuple[str, ...]:
     return config.reviewers or (repo.owner,)
 
 
+def unknown_replies(snap: model.Snapshot, replies: tuple[tuple[str, str], ...]) -> tuple[str, ...]:
+    """Reply ids that are not an open thread or a person's comment or review on this PR. The bot may write anywhere in
+    the repository, so only ids this PR's snapshot shows are answered."""
+    known = {t.id for t in snap.threads if not t.resolved} | {f.id for f in snap.feedback}
+    return tuple(i for i, _ in replies if i not in known)
+
+
 def fix_how(snap: model.Snapshot, seen: model.Assessment) -> str:
     if seen.cls is model.PRClass.CONFLICT:
         return (f"Merge the default branch in on {snap.branch}: `git fetch origin {snap.base} && git merge origin/{snap.base}`, "
@@ -421,15 +428,19 @@ def apply(action: model.Action, bot: Optional[github.Bot], local: workspace.Loca
     if isinstance(action, model.DeployPreview):
         deployed = workspace.deploy_preview(local, snap.ref, snap.branch, action.head)
         link = model.PreviewLink(action.head, deployed.url, action.paths)
-        bot.write_preview(snap, link, deployed.tail)
-        return (f"preview of {action.head[:12]}: {deployed.url}" if deployed.ok else
-                f"the preview command failed for {action.head[:12]}; the PR says so under ## Preview"), None
+        bot.write_preview(snap, link)
+        if deployed.ok:
+            return f"preview of {action.head[:12]}: {deployed.url}", None
+        tail = "\n".join("    " + line for line in deployed.tail.strip()[-1500:].split("\n"))
+        return (f"the preview command failed for {action.head[:12]}; the PR says so under ## Preview, without the output, "
+                f"whose last lines are:\n{tail}"), None
     if isinstance(action, model.ResolveAnswered):
         bot.resolve_threads(action.threads, action.fixed_in)
         return f"resolved {len(action.threads)} thread(s) fixed in {action.fixed_in[:12]}", None
     if isinstance(action, model.Reply):
-        threads = tuple((i, text) for i, text in action.replies if i.startswith("PRRT_"))
-        others = tuple((i, text) for i, text in action.replies if not i.startswith("PRRT_"))
+        on_pr = {t.id for t in snap.threads}
+        threads = tuple((i, text) for i, text in action.replies if i in on_pr)
+        others = tuple((i, text) for i, text in action.replies if i not in on_pr)
         bot.reply_threads(threads)
         if others:
             quoted = {f.id: f for f in snap.feedback}
@@ -516,9 +527,12 @@ def advance(cwd: str, request: Request, caller: Optional[tuple[str, str]], make_
                     if snap.author != github.plain(bot.login):
                         raise StewardError(f"{snap.ref.url} was opened by {snap.author}, not by {bot.login}; land steers only its own")
                     seen = classify(snap, config)
+                    stray = unknown_replies(snap, request.replies)
+                    if stray:
+                        raise StewardError(f"--reply {', '.join(stray)}: no open thread, comment, or review with that id on {snap.ref.url}")
                     if seen.cls in model.TERMINAL and request.pr is None and snap.branch != local.branch and local.ahead:
                         if caller:
-                            mode.finish(*caller, model.Outcome(seen.cls.value))
+                            mode.finish(*caller, model.Outcome(seen.cls.value), snap.ref)
                             m = mode.load(*caller)
                         did.append(f"{snap.ref.url}, this session's last landing, is {seen.cls.value}; landing {local.branch} now")
                         number = None
@@ -531,6 +545,8 @@ def advance(cwd: str, request: Request, caller: Optional[tuple[str, str]], make_
                     if under is not None:
                         before = bot.snapshot(under.number, config.checks)
                         earlier = (before, classify(before, config))
+            if snap is None and request.replies:
+                raise StewardError("--reply answers a pull request's threads and comments, and there is no pull request yet")
             p = plan(local, snap, seen, request, m, t, earlier)
             expect = None
             for action in p.actions:
@@ -555,7 +571,7 @@ def advance(cwd: str, request: Request, caller: Optional[tuple[str, str]], make_
     if isinstance(p.instruction, model.Fix) and p.instruction.cause == "ci" and bot is not None and snap is not None:
         p = dataclasses.replace(p, instruction=_with_logs(bot, snap, p.instruction))
     if caller and isinstance(p.instruction, model.Done) and (mode.in_flight(m) or m.pr):
-        mode.finish(*caller, p.instruction.outcome)
+        mode.finish(*caller, p.instruction.outcome, number)
     return Result(p, did, snap, seen)
 
 

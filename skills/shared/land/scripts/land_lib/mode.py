@@ -125,9 +125,15 @@ def bind(agent: str, session: str, pr: model.PRRef, cls: model.PRClass) -> model
     return decode(written)
 
 
-def finish(agent: str, session: str, outcome: model.Outcome) -> None:
-    """End the landing: set `outcome` and drop `bypass`, which held for that one PR only: merged, parked, or closed
-    spends it, and so does LOCAL or NOTHING for a bypass never bound."""
+def finish(agent: str, session: str, outcome: model.Outcome, pr: Optional[model.PRRef]) -> bool:
+    """End the landing of `pr` (None: a landing that never had a PR): set `outcome` and drop `bypass`, which held for that
+    one PR only. Checked under the lock against what the marker holds now, because a `next` that started earlier may end
+    after the session moved on: it never ends a landing that binds another PR, and never overwrites `/land off`.
+    Returns whether it wrote."""
     with change(agent, session) as data:
+        current = decode(data)
+        if current.outcome is model.Outcome.OFF or (current.pr is not None and current.pr != pr):
+            return False
         data["outcome"] = outcome.value
         data.pop("bypass", None)
+        return True

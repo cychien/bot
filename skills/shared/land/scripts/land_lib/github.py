@@ -25,6 +25,7 @@ import subprocess
 import time
 import types
 import urllib.error
+import urllib.parse
 import urllib.request
 from typing import Callable, Literal, Optional
 
@@ -80,6 +81,21 @@ class Found:
     ref: model.PRRef
     state: model.PRState
     head: str
+    author: str = ""  # login with `[bot]` dropped
+
+
+SILENT_TRACES = {name: "0" for name in ("GIT_TRACE", "GIT_TRACE2", "GIT_TRACE2_EVENT", "GIT_TRACE2_PERF", "GIT_TRACE_CURL",
+                                        "GIT_TRACE_PACKET", "GIT_TRACE_SETUP", "GIT_TRACE_PERFORMANCE", "GIT_CURL_VERBOSE")}
+
+
+def push_env(token: str) -> dict:
+    """The environment of the one `git push` child that carries the token: the user's credential helper off, the token as
+    an extraheader, and every git trace target off (the env overrides a trace2 target in the user's config), because a
+    trace can record environment and config values verbatim into a file no scrub reaches."""
+    header = "AUTHORIZATION: basic " + base64.b64encode(f"x-access-token:{token}".encode()).decode()
+    return {**os.environ, **SILENT_TRACES, "GIT_TRACE_REDACT": "1", "GIT_TERMINAL_PROMPT": "0", "GIT_CONFIG_COUNT": "2",
+            "GIT_CONFIG_KEY_0": "credential.helper", "GIT_CONFIG_VALUE_0": "", "GIT_CONFIG_KEY_1": "http.https://github.com/.extraheader",
+            "GIT_CONFIG_VALUE_1": header}
 
 
 def _expiry(text: str) -> float:
@@ -152,11 +168,13 @@ def without_preview(body: str) -> str:
     return "\n".join(out).rstrip("\n")
 
 
-def preview_section(link: model.PreviewLink, tail: str = "") -> str:
+def preview_section(link: model.PreviewLink) -> str:
+    """The section for `link`. A failed deploy says only that it failed: its output can hold a deploy credential, and the
+    PR is readable by anyone who can read the repository, so the output goes to the agent's `next` output alone."""
     data = {"head": link.head, "url": link.url, "paths": list(link.paths)}
     lines = [f"## {policy.PREVIEW_HEADING}", "", f"{PREVIEW_MARK}{json.dumps(data, sort_keys=True)}{MARK_END}"]
     if link.url is None:
-        lines += [f"Preview failed for {link.head[:12]}. The output's last lines:", "", "```", tail.strip()[-1500:].replace("```", "'''"), "```"]
+        lines.append(f"Preview failed for {link.head[:12]}; its output is in the session that ran `land.py next`.")
     else:
         base = link.url.rstrip("/")
         targets = [base + (p if p.startswith("/") else "/" + p) for p in link.paths] or [link.url]
@@ -164,10 +182,10 @@ def preview_section(link: model.PreviewLink, tail: str = "") -> str:
     return "\n".join(lines)
 
 
-def with_preview(body: str, link: model.PreviewLink, tail: str = "") -> str:
+def with_preview(body: str, link: model.PreviewLink) -> str:
     """Replace the body's `## Preview` section with this one, in place; append it after the last section when absent.
     Every other line stays byte for byte."""
-    section = preview_section(link, tail)
+    section = preview_section(link)
     lines = (body or "").split("\n")
     for i, line in enumerate(lines):
         if re.fullmatch(rf"##\s+{re.escape(policy.PREVIEW_HEADING)}\s*", line.strip(), re.I):
@@ -238,11 +256,13 @@ def _excerpt(text: str) -> str:
     return text if len(text) <= EXCERPT_CHARS else text[:EXCERPT_CHARS - 3] + "..."
 
 
-def parse_snapshot(repo: model.Repo, pr: dict, required: tuple[str, ...], bot: str, files: Optional[tuple[str, ...]] = None) -> model.Snapshot:
-    """A Snapshot from the SNAPSHOT query's `pullRequest` node. `bot` is the bot's login; `files` replaces the node's
-    paths when the caller listed them over REST (renames, or more than 100)."""
+def parse_snapshot(repo: model.Repo, pr: dict, required: tuple[str, ...], bot: str, files: Optional[tuple[str, ...]] = None,
+                   commits: Optional[list[dict]] = None) -> model.Snapshot:
+    """A Snapshot from the SNAPSHOT query's `pullRequest` node. `bot` is the bot's login; `files` and `commits` replace
+    the node's own when the caller listed them over REST (renames, or more than the query's window)."""
     me = plain(bot)
-    commits = [n["commit"] for n in nodes(pr["commits"]) if n.get("commit")]
+    if commits is None:
+        commits = [n["commit"] for n in nodes(pr["commits"]) if n.get("commit")]
     head_nodes = [n for n in nodes(pr["head"]) if n.get("commit")]
     head_commit = head_nodes[-1]["commit"] if head_nodes else {}
     receipts_found = tuple(r for c in commits if (r := receipts.parse(c["oid"], c.get("message") or "")))
@@ -467,11 +487,24 @@ class Bot:
         if not pr:
             raise GitHubError(f"{self.repo.slug} has no pull request {number}")
         self._nodes[number] = pr["id"]
-        files = None
+        files = commits = None
         listed = pr["files"]
         if listed["totalCount"] > len(nodes(listed)) or any(n.get("changeType") == "RENAMED" for n in nodes(listed)):
             files = self.files(number)
-        return parse_snapshot(self.repo, pr, required, self.login, files)
+        if pr["commits"]["totalCount"] > len(nodes(pr["commits"])):
+            commits = self.commits(number)
+        return parse_snapshot(self.repo, pr, required, self.login, files, commits)
+
+    def commits(self, number: int) -> list[dict]:
+        """Every commit of the PR, oldest first, as {"oid", "message"}: GitHub lists up to 250, more than the snapshot's
+        window of 100, so no receipt falls out of the count."""
+        found, page = [], 1
+        while True:
+            _, batch = self.rest("read", "GET", f"pulls/{number}/commits?per_page=100&page={page}")
+            found += [{"oid": c["sha"], "message": c["commit"]["message"]} for c in batch]
+            if len(batch) < 100:
+                return found
+            page += 1
 
     def files(self, number: int) -> tuple[str, ...]:
         names, page = [], 1
@@ -484,12 +517,13 @@ class Bot:
 
     def find(self, branch: str) -> Optional[Found]:
         """The newest PR whose head is `branch` in this repository, open or not."""
-        _, pulls = self.rest("read", "GET", f"pulls?state=all&head={self.repo.owner}:{branch}&sort=created&direction=desc&per_page=5")
+        head = urllib.parse.quote(f"{self.repo.owner}:{branch}", safe="")
+        _, pulls = self.rest("read", "GET", f"pulls?state=all&head={head}&sort=created&direction=desc&per_page=5")
         if not pulls:
             return None
         newest = pulls[0]
         state = model.PRState.MERGED if newest.get("merged_at") else model.PRState(newest["state"])
-        return Found(model.PRRef(self.repo, newest["number"]), state, newest["head"]["sha"])
+        return Found(model.PRRef(self.repo, newest["number"]), state, newest["head"]["sha"], plain(newest["user"]["login"]))
 
     def open_under(self, root: str, head: str, branch: Optional[str]) -> Optional[model.PRRef]:
         """An open PR of the bot whose head commit `head` contains, other than one for `branch`: the earlier phase this
@@ -531,13 +565,9 @@ class Bot:
         user's credential helper switched off: not in argv (visible to `ps`), not in `.git/config`."""
         if not branch or branch == default_branch or branch.startswith("refs/"):
             raise GitHubError(f"land never pushes {branch or 'no branch'}: only a pull request's own branch")
-        token = self._token("write")
-        header = "AUTHORIZATION: basic " + base64.b64encode(f"x-access-token:{token}".encode()).decode()
-        env = {**os.environ, "GIT_TERMINAL_PROMPT": "0", "GIT_CONFIG_COUNT": "2", "GIT_CONFIG_KEY_0": "credential.helper",
-               "GIT_CONFIG_VALUE_0": "", "GIT_CONFIG_KEY_1": "http.https://github.com/.extraheader", "GIT_CONFIG_VALUE_1": header}
         argv = ["git", "-C", cwd, "push", "--quiet", "--no-verify", f"https://github.com/{self.repo.slug}.git", f"{head}:refs/heads/{branch}"]
         try:
-            done = self._run(argv, env=env, capture_output=True, text=True, timeout=PUSH_TIMEOUT_S)
+            done = self._run(argv, env=push_env(self._token("write")), capture_output=True, text=True, timeout=PUSH_TIMEOUT_S)
         except subprocess.TimeoutExpired:
             raise GitHubError(f"git push of {branch} took over {PUSH_TIMEOUT_S} s", transient=True) from None
         if done.returncode:
@@ -554,6 +584,8 @@ class Bot:
             message = pr.get("message") if isinstance(pr, dict) else pr
             errors = "; ".join(e.get("message", "") for e in pr.get("errors", [])) if isinstance(pr, dict) else ""
             raise GitHubError(f"GitHub would not open a pull request from {branch}: {message} {errors}".strip(), 422)
+        if found.author != plain(self.login):
+            raise GitHubError(f"{found.ref.url} from {branch} was opened by {found.author}, not by {self.login}; land adopts only its own")
         self.edit(found.ref.number, title, body)
         return Opened(found.ref, False)
 
@@ -585,10 +617,10 @@ class Bot:
         the snapshot answers 422, which is success here: the next snapshot decides again."""
         self.rest("write", "PUT", f"pulls/{number}/update-branch", {"expected_head_sha": expected_head}, ok=(422,))
 
-    def write_preview(self, snap: model.Snapshot, link: model.PreviewLink, tail: str = "") -> None:
+    def write_preview(self, snap: model.Snapshot, link: model.PreviewLink) -> None:
         """Replace the body's `## Preview` section. The edit starts `land/refresh`, which reruns the verdict, so a held
         PR's approval takes effect once the preview names its head."""
-        body = with_preview(snap.body, link, tail)
+        body = with_preview(snap.body, link)
         if body != snap.body:
             self.edit(snap.ref.number, body=body)
 
@@ -612,25 +644,26 @@ class Bot:
             self.graphql("write", THREAD_REPLY, {"id": thread, "body": text})
 
     def label(self, number: int, add: tuple[str, ...] = (), remove: tuple[str, ...] = ()) -> None:
+        for name in remove:
+            self.rest("write", "DELETE", f"issues/{number}/labels/{urllib.parse.quote(name, safe='')}", ok=(404,))
         if add:
             self.rest("write", "POST", f"issues/{number}/labels", {"labels": list(add)})
-        for name in remove:
-            self.rest("write", "DELETE", f"issues/{number}/labels/{urllib.request.quote(name, safe='')}", ok=(404,))
 
     def request_review(self, number: int, reviewers: tuple[str, ...]) -> None:
         if reviewers:
             self.rest("write", "POST", f"pulls/{number}/requested_reviewers", {"reviewers": list(reviewers)})
 
     def park(self, snap: model.Snapshot, action: model.Park) -> None:
-        """In this order, so a crash leaves the PR safer, never looser, and a retry repeats nothing: disarm, the comment
-        (journaled for this head), the parked label (land/policy now fails it), the reviewers requested."""
+        """Disarm, the comment (journaled for this head), the reviewers requested, the review waiver taken off (it ended
+        with this landing), and the parked label last. Until the label is on, the PR still classifies as needing a fix
+        and the next `next` parks it again, so a step that failed is retried and none is ever skipped; each is a no-op
+        the second time."""
         if snap.armed:
             self.disarm(snap.ref.number)
         self.journal(snap, model.Parked(snap.head), park_text(snap, action))
-        if model.LABEL_PARKED not in snap.labels:
-            self.label(snap.ref.number, add=(model.LABEL_PARKED,))
-        wanted = tuple(r for r in action.reviewers if plain(r) not in snap.review_requested)
-        self.request_review(snap.ref.number, wanted)
+        self.request_review(snap.ref.number, tuple(r for r in action.reviewers if plain(r) not in snap.review_requested))
+        self.label(snap.ref.number, remove=tuple(n for n in (model.LABEL_NO_REVIEW,) if n in snap.labels),
+                   add=() if model.LABEL_PARKED in snap.labels else (model.LABEL_PARKED,))
 
 
 def park_text(snap: model.Snapshot, action: model.Park) -> str:
