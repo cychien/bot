@@ -2,6 +2,7 @@
 can pick the page up where the last one left it."""
 from __future__ import annotations
 
+import contextlib
 import datetime as dt
 import hashlib
 import json
@@ -33,25 +34,48 @@ class PageFolder:
     def exists(self):
         return self.path.is_file()
 
-    @property
-    def data(self):
+    def _require(self):
         if not self.exists:
             raise SystemExit(f"no page {self.slug}: start one with the seo-brief skill (`brief.py new {self.slug} --keyword ...`)")
+
+    @property
+    def data(self):
+        self._require()
         return json.loads(self.path.read_text())
 
-    def save(self, **fields):
-        data = {**(json.loads(self.path.read_text()) if self.exists else {}), **fields}
+    @contextlib.contextmanager
+    def _locked(self):
         self.root.mkdir(parents=True, exist_ok=True)
-        self.path.write_text(json.dumps(data, ensure_ascii=False, indent=1) + "\n")
-        return data
+        with open(self.path, "a") as handle:
+            try:
+                import fcntl
+                fcntl.flock(handle, fcntl.LOCK_EX)
+            except ImportError:
+                pass
+            yield
+
+    def _update(self, change, expect):
+        """One read-modify-write of page.json under its lock. With `expect`, only while page.json still holds every one
+        of those values; None when it does not, so a writer that read the page earlier never overwrites a newer choice."""
+        with self._locked():
+            text = self.path.read_text()
+            data = json.loads(text) if text.strip() else {}
+            if expect and any(data.get(key) != value for key, value in expect.items()):
+                return None
+            data = {**data, **change(data)}
+            self.path.write_text(json.dumps(data, ensure_ascii=False, indent=1) + "\n")
+            return data
+
+    def save(self, expect=None, **fields):
+        return self._update(lambda _: fields, expect)
 
     def stage_at_least(self, stage):
         return STAGES.index(self.data.get("stage", "brief")) >= STAGES.index(stage)
 
-    def advance(self, stage, note):
-        data = self.data
-        history = [*data.get("history", []), {"at": now_iso(), "stage": stage, "note": note}]
-        return self.save(stage=stage, history=history)
+    def advance(self, stage, note, expect=None, **fields):
+        self._require()
+        return self._update(lambda data: {**fields, "stage": stage,
+                                          "history": [*data.get("history", []), {"at": now_iso(), "stage": stage, "note": note}]}, expect)
 
     def log(self, line):
         with (self.root / "log.md").open("a") as f:

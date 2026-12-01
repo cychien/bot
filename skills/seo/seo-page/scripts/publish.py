@@ -215,12 +215,14 @@ def settle(page, url=None):
     if data.get("stage") != "pr-opened" or not data.get("pr"):
         raise SystemExit(f"{page.slug} has no open pull request on record; record it with `publish.py pr-opened {page.slug} --pr <number>`")
     found = landing(data["pr"])
-    now = page.data
-    if (now.get("pr"), now.get("stage")) != (data["pr"], "pr-opened"):
-        print(f"{page.slug}: page.json moved to {now.get('pr')} while {found['url']} was read, so nothing is stamped; run landed again")
+    read = {"pr": data["pr"], "stage": "pr-opened"}
+
+    def moved():
+        print(f"{page.slug}: page.json moved to {page.data.get('pr')} while {found['url']} was read, so nothing is stamped; run landed again")
         return False
+
     if found["class"] == "merged":
-        live = url or now.get("url")
+        live = url or page.data.get("url")
         if not live:
             print(f"{page.slug}: {found['url']} merged, but page.json names no live URL; run "
                   f"`publish.py landed {page.slug} --url <live url>` to mark it published")
@@ -228,13 +230,15 @@ def settle(page, url=None):
         if not found.get("merged_at"):
             raise SystemExit(f"{found['url']} merged, but GitHub gave no merge time; run landed again")
         published = merge_date(found["merged_at"])
-        page.save(published=published, merged_at=found["merged_at"], url=live, publish_command=f"land {found['url']}")
-        page.advance("published", f"its pull request {found['url']} merged at {found['merged_at']}")
+        if page.advance("published", f"its pull request {found['url']} merged at {found['merged_at']}", expect=read, published=published,
+                        merged_at=found["merged_at"], url=live, publish_command=f"land {found['url']}") is None:
+            return moved()
         page.log(f"published: {found['url']} merged at {found['merged_at']}")
         print(f"{page.slug}: published on {published}, when {found['url']} merged")
         return True
     if found["class"] == "closed":
-        page.advance("reviewed", f"its pull request {found['url']} was closed unmerged")
+        if page.advance("reviewed", f"its pull request {found['url']} was closed unmerged", expect=read) is None:
+            return moved()
         page.log(f"{found['url']} was closed unmerged; back at reviewed")
         print(f"{page.slug}: {found['url']} was closed without merging, so the page is unpublished and back at reviewed")
         return False

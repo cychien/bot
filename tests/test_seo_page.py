@@ -250,6 +250,23 @@ class LandedPage(ReadyPage):
         self.assertIn("has no open pull request on record", self.publish("landed", "beans-guide", code=1))
         self.assertIn(f"{PR} is closed; land the page with a pull request that is open", self.publish("pr-opened", "beans-guide", "--pr", "7", code=1))
 
+    def test_a_rebind_between_the_read_and_the_stamp_is_left_alone(self):
+        self.publish("pr-opened", "beans-guide", "--pr", "7", "--url", "https://coffee.example/beans-guide")
+        self.state = {"class": "merged", "merged_at": "2026-11-30T12:00:00Z"}
+        other = "https://github.com/cychien/site/pull/8"
+        real = publish.merge_date
+
+        def rebind_then_date(merged_at):
+            (self.page / "page.json").write_text(json.dumps({**self.page_json(), "pr": other}))
+            return real(merged_at)
+
+        with mock.patch.object(publish, "merge_date", side_effect=rebind_then_date):
+            self.assertEqual(self.publish("landed", "beans-guide", code=1),
+                             f"beans-guide: page.json moved to {other} while {PR} was read, so nothing is stamped; run landed again\n")
+        page = self.page_json()
+        self.assertEqual((page["stage"], page["pr"]), ("pr-opened", other))
+        self.assertNotIn("published", page)
+
     def test_a_pull_request_that_merged_before_it_was_recorded_publishes_at_once(self):
         self.state = {"class": "merged", "merged_at": "2026-11-30T12:00:00Z"}
         out = self.publish("pr-opened", "beans-guide", "--pr", "7", "--url", "https://coffee.example/beans-guide")
@@ -301,6 +318,18 @@ class Stages(unittest.TestCase):
             self.assertEqual({asked: page.stage_at_least(asked) for asked in [*before, "pr-opened"]},
                              {"brief": True, "approved": True, "written": True, "checked": True, "reviewed": True,
                               "published": False, "pr-opened": True})
+
+    def test_save_and_advance_write_only_while_page_json_holds_what_they_expect(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            page = PageFolder(types.SimpleNamespace(root=pathlib.Path(tmp)), "beans-guide")
+            page.save(stage="pr-opened", pr="A")
+            self.assertIsNone(page.advance("published", "merged", expect={"pr": "B"}, published="2026-11-30"))
+            self.assertIsNone(page.save(expect={"stage": "reviewed"}, url="https://coffee.example/x"))
+            self.assertEqual(page.data, {"stage": "pr-opened", "pr": "A"})
+            data = page.advance("published", "merged", expect={"pr": "A", "stage": "pr-opened"}, published="2026-11-30")
+            self.assertEqual((data["stage"], data["published"], data["pr"], [h["stage"] for h in data["history"]]),
+                             ("published", "2026-11-30", "A", ["published"]))
+            self.assertEqual(page.data, data)
 
 
 if __name__ == "__main__":
