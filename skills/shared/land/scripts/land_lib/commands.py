@@ -58,7 +58,6 @@ WRITES_EVERY_ARGUMENT = frozenset({"mv", "rm", "rmdir", "unlink", "touch", "trun
 WRITES_LAST_ARGUMENT = frozenset({"cp", "ln", "install", "rsync"})
 EDITS_IN_PLACE = frozenset({"sed", "perl"})
 INTERPRETERS = frozenset({"python", "python3", "ruby", "node", "perl", "bash", "sh", "zsh"})
-REDIRECT_TARGET = re.compile(r"^(?:\d|&)?>>?\|?(.+)$")
 LABELS_ADDED_BY_LAND_ONLY = frozenset({"land:no-review"})
 LABELS_REMOVED_BY_THE_USER_ONLY = frozenset({"land:parked", "do not merge"})
 LAND_GLOBAL_VALUED = frozenset({"--session"})
@@ -98,6 +97,86 @@ def subcommand(tokens: list[str], valued: frozenset[str]) -> tuple[Optional[str]
     return None, [], cdir, elsewhere
 
 
+FALSE = frozenset({"false", "0", "no", "f", "off"})
+
+
+@dataclasses.dataclass(frozen=True)
+class Options:
+    """One command's options as its parser reads them: an option in `valued` takes a value (`-o x`, `-ox`, `--out x`,
+    `--out=x`); any other is a switch, `--x=false` included. Short switches bundle (`-sG`), and a valued short one takes
+    the rest of its bundle as its value (`-XPOST`). `--` ends the options."""
+
+    valued: frozenset[str] = frozenset()
+
+    def parse(self, args: list[str]) -> "Parsed":
+        values: dict[str, list[str]] = {}
+        operands: list[str] = []
+        i = 0
+        while i < len(args):
+            arg = args[i]
+            if arg == "--":
+                operands += args[i + 1:]
+                break
+            if arg.startswith("--"):
+                name, eq, value = arg.partition("=")
+                if name in self.valued and not eq:
+                    value, i = (args[i + 1] if i + 1 < len(args) else ""), i + 1
+                values.setdefault(name, []).append(value if eq or name in self.valued else "true")
+            elif arg.startswith("-") and len(arg) > 1:
+                for j in range(1, len(arg)):
+                    name = "-" + arg[j]
+                    if name in self.valued:
+                        value = arg[j + 1:].removeprefix("=")
+                        if not value:
+                            value, i = (args[i + 1] if i + 1 < len(args) else ""), i + 1
+                        values.setdefault(name, []).append(value)
+                        break
+                    rest = arg[j + 1:]
+                    if rest.startswith("="):
+                        values.setdefault(name, []).append(rest[1:])
+                        break
+                    values.setdefault(name, []).append("true")
+            else:
+                operands.append(arg)
+            i += 1
+        return Parsed(values, operands)
+
+
+@dataclasses.dataclass(frozen=True)
+class Parsed:
+    values: dict[str, list[str]]
+    operands: list[str]
+
+    def get(self, *names: str) -> list[str]:
+        return [value for name in names for value in self.values.get(name, [])]
+
+    def on(self, *names: str) -> bool:
+        """Whether a switch is set: present, and its last value is not false."""
+        given = self.get(*names)
+        return bool(given) and given[-1].strip().lower() not in FALSE
+
+
+GH_API = Options(frozenset({"-X", "--method", "-f", "-F", "--field", "--raw-field", "--input", "-H", "--header", "-q", "--jq", "-t",
+                            "--template", "--hostname", "--cache", "-p", "--preview"}))
+CURL = Options(frozenset({"-X", "--request", "-d", "--data", "--data-raw", "--data-binary", "--data-urlencode", "--data-ascii", "--json",
+                          "-F", "--form", "--form-string", "-T", "--upload-file", "-H", "--header", "-o", "--output", "-u", "--user",
+                          "-w", "--write-out", "-A", "--user-agent", "-e", "--referer", "-m", "--max-time", "--connect-timeout", "-b",
+                          "--cookie", "-c", "--cookie-jar", "-x", "--proxy", "-r", "--range", "-K", "--config", "--url", "-E", "--cert",
+                          "--cacert", "--retry", "--retry-delay", "-Y", "-y", "-z", "-C", "--resolve", "--connect-to", "-U", "--proxy-user"}))
+CURL_DATA = ("-d", "--data", "--data-raw", "--data-binary", "--data-urlencode", "--data-ascii", "--json", "-F", "--form", "--form-string")
+GH_REVIEW = Options(frozenset({"-b", "--body", "-F", "--body-file"}))
+GH_EDIT = Options(frozenset({"--add-label", "--remove-label", "-t", "--title", "-b", "--body", "-F", "--body-file", "-B", "--base",
+                             "--add-reviewer", "--remove-reviewer", "--add-assignee", "--remove-assignee", "--add-project",
+                             "--remove-project", "-m", "--milestone"}))
+GH_LABEL = Options(frozenset({"-c", "--color", "-d", "--description", "-n", "--name", "-R", "--repo"}))
+LAND_GLOBAL = Options(frozenset({"--session"}))
+LAND_NEXT_OPTIONS = Options(frozenset({"--title", "--body-file", "--reply", "--preview-path"}))
+
+
+def _labels(values: list[str]) -> set[str]:
+    return {label.strip().lower() for value in values for label in value.split(",")}
+
+
 def _unwrap(tokens: list[str]) -> list[list[str]]:
     """The commands an argv runs once the wrappers guard's parser leaves in place are taken off: `nice`, `ionice`,
     `stdbuf`, `env` by an absolute path, `xargs`, and each `find -exec` command."""
@@ -132,37 +211,12 @@ def _unwrap(tokens: list[str]) -> list[list[str]]:
     return [tokens] if tokens else []
 
 
-def _api_args(args: list[str], method_flags: tuple[str, ...], data_flags: tuple[str, ...], skip: tuple[str, ...]) -> tuple[Optional[str], list[str], Optional[str]]:
-    """(method, data values, path) of an API call's arguments."""
-    method, data, path, i = None, [], None, 0
-    while i < len(args):
-        arg = args[i]
-        value = args[i + 1] if i + 1 < len(args) else ""
-        if arg in method_flags:
-            method, i = value.upper(), i + 2
-            continue
-        flag = next((f for f in method_flags if arg.startswith(f) and len(arg) > len(f)), None)
-        if flag:
-            method = arg[len(flag):].lstrip("=").upper()
-        elif arg in data_flags:
-            data.append(value)
-            i += 2
-            continue
-        elif "=" in arg and arg.split("=", 1)[0] in data_flags:
-            data.append(arg.split("=", 1)[1])
-        elif arg in skip:
-            i += 2
-            continue
-        elif not arg.startswith("-") and path is None:
-            path = arg
-        i += 1
-    return method, data, path
-
-
 GRAPHQL = [
     (re.compile(r"\b(?:mergePullRequest|enablePullRequestAutoMerge|mergeBranch)\b"), WriteKind.PR_MERGE),
     (re.compile(r"\b(?:addPullRequestReview|submitPullRequestReview)\b[\s\S]*\bAPPROVE\b"), WriteKind.APPROVE),
     (re.compile(r"\b(?:create|update|delete)(?:Repository)?Ruleset\b|\b(?:create|update|delete)BranchProtectionRule\b"), WriteKind.GATE),
+    (re.compile(r"\b(?:addLabelsToLabelable|removeLabelsFromLabelable|clearLabelsFromLabelable|updateLabel|deleteLabel)\b"),
+     WriteKind.GATE_LABEL),
     (re.compile(r"\bcreatePullRequest\b"), WriteKind.PR_CREATE),
     (re.compile(r"\b(?:createCommitOnBranch|createRef|updateRefs?|deleteRef)\b"), WriteKind.PUSH),
 ]
@@ -176,55 +230,57 @@ REST = [  # (path, methods, kind), the first match wins; reviews are decided apa
     (re.compile(REPO + r"/(?:pulls/|issues/\d+/(?:labels|comments))"), WRITING_METHODS, WriteKind.PR_WRITE),
 ]
 REVIEWS = re.compile(REPO + r"/pulls/\d+/reviews(?:/\d+/events)?(?:[/?]|$)")
-LABELS = re.compile(REPO + r"/issues/\d+/labels(?:[/?]|$)")
+LABELS = re.compile(REPO + r"/issues/\d+/labels(?:/(?P<name>[^?]+))?/?(?:\?|$)")
+REPO_LABEL = re.compile(REPO + r"/labels/(?P<name>[^?]+?)/?(?:\?|$)")
+GATE_LABELS = LABELS_ADDED_BY_LAND_ONLY | LABELS_REMOVED_BY_THE_USER_ONLY
 
 
-def _removes_a_gate_label(path: str) -> bool:
+def _label_name(text: Optional[str]) -> str:
     from urllib.parse import unquote
 
-    name = unquote(path.rstrip("/").rsplit("/", 1)[-1]).lower()
-    return name in LABELS_REMOVED_BY_THE_USER_ONLY
+    return unquote(text or "").strip().lower()
 
 
-def _flag_values(args: list[str], name: str) -> list[str]:
-    """The values of a repeatable `--name value` or `--name=value` flag, split at commas as gh splits labels."""
-    found = []
-    for i, arg in enumerate(args):
-        if arg == name and i + 1 < len(args):
-            found += args[i + 1].split(",")
-        elif arg.startswith(name + "="):
-            found += arg[len(name) + 1:].split(",")
-    return [value.strip().lower() for value in found]
-
-
-def _flags(args: list[str]) -> set[str]:
-    """Each option's name, with an `=value` dropped: gh accepts `--approve=true` for `--approve`."""
-    return {arg.split("=", 1)[0] for arg in args if arg.startswith("-")}
+def _label_write(method: str, path: str, text: str) -> Optional[WriteKind]:
+    """GATE_LABEL for a label write that can add the waiver or drop a gate label, PR_WRITE for another one on a pull
+    request, None when the path is no label route. The hook cannot see a pull request's labels, so a write that replaces
+    or clears the whole list fails safe as a gate write."""
+    on_issue, on_repo = LABELS.search(path), REPO_LABEL.search(path)
+    if on_repo and method in ("PATCH", "DELETE"):
+        return WriteKind.GATE_LABEL if _label_name(on_repo.group("name")) in GATE_LABELS else None
+    if not on_issue:
+        return None
+    named = _label_name(on_issue.group("name"))
+    if method == "POST" and not named:
+        return WriteKind.GATE_LABEL if any(label in text.lower() for label in LABELS_ADDED_BY_LAND_ONLY) else WriteKind.PR_WRITE
+    if method == "DELETE" and named:
+        return WriteKind.GATE_LABEL if named in LABELS_REMOVED_BY_THE_USER_ONLY else WriteKind.PR_WRITE
+    return WriteKind.GATE_LABEL
 
 
 def api_write(tokens: list[str]) -> Optional[WriteKind]:
-    """The kind of write a `gh api` or `curl` argv makes on GitHub, else None.
+    """The kind of write a `gh api` or `curl` argv makes on GitHub, else None, read with each tool's option model.
 
-    gh api: method from -X/--method, else POST when a field flag (-f, -F, --field, --raw-field, --input) is present,
-    else GET. curl: method from -X/--request, else POST when a data flag is present. A GraphQL query is read from its
-    field text; one in a file (`-F query=@file`) cannot be read and passes."""
+    gh api: the method from -X/--method, else POST when a field (-f, -F, --field, --raw-field, --input) is given, else GET.
+    curl: from -X/--request, else GET for -G/--get, PUT for an upload, POST for data, else GET. A GraphQL query is read
+    from its field text; one in a file (`-F query=@file`) cannot be read and passes."""
     name = os.path.basename(tokens[0])
     if name == "gh":
         sub, args, _, _ = subcommand(tokens, GH_VALUED)
         if sub != "api":
             return None
-        method, data, path = _api_args(args, ("-X", "--method"), ("-f", "-F", "--field", "--raw-field", "--input"),
-                                       ("-H", "--header", "-q", "--jq", "-t", "--template", "--hostname", "--cache", "-p", "--preview"))
+        found = GH_API.parse(args)
+        data = found.get("-f", "-F", "--field", "--raw-field", "--input")
+        method = (found.get("-X", "--method") or [""])[-1].upper() or ("POST" if data else "GET")
+        path = found.operands[0] if found.operands else None
     else:
-        method, data, path = _api_args(tokens[1:], ("-X", "--request"),
-                                       ("-d", "--data", "--data-raw", "--data-binary", "--data-urlencode", "--json", "-F", "--form"),
-                                       ("-H", "--header", "-o", "--output", "-u", "--user", "-w", "--write-out", "-A", "--user-agent",
-                                        "-e", "--referer", "-m", "--max-time", "--connect-timeout", "-b", "--cookie"))
+        found = CURL.parse(tokens[1:])
+        data = found.get(*CURL_DATA)
+        method = ((found.get("-X", "--request") or [""])[-1].upper()
+                  or ("GET" if found.on("-G", "--get") else "PUT" if found.get("-T", "--upload-file") else "POST" if data else "GET"))
+        path = next(iter(found.get("--url") + found.operands), None)
     if not path:
         return None
-    if name != "gh" and ({"-G", "--get"} & set(tokens[1:])):
-        method = method or "GET"
-    method = method or ("POST" if data else "GET")
     text = " ".join(data)
     if re.search(r"(?:^|/)graphql/?$", path):
         return next((kind for pattern, kind in GRAPHQL if pattern.search(text)), None)
@@ -232,9 +288,9 @@ def api_write(tokens: list[str]) -> Optional[WriteKind]:
         return None
     if REVIEWS.search(path):
         return WriteKind.APPROVE if re.search(r"\bAPPROVE\b", text) else WriteKind.PR_WRITE
-    if LABELS.search(path) and (method in ("POST", "PUT") and any(label in text for label in LABELS_ADDED_BY_LAND_ONLY)
-                                or method == "DELETE" and (path.rstrip("/").endswith("/labels") or _removes_a_gate_label(path))):
-        return WriteKind.GATE_LABEL
+    label = _label_write(method, path, text)
+    if label or REPO_LABEL.search(path):
+        return label
     return next((kind for pattern, methods, kind in REST if pattern.search(path) and method in methods), None)
 
 
@@ -267,19 +323,24 @@ def _gh(tokens: list[str], shown: str, workdir: Optional[str]) -> Optional[Write
     if sub == "api":
         kind = api_write(tokens)
         return Write(kind, shown, workdir) if kind else None
+    if sub == "label" and args[:1] in (["delete"], ["edit"]):
+        named = GH_LABEL.parse(args[1:]).operands
+        return Write(WriteKind.GATE_LABEL, shown, workdir) if named and named[0].strip().lower() in GATE_LABELS else None
     if sub not in ("pr", "issue") or not args:
         return None
-    verb, rest = args[0], _flags(args[1:])
-    if verb == "edit" and (set(_flag_values(args, "--add-label")) & LABELS_ADDED_BY_LAND_ONLY
-                           or set(_flag_values(args, "--remove-label")) & LABELS_REMOVED_BY_THE_USER_ONLY):
-        return Write(WriteKind.GATE_LABEL, shown, workdir)
+    verb = args[0]
+    if verb == "edit":
+        edit = GH_EDIT.parse(args[1:])
+        if (_labels(edit.get("--add-label")) & LABELS_ADDED_BY_LAND_ONLY
+                or _labels(edit.get("--remove-label")) & LABELS_REMOVED_BY_THE_USER_ONLY):
+            return Write(WriteKind.GATE_LABEL, shown, workdir)
     if sub == "issue":
         return None
     if verb == "create":
         return Write(WriteKind.PR_CREATE, shown, workdir)
     if verb == "merge":
         return Write(WriteKind.PR_MERGE, shown, workdir)
-    if verb == "review" and {"--approve", "-a"} & rest:
+    if verb == "review" and GH_REVIEW.parse(args[1:]).on("-a", "--approve"):
         return Write(WriteKind.APPROVE, shown, workdir)
     if verb in GH_PR_WRITES:
         return Write(WriteKind.PR_WRITE, shown, workdir)
@@ -287,14 +348,13 @@ def _gh(tokens: list[str], shown: str, workdir: Optional[str]) -> Optional[Write
 
 
 def land_verb(rest: list[str]) -> tuple[Optional[str], list[str], Optional[str]]:
-    """(verb, its arguments, the `--session` value) of land.py's arguments, past its global options. land.py takes no
-    abbreviated option, so the literal names here are the whole set."""
-    session, i = None, 0
-    while i < len(rest) and rest[i].startswith("-"):
-        name, _, value = rest[i].partition("=")
-        if name in LAND_GLOBAL_VALUED:
-            session = value or (rest[i + 1] if i + 1 < len(rest) else None)
-            i += 1 if value else 2
+    """(verb, its arguments, the `--session` value, "" for an empty one) of land.py's arguments, past its global options.
+    land.py takes no abbreviated option, so the names its parser knows are the whole set."""
+    i, session = 0, None
+    while i < len(rest) and rest[i].startswith("-") and rest[i] != "--":
+        name, eq, value = rest[i].partition("=")
+        if name == "--session":
+            session, i = (value, i + 1) if eq else ((rest[i + 1] if i + 1 < len(rest) else ""), i + 2)
         else:
             i += 1
     return (rest[i], rest[i + 1:], session) if i < len(rest) else (None, [], session)
@@ -338,7 +398,7 @@ def writes(command: Optional[str], cwd: Optional[str]) -> list[Write]:
             elif name == LAND_CLI and not HELP & set(rest):
                 verb, args, session = land_verb(rest)
                 if verb == "next":
-                    write = Write(WriteKind.LAND_NEXT, shown, base, push="--push" in args, session=session)
+                    write = Write(WriteKind.LAND_NEXT, shown, base, push=LAND_NEXT_OPTIONS.parse(args).on("--push"), session=session)
                 elif verb == "setup" and "--apply" in args:
                     write = Write(WriteKind.LAND_SETUP, shown, base)
             if write:
@@ -402,43 +462,63 @@ def writes_state(tool: Optional[str], tool_input: dict, command: Optional[str], 
         return None
     shell = siblings.shell()
     where = workdir(command, cwd) or cwd
+    if any(_under(_expand(t), home, where) for t in redirect_targets(command)):
+        return Write(WriteKind.STATE, command.strip())
     for tokens in shell.commands(command):
         if shell.script(tokens)[0] == LAND_CLI:
             continue
         name = os.path.basename(tokens[0])
         code = " ".join(tokens[1:]) if name in INTERPRETERS and {"-c", "-e"} & set(tokens[1:]) else ""
-        if any(_under(t, home, where) for t in write_targets(tokens)) or any(s in code for s in spellings):
+        if any(_under(_expand(t), home, where) for t in write_targets(tokens)) or any(s in _expand(code) for s in spellings):
             return Write(WriteKind.STATE, shlex.join(tokens))
     return None
 
 
-def write_targets(tokens: list[str]) -> list[str]:
-    """The paths a simple command writes, as typed: its redirect targets, and the files of a command that writes them."""
-    found, args = [], []
-    i = 1
-    while i < len(tokens):
-        token = tokens[i]
-        if token in (">", ">>", ">|", "&>", "&>>", "1>", "2>", "1>>", "2>>") and i + 1 < len(tokens):
-            found.append(tokens[i + 1])
-            i += 2
+def _expand(text: str) -> str:
+    """A word as the shell would expand it before a command sees it: `~` and the environment's variables."""
+    return os.path.expandvars(os.path.expanduser(text))
+
+
+def _lex(segment: str) -> list[str]:
+    lexer = shlex.shlex(segment, posix=True, punctuation_chars="<>|&;()")
+    lexer.wordchars += "$:{}@%+,^!#[]=~*?"
+    lexer.commenters = ""
+    return list(lexer)
+
+
+def redirect_targets(line: str, depth: int = 0) -> list[str]:
+    """The files a line's output redirects write, read from the unquoted text, so `echo ">x"` writes nothing and
+    `echo x>f` writes f; nested shell programs included. A descriptor copy (`>&2`) writes no file."""
+    shell = siblings.shell()
+    found = []
+    for segment in shell.segments(line):
+        try:
+            tokens = _lex(segment)
+        except ValueError:
             continue
-        target = REDIRECT_TARGET.match(token)
-        if target:
-            found.append(target.group(1))
-        else:
-            args.append(token)
-        i += 1
+        for i, token in enumerate(tokens[:-1]):
+            if ">" in token and set(token) <= set("<>|&") and not token.endswith("&"):
+                found.append(tokens[i + 1])
+        nested = shell.program(shell.argv(segment))
+        if nested and depth < 4:
+            found += redirect_targets(nested, depth + 1)
+    return found
+
+
+def write_targets(tokens: list[str]) -> list[str]:
+    """The files a simple command writes by its own arguments, as typed."""
     name = os.path.basename(tokens[0])
+    args = tokens[1:]
     operands = [a for a in args if not a.startswith("-")]
     if name in WRITES_EVERY_ARGUMENT:
-        found += operands
-    elif name in WRITES_LAST_ARGUMENT and operands:
-        found.append(operands[-1])
-    elif name in EDITS_IN_PLACE and any(a.startswith("-i") or a == "--in-place" for a in args):
-        found += operands
-    elif name == "dd":
-        found += [a[3:] for a in args if a.startswith("of=")]
-    return found
+        return operands
+    if name in WRITES_LAST_ARGUMENT:
+        return operands[-1:]
+    if name in EDITS_IN_PLACE and any(a.startswith("-i") or a == "--in-place" for a in args):
+        return operands
+    if name == "dd":
+        return [a[3:] for a in args if a.startswith("of=")]
+    return []
 
 
 def lone_land_cli(command: Optional[str]) -> Optional[str]:

@@ -2622,7 +2622,8 @@ class Cheap(unittest.TestCase):
     def test_a_tool_call_with_no_git_or_gh_costs_no_parse_and_no_subprocess(self):
         """`ls`, a Read, an Edit of a project file, a prompt with no landing word, and a stop of a session with no marker
         pass in the shim: hooks.py, the model, and guard's parser are never imported, and no process starts. A prompt
-        reads only the trigger words, with autorun's filter that its own rule set already loaded."""
+        reads only the trigger words, with autorun's filter that its own rule set already loaded; a file tool's path is
+        resolved by the command reader, which loads nothing heavier."""
         script = textwrap.dedent(f"""\
             import importlib.util, json, subprocess, sys
             sys.path.insert(0, {str(RUNTIME.parent)!r})
@@ -2645,7 +2646,7 @@ class Cheap(unittest.TestCase):
             done = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True, env={**os.environ, "LAND_HOME": tmp}, check=True)
         seen = json.loads(done.stdout)
         self.assertEqual((seen["decisions"], seen["started"]), ([["pass", None]] * 6, 0))
-        heavy = {"land_lib.hooks", "land_lib.model", "land_lib.mode", "land_lib.commands", "guard_lib.shell"}
+        heavy = {"land_lib.hooks", "land_lib.model", "land_lib.mode", "guard_lib.shell"}
         self.assertEqual(heavy & set(seen["loaded"]), set())
 
     def test_no_rule_reaches_the_network(self):

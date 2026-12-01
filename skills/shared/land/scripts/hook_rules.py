@@ -3,12 +3,13 @@
 Every hook call of every agent loads this file, so it decides with a few string tests and one stat whether land has
 anything to say, and imports the rest only then:
 - a prompt matters when it names a landing word or `/land`, or starts an autonomous run;
-- a tool call matters when the session has a marker (a landing counts its tool calls), or when its command writes to
-  git or GitHub or a file tool or command writes land's state folder, read with the import-light command reader; a
-  call that names neither and runs away from that folder (so no relative path can reach it) is not read at all;
+- a tool call matters when the session has a marker (a landing counts its tool calls), or when, read with the
+  import-light command reader, it writes to git or GitHub or into land's state folder; every file tool's path is
+  resolved, and so is every shell line that could write a file;
 - a stop or a post-tool call matters only when the session has a marker.
 """
 import os
+import re
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -18,6 +19,10 @@ from land_lib import paths  # noqa: E402
 PASS = ("pass", None)
 MENTIONS = ("git", "gh ", "gh\t", "curl", "land.py")
 PROMPT_WORDS = ("commit", "push", "推", "merge", "ship", "pr", "pull request", "/land", "review")
+FILE_TOOLS = frozenset({"write", "edit", "multiedit", "notebookedit", "write_file", "replace", "create_file", "str_replace_editor",
+                        "edit_file", "apply_patch"})
+WRITERS = re.compile(r"\b(?:mv|rm|rmdir|unlink|touch|truncate|mkdir|chmod|chown|tee|cp|ln|install|rsync|sed|perl|dd|python3?|ruby|node|"
+                     r"bash|sh|zsh)\b")
 
 
 def _text(event):
@@ -27,17 +32,9 @@ def _text(event):
     return "\n".join(parts)
 
 
-def _cwd(event):
-    given = event.tool_input.get("workdir") if isinstance(event.tool_input, dict) else None
-    return os.path.join(event.cwd or "/", given) if isinstance(given, str) and given else event.cwd
-
-
-def _near(cwd, home) -> bool:
-    """Whether a relative path from `cwd` can name land's folder: `cwd` is that folder, inside it, or above it."""
-    if not cwd:
-        return False
-    here, there = os.path.realpath(cwd).rstrip(os.sep), os.path.realpath(home)
-    return there == here or there.startswith(here + os.sep) or here.startswith(there + os.sep)
+def _may_write_files(text) -> bool:
+    """Whether a shell line could write a file: a redirect, or a command that writes or edits files or runs code."""
+    return ">" in text or bool(WRITERS.search(text))
 
 
 def relevant(event) -> bool:
@@ -55,8 +52,8 @@ def relevant(event) -> bool:
     if event.kind == "pre_tool":
         if has_marker:
             return True
-        text, home = _text(event), paths.home()
-        if not (any(m in text for m in MENTIONS) or any(s in text for s in paths.spellings(home)) or _near(_cwd(event), home)):
+        text = _text(event)
+        if (event.tool or "").lower() not in FILE_TOOLS and not (any(m in text for m in MENTIONS) or _may_write_files(text)):
             return False
         from land_lib import commands
 
