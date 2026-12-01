@@ -1858,6 +1858,8 @@ ENTERS = [
     # added after the A2 drive missed it (runs/a2-claude/transcript-resumed.jsonl)
     "Now add a line `.a10b { color: tomato; }` at the end of design/theme.css, starting from the latest main, and ship it.",
     "fix the test, and then commit", "update the copy, and also open a PR",
+    # added from the phase 3 fix review: a colon opens a list of instructions
+    "Two things: fix the typo and commit", "做兩件事：修好測試，然後 commit",
 ]
 DOES_NOT_ENTER = [
     "這個 commit 在做什麼", "what does this commit do", "explain the merge conflict", "should we ship this?", "要 merge 嗎", "commit?",
@@ -1873,14 +1875,20 @@ DOES_NOT_ENTER = [
     "Do not merge into main, push main, or open PRs",
     # added from the phase 3 review
     "Do not use /land yet.", "先不要 /land",
+    # added from the phase 3 fix review
+    "Do not do either of these things: use /land or skip my review this time.", "Do not use /land off while it is landing.",
+    "別做這兩件事：開 PR、merge",
 ]
+LEAVES = ["/land off", "ok, /land off", "先 /land off"]
+DOES_NOT_LEAVE = ["Do not use /land off while it is landing.", "don't /land off yet", "什麼時候該用 /land off？"]
 LANDS_WITH_A_PUSH = ["commit and push", "push it", "推上去", "ship it", "merge it", "/land", "/land 12"]
 LANDS_WITHOUT_A_PUSH = ["commit", "commit this", "開 PR", "open a PR"]
 WAIVES_REVIEW = ["這次不用給我 review", "ship it, 這次不用給我 review", "no review needed this time, merge it", "merge this without my review",
                  "这次不用给我 review", "不用等我 review 了", "skip my review this time"]
 DOES_NOT_WAIVE = ["不用 review 的 PR 有哪些", 'he said "no review needed this time"', "do I need a review this time?",
                   "這次不用給我 review 嗎？", "this one needs my review",
-                  "Do not skip my review this time.", "不要說這次不用給我 review"]
+                  "Do not skip my review this time.", "不要說這次不用給我 review",
+                  "Do not do either of these things: use /land or skip my review this time."]
 
 # A18 and A1: (expected decision outside land mode, command), sent through the real hook runtime from a clone of a
 # repository with an `origin` whose checkout is on main, the default branch.
@@ -1934,6 +1942,16 @@ EVERYDAY = [
     ("deny", "gh pr edit 12 --remove-label land:parked"), ("deny", "gh api -X POST repos/o/r/issues/12/labels -f 'labels[]=land:no-review'"),
     ("deny", "gh api -X DELETE 'repos/o/r/issues/12/labels/land:parked'"), ("pass", "gh pr edit 12 --add-label bug"),
     ("pass", "curl -G https://api.github.com/repos/o/r/pulls -d state=closed"), ("pass", "curl --get https://api.github.com/repos/o/r/pulls --data-urlencode q=x"),
+    # added from the phase 3 fix review
+    ("deny", "gh api -X PUT repos/o/r/issues/12/labels -f 'labels[]=bug'"), ("deny", "gh api --method=PUT repos/o/r/issues/12/labels --input l.json"),
+    ("deny", "gh api -X DELETE repos/o/r/issues/12/labels"), ("pass", "gh api -X DELETE repos/o/r/issues/12/labels/bug"),
+    ("pass", "gh api repos/o/r/issues/12/labels -f 'labels[]=bug'"), ("deny", "gh label delete land:parked --yes"),
+    ("deny", "gh label edit 'do not merge' --name ok"), ("pass", "gh label create triage --color 00ff00"),
+    ("deny", "gh api graphql -f query='mutation { clearLabelsFromLabelable(input: {labelableId: \"x\"}) { clientMutationId } }'"),
+    ("deny", "gh pr review 12 -ab lgtm"), ("deny", "gh pr review 12 -a=true"), ("pass", "gh pr review 12 --approve=false --comment -b ok"),
+    ("pass", "gh pr review 12 -c -b 'approve once CI is green'"), ("pass", "curl -sG https://api.github.com/repos/o/r/pulls -d state=closed"),
+    ("deny", "curl -o -G -d '{}' https://api.github.com/repos/o/r/pulls"), ("deny", "curl -sXPOST https://api.github.com/repos/o/r/pulls -d '{}'"),
+    ("pass", "curl -s --url https://api.github.com/repos/o/r/pulls"),
 ]
 REPO_COMMANDS = [  # real commands from the repository's tests and skill docs
     ("pass", "git rev-parse --show-toplevel"), ("deny", "gh pr merge 12 --squash"), ("deny", "git push -f origin main"),
