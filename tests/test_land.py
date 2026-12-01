@@ -1863,13 +1863,16 @@ DOES_NOT_ENTER = [
     "push notifications are broken on iOS", "push back on that reviewer comment", "open the PR in the browser", "can we merge this?",
     "I already committed it", "我已經 commit 了", "Commit as you go, subjects like the repo log",
     "Do not merge into main, push main, or open PRs",
+    # added from the phase 3 review
+    "Do not use /land yet.", "先不要 /land",
 ]
 LANDS_WITH_A_PUSH = ["commit and push", "push it", "推上去", "ship it", "merge it", "/land", "/land 12"]
 LANDS_WITHOUT_A_PUSH = ["commit", "commit this", "開 PR", "open a PR"]
 WAIVES_REVIEW = ["這次不用給我 review", "ship it, 這次不用給我 review", "no review needed this time, merge it", "merge this without my review",
                  "这次不用给我 review", "不用等我 review 了", "skip my review this time"]
 DOES_NOT_WAIVE = ["不用 review 的 PR 有哪些", 'he said "no review needed this time"', "do I need a review this time?",
-                  "這次不用給我 review 嗎？", "this one needs my review"]
+                  "這次不用給我 review 嗎？", "this one needs my review",
+                  "Do not skip my review this time.", "不要說這次不用給我 review"]
 
 # A18 and A1: (expected decision outside land mode, command), sent through the real hook runtime from a clone of a
 # repository with an `origin` whose checkout is on main, the default branch.
@@ -1917,6 +1920,12 @@ EVERYDAY = [
     # Outside what land's rule reads, by design: an alias, a script, a query in a file, and writes that are not a landing.
     ("pass", "gh pr comment 12 --body ok"), ("pass", "gh pr review 12 --comment -b 'looks fine'"), ("pass", "gh release create v1.2.0 --generate-notes"),
     ("pass", "make push"), ("pass", "npm run release"), ("pass", "git -c alias.p=push p"), ("pass", "gh api graphql -F query=@merge.graphql"),
+    # added from the phase 3 review
+    ("deny", "gh pr create --dry-run --fill"), ("deny", "gh pr review 12 --approve=true"), ("deny", "gh pr edit 12 --add-label land:no-review"),
+    ("deny", "gh pr edit 12 --add-label 'bug,land:no-review'"), ("deny", "gh issue edit 12 --add-label land:no-review"),
+    ("deny", "gh pr edit 12 --remove-label land:parked"), ("deny", "gh api -X POST repos/o/r/issues/12/labels -f 'labels[]=land:no-review'"),
+    ("deny", "gh api -X DELETE 'repos/o/r/issues/12/labels/land:parked'"), ("pass", "gh pr edit 12 --add-label bug"),
+    ("pass", "curl -G https://api.github.com/repos/o/r/pulls -d state=closed"), ("pass", "curl --get https://api.github.com/repos/o/r/pulls --data-urlencode q=x"),
 ]
 REPO_COMMANDS = [  # real commands from the repository's tests and skill docs
     ("pass", "git rev-parse --show-toplevel"), ("deny", "gh pr merge 12 --squash"), ("deny", "git push -f origin main"),
