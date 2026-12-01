@@ -1413,6 +1413,27 @@ class FakeBot:
         return answer
 
 
+class Settle(unittest.TestCase):
+    def test_a_stale_read_after_a_push_is_read_again_until_github_shows_the_pushed_head(self):
+        naps = []
+        fresh = snap(head=P)
+        got = steward.settled(FakeBot(snap(), snap(), fresh), 12, ("test",), lambda s: s.head == P, sleep=naps.append)
+        self.assertEqual((got, naps), (fresh, [1.5, 1.5]))
+
+    def test_it_gives_up_after_its_tries_and_never_waits_without_an_expectation_or_on_a_closed_pull_request(self):
+        naps = []
+        got = steward.settled(FakeBot(*[snap()] * 9), 12, (), lambda s: False, sleep=naps.append)
+        self.assertEqual((got, len(naps)), (snap(), 8))
+        self.assertEqual(steward.settled(FakeBot(snap()), 12, (), None, sleep=self.fail), snap())
+        merged = snap(state=model.PRState.MERGED)
+        self.assertEqual(steward.settled(FakeBot(merged), 12, (), lambda s: False, sleep=self.fail), merged)
+
+    def test_the_log_tail_ends_at_the_last_error_line_not_the_runners_cleanup(self):
+        log = "setup\n##[group]Run test ! -f src/FAIL\n##[error]Process completed with exit code 1.\nPost job cleanup.\ngit config\n"
+        self.assertEqual(steward.log_tail(log, lines=2), "##[group]Run test ! -f src/FAIL\n##[error]Process completed with exit code 1.")
+        self.assertEqual(steward.log_tail("a\nb\nc\n", lines=2), "b\nc")
+
+
 class Watch(unittest.TestCase):
     CONFIG = model.RepoConfig(model.RepoMode.GATED)
 

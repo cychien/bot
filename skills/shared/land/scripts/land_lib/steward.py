@@ -24,6 +24,7 @@ import hashlib
 import json
 import os
 import shlex
+import time
 from typing import Optional
 
 from . import github, mode, model, policy, receipts, siblings, workspace
@@ -34,6 +35,7 @@ PROBE_DEADLINE_S = 15  # one probe, gateway and GitHub together; under WATCH_EVE
 WATCH_ACT, WATCH_WAIT = 0, 8
 LAND_SCRIPT = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "land.py")
 LOG_LINES = 40
+SETTLE_TRIES, SETTLE_S = 8, 1.5  # a stale read after a push: about 12 s at most, then plan on what GitHub says
 
 
 class StewardError(Exception):
@@ -446,11 +448,32 @@ def apply(action: model.Action, bot: Optional[github.Bot], local: workspace.Loca
     raise TypeError(f"no apply for {action!r}")
 
 
+def log_tail(log: str, lines: int = LOG_LINES) -> str:
+    """The last lines of a job log up to its last `##[error]` line: what failed, not the runner's cleanup after it."""
+    rows = log.rstrip().split("\n")
+    errors = [i for i, row in enumerate(rows) if row.startswith("##[error]")]
+    if errors:
+        rows = rows[:errors[-1] + 1]
+    return "\n".join(rows[-lines:])
+
+
+def settled(bot: github.Bot, number: int, required: tuple[str, ...], expect, sleep=time.sleep) -> model.Snapshot:
+    """The PR once GitHub shows what the last pass did to its head (`expect`), read again up to SETTLE_TRIES times:
+    right after a push or a branch update GitHub can still report the old head, and planning on that would act twice."""
+    snap = bot.snapshot(number, required)
+    for _ in range(SETTLE_TRIES):
+        if expect is None or snap.state is not model.PRState.OPEN or expect(snap):
+            break
+        sleep(SETTLE_S)
+        snap = bot.snapshot(number, required)
+    return snap
+
+
 def _with_logs(bot: github.Bot, snap: model.Snapshot, fix: model.Fix) -> model.Fix:
     tails = []
     for check in snap.checks:
         if check.name != model.CHECK_NAME and check.state is model.CheckState.FAILED and not check.missing:
-            log = "\n".join(bot.failed_log(check).rstrip().split("\n")[-LOG_LINES:])
+            log = log_tail(bot.failed_log(check))
             if log.strip():
                 tails.append(f"Last lines of {check.name}'s log:\n```\n{log}\n```")
     return dataclasses.replace(fix, how="\n\n".join([fix.how, *tails])) if tails else fix
@@ -476,7 +499,7 @@ def advance(cwd: str, request: Request, caller: Optional[tuple[str, str]], make_
     if number and local.repo and number.repo != local.repo:
         raise StewardError(f"{number.text} is not in {local.repo.slug}, this checkout's repository")
     did: list[str] = []
-    snap = seen = None
+    snap = seen = expect = None
     p = model.Plan(())
     try:
         for _ in range(MAX_PASSES):
@@ -488,7 +511,7 @@ def advance(cwd: str, request: Request, caller: Optional[tuple[str, str]], make_
                                   (local.head and workspace.is_ancestor(local.root, local.head, found.head))):
                         number = found.ref
                 if number is not None:
-                    snap = bot.snapshot(number.number, config.checks)
+                    snap = settled(bot, number.number, config.checks, expect)
                     if snap.author != github.plain(bot.login):
                         raise StewardError(f"{snap.ref.url} was opened by {snap.author}, not by {bot.login}; land steers only its own")
                     seen = classify(snap, config)
@@ -501,15 +524,20 @@ def advance(cwd: str, request: Request, caller: Optional[tuple[str, str]], make_
                         before = bot.snapshot(under.number, config.checks)
                         earlier = (before, classify(before, config))
             p = plan(local, snap, seen, request, m, t, earlier)
+            expect = None
             for action in p.actions:
                 line, opened = apply(action, bot, local, snap)
                 did.append(line)
                 number = opened or number
                 if isinstance(action, model.Reply):
                     request = dataclasses.replace(request, replies=())
+                if isinstance(action, model.UpdateBranch):
+                    expect = (lambda old: lambda s: s.head != old)(action.expected_head)
             if p.instruction is not None:
                 break
             local = workspace.read_local(cwd, fetch_default=False)
+            if any(isinstance(a, (model.Push, model.PushFix)) for a in p.actions):
+                expect = (lambda pushed: lambda s: s.head == pushed)(local.head)
         else:
             state = f"{snap.ref.url} is {seen.cls.value} at {snap.head[:12]}" if snap and seen else "no pull request"
             raise StewardError(f"next did not settle after {MAX_PASSES} passes ({state}); this is a bug in land, not a wait")
