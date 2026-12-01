@@ -19,7 +19,9 @@ from .policy import (  # noqa: F401  the policy file owns these names: it is pas
     LABEL_DO_NOT_MERGE,
     LABEL_NO_REVIEW,
     LABEL_PARKED,
+    REFRESH_PATH,
     WORKFLOW_PATH,
+    WORKFLOW_PATHS,
     config_problems,
 )
 

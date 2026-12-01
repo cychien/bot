@@ -1,9 +1,10 @@
 """The `land/policy` verdict: may this pull request merge without the owner looking at it?
 
 This one file runs in two places and must stay importable alone (stdlib only, no relative imports):
-- on GitHub, pasted whole into `.github/workflows/land-policy.yml` by `land.py setup`, where it is the required check.
-  It lives inside the workflow file because that is the one path the bot cannot push (the App has no workflows
-  permission), so no agent can change the rule it is judged by;
+- on GitHub, pasted whole by `land.py setup` into `.github/workflows/land-policy.yml`, where it is the required check,
+  and into `.github/workflows/land-refresh.yml`, which reruns that check. It lives inside workflow files because those
+  are the paths the bot cannot push (the App has no workflows permission), so no agent can change the rule it is
+  judged by;
 - in the CLI, imported by land, so "is this PR held, and does it need a preview" is answered by the same function the
   server uses.
 
@@ -35,6 +36,8 @@ NOT_READY_HEADING = "Not ready to merge"
 PREVIEW_HEADING = "Preview"
 CONFIG_PATH = ".github/land.json"
 WORKFLOW_PATH = ".github/workflows/land-policy.yml"
+REFRESH_PATH = ".github/workflows/land-refresh.yml"
+WORKFLOW_PATHS = (WORKFLOW_PATH, REFRESH_PATH)
 GATE_PATHS = (CONFIG_PATH, ".github/workflows/**")
 PREVIEW_MARK = "<!-- land:preview v1 "
 MARK_END = " -->"

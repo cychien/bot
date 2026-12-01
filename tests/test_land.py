@@ -432,7 +432,7 @@ def found(**changes):
     """The sandbox before setup: no config, no ruleset, settings done, ci.yml's `test` on every PR, the App installed."""
     base = setup.Found(
         repo=model.Repo("cychien", "land-sandbox"), default_branch="main", head="c" * 40, private=False, owner="cychien",
-        paths=("README.md", "design/theme.css", "src/app.txt", ".github/workflows/ci.yml"), config_text=None, workflow=None,
+        paths=("README.md", "design/theme.css", "src/app.txt", ".github/workflows/ci.yml"), config_text=None,
         workflows=((".github/workflows/ci.yml", "name: ci\non:\n  pull_request:\n  push:\n    branches: [main]\njobs:\n  test:\n    runs-on: x\n"),),
         settings=setup.SETTINGS, actions=(("default_workflow_permissions", "write"), ("can_approve_pull_request_reviews", False)),
         ruleset=None, direct_push=True, setup_pr=None, labels=(), app=setup.AppStatus(True, "cychien-land[bot]"))
@@ -453,8 +453,8 @@ def as_github_returns(ruleset):
 
 
 def set_up(want):
-    return found(config_text=want.config.to_text(), workflow=want.workflow, actions=want.actions, ruleset=as_github_returns(want.ruleset),
-                 direct_push=False, labels=want.labels)
+    return found(config_text=want.config.to_text(), workflows=found().workflows + want.files[:2], actions=want.actions,
+                 ruleset=as_github_returns(want.ruleset), direct_push=False, labels=want.labels)
 
 
 class Setup(unittest.TestCase):
@@ -467,7 +467,7 @@ class Setup(unittest.TestCase):
             setup.Change("actions", 'default_workflow_permissions: "write" -> "read"'),
             setup.Change("label", "create label land:parked"),
             setup.Change("label", "create label land:no-review"),
-            setup.Change("files", "commit .github/workflows/land-policy.yml and .github/land.json to main"),
+            setup.Change("files", "commit .github/workflows/land-policy.yml, .github/workflows/land-refresh.yml and .github/land.json to main"),
             setup.Change("ruleset", "create ruleset land on main: required checks land/policy (GitHub Actions), test, up to date, "
                                     "squash only, resolved conversations, no deletion or force push, no bypass"),
         ))
@@ -524,11 +524,12 @@ class Setup(unittest.TestCase):
         want = setup.desired(CONFIGURED)
         f = found(direct_push=False)
         self.assertEqual(setup.diff(f, want)[-1], setup.Change(
-            "setup-pr", "open a pull request from land/setup with .github/workflows/land-policy.yml and .github/land.json, auto-merge armed"))
+            "setup-pr", "open a pull request from land/setup with .github/workflows/land-policy.yml, .github/workflows/land-refresh.yml and .github/land.json, auto-merge armed"))
         self.assertEqual([c.what for c in setup.diff(f, want)], ["actions", "label", "label", "setup-pr"])
         self.assertIn("the land ruleset waits for the setup pull request: it requires land/policy, which nothing reports until the "
                       "workflow is on main; run setup again once that pull request merges", setup.audit(f, want).notes)
-        merged = found(direct_push=False, workflow=want.workflow, config_text=want.config.to_text(), actions=want.actions, labels=want.labels)
+        merged = found(direct_push=False, workflows=found().workflows + want.files[:2], config_text=want.config.to_text(), actions=want.actions,
+                       labels=want.labels)
         self.assertEqual([c.what for c in setup.diff(merged, want)], ["ruleset"])
         disabled = {**as_github_returns(want.ruleset), "enforcement": "disabled"}
         self.assertEqual([c.what for c in setup.diff(dataclasses.replace(f, ruleset=disabled), want)], ["actions", "label", "label", "setup-pr"])
@@ -542,7 +543,7 @@ class Setup(unittest.TestCase):
         f = dataclasses.replace(set_up(want), ruleset=pinned_rs)
         self.assertEqual(setup.diff(f, want), ())
         loosened = dataclasses.replace(want, config=dataclasses.replace(CONFIGURED, checks=("test", "lint")))
-        loosened = dataclasses.replace(loosened, ruleset=setup.ruleset(loosened.config), workflow=want.workflow)
+        loosened = dataclasses.replace(loosened, ruleset=setup.ruleset(loosened.config), files=want.files[:2] + loosened.files[2:])
         gh = FakeGh(f)
         setup.apply(gh, f, loosened, setup.diff(f, loosened), say=lambda _: None)
         body = next(b for m, p, b in gh.calls if m == "PUT" and "rulesets" in p)
@@ -574,7 +575,7 @@ class Setup(unittest.TestCase):
         gated = set_up(setup.desired(CONFIGURED))
         self.assertEqual(setup.diff(gated, want), (setup.Change(
             "setup-pr", "open a pull request from land/setup with .github/land.json, auto-merge armed"),))
-        pending = setup.SetupPR(3, "https://github.com/cychien/land-sandbox/pull/3", "PR_x", want.workflow, want.config.to_text(), armed=True)
+        pending = setup.SetupPR(3, "https://github.com/cychien/land-sandbox/pull/3", "PR_x", want.files, armed=True)
         self.assertEqual(setup.diff(dataclasses.replace(gated, setup_pr=pending), want), ())
         self.assertEqual(setup.diff(dataclasses.replace(gated, setup_pr=dataclasses.replace(pending, armed=False)), want),
                          (setup.Change("setup-pr", "arm auto-merge on https://github.com/cychien/land-sandbox/pull/3"),))
@@ -608,7 +609,9 @@ class Setup(unittest.TestCase):
         ])
         tree = next(b for m, p, b in gh.calls if p.endswith("git/trees"))["tree"]
         self.assertEqual([(t["path"], t["content"]) for t in tree],
-                         [(".github/workflows/land-policy.yml", want.workflow), (".github/land.json", want.config.to_text())])
+                         [(".github/workflows/land-policy.yml", setup.render_workflow(".github/workflows/land-policy.yml")),
+                          (".github/workflows/land-refresh.yml", setup.render_workflow(".github/workflows/land-refresh.yml")),
+                          (".github/land.json", want.config.to_text())])
         self.assertEqual(next(b for m, p, b in gh.calls if p.endswith("refs/heads/main")), {"sha": "d" * 40, "force": False})
         self.assertEqual(said[-1], "created ruleset land (id 9)")
 
@@ -753,24 +756,35 @@ class Config(unittest.TestCase):
 
 
 class Wiring(unittest.TestCase):
-    def test_the_workflow_setup_renders_holds_policy_py_whole_and_runs_it_as_a_script(self):
-        rendered = setup.render_workflow()
-        lines = rendered.split("\n")
-        start = lines.index("          python3 - <<'LAND_POLICY'") + 1
-        end = lines.index("          LAND_POLICY")
-        body = "\n".join(line[10:] for line in lines[start:end])
-        self.assertEqual(body + "\n", (LAND_SCRIPTS / "land_lib" / "policy.py").read_text())
-        self.assertNotIn("${{", (LAND_SCRIPTS / "land_lib" / "policy.py").read_text())
-        self.assertNotIn("\nLAND_POLICY\n", (LAND_SCRIPTS / "land_lib" / "policy.py").read_text())
-        parsed = workflows.parse(".github/workflows/land-policy.yml", rendered)
-        self.assertEqual(parsed.permissions, {"contents": "read", "pull-requests": "read", "actions": "write"})
-        self.assertEqual(sorted(parsed.triggers), ["pull_request_review", "pull_request_target"])
+    def test_both_workflows_setup_renders_hold_policy_py_whole_and_run_it_as_a_script(self):
+        source = (LAND_SCRIPTS / "land_lib" / "policy.py").read_text()
+        self.assertNotIn("${{", source)
+        self.assertNotIn("\nLAND_POLICY\n", source)
+        for path in model.WORKFLOW_PATHS:
+            lines = setup.render_workflow(path).split("\n")
+            start = lines.index("          python3 - <<'LAND_POLICY'") + 1
+            end = lines.index("          LAND_POLICY")
+            body = "\n".join(line[10:] for line in lines[start:end])
+            self.assertEqual(body + "\n", source, path)
         with tempfile.TemporaryDirectory() as tmp:
             script = pathlib.Path(tmp) / "policy_run.py"
-            script.write_text(body)
+            script.write_text(source)
             done = subprocess.run([sys.executable, "-c", f"import runpy; m = runpy.run_path({str(script)!r}, run_name='x'); print(m['CHECK_NAME'])"],
                                   capture_output=True, text=True)
             self.assertEqual(done.stdout.strip(), "land/policy", done.stderr)
+
+    def test_only_the_verdict_workflow_reports_land_policy_and_only_the_refresh_one_may_rerun_it(self):
+        """GitHub reads a required check from the newest run of each workflow, so no refresh run may share the verdict's
+        workflow; the refresh holds actions write, the verdict nothing beyond reads."""
+        verdict = workflows.parse(model.WORKFLOW_PATH, setup.render_workflow(model.WORKFLOW_PATH))
+        refresh = workflows.parse(model.REFRESH_PATH, setup.render_workflow(model.REFRESH_PATH))
+        self.assertEqual((verdict.triggers, [j.name for j in verdict.jobs], verdict.permissions),
+                         ({"pull_request_target": {"types": ["opened", "synchronize", "reopened"]}}, ["land/policy"],
+                          {"contents": "read", "pull-requests": "read"}))
+        self.assertEqual((refresh.triggers, [j.name for j in refresh.jobs], refresh.permissions),
+                         ({"pull_request_target": {"types": ["edited", "labeled", "unlabeled"]}, "pull_request_review": {"types": ["submitted", "dismissed"]}},
+                          ["land/refresh"], {"contents": "read", "pull-requests": "read", "actions": "write"}))
+        self.assertEqual(sorted(set(policy.VERDICT_ACTIONS)), sorted(verdict.triggers["pull_request_target"]["types"]))
 
     def test_the_gateway_and_the_policy_name_the_same_required_check_and_source(self):
         ts = GATEWAY_GITHUB.read_text()

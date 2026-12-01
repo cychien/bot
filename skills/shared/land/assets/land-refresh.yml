@@ -1,0 +1,36 @@
+# Installed by `land.py setup` from the land skill. Do not edit here: change the skill and run setup again.
+#
+# A review, a label, or an edited description can change what land/policy decides, but a second green check does not
+# release a pull request while the first red one stands. So this job reruns that head's land-policy run, found by its
+# run-name, and reports no check of its own that the ruleset reads.
+name: land-refresh
+run-name: land/${{ github.event_name }}/${{ github.event.action }}/${{ github.event.pull_request.number }}/${{ github.event.pull_request.head.repo.id }}/${{ github.event.pull_request.head.sha }}
+
+on:
+  pull_request_target:
+    types: [edited, labeled, unlabeled]
+  pull_request_review:
+    types: [submitted, dismissed]
+
+permissions:
+  contents: read
+  pull-requests: read
+  actions: write
+
+concurrency:
+  group: land-refresh-${{ github.event.pull_request.number }}-${{ github.event.pull_request.head.sha }}
+  cancel-in-progress: false
+
+jobs:
+  refresh:
+    name: land/refresh
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Rerun the verdict
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 - <<'LAND_POLICY'
+          # {{policy.py}}  `land.py setup` pastes skills/shared/land/scripts/land_lib/policy.py here, whole.
+          LAND_POLICY

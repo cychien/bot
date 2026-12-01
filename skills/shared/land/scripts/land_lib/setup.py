@@ -8,7 +8,7 @@ It runs with the user's own `gh` login, because every step is an admin call the 
 
 Order of `--apply`, chosen so the repository is never left looser than it was found. Setup never disables the ruleset:
   1. repository settings, the workflow token's default, and labels      (harmless alone)
-  2. the workflow and the config. On a repository where no active rule blocks a direct push to the default branch, one
+  2. the two workflows and the config. On a repository where no active rule blocks a direct push to the default branch, one
      commit with the user's login. Otherwise a pull request the user opens with their own login from `land/setup`,
      auto-merge armed: `land/policy` counts a PR the owner opened and pushed as reviewed by the owner, so it merges when
      its checks pass, under the gate it changes. A second run adopts that PR instead of opening another.
@@ -41,7 +41,7 @@ ACTIONS = (("default_workflow_permissions", "read"), ("can_approve_pull_request_
 PULL_REQUEST_RULE = {"required_approving_review_count": 0, "dismiss_stale_reviews_on_push": False, "require_code_owner_review": False,
                      "require_last_push_approval": False, "required_review_thread_resolution": True, "allowed_merge_methods": ["squash"]}
 PUSH_BLOCKERS = {"pull_request", "required_status_checks", "update", "required_deployments", "merge_queue"}
-ASSET = pathlib.Path(__file__).resolve().parents[2] / "assets" / "land-policy.yml"
+ASSETS = pathlib.Path(__file__).resolve().parents[2] / "assets"
 POLICY_SOURCE = pathlib.Path(policy.__file__).resolve()
 POLICY_MARKER = "{{policy.py}}"
 DESIGN_DIRS = ("styles", "style", "css", "components", "layouts", "layout", "theme", "themes", "design", "public", "static", "assets")
@@ -124,8 +124,7 @@ class SetupPR:
     number: int
     url: str
     node_id: str
-    workflow: Optional[str]
-    config_text: Optional[str]
+    files: tuple[tuple[str, Optional[str]], ...]  # each path setup manages, as the PR's head holds it
     armed: bool
 
 
@@ -140,7 +139,6 @@ class Found:
     owner: str
     paths: tuple[str, ...]
     config_text: Optional[str]
-    workflow: Optional[str]
     workflows: tuple[tuple[str, str], ...]
     settings: tuple[tuple[str, object], ...]
     actions: tuple[tuple[str, object], ...]
@@ -154,7 +152,7 @@ class Found:
 @dataclasses.dataclass(frozen=True)
 class Desired:
     config: model.RepoConfig
-    workflow: str
+    files: tuple[tuple[str, str], ...]  # the two workflows and the config, as setup writes them
     settings: tuple[tuple[str, object], ...]
     actions: tuple[tuple[str, object], ...]
     ruleset: dict
@@ -179,10 +177,10 @@ class Audit:
 # --- the desired state ----------------------------------------------------------------------------------------------------
 
 
-def render_workflow() -> str:
-    """`assets/land-policy.yml` with the whole text of `policy.py` pasted in at its marker, indented for the heredoc.
-    The repository's copy therefore changes exactly when the skill's policy does."""
-    asset = ASSET.read_text()
+def render_workflow(path: str = model.WORKFLOW_PATH) -> str:
+    """The workflow at `path` (the verdict or the refresh) from its asset, with the whole text of `policy.py` pasted in at
+    its marker, indented for the heredoc. The repository's copies change exactly when the skill's policy does."""
+    asset = (ASSETS / path.rsplit("/", 1)[1]).read_text()
     source = POLICY_SOURCE.read_text()
     if "${{" in source:
         raise SetupError("policy.py must not contain an Actions expression opener")
@@ -217,7 +215,18 @@ def ruleset(config: model.RepoConfig) -> dict:
 
 
 def desired(config: model.RepoConfig) -> Desired:
-    return Desired(config=config, workflow=render_workflow(), settings=SETTINGS, actions=ACTIONS, ruleset=ruleset(config), labels=LABELS)
+    files = tuple((path, render_workflow(path)) for path in model.WORKFLOW_PATHS) + ((model.CONFIG_PATH, config.to_text()),)
+    return Desired(config=config, files=files, settings=SETTINGS, actions=ACTIONS, ruleset=ruleset(config), labels=LABELS)
+
+
+def differing(have: Callable[[str], Optional[str]], want: Desired) -> list[str]:
+    """The managed paths whose text `have` gives differs from what setup writes; the config compares by value."""
+    return [path for path, text in want.files
+            if not (_same_config(have(path), want.config) if path == model.CONFIG_PATH else have(path) == text)]
+
+
+def found_text(found: Found, path: str) -> Optional[str]:
+    return found.config_text if path == model.CONFIG_PATH else dict(found.workflows).get(path)
 
 
 def _ruleset_view(rs: Optional[dict]) -> dict:
@@ -319,14 +328,13 @@ def read(gh: Gh, repo: model.Repo, app: Callable[[model.Repo], AppStatus]) -> Fo
     setup_pr = None
     if pulls:
         pr = pulls[0]
-        setup_pr = SetupPR(number=pr["number"], url=pr["html_url"], node_id=pr["node_id"],
-                           workflow=gh.text(repo, model.WORKFLOW_PATH, pr["head"]["sha"]),
-                           config_text=gh.text(repo, model.CONFIG_PATH, pr["head"]["sha"]), armed=bool(pr.get("auto_merge")))
+        files = tuple((path, gh.text(repo, path, pr["head"]["sha"])) for path in (*model.WORKFLOW_PATHS, model.CONFIG_PATH))
+        setup_pr = SetupPR(number=pr["number"], url=pr["html_url"], node_id=pr["node_id"], files=files, armed=bool(pr.get("auto_merge")))
     labels = tuple((label["name"], label.get("color", "").lower(), label.get("description") or "")
                    for label in gh.pages(f"repos/{repo.slug}/labels"))
     return Found(
         repo=repo, default_branch=default, head=head, private=bool(info.get("private")), owner=info["owner"]["login"], paths=paths,
-        config_text=gh.text(repo, model.CONFIG_PATH, head), workflow=dict(texts).get(model.WORKFLOW_PATH), workflows=texts,
+        config_text=gh.text(repo, model.CONFIG_PATH, head), workflows=texts,
         settings=tuple((key, info.get(key)) for key, _ in SETTINGS),
         actions=tuple((key, permissions.get(key)) for key, _ in ACTIONS),
         ruleset=found_ruleset, direct_push=not any(rule.get("type") in PUSH_BLOCKERS for rule in branch_rules),
@@ -354,7 +362,7 @@ class Proposal:
 def _parsed(found: Found) -> tuple[list[workflows.Workflow], list[str]]:
     parsed, broken = [], []
     for path, text in found.workflows:
-        if path == model.WORKFLOW_PATH:
+        if path in model.WORKFLOW_PATHS:
             continue
         try:
             parsed.append(workflows.parse(path, text))
@@ -454,7 +462,7 @@ def ruleset_waits(found: Found, want: Desired) -> bool:
     one included, waiting for a check nothing reports."""
     view = _ruleset_view(found.ruleset)
     required = view.get("enforcement") == "active" and model.CHECK_NAME in {context for context, _ in view.get("checks") or ()}
-    return found.workflow is None and not found.direct_push and not required
+    return model.WORKFLOW_PATH not in dict(found.workflows) and not found.direct_push and not required
 
 
 def pinned(want: dict, found: Optional[dict]) -> dict:
@@ -475,6 +483,10 @@ def pinned(want: dict, found: Optional[dict]) -> dict:
     return {**want, "rules": rules}
 
 
+def _listing(items: list[str]) -> str:
+    return items[0] if len(items) == 1 else f"{', '.join(items[:-1])} and {items[-1]}"
+
+
 def diff(found: Found, want: Desired) -> tuple[Change, ...]:
     """The changes that turn `found` into `want`, in apply order. () means the repository is set up. Pure."""
     changes = []
@@ -488,20 +500,18 @@ def diff(found: Found, want: Desired) -> tuple[Change, ...]:
             changes.append(Change("label", f"create label {name}"))
         elif labels[name] != (color, description):
             changes.append(Change("label", f"update label {name}"))
-    files_differ = found.workflow != want.workflow or not _same_config(found.config_text, want.config)
-    if files_differ:
-        what = [path for path, same in ((model.WORKFLOW_PATH, found.workflow == want.workflow),
-                                        (model.CONFIG_PATH, _same_config(found.config_text, want.config))) if not same]
+    what = differing(lambda path: found_text(found, path), want)
+    if what:
         pr = found.setup_pr
-        if pr and pr.workflow == want.workflow and _same_config(pr.config_text, want.config):
+        if pr and not differing(lambda path: dict(pr.files).get(path), want):
             if not pr.armed:
                 changes.append(Change("setup-pr", f"arm auto-merge on {pr.url}"))
         elif pr:
-            changes.append(Change("setup-pr", f"update {pr.url} with {' and '.join(what)}"))
+            changes.append(Change("setup-pr", f"update {pr.url} with {_listing(what)}"))
         elif found.direct_push:
-            changes.append(Change("files", f"commit {' and '.join(what)} to {found.default_branch}"))
+            changes.append(Change("files", f"commit {_listing(what)} to {found.default_branch}"))
         else:
-            changes.append(Change("setup-pr", f"open a pull request from {SETUP_BRANCH} with {' and '.join(what)}, auto-merge armed"))
+            changes.append(Change("setup-pr", f"open a pull request from {SETUP_BRANCH} with {_listing(what)}, auto-merge armed"))
     if ruleset_waits(found, want):
         pass
     elif found.ruleset is None:
@@ -520,15 +530,15 @@ def _commit_files(gh: Gh, found: Found, want: Desired, parent: str, message: str
     slug = found.repo.slug
     base_tree = gh.ok("GET", f"repos/{slug}/git/commits/{parent}")["tree"]["sha"]
     tree = gh.ok("POST", f"repos/{slug}/git/trees", {"base_tree": base_tree, "tree": [
-        {"path": model.WORKFLOW_PATH, "mode": "100644", "type": "blob", "content": want.workflow},
-        {"path": model.CONFIG_PATH, "mode": "100644", "type": "blob", "content": want.config.to_text()}]})
+        {"path": path, "mode": "100644", "type": "blob", "content": text} for path, text in want.files]})
     return gh.ok("POST", f"repos/{slug}/git/commits", {"message": message, "tree": tree["sha"], "parents": [parent]})["sha"]
 
 
 SETUP_PR_BODY = """## Scope
 
-Installs or updates land's merge gate: `.github/workflows/land-policy.yml` (the `land/policy` check, with the land skill's
-`policy.py` inside) and `.github/land.json` (review paths, required checks, reviewers, preview command).
+Installs or updates land's merge gate: `.github/workflows/land-policy.yml` (the `land/policy` check),
+`.github/workflows/land-refresh.yml` (which reruns that check on a review, a label, or an edited description), both with
+the land skill's `policy.py` inside, and `.github/land.json` (review paths, required checks, reviewers, preview command).
 
 ## Why a pull request
 
@@ -570,10 +580,10 @@ def apply(gh: Gh, found: Found, want: Desired, changes: tuple[Change, ...], say:
     if "files" in kinds:
         commit = _commit_files(gh, found, want, found.head, "ci(land): install the land/policy gate")
         gh.ok("PATCH", f"repos/{slug}/git/refs/heads/{urllib.parse.quote(found.default_branch)}", {"sha": commit, "force": False})
-        say(f"committed {model.WORKFLOW_PATH} and {model.CONFIG_PATH} to {found.default_branch} as {commit[:12]}")
+        say(f"committed {', '.join(path for path, _ in want.files)} to {found.default_branch} as {commit[:12]}")
     if "setup-pr" in kinds:
         pr = found.setup_pr
-        if not (pr and pr.workflow == want.workflow and _same_config(pr.config_text, want.config)):
+        if not (pr and not differing(lambda path: dict(pr.files).get(path), want)):
             commit = _commit_files(gh, found, want, found.head, "ci(land): update the land/policy gate")
             status, _ = gh.call("GET", f"repos/{slug}/git/ref/heads/{SETUP_BRANCH}")
             if status == 200:
@@ -583,8 +593,7 @@ def apply(gh: Gh, found: Found, want: Desired, changes: tuple[Change, ...], say:
             if pr is None:
                 opened = gh.ok("POST", f"repos/{slug}/pulls", {"title": "ci(land): update the land gate", "head": SETUP_BRANCH,
                                                                "base": found.default_branch, "body": SETUP_PR_BODY})
-                pr = SetupPR(number=opened["number"], url=opened["html_url"], node_id=opened["node_id"], workflow=want.workflow,
-                             config_text=want.config.to_text(), armed=False)
+                pr = SetupPR(number=opened["number"], url=opened["html_url"], node_id=opened["node_id"], files=want.files, armed=False)
                 say(f"opened {pr.url}")
             else:
                 say(f"pushed {commit[:12]} to {pr.url}")

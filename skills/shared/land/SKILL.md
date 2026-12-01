@@ -15,7 +15,7 @@ GitHub decides every merge into a repository that ran setup. A ruleset that nobo
 2. Setup is the user's command, because it changes repository-wide settings with their own `gh` login. Show them the plan and the line, and let them change any flag and run it. In an autonomous run, put the line in the final report instead and go on.
 3. `--apply` reports each change as it makes it. A second run reports "Already set up, nothing to change."
 
-What it sets: the `land` ruleset on the default branch (required checks that must be up to date, `land/policy` from GitHub Actions, squash only, resolved conversations, no deletion or force push, no bypass for anyone), auto-merge and branch deletion with squash as the only merge method, read-only workflow tokens, the labels `land:parked` and `land:no-review`, the `land-policy` workflow, and `.github/land.json`:
+What it sets: the `land` ruleset on the default branch (required checks that must be up to date, `land/policy` from GitHub Actions, squash only, resolved conversations, no deletion or force push, no bypass for anyone), auto-merge and branch deletion with squash as the only merge method, read-only workflow tokens, the labels `land:parked` and `land:no-review`, the `land-policy` workflow (the check) and the `land-refresh` workflow (which reruns it on a review, a label, or an edited description), and `.github/land.json`:
 
 ```json
 {
@@ -29,7 +29,7 @@ What it sets: the `land` ruleset on the default branch (required checks that mus
 }
 ```
 
-On a repository that is already gated, the workflow and config change arrives as a pull request the user's own login opens, with auto-merge armed. `land/policy` counts a pull request the owner opened and pushed as reviewed by the owner, so it merges on green, and setup never turns the ruleset off.
+On a repository that is already gated, the workflow and config changes arrive as a pull request the user's own login opens, with auto-merge armed. `land/policy` counts a pull request the owner opened and pushed as reviewed by the owner, so it merges on green, and setup never turns the ruleset off.
 
 ## When setup refuses
 
