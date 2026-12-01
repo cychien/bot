@@ -53,6 +53,7 @@ Agent skills that work in Claude Code, Codex, Cursor, Gemini CLI, GitHub Copilot
 - [arena](./skills/shared/arena/) - several candidates at one task, a cross-judge, then pick a base and graft
 - [setup-config](./skills/shared/setup-config/) - set up or update the agent, model, and effort for each role from the user's subscriptions, move them onto newly released models, and set the daily budget autonomous runs may spend
 - [image-gen](./skills/shared/image-gen/) - generate illustrations, covers, and hero art through Codex's image_gen tool, briefed and judged like a visual designer
+- [telemetry](./skills/shared/telemetry/) - every agent's hook events as names and numbers in the gateway's database, for reflect to learn from across sessions and machines
 - [leftovers](./skills/shared/leftovers/) - find and stop the processes a session left running: servers, watchers, builds, and agent runs
 - [principles](./skills/shared/principles/) - the engineering principles skills read before they design or build
 - [reply](./skills/shared/reply/) - how to write the reply at the end of a task

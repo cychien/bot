@@ -53,6 +53,19 @@ Every route refuses until it is configured: client calls need a token, the owner
 
 Also set a daily spending limit in DataForSEO's own dashboard. It is the only limit that holds even if the gateway were wrong.
 
+## Telemetry
+
+`POST /otlp/v1/logs` takes OpenTelemetry logs as http/json from a machine token: the `telemetry` skill's hook events and Claude Code's own events (tokens, cost, tool results). Each record becomes one row of the `events` table in the D1 database `skills-telemetry`, with the common names and numbers in columns (event, session, agent, tool, skill, model, cost, tokens, duration, success) and the rest in `attrs`. Text attributes whose names suggest content (prompts, commands, inputs, outputs, emails) are dropped, so the table holds names and numbers only.
+
+Create the database once, then put its id in `wrangler.jsonc` and apply the schema:
+
+```
+npx wrangler d1 create skills-telemetry
+npx wrangler d1 migrations apply skills-telemetry --remote
+```
+
+Read it with `npx wrangler d1 execute skills-telemetry --remote --command "SELECT ..."`.
+
 ## Adding an operation
 
 Add it to `src/operations.ts`: the provider path, the fields it accepts with their checks, and the price as an upper bound. Then map the provider path to the operation name in `seo-data`'s `GATEWAY_OPERATIONS`, and add a test.

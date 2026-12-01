@@ -5,6 +5,7 @@ import { type GoogleApi, type Operation, OPERATIONS, type Provider, type Task, m
 import { PasskeyError, assertionOptions, register, registrationOptions, verifyAssertion } from "./passkey";
 import { adminPage, approvalPage, decidedPage, grantPage, messagePage, tokenCreatedPage } from "./pages";
 import { canonical, grantAsks, json, sha256, usd } from "./util";
+import { ingestLogs } from "./telemetry";
 
 export { Ledger };
 
@@ -396,6 +397,10 @@ export default {
       const runToken = request.headers.get(RUN_HEADER);
       const grant = runToken ? await ledger(env).grantByToken(runToken) : null;
       return json({ token, ...(await ledger(env).status()), grant: grant && { id: grant.id, status: grant.status, cap_usd: grant.cap_usd, spent_usd: grant.spent_usd } });
+    }
+    if (path === "/otlp/v1/logs" && request.method === "POST") {
+      const token = await client(request, env);
+      return token instanceof Response ? token : ingestLogs(request, env, token);
     }
     const op = /^\/v1\/(dataforseo|google)\/([a-z-]+)$/.exec(path);
     if (op) return execute(request, env, ctx, op[1] as Provider, op[2]);

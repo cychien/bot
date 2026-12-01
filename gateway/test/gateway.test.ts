@@ -1,4 +1,4 @@
-import { env, reset } from "cloudflare:test";
+import { applyD1Migrations, env, reset } from "cloudflare:test";
 import { exports } from "cloudflare:workers";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { SoftAuthenticator } from "./authenticator";
@@ -111,6 +111,7 @@ let owner: SoftAuthenticator;
 let token: string;
 
 beforeEach(async () => {
+  await applyD1Migrations(env.TELEMETRY, env.TEST_MIGRATIONS);
   calls = [];
   upstream = () => ok(0.075);
   google = (url) =>
@@ -304,6 +305,71 @@ describe("Google", () => {
     } finally {
       (env as { GOOGLE_REFRESH_TOKEN?: string }).GOOGLE_REFRESH_TOKEN = saved;
     }
+  });
+});
+
+describe("telemetry", () => {
+  const str = (key: string, value: string) => ({ key, value: { stringValue: value } });
+  const num = (key: string, value: number) => ({ key, value: { doubleValue: value } });
+  const logs = (service: string, records: unknown[]) => ({
+    resourceLogs: [{ resource: { attributes: [str("service.name", service)] }, scopeLogs: [{ scope: { name: "test" }, logRecords: records }] }],
+  });
+  const send = (body: unknown, init: RequestInit = {}) =>
+    gateway("/otlp/v1/logs", {
+      method: "POST",
+      headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+      body: JSON.stringify(body),
+      ...init,
+    });
+  const rows = async () => (await env.TELEMETRY.prepare("SELECT * FROM events ORDER BY ts").all<Record<string, any>>()).results;
+
+  it("keeps each OTLP log record's names and numbers, never its text", async () => {
+    const answer = await send(
+      logs("claude-code", [
+        {
+          timeUnixNano: "1764570000000000000",
+          body: { stringValue: "claude_code.api_request" },
+          attributes: [
+            str("event.name", "api_request"), str("session.id", "s-1"), str("model", "claude-opus-5-5"), str("cost_usd", "0.0123"),
+            str("input_tokens", "1200"), str("output_tokens", "80"), str("prompt", "my secret plan"), str("user.email", "me@example.com"),
+          ],
+        },
+        {
+          timeUnixNano: "1764570001000000000",
+          body: { stringValue: "claude_code.tool_result" },
+          attributes: [
+            str("event.name", "tool_result"), str("session.id", "s-1"), str("tool_name", "Bash"), str("success", "false"),
+            num("duration_ms", 812.5), str("tool_input", '{"command":"cat .env"}'), num("tool_input_size_bytes", 40),
+          ],
+        },
+      ]),
+    );
+    expect(answer.status).toBe(200);
+    expect(await answer.json()).toEqual({ partialSuccess: {} });
+    const [request, tool] = await rows();
+    expect(request).toMatchObject({ machine: "laptop", source: "claude-code", event: "api_request", session: "s-1", model: "claude-opus-5-5",
+      cost_usd: 0.0123, input_tokens: 1200, output_tokens: 80, ts: 1764570000000 });
+    expect(tool).toMatchObject({ event: "tool_result", tool: "Bash", success: 0, duration_ms: 812.5 });
+    const stored = JSON.stringify(await rows());
+    for (const text of ["my secret plan", "me@example.com", "cat .env"]) expect(stored).not.toContain(text);
+    expect(JSON.parse(tool.attrs)).toEqual({ tool_input_size_bytes: 40 });
+  });
+
+  it("takes a skills hook event with its skill and agent", async () => {
+    await send(logs("skills-hooks", [{ timeUnixNano: "1764570002000000000", attributes: [
+      str("event.name", "skills.tool_start"), str("session.id", "s-2"), str("agent", "codex"), str("tool", "Skill"), str("skill", "reflect"),
+    ] }]));
+    expect((await rows())[0]).toMatchObject({ source: "skills-hooks", event: "skills.tool_start", agent: "codex", tool: "Skill", skill: "reflect" });
+  });
+
+  it("refuses an unknown machine, protobuf, and an oversized batch", async () => {
+    expect((await send(logs("x", []), { headers: { "content-type": "application/json" } })).status).toBe(401);
+    const proto = await send(logs("x", []), { headers: { authorization: `Bearer ${token}`, "content-type": "application/x-protobuf" } });
+    expect(proto.status).toBe(415);
+    expect(((await proto.json()) as { message: string }).message).toContain("http/json");
+    const many = Array.from({ length: 2001 }, (_, n) => ({ timeUnixNano: String(n), attributes: [str("event.name", "x")] }));
+    expect((await send(logs("x", many))).status).toBe(413);
+    expect(await rows()).toEqual([]);
   });
 });
 

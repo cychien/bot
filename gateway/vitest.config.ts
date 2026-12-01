@@ -1,5 +1,7 @@
-import { cloudflareTest } from "@cloudflare/vitest-plugin";
+import { cloudflareTest, readD1Migrations } from "@cloudflare/vitest-plugin";
 import { defineConfig } from "vitest/config";
+
+const migrations = await readD1Migrations(new URL("./migrations", import.meta.url).pathname);
 
 export default defineConfig({
   plugins: [
@@ -7,6 +9,7 @@ export default defineConfig({
       wrangler: { configPath: "./wrangler.jsonc" },
       miniflare: {
         bindings: {
+          TEST_MIGRATIONS: migrations,
           DATAFORSEO_LOGIN: "login",
           DATAFORSEO_PASSWORD: "password",
           GOOGLE_CLIENT_ID: "client-1",

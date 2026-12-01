@@ -2,6 +2,7 @@ import type { Ledger } from "./ledger";
 
 export interface Env {
   LEDGER: DurableObjectNamespace<Ledger>;
+  TELEMETRY: D1Database;
   DATAFORSEO_LOGIN?: string;
   DATAFORSEO_PASSWORD?: string;
   GOOGLE_CLIENT_ID?: string;

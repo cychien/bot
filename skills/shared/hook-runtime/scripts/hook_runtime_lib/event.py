@@ -14,6 +14,7 @@ class Event:
     agent_id: str = None
     prompt: str = ""
     tool: str = None
+    tool_use_id: str = None
     tool_input: dict = field(default_factory=dict)
     tool_response: object = None
     last_message: str = ""

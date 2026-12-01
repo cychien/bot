@@ -220,7 +220,7 @@ class SpendGate(unittest.TestCase):
     def test_the_skill_copies_of_the_gateway_client_match_guards(self):
         canonical = (GUARD_SCRIPTS / "guard_lib" / "gateway.py").read_text()
         copies = [p for p in ROOT.glob("skills/**/gateway.py") if p.parent != GUARD_SCRIPTS / "guard_lib"]
-        self.assertEqual(sorted(p.parts[-4] for p in copies), ["autorun", "seo-data"])
+        self.assertEqual(sorted(p.parts[-4] for p in copies), ["autorun", "seo-data", "telemetry"])
         for copy in copies:
             self.assertEqual(copy.read_text(), canonical, f"{copy} drifted from guard's gateway.py; copy it again")
 

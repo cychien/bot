@@ -55,6 +55,7 @@ def parse(agent, native_event, payload):
         agent_id=_get(payload, "agent_id", "subagent_id", default=None),
         prompt=_get(payload, "prompt", default="") or "",
         tool=_get(payload, "tool_name", "toolName", default=None),
+        tool_use_id=_get(payload, "tool_use_id", "toolUseId", "call_id", default=None),
         tool_input=_tool_input(payload),
         tool_response=_get(payload, "tool_response", "toolResult", "tool_output", "error", default=None),
         last_message=_get(payload, "last_assistant_message", "prompt_response", default="") or "",

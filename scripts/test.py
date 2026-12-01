@@ -50,7 +50,8 @@ def batches(ids, size):
 
 def run(batch):
     started = time.time()
-    env = {**os.environ, "PYTHONPATH": os.pathsep.join(filter(None, [str(TESTS), os.environ.get("PYTHONPATH")]))}
+    # Hooks under test must never send this machine's real telemetry.
+    env = {**os.environ, "SKILLS_TELEMETRY": "0", "PYTHONPATH": os.pathsep.join(filter(None, [str(TESTS), os.environ.get("PYTHONPATH")]))}
     r = subprocess.run([sys.executable, "-m", "unittest", "-q", *batch], cwd=ROOT, env=env, capture_output=True, text=True)
     return batch, r.returncode, r.stdout + r.stderr, time.time() - started
 
