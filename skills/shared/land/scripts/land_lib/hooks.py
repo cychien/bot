@@ -46,6 +46,8 @@ GATE_IS_THE_USERS = ("A repository's rulesets and branch protections are its mer
 LABELS_ARE_THE_GATES = ("`land:no-review` comes only from the user's own words, and `next` adds it to the one pull request they "
                         "waived; `land:parked` and `do not merge` are released by the user. No agent changes these labels.")
 NOT_THIS_SESSION = "`next` lands this session's work only: drop `--session {named}`, or pass `--session {own}`."
+NAME_THE_SESSION = ("This agent's commands carry no session the CLI can read, so `next` would not find this landing: run it as "
+                    "`{cmd} next` with the same arguments.")
 
 
 def cli(agent: Optional[str] = None, session: Optional[str] = None) -> str:
@@ -90,7 +92,7 @@ def run_briefing(cmd: str) -> str:
     return (f"This autonomous run is in land mode, because this repository ran land's setup: load the `land` skill and land the "
             f"finished work with `{cmd} next --title \"<title>\" --body-file <file>`, then follow what it prints until it merges, "
             "parks, or is held for the user's review. Make that part of the run's done condition, with "
-            f"`{cmd} status --held-ok --landed` as its check. Raw `git push`, `gh pr create`, and `gh pr merge` are denied.")
+            f"`{cmd} status --held-ok --landed-since {int(time.time())}` as its check. Raw `git push`, `gh pr create`, and `gh pr merge` are denied.")
 
 
 def is_delegate(event) -> bool:
@@ -199,6 +201,8 @@ def deny_reason(write: commands.Write, active: bool, checkout: Optional[commands
             return LEAD_ONLY
         if write.session and session and write.session != session:
             return NOT_THIS_SESSION.format(named=write.session, own=session)
+        if not write.session and session and session.split(":", 1)[0] not in mode.SESSION_ENV:
+            return NAME_THE_SESSION.format(cmd=c)
         if write.push and not may_push:
             return PUSH_NOT_SAID.format(by=f"they said \"{by}\"" if by else "this landing was not started by their words", cli=c)
     return None
