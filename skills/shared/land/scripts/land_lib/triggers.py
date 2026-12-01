@@ -155,6 +155,11 @@ def intent(prompt: str) -> Intent:
     return Intent(kind="enter", trigger=trigger, bypass=bypass)
 
 
+def starts_a_run(prompt: str) -> bool:
+    """Whether autorun's own trigger in the user's words starts an autonomous run with this prompt."""
+    return bool(prompt) and bool(siblings.words().enter_trigger(prompt))
+
+
 def pushes(trigger: Optional[str]) -> bool:
     """Whether the user's landing words ask for a push: push, merge, ship, or /land, never commit or 開 PR alone."""
     return (trigger or "").strip().lower().startswith(PUSHES)

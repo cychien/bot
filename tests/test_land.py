@@ -2417,6 +2417,11 @@ class Rules(HookHarness):
         self.assertIn(f"`{CLI} next` instead of `git push`", self.bash("git push", cwd=gated)[1])
         self.assertIn(OUTSIDE, self.bash(f"{CLI} next", cwd=self.repo)[1])
         self.assertIn("only the user does", self.bash(f"{CLI} setup --apply", cwd=gated)[1])
+        briefed = self.hook("UserPromptSubmit", {"prompt": "going to bed, finish the export"}, session="s2", cwd=gated)
+        self.assertIn("This autonomous run is in land mode", briefed["hookSpecificOutput"]["additionalContext"])
+        self.assertIsNone(self.marker("s2"))
+        plain = self.hook("UserPromptSubmit", {"prompt": "going to bed, finish the export"}, session="s3")
+        self.assertNotIn("land mode", plain["hookSpecificOutput"]["additionalContext"])
         self.say("/land off")
         self.assertIn(OUTSIDE, self.bash(f"{CLI} next", cwd=gated)[1])
         self.say("ship it")
@@ -2514,7 +2519,8 @@ class Rules(HookHarness):
 class Cheap(unittest.TestCase):
     def test_a_tool_call_with_no_git_or_gh_costs_no_parse_and_no_subprocess(self):
         """`ls`, a Read, an Edit of a project file, a prompt with no landing word, and a stop of a session with no marker
-        pass in the shim: hooks.py, the model, and guard's parser are never imported, and no process starts."""
+        pass in the shim: hooks.py, the model, and guard's parser are never imported, and no process starts. A prompt
+        reads only the trigger words, with autorun's filter that its own rule set already loaded."""
         script = textwrap.dedent(f"""\
             import importlib.util, json, subprocess, sys
             sys.path.insert(0, {str(RUNTIME.parent)!r})
@@ -2535,7 +2541,10 @@ class Cheap(unittest.TestCase):
             """)
         with tempfile.TemporaryDirectory() as tmp:
             done = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True, env={**os.environ, "LAND_HOME": tmp}, check=True)
-        self.assertEqual(json.loads(done.stdout), {"decisions": [["pass", None]] * 6, "started": 0, "loaded": ["land_lib", "land_lib.paths"]})
+        seen = json.loads(done.stdout)
+        self.assertEqual((seen["decisions"], seen["started"]), ([["pass", None]] * 6, 0))
+        heavy = {"land_lib.hooks", "land_lib.model", "land_lib.mode", "land_lib.commands", "guard_lib.shell"}
+        self.assertEqual(heavy & set(seen["loaded"]), set())
 
     def test_no_rule_reaches_the_network(self):
         """Prompt, pre-tool, and stop decisions, in and outside land mode, with every socket refused in-process."""

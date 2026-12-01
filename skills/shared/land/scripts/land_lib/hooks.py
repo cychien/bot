@@ -75,6 +75,14 @@ def briefing(m: model.Mode) -> str:
     return "\n".join(lines)
 
 
+def run_briefing() -> str:
+    """What an autonomous run in a repository that ran setup is told when it starts: it is in land mode."""
+    return (f"This autonomous run is in land mode, because this repository ran land's setup: load the `land` skill and land the "
+            f"finished work with `{cli()} next --title \"<title>\" --body-file <file>`, then follow what it prints until it merges, "
+            "parks, or is held for the user's review. Make that part of the run's done condition, with "
+            f"`{cli()} status --held-ok` as its check. Raw `git push`, `gh pr create`, and `gh pr merge` are denied.")
+
+
 def shell_command(event) -> Optional[str]:
     """The shell line of a tool call, as guard reads it: a list-form argv (Codex) is re-quoted, and a shell's -c program
     is the line itself."""
@@ -119,7 +127,12 @@ def on_prompt(event) -> tuple[str, Optional[str]]:
     """Read the user's words; this is the only place land mode starts, ends by request, or gains a bypass. A prompt that
     asks for none of these creates no marker."""
     found = triggers.intent(event.prompt)
-    if found == triggers.NONE or is_delegate(event):
+    if is_delegate(event):
+        return PASS
+    if found == triggers.NONE:
+        gated = commands.tree_mode(commands.work_tree_root(event.cwd)) == "gated"
+        if gated and event.can_inject and triggers.starts_a_run(event.prompt):
+            return "context", run_briefing()
         return PASS
     agent, session = event.agent, event.session
     if found.kind == "exit":
