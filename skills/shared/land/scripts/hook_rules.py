@@ -66,16 +66,20 @@ def relevant(event) -> bool:
     return False
 
 
-def _leaves(event) -> bool:
-    if event.kind != "prompt" or not event.session or "land" not in (event.prompt or "").lower():
-        return False
-    from land_lib import triggers
+def _off(event):
+    """With the rules off, the user's `/land off` is still recorded, silently, so turning them on never revives a landing."""
+    if event.kind == "prompt" and event.session:
+        from land_lib import hooks, mode, triggers
 
-    return triggers.intent(event.prompt).kind == "exit"
+        if not hooks.is_delegate(event) and triggers.intent(event.prompt).kind == "exit":
+            mode.leave(event.agent, event.session)
+    return PASS
 
 
 def handle(event):
-    if not (relevant(event) if BUILT else _leaves(event)):
+    if not BUILT:
+        return _off(event)
+    if not relevant(event):
         return PASS
     from land_lib import hooks
 

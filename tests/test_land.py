@@ -2728,8 +2728,8 @@ class Cheap(unittest.TestCase):
         self.assertEqual(heavy & set(seen["loaded"]), set())
 
     def test_built_false_turns_every_land_rule_off(self):
-        """With BUILT = False a push outside land mode and a landing prompt pass, and the user's `/land off` still ends the
-        landing, so turning the rules back on never revives a landing or waiver the user cancelled."""
+        """With BUILT = False every event passes, and the user's `/land off` still ends the landing, silently, so turning
+        the rules back on never revives a landing or waiver the user cancelled."""
         script = textwrap.dedent(f"""\
             import importlib.util, json, sys
             sys.path.insert(0, {str(RUNTIME.parent)!r})
@@ -2745,13 +2745,20 @@ class Cheap(unittest.TestCase):
             off = [rules.handle(e) for e in events]
             left = rules.handle(Event("claude", "prompt", session="s", cwd="/w", prompt="/land off"))[0]
             m = mode.load("claude", "s")
-            print(json.dumps({{"on": on, "off": off, "left": left, "active": mode.active(m, False), "bypass": m.bypass is not None}}))
+            from land_lib import paths
+            paths.config().write_text(json.dumps({{"exit": ["cancel ship"]}}))
+            rules.BUILT = True
+            rules.handle(Event("claude", "prompt", session="t", cwd="/w", prompt="ship it"))
+            rules.BUILT = False
+            rules.handle(Event("claude", "prompt", session="t", cwd="/w", prompt="please cancel ship"))
+            custom = mode.active(mode.load("claude", "t"), False)
+            print(json.dumps({{"on": on, "off": off, "left": left, "active": mode.active(m, False), "bypass": m.bypass is not None, "custom": custom}}))
             """)
-        env = {k: v for k, v in os.environ.items() if k != "AUTORUN_DELEGATE"}
+        env = {k: v for k, v in os.environ.items() if not k.startswith("AUTORUN_")}
         with tempfile.TemporaryDirectory() as tmp:
             done = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True, env={**env, "LAND_HOME": tmp}, check=True)
         self.assertEqual(json.loads(done.stdout),
-                         {"on": ["deny", "context"], "off": [["pass", None]] * 2, "left": "context", "active": False, "bypass": False})
+                         {"on": ["deny", "context"], "off": [["pass", None]] * 2, "left": "pass", "active": False, "bypass": False, "custom": False})
 
     def test_no_rule_reaches_the_network(self):
         """Prompt, pre-tool, and stop decisions, in and outside land mode, with every socket refused in-process."""
