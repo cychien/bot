@@ -91,7 +91,7 @@ def render(agent, native_event, event, decision):
         return {"hookSpecificOutput": {"hookEventName": native_event, "additionalContext": message}}, 0
     if agent == "cursor":
         if action == "deny":
-            return {"permission": "deny", "agent_message": message, "user_message": "autorun: routed through the autonomous-mode protocol"}, 0
+            return {"permission": "deny", "agent_message": message, "user_message": "A skill's hook rule held this call; the agent was told why."}, 0
         if action == "block":
             return ({"followup_message": message}, 0) if event.stop_status in (None, "completed") else (None, 0)
         if action == "context":
