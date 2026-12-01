@@ -9,8 +9,8 @@ This one file runs in two places and must stay importable alone (stdlib only, no
 
 The verdict is a pure function of evidence bound to the head it judges: the PR's files, labels, and description now,
 each reviewer's latest review with the commit it was given on, the commit the `## Preview` section was built from, and
-`.github/land.json` on the base branch. Everything is read live except who pushed the head, which only the event that
-started the run knows; a rerun replays that same event, so a rerun gives today's answer for the same head.
+`.github/land.json` on the base branch, all read live, including who pushed the head, from the repository's activity
+log rather than the event's sender (the owner opening a PR on a branch the bot pushed is not the owner pushing it).
 """
 from __future__ import annotations
 
@@ -46,6 +46,8 @@ MODES = ("gated", "local-merge")
 LIST_KEYS = ("design", "content", "checks", "reviewers")
 FILE_META = ("new file mode", "deleted file mode", "old mode", "new mode", "rename from", "rename to", "copy from", "copy to")
 BINARY = ("Binary files ", "GIT binary patch")
+PUSHES = ("push", "force_push", "branch_creation")
+PUSHER_ATTEMPTS = 4
 RERUN_WAIT_S = 300
 POLL_S = 5
 
@@ -78,8 +80,8 @@ class Facts:
 
     head: str
     author: str
-    head_pushed_by: Optional[str]         # the sender of the opened or synchronize event that made `head`; None after
-                                          # a reopen, which does not say who pushed
+    head_pushed_by: Optional[str]         # who pushed `head` to the PR's branch, from the repository's activity log;
+                                          # None when the log does not say (a fork, or no entry for this commit)
     files: tuple[str, ...]
     labels: frozenset[str]
     body: str
@@ -175,9 +177,10 @@ def review_reasons(files: tuple[str, ...], r: Rules) -> tuple[str, ...]:
 
 def change_id(diff: str) -> str:
     """A digest of what a unified diff changes, blind to where the base has moved: sha256 over each file, in header
-    order, of its `diff --git` header, its mode and rename lines, and its added and removed lines exactly. Hunk headers,
-    line numbers, and context lines are left out, so merging the base into the branch keeps the id while any edit of the
-    PR's own lines changes it. A binary file has no lines, so its blob ids stand in for them."""
+    order, of its `diff --git` header, its mode and rename lines, and each hunk's lines exactly, context included. Hunk
+    line numbers are left out, so merging base changes away from the PR's lines keeps the id, while any edit of the PR's
+    own lines, the same edit made at another place, or a base change inside a hunk's context changes it. A binary file
+    has no lines, so its blob ids stand in for them."""
     files: list[list[str]] = []
     index: dict[int, str] = {}
     binary: set[int] = set()
@@ -190,8 +193,9 @@ def change_id(diff: str) -> str:
             continue
         elif line.startswith("@@"):
             in_hunk = True
+            files[-1].append("@@")
         elif in_hunk:
-            if line[:1] in ("+", "-", "\\"):
+            if line[:1] in ("+", "-", " ", "\\"):
                 files[-1].append(line)
         elif line.startswith(FILE_META):
             files[-1].append(line)
@@ -365,6 +369,23 @@ class Api:
             raise RuntimeError(f"GET {path} at {ref}: HTTP {status}")
         return text
 
+    def pusher(self, repo: str, branch: str, head: str, sleep: Callable = time.sleep) -> Optional[str]:
+        """Who made `head` the tip of `branch`: the actor of the newest push, force push, or branch creation that left
+        it there, unless someone else pushed the same commit to any branch lately (a branch made at the bot's commit
+        is not the owner's work). An event can arrive before the log has the push, so it asks a few times."""
+        ref = urllib.parse.quote(f"refs/heads/{branch}", safe="")
+        for attempt in range(PUSHER_ATTEMPTS):
+            found = [e for e in self.json(f"repos/{repo}/activity?ref={ref}&per_page=100")
+                     if e.get("after") == head and e.get("activity_type") in PUSHES]
+            if found:
+                actor = (found[0].get("actor") or {}).get("login")
+                others = {(e.get("actor") or {}).get("login") for e in self.json(f"repos/{repo}/activity?per_page=100")
+                          if e.get("after") == head and e.get("activity_type") in PUSHES}
+                return actor if others <= {actor} else None
+            if attempt < PUSHER_ATTEMPTS - 1:
+                sleep(POLL_S)
+        return None
+
     def change_id(self, repo: str, base: str, commit: str) -> Optional[str]:
         status, text = self.call("GET", f"repos/{repo}/compare/{urllib.parse.quote(base, safe='')}...{commit}", "application/vnd.github.diff")
         return change_id(text) if status == 200 else None
@@ -391,10 +412,11 @@ def read_facts(api: Api, repo: str, number: int, payload: dict) -> tuple[Facts, 
     approved = sorted((login, review["commit_id"]) for login, review in latest.items() if review["state"] == "APPROVED")
     ids = {commit: api.change_id(repo, base, commit) for commit in {head, *(commit for _, commit in approved)}}
     head_config_readable = CONFIG_PATH not in files or not rules(api.text_at(repo, CONFIG_PATH, head)).unreadable
-    sender = payload.get("sender", {}).get("login") if payload.get("action") in ("opened", "synchronize") else None
+    same_repo = (pr["head"].get("repo") or {}).get("full_name") == repo
+    pusher = api.pusher(repo, pr["head"]["ref"], head) if same_repo else None
     body = pr.get("body") or ""
     facts = Facts(
-        head=head, author=pr["user"]["login"], head_pushed_by=sender, files=tuple(files),
+        head=head, author=pr["user"]["login"], head_pushed_by=pusher, files=tuple(files),
         labels=frozenset(label["name"] for label in pr.get("labels", [])), body=body, change_id=ids[head],
         approvals=tuple(Approval(login, commit, ids[commit]) for login, commit in approved),
         changes_requested_by=frozenset(login for login, review in latest.items() if review["state"] == "CHANGES_REQUESTED"),

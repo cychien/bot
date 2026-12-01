@@ -17,6 +17,7 @@ The App's installation is checked, never changed: when it is missing, the report
 """
 from __future__ import annotations
 
+import copy
 import dataclasses
 import json
 import pathlib
@@ -441,7 +442,36 @@ def audit(found: Found, want: Desired) -> Audit:
         if pushers:
             notes.append(f"{wf.path}: {_jobs(pushers, 'can', 'can')} write contents; a push from it to "
                          f"{found.default_branch} will be refused, because the ruleset has no bypass")
+    if ruleset_waits(found, want):
+        notes.append(f"the {RULESET_NAME} ruleset waits for the setup pull request: it requires {model.CHECK_NAME}, which nothing "
+                     f"reports until the workflow is on {found.default_branch}; run setup again once that pull request merges")
     return Audit(tuple(refusals), tuple(notes))
+
+
+def ruleset_waits(found: Found, want: Desired) -> bool:
+    """Whether the ruleset must wait for a setup pull request: the default branch has no land-policy workflow yet, and the
+    workflow can only arrive by pull request. Requiring land/policy before then would leave every pull request, the setup
+    one included, waiting for a check nothing reports."""
+    required = {context for context, _ in _ruleset_view(found.ruleset).get("checks") or ()}
+    return found.workflow is None and not found.direct_push and model.CHECK_NAME not in required
+
+
+def pinned(want: dict, found: Optional[dict]) -> dict:
+    """The desired ruleset with each required check keeping the source the existing ruleset pins it to, so setup never
+    lets another app report a check the owner bound to one."""
+    pins = {}
+    for rule in (found or {}).get("rules", []):
+        if rule["type"] == "required_status_checks":
+            pins = {c["context"]: c["integration_id"] for c in (rule.get("parameters") or {}).get("required_status_checks", [])
+                    if c.get("integration_id") is not None}
+    rules = []
+    for rule in copy.deepcopy(want["rules"]):
+        if rule["type"] == "required_status_checks":
+            for check in rule["parameters"]["required_status_checks"]:
+                if "integration_id" not in check and check["context"] in pins:
+                    check["integration_id"] = pins[check["context"]]
+        rules.append(rule)
+    return {**want, "rules": rules}
 
 
 def diff(found: Found, want: Desired) -> tuple[Change, ...]:
@@ -471,11 +501,13 @@ def diff(found: Found, want: Desired) -> tuple[Change, ...]:
             changes.append(Change("files", f"commit {' and '.join(what)} to {found.default_branch}"))
         else:
             changes.append(Change("setup-pr", f"open a pull request from {SETUP_BRANCH} with {' and '.join(what)}, auto-merge armed"))
-    if found.ruleset is None:
+    if ruleset_waits(found, want):
+        pass
+    elif found.ruleset is None:
         changes.append(Change("ruleset", f"create ruleset {RULESET_NAME} on {found.default_branch}: required checks "
                                          f"{_describe_checks(_ruleset_view(want.ruleset)['checks'])}, up to date, squash only, "
                                          "resolved conversations, no deletion or force push, no bypass"))
-    elif differences := ruleset_differences(found.ruleset, want.ruleset):
+    elif differences := ruleset_differences(found.ruleset, pinned(want.ruleset, found.ruleset)):
         changes.append(Change("ruleset", f"update ruleset {RULESET_NAME}: {'; '.join(differences)}"))
     return tuple(changes)
 
@@ -556,9 +588,11 @@ def apply(gh: Gh, found: Found, want: Desired, changes: tuple[Change, ...], say:
             else:
                 say(f"pushed {commit[:12]} to {pr.url}")
         refused = _arm(gh, pr.node_id)
-        say(f"auto-merge on {pr.url}: {'armed' if refused is None else f'not armed ({refused})'}")
+        if refused:
+            raise SetupError(f"GitHub would not arm auto-merge on {pr.url}: {refused}")
+        say(f"auto-merge on {pr.url}: armed")
     if "ruleset" in kinds:
-        body = ruleset_body(want.ruleset, found.ruleset)
+        body = ruleset_body(pinned(want.ruleset, found.ruleset), found.ruleset)
         if found.ruleset is None:
             status, data = gh.call("POST", f"repos/{slug}/rulesets", body)
         else:

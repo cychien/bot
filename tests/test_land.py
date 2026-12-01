@@ -161,21 +161,29 @@ index 5b9cc3b..25ab402 100644
 
 class ChangeId(unittest.TestCase):
     """The oracle digests were computed by hand with `shasum -a 256` over the documented serialization: one JSON list per
-    file (header, kept meta lines, change lines), each followed by a newline, files in header order."""
+    file (header, kept meta lines, then "@@" and each hunk's lines), each followed by a newline, files in header order."""
 
     def test_the_digest_of_a_seeded_diff_is_the_hand_computed_one(self):
-        self.assertEqual(policy.change_id(DIFF), "4899949e3a12da0986b7459f56b2c12ad2adc1fe5b7b3000bda4564ce9afab67")
+        self.assertEqual(policy.change_id(DIFF), "0767e2cbc628b68e1c77b88fcdcc4b577a7bd522ec99c71135bd638b46dab914")
         two = ("diff --git a/b.css b/b.css\nnew file mode 100644\nindex 0000000..1111111\n--- /dev/null\n+++ b/b.css\n@@ -0,0 +1 @@\n+x {}\n"
                "diff --git a/a.md b/a.md\nindex 2222222..3333333 100644\n--- a/a.md\n+++ b/a.md\n@@ -3,3 +3,3 @@ intro\n ctx\n-old line\n+new line\n ctx\n")
-        self.assertEqual(policy.change_id(two), "20f855c51978b95ce92a527dc265683d15e5a7413439db9fb47c551be636bf78")
+        self.assertEqual(policy.change_id(two), "174dde11bdbf8a1f768e1d7200aaf5a298a0c09ae8dff4a1fd43083a8c7a0f89")
 
-    def test_change_id_ignores_context_line_numbers_and_blob_ids_and_sees_any_edited_line(self):
-        moved = DIFF.replace("index 5b9cc3b..25ab402", "index bdfb4cc..c09c72f").replace("@@ -1 +1,2 @@", "@@ -3,3 +3,4 @@").replace(
-            " color: red\n", " /* c */\n /* d */\n color: red\n")
+    def test_change_id_ignores_line_numbers_and_blob_ids_of_a_base_that_moved_elsewhere(self):
+        moved = DIFF.replace("index 5b9cc3b..25ab402", "index bdfb4cc..c09c72f").replace("@@ -1 +1,2 @@", "@@ -40 +40,2 @@")
         self.assertEqual(policy.change_id(moved), policy.change_id(DIFF))
+
+    def test_change_id_sees_an_edited_line_a_moved_edit_and_a_base_change_inside_the_hunk(self):
         for edited in (DIFF.replace("+/* probe */", "+/* probe! */"), DIFF.replace("+/* probe */", "+ /* probe */"),
-                       DIFF + "+/* second */\n", DIFF.replace("design/theme.css", "design/other.css")):
+                       DIFF + "+/* second */\n", DIFF.replace("design/theme.css", "design/other.css"),
+                       DIFF.replace(" color: red\n", " /* c */\n /* d */\n color: red\n")):
             self.assertNotEqual(policy.change_id(edited), policy.change_id(DIFF))
+
+    def test_the_same_edit_made_at_another_place_in_the_file_is_another_change(self):
+        head = "diff --git a/r.md b/r.md\nindex 1..2 100644\n--- a/r.md\n+++ b/r.md\n"
+        first = head + "@@ -1,3 +1,2 @@\n intro\n-foo\n bar\n"
+        second = head + "@@ -9,3 +9,2 @@\n outro\n-foo\n end\n"
+        self.assertNotEqual(policy.change_id(first), policy.change_id(second))
 
     def test_a_removed_line_that_starts_with_dashes_is_a_change_not_a_header(self):
         diff = "diff --git a/n.md b/n.md\nindex 1..2 100644\n--- a/n.md\n+++ b/n.md\n@@ -1,2 +1 @@\n keep\n--- rule\n"
@@ -207,10 +215,17 @@ class FakeApi(policy.Api):
 CONFIG = json.dumps({"version": 1, "mode": "gated", "design": ["design/**"], "content": [], "checks": ["test"], "reviewers": ["cychien"], "preview": None})
 
 
-def runner_routes(reviews=(), files=("design/theme.css",), head=HEAD):
-    pr = {"head": {"sha": head}, "base": {"ref": "main"}, "user": {"login": "cychien-land[bot]"}, "labels": [], "body": "## Scope\n\nx",
-          "changed_files": len(files)}
+def runner_routes(reviews=(), files=("design/theme.css",), head=HEAD, author="cychien-land[bot]", pushes=None, elsewhere=(), fork=False):
+    """GitHub for one PR from branch `f`. `pushes` is the branch's activity, newest first, as (actor, after, kind); by
+    default the bot created the branch at HEAD. `elsewhere` is activity on other branches."""
+    pr = {"head": {"sha": head, "ref": "f", "repo": {"full_name": "fork/r" if fork else "o/r"}}, "base": {"ref": "main"},
+          "user": {"login": author}, "labels": [], "body": "## Scope\n\nx", "changed_files": len(files)}
+    own = [{"actor": {"login": a}, "after": after, "activity_type": kind, "ref": "refs/heads/f"}
+           for a, after, kind in (pushes if pushes is not None else [("cychien-land[bot]", HEAD, "branch_creation")])]
+    others = [{"actor": {"login": a}, "after": after, "activity_type": kind, "ref": "refs/heads/g"} for a, after, kind in elsewhere]
     return [
+        (r"GET repos/o/r/activity\?ref=refs%2Fheads%2Ff&per_page=100", (200, own)),
+        (r"GET repos/o/r/activity\?per_page=100", (200, own + others)),
         (r"GET repos/o/r/pulls/5", (200, pr)),
         (r"GET repos/o/r/pulls/5/files\?per_page=100&page=1", (200, [{"filename": f} for f in files])),
         (r"GET repos/o/r/pulls/5/reviews\?per_page=100&page=1", (200, list(reviews))),
@@ -232,7 +247,8 @@ class Runner(unittest.TestCase):
                    {"user": {"login": "someone"}, "state": "COMMENTED", "commit_id": HEAD}]
         f, r = policy.read_facts(FakeApi(runner_routes(reviews)), "o/r", 5, PAYLOAD)
         self.assertEqual((f.approvals, f.change_id, f.head_pushed_by, f.files, r.design),
-                         ((policy.Approval("cychien", OLD, policy.change_id(DIFF)),), policy.change_id(DIFF), "cychien-land[bot]",
+                         ((policy.Approval("cychien", OLD, policy.change_id(DIFF.replace("@@ -1 +1,2 @@", "@@ -9 +9,2 @@"))),),
+                          policy.change_id(DIFF), "cychien-land[bot]",
                           ("design/theme.css",), ("design/**",)))
         self.assertTrue(policy.verdict(f, r).ok)
 
@@ -244,13 +260,40 @@ class Runner(unittest.TestCase):
             self.assertEqual(f.approvals, ())
             self.assertFalse(policy.verdict(f, r).ok)
 
-    def test_a_reopen_does_not_say_who_pushed_and_a_moved_head_or_short_file_list_is_refused(self):
-        f, _ = policy.read_facts(FakeApi(runner_routes()), "o/r", 5, {**PAYLOAD, "action": "reopened"})
-        self.assertIsNone(f.head_pushed_by)
+    def test_the_pusher_comes_from_the_activity_log_not_the_events_sender(self):
+        owner_event = {**PAYLOAD, "sender": {"login": "cychien"}}
+        gate = ("design/theme.css", ".github/land.json")
+        routes = runner_routes(files=gate, author="cychien")
+        routes.append((r"GET repos/o/r/contents/\.github/land\.json\?ref=a{40}", (200, CONFIG)))
+        f, r = policy.read_facts(FakeApi(routes), "o/r", 5, owner_event)
+        self.assertEqual((f.author, f.head_pushed_by, policy.verdict(f, r).ok), ("cychien", "cychien-land[bot]", False))
+        cases = [
+            (dict(pushes=[("cychien", HEAD, "push"), ("cychien-land[bot]", OLD, "branch_creation")]), "cychien"),
+            (dict(pushes=[("cychien-land[bot]", HEAD, "force_push"), ("cychien", HEAD, "push")]), None),
+            (dict(pushes=[("cychien", HEAD, "branch_creation")], elsewhere=[("cychien-land[bot]", HEAD, "push")]), None),
+            (dict(fork=True), None),
+        ]
+        for changes, pusher in cases:
+            routes = runner_routes(files=gate, author="cychien", **changes)
+            routes.append((r"GET repos/o/r/contents/\.github/land\.json\?ref=a{40}", (200, CONFIG)))
+            api = FakeApi(routes)
+            f, r = policy.read_facts(api, "o/r", 5, owner_event)
+            self.assertEqual((f.head_pushed_by, policy.verdict(f, r).ok), (pusher, pusher == "cychien"), changes)
+            if changes.get("fork"):
+                self.assertEqual([c for c in api.calls if "activity" in c], [])
+
+    def test_a_push_the_log_does_not_have_yet_is_asked_for_again_then_is_no_one(self):
+        slept = []
+        api = FakeApi(runner_routes(pushes=[]))
+        self.assertIsNone(api.pusher("o/r", "f", HEAD, sleep=slept.append))
+        self.assertEqual(slept, [policy.POLL_S] * (policy.PUSHER_ATTEMPTS - 1))
+
+    def test_a_moved_head_or_short_file_list_is_refused(self):
         with self.assertRaisesRegex(RuntimeError, "stale head"):
             policy.read_facts(FakeApi(runner_routes(head=OLD)), "o/r", 5, PAYLOAD)
         routes = runner_routes()
-        routes[0] = (routes[0][0], (200, {**routes[0][1][1], "changed_files": 3}))
+        at = next(i for i, (pattern, _) in enumerate(routes) if pattern == r"GET repos/o/r/pulls/5")
+        routes[at] = (routes[at][0], (200, {**routes[at][1][1], "changed_files": 3}))
         with self.assertRaisesRegex(RuntimeError, "listed 1 of 3"):
             policy.read_facts(FakeApi(routes), "o/r", 5, PAYLOAD)
 
@@ -348,6 +391,20 @@ jobs:
         self.assertEqual(why("  pull_request:\n    branches-ignore: [main]"), "its pull_request trigger has a `branches-ignore` filter that leaves out main")
         self.assertEqual(why("  pull_request:\n    types: [opened]"), "its pull_request trigger has a `types` filter without opened and synchronize")
         self.assertEqual(why("  push:"), "it does not run on pull requests")
+
+    def test_block_scalars_follow_their_chomping_indicator(self):
+        self.assertEqual(workflows.load("p:\n  checks: |-\n    write\n  statuses: >-\n    write\n"), {"p": {"checks": "write", "statuses": "write"}})
+        self.assertEqual(workflows.load("a: |\n  x\n\n\nb: |+\n  y\n\nc: 1\n"), {"a": "x\n", "b": "y\n\n", "c": "1"})
+        wf = workflows.parse("w.yml", "on: pull_request\njobs:\n  t:\n    permissions:\n      checks: |-\n        write\n")
+        self.assertTrue(workflows.grants_write(workflows.effective_permissions(wf, wf.jobs[0]), "checks"))
+
+    def test_branch_filters_use_githubs_pattern_syntax(self):
+        cases = [("main", "mai[n]", True), ("main", "ma[x-z]n", False), ("main", "ma?in", True), ("min", "ma?in", True),
+                 ("maaain", "ma+in", True), ("min", "ma+in", False), ("release/1", "release/*", True), ("release/1/2", "release/*", False),
+                 ("feat/a/b", "feat/**", True), ("v10", "v[0-9]+", True), ("a.b", "a\\.b", True), ("axb", "a\\.b", False)]
+        self.assertEqual([(n, p, workflows.filter_matches(n, p)) for n, p, _ in cases], cases)
+        wf = workflows.parse("w.yml", "on:\n  pull_request:\n    branches-ignore: ['mai[n]']\njobs:\n  t: {}\n")
+        self.assertEqual(workflows.skips_prs(wf, "main"), "its pull_request trigger has a `branches-ignore` filter that leaves out main")
 
     def test_check_names_follow_the_job_name_and_its_matrix(self):
         job = workflows.Job("build", "Build", True, None)
@@ -448,6 +505,40 @@ class Setup(unittest.TestCase):
         pr = next(r for r in setup.ruleset(CONFIGURED)["rules"] if r["type"] == "pull_request")
         self.assertIs(pr["parameters"]["dismiss_stale_reviews_on_push"], False)
 
+    def test_a_first_install_behind_another_pull_request_ruleset_waits_to_require_land_policy(self):
+        want = setup.desired(CONFIGURED)
+        f = found(direct_push=False)
+        self.assertEqual(setup.diff(f, want)[-1], setup.Change(
+            "setup-pr", "open a pull request from land/setup with .github/workflows/land-policy.yml and .github/land.json, auto-merge armed"))
+        self.assertEqual([c.what for c in setup.diff(f, want)], ["actions", "label", "label", "setup-pr"])
+        self.assertIn("the land ruleset waits for the setup pull request: it requires land/policy, which nothing reports until the "
+                      "workflow is on main; run setup again once that pull request merges", setup.audit(f, want).notes)
+        merged = found(direct_push=False, workflow=want.workflow, config_text=want.config.to_text(), actions=want.actions, labels=want.labels)
+        self.assertEqual([c.what for c in setup.diff(merged, want)], ["ruleset"])
+
+    def test_a_required_check_keeps_the_source_the_owner_pinned_it_to(self):
+        want = setup.desired(CONFIGURED)
+        pinned_rs = as_github_returns(want.ruleset)
+        for rule in pinned_rs["rules"]:
+            if rule["type"] == "required_status_checks":
+                rule["parameters"]["required_status_checks"] = [{"context": "test", "integration_id": 99}, {"context": "land/policy", "integration_id": 15368}]
+        f = dataclasses.replace(set_up(want), ruleset=pinned_rs)
+        self.assertEqual(setup.diff(f, want), ())
+        loosened = dataclasses.replace(want, config=dataclasses.replace(CONFIGURED, checks=("test", "lint")))
+        loosened = dataclasses.replace(loosened, ruleset=setup.ruleset(loosened.config), workflow=want.workflow)
+        gh = FakeGh(f)
+        setup.apply(gh, f, loosened, setup.diff(f, loosened), say=lambda _: None)
+        body = next(b for m, p, b in gh.calls if m == "PUT" and "rulesets" in p)
+        checks = next(r for r in body["rules"] if r["type"] == "required_status_checks")["parameters"]["required_status_checks"]
+        self.assertEqual(checks, [{"context": "test", "integration_id": 99}, {"context": "lint"}, {"context": "land/policy", "integration_id": 15368}])
+
+    def test_a_refused_auto_merge_stops_setup_instead_of_counting_as_applied(self):
+        want = setup.desired(CONFIGURED)
+        f = found(direct_push=False, ruleset=as_github_returns(want.ruleset), actions=want.actions, labels=want.labels)
+        gh = FakeGh(f, graphql={"data": None, "errors": [{"message": "Pull request is in clean status"}]})
+        with self.assertRaisesRegex(setup.SetupError, "GitHub would not arm auto-merge on https://github.com/x/pull/3: Pull request is in clean status"):
+            setup.apply(gh, f, want, setup.diff(f, want), say=lambda _: None)
+
     def test_a_gated_repository_gets_its_workflow_and_config_through_an_owner_pull_request(self):
         want = setup.desired(dataclasses.replace(CONFIGURED, content=("content/**",)))
         gated = set_up(setup.desired(CONFIGURED))
@@ -547,8 +638,8 @@ class Setup(unittest.TestCase):
 class FakeGh(setup.Gh):
     """The user's gh login against a fake GitHub that records every call."""
 
-    def __init__(self, f, ruleset=(201, {"id": 9})):
-        self.f, self.calls, self.ruleset = f, [], ruleset
+    def __init__(self, f, ruleset=(201, {"id": 9}), graphql=None):
+        self.f, self.calls, self.ruleset, self.graphql = f, [], ruleset, graphql or {"data": {}}
         super().__init__(run=None)
 
     def call(self, method, path, body=None, accept=None):
@@ -562,7 +653,7 @@ class FakeGh(setup.Gh):
         if path.endswith("git/commits"):
             return 201, {"sha": "d" * 40}
         if path.endswith("graphql"):
-            return 200, {"data": {}}
+            return 200, self.graphql
         if path.endswith("pulls") and method == "POST":
             return 201, {"number": 3, "html_url": "https://github.com/x/pull/3", "node_id": "PR_x"}
         if "git/ref/heads/" in path:

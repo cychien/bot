@@ -12,7 +12,6 @@ import json
 import re
 from typing import Optional
 
-from .policy import matches
 
 DEFAULT_PR_TYPES = ("opened", "synchronize", "reopened")
 PR_EVENTS = ("pull_request", "pull_request_target")
@@ -196,7 +195,7 @@ class _Block:
         if rest[0] in ("&", "*", "!"):
             raise YamlError(f"anchors, aliases, and tags are not supported: {rest[:40]!r}")
         if rest[0] in ("|", ">") and re.fullmatch(r"[|>][+-]?\d*", rest):
-            return self.literal(indent, folded=rest[0] == ">")
+            return self.literal(indent, folded=rest[0] == ">", chomp=rest[-1] if rest[-1] in "+-" else "")
         if rest[0] in ("[", "{"):
             text = rest
             while True:
@@ -213,7 +212,7 @@ class _Block:
             self.i += 1
         return _scalar(" ".join(parts))
 
-    def literal(self, indent: int, folded: bool) -> str:
+    def literal(self, indent: int, folded: bool, chomp: str) -> str:
         body = []
         while self.i < len(self.lines):
             raw = self.lines[self.i]
@@ -221,11 +220,16 @@ class _Block:
                 break
             body.append(raw)
             self.i += 1
+        trailing = 0
         while body and not body[-1].strip():
             body.pop()
+            trailing += 1
         margin = min((len(line) - len(line.lstrip(" ")) for line in body if line.strip()), default=0)
         lines = [line[margin:] for line in body]
-        return (" ".join(lines) if folded else "\n".join(lines)) + "\n"
+        text = " ".join(lines) if folded else "\n".join(lines)
+        if chomp == "-" or not lines:
+            return text
+        return text + "\n" * (1 + trailing if chomp == "+" else 1)
 
 
 def load(text: str):
@@ -282,13 +286,48 @@ def produces(job: Job, check: str) -> bool:
     return name is not None and (check == name or (job.matrix and check.startswith(name + " (")))
 
 
+def _filter_regex(pattern: str) -> str:
+    out, i = [], 0
+    while i < len(pattern):
+        ch = pattern[i]
+        if pattern.startswith("**", i):
+            out.append(".*")
+            i += 2
+            continue
+        if ch == "*":
+            out.append("[^/]*")
+        elif ch in "?+" and out:
+            out.append(ch)
+        elif ch == "[":
+            end = pattern.find("]", i + 1)
+            if end < 0:
+                raise YamlError(f"unclosed [ in filter pattern {pattern!r}")
+            out.append("[" + pattern[i + 1:end].replace("\\", "\\\\") + "]")
+            i = end + 1
+            continue
+        elif ch == "\\" and i + 1 < len(pattern):
+            out.append(re.escape(pattern[i + 1]))
+            i += 2
+            continue
+        else:
+            out.append(re.escape(ch))
+        i += 1
+    return "".join(out)
+
+
+def filter_matches(name: str, pattern: str) -> bool:
+    """GitHub's filter pattern syntax for branches and tags: `*` stays inside one folder, `**` crosses folders, `?` and `+`
+    make the preceding character optional or repeated, `[...]` is a character class, and a backslash escapes."""
+    return re.fullmatch(_filter_regex(pattern), name) is not None
+
+
 def _branch_matches(branch: str, patterns: list) -> bool:
     hit = False
     for pattern in patterns:
         pattern = str(pattern)
         if pattern.startswith("!"):
-            hit = hit and not matches(branch, pattern[1:])
-        elif matches(branch, pattern):
+            hit = hit and not filter_matches(branch, pattern[1:])
+        elif filter_matches(branch, pattern):
             hit = True
     return hit
 
