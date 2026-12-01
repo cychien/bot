@@ -139,6 +139,7 @@ export interface CallRecord {
   agent: string | null;
   operation: string;
   provider: string;
+  subject?: string;
   via: string;
   estimateUsd: number;
   chargedUsd: number | null;
@@ -160,7 +161,7 @@ export async function recordCall(env: Env, call: CallRecord): Promise<void> {
     )
       .bind(call.started, now, call.machine, call.session?.slice(0, MAX_TEXT) ?? null, call.agent?.slice(0, MAX_TEXT) ?? null, call.operation,
         cost, now - call.started, call.ok ? 1 : 0,
-        JSON.stringify({ provider: call.provider, via: call.via, estimate_usd: call.estimateUsd, status: call.status }))
+        JSON.stringify({ provider: call.provider, via: call.via, estimate_usd: call.estimateUsd, status: call.status, ...(call.subject ? { subject: call.subject.slice(0, MAX_TEXT) } : {}) }))
       .run();
   } catch (error) {
     console.log(JSON.stringify({ "event.name": "gateway.telemetry_failed", error: String(error) }));

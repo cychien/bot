@@ -1,10 +1,11 @@
 import { AccessError, adminEmail, sameOrigin } from "./access";
 import type { Env } from "./env";
+import { installationTokenRoute } from "./github";
 import { type GrantStatus, Ledger, type Passkey, grantRequestProblem, tokenNameProblem } from "./ledger";
 import { type GoogleApi, type Operation, OPERATIONS, type Provider, type Task, menu, validate } from "./operations";
 import { PasskeyError, assertionOptions, register, registrationOptions, verifyAssertion } from "./passkey";
 import { adminPage, approvalPage, decidedPage, grantPage, messagePage, tokenCreatedPage } from "./pages";
-import { canonical, grantAsks, json, sha256, usd } from "./util";
+import { AGENT_HEADER, SESSION_HEADER, canonical, grantAsks, json, sha256, usd } from "./util";
 import { ingestLogs, recordCall } from "./telemetry";
 
 export { Ledger };
@@ -20,8 +21,6 @@ const PROVIDERS: Record<Provider, { label: string; secrets: (keyof Env)[] }> = {
 const TOKEN_MARGIN_MS = 60_000;
 let googleToken: { refresh: string; value: string; expires: number } | null = null;
 const RUN_HEADER = "x-skills-run";
-const SESSION_HEADER = "x-skills-session";
-const AGENT_HEADER = "x-skills-agent";
 
 function ledger(env: Env) {
   return env.LEDGER.get(env.LEDGER.idFromName("ledger"));
@@ -415,6 +414,10 @@ export default {
     if (path === "/otlp/v1/logs" && request.method === "POST") {
       const token = await client(request, env);
       return token instanceof Response ? token : ingestLogs(request, env, token);
+    }
+    if (path === "/v1/github/installation-token" && request.method === "POST") {
+      const token = await client(request, env);
+      return token instanceof Response ? token : installationTokenRoute(request, env, token);
     }
     const op = /^\/v1\/(dataforseo|google)\/([a-z-]+)$/.exec(path);
     if (op) return execute(request, env, ctx, op[1] as Provider, op[2]);

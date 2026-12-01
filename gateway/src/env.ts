@@ -9,6 +9,8 @@ export interface Env {
   GOOGLE_CLIENT_SECRET?: string;
   GOOGLE_REFRESH_TOKEN?: string;
   GOOGLE_ADS_VERSION?: string;
+  GITHUB_APP_ID?: string;
+  GITHUB_APP_PRIVATE_KEY?: string;
   NTFY_TOPIC?: string;
   ACCESS_TEAM_DOMAIN?: string;
   ACCESS_AUD?: string;

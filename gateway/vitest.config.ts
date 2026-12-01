@@ -15,6 +15,7 @@ export default defineConfig({
           GOOGLE_CLIENT_ID: "client-1",
           GOOGLE_CLIENT_SECRET: "client-secret",
           GOOGLE_REFRESH_TOKEN: "refresh-1",
+          GITHUB_APP_ID: "424242",
           NTFY_TOPIC: "topic",
           ACCESS_TEAM_DOMAIN: "team.cloudflareaccess.com",
           ACCESS_AUD: "aud-tag",

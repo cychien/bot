@@ -2,14 +2,14 @@
 
 A Cloudflare Worker that holds the credentials of paid services, so no agent on any machine, laptop or cloud sandbox, ever holds them. A skill asks the gateway to run one call from a fixed menu; the gateway checks the call's fields, prices it itself, and runs it only when the owner allowed it with a passkey. Every call lands in an audit table and in Workers Logs.
 
-It serves the `seo-data` skill: DataForSEO, which is paid, and Google Search Console and Google Ads, which are free. For Google it holds the OAuth client and a refresh token whose Ads scope could also change the Ads account, so it offers only read-only calls: Search Console's sites, performance query, and URL inspection, and Google Ads' accessible accounts, query, keyword ideas, and historical metrics.
+It serves the `seo-data` skill: DataForSEO, which is paid, and Google Search Console and Google Ads, which are free. It also holds the private key of the GitHub App that the `land` skill pushes and opens pull requests as, and gives a machine a short-lived token for one repository (see "GitHub tokens for land"). For Google it holds the OAuth client and a refresh token whose Ads scope could also change the Ads account, so it offers only read-only calls: Search Console's sites, performance query, and URL inspection, and Google Ads' accessible accounts, query, keyword ideas, and historical metrics.
 
 ## Who allows what
 
 - **One call at a time, by default.** A paid call answers `402` with an approval link and pushes it to the owner's phone. The owner opens it and approves with a passkey (Touch ID, Face ID); the agent reruns the same request and it runs once. A denied request stays denied.
 - **A whole autonomous run.** When an autonomous run that needs paid calls or a user-only command starts, autorun asks the gateway for a grant: the most the run may spend and which calls that counts, and the exact commands only the owner may allow, such as the deploy that publishes the work. The owner sees all of it on the grant's page, beside the price of each call, and allows or declines it as a whole; the gateway stores it with the request, so nothing can change it afterwards. Autorun's hooks let an allowed command through only while the grant is active and only exactly as written. One passkey approval lets that run's calls go through without asking, up to that amount, until the run ends: `done`, `stop`, or the owner leaving autonomous mode ends it, and so can the owner on the admin page. There is no time limit. The run proves it is the run with a run token, which only works once the owner allowed it.
 
-A machine token can only ask, so an agent that reads it gains nothing. Approving needs the owner's passkey with user verification, which nothing on the machine can produce: an agent that drives the browser can click buttons, but not press Touch ID. For the same reason, adding a passkey needs an existing one, so nothing that drives the browser can enroll a virtual authenticator of its own. A grant's amount is stored when the run asks, and an approval carries no amount, so a page edited afterwards cannot change what was allowed.
+For every paid service, a machine token can only ask, so an agent that reads it gains nothing. The GitHub route is the one exception: it hands the machine a credential, so what that credential can do is bounded by GitHub itself and is the same whoever asks (see "GitHub tokens for land"). Approving needs the owner's passkey with user verification, which nothing on the machine can produce: an agent that drives the browser can click buttons, but not press Touch ID. For the same reason, adding a passkey needs an existing one, so nothing that drives the browser can enroll a virtual authenticator of its own. A grant's amount is stored when the run asks, and an approval carries no amount, so a page edited afterwards cannot change what was allowed.
 
 The gateway cannot tell an interactive session from an autonomous one by what an agent says, so the mode is the owner's own act: a run spends without asking only after the owner allowed that run.
 
@@ -38,6 +38,7 @@ Every route refuses until it is configured: client calls need a token, the owner
 |---|---|
 | `DATAFORSEO_LOGIN`, `DATAFORSEO_PASSWORD` | DataForSEO's API login and password (dashboard, API Access) |
 | `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `GOOGLE_REFRESH_TOKEN` | The Google OAuth desktop client and the refresh token `seo_data.py connect google` obtains (seo-data's `references/setup.md`) |
+| `GITHUB_APP_ID`, `GITHUB_APP_PRIVATE_KEY` | The land App's id and its private key, the PEM file exactly as GitHub downloads it (`npx wrangler secret put GITHUB_APP_PRIVATE_KEY < app.pem`); a PKCS#8 PEM works too |
 | `GOOGLE_ADS_VERSION` | Optional: the Google Ads API version, such as `v26`, when Google sunsets the gateway's default |
 | `NTFY_TOPIC` | A long random topic name; subscribe to it in the ntfy app to get approval pushes |
 | `TIMEZONE` | The IANA zone the admin page counts days in, such as `Asia/Taipei` (default UTC) |
@@ -68,6 +69,21 @@ Every call the gateway makes to DataForSEO or Google adds a `gateway.call` row t
 
 Read it with `npx wrangler d1 execute skills-telemetry --remote --command "SELECT ..."`.
 
+## GitHub tokens for land
+
+`POST /v1/github/installation-token` with `{"repo": "<owner>/<name>", "access": "read" | "write"}` and a machine token answers `{token, expires_at, bot, repo, access, permissions}`. The token is a GitHub App installation token: it works for that one repository and expires within the hour. The route takes no other field, so a request cannot name permissions or a second repository.
+
+- **Where.** Only a repository the owner installed the App on; anything else answers `404 not_installed`. The App is private, so it installs only on the owner's account, and its installation list is the gateway's allowlist.
+- **`read`** carries read access to contents, pull requests, checks, statuses, and Actions. The land skill's probes and `land.py setup`'s check that the App is installed use it.
+- **`write`** adds write access to contents, pull requests, and issues: enough to push a branch, open and label a pull request, and arm auto-merge. The gateway hands it out only while the repository's default branch is behind one active ruleset that takes changes by pull request, squash only, requires an up-to-date `land/policy` from GitHub Actions, and that the App itself cannot bypass; otherwise it answers `409 not_gated` and names what is missing. It checks this against GitHub with the App's read token on every write request, cached token or not, so an owner who turns the ruleset off stops write tokens at the next request. So a write token exists only where GitHub itself refuses to merge past the gate.
+- **Never.** No token can report a check or a status, rerun a workflow run, push a workflow file, or change repository settings, so no machine can turn its own gate green or take the gate away.
+
+A read token cannot see a ruleset's bypass list, only whether its own App may bypass, so an admin-role bypass is not the gateway's to see: `land.py setup` writes the bypass list empty and reports any entry it finds.
+
+The route is free and needs no approval, as the Google calls do. It records a `gateway.call` row with the repository as its subject and never the token, and it never relays GitHub's answer verbatim, because on success that answer is the secret.
+
+Register the App once from GitHub's settings as a private App with repository permissions Contents, Pull requests, and Issues at read and write, Checks, Commit statuses, and Actions at read, and no Workflows or Administration permission; install it on each repository that runs `land.py setup`.
+
 ## Adding an operation
 
 Add it to `src/operations.ts`: the provider path, the fields it accepts with their checks, and the price as an upper bound. Then map the provider path to the operation name in `seo-data`'s `GATEWAY_OPERATIONS`, and add a test.
@@ -78,5 +94,7 @@ A deploy reaches the Worker at once, but the Durable Object can keep running the
 
 ## Known limits
 
+- Every agent on a connected machine can ask for a GitHub write token for a gated repository, with or without the land skill's CLI. It can then push branches, open pull requests, and add the label that waives the owner's review of one pull request, which is local trust by design. It cannot merge past the ruleset into the default branch. A machine where the owner's own `gh` login has admin rights is a larger risk than this token: that login can remove the ruleset.
+- The ruleset guards only the default branch, and contents write reaches further. Measured on a sandbox with the App's write token: it pushes and deletes any other branch, pushes tags, creates a release with a new tag or on an existing one, and sends `repository_dispatch`. No narrower permission set helps, because pushing a branch needs the same contents write. A site that deploys from another branch, a tag, a release, or a dispatch can therefore ship without `land/policy`. A tag ruleset (restrict creation, update, and deletion on every tag, bypass for the Repository admin role) closes the tag part: the bot's tag pushes, its releases with a new tag, and its tag deletions are refused, while the owner still tags. It leaves other branches, releases on an existing tag, and dispatches open. `land.py setup` does not add it yet; add it by hand to a repository that deploys from tags.
 - An agent on a machine with Cloudflare deploy rights (`wrangler login`) could deploy a different gateway. Keep deploy rights off machines where agents run, or deploy from CI.
 - On one machine, every agent session can read an allowed run's token while the run lasts, so during a run the cap the owner set is what bounds it. A cloud sandbox per run isolates the token to that run.

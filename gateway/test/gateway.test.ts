@@ -1,6 +1,7 @@
 import { applyD1Migrations, env, reset } from "cloudflare:test";
 import { exports } from "cloudflare:workers";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { FORBIDDEN, PERMISSIONS, pkcs8 } from "../src/github";
 import { SoftAuthenticator } from "./authenticator";
 
 const ORIGIN = "https://gw.example.com";
@@ -11,6 +12,8 @@ type Call = { url: string; init?: RequestInit; body?: string };
 let calls: Call[] = [];
 let upstream: (url: string, body?: string) => Response;
 let google: (url: string, init?: RequestInit) => Response;
+let github: (url: string, init?: RequestInit) => Response;
+let appKeyPem: string;
 let keyPair: CryptoKeyPair;
 let jwk: JsonWebKey & { kid: string };
 const realFetch = globalThis.fetch;
@@ -105,6 +108,8 @@ beforeAll(async () => {
     ["sign", "verify"],
   )) as CryptoKeyPair;
   jwk = { ...((await crypto.subtle.exportKey("jwk", keyPair.publicKey)) as JsonWebKey), kid: "test-key" };
+  const pkcs8 = new Uint8Array((await crypto.subtle.exportKey("pkcs8", keyPair.privateKey)) as ArrayBuffer);
+  appKeyPem = `-----BEGIN PRIVATE KEY-----\n${btoa(String.fromCharCode(...pkcs8)).replace(/(.{64})/g, "$1\n")}\n-----END PRIVATE KEY-----\n`;
 });
 
 let owner: SoftAuthenticator;
@@ -118,6 +123,10 @@ beforeEach(async () => {
     url === "https://oauth2.googleapis.com/token"
       ? new Response(JSON.stringify({ access_token: "at-1", expires_in: 3600 }))
       : new Response(JSON.stringify({ rows: [{ keys: ["線上課程"], clicks: 3 }] }));
+  github = (url) => {
+    throw new Error(`unmocked GitHub request ${url}`);
+  };
+  (env as { GITHUB_APP_PRIVATE_KEY?: string }).GITHUB_APP_PRIVATE_KEY = appKeyPem;
   vi.spyOn(globalThis, "fetch").mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = input instanceof Request ? input.url : String(input);
     const body = typeof init?.body === "string" ? init.body : undefined;
@@ -127,6 +136,7 @@ beforeEach(async () => {
     if (url.startsWith("https://api.dataforseo.com/v3/")) return upstream(url, body);
     if (/^https:\/\/([a-z0-9]+\.)?googleapis\.com\//.test(url)) return google(url, init);
     if (/google/.test(url)) throw new Error(`unmocked Google request ${url}`);
+    if (url.startsWith("https://api.github.com/")) return github(url, init);
     return realFetch(input, init);
   });
   owner = await SoftAuthenticator.create();
@@ -305,6 +315,291 @@ describe("Google", () => {
     } finally {
       (env as { GOOGLE_REFRESH_TOKEN?: string }).GOOGLE_REFRESH_TOKEN = saved;
     }
+  });
+});
+
+describe("GitHub installation tokens", () => {
+  // `github` plays api.github.com through `hub`: which repositories have the App installed, each repository's active rules
+  // on main, whether the App can bypass its ruleset, and the expiry of the next token it mints. `gated()` returns the
+  // rules of a repository that ran setup; each test changes one thing about it. Repository names differ per test, because
+  // the gateway's token cache lives as long as the isolate.
+  type Rule = { type: string; ruleset_id: number; parameters?: Record<string, unknown> };
+  const gated = (id = 1): Rule[] => [
+    { type: "deletion", ruleset_id: id },
+    { type: "non_fast_forward", ruleset_id: id },
+    { type: "pull_request", ruleset_id: id, parameters: { allowed_merge_methods: ["squash"], required_review_thread_resolution: true } },
+    {
+      type: "required_status_checks",
+      ruleset_id: id,
+      parameters: { strict_required_status_checks_policy: true, required_status_checks: [{ context: "test" }, { context: "land/policy", integration_id: 15368 }] },
+    },
+  ];
+  let hub: { installed: Set<string>; rules: Map<string, Rule[]>; bypass: string; expiresIn: number; minted: number; grants?: Record<string, string> };
+  const ghCalls = () => calls.filter((c) => c.url.startsWith("https://api.github.com/")).map((c) => `${c.init?.method ?? "GET"} ${c.url.slice(22)}`);
+  const mint = (body: unknown, bearer = token, headers: Record<string, string> = {}) =>
+    gateway("/v1/github/installation-token", {
+      method: "POST",
+      headers: { authorization: `Bearer ${bearer}`, "content-type": "application/json", ...headers },
+      body: typeof body === "string" ? body : JSON.stringify(body),
+    });
+  const answer = async (response: Response) => ({ status: response.status, body: (await response.json()) as Record<string, any> });
+
+  beforeEach(() => {
+    hub = { installed: new Set(), rules: new Map(), bypass: "never", expiresIn: 3600_000, minted: 0 };
+    github = (url, init) => {
+      const path = url.slice("https://api.github.com".length);
+      let m: RegExpExecArray | null;
+      if (path === "/app") return new Response(JSON.stringify({ slug: "cychien-land" }));
+      if ((m = /^\/repos\/([^/]+\/[^/]+)\/installation$/.exec(path))) {
+        return hub.installed.has(m[1]) ? new Response(JSON.stringify({ id: 7, app_slug: "cychien-land" })) : new Response('{"message":"Not Found"}', { status: 404 });
+      }
+      if (path === "/app/installations/7/access_tokens" && init?.method === "POST") {
+        const asked = JSON.parse(String(init.body)) as { permissions: Record<string, string> };
+        hub.minted += 1;
+        const kind = asked.permissions.contents === "write" ? "write" : "read";
+        return new Response(
+          JSON.stringify({ token: `ghs_${kind}_${hub.minted}`, expires_at: new Date(Date.now() + hub.expiresIn).toISOString(), permissions: hub.grants ?? asked.permissions }),
+          { status: 201 },
+        );
+      }
+      if ((m = /^\/repos\/([^/]+\/[^/]+)$/.exec(path))) return new Response(JSON.stringify({ default_branch: "main" }));
+      if ((m = /^\/repos\/([^/]+\/[^/]+)\/rules\/branches\/main\?per_page=100$/.exec(path))) return new Response(JSON.stringify(hub.rules.get(m[1]) ?? []));
+      if ((m = /^\/repos\/([^/]+\/[^/]+)\/rulesets\/(\d+)$/.exec(path))) return new Response(JSON.stringify({ id: Number(m[2]), name: "land", current_user_can_bypass: hub.bypass }));
+      throw new Error(`unmocked GitHub request ${path}`);
+    };
+  });
+
+  const setUp = (repo: string, rules: Rule[] = gated()) => {
+    hub.installed.add(repo);
+    hub.rules.set(repo, rules);
+  };
+
+  it("needs a machine token", async () => {
+    expect((await mint({ repo: "cychien/site", access: "read" }, "sg_wrong")).status).toBe(401);
+    expect(ghCalls()).toEqual([]);
+  });
+
+  it("mints a read token for one repository with the read permission set, signed in with an RS256 App JWT", async () => {
+    setUp("cychien/read-1");
+    const response = await mint({ repo: "cychien/read-1", access: "read" });
+    expect(response.headers.get("cache-control")).toBe("no-store");
+    const { status, body } = await answer(response);
+    expect(status).toBe(200);
+    expect(body).toEqual({
+      token: "ghs_read_1",
+      expires_at: expect.any(String),
+      bot: "cychien-land[bot]",
+      repo: "cychien/read-1",
+      access: "read",
+      permissions: { metadata: "read", contents: "read", pull_requests: "read", checks: "read", statuses: "read", actions: "read" },
+    });
+    expect(ghCalls()).toEqual(["GET /repos/cychien/read-1/installation", "POST /app/installations/7/access_tokens"]);
+    const sent = calls.filter((c) => c.url.startsWith("https://api.github.com/"));
+    expect(JSON.parse(sent[1].body!)).toEqual({ repositories: ["read-1"], permissions: body.permissions });
+    const jwt = String((sent[0].init!.headers as Record<string, string>).authorization).replace("Bearer ", "");
+    const [head, claims, signature] = jwt.split(".");
+    const decode = (part: string) => JSON.parse(atob(part.replace(/-/g, "+").replace(/_/g, "/")));
+    expect(decode(head)).toEqual({ alg: "RS256", typ: "JWT" });
+    const payload = decode(claims) as { iat: number; exp: number; iss: string };
+    expect(payload.iss).toBe("424242");
+    expect(payload.exp - payload.iat).toBe(600);
+    expect(Math.abs(payload.iat + 60 - Date.now() / 1000)).toBeLessThan(5);
+    const raw = Uint8Array.from(atob(signature.replace(/-/g, "+").replace(/_/g, "/")), (c) => c.charCodeAt(0));
+    expect(await crypto.subtle.verify("RSASSA-PKCS1-v1_5", keyPair.publicKey, raw, new TextEncoder().encode(`${head}.${claims}`))).toBe(true);
+  });
+
+  it("mints a write token only for a repository whose default branch requires land/policy, strict, squash only, unbypassable", async () => {
+    setUp("cychien/write-1");
+    const { status, body } = await answer(await mint({ repo: "cychien/write-1", access: "write" }));
+    expect(status).toBe(200);
+    expect(body).toMatchObject({
+      token: "ghs_write_2",
+      access: "write",
+      permissions: { metadata: "read", contents: "write", pull_requests: "write", issues: "write", checks: "read", statuses: "read", actions: "read" },
+    });
+    expect(ghCalls()).toEqual([
+      "GET /repos/cychien/write-1/installation",
+      "POST /app/installations/7/access_tokens",
+      "GET /repos/cychien/write-1",
+      "GET /repos/cychien/write-1/rules/branches/main?per_page=100",
+      "GET /repos/cychien/write-1/rulesets/1",
+      "POST /app/installations/7/access_tokens",
+    ]);
+    const gateCalls = calls.filter((c) => /\/repos\/cychien\/write-1(\/rules|\/rulesets|$)/.test(c.url));
+    expect(gateCalls.map((c) => (c.init!.headers as Record<string, string>).authorization)).toEqual(Array(3).fill("Bearer ghs_read_1"));
+  });
+
+  it("answers 409 not_gated, and mints no write token, when the ruleset is missing, loose, bypassable, or split", async () => {
+    const without = (type: string) => gated().filter((rule) => rule.type !== type);
+    const withParams = (type: string, parameters: Record<string, unknown>) =>
+      gated().map((rule) => (rule.type === type ? { ...rule, parameters: { ...rule.parameters, ...parameters } } : rule));
+    const cases: [string, Rule[], string, string?][] = [
+      ["none", [], "no active ruleset applies to main"],
+      ["no-checks", without("required_status_checks"), "main does not require land/policy from GitHub Actions"],
+      ["loose", withParams("required_status_checks", { strict_required_status_checks_policy: false }), "main does not require branches to be up to date"],
+      ["other-source", withParams("required_status_checks", { required_status_checks: [{ context: "land/policy" }] }), "main does not require land/policy from GitHub Actions"],
+      ["direct-push", without("pull_request"), "main takes direct pushes"],
+      ["merge", withParams("pull_request", { allowed_merge_methods: ["merge", "squash"] }), "main allows merge methods other than squash"],
+      ["split", [...gated(1).slice(0, 3), { ...gated(2)[3] }], "main does not require land/policy from GitHub Actions"],
+      ["bypass", gated(), "the land App can bypass ruleset land", "always"],
+    ];
+    for (const [name, rules, reason, bypass] of cases) {
+      calls = [];
+      hub.bypass = bypass ?? "never";
+      setUp(`cychien/ungated-${name}`, rules);
+      const { status, body } = await answer(await mint({ repo: `cychien/ungated-${name}`, access: "write" }));
+      expect([name, status, body]).toEqual([
+        name,
+        409,
+        { error: "not_gated", message: `No write token for cychien/ungated-${name}: ${reason}. Run land.py setup there first.` },
+      ]);
+      expect(ghCalls().filter((c) => c.startsWith("POST"))).toEqual(["POST /app/installations/7/access_tokens"]);
+    }
+  });
+
+  it("checks the gate on every write request, so a ruleset turned off stops the cached write token", async () => {
+    setUp("cychien/flip");
+    expect((await mint({ repo: "cychien/flip", access: "write" })).status).toBe(200);
+    calls = [];
+    expect((await answer(await mint({ repo: "cychien/flip", access: "write" }))).body.token).toBe("ghs_write_2");
+    expect(ghCalls()).toEqual(["GET /repos/cychien/flip", "GET /repos/cychien/flip/rules/branches/main?per_page=100", "GET /repos/cychien/flip/rulesets/1"]);
+    hub.rules.set("cychien/flip", []);
+    const { status, body } = await answer(await mint({ repo: "cychien/flip", access: "write" }));
+    expect([status, body.error, body.token]).toEqual([409, "not_gated", undefined]);
+  });
+
+  it("answers 404 not_installed with the install link for a repository the owner did not install the App on", async () => {
+    const { status, body } = await answer(await mint({ repo: "cychien/elsewhere", access: "write" }));
+    expect([status, body]).toEqual([
+      404,
+      { error: "not_installed", message: "The land App is not installed on cychien/elsewhere; install it at https://github.com/apps/cychien-land/installations/new." },
+    ]);
+    expect(ghCalls()).toEqual(["GET /repos/cychien/elsewhere/installation", "GET /app"]);
+  });
+
+  it("refuses a request that names permissions, repositories, or any key but repo and access", async () => {
+    const bad: [unknown, string][] = [
+      [{ repo: "cychien/site", access: "write", permissions: { administration: "write" } }, "Unknown field permissions: the route takes only repo and access."],
+      [{ repo: "cychien/site", access: "read", repositories: ["other"] }, "Unknown field repositories: the route takes only repo and access."],
+      [{ repo: "cychien/site,cychien/other", access: "read" }, "repo must be one GitHub repository as <owner>/<name>."],
+      [{ repo: "cychien/site/extra", access: "read" }, "repo must be one GitHub repository as <owner>/<name>."],
+      [{ repo: "cychien/..", access: "read" }, "repo must be one GitHub repository as <owner>/<name>."],
+      [{ repo: "cychien/site", access: "admin" }, 'access must be "read" or "write".'],
+      [["cychien/site", "read"], 'The body must be {"repo": "<owner>/<name>", "access": "read" | "write"}.'],
+    ];
+    for (const [body, message] of bad) expect(await answer(await mint(body))).toEqual({ status: 400, body: { error: "invalid_params", message } });
+    expect((await answer(await mint("not json"))).body.error).toBe("invalid_json");
+    expect(ghCalls()).toEqual([]);
+  });
+
+  it("asks GitHub for exactly one repository and never for checks, statuses, actions, workflows, or administration at write level", async () => {
+    for (const [access, permissions] of Object.entries(PERMISSIONS)) {
+      for (const scope of FORBIDDEN) expect([access, scope, permissions[scope] === "write"]).toEqual([access, scope, false]);
+      expect([access, "workflows" in permissions, "administration" in permissions]).toEqual([access, false, false]);
+    }
+    setUp("cychien/scope");
+    await mint({ repo: "cychien/scope", access: "write" });
+    const asked = calls.filter((c) => c.url.endsWith("/access_tokens")).map((c) => JSON.parse(c.body!));
+    expect(asked).toEqual([
+      { repositories: ["scope"], permissions: PERMISSIONS.read },
+      { repositories: ["scope"], permissions: PERMISSIONS.write },
+    ]);
+  });
+
+  it("refuses a token GitHub granted beyond the permission set it was asked for", async () => {
+    setUp("cychien/greedy");
+    hub.grants = { ...PERMISSIONS.read, administration: "write" };
+    expect(await answer(await mint({ repo: "cychien/greedy", access: "read" }))).toEqual({
+      status: 502,
+      body: { error: "upstream_error", message: "GitHub granted more than asked: administration write" },
+    });
+  });
+
+  it("reuses a token until five minutes before it expires, then mints again", async () => {
+    setUp("cychien/long");
+    await mint({ repo: "cychien/long", access: "read" });
+    expect((await answer(await mint({ repo: "cychien/long", access: "read" }))).body.token).toBe("ghs_read_1");
+    setUp("cychien/short");
+    hub.expiresIn = 4 * 60_000;
+    await mint({ repo: "cychien/short", access: "read" });
+    expect((await answer(await mint({ repo: "cychien/short", access: "read" }))).body.token).toBe("ghs_read_3");
+    expect(hub.minted).toBe(3);
+  });
+
+  it("answers 503 until the owner gives it the App's id and key", async () => {
+    (env as { GITHUB_APP_PRIVATE_KEY?: string }).GITHUB_APP_PRIVATE_KEY = undefined;
+    expect(await answer(await mint({ repo: "cychien/site", access: "read" }))).toEqual({
+      status: 503,
+      body: { error: "not_configured", message: "The gateway has no GitHub App; set GITHUB_APP_ID and GITHUB_APP_PRIVATE_KEY." },
+    });
+    expect(ghCalls()).toEqual([]);
+  });
+
+  it("accepts the App key as GitHub downloads it (PKCS#1) and as PKCS#8", async () => {
+    const der = new Uint8Array((await crypto.subtle.exportKey("pkcs8", keyPair.privateKey)) as ArrayBuffer);
+    const pkcs1 = der.slice(26);
+    const pem = (label: string, bytes: Uint8Array) => `-----BEGIN ${label}-----\n${btoa(String.fromCharCode(...bytes)).replace(/(.{64})/g, "$1\n")}\n-----END ${label}-----\n`;
+    expect(pkcs8(pem("RSA PRIVATE KEY", pkcs1))).toEqual(der);
+    expect(pkcs8(pem("PRIVATE KEY", der))).toEqual(der);
+    expect(pkcs8(pem("RSA PRIVATE KEY", pkcs1).replace(/\n/g, "\\n"))).toEqual(der);
+    (env as { GITHUB_APP_PRIVATE_KEY?: string }).GITHUB_APP_PRIVATE_KEY = pem("RSA PRIVATE KEY", pkcs1);
+    setUp("cychien/pkcs1");
+    expect((await mint({ repo: "cychien/pkcs1", access: "read" })).status).toBe(200);
+  });
+
+  it("answers 502 when GitHub fails, with GitHub's status and error message only", async () => {
+    setUp("cychien/down");
+    const healthy = github;
+    github = (url, init) => {
+      if (url.endsWith("/access_tokens")) return new Response(JSON.stringify({ message: "Server Error", token: "ghs_leak" }), { status: 500 });
+      return healthy(url, init);
+    };
+    expect(await answer(await mint({ repo: "cychien/down", access: "read" }))).toEqual({
+      status: 502,
+      body: { error: "upstream_error", message: "read token: GitHub answered 500: Server Error" },
+    });
+    github = () => {
+      throw new Error("connection reset");
+    };
+    expect(await answer(await mint({ repo: "cychien/down", access: "read" }))).toEqual({
+      status: 502,
+      body: { error: "upstream_unreachable", message: "GitHub did not answer: connection reset" },
+    });
+  });
+
+  it("keeps the token and the App key out of the telemetry row, the log line, and every error message", async () => {
+    const logged: string[] = [];
+    vi.spyOn(console, "log").mockImplementation((line: unknown) => void logged.push(String(line)));
+    setUp("cychien/quiet");
+    const read = await answer(await mint({ repo: "cychien/quiet", access: "read" }));
+    hub.rules.set("cychien/quiet", []);
+    const refused = await answer(await mint({ repo: "cychien/quiet", access: "write" }));
+    expect(read.body.token).toBe("ghs_read_1");
+    const rows = JSON.stringify((await env.TELEMETRY.prepare("SELECT * FROM events WHERE event = 'gateway.call'").all()).results);
+    const keyBody = appKeyPem.split("\n")[1];
+    for (const text of [rows, logged.join("\n"), JSON.stringify(refused.body)]) {
+      expect(text.includes("ghs_")).toBe(false);
+      expect(text.includes(keyBody)).toBe(false);
+    }
+    expect(logged.map((line) => JSON.parse(line)).filter((line) => line["event.name"] === "gateway.github_token")).toEqual([
+      expect.objectContaining({ "github.repository": "cychien/quiet", "github.access": "read", "gateway.ok": true, "gateway.error": null }),
+      expect.objectContaining({ "github.repository": "cychien/quiet", "github.access": "write", "gateway.ok": false, "gateway.error": "not_gated" }),
+    ]);
+  });
+
+  it("records the call under the session that made it, with the repository as its subject", async () => {
+    setUp("cychien/seen");
+    await mint({ repo: "cychien/seen", access: "read" }, token, { "x-skills-session": "s-7", "x-skills-agent": "codex" });
+    await mint({ repo: "cychien/unseen", access: "write" });
+    const rows = (await env.TELEMETRY.prepare("SELECT * FROM events WHERE event = 'gateway.call' ORDER BY id").all<Record<string, any>>()).results;
+    expect(rows.map((r) => [r.tool, r.session, r.agent, r.machine, r.success, r.cost_usd])).toEqual([
+      ["installation-token.read", "s-7", "codex", "laptop", 1, 0],
+      ["installation-token.write", null, null, "laptop", 0, 0],
+    ]);
+    expect(rows.map((r) => JSON.parse(r.attrs))).toEqual([
+      { provider: "github", via: "free", estimate_usd: 0, status: 200, subject: "cychien/seen" },
+      { provider: "github", via: "free", estimate_usd: 0, status: 404, subject: "cychien/unseen" },
+    ]);
   });
 });
 

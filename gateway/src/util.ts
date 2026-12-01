@@ -1,3 +1,6 @@
+export const SESSION_HEADER = "x-skills-session";
+export const AGENT_HEADER = "x-skills-agent";
+
 export function json(body: unknown, status = 200, headers: HeadersInit = {}): Response {
   return new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json", ...headers } });
 }
@@ -18,7 +21,12 @@ export async function sha256(text: string): Promise<string> {
 
 export function randomToken(prefix: string, bytes = 24): string {
   const raw = crypto.getRandomValues(new Uint8Array(bytes));
-  return prefix + btoa(String.fromCharCode(...raw)).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+  return prefix + base64url(raw);
+}
+
+export function base64url(bytes: Uint8Array | string): string {
+  const raw = typeof bytes === "string" ? new TextEncoder().encode(bytes) : bytes;
+  return btoa(String.fromCharCode(...raw)).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
 }
 
 export function dayIn(timezone: string, at: number): string {
