@@ -18,6 +18,7 @@ import fcntl
 import json
 import os
 import pathlib
+import time
 from typing import Iterator, Optional
 
 from . import model, paths, triggers
@@ -206,6 +207,8 @@ def bind(agent: str, session: str, pr: model.PRRef, cls: model.PRClass) -> model
                 data.pop(key, None)
             if kept:
                 data["bypass"] = kept
+        if data.get("pr") != pr.text:
+            data["bound_at"] = time.time()
         data["pr"], data["cls"] = pr.text, cls.value
         bypass = data.get("bypass")
         if isinstance(bypass, dict) and not bypass.get("pr"):
@@ -214,15 +217,37 @@ def bind(agent: str, session: str, pr: model.PRRef, cls: model.PRClass) -> model
     return decode(written)
 
 
-def finish(agent: str, session: str, outcome: model.Outcome, pr: Optional[model.PRRef]) -> bool:
-    """End the landing of `pr` (None: a landing that never had a PR): set `outcome` and drop `bypass`, which held for that
-    one PR only. Checked under the lock against what the marker holds now, because a `next` that started earlier may end
-    after the session moved on: it never ends a landing that binds another PR, and never overwrites `/land off`.
+def finish(agent: str, session: str, outcome: model.Outcome, pr: Optional[model.PRRef],
+           started: Optional[model.Mode] = None) -> bool:
+    """End the landing of `pr` (None: a landing that never had a PR): set `outcome` and spend the bypass that held for
+    it. Checked under the lock against what the marker holds now, because a `next` that started earlier may end after
+    the session moved on: it never ends a landing that binds another PR, never overwrites `/land off`, and, given the
+    Mode that `next` read when it `started`, never ends a landing the user entered since or spends a waiver they said
+    since. The bypass spent is the one bound to `pr`, or for a landing with no PR the unbound one `next` started with.
     Returns whether it wrote."""
     with change(agent, session) as data:
         current = decode(data)
         if current.outcome is model.Outcome.OFF or (current.pr is not None and current.pr != pr):
             return False
-        data["outcome"] = outcome.value
-        data.pop("bypass", None)
+        if started is not None and current.entry != started.entry:
+            return False
+        data["outcome"], data["outcome_at"] = outcome.value, time.time()
+        bypass = current.bypass
+        if bypass and (bypass.pr == pr if bypass.pr or pr else (started is None or bypass == started.bypass)):
+            data.pop("bypass", None)
         return True
+
+
+def landed_since(agent: str, session: str, since: float) -> bool:
+    """Whether this session's landing began or ended at or after `since`: a PR bound then, or an outcome other than
+    `/land off` recorded then. An autonomous run's check, so a marker an earlier run left proves nothing."""
+    try:
+        data = json.loads(path(agent, session).read_text())
+    except (OSError, ValueError):
+        return False
+    if not isinstance(data, dict):
+        return False
+    m = decode(data)
+    if m.outcome is not None:
+        return m.outcome is not model.Outcome.OFF and float(data.get("outcome_at") or 0) >= since
+    return m.pr is not None and float(data.get("bound_at") or 0) >= since
