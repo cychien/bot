@@ -15,6 +15,7 @@ import argparse
 import os
 import pathlib
 import runpy
+import shlex
 import subprocess
 import sys
 
@@ -59,6 +60,12 @@ def cmd_start(args):
     if (args.spend is None) != (args.spend_basis is None) or (args.spend is not None and args.spend <= 0):
         sys.exit("autorun: pass --spend <dollars above 0> and --spend-basis \"<which paid calls it counts>\" together, or neither")
     allow = [c.strip() for c in args.allow or [] if c.strip()]
+    from autorun_lib import policy
+
+    for command in [c for c in allow if policy.held_by_land(c)]:
+        allow.remove(command)
+        print(f"Not allowed for the run: `{command}`. The land skill's hooks deny a raw push, pull request, or merge in every mode, "
+              "so no grant lets it through; the run lands its work with land's `land.py next` instead.")
     cwd = os.path.realpath(args.cwd or os.getcwd())
     if not os.path.isdir(cwd):
         sys.exit(f"autorun: --cwd {args.cwd}: no such directory")
@@ -140,7 +147,10 @@ def cmd_ask(args):
         defer(run, question, args.backlog or run.data().get("backlog"))
         return
     if args.kind == "irreversible":
-        if policy.config().get("review_irreversible") and not policy.user_only(args.command):
+        if policy.held_by_land(args.command):
+            print("The land skill's hooks deny a raw push, pull request, or merge in every mode, so no review can let it through; "
+                  f"the run lands its work with `python3 {shlex.quote(policy.land_cli())} next`.")
+        elif policy.config().get("review_irreversible") and not policy.user_only(args.command):
             verdict = review.review_irreversible(run, question)
             if verdict and verdict["verdict"] == "approve" and str(verdict.get("class")) in BOUNDED_CLASSES:
                 run.record_decision({**question, "basis": f"reviewer {verdict['model']} approved, class {verdict.get('class')}: {verdict.get('reason')}"})

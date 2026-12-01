@@ -35,6 +35,9 @@ DEFAULTS = {
         ["force push", r"\bgit\s+push\b[^|;&]*(\s--force\b|\s-f\b|\s--force-with-lease\b|\s\+\S)"],
         ["remote branch or tag deletion", r"\bgit\s+push\b[^|;&]*(\s--delete\b|\s-d\b|\s:\S)"],
         ["merging a pull request", r"\bgh\s+pr\s+merge\b"],
+        ["changing a repository's merge gate", r"\bland\.py['\"]?\s+setup\b[^|;&]*\s--apply\b|\bgh\s+api\b(?=[^|;&]*/(?:rulesets|protection)\b)"
+                                               r"(?=[^|;&]*(?:-X|--method)[\s=]*(?:POST|PUT|PATCH|DELETE)\b)"],
+        ["approving a pull request", r"\bgh\s+pr\s+review\b[^|;&]*\s(?:--approve|-a)\b|/pulls/\d+/reviews\b[^|;&]*\bAPPROVE\b"],
         ["publishing a release", r"\bgh\s+release\s+create\b"],
         ["deleting a repository", r"\bgh\s+repo\s+delete\b"],
         ["publishing a package", r"\b(npm|pnpm|yarn|bun)\s+publish\b|\bcargo\s+publish\b|\btwine\s+upload\b|\bgem\s+push\b"],
@@ -48,8 +51,9 @@ DEFAULTS = {
         ["sending a message or email", r"(?i)(send_?(message|email|mail)|post_?message|reply_?(to_?)?(message|thread|email))"],
     ],
     "user_only": [
-        "merging a pull request", "publishing a release", "deleting a repository", "publishing a package", "pushing an image",
-        "a deploy", "changing live infrastructure", "deleting outside the workspace", "sending a message or email",
+        "merging a pull request", "changing a repository's merge gate", "approving a pull request", "publishing a release",
+        "deleting a repository", "publishing a package", "pushing an image", "a deploy", "changing live infrastructure",
+        "deleting outside the workspace", "sending a message or email",
     ],
     "stop_idle_limit": 3,
     "notify": None,
@@ -76,12 +80,18 @@ QUESTION_ENDING = re.compile(
 
 
 SKILL_COMMAND = re.compile(r"^\s*/([a-z0-9][a-z0-9-]*)\b")
+# Slash commands that are a mode switch themselves, so they ask for no run-mode decision: `/land` hands finished work to the
+# land skill, whose own hooks hold the turn until the pull request is merged, parked, or closed.
+NO_MODE_DECISION = ("auto", "autorun", "land")
+LAND_VERBS = ("next", "watch", "status")
+# What the land skill's hooks deny in every mode when it is installed: a landing goes through its `land.py next`.
+HELD_BY_LAND = re.compile(r"\bgit\b[^|;&]*?\bpush\b|\bgh\s+(?:-R\s+\S+\s+)?pr\s+(?:create|merge)\b")
 
 
 def skill_command(prompt, cwd):
     """The installed skill a prompt invokes with /name, if any."""
     m = SKILL_COMMAND.match(prompt or "")
-    if not m or m.group(1) in ("auto", "autorun"):
+    if not m or m.group(1) in NO_MODE_DECISION:
         return None
     configured = os.environ.get("AUTORUN_SKILL_ROOTS")
     home, base = pathlib.Path.home(), pathlib.Path(cwd or ".")
@@ -156,6 +166,45 @@ def is_own_cli(tool, tool_input):
         and tokens[2] in ("start", "ask", "done", "status", "report", "stop", "mode")
 
 
+def land_cli():
+    """The land skill's CLI installed beside autorun, else None."""
+    here = os.path.dirname(os.path.abspath(__file__))
+    for base in (here, os.path.dirname(os.path.realpath(__file__))):
+        found = os.path.normpath(os.path.join(base, "..", "..", "..", "land", "scripts", "land.py"))
+        if os.path.isfile(found):
+            return found
+    return None
+
+
+def held_by_land(command):
+    """Whether the land skill is installed and its hooks deny this raw push, pull request, or merge in every mode."""
+    return bool(command and HELD_BY_LAND.search(command) and land_cli())
+
+
+def land_call(tool, tool_input):
+    """The verb when a shell call runs only the land skill's CLI with one of LAND_VERBS and nothing chained to it, else
+    None. Same shape as `is_own_cli`: one command, no `;`, `&`, `|`, redirect, or substitution, `python3 <path>/land.py
+    <verb> ...`.
+
+    Such a call is never scanned by `irreversible`: its arguments are a pull request's title, a reply to a reviewer, or a
+    path, and the raw-text patterns would hold a reply that quotes a merge command. What the call does needs no hold
+    either. `next` arms GitHub's auto-merge, and the gateway gives it a write token only for a repository whose ruleset
+    requires `land/policy`, so the server decides the merge, not the run. In a repository with no such gate `next`
+    pushes nothing in a run. `setup --apply` is not in LAND_VERBS and stays user-only."""
+    command = shell_command(tool, tool_input)
+    if not command or "$(" in command or "`" in command:
+        return None
+    try:
+        tokens = list(shlex.shlex(command, posix=True, punctuation_chars=True))
+    except ValueError:
+        return None
+    if any(t and set(t) <= set(";&|<>()") for t in tokens):
+        return None
+    if len(tokens) >= 3 and re.fullmatch(r"python3?", tokens[0]) and os.path.basename(tokens[1]) == "land.py" and tokens[2] in LAND_VERBS:
+        return tokens[2]
+    return None
+
+
 def subject(tool, tool_input):
     """The exact call an approval applies to."""
     command = shell_command(tool, tool_input)
@@ -167,6 +216,8 @@ def irreversible(tool, tool_input):
     cfg = config()
     command = shell_command(tool, tool_input)
     if command is not None:
+        if land_call(tool, tool_input):
+            return None
         for label, pattern in cfg["irreversible_commands"]:
             if re.search(pattern, command, re.IGNORECASE):
                 return label, command

@@ -166,14 +166,25 @@ def on_pre_tool(event, run, role):
         return "deny", ask_protocol(run, role)
     hit = policy.irreversible(event.tool, event.tool_input)
     if hit:
-        if allowed_by_user(run, subject):
+        if allowed_by_user(run, subject) and not policy.held_by_land(subject):
             return ("allow", None) if event.agent in PRE_TOOL_ALLOWS else PASS
-        return "deny", (
-            f"Autonomous mode holds irreversible actions. This looks like {hit[0]}. If it is needed, route it with --kind irreversible "
-            f"and --command set to exactly the text below: a reviewer approves bounded ones, and the rest is left for the user and "
-            f"listed in the final report.\n   {ask_usage(run.id)} --command {shlex.quote(subject)}"
-        )
+        return "deny", held_message(run, hit, subject)
     return PASS
+
+
+def held_message(run, hit, subject):
+    """What a held irreversible call is told. A raw push, pull request, or merge that the land skill installed beside
+    autorun denies in every mode is never routed to `ask`, because the one way a run lands is `land.py next`, which arms
+    auto-merge behind the server gate; naming `ask` there would send the agent to "left for the user" for something land
+    does without them. Every other label keeps the `ask --kind irreversible --command` line."""
+    if policy.held_by_land(subject):
+        return (f"Autonomous mode holds {hit[0]}, and the land skill denies a raw push, pull request, or merge in every mode, "
+                "`--auto` included. In a repository that ran land's setup the run is in land mode: land the work with "
+                f"`python3 {shlex.quote(policy.land_cli())} next`, which arms GitHub's auto-merge behind the repository's gate. "
+                "Elsewhere the work stays committed on its branch, and the final report says where.")
+    return (f"Autonomous mode holds irreversible actions. This looks like {hit[0]}. If it is needed, route it with --kind irreversible "
+            f"and --command set to exactly the text below: a reviewer approves bounded ones, and the rest is left for the user and "
+            f"listed in the final report.\n   {ask_usage(run.id)} --command {shlex.quote(subject)}")
 
 
 def allowed_by_user(run, subject):
