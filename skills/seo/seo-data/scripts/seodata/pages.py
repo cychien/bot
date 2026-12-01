@@ -2,6 +2,8 @@
 can pick the page up where the last one left it."""
 from __future__ import annotations
 
+import datetime as dt
+import hashlib
 import json
 import re
 from pathlib import Path
@@ -53,6 +55,27 @@ class PageFolder:
     def log(self, line):
         with (self.root / "log.md").open("a") as f:
             f.write(f"- {now_iso()} {line}\n")
+
+
+def source_hashes(sources):
+    """{source path: sha256 of its bytes, or None for a missing file}, as a review records what it read."""
+    return {s: hashlib.sha256(Path(s).read_bytes()).hexdigest() if Path(s).is_file() else None for s in sources}
+
+
+def changed_since_review(data):
+    """The page's sources whose bytes differ from what its latest review read, so a branch switch or a merge that
+    leaves a file's bytes alone keeps the review. A review recorded before hashes falls back to modification times."""
+    reviews = data.get("reviews") or []
+    if not reviews:
+        return []
+    sources = data.get("sources") or []
+    read = reviews[-1].get("sources")
+    if read is None:
+        # Review times are whole seconds, so a file saved within the review's second is not newer than it.
+        reviewed = dt.datetime.fromisoformat(reviews[-1]["at"]).timestamp() + 1
+        return [s for s in sources if Path(s).exists() and Path(s).stat().st_mtime > reviewed]
+    now = source_hashes(sources)
+    return [s for s in sources if read.get(s) != now[s]] + [s for s in read if s not in now]
 
 
 def template_placeholders(template):

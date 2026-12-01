@@ -59,8 +59,36 @@ class Review(SeoTestCase):
         self.review("settled")
         later = time.time() + 5
         os.utime(self.site / "page.mdx", (later, later))
-        self.assertIn("changed after the last review", self.review("passed", code=1))
-        self.assertIn("changed after the last review", self.review("settled", code=1))
+        self.assertEqual(self.review("passed"), "beans-guide: the latest review passed and the page has not changed since\n")
+        (self.site / "page.mdx").write_text("# 咖啡豆\n\nOne more line.\n")
+        self.assertIn("page.mdx changed after the last review", self.review("passed", code=1))
+        self.assertIn("page.mdx changed after the last review", self.review("settled", code=1))
+
+    def test_a_review_records_the_bytes_it_read(self):
+        page = self.written_page()
+        self.reviewed(page, "pass")
+        self.review("record")
+        recorded = json.loads((page / "page.json").read_text())["reviews"][-1]["sources"]
+        self.assertEqual(recorded, {"page.mdx": "0d19db62ecb7292f6fe436a1f4dc50dedfb10a4c82d530e09bfaccde22aa6c41"})
+
+    def test_a_deleted_source_voids_the_review(self):
+        page = self.written_page()
+        self.reviewed(page, "pass")
+        self.review("record")
+        (self.site / "page.mdx").unlink()
+        self.assertIn("page.mdx changed after the last review", self.review("passed", code=1))
+
+    def test_a_review_recorded_before_hashes_still_judges_by_modification_time(self):
+        page = self.written_page()
+        self.reviewed(page, "pass")
+        self.review("record")
+        data = json.loads((page / "page.json").read_text())
+        del data["reviews"][-1]["sources"]
+        (page / "page.json").write_text(json.dumps(data))
+        self.review("passed")
+        later = time.time() + 5
+        os.utime(self.site / "page.mdx", (later, later))
+        self.assertIn("page.mdx changed after the last review", self.review("passed", code=1))
 
     def test_the_third_failing_review_ends_the_repair_loop_without_waiting_for_the_user(self):
         page = self.written_page()

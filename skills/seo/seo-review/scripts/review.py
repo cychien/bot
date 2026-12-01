@@ -4,7 +4,6 @@ repair-round limit, recorded in the page's page.json."""
 from __future__ import annotations
 
 import argparse
-import datetime as dt
 import re
 import shutil
 import sys
@@ -16,7 +15,7 @@ if not (SEO_DATA / "seodata").is_dir():
     sys.exit(f"seo-review needs the seo-data skill installed beside it (looked in {SEO_DATA.parent})")
 sys.path.insert(0, str(SEO_DATA))
 
-from seodata.pages import PageFolder, gaps  # noqa: E402
+from seodata.pages import PageFolder, changed_since_review, gaps, source_hashes  # noqa: E402
 from seodata.project import Project, now_iso  # noqa: E402
 
 SKILL = Path(__file__).resolve().parents[1]
@@ -98,7 +97,8 @@ def cmd_record(args):
         print(f"{path}: complete, verdict {result}")
         return
     page = PageFolder(project, slug)
-    reviews = [*page.data.get("reviews", []), {"at": now_iso(), "verdict": result}]
+    data = page.data
+    reviews = [*data.get("reviews", []), {"at": now_iso(), "verdict": result, "sources": source_hashes(data.get("sources") or [])}]
     page.save(reviews=reviews)
     page.log(f"review {result}")
     if result == "pass":
@@ -127,9 +127,7 @@ def cmd_passed(args):
                          "and its defects go in the final output")
     if not reviews or reviews[-1]["verdict"] != "pass":
         raise SystemExit(f"{page.slug}: the latest review did not pass; fix the defects and review again")
-    # Review times are whole seconds, so a file saved within the review's second is not newer than it.
-    reviewed = dt.datetime.fromisoformat(reviews[-1]["at"]).timestamp() + 1
-    changed = [s for s in data.get("sources") or [] if Path(s).exists() and Path(s).stat().st_mtime > reviewed]
+    changed = changed_since_review(data)
     if changed:
         raise SystemExit(f"{page.slug}: {', '.join(changed)} changed after the last review; review the page again")
     print(f"{page.slug}: the latest review passed and the page has not changed since")
