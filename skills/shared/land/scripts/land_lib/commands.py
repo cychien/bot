@@ -289,6 +289,38 @@ def writes(command: Optional[str], cwd: Optional[str]) -> list[Write]:
     return found
 
 
+def command_of(tool_input) -> Optional[str]:
+    """The shell line of a tool call, as guard reads it: a list-form argv (Codex) is re-quoted, and a shell's -c program
+    is the line itself."""
+    if not isinstance(tool_input, dict):
+        return None
+    for key in ("command", "cmd", "commandLine"):
+        value = tool_input.get(key)
+        if isinstance(value, list):
+            return siblings.shell().line(value)
+        if isinstance(value, str):
+            return value
+    return None
+
+
+def cwd_of(tool_input, cwd: Optional[str]) -> Optional[str]:
+    """The directory the call runs in: Codex's `workdir` when the call names one, else the event's cwd."""
+    given = tool_input.get("workdir") if isinstance(tool_input, dict) else None
+    if isinstance(given, str) and given:
+        return os.path.normpath(os.path.join(cwd or "/", os.path.expanduser(given)))
+    return cwd
+
+
+def call_writes(tool: Optional[str], tool_input, cwd: Optional[str], home) -> list[Write]:
+    """Every write a tool call makes: its shell line's, and a write into land's state folder `home`."""
+    from . import paths
+
+    command, where = command_of(tool_input), cwd_of(tool_input, cwd)
+    found = writes(command, where)
+    state = writes_state(tool, tool_input, command, str(home), paths.spellings(home), where)
+    return found + [state] if state else found
+
+
 def _under(path: str, home: str, cwd: Optional[str]) -> bool:
     full = os.path.realpath(os.path.join(cwd or "/", os.path.expanduser(path)))
     root = os.path.realpath(home)

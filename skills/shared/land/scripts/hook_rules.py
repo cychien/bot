@@ -3,8 +3,8 @@
 Every hook call of every agent loads this file, so it decides with a few string tests and one stat whether land has
 anything to say, and imports the rest only then:
 - a prompt matters when it names a landing word or `/land`, or starts an autonomous run;
-- a tool call matters when its command could write to git or GitHub or names land's state folder, when a file tool
-  targets that folder, or when the session has a marker (a landing counts its tool calls);
+- a tool call matters when the session has a marker (a landing counts its tool calls), or when its command writes to
+  git or GitHub or a file tool or command writes land's state folder, read with the import-light command reader;
 - a stop or a post-tool call matters only when the session has a marker.
 """
 import os
@@ -39,8 +39,14 @@ def relevant(event) -> bool:
         return triggers.starts_a_run(event.prompt)
     has_marker = paths.marker(event.agent, event.session).exists()
     if event.kind == "pre_tool":
+        if has_marker:
+            return True
         text = _text(event)
-        return has_marker or any(m in text for m in MENTIONS) or any(s in text for s in paths.spellings(paths.home()))
+        if not (any(m in text for m in MENTIONS) or any(s in text for s in paths.spellings(paths.home()))):
+            return False
+        from land_lib import commands
+
+        return bool(commands.call_writes(event.tool, event.tool_input, event.cwd, paths.home()))
     if event.kind == "post_tool":
         return has_marker
     if event.kind == "stop":

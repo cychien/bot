@@ -83,28 +83,6 @@ def run_briefing() -> str:
             f"`{cli()} status --held-ok` as its check. Raw `git push`, `gh pr create`, and `gh pr merge` are denied.")
 
 
-def shell_command(event) -> Optional[str]:
-    """The shell line of a tool call, as guard reads it: a list-form argv (Codex) is re-quoted, and a shell's -c program
-    is the line itself."""
-    if not isinstance(event.tool_input, dict):
-        return None
-    for key in ("command", "cmd", "commandLine"):
-        value = event.tool_input.get(key)
-        if isinstance(value, list):
-            return siblings.shell().line(value)
-        if isinstance(value, str):
-            return value
-    return None
-
-
-def cwd_of(event) -> Optional[str]:
-    """The directory the call runs in: Codex's `workdir` when the call names one, else the event's cwd."""
-    given = event.tool_input.get("workdir") if isinstance(event.tool_input, dict) else None
-    if isinstance(given, str) and given:
-        return os.path.normpath(os.path.join(event.cwd or "/", os.path.expanduser(given)))
-    return event.cwd
-
-
 def is_delegate(event) -> bool:
     return bool(os.environ.get("AUTORUN_DELEGATE")) or siblings.autonomous(event.agent, event.session)[1] == "delegate"
 
@@ -213,13 +191,8 @@ def deny_reason(write: commands.Write, active: bool, checkout: Optional[commands
 def on_pre_tool(event) -> tuple[str, Optional[str]]:
     """Deny the first write the table refuses, and count the call as progress while a landing is in flight."""
     agent, session = event.agent, event.session
-    command = shell_command(event)
-    cwd = cwd_of(event)
-    home = paths.home()
-    found = commands.writes(command, cwd)
-    state = commands.writes_state(event.tool, event.tool_input, command, str(home), paths.spellings(home), cwd)
-    if state:
-        found.append(state)
+    cwd = commands.cwd_of(event.tool_input, event.cwd)
+    found = commands.call_writes(event.tool, event.tool_input, event.cwd, paths.home())
     m = mode.load(agent, session)
     if mode.in_flight(m):
         mode.note_activity(agent, session)
