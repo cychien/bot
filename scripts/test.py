@@ -48,10 +48,14 @@ def batches(ids, size):
     return sorted(cut, key=len, reverse=True)
 
 
+CALLER_ROLE = frozenset({"AUTORUN_DELEGATE", "AUTORUN_BOUNDARY_PID", "AUTORUN_RUN"})
+
+
 def run(batch):
     started = time.time()
-    # Hooks under test must never send this machine's real telemetry.
-    env = {**os.environ, "SKILLS_TELEMETRY": "0", "PYTHONPATH": os.pathsep.join(filter(None, [str(TESTS), os.environ.get("PYTHONPATH")]))}
+    # Hooks under test must never send this machine's real telemetry, nor see the calling agent's run or delegate role.
+    env = {k: v for k, v in os.environ.items() if k not in CALLER_ROLE}
+    env.update(SKILLS_TELEMETRY="0", PYTHONPATH=os.pathsep.join(filter(None, [str(TESTS), os.environ.get("PYTHONPATH")])))
     r = subprocess.run([sys.executable, "-m", "unittest", "-q", *batch], cwd=ROOT, env=env, capture_output=True, text=True)
     return batch, r.returncode, r.stdout + r.stderr, time.time() - started
 
