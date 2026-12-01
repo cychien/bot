@@ -26,7 +26,7 @@ import argparse
 import dataclasses
 import json
 import os
-import shlex
+import re
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -72,13 +72,12 @@ def cmd_next(args: argparse.Namespace) -> int:
             replies.append((key.strip(), text.strip()))
         body, problems = None, ()
         if args.title or args.body_file:
-            line = ["gh", "pr", "create", *(["--title", args.title] if args.title else [])]
             if args.body_file:
-                path = os.path.abspath(args.body_file)
-                with open(path, encoding="utf-8") as f:
+                with open(os.path.abspath(args.body_file), encoding="utf-8") as f:
                     body = f.read()
-                line += ["--body-file", path]
-            problems = tuple(siblings.pr_rules().problems(shlex.join(line)))
+            problems = tuple(siblings.pr_rules().text_problems(args.title, body))
+            if body is not None and re.search(r"^## Preview\s*$", body, re.M):
+                problems += ("Leave `## Preview` out of the description: next writes it, for the head it deployed.",)
     except (ValueError, OSError, siblings.MissingSkill) as e:
         print(f"next: {e}")
         return EXIT_USAGE
