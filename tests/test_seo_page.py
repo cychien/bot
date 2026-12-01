@@ -250,6 +250,17 @@ class LandedPage(ReadyPage):
         self.assertIn("has no open pull request on record", self.publish("landed", "beans-guide", code=1))
         self.assertIn(f"{PR} is closed; land the page with a pull request that is open", self.publish("pr-opened", "beans-guide", "--pr", "7", code=1))
 
+    def test_landed_url_fills_in_a_published_page_that_has_no_live_url(self):
+        (self.page / "page.json").write_text(json.dumps({**self.page_json(), "stage": "published", "published": "2026-11-30", "url": None}))
+        self.assertEqual(self.publish("landed", "beans-guide", "--url", "https://coffee.example/beans-guide"),
+                         "beans-guide: already published on 2026-11-30; its live URL is now https://coffee.example/beans-guide\n")
+        self.assertEqual(self.page_json()["url"], "https://coffee.example/beans-guide")
+        self.assertIn("live URL set to https://coffee.example/beans-guide", (self.page / "log.md").read_text())
+        self.assertEqual(self.publish("landed", "beans-guide", "--url", "https://coffee.example/other"),
+                         "beans-guide: already published on 2026-11-30\n")
+        self.assertEqual(self.page_json()["url"], "https://coffee.example/beans-guide")
+        self.assertEqual(self.asked, [])
+
     def test_a_rebind_between_the_read_and_the_stamp_is_left_alone(self):
         self.publish("pr-opened", "beans-guide", "--pr", "7", "--url", "https://coffee.example/beans-guide")
         self.state = {"class": "merged", "merged_at": "2026-11-30T12:00:00Z"}

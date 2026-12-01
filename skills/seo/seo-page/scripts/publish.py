@@ -210,7 +210,11 @@ def settle(page, url=None):
     page.json moved to another pull request while this one was read."""
     data = page.data
     if data.get("stage") == "published":
-        print(f"{page.slug}: already published on {data.get('published')}")
+        if url and not data.get("url") and page.save(expect={"stage": "published", "url": data.get("url")}, url=url) is not None:
+            page.log(f"live URL set to {url}")
+            print(f"{page.slug}: already published on {data.get('published')}; its live URL is now {url}")
+        else:
+            print(f"{page.slug}: already published on {data.get('published')}")
         return True
     if data.get("stage") != "pr-opened" or not data.get("pr"):
         raise SystemExit(f"{page.slug} has no open pull request on record; record it with `publish.py pr-opened {page.slug} --pr <number>`")
