@@ -334,7 +334,18 @@ describe("GitHub installation tokens", () => {
       parameters: { strict_required_status_checks_policy: true, required_status_checks: [{ context: "test" }, { context: "land/policy", integration_id: 15368 }] },
     },
   ];
-  let hub: { installed: Set<string>; rules: Map<string, Rule[]>; bypass: string; expiresIn: number; minted: number; grants?: Record<string, string> };
+  let hub: {
+    installed: Set<string>;
+    rules: Map<string, Rule[]>;
+    ruleset?: { enforcement: string; rules?: Rule[] };
+    ids: Map<string, number>;
+    bypass: string;
+    expiresIn: number;
+    expires?: Partial<Record<"read" | "write", number>>;
+    minted: number;
+    grants?: Record<string, string>;
+  };
+  const idOf = (slug: string) => hub.ids.get(slug) ?? 100;
   const ghCalls = () => calls.filter((c) => c.url.startsWith("https://api.github.com/")).map((c) => `${c.init?.method ?? "GET"} ${c.url.slice(22)}`);
   const mint = (body: unknown, bearer = token, headers: Record<string, string> = {}) =>
     gateway("/v1/github/installation-token", {
@@ -345,7 +356,7 @@ describe("GitHub installation tokens", () => {
   const answer = async (response: Response) => ({ status: response.status, body: (await response.json()) as Record<string, any> });
 
   beforeEach(() => {
-    hub = { installed: new Set(), rules: new Map(), bypass: "never", expiresIn: 3600_000, minted: 0 };
+    hub = { installed: new Set(), rules: new Map(), ids: new Map(), bypass: "never", expiresIn: 3600_000, minted: 0 };
     github = (url, init) => {
       const path = url.slice("https://api.github.com".length);
       let m: RegExpExecArray | null;
@@ -354,17 +365,27 @@ describe("GitHub installation tokens", () => {
         return hub.installed.has(m[1]) ? new Response(JSON.stringify({ id: 7, app_slug: "cychien-land" })) : new Response('{"message":"Not Found"}', { status: 404 });
       }
       if (path === "/app/installations/7/access_tokens" && init?.method === "POST") {
-        const asked = JSON.parse(String(init.body)) as { permissions: Record<string, string> };
+        const asked = JSON.parse(String(init.body)) as { repositories: string[]; permissions: Record<string, string> };
         hub.minted += 1;
         const kind = asked.permissions.contents === "write" ? "write" : "read";
         return new Response(
-          JSON.stringify({ token: `ghs_${kind}_${hub.minted}`, expires_at: new Date(Date.now() + hub.expiresIn).toISOString(), permissions: hub.grants ?? asked.permissions }),
+          JSON.stringify({
+            token: `ghs_${kind}_${hub.minted}`,
+            expires_at: new Date(Date.now() + (hub.expires?.[kind] ?? hub.expiresIn)).toISOString(),
+            permissions: hub.grants ?? asked.permissions,
+            repositories: [{ id: idOf(`cychien/${asked.repositories[0]}`) }],
+          }),
           { status: 201 },
         );
       }
-      if ((m = /^\/repos\/([^/]+\/[^/]+)$/.exec(path))) return new Response(JSON.stringify({ default_branch: "main" }));
+      if ((m = /^\/repos\/([^/]+\/[^/]+)$/.exec(path))) return new Response(JSON.stringify({ id: idOf(m[1]), default_branch: "main" }));
       if ((m = /^\/repos\/([^/]+\/[^/]+)\/rules\/branches\/main\?per_page=100$/.exec(path))) return new Response(JSON.stringify(hub.rules.get(m[1]) ?? []));
-      if ((m = /^\/repos\/([^/]+\/[^/]+)\/rulesets\/(\d+)$/.exec(path))) return new Response(JSON.stringify({ id: Number(m[2]), name: "land", current_user_can_bypass: hub.bypass }));
+      if ((m = /^\/repos\/([^/]+\/[^/]+)\/rulesets\/(\d+)$/.exec(path))) {
+        const own = (hub.rules.get(m[1]) ?? []).filter((rule) => rule.ruleset_id === Number(m![2])).map(({ type, parameters }) => ({ type, parameters }));
+        return new Response(
+          JSON.stringify({ id: Number(m[2]), name: "land", enforcement: hub.ruleset?.enforcement ?? "active", rules: hub.ruleset?.rules ?? own, current_user_can_bypass: hub.bypass }),
+        );
+      }
       throw new Error(`unmocked GitHub request ${path}`);
     };
   });
@@ -466,6 +487,31 @@ describe("GitHub installation tokens", () => {
     hub.rules.set("cychien/flip", []);
     const { status, body } = await answer(await mint({ repo: "cychien/flip", access: "write" }));
     expect([status, body.error, body.token]).toEqual([409, "not_gated", undefined]);
+  });
+
+  it("reads the ruleset again on its own and refuses one disabled or loosened since the branch rules were read", async () => {
+    setUp("cychien/race-off");
+    hub.ruleset = { enforcement: "disabled" };
+    expect((await answer(await mint({ repo: "cychien/race-off", access: "write" }))).body.message).toBe(
+      "No write token for cychien/race-off: ruleset land is disabled. Run land.py setup there first.",
+    );
+    setUp("cychien/race-loose");
+    hub.ruleset = { enforcement: "active", rules: gated().filter((rule) => rule.type !== "required_status_checks") };
+    expect((await answer(await mint({ repo: "cychien/race-loose", access: "write" }))).body.message).toBe(
+      "No write token for cychien/race-loose: main does not require land/policy from GitHub Actions. Run land.py setup there first.",
+    );
+    expect(ghCalls().filter((c) => c.startsWith("POST"))).toEqual(["POST /app/installations/7/access_tokens", "POST /app/installations/7/access_tokens"]);
+  });
+
+  it("never hands out a cached write token minted for the repository a renamed slug used to name", async () => {
+    setUp("cychien/renamed");
+    hub.ids.set("cychien/renamed", 1);
+    hub.expires = { read: 4 * 60_000, write: 3600_000 };
+    expect((await answer(await mint({ repo: "cychien/renamed", access: "write" }))).body.token).toBe("ghs_write_2");
+    hub.ids.set("cychien/renamed", 2);
+    expect((await answer(await mint({ repo: "cychien/renamed", access: "write" }))).body.token).toBe("ghs_write_4");
+    expect((await answer(await mint({ repo: "cychien/renamed", access: "write" }))).body.token).toBe("ghs_write_4");
+    expect(hub.minted).toBe(5);
   });
 
   it("answers 404 not_installed with the install link for a repository the owner did not install the App on", async () => {

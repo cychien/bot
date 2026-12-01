@@ -60,9 +60,12 @@ const REPO = /^([A-Za-z0-9](?:[A-Za-z0-9-]{0,38}))\/([A-Za-z0-9._-]{1,100})$/;
 
 /** Tokens this isolate minted, by `<app id>:<owner>/<name>:<access>`, reused until TOKEN_MARGIN_MS before they expire, so a
  * sentinel probing every 20 seconds costs GitHub one mint an hour. */
-const minted = new Map<string, Minted & { expires: number }>();
+const minted = new Map<string, Held>();
 let signer: { pem: string; key: CryptoKey } | null = null;
 const slugs = new Map<string, string>();
+
+/** A cached token, bound to the repository id GitHub minted it for: a slug can move to another repository by a rename. */
+type Held = Minted & { expires: number; repoId: number };
 
 class GitHubFailure extends Error {
   constructor(
@@ -171,15 +174,20 @@ async function installUrl(env: Env, jwt: string): Promise<string | null> {
 
 const rank = (level: string | undefined) => (level === "write" ? 2 : level === "read" ? 1 : 0);
 
-async function mint(installationId: number, repo: RepoName, access: Access, jwt: string): Promise<{ token: string; expires_at: string }> {
+async function mint(installationId: number, repo: RepoName, access: Access, jwt: string): Promise<{ token: string; expires_at: string; repoId: number }> {
   const response = await github(`/app/installations/${installationId}/access_tokens`, jwt, {
     method: "POST",
     body: { repositories: [repo.name], permissions: PERMISSIONS[access] },
   });
-  const answer = await expect<{ token: string; expires_at: string; permissions?: Record<string, string> }>(response, `${access} token`);
+  const answer = await expect<{ token: string; expires_at: string; permissions?: Record<string, string>; repositories?: { id: number }[] }>(
+    response,
+    `${access} token`,
+  );
   const beyond = Object.entries(answer.permissions ?? {}).filter(([scope, level]) => rank(level) > rank(PERMISSIONS[access][scope]));
   if (beyond.length) throw new GitHubFailure(response.status, `GitHub granted more than asked: ${beyond.map(([s, l]) => `${s} ${l}`).join(", ")}`);
-  return { token: answer.token, expires_at: answer.expires_at };
+  const repoId = answer.repositories?.length === 1 ? answer.repositories[0].id : undefined;
+  if (repoId === undefined) throw new GitHubFailure(response.status, "GitHub did not say which repository the token is for");
+  return { token: answer.token, expires_at: answer.expires_at, repoId };
 }
 
 type BranchRule = { type: string; ruleset_id: number; parameters?: Record<string, unknown> };
@@ -201,15 +209,17 @@ function gaps(rules: BranchRule[], branch: string): string[] {
   return found;
 }
 
-/** Why the default branch is not behind the land gate, or null when it is. Read with the App's read token:
- *   GET /repos/{owner}/{name}                           -> default_branch
+/** The repository's id, and why its default branch is not behind the land gate (null when it is). Read with the App's
+ * read token:
+ *   GET /repos/{owner}/{name}                           -> id, default_branch
  *   GET /repos/{owner}/{name}/rules/branches/{default}  -> the active rules on it, each with its ruleset
- *   GET /repos/{owner}/{name}/rulesets/{id}             -> current_user_can_bypass, for the App itself
- * Gated means one active ruleset holds every gate rule and the App cannot bypass it. A read token sees no bypass list,
- * only whether its own App may bypass, so an owner-role bypass is setup's to remove (it reports and clears it). */
-export async function ungatedReason(repo: RepoName, readToken: string): Promise<string | null> {
+ *   GET /repos/{owner}/{name}/rulesets/{id}             -> enforcement, rules, current_user_can_bypass for the App
+ * Gated means one active ruleset holds every gate rule, still does when read on its own, and the App cannot bypass it.
+ * A read token sees no bypass list, only whether its own App may bypass, so an owner-role bypass is setup's to remove. */
+export async function gate(repo: RepoName, readToken: string): Promise<{ repoId: number; reason: string | null }> {
   const base = `/repos/${repo.owner}/${repo.name}`;
-  const branch = (await expect<{ default_branch: string }>(await github(base, readToken), "repository")).default_branch;
+  const info = await expect<{ id: number; default_branch: string }>(await github(base, readToken), "repository");
+  const branch = info.default_branch;
   const rules = await expect<BranchRule[]>(
     await github(`${base}/rules/branches/${encodeURIComponent(branch)}?per_page=100`, readToken),
     "branch rules",
@@ -223,19 +233,25 @@ export async function ungatedReason(repo: RepoName, readToken: string): Promise<
       if (!nearest || missing.length < nearest.length) nearest = missing;
       continue;
     }
-    const ruleset = await expect<{ name: string; current_user_can_bypass?: string }>(await github(`${base}/rulesets/${id}`, readToken), "ruleset");
-    if (ruleset.current_user_can_bypass === "never") return null;
-    nearest = [`the land App can bypass ruleset ${ruleset.name}`];
+    const ruleset = await expect<{ name: string; enforcement?: string; rules?: BranchRule[]; current_user_can_bypass?: string }>(
+      await github(`${base}/rulesets/${id}`, readToken),
+      "ruleset",
+    );
+    const now = ruleset.enforcement === "active" ? gaps(ruleset.rules ?? [], branch) : [`ruleset ${ruleset.name} is ${ruleset.enforcement}`];
+    if (now.length) nearest = now;
+    else if (ruleset.current_user_can_bypass === "never") return { repoId: info.id, reason: null };
+    else nearest = [`the land App can bypass ruleset ${ruleset.name}`];
   }
-  return nearest ? nearest.join("; ") : `no active ruleset applies to ${branch}`;
+  return { repoId: info.id, reason: nearest ? nearest.join("; ") : `no active ruleset applies to ${branch}` };
 }
 
 /** One token for one repository, from the cache or freshly minted.
  *   configured? -> read token (cached, else appJwt -> installation (404 not_installed) -> mint)
  *   read:  that token
- *   write: ungatedReason with the read token (409 not_gated) -> write token (cached, else mint)
+ *   write: gate with the read token (409 not_gated) -> write token for that repository id (cached, else mint)
  * The gate is checked on every write request, so a ruleset turned off stops write tokens at once. Uncached write: six
- * GitHub calls; cached: three; cached read: none. */
+ * GitHub calls; cached: three; cached read: none. A cached token GitHub no longer accepts for the slug (revoked, or the
+ * slug renamed onto another repository) is dropped and the request retried once. */
 export async function installationToken(env: Env, request: TokenRequest, now: number): Promise<Minted | Refusal> {
   if (!env.GITHUB_APP_ID || !env.GITHUB_APP_PRIVATE_KEY) {
     return { status: 503, error: "not_configured", message: "The gateway has no GitHub App; set GITHUB_APP_ID and GITHUB_APP_PRIVATE_KEY." };
@@ -245,9 +261,9 @@ export async function installationToken(env: Env, request: TokenRequest, now: nu
   const key = (access: Access) => `${env.GITHUB_APP_ID}:${slug.toLowerCase()}:${access}`;
   let jwt: string | undefined;
   let found: { id: number; bot: string } | null | undefined;
-  const obtain = async (access: Access): Promise<Minted | null> => {
+  const obtain = async (access: Access, repoId?: number): Promise<Held | null> => {
     const held = minted.get(key(access));
-    if (held && held.expires - TOKEN_MARGIN_MS > now) return held;
+    if (held && held.expires - TOKEN_MARGIN_MS > now && (repoId === undefined || held.repoId === repoId)) return held;
     jwt ??= await appJwt(env, now);
     if (found === undefined) found = await installation(repo, jwt);
     if (!found) return null;
@@ -263,19 +279,19 @@ export async function installationToken(env: Env, request: TokenRequest, now: nu
   let read = await obtain("read");
   if (!read) return notInstalled();
   if (request.access === "read") return strip(read);
-  let reason: string | null;
+  let checked: { repoId: number; reason: string | null };
   try {
-    reason = await ungatedReason(repo, read.token);
+    checked = await gate(repo, read.token);
   } catch (error) {
-    if (!(error instanceof GitHubFailure && error.status === 401)) throw error;
+    if (!(error instanceof GitHubFailure && (error.status === 401 || error.status === 404))) throw error;
     minted.delete(key("read"));
     minted.delete(key("write"));
     read = await obtain("read");
     if (!read) return notInstalled();
-    reason = await ungatedReason(repo, read.token);
+    checked = await gate(repo, read.token);
   }
-  if (reason) return { status: 409, error: "not_gated", message: `No write token for ${slug}: ${reason}. Run land.py setup there first.` };
-  const write = await obtain("write");
+  if (checked.reason) return { status: 409, error: "not_gated", message: `No write token for ${slug}: ${checked.reason}. Run land.py setup there first.` };
+  const write = await obtain("write", checked.repoId);
   return write ? strip(write) : notInstalled();
 }
 
