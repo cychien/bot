@@ -495,7 +495,8 @@ def order_problem(event, command):
     """Why a command is early for the flow: a rerun while fix groups still work, or a PR before the close step."""
     rerun = any(rest[:1] == ["rerun"] for rest in shell.invocations(command, "verify.py"))
     create = (any(rest[:2] == ["pr", "create"] for rest in shell.invocations(command, "gh"))
-              or any(rest[:1] == ["next"] for rest in shell.invocations(command, "land.py")))
+              or any(next((a for a in rest if not a.startswith("-") and not _land_session_value(rest, a)), None) == "next"
+                     for rest in shell.invocations(command, "land.py")))
     if not (rerun or create) or not state.exists(event.agent, event.session):
         return None
     data = state.load(event.agent, event.session)
@@ -512,6 +513,11 @@ def order_problem(event, command):
                         + f". Resolve them first (`{cmd} todo show <n> {sess}`, then `todo done <n> --token <token>` with the token it prints, "
                         "or `todo skip <n> --reason` for a step that allows it), then land it.")
     return None
+
+
+def _land_session_value(rest, word):
+    """Whether `word` is the value of land.py's `--session` option, which may come before its verb."""
+    return any(a == "--session" and b is word for a, b in zip(rest, rest[1:]))
 
 
 def close_steps(todo):

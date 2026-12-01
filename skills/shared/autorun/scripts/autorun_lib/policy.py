@@ -35,7 +35,7 @@ DEFAULTS = {
         ["force push", r"\bgit\s+push\b[^|;&]*(\s--force\b|\s-f\b|\s--force-with-lease\b|\s\+\S)"],
         ["remote branch or tag deletion", r"\bgit\s+push\b[^|;&]*(\s--delete\b|\s-d\b|\s:\S)"],
         ["merging a pull request", r"\bgh\s+pr\s+merge\b"],
-        ["changing a repository's merge gate", r"\bland\.py['\"]?\s+setup\b[^|;&]*\s--apply\b|\bgh\s+api\b(?=[^|;&]*/(?:rulesets|protection)\b)"
+        ["changing a repository's merge gate", r"\bland\.py['\"]?\s+(?:--session[\s=]\S+\s+)?setup\b[^|;&]*\s--apply\b|\bgh\s+api\b(?=[^|;&]*/(?:rulesets|protection)\b)"
                                                r"(?=[^|;&]*(?:-X|--method)[\s=]*(?:POST|PUT|PATCH|DELETE)\b)"],
         ["approving a pull request", r"\bgh\s+pr\s+review\b[^|;&]*\s(?:--approve|-a)\b|/pulls/\d+/reviews\b[^|;&]*\bAPPROVE\b"],
         ["publishing a release", r"\bgh\s+release\s+create\b"],
