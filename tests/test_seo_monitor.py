@@ -76,6 +76,18 @@ class Monitor(SeoTestCase):
         self.assertEqual((list(checks), checks["day14"]["impressions"]), (["day14"], 120))
         self.assertIn("0 follow-ups recorded", self.monitor("report"))
 
+    def test_a_published_page_without_a_live_url_is_named_instead_of_failing_the_report(self):
+        today = dt.date.today()
+        page = self.seo / "pages" / "lost-url" / "page.json"
+        page.parent.mkdir(parents=True)
+        page.write_text(json.dumps({"url": None, "published": str(today - dt.timedelta(days=15))}))
+        out = self.monitor("report")
+        self.assertIn("0 follow-ups recorded", out)
+        report = (self.seo / "monitor" / f"{today}.md").read_text()
+        self.assertIn("## Published pages with no live URL\n\n- lost-url: run the seo-page skill's "
+                      "`publish.py landed lost-url --url <live url>`, or set `url` in its page.json\n", report)
+        self.assertNotIn("checks", json.loads(page.read_text()))
+
 
 
 class Entrypoint(unittest.TestCase):

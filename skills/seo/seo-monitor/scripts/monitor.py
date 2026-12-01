@@ -99,11 +99,15 @@ def _inventory(project):
 
 
 def follow_ups(project, pages_now, today):
-    """Page folders whose day-14 or day-28 check is due: record it from the current window and return the rows."""
-    due = []
+    """(rows, unlisted): page folders whose day-14 or day-28 check is due, recorded from the current window, and the
+    published pages whose page.json names no live URL to check."""
+    due, unlisted = [], []
     for page_json in sorted((project.root / "pages").glob("*/page.json")):
         page = json.loads(page_json.read_text())
         if not page.get("published"):
+            continue
+        if not page.get("url"):
+            unlisted.append(page_json.parent.name)
             continue
         age = (today - dt.date.fromisoformat(page["published"])).days
         checks = page.setdefault("checks", {})
@@ -113,7 +117,7 @@ def follow_ups(project, pages_now, today):
                 checks[f"day{day}"] = {"date": today.isoformat(), **metrics}
                 due.append({"page": page_json.parent.name, "url": page["url"], "check": f"day {day}", **metrics})
         page_json.write_text(json.dumps(page, ensure_ascii=False, indent=1) + "\n")
-    return due
+    return due, unlisted
 
 
 def cmd_report(args):
@@ -148,7 +152,7 @@ def cmd_report(args):
         edited = row.get("last_edited") or ""
         if edited and (today - dt.date.fromisoformat(edited[:10])).days < WAIT_AFTER_EDIT_DAYS:
             recent.append({"page": url, "last_edited": edited[:10]})
-    due = follow_ups(project, pages_now, today)
+    due, unlisted = follow_ups(project, pages_now, today)
 
     sections = [f"# Search Console review {today}\n",
                 f"Current window {current[0]}..{current[1]} against {previous[0]}..{previous[1]}. Numbers come from the saved records; "
@@ -162,6 +166,9 @@ def cmd_report(args):
                 if entered else "None.\n",
                 f"## Edited in the last {WAIT_AFTER_EDIT_DAYS} days: wait\n", _table(["page", "last_edited"], recent) if recent else "None.\n",
                 "## Follow-ups recorded\n", _table(["page", "url", "check", "clicks", "impressions", "position"], due) if due else "None.\n",
+                *(["## Published pages with no live URL\n", "".join(
+                    f"- {slug}: run the seo-page skill's `publish.py landed {slug} --url <live url>`, or set `url` in its page.json\n"
+                    for slug in unlisted)] if unlisted else []),
                 "## Actions\n", "<!-- Five actions ranked by business value, each naming its page or query and the evidence above. -->\n"]
     folder = project.root / "monitor"
     folder.mkdir(parents=True, exist_ok=True)
