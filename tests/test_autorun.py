@@ -772,6 +772,7 @@ class Policy(unittest.TestCase):
         self.assertIsNone(bash("python3 /s/land/scripts/land.py watch o/r#4 --since ab12"))
         self.assertEqual(bash("python3 /s/land.py next && gh pr merge 4")[0], "merging a pull request")
         for command, label in (("python3 /s/land/scripts/land.py setup --apply --check test", "changing a repository's merge gate"),
+                               ("python3 /s/land/scripts/land.py --session claude:x setup --apply", "changing a repository's merge gate"),
                                ("gh api -X DELETE repos/o/r/rulesets/7", "changing a repository's merge gate"),
                                ("gh pr review 4 --approve", "approving a pull request"),
                                ("gh api -X POST repos/o/r/pulls/4/reviews -f event=APPROVE", "approving a pull request")):

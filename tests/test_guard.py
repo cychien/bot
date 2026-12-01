@@ -1048,6 +1048,8 @@ class Guard(unittest.TestCase):
         self.hook("UserPromptSubmit", {"prompt": "ship it"})
         land = {"tool_name": "Bash", "tool_input": {"command": "python3 ../land/scripts/land.py next --title 'feat: x' --body-file pr.md"}}
         self.assertIn("The PR opens in item 3", self.hook("PreToolUse", land)["hookSpecificOutput"]["permissionDecisionReason"])
+        early = {"tool_name": "Bash", "tool_input": {"command": "python3 ../land/scripts/land.py --session claude:s1 next"}}
+        self.assertIn("The PR opens in item 3", self.hook("PreToolUse", early)["hookSpecificOutput"]["permissionDecisionReason"])
         self.close(1)
         self.todo("skip", "2", "--reason", "no checks")
         self.assertIsNone(self.hook("PreToolUse", land))

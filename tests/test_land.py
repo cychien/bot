@@ -1511,6 +1511,14 @@ class Mode(unittest.TestCase):
             self.assertEqual(steward.status("/", None, ("claude", "s2")), (1, flight))
             self.assertEqual(steward.status("/", None, ("claude", "s2"), held_ok=True), (0, {**flight, "watched": True}))
 
+    def test_landed_fails_a_session_whose_landing_never_started(self):
+        """Review finding 10: an autonomous run's check does not pass before its first `next`."""
+        empty = {"pr": None, "class": None, "outcome": None, "in_flight": False}
+        self.assertEqual(steward.status("/", None, ("claude", "s9"), held_ok=True, landed=True), (1, empty))
+        mode.finish("claude", "s9", model.Outcome.NOTHING, None)
+        self.assertEqual(steward.status("/", None, ("claude", "s9"), held_ok=True, landed=True), (0, {**empty, "outcome": "nothing"}))
+        self.assertIn("status --held-ok --landed` as its check", hooks.run_briefing(hooks.cli()))
+
 
 class FakeBot:
     """What `watch` and `status` ask of a Bot, answering from a list of snapshots."""
@@ -2029,6 +2037,17 @@ class Commands(unittest.TestCase):
         self.assertEqual(self.kinds("cd /wt && git commit -m x"), [("commit", "/wt")])
         self.assertEqual(self.kinds("git --git-dir=/x/.git commit -m x"), [("commit", None)])
 
+    def test_land_global_options_and_gh_flag_forms_are_read(self):
+        """Review findings 3, 4, 5, 11."""
+        found = commands.writes("python3 x/land.py --session claude:s next --push", "/w")[0]
+        self.assertEqual((found.kind, found.session, found.push), (commands.WriteKind.LAND_NEXT, "claude:s", True))
+        self.assertEqual(self.kinds("python3 x/land.py --session=claude:s setup --apply"), [("land-setup", "/w")])
+        self.assertEqual(self.kinds("gh pr create --dry-run --fill"), [("pr-create", "/w")])
+        self.assertEqual(self.kinds("gh pr review 3 --approve=true"), [("approve", "/w")])
+        self.assertEqual(self.kinds("gh issue edit 3 --add-label=bug,land:no-review"), [("gate-label", "/w")])
+        self.assertEqual(self.kinds("gh api -X DELETE repos/o/r/issues/3/labels/do%20not%20merge"), [("gate-label", "/w")])
+        self.assertEqual(self.kinds("curl -G https://api.github.com/repos/o/r/pulls -d state=all"), [])
+
     def test_only_the_land_cli_alone_is_a_lone_land_call(self):
         self.assertEqual(commands.lone_land_cli("python3 /s/land/scripts/land.py next --reply 't1=we never gh pr merge'"), "next")
         for line in ("python3 /s/land.py next && git push", "python3 /s/land.py status > out", "python3 /s/land.py next $(echo x)", "land.py next"):
@@ -2070,8 +2089,16 @@ class NextArguments(unittest.TestCase):
 
     def test_next_applies_guards_text_rules_and_keeps_the_preview_section_its_own(self):
         self.assertEqual(self.requested("feat(app): add x", "## Why\nw\n\n## Scope\ns\n").problems, ())
-        self.assertEqual(self.requested("feat(app): add x", "## Scope\ns\n\n## Preview\nhttps://fake.example\n").problems,
-                         ("Leave `## Preview` out of the description: next writes it, for the head it deployed.",))
+        refused = ("Leave `## Preview` out of the description: next writes it, for the head it deployed.",)
+        self.assertEqual(self.requested("feat(app): add x", "## Scope\ns\n\n## Preview\nhttps://fake.example\n").problems, refused)
+        self.assertEqual(self.requested("feat(app): add x", "## Scope\ns\n\n   ## preview  \nhttps://fake.example\n").problems[-1:], refused)
+
+    def test_no_option_is_abbreviated_so_the_hook_reads_each_by_its_name(self):
+        """Review finding 3: argparse would take `--pus` for `--push` and `--sess` for `--session`."""
+        import land
+        for argv in (["next", "--pus"], ["--sess", "claude:x", "next"], ["status", "--held"]):
+            with self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()):
+                land.parser().parse_args(argv)
 
 
 def write(kind, push=False):
@@ -2159,6 +2186,14 @@ class ModeMarker(unittest.TestCase):
         self.assertTrue(mode.active(model.Mode(pr=REF, outcome=model.Outcome.MERGED), True))
         self.assertFalse(mode.active(model.Mode(outcome=model.Outcome.OFF), True))
         self.assertFalse(mode.active(model.Mode(entry=model.Entry("commit", "t"), outcome=model.Outcome.LOCAL), False))
+
+    def test_land_off_said_while_next_moves_to_another_pull_request_stays_off(self):
+        """Review finding 7: a `next` that started before `/land off` binds nothing after it."""
+        mode.enter("claude", "s", model.Entry("ship it", "t0"))
+        mode.bind("claude", "s", REF, model.PRClass.PENDING)
+        mode.leave("claude", "s")
+        m = mode.bind("claude", "s", model.PRRef(SITE, 13), model.PRClass.PENDING)
+        self.assertEqual((m.outcome, m.pr, mode.active(m, True)), (model.Outcome.OFF, REF, False))
 
     def test_stops_count_in_a_row_only_with_no_tool_call_between(self):
         self.assertEqual([mode.note_block("claude", "s") for _ in range(3)], [1, 2, 3])
@@ -2336,7 +2371,7 @@ class Rules(HookHarness):
 
     def test_in_land_mode_raw_push_pr_create_merge_and_pr_edit_point_to_next(self):
         self.say("開個 PR")
-        for command in ("git push -u origin feat-x", "gh pr create --fill", "gh pr edit 12 --add-label land:no-review", "gh pr comment 12 -b ok"):
+        for command in ("git push -u origin feat-x", "gh pr create --fill", "gh pr edit 12 --add-label bug", "gh pr comment 12 -b ok"):
             decision, why = self.bash(command)
             self.assertEqual((decision, f"`{CLI} next` instead of `{command}`" in why), ("deny", True), command)
         self.assertIn("Nothing merges a pull request by hand", self.bash("gh pr merge 12 --auto --squash")[1])
@@ -2498,6 +2533,35 @@ class Rules(HookHarness):
                 self.assertEqual(decision, "deny", (moment, command))
                 self.assertIn("No agent approves a pull request", why)
 
+    def test_the_gates_labels_are_never_an_agents_to_change(self):
+        """Review finding 2: an agent's label edit is not the user's waiver, in or outside land mode."""
+        for moment in ("outside", "land mode"):
+            if moment == "land mode":
+                self.say("ship it")
+            for command in ("gh pr edit 12 --add-label land:no-review", "gh pr edit 12 --remove-label 'do not merge'"):
+                self.assertEqual(self.bash(command), ("deny", hooks.LABELS_ARE_THE_GATES), (moment, command))
+
+    def test_next_works_for_its_own_session_whatever_option_comes_first(self):
+        """Review finding 3: `--session` before the verb hides nothing, and names only this session."""
+        self.assertIn(OUTSIDE, self.bash(f"{CLI} --session claude:s1 next")[1])
+        self.say("ship it")
+        self.assertEqual(self.bash(f"{CLI} --session claude:s1 next"), ("pass", ""))
+        self.assertEqual(self.bash(f"{CLI} --session=claude:other next")[1],
+                         "`next` lands this session's work only: drop `--session claude:other`, or pass `--session claude:s1`.")
+
+    def test_a_relative_path_into_lands_folder_is_a_write_and_reading_it_is_not(self):
+        """Review finding 6: the shim resolves where a relative path points before it lets a call through."""
+        parent = self.land_home.parent
+        (self.land_home / "sessions").mkdir(parents=True)
+        out = self.hook("PreToolUse", {"tool_name": "Write", "tool_input": {"file_path": "land/sessions/claude-s1.json", "content": "{}"}},
+                        cwd=parent)
+        self.assertEqual(out["hookSpecificOutput"]["permissionDecision"], "deny")
+        self.assertEqual(self.bash("echo '{}' > sessions/claude-s1.json", cwd=self.land_home)[0], "deny")
+        self.assertEqual(self.bash("mv land/sessions/claude-s1.json /tmp/x.json", cwd=parent)[0], "deny")
+        for read in (f"sed -n 1,5p {self.land_home}/sessions/claude-s1.json", f"cp {self.land_home}/sessions/claude-s1.json /tmp/m.json",
+                     "grep -r entry land/sessions"):
+            self.assertEqual(self.bash(read, cwd=parent), ("pass", ""), read)
+
     def test_slash_land_asks_for_no_run_mode_decision(self):
         """autorun's mode gate stays open after `/land`, and closed after `/demo`."""
         for name in ("land", "demo"):
@@ -2519,6 +2583,7 @@ class Rules(HookHarness):
         self.assertIsNone(self.hook("beforeSubmitPrompt", {**cursor, "prompt": "ship it"}, agent="cursor"))
         briefed = self.hook("postToolUse", {**cursor, "tool_name": "Read", "tool_input": {}}, agent="cursor")
         self.assertIn("Land mode is on", briefed["additional_context"])
+        self.assertIn(f"`{CLI} --session cursor:c1 next --title", briefed["additional_context"])
         self.assertIsNone(self.hook("postToolUse", {**cursor, "tool_name": "Read", "tool_input": {}}, agent="cursor"))
         copilot = self.hook("preToolUse", {"sessionId": "p1", "cwd": str(self.repo), "toolName": "bash", "toolArgs": json.dumps({"command": "git push"})},
                             agent="copilot")
