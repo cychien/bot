@@ -55,7 +55,7 @@ Also set a daily spending limit in DataForSEO's own dashboard. It is the only li
 
 ## Telemetry
 
-`POST /otlp/v1/logs` takes OpenTelemetry logs as http/json from a machine token: the `telemetry` skill's hook events and Claude Code's own events (tokens, cost, tool results). Each record becomes one row of the `events` table in the D1 database `skills-telemetry`, with the common names and numbers in columns (event, session, agent, tool, skill, model, cost, tokens, duration, success) and the rest in `attrs`. Text attributes whose names suggest content (prompts, commands, inputs, outputs, emails) are dropped, so the table holds names and numbers only.
+`POST /otlp/v1/logs` takes OpenTelemetry logs as http/json from a machine token: the `telemetry` skill's hook events, which carry the session's running token totals, or any other OTLP log source. Each record becomes one row of the `events` table in the D1 database `skills-telemetry`, with the common names and numbers in columns (event, session, agent, tool, skill, model, cost, tokens, duration, success) and the rest in `attrs`. Text attributes whose names suggest content (prompts, commands, inputs, outputs, emails) are dropped, so the table holds names and numbers only.
 
 Create the database once, then put its id in `wrangler.jsonc` and apply the schema:
 

@@ -37,7 +37,7 @@ Put `scripts/hook_rules.py` in the skill:
 
 - `handle(event)` returns `("pass", None)` or `(action, message)`, where action is `deny` (refuse a tool call), `block` (refuse a stop), `context` (add context for the agent), `note` (show the user), `allow`, `refuse`, or `retry` (answer a permission request).
 - `prepare(event)`, optional, annotates the event before any rule set decides; guard sets `event.hold` there so autorun honors a timed hold.
-- The event carries `agent`, `kind` (`prompt`, `pre_tool`, `post_tool`, `post_tool_failure`, `stop`, `subagent_start`, `subagent_stop`, `permission`, `permission_denied`), `session`, `cwd`, `agent_id` (set for a subagent), `prompt`, `tool`, `tool_use_id`, `tool_input`, `tool_response`, `last_message`, `stop_hook_active`, `waiting_on_background`, `background_tasks`, `can_inject` (whether this agent shows `context` on this event), and `stop_status`.
+- The event carries `agent`, `kind` (`prompt`, `pre_tool`, `post_tool`, `post_tool_failure`, `stop`, `subagent_start`, `subagent_stop`, `permission`, `permission_denied`), `session`, `cwd`, `transcript_path`, `agent_id` (set for a subagent), `prompt`, `tool`, `tool_use_id`, `tool_input`, `tool_response`, `last_message`, `stop_hook_active`, `waiting_on_background`, `background_tasks`, `can_inject` (whether this agent shows `context` on this event), and `stop_status`.
 
 Every hook call loads every rule set, so return early when a rule set has nothing to do, and import the rest lazily.
 

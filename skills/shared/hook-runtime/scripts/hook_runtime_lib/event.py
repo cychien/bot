@@ -11,6 +11,7 @@ class Event:
     kind: str
     session: str = None
     cwd: str = None
+    transcript_path: str = None
     agent_id: str = None
     prompt: str = ""
     tool: str = None

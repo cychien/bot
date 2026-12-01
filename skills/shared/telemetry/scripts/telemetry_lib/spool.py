@@ -12,7 +12,7 @@ import subprocess
 import sys
 import time
 
-from . import gateway
+from . import gateway, usage
 
 SERVICE = "skills-hooks"
 FLUSH_EVERY_S = 60
@@ -23,6 +23,7 @@ SUBCOMMANDS = {"git": 1, "gh": 2, "npm": 1, "pnpm": 1, "docker": 1, "kubectl": 1
 INTERPRETERS = {"python", "python3", "node", "bun", "deno", "ruby", "bash", "sh", "zsh", "npx", "uv"}
 SETUP = {"cd", "export", "source", "set", "pushd", "env", "time", "timeout", "nohup"}
 NOTIFICATION = "<task-notification>"
+SNAPSHOTS = {"prompt", "post_tool", "post_tool_failure", "stop", "subagent_stop"}
 KINDS = {"prompt": "skills.prompt", "pre_tool": "skills.tool_start", "post_tool": "skills.tool_end", "post_tool_failure": "skills.tool_end",
          "stop": "skills.stop", "subagent_start": "skills.subagent_start", "subagent_stop": "skills.subagent_stop"}
 
@@ -82,6 +83,8 @@ def attributes(event):
             attrs["shell_kind"] = shell_kind(event.tool_input["command"])
     if event.kind in ("post_tool", "post_tool_failure"):
         attrs["success"] = event.kind == "post_tool"
+    if event.kind in SNAPSHOTS:
+        attrs.update(usage.snapshot(home(), getattr(event, "transcript_path", None)))
     return {k: v for k, v in attrs.items() if v not in (None, "")}
 
 

@@ -1,6 +1,6 @@
 ---
 name: telemetry
-description: "Record what every agent session does with skills - prompts, tool calls with their outcome, skill loads, subagents, notification turns - as names and numbers in the skills gateway's database, so reflect can find what costs time and tokens across sessions and machines. Use for /telemetry, to turn it on or check it, or when reflect needs data beyond one transcript."
+description: "Record what every agent session does with skills - prompts, tool calls with their outcome, skill loads, subagents, notification turns, and running token totals - as names and numbers in the skills gateway's database, so reflect can find what costs time and tokens across sessions and machines. Use for /telemetry, to turn it on or check it, or when reflect needs data beyond one transcript."
 disable-model-invocation: true
 ---
 
@@ -14,10 +14,10 @@ Nothing is recorded on a machine with no gateway connected (the `guard` skill's 
 
 `python3 scripts/telemetry.py status` says whether recording is on and how many records wait; `flush` sends them now.
 
-## Claude Code's own telemetry
+## Tokens
 
-Hooks cannot see tokens or cost. Claude Code reports both through OpenTelemetry, to the same gateway endpoint. `python3 scripts/telemetry.py claude-settings` prints the entries to merge into the user-level `~/.claude/settings.json`: the `env` block that turns on its log export over http/json to `<gateway>/otlp`, and an `otelHeadersHelper` that hands it this machine's gateway token, so the token never sits in a settings file a dotfiles repo might commit. Never set `OTEL_LOG_USER_PROMPTS`, `OTEL_LOG_TOOL_DETAILS`, or the other content flags: they would send prompts and commands. The settings take effect in new sessions.
+Hooks cannot see tokens, so every event after a model turn (a tool's end, a stop, a prompt) carries the session's running totals, read from the agent's transcript: `session.input_tokens`, `session.output_tokens`, `session.cache_read_tokens`, `session.cache_creation_tokens`, and `session.model`. A call's cost is the first total after it minus the last total before it, the way Uber measures cost per invocation; prices apply when the numbers are read, so a price change never rewrites the record. Each snapshot reads only what the transcript gained since the last one. Claude Code's totals count each assistant message once and include its subagents' transcripts; Codex's are its own running total.
 
 ## Output
 
-What `status` printed, and, when the user set up Claude Code's telemetry, the entries merged and where.
+What `status` printed.

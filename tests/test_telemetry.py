@@ -81,7 +81,7 @@ class Recording(Harness):
         self.assertEqual({k: self.spooled()[0][k] for k in ("experiment", "autonomous_run", "subagent")}, {"experiment": True, "autonomous_run": "r-1", "subagent": "a1"})
 
     def test_a_flush_starts_in_the_background_at_most_once_a_minute(self):
-        event = mock.Mock(kind="prompt", agent="claude", session="s", cwd="/w", agent_id=None, prompt="hi")
+        event = mock.Mock(kind="prompt", agent="claude", session="s", cwd="/w", agent_id=None, prompt="hi", transcript_path=None)
         (self.home / "telemetry" / "flushed").unlink()
         with mock.patch.object(spool.subprocess, "Popen") as popen:
             spool.record(event)
@@ -95,6 +95,64 @@ class Recording(Harness):
                  "git -C /r log --oneline": "git /r", "timeout 30 npm test": "npm test", "": "shell"}
         for command, kind in cases.items():
             self.assertEqual(spool.shell_kind(command), kind, command)
+
+
+def assistant(msg_id, input_tokens, output_tokens, cache_read=0, model="claude-opus-5-5"):
+    return {"type": "assistant", "message": {"id": msg_id, "model": model, "usage": {
+        "input_tokens": input_tokens, "output_tokens": output_tokens, "cache_read_input_tokens": cache_read, "cache_creation_input_tokens": 0}}}
+
+
+class Usage(Harness):
+    """Each snapshot event carries the session's running token totals, so any call's cost is the difference between the
+    last snapshot before it and the first after it, as Uber measures cost per invocation."""
+
+    def transcript(self, *events, name="session.jsonl"):
+        path = self.home / "transcripts" / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with open(path, "a") as f:
+            for e in events:
+                f.write(json.dumps(e) + "\n")
+        return path
+
+    def end(self, path, tool_use_id="t"):
+        self.hook("PostToolUse", {"tool_name": "Bash", "tool_use_id": tool_use_id, "transcript_path": str(path), "tool_input": {"command": "ls"}})
+        return self.spooled()[-1]
+
+    def test_claude_snapshots_count_each_message_once_and_include_subagents(self):
+        path = self.transcript(assistant("m1", 100, 10, cache_read=1000), assistant("m1", 100, 10, cache_read=1000), {"type": "user"})
+        first = self.end(path)
+        self.assertEqual({k: first[k] for k in first if k.startswith("session.")},
+                         {"session.id": "s-1", "session.input_tokens": 100, "session.output_tokens": 10, "session.cache_read_tokens": 1000,
+                          "session.cache_creation_tokens": 0, "session.model": "claude-opus-5-5"})
+        self.transcript(assistant("m2", 50, 5), name="session.jsonl")
+        self.transcript(assistant("a1", 7, 3, model="claude-sonnet-5-5"), name="session/subagents/agent-a1.jsonl")
+        second = self.end(path)
+        self.assertEqual((second["session.input_tokens"], second["session.output_tokens"]), (157, 18))
+        self.hook("Stop", {"transcript_path": str(path)})
+        self.assertEqual(self.spooled()[-1]["session.input_tokens"], 157)
+
+    def test_a_line_still_being_written_waits_for_the_next_snapshot(self):
+        path = self.transcript(assistant("m1", 100, 10))
+        with open(path, "a") as f:
+            f.write(json.dumps(assistant("m2", 50, 5))[:40])
+        self.assertEqual(self.end(path)["session.input_tokens"], 100)
+        with open(path, "a") as f:
+            f.write(json.dumps(assistant("m2", 50, 5))[40:] + "\n")
+        self.assertEqual(self.end(path)["session.input_tokens"], 150)
+
+    def test_codex_snapshots_take_its_own_running_total(self):
+        total = lambda i, o: {"type": "event_msg", "payload": {"type": "token_count", "info": {"total_token_usage": {  # noqa: E731
+            "input_tokens": i, "cached_input_tokens": i // 2, "output_tokens": o, "reasoning_output_tokens": 0}}}}
+        path = self.transcript(total(1000, 40), total(2500, 90), name="rollout.jsonl")
+        self.hook("PostToolUse", {"tool_name": "Bash", "tool_use_id": "c1", "transcript_path": str(path), "tool_input": {"command": "ls"}}, agent="codex")
+        snap = self.spooled()[-1]
+        self.assertEqual((snap["session.input_tokens"], snap["session.cache_read_tokens"], snap["session.output_tokens"]), (2500, 1250, 90))
+
+    def test_tool_starts_and_events_without_a_transcript_carry_no_snapshot(self):
+        path = self.transcript(assistant("m1", 100, 10))
+        self.hook("PreToolUse", {"tool_name": "Bash", "tool_use_id": "t", "transcript_path": str(path), "tool_input": {"command": "ls"}})
+        self.hook("PostToolUse", {"tool_name": "Bash", "tool_use_id": "t", "tool_input": {"command": "ls"}})
+        self.assertFalse([k for e in self.spooled() for k in e if k.startswith("session.") and k != "session.id"])
 
 
 class Sending(Harness):

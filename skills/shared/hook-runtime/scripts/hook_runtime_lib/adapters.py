@@ -53,6 +53,7 @@ def parse(agent, native_event, payload):
         session=str(_get(payload, "session_id", "sessionId", "conversation_id", default="") or "") or None,
         cwd=_get(payload, "cwd", default=None) or (payload.get("workspace_roots") or [None])[0],
         agent_id=_get(payload, "agent_id", "subagent_id", default=None),
+        transcript_path=_get(payload, "transcript_path", "transcriptPath", default=None),
         prompt=_get(payload, "prompt", default="") or "",
         tool=_get(payload, "tool_name", "toolName", default=None),
         tool_use_id=_get(payload, "tool_use_id", "toolUseId", "call_id", default=None),
