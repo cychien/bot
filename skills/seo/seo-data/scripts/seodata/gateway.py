@@ -6,6 +6,8 @@ Where things live, so the same code runs on a laptop and in a cloud sandbox:
   `~/.agents/gateway/` (GATEWAY_HOME overrides the folder), which `guard.py gateway connect` writes.
 - A run's token, which lets the run spend what the owner allowed: SKILLS_RUN_TOKEN (a cloud orchestrator injects it),
   else the grant autorun saved for this agent session, else for the run AUTORUN_RUN names.
+- The agent session a call works for: CLAUDE_CODE_SESSION_ID, CODEX_THREAD_ID, or GEMINI_SESSION_ID, sent with every call
+  so the gateway's record of it joins that session's telemetry.
 Stdlib only. Run as a script, `decided <ticket or grant id>` tells how the owner answered, for a sentinel to wait on.
 """
 import json
@@ -18,6 +20,8 @@ import urllib.request
 
 USER_AGENT = "skills-gateway-client"
 RUN_HEADER = "X-Skills-Run"
+SESSION_HEADER = "X-Skills-Session"
+AGENT_HEADER = "X-Skills-Agent"
 SESSION_ENV = {"claude": "CLAUDE_CODE_SESSION_ID", "codex": "CODEX_THREAD_ID", "gemini": "GEMINI_SESSION_ID"}
 RETRYABLE = {429, 500, 502, 503, 504}
 AUTO = object()
@@ -58,6 +62,11 @@ def config():
 
 def save_config(url, token):
     _write(home() / "config.json", {"url": url.rstrip("/"), "token": token})
+
+
+def session():
+    """(agent, session id) of the agent session this process works for, or None; the gateway records each call under it."""
+    return next(((agent, os.environ[var]) for agent, var in SESSION_ENV.items() if os.environ.get(var)), None)
 
 
 def _session_files():
@@ -124,6 +133,9 @@ def call(method, path, body=None, run=AUTO, timeout=120, attempts=3):
     run = run_token() if run is AUTO else run
     if run:
         headers[RUN_HEADER] = run
+    working_for = session()
+    if working_for:
+        headers[AGENT_HEADER], headers[SESSION_HEADER] = working_for
     for attempt in range(attempts):
         last = attempt == attempts - 1
         try:

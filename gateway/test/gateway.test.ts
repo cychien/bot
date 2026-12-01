@@ -362,6 +362,39 @@ describe("telemetry", () => {
     expect((await rows())[0]).toMatchObject({ source: "skills-hooks", event: "skills.tool_start", agent: "codex", tool: "Skill", skill: "reflect" });
   });
 
+  it("records every call the gateway makes for a machine, with its session, cost, duration, and outcome", async () => {
+    const session = { "x-skills-session": "s-42", "x-skills-agent": "claude" };
+    const call_ = (op: string, task: unknown, provider = "dataforseo", headers: Record<string, string> = session) =>
+      gateway(`/v1/${provider}/${op}`, {
+        method: "POST",
+        headers: { authorization: `Bearer ${token}`, "content-type": "application/json", ...headers },
+        body: JSON.stringify(task),
+      });
+    const grant = await requestGrant(token, { cap_usd: 1 });
+    await allow(grant.body.grant, owner);
+    const paid = await gateway("/v1/dataforseo/search-volume", {
+      method: "POST",
+      headers: { authorization: `Bearer ${token}`, "content-type": "application/json", "x-skills-run": grant.body.run_token, ...session },
+      body: JSON.stringify(VOLUME),
+    });
+    expect(paid.status).toBe(200);
+    expect((await call_("gsc-sites", {}, "google")).status).toBe(405);
+    expect((await call_("gsc-query", { site_url: "sc-domain:x.com", body: { startDate: "2026-11-01", endDate: "2026-11-02" } }, "google", {})).status).toBe(200);
+    upstream = () => {
+      throw new Error("connection reset");
+    };
+    expect((await call_("user-data", {}, "dataforseo")).status).toBe(405);
+    expect((await gateway("/v1/dataforseo/user-data", { headers: { authorization: `Bearer ${token}`, ...session } })).status).toBe(502);
+    const calls = (await env.TELEMETRY.prepare("SELECT * FROM events WHERE event = 'gateway.call' ORDER BY id").all<Record<string, any>>()).results;
+    expect(calls.map((c) => [c.tool, c.session, c.agent, c.cost_usd, c.success, c.source, c.machine])).toEqual([
+      ["search-volume", "s-42", "claude", 0.075, 1, "gateway", "laptop"],
+      ["gsc-query", null, null, 0, 1, "gateway", "laptop"],
+      ["user-data", "s-42", "claude", 0, 0, "gateway", "laptop"],
+    ]);
+    expect(calls.every((c) => c.duration_ms >= 0)).toBe(true);
+    expect(JSON.parse(calls[0].attrs)).toMatchObject({ provider: "dataforseo", via: "grant", estimate_usd: expect.any(Number), status: 200 });
+  });
+
   it("refuses an unknown machine, protobuf, and an oversized batch", async () => {
     expect((await send(logs("x", []), { headers: { "content-type": "application/json" } })).status).toBe(401);
     const proto = await send(logs("x", []), { headers: { authorization: `Bearer ${token}`, "content-type": "application/x-protobuf" } });

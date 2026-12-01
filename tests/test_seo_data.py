@@ -128,6 +128,14 @@ class Gateway(SeoTestCase):
             self.data("labs-ideas", "--seed", "咖啡機")
         self.assertEqual(self.apis.run_headers, ["sr_from-the-orchestrator", "sr_saved-for-the-session", None])
 
+    def test_each_call_names_the_agent_session_it_works_for_so_the_gateway_can_record_it(self):
+        for var in ("CLAUDE_CODE_SESSION_ID", "CODEX_THREAD_ID", "GEMINI_SESSION_ID"):
+            os.environ.pop(var, None)
+        self.data("labs-ideas", "--seed", "咖啡豆")
+        with mock.patch.dict(os.environ, {"CLAUDE_CODE_SESSION_ID": "s-42"}):
+            self.data("labs-ideas", "--seed", "手沖咖啡")
+        self.assertEqual(self.apis.session_headers, [(None, None), ("claude", "s-42")])
+
     def test_the_gateway_alone_approves_the_spending_so_the_local_gate_asks_nothing(self):
         self.data("labs-ideas", "--seed", "咖啡豆")
         (usd, service, detail), _ = self.approvals[0]

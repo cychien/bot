@@ -132,3 +132,37 @@ export async function ingestLogs(request: Request, env: Env, machine: string): P
   }
   return json({ partialSuccess: {} });
 }
+
+export interface CallRecord {
+  machine: string;
+  session: string | null;
+  agent: string | null;
+  operation: string;
+  provider: string;
+  via: string;
+  estimateUsd: number;
+  chargedUsd: number | null;
+  ok: boolean;
+  status: number | null;
+  started: number;
+}
+
+/** One row per call the gateway made to a third party, beside the hook events, so a session's agent work and its paid
+ * calls join on the session id. A failure to record never fails the call. */
+export async function recordCall(env: Env, call: CallRecord): Promise<void> {
+  if (!env.TELEMETRY) return;
+  const now = Date.now();
+  const cost = call.chargedUsd ?? (call.ok ? call.estimateUsd : 0);
+  try {
+    await env.TELEMETRY.prepare(
+      "INSERT INTO events (ts, received, machine, source, event, session, agent, tool, cost_usd, duration_ms, success, attrs) " +
+        "VALUES (?, ?, ?, 'gateway', 'gateway.call', ?, ?, ?, ?, ?, ?, ?)",
+    )
+      .bind(call.started, now, call.machine, call.session?.slice(0, MAX_TEXT) ?? null, call.agent?.slice(0, MAX_TEXT) ?? null, call.operation,
+        cost, now - call.started, call.ok ? 1 : 0,
+        JSON.stringify({ provider: call.provider, via: call.via, estimate_usd: call.estimateUsd, status: call.status }))
+      .run();
+  } catch (error) {
+    console.log(JSON.stringify({ "event.name": "gateway.telemetry_failed", error: String(error) }));
+  }
+}

@@ -5,7 +5,7 @@ import { type GoogleApi, type Operation, OPERATIONS, type Provider, type Task, m
 import { PasskeyError, assertionOptions, register, registrationOptions, verifyAssertion } from "./passkey";
 import { adminPage, approvalPage, decidedPage, grantPage, messagePage, tokenCreatedPage } from "./pages";
 import { canonical, grantAsks, json, sha256, usd } from "./util";
-import { ingestLogs } from "./telemetry";
+import { ingestLogs, recordCall } from "./telemetry";
 
 export { Ledger };
 
@@ -20,6 +20,8 @@ const PROVIDERS: Record<Provider, { label: string; secrets: (keyof Env)[] }> = {
 const TOKEN_MARGIN_MS = 60_000;
 let googleToken: { refresh: string; value: string; expires: number } | null = null;
 const RUN_HEADER = "x-skills-run";
+const SESSION_HEADER = "x-skills-session";
+const AGENT_HEADER = "x-skills-agent";
 
 function ledger(env: Env) {
   return env.LEDGER.get(env.LEDGER.idFromName("ledger"));
@@ -164,11 +166,22 @@ async function execute(request: Request, env: Env, ctx: ExecutionContext, provid
       402,
     );
   }
+  const call = {
+    machine: token,
+    session: request.headers.get(SESSION_HEADER),
+    agent: request.headers.get(AGENT_HEADER),
+    operation: name,
+    provider,
+    via: decision.via,
+    estimateUsd: price,
+    started: Date.now(),
+  };
   let upstream: Response;
   try {
     upstream = await send(op, task, env);
   } catch (error) {
     await ledger(env).settle(decision.charge, null, false);
+    await recordCall(env, { ...call, chargedUsd: null, ok: false, status: null });
     return json({ error: "upstream_unreachable", message: `${label} did not answer: ${error instanceof Error ? error.message : String(error)}` }, 502);
   }
   const text = await upstream.text();
@@ -181,6 +194,7 @@ async function execute(request: Request, env: Env, ctx: ExecutionContext, provid
   const charged = provider === "dataforseo" && typeof body.cost === "number" ? body.cost : null;
   const ok = upstream.ok && (provider !== "dataforseo" || body.status_code === DATAFORSEO_OK);
   await ledger(env).settle(decision.charge, charged, ok);
+  await recordCall(env, { ...call, chargedUsd: charged, ok, status: upstream.status });
   console.log(
     JSON.stringify({
       "event.name": "gateway.execute_tool",

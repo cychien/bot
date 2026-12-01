@@ -14,6 +14,10 @@ Nothing is recorded on a machine with no gateway connected (the `guard` skill's 
 
 `python3 scripts/telemetry.py status` says whether recording is on and how many records wait; `flush` sends them now.
 
+## Third-party calls
+
+A skill's calls to DataForSEO and Google run inside one shell command, so hooks see the command, not the calls. The gateway records each call it makes as a `gateway.call` row in the same table, with its operation, cost, duration, and outcome, under the session the gateway client names, so a session's agent work and its paid calls join on the session id.
+
 ## Tokens
 
 Hooks cannot see tokens, so every event after a model turn (a tool's end, a stop, a prompt) carries the session's running totals, read from the agent's transcript: `session.input_tokens`, `session.output_tokens`, `session.cache_read_tokens`, `session.cache_creation_tokens`, and `session.model`. A call's cost is the first total after it minus the last total before it, the way Uber measures cost per invocation; prices apply when the numbers are read, so a price change never rewrites the record. Each snapshot reads only what the transcript gained since the last one. Claude Code's totals count each assistant message once and include its subagents' transcripts; Codex's are its own running total.

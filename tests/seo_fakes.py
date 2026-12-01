@@ -121,6 +121,7 @@ class FakeApis:
         self.gateway_grant = None
         self.run_headers = []
         self.gateway_google = []
+        self.session_headers = []
 
     def __call__(self, method, url, headers=None, json_body=None, form=None, **_):
         self.calls.append((method, url, headers, json_body, form))
@@ -160,6 +161,7 @@ class FakeApis:
         assert headers["Authorization"] == f"Bearer {GATEWAY_TOKEN}", headers
         assert headers["User-Agent"] == "skills-gateway-client", "Cloudflare answers 1010 to Python's default user agent"
         self.run_headers.append(headers.get("X-Skills-Run"))
+        self.session_headers.append((headers.get("X-Skills-Agent"), headers.get("X-Skills-Session")))
         path = url[len(GATEWAY_URL):]
         if path == "/v1/status":
             return 200, {"token": "laptop", "day": "2026-11-30", "spent_usd": 0.42, "grant": self.gateway_grant}

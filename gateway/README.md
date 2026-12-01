@@ -64,6 +64,8 @@ npx wrangler d1 create skills-telemetry
 npx wrangler d1 migrations apply skills-telemetry --remote
 ```
 
+Every call the gateway makes to DataForSEO or Google adds a `gateway.call` row too: the operation as `tool`, its actual cost (or the estimate when the provider reports none, and 0 for a failed or free call), its duration, its outcome, and the agent session the client named in `X-Skills-Agent` and `X-Skills-Session`, so a session's agent work and its paid calls join on the session id.
+
 Read it with `npx wrangler d1 execute skills-telemetry --remote --command "SELECT ..."`.
 
 ## Adding an operation
