@@ -192,10 +192,14 @@ def bind(agent: str, session: str, pr: model.PRRef, cls: model.PRClass) -> model
     """Record the PR this session lands and its class when the CLI last looked, and bind an unbound bypass to `pr`.
     A marker whose landing ended, or that lands another PR, starts over for this one: its bypass, entry, and outcome
     belonged to that landing; a bypass said after that landing ended, and so never bound, is for this one. Returns the
-    Mode as written, which `plan` reads."""
+    Mode as written, which `plan` reads. A session whose user said `/land off`, even while a `next` that started before
+    it was running, is left as it is: `next` reads the OFF back and stops.
+    """
     with change(agent, session) as data:
         current = decode(data)
-        ended = current.outcome is not None and current.outcome is not model.Outcome.OFF
+        if current.outcome is model.Outcome.OFF:
+            return current
+        ended = current.outcome is not None
         if ended or (current.pr is not None and current.pr != pr):
             kept = _unbound_bypass(data)
             for key in ("entry", "bypass", "outcome"):
