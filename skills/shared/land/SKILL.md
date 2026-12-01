@@ -11,7 +11,15 @@ Finished work reaches the default branch through one command, and stops exactly 
 
 ## When to land
 
-Land when the user asks for it in their own words (commit and push, open a PR, merge, ship, `/land`), or when a task that told you to land is done. Otherwise finish the task without landing: leave the work uncommitted, or committed on its own branch, and say where it is. Hooks that enforce this come later; until then it is your discipline.
+Land mode starts only from the user's own words, and hooks hold it, so you do not decide it:
+
+- **It starts** when the user tells you to commit, push, open a PR (開 PR, 發 PR), merge, or ship, or types `/land` (`/land <pr>` takes a pull request over). Only an instruction counts: "這個 commit 在做什麼", "explain the merge conflict", "should we ship this?", a word in quotes or code, and a sentence that says not to do it leave the mode off. In a repository that ran setup, an autonomous run is in land mode from its start.
+- **Outside it**, the hooks deny `git push`, `gh pr create`, `gh pr merge`, and a commit on the default branch, in every repository. Finish the task without landing: leave the work uncommitted, or committed on its own branch or worktree, and say where it is. A commit on a worktree's own branch, in a repository with no `origin`, or from a script you run (salvo, verify, publish) is not held, and neither is `git pull` or a `--help`, `--dry-run`, or `--abort`.
+- **Inside it**, raw `git push`, `gh pr create`, `gh pr merge`, and `gh pr edit` or `comment` are denied in favor of `LAND next`, which does each of them as the bot. In a repository without setup this holds even when the user said push: `next` commits the work on a branch, pushes nothing, and prints the setup line for the user.
+- **In every mode** no agent approves a pull request or changes a ruleset or branch protection, and nothing writes land's state folder but its hook and CLI.
+- **It ends** when the pull request merges, parks, or closes, or when the user says `/land off`; the pull request stays gated on GitHub, and `/land <pr>` resumes it.
+
+Until a pull request is open you may still end the turn to ask the user something; an autonomous run routes that question through autorun instead. Once one is open, the turn ends only when it is merged, parked, or closed, held for the user's review, or watched by the sentinel line `next` printed; otherwise the stop is sent back with `LAND next`.
 
 ## Steps
 
@@ -45,9 +53,9 @@ You never do these by hand, and `next` does each one whenever the pull request n
 
 `next` remembers the pull request it lands for your session in `~/.agents/land/sessions/` (`LAND_HOME` overrides it), so a bare `LAND next` finds it again; without that record it finds the pull request of the current branch. A session with no record at all, such as the user's own shell, works from the pull request alone. `LAND status` exits 0 when this session has no landing in flight, and `LAND status <pr> --json` tells any pull request's class and merge time. `--held-ok` also passes a held pull request whose watch still runs, for an autonomous run's check.
 
-The record also carries what the user said, once the land-mode hooks write it: the word that started the landing, and a sentence that waives their review for one pull request, which `next` turns into the `land:no-review` label for that pull request only. You cannot add that label yourself, and it never covers a change to `.github/land.json` or a workflow. A session whose user said `/land off` gets no landing.
+The record also carries what the user said, which the prompt hook writes: the word that started the landing, and a sentence that waives their review for one pull request ("這次不用給我 review", "no review needed this time"), bound to the pull request in flight or else the next one this session opens. `next` turns it into the `land:no-review` label for that pull request only, and it ends with that pull request. You cannot add that label yourself, and it never covers a change to `.github/land.json` or a workflow. A session whose user said `/land off` gets no landing.
 
-A repository whose config says `"mode": "local-merge"` (this skills repository) has no pull requests: `next` fast-forwards the default branch to your branch locally, and pushes it only when the user's word was push, merge, ship, or `/land`, or when you pass `--push` because the user said push. Otherwise it prints the push for the user.
+A repository whose config says `"mode": "local-merge"` (this skills repository) has no pull requests: a commit on the default branch is allowed in land mode, a fast-forward of it from a branch is allowed in any mode, and `next` fast-forwards the default branch to your branch locally and pushes it only when the user's word was push, merge, ship, or `/land`. Otherwise it prints the push for the user. `--push` is for a caller with no session, such as the user's own shell; the hook denies it to a session whose user did not say push.
 
 ## Setup, once per repository
 
