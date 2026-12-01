@@ -28,7 +28,7 @@ SENTENCE_BREAK = r"[\n，。、,.!！；;：:（）()]|\x00"
 CONJUNCTION = r"\s+(?:and then|and|then)\s+|然後|然后|接著|接着|並且|并且|(?<=[了完後后])就"
 
 LEAD_WORD = (r"(?:(?:ok(?:ay)?|sure|yes|yep|yeah|great|good|nice|cool|perfect|alright|all right|lgtm|looks good|now|just|please|"
-             r"pls|go ahead and|go ahead|you can|let'?s|so|then)\b|好的?|好啦|嗯|那就|那|就|請|请|幫我|帮我|幫忙|帮忙|直接|現在|现在|"
+             r"pls|go ahead and|go ahead|you can|let'?s|so|then|and|also)\b|好的?|好啦|嗯|那就|那|就|請|请|幫我|帮我|幫忙|帮忙|直接|現在|现在|"
              r"都|全部|一起|先|再)")
 LEAD = rf"(?:{LEAD_WORD}[\s,，]*)*"
 POLITE = r"(?:(?:(?:can|could|would|will)\s+(?:you|u)(?:\s+please)?)\b|可以|可不可以|能不能|能|麻煩|麻烦)\s*"

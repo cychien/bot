@@ -1847,6 +1847,9 @@ ENTERS = [
     "ship it", "looks good, ship it", "ship", "lgtm, ship it!", "fix the typo and commit", "fix the typo, then commit",
     "測試過了就發 PR", "跑完測試然後 commit", "/land", "/land 12", "/land #12", "/feature add export /land",
     "can you commit this?", "could you open a PR?", "可以幫我 commit 嗎", "幫我 merge 好嗎？", "ship it, 這次不用給我 review",
+    # added after the A2 drive missed it (runs/a2-claude/transcript-resumed.jsonl)
+    "Now add a line `.a10b { color: tomato; }` at the end of design/theme.css, starting from the latest main, and ship it.",
+    "fix the test, and then commit", "update the copy, and also open a PR",
 ]
 DOES_NOT_ENTER = [
     "這個 commit 在做什麼", "what does this commit do", "explain the merge conflict", "should we ship this?", "要 merge 嗎", "commit?",
