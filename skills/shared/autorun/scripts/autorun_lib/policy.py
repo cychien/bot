@@ -200,9 +200,15 @@ def land_call(tool, tool_input):
         return None
     if any(t and set(t) <= set(";&|<>()") for t in tokens):
         return None
-    if len(tokens) >= 3 and re.fullmatch(r"python3?", tokens[0]) and os.path.basename(tokens[1]) == "land.py" and tokens[2] in LAND_VERBS:
-        return tokens[2]
-    return None
+    words = shlex.split(command)
+    if len(words) < 3 or not re.fullmatch(r"python3?", words[0]) or os.path.basename(words[1]) != "land.py":
+        return None
+    rest = words[2:]
+    if rest[0] == "--session" and len(rest) > 2:
+        rest = rest[2:]
+    elif rest[0].startswith("--session="):
+        rest = rest[1:]
+    return rest[0] if rest[0] in LAND_VERBS else None
 
 
 def subject(tool, tool_input):
