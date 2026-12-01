@@ -5,7 +5,7 @@ description: Land finished work without the user - push and open the pull reques
 
 # Land
 
-Finished work reaches the default branch through one command, and stops exactly where a person must look: a change the site's visitors will see, and a pull request two fix rounds did not turn green. GitHub decides every merge. In a repository that ran setup, a ruleset nobody can bypass requires the repository's checks and `land/policy`, and auto-merge does the rest, so nothing in this skill merges and nothing an agent holds can. The bot that pushes is a GitHub App the user owns; the skills gateway holds its key and mints a write token only for a repository behind that ruleset.
+Finished work reaches the default branch through one command, and stops exactly where a person must look: a change the site's visitors will see, and a pull request two fix rounds did not turn green. GitHub decides every merge, and the bot only asks it to. In a repository that ran setup, a ruleset nobody can bypass requires the repository's checks and `land/policy`, and auto-merge does the rest. GitHub will not arm auto-merge on a pull request it could merge right now, so for one that is already green the bot asks GitHub to merge its current head instead, and the same ruleset decides. Nothing an agent holds can merge. The bot that pushes is a GitHub App the user owns; the skills gateway holds its key and mints a write token only for a repository behind that ruleset.
 
 `LAND` means `python3 <this skill's folder>/scripts/land.py`.
 
@@ -43,7 +43,7 @@ A plan with phases lands one phase at a time. `next` opens a phase's pull reques
 You never do these by hand, and `next` does each one whenever the pull request needs it, so running it twice changes nothing:
 
 - **The push and the pull request**, as the bot, so the user can approve with a real review.
-- **Auto-merge**, squash, armed for the current head on every open pull request that is not parked.
+- **Auto-merge**, squash, armed for the current head on every open pull request that is not parked, or a squash merge of that head asked of GitHub when the pull request could merge right now.
 - **The preview.** When the change touches the repository's design or content paths, it runs the repository's preview command (from the default branch's config, never your working tree) for the head commit and writes the link under `## Preview`. Pass `--preview-path /blog/<slug>` to link a page under it. A pull request that touches neither has no link.
 - **The review request** to the user, for a held or parked pull request.
 - **The branch update** when the default branch moved, which is not a fix round. A pull request held for the user is updated only once they approved it.

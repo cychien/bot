@@ -379,7 +379,8 @@ class EditPR:
 
 @dataclasses.dataclass(frozen=True)
 class Arm:
-    """Enable squash auto-merge for `expected_head` only. The only way land ever merges anything."""
+    """Enable squash auto-merge for `expected_head` only, or, when GitHub could merge it right now and so will not arm,
+    ask GitHub to merge `expected_head` at once. The only way land asks for a merge."""
 
     expected_head: str
 

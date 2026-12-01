@@ -11,7 +11,8 @@ never which endpoint does it.
 What the bot can do is fixed by the gateway, not here: `read` for probes; `write` (contents, pull requests, issues) only
 for a repository whose default branch the gateway found behind the land ruleset. No token ever carries checks,
 statuses, workflows, actions write, or administration, so the bot cannot answer `land/policy`, edit a workflow, rerun a
-run, or touch the ruleset. There is no method here that merges: `arm` is the only merge-related call.
+run, or touch the ruleset. GitHub decides every merge; the bot only asks it to, through `arm`, which arms auto-merge, or
+asks GitHub to merge at once when GitHub refuses to arm because the PR could merge right now.
 """
 from __future__ import annotations
 
@@ -362,6 +363,8 @@ query($owner: String!, $name: String!, $number: Int!) {
 NODE_ID = "query($owner: String!, $name: String!, $number: Int!) { repository(owner: $owner, name: $name) { pullRequest(number: $number) { id } } }"
 ARM = ("mutation($id: ID!, $head: GitObjectID) { enablePullRequestAutoMerge(input: {pullRequestId: $id, mergeMethod: SQUASH, "
        "expectedHeadOid: $head}) { clientMutationId } }")
+MERGE = ("mutation($id: ID!, $head: GitObjectID) { mergePullRequest(input: {pullRequestId: $id, mergeMethod: SQUASH, "
+         "expectedHeadOid: $head}) { pullRequest { merged } } }")
 DISARM = "mutation($id: ID!) { disablePullRequestAutoMerge(input: {pullRequestId: $id}) { clientMutationId } }"
 THREAD_REPLY = ("mutation($id: ID!, $body: String!) { addPullRequestReviewThreadReply(input: {pullRequestReviewThreadId: $id, "
                 "body: $body}) { clientMutationId } }")
@@ -623,16 +626,26 @@ class Bot:
         if fields:
             self.rest("write", "PATCH", f"pulls/{number}", fields)
 
-    def arm(self, number: int, expected_head: str) -> None:
-        """`enablePullRequestAutoMerge(mergeMethod: SQUASH, expectedHeadOid)`. This is the only merge-related call in
-        land; there is no method here that merges."""
+    def arm(self, number: int, expected_head: str) -> Literal["armed", "merged"]:
+        """`enablePullRequestAutoMerge(mergeMethod: SQUASH, expectedHeadOid)`. GitHub refuses to arm a PR it could merge
+        right now ("clean status"); then, and only then, `mergePullRequest` with the same method and expected head, once,
+        which the ruleset decides exactly as auto-merge would have. GitHub's refusal of that merge is raised, never
+        retried."""
+        node = self._node(number)
         try:
-            self.graphql("write", ARM, {"id": self._node(number), "head": expected_head})
+            self.graphql("write", ARM, {"id": node, "head": expected_head})
+            return "armed"
         except GitHubError as e:
-            if "clean status" in str(e).lower():
-                raise GitHubError(f"GitHub will not arm auto-merge on pull request {number} because it could merge right now; "
-                                  "the owner merges it, or a new commit makes it wait again") from None
-            raise
+            if "clean status" not in str(e).lower():
+                raise
+        try:
+            merged = self.graphql("write", MERGE, {"id": node, "head": expected_head})["mergePullRequest"]["pullRequest"]["merged"]
+        except GitHubError as e:
+            raise GitHubError(f"GitHub would not arm auto-merge on pull request {number} because it could merge right now, "
+                              f"and refused to merge {expected_head[:12]}: {e}", e.status, e.transient) from None
+        if not merged:
+            raise GitHubError(f"GitHub accepted the merge of pull request {number} at {expected_head[:12]} but reports it not merged")
+        return "merged"
 
     def disarm(self, number: int) -> None:
         try:

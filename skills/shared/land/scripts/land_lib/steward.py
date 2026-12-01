@@ -435,7 +435,8 @@ def apply(action: model.Action, bot: Optional[github.Bot], local: workspace.Loca
         bot.edit(n, action.title, body)
         return "updated the title and description", None
     if isinstance(action, model.Arm):
-        bot.arm(n, action.expected_head)
+        if bot.arm(n, action.expected_head) == "merged":
+            return f"merged {action.expected_head[:12]} (squash): GitHub could merge it right now, so it would not arm auto-merge", None
         return f"armed squash auto-merge for {action.expected_head[:12]}", None
     if isinstance(action, model.UpdateBranch):
         bot.update_branch(n, action.expected_head)
