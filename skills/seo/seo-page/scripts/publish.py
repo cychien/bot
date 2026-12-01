@@ -12,6 +12,7 @@ from __future__ import annotations
 import argparse
 import dataclasses
 import datetime as dt
+import hashlib
 import json
 import subprocess
 import sys
@@ -292,6 +293,38 @@ def cmd_publish(args):
     print(f"{args.slug}: published")
 
 
+def blob_digest(top, commit, path):
+    """sha256 of a file's bytes at a commit, as `source_hashes` hashes the working tree; None when the file is not there."""
+    try:
+        r = subprocess.run(["git", "-C", str(top), "show", f"{commit}:{path}"], capture_output=True, timeout=30)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    return hashlib.sha256(r.stdout).hexdigest() if r.returncode == 0 else None
+
+
+def unreviewed_head(page, top, pr, sources):
+    """Why the pull request's head does not carry the version of the page the latest passing review read, or None. The
+    head is fetched from origin when this checkout does not have it."""
+    read = (page.data.get("reviews") or [{}])[-1].get("sources")
+    if read is None:
+        return "the latest passing review recorded no source hashes, so review the page again (seo-review)"
+    head = pr.get("head")
+    if not head:
+        return f"land gave no head commit for {pr['url']}; run pr-opened again"
+    if git(top, "cat-file", "-e", f"{head}^{{commit}}") is None:
+        try:
+            subprocess.run(["git", "-C", str(top), "fetch", "--quiet", "--no-tags", "origin", head], capture_output=True, timeout=120)
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+        if git(top, "cat-file", "-e", f"{head}^{{commit}}") is None:
+            return f"{head[:12]}, the head of {pr['url']}, could not be fetched from origin"
+    differ = [source for source, path in sources.items() if blob_digest(top, head, path) != read.get(source)]
+    if differ:
+        return (f"at {head[:12]}, {pr['url']} carries a version of {', '.join(differ)} the passing review did not read; land the "
+                "reviewed version, or review the page again")
+    return None
+
+
 def cmd_pr_opened(args):
     project = Project.locate()
     page = PageFolder(project, args.slug)
@@ -318,6 +351,12 @@ def cmd_pr_opened(args):
     if not set(sources.values()) & set(pr.get("files") or []):
         raise SystemExit(f"{pr['url']} changes none of the page's sources ({', '.join(sources.values())}); record the pull request that "
                          "carries the page")
+    if not pr.get("base") or pr.get("base") != pr.get("default_branch"):
+        raise SystemExit(f"{pr['url']} merges into {pr.get('base')}, not {pr.get('default_branch')}, the repository's default branch; "
+                         "land the page into it")
+    why = unreviewed_head(page, home, pr, sources)
+    if why:
+        raise SystemExit(f"{args.slug} cannot record {pr['url']}: {why}")
     data = page.data
     if args.url:
         page.save(url=args.url)

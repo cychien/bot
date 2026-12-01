@@ -171,11 +171,17 @@ class GatedRepository(ReadyPage):
 class LandedPage(ReadyPage):
     def setUp(self):
         super().setUp()
+        self.origin = self.dir / "github.com" / "cychien" / "site.git"
+        self.git("init", "-q", "--bare", "-b", "main", str(self.origin), cwd=self.dir)
         self.git("init", "-q", "-b", "main")
-        self.git("remote", "add", "origin", "https://github.com/cychien/site.git")
+        self.git("remote", "add", "origin", str(self.origin))
         self.land_config(json.dumps({"version": 1, "mode": "gated", "content": ["*.mdx"]}))
+        self.git("add", "page.mdx", ".github/land.json")
+        self.git("commit", "-qm", "beans guide")
+        self.git("push", "-q", "origin", "main")
         self.state = {"class": "held", "merged_at": None}
-        self.pr = {"repo": "cychien/site", "files": ["page.mdx", ".seo/pages/beans-guide/page.json"]}
+        self.pr = {"repo": "cychien/site", "files": ["page.mdx", ".seo/pages/beans-guide/page.json"], "base": "main",
+                   "head": self.git("rev-parse", "HEAD"), "default_branch": "main"}
         self.asked = []
         self.during = None
         patch = mock.patch.object(publish, "landing", side_effect=self.landing)
@@ -190,6 +196,7 @@ class LandedPage(ReadyPage):
 
     def test_pr_opened_refuses_a_repository_that_does_not_land_through_land(self):
         (self.site / ".github" / "land.json").unlink()
+        self.git("update-ref", "-d", "refs/remotes/origin/main")
         self.assertIn("beans-guide: this repository does not land through the land skill's pull requests",
                       self.publish("pr-opened", "beans-guide", "--pr", "7", code=1))
         self.assertEqual(self.asked, [])
@@ -222,6 +229,41 @@ class LandedPage(ReadyPage):
                    "user's setup decision (`land.py setup`): tell them, and land nothing until it is there.")
         self.assertEqual(self.publish("status", "beans-guide"), f"{problem}\n")
         self.assertIn(problem, self.publish("pr-opened", "beans-guide", "--pr", "7", code=1))
+
+    def test_pr_opened_refuses_a_pull_request_into_another_branch(self):
+        self.pr = {**self.pr, "base": "feature"}
+        self.assertIn(f"{PR} merges into feature, not main, the repository's default branch",
+                      self.publish("pr-opened", "beans-guide", "--pr", "7", code=1))
+        self.assertEqual(self.page_json()["stage"], "reviewed")
+
+    def test_pr_opened_refuses_a_head_whose_sources_are_not_what_the_review_passed(self):
+        (self.site / "page.mdx").write_text("# 咖啡豆\n\nAn edit nobody reviewed.\n")
+        self.git("commit", "-qam", "an unreviewed edit")
+        head = self.git("rev-parse", "HEAD")
+        self.git("checkout", "-q", "HEAD~1", "--", "page.mdx")
+        self.pr = {**self.pr, "head": head}
+        self.assertIn(f"at {head[:12]}, {PR} carries a version of page.mdx the passing review did not read",
+                      self.publish("pr-opened", "beans-guide", "--pr", "7", code=1))
+        self.assertEqual(self.page_json()["stage"], "reviewed")
+
+    def test_pr_opened_refuses_a_review_that_recorded_no_hashes(self):
+        data = self.page_json()
+        del data["reviews"][-1]["sources"]
+        (self.page / "page.json").write_text(json.dumps(data))
+        self.assertIn("the latest passing review recorded no source hashes, so review the page again (seo-review)",
+                      self.publish("pr-opened", "beans-guide", "--pr", "7", code=1))
+
+    def test_a_head_that_is_not_here_yet_is_fetched_and_checked(self):
+        other = self.dir / "other"
+        self.git("clone", "-q", str(self.origin), str(other), cwd=self.dir)
+        (other / "notes.txt").write_text("unrelated\n")
+        self.git("add", "notes.txt", cwd=other)
+        self.git("commit", "-qm", "a later commit", cwd=other)
+        self.git("push", "-q", "origin", "HEAD:refs/heads/page", cwd=other)
+        head = self.git("rev-parse", "HEAD", cwd=other)
+        self.pr = {**self.pr, "head": head}
+        self.assertEqual(self.publish("pr-opened", "beans-guide", "--pr", "7"), f"beans-guide: pull request {PR} recorded\n")
+        self.assertEqual(self.git("cat-file", "-t", head), "commit")
 
     def test_a_rebind_while_land_reads_the_pull_request_is_left_alone(self):
         self.publish("pr-opened", "beans-guide", "--pr", "7")
