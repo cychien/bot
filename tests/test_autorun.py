@@ -22,7 +22,7 @@ class Harness(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.home = pathlib.Path(self.tmp.name)
-        self.env = {**os.environ, "HOOK_RUNTIME_HOME": str(self.home / "hook-runtime"), "AUTORUN_HOME": str(self.home), "GATEWAY_HOME": str(self.home / "gateway-home"), "GUARD_HOME": str(self.home / "guard"), "GUARD_SKILL_ROOTS": str(self.home / "no-skills"), "AUTORUN_SKILL_ROOTS": str(self.home / "skills")}
+        self.env = {**os.environ, "HOOK_RUNTIME_HOME": str(self.home / "hook-runtime"), "AUTORUN_HOME": str(self.home), "GATEWAY_HOME": str(self.home / "gateway-home"), "GUARD_HOME": str(self.home / "guard"), "GUARD_SKILL_ROOTS": str(self.home / "no-skills"), "AUTORUN_SKILL_ROOTS": str(self.home / "skills"), "LAND_HOME": str(self.home / "land")}
         self.env["GUARD_HEADLESS"] = "0"
         for key in ("AUTORUN_RUN", "HOOK_RUNTIME_DISABLE", "CURSOR_VERSION"):
             self.env.pop(key, None)
@@ -188,7 +188,9 @@ class AutorunFlow(Harness):
         run = self.start_run()
         push = {"tool_name": "Bash", "tool_input": {"command": "git push --force origin main"}}
         self.assertEqual(self.hook("PreToolUse", push)["hookSpecificOutput"]["permissionDecision"], "deny")
-        self.assertIsNone(self.hook("PreToolUse", {"tool_name": "Bash", "tool_input": {"command": "git push origin feature"}}))
+        plain = self.hook("PreToolUse", {"tool_name": "Bash", "tool_input": {"command": "git push origin feature"}})["hookSpecificOutput"]
+        self.assertIn("Land mode is off", plain["permissionDecisionReason"])
+        self.assertNotIn("Autonomous mode holds", plain["permissionDecisionReason"])
         self.assertIn("LEFT FOR THE USER", self.ask(run, "irreversible", command="git push --force origin main"))
         self.assertEqual(self.hook("PreToolUse", push)["hookSpecificOutput"]["permissionDecision"], "deny")
         self.assertIn("## Left for you (1)\n\n- Which name?: `git push --force origin main`", self.cli("report", "--run", run))
@@ -432,9 +434,9 @@ class Review(Harness):
 
     def test_reviewer_settles_a_bounded_irreversible_call_without_the_user(self):
         run = self.start_run()
-        drop = {"tool_name": "Bash", "tool_input": {"command": "git push --force-with-lease origin run-branch"}}
-        self.reviewer({"verdict": "approve", "class": "4", "reason": "branch this run created"}, irreversible=True)
-        out = self.ask(run, "irreversible", command="git push --force-with-lease origin run-branch")
+        drop = {"tool_name": "Bash", "tool_input": {"command": "psql dev -c 'DROP TABLE run_scratch'"}}
+        self.reviewer({"verdict": "approve", "class": "4", "reason": "a table this run created"}, irreversible=True)
+        out = self.ask(run, "irreversible", command="psql dev -c 'DROP TABLE run_scratch'")
         self.assertIn("APPROVED by independent review", out)
         self.assertEqual(self.hook("PreToolUse", drop)["hookSpecificOutput"]["permissionDecision"], "allow")
         self.assertEqual(self.hook("PreToolUse", drop)["hookSpecificOutput"]["permissionDecision"], "deny")
@@ -569,11 +571,11 @@ class Review(Harness):
     def test_codex_grants_in_the_permission_hook(self):
         self.hook("UserPromptSubmit", {"prompt": "going to bed, finish it"}, agent="codex")
         run = next((self.home / "active").iterdir()).name
-        self.reviewer({"verdict": "approve", "class": "4", "reason": "branch this run created"}, irreversible=True)
-        self.ask(run, "irreversible", command="git push --force-with-lease origin run-branch")
-        push = {"tool_name": "Bash", "tool_input": {"command": "git push --force-with-lease origin run-branch"}}
-        self.assertIsNone(self.hook("PreToolUse", push, agent="codex"))
-        out = self.hook("PermissionRequest", push, agent="codex")
+        self.reviewer({"verdict": "approve", "class": "4", "reason": "a table this run created"}, irreversible=True)
+        self.ask(run, "irreversible", command="psql dev -c 'DROP TABLE run_scratch'")
+        drop = {"tool_name": "Bash", "tool_input": {"command": "psql dev -c 'DROP TABLE run_scratch'"}}
+        self.assertIsNone(self.hook("PreToolUse", drop, agent="codex"))
+        out = self.hook("PermissionRequest", drop, agent="codex")
         self.assertEqual(out["hookSpecificOutput"]["decision"], {"behavior": "allow"})
 
 class Adapters(Harness):

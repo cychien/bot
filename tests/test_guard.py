@@ -49,7 +49,7 @@ class Guard(unittest.TestCase):
         (principles / "fix-root-causes.md").write_text("# Fix Root Causes\n\nReproduce first.\n")
         (principles / "prove-it-works.md").write_text("# Prove It Works\n\nCheck the real thing.\n")
         self.env = {**os.environ, "HOOK_RUNTIME_HOME": str(base / "hook-runtime"), "AUTORUN_HOME": str(base / "autorun"), "GATEWAY_HOME": str(base / "autorun" / "gateway-home"), "GUARD_HOME": str(base / "guard"), "SENTINEL_HOME": str(base / "sentinel"), "GUARD_SKILL_ROOTS": str(self.skills),
-                    "ORCHESTRATOR_HOME": str(base / "orchestrator")}
+                    "ORCHESTRATOR_HOME": str(base / "orchestrator"), "LAND_HOME": str(base / "land")}
         self.env["GUARD_HEADLESS"] = "0"
         for k in ("AUTORUN_RUN", "HOOK_RUNTIME_DISABLE", "CURSOR_VERSION", "CLAUDE_CODE_SESSION_ID", "CODEX_THREAD_ID"):
             self.env.pop(k, None)
@@ -302,19 +302,23 @@ class Guard(unittest.TestCase):
 
     def test_pr_rules_apply_after_open_pr_is_used(self):
         bad = {"tool_name": "Bash", "tool_input": {"command": "gh pr create --title 'Add export.' --draft --body 'stuff'"}}
-        self.assertIsNone(self.hook("PreToolUse", bad))
+        self.assertNotIn("Conventional Commits", self.hook("PreToolUse", bad)["hookSpecificOutput"]["permissionDecisionReason"])
         self.hook("PostToolUse", {"tool_name": "Skill", "tool_input": {"skill": "open-pr"}})
         out = self.hook("PreToolUse", bad)["hookSpecificOutput"]
         self.assertEqual(out["permissionDecision"], "deny")
         for fragment in ("Conventional Commits", "--draft", "## Scope"):
             self.assertIn(fragment, out["permissionDecisionReason"])
         wrapped = {"tool_name": "Bash", "tool_input": {"command": "if gh pr create --title 'Add export.' --draft --body 'stuff'; then :; fi"}}
-        self.assertEqual(self.hook("PreToolUse", wrapped)["hookSpecificOutput"]["permissionDecisionReason"], out["permissionDecisionReason"])
+        for fragment in ("Conventional Commits", "--draft", "## Scope"):
+            self.assertIn(fragment, self.hook("PreToolUse", wrapped)["hookSpecificOutput"]["permissionDecisionReason"])
+        edit = {"tool_name": "Bash", "tool_input": {"command": "gh pr edit 4 --title 'Add export.'"}}
+        self.assertIn("Conventional Commits", self.hook("PreToolUse", edit)["hookSpecificOutput"]["permissionDecisionReason"])
+        self.assertIsNone(self.hook("PreToolUse", {"tool_name": "Bash", "tool_input": {"command": "gh pr edit 4 --title 'feat: add export'"}}))
         for command in ("gh pr create --title 'feat: add export.'; echo opened", "gh pr create --title 'feat: add export' --body '## Scope\nx' && gh pr edit --title 'x'"):
             self.assertIn("Conventional Commits", self.hook("PreToolUse", {"tool_name": "Bash", "tool_input": {"command": command}})
                           ["hookSpecificOutput"]["permissionDecisionReason"], command)
         good = textwrap.dedent("""\
-            gh pr create --title 'feat(cli): add export command' --body "$(cat <<'EOF'
+            gh pr edit 4 --title 'feat(cli): add export command' --body "$(cat <<'EOF'
             ## Why
             Users want their notes out.
 
@@ -327,9 +331,9 @@ class Guard(unittest.TestCase):
             )\"""")
         self.assertIsNone(self.hook("PreToolUse", {"tool_name": "Bash", "tool_input": {"command": good}}))
         self.assertIsNone(self.hook("PreToolUse", {"tool_name": "Bash", "tool_input": {"command": f"if {good}; then :; fi"}}))
-        for command in ("gh pr create --title 'feat: x' --body \"$(cat body.md)\"", "gh pr create --title 'fix: y' --body '## Scope\nx'"):
+        for command in ("gh pr edit 4 --title 'feat: x' --body \"$(cat body.md)\"", "gh pr edit 4 --title 'fix: y' --body '## Scope\nx'"):
             self.assertIsNone(self.hook("PreToolUse", {"tool_name": "Bash", "tool_input": {"command": command}}), command)
-        not_ready = "gh pr create --title 'fix: refuse stale keys' --body '## Not ready to merge\n- T1 FAIL\n\n## Why\ny\n\n## Scope\nx'"
+        not_ready = "gh pr edit 4 --title 'fix: refuse stale keys' --body '## Not ready to merge\n- T1 FAIL\n\n## Why\ny\n\n## Scope\nx'"
         self.assertIsNone(self.hook("PreToolUse", {"tool_name": "Bash", "tool_input": {"command": not_ready}}))
         late = "gh pr create --title 'fix: refuse stale keys' --body '## Why\ny\n\n## Not ready to merge\n- T1\n\n## Scope\nx'"
         self.assertIn("order", self.hook("PreToolUse", {"tool_name": "Bash", "tool_input": {"command": late}})["hookSpecificOutput"]["permissionDecisionReason"])
@@ -1041,10 +1045,13 @@ class Guard(unittest.TestCase):
             self.assertEqual(out and out["hookSpecificOutput"]["permissionDecision"], "deny", wrapped)
         for text in ("echo 'gh pr create next' >> plan.md", "if grep -q 'gh pr create' plan.md; then echo then; fi"):
             self.assertIsNone(self.hook("PreToolUse", {"tool_name": "Bash", "tool_input": {"command": text}}), text)
+        self.hook("UserPromptSubmit", {"prompt": "ship it"})
+        land = {"tool_name": "Bash", "tool_input": {"command": "python3 ../land/scripts/land.py next --title 'feat: x' --body-file pr.md"}}
+        self.assertIn("The PR opens in item 3", self.hook("PreToolUse", land)["hookSpecificOutput"]["permissionDecisionReason"])
         self.close(1)
         self.todo("skip", "2", "--reason", "no checks")
-        self.assertIsNone(self.hook("PreToolUse", create))
-        self.assertIsNone(self.hook("PreToolUse", {"tool_name": "Bash", "tool_input": {"command": "gh pr edit 4 --add-label x"}}))
+        self.assertIsNone(self.hook("PreToolUse", land))
+        self.assertNotIn("The PR opens", self.hook("PreToolUse", create)["hookSpecificOutput"]["permissionDecisionReason"])
 
     def limits(self):
         path = pathlib.Path(self.env["ORCHESTRATOR_HOME"]) / "limits.json"
@@ -1494,7 +1501,7 @@ class GatedFlow(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         base = pathlib.Path(self.tmp.name)
-        self.env = {**os.environ, "HOOK_RUNTIME_HOME": str(base / "hook-runtime"), "AUTORUN_HOME": str(base / "autorun"), "GATEWAY_HOME": str(base / "autorun" / "gateway-home"), "GUARD_HOME": str(base / "guard"), "ORCHESTRATOR_HOME": str(base / "orchestrator")}
+        self.env = {**os.environ, "HOOK_RUNTIME_HOME": str(base / "hook-runtime"), "AUTORUN_HOME": str(base / "autorun"), "GATEWAY_HOME": str(base / "autorun" / "gateway-home"), "GUARD_HOME": str(base / "guard"), "ORCHESTRATOR_HOME": str(base / "orchestrator"), "LAND_HOME": str(base / "land")}
         for k in ("AUTORUN_RUN", "CLAUDE_CODE_SESSION_ID", "CODEX_THREAD_ID"):
             self.env.pop(k, None)
 

@@ -179,8 +179,9 @@ class FeatureFlow(unittest.TestCase):
         self.assertIn("claude: limited until", self.guard("quota", "status"))
         self.assertIn("claude is limited until", self.denied(self.bash("python3 /x/salvo/scripts/salvo.py run --out /tmp/s claude:opus:high < t.md")))
 
-        create = self.bash("gh pr create --title 'feat: mul' --body '## Scope\nx'")
-        self.assertIn("The PR opens in item 6", self.denied(create))
+        self.hook("UserPromptSubmit", {"prompt": "ship it"})
+        land = self.bash("python3 ../land/scripts/land.py next --title 'feat: mul' --body-file pr.md")
+        self.assertIn("The PR opens in item 6", self.denied(land))
         self.assertIn("no review.md", self.close(5, ok=False))
         review = (f"# Code review\n\nReviewer: codex:gpt-5.6\n\n## Review\n\nHead: {head}\n\n"
                   "- calc.py: a non-integer argument raises ValueError. Triage: follow-up: no user flow passes one; in the backlog\n\n"
@@ -193,7 +194,7 @@ class FeatureFlow(unittest.TestCase):
         (where / "review.md").write_text(review)
         self.close(5)
         self.todo("skip", 4, "--reason", "the change is driven by its unit spec here")
-        self.assertIsNone(self.hook("PreToolUse", create))
+        self.assertIsNone(self.hook("PreToolUse", land))
 
         self.put("calc.py", dedent(CALC).replace("return a * b", "return b * a"))
         self.commit("Change mul after the fix review")

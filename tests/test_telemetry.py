@@ -36,7 +36,7 @@ class Harness(unittest.TestCase):
 
     def hook(self, native, payload, agent="claude"):
         env = {**os.environ, "HOOK_RUNTIME_HOME": str(self.home / "hook-runtime"), "GUARD_HOME": str(self.home / "guard"),
-               "AUTORUN_HOME": str(self.home / "autorun"), "GUARD_SKILL_ROOTS": str(self.home / "none"), "AUTORUN_SKILL_ROOTS": str(self.home / "none")}
+               "AUTORUN_HOME": str(self.home / "autorun"), "GUARD_SKILL_ROOTS": str(self.home / "none"), "AUTORUN_SKILL_ROOTS": str(self.home / "none"), "LAND_HOME": str(self.home / "land")}
         payload = {"session_id": "s-1", "cwd": "/work/coursekit", **payload}
         r = subprocess.run([sys.executable, str(RUNTIME), "hook", agent, native], input=json.dumps(payload), capture_output=True, text=True, env=env)
         self.assertEqual(r.returncode, 0, r.stderr)

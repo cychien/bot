@@ -23,7 +23,7 @@ class SpendGate(unittest.TestCase):
         self.base = pathlib.Path(self.tmp.name)
         self.env = {**os.environ, "HOOK_RUNTIME_HOME": str(self.base / "hook-runtime"), "AUTORUN_HOME": str(self.base / "autorun"), "GATEWAY_HOME": str(self.base / "autorun" / "gateway-home"), "GUARD_HOME": str(self.base / "guard"),
                     "GUARD_SKILL_ROOTS": str(self.base / "skills"), "ORCHESTRATOR_HOME": str(self.base / "orchestrator"),
-                    "GUARD_HEADLESS": "0"}
+                    "GUARD_HEADLESS": "0", "LAND_HOME": str(self.base / "land")}
         for k in ("AUTORUN_RUN", "HOOK_RUNTIME_DISABLE", "CURSOR_VERSION", "CLAUDE_CODE_SESSION_ID", "CODEX_THREAD_ID", "GUARD_SPEND_ESTIMATE"):
             self.env.pop(k, None)
         self.script = self.base / "paid.py"
