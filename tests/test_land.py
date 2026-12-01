@@ -2727,6 +2727,25 @@ class Cheap(unittest.TestCase):
         heavy = {"land_lib.hooks", "land_lib.model", "land_lib.mode", "guard_lib.shell"}
         self.assertEqual(heavy & set(seen["loaded"]), set())
 
+    def test_built_false_turns_every_land_rule_off(self):
+        """The one-line off switch: with BUILT = False a push outside land mode and a landing prompt both pass."""
+        script = textwrap.dedent(f"""\
+            import importlib.util, json, sys
+            sys.path.insert(0, {str(RUNTIME.parent)!r})
+            from hook_runtime_lib.event import Event
+            spec = importlib.util.spec_from_file_location("land_rules", {str(HOOK_RULES)!r})
+            rules = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(rules)
+            events = [Event("claude", "pre_tool", session="s", cwd="/w", tool="Bash", tool_input={{"command": "git push"}}),
+                      Event("claude", "prompt", session="s", cwd="/w", prompt="ship it")]
+            on = [rules.handle(e)[0] for e in events]
+            rules.BUILT = False
+            print(json.dumps({{"on": on, "off": [rules.handle(e) for e in events]}}))
+            """)
+        with tempfile.TemporaryDirectory() as tmp:
+            done = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True, env={**os.environ, "LAND_HOME": tmp}, check=True)
+        self.assertEqual(json.loads(done.stdout), {"on": ["deny", "context"], "off": [["pass", None]] * 2})
+
     def test_no_rule_reaches_the_network(self):
         """Prompt, pre-tool, and stop decisions, in and outside land mode, with every socket refused in-process."""
         with tempfile.TemporaryDirectory() as tmp, unittest.mock.patch.dict(os.environ, {"LAND_HOME": tmp}), \
