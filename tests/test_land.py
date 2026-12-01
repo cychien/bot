@@ -961,7 +961,7 @@ class Plan(unittest.TestCase):
         rounds = (receipt(1, R1), receipt(2, R2, prior=R1))
         p = planned(snap(checks=checks(test="failed"), receipts=rounds), t=dataclasses.replace(ON_BRANCH, unpushed=(FIX,)))
         self.assertEqual(p, model.Plan((model.Park(("test",), rounds, ("cychien",)),), model.Done(
-            model.Outcome.PARKED, "https://github.com/cychien/site/pull/12 parked: a fix round 3 would be needed. Still failing: test. "
+            model.Outcome.PARKED, "https://github.com/cychien/site/pull/12: a fix round 3 would be needed. Still failing: test. "
                                   "Push nothing more; the owner decides.")))
 
     def test_a_conflict_asks_for_a_merge_never_a_rebase(self):
@@ -1110,7 +1110,10 @@ class Fingerprint(unittest.TestCase):
         queued = self.fp(checks=checks(test="pending"))
         self.assertRegex(queued, r"^[0-9a-f]{16}$")
         self.assertEqual(queued, self.fp(checks=(dataclasses.replace(checks(test="pending")[0], url="https://other/job/71"), checks()[1])))
+        self.assertEqual(queued, self.fp(checks=checks(test="pending", verdict="failed")))
         self.assertNotEqual(queued, self.fp())
+        self.assertNotEqual(self.fp(checks=checks(test="failed")), self.fp(checks=(model.Check("lint", model.CheckState.FAILED),
+                                                                                    checks()[1])))
         self.assertNotEqual(queued, self.fp(checks=checks(test="pending"), head=P))
         self.assertNotEqual(queued, self.fp(checks=checks(test="pending"), labels=frozenset({"land:no-review"})))
 

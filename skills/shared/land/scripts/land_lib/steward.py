@@ -149,13 +149,14 @@ def classify(snap: model.Snapshot, config: model.RepoConfig) -> model.Assessment
 
 
 def fingerprint(snap: model.Snapshot, seen: model.Assessment) -> str:
-    """A short digest of everything `next` would decide differently on. A check moving from queued to running changes
-    none of these, and neither does the base moving under a held PR, which waits for its owner, not for main."""
+    """A short digest of everything `next` would decide differently on. Checks enter only through the class and what
+    failed: a check moving from queued to running, or land/policy failing while CI still runs, changes neither. Nor
+    does the base moving under a held PR, which waits for its owner, not for main."""
     held = seen.cls is model.PRClass.HELD
     parts = {
         "cls": seen.cls.value, "state": snap.state.value, "head": snap.head, "base": snap.base, "conflicting": snap.conflicting,
         "behind": None if held else snap.behind, "armed": snap.armed, "labels": sorted(snap.labels),
-        "checks": sorted([c.name, c.state.value] for c in snap.checks),
+        "failed": list(seen.failed),
         "reviews": sorted([r.author, r.state, r.commit or ""] for r in snap.reviews),
         "requested": sorted(snap.review_requested),
         "threads": sorted([t.id, t.resolved, t.last_id] for t in snap.threads),
@@ -247,7 +248,7 @@ def plan(local: workspace.Local, snap: Optional[model.Snapshot], seen: Optional[
     reviewers = reviewers_of(config, ref.repo)
     if seen.must_park:
         return model.Plan((*actions, model.Park(seen.failed, snap.receipts, reviewers)),
-                          model.Done(model.Outcome.PARKED, f"{ref.url} parked: a fix round {model.MAX_FIX_ROUNDS + 1} would be needed. "
+                          model.Done(model.Outcome.PARKED, f"{ref.url}: a fix round {model.MAX_FIX_ROUNDS + 1} would be needed. "
                                      f"Still failing: {'; '.join(seen.failed)}. Push nothing more; the owner decides."))
     t = track or workspace.Track(False, False, False, ())
     needs_tree = cls in model.NEEDS_FIX or cls is model.PRClass.STALE_PREVIEW or \
