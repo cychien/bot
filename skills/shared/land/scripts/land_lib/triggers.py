@@ -117,13 +117,14 @@ def instruction(clause: str, verbs: list[str]) -> Optional[str]:
 
 
 def _bypass(own: str, listed: list[str]) -> tuple[Optional[str], str]:
-    """(the bypass sentence, `own` with it cut out) when a sentence that is not a question holds one."""
+    """(the bypass sentence, `own` with it cut out) when a sentence that is not a question holds one and nothing before it
+    in that sentence negates it ("Do not skip my review this time")."""
     for sentence in sentences(own):
         if re.search(r"(?:[?？]|嗎|吗|呢)\s*$", sentence):
             continue
         for pattern in listed:
             found = re.search(pattern, sentence, re.I)
-            if found:
+            if found and not re.search(NEGATION, sentence[:found.start()], re.I):
                 cut = found.span("cut") if "cut" in found.re.groupindex and found.group("cut") else found.span()
                 return found.group(0).strip(), own.replace(sentence, sentence[:cut[0]] + sentence[cut[1]:], 1)
     return None, own
@@ -131,7 +132,7 @@ def _bypass(own: str, listed: list[str]) -> tuple[Optional[str], str]:
 
 def intent(prompt: str) -> Intent:
     """The prompt's intent, or NONE. Exit wins over enter. Among the clauses that enter, one whose verb pushes wins, so
-    "commit and push" records push; `/land` anywhere is an instruction."""
+    "commit and push" records push; `/land` anywhere is an instruction unless its sentence negates it before it."""
     words = siblings.words()
     if not prompt or words.is_system_prompt(prompt):
         return NONE
@@ -140,10 +141,11 @@ def intent(prompt: str) -> Intent:
     if any(re.search(p, own, re.I) for p in listed["exit"]):
         return Intent(kind="exit")
     bypass, rest = _bypass(own, listed["bypass"])
-    slash = SLASH_LAND.search(rest)
-    if slash:
-        pr = int(slash.group("pr")) if slash.group("pr") else None
-        return Intent(kind="enter", trigger=slash.group(0).strip(), pr=pr, bypass=bypass)
+    for sentence in sentences(rest):
+        slash = SLASH_LAND.search(sentence)
+        if slash and not re.search(NEGATION, sentence[:slash.start()], re.I):
+            pr = int(slash.group("pr")) if slash.group("pr") else None
+            return Intent(kind="enter", trigger=slash.group(0).strip(), pr=pr, bypass=bypass)
     found = []
     for sentence in sentences(rest):
         if re.search(NEGATION, sentence, re.I):
