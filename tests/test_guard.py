@@ -1491,8 +1491,8 @@ TEN_STEP_AFTER = {1: [], 2: [1], 3: [2], 4: [3], 5: [4], 6: [4], 7: [5], 8: [6, 
 TEN_STEP_GATES = {1: {"base", "plan --checks"}, 2: {"premises"}, 3: {"plan", "premises --resolved"}, 4: {"lock"}, 5: {"units"}, 6: {"scripts"},
                   7: {"review"}, 8: {"oracles"}, 9: set(), 10: {"report", "spec", "leftovers"}}
 REPO_FEATURE = ROOT / "skills" / "eng" / "feature" / "SKILL.md"
-FEATURE_AFTER = {1: [], 2: [1], 3: [2], 4: [3], 5: [3], 6: [4, 5]}
-FEATURE_GATES = {1: set(), 2: set(), 3: set(), 4: set(), 5: {"review"}, 6: {"review"}}
+FEATURE_AFTER = {1: [], 2: [1], 3: [2], 4: [3], 5: [3], 6: [4, 5], 7: [6]}
+FEATURE_GATES = {1: set(), 2: set(), 3: set(), 4: set(), 5: {"review"}, 6: {"review"}, 7: set()}
 
 
 class GatedFlow(unittest.TestCase):
@@ -1535,7 +1535,7 @@ class GatedFlow(unittest.TestCase):
     def test_the_repo_feature_skill_reviews_beside_the_real_run_and_opens_the_pr_last(self):
         items = self.items(REPO_FEATURE.parent.parent, "feature")
         self.assertEqual({n: after for n, (after, _, _) in items.items()}, FEATURE_AFTER)
-        self.assertEqual({n for n, (_, m, _) in items.items() if m}, {5, 6})
+        self.assertEqual({n for n, (_, m, _) in items.items() if m}, {5, 6, 7})
         self.assertEqual({n: gates for n, (_, _, gates) in items.items()}, FEATURE_GATES)
 
 
@@ -1581,7 +1581,7 @@ class ShippedPlaybooks(unittest.TestCase):
         self.assertIn("../open-pr/SKILL.md", steps[-1][2])
 
     def test_feature_cannot_skip_the_cross_family_review_or_open_the_pr_past_it(self):
-        self.assertEqual(self.gated_mandatory_steps("feature"), {5: {"review"}, 6: {"review"}})
+        self.assertEqual(self.gated_mandatory_steps("feature"), {5: {"review"}, 6: {"review"}, 7: set()})
 
     def test_e2e_scripts_are_written_beside_the_code_and_gated_on_their_base_dry_run(self):
         sys.path.insert(0, str(GUARD.parent))
@@ -1592,17 +1592,18 @@ class ShippedPlaybooks(unittest.TestCase):
         self.assertEqual([n for n, _ in scripts], [7])
         self.assertIn("in parallel with step 6", scripts[0][1])
 
-    def test_the_step_that_opens_the_pr_is_the_one_the_final_run_gates(self):
+    def test_the_final_run_gates_the_close_step_and_the_landing_step_comes_last(self):
         sys.path.insert(0, str(GUARD.parent))
         self.addCleanup(sys.path.remove, str(GUARD.parent))
         from guard_lib import gates, skills
         for skill, final in (("feature", {"review"}), ("bug-fix", {"report", "leftovers"})):
             steps = skills.steps(ROOT / "skills" / "eng" / skill / "SKILL.md")
-            opening = [n for n, _, text, _ in steps if "../open-pr/SKILL.md" in text]
-            last = steps[-1]
-            self.assertEqual(opening, [last[0]], skill)
-            self.assertTrue(last[3], skill)
-            self.assertLessEqual(final, {" ".join(args) for _, _, args in gates.named(last[2])}, skill)
+            closing, landing = steps[-2], steps[-1]
+            self.assertEqual([n for n, _, text, _ in steps if "../open-pr/SKILL.md" in text], [closing[0]], skill)
+            self.assertEqual([n for n, _, text, _ in steps if "../land/scripts/land.py" in text], [landing[0]], skill)
+            self.assertTrue(closing[3] and landing[3], skill)
+            self.assertLessEqual(final, {" ".join(args) for _, _, args in gates.named(closing[2])}, skill)
+            self.assertEqual(gates.named(landing[2]), [], skill)
 
 
 if __name__ == "__main__":
