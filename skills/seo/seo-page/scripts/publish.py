@@ -38,14 +38,13 @@ WAITING = {
 
 @dataclasses.dataclass(frozen=True)
 class Gate:
-    """Why the repository at `top` lands through gated pull requests, from the config at `where`. `covers` says whether a
-    repo-relative path is under the config's content or design globs, by land's own matcher; None when the config
-    cannot be read."""
+    """Why the repository at `top` lands through gated pull requests. `globs` holds, for every gated config read, where it
+    was read and whether a repo-relative path is under its content or design globs, by land's own matcher; None when a
+    config cannot be read."""
 
-    where: str
     why: str
     top: Path
-    covers: Optional[Callable[[str], bool]]
+    globs: Optional[tuple[tuple[str, Callable[[str], bool]], ...]]
 
 
 def blockers(page):
@@ -75,11 +74,12 @@ def git(cwd, *args):
 
 
 def remote_default_refs(top):
-    """The remote default branch's ref when origin/HEAD names it; otherwise every origin branch, so that a default
-    branch of any name still counts and an unknown default fails closed."""
-    head = git(top, "symbolic-ref", "--quiet", "refs/remotes/origin/HEAD")
-    if head and head.strip():
-        return [head.strip()]
+    """The remote default branch's ref when origin/HEAD names one that exists; otherwise, origin/HEAD unknown or naming a
+    branch pruned after a rename, every origin branch, so a default branch of any name still counts and an unknown
+    default fails closed."""
+    head = (git(top, "symbolic-ref", "--quiet", "refs/remotes/origin/HEAD") or "").strip()
+    if head and git(top, "rev-parse", "--verify", "--quiet", f"{head}^{{commit}}") is not None:
+        return [head]
     listed = git(top, "for-each-ref", "--format=%(refname)", "refs/remotes/origin/") or ""
     return [ref for ref in listed.split() if ref != "refs/remotes/origin/HEAD"]
 
@@ -135,22 +135,32 @@ def gate(cwd):
         return None
     cli = find_land_cli()
     if cli is None:
-        where = configs[0][0]
-        return Gate(where, f"{where} exists, but the land skill that reads it is not installed beside seo-page, so {GATED}", top, None)
+        return Gate(f"{configs[0][0]} exists, but the land skill that reads it is not installed beside seo-page, so {GATED}", top, None)
     policy, _ = land_lib(cli)
+    gated = []
     for where, text in configs:
         try:
             data = json.loads(text)
         except ValueError:
-            return Gate(where, f"{where} does not parse, so {GATED}", top, None)
+            return Gate(f"{where} does not parse, so {GATED}", top, None)
         problems = policy.config_problems(data)
         if problems:
-            return Gate(where, f"{where} is not a config land can read ({'; '.join(problems)}), so {GATED}", top, None)
+            return Gate(f"{where} is not a config land can read ({'; '.join(problems)}), so {GATED}", top, None)
         if data["mode"] == "gated":
             rules = policy.rules(text)
-            return Gate(where, f"{where} says {GATED}", top,
-                        lambda path: any(not r.startswith("gate:") for r in policy.review_reasons((path,), rules)))
-    return None
+            gated.append((where, lambda path, rules=rules: any(not r.startswith("gate:") for r in policy.review_reasons((path,), rules))))
+    return Gate(f"{gated[0][0]} says {GATED}", top, tuple(gated)) if gated else None
+
+
+def gates(project):
+    """The Gates of the repository the command runs in and of the one holding the project's .seo/, which differ when an
+    ungated submodule sits inside a gated project: either one being gated gates the page."""
+    found = {}
+    for where in (Path.cwd(), project.folder):
+        one = gate(where)
+        if one and one.top.resolve() not in found:
+            found[one.top.resolve()] = one
+    return list(found.values())
 
 
 def repo_path(top, source):
@@ -167,14 +177,19 @@ def suggested_glob(path):
 
 
 def gate_problems(page, found):
-    """Why the page cannot land through this gate: a config land cannot read, or a source the user would never be asked
-    to review, because no content or design glob covers it."""
-    if found.covers is None:
-        return [f"{found.why}; it has to be fixed before anything lands"]
-    return [f"{path} is outside the content and design globs of {found.where}, so its pull request would merge on green with no preview "
-            f"and no review. Adding a content glob that covers it, such as `{suggested_glob(path)}`, is the user's setup decision "
-            "(`land.py setup`): tell them, and land nothing until it is there."
-            for path in (repo_path(found.top, s) for s in page.data.get("sources") or []) if not found.covers(path)]
+    """Why the page cannot land through these gates: a config land cannot read, or a source the user would never be asked
+    to review, because some gated config read covers it with none of its content or design globs."""
+    problems = []
+    for one in found:
+        if one.globs is None:
+            problems.append(f"{one.why}; it has to be fixed before anything lands")
+            continue
+        for path in (repo_path(one.top, s) for s in page.data.get("sources") or []):
+            problems += [f"{path} is outside the content and design globs of {where}, so its pull request would merge on green with no "
+                         f"preview and no review. Adding a content glob that covers it, such as `{suggested_glob(path)}`, is the user's "
+                         "setup decision (`land.py setup`): tell them, and land nothing until it is there."
+                         for where, covers in one.globs if not covers(path)]
+    return problems
 
 
 def origin_repo(top):
@@ -254,9 +269,9 @@ def settle(page, url=None):
 def cmd_publish(args):
     project = Project.locate()
     page = PageFolder(project, args.slug)
-    found = gate(Path.cwd())
+    found = gates(project)
     if found:
-        raise SystemExit(f"{args.slug} cannot be published with its own command here: {found.why}, so the page goes live only when the "
+        raise SystemExit(f"{args.slug} cannot be published with its own command here: {found[0].why}, so the page goes live only when the "
                          "user approves its pull request on GitHub. Commit the page's sources, hand them to `land.py next --title "
                          "<title> --body-file <file> --preview-path <the page's path>`, then record the pull request with "
                          f"`publish.py pr-opened {args.slug} --pr <number>`.")
@@ -278,12 +293,13 @@ def cmd_publish(args):
 
 
 def cmd_pr_opened(args):
-    page = PageFolder(Project.locate(), args.slug)
+    project = Project.locate()
+    page = PageFolder(project, args.slug)
     found = blockers(page)
     if found:
         raise SystemExit(f"{args.slug} has no business in a pull request yet:\n- " + "\n- ".join(found))
-    gated = gate(Path.cwd())
-    if gated is None:
+    gated = gates(project)
+    if not gated:
         raise SystemExit(f"{args.slug}: this repository does not land through the land skill's pull requests (no gated "
                          f"{LAND_CONFIG}), so publish the page with `publish.py publish {args.slug} --command <...>`")
     found = gate_problems(page, gated)
@@ -292,13 +308,16 @@ def cmd_pr_opened(args):
     pr = landing(args.pr)
     if pr["class"] == "closed":
         raise SystemExit(f"{pr['url']} is closed; land the page with a pull request that is open")
-    origin = origin_repo(gated.top)
-    if not origin or pr.get("repo") != origin:
-        raise SystemExit(f"{pr['url']} is in {pr.get('repo') or 'an unknown repository'}, not {origin or 'a GitHub repository'}, "
-                         "this checkout's origin; record the pull request land opened here")
-    sources = [repo_path(gated.top, s) for s in page.data.get("sources") or []]
-    if not set(sources) & set(pr.get("files") or []):
-        raise SystemExit(f"{pr['url']} changes none of the page's sources ({', '.join(sources)}); record the pull request that carries the page")
+    origins = {one.top: origin_repo(one.top) for one in gated}
+    home = next((top for top, origin in origins.items() if origin and origin == pr.get("repo")), None)
+    if home is None:
+        named = ", ".join(origin or "a repository not on GitHub" for origin in origins.values())
+        raise SystemExit(f"{pr['url']} is in {pr.get('repo') or 'an unknown repository'}, not {named}, this checkout's origin; "
+                         "record the pull request land opened here")
+    sources = {source: repo_path(home, source) for source in page.data.get("sources") or []}
+    if not set(sources.values()) & set(pr.get("files") or []):
+        raise SystemExit(f"{pr['url']} changes none of the page's sources ({', '.join(sources.values())}); record the pull request that "
+                         "carries the page")
     data = page.data
     if args.url:
         page.save(url=args.url)
@@ -334,11 +353,9 @@ def cmd_landed(args):
 
 
 def cmd_status(args):
-    page = PageFolder(Project.locate(), args.slug)
-    found = blockers(page)
-    gated = gate(Path.cwd())
-    if gated:
-        found += gate_problems(page, gated)
+    project = Project.locate()
+    page = PageFolder(project, args.slug)
+    found = blockers(page) + gate_problems(page, gates(project))
     print("\n".join(found) or "ready to publish")
 
 

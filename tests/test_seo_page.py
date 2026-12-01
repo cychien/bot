@@ -1,4 +1,5 @@
 import json
+import os
 import pathlib
 import subprocess
 import sys
@@ -67,12 +68,20 @@ class ReadyPage(SeoTestCase):
     def page_json(self):
         return json.loads((self.page / "page.json").read_text())
 
-    def git(self, *args):
-        subprocess.run(["git", "-C", str(self.site), "-c", "user.name=t", "-c", "user.email=t@t", *args], check=True, capture_output=True)
+    def git(self, *args, cwd=None, stdin=None):
+        return subprocess.run(["git", "-C", str(cwd or self.site), "-c", "user.name=t", "-c", "user.email=t@t", *args], check=True,
+                              capture_output=True, text=True, input=stdin).stdout.strip()
 
     def land_config(self, text):
         (self.site / ".github").mkdir(exist_ok=True)
         (self.site / ".github" / "land.json").write_text(text)
+
+    def remote_ref(self, branch, config):
+        """origin/<branch> as last fetched, holding only `.github/land.json`, with the working tree left alone."""
+        blob = self.git("hash-object", "-w", "--stdin", stdin=json.dumps(config))
+        github = self.git("mktree", stdin=f"100644 blob {blob}\tland.json\n")
+        tree = self.git("mktree", stdin=f"040000 tree {github}\t.github\n")
+        self.git("update-ref", f"refs/remotes/origin/{branch}", self.git("commit-tree", tree, "-m", f"land config on {branch}"))
 
 
 class GatedRepository(ReadyPage):
@@ -108,6 +117,23 @@ class GatedRepository(ReadyPage):
         out = self.publish("publish", "beans-guide", "--command", "touch live.flag", code=1)
         self.assertIn("origin/trunk:.github/land.json says this repository lands through the land skill's pull requests", out)
         self.assertFalse((self.site / "live.flag").exists())
+
+    def test_an_origin_head_whose_branch_was_pruned_falls_back_to_every_origin_branch(self):
+        self.remote_ref("trunk", {"version": 1, "mode": "gated"})
+        self.git("symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main")
+        out = self.publish("publish", "beans-guide", "--command", "touch live.flag", code=1)
+        self.assertIn("origin/trunk:.github/land.json says this repository lands through the land skill's pull requests", out)
+        self.assertFalse((self.site / "live.flag").exists())
+
+    def test_a_gated_project_gates_a_publish_run_from_an_ungated_submodule_inside_it(self):
+        self.land_config(json.dumps({"version": 1, "mode": "gated", "content": ["*.mdx"]}))
+        sub = self.site / "vendor" / "theme"
+        sub.mkdir(parents=True)
+        self.git("init", "-q", "-b", "main", cwd=sub)
+        os.chdir(sub)
+        out = self.publish("publish", "beans-guide", "--command", "touch live.flag", code=1)
+        self.assertIn(f"{self.site}/.github/land.json says this repository lands through the land skill's pull requests", out)
+        self.assertFalse((sub / "live.flag").exists())
 
     def test_a_known_origin_head_is_the_one_remote_config_read(self):
         self.remote_config("feature", {"version": 1, "mode": "gated"})
@@ -181,12 +207,21 @@ class LandedPage(ReadyPage):
                          ("content/**", "page.mdx"))
 
     def test_pr_opened_refuses_a_pull_request_of_another_repository_or_another_page(self):
-        self.pr = {"repo": "someone/else", "files": ["page.mdx"]}
+        self.pr = {**self.pr, "repo": "someone/else"}
         self.assertIn(f"{PR} is in someone/else, not cychien/site, this checkout's origin",
                       self.publish("pr-opened", "beans-guide", "--pr", "7", code=1))
-        self.pr = {"repo": "cychien/site", "files": ["src/app.py"]}
+        self.pr = {**self.pr, "repo": "cychien/site", "files": ["src/app.py"]}
         self.assertIn(f"{PR} changes none of the page's sources (page.mdx)", self.publish("pr-opened", "beans-guide", "--pr", "7", code=1))
         self.assertEqual(self.page_json()["stage"], "reviewed")
+
+    def test_every_gated_config_read_must_cover_the_page(self):
+        self.remote_ref("a", {"version": 1, "mode": "gated", "content": ["*.mdx"]})
+        self.remote_ref("b", {"version": 1, "mode": "gated", "content": ["content/**"]})
+        problem = ("page.mdx is outside the content and design globs of origin/b:.github/land.json, so its pull request would "
+                   "merge on green with no preview and no review. Adding a content glob that covers it, such as `page.mdx`, is the "
+                   "user's setup decision (`land.py setup`): tell them, and land nothing until it is there.")
+        self.assertEqual(self.publish("status", "beans-guide"), f"{problem}\n")
+        self.assertIn(problem, self.publish("pr-opened", "beans-guide", "--pr", "7", code=1))
 
     def test_a_rebind_while_land_reads_the_pull_request_is_left_alone(self):
         self.publish("pr-opened", "beans-guide", "--pr", "7")
