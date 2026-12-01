@@ -2053,7 +2053,7 @@ class NextArguments(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             path = pathlib.Path(tmp) / "pr.md"
             path.write_text(body)
-            with unittest.mock.patch.object(land.steward, "advance", side_effect=lambda cwd, request, caller: seen.append(request) or
+            with unittest.mock.patch.object(land.steward, "advance", side_effect=lambda cwd, request, caller, **_: seen.append(request) or
                                             steward.Result(model.Plan((), model.Describe(request.problems)), [], None, None)), \
                     contextlib.redirect_stdout(io.StringIO()):
                 land.main(["--session", "claude:s", "next", "--title", title, "--body-file", str(path)])
@@ -2126,7 +2126,7 @@ class ModeMarker(unittest.TestCase):
     def test_enter_replaces_an_ended_landing_but_keeps_a_waiver_said_after_it(self):
         mode.enter("claude", "s", model.Entry("ship it", "t0"))
         mode.bind("claude", "s", REF, model.PRClass.PENDING)
-        mode.finish("claude", "s", model.Outcome.MERGED)
+        mode.finish("claude", "s", model.Outcome.MERGED, REF)
         mode.record_bypass("claude", "s", model.Bypass("這次不用給我 review", "t1"))
         m = mode.enter("claude", "s", model.Entry("merge it", "t2"))
         self.assertEqual(m, model.Mode(entry=model.Entry("merge it", "t2"), bypass=model.Bypass("這次不用給我 review", "t1")))
@@ -2228,9 +2228,9 @@ class HookHarness(unittest.TestCase):
         with unittest.mock.patch.dict(os.environ, {"LAND_HOME": str(self.land_home)}):
             return mode.bind("claude", session, model.PRRef(SITE, number), cls)
 
-    def finish(self, outcome, session="s1"):
+    def finish(self, outcome, number=12, session="s1"):
         with unittest.mock.patch.dict(os.environ, {"LAND_HOME": str(self.land_home)}):
-            mode.finish("claude", session, outcome)
+            return mode.finish("claude", session, outcome, model.PRRef(SITE, number))
 
 
 class CommandOracle(HookHarness):
@@ -2388,6 +2388,9 @@ class Rules(HookHarness):
         self.assertEqual(self.stop()["reason"], f"Land mode is on and {REF.url} is ci-red. Run `{CLI} next` and do what it prints.")
         self.bind(12, model.PRClass.HELD)
         self.assertIsNone(self.stop())
+        self.assertFalse(self.finish(model.Outcome.MERGED, number=11))
+        self.bind(12, model.PRClass.CI_RED)
+        self.assertEqual(self.stop()["decision"], "block")
         self.finish(model.Outcome.MERGED)
         self.assertIsNone(self.stop())
 
@@ -2403,6 +2406,8 @@ class Rules(HookHarness):
         self.say("ship it")
         self.bind(12, model.PRClass.HELD)
         self.assertEqual(self.say("/land off"), f"Land mode is off for this session. {REF.url} stays gated on GitHub; `/land 12` resumes it.")
+        self.assertEqual(self.marker()["outcome"], "off")
+        self.assertFalse(self.finish(model.Outcome.MERGED))
         self.assertEqual(self.marker()["outcome"], "off")
         self.assertIn(OUTSIDE, self.bash("git push")[1])
         self.assertIn(OUTSIDE, self.bash(f"{CLI} next")[1])
