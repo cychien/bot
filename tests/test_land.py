@@ -1621,6 +1621,19 @@ class Advance(GitRepos):
                                         "Waiting: required checks are still running. Start this in the background, exactly as printed:"])
         self.assertEqual(rendered[2:], [f"  {result.plan.instruction.sentinel}", "When it exits, run next again."])
 
+    def test_a_landing_that_ended_unseen_is_closed_and_the_current_branch_lands_in_the_same_call(self):
+        mode.bind("claude", "s3", model.PRRef(SITE, 11), model.PRClass.PENDING)
+        self.git(self.work, "switch", "--quiet", "-c", "feat-x")
+        head = self.commit("src/app.py", "x\n", "feat(app): add x")
+        fake = FakeGitHub(SITE)
+        merged = snap(ref=model.PRRef(SITE, 11), branch="feat-old", state=model.PRState.MERGED)
+        fake.snapshot = lambda number, required: merged if number == 11 else FakeGitHub.snapshot(fake, number, required)
+        result = steward.advance(str(self.work), steward.Request(title="feat(app): add x", body="## Scope\n\nx\n"), ("claude", "s3"),
+                                 make_bot=lambda repo: fake)
+        self.assertEqual(result.did[0], "https://github.com/cychien/site/pull/11, this session's last landing, is merged; landing feat-x now")
+        self.assertEqual(fake.calls[:2], [("push", "feat-x", head), ("open", "feat-x", "main", "feat(app): add x")])
+        self.assertEqual(mode.load("claude", "s3").pr, REF)
+
     def test_a_session_whose_user_said_land_off_is_refused(self):
         mode.finish("claude", "off", model.Outcome.OFF)
         with self.assertRaisesRegex(steward.StewardError, "turned land mode off"):

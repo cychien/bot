@@ -515,6 +515,13 @@ def advance(cwd: str, request: Request, caller: Optional[tuple[str, str]], make_
                     if snap.author != github.plain(bot.login):
                         raise StewardError(f"{snap.ref.url} was opened by {snap.author}, not by {bot.login}; land steers only its own")
                     seen = classify(snap, config)
+                    if seen.cls in model.TERMINAL and request.pr is None and snap.branch != local.branch and local.ahead:
+                        if caller:
+                            mode.finish(*caller, model.Outcome(seen.cls.value))
+                            m = mode.load(*caller)
+                        did.append(f"{snap.ref.url}, this session's last landing, is {seen.cls.value}; landing {local.branch} now")
+                        number = None
+                        continue
                     if caller and snap.state is model.PRState.OPEN:
                         m = mode.bind(*caller, snap.ref, seen.cls)
                     t = workspace.track(local, snap.branch, snap.head)
