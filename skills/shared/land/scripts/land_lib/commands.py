@@ -36,6 +36,7 @@ class WriteKind(enum.Enum):
     PR_WRITE = "pr-write"        # gh pr edit, close, reopen, ready, comment, review: the CLI owns these in land mode
     APPROVE = "approve"          # gh pr review --approve, or a review the API submits with event APPROVE
     GATE = "gate"                # an API write to a ruleset or a branch protection
+    GATE_LABEL = "gate-label"    # adding land:no-review, or removing land:parked or do not merge, by gh or the API
     LAND_NEXT = "land-next"      # land.py next: the one command that publishes
     LAND_SETUP = "land-setup"    # land.py setup --apply: changes the repo's merge gate
     STATE = "state"              # a write into LAND_HOME, by a file tool or a shell command
@@ -53,8 +54,14 @@ WRITING_METHODS = frozenset({"POST", "PUT", "PATCH", "DELETE"})
 FILE_TOOLS = frozenset({"write", "edit", "multiedit", "notebookedit", "write_file", "replace", "create_file", "str_replace_editor",
                         "edit_file", "apply_patch"})
 PATH_KEYS = ("file_path", "path", "notebook_path", "filePath", "target_file", "absolute_path")
-FILE_COMMANDS = frozenset({"cp", "mv", "tee", "rm", "rmdir", "unlink", "ln", "touch", "install", "rsync", "dd", "truncate", "mkdir",
-                           "chmod", "sed", "perl", "python", "python3", "ruby", "node", "jq"})
+WRITES_EVERY_ARGUMENT = frozenset({"mv", "rm", "rmdir", "unlink", "touch", "truncate", "mkdir", "chmod", "chown", "tee"})
+WRITES_LAST_ARGUMENT = frozenset({"cp", "ln", "install", "rsync"})
+EDITS_IN_PLACE = frozenset({"sed", "perl"})
+INTERPRETERS = frozenset({"python", "python3", "ruby", "node", "perl", "bash", "sh", "zsh"})
+REDIRECT_TARGET = re.compile(r"^(?:\d|&)?>>?\|?(.+)$")
+LABELS_ADDED_BY_LAND_ONLY = frozenset({"land:no-review"})
+LABELS_REMOVED_BY_THE_USER_ONLY = frozenset({"land:parked", "do not merge"})
+LAND_GLOBAL_VALUED = frozenset({"--session"})
 MENTIONS = ("git", "gh ", "gh\t", "curl", LAND_CLI)
 REMOTE_TRACKING = re.compile(r"^(?:refs/remotes/|origin/|upstream/)|^FETCH_HEAD$|@\{(?:u|upstream)\}$")
 GIT_TIMEOUT_S = 5
@@ -66,6 +73,7 @@ class Write:
     shown: str                      # the simple command as typed, for the denial message
     workdir: Optional[str] = None   # where it runs: `git -C`, a leading `cd`, else the event's cwd; None when only the shell knows
     push: bool = False              # LAND_NEXT only: `--push`, the push of a local-merge repo's default branch
+    session: Optional[str] = None   # LAND_NEXT only: the `--session AGENT:ID` it names, if any
 
 
 def subcommand(tokens: list[str], valued: frozenset[str]) -> tuple[Optional[str], list[str], Optional[str], bool]:
@@ -168,6 +176,30 @@ REST = [  # (path, methods, kind), the first match wins; reviews are decided apa
     (re.compile(REPO + r"/(?:pulls/|issues/\d+/(?:labels|comments))"), WRITING_METHODS, WriteKind.PR_WRITE),
 ]
 REVIEWS = re.compile(REPO + r"/pulls/\d+/reviews(?:/\d+/events)?(?:[/?]|$)")
+LABELS = re.compile(REPO + r"/issues/\d+/labels(?:[/?]|$)")
+
+
+def _removes_a_gate_label(path: str) -> bool:
+    from urllib.parse import unquote
+
+    name = unquote(path.rstrip("/").rsplit("/", 1)[-1]).lower()
+    return name in LABELS_REMOVED_BY_THE_USER_ONLY
+
+
+def _flag_values(args: list[str], name: str) -> list[str]:
+    """The values of a repeatable `--name value` or `--name=value` flag, split at commas as gh splits labels."""
+    found = []
+    for i, arg in enumerate(args):
+        if arg == name and i + 1 < len(args):
+            found += args[i + 1].split(",")
+        elif arg.startswith(name + "="):
+            found += arg[len(name) + 1:].split(",")
+    return [value.strip().lower() for value in found]
+
+
+def _flags(args: list[str]) -> set[str]:
+    """Each option's name, with an `=value` dropped: gh accepts `--approve=true` for `--approve`."""
+    return {arg.split("=", 1)[0] for arg in args if arg.startswith("-")}
 
 
 def api_write(tokens: list[str]) -> Optional[WriteKind]:
@@ -190,6 +222,8 @@ def api_write(tokens: list[str]) -> Optional[WriteKind]:
                                         "-e", "--referer", "-m", "--max-time", "--connect-timeout", "-b", "--cookie"))
     if not path:
         return None
+    if name != "gh" and ({"-G", "--get"} & set(tokens[1:])):
+        method = method or "GET"
     method = method or ("POST" if data else "GET")
     text = " ".join(data)
     if re.search(r"(?:^|/)graphql/?$", path):
@@ -198,6 +232,9 @@ def api_write(tokens: list[str]) -> Optional[WriteKind]:
         return None
     if REVIEWS.search(path):
         return WriteKind.APPROVE if re.search(r"\bAPPROVE\b", text) else WriteKind.PR_WRITE
+    if LABELS.search(path) and (method in ("POST", "PUT") and any(label in text for label in LABELS_ADDED_BY_LAND_ONLY)
+                                or method == "DELETE" and (path.rstrip("/").endswith("/labels") or _removes_a_gate_label(path))):
+        return WriteKind.GATE_LABEL
     return next((kind for pattern, methods, kind in REST if pattern.search(path) and method in methods), None)
 
 
@@ -230,11 +267,16 @@ def _gh(tokens: list[str], shown: str, workdir: Optional[str]) -> Optional[Write
     if sub == "api":
         kind = api_write(tokens)
         return Write(kind, shown, workdir) if kind else None
-    if sub != "pr" or not args:
+    if sub not in ("pr", "issue") or not args:
         return None
-    verb, rest = args[0], set(args[1:])
+    verb, rest = args[0], _flags(args[1:])
+    if verb == "edit" and (set(_flag_values(args, "--add-label")) & LABELS_ADDED_BY_LAND_ONLY
+                           or set(_flag_values(args, "--remove-label")) & LABELS_REMOVED_BY_THE_USER_ONLY):
+        return Write(WriteKind.GATE_LABEL, shown, workdir)
+    if sub == "issue":
+        return None
     if verb == "create":
-        return None if "--dry-run" in rest else Write(WriteKind.PR_CREATE, shown, workdir)
+        return Write(WriteKind.PR_CREATE, shown, workdir)
     if verb == "merge":
         return Write(WriteKind.PR_MERGE, shown, workdir)
     if verb == "review" and {"--approve", "-a"} & rest:
@@ -242,6 +284,20 @@ def _gh(tokens: list[str], shown: str, workdir: Optional[str]) -> Optional[Write
     if verb in GH_PR_WRITES:
         return Write(WriteKind.PR_WRITE, shown, workdir)
     return None
+
+
+def land_verb(rest: list[str]) -> tuple[Optional[str], list[str], Optional[str]]:
+    """(verb, its arguments, the `--session` value) of land.py's arguments, past its global options. land.py takes no
+    abbreviated option, so the literal names here are the whole set."""
+    session, i = None, 0
+    while i < len(rest) and rest[i].startswith("-"):
+        name, _, value = rest[i].partition("=")
+        if name in LAND_GLOBAL_VALUED:
+            session = value or (rest[i + 1] if i + 1 < len(rest) else None)
+            i += 1 if value else 2
+        else:
+            i += 1
+    return (rest[i], rest[i + 1:], session) if i < len(rest) else (None, [], session)
 
 
 def workdir(command: str, cwd: Optional[str]) -> Optional[str]:
@@ -280,9 +336,10 @@ def writes(command: Optional[str], cwd: Optional[str]) -> list[Write]:
                 kind = api_write(tokens)
                 write = Write(kind, shown, base) if kind else None
             elif name == LAND_CLI and not HELP & set(rest):
-                if rest[:1] == ["next"]:
-                    write = Write(WriteKind.LAND_NEXT, shown, base, push="--push" in rest)
-                elif rest[:1] == ["setup"] and "--apply" in rest:
+                verb, args, session = land_verb(rest)
+                if verb == "next":
+                    write = Write(WriteKind.LAND_NEXT, shown, base, push="--push" in args, session=session)
+                elif verb == "setup" and "--apply" in args:
                     write = Write(WriteKind.LAND_SETUP, shown, base)
             if write:
                 found.append(write)
@@ -330,7 +387,9 @@ def _under(path: str, home: str, cwd: Optional[str]) -> bool:
 def writes_state(tool: Optional[str], tool_input: dict, command: Optional[str], home: str, spellings: tuple[str, ...],
                  cwd: Optional[str] = None) -> Optional[Write]:
     """A STATE write when a file tool's path lies under `home` (LAND_HOME), or a shell command other than the land CLI
-    names a path under it with a redirect or a file command (cp, mv, tee, rm, sed -i, ln, touch, python -c)."""
+    writes a path under it, relative paths resolved where the line runs: a redirect, a command that writes its files
+    (mv, rm, touch, tee, the target of cp or ln, sed -i), or interpreter code (`python -c`) that names the folder. Reading
+    it (`cat`, `sed -n`, `cp` out of it) is not a write."""
     if (tool or "").lower() in FILE_TOOLS and isinstance(tool_input, dict):
         targets = [tool_input[k] for k in PATH_KEYS if isinstance(tool_input.get(k), str)]
         patch = tool_input.get("patch") or tool_input.get("input") or ""
@@ -339,15 +398,47 @@ def writes_state(tool: Optional[str], tool_input: dict, command: Optional[str], 
         if any(_under(t, home, cwd) for t in targets):
             return Write(WriteKind.STATE, f"{tool} {targets[0]}")
         return None
-    if not command or not any(s in command for s in spellings) or lone_land_cli(command):
+    if not command or lone_land_cli(command):
         return None
     shell = siblings.shell()
+    where = workdir(command, cwd) or cwd
     for tokens in shell.commands(command):
         if shell.script(tokens)[0] == LAND_CLI:
             continue
-        if os.path.basename(tokens[0]) in FILE_COMMANDS or any(">" in t for t in tokens[1:]):
+        name = os.path.basename(tokens[0])
+        code = " ".join(tokens[1:]) if name in INTERPRETERS and {"-c", "-e"} & set(tokens[1:]) else ""
+        if any(_under(t, home, where) for t in write_targets(tokens)) or any(s in code for s in spellings):
             return Write(WriteKind.STATE, shlex.join(tokens))
     return None
+
+
+def write_targets(tokens: list[str]) -> list[str]:
+    """The paths a simple command writes, as typed: its redirect targets, and the files of a command that writes them."""
+    found, args = [], []
+    i = 1
+    while i < len(tokens):
+        token = tokens[i]
+        if token in (">", ">>", ">|", "&>", "&>>", "1>", "2>", "1>>", "2>>") and i + 1 < len(tokens):
+            found.append(tokens[i + 1])
+            i += 2
+            continue
+        target = REDIRECT_TARGET.match(token)
+        if target:
+            found.append(target.group(1))
+        else:
+            args.append(token)
+        i += 1
+    name = os.path.basename(tokens[0])
+    operands = [a for a in args if not a.startswith("-")]
+    if name in WRITES_EVERY_ARGUMENT:
+        found += operands
+    elif name in WRITES_LAST_ARGUMENT and operands:
+        found.append(operands[-1])
+    elif name in EDITS_IN_PLACE and any(a.startswith("-i") or a == "--in-place" for a in args):
+        found += operands
+    elif name == "dd":
+        found += [a[3:] for a in args if a.startswith("of=")]
+    return found
 
 
 def lone_land_cli(command: Optional[str]) -> Optional[str]:
