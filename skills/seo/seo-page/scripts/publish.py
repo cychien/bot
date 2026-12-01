@@ -10,11 +10,13 @@ merge's date once land reports the merge."""
 from __future__ import annotations
 
 import argparse
+import dataclasses
 import datetime as dt
 import json
 import subprocess
 import sys
 from pathlib import Path
+from typing import Callable, Optional
 
 SEO_DATA = Path(__file__).resolve().parents[2] / "seo-data" / "scripts"
 if not (SEO_DATA / "seodata").is_dir():
@@ -26,12 +28,24 @@ from seodata.pages import PageFolder, changed_since_review  # noqa: E402
 from seodata.project import Project  # noqa: E402
 
 LAND_CONFIG = ".github/land.json"
-REMOTE_DEFAULTS = ("origin/HEAD", "origin/main", "origin/master")
+GATED = "this repository lands through the land skill's pull requests"
 WAITING = {
     "held": "it waits for the user's review on GitHub, and goes live when they approve it",
     "parked": "the land skill parked it after two fix rounds, so it needs the user",
     "pending": "its checks are still running",
 }
+
+
+@dataclasses.dataclass(frozen=True)
+class Gate:
+    """Why the repository at `top` lands through gated pull requests, from the config at `where`. `covers` says whether a
+    repo-relative path is under the config's content or design globs, by land's own matcher; None when the config
+    cannot be read."""
+
+    where: str
+    why: str
+    top: Path
+    covers: Optional[Callable[[str], bool]]
 
 
 def blockers(page):
@@ -60,48 +74,121 @@ def git(cwd, *args):
     return r.stdout if r.returncode == 0 else None
 
 
-def land_configs(cwd):
-    """[(where, text)] of the land config in the working tree and on the remote default branch as last fetched."""
-    top = git(cwd, "rev-parse", "--show-toplevel")
-    if top is None:
-        return []
-    top = Path(top.strip())
-    found = [(str(top / LAND_CONFIG), (top / LAND_CONFIG).read_text())] if (top / LAND_CONFIG).is_file() else []
-    for ref in REMOTE_DEFAULTS:
+def remote_default_refs(top):
+    """The remote default branch's ref when origin/HEAD names it; otherwise every origin branch, so that a default
+    branch of any name still counts and an unknown default fails closed."""
+    head = git(top, "symbolic-ref", "--quiet", "refs/remotes/origin/HEAD")
+    if head and head.strip():
+        return [head.strip()]
+    listed = git(top, "for-each-ref", "--format=%(refname)", "refs/remotes/origin/") or ""
+    return [ref for ref in listed.split() if ref != "refs/remotes/origin/HEAD"]
+
+
+def land_configs(top):
+    """[(where, text)] of the land config on the remote default branch as last fetched, then in the working tree."""
+    found = []
+    for ref in remote_default_refs(top):
         text = git(top, "show", f"{ref}:{LAND_CONFIG}")
         if text is not None:
-            return found + [(f"{ref}:{LAND_CONFIG}", text)]
+            found.append((f"{ref.removeprefix('refs/remotes/')}:{LAND_CONFIG}", text))
+    if (top / LAND_CONFIG).is_file():
+        found.append((str(top / LAND_CONFIG), (top / LAND_CONFIG).read_text()))
     return found
 
 
-def gated_by(cwd):
-    """Why the repository lands through gated pull requests, or None. A config whose mode cannot be read counts as
-    gated, so a broken file never reopens the direct route."""
-    gated = "this repository lands through the land skill's pull requests"
-    for where, text in land_configs(cwd):
-        try:
-            mode = json.loads(text).get("mode")
-        except (ValueError, AttributeError):
-            return f"{where} does not parse, so {gated}"
-        if mode not in ("gated", "local-merge"):
-            return f"{where} names no mode land knows ({mode!r}), so {gated}"
-        if mode == "gated":
-            return f"{where} says {gated}"
-    return None
-
-
-def land_cli():
-    """The land skill's CLI: installed beside this skill, or in the `shared` bundle of a source checkout."""
+def find_land_cli():
+    """The land skill's CLI: installed beside this skill, or in the `shared` bundle of a source checkout; None without it."""
     skills = Path(__file__).resolve().parents[2]
     for cli in (skills / "land" / "scripts" / "land.py", skills.parent / "shared" / "land" / "scripts" / "land.py"):
         if cli.is_file():
             return cli
-    raise SystemExit(f"this repository lands through the land skill, which is not installed beside seo-page (looked in {skills})")
+    return None
+
+
+def land_cli():
+    cli = find_land_cli()
+    if cli is None:
+        raise SystemExit(f"{GATED}, but the land skill is not installed beside seo-page (looked in {Path(__file__).resolve().parents[2]})")
+    return cli
+
+
+def land_lib(cli):
+    """land's own policy and workspace modules, from the CLI's folder: the one definition of a readable config, its
+    globs, and a GitHub remote."""
+    scripts = str(cli.parent)
+    if scripts not in sys.path:
+        sys.path.insert(0, scripts)
+    from land_lib import policy, workspace
+    return policy, workspace
+
+
+def gate(cwd):
+    """The Gate of the repository holding `cwd`, or None when no land config says it is gated. A config that land cannot
+    read, or one with no land skill beside this one to read it, counts as gated, so a broken file never reopens the
+    direct route."""
+    top = git(cwd, "rev-parse", "--show-toplevel")
+    if top is None:
+        return None
+    top = Path(top.strip())
+    configs = land_configs(top)
+    if not configs:
+        return None
+    cli = find_land_cli()
+    if cli is None:
+        where = configs[0][0]
+        return Gate(where, f"{where} exists, but the land skill that reads it is not installed beside seo-page, so {GATED}", top, None)
+    policy, _ = land_lib(cli)
+    for where, text in configs:
+        try:
+            data = json.loads(text)
+        except ValueError:
+            return Gate(where, f"{where} does not parse, so {GATED}", top, None)
+        problems = policy.config_problems(data)
+        if problems:
+            return Gate(where, f"{where} is not a config land can read ({'; '.join(problems)}), so {GATED}", top, None)
+        if data["mode"] == "gated":
+            rules = policy.rules(text)
+            return Gate(where, f"{where} says {GATED}", top,
+                        lambda path: any(not r.startswith("gate:") for r in policy.review_reasons((path,), rules)))
+    return None
+
+
+def repo_path(top, source):
+    """A page source as the repo-relative POSIX path land's globs and a pull request's files use."""
+    try:
+        return Path(source).resolve().relative_to(top.resolve()).as_posix()
+    except ValueError:
+        return source
+
+
+def suggested_glob(path):
+    parts = path.split("/")
+    return f"{parts[0]}/**" if len(parts) > 1 else path
+
+
+def gate_problems(page, found):
+    """Why the page cannot land through this gate: a config land cannot read, or a source the user would never be asked
+    to review, because no content or design glob covers it."""
+    if found.covers is None:
+        return [f"{found.why}; it has to be fixed before anything lands"]
+    return [f"{path} is outside the content and design globs of {found.where}, so its pull request would merge on green with no preview "
+            f"and no review. Adding a content glob that covers it, such as `{suggested_glob(path)}`, is the user's setup decision "
+            "(`land.py setup`): tell them, and land nothing until it is there."
+            for path in (repo_path(found.top, s) for s in page.data.get("sources") or []) if not found.covers(path)]
+
+
+def origin_repo(top):
+    url = git(top, "remote", "get-url", "origin")
+    if not url:
+        return None
+    _, workspace = land_lib(land_cli())
+    repo = workspace.repo_of_url(url)
+    return repo.slug if repo else None
 
 
 def landing(pr):
-    """`land.py status <pr> --json`: {"pr", "class", "url", "merged_at"}, read from GitHub by the land skill, so this
-    script never holds a GitHub token."""
+    """`land.py status <pr> --json`: {"pr", "class", "url", "merged_at", "repo", "files"}, read from GitHub by the land
+    skill, so this script never holds a GitHub token."""
     r = subprocess.run([sys.executable, str(land_cli()), "status", str(pr), "--json"], capture_output=True, text=True)
     lines = r.stdout.strip().splitlines()
     try:
@@ -119,7 +206,8 @@ def merge_date(merged_at):
 
 
 def settle(page, url=None):
-    """Move a page at pr-opened by its pull request's state; True once it is published."""
+    """Move a page at pr-opened by its pull request's state; True once it is published. Nothing is written when
+    page.json moved to another pull request while this one was read."""
     data = page.data
     if data.get("stage") == "published":
         print(f"{page.slug}: already published on {data.get('published')}")
@@ -127,11 +215,20 @@ def settle(page, url=None):
     if data.get("stage") != "pr-opened" or not data.get("pr"):
         raise SystemExit(f"{page.slug} has no open pull request on record; record it with `publish.py pr-opened {page.slug} --pr <number>`")
     found = landing(data["pr"])
+    now = page.data
+    if (now.get("pr"), now.get("stage")) != (data["pr"], "pr-opened"):
+        print(f"{page.slug}: page.json moved to {now.get('pr')} while {found['url']} was read, so nothing is stamped; run landed again")
+        return False
     if found["class"] == "merged":
+        live = url or now.get("url")
+        if not live:
+            print(f"{page.slug}: {found['url']} merged, but page.json names no live URL; run "
+                  f"`publish.py landed {page.slug} --url <live url>` to mark it published")
+            return False
         if not found.get("merged_at"):
             raise SystemExit(f"{found['url']} merged, but GitHub gave no merge time; run landed again")
         published = merge_date(found["merged_at"])
-        page.save(published=published, merged_at=found["merged_at"], url=url or data.get("url"), publish_command=f"land {found['url']}")
+        page.save(published=published, merged_at=found["merged_at"], url=live, publish_command=f"land {found['url']}")
         page.advance("published", f"its pull request {found['url']} merged at {found['merged_at']}")
         page.log(f"published: {found['url']} merged at {found['merged_at']}")
         print(f"{page.slug}: published on {published}, when {found['url']} merged")
@@ -146,19 +243,15 @@ def settle(page, url=None):
     return False
 
 
-def refuse_gated(cwd, slug, what):
-    why = gated_by(cwd)
-    if why:
-        raise SystemExit(f"{slug} cannot {what} here: {why}, so the page goes live only when the user approves its pull request "
-                         "on GitHub. Commit the page's sources, "
-                         "hand them to `land.py next --title <title> --body-file <file> --preview-path <the page's path>`, then record "
-                         f"the pull request with `publish.py pr-opened {slug} --pr <number>`.")
-
-
 def cmd_publish(args):
     project = Project.locate()
     page = PageFolder(project, args.slug)
-    refuse_gated(project.root, args.slug, "be published with its own command")
+    found = gate(Path.cwd())
+    if found:
+        raise SystemExit(f"{args.slug} cannot be published with its own command here: {found.why}, so the page goes live only when the "
+                         "user approves its pull request on GitHub. Commit the page's sources, hand them to `land.py next --title "
+                         "<title> --body-file <file> --preview-path <the page's path>`, then record the pull request with "
+                         f"`publish.py pr-opened {args.slug} --pr <number>`.")
     found = blockers(page)
     if found:
         raise SystemExit(f"{args.slug} cannot be published yet:\n- " + "\n- ".join(found))
@@ -181,10 +274,26 @@ def cmd_pr_opened(args):
     found = blockers(page)
     if found:
         raise SystemExit(f"{args.slug} has no business in a pull request yet:\n- " + "\n- ".join(found))
-    data = page.data
+    gated = gate(Path.cwd())
+    if gated is None:
+        raise SystemExit(f"{args.slug}: this repository does not land through the land skill's pull requests (no gated "
+                         f"{LAND_CONFIG}), so publish the page with `publish.py publish {args.slug} --command <...>`")
+    found = gate_problems(page, gated)
+    if found:
+        raise SystemExit(f"{args.slug} cannot land through a pull request yet:\n- " + "\n- ".join(found))
     pr = landing(args.pr)
     if pr["class"] == "closed":
         raise SystemExit(f"{pr['url']} is closed; land the page with a pull request that is open")
+    origin = origin_repo(gated.top)
+    if not origin or pr.get("repo") != origin:
+        raise SystemExit(f"{pr['url']} is in {pr.get('repo') or 'an unknown repository'}, not {origin or 'a GitHub repository'}, "
+                         "this checkout's origin; record the pull request land opened here")
+    sources = [repo_path(gated.top, s) for s in page.data.get("sources") or []]
+    if not set(sources) & set(pr.get("files") or []):
+        raise SystemExit(f"{pr['url']} changes none of the page's sources ({', '.join(sources)}); record the pull request that carries the page")
+    data = page.data
+    if args.url:
+        page.save(url=args.url)
     if data.get("pr") == pr["url"] and data.get("stage") in ("pr-opened", "published"):
         print(f"{args.slug}: {pr['url']} is already on record")
     else:
@@ -216,6 +325,15 @@ def cmd_landed(args):
     return 1 if unread else 0
 
 
+def cmd_status(args):
+    page = PageFolder(Project.locate(), args.slug)
+    found = blockers(page)
+    gated = gate(Path.cwd())
+    if gated:
+        found += gate_problems(page, gated)
+    print("\n".join(found) or "ready to publish")
+
+
 def parser():
     p = argparse.ArgumentParser(prog="publish.py", description=__doc__)
     sub = p.add_subparsers(dest="command_name", required=True)
@@ -227,16 +345,16 @@ def parser():
     s = sub.add_parser("pr-opened", help="record the page's pull request, in a repository that lands through the land skill")
     s.add_argument("slug")
     s.add_argument("--pr", required=True, help="the pull request land opened: a number, owner/name#number, or its URL")
-    s.add_argument("--url", help="the live URL, when page.json does not already name it")
+    s.add_argument("--url", help="the live URL the page will have, kept for when the pull request merges")
     s.set_defaults(func=cmd_pr_opened)
     s = sub.add_parser("landed", help="mark the page published once its pull request merged; exit 1 while it still waits")
     s.add_argument("slug", nargs="?")
     s.add_argument("--all", action="store_true", help="every page whose pull request is open, as seo-monitor runs it")
     s.add_argument("--url", help="the live URL, when page.json does not already name it")
     s.set_defaults(func=cmd_landed)
-    s = sub.add_parser("status", help="list what still blocks publishing")
+    s = sub.add_parser("status", help="list what still blocks publishing, and in a gated repository what blocks landing")
     s.add_argument("slug")
-    s.set_defaults(func=lambda args: print("\n".join(blockers(PageFolder(Project.locate(), args.slug))) or "ready to publish"))
+    s.set_defaults(func=cmd_status)
     return p
 
 

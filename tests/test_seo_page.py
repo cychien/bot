@@ -89,24 +89,51 @@ class GatedRepository(ReadyPage):
         self.assertFalse((self.site / "live.flag").exists())
         self.assertEqual(self.page_json()["stage"], "reviewed")
 
-    def test_the_remote_default_branch_gates_a_checkout_that_lacks_the_config(self):
-        self.land_config(json.dumps({"version": 1, "mode": "gated"}))
+    def remote_config(self, branch, config):
+        self.land_config(json.dumps(config))
         self.git("add", ".github/land.json")
-        self.git("commit", "-qm", "land setup")
-        self.git("update-ref", "refs/remotes/origin/main", "HEAD")
+        self.git("commit", "-qm", f"land config on {branch}")
+        self.git("update-ref", f"refs/remotes/origin/{branch}", "HEAD")
         self.git("rm", "-q", ".github/land.json")
-        self.git("commit", "-qm", "an older branch")
+        self.git("commit", "-qm", "a checkout without the config")
+
+    def test_the_remote_default_branch_gates_a_checkout_that_lacks_the_config(self):
+        self.remote_config("main", {"version": 1, "mode": "gated"})
         out = self.publish("publish", "beans-guide", "--command", "touch live.flag", code=1)
         self.assertIn("origin/main:.github/land.json says this repository lands through the land skill's pull requests", out)
         self.assertFalse((self.site / "live.flag").exists())
+
+    def test_a_default_branch_by_any_name_gates_when_origin_head_is_unknown(self):
+        self.remote_config("trunk", {"version": 1, "mode": "gated"})
+        out = self.publish("publish", "beans-guide", "--command", "touch live.flag", code=1)
+        self.assertIn("origin/trunk:.github/land.json says this repository lands through the land skill's pull requests", out)
+        self.assertFalse((self.site / "live.flag").exists())
+
+    def test_a_known_origin_head_is_the_one_remote_config_read(self):
+        self.remote_config("feature", {"version": 1, "mode": "gated"})
+        self.git("update-ref", "refs/remotes/origin/trunk", "HEAD")
+        self.git("symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/trunk")
+        self.assertEqual(self.publish("publish", "beans-guide", "--command", "touch live.flag"), "beans-guide: published\n")
 
     def test_a_config_land_cannot_read_counts_as_gated(self):
         self.land_config("{\"mode\": ")
         self.assertIn(f"{self.site}/.github/land.json does not parse, so this repository lands through the land skill's pull requests",
                       self.publish("publish", "beans-guide", "--command", "touch live.flag", code=1))
-        self.land_config(json.dumps({"version": 1, "landing": "pr"}))
-        self.assertIn(f"{self.site}/.github/land.json names no mode land knows (None), so this repository lands",
+        self.land_config(json.dumps({"version": 2, "mode": "local-merge"}))
+        self.assertIn(f"{self.site}/.github/land.json is not a config land can read (version must be 1), so this repository lands",
                       self.publish("publish", "beans-guide", "--command", "touch live.flag", code=1))
+        self.land_config(json.dumps({"version": 1, "landing": "pr"}))
+        self.assertIn(f"{self.site}/.github/land.json is not a config land can read (mode must be one of gated, local-merge; "
+                      "unknown keys: landing), so this repository lands",
+                      self.publish("publish", "beans-guide", "--command", "touch live.flag", code=1))
+        self.assertFalse((self.site / "live.flag").exists())
+
+    def test_a_config_without_the_land_skill_beside_it_counts_as_gated(self):
+        self.land_config(json.dumps({"version": 1, "mode": "local-merge"}))
+        with mock.patch.object(publish, "find_land_cli", return_value=None):
+            out = self.publish("publish", "beans-guide", "--command", "touch live.flag", code=1)
+        self.assertIn(f"{self.site}/.github/land.json exists, but the land skill that reads it is not installed beside seo-page, "
+                      "so this repository lands through the land skill's pull requests", out)
         self.assertFalse((self.site / "live.flag").exists())
 
     def test_a_local_merge_repository_keeps_its_own_publish_command(self):
@@ -118,15 +145,74 @@ class GatedRepository(ReadyPage):
 class LandedPage(ReadyPage):
     def setUp(self):
         super().setUp()
+        self.git("init", "-q", "-b", "main")
+        self.git("remote", "add", "origin", "https://github.com/cychien/site.git")
+        self.land_config(json.dumps({"version": 1, "mode": "gated", "content": ["*.mdx"]}))
         self.state = {"class": "held", "merged_at": None}
+        self.pr = {"repo": "cychien/site", "files": ["page.mdx", ".seo/pages/beans-guide/page.json"]}
         self.asked = []
+        self.during = None
         patch = mock.patch.object(publish, "landing", side_effect=self.landing)
         patch.start()
         self.addCleanup(patch.stop)
 
     def landing(self, pr):
         self.asked.append(str(pr))
-        return {"pr": "cychien/site#7", "url": PR, **self.state}
+        if self.during:
+            self.during()
+        return {"pr": "cychien/site#7", "url": PR, **self.pr, **self.state}
+
+    def test_pr_opened_refuses_a_repository_that_does_not_land_through_land(self):
+        (self.site / ".github" / "land.json").unlink()
+        self.assertIn("beans-guide: this repository does not land through the land skill's pull requests",
+                      self.publish("pr-opened", "beans-guide", "--pr", "7", code=1))
+        self.assertEqual(self.asked, [])
+
+    def test_a_page_outside_the_content_and_design_globs_cannot_land_unreviewed(self):
+        self.land_config(json.dumps({"version": 1, "mode": "gated", "content": ["content/**"], "design": ["app/**/*.css"]}))
+        problem = (f"page.mdx is outside the content and design globs of {self.site}/.github/land.json, so its pull request would "
+                   "merge on green with no preview and no review. Adding a content glob that covers it, such as `page.mdx`, is the "
+                   "user's setup decision (`land.py setup`): tell them, and land nothing until it is there.")
+        self.assertEqual(self.publish("pr-opened", "beans-guide", "--pr", "7", code=1),
+                         f"beans-guide cannot land through a pull request yet:\n- {problem}\n")
+        self.assertEqual(self.publish("status", "beans-guide"), f"{problem}\n")
+        self.assertEqual(self.asked, [])
+        self.assertEqual((publish.suggested_glob("content/blog/espresso.md"), publish.suggested_glob("page.mdx")),
+                         ("content/**", "page.mdx"))
+
+    def test_pr_opened_refuses_a_pull_request_of_another_repository_or_another_page(self):
+        self.pr = {"repo": "someone/else", "files": ["page.mdx"]}
+        self.assertIn(f"{PR} is in someone/else, not cychien/site, this checkout's origin",
+                      self.publish("pr-opened", "beans-guide", "--pr", "7", code=1))
+        self.pr = {"repo": "cychien/site", "files": ["src/app.py"]}
+        self.assertIn(f"{PR} changes none of the page's sources (page.mdx)", self.publish("pr-opened", "beans-guide", "--pr", "7", code=1))
+        self.assertEqual(self.page_json()["stage"], "reviewed")
+
+    def test_a_rebind_while_land_reads_the_pull_request_is_left_alone(self):
+        self.publish("pr-opened", "beans-guide", "--pr", "7")
+        self.state = {"class": "merged", "merged_at": "2026-11-30T12:00:00Z"}
+        other = "https://github.com/cychien/site/pull/8"
+        self.during = lambda: (self.page / "page.json").write_text(json.dumps({**self.page_json(), "pr": other}))
+        self.assertEqual(self.publish("landed", "beans-guide", "--url", "https://coffee.example/beans-guide", code=1),
+                         f"beans-guide: page.json moved to {other} while {PR} was read, so nothing is stamped; run landed again\n")
+        page = self.page_json()
+        self.assertEqual((page["stage"], page["pr"]), ("pr-opened", other))
+        self.assertNotIn("published", page)
+
+    def test_a_merged_page_with_no_live_url_stays_at_pr_opened_and_names_the_command(self):
+        self.publish("pr-opened", "beans-guide", "--pr", "7")
+        self.state = {"class": "merged", "merged_at": "2026-11-30T12:00:00Z"}
+        self.assertEqual(self.publish("landed", "beans-guide", code=1),
+                         f"beans-guide: {PR} merged, but page.json names no live URL; run "
+                         "`publish.py landed beans-guide --url <live url>` to mark it published\n")
+        self.assertEqual(self.page_json()["stage"], "pr-opened")
+
+    def test_pr_opened_keeps_the_live_url_it_is_given(self):
+        self.publish("pr-opened", "beans-guide", "--pr", "7", "--url", "https://coffee.example/beans-guide")
+        self.assertEqual(self.page_json()["url"], "https://coffee.example/beans-guide")
+        self.state = {"class": "merged", "merged_at": "2026-11-30T12:00:00Z"}
+        self.assertEqual(self.publish("landed", "beans-guide"), f"beans-guide: published on 2026-11-30, when {PR} merged\n")
+        self.assertEqual(self.page_json()["url"], "https://coffee.example/beans-guide")
 
     def test_pr_opened_refuses_a_page_whose_review_did_not_pass(self):
         (self.site / "page.mdx").write_text("# 咖啡豆\n\nAn edit after the review.\n")
@@ -166,7 +252,7 @@ class LandedPage(ReadyPage):
 
     def test_a_pull_request_that_merged_before_it_was_recorded_publishes_at_once(self):
         self.state = {"class": "merged", "merged_at": "2026-11-30T12:00:00Z"}
-        out = self.publish("pr-opened", "beans-guide", "--pr", "7")
+        out = self.publish("pr-opened", "beans-guide", "--pr", "7", "--url", "https://coffee.example/beans-guide")
         self.assertEqual(out, f"beans-guide: pull request {PR} recorded\nbeans-guide: published on 2026-11-30, when {PR} merged\n")
         self.assertEqual(self.page_json()["stage"], "published")
 
