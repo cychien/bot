@@ -626,11 +626,11 @@ class Bot:
         if fields:
             self.rest("write", "PATCH", f"pulls/{number}", fields)
 
-    def arm(self, number: int, expected_head: str) -> Literal["armed", "merged"]:
+    def arm(self, number: int, expected_head: str, merge_if_clean: bool) -> Literal["armed", "merged"]:
         """`enablePullRequestAutoMerge(mergeMethod: SQUASH, expectedHeadOid)`. GitHub refuses to arm a PR it could merge
-        right now ("clean status"); then, and only then, `mergePullRequest` with the same method and expected head, once,
-        which the ruleset decides exactly as auto-merge would have. GitHub's refusal of that merge is raised, never
-        retried."""
+        right now ("clean status"); then, and only then, and only with `merge_if_clean`, `mergePullRequest` with the same
+        method and expected head, once, which the ruleset decides exactly as auto-merge would have. GitHub's refusal of
+        that merge is raised, never retried."""
         node = self._node(number)
         try:
             self.graphql("write", ARM, {"id": node, "head": expected_head})
@@ -638,6 +638,10 @@ class Bot:
         except GitHubError as e:
             if "clean status" not in str(e).lower():
                 raise
+            if not merge_if_clean:
+                raise GitHubError(f"GitHub will not arm auto-merge on pull request {number} because it could merge right now, and "
+                                  "its description says it is not ready to merge, so land asks for no merge; run next again once "
+                                  "land/policy has judged the description") from None
         try:
             merged = self.graphql("write", MERGE, {"id": node, "head": expected_head})["mergePullRequest"]["pullRequest"]["merged"]
         except GitHubError as e:

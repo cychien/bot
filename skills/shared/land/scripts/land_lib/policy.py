@@ -215,6 +215,10 @@ def change_id(diff: str) -> str:
     return digest.hexdigest()
 
 
+def marked_not_ready(body: str, labels) -> bool:
+    return has_heading(body, NOT_READY_HEADING) or LABEL_DO_NOT_MERGE in labels
+
+
 def has_heading(body: str, heading: str) -> bool:
     return re.search(rf"^##\s+{re.escape(heading)}\s*$", body or "", re.M | re.I) is not None
 
@@ -298,7 +302,7 @@ def verdict(facts: Facts, r: Rules) -> Verdict:
         return Verdict(False, ("the base branch's .github/land.json is missing or unreadable; no PR merges until the owner repairs it",))
     if LABEL_PARKED in facts.labels:
         return Verdict(False, ("parked: the steward gave up after two fix rounds; the owner decides",))
-    if has_heading(facts.body, NOT_READY_HEADING) or LABEL_DO_NOT_MERGE in facts.labels:
+    if marked_not_ready(facts.body, facts.labels):
         return Verdict(False, ("the description lists a verification check that failed or could not run",))
     if CONFIG_PATH in facts.files and not facts.head_config_readable:
         return Verdict(False, (f"this PR's {CONFIG_PATH} is not a valid version {CONFIG_VERSION} config",))

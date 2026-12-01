@@ -380,9 +380,13 @@ class EditPR:
 @dataclasses.dataclass(frozen=True)
 class Arm:
     """Enable squash auto-merge for `expected_head` only, or, when GitHub could merge it right now and so will not arm,
-    ask GitHub to merge `expected_head` at once. The only way land asks for a merge."""
+    ask GitHub to merge `expected_head` at once if `merge_if_clean`. The only way land asks for a merge.
+
+    `merge_if_clean` is False when the description or labels the PR has after this pass say it is not ready to merge:
+    land/policy reruns on that edit, and until it does GitHub may still hold the verdict it gave before."""
 
     expected_head: str
+    merge_if_clean: bool
 
 
 @dataclasses.dataclass(frozen=True)

@@ -317,7 +317,8 @@ def plan(local: workspace.Local, snap: Optional[model.Snapshot], seen: Optional[
     paths = request.preview_paths or (snap.preview.paths if snap.preview else ())
     can_build = t.on_branch and local.head == snap.head and not local.dirty
     if cls is model.PRClass.UNARMED:
-        actions.append(model.Arm(snap.head))
+        body_after = next((a.body for a in actions if isinstance(a, model.EditPR)), snap.body)
+        actions.append(model.Arm(snap.head, merge_if_clean=not policy.marked_not_ready(body_after, snap.labels)))
         if _preview_stale(snap, config, seen.review_reasons) and can_build:
             actions.append(model.DeployPreview(snap.head, paths))
     elif cls is model.PRClass.STALE_PREVIEW:
@@ -435,7 +436,7 @@ def apply(action: model.Action, bot: Optional[github.Bot], local: workspace.Loca
         bot.edit(n, action.title, body)
         return "updated the title and description", None
     if isinstance(action, model.Arm):
-        if bot.arm(n, action.expected_head) == "merged":
+        if bot.arm(n, action.expected_head, action.merge_if_clean) == "merged":
             return f"merged {action.expected_head[:12]} (squash): GitHub could merge it right now, so it would not arm auto-merge", None
         return f"armed squash auto-merge for {action.expected_head[:12]}", None
     if isinstance(action, model.UpdateBranch):
@@ -595,6 +596,8 @@ def advance(cwd: str, request: Request, caller: Optional[tuple[str, str]], make_
                     request = dataclasses.replace(request, replies=())
                 if isinstance(action, model.UpdateBranch):
                     expect = (lambda old: lambda s: s.head != old)(action.expected_head)
+                if isinstance(action, model.Arm):
+                    expect = lambda s: s.armed
             if p.instruction is not None:
                 break
             local = workspace.read_local(cwd, fetch_default=False)
