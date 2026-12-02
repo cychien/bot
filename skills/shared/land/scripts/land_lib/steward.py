@@ -74,6 +74,7 @@ def _answer_pairs(snap: model.Snapshot) -> dict[tuple[str, str], str]:
     """(id, last comment id) -> the commit that answered it. A round recorded for the head it answers has not landed
     (its push did not happen yet), so it answers nothing until the head moves past it."""
     return {pair: pushed.commit for pushed in snap.receipts if pushed.receipt and pushed.receipt.prior != snap.head
+            and (not pushed.journalled or not pushed.receipt.tried or any(t in snap.subjects for t in pushed.receipt.tried))
             for pair in pushed.receipt.answers}
 
 
@@ -351,13 +352,14 @@ def plan(local: workspace.Local, snap: Optional[model.Snapshot], seen: Optional[
                                                                         f"checkout made commits it lacks: `git merge origin/{snap.branch}`"))
     unpushed = t.unpushed if t.on_branch and (t.has_remote or (t.rewrote and snap.stack is not None)) else ()
     fix_commits = tuple(u for u in unpushed if receipts.parse(u.sha, u.message) is None)
+    rebased = t.on_branch and t.rewrote and snap.stack is not None and local.head != snap.head
     if cls in model.NEEDS_FIX:
         if local.dirty and t.on_branch:
             return model.Plan(tuple(actions), model.Commit(snap.branch, "commit the whole fix; `next` pushes only commits"))
         replied = {i for i, _ in request.replies}
-        if fix_commits:
+        if fix_commits or rebased:
             receipt = model.FixReceipt(round=seen.rounds_used + 1, cause=model.CAUSE[cls], prior=snap.head, failed=seen.failed,
-                                       tried=tuple(u.subject for u in fix_commits)[-MAX_TRIED:],
+                                       tried=tuple(u.subject for u in fix_commits)[-MAX_TRIED:] or (f"rebased onto {snap.base}",),
                                        answers=tuple(a for a in seen.answers if a[0] not in replied))
             return model.Plan((*actions, model.PushFix(snap.branch, receipt), *([model.Reply(request.replies)] if request.replies else [])))
         if cls is model.PRClass.REVIEW and request.replies:
@@ -366,7 +368,7 @@ def plan(local: workspace.Local, snap: Optional[model.Snapshot], seen: Optional[
         return model.Plan(tuple(actions), model.Fix(n, model.CAUSE[cls], seen.failed, fix_how(snap, seen)))
     if request.replies:
         actions.append(model.Reply(request.replies))
-    if fix_commits:
+    if fix_commits or rebased:
         return model.Plan((*actions, model.Push(snap.branch, local.head)))
     by_commit: dict[str, list[str]] = {}
     pairs = _answer_pairs(snap)
@@ -493,6 +495,8 @@ def apply(action: model.Action, bot: Optional[github.Bot], local: workspace.Loca
     if isinstance(action, model.Push):
         rewritten = snap is not None and snap.stack is not None and not workspace.is_ancestor(local.root, snap.head, action.head)
         bot.push(local.root, action.branch, action.head, local.default_branch, lease=snap.head if rewritten else None)
+        if rewritten:
+            return f"pushed {action.branch} at {action.head[:12]} with a lease; {restack_above(bot, local, snap, snap.head, action.head)}", None
         return f"pushed {action.branch} at {action.head[:12]} as {bot.login}", None
     if isinstance(action, model.OpenPR):
         opened = bot.open(action.branch, action.base or local.default_branch, action.title, action.body)
@@ -525,9 +529,9 @@ def apply(action: model.Action, bot: Optional[github.Bot], local: workspace.Loca
         onto = workspace.out(local.root, "rev-parse", f"refs/remotes/origin/{action.base}")
         if workspace.is_ancestor(local.root, onto, action.head):
             return f"{snap.ref.url} already sits on {action.base}", None
-        upstream = bot.base_before(action.number) or workspace.fork_point(local.root, f"refs/remotes/origin/{action.base}", action.head)
-        if upstream and not workspace.is_ancestor(local.root, upstream, action.head):
-            upstream = None
+        candidates = (*bot.base_before(action.number), workspace.fork_point(local.root, f"refs/remotes/origin/{action.base}", action.head))
+        upstream = next((c for c in candidates if c and workspace.ok(local.root, "cat-file", "-e", f"{c}^{{commit}}")
+                         and workspace.is_ancestor(local.root, c, action.head)), None)
         moved = workspace.restack(local.root, action.head, onto, upstream) if upstream else None
         if not moved:
             why = "a conflict" if upstream else "git cannot tell where its own commits begin"
@@ -747,7 +751,8 @@ def advance(cwd: str, request: Request, caller: Optional[tuple[str, str]], make_
                         earlier = (before, classify(before, config))
             if snap is None and request.replies:
                 raise StewardError("--reply answers a pull request's threads and comments, and there is no pull request yet")
-            p = plan(local, snap, seen, dataclasses.replace(request, title=None, body=None, problems=(), replies=(), restack=False)
+            p = plan(local, snap, seen, dataclasses.replace(request, title=None, body=None, problems=(), replies=(), restack=False,
+                                                            preview_paths=())
                      if lower is not None else request, m, t, earlier, below)
             expect = None
             if caller and p.actions and mode.load(*caller).outcome is model.Outcome.OFF:

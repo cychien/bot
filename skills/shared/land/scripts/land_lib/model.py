@@ -219,6 +219,7 @@ class PushedReceipt:
 
     commit: str
     receipt: Optional[FixReceipt]
+    journalled: bool = False   # a `Round` journal entry, written before its push: it answers threads only once landed
 
 
 @dataclasses.dataclass(frozen=True)
@@ -323,6 +324,7 @@ class Snapshot:
     journal: tuple[JournalEntry, ...]      # the bot's own marked comments, oldest first
     preview: Optional[PreviewLink]
     merged_at: Optional[str] = None
+    subjects: frozenset[str] = frozenset()  # the first lines of the PR's commits, which a rebase keeps
     stack: Optional[Stack] = None          # the native stack this PR is a layer of; None for an unstacked PR
 
 

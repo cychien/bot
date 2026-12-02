@@ -1559,7 +1559,8 @@ class Snapshot(unittest.TestCase):
                       model.Feedback("PRR_3", "friend", "2026-12-01T09:40:00Z", "nice"),
                       model.Feedback("IC_1", "cychien", "2026-12-01T09:50:00Z", "rename it")),
             reviews=(model.Review("cychien", "CHANGES_REQUESTED", P),), review_requested=frozenset({"cychien"}),
-            journal=(model.Replied(("IC_0",)),), preview=model.PreviewLink(H, "https://p.example/1", ("/blog/x",)), merged_at=None))
+            journal=(model.Replied(("IC_0",)),), preview=model.PreviewLink(H, "https://p.example/1", ("/blog/x",)), merged_at=None,
+            subjects=frozenset({"feat(app): add x", "land: fix round 1 of 2 (ci: test)"})))
 
     def test_a_round_in_the_journal_counts_once_per_head_it_answered_beside_an_older_receipt_commit(self):
         text = github.journal_text(model.Round(RECEIPT, R2))
@@ -1570,7 +1571,7 @@ class Snapshot(unittest.TestCase):
         later = {**bot_comment, "id": "IC_11", "body": github.journal_text(model.Round(dataclasses.replace(RECEIPT, round=2, prior=R2), R1))}
         node["comments"]["nodes"] += [bot_comment, again, later]
         got = github.parse_snapshot(SITE, node, ("test",), "cychien-land[bot]")
-        self.assertEqual(got.receipts, (model.PushedReceipt(R1, RECEIPT), model.PushedReceipt(R1, dataclasses.replace(RECEIPT, round=2, prior=R2))))
+        self.assertEqual(got.receipts, (model.PushedReceipt(R1, RECEIPT), model.PushedReceipt(R1, dataclasses.replace(RECEIPT, round=2, prior=R2), journalled=True)))
         broken = github.rounds_of((model.PushedReceipt("x", None), model.PushedReceipt("y", None)), ())
         self.assertEqual(len(broken), 2)
 
@@ -1987,6 +1988,20 @@ class Stacks(unittest.TestCase):
         self.assertEqual(planned(red, t=rewrote), model.Plan((model.PushFix("feat-x", model.FixReceipt(1, "ci", H, ("test",), ("fix(app): handle an empty cart",))),)))
         self.assertIsInstance(planned(snap(checks=checks(test="failed")), t=rewrote).instruction, model.Commit)
 
+    def test_a_clean_rebase_of_a_stacked_layer_is_pushed_though_no_commit_is_new_by_patch(self):
+        rebased = workspace.Track(True, False, False, (), rewrote=True)
+        moved = local(head=P)
+        self.assertEqual(planned(snap(stack=STACKED), l=moved, t=rebased), model.Plan((model.Push("feat-x", P),)))
+        fix = planned(snap(stack=STACKED, conflicting=True), l=moved, t=rebased)
+        self.assertEqual(fix.actions[0].receipt.tried, ("rebased onto main",))
+
+    def test_a_journalled_round_answers_a_thread_only_once_one_of_its_commits_is_on_the_pr(self):
+        pending = model.PushedReceipt("8" * 40, model.FixReceipt(1, "review", P, ("x",), ("fix: rename",), (("PRRT_1", "PRRC_1"),)), journalled=True)
+        moved_by_others = snap(threads=(thread(),), receipts=(pending,), subjects=frozenset({"feat(app): add x"}))
+        self.assertEqual(steward.answered(moved_by_others), ())
+        landed = dataclasses.replace(moved_by_others, subjects=frozenset({"feat(app): add x", "fix: rename"}))
+        self.assertEqual(steward.answered(landed), ("PRRT_1",))
+
     def test_a_dirty_checkout_of_a_branch_github_rebased_is_asked_to_commit_never_to_merge(self):
         dirty = planned(snap(stack=STACKED, checks=checks(test="failed")), l=local(dirty=True), t=workspace.Track(True, False, False, ()))
         self.assertIsInstance(dirty.instruction, model.Commit)
@@ -2056,7 +2071,7 @@ class StackReview(unittest.TestCase):
         bot.disarm = lambda n: done.append(("disarm", n))
         bot.arm = lambda n, head, merge_if_clean: done.append(("arm", n, head, merge_if_clean))
         self.assertEqual(bot.link_stack(11, 12), "HTTP 422: Stacked pull requests are not enabled for this repository")
-        self.assertEqual(done, [("disarm", 11), ("arm", 11, H, False)])
+        self.assertEqual(done, [("disarm", 11), ("arm", 11, H, True)])
 
     def test_a_pr_about_to_join_a_stack_journals_the_rounds_only_its_receipt_commits_carry(self):
         mine = model.FixReceipt(1, "ci", P, ("test",), ("fix: a",))
@@ -2271,8 +2286,17 @@ class Workspace(GitRepos):
         self.git(self.work, "reset", "--quiet", "--hard", good)
         self.commit("a.txt", "a2\n", "fix: drop the marker, keep a")
         tracked = workspace.track(workspace.read_local(str(self.work)), "feat-x", bad, "main")
-        self.assertEqual((tracked.has_remote, tracked.behind_remote, tracked.rewrote, [u.subject for u in tracked.unpushed]),
-                         (False, False, True, ["fix: drop the marker, keep a"]))
+        self.assertEqual((tracked.has_remote, tracked.behind_remote, tracked.rewrote), (False, False, False))
+        self.git(self.work, "commit", "--quiet", "--amend", "-m", "fix: keep a, without the marker")
+        self.git(self.work, "switch", "--quiet", "-c", "only-mine", good)
+        mine = self.commit("c.txt", "c\n", "feat: c, only here")
+        self.git(self.work, "switch", "--quiet", "feat-x")
+        self.git(self.work, "reset", "--quiet", "--hard", good)
+        self.git(self.work, "cherry-pick", "--quiet", bad)
+        amended = self.git(self.work, "commit", "--quiet", "--amend", "-m", "test: the marker, reworded") or self.git(self.work, "rev-parse", "HEAD")
+        tracked = workspace.track(workspace.read_local(str(self.work)), "feat-x", bad, "main")
+        self.assertEqual((tracked.rewrote, [u.subject for u in tracked.unpushed]), (True, []))
+        self.assertTrue(mine and amended)
 
     def test_a_github_rebase_is_told_apart_by_the_base_tip_without_any_reflog_and_the_own_commits_exclude_the_base(self):
         self.git(self.work, "switch", "--quiet", "-c", "feat-x")
@@ -2309,7 +2333,7 @@ class Workspace(GitRepos):
             login = "cychien-land[bot]"
 
             def base_before(self, number):
-                return old_lower
+                return ("e" * 40, old_lower)
 
             def push(self, root, branch, head, default_branch, lease=None):
                 pushed.append((branch, head, lease))
@@ -2320,6 +2344,22 @@ class Workspace(GitRepos):
         self.assertEqual((branch, lease), ("upper", upper))
         self.assertEqual(self.git(self.work, "log", "--format=%s", f"origin/lower..{head}"), "upper: b")
         self.assertIn("rebased https://github.com/cychien/site/pull/12 onto lower locally and pushed it with a lease", line)
+
+    def test_a_phase_built_on_one_github_rebased_is_still_found_by_patch(self):
+        self.git(self.work, "switch", "--quiet", "-c", "feat-y")
+        self.commit("y.txt", "y\n", "feat: y")
+        self.git(self.work, "push", "--quiet", "origin", "feat-y")
+        self.git(self.work, "switch", "--quiet", "-c", "feat-z")
+        z = self.commit("z.txt", "z\n", "feat: z")
+        self.git(self.work, "switch", "--quiet", "main")
+        self.commit("m.txt", "m\n", "main moved")
+        self.git(self.work, "push", "--quiet", "origin", "main")
+        self.git(self.work, "switch", "--quiet", "-c", "y-rebased")
+        self.git(self.work, "cherry-pick", "--quiet", "feat-y")
+        self.git(self.work, "push", "--quiet", "--force", "origin", "y-rebased:feat-y")
+        self.git(self.work, "remote", "set-head", "origin", "main")
+        self.assertTrue(github.Bot._contains_by_patch(str(self.work), z, "feat-y"))
+        self.assertFalse(github.Bot._contains_by_patch(str(self.work), self.git(self.work, "rev-parse", "main"), "feat-y"))
 
     def test_a_checkout_follows_a_branch_github_rebased_keeping_its_own_commits(self):
         self.git(self.work, "switch", "--quiet", "-c", "feat-x")

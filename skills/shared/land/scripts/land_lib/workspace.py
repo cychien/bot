@@ -161,10 +161,14 @@ def own_commits(root: str, mine: str, theirs: str, base: Optional[str]) -> list[
 
 
 def track(local: Local, branch: str, remote_head: str, base: Optional[str] = None) -> Track:
-    """How the checkout stands against the PR's branch. When the two diverged, GitHub rebased the branch on the server
-    exactly when the remote holds the base branch's tip and this checkout does not (GitHub only rebases onto a base
-    that moved), which `plan` syncs; any other divergence is this checkout's own rewrite (`rewrote`: a rebase or an
-    amend to resolve a stacked layer's round), pushed with a lease."""
+    """How the checkout stands against the PR's branch when the two diverged:
+      the remote holds the base branch's tip and this checkout does not  -> GitHub rebased it: `plan` syncs
+      this checkout holds the tip and the remote does not                -> this checkout rebased onto the base (a
+                                                                             stacked layer's conflict): `rewrote`
+      otherwise, the remote has commits this checkout lacks by patch     -> someone else's commits: `plan` syncs, so
+                                                                             they are never pushed over
+      otherwise                                                          -> this checkout's own rewrite: `rewrote`
+    A rewrite is pushed with a lease even when no commit is new by patch (a clean rebase)."""
     if local.branch != branch or local.head is None:
         return Track(False, False, False, ())
     if not ok(local.root, "cat-file", "-e", f"{remote_head}^{{commit}}"):
@@ -180,7 +184,9 @@ def track(local: Local, branch: str, remote_head: str, base: Optional[str] = Non
         unpushed = tuple(Unpushed(sha, subject, body) for sha, subject, body in rows)
     elif known and not has_remote and not behind and base and fetch(local.root, base):
         tip = f"refs/remotes/origin/{base}"
-        rewrote = not (is_ancestor(local.root, tip, remote_head) and not is_ancestor(local.root, tip, local.head))
+        remote_on, local_on = is_ancestor(local.root, tip, remote_head), is_ancestor(local.root, tip, local.head)
+        theirs = own_commits(local.root, remote_head, local.head, base)
+        rewrote = (local_on and not remote_on) or (not (remote_on and not local_on) and not theirs)
         if rewrote:
             unpushed = tuple(own_commits(local.root, local.head, remote_head, base))
     return Track(True, has_remote, behind, unpushed, rewrote)

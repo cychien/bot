@@ -284,7 +284,7 @@ def rounds_of(found: tuple[model.PushedReceipt, ...], journal: tuple[model.Journ
     receipt and its round, count once. An unreadable receipt always counts. Oldest first."""
     seen: set[str] = set()
     out = []
-    for pushed in (*found, *(model.PushedReceipt(e.head, e.receipt) for e in journal if isinstance(e, model.Round))):
+    for pushed in (*found, *(model.PushedReceipt(e.head, e.receipt, journalled=True) for e in journal if isinstance(e, model.Round))):
         if pushed.receipt is not None:
             if pushed.receipt.prior in seen:
                 continue
@@ -347,7 +347,8 @@ def parse_snapshot(repo: model.Repo, pr: dict, required: tuple[str, ...], bot: s
         feedback=tuple(sorted(feedback, key=lambda f: f.at)), reviews=reviews,
         review_requested=frozenset(plain((n.get("requestedReviewer") or {}).get("login")) for n in nodes(pr["reviewRequests"])
                                    if (n.get("requestedReviewer") or {}).get("login")),
-        journal=journal, preview=preview_link(pr.get("body") or ""), merged_at=pr.get("mergedAt"), stack=stack_of(pr))
+        journal=journal, preview=preview_link(pr.get("body") or ""), merged_at=pr.get("mergedAt"), stack=stack_of(pr),
+        subjects=frozenset((c.get("message") or "").split("\n", 1)[0] for c in commits))
 
 
 def stack_of(pr: dict) -> Optional[model.Stack]:
@@ -621,7 +622,22 @@ class Bot:
         for pr in mine:
             if any(contains(c["oid"]) for c in self.commits(pr["number"])):
                 return model.PRRef(self.repo, pr["number"])
+        for pr in mine:
+            if self._contains_by_patch(root, head, pr["head"]["ref"]):
+                return model.PRRef(self.repo, pr["number"])
         return None
+
+    @staticmethod
+    def _contains_by_patch(root: str, head: str, branch: str) -> bool:
+        """Every commit of the PR's branch beyond the default branch is in `head`'s history by patch: what is left of
+        a phase built on that PR after GitHub rebased it, which changes every commit id but no patch."""
+        git = lambda *a: subprocess.run(["git", "-C", root, *a], capture_output=True, text=True)
+        if git("fetch", "--quiet", "--no-tags", "origin", f"+refs/heads/{branch}:refs/remotes/origin/{branch}").returncode:
+            return False
+        default = git("symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD").stdout.strip() or "origin/main"
+        theirs = git("rev-list", "--right-only", "--cherry-pick", "--no-merges", f"{head}...refs/remotes/origin/{branch}", "--not", default)
+        own = git("rev-list", "--no-merges", f"refs/remotes/origin/{branch}", "--not", default)
+        return theirs.returncode == 0 and own.returncode == 0 and bool(own.stdout.strip()) and not theirs.stdout.strip()
 
     def failed_log(self, check: model.Check, limit: int = LOG_TAIL_CHARS) -> str:
         """The tail of a red check's job log (actions: read), timestamps and colours dropped; "" when there is none."""
@@ -691,12 +707,15 @@ class Bot:
             disarmed = isinstance(pr, dict) and bool(pr.get("auto_merge"))
             if disarmed:
                 self.disarm(below)
-            status, answer = self.rest("write", "POST", "stacks", {"pull_requests": [below, above]}, ok=(404, 409, 422))
-            if status not in (200, 201) and disarmed:
-                try:
-                    self.arm(below, pr["head"]["sha"], merge_if_clean=False)
-                except GitHubError:
-                    pass
+            status, answer = 0, {}
+            try:
+                status, answer = self.rest("write", "POST", "stacks", {"pull_requests": [below, above]}, ok=(404, 409, 422))
+            finally:
+                if status not in (200, 201) and disarmed:
+                    try:
+                        self.arm(below, pr["head"]["sha"], merge_if_clean=True)
+                    except GitHubError:
+                        pass
         if status in (200, 201):
             return None
         message = answer.get("message", "") if isinstance(answer, dict) else str(answer)
@@ -704,13 +723,13 @@ class Bot:
             return None
         return f"HTTP {status}: {message}"[:300]
 
-    def base_before(self, number: int) -> Optional[str]:
-        """The base branch's tip before its newest force push, from GitHub's own timeline of the PR: the commit a
-        stacked layer's own commits start after, once the layer below was rewritten. None when GitHub has none."""
+    def base_before(self, number: int) -> tuple[str, ...]:
+        """The base branch's tips before each of its force pushes, newest first, from GitHub's own timeline of the PR:
+        the commit a stacked layer's own commits start after is the newest one still in its history."""
         query = ("query($owner: String!, $name: String!, $number: Int!) { repository(owner: $owner, name: $name) { pullRequest(number: $number) {"
-                 " timelineItems(last: 1, itemTypes: [BASE_REF_FORCE_PUSHED_EVENT]) { nodes { ... on BaseRefForcePushedEvent { beforeCommit { oid } } } } } } }")
+                 " timelineItems(last: 20, itemTypes: [BASE_REF_FORCE_PUSHED_EVENT]) { nodes { ... on BaseRefForcePushedEvent { beforeCommit { oid } } } } } } }")
         found = nodes(self.graphql("read", query, self._vars(number))["repository"]["pullRequest"]["timelineItems"])
-        return ((found[-1].get("beforeCommit") or {}).get("oid")) if found else None
+        return tuple(oid for n in reversed(found) if (oid := (n.get("beforeCommit") or {}).get("oid")))
 
     def edit(self, number: int, title: Optional[str] = None, body: Optional[str] = None) -> None:
         fields = {key: value for key, value in (("title", title), ("body", body)) if value is not None}
