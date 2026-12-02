@@ -149,7 +149,22 @@ class Track:
                                       # remote still holds where it left off, so `unpushed` runs from there
 
 
-def track(local: Local, branch: str, remote_head: str) -> Track:
+def own_commits(root: str, mine: str, theirs: str, base: Optional[str]) -> list[Unpushed]:
+    """The commits of `mine` that `theirs` lacks, by patch, not by id (`--cherry-pick`), and that the base branch does
+    not hold: this checkout's own work when the two sides rewrote the same branch. Oldest first."""
+    argv = ["log", "--reverse", "--no-merges", "--right-only", "--cherry-pick", "--format=%H%x1f%s%x1f%B%x1e", f"{theirs}...{mine}"]
+    if base:
+        argv += ["--not", f"refs/remotes/origin/{base}"]
+    listed = out(root, *argv)
+    rows = [row.strip("\n").split("\x1f", 2) for row in listed.split("\x1e") if row.strip()]
+    return [Unpushed(sha, subject, body) for sha, subject, body in rows]
+
+
+def track(local: Local, branch: str, remote_head: str, base: Optional[str] = None) -> Track:
+    """How the checkout stands against the PR's branch. When the two diverged, GitHub rebased the branch on the server
+    exactly when the remote holds the base branch's tip and this checkout does not (GitHub only rebases onto a base
+    that moved), which `plan` syncs; any other divergence is this checkout's own rewrite (`rewrote`: a rebase or an
+    amend to resolve a stacked layer's round), pushed with a lease."""
     if local.branch != branch or local.head is None:
         return Track(False, False, False, ())
     if not ok(local.root, "cat-file", "-e", f"{remote_head}^{{commit}}"):
@@ -158,17 +173,16 @@ def track(local: Local, branch: str, remote_head: str) -> Track:
     has_remote = known and is_ancestor(local.root, remote_head, local.head)
     behind = known and local.head != remote_head and is_ancestor(local.root, local.head, remote_head)
     unpushed: tuple[Unpushed, ...] = ()
-    since = remote_head if has_remote else None
     rewrote = False
-    if known and not has_remote and not behind:
-        point = fork_point(local.root, f"refs/remotes/origin/{branch}", local.head)
-        if point is None or is_ancestor(local.root, point, remote_head):
-            base = out(local.root, "merge-base", remote_head, local.head) if point is None else point
-            rewrote, since = bool(base), base or None
-    if since and local.head != since:
-        listed = out(local.root, "log", "--reverse", "--format=%H%x1f%s%x1f%B%x1e", f"{since}..{local.head}")
+    if has_remote and local.head != remote_head:
+        listed = out(local.root, "log", "--reverse", "--format=%H%x1f%s%x1f%B%x1e", f"{remote_head}..{local.head}")
         rows = [row.strip("\n").split("\x1f", 2) for row in listed.split("\x1e") if row.strip()]
         unpushed = tuple(Unpushed(sha, subject, body) for sha, subject, body in rows)
+    elif known and not has_remote and not behind and base and fetch(local.root, base):
+        tip = f"refs/remotes/origin/{base}"
+        rewrote = not (is_ancestor(local.root, tip, remote_head) and not is_ancestor(local.root, tip, local.head))
+        if rewrote:
+            unpushed = tuple(own_commits(local.root, local.head, remote_head, base))
     return Track(True, has_remote, behind, unpushed, rewrote)
 
 
@@ -238,22 +252,22 @@ def fork_point(root: str, upstream: str, commit: str) -> Optional[str]:
     return done.stdout.strip() or None if done.returncode == 0 else None
 
 
-def sync_rewritten(local: Local, branch: str, head: str) -> Optional[str]:
-    """Bring the clean checkout of `branch` onto `head` after GitHub rebased it: its own commits since it left the old
-    remote branch are replayed onto `head`, or, when it has none, the branch is reset to `head`. None when done, else
-    why not (a conflict is aborted, nothing changed)."""
+def sync_rewritten(local: Local, branch: str, head: str, base: Optional[str] = None) -> Optional[str]:
+    """Bring the clean checkout of `branch` onto `head` after GitHub rebased it: its own commits (by patch, beyond the
+    base) are replayed onto `head`, or, when it has none, the branch is reset to `head`. None when done, else why not
+    (a conflict puts the branch back where it was)."""
     if local.dirty or local.head is None:
         return "the checkout has uncommitted changes"
     fetch(local.root, branch)
-    point = fork_point(local.root, f"refs/remotes/origin/{branch}", local.head)
-    if point is None:
-        return f"git cannot tell which commits on {branch} are this checkout's own"
-    if point == local.head:
-        git(local.root, "reset", "--quiet", "--hard", head)
-        return None
-    if git(local.root, "rebase", "--quiet", "--onto", head, point, check=False).returncode:
-        git(local.root, "rebase", "--abort", check=False)
-        return f"this checkout's own commits on {branch} conflict with {head[:12]}"
+    if base:
+        fetch(local.root, base)
+    mine = own_commits(local.root, local.head, head, base)
+    git(local.root, "reset", "--quiet", "--hard", head)
+    for commit in mine:
+        if git(local.root, "cherry-pick", "--allow-empty", commit.sha, check=False).returncode:
+            git(local.root, "cherry-pick", "--abort", check=False)
+            git(local.root, "reset", "--quiet", "--hard", local.head)
+            return f"this checkout's own commit {commit.sha[:12]} ({commit.subject}) conflicts with {head[:12]}"
     return None
 
 

@@ -274,6 +274,7 @@ class StackLayer:
     branch: str
     head: str
     state: PRState
+    author: str = ""   # the login as REST names it, `<slug>[bot]` for the bot: land touches only its own layers
 
 
 @dataclasses.dataclass(frozen=True)

@@ -30,6 +30,7 @@ from typing import Optional
 
 from . import github, mode, model, policy, receipts, siblings, workspace
 
+MAX_TRIED = 20         # commit subjects a round records: a journal comment stays far below GitHub's 65536 characters
 MAX_PASSES = 6         # snapshot-plan-apply rounds in one `next`; a plan that never settles is a bug, not a wait
 WATCH_EVERY = "20s"    # each probe reads the PR, so one confirming check suffices: a wake 0 to 20 s after CI ends
 PROBE_DEADLINE_S = 15  # one probe, gateway and GitHub together; under WATCH_EVERY, so probes never overlap
@@ -70,8 +71,10 @@ def rounds_used(snap: model.Snapshot) -> int:
 
 
 def _answer_pairs(snap: model.Snapshot) -> dict[tuple[str, str], str]:
-    """(id, last comment id) -> the receipt commit that answered it."""
-    return {pair: pushed.commit for pushed in snap.receipts if pushed.receipt for pair in pushed.receipt.answers}
+    """(id, last comment id) -> the commit that answered it. A round recorded for the head it answers has not landed
+    (its push did not happen yet), so it answers nothing until the head moves past it."""
+    return {pair: pushed.commit for pushed in snap.receipts if pushed.receipt and pushed.receipt.prior != snap.head
+            for pair in pushed.receipt.answers}
 
 
 def answered(snap: model.Snapshot) -> tuple[str, ...]:
@@ -337,7 +340,11 @@ def plan(local: workspace.Local, snap: Optional[model.Snapshot], seen: Optional[
     elif not t.has_remote:
         if t.behind_remote and not local.dirty:
             return model.Plan((*actions, model.Sync(snap.branch, snap.head)))
-        if not t.behind_remote and snap.stack is not None and not local.dirty and not t.rewrote:
+        if not t.behind_remote and snap.stack is not None and not t.rewrote:
+            if local.dirty:
+                return model.Plan(tuple(actions), model.Commit(snap.branch, f"GitHub rebased {snap.branch} to {snap.head[:12]}; commit or "
+                                                                            "stash this checkout's changes, then run next, which "
+                                                                            "replays them onto it (a stacked layer is never merged)"))
             return model.Plan((*actions, model.SyncRewritten(snap.branch, snap.head)))
         if not t.behind_remote and not (t.rewrote and snap.stack is not None):
             return model.Plan(tuple(actions), model.Commit(snap.branch, f"{snap.branch} moved on GitHub to {snap.head[:12]} while this "
@@ -350,7 +357,7 @@ def plan(local: workspace.Local, snap: Optional[model.Snapshot], seen: Optional[
         replied = {i for i, _ in request.replies}
         if fix_commits:
             receipt = model.FixReceipt(round=seen.rounds_used + 1, cause=model.CAUSE[cls], prior=snap.head, failed=seen.failed,
-                                       tried=tuple(u.subject for u in fix_commits),
+                                       tried=tuple(u.subject for u in fix_commits)[-MAX_TRIED:],
                                        answers=tuple(a for a in seen.answers if a[0] not in replied))
             return model.Plan((*actions, model.PushFix(snap.branch, receipt), *([model.Reply(request.replies)] if request.replies else [])))
         if cls is model.PRClass.REVIEW and request.replies:
@@ -470,7 +477,7 @@ def apply(action: model.Action, bot: Optional[github.Bot], local: workspace.Loca
         workspace.checkout(local, action.branch, action.head)
         return f"checked out {action.branch} at {action.head[:12]}", None
     if isinstance(action, model.SyncRewritten):
-        why = workspace.sync_rewritten(local, action.branch, action.head)
+        why = workspace.sync_rewritten(local, action.branch, action.head, snap.base if snap else None)
         if why:
             raise StewardError(f"GitHub rebased {action.branch} to {action.head[:12]}, and {why}: rebase this checkout's own "
                                f"commits onto origin/{action.branch} by hand, then run next")
@@ -484,7 +491,8 @@ def apply(action: model.Action, bot: Optional[github.Bot], local: workspace.Loca
         return f"fast-forwarded {local.default_branch} to {action.head[:12]}{' and pushed it' if action.push else ''}", None
     assert bot is not None
     if isinstance(action, model.Push):
-        bot.push(local.root, action.branch, action.head, local.default_branch)
+        rewritten = snap is not None and snap.stack is not None and not workspace.is_ancestor(local.root, snap.head, action.head)
+        bot.push(local.root, action.branch, action.head, local.default_branch, lease=snap.head if rewritten else None)
         return f"pushed {action.branch} at {action.head[:12]} as {bot.login}", None
     if isinstance(action, model.OpenPR):
         opened = bot.open(action.branch, action.base or local.default_branch, action.title, action.body)
@@ -504,17 +512,22 @@ def apply(action: model.Action, bot: Optional[github.Bot], local: workspace.Loca
             line += "; " + restack_above(bot, local, snap, snap.head, head)
         return line, None
     if isinstance(action, model.LinkStack):
+        migrated = migrate_receipts(bot, action.below)
         refused = bot.link_stack(action.below, snap.ref.number)
         if refused:
             return f"GitHub would not stack {snap.ref.url} on #{action.below}: {refused}", None
         bot.label(snap.ref.number, add=(model.LABEL_STACKED,))
-        return f"stacked {snap.ref.url} on #{action.below}, labelled {model.LABEL_STACKED} so land/policy reads it again", None
+        kept = f"; journalled #{action.below}'s {migrated} receipt round(s), which GitHub's rebase would drop" if migrated else ""
+        return f"stacked {snap.ref.url} on #{action.below}, labelled {model.LABEL_STACKED} so land/policy reads it again{kept}", None
     if isinstance(action, model.RestackLocal):
         workspace.fetch(local.root, action.base)
+        workspace.fetch(local.root, action.branch)
         onto = workspace.out(local.root, "rev-parse", f"refs/remotes/origin/{action.base}")
         if workspace.is_ancestor(local.root, onto, action.head):
             return f"{snap.ref.url} already sits on {action.base}", None
-        upstream = workspace.fork_point(local.root, f"refs/remotes/origin/{action.base}", action.head)
+        upstream = bot.base_before(action.number) or workspace.fork_point(local.root, f"refs/remotes/origin/{action.base}", action.head)
+        if upstream and not workspace.is_ancestor(local.root, upstream, action.head):
+            upstream = None
         moved = workspace.restack(local.root, action.head, onto, upstream) if upstream else None
         if not moved:
             why = "a conflict" if upstream else "git cannot tell where its own commits begin"
@@ -571,6 +584,20 @@ def apply(action: model.Action, bot: Optional[github.Bot], local: workspace.Loca
     raise TypeError(f"no apply for {action!r}")
 
 
+def migrate_receipts(bot: github.Bot, number: int) -> int:
+    """Journal each fix round of PR `number` that only a receipt commit carries, before it becomes a stack's layer,
+    because GitHub's rebase drops empty commits and the round with them. How many it wrote."""
+    below = bot.snapshot(number, ())
+    journalled = {e.receipt.prior for e in below.journal if isinstance(e, model.Round)}
+    written = 0
+    for pushed in below.receipts:
+        if pushed.receipt and pushed.receipt.prior not in journalled:
+            bot.journal(below, model.Round(pushed.receipt, pushed.commit), f"Fix round {pushed.receipt.round}, kept from its receipt commit "
+                                                                           f"{pushed.commit[:12]} before this pull request joins a stack.")
+            written += 1
+    return written
+
+
 def restack_above(bot: github.Bot, local: workspace.Local, snap: model.Snapshot, old: str, new: str) -> str:
     """After this layer's history was rewritten from `old` to `new`, replay each open layer above onto the one below it,
     bottom up, and push each with a lease, because GitHub's own rebase replays the old commits too and conflicts. Stops
@@ -580,6 +607,8 @@ def restack_above(bot: github.Bot, local: workspace.Local, snap: model.Snapshot,
     for layer in snap.stack.above():
         if layer.state is not model.PRState.OPEN:
             continue
+        if layer.author != bot.login:
+            return f"restacked {', '.join(done) or 'nothing'}; #{layer.number} is {layer.author or 'someone else'}'s and is left alone"
         workspace.fetch(local.root, layer.branch)
         moved = workspace.restack(local.root, layer.head, new, old)
         if moved is None:
@@ -691,9 +720,9 @@ def advance(cwd: str, request: Request, caller: Optional[tuple[str, str]], make_
                         number = None
                         continue
                     if (request.pr is None and lower is None and snap.state is model.PRState.OPEN and local.branch
-                            and snap.branch != local.branch and local.head and local.ahead
-                            and workspace.is_ancestor(local.root, snap.head, local.head) and local.head != snap.head):
-                        note(f"{local.branch} builds on {snap.ref.url}, this session's landing: it opens as the layer above")
+                            and not local.on_default and snap.branch != local.branch and local.ahead and request.title
+                            and not ((own := bot.find(local.branch)) and own.state is model.PRState.OPEN)):
+                        note(f"{local.branch} is new work beside {snap.ref.url}, this session's landing: it opens as its own pull request")
                         number = None
                         continue
                     if lower is not None and seen.cls not in model.NEEDS_FIX | {model.PRClass.STALE_PREVIEW}:
@@ -710,7 +739,7 @@ def advance(cwd: str, request: Request, caller: Optional[tuple[str, str]], make_
                         found_below = bot.find(snap.base)
                         if found_below and found_below.state is model.PRState.OPEN and found_below.author == bot.login:
                             below = found_below.ref.number
-                    t = workspace.track(local, snap.branch, snap.head)
+                    t = workspace.track(local, snap.branch, snap.head, snap.base)
                 elif local.head and local.ahead and not local.dirty:
                     under = bot.open_under(local.root, local.head, local.branch)
                     if under is not None:
@@ -718,7 +747,8 @@ def advance(cwd: str, request: Request, caller: Optional[tuple[str, str]], make_
                         earlier = (before, classify(before, config))
             if snap is None and request.replies:
                 raise StewardError("--reply answers a pull request's threads and comments, and there is no pull request yet")
-            p = plan(local, snap, seen, request, m, t, earlier, below)
+            p = plan(local, snap, seen, dataclasses.replace(request, title=None, body=None, problems=(), replies=(), restack=False)
+                     if lower is not None else request, m, t, earlier, below)
             expect = None
             if caller and p.actions and mode.load(*caller).outcome is model.Outcome.OFF:
                 raise StewardError(OFF_MESSAGE)
@@ -771,7 +801,7 @@ def needs_agent_below(bot: github.Bot, snap: model.Snapshot, config: model.RepoC
     take first: the layers above cannot merge before it. One snapshot per open layer below."""
     assert snap.stack is not None
     for layer in snap.stack.below():
-        if layer.state is not model.PRState.OPEN:
+        if layer.state is not model.PRState.OPEN or layer.author != bot.login:
             continue
         under = bot.snapshot(layer.number, config.checks)
         if classify(under, config).cls in model.NEEDS_FIX | {model.PRClass.STALE_PREVIEW}:

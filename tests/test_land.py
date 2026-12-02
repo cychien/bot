@@ -1659,7 +1659,7 @@ class BotWrites(unittest.TestCase):
         bot = github.Bot(SITE, gateway=minted("ghs_secret"), run=run)
         bot.push("/w", "feat-x", P, "main", lease=H)
         self.assertEqual(seen[0], ["git", "-C", "/w", "push", "--quiet", "--no-verify", f"--force-with-lease=refs/heads/feat-x:{H}",
-                                   "https://github.com/cychien/site.git", f"+{P}:refs/heads/feat-x"])
+                                   "https://github.com/cychien/site.git", f"{P}:refs/heads/feat-x"])
         with self.assertRaises(github.GitHubError):
             bot.push("/w", "main", P, "main", lease=H)
         self.assertEqual(len(seen), 1)
@@ -1995,6 +1995,72 @@ class Stacks(unittest.TestCase):
         self.assertNotIn("merge origin", fix.how)
 
 
+class StackReview(unittest.TestCase):
+    """The phase 3 review's findings, each as the behavior that answers it."""
+
+    class Bot:
+        login = "cychien-land[bot]"
+
+        def __init__(self, below=None):
+            self.done, self.below = [], below
+
+        def push(self, root, branch, head, default_branch, lease=None):
+            self.done.append(("push", branch, head, lease))
+
+        def journal(self, snap, entry, text):
+            self.done.append(("journal", entry))
+            return True
+
+        def snapshot(self, number, required):
+            return self.below
+
+    def test_a_round_whose_push_never_landed_answers_no_thread(self):
+        pending = snap(threads=(thread(),), receipts=(receipt(1, R1, prior=H, cause="review", answers=(("PRRT_1", "PRRC_1"),)),))
+        self.assertEqual(steward.answered(pending), ())
+        landed = snap(threads=(thread(),), receipts=(receipt(1, R1, prior=P, cause="review", answers=(("PRRT_1", "PRRC_1"),)),))
+        self.assertEqual(steward.answered(landed), ("PRRT_1",))
+
+    def test_a_round_records_at_most_twenty_commit_subjects(self):
+        many = tuple(workspace.Unpushed(f"{i:040x}", f"fix: step {i}", f"fix: step {i}") for i in range(25))
+        p = planned(snap(checks=checks(test="failed")), t=dataclasses.replace(ON_BRANCH, unpushed=many))
+        self.assertEqual(p.actions[0].receipt.tried, tuple(f"fix: step {i}" for i in range(5, 25)))
+
+    def test_a_rewritten_stacked_layer_is_pushed_with_a_lease_whatever_its_class(self):
+        bot = self.Bot()
+        l = workspace.Local(root="/nowhere", repo=SITE, branch="feat-x", head=P, default_branch="main", dirty=False, ahead=(), config=SITE_CONFIG)
+        with unittest.mock.patch.object(steward.workspace, "is_ancestor", return_value=False):
+            steward.apply(model.Push("feat-x", P), bot, l, snap(stack=STACKED))
+            steward.apply(model.Push("feat-x", P), bot, l, snap())
+        self.assertEqual(bot.done, [("push", "feat-x", P, H), ("push", "feat-x", P, None)])
+
+    def test_only_the_bots_layers_above_are_restacked(self):
+        layers = (model.StackLayer(1, 11, "feat-x", H, model.PRState.OPEN, "cychien-land[bot]"),
+                  model.StackLayer(2, 12, "theirs", R1, model.PRState.OPEN, "someone"))
+        bot = self.Bot()
+        l = workspace.Local(root="/nowhere", repo=SITE, branch="feat-x", head=P, default_branch="main", dirty=False, ahead=(), config=SITE_CONFIG)
+        line = steward.restack_above(bot, l, snap(stack=model.Stack(9, 1, "main", layers)), H, P)
+        self.assertEqual((line, bot.done), ("restacked nothing; #12 is someone's and is left alone", []))
+
+    def test_a_lower_pr_disarmed_for_a_link_github_refuses_is_armed_again(self):
+        bot = github.Bot.__new__(github.Bot)
+        done = []
+        answers = {("read", "GET", "pulls/11"): (200, {"number": 11, "auto_merge": {"merge_method": "squash"}, "head": {"sha": H}}),
+                   ("write", "POST", "stacks"): (422, {"message": "Stacked pull requests are not enabled for this repository"})}
+        bot.rest = lambda access, method, path, body=None, ok=(): answers[(access, method, path)]
+        bot.disarm = lambda n: done.append(("disarm", n))
+        bot.arm = lambda n, head, merge_if_clean: done.append(("arm", n, head, merge_if_clean))
+        self.assertEqual(bot.link_stack(11, 12), "HTTP 422: Stacked pull requests are not enabled for this repository")
+        self.assertEqual(done, [("disarm", 11), ("arm", 11, H, False)])
+
+    def test_a_pr_about_to_join_a_stack_journals_the_rounds_only_its_receipt_commits_carry(self):
+        mine = model.FixReceipt(1, "ci", P, ("test",), ("fix: a",))
+        kept = model.FixReceipt(2, "ci", R1, ("test",), ("fix: b",))
+        below = snap(receipts=(model.PushedReceipt(R1, mine), model.PushedReceipt(R2, kept)), journal=(model.Round(kept, R2),))
+        bot = self.Bot(below)
+        self.assertEqual(steward.migrate_receipts(bot, 11), 1)
+        self.assertEqual(bot.done, [("journal", model.Round(mine, R1))])
+
+
 class RoundJournal(unittest.TestCase):
     """A fix round is journalled before its push, once, and the push carries only the agent's commits."""
 
@@ -2175,6 +2241,22 @@ class Workspace(GitRepos):
         changed = self.commit("a.txt", "lower's new a\n", "lower: a again")
         self.assertIsNone(workspace.restack(str(self.work), clash, changed, old_lower))
 
+    def test_the_lease_push_form_replaces_a_remote_that_still_holds_the_lease_and_refuses_one_that_moved(self):
+        remote = self.tmp / "lease.git"
+        self.git(self.tmp, "init", "--quiet", "--bare", str(remote))
+        a = self.commit("a.txt", "a\n", "a")
+        self.git(self.work, "push", "--quiet", str(remote), f"{a}:refs/heads/layer")
+        b = self.commit("b.txt", "b\n", "b, pushed by someone else")
+        self.git(self.work, "push", "--quiet", str(remote), f"{b}:refs/heads/layer")
+        self.git(self.work, "reset", "--quiet", "--hard", a)
+        c = self.commit("c.txt", "c\n", "c, the rewrite")
+        lease = lambda held: subprocess.run(["git", "-C", str(self.work), "push", "--quiet", "--no-verify", f"--force-with-lease=refs/heads/layer:{held}",
+                                             str(remote), f"{c}:refs/heads/layer"], capture_output=True)
+        self.assertNotEqual(lease(a).returncode, 0)
+        self.assertEqual(self.git(remote, "rev-parse", "layer"), b)
+        self.assertEqual(lease(b).returncode, 0)
+        self.assertEqual(self.git(remote, "rev-parse", "layer"), c)
+
     def test_a_checkout_that_rewrote_its_own_branch_is_told_apart_from_one_github_rebased(self):
         self.git(self.work, "switch", "--quiet", "-c", "feat-x")
         good = self.commit("a.txt", "a\n", "feat: a")
@@ -2182,9 +2264,56 @@ class Workspace(GitRepos):
         self.git(self.work, "push", "--quiet", "-u", "origin", "feat-x")
         self.git(self.work, "reset", "--quiet", "--hard", good)
         self.commit("a.txt", "a2\n", "fix: drop the marker, keep a")
-        tracked = workspace.track(workspace.read_local(str(self.work)), "feat-x", bad)
+        tracked = workspace.track(workspace.read_local(str(self.work)), "feat-x", bad, "main")
         self.assertEqual((tracked.has_remote, tracked.behind_remote, tracked.rewrote, [u.subject for u in tracked.unpushed]),
                          (False, False, True, ["fix: drop the marker, keep a"]))
+
+    def test_a_github_rebase_is_told_apart_by_the_base_tip_without_any_reflog_and_the_own_commits_exclude_the_base(self):
+        self.git(self.work, "switch", "--quiet", "-c", "feat-x")
+        old = self.commit("a.txt", "a\n", "feat: a")
+        self.git(self.work, "switch", "--quiet", "main")
+        moved = self.commit("m.txt", "m\n", "main moved")
+        self.git(self.work, "push", "--quiet", "origin", "main")
+        rebased = self.git(self.work, "commit-tree", self.git(self.work, "rev-parse", f"{moved}^{{tree}}"), "-p", moved, "-m", "feat: a, rebased")
+        self.git(self.work, "switch", "--quiet", "feat-x")
+        self.git(self.work, "fetch", "--quiet", "origin")
+        tracked = workspace.track(workspace.read_local(str(self.work)), "feat-x", rebased, "main")
+        self.assertEqual((tracked.rewrote, tracked.unpushed), (False, ()))
+        self.git(self.work, "rebase", "--quiet", "origin/main")
+        fix = self.commit("a.txt", "a2\n", "fix: a")
+        tracked = workspace.track(workspace.read_local(str(self.work)), "feat-x", old, "main")
+        self.assertEqual((tracked.rewrote, [u.subject for u in tracked.unpushed]), (True, ["fix: a"]))
+        self.assertNotIn("main moved", [u.subject for u in tracked.unpushed])
+        self.assertTrue(fix)
+
+    def test_restack_replays_a_layer_onto_its_rewritten_base_from_githubs_record_and_pushes_it_with_a_lease(self):
+        self.git(self.work, "switch", "--quiet", "-c", "lower")
+        old_lower = self.commit("a.txt", "a\n", "lower: a")
+        self.git(self.work, "switch", "--quiet", "-c", "upper")
+        upper = self.commit("b.txt", "b\n", "upper: b")
+        self.git(self.work, "push", "--quiet", "origin", "lower", "upper")
+        self.git(self.work, "switch", "--quiet", "lower")
+        self.git(self.work, "commit", "--quiet", "--amend", "-m", "lower: a, rebased by GitHub")
+        self.git(self.work, "push", "--quiet", "--force", "origin", "lower")
+        self.git(self.work, "switch", "--quiet", "main")
+        self.git(self.work, "branch", "--quiet", "-D", "lower", "upper")
+        pushed = []
+
+        class Bot:
+            login = "cychien-land[bot]"
+
+            def base_before(self, number):
+                return old_lower
+
+            def push(self, root, branch, head, default_branch, lease=None):
+                pushed.append((branch, head, lease))
+
+        found = workspace.read_local(str(self.work))
+        line, _ = steward.apply(model.RestackLocal(12, "upper", upper, "lower"), Bot(), found, snap(stack=STACKED, base="lower", branch="upper"))
+        [(branch, head, lease)] = pushed
+        self.assertEqual((branch, lease), ("upper", upper))
+        self.assertEqual(self.git(self.work, "log", "--format=%s", f"origin/lower..{head}"), "upper: b")
+        self.assertIn("rebased https://github.com/cychien/site/pull/12 onto lower locally and pushed it with a lease", line)
 
     def test_a_checkout_follows_a_branch_github_rebased_keeping_its_own_commits(self):
         self.git(self.work, "switch", "--quiet", "-c", "feat-x")
@@ -2198,7 +2327,7 @@ class Workspace(GitRepos):
         self.git(self.work, "push", "--quiet", "--force", "origin", "rebased:feat-x")
         rebased = self.git(self.work, "rev-parse", "HEAD")
         self.git(self.work, "switch", "--quiet", "feat-x")
-        self.assertIsNone(workspace.sync_rewritten(workspace.read_local(str(self.work)), "feat-x", rebased))
+        self.assertIsNone(workspace.sync_rewritten(workspace.read_local(str(self.work)), "feat-x", rebased, "main"))
         self.assertEqual(self.git(self.work, "log", "--format=%s", "-3"), "fix: b, not pushed yet\nfeat: a, rebased\nmain moved")
         self.assertNotEqual(self.git(self.work, "rev-parse", "HEAD"), mine)
 
@@ -2264,7 +2393,7 @@ class FakeGitHub:
     def open_under(self, root, head, branch):
         return None
 
-    def push(self, cwd, branch, head, default):
+    def push(self, cwd, branch, head, default, lease=None):
         self.calls.append(("push", branch, head))
         self.head, self.branch = head, branch
 
@@ -2310,7 +2439,8 @@ class StackGitHub:
 
     def open_under(self, root, head, branch):
         for number, pr in self.prs.items():
-            if pr["branch"] != branch and workspace.is_ancestor(root, pr["head"], head):
+            known = [c for c in (pr["head"], *pr["commits"]) if subprocess.run(["git", "-C", root, "cat-file", "-e", c], capture_output=True).returncode == 0]
+            if pr["branch"] != branch and any(workspace.is_ancestor(root, c, head) for c in known):
                 return model.PRRef(self.repo, number)
         return None
 
@@ -2321,7 +2451,8 @@ class StackGitHub:
     def open(self, branch, base, title, body):
         number = 12 + len(self.prs)
         self.calls.append(("open", number, branch, base))
-        self.prs[number] = {"branch": branch, "head": self.pushed[1], "base": base, "armed": False, "title": title, "body": body}
+        self.prs[number] = {"branch": branch, "head": self.pushed[1], "base": base, "armed": False, "title": title, "body": body,
+                            "commits": [self.pushed[1]]}
         return github.Opened(model.PRRef(self.repo, number), True)
 
     def arm(self, number, head, merge_if_clean):
@@ -2335,6 +2466,9 @@ class StackGitHub:
     def label(self, number, add=(), remove=()):
         self.calls.append(("label", number, add))
 
+    def failed_log(self, check, limit=4000):
+        return ""
+
     def edit(self, number, title=None, body=None):
         self.calls.append(("edit", number))
         self.prs[number].update({k: v for k, v in (("title", title), ("body", body)) if v is not None})
@@ -2345,7 +2479,7 @@ class StackGitHub:
                        for i, n in enumerate(sorted(self.stacked), 1))
         stack = model.Stack(7, [l.number for l in layers].index(number) + 1, "main", layers) if number in self.stacked else None
         return snap(ref=model.PRRef(self.repo, number), head=pr["head"], branch=pr["branch"], base=pr["base"], armed=pr["armed"],
-                    checks=checks(test="pending"), stack=stack, title=pr["title"], body=pr["body"])
+                    checks=checks(test=pr.get("test", "pending")), stack=stack, title=pr["title"], body=pr["body"])
 
 
 class Advance(GitRepos):
@@ -2380,8 +2514,24 @@ class Advance(GitRepos):
         self.assertEqual(fake.calls[3:7], [("push", "feat-y", head), ("open", 13, "feat-y", "feat-x"), ("link", 12, 13),
                                            ("label", 13, (model.LABEL_STACKED,))])
         self.assertNotIn(("edit", 12), fake.calls)
-        self.assertIn("feat-y builds on https://github.com/cychien/site/pull/12, this session's landing: it opens as the layer above", result.did)
+        self.assertIn("feat-y is new work beside https://github.com/cychien/site/pull/12, this session's landing: it opens as its own pull request", result.did)
         self.assertEqual(mode.load("claude", "s1").pr, model.PRRef(SITE, 13))
+
+    def test_new_work_opens_as_its_own_layer_even_after_github_moved_the_landings_head_and_a_red_layer_below_keeps_its_text(self):
+        self.git(self.work, "switch", "--quiet", "-c", "feat-x")
+        self.commit("src/app.py", "x\n", "feat(app): add x")
+        fake = StackGitHub(SITE)
+        steward.advance(str(self.work), steward.Request(title="feat(app): add x", body="## Scope\n\nx\n"), ("claude", "s1"), make_bot=lambda repo: fake)
+        x = self.git(self.work, "rev-parse", "feat-x")
+        fake.prs[12]["head"] = self.git(self.work, "commit-tree", self.git(self.work, "rev-parse", f"{x}^{{tree}}"), "-p", x, "-m", "Merge main into feat-x")
+        self.git(self.work, "switch", "--quiet", "-c", "feat-y")
+        self.commit("src/app.py", "y\n", "feat(app): add y")
+        steward.advance(str(self.work), steward.Request(title="feat(app): add y", body="## Scope\n\ny\n"), ("claude", "s1"), make_bot=lambda repo: fake)
+        self.assertIn(("open", 13, "feat-y", "feat-x"), fake.calls)
+        fake.prs[12]["test"] = "failed"
+        steward.advance(str(self.work), steward.Request(title="feat(app): add y", body="## Scope\n\ny\n"), ("claude", "s1"), make_bot=lambda repo: fake)
+        self.assertNotIn(("edit", 12), fake.calls)
+        self.assertEqual(fake.prs[12]["title"], "feat(app): add x")
 
     def test_U3_a_green_unarmed_pull_request_left_by_an_interrupted_next_is_merged_by_the_next_next(self):
         self.git(self.work, "switch", "--quiet", "-c", "feat-x")

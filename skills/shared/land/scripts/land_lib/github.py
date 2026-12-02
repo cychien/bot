@@ -357,7 +357,8 @@ def stack_of(pr: dict) -> Optional[model.Stack]:
         return None
     states = {"OPEN": model.PRState.OPEN, "MERGED": model.PRState.MERGED}
     layers = tuple(sorted((model.StackLayer(n["position"], n["pullRequest"]["number"], n["pullRequest"]["headRefName"],
-                                            n["pullRequest"]["headRefOid"], states.get(n["pullRequest"]["state"], model.PRState.CLOSED))
+                                            n["pullRequest"]["headRefOid"], states.get(n["pullRequest"]["state"], model.PRState.CLOSED),
+                                            identity(n["pullRequest"].get("author")))
                            for n in nodes(stack.get("entries")) if n.get("pullRequest")), key=lambda layer: layer.position))
     return model.Stack(stack["number"], entry["position"], stack["baseRefName"], layers)
 
@@ -387,7 +388,7 @@ query($owner: String!, $name: String!, $number: Int!) {
       reviews(last: 50) { nodes { id author { login __typename } state body submittedAt } }
       reviewRequests(first: 20) { nodes { requestedReviewer { ... on User { login } } } }
       comments(last: 100) { totalCount nodes { id author { login __typename } body createdAt } }
-      stack { number baseRefName entries(first: 50) { nodes { position pullRequest { number headRefName headRefOid state } } } }
+      stack { number baseRefName entries(first: 50) { nodes { position pullRequest { number headRefName headRefOid state author { login __typename } } } } }
       stackEntry { position }
     }
   }
@@ -606,15 +607,19 @@ class Bot:
         return Found(model.PRRef(self.repo, newest["number"]), state, newest["head"]["sha"], (newest.get("user") or {}).get("login") or "")
 
     def open_under(self, root: str, head: str, branch: Optional[str]) -> Optional[model.PRRef]:
-        """An open PR of the bot whose head commit `head` contains, other than one for `branch`: the earlier phase this
-        work was built on. One list call, then local ancestry checks."""
+        """An open PR of the bot that `head` builds on, other than one for `branch`: the earlier phase this work was built
+        on. Built on it means its head is in `head`'s history, or, once GitHub moved that head (a branch update), one of
+        its own commits is. One list call, then local ancestry checks, and one commits call per PR the first misses."""
         _, pulls = self.rest("read", "GET", "pulls?state=open&per_page=100")
-        for pr in pulls:
-            sha = pr["head"]["sha"]
-            if (pr.get("user") or {}).get("login") != self.login or pr["head"]["ref"] == branch:
-                continue
+        def contains(sha: str) -> bool:
             known = subprocess.run(["git", "-C", root, "cat-file", "-e", f"{sha}^{{commit}}"], capture_output=True).returncode == 0
-            if known and subprocess.run(["git", "-C", root, "merge-base", "--is-ancestor", sha, head], capture_output=True).returncode == 0:
+            return known and subprocess.run(["git", "-C", root, "merge-base", "--is-ancestor", sha, head], capture_output=True).returncode == 0
+        mine = [pr for pr in pulls if (pr.get("user") or {}).get("login") == self.login and pr["head"]["ref"] != branch]
+        for pr in mine:
+            if contains(pr["head"]["sha"]):
+                return model.PRRef(self.repo, pr["number"])
+        for pr in mine:
+            if any(contains(c["oid"]) for c in self.commits(pr["number"])):
                 return model.PRRef(self.repo, pr["number"])
         return None
 
@@ -640,7 +645,8 @@ class Bot:
         """`git push https://github.com/<repo>.git <head>:refs/heads/<branch>` as the bot. Never the default branch
         (refused here before git runs), no project hooks. Pushing a head the remote already has is a no-op. With `lease`,
         a stacked layer's rewritten history replaces the remote only while the remote still holds `lease`
-        (`--force-with-lease`), so a head someone else pushed meanwhile is never lost.
+        (`--force-with-lease`), so a head someone else pushed meanwhile is never lost. The refspec carries no `+`:
+        that is `--force` for the ref, which turns the lease check off.
 
         The token travels in the child's environment only, as an `http.extraheader` through `GIT_CONFIG_*`, with the
         user's credential helper switched off: not in argv (visible to `ps`), not in `.git/config`."""
@@ -649,7 +655,6 @@ class Bot:
         argv = ["git", "-C", cwd, "push", "--quiet", "--no-verify", f"https://github.com/{self.repo.slug}.git", f"{head}:refs/heads/{branch}"]
         if lease:
             argv[6:6] = [f"--force-with-lease=refs/heads/{branch}:{lease}"]
-            argv[-1] = f"+{head}:refs/heads/{branch}"
         try:
             done = self._run(argv, env=push_env(self._token("write")), capture_output=True, text=True, timeout=PUSH_TIMEOUT_S)
         except subprocess.TimeoutExpired:
@@ -683,15 +688,29 @@ class Bot:
         if stack:
             status, answer = self.rest("write", "POST", f"stacks/{stack['number']}/add", {"pull_requests": [above]}, ok=(404, 409, 422))
         else:
-            if isinstance(pr, dict) and pr.get("auto_merge"):
+            disarmed = isinstance(pr, dict) and bool(pr.get("auto_merge"))
+            if disarmed:
                 self.disarm(below)
             status, answer = self.rest("write", "POST", "stacks", {"pull_requests": [below, above]}, ok=(404, 409, 422))
+            if status not in (200, 201) and disarmed:
+                try:
+                    self.arm(below, pr["head"]["sha"], merge_if_clean=False)
+                except GitHubError:
+                    pass
         if status in (200, 201):
             return None
         message = answer.get("message", "") if isinstance(answer, dict) else str(answer)
         if "already part of a stack" in message.lower():
             return None
         return f"HTTP {status}: {message}"[:300]
+
+    def base_before(self, number: int) -> Optional[str]:
+        """The base branch's tip before its newest force push, from GitHub's own timeline of the PR: the commit a
+        stacked layer's own commits start after, once the layer below was rewritten. None when GitHub has none."""
+        query = ("query($owner: String!, $name: String!, $number: Int!) { repository(owner: $owner, name: $name) { pullRequest(number: $number) {"
+                 " timelineItems(last: 1, itemTypes: [BASE_REF_FORCE_PUSHED_EVENT]) { nodes { ... on BaseRefForcePushedEvent { beforeCommit { oid } } } } } } }")
+        found = nodes(self.graphql("read", query, self._vars(number))["repository"]["pullRequest"]["timelineItems"])
+        return ((found[-1].get("beforeCommit") or {}).get("oid")) if found else None
 
     def edit(self, number: int, title: Optional[str] = None, body: Optional[str] = None) -> None:
         fields = {key: value for key, value in (("title", title), ("body", body)) if value is not None}
