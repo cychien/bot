@@ -76,12 +76,15 @@ class Rules:
 @dataclasses.dataclass(frozen=True)
 class Approval:
     """A reviewer's latest review, when it is APPROVED, given on `commit`. `change_ids` are the diffs it covers: the
-    commit against the current base, and against the base GitHub showed the reviewer when that was recorded. Empty when
-    GitHub would give neither, so the approval counts for its exact commit only."""
+    commit against the base GitHub showed the reviewer when its review run recorded that base, else, for a PR on the
+    default branch only, the commit against that branch now. `exact` says the approval also counts for `commit` itself
+    with no diff to compare: true only on the default branch, which no one rewrites, so the same commit there is the
+    same change. A stacked layer's base is a branch that can be rewritten under an unchanged head."""
 
     login: str
     commit: str
     change_ids: frozenset[str]
+    exact: bool = True
 
 
 @dataclasses.dataclass(frozen=True)
@@ -102,6 +105,7 @@ class Facts:
     head_config_readable: bool            # True when the PR does not touch `.github/land.json`
     owner: str
     base_problem: Optional[str] = None    # why the PR's base cannot be judged: not the default branch, and no stack on it
+    preview_failed: bool = False          # the `## Preview` mark names the head and says its deploy failed
 
 
 @dataclasses.dataclass(frozen=True)
@@ -271,8 +275,9 @@ def preview_head(body: str) -> Optional[str]:
 
 
 def counts(approval: Approval, facts: Facts) -> bool:
-    """The approval covers the head: given on it, or on a commit whose covered diff is the head's diff exactly."""
-    return approval.commit == facts.head or (facts.change_id is not None and facts.change_id in approval.change_ids)
+    """The approval covers the head: the diff it covers is the head's diff exactly, or it was given on the head itself
+    where that alone means the same change (`exact`)."""
+    return (approval.exact and approval.commit == facts.head) or (facts.change_id is not None and facts.change_id in approval.change_ids)
 
 
 def counting(facts: Facts, r: Rules) -> tuple[Approval, ...]:
@@ -348,6 +353,8 @@ def verdict(facts: Facts, r: Rules) -> Verdict:
     if by == facts.author:
         return Verdict(True, (f"passes: {by} opened this PR and pushed its head",))
     if r.preview and any(not reason.startswith("gate:") for reason in reasons) and not preview_current(facts, r):
+        if facts.preview_failed:
+            return Verdict(False, (f"approved by {by}, but the preview of {facts.head[:12]} failed to deploy; a new head deploys it again",))
         built = facts.preview_head[:12] if facts.preview_head else "no commit"
         return Verdict(False, (f"approved by {by}, but the preview is for {built}, not {facts.head[:12]}",))
     return Verdict(True, (f"passes: approved by {by}",))
@@ -445,9 +452,38 @@ class Api:
                 return parts[6]
         return None
 
+    def base_moves(self, repo: str, number: int) -> Optional[tuple[str, ...]]:
+        """When the PR's base was force-pushed or changed, from its timeline, as GitHub's timestamps; None when GitHub
+        would not give the timeline, which counts as a move."""
+        try:
+            events = self.pages(f"repos/{repo}/issues/{number}/timeline")
+        except (RuntimeError, ValueError):
+            return None
+        return tuple(str(e["created_at"]) for e in events if e.get("event") in ("base_ref_force_pushed", "base_ref_changed") and e.get("created_at"))
+
+    def became_head(self, repo: str, branch: str, commit: str) -> Optional[str]:
+        """When `commit` last became the tip of `branch`, from the repository's activity log; None when the log does not
+        say (it holds the newest 100 entries of the branch)."""
+        ref = urllib.parse.quote(f"refs/heads/{branch}", safe="")
+        status, text = self.call("GET", f"repos/{repo}/activity?ref={ref}&per_page=100")
+        if status != 200:
+            return None
+        found = [e for e in json.loads(text) if e.get("after") == commit and e.get("activity_type") in PUSHES]
+        return str(found[0]["timestamp"]) if found and found[0].get("timestamp") else None
+
     def change_id(self, repo: str, base: str, commit: str) -> Optional[str]:
         status, text = self.call("GET", f"repos/{repo}/compare/{urllib.parse.quote(base, safe='')}...{commit}", "application/vnd.github.diff")
         return change_id(text) if status == 200 else None
+
+
+def seen_unmoved(moves: tuple[str, ...], became_head: Optional[str], submitted_at: Optional[str]) -> bool:
+    """Whether a review's recorded base is the base the reviewer saw. Pure. The record is `base.sha` when the review was
+    submitted; GitHub moves `base.sha` when the base is force-pushed or changed, so a move between the moment the
+    reviewed commit became the head (`became_head`) and the submission means the reviewer may have read the diff
+    against the base before it. Unknown times are a move. Times are GitHub's ISO 8601 UTC strings, compared as text."""
+    if not became_head or not submitted_at:
+        return False
+    return not any(became_head <= at <= submitted_at for at in moves)
 
 
 def rules_base(pr: dict, default: Optional[str]) -> tuple[str, Optional[str]]:
@@ -494,12 +530,22 @@ def read_facts(api: Api, repo: str, number: int, payload: dict) -> tuple[Facts, 
     for review in api.pages(f"repos/{repo}/pulls/{number}/reviews"):
         if review.get("user") and review["state"] in ("APPROVED", "CHANGES_REQUESTED", "DISMISSED"):
             latest[review["user"]["login"]] = review
-    approved = sorted((login, review["commit_id"], review.get("id")) for login, review in latest.items() if review["state"] == "APPROVED")
-    ids = {commit: api.change_id(repo, base, commit) for commit in {head, *(commit for _, commit, _ in approved)}}
-    covered: dict[tuple[str, str], frozenset[str]] = {}
-    for login, commit, review_id in approved:
-        seen = api.review_base(repo, number, review_id, commit) if commit != head and review_id is not None else None
-        covered[(login, commit)] = frozenset(filter(None, (ids[commit], seen and api.change_id(repo, seen, commit))))
+    approved = sorted((login, review["commit_id"], review.get("id"), review.get("submitted_at")) for login, review in latest.items()
+                      if review["state"] == "APPROVED")
+    trusted_base = not pr.get("stack") and problem is None
+    ids = {commit: api.change_id(repo, base, commit) for commit in {head, *((commit for _, commit, _, _ in approved) if trusted_base else ())}}
+    moves: Optional[tuple[str, ...]] = None
+    covered: dict[tuple[str, str], Approval] = {}
+    for login, commit, review_id, submitted_at in approved:
+        seen = api.review_base(repo, number, review_id, commit) if review_id is not None else None
+        if seen:
+            moves = api.base_moves(repo, number) if moves is None else moves
+            if moves is None or not seen_unmoved(moves, api.became_head(repo, pr["head"]["ref"], commit), submitted_at):
+                seen = None
+        if seen:
+            covered[(login, commit)] = Approval(login, commit, frozenset(filter(None, (api.change_id(repo, seen, commit),))), exact=False)
+        else:
+            covered[(login, commit)] = Approval(login, commit, frozenset(filter(None, (ids.get(commit) if trusted_base else None,))), exact=trusted_base)
     head_config_readable = CONFIG_PATH not in files or not rules(api.text_at(repo, CONFIG_PATH, head)).unreadable
     same_repo = (pr["head"].get("repo") or {}).get("full_name") == repo
     try:
@@ -510,10 +556,11 @@ def read_facts(api: Api, repo: str, number: int, payload: dict) -> tuple[Facts, 
     facts = Facts(
         head=head, author=pr["user"]["login"], head_pushed_by=pusher, files=tuple(files),
         labels=frozenset(label["name"] for label in pr.get("labels", [])), body=body, change_id=ids[head],
-        approvals=tuple(Approval(login, commit, covered[(login, commit)]) for login, commit, _ in approved),
+        approvals=tuple(covered[(login, commit)] for login, commit, _, _ in approved),
         changes_requested_by=frozenset(login for login, review in latest.items() if review["state"] == "CHANGES_REQUESTED"),
         preview_head=preview_head(body), head_config_readable=head_config_readable,
-        owner=payload["repository"]["owner"]["login"], base_problem=problem)
+        owner=payload["repository"]["owner"]["login"], base_problem=problem,
+        preview_failed=bool((mark := preview_mark(body)) and mark["head"] == head and not mark.get("url")))
     return facts, rules(None if problem else api.text_at(repo, CONFIG_PATH, rules_ref))
 
 

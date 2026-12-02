@@ -240,6 +240,8 @@ def plan(local: workspace.Local, snap: Optional[model.Snapshot], seen: Optional[
       UNARMED                                     -> + Arm (and DeployPreview when the preview is stale too)
       STALE_PREVIEW                               -> + DeployPreview(head, request.preview_paths or the old link's)
       BEHIND                                      -> + UpdateBranch(expected_head=head)
+      HELD, the preview of this head failed       -> Commit: a fixed deploy needs a new head, since a failed one
+                                                     is not retried
       HELD, a reviewer neither requested nor approving this head
                                                   -> + RequestReview
       PENDING / HELD / READY, nothing left to do  -> Wait(sentinel_line, turn_may_end = HELD)
@@ -329,6 +331,11 @@ def plan(local: workspace.Local, snap: Optional[model.Snapshot], seen: Optional[
     elif cls is model.PRClass.BEHIND:
         actions.append(model.UpdateBranch(snap.head))
     elif cls is model.PRClass.HELD:
+        if snap.preview and snap.preview.head == snap.head and snap.preview.url is None and seen.review_reasons and config.preview:
+            return model.Plan(tuple(actions), model.Commit(snap.branch, f"the preview of {snap.head[:12]} failed to deploy, and land/policy "
+                                                                        "holds a reviewed page without one: fix what broke the deploy "
+                                                                        "(its output was printed when it ran), commit, and run next, "
+                                                                        "which deploys the new head"))
         approving = {r.author for r in snap.reviews if r.state == "APPROVED" and r.commit == snap.head}
         wanted = tuple(r for r in reviewers if github.plain(r) not in snap.review_requested and github.plain(r) not in approving)
         if wanted and request.request_reviews:

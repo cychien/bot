@@ -115,6 +115,11 @@ class Policy(unittest.TestCase):
                          f"approved by cychien, but the preview is for no commit, not {HEAD[:12]}")
         self.assertTrue(policy.verdict(dataclasses.replace(f, preview_head=HEAD), r).ok)
 
+    def test_a_failed_preview_holds_an_approved_page_and_says_why(self):
+        r = dataclasses.replace(RULES, preview=True)
+        f = facts(files=("app/a.css",), approvals=approved(), preview_head=None, preview_failed=True)
+        self.assertEqual(policy.verdict(f, r), policy.Verdict(False, (f"approved by cychien, but the preview of {HEAD[:12]} failed to deploy; a new head deploys it again",)))
+
     def test_a_preview_carries_only_through_an_approval_that_counts_for_the_head(self):
         r = dataclasses.replace(RULES, preview=True)
         carried = facts(files=("app/a.css",), approvals=approved(commit=OLD), preview_head=OLD)
@@ -341,9 +346,11 @@ class ReviewBase(unittest.TestCase):
         self.addCleanup(self.tmp.cleanup)
         self.h = GitHistory(pathlib.Path(self.tmp.name))
 
-    def judge(self, base_ref: str, refs: dict, head: str, approved_at: str, review_base) -> policy.Verdict:
+    def judge(self, base_ref: str, refs: dict, head: str, approved_at: str, review_base, stacked=None, moves=()) -> policy.Verdict:
         """The verdict `read_facts` reaches on a design PR at `head` whose base ref `base_ref` points at refs[base_ref],
-        approved on `approved_at`, with the review run recording `review_base` (None: no record)."""
+        approved on `approved_at` (which became the head at 10:00, the review submitted at 10:30), with the review run
+        recording `review_base` (None: no record) and the base moved at the times in `moves`. A base other than main is
+        a stack layer unless `stacked` says otherwise."""
         h = self.h
 
         def resolve(name: str) -> str:
@@ -356,14 +363,17 @@ class ReviewBase(unittest.TestCase):
         files = [{"filename": n} for n in h.git("diff", "--name-only", f"{refs[base_ref]}...{head}").splitlines()]
         pr = {"head": {"sha": head, "ref": "f", "repo": {"full_name": "o/r"}}, "base": {"ref": base_ref},
               "user": {"login": "cychien-land[bot]"}, "labels": [], "body": "## Scope\n\nx", "changed_files": len(files)}
-        if base_ref != "main":
+        if base_ref != "main" if stacked is None else stacked:
             pr["stack"] = {"base": {"ref": "main", "sha": refs["main"]}, "number": 9, "position": 2, "size": 2}
         runs = [] if review_base is None else [{"display_title": policy.refresh_run_name("pull_request_review", "submitted", 5, 77, approved_at, review_base, "11")}]
         config = json.dumps({"version": 1, "mode": "gated", "design": ["*.txt"], "content": [], "checks": [], "reviewers": ["cychien"], "preview": None})
         api = FakeApi([
             (r"GET repos/o/r/pulls/5", (200, pr)),
             (r"GET repos/o/r/pulls/5/files\?per_page=100&page=1", (200, files)),
-            (r"GET repos/o/r/pulls/5/reviews\?per_page=100&page=1", (200, [{"id": 11, "user": {"login": "cychien"}, "state": "APPROVED", "commit_id": approved_at}])),
+            (r"GET repos/o/r/pulls/5/reviews\?per_page=100&page=1", (200, [{"id": 11, "user": {"login": "cychien"}, "state": "APPROVED", "commit_id": approved_at,
+                                                                           "submitted_at": "2026-12-02T10:30:00Z"}])),
+            (r"GET repos/o/r/issues/5/timeline\?per_page=100&page=1", (200, [{"event": "base_ref_force_pushed", "created_at": t} for t in moves])),
+            (r"GET repos/o/r/activity\?ref=refs%2Fheads%2Ff&per_page=100", (200, [{"after": approved_at, "activity_type": "push", "timestamp": "2026-12-02T10:00:00Z"}])),
             (r"GET repos/o/r/compare/.*", compare),
             (rf"GET repos/o/r/actions/workflows/land-refresh\.yml/runs\?event=pull_request_review&head_sha={approved_at}&per_page=100", (200, {"workflow_runs": runs})),
             (r"GET repos/o/r/activity\?.*", (200, [])),
@@ -420,6 +430,38 @@ class ReviewBase(unittest.TestCase):
         self.assertTrue(self.judge("main", {"main": root}, head, head, None).ok)
         edited = h.commit(head, {"t.txt": "z\n"}, "an edit after the approval")
         self.assertFalse(self.judge("main", {"main": root}, edited, head, root).ok)
+
+    def test_a_rewritten_lower_branch_cannot_carry_a_title_approval_to_the_fee_it_dropped(self):
+        h = self.h
+        anchor = h.commit(None, {"fee.txt": "fee=0\n", "title.txt": "old\n", "other.txt": "o\n"}, "initial")
+        lower = h.commit(anchor, {"fee.txt": "fee=10\n"}, "lower raises the fee")
+        approved_at = h.commit(lower, {"title.txt": "new\n"}, "upper changes the title")
+        rewritten = h.commit(anchor, {"other.txt": "o2\n"}, "lower rewritten, the fee gone")
+        head = h.commit(rewritten, {"fee.txt": "fee=10\n", "title.txt": "new\n"}, "upper carries the fee itself")
+        refs = {"main": anchor, "land/one": rewritten}
+        for recorded in (lower, None):
+            self.assertFalse(self.judge("land/one", refs, head, approved_at, recorded).ok, recorded)
+        self.assertFalse(self.judge("land/one", refs, approved_at, approved_at, lower).ok)
+        self.assertFalse(self.judge("main", {"main": anchor}, approved_at, approved_at, lower, stacked=True).ok)
+
+    def test_a_base_moved_while_the_reviewer_read_voids_the_record(self):
+        h = self.h
+        anchor = h.commit(None, {"a.txt": "a\n", "b.txt": "b\n"}, "initial")
+        lower = h.commit(anchor, {"a.txt": "a2\n"}, "lower layer")
+        approved_at = h.commit(lower, {"b.txt": "b2\n"}, "upper layer")
+        refs = {"main": anchor, "land/one": lower}
+        self.assertTrue(self.judge("land/one", refs, approved_at, approved_at, lower).ok)
+        self.assertTrue(self.judge("land/one", refs, approved_at, approved_at, lower, moves=("2026-12-02T09:00:00Z", "2026-12-02T11:00:00Z")).ok)
+        self.assertFalse(self.judge("land/one", refs, approved_at, approved_at, lower, moves=("2026-12-02T10:15:00Z",)).ok)
+
+    def test_on_the_default_branch_an_approval_without_a_record_counts_as_before(self):
+        h = self.h
+        root = h.commit(None, {"t.txt": "x\n", "u.txt": "u\n"}, "first commit")
+        approved_at = h.commit(root, {"t.txt": "y\n"}, "the change")
+        later = h.commit(root, {"u.txt": "u2\n"}, "main moves on")
+        merged = h.commit(later, {"t.txt": "y\n"}, "the change on the new main")
+        self.assertTrue(self.judge("main", {"main": later}, merged, approved_at, None).ok)
+        self.assertTrue(self.judge("main", {"main": root}, approved_at, approved_at, None).ok)
 
     def test_the_record_is_read_only_from_this_prs_run_for_this_review_and_commit(self):
         base = "d" * 40
@@ -1216,6 +1258,13 @@ class Plan(unittest.TestCase):
         self.assertEqual(planned(snap(files=("content/post.md",)), l=local(head=P), t=workspace.Track(True, True, False, ())).instruction,
                          model.Commit("feat-x", "the preview must be built from a clean checkout of 111111111111 on feat-x"))
         self.assertIsInstance(planned(snap()).instruction, model.Wait)
+
+    def test_a_held_page_whose_preview_failed_asks_for_a_fixed_deploy_instead_of_waiting_in_silence(self):
+        failed = snap(files=("design/a.css",), checks=checks(verdict="failed"), preview=model.PreviewLink(H, None))
+        self.assertEqual(planned(failed).instruction, model.Commit("feat-x", "the preview of 111111111111 failed to deploy, and land/policy holds a "
+                                                                          "reviewed page without one: fix what broke the deploy (its output was "
+                                                                          "printed when it ran), commit, and run next, which deploys the new head"))
+        self.assertEqual(planned(dataclasses.replace(failed, preview=model.PreviewLink(H, "https://p/x"))), model.Plan((model.RequestReview(("cychien",)),)))
 
     def test_an_unarmed_pull_request_is_armed_for_its_head_with_a_stale_preview_in_the_same_pass(self):
         self.assertEqual(planned(snap(armed=False, files=("design/a.css",))), model.Plan((model.Arm(H, merge_if_clean=True), model.DeployPreview(H, ()))))
