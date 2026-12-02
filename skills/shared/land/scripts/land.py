@@ -18,6 +18,10 @@
       Per repository, by the user, with their own `gh` login: print what the merge gate needs, and with --apply make
       it so. Flags replace those fields of the repository's .github/land.json; with no config yet and no flags, it
       prints a proposal as the exact command that applies it.
+  land.py runner install --relay URL --repo OWNER/NAME=PATH ... [--apply] | run | status | stop <pr> | uninstall
+      The local runner, the owner's to install: it long-polls the land relay's inbox and runs `next` for each pull
+      request that needs an agent, starting a headless agent when `next` asks for a fix. `install` prints the plan, and
+      with --apply writes ~/.agents/land/runner.json and a LaunchAgent. `stop <pr>` ends the agent working on it.
 
 Exit codes: 0 done, waiting, or nothing to do; 1 the instruction printed needs you (setup: the user must act); 2 usage,
 environment, or a refused --apply; 8 `watch` only, keep waiting.
@@ -28,6 +32,7 @@ import argparse
 import dataclasses
 import json
 import os
+import pathlib
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -224,7 +229,54 @@ def parser() -> argparse.ArgumentParser:
     s.add_argument("--reviewer", action="append", metavar="LOGIN", help="a login whose approval releases a held pull request")
     s.add_argument("--preview", metavar="CMD", help="the command that deploys a preview and prints its URL last; '' for none")
     s.set_defaults(func=cmd_setup)
+
+    s = sub.add_parser("runner", allow_abbrev=False, help="the local runner that takes the land relay's inbox (the owner's to install)")
+    s.add_argument("verb", choices=("install", "run", "status", "stop", "uninstall"))
+    s.add_argument("pr", nargs="?", help="stop: the pull request whose agent to stop")
+    s.add_argument("--relay", metavar="URL", help="install: the land relay's URL")
+    s.add_argument("--repo", action="append", metavar="OWNER/NAME=PATH", help="install: a repository and the checkout the runner clones from")
+    s.add_argument("--apply", action="store_true", help="install: write runner.json and the LaunchAgent, and start it")
+    s.set_defaults(func=cmd_runner)
     return p
+
+
+def cmd_runner(args: argparse.Namespace) -> int:
+    from land_lib import runner, service
+    if args.verb == "install":
+        repos = dict(pair.split("=", 1) for pair in args.repo or () if "=" in pair)
+        config = runner.decode({"relay": args.relay, "repos": {k: str(pathlib.Path(v).expanduser().resolve()) for k, v in repos.items()},
+                                "agent": list(runner.AGENT), "slots": runner.SLOTS})
+        path_env = service.login_path()
+        print(f"runner.json ({runner.config_path()}):\n{json.dumps(config.to_json(), indent=2)}")
+        print(f"LaunchAgent {service.plist_path()}: runs `{sys.executable} {runner.LAND_SCRIPT} runner run` at login, PATH from your login shell")
+        if not args.apply:
+            print("Run again with --apply to write both and start it.")
+            return 0
+        runner.save(config)
+        print(service.install(service.plist(path_env)))
+        return 0
+    if args.verb == "uninstall":
+        print(service.uninstall())
+        return 0
+    if args.verb == "status":
+        try:
+            config = runner.load()
+        except (OSError, ValueError) as e:
+            print(f"no runner configured ({e})")
+            return 1
+        print(f"relay {config.relay}; repos {', '.join(sorted(config.repos))}; {config.slots} slots; "
+              f"launchd job {'running' if service.running() else 'not running'}")
+        return 0
+    if args.verb == "stop":
+        pr = _pr(args.pr)
+        target = runner.stop_path(pr)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.touch()
+        print(f"asked the runner to stop the agent on {pr.text}")
+        return 0
+    config = runner.load()
+    runner.Runner(config, runner.Inbox(config.relay)).serve()
+    return 0
 
 
 def main(argv: list[str] | None = None) -> int:

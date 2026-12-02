@@ -1,0 +1,242 @@
+"""The local runner: its config, slots, LaunchAgent, the inbox client, and one item's work from lease to ack."""
+import io
+import json
+import os
+import pathlib
+import plistlib
+import subprocess
+import sys
+import tempfile
+import unittest
+import unittest.mock
+
+ROOT = pathlib.Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / "skills" / "shared" / "land" / "scripts"))
+
+from land_lib import commands, hooks, mode, model, runner, service, steward  # noqa: E402
+
+SITE = model.Repo("cychien", "site")
+PR = model.PRRef(SITE, 12)
+RELAY = "https://land-relay.example.workers.dev"
+
+
+class Home(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        patch = unittest.mock.patch.dict(os.environ, {"LAND_HOME": f"{self.tmp.name}/land", "LAND_RUNNER_HOME": f"{self.tmp.name}/runner"})
+        patch.start()
+        self.addCleanup(patch.stop)
+
+
+class Config(Home):
+    def test_runner_json_is_checked_in_one_place_and_round_trips(self):
+        good = runner.decode({"relay": RELAY + "/", "repos": {"cychien/site": "/w/site"}})
+        self.assertEqual(good, runner.Config(RELAY, {"cychien/site": "/w/site"}))
+        runner.save(good)
+        self.assertEqual(runner.load(), good)
+        for bad, why in (({"relay": "ftp://x", "repos": {"a/b": "/w"}}, "relay must be"),
+                         ({"relay": RELAY, "repos": {}}, "repos must map"),
+                         ({"relay": RELAY, "repos": {"a/b": "/w"}, "agent": ["claude", "-p"]}, "agent must be"),
+                         ({"relay": RELAY, "repos": {"a/b": "/w"}, "slots": 0}, "slots must be"),
+                         ([], "not a JSON object")):
+            with self.assertRaisesRegex(ValueError, why):
+                runner.decode(bad)
+
+
+class SlotsAndService(unittest.TestCase):
+    def test_slots_hold_one_item_per_stack_and_no_more_than_their_size(self):
+        slots = runner.Slots(2)
+        self.assertEqual((slots.take("a/stack/9"), slots.take("a/stack/9"), slots.take("a#5"), slots.take("b#1")), (0, None, 1, None))
+        slots.give_back("a/stack/9")
+        self.assertEqual((slots.free(), slots.take("b#1")), (1, 0))
+
+    def test_the_launch_agent_runs_land_with_the_installing_python_and_the_login_shells_path(self):
+        content = plistlib.loads(service.plist("/opt/homebrew/bin:/usr/bin", python="/usr/local/bin/python3"))
+        self.assertEqual(content["ProgramArguments"], ["/usr/local/bin/python3", str(runner.LAND_SCRIPT), "runner", "run"])
+        self.assertEqual((content["Label"], content["RunAtLoad"], content["KeepAlive"], content["EnvironmentVariables"]["PATH"]),
+                         (service.LABEL, True, True, "/opt/homebrew/bin:/usr/bin"))
+        if sys.platform == "darwin":
+            with tempfile.NamedTemporaryFile(suffix=".plist") as f:
+                f.write(service.plist("/usr/bin"))
+                f.flush()
+                self.assertEqual(subprocess.run(["plutil", "-lint", f.name], capture_output=True).returncode, 0)
+
+    def test_the_login_path_comes_from_the_users_shell(self):
+        seen = []
+
+        def run(argv, **kwargs):
+            seen.append(argv)
+            return subprocess.CompletedProcess(argv, 0, "/opt/homebrew/bin:/usr/bin", "")
+
+        with unittest.mock.patch.dict(os.environ, {"SHELL": "/bin/zsh"}):
+            self.assertEqual(service.login_path(run), "/opt/homebrew/bin:/usr/bin")
+        self.assertEqual(seen, [["/bin/zsh", "-lc", 'printf %s "$PATH"']])
+
+
+class FakeInbox:
+    def __init__(self, items=()):
+        self.items, self.done = list(items), []
+
+    def take(self, wait_s, limit):
+        if not self.items:
+            raise ConnectionError("asleep")
+        batch, self.items = self.items[:limit], self.items[limit:]
+        return batch
+
+    def ack(self, item):
+        self.done.append(("ack", item.pr.number))
+        return True
+
+    def release(self, item, not_before):
+        self.done.append(("release", item.pr.number, not_before))
+        return True
+
+    def renew(self, item):
+        return True
+
+
+class Process:
+    def __init__(self, output):
+        self.stdout, self.returncode = io.StringIO(output), 0
+
+    def poll(self):
+        return 0
+
+    def terminate(self):
+        pass
+
+
+def plan(instruction):
+    return steward.Result(model.Plan((), instruction), [])
+
+
+WAIT = model.Wait("sentinel", "fp", "required checks are still running", False)
+FIX = model.Fix(1, "ci", ("test",), "Failing on 1111: test")
+
+
+class Work(Home):
+    def runner(self, plans, output="done", inbox=None):
+        calls = []
+
+        def advance(cwd, request, caller, say=None):
+            calls.append((request.pr, request.restack, caller))
+            return plans.pop(0)
+
+        spawned = []
+        r = runner.Runner(runner.Config(RELAY, {"cychien/site": "/w"}), inbox or FakeInbox(), log=lambda line: None, advance=advance,
+                          spawn=lambda argv, **kw: spawned.append((argv, kw["cwd"])) or Process(output), clock=lambda: 1000.0,
+                          sleep=lambda s: None, stack_of=lambda pr: ("cychien/site/stack/9", (11, 12)))
+        return r, calls, spawned
+
+    def item(self, reasons=("ci",)):
+        return runner.Item("cychien%2Fsite%2312@" + "a" * 32, PR, reasons)
+
+    def test_an_item_next_settles_alone_is_acked_with_no_agent(self):
+        r, calls, spawned = self.runner([plan(WAIT)])
+        with unittest.mock.patch.object(runner, "clone", return_value="/clones/site-0"):
+            r.work(self.item(("restack",)))
+        self.assertEqual((r.inbox.done, spawned, calls), ([("ack", 12)], [], [(PR, True, None)]))
+
+    def test_a_fix_starts_one_agent_under_a_runner_marker_and_the_item_is_acked_once_next_asks_nothing(self):
+        r, calls, spawned = self.runner([plan(FIX), plan(WAIT)])
+        with unittest.mock.patch.object(runner, "clone", return_value="/clones/site-0"):
+            r.work(self.item())
+        argv, cwd = spawned[0]
+        session = argv[3]
+        self.assertEqual((argv[:3], cwd), (["claude", "-p", "--session-id"], "/clones/site-0"))
+        self.assertIn(f"python3 {runner.LAND_SCRIPT} next cychien/site#12 --session claude:{session}", argv[4])
+        self.assertTrue(argv[4].startswith("/auto Land https://github.com/cychien/site/pull/12."))
+        marker = mode.load("claude", session)
+        self.assertEqual((marker.origin, marker.scope, marker.pr, marker.bypass), (mode.RUNNER, (11, 12), PR, None))
+        self.assertEqual(calls[1], (PR, False, ("claude", session)))
+        self.assertEqual(r.inbox.done, [("ack", 12)])
+
+    def test_still_asked_after_the_agent_or_a_usage_limit_hands_the_item_back_for_later(self):
+        r, _, _ = self.runner([plan(FIX), plan(FIX)])
+        with unittest.mock.patch.object(runner, "clone", return_value="/clones/site-0"):
+            r.work(self.item())
+        self.assertEqual(r.inbox.done, [("release", 12, 1000.0 + runner.BUSY_S)])
+        r, _, _ = self.runner([plan(FIX)], output="You've hit your usage limit.")
+        with unittest.mock.patch.object(runner, "clone", return_value="/clones/site-0"):
+            r.work(self.item())
+        self.assertEqual(r.inbox.done, [("release", 12, 1000.0 + runner.LIMITED_S)])
+
+    def test_a_stack_already_worked_hands_the_item_back_and_a_failure_never_acks(self):
+        r, _, _ = self.runner([])
+        r.slots.take("cychien/site/stack/9")
+        r.work(self.item())
+        self.assertEqual(r.inbox.done, [("release", 12, 1000.0 + runner.BUSY_S)])
+        r, _, _ = self.runner([])
+        with unittest.mock.patch.object(runner, "clone", side_effect=steward.StewardError("runner.json maps no checkout for cychien/site")):
+            r.work(self.item())
+        self.assertEqual(r.inbox.done, [("release", 12, 1000.0 + runner.BUSY_S)])
+
+    def test_the_owner_stopping_the_agent_ends_it_and_closes_the_item(self):
+        r, _, _ = self.runner([plan(FIX)])
+
+        class Running(Process):
+            def poll(self):
+                return None
+
+        def spawn(argv, **kw):
+            runner.stop_path(PR).parent.mkdir(parents=True, exist_ok=True)
+            runner.stop_path(PR).touch()
+            return Running("")
+
+        r.spawn = spawn
+        runner.stop_path(PR).parent.mkdir(parents=True, exist_ok=True)
+        runner.stop_path(PR).write_text("a stale stop from before this agent")
+        with unittest.mock.patch.object(runner, "clone", return_value="/clones/site-0"):
+            r.work(self.item())
+        self.assertEqual(r.inbox.done, [("ack", 12)])
+
+    def test_a_dead_connection_is_polled_again_with_backoff_up_to_thirty_seconds(self):
+        naps = []
+        r, _, _ = self.runner([])
+        r.sleep = naps.append
+        r.serve(rounds=7)
+        self.assertEqual(naps, [1.0, 2.0, 4.0, 8.0, 16.0, 30.0, 30.0])
+
+
+class InboxClient(unittest.TestCase):
+    def test_the_inbox_is_read_and_answered_under_the_machine_token(self):
+        sent = []
+
+        def send(method, url, body, timeout):
+            sent.append((method, url, json.loads(body) if body else None, timeout))
+            if method == "GET":
+                return 200, json.dumps({"items": [{"id": "x@" + "b" * 32, "repo": "cychien/site", "number": 12, "reasons": ["ci"]}]})
+            return 204, ""
+
+        box = runner.Inbox(RELAY, token="sg_machine", send=send)
+        [item] = box.take(50, 2)
+        self.assertEqual(item, runner.Item("x@" + "b" * 32, PR, ("ci",)))
+        self.assertTrue(box.ack(item) and box.release(item, 1234.0) and box.renew(item))
+        self.assertEqual(sent[0], ("GET", f"{RELAY}/v1/inbox?wait=50&limit=2", None, 65))
+        self.assertEqual([s[1].rsplit("/", 1)[1] for s in sent[1:]], ["ack", "release", "renew"])
+        self.assertEqual(sent[2][2], {"not_before": 1234.0})
+
+
+class Hooks(Home):
+    def test_a_runner_sessions_prompt_never_records_a_waiver_and_its_next_stays_in_its_stack(self):
+        mode.start_runner("claude", "r1", PR, (11,))
+        event = type("Event", (), {"prompt": "這次不用給我 review, ship it", "agent": "claude", "session": "r1", "cwd": "/w",
+                                   "can_inject": True, "agent_id": None, "kind": "prompt"})()
+        with unittest.mock.patch.object(hooks, "is_delegate", return_value=False):
+            self.assertEqual(hooks.on_prompt(event), hooks.PASS)
+        self.assertIsNone(mode.load("claude", "r1").bypass)
+        with self.assertRaisesRegex(steward.StewardError, "not its to land"):
+            steward.advance("/nowhere", steward.Request(pr=model.PRRef(SITE, 30)), ("claude", "r1"))
+
+    def test_installing_running_or_stopping_the_runner_is_the_users_act_in_an_autonomous_run(self):
+        for verb in ("install", "run", "stop", "uninstall"):
+            [write] = commands.writes(f"python3 /x/land.py runner {verb}", "/w")
+            self.assertEqual(write.kind, commands.WriteKind.LAND_RUNNER)
+            self.assertEqual(hooks.deny_reason(write, False, None, True, False), hooks.RUNNER_IS_THE_USERS)
+            self.assertIsNone(hooks.deny_reason(write, False, None, False, False))
+        self.assertEqual(commands.writes("python3 /x/land.py runner status", "/w"), [])
+
+
+if __name__ == "__main__":
+    unittest.main()

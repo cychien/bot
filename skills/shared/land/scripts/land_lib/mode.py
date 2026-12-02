@@ -29,6 +29,8 @@ home = paths.home
 path = paths.marker
 
 
+RUNNER = "runner"  # Entry.by and Mode.origin of a session the local runner started
+
 def _ref(text: Optional[str]) -> Optional[model.PRRef]:
     try:
         return model.PRRef.parse(text) if text else None
@@ -46,7 +48,9 @@ def decode(data: dict) -> model.Mode:
             bypass=model.Bypass(bypass["phrase"], bypass["at"], _ref(bypass.get("pr"))) if isinstance(bypass, dict) else None,
             pr=_ref(data.get("pr")),
             cls=model.PRClass(data["cls"]) if data.get("cls") in {c.value for c in model.PRClass} else None,
-            outcome=model.Outcome(data["outcome"]) if data.get("outcome") in {o.value for o in model.Outcome} else None)
+            outcome=model.Outcome(data["outcome"]) if data.get("outcome") in {o.value for o in model.Outcome} else None,
+            origin=data["origin"] if data.get("origin") == RUNNER else None,
+            scope=tuple(n for n in data.get("scope") or () if isinstance(n, int) and not isinstance(n, bool)))
     except (KeyError, TypeError):
         return model.Mode()
 
@@ -187,6 +191,18 @@ def session_of_caller(given: Optional[str] = None) -> Optional[tuple[str, str]]:
             raise ValueError(f"--session wants <agent>:<id>, got {given!r}")
         return agent, session
     return next(((agent, os.environ[var]) for agent, var in SESSION_ENV.items() if os.environ.get(var)), None)
+
+
+def start_runner(agent: str, session: str, pr: model.PRRef, scope: tuple[int, ...]) -> model.Mode:
+    """The marker of a session the local runner starts for `pr`, written before the agent runs: land mode by the
+    runner's act (the user's, when they installed it), bound to `pr`, limited to `scope`, never with a waiver. A marker
+    already there is replaced whole, because the session id is the runner's own and new."""
+    with change(agent, session) as data:
+        data.clear()
+        data.update({"entry": {"by": RUNNER, "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "pr_hint": pr.number},
+                     "pr": pr.text, "bound_at": time.time(), "origin": RUNNER, "scope": sorted(set(scope) | {pr.number})})
+        written = dict(data)
+    return decode(written)
 
 
 def bind(agent: str, session: str, pr: model.PRRef, cls: model.PRClass) -> model.Mode:

@@ -638,3 +638,5 @@ class Mode:
     pr: Optional[PRRef] = None
     cls: Optional[PRClass] = None        # the PR's class when the CLI last looked, for the stop rule's message
     outcome: Optional[Outcome] = None
+    origin: Optional[str] = None         # "runner": the local runner started this session for one stack's work; nothing clears it
+    scope: tuple[int, ...] = ()          # for a runner session, the PR numbers `next` may act on: the item's stack

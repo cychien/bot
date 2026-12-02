@@ -679,6 +679,9 @@ def advance(cwd: str, request: Request, caller: Optional[tuple[str, str]], make_
     m = started = mode.load(*caller) if caller else model.Mode()
     if m.outcome is model.Outcome.OFF:
         raise StewardError(OFF_MESSAGE)
+    if m.origin == mode.RUNNER and request.pr is not None and request.pr.number not in m.scope:
+        raise StewardError(f"this session was started by the local runner for {', '.join(f'#{n}' for n in m.scope)}; "
+                           f"{request.pr.text} is not its to land")
     local = workspace.read_local(cwd)
     config = local.config
     if request.pr and config is None:

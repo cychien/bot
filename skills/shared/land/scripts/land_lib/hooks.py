@@ -34,6 +34,8 @@ THROUGH_CLI = ("In land mode every GitHub write goes through land's CLI, which p
 LEAD_ONLY = "Only the session that owns the landing runs `next`. Commit your fix on the branch and hand back; the lead lands it."
 PUSH_NOT_SAID = ("The user's words did not ask for a push ({by}), so `next --push` is not yours to pass. Run `{cli} next` without it; "
                  "it fast-forwards the default branch locally and prints the push for the user.")
+RUNNER_IS_THE_USERS = ("The local runner starts agents on its own whenever a pull request needs one, so installing, running, "
+                       "stopping, or removing it is the user's act, never an autonomous run's. `runner status` only reads it.")
 SETUP_IS_THE_USERS = ("`setup --apply` changes this repository's merge gate, which only the user does. Print the plan with "
                       "`{cli} setup` and put the exact command in your final report.")
 STATE_IS_LANDS = "Land's state under {home} is written by its hook and CLI only."
@@ -119,6 +121,8 @@ def on_prompt(event) -> tuple[str, Optional[str]]:
     found = triggers.intent(event.prompt)
     if is_delegate(event):
         return PASS
+    if mode.load(event.agent, event.session).origin == mode.RUNNER:
+        return PASS
     if found == triggers.NONE:
         gated = commands.tree_mode(commands.work_tree_root(event.cwd)) == "gated"
         if gated and event.can_inject and triggers.starts_a_run(event.prompt):
@@ -154,6 +158,7 @@ def deny_reason(write: commands.Write, active: bool, checkout: Optional[commands
     | GATE          | deny GATE_IS_THE_USERS                  | same                                           |
     | GATE_LABEL    | deny LABELS_ARE_THE_GATES               | same                                           |
     | LAND_SETUP    | deny SETUP_IS_THE_USERS if autonomous   | same                                           |
+    | LAND_RUNNER   | deny RUNNER_IS_THE_USERS if autonomous  | same                                           |
     | COMMIT        | deny OUTSIDE if checkout.on_default     | deny ON_DEFAULT if checkout.on_default, except |
     |               |                                         | in a local-merge repo                          |
     | FAST_FORWARD  | as COMMIT, but pass in a local-merge    | same                                           |
@@ -180,6 +185,8 @@ def deny_reason(write: commands.Write, active: bool, checkout: Optional[commands
         return LABELS_ARE_THE_GATES
     if kind is K.LAND_SETUP:
         return SETUP_IS_THE_USERS.format(cli=c) if autonomous else None
+    if kind is K.LAND_RUNNER:
+        return RUNNER_IS_THE_USERS if autonomous else None
     if kind in (K.COMMIT, K.FAST_FORWARD):
         if checkout is None or not checkout.on_default or checkout.mode == "local-merge" and (active or kind is K.FAST_FORWARD):
             return None
