@@ -376,7 +376,7 @@ export class GitHub {
         const id = data.details?.uuid;
         for (let i = 0; id && i < MERGE_POLL_TRIES; i++) {
           await this.wait(MERGE_POLL_MS);
-          const poll = await this.request("read", "GET", `/repos/${repo}/pulls/${action.layer.number}/merge-async/${id}`);
+          const poll = await this.request("write", "GET", `/repos/${repo}/pulls/${action.layer.number}/merge-async/${id}`);
           if (poll.data.status === "merged") return { result: "done", moved: true, note: `merged up to #${action.layer.number}` };
           if (poll.data.status === "failed") return { result: "later", note: `merge-async #${action.layer.number}: ${poll.data.details?.message ?? "failed"}` };
         }
