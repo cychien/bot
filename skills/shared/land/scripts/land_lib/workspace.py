@@ -23,6 +23,7 @@ GIT_TIMEOUT_S = 30
 FETCH_TIMEOUT_S = 120
 TAIL_CHARS = 2000
 SLUG_CHARS = 40
+BASE_TIPS = 50
 REMOTE = re.compile(r"github\.com[:/]([^/\s]+)/([^/\s]+?)(?:\.git)?/?$")
 URL = re.compile(r"https://[^\s<>\"'`)\]]+")
 CONVENTIONAL = re.compile(r"^\w+(\([^)]*\))?!?:\s*")
@@ -151,23 +152,29 @@ class Track:
 
 def own_commits(root: str, mine: str, theirs: str, base: Optional[str]) -> list[Unpushed]:
     """The commits of `mine` that `theirs` lacks, by patch, not by id (`--cherry-pick`), and that the base branch does
-    not hold: this checkout's own work when the two sides rewrote the same branch. Oldest first."""
+    not hold, now or at any tip this clone saw it at (a rewritten lower layer's old commits are not this layer's):
+    this checkout's own work when the two sides rewrote the same branch. Oldest first."""
     argv = ["log", "--reverse", "--no-merges", "--right-only", "--cherry-pick", "--format=%H%x1f%s%x1f%B%x1e", f"{theirs}...{mine}"]
     if base:
-        argv += ["--not", f"refs/remotes/origin/{base}"]
+        argv += ["--not", f"refs/remotes/origin/{base}", *base_tips(root, base)]
     listed = out(root, *argv)
     rows = [row.strip("\n").split("\x1f", 2) for row in listed.split("\x1e") if row.strip()]
     return [Unpushed(sha, subject, body) for sha, subject, body in rows]
 
 
+def base_tips(root: str, base: str) -> tuple[str, ...]:
+    """The tips `origin/<base>` had in this clone, newest first, from its reflog (at most BASE_TIPS)."""
+    listed = git(root, "reflog", "show", "--format=%H", "-n", str(BASE_TIPS), f"refs/remotes/origin/{base}", check=False)
+    return tuple(dict.fromkeys(line for line in listed.stdout.split() if line)) if listed.returncode == 0 else ()
+
+
 def track(local: Local, branch: str, remote_head: str, base: Optional[str] = None) -> Track:
     """How the checkout stands against the PR's branch when the two diverged:
       the remote holds the base branch's tip and this checkout does not  -> GitHub rebased it: `plan` syncs
-      this checkout holds the tip and the remote does not                -> this checkout rebased onto the base (a
-                                                                             stacked layer's conflict): `rewrote`
-      otherwise, the remote has commits this checkout lacks by patch     -> someone else's commits: `plan` syncs, so
-                                                                             they are never pushed over
-      otherwise                                                          -> this checkout's own rewrite: `rewrote`
+      the remote has commits this checkout lacks by patch, beyond every  -> someone else's commits: `plan` syncs, so
+      tip the base had (a rewritten lower layer's old commits are not)      they are never pushed over
+      otherwise                                                          -> this checkout's own rewrite (a rebase onto
+                                                                             the base, an amend): `rewrote`
     A rewrite is pushed with a lease even when no commit is new by patch (a clean rebase)."""
     if local.branch != branch or local.head is None:
         return Track(False, False, False, ())
@@ -186,7 +193,7 @@ def track(local: Local, branch: str, remote_head: str, base: Optional[str] = Non
         tip = f"refs/remotes/origin/{base}"
         remote_on, local_on = is_ancestor(local.root, tip, remote_head), is_ancestor(local.root, tip, local.head)
         theirs = own_commits(local.root, remote_head, local.head, base)
-        rewrote = (local_on and not remote_on) or (not (remote_on and not local_on) and not theirs)
+        rewrote = not theirs and not (remote_on and not local_on)
         if rewrote:
             unpushed = tuple(own_commits(local.root, local.head, remote_head, base))
     return Track(True, has_remote, behind, unpushed, rewrote)

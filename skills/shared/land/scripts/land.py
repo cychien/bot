@@ -255,17 +255,26 @@ def cmd_runner(args: argparse.Namespace) -> int:
             print("Run again with --apply to write both and start it.")
             return 0
         previous = runner.config_path().read_bytes() if runner.config_path().exists() else None
+
+        def restore() -> None:
+            if previous is None:
+                runner.config_path().unlink(missing_ok=True)
+            else:
+                runner.config_path().write_bytes(previous)
+
         runner.save(config)
         try:
-            print(service.install(service.plist(path_env)))
+            print(service.install(service.plist(path_env), restore=restore))
         except OSError as e:
-            if previous is not None:
-                runner.config_path().write_bytes(previous)
             print(f"runner install: {e}", file=sys.stderr)
             return 1
         return 0
     if args.verb == "uninstall":
-        print(service.uninstall())
+        try:
+            print(service.uninstall())
+        except OSError as e:
+            print(f"runner uninstall: {e}", file=sys.stderr)
+            return 1
         return 0
     if args.verb == "status":
         try:
@@ -287,7 +296,12 @@ def cmd_runner(args: argparse.Namespace) -> int:
         print(f"asked the runner to stop the agent on {pr.text}")
         return 0
     config = runner.load()
-    runner.Runner(config, runner.Inbox(config.relay)).serve()
+    try:
+        with runner.only_runner():
+            runner.Runner(config, runner.Inbox(config.relay)).serve()
+    except OSError as e:
+        print(f"runner run: {e}", file=sys.stderr)
+        return 1
     return 0
 
 

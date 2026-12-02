@@ -448,6 +448,8 @@ class Api:
         if status != 200:
             return None
         for run in json.loads(text).get("workflow_runs", []):
+            if (run.get("head_repository") or {}).get("full_name") != repo:
+                continue
             parts = str(run.get("display_title", "")).split("/")
             if (len(parts) == 8 and parts[:2] == [RUN_NAME_PREFIX, REVIEW_EVENT] and parts[3] == str(number)
                     and parts[5] == commit and parts[7] == str(review_id) and re.fullmatch(r"[0-9a-f]{40}", parts[6])):

@@ -376,7 +376,8 @@ class ReviewBase(unittest.TestCase):
               "user": {"login": "cychien-land[bot]"}, "labels": [], "body": "## Scope\n\nx", "changed_files": len(files)}
         if base_ref != "main" if stacked is None else stacked:
             pr["stack"] = {"base": {"ref": "main", "sha": refs["main"]}, "number": 9, "position": 2, "size": 2}
-        runs = [] if review_base is None else [{"display_title": policy.refresh_run_name("pull_request_review", "submitted", 5, 77, approved_at, review_base, "11")}]
+        runs = [] if review_base is None else [{"display_title": policy.refresh_run_name("pull_request_review", "submitted", 5, 77, approved_at, review_base, "11"),
+                                                "head_repository": {"full_name": "o/r"}}]
         config = json.dumps({"version": 1, "mode": "gated", "design": ["*.txt"], "content": [], "checks": [], "reviewers": ["cychien"], "preview": None})
         api = FakeApi([
             (r"GET repos/o/r/pulls/5", (200, pr)),
@@ -527,10 +528,13 @@ class ReviewBase(unittest.TestCase):
             ([policy.run_name("pull_request_review", "submitted", 5, 77, OLD)], None),
         ]
         for titles, expected in cases:
-            api = FakeApi([(r"GET repos/o/r/actions/workflows/land-refresh\.yml/runs\?.*", (200, {"workflow_runs": [{"display_title": t} for t in titles]}))])
+            api = FakeApi([(r"GET repos/o/r/actions/workflows/land-refresh\.yml/runs\?.*", (200, {"workflow_runs": [{"display_title": t, "head_repository": {"full_name": "o/r"}} for t in titles]}))])
             self.assertEqual(api.review_base("o/r", 5, 11, OLD), expected, titles)
         api = FakeApi([(r"GET repos/o/r/actions/workflows/land-refresh\.yml/runs\?.*", (403, '{"message": "Resource not accessible by integration"}'))])
         self.assertIsNone(api.review_base("o/r", 5, 11, OLD))
+        forked = FakeApi([(r"GET repos/o/r/actions/workflows/land-refresh\.yml/runs\?.*",
+                           (200, {"workflow_runs": [{"display_title": good, "head_repository": {"full_name": "someone/r"}}]}))])
+        self.assertIsNone(forked.review_base("o/r", 5, 11, OLD))
 
     def test_the_refresh_run_name_matches_the_workflows_expression(self):
         asset = (LAND_SCRIPTS.parent / "assets" / "land-refresh.yml").read_text()
@@ -1954,13 +1958,14 @@ class FakeBot:
 LAYERS = (model.StackLayer(1, 11, "land/one", P, model.PRState.OPEN), model.StackLayer(2, 12, "feat-x", H, model.PRState.OPEN),
           model.StackLayer(3, 13, "land/three", R1, model.PRState.OPEN))
 STACKED = model.Stack(9, 2, "main", LAYERS)
+STACKED_LABEL = frozenset({model.LABEL_STACKED})
 
 
 class Stacks(unittest.TestCase):
     """A stacked layer in next: the relay alone moves a stack on GitHub; next opens, links, fixes, and restacks."""
 
     def test_no_stacked_layer_is_armed_or_updated_on_github_by_next(self):
-        for s in (snap(stack=STACKED, armed=False), snap(stack=STACKED, behind=True), snap(stack=STACKED, armed=False, behind=True)):
+        for s in (snap(stack=STACKED, labels=STACKED_LABEL, armed=False), snap(stack=STACKED, labels=STACKED_LABEL, behind=True), snap(stack=STACKED, labels=STACKED_LABEL, armed=False, behind=True)):
             p = planned(s)
             self.assertFalse(any(isinstance(a, (model.Arm, model.UpdateBranch)) for a in p.actions), p)
             self.assertNotIn(steward.classify(s, SITE_CONFIG).cls, (model.PRClass.UNARMED, model.PRClass.BEHIND))
@@ -1975,24 +1980,42 @@ class Stacks(unittest.TestCase):
         self.assertIn("no open pull request of the bot has land/one", planned(unlinked).instruction.why)
 
     def test_restack_and_a_rebased_branch_are_carried_out_without_an_agent(self):
-        self.assertEqual(planned(snap(stack=STACKED, base="land/one"), request=steward.Request(restack=True)),
+        self.assertEqual(planned(snap(stack=STACKED, labels=STACKED_LABEL, base="land/one"), request=steward.Request(restack=True)),
                          model.Plan((model.RestackLocal(12, "feat-x", H, "land/one"),)))
         rewritten = workspace.Track(True, False, False, ())
-        self.assertEqual(planned(snap(stack=STACKED, checks=checks(test="failed")), t=rewritten),
+        self.assertEqual(planned(snap(stack=STACKED, labels=STACKED_LABEL, checks=checks(test="failed")), t=rewritten),
                          model.Plan((model.SyncRewritten("feat-x", H),)))
         self.assertIsInstance(planned(snap(checks=checks(test="failed")), t=rewritten).instruction, model.Commit)
 
     def test_a_stacked_layer_the_agent_rewrote_is_pushed_as_its_fix_round_not_synced_back(self):
         rewrote = workspace.Track(True, False, False, (FIX,), rewrote=True)
-        red = snap(stack=STACKED, checks=checks(test="failed"))
+        red = snap(stack=STACKED, labels=STACKED_LABEL, checks=checks(test="failed"))
         self.assertEqual(planned(red, t=rewrote), model.Plan((model.PushFix("feat-x", model.FixReceipt(1, "ci", H, ("test",), ("fix(app): handle an empty cart",))),)))
         self.assertIsInstance(planned(snap(checks=checks(test="failed")), t=rewrote).instruction, model.Commit)
+
+    def test_a_journalled_round_whose_rebase_push_failed_is_pushed_again_never_parked(self):
+        first = model.FixReceipt(1, "ci", P, ("test",), ("fix: one",))
+        second = model.FixReceipt(2, "ci", H, ("test",), ("rebased onto main",))
+        red = snap(stack=STACKED, labels=STACKED_LABEL, checks=checks(test="failed"),
+                   receipts=(model.PushedReceipt(R1, first, journalled=True), model.PushedReceipt(R2, second, journalled=True)))
+        self.assertEqual(planned(red, l=local(head=P), t=workspace.Track(True, False, False, (), rewrote=True)),
+                         model.Plan((model.PushFix("feat-x", second),)))
+
+    def test_a_stacked_layer_without_its_label_is_labelled_and_only_labelled(self):
+        self.assertEqual(planned(snap(stack=STACKED)), model.Plan((model.LinkStack(11),)))
+        done = []
+        bot = types.SimpleNamespace(login="cychien-land[bot]", label=lambda n, add=(), remove=(): done.append(("label", n, add)),
+                                    link_stack=lambda below, above: done.append(("link", below, above)),
+                                    snapshot=lambda n, req: done.append(("snapshot", n)))
+        line, _ = steward.apply(model.LinkStack(11), bot, local(), snap(stack=STACKED))
+        self.assertEqual(done, [("label", 12, (model.LABEL_STACKED,))])
+        self.assertIn("labelled land:stacked", line)
 
     def test_a_clean_rebase_of_a_stacked_layer_is_pushed_though_no_commit_is_new_by_patch(self):
         rebased = workspace.Track(True, False, False, (), rewrote=True)
         moved = local(head=P)
-        self.assertEqual(planned(snap(stack=STACKED), l=moved, t=rebased), model.Plan((model.Push("feat-x", P),)))
-        fix = planned(snap(stack=STACKED, conflicting=True), l=moved, t=rebased)
+        self.assertEqual(planned(snap(stack=STACKED, labels=STACKED_LABEL), l=moved, t=rebased), model.Plan((model.Push("feat-x", P),)))
+        fix = planned(snap(stack=STACKED, labels=STACKED_LABEL, conflicting=True), l=moved, t=rebased)
         self.assertEqual(fix.actions[0].receipt.tried, ("rebased onto main",))
 
     def test_a_journalled_round_answers_a_thread_only_once_one_of_its_commits_is_on_the_pr(self):
@@ -2003,13 +2026,13 @@ class Stacks(unittest.TestCase):
         self.assertEqual(steward.answered(landed), ("PRRT_1",))
 
     def test_a_dirty_checkout_of_a_branch_github_rebased_is_asked_to_commit_never_to_merge(self):
-        dirty = planned(snap(stack=STACKED, checks=checks(test="failed")), l=local(dirty=True), t=workspace.Track(True, False, False, ()))
+        dirty = planned(snap(stack=STACKED, labels=STACKED_LABEL, checks=checks(test="failed")), l=local(dirty=True), t=workspace.Track(True, False, False, ()))
         self.assertIsInstance(dirty.instruction, model.Commit)
         self.assertIn("never merged", dirty.instruction.why)
         self.assertNotIn("git merge", dirty.instruction.why)
 
     def test_a_stacked_layers_conflict_is_rebased_never_merged(self):
-        conflicted = snap(stack=STACKED, base="land/one", conflicting=True)
+        conflicted = snap(stack=STACKED, labels=STACKED_LABEL, base="land/one", conflicting=True)
         fix = planned(conflicted).instruction
         self.assertIsInstance(fix, model.Fix)
         self.assertIn("git rebase origin/land/one", fix.how)
@@ -2050,7 +2073,7 @@ class StackReview(unittest.TestCase):
         bot = self.Bot()
         l = workspace.Local(root="/nowhere", repo=SITE, branch="feat-x", head=P, default_branch="main", dirty=False, ahead=(), config=SITE_CONFIG)
         with unittest.mock.patch.object(steward.workspace, "is_ancestor", return_value=False):
-            steward.apply(model.Push("feat-x", P), bot, l, snap(stack=STACKED))
+            steward.apply(model.Push("feat-x", P), bot, l, snap(stack=STACKED, labels=STACKED_LABEL))
             steward.apply(model.Push("feat-x", P), bot, l, snap())
         self.assertEqual(bot.done, [("push", "feat-x", P, H), ("push", "feat-x", P, None)])
 
@@ -2072,6 +2095,10 @@ class StackReview(unittest.TestCase):
         bot.arm = lambda n, head, merge_if_clean: done.append(("arm", n, head, merge_if_clean))
         self.assertEqual(bot.link_stack(11, 12), "HTTP 422: Stacked pull requests are not enabled for this repository")
         self.assertEqual(done, [("disarm", 11), ("arm", 11, H, True)])
+        answers[("read", "GET", "pulls/11")][1]["labels"] = [{"name": policy.LABEL_DO_NOT_MERGE}]
+        done.clear()
+        bot.link_stack(11, 12)
+        self.assertEqual(done, [("disarm", 11), ("arm", 11, H, False)])
 
     def test_a_pr_about_to_join_a_stack_journals_the_rounds_only_its_receipt_commits_carry(self):
         mine = model.FixReceipt(1, "ci", P, ("test",), ("fix: a",))
@@ -2084,6 +2111,13 @@ class StackReview(unittest.TestCase):
 
 class RoundJournal(unittest.TestCase):
     """A fix round is journalled before its push, once, and the push carries only the agent's commits."""
+
+    def test_of_two_rounds_from_one_head_the_one_whose_push_landed_is_kept(self):
+        failed = model.Round(model.FixReceipt(1, "ci", H, ("test",), ("fix: a",), (("T1", "c1"),)), R1)
+        landed = model.Round(model.FixReceipt(1, "ci", H, ("test",), ("fix: b",), (("T1", "c2"),)), R2)
+        kept = github.rounds_of((), (failed, landed), frozenset({"fix: b"}))
+        self.assertEqual([(r.commit, r.receipt.tried) for r in kept], [(R2, ("fix: b",))])
+        self.assertEqual([r.commit for r in github.rounds_of((), (failed, landed))], [R1])
 
     class Bot:
         login = "cychien-land[bot]"
@@ -2339,7 +2373,7 @@ class Workspace(GitRepos):
                 pushed.append((branch, head, lease))
 
         found = workspace.read_local(str(self.work))
-        line, _ = steward.apply(model.RestackLocal(12, "upper", upper, "lower"), Bot(), found, snap(stack=STACKED, base="lower", branch="upper"))
+        line, _ = steward.apply(model.RestackLocal(12, "upper", upper, "lower"), Bot(), found, snap(stack=STACKED, labels=STACKED_LABEL, base="lower", branch="upper"))
         [(branch, head, lease)] = pushed
         self.assertEqual((branch, lease), ("upper", upper))
         self.assertEqual(self.git(self.work, "log", "--format=%s", f"origin/lower..{head}"), "upper: b")
@@ -2511,6 +2545,7 @@ class StackGitHub:
 
     def label(self, number, add=(), remove=()):
         self.calls.append(("label", number, add))
+        self.prs[number]["labels"] = (set(self.prs[number].get("labels", ())) | set(add)) - set(remove)
 
     def failed_log(self, check, limit=4000):
         return ""
@@ -2521,11 +2556,87 @@ class StackGitHub:
 
     def snapshot(self, number, required):
         pr = self.prs[number]
-        layers = tuple(model.StackLayer(i, n, self.prs[n]["branch"], self.prs[n]["head"], model.PRState.OPEN)
+        layers = tuple(model.StackLayer(i, n, self.prs[n]["branch"], self.prs[n]["head"], model.PRState.OPEN, self.login)
                        for i, n in enumerate(sorted(self.stacked), 1))
         stack = model.Stack(7, [l.number for l in layers].index(number) + 1, "main", layers) if number in self.stacked else None
         return snap(ref=model.PRRef(self.repo, number), head=pr["head"], branch=pr["branch"], base=pr["base"], armed=pr["armed"],
-                    checks=checks(test=pr.get("test", "pending")), stack=stack, title=pr["title"], body=pr["body"])
+                    checks=checks(test=pr.get("test", "pending")), stack=stack, title=pr["title"], body=pr["body"],
+                    labels=frozenset(pr.get("labels", ())))
+
+
+class CrossReview(GitRepos):
+    """What the cross-family review of land-stacks found in stacked layers' history and in which PR next acts on."""
+
+    def test_a_colleagues_commit_on_a_layer_this_checkout_rebased_is_synced_never_pushed_over(self):
+        self.git(self.work, "switch", "--quiet", "-c", "lower")
+        old_lower = self.commit("a.txt", "a\n", "lower: a")
+        self.git(self.work, "switch", "--quiet", "-c", "upper")
+        self.commit("b.txt", "b\n", "upper: b")
+        self.git(self.work, "push", "--quiet", "origin", "lower", "upper")
+        tree = self.git(self.work, "rev-parse", "upper^{tree}")
+        theirs = self.git(self.work, "commit-tree", tree, "-p", "upper", "-m", "fix: a colleague's suggestion")
+        self.git(self.work, "push", "--quiet", "origin", f"{theirs}:refs/heads/upper")
+        self.git(self.work, "switch", "--quiet", "lower")
+        self.git(self.work, "commit", "--quiet", "--amend", "-m", "lower: a, reworded")
+        self.git(self.work, "push", "--quiet", "--force", "origin", "lower")
+        self.git(self.work, "switch", "--quiet", "upper")
+        self.git(self.work, "rebase", "--quiet", "--onto", "origin/lower", old_lower)
+        tracked = workspace.track(workspace.read_local(str(self.work)), "upper", theirs, "lower")
+        self.assertEqual((tracked.has_remote, tracked.rewrote), (False, False))
+
+    def test_a_rewritten_lower_layers_old_commits_are_never_replayed_as_the_upper_layers_own(self):
+        self.git(self.work, "switch", "--quiet", "-c", "lower")
+        self.commit("F.txt", "dropped later\n", "lower: add F")
+        self.git(self.work, "switch", "--quiet", "-c", "upper")
+        self.commit("b.txt", "b\n", "upper: b")
+        self.git(self.work, "push", "--quiet", "origin", "lower", "upper")
+        old_upper = self.git(self.work, "rev-parse", "upper")
+        main_tree = self.git(self.work, "rev-parse", "main^{tree}")
+        new_lower = self.git(self.work, "commit-tree", main_tree, "-p", "main", "-m", "lower: without F")
+        self.git(self.work, "push", "--quiet", "--force", "origin", f"{new_lower}:refs/heads/lower")
+        self.git(self.work, "switch", "--quiet", "--detach", new_lower)
+        self.git(self.work, "cherry-pick", "--quiet", old_upper)
+        restacked = self.git(self.work, "rev-parse", "HEAD")
+        self.git(self.work, "push", "--quiet", "--force", "origin", f"{restacked}:refs/heads/upper")
+        self.git(self.work, "switch", "--quiet", "upper")
+        self.assertIsNone(workspace.sync_rewritten(workspace.read_local(str(self.work)), "upper", restacked, "lower"))
+        self.assertEqual((self.git(self.work, "rev-parse", "HEAD"), (self.work / "F.txt").exists()), (restacked, False))
+
+    def stacked(self, bot, failing):
+        self.git(self.work, "switch", "--quiet", "-c", "feat-x")
+        x = self.commit("src/x.py", "x\n", "feat: x")
+        self.git(self.work, "switch", "--quiet", "-c", "feat-y")
+        y = self.commit("src/y.py", "y\n", "feat: y")
+        self.git(self.work, "push", "--quiet", "origin", "feat-x", "feat-y")
+        pr = {"armed": True, "title": "t", "body": "## Scope\n\nx\n", "commits": [], "labels": {model.LABEL_STACKED}}
+        bot.prs = {12: {**pr, "branch": "feat-x", "head": x, "base": "main", "test": "failed" if 12 in failing else "passed"},
+                   13: {**pr, "branch": "feat-y", "head": y, "base": "feat-x", "test": "failed" if 13 in failing else "passed"}}
+        bot.stacked = {12, 13}
+
+    def test_a_red_layer_below_a_red_layer_is_fixed_first(self):
+        bot = StackGitHub(SITE)
+        self.stacked(bot, {12, 13})
+        result = steward.advance(str(self.work), steward.Request(pr=model.PRRef(SITE, 13)), ("claude", "s1"), make_bot=lambda repo: bot)
+        self.assertEqual((result.snap.ref.number, type(result.plan.instruction)), (12, model.Fix))
+
+    def test_a_title_on_a_branch_with_its_own_open_pull_request_lands_that_one_and_never_edits_the_sessions(self):
+        bot = StackGitHub(SITE)
+        self.stacked(bot, set())
+        bot.stacked = set()
+        bot.prs[13]["base"] = "main"
+        mode.bind("claude", "s1", REF, model.PRClass.PENDING)
+        steward.advance(str(self.work), steward.Request(title="feat: y, retitled", body="## Scope\n\ny\n"), ("claude", "s1"),
+                        make_bot=lambda repo: bot)
+        self.assertEqual((bot.prs[12]["title"], bot.prs[13]["title"]), ("t", "feat: y, retitled"))
+        self.assertEqual(mode.load("claude", "s1").pr, model.PRRef(SITE, 13))
+
+    def test_a_runner_session_never_links_a_pull_request_outside_its_stack(self):
+        bot = StackGitHub(SITE)
+        self.stacked(bot, set())
+        bot.stacked = set()
+        mode.start_runner("claude", "r1", model.PRRef(SITE, 13), (model.PRRef(SITE, 13),))
+        steward.advance(str(self.work), steward.Request(pr=model.PRRef(SITE, 13)), ("claude", "r1"), make_bot=lambda repo: bot)
+        self.assertEqual([c for c in bot.calls if c[0] in ("link", "push")], [])
 
 
 class Advance(GitRepos):

@@ -24,6 +24,7 @@ import re
 import os
 import pathlib
 import shlex
+import signal
 import subprocess
 import threading
 import time
@@ -33,11 +34,12 @@ import urllib.request
 import uuid
 from typing import Callable, Optional
 
-from . import github, mode, model, siblings, steward, workspace
+from . import github, mode, model, paths, siblings, steward, workspace
 
 SLOTS = 2
 WAIT_S = 50
 RENEW_S = 5 * 60
+LEASE_S = 15 * 60 - 60   # the relay's lease, less a minute for the clocks and the request that took it
 BUSY_S = 60
 LIMITED_S = 30 * 60
 TRIES_PER_ASK = 2    # agents that ran to their end and left one ask as it was, before it is left for the owner
@@ -52,7 +54,7 @@ PROMPT = """/auto Land {url}. `land.py next` stopped on this:
 {instruction}
 
 Do what it asks in this checkout ({clone}), commit the whole change, and run
-  python3 {land} next {ref} --session claude:{session}
+  python3 {land} --session claude:{session} next {ref}
 until it no longer asks for a fix. Never approve a pull request and never waive a review."""
 
 
@@ -152,6 +154,16 @@ class Item:
     reasons: tuple[str, ...]
 
 
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    """The relay never redirects, and urllib would carry the machine token to wherever a redirect points."""
+
+    def redirect_request(self, *args, **kwargs):
+        return None
+
+
+_OPENER = urllib.request.build_opener(_NoRedirect)
+
+
 class Inbox:
     """The relay's runner API under this machine's gateway token (the relay checks it with the gateway)."""
 
@@ -171,7 +183,7 @@ class Inbox:
         request = urllib.request.Request(url, data=body, method=method, headers={
             "Authorization": f"Bearer {self.token()}", "Content-Type": "application/json", "User-Agent": "land-runner"})
         try:
-            with urllib.request.urlopen(request, timeout=timeout) as response:
+            with _OPENER.open(request, timeout=timeout) as response:
                 return response.status, response.read().decode()
         except urllib.error.HTTPError as e:
             return e.code, e.read().decode(errors="replace")
@@ -242,7 +254,7 @@ def clone(config: Config, repo: model.Repo, slot: int) -> str:
     source = config.repos.get(repo.slug)
     if source is None:
         raise steward.StewardError(f"runner.json maps no checkout for {repo.slug}")
-    target = home() / "clones" / f"{repo.owner}-{repo.name}-{slot}"
+    target = home() / "clones" / repo.owner / repo.name / str(slot)
     if not (target / ".git").exists():
         target.parent.mkdir(parents=True, exist_ok=True)
         url = workspace.out(source, "remote", "get-url", "origin")
@@ -274,7 +286,30 @@ def needs_agent(plan: model.Plan) -> bool:
 
 
 def stop_path(pr: model.PRRef) -> pathlib.Path:
-    return home() / "stop" / f"{pr.repo.owner}-{pr.repo.name}-{pr.number}"
+    """Under land's state folder, which the hooks keep every agent's tools from writing: only `runner stop` does."""
+    return paths.home() / "runner-stop" / pr.repo.owner / pr.repo.name / str(pr.number)
+
+
+@contextlib.contextmanager
+def only_runner():
+    """Hold the machine's one runner lock while serving: two runners would hand one slot clone to two agents. OSError
+    names the one already running."""
+    home().mkdir(parents=True, exist_ok=True)
+    with open(home() / "runner.lock", "a+") as handle:
+        try:
+            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            handle.seek(0)
+            raise OSError(f"another runner already serves this machine (pid {handle.read().strip() or 'unknown'}); "
+                          "stop it before running a second") from None
+        handle.seek(0)
+        handle.truncate()
+        handle.write(str(os.getpid()))
+        handle.flush()
+        try:
+            yield
+        finally:
+            fcntl.flock(handle, fcntl.LOCK_UN)
 
 
 def ask(result: steward.Result) -> Optional[tuple[str, str]]:
@@ -371,12 +406,21 @@ class Runner:
             if key is not None:
                 self.slots.give_back(key)
 
+    def _next(self, where: str, item: Item, caller: Optional[tuple[str, str]]) -> tuple[Optional[str], Optional[tuple[str, str]]]:
+        """(the instruction for an agent, its ask), or (None, None) when `next` asks no agent. A stacked layer the
+        runner cannot rebase by itself is asked of an agent like a fix."""
+        say = lambda line: self.log(f"{item.pr.text}: {line}")
+        try:
+            result = self.advance(where, steward.Request(pr=item.pr, restack="restack" in item.reasons), caller, say=say)
+        except steward.RestackConflict as e:
+            return str(e), (item.pr.text, hashlib.sha256(f"{e.head}\n{e}".encode()).hexdigest()[:16])
+        asked = ask(result)
+        return (steward.render(result) if asked else None), asked
+
     def _work(self, item: Item, slot: int, scope: tuple[model.PRRef, ...]) -> None:
         where = clone(self.config, item.pr.repo, slot)
         started = self.clock()
-        say = lambda line: self.log(f"{item.pr.text}: {line}")
-        result = self.advance(where, steward.Request(pr=item.pr, restack="restack" in item.reasons), None, say=say)
-        before = ask(result)
+        instruction, before = self._next(where, item, None)
         if before is None:
             self.inbox.ack(item)
             return
@@ -389,7 +433,7 @@ class Runner:
             return
         session = str(uuid.uuid4())
         mode.start_runner("claude", session, item.pr, scope)
-        prompt = PROMPT.format(url=item.pr.url, instruction=steward.render(result), clone=where, land=LAND_SCRIPT,
+        prompt = PROMPT.format(url=item.pr.url, instruction=instruction, clone=where, land=LAND_SCRIPT,
                                ref=item.pr.text, session=session)
         argv = [part.format(session=session, prompt=prompt) for part in self.config.agent]
         self.log(f"{item.pr.text}: starting {shlex.join(argv[:3])} ... in {where}")
@@ -405,7 +449,10 @@ class Runner:
             self.log(f"{item.pr.text}: the agent hit its usage limit; handed back for after it resets")
             self.inbox.release(item, self.clock() + LIMITED_S)
             return
-        after = ask(self.advance(where, steward.Request(pr=item.pr), ("claude", session), say=say))
+        if self.inbox.renew(item) is not True:
+            self.log(f"{item.pr.text}: the relay did not renew the lease after the agent; nothing more is written for it")
+            return
+        _, after = self._next(where, item, ("claude", session))
         if after is None:
             self.inbox.ack(item)
         elif after == before and add_try(before) >= TRIES_PER_ASK:
@@ -449,7 +496,11 @@ class Runner:
         """The agent's output, or None when the lease was lost or the owner stopped it, which ends the agent and waits
         for it to exit before the slot is given back. A renew the relay could not answer (a wake before the network
         is back) is tried again a minute later; only the relay saying the lease is gone stops the agent."""
-        process = self.spawn(argv, cwd=where, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        held_until = started + LEASE_S
+        if self.clock() >= held_until:
+            self.log(f"{item.pr.text}: the lease ran out before the agent could start; the relay hands it out again")
+            return None
+        process = self.spawn(argv, cwd=where, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, start_new_session=True)
         chunks: list[str] = []
         reader = threading.Thread(target=lambda: chunks.append(process.stdout.read() if process.stdout else ""), daemon=True)
         reader.start()
@@ -457,6 +508,10 @@ class Runner:
         try:
             while process.poll() is None:
                 self.sleep(1)
+                if self.clock() >= held_until:
+                    self._end(process)
+                    self.log(f"{item.pr.text}: the relay renewed no lease in time; the agent stopped so it writes nothing more")
+                    return None
                 mark = self.stopped(scope, started)
                 if mark is not None:
                     self._end(process)
@@ -468,20 +523,37 @@ class Runner:
                         self._end(process)
                         self.log(f"{item.pr.text}: the lease was lost; the agent stopped so it writes nothing more")
                         return None
-                    renewed = self.clock() if answer else renewed + 60
+                    if answer:
+                        renewed, held_until = self.clock(), self.clock() + LEASE_S
+                    else:
+                        renewed += 60
         except BaseException:
             self._end(process)
             raise
+        self._end(process)
         reader.join(timeout=5)
         return "".join(chunks)
 
     def _end(self, process) -> None:
-        process.terminate()
+        """End the agent and everything it started (its own process group), and wait for the agent."""
+        self._signal(process, signal.SIGTERM)
         try:
             process.wait(timeout=30)
         except subprocess.TimeoutExpired:
-            process.kill()
+            self._signal(process, signal.SIGKILL)
             process.wait()
+
+    @staticmethod
+    def _signal(process, sig: int) -> None:
+        pid = getattr(process, "pid", None)
+        try:
+            if isinstance(pid, int):
+                os.killpg(pid, sig)
+                return
+        except (ProcessLookupError, PermissionError):
+            return
+        if process.poll() is None:
+            (process.kill if sig == signal.SIGKILL else process.terminate)()
 
     def serve(self, rounds: Optional[int] = None) -> None:
         """Long-poll the inbox for as many items as there are free slots, and work each in its own thread. A poll that

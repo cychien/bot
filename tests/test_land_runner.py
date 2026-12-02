@@ -1,7 +1,11 @@
 """The local runner: its config, slots, LaunchAgent, the inbox client, and one item's work from lease to ack."""
 import dataclasses
+import http.server
 import io
 import json
+import signal
+import threading
+import time
 import os
 import pathlib
 import plistlib
@@ -14,7 +18,8 @@ import unittest.mock
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "skills" / "shared" / "land" / "scripts"))
 
-from land_lib import commands, hooks, mode, model, runner, service, steward  # noqa: E402
+import land  # noqa: E402
+from land_lib import commands, hooks, mode, model, paths, runner, service, steward  # noqa: E402
 
 SITE = model.Repo("cychien", "site")
 PR = model.PRRef(SITE, 12)
@@ -164,7 +169,7 @@ class Work(Home):
         argv, cwd = spawned[0]
         session = argv[3]
         self.assertEqual((argv[:3], cwd), (["claude", "-p", "--session-id"], "/clones/site-0"))
-        self.assertIn(f"python3 {runner.LAND_SCRIPT} next cychien/site#12 --session claude:{session}", argv[4])
+        self.assertIn(f"python3 {runner.LAND_SCRIPT} --session claude:{session} next cychien/site#12", argv[4])
         self.assertTrue(argv[4].startswith("/auto Land https://github.com/cychien/site/pull/12."))
         marker = mode.load("claude", session)
         self.assertEqual((marker.origin, marker.scope, marker.pr, marker.bypass), (mode.RUNNER, ("cychien/site#11", "cychien/site#12"), PR, None))
@@ -421,6 +426,151 @@ class Launchd(Home):
             with self.assertRaisesRegex(OSError, "nothing is installed"):
                 service.install(b"first", run([5] * service.BOOTSTRAP_TRIES), sleep=lambda s: None)
             self.assertFalse(target.exists())
+
+    def test_the_config_of_before_is_back_before_launchd_starts_the_old_runner_again(self):
+        target = pathlib.Path(self.tmp.name) / "agents" / f"{service.LABEL}.plist"
+        target.parent.mkdir(parents=True)
+        target.write_bytes(b"old")
+        order = []
+
+        def run(argv, **kw):
+            order.append(argv[1])
+            return subprocess.CompletedProcess(argv, 0 if argv[1] == "bootout" or order.count("restore") else 5, "", "Input/output error")
+
+        with unittest.mock.patch.object(service, "plist_path", return_value=target), unittest.mock.patch.object(sys, "platform", "darwin"):
+            with self.assertRaisesRegex(OSError, "the runner as it was is back"):
+                service.install(b"new", run, sleep=lambda s: None, restore=lambda: order.append("restore"))
+        self.assertEqual(order, ["bootout", *["bootstrap"] * service.BOOTSTRAP_TRIES, "restore", "bootstrap"])
+
+    def test_uninstall_keeps_the_plist_while_launchd_still_runs_the_job(self):
+        target = pathlib.Path(self.tmp.name) / "agents" / f"{service.LABEL}.plist"
+        target.parent.mkdir(parents=True)
+        target.write_bytes(b"plist")
+        run = lambda argv, **kw: subprocess.CompletedProcess(argv, 5 if argv[1] == "bootout" else 0, "", "Input/output error")
+        with unittest.mock.patch.object(service, "plist_path", return_value=target):
+            with self.assertRaisesRegex(OSError, "still runs"):
+                service.uninstall(run)
+            self.assertTrue(target.exists())
+            gone = lambda argv, **kw: subprocess.CompletedProcess(argv, 3 if argv[1] == "bootout" else 113, "", "No such process")
+            self.assertIn("removed", service.uninstall(gone))
+        self.assertFalse(target.exists())
+
+
+class CrossReview(Work):
+    def test_the_agent_is_told_a_next_line_the_cli_accepts(self):
+        args = land.parser().parse_args(["--session", "claude:s", "next", "cychien/site#12"])
+        self.assertEqual((args.session, args.verb, args.pr), ("claude:s", "next", "cychien/site#12"))
+
+    def test_a_layer_the_runner_cannot_restack_by_itself_is_asked_of_an_agent(self):
+        conflict = steward.RestackConflict("https://github.com/cychien/site/pull/12 cannot be rebased onto lower by itself (a conflict)", "a" * 40)
+        answers = [conflict, plan(WAIT)]
+        r, calls, spawned = self.runner([])
+        r.advance = lambda cwd, request, caller, say=None: calls.append((request.restack, caller)) or (
+            (_ for _ in ()).throw(answers.pop(0)) if isinstance(answers[0], Exception) else answers.pop(0))
+        with unittest.mock.patch.object(runner, "clone", return_value="/clones/site-0"):
+            r.work(self.item(("restack",)))
+        self.assertEqual((len(spawned), r.inbox.done), (1, [("ack", 12)]))
+        self.assertIn("cannot be rebased onto lower by itself", spawned[0][0][4])
+        self.assertEqual([restack for restack, _ in calls], [True, True])
+
+    def test_a_lease_the_relay_never_renews_ends_the_agent_and_nothing_more_is_written(self):
+        clock = [1000.0]
+
+        class Silent(FakeInbox):
+            def renew(self, item):
+                self.done.append("renew")
+                return None
+
+        class Running(Process):
+            def poll(self):
+                return None if self.returncode == 0 else self.returncode
+
+        r, calls, _ = self.runner([plan(FIX)], inbox=Silent())
+        r.clock = lambda: clock[0]
+        r.sleep = lambda s: clock.__setitem__(0, clock[0] + 60)
+        r.spawn = lambda argv, **kw: Running("")
+        with unittest.mock.patch.object(runner, "clone", return_value="/clones/site-0"):
+            r.work(self.item())
+        self.assertEqual((len(calls), [d for d in r.inbox.done if d != "renew"], clock[0] >= 1000.0 + runner.LEASE_S), (1, [], True))
+
+    def test_a_lease_lost_while_the_agent_ran_leaves_the_final_next_unrun(self):
+        class Lost(FakeInbox):
+            def renew(self, item):
+                return False
+
+        r, calls, spawned = self.runner([plan(FIX), plan(WAIT)], inbox=Lost())
+        with unittest.mock.patch.object(runner, "clone", return_value="/clones/site-0"):
+            r.work(self.item())
+        self.assertEqual((len(spawned), len(calls), r.inbox.done), (1, 1, []))
+
+    def test_ending_an_agent_ends_what_it_started_too(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            child = pathlib.Path(tmp) / "child"
+            process = subprocess.Popen(["sh", "-c", f"sleep 300 & echo $! > {child}; wait"], start_new_session=True)
+            for _ in range(100):
+                if child.exists() and child.read_text().strip():
+                    break
+                time.sleep(0.05)
+            pid = int(child.read_text())
+            r, _, _ = self.runner([])
+            r._end(process)
+            for _ in range(100):
+                try:
+                    os.kill(pid, 0)
+                except ProcessLookupError:
+                    break
+                time.sleep(0.05)
+            with self.assertRaises(ProcessLookupError):
+                os.kill(pid, 0)
+
+    def test_one_runner_serves_a_machine(self):
+        with runner.only_runner():
+            with self.assertRaisesRegex(OSError, f"another runner already serves this machine \\(pid {os.getpid()}\\)"):
+                with runner.only_runner():
+                    pass
+        with runner.only_runner():
+            pass
+
+    def test_stop_files_live_where_no_agent_tool_may_write_and_name_owner_and_repo_apart(self):
+        one, two = model.PRRef(model.Repo("a-b", "c"), 1), model.PRRef(model.Repo("a", "b-c"), 1)
+        self.assertNotEqual(runner.stop_path(one), runner.stop_path(two))
+        self.assertTrue(runner.stop_path(PR).is_relative_to(paths.home()))
+        wrote = commands.call_writes("Write", {"file_path": str(runner.stop_path(PR)), "content": ""}, "/w", paths.home())
+        self.assertTrue(wrote)
+
+
+class Redirect(Home):
+    def test_a_redirect_from_the_relay_is_never_followed_with_the_machine_token(self):
+        seen = []
+
+        class Elsewhere(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                seen.append(self.headers.get("Authorization"))
+                self.send_response(200)
+                self.end_headers()
+                self.wfile.write(b'{"items": []}')
+
+            def log_message(self, *a):
+                pass
+
+        other = http.server.HTTPServer(("127.0.0.1", 0), Elsewhere)
+
+        class Moved(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                self.send_response(302)
+                self.send_header("Location", f"http://127.0.0.1:{other.server_port}/v1/inbox")
+                self.end_headers()
+
+            def log_message(self, *a):
+                pass
+
+        relay = http.server.HTTPServer(("127.0.0.1", 0), Moved)
+        for server in (other, relay):
+            threading.Thread(target=server.serve_forever, daemon=True).start()
+            self.addCleanup(server.shutdown)
+        with self.assertRaisesRegex(ConnectionError, "the relay answered 302"):
+            runner.Inbox(f"http://127.0.0.1:{relay.server_port}", token="sg_secret").take(0, 1)
+        self.assertEqual(seen, [])
 
 
 class InboxClient(unittest.TestCase):

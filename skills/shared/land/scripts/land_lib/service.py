@@ -62,8 +62,10 @@ def bootstrap(target: pathlib.Path, run: Callable, sleep: Callable[[float], None
     return done
 
 
-def install(content: bytes, run: Callable = subprocess.run, sleep: Callable[[float], None] = time.sleep) -> str:
-    """Write the plist and (re)start the job. What it did, in one line; OSError saying what runs now when it failed."""
+def install(content: bytes, run: Callable = subprocess.run, sleep: Callable[[float], None] = time.sleep,
+            restore: Callable[[], None] = lambda: None) -> str:
+    """Write the plist and (re)start the job. What it did, in one line; OSError saying what runs now when it failed.
+    `restore` puts the runner.json of before back first, so a runner launchd starts again never reads the new one."""
     if sys.platform != "darwin":
         return "the runner installs as a LaunchAgent on macOS only; elsewhere run `land.py runner run` in the foreground"
     (runner.home() / "logs").mkdir(parents=True, exist_ok=True)
@@ -76,6 +78,7 @@ def install(content: bytes, run: Callable = subprocess.run, sleep: Callable[[flo
     if done.returncode == 0:
         return f"installed {target} and started {LABEL}"
     why = f"launchctl bootstrap failed ({(done.stderr or done.stdout or '').strip()})"
+    restore()
     if old is None:
         target.unlink(missing_ok=True)
         raise OSError(f"{why}; nothing is installed")
@@ -88,7 +91,11 @@ def install(content: bytes, run: Callable = subprocess.run, sleep: Callable[[flo
 
 
 def uninstall(run: Callable = subprocess.run) -> str:
-    run(["launchctl", "bootout", f"{domain()}/{LABEL}"], capture_output=True)
+    """Stop the job and remove its plist; OSError, with the plist kept, while launchd still runs it."""
+    done = run(["launchctl", "bootout", f"{domain()}/{LABEL}"], capture_output=True, text=True)
+    if done.returncode and running(run):
+        raise OSError(f"launchctl bootout failed ({(done.stderr or done.stdout or '').strip()}); {LABEL} still runs, and "
+                      f"{plist_path()} is kept")
     plist_path().unlink(missing_ok=True)
     return f"stopped {LABEL} and removed {plist_path()}"
 
