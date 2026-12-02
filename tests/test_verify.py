@@ -613,13 +613,19 @@ class Verify(unittest.TestCase):
         for name in ("evidence/B1/shot.png", "evidence/W1/walk.png"):
             (self.dir / name).parent.mkdir(parents=True, exist_ok=True)
             (self.dir / name).write_text("png")
-        self.check_script("B1.check.sh", 'd="$(dirname "$0")"; echo "verify: ready"; sleep 0.5; rm "$d/evidence/B1/shot.png"; sleep 1.5; echo png > "$d/evidence/B1/shot.png"\n')
-        self.check_script("B2.check.sh", 'd="$(dirname "$0")"; sleep 1.2; rm "$d/evidence/W1/walk.png"\n')
+        self.check_script("B1.check.sh", 'd="$(dirname "$0")"; echo "verify: ready"; rm "$d/evidence/B1/shot.png"; touch "$d/B1.rewriting"\n'
+                                         'for i in $(seq 200); do [ -e "$d/B2.deleted" ] && break; sleep 0.05; done; sleep 0.2\n'
+                                         'echo png > "$d/evidence/B1/shot.png"\n')
+        self.check_script("B2.check.sh", 'd="$(dirname "$0")"; for i in $(seq 200); do [ -e "$d/B1.rewriting" ] && break; sleep 0.05; done\n'
+                                         'rm "$d/evidence/W1/walk.png"; touch "$d/B2.deleted"\n')
         out = self.run_verify("rerun", "--jobs", "2", ok=False, env={"VERIFY_MAX_LOAD_RATIO": "1000"})
         self.assertRegex(out, r"B1 FAIL .*files that are not its own were deleted or emptied while it ran beside B2: evidence/W1/walk.png\n")
         self.assertRegex(out, r"B2 FAIL .*while it ran beside B1: evidence/W1/walk.png\n")
         self.new_prove()
-        self.check_script("B2.check.sh", "sleep 1.2\n")
+        for marker in ("B1.rewriting", "B2.deleted"):
+            (self.dir / marker).unlink(missing_ok=True)
+        self.check_script("B2.check.sh", 'd="$(dirname "$0")"; for i in $(seq 200); do [ -e "$d/B1.rewriting" ] && break; sleep 0.05; done\n'
+                                         'touch "$d/B2.deleted"; sleep 0.5\n')
         self.assertRegex(self.run_verify("rerun", "--jobs", "2", env={"VERIFY_MAX_LOAD_RATIO": "1000"}), r"B1 PASS .*\nB2 PASS ")
 
     def test_every_check_names_its_tier_and_the_plan_counts_them(self):
