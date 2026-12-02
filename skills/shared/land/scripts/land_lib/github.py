@@ -675,12 +675,16 @@ class Bot:
 
     def link_stack(self, below: int, above: int) -> Optional[str]:
         """Make `above` the layer over `below`: `POST stacks/<n>/add` when `below` is in a stack, else `POST stacks` with
-        both. None when linked or already linked, else GitHub's refusal (stacks off, a fork, `below` not a top)."""
+        both. GitHub will not make a stack of a PR with auto-merge on, so an unstacked `below` that `next` armed is
+        disarmed first; the relay arms the stack's frontier once it is one. None when linked or already linked, else
+        GitHub's refusal (stacks off, a fork, `below` not a top)."""
         _, pr = self.rest("read", "GET", f"pulls/{below}")
         stack = (pr or {}).get("stack") if isinstance(pr, dict) else None
         if stack:
             status, answer = self.rest("write", "POST", f"stacks/{stack['number']}/add", {"pull_requests": [above]}, ok=(404, 409, 422))
         else:
+            if isinstance(pr, dict) and pr.get("auto_merge"):
+                self.disarm(below)
             status, answer = self.rest("write", "POST", "stacks", {"pull_requests": [below, above]}, ok=(404, 409, 422))
         if status in (200, 201):
             return None

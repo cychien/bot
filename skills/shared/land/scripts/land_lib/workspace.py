@@ -144,7 +144,9 @@ class Track:
     on_branch: bool
     has_remote: bool                  # the remote head is HEAD or an ancestor of it
     behind_remote: bool               # HEAD is a strict ancestor of the remote head: the remote moved on (update-branch)
-    unpushed: tuple[Unpushed, ...]    # commits on HEAD the PR lacks, oldest first; () unless on the branch and has_remote
+    unpushed: tuple[Unpushed, ...]    # commits on HEAD the PR lacks, oldest first; () unless on the branch and has_remote or rewrote
+    rewrote: bool = False             # this checkout rewrote the branch (a rebase to resolve a stacked layer's conflict): the
+                                      # remote still holds where it left off, so `unpushed` runs from there
 
 
 def track(local: Local, branch: str, remote_head: str) -> Track:
@@ -156,11 +158,18 @@ def track(local: Local, branch: str, remote_head: str) -> Track:
     has_remote = known and is_ancestor(local.root, remote_head, local.head)
     behind = known and local.head != remote_head and is_ancestor(local.root, local.head, remote_head)
     unpushed: tuple[Unpushed, ...] = ()
-    if has_remote and local.head != remote_head:
-        listed = out(local.root, "log", "--reverse", "--format=%H%x1f%s%x1f%B%x1e", f"{remote_head}..{local.head}")
+    since = remote_head if has_remote else None
+    rewrote = False
+    if known and not has_remote and not behind:
+        point = fork_point(local.root, f"refs/remotes/origin/{branch}", local.head)
+        if point is None or is_ancestor(local.root, point, remote_head):
+            base = out(local.root, "merge-base", remote_head, local.head) if point is None else point
+            rewrote, since = bool(base), base or None
+    if since and local.head != since:
+        listed = out(local.root, "log", "--reverse", "--format=%H%x1f%s%x1f%B%x1e", f"{since}..{local.head}")
         rows = [row.strip("\n").split("\x1f", 2) for row in listed.split("\x1e") if row.strip()]
         unpushed = tuple(Unpushed(sha, subject, body) for sha, subject, body in rows)
-    return Track(True, has_remote, behind, unpushed)
+    return Track(True, has_remote, behind, unpushed, rewrote)
 
 
 def slug(text: str) -> str:

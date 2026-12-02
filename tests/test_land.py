@@ -1981,6 +1981,12 @@ class Stacks(unittest.TestCase):
                          model.Plan((model.SyncRewritten("feat-x", H),)))
         self.assertIsInstance(planned(snap(checks=checks(test="failed")), t=rewritten).instruction, model.Commit)
 
+    def test_a_stacked_layer_the_agent_rewrote_is_pushed_as_its_fix_round_not_synced_back(self):
+        rewrote = workspace.Track(True, False, False, (FIX,), rewrote=True)
+        red = snap(stack=STACKED, checks=checks(test="failed"))
+        self.assertEqual(planned(red, t=rewrote), model.Plan((model.PushFix("feat-x", model.FixReceipt(1, "ci", H, ("test",), ("fix(app): handle an empty cart",))),)))
+        self.assertIsInstance(planned(snap(checks=checks(test="failed")), t=rewrote).instruction, model.Commit)
+
     def test_a_stacked_layers_conflict_is_rebased_never_merged(self):
         conflicted = snap(stack=STACKED, base="land/one", conflicting=True)
         fix = planned(conflicted).instruction
@@ -2168,6 +2174,17 @@ class Workspace(GitRepos):
         self.git(self.work, "switch", "--quiet", "lower")
         changed = self.commit("a.txt", "lower's new a\n", "lower: a again")
         self.assertIsNone(workspace.restack(str(self.work), clash, changed, old_lower))
+
+    def test_a_checkout_that_rewrote_its_own_branch_is_told_apart_from_one_github_rebased(self):
+        self.git(self.work, "switch", "--quiet", "-c", "feat-x")
+        good = self.commit("a.txt", "a\n", "feat: a")
+        bad = self.commit("FAIL", "x\n", "test: a failing marker")
+        self.git(self.work, "push", "--quiet", "-u", "origin", "feat-x")
+        self.git(self.work, "reset", "--quiet", "--hard", good)
+        self.commit("a.txt", "a2\n", "fix: drop the marker, keep a")
+        tracked = workspace.track(workspace.read_local(str(self.work)), "feat-x", bad)
+        self.assertEqual((tracked.has_remote, tracked.behind_remote, tracked.rewrote, [u.subject for u in tracked.unpushed]),
+                         (False, False, True, ["fix: drop the marker, keep a"]))
 
     def test_a_checkout_follows_a_branch_github_rebased_keeping_its_own_commits(self):
         self.git(self.work, "switch", "--quiet", "-c", "feat-x")

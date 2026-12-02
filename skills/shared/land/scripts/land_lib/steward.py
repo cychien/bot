@@ -319,7 +319,7 @@ def plan(local: workspace.Local, snap: Optional[model.Snapshot], seen: Optional[
             actions.append(model.EditPR(title, body))
     reviewers = reviewers_of(config, ref.repo)
     pending = next((p.receipt for p in snap.receipts if p.receipt and p.receipt.prior == snap.head), None)
-    if pending and track and track.on_branch and track.has_remote and any(receipts.parse(u.sha, u.message) is None for u in track.unpushed):
+    if pending and track and track.on_branch and (track.has_remote or track.rewrote) and any(receipts.parse(u.sha, u.message) is None for u in track.unpushed):
         return model.Plan((*actions, model.PushFix(snap.branch, pending)))
     if seen.must_park:
         return model.Plan((*actions, model.Park(seen.failed, snap.receipts, reviewers)),
@@ -337,12 +337,12 @@ def plan(local: workspace.Local, snap: Optional[model.Snapshot], seen: Optional[
     elif not t.has_remote:
         if t.behind_remote and not local.dirty:
             return model.Plan((*actions, model.Sync(snap.branch, snap.head)))
-        if not t.behind_remote and snap.stack is not None and not local.dirty:
+        if not t.behind_remote and snap.stack is not None and not local.dirty and not t.rewrote:
             return model.Plan((*actions, model.SyncRewritten(snap.branch, snap.head)))
-        if not t.behind_remote:
+        if not t.behind_remote and not (t.rewrote and snap.stack is not None):
             return model.Plan(tuple(actions), model.Commit(snap.branch, f"{snap.branch} moved on GitHub to {snap.head[:12]} while this "
                                                                         f"checkout made commits it lacks: `git merge origin/{snap.branch}`"))
-    unpushed = t.unpushed if t.on_branch and t.has_remote else ()
+    unpushed = t.unpushed if t.on_branch and (t.has_remote or (t.rewrote and snap.stack is not None)) else ()
     fix_commits = tuple(u for u in unpushed if receipts.parse(u.sha, u.message) is None)
     if cls in model.NEEDS_FIX:
         if local.dirty and t.on_branch:
@@ -395,7 +395,8 @@ def plan(local: workspace.Local, snap: Optional[model.Snapshot], seen: Optional[
     why = {model.PRClass.PENDING: "required checks are still running",
            model.PRClass.HELD: "it waits for " + " or ".join(reviewers) + "'s review" + (
                f" ({'; '.join(seen.review_reasons[:3])})" if seen.review_reasons else ""),
-           model.PRClass.READY: "every check passed; GitHub merges it on its own"}[cls]
+           model.PRClass.READY: ("every check passed; it merges with its stack once the layers below it can, and the land relay "
+                                 "keeps the stack's merge request" if snap.stack else "every check passed; GitHub merges it on its own")}[cls]
     return model.Plan((), model.Wait(sentinel_line(ref, held, baseline), baseline, why, held))
 
 
