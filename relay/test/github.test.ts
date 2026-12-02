@@ -1,5 +1,5 @@
-import { describe, expect, it } from "vitest";
-import { checks, config, landingsOf } from "../src/github";
+import { describe, expect, it, vi } from "vitest";
+import { GitHub, Unavailable, checks, config, landingsOf } from "../src/github";
 
 const BOT = "cychien-land[bot]";
 const H = (c: string) => c.repeat(40);
@@ -52,9 +52,9 @@ describe("open bot pull requests as landings", () => {
   it("groups a stack bottom to top, reads each layer's block, and leaves other authors and forks out", () => {
     const state = landingsOf(
       repo([
-        pr(88, { stack: { number: 89, baseRefName: "main" }, stackEntry: { position: 3 }, baseRefName: "land/87", autoMergeRequest: { enabledAt: "x" } }),
-        pr(86, { stack: { number: 89, baseRefName: "main" }, stackEntry: { position: 1 } }),
-        pr(87, { stack: { number: 89, baseRefName: "main" }, stackEntry: { position: 2 }, baseRefName: "land/86",
+        pr(88, { stack: { number: 89, baseRefName: "main", size: 3 }, stackEntry: { position: 3 }, baseRefName: "land/87", autoMergeRequest: { enabledAt: "x" } }),
+        pr(86, { stack: { number: 89, baseRefName: "main", size: 3 }, stackEntry: { position: 1 } }),
+        pr(87, { stack: { number: 89, baseRefName: "main", size: 3 }, stackEntry: { position: 2 }, baseRefName: "land/86",
           head: { nodes: [{ commit: { checkSuites: { nodes: [suite()] }, statusCheckRollup: { contexts: { nodes: [run("test", "COMPLETED", "SUCCESS"), policy("FAILURE")] } } } }] },
           reviewRequests: { nodes: [{ requestedReviewer: { login: "cychien" } }] } }),
         pr(90, { author: { login: "someone", __typename: "User" } }),
@@ -77,6 +77,13 @@ describe("open bot pull requests as landings", () => {
       [null, false, true, []],
     ]);
     expect(stack.branches).toEqual(["land/86", "main", "land/87", "land/88"]);
+  });
+
+  it("leaves out a user who took the bot's name, and a stack holding a layer the bot did not open", () => {
+    const impostor = pr(73, { author: { login: "cychien-land", __typename: "User" } });
+    const mixed = [pr(74, { stack: { number: 77, baseRefName: "main", size: 3 }, stackEntry: { position: 1 } }),
+      pr(75, { stack: { number: 77, baseRefName: "main", size: 3 }, stackEntry: { position: 3 } })];
+    expect(landingsOf(repo([impostor, ...mixed, pr(76)]), BOT, new Map()).landings.map((r) => r.landing.layers.map((l) => l.number))).toEqual([[76]]);
   });
 
   it("orders a layer's blocks: parked, conflict, red, an answer owed, then held", () => {
@@ -108,5 +115,80 @@ describe("open bot pull requests as landings", () => {
 
   it("is not gated without a gated config on the default branch", () => {
     expect(landingsOf(repo([pr(72)], null), BOT, new Map()).gated).toBe(false);
+  });
+});
+
+describe("the relay's GitHub calls", () => {
+  type Call = { method: string; path: string; body: any };
+  function fake(answer: (call: Call) => { status?: number; body: unknown }) {
+    const calls: Call[] = [];
+    const minted: string[] = [];
+    const env = {
+      GATEWAY: {
+        async installationToken(repo: string, access: "read" | "write") {
+          minted.push(access);
+          return { token: `ghs_${access}_${minted.length}`, expires_at: "2099-01-01T00:00:00Z", bot: BOT, repo, access, permissions: {} };
+        },
+        async machineToken() {
+          return null;
+        },
+      },
+    } as unknown as import("../src/env").Env;
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const url = new URL(String(input));
+      const call = { method: init?.method ?? "GET", path: url.pathname, body: init?.body ? JSON.parse(String(init.body)) : undefined };
+      calls.push(call);
+      const { status = 200, body } = answer(call);
+      return new Response(JSON.stringify(body), { status });
+    });
+    return { github: new GitHub(env, { owner: "cychien", name: "land-sandbox" }, async () => {}), calls, minted, restore: () => fetchSpy.mockRestore() };
+  }
+
+  it("reads every page of open pull requests, and any GraphQL error is a retry, never 'not gated'", async () => {
+    const page = (prs: unknown[], next: string | null) => ({ data: { repository: { ...repo(prs), pullRequests: { nodes: prs, pageInfo: { hasNextPage: !!next, endCursor: next } } } } });
+    const f = fake((call) => {
+      if (call.body?.query?.includes("behindBy")) return { body: { data: { repository: {} } } };
+      return { body: call.body.variables.after ? page([pr(81)], null) : page([pr(80)], "c1") };
+    });
+    try {
+      const state = await f.github.read();
+      expect(state.landings.map((r) => r.landing.layers[0].number)).toEqual([80, 81]);
+    } finally {
+      f.restore();
+    }
+    const broken = fake(() => ({ body: { data: { repository: { ...repo([]), config: null, pullRequests: { nodes: [], pageInfo: { hasNextPage: false } } } }, errors: [{ message: "Something went wrong" }] } }));
+    try {
+      await expect(broken.github.read()).rejects.toBeInstanceOf(Unavailable);
+    } finally {
+      broken.restore();
+    }
+  });
+
+  it("asks the gateway for a write token for every write, so a ruleset turned off stops the next one", async () => {
+    const f = fake(() => ({ status: 202, body: {} }));
+    try {
+      await f.github.apply({ action: "update-branch", number: 5, head: H("a") });
+      await f.github.apply({ action: "update-branch", number: 6, head: H("b") });
+      expect(f.minted).toEqual(["write", "write"]);
+    } finally {
+      f.restore();
+    }
+  });
+
+  it("tries merge-async again while GitHub says the stack is locked", async () => {
+    let tries = 0;
+    const f = fake((call) => {
+      if (call.method === "PUT") {
+        tries += 1;
+        return tries < 3 ? { status: 409, body: { message: "Another stack operation is in progress" } } : { status: 202, body: { status: "pending", details: { uuid: "u-1" } } };
+      }
+      return { body: { status: "merged", details: { message: "Pull request was merged." } } };
+    });
+    try {
+      expect(await f.github.apply({ action: "merge-frontier", layer: { number: 9, head: H("c") }, disarm: null })).toEqual({ result: "done", moved: true, note: "merged up to #9" });
+      expect(tries).toBe(3);
+    } finally {
+      f.restore();
+    }
   });
 });

@@ -62,18 +62,18 @@ type Json = Record<string, any>;
 const nodes = (connection: Json | null | undefined): Json[] => ((connection?.nodes ?? []) as (Json | null)[]).filter((n): n is Json => !!n);
 
 export const QUERY = `
-query($owner: String!, $name: String!) {
+query($owner: String!, $name: String!, $after: String) {
   repository(owner: $owner, name: $name) {
     owner { login }
     defaultBranchRef { name }
     config: object(expression: "HEAD:.github/land.json") { ... on Blob { text } }
-    pullRequests(states: OPEN, first: 100) { nodes {
+    pullRequests(states: OPEN, first: 100, after: $after) { pageInfo { hasNextPage endCursor } nodes {
       id number body headRefOid headRefName baseRefName isCrossRepository
       author { login __typename }
       mergeable
       autoMergeRequest { enabledAt }
       labels(first: 50) { nodes { name } }
-      stack { number baseRefName }
+      stack { number baseRefName size }
       stackEntry { position }
       head: commits(last: 1) { nodes { commit { oid
         checkSuites(first: 50) { nodes { status app { slug } workflowRun { event } } }
@@ -181,19 +181,25 @@ export function layerOf(pr: Json, required: readonly string[], bot: string, behi
   };
 }
 
-/** The repository's open bot pull requests grouped into landings, stacks bottom to top. Pure. */
+/** A pull request the land bot opened in this repository: authored by the App's bot (not a user who took its name). */
+function isMine(pr: Json, bot: string): boolean {
+  return pr.author?.__typename === "Bot" && (pr.author?.login === bot.replace(/\[bot\]$/, "") || pr.author?.login === bot) && !pr.isCrossRepository;
+}
+
+/** The repository's open bot pull requests grouped into landings, stacks bottom to top. A stack with any layer the bot
+ * did not open is left out whole: GitHub's stack writes would act on that layer too. Pure. */
 export function landingsOf(repo: Json, bot: string, behind: ReadonlyMap<number, boolean>): RepoState {
   const conf = config(repo.config?.text);
   const defaultBranch = String(repo.defaultBranchRef?.name ?? "");
   const reviewers = conf.reviewers.length ? conf.reviewers : [String(repo.owner?.login ?? "")].filter(Boolean);
-  const mine = nodes(repo.pullRequests).filter((pr) => pr.author?.login === bot.replace(/\[bot\]$/, "") || pr.author?.login === bot)
-    .filter((pr) => !pr.isCrossRepository);
+  const mine = nodes(repo.pullRequests).filter((pr) => isMine(pr, bot));
   const groups = new Map<string, Json[]>();
   for (const pr of mine) {
     const key = pr.stack ? `stack:${pr.stack.number}` : `pr:${pr.number}`;
     groups.set(key, [...(groups.get(key) ?? []), pr]);
   }
-  const landings: Read[] = [...groups.values()].map((prs) => {
+  const whole = [...groups.values()].filter((prs) => !prs[0].stack || prs.length === Number(prs[0].stack.size ?? 0));
+  const landings: Read[] = whole.map((prs) => {
     const stacked = !!prs[0].stack;
     const ordered = stacked ? [...prs].sort((a, b) => Number(a.stackEntry?.position ?? 0) - Number(b.stackEntry?.position ?? 0)) : prs;
     const layers = ordered.map((pr) => layerOf(pr, conf.checks, bot, behind.get(Number(pr.number)) ?? false));
@@ -220,12 +226,17 @@ export class GitHub {
   ) {}
 
   private async token(access: "read" | "write"): Promise<{ token: string; bot: string }> {
-    const cached = this.tokens.get(access);
+    const cached = access === "read" ? this.tokens.get(access) : undefined;
     if (cached) return cached;
-    const minted = await this.env.GATEWAY.installationToken(slug(this.repo), access, "relay");
+    let minted;
+    try {
+      minted = await this.env.GATEWAY.installationToken(slug(this.repo), access, "relay");
+    } catch (e) {
+      throw new Unavailable(`the gateway did not answer for ${slug(this.repo)}: ${String(e)}`);
+    }
     if ("error" in minted) throw new Unavailable(`the gateway gave no ${access} token for ${slug(this.repo)}: ${minted.error}`);
     const entry = { token: minted.token, bot: minted.bot };
-    this.tokens.set(access, entry);
+    if (access === "read") this.tokens.set(access, entry);
     return entry;
   }
 
@@ -258,15 +269,31 @@ export class GitHub {
     return { data: data.data ?? {}, errors: ((data.errors ?? []) as Json[]).map((e) => String(e.message ?? e.type ?? "error")) };
   }
 
+  /** The repository with every open pull request, page by page. Any GraphQL error is Unavailable: a partial answer
+   * (a config GitHub could not read) must not read as "not gated". */
+  private async readRepository(): Promise<Json> {
+    let repo: Json | null = null;
+    let after: string | null = null;
+    const all: Json[] = [];
+    for (let page = 0; page < 20; page++) {
+      const { data, errors } = await this.graphql("read", QUERY, { owner: this.repo.owner, name: this.repo.name, after });
+      if (errors.length || !data.repository) throw new Unavailable(`GitHub could not read ${slug(this.repo)}: ${errors.join("; ")}`);
+      repo = data.repository;
+      all.push(...nodes(repo!.pullRequests));
+      const info = repo!.pullRequests?.pageInfo;
+      if (!info?.hasNextPage) return { ...repo, pullRequests: { nodes: all } };
+      after = info.endCursor;
+    }
+    throw new Unavailable(`${slug(this.repo)} has more open pull requests than the relay reads`);
+  }
+
   /** Everything the relay knows about the repository: one GraphQL request with a read token, then one aliased request
    * for how far each open bot pull request is behind its direct base (`Ref.compare`). */
   async read(): Promise<RepoState> {
     const { bot } = await this.token("read");
-    const { data, errors } = await this.graphql("read", QUERY, { owner: this.repo.owner, name: this.repo.name });
-    const repo = data.repository;
-    if (!repo) throw new Unavailable(`GitHub could not read ${slug(this.repo)}: ${errors.join("; ")}`);
+    const repo = await this.readRepository();
     const login = bot.replace(/\[bot\]$/, "");
-    const mine = nodes(repo.pullRequests).filter((pr) => (pr.author?.login === login || pr.author?.login === bot) && !pr.isCrossRepository);
+    const mine = nodes(repo.pullRequests).filter((pr) => isMine(pr, bot));
     this.ids = new Map(mine.map((pr) => [Number(pr.number), String(pr.id)]));
     const behind = new Map<number, boolean>();
     if (mine.length) {
@@ -371,7 +398,11 @@ export class GitHub {
       }
       case "merge-frontier": {
         if (action.disarm !== null) await this.disarm(action.disarm);
-        const { status, data } = await this.request("write", "PUT", `/repos/${repo}/pulls/${action.layer.number}/merge-async`, { sha: action.layer.head, merge_method: "squash" });
+        let { status, data } = await this.request("write", "PUT", `/repos/${repo}/pulls/${action.layer.number}/merge-async`, { sha: action.layer.head, merge_method: "squash" });
+        for (let attempt = 1; status !== 202 && String(data.message ?? "").toLowerCase().includes(STACK_LOCK) && attempt < STACK_LOCK_TRIES; attempt++) {
+          await this.wait(STACK_LOCK_WAIT_MS);
+          ({ status, data } = await this.request("write", "PUT", `/repos/${repo}/pulls/${action.layer.number}/merge-async`, { sha: action.layer.head, merge_method: "squash" }));
+        }
         if (status !== 202) return { result: "later", note: `merge-async #${action.layer.number}: ${status} ${data.message ?? ""}` };
         const id = data.details?.uuid;
         for (let i = 0; id && i < MERGE_POLL_TRIES; i++) {

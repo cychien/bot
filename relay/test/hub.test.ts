@@ -66,6 +66,15 @@ describe("the webhook route", () => {
     expect(await hub.deliver({ id: "d-bad", repo: { owner: "refused", name: "hub-test" }, touch: { kind: "base", branch: "main" } }, Date.now())).toBe("marked");
   });
 
+  it("knows a delivery by its signed body, so a replay under a new id header is still a duplicate", async () => {
+    const body = { ref: "refs/heads/main", repository: { full_name: "refused/hub-test" }, after: "x".repeat(40) };
+    expect(await (await signed("push", "d-a", body)).json()).toEqual({ accepted: "refused/hub-test" });
+    const hub = env.REPO_HUB.get(env.REPO_HUB.idFromName("refused/hub-test"));
+    const raw = new TextEncoder().encode(JSON.stringify(body));
+    const digest = Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", raw)), (b) => b.toString(16).padStart(2, "0")).join("");
+    expect(await hub.deliver({ id: digest, repo: { owner: "refused", name: "hub-test" }, touch: { kind: "base", branch: "main" } }, Date.now())).toBe("duplicate");
+  });
+
   it("accepts a signed delivery at once, and a replay of its id changes nothing", async () => {
     expect((await signed("push", "d-1", push)).status).toBe(202);
     expect(await (await signed("ping", "d-2", { zen: "x", repository: { full_name: "refused/hub-test" } })).json()).toEqual({ ignored: true });

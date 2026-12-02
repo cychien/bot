@@ -49,15 +49,18 @@ export interface WireItem {
 const held = (item: Item, now: number) => item.lease !== null && item.leasedUntil !== null && item.leasedUntil > now;
 
 /** The item after `reason` was offered at `at`: a new one, or `item` with the reason merged and `lastAt` moved; dirty
- * when it is leased at `at`. */
+ * when it is leased at `at`. A lease that ran out is dropped, so its holder's late ack cannot close the new work. */
 export function offered(item: Item | null, repo: RepoName, number: number, reason: Reason, at: number): Item {
   if (!item) {
     return { pr: `${repo.owner}/${repo.name}#${number}`, repo, number, reasons: [reason], firstAt: at, lastAt: at, lease: null, leasedUntil: null, notBefore: 0, dirty: false };
   }
+  const expired = item.lease !== null && !held(item, at);
   return {
     ...item,
     reasons: item.reasons.includes(reason) ? item.reasons : [...item.reasons, reason],
     lastAt: Math.max(item.lastAt, at),
+    lease: expired ? null : item.lease,
+    leasedUntil: expired ? null : item.leasedUntil,
     dirty: item.dirty || held(item, at),
   };
 }
@@ -207,12 +210,14 @@ export class Inbox extends DurableObject<Env> {
       const ready = this.nextReady(now);
       const until = Math.min(deadline, ready ?? deadline);
       await new Promise<void>((resolve) => {
+        const waiters = this.waiters;
         const timer = setTimeout(done, Math.max(1, until - now));
         function done() {
           clearTimeout(timer);
+          waiters.delete(done);
           resolve();
         }
-        this.waiters.add(done);
+        waiters.add(done);
       });
     }
   }

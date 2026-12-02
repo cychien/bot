@@ -27,17 +27,19 @@ async function machine(request: Request, env: Env): Promise<string | Response> {
   return name ?? json({ error: "unauthorized", message: "Send a machine token the skills gateway issued: Authorization: Bearer <token>." }, 401);
 }
 
-/** POST /github/webhook. `deliver` drops a delivery id it has seen, so a replayed delivery passes the signature and
- * still changes nothing. */
+/** POST /github/webhook. A delivery is known by the hash of its signed body, not by its unsigned id header, so a replay
+ * under a new id is still a duplicate. It is stored before the 202, so an accepted delivery is never lost; a failure to
+ * store answers 500, which GitHub shows as a failed delivery to redeliver. */
 async function webhook(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
   if (!env.GITHUB_WEBHOOK_SECRET) return json({ error: "not_configured", message: "GITHUB_WEBHOOK_SECRET is not set." }, 503);
   const raw = await request.arrayBuffer();
   if (!(await verify(env.GITHUB_WEBHOOK_SECRET, raw, request.headers.get("x-hub-signature-256")))) {
     return json({ error: "bad_signature" }, 401);
   }
-  const delivery = parse(request.headers.get("x-github-event") ?? "", request.headers.get("x-github-delivery") ?? "", new TextDecoder().decode(raw));
+  const digest = Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", raw)), (b) => b.toString(16).padStart(2, "0")).join("");
+  const delivery = parse(request.headers.get("x-github-event") ?? "", digest, new TextDecoder().decode(raw));
   if (!delivery) return json({ ignored: true }, 202);
-  ctx.waitUntil(hub(env, delivery.repo).deliver(delivery, Date.now()));
+  await hub(env, delivery.repo).deliver(delivery, Date.now());
   return json({ accepted: slug(delivery.repo) }, 202);
 }
 

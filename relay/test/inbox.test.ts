@@ -33,6 +33,13 @@ describe("an item's lease", () => {
     expect(renewed(held, L2, 100)).toBe(held);
   });
 
+  it("drops a lease that ran out when new work arrives, so the late holder's ack cannot close it", () => {
+    const held = leased(offered(null, REPO, 7, "ci", 0), 10, L1);
+    const late = offered(held, REPO, 7, "review", 10 + LEASE_MS + 1);
+    expect(late).toMatchObject({ lease: null, leasedUntil: null, reasons: ["ci", "review"] });
+    expect(acked(late, L1)).toBe(late);
+  });
+
   it("names the item and its lease in one opaque id", () => {
     const held = leased(offered(null, REPO, 7, "ci", 0), 10, L1);
     expect(parseWireId(wireId(held))).toEqual({ pr: "cychien/land-sandbox#7", lease: L1 });

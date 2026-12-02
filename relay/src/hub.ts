@@ -15,7 +15,7 @@
 import { DurableObject } from "cloudflare:workers";
 import { drive } from "./drive";
 import type { Env, RepoName } from "./env";
-import { GitHub, type Read, Unavailable } from "./github";
+import { GitHub, type Read } from "./github";
 import type { Delivery, Reason, Touch } from "./webhook";
 
 export const SWEEP_MS = 5 * 60_000;
@@ -97,7 +97,7 @@ export class RepoHub extends DurableObject<Env> {
     this.ctx.storage.sql.exec("INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value", key, value);
   }
 
-  /** One verified delivery. "duplicate" when its id was seen in the last SEEN_MS, and nothing changes. Otherwise the
+  /** One verified delivery. "duplicate" when its id (the hash of its signed body) was seen in the last SEEN_MS, and nothing changes. Otherwise the
    * id is recorded, its touch is merged into the marks (one row per pull request, commit, or base branch), and the
    * alarm is set to now. No fetch, so it returns in milliseconds and two deliveries cannot interleave. */
   async deliver(delivery: Delivery, at: number): Promise<"marked" | "duplicate"> {
@@ -135,7 +135,7 @@ export class RepoHub extends DurableObject<Env> {
    *   marks = every row of mark; sweep = now >= sweep_at
    *   no marks and not sweep        -> set the alarm to sweep_at; return
    *   state = new GitHub(env, repo).read()
-   *     Unavailable                 -> log; set the alarm to now + RETRY_MS; return, the marks kept
+   *     any failure                 -> log; set the alarm to now + RETRY_MS; return, the marks kept
    *   not state.gated               -> drop the marks, set no alarm; return
    *   for each landing of state.landings that sweep covers or a mark touches:
    *     for each action of drive(landing.landing):
@@ -167,8 +167,7 @@ export class RepoHub extends DurableObject<Env> {
     try {
       state = await github.read();
     } catch (e) {
-      if (!(e instanceof Unavailable)) throw e;
-      console.log(JSON.stringify({ "event.name": "relay.unavailable", repo: `${repo.owner}/${repo.name}`, message: e.message }));
+      console.log(JSON.stringify({ "event.name": "relay.unavailable", repo: `${repo.owner}/${repo.name}`, message: e instanceof Error ? e.message : String(e) }));
       await this.ctx.storage.setAlarm(now + RETRY_MS);
       return;
     }
@@ -186,8 +185,7 @@ export class RepoHub extends DurableObject<Env> {
         try {
           applied = await github.apply(action);
         } catch (e) {
-          if (!(e instanceof Unavailable)) throw e;
-          applied = { result: "later" as const, note: e.message };
+          applied = { result: "later" as const, note: e instanceof Error ? e.message : String(e) };
         }
         console.log(JSON.stringify({ "event.name": "relay.applied", repo: `${repo.owner}/${repo.name}`, action: action.action, ...applied }));
         if (applied.result === "restack") {
