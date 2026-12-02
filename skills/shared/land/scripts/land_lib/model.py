@@ -278,6 +278,14 @@ class StackLayer:
     author: str = ""   # the login as REST names it, `<slug>[bot]` for the bot: land touches only its own layers
 
 
+def landed(pushed: "PushedReceipt", oids: frozenset[str], subjects: frozenset[str]) -> int:
+    """How surely a round's push is on the PR: 2 when its head is one of the PR's commits, or it is a receipt commit
+    read from the PR; 1 when only a subject of its commits is (a rebase changed every id); 0 when it is not."""
+    if not pushed.journalled or pushed.commit in oids or pushed.receipt is None:
+        return 2
+    return 1 if not pushed.receipt.tried or any(t in subjects for t in pushed.receipt.tried) else 0
+
+
 @dataclasses.dataclass(frozen=True)
 class Stack:
     """The GitHub native stack a PR is a layer of: GitHub's own record, read with the PR."""
@@ -325,6 +333,10 @@ class Snapshot:
     preview: Optional[PreviewLink]
     merged_at: Optional[str] = None
     subjects: frozenset[str] = frozenset()  # the first lines of the PR's commits, which a rebase keeps
+    oids: frozenset[str] = frozenset()      # the PR's commit ids
+
+    def landed(self, pushed: "PushedReceipt") -> bool:
+        return landed(pushed, self.oids, self.subjects) > 0
     stack: Optional[Stack] = None          # the native stack this PR is a layer of; None for an unstacked PR
 
 

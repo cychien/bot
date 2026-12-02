@@ -266,6 +266,7 @@ def cmd_runner(args: argparse.Namespace) -> int:
         try:
             print(service.install(service.plist(path_env), restore=restore))
         except OSError as e:
+            restore()
             print(f"runner install: {e}", file=sys.stderr)
             return 1
         return 0

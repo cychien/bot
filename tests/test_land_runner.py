@@ -6,6 +6,7 @@ import json
 import signal
 import threading
 import time
+import types
 import os
 import pathlib
 import plistlib
@@ -471,7 +472,7 @@ class CrossReview(Work):
             r.work(self.item(("restack",)))
         self.assertEqual((len(spawned), r.inbox.done), (1, [("ack", 12)]))
         self.assertIn("cannot be rebased onto lower by itself", spawned[0][0][4])
-        self.assertEqual([restack for restack, _ in calls], [True, True])
+        self.assertEqual([restack for restack, _ in calls], [True, False])
 
     def test_a_lease_the_relay_never_renews_ends_the_agent_and_nothing_more_is_written(self):
         clock = [1000.0]
@@ -537,6 +538,74 @@ class CrossReview(Work):
         self.assertTrue(runner.stop_path(PR).is_relative_to(paths.home()))
         wrote = commands.call_writes("Write", {"file_path": str(runner.stop_path(PR)), "content": ""}, "/w", paths.home())
         self.assertTrue(wrote)
+
+
+class FixReview(Work):
+    def test_an_agent_that_left_the_head_where_it_was_spends_a_try_whatever_next_asks_after_it(self):
+        other = model.Fix(1, "ci", ("lint",), "Failing on 1111: lint")
+        r, _, spawned = self.runner([stuck(), stuck(other), stuck(), stuck(other)])
+        with unittest.mock.patch.object(runner, "clone", return_value="/clones/site-0"):
+            for _ in range(2):
+                r.work(self.item())
+        self.assertEqual((len(spawned), r.inbox.done), (2, [("release", 12, 1000.0 + runner.BUSY_S), ("ack", 12)]))
+
+    def test_a_lease_the_relay_takes_back_while_next_runs_stops_every_write_for_the_item(self):
+        class Gone(FakeInbox):
+            def renew(self, item):
+                return False
+
+        r, _, spawned = self.runner([], inbox=Gone())
+        r.advance = lambda *a, **k: time.sleep(0.3) or plan(FIX)
+        with unittest.mock.patch.object(runner, "clone", return_value="/clones/site-0"), unittest.mock.patch.object(runner, "RENEW_S", 0.05):
+            r.work(self.item())
+        self.assertEqual((spawned, r.inbox.done, r.slots.free()), ([], [], 2))
+
+    def test_a_child_that_ignores_sigterm_is_killed_with_its_group(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            child = pathlib.Path(tmp) / "child"
+            process = subprocess.Popen(["sh", "-c", f"trap '' TERM; sleep 300 & echo $! > {child}; wait"], start_new_session=True)
+            for _ in range(100):
+                if child.exists() and child.read_text().strip():
+                    break
+                time.sleep(0.05)
+            pid = int(child.read_text())
+            r, _, _ = self.runner([])
+            with unittest.mock.patch.object(runner, "END_S", 0.5):
+                r._end(process)
+            for _ in range(50):
+                try:
+                    os.kill(pid, 0)
+                except ProcessLookupError:
+                    break
+                time.sleep(0.05)
+            with self.assertRaises(ProcessLookupError):
+                os.kill(pid, 0)
+
+    def test_the_agent_runs_outside_any_autonomous_run_of_the_runners_caller(self):
+        seen = []
+        r, _, _ = self.runner([plan(FIX), plan(WAIT)])
+        r.spawn = lambda argv, **kw: seen.append(kw["env"]) or Process("done")
+        with unittest.mock.patch.dict(os.environ, {"AUTORUN_DELEGATE": "1", "AUTORUN_RUN": "r-1"}), \
+                unittest.mock.patch.object(runner, "clone", return_value="/clones/site-0"):
+            r.work(self.item())
+        self.assertEqual((seen[0].get("AUTORUN_BOUNDARY_PID"), "AUTORUN_DELEGATE" in seen[0], "AUTORUN_RUN" in seen[0]),
+                         (str(os.getpid()), False, False))
+
+    def test_a_name_that_is_no_github_name_never_becomes_a_path(self):
+        for owner, name in (("..", "x"), ("a", ".."), ("a/b", "c"), (".", "x")):
+            with self.assertRaises(ValueError):
+                runner.stop_path(model.PRRef(model.Repo(owner, name), 1))
+
+    def test_an_install_that_fails_anywhere_puts_runner_json_back(self):
+        runner.save(runner.Config(RELAY, {"a/b": "/w/b"}))
+        before = runner.config_path().read_bytes()
+        args = types.SimpleNamespace(verb="install", relay="https://other.example", repo=["c/d=/w/d"], apply=True, pr=None)
+        with unittest.mock.patch.object(runner, "install_config", return_value=runner.Config("https://other.example", {"c/d": "/w/d"})), \
+                unittest.mock.patch.object(service, "login_path", return_value="/usr/bin"), \
+                unittest.mock.patch.object(service, "install", side_effect=PermissionError(13, "Permission denied")), \
+                unittest.mock.patch("sys.stdout", io.StringIO()), unittest.mock.patch("sys.stderr", io.StringIO()):
+            self.assertEqual(land.cmd_runner(args), 1)
+        self.assertEqual(runner.config_path().read_bytes(), before)
 
 
 class Redirect(Home):

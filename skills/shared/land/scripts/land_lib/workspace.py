@@ -150,13 +150,14 @@ class Track:
                                       # remote still holds where it left off, so `unpushed` runs from there
 
 
-def own_commits(root: str, mine: str, theirs: str, base: Optional[str]) -> list[Unpushed]:
+def own_commits(root: str, mine: str, theirs: str, base: Optional[str], also_not: tuple[str, ...] = ()) -> list[Unpushed]:
     """The commits of `mine` that `theirs` lacks, by patch, not by id (`--cherry-pick`), and that the base branch does
     not hold, now or at any tip this clone saw it at (a rewritten lower layer's old commits are not this layer's):
     this checkout's own work when the two sides rewrote the same branch. Oldest first."""
     argv = ["log", "--reverse", "--no-merges", "--right-only", "--cherry-pick", "--format=%H%x1f%s%x1f%B%x1e", f"{theirs}...{mine}"]
-    if base:
-        argv += ["--not", f"refs/remotes/origin/{base}", *base_tips(root, base)]
+    known = tuple(c for c in also_not if ok(root, "cat-file", "-e", f"{c}^{{commit}}"))
+    if base or known:
+        argv += ["--not", *([f"refs/remotes/origin/{base}", *base_tips(root, base)] if base else ()), *known]
     listed = out(root, *argv)
     rows = [row.strip("\n").split("\x1f", 2) for row in listed.split("\x1e") if row.strip()]
     return [Unpushed(sha, subject, body) for sha, subject, body in rows]
@@ -164,7 +165,12 @@ def own_commits(root: str, mine: str, theirs: str, base: Optional[str]) -> list[
 
 def base_tips(root: str, base: str) -> tuple[str, ...]:
     """The tips `origin/<base>` had in this clone, newest first, from its reflog (at most BASE_TIPS)."""
-    listed = git(root, "reflog", "show", "--format=%H", "-n", str(BASE_TIPS), f"refs/remotes/origin/{base}", check=False)
+    return tips(root, f"refs/remotes/origin/{base}")
+
+
+def tips(root: str, ref: str) -> tuple[str, ...]:
+    """The commits `ref` pointed at in this clone, newest first, from its reflog (at most BASE_TIPS)."""
+    listed = git(root, "reflog", "show", "--format=%H", "-n", str(BASE_TIPS), ref, check=False)
     return tuple(dict.fromkeys(line for line in listed.stdout.split() if line)) if listed.returncode == 0 else ()
 
 
@@ -172,7 +178,9 @@ def track(local: Local, branch: str, remote_head: str, base: Optional[str] = Non
     """How the checkout stands against the PR's branch when the two diverged:
       the remote holds the base branch's tip and this checkout does not  -> GitHub rebased it: `plan` syncs
       the remote has commits this checkout lacks by patch, beyond every  -> someone else's commits: `plan` syncs, so
-      tip the base had (a rewritten lower layer's old commits are not)      they are never pushed over
+      tip the base had (and, once this checkout rebased onto the base,      they are never pushed over
+      every tip this branch had here: its own work before a rebase
+      that resolved a conflict)
       otherwise                                                          -> this checkout's own rewrite (a rebase onto
                                                                              the base, an amend): `rewrote`
     A rewrite is pushed with a lease even when no commit is new by patch (a clean rebase)."""
@@ -192,7 +200,8 @@ def track(local: Local, branch: str, remote_head: str, base: Optional[str] = Non
     elif known and not has_remote and not behind and base and fetch(local.root, base):
         tip = f"refs/remotes/origin/{base}"
         remote_on, local_on = is_ancestor(local.root, tip, remote_head), is_ancestor(local.root, tip, local.head)
-        theirs = own_commits(local.root, remote_head, local.head, base)
+        rebased_here = local_on and not remote_on
+        theirs = own_commits(local.root, remote_head, local.head, base, tips(local.root, f"refs/heads/{branch}") if rebased_here else ())
         rewrote = not theirs and not (remote_on and not local_on)
         if rewrote:
             unpushed = tuple(own_commits(local.root, local.head, remote_head, base))
@@ -265,7 +274,7 @@ def fork_point(root: str, upstream: str, commit: str) -> Optional[str]:
     return done.stdout.strip() or None if done.returncode == 0 else None
 
 
-def sync_rewritten(local: Local, branch: str, head: str, base: Optional[str] = None) -> Optional[str]:
+def sync_rewritten(local: Local, branch: str, head: str, base: Optional[str] = None, old_tips: tuple[str, ...] = ()) -> Optional[str]:
     """Bring the clean checkout of `branch` onto `head` after GitHub rebased it: its own commits (by patch, beyond the
     base) are replayed onto `head`, or, when it has none, the branch is reset to `head`. None when done, else why not
     (a conflict puts the branch back where it was)."""
@@ -274,7 +283,7 @@ def sync_rewritten(local: Local, branch: str, head: str, base: Optional[str] = N
     fetch(local.root, branch)
     if base:
         fetch(local.root, base)
-    mine = own_commits(local.root, local.head, head, base)
+    mine = own_commits(local.root, local.head, head, base, old_tips)
     git(local.root, "reset", "--quiet", "--hard", head)
     for commit in mine:
         if git(local.root, "cherry-pick", "--allow-empty", commit.sha, check=False).returncode:

@@ -1564,7 +1564,8 @@ class Snapshot(unittest.TestCase):
                       model.Feedback("IC_1", "cychien", "2026-12-01T09:50:00Z", "rename it")),
             reviews=(model.Review("cychien", "CHANGES_REQUESTED", P),), review_requested=frozenset({"cychien"}),
             journal=(model.Replied(("IC_0",)),), preview=model.PreviewLink(H, "https://p.example/1", ("/blog/x",)), merged_at=None,
-            subjects=frozenset({"feat(app): add x", "land: fix round 1 of 2 (ci: test)"})))
+            subjects=frozenset({"feat(app): add x", "land: fix round 1 of 2 (ci: test)"}),
+            oids=frozenset(n["commit"]["oid"] for n in pr_node()["commits"]["nodes"])))
 
     def test_a_round_in_the_journal_counts_once_per_head_it_answered_beside_an_older_receipt_commit(self):
         text = github.journal_text(model.Round(RECEIPT, R2))
@@ -2100,6 +2101,17 @@ class StackReview(unittest.TestCase):
         bot.link_stack(11, 12)
         self.assertEqual(done, [("disarm", 11), ("arm", 11, H, False)])
 
+    def test_a_refused_link_reads_the_lower_pr_again_before_it_arms_it(self):
+        bot = github.Bot.__new__(github.Bot)
+        done = []
+        reads = iter([(200, {"number": 11, "auto_merge": {"merge_method": "squash"}, "head": {"sha": H}, "labels": []}),
+                      (200, {"number": 11, "auto_merge": None, "head": {"sha": H}, "labels": [{"name": policy.LABEL_DO_NOT_MERGE}]})])
+        bot.rest = lambda access, method, path, body=None, ok=(): next(reads) if method == "GET" else (422, {"message": "no"})
+        bot.disarm = lambda n: done.append(("disarm", n))
+        bot.arm = lambda n, head, merge_if_clean: done.append(("arm", n, head, merge_if_clean))
+        bot.link_stack(11, 12)
+        self.assertEqual(done, [("disarm", 11), ("arm", 11, H, False)])
+
     def test_a_pr_about_to_join_a_stack_journals_the_rounds_only_its_receipt_commits_carry(self):
         mine = model.FixReceipt(1, "ci", P, ("test",), ("fix: a",))
         kept = model.FixReceipt(2, "ci", R1, ("test",), ("fix: b",))
@@ -2115,9 +2127,12 @@ class RoundJournal(unittest.TestCase):
     def test_of_two_rounds_from_one_head_the_one_whose_push_landed_is_kept(self):
         failed = model.Round(model.FixReceipt(1, "ci", H, ("test",), ("fix: a",), (("T1", "c1"),)), R1)
         landed = model.Round(model.FixReceipt(1, "ci", H, ("test",), ("fix: b",), (("T1", "c2"),)), R2)
-        kept = github.rounds_of((), (failed, landed), frozenset({"fix: b"}))
+        kept = github.rounds_of((), (failed, landed), lambda p: model.landed(p, frozenset(), frozenset({"fix: b"})))
         self.assertEqual([(r.commit, r.receipt.tried) for r in kept], [(R2, ("fix: b",))])
         self.assertEqual([r.commit for r in github.rounds_of((), (failed, landed))], [R1])
+        same = model.Round(model.FixReceipt(1, "ci", H, ("test",), ("fix: a",), (("T1", "c2"),)), R2)
+        by_id = github.rounds_of((), (failed, same), lambda p: model.landed(p, frozenset({R2}), frozenset({"fix: a"})))
+        self.assertEqual([r.commit for r in by_id], [R2])
 
     class Bot:
         login = "cychien-land[bot]"
@@ -2601,6 +2616,44 @@ class CrossReview(GitRepos):
         self.git(self.work, "switch", "--quiet", "upper")
         self.assertIsNone(workspace.sync_rewritten(workspace.read_local(str(self.work)), "upper", restacked, "lower"))
         self.assertEqual((self.git(self.work, "rev-parse", "HEAD"), (self.work / "F.txt").exists()), (restacked, False))
+
+    def test_a_rebase_onto_the_rewritten_base_that_resolved_a_conflict_is_this_checkouts_rewrite(self):
+        self.git(self.work, "switch", "--quiet", "-c", "lower")
+        old_lower = self.commit("a.txt", "lower\n", "lower: a")
+        self.git(self.work, "switch", "--quiet", "-c", "upper")
+        self.commit("a.txt", "upper\n", "upper: a")
+        self.git(self.work, "push", "--quiet", "origin", "lower", "upper")
+        remote_upper = self.git(self.work, "rev-parse", "upper")
+        self.git(self.work, "switch", "--quiet", "lower")
+        self.git(self.work, "reset", "--quiet", "--hard", "main")
+        self.commit("a.txt", "lower, rewritten\n", "lower: a, rewritten")
+        self.git(self.work, "push", "--quiet", "--force", "origin", "lower")
+        self.git(self.work, "switch", "--quiet", "upper")
+        conflict = subprocess.run(["git", "-C", str(self.work), "rebase", "--quiet", "--onto", "origin/lower", old_lower], capture_output=True)
+        self.assertNotEqual(conflict.returncode, 0)
+        (self.work / "a.txt").write_text("upper, on the rewritten lower\n")
+        self.git(self.work, "add", "a.txt")
+        subprocess.run(["git", "-C", str(self.work), "-c", "core.editor=true", "rebase", "--continue"], check=True, capture_output=True)
+        tracked = workspace.track(workspace.read_local(str(self.work)), "upper", remote_upper, "lower")
+        self.assertEqual((tracked.rewrote, [u.subject for u in tracked.unpushed]), (True, ["upper: a"]))
+
+    def test_a_clone_that_never_saw_the_old_base_replays_nothing_of_it_with_githubs_record(self):
+        self.git(self.work, "switch", "--quiet", "-c", "lower")
+        old_lower = self.commit("F.txt", "dropped later\n", "lower: add F")
+        self.git(self.work, "switch", "--quiet", "-c", "upper")
+        old_upper = self.commit("b.txt", "b\n", "upper: b")
+        self.git(self.work, "push", "--quiet", "origin", "lower", "upper")
+        new_lower = self.git(self.work, "commit-tree", self.git(self.work, "rev-parse", "main^{tree}"), "-p", "main", "-m", "lower: without F")
+        self.git(self.work, "push", "--quiet", "--force", "origin", f"{new_lower}:refs/heads/lower")
+        fresh = self.tmp / "fresh"
+        self.git(self.tmp, "clone", "--quiet", str(self.origin), str(fresh))
+        self.git(fresh, "switch", "--quiet", "upper")
+        self.git(self.work, "switch", "--quiet", "--detach", new_lower)
+        self.git(self.work, "cherry-pick", "--quiet", old_upper)
+        restacked = self.git(self.work, "rev-parse", "HEAD")
+        self.git(self.work, "push", "--quiet", "--force", "origin", f"{restacked}:refs/heads/upper")
+        self.assertIsNone(workspace.sync_rewritten(workspace.read_local(str(fresh)), "upper", restacked, "lower", (old_lower,)))
+        self.assertEqual((self.git(fresh, "rev-parse", "HEAD"), (fresh / "F.txt").exists()), (restacked, False))
 
     def stacked(self, bot, failing):
         self.git(self.work, "switch", "--quiet", "-c", "feat-x")

@@ -82,8 +82,7 @@ def _answer_pairs(snap: model.Snapshot) -> dict[tuple[str, str], str]:
     """(id, last comment id) -> the commit that answered it. A round recorded for the head it answers has not landed
     (its push did not happen yet), so it answers nothing until the head moves past it."""
     return {pair: pushed.commit for pushed in snap.receipts if pushed.receipt and pushed.receipt.prior != snap.head
-            and (not pushed.journalled or not pushed.receipt.tried or any(t in snap.subjects for t in pushed.receipt.tried))
-            for pair in pushed.receipt.answers}
+            and snap.landed(pushed) for pair in pushed.receipt.answers}
 
 
 def answered(snap: model.Snapshot) -> tuple[str, ...]:
@@ -493,7 +492,8 @@ def apply(action: model.Action, bot: Optional[github.Bot], local: workspace.Loca
         workspace.checkout(local, action.branch, action.head)
         return f"checked out {action.branch} at {action.head[:12]}", None
     if isinstance(action, model.SyncRewritten):
-        why = workspace.sync_rewritten(local, action.branch, action.head, snap.base if snap else None)
+        old_tips = bot.base_before(snap.ref.number) if bot is not None and snap is not None and snap.stack is not None else ()
+        why = workspace.sync_rewritten(local, action.branch, action.head, snap.base if snap else None, old_tips)
         if why:
             raise StewardError(f"GitHub rebased {action.branch} to {action.head[:12]}, and {why}: rebase this checkout's own "
                                f"commits onto origin/{action.branch} by hand, then run next")

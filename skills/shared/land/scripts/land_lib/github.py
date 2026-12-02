@@ -279,19 +279,18 @@ def merge_commits(head: str, listed: list[dict], window: list[dict]) -> list[dic
 
 
 def rounds_of(found: tuple[model.PushedReceipt, ...], journal: tuple[model.JournalEntry, ...],
-              subjects: frozenset[str] = frozenset()) -> tuple[model.PushedReceipt, ...]:
+              landed: Callable[[model.PushedReceipt], int] = lambda p: 0) -> tuple[model.PushedReceipt, ...]:
     """The PR's fix rounds: receipt commits an older land pushed, then `Round` journal entries as a PushedReceipt each
     (`commit` is the head its push lands), one per head a round answered, so two writers racing on one snapshot, or a
-    receipt and its round, count once. Of two for one head, the one whose commits are on the PR (`subjects`) is kept,
-    since its push is the one that landed. An unreadable receipt always counts. Oldest first."""
-    landed = lambda p: not p.journalled or not p.receipt.tried or any(t in subjects for t in p.receipt.tried)
+    receipt and its round, count once. Of two for one head, the one `landed` ranks surer on the PR is kept, since its
+    push is the one that landed. An unreadable receipt always counts. Oldest first."""
     at: dict[str, int] = {}
     out: list[model.PushedReceipt] = []
     for pushed in (*found, *(model.PushedReceipt(e.head, e.receipt, journalled=True) for e in journal if isinstance(e, model.Round))):
         if pushed.receipt is not None:
             kept = at.get(pushed.receipt.prior)
             if kept is not None:
-                if landed(pushed) and not landed(out[kept]):
+                if landed(pushed) > landed(out[kept]):
                     out[kept] = pushed
                 continue
             at[pushed.receipt.prior] = len(out)
@@ -344,10 +343,11 @@ def parse_snapshot(repo: model.Repo, pr: dict, required: tuple[str, ...], bot: s
                     if identity(node.get("author")) == me and (entry := journal_entry(node.get("body"))))
     state = {"OPEN": model.PRState.OPEN, "MERGED": model.PRState.MERGED}.get(pr["state"], model.PRState.CLOSED)
     subjects = frozenset((c.get("message") or "").split("\n", 1)[0] for c in commits)
+    oids = frozenset(c["oid"] for c in commits if c.get("oid"))
     return model.Snapshot(
         ref=model.PRRef(repo, pr["number"]), state=state, title=pr["title"], body=pr.get("body") or "", branch=pr["headRefName"],
         base=pr["baseRefName"], author=identity(pr.get("author")), head=pr["headRefOid"],
-        receipts=rounds_of(receipts_found, journal, subjects), conflicting=pr.get("mergeable") == "CONFLICTING", behind=pr.get("mergeStateStatus") == "BEHIND",
+        receipts=rounds_of(receipts_found, journal, lambda p: model.landed(p, oids, subjects)), conflicting=pr.get("mergeable") == "CONFLICTING", behind=pr.get("mergeStateStatus") == "BEHIND",
         armed=pr.get("autoMergeRequest") is not None, labels=frozenset(n["name"] for n in nodes(pr["labels"])),
         files=files if files is not None else tuple(n["path"] for n in nodes(pr["files"])),
         checks=parse_checks(head_commit, required), threads=tuple(threads),
@@ -355,7 +355,7 @@ def parse_snapshot(repo: model.Repo, pr: dict, required: tuple[str, ...], bot: s
         review_requested=frozenset(plain((n.get("requestedReviewer") or {}).get("login")) for n in nodes(pr["reviewRequests"])
                                    if (n.get("requestedReviewer") or {}).get("login")),
         journal=journal, preview=preview_link(pr.get("body") or ""), merged_at=pr.get("mergedAt"), stack=stack_of(pr),
-        subjects=subjects)
+        subjects=subjects, oids=oids)
 
 
 def stack_of(pr: dict) -> Optional[model.Stack]:
@@ -720,8 +720,10 @@ class Bot:
             finally:
                 if status not in (200, 201) and disarmed:
                     try:
-                        labels = frozenset(label.get("name", "") for label in pr.get("labels") or ())
-                        self.arm(below, pr["head"]["sha"], merge_if_clean=not policy.marked_not_ready(pr.get("body") or "", labels))
+                        _, now = self.rest("read", "GET", f"pulls/{below}")
+                        now = now if isinstance(now, dict) else pr
+                        labels = frozenset(label.get("name", "") for label in now.get("labels") or ())
+                        self.arm(below, now["head"]["sha"], merge_if_clean=not policy.marked_not_ready(now.get("body") or "", labels))
                     except GitHubError:
                         pass
         if status in (200, 201):

@@ -39,6 +39,7 @@ from . import github, mode, model, paths, siblings, steward, workspace
 SLOTS = 2
 WAIT_S = 50
 RENEW_S = 5 * 60
+END_S = 10
 LEASE_S = 15 * 60 - 60   # the relay's lease, less a minute for the clocks and the request that took it
 BUSY_S = 60
 LIMITED_S = 30 * 60
@@ -254,7 +255,7 @@ def clone(config: Config, repo: model.Repo, slot: int) -> str:
     source = config.repos.get(repo.slug)
     if source is None:
         raise steward.StewardError(f"runner.json maps no checkout for {repo.slug}")
-    target = home() / "clones" / repo.owner / repo.name / str(slot)
+    target = home() / "clones" / _part(repo.owner) / _part(repo.name) / str(slot)
     if not (target / ".git").exists():
         target.parent.mkdir(parents=True, exist_ok=True)
         url = workspace.out(source, "remote", "get-url", "origin")
@@ -281,13 +282,24 @@ def clean(where: str) -> None:
         workspace.git(where, "branch", "--quiet", "-D", *branches)
 
 
+class LeaseLost(Exception):
+    """The relay said the item's lease is gone while the runner worked on it: nothing more is written for it."""
+
+
 def needs_agent(plan: model.Plan) -> bool:
     return isinstance(plan.instruction, (model.Fix, model.Commit))
 
 
 def stop_path(pr: model.PRRef) -> pathlib.Path:
     """Under land's state folder, which the hooks keep every agent's tools from writing: only `runner stop` does."""
-    return paths.home() / "runner-stop" / pr.repo.owner / pr.repo.name / str(pr.number)
+    return paths.home() / "runner-stop" / _part(pr.repo.owner) / _part(pr.repo.name) / str(pr.number)
+
+
+def _part(name: str) -> str:
+    """An owner or repository name as one path segment: GitHub's characters only, never `.` or `..`."""
+    if not re.fullmatch(r"[A-Za-z0-9_.-]+", name) or name in (".", ".."):
+        raise ValueError(f"{name!r} is not a GitHub owner or repository name")
+    return name
 
 
 @contextlib.contextmanager
@@ -312,27 +324,35 @@ def only_runner():
             fcntl.flock(handle, fcntl.LOCK_UN)
 
 
-def ask(result: steward.Result) -> Optional[tuple[str, str]]:
-    """(the pull request `next` worked, a digest of what it asked there and at which head), or None when it asks no
-    agent. A new head, a new failure, or a new comment is a new ask."""
+@dataclasses.dataclass(frozen=True)
+class Ask:
+    """What `next` asked an agent: on which pull request, at which head, and a digest of the instruction there. A new
+    head, a new failure, or a new comment is a new ask."""
+
+    pr: str
+    head: str
+    digest: str
+
+
+def ask(result: steward.Result) -> Optional[Ask]:
     if not needs_agent(result.plan):
         return None
     where, head = (result.snap.ref.text, result.snap.head) if result.snap else ("", "")
-    return where, hashlib.sha256(f"{head}\n{result.plan.instruction!r}".encode()).hexdigest()[:16]
+    return Ask(where, head, hashlib.sha256(f"{head}\n{result.plan.instruction!r}".encode()).hexdigest()[:16])
 
 
-def tries(asked: tuple[str, str]) -> int:
-    """Agents that ran to their end and left `asked` as it was, from the runner's own record."""
-    entry = _tries_record().get(asked[0]) or {}
-    return entry.get("count", 0) if entry.get("ask") == asked[1] else 0
+def tries(asked: Ask) -> int:
+    """Agents that ran to their end on `asked` and left its pull request's head where it was, from the runner's record."""
+    entry = _tries_record().get(asked.pr) or {}
+    return entry.get("count", 0) if entry.get("ask") == asked.digest else 0
 
 
-def add_try(asked: tuple[str, str]) -> int:
-    """Count one more agent that left `asked` as it was; the new count. Slot threads and a second runner share the file."""
+def add_try(asked: Ask) -> int:
+    """Count one more agent that left `asked`'s head where it was; the new count. Slot threads share the file."""
     with _tries_lock():
         record = _tries_record()
         count = tries(asked) + 1
-        record[asked[0]] = {"ask": asked[1], "count": count}
+        record[asked.pr] = {"ask": asked.digest, "count": count}
         target = home() / "tries.json"
         tmp = target.with_name(f".tries.{os.getpid()}.{threading.get_ident()}.tmp")
         tmp.write_text(json.dumps(record, indent=2) + "\n")
@@ -396,6 +416,8 @@ class Runner:
                 self.inbox.release(item, self.clock() + BUSY_S)
                 return
             self._work(item, slot, scope)
+        except LeaseLost as e:
+            self.log(f"{e}; nothing more is written for it")
         except Exception as e:
             self.log(f"{item.pr.text}: {type(e).__name__}: {e}; handed back for a later try")
             try:
@@ -406,21 +428,44 @@ class Runner:
             if key is not None:
                 self.slots.give_back(key)
 
-    def _next(self, where: str, item: Item, caller: Optional[tuple[str, str]]) -> tuple[Optional[str], Optional[tuple[str, str]]]:
+    def _next(self, where: str, item: Item, caller: Optional[tuple[str, str]], restack: bool) -> tuple[Optional[str], Optional[Ask]]:
         """(the instruction for an agent, its ask), or (None, None) when `next` asks no agent. A stacked layer the
-        runner cannot rebase by itself is asked of an agent like a fix."""
+        runner cannot rebase by itself is asked of an agent like a fix. The lease is renewed while it runs (a preview
+        can take minutes); a lease the relay says is gone raises LeaseLost."""
         say = lambda line: self.log(f"{item.pr.text}: {line}")
-        try:
-            result = self.advance(where, steward.Request(pr=item.pr, restack="restack" in item.reasons), caller, say=say)
-        except steward.RestackConflict as e:
-            return str(e), (item.pr.text, hashlib.sha256(f"{e.head}\n{e}".encode()).hexdigest()[:16])
+        with self._renewing(item) as lost:
+            try:
+                result = self.advance(where, steward.Request(pr=item.pr, restack=restack), caller, say=say)
+            except steward.RestackConflict as e:
+                return str(e), Ask(item.pr.text, e.head, hashlib.sha256(f"{e.head}\n{e}".encode()).hexdigest()[:16])
+            finally:
+                if lost.is_set():
+                    raise LeaseLost(f"{item.pr.text}: the relay took the lease back while next ran")
         asked = ask(result)
         return (steward.render(result) if asked else None), asked
+
+    @contextlib.contextmanager
+    def _renewing(self, item: Item):
+        """Renew the item's lease every RENEW_S in the background; the event is set once the relay says it is gone."""
+        lost, done = threading.Event(), threading.Event()
+
+        def renew() -> None:
+            while not done.wait(RENEW_S):
+                if self.inbox.renew(item) is False:
+                    lost.set()
+                    return
+
+        thread = threading.Thread(target=renew, daemon=True)
+        thread.start()
+        try:
+            yield lost
+        finally:
+            done.set()
 
     def _work(self, item: Item, slot: int, scope: tuple[model.PRRef, ...]) -> None:
         where = clone(self.config, item.pr.repo, slot)
         started = self.clock()
-        instruction, before = self._next(where, item, None)
+        instruction, before = self._next(where, item, None, "restack" in item.reasons)
         if before is None:
             self.inbox.ack(item)
             return
@@ -452,18 +497,18 @@ class Runner:
         if self.inbox.renew(item) is not True:
             self.log(f"{item.pr.text}: the relay did not renew the lease after the agent; nothing more is written for it")
             return
-        _, after = self._next(where, item, ("claude", session))
+        _, after = self._next(where, item, ("claude", session), False)
         if after is None:
             self.inbox.ack(item)
-        elif after == before and add_try(before) >= TRIES_PER_ASK:
+        elif after.head == before.head and add_try(before) >= TRIES_PER_ASK:
             self._leave(item, before)
         else:
             self.inbox.release(item, self.clock() + BUSY_S)
 
-    def _leave(self, item: Item, asked: tuple[str, str]) -> None:
+    def _leave(self, item: Item, asked: Ask) -> None:
         """Close the item: the relay offers the pull request again on its next event, and only a new ask starts an agent."""
-        self.log(f"{item.pr.text}: {TRIES_PER_ASK} agents left what next asks on {asked[0]} as it was; left for the owner "
-                 f"until GitHub shows something new")
+        self.log(f"{item.pr.text}: {TRIES_PER_ASK} agents left {asked.pr} at {asked.head[:12]} with what next asks; left for "
+                 f"the owner until GitHub shows something new")
         self.inbox.ack(item)
 
     def stopped(self, scope: tuple[model.PRRef, ...], since: float) -> Optional[pathlib.Path]:
@@ -500,7 +545,10 @@ class Runner:
         if self.clock() >= held_until:
             self.log(f"{item.pr.text}: the lease ran out before the agent could start; the relay hands it out again")
             return None
-        process = self.spawn(argv, cwd=where, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, start_new_session=True)
+        env = {k: v for k, v in os.environ.items() if k not in ("AUTORUN_DELEGATE", "AUTORUN_RUN")}
+        env["AUTORUN_BOUNDARY_PID"] = str(os.getpid())
+        process = self.spawn(argv, cwd=where, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, start_new_session=True,
+                             env=env)
         chunks: list[str] = []
         reader = threading.Thread(target=lambda: chunks.append(process.stdout.read() if process.stdout else ""), daemon=True)
         reader.start()
@@ -535,13 +583,29 @@ class Runner:
         return "".join(chunks)
 
     def _end(self, process) -> None:
-        """End the agent and everything it started (its own process group), and wait for the agent."""
+        """End the agent and everything it started (its own process group): SIGTERM, up to END_S for the group to go,
+        then SIGKILL to what is left, so nothing of it outlives the slot."""
         self._signal(process, signal.SIGTERM)
         try:
-            process.wait(timeout=30)
+            process.wait(timeout=END_S)
         except subprocess.TimeoutExpired:
-            self._signal(process, signal.SIGKILL)
-            process.wait()
+            pass
+        deadline = time.monotonic() + END_S
+        while self._group_alive(process) and time.monotonic() < deadline:
+            time.sleep(0.1)
+        self._signal(process, signal.SIGKILL)
+        process.wait()
+
+    @staticmethod
+    def _group_alive(process) -> bool:
+        pid = getattr(process, "pid", None)
+        if not isinstance(pid, int):
+            return False
+        try:
+            os.killpg(pid, 0)
+            return True
+        except (ProcessLookupError, PermissionError):
+            return False
 
     @staticmethod
     def _signal(process, sig: int) -> None:
