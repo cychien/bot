@@ -1,0 +1,96 @@
+// land-relay: turns GitHub's webhooks into the work land does with no agent, in real time, and queues the work that
+// needs one for a runner. It holds no credential but the webhook secret: GitHub tokens and the check of a machine's
+// token are the gateway's, asked over a service binding.
+//
+//   POST /github/webhook            GitHub -> verify -> RepoHub.deliver, answered 202 before any work
+//   GET  /v1/inbox?wait=&limit=     a runner's long poll, under a machine token
+//   POST /v1/inbox/<id>/ack
+//   POST /v1/inbox/<id>/release     {"not_before": <epoch seconds>}
+//   POST /v1/inbox/<id>/renew
+import { type Env, slug } from "./env";
+import { RepoHub } from "./hub";
+import { Inbox, MAX_WAIT_MS } from "./inbox";
+import { parse, verify } from "./webhook";
+
+export { Inbox, RepoHub };
+
+const INBOX_NAME = "inbox";
+
+function json(body: unknown, status = 200): Response {
+  return new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json", "cache-control": "no-store" } });
+}
+
+/** The machine the bearer token names, by the gateway's own check, or the 401 to answer. */
+async function machine(request: Request, env: Env): Promise<string | Response> {
+  const match = /^Bearer\s+(\S+)$/i.exec(request.headers.get("authorization") ?? "");
+  const name = match ? await env.GATEWAY.machineToken(match[1]) : null;
+  return name ?? json({ error: "unauthorized", message: "Send a machine token the skills gateway issued: Authorization: Bearer <token>." }, 401);
+}
+
+/** POST /github/webhook. `deliver` drops a delivery id it has seen, so a replayed delivery passes the signature and
+ * still changes nothing. */
+async function webhook(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
+  if (!env.GITHUB_WEBHOOK_SECRET) return json({ error: "not_configured", message: "GITHUB_WEBHOOK_SECRET is not set." }, 503);
+  const raw = await request.arrayBuffer();
+  if (!(await verify(env.GITHUB_WEBHOOK_SECRET, raw, request.headers.get("x-hub-signature-256")))) {
+    return json({ error: "bad_signature" }, 401);
+  }
+  const delivery = parse(request.headers.get("x-github-event") ?? "", request.headers.get("x-github-delivery") ?? "", new TextDecoder().decode(raw));
+  if (!delivery) return json({ ignored: true }, 202);
+  ctx.waitUntil(hub(env, delivery.repo).deliver(delivery, Date.now()));
+  return json({ accepted: slug(delivery.repo) }, 202);
+}
+
+/** The runner API. Every route first names the machine; the inbox is the owner's, so any of the owner's machines may
+ * take any item.
+ *
+ *   GET  /v1/inbox?wait=<s>&limit=<n>   -> {"items": WireItem[]}; wait capped at MAX_WAIT_MS, limit 1..10, default 10
+ *   POST /v1/inbox/<id>/ack             -> 204; 409 for a lease that is no longer the caller's; 404 for an unknown id
+ *   POST /v1/inbox/<id>/release         -> 204; body {"not_before": <epoch seconds>}, 400 when it is not a number
+ *   POST /v1/inbox/<id>/renew           -> 204; 409 once the lease ran out or another holds the item */
+async function inbox(request: Request, env: Env, path: string): Promise<Response> {
+  const who = await machine(request, env);
+  if (who instanceof Response) return who;
+  const box = inboxOf(env);
+  if (path === "/v1/inbox" && request.method === "GET") {
+    const url = new URL(request.url);
+    const wait = Math.min(Math.max(Number(url.searchParams.get("wait") ?? "0") * 1000, 0), MAX_WAIT_MS);
+    const limit = Math.min(Math.max(Math.trunc(Number(url.searchParams.get("limit") ?? "10")) || 10, 1), 10);
+    return json({ items: await box.take(Number.isFinite(wait) ? wait : 0, limit) });
+  }
+  const m = /^\/v1\/inbox\/([^/]+)\/(ack|release|renew)$/.exec(path);
+  if (!m || request.method !== "POST") return json({ error: "not_found" }, 404);
+  const id = decodeURIComponent(m[1]);
+  let answer;
+  if (m[2] === "ack") answer = await box.ack(id);
+  else if (m[2] === "renew") answer = await box.renew(id);
+  else {
+    let body: Record<string, unknown> = {};
+    try {
+      body = (await request.json()) as Record<string, unknown>;
+    } catch {
+      return json({ error: "invalid_json", message: 'The body must be {"not_before": <epoch seconds>}.' }, 400);
+    }
+    if (typeof body.not_before !== "number" || !Number.isFinite(body.not_before)) return json({ error: "invalid_params", message: "not_before must be epoch seconds." }, 400);
+    answer = await box.release(id, body.not_before * 1000);
+  }
+  if (answer === "applied") return new Response(null, { status: 204 });
+  return answer === "stale" ? json({ error: "stale_lease" }, 409) : json({ error: "not_found" }, 404);
+}
+
+export function hub(env: Env, repo: { owner: string; name: string }): DurableObjectStub<RepoHub> {
+  return env.REPO_HUB.get(env.REPO_HUB.idFromName(slug(repo).toLowerCase()));
+}
+
+export function inboxOf(env: Env): DurableObjectStub<Inbox> {
+  return env.INBOX.get(env.INBOX.idFromName(INBOX_NAME));
+}
+
+export default {
+  async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
+    const path = new URL(request.url).pathname;
+    if (path === "/github/webhook" && request.method === "POST") return webhook(request, env, ctx);
+    if (path === "/v1/inbox" || path.startsWith("/v1/inbox/")) return inbox(request, env, path);
+    return json({ error: "not_found" }, 404);
+  },
+} satisfies ExportedHandler<Env>;

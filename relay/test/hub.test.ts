@@ -1,0 +1,77 @@
+import { env } from "cloudflare:test";
+import { exports } from "cloudflare:workers";
+import { describe, expect, it } from "vitest";
+import type { Read } from "../src/github";
+import { type Mark, agentWork, touches } from "../src/hub";
+
+const H = (c: string) => c.repeat(40);
+const read: Read = {
+  landing: {
+    stacked: true,
+    reviewers: ["cychien"],
+    layers: [
+      { number: 86, head: H("a"), block: null, pending: false, behind: false, armed: false, asked: [] },
+      { number: 87, head: H("b"), block: "red", pending: false, behind: false, armed: false, asked: [] },
+      { number: 88, head: H("c"), block: "conflict", pending: false, behind: false, armed: false, asked: [] },
+    ],
+  },
+  base: "main",
+  heads: [H("a"), H("b"), H("c")],
+  branches: ["land/86", "main", "land/87", "land/88"],
+};
+const mark = (touch: Mark["touch"], reasons: Mark["reasons"] = []): Mark => ({ touch, reasons, firstAt: 1, lastAt: 2, version: 1 });
+
+describe("which landing a mark names", () => {
+  it("matches its base, any of its branches, its pull requests, and its heads", () => {
+    expect(touches(read, mark({ kind: "base", branch: "main" }))).toBe(true);
+    expect(touches(read, mark({ kind: "base", branch: "land/87" }))).toBe(true);
+    expect(touches(read, mark({ kind: "base", branch: "elsewhere" }))).toBe(false);
+    expect(touches(read, mark({ kind: "pull", number: 88, reason: null }))).toBe(true);
+    expect(touches(read, mark({ kind: "pull", number: 5, reason: null }))).toBe(false);
+    expect(touches(read, mark({ kind: "commit", sha: H("b"), reason: null }))).toBe(true);
+    expect(touches(read, mark({ kind: "commit", sha: H("d"), reason: null }))).toBe(false);
+  });
+});
+
+describe("the work the hub offers the inbox", () => {
+  it("names what deliveries said and what GitHub shows, once per head and block", () => {
+    const work = agentWork(read, [mark({ kind: "pull", number: 86, reason: "review" }, ["review"]), mark({ kind: "commit", sha: H("b"), reason: "ci" }, ["ci"])], new Map());
+    expect(Object.fromEntries(work)).toEqual({
+      86: { reasons: ["review"], digest: null },
+      87: { reasons: ["ci"], digest: `${H("b")}:red` },
+      88: { reasons: ["conflict"], digest: `${H("c")}:conflict` },
+    });
+    const later = agentWork(read, [], new Map([[87, `${H("b")}:red`], [88, `${H("c")}:conflict`]]));
+    expect(Object.fromEntries(later)).toEqual({});
+  });
+});
+
+async function signed(event: string, id: string, payload: unknown, secret = "webhook-secret") {
+  const body = JSON.stringify(payload);
+  const key = await crypto.subtle.importKey("raw", new TextEncoder().encode(secret), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+  const mac = new Uint8Array(await crypto.subtle.sign("HMAC", key, new TextEncoder().encode(body)));
+  const signature = `sha256=${Array.from(mac, (b) => b.toString(16).padStart(2, "0")).join("")}`;
+  return exports.default.fetch(new Request("https://relay.test/github/webhook", {
+    method: "POST", body, headers: { "x-github-event": event, "x-github-delivery": id, "x-hub-signature-256": signature, "content-type": "application/json" },
+  }));
+}
+
+describe("the webhook route", () => {
+  // The test gateway refuses every token for owner "refused", so an alarm these deliveries set never reaches GitHub.
+  const push = { ref: "refs/heads/main", repository: { full_name: "refused/hub-test" } };
+  it("refuses a delivery whose signature is not the secret's, and marks nothing", async () => {
+    const response = await signed("push", "d-bad", push, "not-the-secret");
+    expect(response.status).toBe(401);
+    const hub = env.REPO_HUB.get(env.REPO_HUB.idFromName("refused/hub-test"));
+    expect(await hub.deliver({ id: "d-bad", repo: { owner: "refused", name: "hub-test" }, touch: { kind: "base", branch: "main" } }, Date.now())).toBe("marked");
+  });
+
+  it("accepts a signed delivery at once, and a replay of its id changes nothing", async () => {
+    expect((await signed("push", "d-1", push)).status).toBe(202);
+    expect(await (await signed("ping", "d-2", { zen: "x", repository: { full_name: "refused/hub-test" } })).json()).toEqual({ ignored: true });
+    const hub = env.REPO_HUB.get(env.REPO_HUB.idFromName("refused/hub-test"));
+    const again = { id: "d-replay", repo: { owner: "refused", name: "hub-test" }, touch: { kind: "base" as const, branch: "main" } };
+    expect(await hub.deliver(again, Date.now())).toBe("marked");
+    expect(await hub.deliver(again, Date.now())).toBe("duplicate");
+  });
+});

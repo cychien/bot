@@ -1,0 +1,15 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "land-relay",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-11-01",
+  "observability": { "enabled": true },
+  "durable_objects": {
+    "bindings": [
+      { "name": "REPO_HUB", "class_name": "RepoHub" },
+      { "name": "INBOX", "class_name": "Inbox" }
+    ]
+  },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["RepoHub", "Inbox"] }],
+  "services": [{ "binding": "GATEWAY", "service": "skills-gateway", "entrypoint": "GatewayRpc" }]
+}

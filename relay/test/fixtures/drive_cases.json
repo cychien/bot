@@ -1,0 +1,761 @@
+[
+  {
+    "name": "a green unstacked PR that fell behind is updated",
+    "landing": {
+      "stacked": false,
+      "reviewers": [
+        "cychien"
+      ],
+      "layers": [
+        {
+          "number": 12,
+          "head": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "block": null,
+          "pending": false,
+          "behind": true,
+          "armed": true,
+          "asked": []
+        }
+      ]
+    },
+    "actions": [
+      {
+        "action": "update-branch",
+        "number": 12,
+        "head": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      }
+    ]
+  },
+  {
+    "name": "a held unstacked PR that fell behind waits for its approval, and its reviewer is asked",
+    "landing": {
+      "stacked": false,
+      "reviewers": [
+        "cychien"
+      ],
+      "layers": [
+        {
+          "number": 12,
+          "head": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "block": "held",
+          "pending": false,
+          "behind": true,
+          "armed": true,
+          "asked": []
+        }
+      ]
+    },
+    "actions": [
+      {
+        "action": "request-review",
+        "number": 12,
+        "reviewers": [
+          "cychien"
+        ]
+      }
+    ]
+  },
+  {
+    "name": "an unarmed unstacked PR is not the relay's to update",
+    "landing": {
+      "stacked": false,
+      "reviewers": [
+        "cychien"
+      ],
+      "layers": [
+        {
+          "number": 12,
+          "head": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "block": null,
+          "pending": false,
+          "behind": true,
+          "armed": false,
+          "asked": []
+        }
+      ]
+    },
+    "actions": []
+  },
+  {
+    "name": "main moved under a ready stack: every layer is rebased, bottom first",
+    "landing": {
+      "stacked": true,
+      "reviewers": [
+        "cychien"
+      ],
+      "layers": [
+        {
+          "number": 86,
+          "head": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "block": null,
+          "pending": false,
+          "behind": true,
+          "armed": false,
+          "asked": []
+        },
+        {
+          "number": 87,
+          "head": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "block": null,
+          "pending": false,
+          "behind": false,
+          "armed": false,
+          "asked": []
+        },
+        {
+          "number": 88,
+          "head": "cccccccccccccccccccccccccccccccccccccccc",
+          "block": null,
+          "pending": false,
+          "behind": false,
+          "armed": true,
+          "asked": []
+        }
+      ]
+    },
+    "actions": [
+      {
+        "action": "rebase-stack",
+        "layers": [
+          {
+            "number": 86,
+            "head": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+          },
+          {
+            "number": 87,
+            "head": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+          },
+          {
+            "number": 88,
+            "head": "cccccccccccccccccccccccccccccccccccccccc"
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "name": "a held layer above a ready run is rebased with the stack",
+    "landing": {
+      "stacked": true,
+      "reviewers": [
+        "cychien"
+      ],
+      "layers": [
+        {
+          "number": 86,
+          "head": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "block": null,
+          "pending": false,
+          "behind": true,
+          "armed": true,
+          "asked": []
+        },
+        {
+          "number": 87,
+          "head": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "block": "held",
+          "pending": false,
+          "behind": false,
+          "armed": false,
+          "asked": [
+            "cychien"
+          ]
+        },
+        {
+          "number": 88,
+          "head": "cccccccccccccccccccccccccccccccccccccccc",
+          "block": null,
+          "pending": false,
+          "behind": false,
+          "armed": false,
+          "asked": []
+        }
+      ]
+    },
+    "actions": [
+      {
+        "action": "rebase-stack",
+        "layers": [
+          {
+            "number": 86,
+            "head": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+          },
+          {
+            "number": 87,
+            "head": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+          },
+          {
+            "number": 88,
+            "head": "cccccccccccccccccccccccccccccccccccccccc"
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "name": "main moved under a held bottom layer: the stack waits for the approval",
+    "landing": {
+      "stacked": true,
+      "reviewers": [
+        "cychien"
+      ],
+      "layers": [
+        {
+          "number": 86,
+          "head": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "block": "held",
+          "pending": false,
+          "behind": true,
+          "armed": false,
+          "asked": [
+            "cychien"
+          ]
+        },
+        {
+          "number": 87,
+          "head": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "block": null,
+          "pending": false,
+          "behind": false,
+          "armed": false,
+          "asked": []
+        }
+      ]
+    },
+    "actions": []
+  },
+  {
+    "name": "a fix to the layer below rebases the layers above it, held ones included",
+    "landing": {
+      "stacked": true,
+      "reviewers": [
+        "cychien"
+      ],
+      "layers": [
+        {
+          "number": 86,
+          "head": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "block": "held",
+          "pending": false,
+          "behind": false,
+          "armed": false,
+          "asked": [
+            "cychien"
+          ]
+        },
+        {
+          "number": 87,
+          "head": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "block": null,
+          "pending": false,
+          "behind": true,
+          "armed": false,
+          "asked": []
+        },
+        {
+          "number": 88,
+          "head": "cccccccccccccccccccccccccccccccccccccccc",
+          "block": "held",
+          "pending": false,
+          "behind": false,
+          "armed": false,
+          "asked": [
+            "cychien"
+          ]
+        }
+      ]
+    },
+    "actions": [
+      {
+        "action": "rebase-stack",
+        "layers": [
+          {
+            "number": 87,
+            "head": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+          },
+          {
+            "number": 88,
+            "head": "cccccccccccccccccccccccccccccccccccccccc"
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "name": "a conflicting layer stops the rebase below it",
+    "landing": {
+      "stacked": true,
+      "reviewers": [
+        "cychien"
+      ],
+      "layers": [
+        {
+          "number": 86,
+          "head": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "block": null,
+          "pending": false,
+          "behind": true,
+          "armed": false,
+          "asked": []
+        },
+        {
+          "number": 87,
+          "head": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "block": "conflict",
+          "pending": false,
+          "behind": false,
+          "armed": false,
+          "asked": []
+        },
+        {
+          "number": 88,
+          "head": "cccccccccccccccccccccccccccccccccccccccc",
+          "block": null,
+          "pending": false,
+          "behind": false,
+          "armed": false,
+          "asked": []
+        }
+      ]
+    },
+    "actions": [
+      {
+        "action": "rebase-stack",
+        "layers": [
+          {
+            "number": 86,
+            "head": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "name": "the layers above a conflicting behind layer wait",
+    "landing": {
+      "stacked": true,
+      "reviewers": [
+        "cychien"
+      ],
+      "layers": [
+        {
+          "number": 86,
+          "head": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "block": null,
+          "pending": false,
+          "behind": false,
+          "armed": true,
+          "asked": []
+        },
+        {
+          "number": 87,
+          "head": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "block": "conflict",
+          "pending": false,
+          "behind": true,
+          "armed": false,
+          "asked": []
+        },
+        {
+          "number": 88,
+          "head": "cccccccccccccccccccccccccccccccccccccccc",
+          "block": null,
+          "pending": false,
+          "behind": true,
+          "armed": false,
+          "asked": []
+        }
+      ]
+    },
+    "actions": []
+  },
+  {
+    "name": "partial landing: the request goes on the highest layer under the first held one (research, stack B)",
+    "landing": {
+      "stacked": true,
+      "reviewers": [
+        "cychien"
+      ],
+      "layers": [
+        {
+          "number": 71,
+          "head": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "block": null,
+          "pending": true,
+          "behind": false,
+          "armed": false,
+          "asked": []
+        },
+        {
+          "number": 72,
+          "head": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "block": null,
+          "pending": true,
+          "behind": false,
+          "armed": false,
+          "asked": []
+        },
+        {
+          "number": 73,
+          "head": "cccccccccccccccccccccccccccccccccccccccc",
+          "block": "held",
+          "pending": false,
+          "behind": false,
+          "armed": false,
+          "asked": [
+            "cychien"
+          ]
+        },
+        {
+          "number": 74,
+          "head": "dddddddddddddddddddddddddddddddddddddddd",
+          "block": null,
+          "pending": false,
+          "behind": false,
+          "armed": false,
+          "asked": []
+        }
+      ]
+    },
+    "actions": [
+      {
+        "action": "arm-frontier",
+        "layer": {
+          "number": 72,
+          "head": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+        },
+        "disarm": null
+      }
+    ]
+  },
+  {
+    "name": "an approval moves the frontier up, and arming higher moves the request",
+    "landing": {
+      "stacked": true,
+      "reviewers": [
+        "cychien"
+      ],
+      "layers": [
+        {
+          "number": 86,
+          "head": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "block": null,
+          "pending": false,
+          "behind": false,
+          "armed": true,
+          "asked": []
+        },
+        {
+          "number": 87,
+          "head": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "block": null,
+          "pending": true,
+          "behind": false,
+          "armed": false,
+          "asked": []
+        },
+        {
+          "number": 88,
+          "head": "cccccccccccccccccccccccccccccccccccccccc",
+          "block": null,
+          "pending": true,
+          "behind": false,
+          "armed": false,
+          "asked": []
+        }
+      ]
+    },
+    "actions": [
+      {
+        "action": "arm-frontier",
+        "layer": {
+          "number": 88,
+          "head": "cccccccccccccccccccccccccccccccccccccccc"
+        },
+        "disarm": null
+      }
+    ]
+  },
+  {
+    "name": "a layer under the request turned held: the request comes off and goes on the layers below it",
+    "landing": {
+      "stacked": true,
+      "reviewers": [
+        "cychien"
+      ],
+      "layers": [
+        {
+          "number": 86,
+          "head": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "block": null,
+          "pending": true,
+          "behind": false,
+          "armed": false,
+          "asked": []
+        },
+        {
+          "number": 87,
+          "head": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "block": "held",
+          "pending": false,
+          "behind": false,
+          "armed": false,
+          "asked": []
+        },
+        {
+          "number": 88,
+          "head": "cccccccccccccccccccccccccccccccccccccccc",
+          "block": null,
+          "pending": false,
+          "behind": false,
+          "armed": true,
+          "asked": []
+        }
+      ]
+    },
+    "actions": [
+      {
+        "action": "request-review",
+        "number": 87,
+        "reviewers": [
+          "cychien"
+        ]
+      },
+      {
+        "action": "arm-frontier",
+        "layer": {
+          "number": 86,
+          "head": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        },
+        "disarm": 88
+      }
+    ]
+  },
+  {
+    "name": "every covered layer is green and nothing is armed: GitHub would answer not needed, so merge-async",
+    "landing": {
+      "stacked": true,
+      "reviewers": [
+        "cychien"
+      ],
+      "layers": [
+        {
+          "number": 86,
+          "head": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "block": null,
+          "pending": false,
+          "behind": false,
+          "armed": false,
+          "asked": []
+        },
+        {
+          "number": 87,
+          "head": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "block": null,
+          "pending": false,
+          "behind": false,
+          "armed": false,
+          "asked": []
+        },
+        {
+          "number": 88,
+          "head": "cccccccccccccccccccccccccccccccccccccccc",
+          "block": "held",
+          "pending": false,
+          "behind": false,
+          "armed": false,
+          "asked": [
+            "cychien"
+          ]
+        }
+      ]
+    },
+    "actions": [
+      {
+        "action": "merge-frontier",
+        "layer": {
+          "number": 87,
+          "head": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+        },
+        "disarm": null
+      }
+    ]
+  },
+  {
+    "name": "green up to a frontier above the request: the request comes off first, because merge-async refuses a covered layer",
+    "landing": {
+      "stacked": true,
+      "reviewers": [
+        "cychien"
+      ],
+      "layers": [
+        {
+          "number": 86,
+          "head": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "block": null,
+          "pending": false,
+          "behind": false,
+          "armed": true,
+          "asked": []
+        },
+        {
+          "number": 87,
+          "head": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "block": null,
+          "pending": false,
+          "behind": false,
+          "armed": false,
+          "asked": []
+        }
+      ]
+    },
+    "actions": [
+      {
+        "action": "merge-frontier",
+        "layer": {
+          "number": 87,
+          "head": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+        },
+        "disarm": 86
+      }
+    ]
+  },
+  {
+    "name": "the request already sits on the frontier: GitHub merges on its own",
+    "landing": {
+      "stacked": true,
+      "reviewers": [
+        "cychien"
+      ],
+      "layers": [
+        {
+          "number": 86,
+          "head": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "block": null,
+          "pending": false,
+          "behind": false,
+          "armed": false,
+          "asked": []
+        },
+        {
+          "number": 87,
+          "head": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "block": null,
+          "pending": true,
+          "behind": false,
+          "armed": true,
+          "asked": []
+        },
+        {
+          "number": 88,
+          "head": "cccccccccccccccccccccccccccccccccccccccc",
+          "block": "red",
+          "pending": false,
+          "behind": false,
+          "armed": false,
+          "asked": []
+        }
+      ]
+    },
+    "actions": []
+  },
+  {
+    "name": "a held layer is not asked about while its checks still run, or once its reviewer approved this head",
+    "landing": {
+      "stacked": true,
+      "reviewers": [
+        "cychien"
+      ],
+      "layers": [
+        {
+          "number": 86,
+          "head": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "block": "held",
+          "pending": true,
+          "behind": false,
+          "armed": false,
+          "asked": []
+        },
+        {
+          "number": 87,
+          "head": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "block": "held",
+          "pending": false,
+          "behind": false,
+          "armed": false,
+          "asked": [
+            "cychien"
+          ]
+        }
+      ]
+    },
+    "actions": []
+  },
+  {
+    "name": "a held bottom layer leaves no frontier, and a request above it comes off",
+    "landing": {
+      "stacked": true,
+      "reviewers": [
+        "cychien"
+      ],
+      "layers": [
+        {
+          "number": 86,
+          "head": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "block": "held",
+          "pending": false,
+          "behind": false,
+          "armed": false,
+          "asked": [
+            "cychien"
+          ]
+        },
+        {
+          "number": 87,
+          "head": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "block": null,
+          "pending": false,
+          "behind": false,
+          "armed": true,
+          "asked": []
+        }
+      ]
+    },
+    "actions": [
+      {
+        "action": "disarm",
+        "number": 87
+      }
+    ]
+  },
+  {
+    "name": "an unanswered thread blocks like a hold but asks nobody",
+    "landing": {
+      "stacked": true,
+      "reviewers": [
+        "cychien"
+      ],
+      "layers": [
+        {
+          "number": 86,
+          "head": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "block": "answer",
+          "pending": false,
+          "behind": false,
+          "armed": false,
+          "asked": []
+        },
+        {
+          "number": 87,
+          "head": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "block": null,
+          "pending": false,
+          "behind": false,
+          "armed": false,
+          "asked": []
+        }
+      ]
+    },
+    "actions": []
+  }
+]

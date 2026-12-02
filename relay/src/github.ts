@@ -1,0 +1,387 @@
+// The relay's hands on one repository, as the land App bot: one read that shows every open land pull request, and the
+// writes `drive` can ask for. Nothing else: the relay never approves, labels, edits a description, pushes a commit, or
+// merges by any method but squash, and it touches only pull requests the bot opened, because `read` returns no other.
+//
+// Tokens come from the gateway by service binding, per call: the gateway caches them and checks the gate on every
+// write, so a repository whose ruleset was turned off gets no write from here either.
+//
+// GraphQL nodes and REST bodies stop in this file. `read` returns the `Landing`s `drive` takes.
+import type { Action, Block, Landing, Layer, LayerHead } from "./drive";
+import { type Env, type RepoName, slug } from "./env";
+
+export const API = "https://api.github.com";
+export const CHECK_NAME = "land/policy";
+export const STACK_LOCK = "another stack operation is in progress";
+/** The prototype's lock cleared in 3 s. */
+export const STACK_LOCK_TRIES = 5;
+export const STACK_LOCK_WAIT_MS = 3000;
+const HEAD_WAIT_TRIES = 10;
+const HEAD_WAIT_MS = 1000;
+const MERGE_POLL_TRIES = 15;
+const MERGE_POLL_MS = 2000;
+const ACTIONS_APP = "github-actions";
+const PASSED = new Set(["SUCCESS", "NEUTRAL", "SKIPPED"]);
+const PENDING_STATES = new Set(["PENDING", "EXPECTED"]);
+const NOT_READY = /^##\s+Not ready to merge\s*$/im;
+const PARKED = "land:parked";
+const DO_NOT_MERGE = "do not merge";
+
+/** The gateway refused or did not answer, or GitHub failed in a way a later try may fix. The alarm tries again. */
+export class Unavailable extends Error {}
+
+/** One landing as read, with what `drive` does not need but the hub does. */
+export interface Read {
+  landing: Landing;
+  /** The ref the landing merges into. */
+  base: string;
+  /** Every head of the landing, for matching a `commit` touch. */
+  heads: readonly string[];
+  /** Every branch of the landing, heads and bases, for matching a `base` touch. */
+  branches: readonly string[];
+}
+
+export interface RepoState {
+  /** False when the default branch holds no `.github/land.json` with mode gated: the relay then does nothing here. */
+  gated: boolean;
+  defaultBranch: string;
+  /** Every open pull request the bot opened, grouped into landings. */
+  landings: readonly Read[];
+}
+
+export type Applied =
+  /** GitHub took it. `moved` says heads changed, so the rest of this landing waits for the next read. */
+  | { result: "done"; moved: boolean; note: string }
+  /** GitHub's rebase of this layer answered RebaseConflictError: it needs a checkout, so the inbox gets "restack". */
+  | { result: "restack"; number: number }
+  /** Nothing to do now and nothing wrong: the stack lock outlasted its retries, an arm answered "not needed" before
+   * the checks reported, or a merge-async was refused because a head moved. The next event or the sweep decides again. */
+  | { result: "later"; note: string };
+
+type Json = Record<string, any>;
+
+const nodes = (connection: Json | null | undefined): Json[] => ((connection?.nodes ?? []) as (Json | null)[]).filter((n): n is Json => !!n);
+
+export const QUERY = `
+query($owner: String!, $name: String!) {
+  repository(owner: $owner, name: $name) {
+    owner { login }
+    defaultBranchRef { name }
+    config: object(expression: "HEAD:.github/land.json") { ... on Blob { text } }
+    pullRequests(states: OPEN, first: 100) { nodes {
+      id number body headRefOid headRefName baseRefName isCrossRepository
+      author { login __typename }
+      mergeable
+      autoMergeRequest { enabledAt }
+      labels(first: 50) { nodes { name } }
+      stack { number baseRefName }
+      stackEntry { position }
+      head: commits(last: 1) { nodes { commit { oid
+        checkSuites(first: 50) { nodes { status app { slug } workflowRun { event } } }
+        statusCheckRollup { contexts(first: 100) { nodes {
+          __typename
+          ... on CheckRun { name status conclusion checkSuite { app { slug } workflowRun { event } } }
+          ... on StatusContext { context state }
+        } } }
+      } } }
+      reviewThreads(first: 100) { nodes { isResolved comments(last: 1) { nodes { author { login } } } } }
+      latestOpinionatedReviews(first: 50) { nodes { author { login } state commit { oid } } }
+      reviewRequests(first: 20) { nodes { requestedReviewer { ... on User { login } } } }
+    } }
+  }
+}`;
+
+export interface Config {
+  gated: boolean;
+  checks: readonly string[];
+  reviewers: readonly string[];
+}
+
+/** The default branch's `.github/land.json`, as far as the relay reads it. Anything but a version 1 gated config is not
+ * gated: the relay leaves such a repository alone. */
+export function config(text: string | null | undefined): Config {
+  try {
+    const data = JSON.parse(text ?? "") as Json;
+    const strings = (v: unknown) => (Array.isArray(v) && v.every((x) => typeof x === "string") ? (v as string[]) : []);
+    return { gated: data.version === 1 && data.mode === "gated", checks: strings(data.checks), reviewers: strings(data.reviewers) };
+  } catch {
+    return { gated: false, checks: [], reviewers: [] };
+  }
+}
+
+type CheckState = "passed" | "pending" | "failed";
+
+function stateOf(node: Json): CheckState {
+  if (node.__typename === "StatusContext") return node.state === "SUCCESS" ? "passed" : PENDING_STATES.has(node.state) ? "pending" : "failed";
+  if (node.status !== "COMPLETED") return "pending";
+  return PASSED.has(node.conclusion) ? "passed" : "failed";
+}
+
+/** Each required check's state on the head commit, as land_lib's `github.parse_checks` reads it: land/policy only from
+ * an Actions run on pull_request_target; a name reported more than once is failed when any report failed, else pending
+ * when any runs; a name nobody reported is pending until every Actions run on the head finished and land/policy
+ * reported, then failed. */
+export function checks(commit: Json, required: readonly string[]): Map<string, CheckState> {
+  const rollup = nodes(commit.statusCheckRollup?.contexts);
+  const suites = nodes(commit.checkSuites).filter((s) => s.app?.slug === ACTIONS_APP && s.workflowRun);
+  const names = [...new Set([...required, CHECK_NAME])];
+  const reports = new Map<string, Json[]>(names.map((n) => [n, []]));
+  for (const node of rollup) {
+    const name = node.__typename === "CheckRun" ? node.name : node.context;
+    if (!reports.has(name)) continue;
+    if (name === CHECK_NAME && (node.checkSuite?.app?.slug !== ACTIONS_APP || node.checkSuite?.workflowRun?.event !== "pull_request_target")) continue;
+    reports.get(name)!.push(node);
+  }
+  const policy = reports.get(CHECK_NAME)!;
+  const policyDone = policy.length > 0 && policy.every((n) => stateOf(n) !== "pending");
+  const runsDone = suites.length > 0 && suites.every((s) => s.status === "COMPLETED");
+  const out = new Map<string, CheckState>();
+  for (const name of names) {
+    const found = reports.get(name)!;
+    if (!found.length) {
+      out.set(name, name !== CHECK_NAME && policyDone && runsDone ? "failed" : "pending");
+      continue;
+    }
+    const states = found.map(stateOf);
+    out.set(name, states.includes("failed") ? "failed" : states.includes("pending") ? "pending" : "passed");
+  }
+  return out;
+}
+
+/** One open bot pull request as a Layer. `behind` comes from the second read. */
+export function layerOf(pr: Json, required: readonly string[], bot: string, behind: boolean): Layer {
+  const head = String(pr.headRefOid);
+  const commit = nodes(pr.head)[0]?.commit ?? {};
+  const states = checks(commit, required);
+  const labels = new Set(nodes(pr.labels).map((l) => String(l.name)));
+  const threads = nodes(pr.reviewThreads).filter((t) => !t.isResolved).map((t) => nodes(t.comments)[0]?.author?.login ?? null);
+  const red = [...states].some(([name, state]) => name !== CHECK_NAME && state === "failed");
+  const notReady = NOT_READY.test(String(pr.body ?? "")) || labels.has(DO_NOT_MERGE);
+  const held = states.get(CHECK_NAME) === "failed" || threads.some((author) => author === bot) || notReady;
+  const block: Block | null = labels.has(PARKED)
+    ? "parked"
+    : pr.mergeable === "CONFLICTING"
+      ? "conflict"
+      : red
+        ? "red"
+        : threads.some((author) => author !== bot)
+          ? "answer"
+          : held
+            ? "held"
+            : null;
+  const requested = nodes(pr.reviewRequests).map((r) => r.requestedReviewer?.login).filter((l): l is string => !!l);
+  const approved = nodes(pr.latestOpinionatedReviews).filter((r) => r.state === "APPROVED" && r.commit?.oid === head).map((r) => String(r.author?.login));
+  return {
+    number: Number(pr.number),
+    head,
+    block,
+    pending: [...states.values()].includes("pending"),
+    behind,
+    armed: !!pr.autoMergeRequest,
+    asked: [...new Set([...requested, ...approved])],
+  };
+}
+
+/** The repository's open bot pull requests grouped into landings, stacks bottom to top. Pure. */
+export function landingsOf(repo: Json, bot: string, behind: ReadonlyMap<number, boolean>): RepoState {
+  const conf = config(repo.config?.text);
+  const defaultBranch = String(repo.defaultBranchRef?.name ?? "");
+  const reviewers = conf.reviewers.length ? conf.reviewers : [String(repo.owner?.login ?? "")].filter(Boolean);
+  const mine = nodes(repo.pullRequests).filter((pr) => pr.author?.login === bot.replace(/\[bot\]$/, "") || pr.author?.login === bot)
+    .filter((pr) => !pr.isCrossRepository);
+  const groups = new Map<string, Json[]>();
+  for (const pr of mine) {
+    const key = pr.stack ? `stack:${pr.stack.number}` : `pr:${pr.number}`;
+    groups.set(key, [...(groups.get(key) ?? []), pr]);
+  }
+  const landings: Read[] = [...groups.values()].map((prs) => {
+    const stacked = !!prs[0].stack;
+    const ordered = stacked ? [...prs].sort((a, b) => Number(a.stackEntry?.position ?? 0) - Number(b.stackEntry?.position ?? 0)) : prs;
+    const layers = ordered.map((pr) => layerOf(pr, conf.checks, bot, behind.get(Number(pr.number)) ?? false));
+    return {
+      landing: { stacked, layers, reviewers },
+      base: stacked ? String(prs[0].stack.baseRefName) : String(prs[0].baseRefName),
+      heads: layers.map((l) => l.head),
+      branches: [...new Set(ordered.flatMap((pr) => [String(pr.headRefName), String(pr.baseRefName)]))],
+    };
+  });
+  return { gated: conf.gated, defaultBranch, landings };
+}
+
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+export class GitHub {
+  private tokens = new Map<"read" | "write", { token: string; bot: string }>();
+  private ids = new Map<number, string>();
+
+  constructor(
+    private readonly env: Env,
+    private readonly repo: RepoName,
+    private readonly wait: (ms: number) => Promise<unknown> = sleep,
+  ) {}
+
+  private async token(access: "read" | "write"): Promise<{ token: string; bot: string }> {
+    const cached = this.tokens.get(access);
+    if (cached) return cached;
+    const minted = await this.env.GATEWAY.installationToken(slug(this.repo), access, "relay");
+    if ("error" in minted) throw new Unavailable(`the gateway gave no ${access} token for ${slug(this.repo)}: ${minted.error}`);
+    const entry = { token: minted.token, bot: minted.bot };
+    this.tokens.set(access, entry);
+    return entry;
+  }
+
+  private async request(access: "read" | "write", method: string, path: string, body?: unknown): Promise<{ status: number; data: Json }> {
+    const { token } = await this.token(access);
+    let response: Response;
+    try {
+      response = await fetch(`${API}${path}`, {
+        method,
+        headers: { authorization: `Bearer ${token}`, accept: "application/vnd.github+json", "user-agent": "land-relay", "x-github-api-version": "2026-03-10", ...(body === undefined ? {} : { "content-type": "application/json" }) },
+        body: body === undefined ? undefined : JSON.stringify(body),
+      });
+    } catch (e) {
+      throw new Unavailable(`GitHub did not answer ${method} ${path}: ${String(e)}`);
+    }
+    const text = await response.text();
+    if (response.status >= 500) throw new Unavailable(`GitHub answered ${response.status} to ${method} ${path}`);
+    let data: Json = {};
+    try {
+      data = text ? JSON.parse(text) : {};
+    } catch {
+      data = { message: text };
+    }
+    return { status: response.status, data };
+  }
+
+  private async graphql(access: "read" | "write", query: string, variables: Json): Promise<{ data: Json; errors: string[] }> {
+    const { status, data } = await this.request(access, "POST", "/graphql", { query, variables });
+    if (status !== 200) throw new Unavailable(`GitHub answered ${status} to GraphQL: ${data.message ?? ""}`);
+    return { data: data.data ?? {}, errors: ((data.errors ?? []) as Json[]).map((e) => String(e.message ?? e.type ?? "error")) };
+  }
+
+  /** Everything the relay knows about the repository: one GraphQL request with a read token, then one aliased request
+   * for how far each open bot pull request is behind its direct base (`Ref.compare`). */
+  async read(): Promise<RepoState> {
+    const { bot } = await this.token("read");
+    const { data, errors } = await this.graphql("read", QUERY, { owner: this.repo.owner, name: this.repo.name });
+    const repo = data.repository;
+    if (!repo) throw new Unavailable(`GitHub could not read ${slug(this.repo)}: ${errors.join("; ")}`);
+    const login = bot.replace(/\[bot\]$/, "");
+    const mine = nodes(repo.pullRequests).filter((pr) => (pr.author?.login === login || pr.author?.login === bot) && !pr.isCrossRepository);
+    this.ids = new Map(mine.map((pr) => [Number(pr.number), String(pr.id)]));
+    const behind = new Map<number, boolean>();
+    if (mine.length) {
+      const fields = mine.map((pr) =>
+        `p${pr.number}: ref(qualifiedName: ${JSON.stringify(`refs/heads/${pr.baseRefName}`)}) { compare(headRef: ${JSON.stringify(String(pr.headRefOid))}) { behindBy } }`);
+      const answer = await this.graphql("read", `query($owner: String!, $name: String!) { repository(owner: $owner, name: $name) { ${fields.join(" ")} } }`, { owner: this.repo.owner, name: this.repo.name });
+      for (const pr of mine) behind.set(Number(pr.number), Number(answer.data.repository?.[`p${pr.number}`]?.compare?.behindBy ?? 0) > 0);
+    }
+    return landingsOf(repo, bot, behind);
+  }
+
+  private node(number: number): string {
+    const id = this.ids.get(number);
+    if (!id) throw new Unavailable(`pull request ${number} was not in the last read`);
+    return id;
+  }
+
+  /** A stack write, tried again while GitHub says the stack is locked. The answer's errors, lowercased. */
+  private async stackWrite(query: string, variables: Json): Promise<{ data: Json; errors: string[] }> {
+    for (let attempt = 1; ; attempt++) {
+      const answer = await this.graphql("write", query, variables);
+      const errors = answer.errors.map((e) => e.toLowerCase());
+      if (!errors.some((e) => e.includes(STACK_LOCK)) || attempt >= STACK_LOCK_TRIES) return { data: answer.data, errors };
+      await this.wait(STACK_LOCK_WAIT_MS);
+    }
+  }
+
+  private async disarm(number: number): Promise<void> {
+    const { errors } = await this.stackWrite("mutation($id: ID!) { disablePullRequestAutoMerge(input: {pullRequestId: $id}) { clientMutationId } }", { id: this.node(number) });
+    if (errors.length && !errors.some((e) => e.includes("not enabled"))) throw new Unavailable(`disarming #${number}: ${errors.join("; ")}`);
+  }
+
+  private async headOf(number: number): Promise<string | null> {
+    const { status, data } = await this.request("read", "GET", `/repos/${slug(this.repo)}/pulls/${number}`);
+    return status === 200 ? String(data.head?.sha ?? "") : null;
+  }
+
+  private async rebase(layer: LayerHead): Promise<"moved" | "conflict" | "later"> {
+    const { data, errors } = await this.stackWrite(
+      "mutation($id: ID!, $head: GitObjectID!) { updatePullRequestBranch(input: {pullRequestId: $id, expectedHeadOid: $head, updateMethod: REBASE}) { pullRequest { headRefOid } } }",
+      { id: this.node(layer.number), head: layer.head },
+    );
+    if (errors.some((e) => e.includes("conflict"))) return "conflict";
+    if (errors.length) return "later";
+    if (data.updatePullRequestBranch?.pullRequest?.headRefOid && data.updatePullRequestBranch.pullRequest.headRefOid !== layer.head) return "moved";
+    for (let i = 0; i < HEAD_WAIT_TRIES; i++) {
+      const head = await this.headOf(layer.number);
+      if (head && head !== layer.head) return "moved";
+      await this.wait(HEAD_WAIT_MS);
+    }
+    return "later";
+  }
+
+  /** Carry out one action of `drive`, naming the heads the read showed. Each is safe to repeat.
+   *
+   *   update-branch   PUT pulls/<n>/update-branch {expected_head_sha}; 422 (the head moved) is done
+   *   rebase-stack    for each layer, lowest first: updatePullRequestBranch(REBASE, expectedHeadOid), waiting for the
+   *                   new head before the next; RebaseConflictError -> restack for that layer, and the rest wait
+   *   request-review  POST pulls/<n>/requested_reviewers
+   *   arm-frontier    disablePullRequestAutoMerge on `disarm` when set, then enablePullRequestAutoMerge(SQUASH,
+   *                   expectedHeadOid, includeStack: true); "Auto-merge is not needed" -> later
+   *   merge-frontier  the disarm, then PUT pulls/<n>/merge-async {sha, merge_method: "squash"}, polled; a refusal -> later
+   *   disarm          disablePullRequestAutoMerge
+   *
+   * A stack write GitHub answers with STACK_LOCK is tried STACK_LOCK_TRIES times, STACK_LOCK_WAIT_MS apart, then later.
+   * Throws Unavailable when the gateway gives no write token (not gated, not installed, down). */
+  async apply(action: Action): Promise<Applied> {
+    const repo = slug(this.repo);
+    switch (action.action) {
+      case "update-branch": {
+        const { status, data } = await this.request("write", "PUT", `/repos/${repo}/pulls/${action.number}/update-branch`, { expected_head_sha: action.head });
+        if (status === 202) return { result: "done", moved: true, note: `updated #${action.number} with its base` };
+        if (status === 422) return { result: "done", moved: false, note: `#${action.number} moved since the read` };
+        return { result: "later", note: `update-branch #${action.number}: ${status} ${data.message ?? ""}` };
+      }
+      case "rebase-stack": {
+        const done: number[] = [];
+        for (const layer of action.layers) {
+          const outcome = await this.rebase(layer);
+          if (outcome === "conflict") return { result: "restack", number: layer.number };
+          if (outcome === "later") return done.length ? { result: "done", moved: true, note: `rebased ${done.map((n) => `#${n}`).join(", ")}; #${layer.number} waits` } : { result: "later", note: `#${layer.number} could not be rebased now` };
+          done.push(layer.number);
+        }
+        return { result: "done", moved: true, note: `rebased ${done.map((n) => `#${n}`).join(", ")} on GitHub` };
+      }
+      case "request-review": {
+        const { status, data } = await this.request("write", "POST", `/repos/${repo}/pulls/${action.number}/requested_reviewers`, { reviewers: action.reviewers });
+        if (status === 201 || status === 200) return { result: "done", moved: false, note: `asked ${action.reviewers.join(", ")} to review #${action.number}` };
+        return { result: "later", note: `request-review #${action.number}: ${status} ${data.message ?? ""}` };
+      }
+      case "disarm":
+        await this.disarm(action.number);
+        return { result: "done", moved: false, note: `took the merge request off #${action.number}` };
+      case "arm-frontier": {
+        if (action.disarm !== null) await this.disarm(action.disarm);
+        const { errors } = await this.stackWrite(
+          "mutation($id: ID!, $head: GitObjectID!) { enablePullRequestAutoMerge(input: {pullRequestId: $id, mergeMethod: SQUASH, expectedHeadOid: $head, includeStack: true}) { clientMutationId } }",
+          { id: this.node(action.layer.number), head: action.layer.head },
+        );
+        if (!errors.length) return { result: "done", moved: false, note: `armed the stack at #${action.layer.number}` };
+        return { result: "later", note: `arm #${action.layer.number}: ${errors.join("; ")}` };
+      }
+      case "merge-frontier": {
+        if (action.disarm !== null) await this.disarm(action.disarm);
+        const { status, data } = await this.request("write", "PUT", `/repos/${repo}/pulls/${action.layer.number}/merge-async`, { sha: action.layer.head, merge_method: "squash" });
+        if (status !== 202) return { result: "later", note: `merge-async #${action.layer.number}: ${status} ${data.message ?? ""}` };
+        const id = data.details?.uuid;
+        for (let i = 0; id && i < MERGE_POLL_TRIES; i++) {
+          await this.wait(MERGE_POLL_MS);
+          const poll = await this.request("read", "GET", `/repos/${repo}/pulls/${action.layer.number}/merge-async/${id}`);
+          if (poll.data.status === "merged") return { result: "done", moved: true, note: `merged up to #${action.layer.number}` };
+          if (poll.data.status === "failed") return { result: "later", note: `merge-async #${action.layer.number}: ${poll.data.details?.message ?? "failed"}` };
+        }
+        return { result: "done", moved: true, note: `asked GitHub to merge up to #${action.layer.number}` };
+      }
+    }
+  }
+}

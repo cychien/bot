@@ -1,0 +1,222 @@
+// RepoHub: everything the relay does for one repository, one thing at a time.
+//
+// A delivery never does work. `deliver` writes "look at this again" and sets the alarm to now; `alarm` is the only
+// place GitHub is read or written. So:
+//   - events for the same pull request collapse: ten check runs finishing cost one read, not ten;
+//   - the periodic reconcile is the same code with everything marked, not a second path;
+//   - work survives an eviction or a crash: the marks are in storage, and a failed alarm runs again;
+//   - nothing runs twice at once: an object's alarm never overlaps itself, which is the serialization GitHub's stack
+//     lock asks for.
+//
+// What to do is `drive`'s, over a fresh read. What needs an agent is not decided here at all: the hub tells the inbox
+// which pull request and what happened, and `land.py next` on a runner decides.
+//
+// Storage holds marks and caches only. Losing all of it costs one sweep.
+import { DurableObject } from "cloudflare:workers";
+import { drive } from "./drive";
+import type { Env, RepoName } from "./env";
+import { GitHub, type Read, Unavailable } from "./github";
+import type { Delivery, Reason, Touch } from "./webhook";
+
+export const SWEEP_MS = 5 * 60_000;
+export const SEEN_MS = 24 * 3600_000;
+export const RETRY_MS = 30_000;
+
+/** What to read again, as stored: a Touch with the reasons and times of every delivery that named it, and a version
+ * that rises with each, so the alarm clears only what it read. */
+export interface Mark {
+  touch: Touch;
+  reasons: readonly Reason[];
+  firstAt: number;
+  lastAt: number;
+  version: number;
+}
+
+const keyOf = (touch: Touch) => (touch.kind === "base" ? `base:${touch.branch}` : touch.kind === "pull" ? `pull:${touch.number}` : `commit:${touch.sha}`);
+
+/** Whether a mark names this landing: its base or one of its branches moved, one of its pull requests was touched, or a
+ * check finished on one of its heads. Pure. */
+export function touches(read: Read, mark: Mark): boolean {
+  const t = mark.touch;
+  if (t.kind === "base") return read.base === t.branch || read.branches.includes(t.branch);
+  if (t.kind === "pull") return read.landing.layers.some((l) => l.number === t.number);
+  return read.heads.includes(t.sha);
+}
+
+/** The reasons to offer the inbox for each pull request of a landing, by number, and the digest to store for each. Pure.
+ *
+ *   from the marks   every reason a mark on that pull request (or on its head commit) carries
+ *   from the read    block "conflict" -> "conflict"; "red" -> "ci"; "answer" -> "review": the reasons no delivery
+ *                    carries (a pull request starts to conflict when its base moves) and the ones a lost delivery
+ *                    carried. Offered only when `<head>:<block>` differs from `offered`, the digest stored at the last
+ *                    offer, so a sweep does not offer the same red head every five minutes
+ *
+ * This is not a classification: it names what GitHub shows, and `next` decides whether it is a fix round. */
+export function agentWork(read: Read, marks: readonly Mark[], offered: ReadonlyMap<number, string>): Map<number, { reasons: Reason[]; digest: string | null }> {
+  const out = new Map<number, { reasons: Reason[]; digest: string | null }>();
+  const add = (number: number, reason: Reason, digest: string | null) => {
+    const entry = out.get(number) ?? { reasons: [], digest: null };
+    if (!entry.reasons.includes(reason)) entry.reasons.push(reason);
+    if (digest) entry.digest = digest;
+    out.set(number, entry);
+  };
+  const fromBlock = { conflict: "conflict", red: "ci", answer: "review" } as const;
+  for (const layer of read.landing.layers) {
+    for (const mark of marks) {
+      const t = mark.touch;
+      const mine = (t.kind === "pull" && t.number === layer.number) || (t.kind === "commit" && t.sha === layer.head);
+      if (mine) for (const reason of mark.reasons) if (reason !== "sweep") add(layer.number, reason, null);
+    }
+    const reason = layer.block && layer.block in fromBlock ? fromBlock[layer.block as keyof typeof fromBlock] : null;
+    if (reason) {
+      const digest = `${layer.head}:${layer.block}`;
+      if (offered.get(layer.number) !== digest) add(layer.number, reason, digest);
+    }
+  }
+  return out;
+}
+
+type Row = Record<string, string | number | null>;
+
+export class RepoHub extends DurableObject<Env> {
+  constructor(ctx: DurableObjectState, env: Env) {
+    super(ctx, env);
+    const sql = ctx.storage.sql;
+    sql.exec("CREATE TABLE IF NOT EXISTS seen (id TEXT PRIMARY KEY, at INTEGER NOT NULL)");
+    sql.exec("CREATE TABLE IF NOT EXISTS mark (key TEXT PRIMARY KEY, touch TEXT NOT NULL, reasons TEXT NOT NULL, first_at INTEGER NOT NULL, last_at INTEGER NOT NULL, version INTEGER NOT NULL)");
+    sql.exec("CREATE TABLE IF NOT EXISTS offered (number INTEGER PRIMARY KEY, digest TEXT NOT NULL)");
+    sql.exec("CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)");
+  }
+
+  private meta(key: string): string | null {
+    const row = this.ctx.storage.sql.exec<Row>("SELECT value FROM meta WHERE key = ?", key).toArray()[0];
+    return row ? String(row.value) : null;
+  }
+
+  private setMeta(key: string, value: string): void {
+    this.ctx.storage.sql.exec("INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value", key, value);
+  }
+
+  /** One verified delivery. "duplicate" when its id was seen in the last SEEN_MS, and nothing changes. Otherwise the
+   * id is recorded, its touch is merged into the marks (one row per pull request, commit, or base branch), and the
+   * alarm is set to now. No fetch, so it returns in milliseconds and two deliveries cannot interleave. */
+  async deliver(delivery: Delivery, at: number): Promise<"marked" | "duplicate"> {
+    const sql = this.ctx.storage.sql;
+    if (sql.exec("SELECT id FROM seen WHERE id = ?", delivery.id).toArray().length) return "duplicate";
+    sql.exec("INSERT INTO seen (id, at) VALUES (?, ?)", delivery.id, at);
+    this.setMeta("repo", `${delivery.repo.owner}/${delivery.repo.name}`);
+    this.mark(delivery.touch, at);
+    await this.ctx.storage.setAlarm(at);
+    return "marked";
+  }
+
+  private mark(touch: Touch, at: number): void {
+    const key = keyOf(touch);
+    const reason = "reason" in touch ? touch.reason : null;
+    const row = this.ctx.storage.sql.exec<Row>("SELECT * FROM mark WHERE key = ?", key).toArray()[0];
+    const reasons: Reason[] = row ? JSON.parse(String(row.reasons)) : [];
+    if (reason && !reasons.includes(reason)) reasons.push(reason);
+    this.ctx.storage.sql.exec(
+      `INSERT INTO mark (key, touch, reasons, first_at, last_at, version) VALUES (?, ?, ?, ?, ?, 1)
+       ON CONFLICT(key) DO UPDATE SET reasons = excluded.reasons, last_at = MAX(mark.last_at, excluded.last_at), version = mark.version + 1`,
+      key, JSON.stringify(touch), JSON.stringify(reasons), at, at,
+    );
+  }
+
+  private marks(): (Mark & { key: string })[] {
+    return this.ctx.storage.sql.exec<Row>("SELECT * FROM mark").toArray().map((row) => ({
+      key: String(row.key), touch: JSON.parse(String(row.touch)), reasons: JSON.parse(String(row.reasons)),
+      firstAt: Number(row.first_at), lastAt: Number(row.last_at), version: Number(row.version),
+    }));
+  }
+
+  /** The one loop.
+   *
+   *   marks = every row of mark; sweep = now >= sweep_at
+   *   no marks and not sweep        -> set the alarm to sweep_at; return
+   *   state = new GitHub(env, repo).read()
+   *     Unavailable                 -> log; set the alarm to now + RETRY_MS; return, the marks kept
+   *   not state.gated               -> drop the marks, set no alarm; return
+   *   for each landing of state.landings that sweep covers or a mark touches:
+   *     for each action of drive(landing.landing):
+   *       applied = github.apply(action)
+   *       restack                   -> inbox.offer(repo, number, "restack", now); stop this landing
+   *       done and moved            -> stop this landing: its new heads start checks, whose deliveries mark it again
+   *       later                     -> log; go on
+   *     for each [number, reasons] of agentWork(landing, marks, offered):
+   *       inbox.offer(repo, number, reason, now) for each; store the digest
+   *   delete the marks read at the start whose version did not move meanwhile; prune seen older than SEEN_MS
+   *   sweep_at = now + SWEEP_MS when sweep ran
+   *   set the alarm: now when marks remain, sweep_at while state.landings is not empty, else none
+   *
+   * A throw leaves the marks in place and the runtime calls the alarm again, so every step above is safe to repeat:
+   * `drive` over a fresh read gives nothing for what the last attempt finished. */
+  async alarm(): Promise<void> {
+    const repo = this.repo();
+    if (!repo) return;
+    const now = Date.now();
+    const marks = this.marks();
+    const sweepAt = Number(this.meta("sweep_at") ?? 0);
+    const sweep = now >= sweepAt;
+    if (!marks.length && !sweep) {
+      await this.ctx.storage.setAlarm(sweepAt);
+      return;
+    }
+    const github = new GitHub(this.env, repo);
+    let state;
+    try {
+      state = await github.read();
+    } catch (e) {
+      if (!(e instanceof Unavailable)) throw e;
+      console.log(JSON.stringify({ "event.name": "relay.unavailable", repo: `${repo.owner}/${repo.name}`, message: e.message }));
+      await this.ctx.storage.setAlarm(now + RETRY_MS);
+      return;
+    }
+    if (!state.gated) {
+      this.ctx.storage.sql.exec("DELETE FROM mark");
+      await this.ctx.storage.deleteAlarm();
+      return;
+    }
+    const offered = new Map(this.ctx.storage.sql.exec<Row>("SELECT number, digest FROM offered").toArray().map((r) => [Number(r.number), String(r.digest)]));
+    const inbox = this.env.INBOX.get(this.env.INBOX.idFromName("inbox"));
+    for (const read of state.landings) {
+      if (!sweep && !marks.some((mark) => touches(read, mark))) continue;
+      for (const action of drive(read.landing)) {
+        let applied;
+        try {
+          applied = await github.apply(action);
+        } catch (e) {
+          if (!(e instanceof Unavailable)) throw e;
+          applied = { result: "later" as const, note: e.message };
+        }
+        console.log(JSON.stringify({ "event.name": "relay.applied", repo: `${repo.owner}/${repo.name}`, action: action.action, ...applied }));
+        if (applied.result === "restack") {
+          await inbox.offer(repo, applied.number, "restack", now);
+          break;
+        }
+        if (applied.result === "done" && applied.moved) break;
+      }
+      for (const [number, work] of agentWork(read, marks, offered)) {
+        for (const reason of work.reasons) await inbox.offer(repo, number, reason, now);
+        if (work.digest) this.ctx.storage.sql.exec("INSERT INTO offered (number, digest) VALUES (?, ?) ON CONFLICT(number) DO UPDATE SET digest = excluded.digest", number, work.digest);
+      }
+    }
+    for (const mark of marks) this.ctx.storage.sql.exec("DELETE FROM mark WHERE key = ? AND version = ?", mark.key, mark.version);
+    this.ctx.storage.sql.exec("DELETE FROM seen WHERE at < ?", now - SEEN_MS);
+    const open = new Set(state.landings.flatMap((r) => r.landing.layers.map((l) => l.number)));
+    for (const number of offered.keys()) if (!open.has(number)) this.ctx.storage.sql.exec("DELETE FROM offered WHERE number = ?", number);
+    const nextSweep = sweep ? now + SWEEP_MS : sweepAt;
+    this.setMeta("sweep_at", String(nextSweep));
+    const remaining = this.ctx.storage.sql.exec("SELECT key FROM mark").toArray().length;
+    if (remaining) await this.ctx.storage.setAlarm(Date.now());
+    else if (state.landings.length) await this.ctx.storage.setAlarm(nextSweep);
+    else await this.ctx.storage.deleteAlarm();
+  }
+
+  private repo(): RepoName | null {
+    const value = this.meta("repo");
+    if (!value) return null;
+    const [owner, name] = value.split("/");
+    return { owner, name };
+  }
+}
