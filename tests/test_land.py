@@ -1987,6 +1987,12 @@ class Stacks(unittest.TestCase):
         self.assertEqual(planned(red, t=rewrote), model.Plan((model.PushFix("feat-x", model.FixReceipt(1, "ci", H, ("test",), ("fix(app): handle an empty cart",))),)))
         self.assertIsInstance(planned(snap(checks=checks(test="failed")), t=rewrote).instruction, model.Commit)
 
+    def test_a_dirty_checkout_of_a_branch_github_rebased_is_asked_to_commit_never_to_merge(self):
+        dirty = planned(snap(stack=STACKED, checks=checks(test="failed")), l=local(dirty=True), t=workspace.Track(True, False, False, ()))
+        self.assertIsInstance(dirty.instruction, model.Commit)
+        self.assertIn("never merged", dirty.instruction.why)
+        self.assertNotIn("git merge", dirty.instruction.why)
+
     def test_a_stacked_layers_conflict_is_rebased_never_merged(self):
         conflicted = snap(stack=STACKED, base="land/one", conflicting=True)
         fix = planned(conflicted).instruction
