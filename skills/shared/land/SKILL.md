@@ -70,7 +70,9 @@ It installs a LaunchAgent that long-polls the inbox while the machine is awake, 
 - never carrying a review waiver;
 - capped by the same two fix rounds.
 
-`runner status` reads it, `runner stop <pr>` ends one agent, and `runner uninstall` removes it. Installing, running, stopping, and removing the runner are the owner's acts: an autonomous run never does them.
+When two agents in a row leave what `next` asks unchanged, the runner leaves that pull request to the owner until GitHub shows something new on it: a push, a new failure, or a comment. A usage limit is not such an agent: the item waits 30 minutes and is tried again.
+
+`runner status` reads it, `runner stop <pr>` ends that stack's agent (or, within the hour, keeps the next one from starting), and `runner uninstall` removes it. Installing, running, stopping, and removing the runner are the owner's acts: an autonomous run never does them.
 
 ## Setup, once per repository
 

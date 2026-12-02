@@ -15,7 +15,10 @@ mapped, so the runner never moves the owner's branches or trees and two slots ne
 """
 from __future__ import annotations
 
+import contextlib
 import dataclasses
+import fcntl
+import hashlib
 import json
 import re
 import os
@@ -37,9 +40,10 @@ WAIT_S = 50
 RENEW_S = 5 * 60
 BUSY_S = 60
 LIMITED_S = 30 * 60
-TRIES_PER_HEAD = 2   # agents started for one pull request at one head before the item is left for the owner
-LEFT_S = 6 * 3600
-LIMIT = re.compile(r"(you've hit your (\S+ )?(usage )?limit|usage limit reached|limit resets at)", re.I)
+TRIES_PER_ASK = 2    # agents that ran to their end and left one ask as it was, before it is left for the owner
+STOP_S = 3600        # how long a stop the runner could not close yet still applies
+LIMIT = re.compile(r"you(?:'|\u2019)ve (?:hit|reached) your [^\n]{0,40}?limit|you(?:'|\u2019)re out of (?:usage )?credits"
+                   r"|usage limit reached|limit resets at", re.I)
 BACKOFF_MAX_S = 30
 AGENT = ("claude", "-p", "--session-id", "{session}", "{prompt}")
 LAND_SCRIPT = pathlib.Path(__file__).resolve().parent.parent / "land.py"
@@ -249,10 +253,14 @@ def clone(config: Config, repo: model.Repo, slot: int) -> str:
 
 
 def clean(where: str) -> None:
-    """Leave nothing of the last item: no tree changes, no untracked files, no local branch (so work an agent made and
-    the owner stopped is never pushed by a later `next`), on a detached HEAD."""
-    workspace.git(where, "rebase", "--abort", check=False)
-    workspace.git(where, "cherry-pick", "--abort", check=False)
+    """Leave nothing of the last item: no operation in progress, no other worktree, no tree changes, no untracked files,
+    no local branch (so work an agent made and the owner stopped is never pushed by a later `next`), on a detached HEAD."""
+    for operation in ("rebase", "cherry-pick", "merge", "am"):
+        workspace.git(where, operation, "--abort", check=False)
+    listed = workspace.out(where, "worktree", "list", "--porcelain").split("\n")
+    for other in [line[len("worktree "):] for line in listed if line.startswith("worktree ")][1:]:
+        workspace.git(where, "worktree", "remove", "--force", "--force", other, check=False)
+    workspace.git(where, "worktree", "prune")
     workspace.git(where, "checkout", "--quiet", "--detach", check=False)
     workspace.git(where, "reset", "--quiet", "--hard")
     workspace.git(where, "clean", "-qfdx")
@@ -267,6 +275,53 @@ def needs_agent(plan: model.Plan) -> bool:
 
 def stop_path(pr: model.PRRef) -> pathlib.Path:
     return home() / "stop" / f"{pr.repo.owner}-{pr.repo.name}-{pr.number}"
+
+
+def ask(result: steward.Result) -> Optional[tuple[str, str]]:
+    """(the pull request `next` worked, a digest of what it asked there and at which head), or None when it asks no
+    agent. A new head, a new failure, or a new comment is a new ask."""
+    if not needs_agent(result.plan):
+        return None
+    where, head = (result.snap.ref.text, result.snap.head) if result.snap else ("", "")
+    return where, hashlib.sha256(f"{head}\n{result.plan.instruction!r}".encode()).hexdigest()[:16]
+
+
+def tries(asked: tuple[str, str]) -> int:
+    """Agents that ran to their end and left `asked` as it was, from the runner's own record."""
+    entry = _tries_record().get(asked[0]) or {}
+    return entry.get("count", 0) if entry.get("ask") == asked[1] else 0
+
+
+def add_try(asked: tuple[str, str]) -> int:
+    """Count one more agent that left `asked` as it was; the new count. Slot threads and a second runner share the file."""
+    with _tries_lock():
+        record = _tries_record()
+        count = tries(asked) + 1
+        record[asked[0]] = {"ask": asked[1], "count": count}
+        target = home() / "tries.json"
+        tmp = target.with_name(f".tries.{os.getpid()}.{threading.get_ident()}.tmp")
+        tmp.write_text(json.dumps(record, indent=2) + "\n")
+        os.replace(tmp, target)
+        return count
+
+
+def _tries_record() -> dict:
+    try:
+        found = json.loads((home() / "tries.json").read_text())
+        return found if isinstance(found, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+@contextlib.contextmanager
+def _tries_lock():
+    home().mkdir(parents=True, exist_ok=True)
+    with open(home() / "tries.lock", "a") as handle:
+        fcntl.flock(handle, fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            fcntl.flock(handle, fcntl.LOCK_UN)
 
 
 @dataclasses.dataclass
@@ -316,70 +371,79 @@ class Runner:
             if key is not None:
                 self.slots.give_back(key)
 
-    def tries(self, pr: model.PRRef, head: str) -> int:
-        """Agents already started for `pr` at `head`, from the runner's own record."""
-        record = self._record()
-        entry = record.get(pr.text) or {}
-        return entry.get("count", 0) if entry.get("head") == head else 0
-
-    def _record(self) -> dict:
-        try:
-            return json.loads((home() / "tries.json").read_text())
-        except (OSError, ValueError):
-            return {}
-
-    def _count(self, pr: model.PRRef, head: str) -> None:
-        record = self._record()
-        record[pr.text] = {"head": head, "count": self.tries(pr, head) + 1}
-        target = home() / "tries.json"
-        target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_text(json.dumps(record, indent=2) + "\n")
-
     def _work(self, item: Item, slot: int, scope: tuple[model.PRRef, ...]) -> None:
         where = clone(self.config, item.pr.repo, slot)
         started = self.clock()
-        result = self.advance(where, steward.Request(pr=item.pr, restack="restack" in item.reasons), None,
-                              say=lambda line: self.log(f"{item.pr.text}: {line}"))
-        if not needs_agent(result.plan):
+        say = lambda line: self.log(f"{item.pr.text}: {line}")
+        result = self.advance(where, steward.Request(pr=item.pr, restack="restack" in item.reasons), None, say=say)
+        before = ask(result)
+        if before is None:
             self.inbox.ack(item)
             return
-        head = result.snap.head if result.snap else ""
-        if self.tries(item.pr, head) >= TRIES_PER_HEAD:
-            self.log(f"{item.pr.text}: {TRIES_PER_HEAD} agents could not clear what next asks at {head[:12]}; left for the owner")
-            self.inbox.release(item, self.clock() + LEFT_S)
+        if tries(before) >= TRIES_PER_ASK:
+            self._leave(item, before)
             return
-        self._count(item.pr, head)
+        mark = self.stopped(scope, started)
+        if mark is not None:
+            self._close_stopped(item, mark)
+            return
         session = str(uuid.uuid4())
         mode.start_runner("claude", session, item.pr, scope)
         prompt = PROMPT.format(url=item.pr.url, instruction=steward.render(result), clone=where, land=LAND_SCRIPT,
                                ref=item.pr.text, session=session)
         argv = [part.format(session=session, prompt=prompt) for part in self.config.agent]
         self.log(f"{item.pr.text}: starting {shlex.join(argv[:3])} ... in {where}")
-        output = self._run_agent(item, scope, argv, where, started)
+        try:
+            output = self._run_agent(item, scope, argv, where, started)
+        except OSError as e:
+            self.log(f"{item.pr.text}: the agent could not start ({e}); handed back for {LIMITED_S // 60} minutes")
+            self.inbox.release(item, self.clock() + LIMITED_S)
+            return
         if output is None:
             return
-        tail = output[-2000:]
-        if LIMIT.search(tail):
+        if LIMIT.search(output[-2000:]):
             self.log(f"{item.pr.text}: the agent hit its usage limit; handed back for after it resets")
             self.inbox.release(item, self.clock() + LIMITED_S)
             return
-        after = self.advance(where, steward.Request(pr=item.pr), ("claude", session), say=lambda line: self.log(f"{item.pr.text}: {line}"))
-        if needs_agent(after.plan):
-            self.inbox.release(item, self.clock() + BUSY_S)
-        else:
+        after = ask(self.advance(where, steward.Request(pr=item.pr), ("claude", session), say=say))
+        if after is None:
             self.inbox.ack(item)
+        elif after == before and add_try(before) >= TRIES_PER_ASK:
+            self._leave(item, before)
+        else:
+            self.inbox.release(item, self.clock() + BUSY_S)
 
-    def stopped(self, scope: tuple[model.PRRef, ...], since: float) -> bool:
-        """The owner ran `runner stop` on any PR of this item's stack since the item's work began."""
+    def _leave(self, item: Item, asked: tuple[str, str]) -> None:
+        """Close the item: the relay offers the pull request again on its next event, and only a new ask starts an agent."""
+        self.log(f"{item.pr.text}: {TRIES_PER_ASK} agents left what next asks on {asked[0]} as it was; left for the owner "
+                 f"until GitHub shows something new")
+        self.inbox.ack(item)
+
+    def stopped(self, scope: tuple[model.PRRef, ...], since: float) -> Optional[pathlib.Path]:
+        """The stop file the owner left with `runner stop` on a PR of this item's stack since its work began, or in the
+        last STOP_S (one whose item could not be closed then). An older one is removed."""
         for pr in scope:
             path = stop_path(pr)
             try:
-                if path.stat().st_mtime >= since:
-                    path.unlink(missing_ok=True)
-                    return True
+                if path.stat().st_mtime >= min(since, self.clock() - STOP_S):
+                    return path
+                path.unlink(missing_ok=True)
             except OSError:
                 continue
-        return False
+        return None
+
+    def _close_stopped(self, item: Item, mark: pathlib.Path) -> None:
+        """The owner's stop closes the item; the stop file stays until the relay took the close, so a stop is never
+        spent on an item that comes back."""
+        try:
+            closed = self.inbox.ack(item)
+        except (OSError, ConnectionError):
+            closed = False
+        if closed:
+            mark.unlink(missing_ok=True)
+            self.log(f"{item.pr.text}: stopped by the owner")
+        else:
+            self.log(f"{item.pr.text}: stopped by the owner; the relay did not take the close, so the stop holds for its next handout")
 
     def _run_agent(self, item: Item, scope: tuple[model.PRRef, ...], argv: list[str], where: str, started: float) -> Optional[str]:
         """The agent's output, or None when the lease was lost or the owner stopped it, which ends the agent and waits
@@ -393,10 +457,10 @@ class Runner:
         try:
             while process.poll() is None:
                 self.sleep(1)
-                if self.stopped(scope, started):
+                mark = self.stopped(scope, started)
+                if mark is not None:
                     self._end(process)
-                    self.inbox.ack(item)
-                    self.log(f"{item.pr.text}: stopped by the owner")
+                    self._close_stopped(item, mark)
                     return None
                 if self.clock() - renewed >= RENEW_S:
                     answer = self.inbox.renew(item)

@@ -1,4 +1,5 @@
 """The local runner: its config, slots, LaunchAgent, the inbox client, and one item's work from lease to ack."""
+import dataclasses
 import io
 import json
 import os
@@ -122,6 +123,17 @@ WAIT = model.Wait("sentinel", "fp", "required checks are still running", False)
 FIX = model.Fix(1, "ci", ("test",), "Failing on 1111: test")
 
 
+def at(number=12, head="a" * 40):
+    return model.Snapshot(ref=model.PRRef(SITE, number), state=model.PRState.OPEN, title="t", body="b", branch=f"feat-{number}", base="main",
+                          author="cychien-land[bot]", head=head, receipts=(), conflicting=False, behind=False, armed=True,
+                          labels=frozenset(), files=(), checks=(), threads=(), feedback=(), reviews=(), review_requested=frozenset(),
+                          journal=(), preview=None)
+
+
+def stuck(instruction=FIX, number=12, head="a" * 40):
+    return steward.Result(model.Plan((), instruction), [], at(number, head))
+
+
 class Work(Home):
     def runner(self, plans, output="done", inbox=None):
         calls = []
@@ -184,7 +196,7 @@ class Work(Home):
 
         class Running(Process):
             def poll(self):
-                return None
+                return None if self.returncode == 0 else self.returncode
 
         def spawn(argv, **kw):
             runner.stop_path(PR).parent.mkdir(parents=True, exist_ok=True)
@@ -192,11 +204,9 @@ class Work(Home):
             return Running("")
 
         r.spawn = spawn
-        runner.stop_path(PR).parent.mkdir(parents=True, exist_ok=True)
-        runner.stop_path(PR).write_text("a stale stop from before this agent")
         with unittest.mock.patch.object(runner, "clone", return_value="/clones/site-0"):
             r.work(self.item())
-        self.assertEqual(r.inbox.done, [("ack", 12)])
+        self.assertEqual((r.inbox.done, runner.stop_path(PR).exists()), ([("ack", 12)], False))
 
     def test_a_dead_connection_is_polled_again_with_backoff_up_to_thirty_seconds(self):
         naps = []
@@ -237,17 +247,78 @@ class ReviewFixes(Work):
         self.assertEqual((r.inbox.done.count("renew"), process.ended, r.slots.free()), (3, True, 2))
         self.assertNotIn(("release", 12, unittest.mock.ANY), r.inbox.done)
 
-    def test_two_agents_that_could_not_clear_one_head_leave_the_item_for_the_owner(self):
-        head_snap = model.Snapshot(ref=PR, state=model.PRState.OPEN, title="t", body="b", branch="feat-x", base="main", author="cychien-land[bot]",
-                                   head="a" * 40, receipts=(), conflicting=False, behind=False, armed=True, labels=frozenset(), files=(),
-                                   checks=(), threads=(), feedback=(), reviews=(), review_requested=frozenset(), journal=(), preview=None)
-        stuck = lambda: steward.Result(model.Plan((), FIX), [], head_snap)
+    def test_two_agents_that_left_one_ask_as_it_was_close_the_item_and_only_a_new_ask_starts_another(self):
         r, _, spawned = self.runner([stuck(), stuck(), stuck(), stuck(), stuck()])
         with unittest.mock.patch.object(runner, "clone", return_value="/clones/site-0"):
             for _ in range(3):
                 r.work(self.item())
         self.assertEqual(len(spawned), 2)
-        self.assertEqual(r.inbox.done[-1], ("release", 12, 1000.0 + runner.LEFT_S))
+        self.assertEqual(r.inbox.done, [("release", 12, 1000.0 + runner.BUSY_S), ("ack", 12), ("ack", 12)])
+        review = model.Fix(1, "review", (), "The owner asked: rename the flag")
+        r, _, spawned = self.runner([stuck(review), stuck(WAIT)])
+        with unittest.mock.patch.object(runner, "clone", return_value="/clones/site-0"):
+            r.work(self.item())
+        self.assertEqual((len(spawned), r.inbox.done), (1, [("ack", 12)]))
+
+    def test_a_limit_a_lost_lease_a_stop_or_an_agent_that_cannot_start_spends_no_try(self):
+        r, _, spawned = self.runner([stuck() for _ in range(3)], output="You've hit your usage credit limit")
+        with unittest.mock.patch.object(runner, "clone", return_value="/clones/site-0"):
+            for _ in range(3):
+                r.work(self.item())
+        self.assertEqual((len(spawned), set(r.inbox.done)), (3, {("release", 12, 1000.0 + runner.LIMITED_S)}))
+        r, _, _ = self.runner([stuck(), stuck(), stuck(WAIT)])
+        r.spawn = lambda argv, **kw: (_ for _ in ()).throw(FileNotFoundError(2, "No such file or directory", "claude"))
+        with unittest.mock.patch.object(runner, "clone", return_value="/clones/site-0"):
+            for _ in range(2):
+                r.work(self.item())
+            r.spawn = lambda argv, **kw: Process("done")
+            r.work(self.item())
+        self.assertEqual(r.inbox.done, [("release", 12, 1000.0 + runner.LIMITED_S)] * 2 + [("ack", 12)])
+        self.assertEqual(runner.tries(runner.ask(stuck())), 0)
+
+    def test_tries_are_kept_for_the_layer_next_worked_and_survive_a_second_runner(self):
+        lower = stuck(number=11)
+        r, _, _ = self.runner([lower, lower])
+        with unittest.mock.patch.object(runner, "clone", return_value="/clones/site-0"):
+            r.work(self.item())
+        self.assertEqual((runner.tries(runner.ask(lower)), runner.tries(runner.ask(stuck()))), (1, 0))
+        self.assertEqual(runner.add_try(runner.ask(lower)), 2)
+        self.assertEqual(json.loads((runner.home() / "tries.json").read_text())["cychien/site#11"]["count"], 2)
+
+    def test_a_stop_the_relay_did_not_take_holds_for_the_next_handout_and_an_old_one_is_dropped(self):
+        now = 1_000_000.0
+
+        class Down(FakeInbox):
+            def ack(self, item):
+                raise ConnectionError("asleep")
+
+        class Running(Process):
+            def poll(self):
+                return None if self.returncode == 0 else self.returncode
+
+        def spawn(argv, **kw):
+            runner.stop_path(PR).parent.mkdir(parents=True, exist_ok=True)
+            runner.stop_path(PR).touch()
+            os.utime(runner.stop_path(PR), (now, now))
+            return Running("")
+
+        r, _, _ = self.runner([stuck()], inbox=Down())
+        r.clock, r.spawn = (lambda: now), spawn
+        with unittest.mock.patch.object(runner, "clone", return_value="/clones/site-0"):
+            r.work(self.item())
+        self.assertTrue(runner.stop_path(PR).exists())
+        r, _, spawned = self.runner([stuck()])
+        r.clock = lambda: now + 900
+        with unittest.mock.patch.object(runner, "clone", return_value="/clones/site-0"):
+            r.work(self.item())
+        self.assertEqual((spawned, r.inbox.done, runner.stop_path(PR).exists()), ([], [("ack", 12)], False))
+        runner.stop_path(PR).touch()
+        os.utime(runner.stop_path(PR), (now - runner.STOP_S - 10,) * 2)
+        r, _, spawned = self.runner([stuck(), stuck(WAIT)])
+        r.clock = lambda: now
+        with unittest.mock.patch.object(runner, "clone", return_value="/clones/site-0"):
+            r.work(self.item())
+        self.assertEqual((len(spawned), r.inbox.done, runner.stop_path(PR).exists()), (1, [("ack", 12)], False))
 
     def test_any_failure_hands_the_item_back_at_once_and_frees_its_slot(self):
         for error in (KeyError("x"), model.ConfigError("bad land.json"), RuntimeError("boom")):
@@ -262,8 +333,10 @@ class ReviewFixes(Work):
         self.assertEqual(r.inbox.done, [("release", 12, 1000.0 + runner.BUSY_S)])
 
     def test_only_the_clis_own_limit_message_counts_as_a_usage_limit(self):
-        self.assertTrue(runner.LIMIT.search("Claude: You've hit your 5-hour limit · resets 5:20pm"))
-        self.assertTrue(runner.LIMIT.search("Usage limit reached for today"))
+        for line in ("Claude: You've hit your 5-hour limit · resets 5:20pm", "Usage limit reached for today",
+                     "You've hit your usage credit limit", "You've hit your monthly spend limit.", "You\u2019ve reached your Fable limit",
+                     "You're out of usage credits"):
+            self.assertTrue(runner.LIMIT.search(line), line)
         self.assertFalse(runner.LIMIT.search("guard keeps a usage limit registry; I checked it and pushed the fix"))
 
 
@@ -297,6 +370,57 @@ class Install(Home):
             (where / "dirty.txt").write_text("x\n")
             runner.clean(tmp)
             self.assertEqual((git("for-each-ref", "refs/heads"), git("status", "--porcelain")), ("", ""))
+
+    def test_a_clone_is_cleaned_of_an_agents_worktrees_and_a_merge_it_left_half_done(self):
+        with tempfile.TemporaryDirectory() as tmp, tempfile.TemporaryDirectory() as outside:
+            where = pathlib.Path(tmp)
+            git = lambda *a: subprocess.run(["git", "-C", tmp, "-c", "user.name=x", "-c", "user.email=x@e", *a], capture_output=True, text=True)
+            git("init", "-q", "-b", "main")
+            (where / "a.txt").write_text("base\n")
+            git("add", "a.txt")
+            git("commit", "-q", "-m", "base")
+            git("switch", "-q", "-c", "feat-x")
+            (where / "a.txt").write_text("ours\n")
+            git("commit", "-qam", "ours")
+            git("switch", "-q", "main")
+            (where / "a.txt").write_text("theirs\n")
+            git("commit", "-qam", "theirs")
+            git("switch", "-q", "feat-x")
+            self.assertNotEqual(git("merge", "main").returncode, 0)
+            git("worktree", "add", "-q", "-b", "agent-side", str(where / ".claude" / "worktrees" / "side"))
+            git("worktree", "add", "-q", "-b", "agent-out", f"{outside}/out")
+            runner.clean(tmp)
+            listed = git("worktree", "list", "--porcelain").stdout
+            self.assertEqual((git("for-each-ref", "refs/heads").stdout, git("status", "--porcelain").stdout, listed.count("worktree ")),
+                             ("", "", 1))
+
+
+class Launchd(Home):
+    def test_a_failed_install_says_truly_what_runs_after_it(self):
+        target = pathlib.Path(self.tmp.name) / "agents" / f"{service.LABEL}.plist"
+        target.parent.mkdir(parents=True)
+        calls = []
+
+        def run(codes):
+            answers = iter(codes)
+
+            def call(argv, **kw):
+                calls.append(argv[1])
+                return subprocess.CompletedProcess(argv, 0 if argv[1] == "bootout" else next(answers), "", "Input/output error")
+            return call
+
+        with unittest.mock.patch.object(service, "plist_path", return_value=target), unittest.mock.patch.object(sys, "platform", "darwin"):
+            self.assertIn("started", service.install(b"new", run([5, 5, 0]), sleep=lambda s: None))
+            self.assertEqual((calls, target.read_bytes()), (["bootout", "bootstrap", "bootstrap", "bootstrap"], b"new"))
+            with self.assertRaisesRegex(OSError, "Input/output error\\); the runner as it was is back"):
+                service.install(b"newer", run([5] * service.BOOTSTRAP_TRIES + [0]), sleep=lambda s: None)
+            self.assertEqual(target.read_bytes(), b"new")
+            with self.assertRaisesRegex(OSError, "did not start again .*no runner runs until the next login or install"):
+                service.install(b"newer", run([5] * 2 * service.BOOTSTRAP_TRIES), sleep=lambda s: None)
+            target.unlink()
+            with self.assertRaisesRegex(OSError, "nothing is installed"):
+                service.install(b"first", run([5] * service.BOOTSTRAP_TRIES), sleep=lambda s: None)
+            self.assertFalse(target.exists())
 
 
 class InboxClient(unittest.TestCase):

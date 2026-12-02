@@ -2529,6 +2529,25 @@ class StackGitHub:
 
 
 class Advance(GitRepos):
+    def test_a_runner_session_lands_nothing_outside_its_stack_whatever_branch_it_stands_on(self):
+        self.git(self.work, "switch", "--quiet", "-c", "other")
+        self.commit("src/app.py", "o\n", "feat(app): other")
+        pr = {"head": "1" * 40, "base": "main", "armed": True, "title": "t", "body": "b", "commits": []}
+
+        class Merged(StackGitHub):
+            def snapshot(self, number, required):
+                found = super().snapshot(number, required)
+                return dataclasses.replace(found, state=model.PRState.MERGED) if number == 12 else found
+
+        for bot, session in ((StackGitHub(SITE), "r1"), (Merged(SITE), "r2")):
+            bot.prs = {12: {**pr, "branch": "feat-x"}, 13: {**pr, "branch": "other"}}
+            mode.start_runner("claude", session, REF, (REF,))
+            if session == "r1":
+                mode.finish("claude", session, model.Outcome.MERGED, REF)
+            with self.assertRaisesRegex(steward.StewardError, "cychien/site#13 is not its to land"):
+                steward.advance(str(self.work), steward.Request(), ("claude", session), make_bot=lambda repo: bot)
+            self.assertEqual([c for c in bot.calls if c[0] == "push"], [])
+
     def test_next_pushes_opens_arms_and_hands_back_the_watch_line_then_a_second_run_changes_nothing(self):
         self.git(self.work, "switch", "--quiet", "-c", "feat-x")
         head = self.commit("src/app.py", "x\n", "feat(app): add x")

@@ -11,11 +11,13 @@ import pathlib
 import plistlib
 import subprocess
 import sys
+import time
 from typing import Callable
 
 from . import runner
 
 LABEL = "com.skills.land-runner"
+BOOTSTRAP_TRIES = 5
 
 
 def plist_path() -> pathlib.Path:
@@ -48,8 +50,20 @@ def domain() -> str:
     return f"gui/{os.getuid()}"
 
 
-def install(content: bytes, run: Callable = subprocess.run) -> str:
-    """Write the plist and (re)start the job. What it did, in one line."""
+def bootstrap(target: pathlib.Path, run: Callable, sleep: Callable[[float], None]) -> subprocess.CompletedProcess:
+    """`launchctl bootstrap`, tried again a second apart: launchd finishes a `bootout` after the call returns, and a
+    bootstrap before that fails."""
+    for attempt in range(BOOTSTRAP_TRIES):
+        done = run(["launchctl", "bootstrap", domain(), str(target)], capture_output=True, text=True)
+        if done.returncode == 0:
+            return done
+        if attempt + 1 < BOOTSTRAP_TRIES:
+            sleep(1)
+    return done
+
+
+def install(content: bytes, run: Callable = subprocess.run, sleep: Callable[[float], None] = time.sleep) -> str:
+    """Write the plist and (re)start the job. What it did, in one line; OSError saying what runs now when it failed."""
     if sys.platform != "darwin":
         return "the runner installs as a LaunchAgent on macOS only; elsewhere run `land.py runner run` in the foreground"
     (runner.home() / "logs").mkdir(parents=True, exist_ok=True)
@@ -58,15 +72,19 @@ def install(content: bytes, run: Callable = subprocess.run) -> str:
     old = target.read_bytes() if target.exists() else None
     run(["launchctl", "bootout", f"{domain()}/{LABEL}"], capture_output=True)
     target.write_bytes(content)
-    done = run(["launchctl", "bootstrap", domain(), str(target)], capture_output=True, text=True)
-    if done.returncode:
-        if old is not None:
-            target.write_bytes(old)
-            run(["launchctl", "bootstrap", domain(), str(target)], capture_output=True)
-        else:
-            target.unlink(missing_ok=True)
-        raise OSError(f"launchctl bootstrap failed ({(done.stderr or done.stdout).strip()}); the runner as it was is back")
-    return f"installed {target} and started {LABEL}"
+    done = bootstrap(target, run, sleep)
+    if done.returncode == 0:
+        return f"installed {target} and started {LABEL}"
+    why = f"launchctl bootstrap failed ({(done.stderr or done.stdout or '').strip()})"
+    if old is None:
+        target.unlink(missing_ok=True)
+        raise OSError(f"{why}; nothing is installed")
+    target.write_bytes(old)
+    back = bootstrap(target, run, sleep)
+    if back.returncode:
+        raise OSError(f"{why}, and the runner as it was did not start again ({(back.stderr or back.stdout or '').strip()}); "
+                      f"no runner runs until the next login or install")
+    raise OSError(f"{why}; the runner as it was is back")
 
 
 def uninstall(run: Callable = subprocess.run) -> str:

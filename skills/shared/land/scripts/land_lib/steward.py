@@ -708,6 +708,9 @@ def advance(cwd: str, request: Request, caller: Optional[tuple[str, str]], make_
                                   (local.head and workspace.is_ancestor(local.root, local.head, found.head))):
                         number = found.ref
                 acting = lower or number
+                if m.origin == mode.RUNNER and (acting is None or acting.text not in m.scope):
+                    raise StewardError(f"this session was started by the local runner for {', '.join(m.scope)}; "
+                                       f"{acting.text if acting else 'a pull request of its own'} is not its to land")
                 if acting is not None:
                     snap = settled(bot, acting.number, config.checks, expect)
                     if snap.author != bot.login:
