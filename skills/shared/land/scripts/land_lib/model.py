@@ -193,7 +193,7 @@ class Review:
     commit: Optional[str]
 
 
-FixCause = Literal["ci", "conflict", "review"]
+FixCause = Literal["ci", "conflict", "review", "preview"]
 
 
 @dataclasses.dataclass(frozen=True)
@@ -295,6 +295,7 @@ class PRClass(enum.Enum):
     CONFLICT = "conflict"            # fix round
     CI_RED = "ci-red"                # fix round
     REVIEW = "review"                # fix round: a thread or feedback awaits the agent
+    PREVIEW_FAILED = "preview-failed"  # fix round: an approved page waits only for a preview of its head, whose deploy failed
     UNARMED = "unarmed"              # open, not parked, auto-merge off; the loop arms it
     STALE_PREVIEW = "stale-preview"  # review paths changed and the preview link is not for `head`
     BEHIND = "behind"                # the loop updates the branch itself; not a round. Never while the owner's move is awaited
@@ -304,10 +305,10 @@ class PRClass(enum.Enum):
 
 
 TERMINAL = frozenset({PRClass.MERGED, PRClass.CLOSED, PRClass.PARKED})
-NEEDS_FIX = frozenset({PRClass.CONFLICT, PRClass.CI_RED, PRClass.REVIEW})
+NEEDS_FIX = frozenset({PRClass.CONFLICT, PRClass.CI_RED, PRClass.REVIEW, PRClass.PREVIEW_FAILED})
 NEEDS_LOOP = frozenset({PRClass.BEHIND, PRClass.UNARMED, PRClass.STALE_PREVIEW})
 WAITS = frozenset({PRClass.PENDING, PRClass.HELD, PRClass.READY})
-CAUSE: dict[PRClass, FixCause] = {PRClass.CONFLICT: "conflict", PRClass.CI_RED: "ci", PRClass.REVIEW: "review"}
+CAUSE: dict[PRClass, FixCause] = {PRClass.CONFLICT: "conflict", PRClass.CI_RED: "ci", PRClass.REVIEW: "review", PRClass.PREVIEW_FAILED: "preview"}
 
 
 @dataclasses.dataclass(frozen=True)

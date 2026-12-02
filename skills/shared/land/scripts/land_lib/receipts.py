@@ -56,7 +56,7 @@ def decode(text: str) -> Optional[model.FixReceipt]:
     failed, tried = _strings(data.get("failed")), _strings(data.get("tried"))
     answers = data.get("answers", [])
     pairs_ok = isinstance(answers, list) and all(isinstance(p, list) and len(p) == 2 and all(isinstance(x, str) for x in p) for p in answers)
-    if not (isinstance(rnd, int) and not isinstance(rnd, bool) and rnd >= 1 and cause in ("ci", "conflict", "review")
+    if not (isinstance(rnd, int) and not isinstance(rnd, bool) and rnd >= 1 and cause in ("ci", "conflict", "review", "preview")
             and isinstance(prior, str) and SHA.fullmatch(prior) and failed is not None and tried is not None and pairs_ok):
         return None
     return model.FixReceipt(round=rnd, cause=cause, prior=prior, failed=failed, tried=tried,

@@ -97,6 +97,21 @@ def _where(t: model.Thread) -> str:
     return f"{t.path}:{t.line}" if t.path and t.line else (t.path or "the PR")
 
 
+def preview_failed(snap: model.Snapshot, config: model.RepoConfig, reasons: tuple[str, ...]) -> bool:
+    """land/policy holds an approved page only because the deploy of its head's preview failed: a preview command, a
+    design or content path, the `## Preview` mark naming the head with no url, land/policy red, a reviewer's approval
+    of the head, no waiver, and nothing else holding it. A failed deploy is not retried by itself, so this is a fix
+    round, counted and capped like any other, instead of a wait with no way out."""
+    if not (config.preview and any(not r.startswith("gate:") for r in reasons) and snap.preview and snap.preview.head == snap.head
+            and snap.preview.url is None):
+        return False
+    verdict = _check(snap, model.CHECK_NAME)
+    reviewers = {github.plain(r) for r in reviewers_of(config, snap.ref.repo)}
+    approved = any(r.state == "APPROVED" and r.commit == snap.head and github.plain(r.author) in reviewers for r in snap.reviews)
+    return (verdict is not None and verdict.state is model.CheckState.FAILED and approved and model.LABEL_NO_REVIEW not in snap.labels
+            and not policy.marked_not_ready(snap.body, snap.labels) and not any(not t.resolved and t.awaits == "user" for t in snap.threads))
+
+
 def classify(snap: model.Snapshot, config: model.RepoConfig) -> model.Assessment:
     """The first class that holds:
 
@@ -105,6 +120,7 @@ def classify(snap: model.Snapshot, config: model.RepoConfig) -> model.Assessment
     CONFLICT           snap.conflicting                       failed = the base it conflicts with
     CI_RED             a required check other than land/policy is FAILED, a never-reported one included
     REVIEW             an open thread awaits the agent and no receipt answers it, or feedback is unanswered
+    PREVIEW_FAILED     `preview_failed`: an approved page held only for a preview of its head, whose deploy failed
     UNARMED            not snap.armed
     STALE_PREVIEW      a preview command, a design or content path changed, and no preview names `head` (a failed
                        deploy names its head too, so it is not retried)
@@ -136,6 +152,8 @@ def classify(snap: model.Snapshot, config: model.RepoConfig) -> model.Assessment
             tuple(f"[{f.id}] {f.author}: {f.excerpt}" for f in feedback)
         answers = tuple((t.id, t.last_id) for t in threads) + tuple((f.id, f.id) for f in feedback)
         return model.Assessment(model.PRClass.REVIEW, failed=failed, answers=answers, **base)
+    if preview_failed(snap, config, reasons):
+        return model.Assessment(model.PRClass.PREVIEW_FAILED, failed=(f"the preview of {snap.head[:12]} failed to deploy",), **base)
     if not snap.armed:
         return model.Assessment(model.PRClass.UNARMED, **base)
     if _preview_stale(snap, config, reasons):
@@ -205,6 +223,9 @@ def fix_how(snap: model.Snapshot, seen: model.Assessment) -> str:
         lines = [f"- {c.name}: {'its workflow never reported on this head; it may skip this change' if c.missing else c.url or 'failed'}"
                  for c in snap.checks if c.name != model.CHECK_NAME and c.state is model.CheckState.FAILED]
         return "Failing on {}:\n{}".format(snap.head[:12], "\n".join(lines))
+    if seen.cls is model.PRClass.PREVIEW_FAILED:
+        return (f"The preview of {snap.head[:12]} failed to deploy (its output was printed when it ran), and land/policy holds the "
+                "approved page until one deploys. Fix what broke the deploy, commit, and run next, which deploys the new head.")
     return ("Answer each item with a change, or in words with `--reply <id>=\"<text>\"` (no round spent; the thread stays "
             "open for the user). Push back when a comment drifts from the change's intent:\n" + "\n".join(f"- {f}" for f in seen.failed))
 
@@ -331,11 +352,6 @@ def plan(local: workspace.Local, snap: Optional[model.Snapshot], seen: Optional[
     elif cls is model.PRClass.BEHIND:
         actions.append(model.UpdateBranch(snap.head))
     elif cls is model.PRClass.HELD:
-        if snap.preview and snap.preview.head == snap.head and snap.preview.url is None and seen.review_reasons and config.preview:
-            return model.Plan(tuple(actions), model.Commit(snap.branch, f"the preview of {snap.head[:12]} failed to deploy, and land/policy "
-                                                                        "holds a reviewed page without one: fix what broke the deploy "
-                                                                        "(its output was printed when it ran), commit, and run next, "
-                                                                        "which deploys the new head"))
         approving = {r.author for r in snap.reviews if r.state == "APPROVED" and r.commit == snap.head}
         wanted = tuple(r for r in reviewers if github.plain(r) not in snap.review_requested and github.plain(r) not in approving)
         if wanted and request.request_reviews:

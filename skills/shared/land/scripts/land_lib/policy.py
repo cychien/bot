@@ -85,6 +85,7 @@ class Approval:
     commit: str
     change_ids: frozenset[str]
     exact: bool = True
+    void: Optional[str] = None  # why this approval cannot count, said in the verdict instead of a bare "waits"
 
 
 @dataclasses.dataclass(frozen=True)
@@ -349,7 +350,8 @@ def verdict(facts: Facts, r: Rules) -> Verdict:
     reviewers = r.reviewers or (facts.owner,)
     by = reviewed_by_owner(facts, r)
     if by is None:
-        return Verdict(False, (f"waits for {' or '.join(reviewers)} to approve {facts.head[:12]}", *reasons))
+        voided = tuple(f"{a.login}'s approval of {a.commit[:12]} does not count: {a.void}" for a in facts.approvals if a.void and a.login in reviewers)
+        return Verdict(False, (f"waits for {' or '.join(reviewers)} to approve {facts.head[:12]}", *voided, *reasons))
     if by == facts.author:
         return Verdict(True, (f"passes: {by} opened this PR and pushed its head",))
     if r.preview and any(not reason.startswith("gate:") for reason in reasons) and not preview_current(facts, r):
@@ -452,38 +454,55 @@ class Api:
                 return parts[6]
         return None
 
-    def base_moves(self, repo: str, number: int) -> Optional[tuple[str, ...]]:
-        """When the PR's base was force-pushed or changed, from its timeline, as GitHub's timestamps; None when GitHub
-        would not give the timeline, which counts as a move."""
+    def base_moves(self, repo: str, number: int, base: str) -> Optional[tuple[tuple[str, Optional[str]], ...]]:
+        """Every time the PR's base moved under it: its timeline's base changes and force pushes, with the new tip of a
+        force push taken from the base branch's activity log at the same second when it is there. None when GitHub would
+        not give the timeline, which counts as a move."""
         try:
             events = self.pages(f"repos/{repo}/issues/{number}/timeline")
         except (RuntimeError, ValueError):
             return None
-        return tuple(str(e["created_at"]) for e in events if e.get("event") in ("base_ref_force_pushed", "base_ref_changed") and e.get("created_at"))
+        tips = {str(e.get("timestamp")): e.get("after") for e in self._activity(repo, base) if e.get("activity_type") == "force_push"}
+        return tuple((str(e["created_at"]), tips.get(str(e["created_at"])) if e.get("event") == "base_ref_force_pushed" else None)
+                     for e in events if e.get("event") in ("base_ref_force_pushed", "base_ref_changed") and e.get("created_at"))
 
-    def became_head(self, repo: str, branch: str, commit: str) -> Optional[str]:
-        """When `commit` last became the tip of `branch`, from the repository's activity log; None when the log does not
-        say (it holds the newest 100 entries of the branch)."""
+    def _activity(self, repo: str, branch: str) -> list:
         ref = urllib.parse.quote(f"refs/heads/{branch}", safe="")
         status, text = self.call("GET", f"repos/{repo}/activity?ref={ref}&per_page=100")
-        if status != 200:
-            return None
-        found = [e for e in json.loads(text) if e.get("after") == commit and e.get("activity_type") in PUSHES]
-        return str(found[0]["timestamp"]) if found and found[0].get("timestamp") else None
+        return json.loads(text) if status == 200 else []
+
+    def became_head(self, repo: str, branch: str, commit: str) -> Optional[str]:
+        """When `commit` first became the tip of `branch` (a reviewer may have loaded it then, even if the head moved away
+        and back), from the activity log; None when the log does not say (it holds the newest 100 entries)."""
+        times = sorted(str(e["timestamp"]) for e in self._activity(repo, branch)
+                       if e.get("after") == commit and e.get("activity_type") in PUSHES and e.get("timestamp"))
+        return times[0] if times else None
+
+    def contains(self, repo: str, commit: str, ancestor: str) -> bool:
+        """Whether `commit` has `ancestor` in its history: GitHub's compare of the two says behind by nothing."""
+        status, text = self.call("GET", f"repos/{repo}/compare/{ancestor}...{commit}")
+        return status == 200 and json.loads(text).get("status") in ("ahead", "identical")
 
     def change_id(self, repo: str, base: str, commit: str) -> Optional[str]:
         status, text = self.call("GET", f"repos/{repo}/compare/{urllib.parse.quote(base, safe='')}...{commit}", "application/vnd.github.diff")
         return change_id(text) if status == 200 else None
 
 
-def seen_unmoved(moves: tuple[str, ...], became_head: Optional[str], submitted_at: Optional[str]) -> bool:
-    """Whether a review's recorded base is the base the reviewer saw. Pure. The record is `base.sha` when the review was
-    submitted; GitHub moves `base.sha` when the base is force-pushed or changed, so a move between the moment the
-    reviewed commit became the head (`became_head`) and the submission means the reviewer may have read the diff
-    against the base before it. Unknown times are a move. Times are GitHub's ISO 8601 UTC strings, compared as text."""
+def moved_during(moves: tuple[tuple[str, Optional[str]], ...], became_head: Optional[str], submitted_at: Optional[str],
+                 precedes: Callable[[str], bool]) -> Optional[str]:
+    """When the base moved while the reviewed commit was under review, or None when it did not. Pure but for `precedes`.
+
+    The record is `base.sha` at the submission; GitHub moves `base.sha` when the base is force-pushed or changed, so a
+    move between the moment the commit first became the head and the submission means the reviewer may have read the
+    diff against the base before it. `moves` are (time, the base's new tip or None when unknown); a move whose new tip
+    the commit already contains (`precedes`) happened before the commit existed, as when a stack is rebased bottom-up,
+    and is not one. An unknown time is a move. Times are GitHub's ISO 8601 UTC strings, compared as text."""
     if not became_head or not submitted_at:
-        return False
-    return not any(became_head <= at <= submitted_at for at in moves)
+        return "unknown"
+    for at, tip in moves:
+        if became_head <= at <= submitted_at and not (tip and precedes(tip)):
+            return at
+    return None
 
 
 def rules_base(pr: dict, default: Optional[str]) -> tuple[str, Optional[str]]:
@@ -532,20 +551,22 @@ def read_facts(api: Api, repo: str, number: int, payload: dict) -> tuple[Facts, 
             latest[review["user"]["login"]] = review
     approved = sorted((login, review["commit_id"], review.get("id"), review.get("submitted_at")) for login, review in latest.items()
                       if review["state"] == "APPROVED")
-    trusted_base = not pr.get("stack") and problem is None
+    moves = api.base_moves(repo, number, base) if approved or pr.get("stack") else ()
+    trusted_base = not pr.get("stack") and problem is None and moves == ()
     ids = {commit: api.change_id(repo, base, commit) for commit in {head, *((commit for _, commit, _, _ in approved) if trusted_base else ())}}
-    moves: Optional[tuple[str, ...]] = None
     covered: dict[tuple[str, str], Approval] = {}
     for login, commit, review_id, submitted_at in approved:
         seen = api.review_base(repo, number, review_id, commit) if review_id is not None else None
-        if seen:
-            moves = api.base_moves(repo, number) if moves is None else moves
-            if moves is None or not seen_unmoved(moves, api.became_head(repo, pr["head"]["ref"], commit), submitted_at):
-                seen = None
-        if seen:
-            covered[(login, commit)] = Approval(login, commit, frozenset(filter(None, (api.change_id(repo, seen, commit),))), exact=False)
-        else:
-            covered[(login, commit)] = Approval(login, commit, frozenset(filter(None, (ids.get(commit) if trusted_base else None,))), exact=trusted_base)
+        void = None
+        if seen and moves is None:
+            seen, void = None, "GitHub would not give its timeline, so the base it was reviewed against is unknown"
+        elif seen and moves:
+            moved = moved_during(moves, api.became_head(repo, pr["head"]["ref"], commit), submitted_at,
+                                 lambda tip, c=commit: api.contains(repo, c, tip))
+            if moved:
+                seen, void = None, f"its base was rewritten while it was under review ({moved}); a new head can be approved"
+        ids_for = frozenset(filter(None, (api.change_id(repo, seen, commit) if seen else (ids.get(commit) if trusted_base else None),)))
+        covered[(login, commit)] = Approval(login, commit, ids_for, exact=trusted_base, void=void)
     head_config_readable = CONFIG_PATH not in files or not rules(api.text_at(repo, CONFIG_PATH, head)).unreadable
     same_repo = (pr["head"].get("repo") or {}).get("full_name") == repo
     try:
