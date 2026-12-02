@@ -1,7 +1,7 @@
 import { AccessError, adminEmail, sameOrigin } from "./access";
 import type { Env } from "./env";
 import { installationTokenRoute } from "./github";
-import { type GrantStatus, Ledger, type Passkey, grantRequestProblem, tokenNameProblem } from "./ledger";
+import { type GrantStatus, Ledger, type Passkey, grantRequestProblem, ledger, tokenNameProblem } from "./ledger";
 import { type GoogleApi, type Operation, OPERATIONS, type Provider, type Task, menu, validate } from "./operations";
 import { PasskeyError, assertionOptions, register, registrationOptions, verifyAssertion } from "./passkey";
 import { adminPage, approvalPage, decidedPage, grantPage, messagePage, tokenCreatedPage } from "./pages";
@@ -9,6 +9,7 @@ import { AGENT_HEADER, SESSION_HEADER, canonical, grantAsks, json, sha256, usd }
 import { ingestLogs, recordCall } from "./telemetry";
 
 export { Ledger };
+export { GatewayRpc } from "./rpc";
 
 const DATAFORSEO_BASE = "https://api.dataforseo.com/v3";
 const DATAFORSEO_OK = 20000;
@@ -21,10 +22,6 @@ const PROVIDERS: Record<Provider, { label: string; secrets: (keyof Env)[] }> = {
 const TOKEN_MARGIN_MS = 60_000;
 let googleToken: { refresh: string; value: string; expires: number } | null = null;
 const RUN_HEADER = "x-skills-run";
-
-function ledger(env: Env) {
-  return env.LEDGER.get(env.LEDGER.idFromName("ledger"));
-}
 
 async function client(request: Request, env: Env): Promise<string | Response> {
   const match = /^Bearer\s+(\S+)$/i.exec(request.headers.get("authorization") ?? "");

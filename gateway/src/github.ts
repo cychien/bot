@@ -6,17 +6,17 @@
 //   - for WRITE, the gate, checked on every request: the default branch must be behind an active ruleset the App cannot
 //     bypass that takes changes by squash-only pull request and requires an up-to-date `land/policy` from GitHub Actions.
 // No token can report a check or a status, edit a workflow, rerun a run, or change repository settings.
+import type { Access, Level, Minted, Refusal } from "./contract";
 import type { Env } from "./env";
 import { recordCall } from "./telemetry";
 import { AGENT_HEADER, SESSION_HEADER, base64url, json } from "./util";
+
+export type { Access, Minted, Refusal } from "./contract";
 
 export const GITHUB_API = "https://api.github.com";
 export const REQUIRED_CHECK = "land/policy";
 /** GitHub Actions' app id: the only source the land ruleset accepts for REQUIRED_CHECK. Held equal to setup.ACTIONS_APP_ID. */
 export const ACTIONS_APP_ID = 15368;
-
-export type Access = "read" | "write";
-type Level = "read" | "write";
 
 export const PERMISSIONS: Record<Access, Readonly<Record<string, Level>>> = {
   read: { metadata: "read", contents: "read", pull_requests: "read", checks: "read", statuses: "read", actions: "read" },
@@ -35,23 +35,6 @@ export interface TokenRequest {
   repo: RepoName;
   access: Access;
 }
-
-/** What the machine gets back. `bot` is the App's login (`<slug>[bot]`), which land uses to know its own comments. */
-export interface Minted {
-  token: string;
-  expires_at: string;
-  bot: string;
-  repo: string;
-  access: Access;
-  permissions: Readonly<Record<string, Level>>;
-}
-
-export type Refusal =
-  | { status: 400; error: "invalid_params"; message: string }
-  | { status: 404; error: "not_installed"; message: string }
-  | { status: 409; error: "not_gated"; message: string }
-  | { status: 502; error: "upstream_unreachable" | "upstream_error"; message: string }
-  | { status: 503; error: "not_configured"; message: string };
 
 const TOKEN_MARGIN_MS = 5 * 60_000;
 const JWT_LIFETIME_S = 9 * 60;
@@ -333,20 +316,21 @@ function strip(entry: Minted): Minted {
   return { token, expires_at, bot, repo, access, permissions };
 }
 
-/** POST /v1/github/installation-token, for a machine `client()` already named. Answers the Minted JSON with
- * `cache-control: no-store`, or the Refusal. Records one `gateway.call` row (operation `installation-token.<access>`,
- * provider github, subject the repository) and one log line; neither holds the token, and nothing GitHub said on success
- * is relayed. */
-export async function installationTokenRoute(request: Request, env: Env, machine: string): Promise<Response> {
+/** Who asked for a token, for the record: a machine `client()` named, or a bound Worker by its `RpcCaller` name. */
+export interface Caller {
+  machine: string;
+  session: string | null;
+  agent: string | null;
+}
+
+/** The one way a token leaves the gateway, whoever asks: the public route and `GatewayRpc.installationToken` both end
+ * here, so neither can check less than the other. `body` is the untrusted `{repo, access}`; a Refusal is an answer, not
+ * an error. Records one `gateway.call` row (operation `installation-token.<access>`, provider github, subject the
+ * repository) and one log line; neither holds the token, and nothing GitHub said on success is relayed. */
+export async function issue(env: Env, body: unknown, caller: Caller): Promise<Minted | Refusal> {
   const started = Date.now();
-  let body: unknown;
-  try {
-    body = await request.json();
-  } catch {
-    return json({ error: "invalid_json", message: 'The body must be {"repo": "<owner>/<name>", "access": "read" | "write"}.' }, 400);
-  }
   const parsed = parseTokenRequest(body);
-  if (typeof parsed === "string") return json({ error: "invalid_params", message: parsed }, 400);
+  if (typeof parsed === "string") return { status: 400, error: "invalid_params", message: parsed };
   let result: Minted | Refusal;
   try {
     result = await installationToken(env, parsed, started);
@@ -357,9 +341,9 @@ export async function installationTokenRoute(request: Request, env: Env, machine
   const refused = "error" in result ? result : null;
   const subject = `${parsed.repo.owner}/${parsed.repo.name}`;
   await recordCall(env, {
-    machine,
-    session: request.headers.get(SESSION_HEADER),
-    agent: request.headers.get(AGENT_HEADER),
+    machine: caller.machine,
+    session: caller.session,
+    agent: caller.agent,
     operation: `installation-token.${parsed.access}`,
     provider: "github",
     subject,
@@ -373,7 +357,7 @@ export async function installationTokenRoute(request: Request, env: Env, machine
   console.log(
     JSON.stringify({
       "event.name": "gateway.github_token",
-      "gateway.token": machine,
+      "gateway.token": caller.machine,
       "github.repository": subject,
       "github.access": parsed.access,
       "gateway.ok": !refused,
@@ -381,6 +365,19 @@ export async function installationTokenRoute(request: Request, env: Env, machine
       "gateway.duration_ms": Date.now() - started,
     }),
   );
+  return result;
+}
+
+/** POST /v1/github/installation-token, for a machine `client()` already named: `issue` behind HTTP. Answers the Minted
+ * JSON with `cache-control: no-store`, or the Refusal. */
+export async function installationTokenRoute(request: Request, env: Env, machine: string): Promise<Response> {
+  let body: unknown;
+  try {
+    body = await request.json();
+  } catch {
+    return json({ error: "invalid_json", message: 'The body must be {"repo": "<owner>/<name>", "access": "read" | "write"}.' }, 400);
+  }
+  const result = await issue(env, body, { machine, session: request.headers.get(SESSION_HEADER), agent: request.headers.get(AGENT_HEADER) });
   const headers = { "cache-control": "no-store" };
-  return refused ? json({ error: refused.error, message: refused.message }, refused.status, headers) : json(result, 200, headers);
+  return "error" in result ? json({ error: result.error, message: result.message }, result.status, headers) : json(result, 200, headers);
 }

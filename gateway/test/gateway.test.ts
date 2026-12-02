@@ -436,6 +436,27 @@ describe("GitHub installation tokens", () => {
     expect(await crypto.subtle.verify("RSASSA-PKCS1-v1_5", keyPair.publicKey, raw, new TextEncoder().encode(`${head}.${claims}`))).toBe(true);
   });
 
+  it("serves a bound Worker the same token and refusals as the public route, through the GatewayRpc entrypoint", async () => {
+    const rpc = (exports as unknown as { GatewayRpc: import("../src/contract").GatewayContract }).GatewayRpc;
+    setUp("cychien/rpc-1");
+    const minted = await rpc.installationToken("cychien/rpc-1", "write", "relay");
+    expect(minted).toMatchObject({ bot: "cychien-land[bot]", repo: "cychien/rpc-1", access: "write" });
+    expect("token" in minted && minted.token.startsWith("ghs_write_")).toBe(true);
+    setUp("cychien/rpc-2", gated().filter((rule) => rule.type !== "required_status_checks"));
+    expect(await rpc.installationToken("cychien/rpc-2", "write", "relay")).toMatchObject({ status: 409, error: "not_gated" });
+    expect(await rpc.installationToken("cychien/rpc-1/extra", "read", "relay")).toMatchObject({ status: 400, error: "invalid_params" });
+    expect(await rpc.installationToken("cychien/rpc-1", "admin" as never, "relay")).toMatchObject({ status: 400, error: "invalid_params" });
+  });
+
+  it("names a machine by its token over RPC, and nothing for a token it never issued or revoked", async () => {
+    const rpc = (exports as unknown as { GatewayRpc: import("../src/contract").GatewayContract }).GatewayRpc;
+    expect(await rpc.machineToken(token)).toBe("laptop");
+    expect(await rpc.machineToken("sg_never_issued")).toBeNull();
+    expect(await rpc.machineToken("")).toBeNull();
+    await book().revokeToken("laptop");
+    expect(await rpc.machineToken(token)).toBeNull();
+  });
+
   it("mints a write token only for a repository whose default branch requires land/policy, strict, squash only, unbypassable", async () => {
     setUp("cychien/write-1");
     const { status, body } = await answer(await mint({ repo: "cychien/write-1", access: "write" }));

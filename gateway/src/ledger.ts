@@ -72,6 +72,11 @@ export function grantRequestProblem(capUsd: unknown, basis: unknown, commands: u
   return null;
 }
 
+/** The one Ledger the gateway keeps. */
+export function ledger(env: Env) {
+  return env.LEDGER.get(env.LEDGER.idFromName("ledger"));
+}
+
 export class Ledger extends DurableObject<Env> {
   private sql: SqlStorage;
 
