@@ -117,6 +117,8 @@ def journal_text(entry: model.JournalEntry) -> str:
         data = {"kind": "bypass", "phrase": entry.phrase}
     elif isinstance(entry, model.Replied):
         data = {"kind": "replied", "to": list(entry.to)}
+    elif isinstance(entry, model.Round):
+        data = {"kind": "round", "head": entry.head, "receipt": receipts.data(entry.receipt)}
     else:
         data = {"kind": "parked", "head": entry.head}
     return f"{JOURNAL_MARK}{json.dumps(data, sort_keys=True, ensure_ascii=False)}{MARK_END}"
@@ -137,6 +139,9 @@ def journal_entry(body: str) -> Optional[model.JournalEntry]:
         return model.Replied(tuple(data["to"]))
     if kind == "parked" and isinstance(data.get("head"), str):
         return model.Parked(data["head"])
+    if kind == "round" and isinstance(data.get("head"), str):
+        receipt = receipts.from_data(data.get("receipt"))
+        return model.Round(receipt, data["head"]) if receipt else None
     return None
 
 
@@ -273,8 +278,23 @@ def merge_commits(head: str, listed: list[dict], window: list[dict]) -> list[dic
     return merged[:at + 1] if at is not None else merged
 
 
+def rounds_of(found: tuple[model.PushedReceipt, ...], journal: tuple[model.JournalEntry, ...]) -> tuple[model.PushedReceipt, ...]:
+    """The PR's fix rounds: receipt commits an older land pushed, then `Round` journal entries as a PushedReceipt each
+    (`commit` is the head its push lands), one per head a round answered, so two writers racing on one snapshot, or a
+    receipt and its round, count once. An unreadable receipt always counts. Oldest first."""
+    seen: set[str] = set()
+    out = []
+    for pushed in (*found, *(model.PushedReceipt(e.head, e.receipt) for e in journal if isinstance(e, model.Round))):
+        if pushed.receipt is not None:
+            if pushed.receipt.prior in seen:
+                continue
+            seen.add(pushed.receipt.prior)
+        out.append(pushed)
+    return tuple(out)
+
+
 def parse_snapshot(repo: model.Repo, pr: dict, required: tuple[str, ...], bot: str, files: Optional[tuple[str, ...]] = None,
-                   commits: Optional[list[dict]] = None) -> model.Snapshot:
+                   commits: Optional[list[dict]] = None, issue_comments: Optional[list[dict]] = None) -> model.Snapshot:
     """A Snapshot from the SNAPSHOT query's `pullRequest` node. `bot` is the bot's login (`<slug>[bot]`); `files` and
     `commits` replace the node's own when the caller listed them over REST (renames, or more than the query's window).
     When the commits seen still fall short of the PR's count, receipts may be missing, so the count is padded up to
@@ -300,7 +320,8 @@ def parse_snapshot(repo: model.Repo, pr: dict, required: tuple[str, ...], bot: s
     latest = {plain((r.get("author") or {}).get("login")): r for r in nodes(pr["latestOpinionatedReviews"])}
     reviews = tuple(model.Review(author, r["state"], (r.get("commit") or {}).get("oid")) for author, r in latest.items())
     feedback = []
-    for node in nodes(pr["comments"]):
+    comment_nodes = issue_comments if issue_comments is not None else nodes(pr["comments"])
+    for node in comment_nodes:
         author = node.get("author") or {}
         if author.get("__typename") == "User" and identity(author) != me:
             feedback.append(model.Feedback(node["id"], author["login"], node["createdAt"], _excerpt(node.get("body"))))
@@ -313,13 +334,13 @@ def parse_snapshot(repo: model.Repo, pr: dict, required: tuple[str, ...], bot: s
         if asks or (node["state"] in ("COMMENTED", "CHANGES_REQUESTED") and (node.get("body") or "").strip()):
             feedback.append(model.Feedback(node["id"], login, node.get("submittedAt") or "",
                                            _excerpt(node.get("body")) or "(changes requested, no comment)"))
-    journal = tuple(entry for node in nodes(pr["comments"])
+    journal = tuple(entry for node in comment_nodes
                     if identity(node.get("author")) == me and (entry := journal_entry(node.get("body"))))
     state = {"OPEN": model.PRState.OPEN, "MERGED": model.PRState.MERGED}.get(pr["state"], model.PRState.CLOSED)
     return model.Snapshot(
         ref=model.PRRef(repo, pr["number"]), state=state, title=pr["title"], body=pr.get("body") or "", branch=pr["headRefName"],
         base=pr["baseRefName"], author=identity(pr.get("author")), head=pr["headRefOid"],
-        receipts=receipts_found, conflicting=pr.get("mergeable") == "CONFLICTING", behind=pr.get("mergeStateStatus") == "BEHIND",
+        receipts=rounds_of(receipts_found, journal), conflicting=pr.get("mergeable") == "CONFLICTING", behind=pr.get("mergeStateStatus") == "BEHIND",
         armed=pr.get("autoMergeRequest") is not None, labels=frozenset(n["name"] for n in nodes(pr["labels"])),
         files=files if files is not None else tuple(n["path"] for n in nodes(pr["files"])),
         checks=parse_checks(head_commit, required), threads=tuple(threads),
@@ -353,7 +374,7 @@ query($owner: String!, $name: String!, $number: Int!) {
       latestOpinionatedReviews(first: 50) { nodes { id author { login } state commit { oid } } }
       reviews(last: 50) { nodes { id author { login __typename } state body submittedAt } }
       reviewRequests(first: 20) { nodes { requestedReviewer { ... on User { login } } } }
-      comments(last: 100) { nodes { id author { login __typename } body createdAt } }
+      comments(last: 100) { totalCount nodes { id author { login __typename } body createdAt } }
     }
   }
 }
@@ -524,7 +545,21 @@ class Bot:
         window = [n["commit"] for n in nodes(pr["commits"]) if n.get("commit")]
         if pr["commits"]["totalCount"] > len(window):
             commits = merge_commits(pr["headRefOid"], self.commits(number), window)
-        return parse_snapshot(self.repo, pr, required, self.login, files, commits)
+        comments = self.comments(number) if (pr["comments"].get("totalCount") or 0) > len(nodes(pr["comments"])) else None
+        return parse_snapshot(self.repo, pr, required, self.login, files, commits, comments)
+
+    def comments(self, number: int) -> list[dict]:
+        """Every comment of the PR, oldest first, in the snapshot's node shape: the journal is read whole, so a
+        hundred-and-first comment never hides a round."""
+        found, page = [], 1
+        while True:
+            _, batch = self.rest("read", "GET", f"issues/{number}/comments?per_page=100&page={page}")
+            found += [{"id": c["node_id"], "author": {"login": (c.get("user") or {}).get("login"),
+                                                      "__typename": "Bot" if (c.get("user") or {}).get("type") == "Bot" else "User"},
+                       "body": c.get("body") or "", "createdAt": c.get("created_at") or ""} for c in batch]
+            if len(batch) < 100:
+                return found
+            page += 1
 
     def commits(self, number: int) -> list[dict]:
         """The PR's commits, oldest first, as {"oid", "message"}; GitHub lists at most 250 (`merge_commits` joins them

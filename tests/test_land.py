@@ -1252,6 +1252,13 @@ class Plan(unittest.TestCase):
         p = planned(snap(checks=checks(test="failed")), t=dataclasses.replace(ON_BRANCH, unpushed=(FIX, top)))
         self.assertEqual(p.actions, (model.PushFix("feat-x", mine),))
 
+    def test_a_round_recorded_for_the_head_whose_push_never_landed_is_pushed_again_before_the_cap_counts_it(self):
+        second = receipt(2, H, prior=H)
+        spent = snap(checks=checks(test="failed"), receipts=(receipt(1, R1, prior=P), second))
+        p = planned(spent, t=dataclasses.replace(ON_BRANCH, unpushed=(FIX,)))
+        self.assertEqual(p, model.Plan((model.PushFix("feat-x", second.receipt),)))
+        self.assertEqual(planned(spent).instruction.outcome, model.Outcome.PARKED)
+
     def test_a_third_round_parks_and_pushes_nothing(self):
         rounds = (receipt(1, R1), receipt(2, R2, prior=R1))
         p = planned(snap(checks=checks(test="failed"), receipts=rounds), t=dataclasses.replace(ON_BRANCH, unpushed=(FIX,)))
@@ -1547,6 +1554,19 @@ class Snapshot(unittest.TestCase):
                       model.Feedback("IC_1", "cychien", "2026-12-01T09:50:00Z", "rename it")),
             reviews=(model.Review("cychien", "CHANGES_REQUESTED", P),), review_requested=frozenset({"cychien"}),
             journal=(model.Replied(("IC_0",)),), preview=model.PreviewLink(H, "https://p.example/1", ("/blog/x",)), merged_at=None))
+
+    def test_a_round_in_the_journal_counts_once_per_head_it_answered_beside_an_older_receipt_commit(self):
+        text = github.journal_text(model.Round(RECEIPT, R2))
+        self.assertEqual(github.journal_entry(text + "\nFix round 1 of 2"), model.Round(RECEIPT, R2))
+        node = pr_node()
+        bot_comment = {"id": "IC_9", "author": {"login": "cychien-land", "__typename": "Bot"}, "body": text, "createdAt": "2026-12-01T11:00:00Z"}
+        again = {**bot_comment, "id": "IC_10"}
+        later = {**bot_comment, "id": "IC_11", "body": github.journal_text(model.Round(dataclasses.replace(RECEIPT, round=2, prior=R2), R1))}
+        node["comments"]["nodes"] += [bot_comment, again, later]
+        got = github.parse_snapshot(SITE, node, ("test",), "cychien-land[bot]")
+        self.assertEqual(got.receipts, (model.PushedReceipt(R1, RECEIPT), model.PushedReceipt(R1, dataclasses.replace(RECEIPT, round=2, prior=R2))))
+        broken = github.rounds_of((model.PushedReceipt("x", None), model.PushedReceipt("y", None)), ())
+        self.assertEqual(len(broken), 2)
 
     def test_a_null_node_the_token_may_not_see_is_skipped_in_every_connection(self):
         node = pr_node()
@@ -1909,6 +1929,35 @@ class FakeBot:
         return answer
 
 
+class RoundJournal(unittest.TestCase):
+    """A fix round is journalled before its push, once, and the push carries only the agent's commits."""
+
+    class Bot:
+        login = "cychien-land[bot]"
+
+        def __init__(self):
+            self.done = []
+
+        def journal(self, snap, entry, text):
+            self.done.append(("journal", entry))
+            return True
+
+        def push(self, root, branch, head, default_branch):
+            self.done.append(("push", branch, head))
+
+    def test_the_round_is_written_then_the_head_is_pushed_and_a_retry_writes_no_second_one(self):
+        local = workspace.Local(root="/nowhere", repo=SITE, branch="feat-x", head=P, default_branch="main", dirty=False, ahead=(), config=SITE_CONFIG)
+        mine = model.FixReceipt(1, "ci", H, ("test",), ("fix(app): handle an empty cart",))
+        bot = self.Bot()
+        with unittest.mock.patch.object(steward.workspace, "out", return_value="fix(app): handle an empty cart"):
+            line, _ = steward.apply(model.PushFix("feat-x", mine), bot, local, snap())
+            self.assertEqual(bot.done, [("journal", model.Round(mine, P)), ("push", "feat-x", P)])
+            bot.done.clear()
+            steward.apply(model.PushFix("feat-x", mine), bot, local, snap(receipts=(model.PushedReceipt(P, mine),)))
+        self.assertEqual(bot.done, [("push", "feat-x", P)])
+        self.assertIn("recorded in the journal", line)
+
+
 class Settle(unittest.TestCase):
     def test_a_stale_read_after_a_push_is_read_again_until_github_shows_the_pushed_head(self):
         naps = []
@@ -2031,7 +2080,7 @@ class Workspace(GitRepos):
         self.assertEqual(self.git(self.work, "rev-parse", "main"), self.git(self.work, "rev-parse", "origin/main"))
         self.assertEqual(workspace.branch_name(moved, "feat(app): add x"), "land/add-x-2")
 
-    def test_track_lists_unpushed_commits_and_a_receipt_sits_on_the_fix_it_counts(self):
+    def test_track_lists_the_commits_the_pull_request_lacks(self):
         self.git(self.work, "switch", "--quiet", "-c", "feat-x")
         pushed = self.commit("src/app.py", "x\n", "feat(app): add x")
         self.git(self.work, "push", "--quiet", "origin", "feat-x")
@@ -2040,14 +2089,7 @@ class Workspace(GitRepos):
         tracked = workspace.track(found, "feat-x", pushed)
         self.assertEqual((tracked.on_branch, tracked.has_remote, tracked.behind_remote, [u.subject for u in tracked.unpushed]),
                          (True, True, False, ["fix(app): handle an empty cart"]))
-        mine = dataclasses.replace(RECEIPT, prior=pushed)
-        head = workspace.commit_receipt(found, mine)
-        self.assertTrue(receipts.is_receipt_for(self.git(self.work, "log", "-1", "--format=%B", head), pushed, 1))
-        self.assertEqual(self.git(self.work, "diff", "--stat", "HEAD~1", "HEAD"), "")
         self.assertEqual(workspace.track(workspace.read_local(str(self.work)), "main", pushed), workspace.Track(False, False, False, ()))
-        (self.work / "x").write_text("dirty")
-        with self.assertRaises(workspace.WorkspaceError):
-            workspace.commit_receipt(workspace.read_local(str(self.work)), mine)
 
     def test_fast_forward_moves_the_default_branch_where_it_is_checked_out_and_pushes_only_when_told(self):
         self.git(self.work, "worktree", "add", "--quiet", "-b", "feat-x", str(self.tmp / "wt"))

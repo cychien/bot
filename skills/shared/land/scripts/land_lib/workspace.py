@@ -15,7 +15,7 @@ import re
 import subprocess
 from typing import Optional
 
-from . import model, receipts
+from . import model
 
 GIT_TIMEOUT_S = 30
 FETCH_TIMEOUT_S = 120
@@ -252,16 +252,6 @@ def fast_forward_default(local: Local, push: bool) -> None:
             git(local.root, "update-ref", f"refs/heads/{default}", head, *([mine] if mine else []))
     if push:
         git(local.root, "push", "--quiet", "origin", f"{head}:refs/heads/{default}", timeout=FETCH_TIMEOUT_S)
-
-
-def commit_receipt(local: Local, receipt: model.FixReceipt) -> str:
-    """`git commit --allow-empty` of `receipts.message(receipt)` on the PR's branch with the user's git identity. Returns
-    the new head. Refuses unless the tree is clean, so the receipt sits directly on the fix it counts. Commit hooks are
-    skipped: the commit is empty and its message is land's, not the project's."""
-    if local.dirty:
-        raise WorkspaceError("the working tree has uncommitted changes; commit the whole fix first")
-    git(local.root, "commit", "--quiet", "--allow-empty", "--no-verify", "-m", receipts.message(receipt))
-    return out(local.root, "rev-parse", "HEAD")
 
 
 @dataclasses.dataclass(frozen=True)

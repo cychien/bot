@@ -241,7 +241,16 @@ class Parked:
     head: str
 
 
-JournalEntry = Union[BypassRecorded, Replied, Parked]
+@dataclasses.dataclass(frozen=True)
+class Round:
+    """Journal entry: a fix round, written before the push that carries it, which survives GitHub's rebase of a stacked
+    layer as an empty receipt commit does not. `head` is the commit the push lands, which resolves the threads it answers."""
+
+    receipt: FixReceipt
+    head: str
+
+
+JournalEntry = Union[BypassRecorded, Replied, Parked, Round]
 
 
 @dataclasses.dataclass(frozen=True)

@@ -8,9 +8,10 @@ in the same place. That is the whole takeover story: a later runner calls `advan
     next -> read_local -> snapshot -> classify -> plan -+-> actions -> apply -> (read again)
                                                         +-> instruction -> printed for the agent
 
-Fix rounds are counted from the PR's own commits: each round's push carries an empty receipt commit
-(`model.FixReceipt`, `receipts.py`), so the count and the fix arrive together or not at all, and the cap of two
-survives the session, a crash, and a takeover.
+Fix rounds are counted on the PR: each round is a `model.Round` journal comment the bot writes before the push that
+carries the fix, one per head a round answered, so the cap of two survives the session, a crash, a takeover, and
+GitHub's rebase of a stacked layer (which drops empty commits). A round recorded for the PR's head whose push never
+landed is pushed again before anything counts it, and receipt commits an older land pushed still count.
 
 `watch` is the sentinel's probe. It compares the PR against the baseline `next` read when it printed the sentinel line,
 so a change made while the sentinel was starting (CI turning green, so the PR becomes HELD and needs its review
@@ -291,6 +292,9 @@ def plan(local: workspace.Local, snap: Optional[model.Snapshot], seen: Optional[
         if title != snap.title or body.strip() != github.without_preview(snap.body).strip():
             actions.append(model.EditPR(title, body))
     reviewers = reviewers_of(config, ref.repo)
+    pending = next((p.receipt for p in snap.receipts if p.receipt and p.receipt.prior == snap.head), None)
+    if pending and track and track.on_branch and track.has_remote and any(receipts.parse(u.sha, u.message) is None for u in track.unpushed):
+        return model.Plan((*actions, model.PushFix(snap.branch, pending)))
     if seen.must_park:
         return model.Plan((*actions, model.Park(seen.failed, snap.receipts, reviewers)),
                           model.Done(model.Outcome.PARKED, f"{ref.url}: a fix round {model.MAX_FIX_ROUNDS + 1} would be needed. "
@@ -443,13 +447,16 @@ def apply(action: model.Action, bot: Optional[github.Bot], local: workspace.Loca
     if isinstance(action, model.OpenPR):
         opened = bot.open(action.branch, local.default_branch, action.title, action.body)
         return f"{'opened' if opened.created else 'adopted'} {opened.ref.url}", opened.ref
+    assert snap is not None
     if isinstance(action, model.PushFix):
         r = action.receipt
+        head = local.head
         top = workspace.out(local.root, "log", "-1", "--format=%B", "HEAD")
-        head = local.head if receipts.is_receipt_for(top, r.prior, r.round) else workspace.commit_receipt(local, r)
+        if not receipts.is_receipt_for(top, r.prior, r.round) and not any(p.receipt and p.receipt.prior == r.prior for p in snap.receipts):
+            bot.journal(snap, model.Round(r, head), f"Fix round {r.round} of {model.MAX_FIX_ROUNDS} ({r.cause}: {', '.join(r.failed)[:300]}), "
+                                                    f"pushed as {head[:12]}.")
         bot.push(local.root, action.branch, head, local.default_branch)
-        return f"pushed fix round {r.round} of {model.MAX_FIX_ROUNDS} ({r.cause}: {', '.join(r.failed)[:120]}) with its receipt {head[:12]}", None
-    assert snap is not None
+        return f"pushed fix round {r.round} of {model.MAX_FIX_ROUNDS} ({r.cause}: {', '.join(r.failed)[:120]}) at {head[:12]}, recorded in the journal", None
     n = snap.ref.number
     if isinstance(action, model.EditPR):
         bot.edit(n, action.title, edited_body(snap.body, action.body))

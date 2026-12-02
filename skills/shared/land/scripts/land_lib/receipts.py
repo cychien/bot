@@ -1,13 +1,14 @@
-"""The fix receipt's wire format: the message of an empty commit `next` adds on top of a fix round.
+"""The fix receipt's wire format. `next` writes a round as a `Round` journal comment before the push that carries the
+fix (GitHub's rebase of a stacked layer drops empty commits); before land-stacks it wrote the same JSON as the message
+of an empty commit on top of the fix, and the PRs still open with those commits keep counting them:
 
     land: fix round 1 of 2 (ci: test)
 
     Land-Fix-Receipt: {"answers": [], "cause": "ci", "failed": ["test"], "prior": "<sha>", "round": 1, "tried": [...], "v": 1}
 
-The JSON sits on one line. `workspace.commit_receipt` writes it and `github.Bot.snapshot` reads it back from the PR's
-own commits (the base's commits are never the PR's), so the count lives in the same history GitHub arbitrates pushes
-with. A commit carrying the trailer counts whoever made it: a forged receipt can only park a PR sooner, and removing
-one needs a force push, which nothing in land can make.
+The JSON sits on one line. `github.Bot.snapshot` reads receipts from the PR's own commits and rounds from the bot's
+journal, and counts one round per head it answered. A receipt or round counts whoever wrote it: a forged one can only
+park a PR sooner.
 """
 from __future__ import annotations
 
@@ -31,11 +32,15 @@ def subject(receipt: model.FixReceipt) -> str:
     return f"land: fix round {receipt.round} of {model.MAX_FIX_ROUNDS} ({receipt.cause}: {failed})"
 
 
-def message(receipt: model.FixReceipt) -> str:
-    """The commit message: a subject people can read, a blank line, then the one trailer line, keys sorted."""
-    data = {"v": VERSION, "round": receipt.round, "cause": receipt.cause, "prior": receipt.prior, "failed": list(receipt.failed),
+def data(receipt: model.FixReceipt) -> dict:
+    """The JSON object of a receipt, as a commit trailer and a `Round` journal entry both carry it."""
+    return {"v": VERSION, "round": receipt.round, "cause": receipt.cause, "prior": receipt.prior, "failed": list(receipt.failed),
             "tried": list(receipt.tried), "answers": [list(pair) for pair in receipt.answers]}
-    return f"{subject(receipt)}\n\n{TRAILER}: {json.dumps(data, sort_keys=True, ensure_ascii=False)}\n"
+
+
+def message(receipt: model.FixReceipt) -> str:
+    """The commit message an older land wrote: a subject people can read, a blank line, then the one trailer line."""
+    return f"{subject(receipt)}\n\n{TRAILER}: {json.dumps(data(receipt), sort_keys=True, ensure_ascii=False)}\n"
 
 
 def _strings(value: object) -> Optional[tuple[str, ...]]:
@@ -47,9 +52,12 @@ def _strings(value: object) -> Optional[tuple[str, ...]]:
 def decode(text: str) -> Optional[model.FixReceipt]:
     """The receipt the trailer's JSON names, or None when it is not version 1 of the right shape."""
     try:
-        data = json.loads(text)
+        return from_data(json.loads(text))
     except ValueError:
         return None
+
+
+def from_data(data: object) -> Optional[model.FixReceipt]:
     if not isinstance(data, dict) or data.get("v") != VERSION:
         return None
     rnd, cause, prior = data.get("round"), data.get("cause"), data.get("prior")
