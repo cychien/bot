@@ -52,9 +52,9 @@ describe("open bot pull requests as landings", () => {
   it("groups a stack bottom to top, reads each layer's block, and leaves other authors and forks out", () => {
     const state = landingsOf(
       repo([
-        pr(88, { stack: { number: 89, baseRefName: "main", size: 3 }, stackEntry: { position: 3 }, baseRefName: "land/87", autoMergeRequest: { enabledAt: "x" } }),
-        pr(86, { stack: { number: 89, baseRefName: "main", size: 3 }, stackEntry: { position: 1 } }),
-        pr(87, { stack: { number: 89, baseRefName: "main", size: 3 }, stackEntry: { position: 2 }, baseRefName: "land/86",
+        pr(88, { stack: { number: 89, baseRefName: "main", entries: { nodes: [] } }, stackEntry: { position: 3 }, baseRefName: "land/87", autoMergeRequest: { enabledAt: "x" } }),
+        pr(86, { stack: { number: 89, baseRefName: "main", entries: { nodes: [] } }, stackEntry: { position: 1 } }),
+        pr(87, { stack: { number: 89, baseRefName: "main", entries: { nodes: [] } }, stackEntry: { position: 2 }, baseRefName: "land/86",
           head: { nodes: [{ commit: { checkSuites: { nodes: [suite()] }, statusCheckRollup: { contexts: { nodes: [run("test", "COMPLETED", "SUCCESS"), policy("FAILURE")] } } } }] },
           reviewRequests: { nodes: [{ requestedReviewer: { login: "cychien" } }] } }),
         pr(90, { author: { login: "someone", __typename: "User" } }),
@@ -79,11 +79,14 @@ describe("open bot pull requests as landings", () => {
     expect(stack.branches).toEqual(["land/86", "main", "land/87", "land/88"]);
   });
 
-  it("leaves out a user who took the bot's name, and a stack holding a layer the bot did not open", () => {
+  it("leaves out a user who took the bot's name, and a stack holding an open layer the bot did not open", () => {
     const impostor = pr(73, { author: { login: "cychien-land", __typename: "User" } });
-    const mixed = [pr(74, { stack: { number: 77, baseRefName: "main", size: 3 }, stackEntry: { position: 1 } }),
-      pr(75, { stack: { number: 77, baseRefName: "main", size: 3 }, stackEntry: { position: 3 } })];
-    expect(landingsOf(repo([impostor, ...mixed, pr(76)]), BOT, new Map()).landings.map((r) => r.landing.layers.map((l) => l.number))).toEqual([[76]]);
+    const entry = (state: string, login = "cychien-land", typename = "Bot") => ({ pullRequest: { state, author: { login, __typename: typename } } });
+    const mixed = { number: 77, baseRefName: "main", entries: { nodes: [entry("OPEN"), entry("OPEN", "someone", "User"), entry("OPEN")] } };
+    const partly = { number: 78, baseRefName: "main", entries: { nodes: [entry("MERGED"), entry("MERGED", "someone", "User"), entry("OPEN"), entry("OPEN")] } };
+    const state = landingsOf(repo([impostor, pr(74, { stack: mixed, stackEntry: { position: 1 } }), pr(75, { stack: mixed, stackEntry: { position: 3 } }),
+      pr(79, { stack: partly, stackEntry: { position: 3 } }), pr(80, { stack: partly, stackEntry: { position: 4 } }), pr(76)]), BOT, new Map());
+    expect(state.landings.map((r) => r.landing.layers.map((l) => l.number))).toEqual([[79, 80], [76]]);
   });
 
   it("orders a layer's blocks: parked, conflict, red, an answer owed, then held", () => {
@@ -156,6 +159,14 @@ describe("the relay's GitHub calls", () => {
     } finally {
       f.restore();
     }
+    const behindBroken = fake((call) => call.body?.query?.includes("behindBy")
+      ? { body: { data: { repository: null }, errors: [{ message: "timeout" }] } }
+      : { body: page([pr(82)], null) });
+    try {
+      await expect(behindBroken.github.read()).rejects.toBeInstanceOf(Unavailable);
+    } finally {
+      behindBroken.restore();
+    }
     const broken = fake(() => ({ body: { data: { repository: { ...repo([]), config: null, pullRequests: { nodes: [], pageInfo: { hasNextPage: false } } } }, errors: [{ message: "Something went wrong" }] } }));
     try {
       await expect(broken.github.read()).rejects.toBeInstanceOf(Unavailable);
@@ -187,6 +198,7 @@ describe("the relay's GitHub calls", () => {
     try {
       expect(await f.github.apply({ action: "merge-frontier", layer: { number: 9, head: H("c") }, disarm: null })).toEqual({ result: "done", moved: true, note: "merged up to #9" });
       expect(tries).toBe(3);
+      expect(f.minted).toEqual(["write"]);
     } finally {
       f.restore();
     }

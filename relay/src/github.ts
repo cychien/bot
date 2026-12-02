@@ -73,7 +73,7 @@ query($owner: String!, $name: String!, $after: String) {
       mergeable
       autoMergeRequest { enabledAt }
       labels(first: 50) { nodes { name } }
-      stack { number baseRefName size }
+      stack { number baseRefName entries(first: 50) { nodes { pullRequest { state author { login __typename } } } } }
       stackEntry { position }
       head: commits(last: 1) { nodes { commit { oid
         checkSuites(first: 50) { nodes { status app { slug } workflowRun { event } } }
@@ -198,7 +198,8 @@ export function landingsOf(repo: Json, bot: string, behind: ReadonlyMap<number, 
     const key = pr.stack ? `stack:${pr.stack.number}` : `pr:${pr.number}`;
     groups.set(key, [...(groups.get(key) ?? []), pr]);
   }
-  const whole = [...groups.values()].filter((prs) => !prs[0].stack || prs.length === Number(prs[0].stack.size ?? 0));
+  const whole = [...groups.values()].filter((prs) => !prs[0].stack ||
+    nodes(prs[0].stack.entries).every((e) => e.pullRequest?.state !== "OPEN" || isMine({ ...e.pullRequest, isCrossRepository: false }, bot)));
   const landings: Read[] = whole.map((prs) => {
     const stacked = !!prs[0].stack;
     const ordered = stacked ? [...prs].sort((a, b) => Number(a.stackEntry?.position ?? 0) - Number(b.stackEntry?.position ?? 0)) : prs;
@@ -240,8 +241,8 @@ export class GitHub {
     return entry;
   }
 
-  private async request(access: "read" | "write", method: string, path: string, body?: unknown): Promise<{ status: number; data: Json }> {
-    const { token } = await this.token(access);
+  private async request(access: "read" | "write" | { token: string }, method: string, path: string, body?: unknown): Promise<{ status: number; data: Json }> {
+    const { token } = typeof access === "object" ? access : await this.token(access);
     let response: Response;
     try {
       response = await fetch(`${API}${path}`, {
@@ -300,7 +301,8 @@ export class GitHub {
       const fields = mine.map((pr) =>
         `p${pr.number}: ref(qualifiedName: ${JSON.stringify(`refs/heads/${pr.baseRefName}`)}) { compare(headRef: ${JSON.stringify(String(pr.headRefOid))}) { behindBy } }`);
       const answer = await this.graphql("read", `query($owner: String!, $name: String!) { repository(owner: $owner, name: $name) { ${fields.join(" ")} } }`, { owner: this.repo.owner, name: this.repo.name });
-      for (const pr of mine) behind.set(Number(pr.number), Number(answer.data.repository?.[`p${pr.number}`]?.compare?.behindBy ?? 0) > 0);
+      if (answer.errors.length || !answer.data.repository) throw new Unavailable(`GitHub could not compare ${slug(this.repo)}'s branches: ${answer.errors.join("; ")}`);
+      for (const pr of mine) behind.set(Number(pr.number), Number(answer.data.repository[`p${pr.number}`]?.compare?.behindBy ?? 0) > 0);
     }
     return landingsOf(repo, bot, behind);
   }
@@ -398,16 +400,17 @@ export class GitHub {
       }
       case "merge-frontier": {
         if (action.disarm !== null) await this.disarm(action.disarm);
-        let { status, data } = await this.request("write", "PUT", `/repos/${repo}/pulls/${action.layer.number}/merge-async`, { sha: action.layer.head, merge_method: "squash" });
+        const write = await this.token("write");
+        let { status, data } = await this.request(write, "PUT", `/repos/${repo}/pulls/${action.layer.number}/merge-async`, { sha: action.layer.head, merge_method: "squash" });
         for (let attempt = 1; status !== 202 && String(data.message ?? "").toLowerCase().includes(STACK_LOCK) && attempt < STACK_LOCK_TRIES; attempt++) {
           await this.wait(STACK_LOCK_WAIT_MS);
-          ({ status, data } = await this.request("write", "PUT", `/repos/${repo}/pulls/${action.layer.number}/merge-async`, { sha: action.layer.head, merge_method: "squash" }));
+          ({ status, data } = await this.request(write, "PUT", `/repos/${repo}/pulls/${action.layer.number}/merge-async`, { sha: action.layer.head, merge_method: "squash" }));
         }
         if (status !== 202) return { result: "later", note: `merge-async #${action.layer.number}: ${status} ${data.message ?? ""}` };
         const id = data.details?.uuid;
         for (let i = 0; id && i < MERGE_POLL_TRIES; i++) {
           await this.wait(MERGE_POLL_MS);
-          const poll = await this.request("write", "GET", `/repos/${repo}/pulls/${action.layer.number}/merge-async/${id}`);
+          const poll = await this.request(write, "GET", `/repos/${repo}/pulls/${action.layer.number}/merge-async/${id}`);
           if (poll.data.status === "merged") return { result: "done", moved: true, note: `merged up to #${action.layer.number}` };
           if (poll.data.status === "failed") return { result: "later", note: `merge-async #${action.layer.number}: ${poll.data.details?.message ?? "failed"}` };
         }
