@@ -57,6 +57,21 @@ The record also carries what the user said, which the prompt hook writes: the wo
 
 A repository whose config says `"mode": "local-merge"` (this skills repository) has no pull requests: a commit on the default branch is allowed in land mode, a fast-forward of it from a branch is allowed in any mode, and `next` fast-forwards the default branch to your branch locally and pushes it only when the user's word was push, merge, ship, or `/land`. Otherwise it prints the push for the user. `--push` is for a caller with no session, such as the user's own shell; the hook denies it to a session whose user did not say push.
 
+## The local runner
+
+A session does not have to stay open for a landing to finish. The land relay keeps stacks current and merging with no agent. Work that needs one (a red check, a conflict, a reviewer's comment) goes to its inbox, which the owner's local runner takes:
+
+```
+python3 scripts/land.py runner install --relay <the relay's URL> --repo <owner>/<name>=<checkout> [--repo ...] --apply
+```
+
+It installs a LaunchAgent that long-polls the inbox while the machine is awake, and catches up after a sleep. For each pull request it runs `next` in its own clone, and when `next` asks for a fix it starts a headless agent there under a land session of its own:
+- bound to that stack;
+- never carrying a review waiver;
+- capped by the same two fix rounds.
+
+`runner status` reads it, `runner stop <pr>` ends one agent, and `runner uninstall` removes it. Installing, running, stopping, and removing the runner are the owner's acts: an autonomous run never does them.
+
 ## Setup, once per repository
 
 1. In a checkout of the repository (or with `--repo <owner>/<name>`), run `LAND setup`. It changes nothing. It prints what it would set and, for a repository with no `.github/land.json` yet, a proposal: design and content globs from the repository's layout, the CI checks its pull requests already run, a preview command, and the owner as reviewer, written out as the exact `LAND setup --apply ...` line.
