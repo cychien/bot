@@ -12,7 +12,9 @@ from __future__ import annotations
 import dataclasses
 import os
 import re
+import shutil
 import subprocess
+import tempfile
 from typing import Optional
 
 from . import model
@@ -218,6 +220,47 @@ def sync(local: Local, head: str) -> bool:
         return False
     git(local.root, "merge", "--ff-only", "--quiet", head)
     return True
+
+
+def fork_point(root: str, upstream: str, commit: str) -> Optional[str]:
+    """Where `commit` left `upstream` as this clone last saw it move (`git merge-base --fork-point`, which reads the
+    remote-tracking branch's reflog): the old tip a rewritten base was at. None when the reflog cannot say."""
+    done = git(root, "merge-base", "--fork-point", upstream, commit, check=False)
+    return done.stdout.strip() or None if done.returncode == 0 else None
+
+
+def sync_rewritten(local: Local, branch: str, head: str) -> Optional[str]:
+    """Bring the clean checkout of `branch` onto `head` after GitHub rebased it: its own commits since it left the old
+    remote branch are replayed onto `head`, or, when it has none, the branch is reset to `head`. None when done, else
+    why not (a conflict is aborted, nothing changed)."""
+    if local.dirty or local.head is None:
+        return "the checkout has uncommitted changes"
+    fetch(local.root, branch)
+    point = fork_point(local.root, f"refs/remotes/origin/{branch}", local.head)
+    if point is None:
+        return f"git cannot tell which commits on {branch} are this checkout's own"
+    if point == local.head:
+        git(local.root, "reset", "--quiet", "--hard", head)
+        return None
+    if git(local.root, "rebase", "--quiet", "--onto", head, point, check=False).returncode:
+        git(local.root, "rebase", "--abort", check=False)
+        return f"this checkout's own commits on {branch} conflict with {head[:12]}"
+    return None
+
+
+def restack(root: str, head: str, onto: str, upstream: str) -> Optional[str]:
+    """The commits of `head` after `upstream`, replayed onto `onto` in a scratch worktree, so the checkout's own branch
+    and tree never move. The new head, or None when they conflict (the rebase is aborted)."""
+    scratch = tempfile.mkdtemp(prefix="land-restack-")
+    try:
+        git(root, "worktree", "add", "--quiet", "--detach", scratch, head)
+        if git(scratch, "rebase", "--quiet", "--onto", onto, upstream, check=False).returncode:
+            git(scratch, "rebase", "--abort", check=False)
+            return None
+        return out(scratch, "rev-parse", "HEAD")
+    finally:
+        git(root, "worktree", "remove", "--force", scratch, check=False)
+        shutil.rmtree(scratch, ignore_errors=True)
 
 
 def worktree_of(root: str, branch: str) -> Optional[str]:

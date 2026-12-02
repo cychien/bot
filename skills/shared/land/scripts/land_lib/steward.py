@@ -56,6 +56,8 @@ class Request:
     preview_paths: tuple[str, ...] = ()         # pages to link under the preview URL, such as "/blog/<slug>"
     push: bool = False                          # `--push`: the user said push, for a local-merge repo
     request_reviews: bool = True                # False once a review request failed in this call: asked again next call
+    restack: bool = False                       # `--restack`: GitHub's rebase of this stacked layer hit a conflict (the relay's inbox)
+    unlinked: Optional[str] = None              # why GitHub would not stack this PR on the one below, once it said so in this call
 
 
 # --- pure ----------------------------------------------------------------------------------------------------------------
@@ -122,11 +124,12 @@ def classify(snap: model.Snapshot, config: model.RepoConfig) -> model.Assessment
     CI_RED             a required check other than land/policy is FAILED, a never-reported one included
     REVIEW             an open thread awaits the agent and no receipt answers it, or feedback is unanswered
     PREVIEW_FAILED     `preview_failed`: an approved page held only for a preview of its head, whose deploy failed
-    UNARMED            not snap.armed
+    UNARMED            not snap.armed, and not a stacked layer: a stack's one merge request is the relay's to place
     STALE_PREVIEW      a preview command, a design or content path changed, and no preview names `head` (a failed
                        deploy names its head too, so it is not retried)
     held := land/policy is FAILED, or an open thread awaits the user
-    BEHIND             snap.behind and not held: a PR waiting for the owner is not updated on every merge to main
+    BEHIND             snap.behind and not held: a PR waiting for the owner is not updated on every merge to main. Never a
+                       stacked layer: the relay rebases a stack on GitHub, and land never merges a base into one
     PENDING            any required check is PENDING
     HELD               held
     READY              otherwise
@@ -155,14 +158,14 @@ def classify(snap: model.Snapshot, config: model.RepoConfig) -> model.Assessment
         return model.Assessment(model.PRClass.REVIEW, failed=failed, answers=answers, **base)
     if preview_failed(snap, config, reasons):
         return model.Assessment(model.PRClass.PREVIEW_FAILED, failed=(f"the preview of {snap.head[:12]} failed to deploy",), **base)
-    if not snap.armed:
+    if not snap.armed and snap.stack is None:
         return model.Assessment(model.PRClass.UNARMED, **base)
     if _preview_stale(snap, config, reasons):
         return model.Assessment(model.PRClass.STALE_PREVIEW, **base)
     verdict = _check(snap, model.CHECK_NAME)
     held = (verdict is not None and verdict.state is model.CheckState.FAILED) or \
         any(not t.resolved and t.awaits == "user" for t in snap.threads)
-    if snap.behind and not held:
+    if snap.behind and not held and snap.stack is None:
         return model.Assessment(model.PRClass.BEHIND, **base)
     if any(c.state is model.CheckState.PENDING for c in snap.checks):
         return model.Assessment(model.PRClass.PENDING, **base)
@@ -183,6 +186,8 @@ def fingerprint(snap: model.Snapshot, seen: model.Assessment) -> str:
         "threads": sorted([t.id, t.resolved, t.last_id] for t in snap.threads),
         "feedback": sorted(f.id for f in snap.feedback),
         "preview": snap.preview.head if snap.preview else None, "rounds": len(snap.receipts)}
+    if snap.stack is not None:
+        parts["stack"] = [[layer.number, layer.head, layer.state.value] for layer in snap.stack.layers]
     return hashlib.sha256(json.dumps(parts, sort_keys=True).encode()).hexdigest()[:16]
 
 
@@ -217,6 +222,10 @@ def unknown_replies(snap: model.Snapshot, replies: tuple[tuple[str, str], ...]) 
 
 
 def fix_how(snap: model.Snapshot, seen: model.Assessment) -> str:
+    if seen.cls is model.PRClass.CONFLICT and snap.stack is not None:
+        return (f"Rebase {snap.branch} onto its base: `git fetch origin {snap.base} && git rebase origin/{snap.base}`, resolve each "
+                "conflict and `git rebase --continue`, then run next, which pushes the rebased layer with a lease and restacks "
+                "the layers above it. A stacked layer keeps a linear history, so never merge its base in.")
     if seen.cls is model.PRClass.CONFLICT:
         return (f"Merge the default branch in on {snap.branch}: `git fetch origin {snap.base} && git merge origin/{snap.base}`, "
                 "resolve the conflicts, and commit the merge. Never rebase: nothing in land force-pushes.")
@@ -232,7 +241,8 @@ def fix_how(snap: model.Snapshot, seen: model.Assessment) -> str:
 
 
 def plan(local: workspace.Local, snap: Optional[model.Snapshot], seen: Optional[model.Assessment], request: Request, m: model.Mode,
-         track: Optional[workspace.Track] = None, earlier: Optional[tuple[model.Snapshot, model.Assessment]] = None) -> model.Plan:
+         track: Optional[workspace.Track] = None, earlier: Optional[tuple[model.Snapshot, model.Assessment]] = None,
+         below: Optional[int] = None) -> model.Plan:
     """Actions and one instruction for this state. Pure. At most one stage of actions: `advance` reads again after it,
     except after a Done, which ends the call.
 
@@ -245,9 +255,15 @@ def plan(local: workspace.Local, snap: Optional[model.Snapshot], seen: Optional[
       no config at origin/<default>               -> Done(LOCAL, names `land.py setup`)
       local-merge                                 -> [FastForward(push = request.push or the entry word)], Done(MERGED
                                                      when pushed, else LOCAL with the push left to the user)
-      built on an open bot PR (`earlier`)         -> Wait on that PR: no stacks
+      built on an open bot PR (`earlier`)         -> [Push, OpenPR(base=its branch)] when it tops its stack (or is in
+                                                     none), else Wait on it
       no title or body, or the PR rules reject it -> Describe
       otherwise                                   -> [Push, OpenPR]
+
+    PR open, not stacked, based on a branch other than the default:
+      the bot's open PR of that branch (`below`)  -> [LinkStack(below)], unless GitHub refused it this call
+      else                                        -> Wait: it lands after the one below merges
+    `--restack` on a stacked layer                -> [RestackLocal]
 
     PR open, by class (after the checkout is brought to the PR's branch where a fix or a preview needs it):
       MERGED / CLOSED / PARKED                    -> Done(that outcome)
@@ -284,6 +300,16 @@ def plan(local: workspace.Local, snap: Optional[model.Snapshot], seen: Optional[
         return model.Plan((model.RequestReview(unasked),) if unasked else (),
                           model.Done(model.Outcome.PARKED, f"{ref.url} is parked (`{model.LABEL_PARKED}`): the owner decides."))
     actions: list[model.Action] = []
+    if snap.stack is None and snap.state is model.PRState.OPEN and local.default_branch and snap.base != local.default_branch:
+        if below is not None and request.unlinked is None:
+            return model.Plan((model.LinkStack(below),))
+        baseline = fingerprint(snap, seen)
+        why = (f"GitHub would not stack it on the pull request below ({request.unlinked})" if request.unlinked
+               else f"no open pull request of the bot has {snap.base}")
+        return model.Plan((), model.Wait(sentinel_line(ref, False, baseline), baseline,
+                                         f"{ref.url} is based on {snap.base} and {why}: it waits until that one merges", False))
+    if request.restack and snap.stack is not None:
+        return model.Plan((model.RestackLocal(ref.number, snap.branch, snap.head, snap.base),))
     if request.title or request.body:
         if request.problems:
             return model.Plan((), model.Describe(request.problems))
@@ -311,6 +337,8 @@ def plan(local: workspace.Local, snap: Optional[model.Snapshot], seen: Optional[
     elif not t.has_remote:
         if t.behind_remote and not local.dirty:
             return model.Plan((*actions, model.Sync(snap.branch, snap.head)))
+        if not t.behind_remote and snap.stack is not None and not local.dirty:
+            return model.Plan((*actions, model.SyncRewritten(snap.branch, snap.head)))
         if not t.behind_remote:
             return model.Plan(tuple(actions), model.Commit(snap.branch, f"{snap.branch} moved on GitHub to {snap.head[:12]} while this "
                                                                         f"checkout made commits it lacks: `git merge origin/{snap.branch}`"))
@@ -398,9 +426,16 @@ def _plan_opening(local: workspace.Local, request: Request, m: model.Mode,
         return model.Plan((model.FastForward(local.branch, local.head, push),), done)
     if earlier:
         snap, seen = earlier
-        baseline = fingerprint(snap, seen)
-        return model.Plan((), model.Wait(sentinel_line(snap.ref, False, baseline), baseline,
-                                         f"{snap.ref.url}, which this branch builds on, lands first: no stacks", False))
+        stackable = snap.state is model.PRState.OPEN and seen.cls is not model.PRClass.PARKED and (snap.stack is None or snap.stack.top)
+        if not stackable:
+            baseline = fingerprint(snap, seen)
+            return model.Plan((), model.Wait(sentinel_line(snap.ref, False, baseline), baseline,
+                                             f"{snap.ref.url}, which this branch builds on, lands first: it is not the top of its stack", False))
+        if not (request.title and request.body):
+            return model.Plan((), model.Describe(("`next` needs --title and --body-file once, to open the pull request",)))
+        if request.problems:
+            return model.Plan((), model.Describe(request.problems))
+        return model.Plan((model.Push(local.branch, local.head), model.OpenPR(local.branch, request.title, request.body, base=snap.branch)))
     if not (request.title and request.body):
         return model.Plan((), model.Describe(("`next` needs --title and --body-file once, to open the pull request",)))
     if request.problems:
@@ -433,6 +468,12 @@ def apply(action: model.Action, bot: Optional[github.Bot], local: workspace.Loca
     if isinstance(action, model.Checkout):
         workspace.checkout(local, action.branch, action.head)
         return f"checked out {action.branch} at {action.head[:12]}", None
+    if isinstance(action, model.SyncRewritten):
+        why = workspace.sync_rewritten(local, action.branch, action.head)
+        if why:
+            raise StewardError(f"GitHub rebased {action.branch} to {action.head[:12]}, and {why}: rebase this checkout's own "
+                               f"commits onto origin/{action.branch} by hand, then run next")
+        return f"brought {action.branch} onto {action.head[:12]}, which GitHub rebased", None
     if isinstance(action, model.Sync):
         if not workspace.sync(local, action.head):
             raise StewardError(f"could not fast-forward {action.branch} to {action.head[:12]}")
@@ -445,7 +486,7 @@ def apply(action: model.Action, bot: Optional[github.Bot], local: workspace.Loca
         bot.push(local.root, action.branch, action.head, local.default_branch)
         return f"pushed {action.branch} at {action.head[:12]} as {bot.login}", None
     if isinstance(action, model.OpenPR):
-        opened = bot.open(action.branch, local.default_branch, action.title, action.body)
+        opened = bot.open(action.branch, action.base or local.default_branch, action.title, action.body)
         return f"{'opened' if opened.created else 'adopted'} {opened.ref.url}", opened.ref
     assert snap is not None
     if isinstance(action, model.PushFix):
@@ -455,8 +496,31 @@ def apply(action: model.Action, bot: Optional[github.Bot], local: workspace.Loca
         if not receipts.is_receipt_for(top, r.prior, r.round) and not any(p.receipt and p.receipt.prior == r.prior for p in snap.receipts):
             bot.journal(snap, model.Round(r, head), f"Fix round {r.round} of {model.MAX_FIX_ROUNDS} ({r.cause}: {', '.join(r.failed)[:300]}), "
                                                     f"pushed as {head[:12]}.")
-        bot.push(local.root, action.branch, head, local.default_branch)
-        return f"pushed fix round {r.round} of {model.MAX_FIX_ROUNDS} ({r.cause}: {', '.join(r.failed)[:120]}) at {head[:12]}, recorded in the journal", None
+        rewritten = snap.stack is not None and not workspace.is_ancestor(local.root, snap.head, head)
+        bot.push(local.root, action.branch, head, local.default_branch, lease=snap.head if rewritten else None)
+        line = f"pushed fix round {r.round} of {model.MAX_FIX_ROUNDS} ({r.cause}: {', '.join(r.failed)[:120]}) at {head[:12]}, recorded in the journal"
+        if rewritten:
+            line += "; " + restack_above(bot, local, snap, snap.head, head)
+        return line, None
+    if isinstance(action, model.LinkStack):
+        refused = bot.link_stack(action.below, snap.ref.number)
+        if refused:
+            return f"GitHub would not stack {snap.ref.url} on #{action.below}: {refused}", None
+        bot.label(snap.ref.number, add=(model.LABEL_STACKED,))
+        return f"stacked {snap.ref.url} on #{action.below}, labelled {model.LABEL_STACKED} so land/policy reads it again", None
+    if isinstance(action, model.RestackLocal):
+        workspace.fetch(local.root, action.base)
+        onto = workspace.out(local.root, "rev-parse", f"refs/remotes/origin/{action.base}")
+        if workspace.is_ancestor(local.root, onto, action.head):
+            return f"{snap.ref.url} already sits on {action.base}", None
+        upstream = workspace.fork_point(local.root, f"refs/remotes/origin/{action.base}", action.head)
+        moved = workspace.restack(local.root, action.head, onto, upstream) if upstream else None
+        if not moved:
+            why = "a conflict" if upstream else "git cannot tell where its own commits begin"
+            raise StewardError(f"{snap.ref.url} cannot be rebased onto {action.base} by itself ({why}): check out {action.branch}, "
+                               f"`git rebase --onto origin/{action.base} <the old tip of {action.base}>`, resolve, and run next")
+        bot.push(local.root, action.branch, moved, local.default_branch, lease=action.head)
+        return f"rebased {snap.ref.url} onto {action.base} locally and pushed it with a lease; " + restack_above(bot, local, snap, action.head, moved), None
     n = snap.ref.number
     if isinstance(action, model.EditPR):
         bot.edit(n, action.title, edited_body(snap.body, action.body))
@@ -504,6 +568,26 @@ def apply(action: model.Action, bot: Optional[github.Bot], local: workspace.Loca
                     f"({refused}), and next asks again"), None
         return f"parked {snap.ref.url}: auto-merge off, `{model.LABEL_PARKED}`, a comment, review requested", None
     raise TypeError(f"no apply for {action!r}")
+
+
+def restack_above(bot: github.Bot, local: workspace.Local, snap: model.Snapshot, old: str, new: str) -> str:
+    """After this layer's history was rewritten from `old` to `new`, replay each open layer above onto the one below it,
+    bottom up, and push each with a lease, because GitHub's own rebase replays the old commits too and conflicts. Stops
+    at the first real conflict, which that layer's next fix round resolves. What it did, in one line."""
+    assert snap.stack is not None
+    done = []
+    for layer in snap.stack.above():
+        if layer.state is not model.PRState.OPEN:
+            continue
+        workspace.fetch(local.root, layer.branch)
+        moved = workspace.restack(local.root, layer.head, new, old)
+        if moved is None:
+            return (f"restacked {', '.join(done) or 'nothing'}; #{layer.number} conflicts with the rewritten layer below and "
+                    "waits for its own fix round")
+        bot.push(local.root, layer.branch, moved, local.default_branch, lease=layer.head)
+        done.append(f"#{layer.number}")
+        old, new = layer.head, moved
+    return f"restacked {', '.join(done)} on the rewritten layer" if done else "no open layer above to restack"
 
 
 def edited_body(old: str, new: str) -> str:
@@ -575,16 +659,18 @@ def advance(cwd: str, request: Request, caller: Optional[tuple[str, str]], make_
     snap = seen = expect = None
     p = model.Plan(())
     try:
+        lower = None
         for _ in range(MAX_PASSES):
-            snap = seen = t = earlier = None
+            snap = seen = t = earlier = below = None
             if bot is not None:
                 if number is None and local.branch and not local.on_default:
                     found = bot.find(local.branch)
                     if found and (found.state is model.PRState.OPEN or found.head == local.head or
                                   (local.head and workspace.is_ancestor(local.root, local.head, found.head))):
                         number = found.ref
-                if number is not None:
-                    snap = settled(bot, number.number, config.checks, expect)
+                acting = lower or number
+                if acting is not None:
+                    snap = settled(bot, acting.number, config.checks, expect)
                     if snap.author != bot.login:
                         raise StewardError(f"{snap.ref.url} was opened by {snap.author}, not by {bot.login}; land steers only its own")
                     seen = classify(snap, config)
@@ -603,8 +689,20 @@ def advance(cwd: str, request: Request, caller: Optional[tuple[str, str]], make_
                         note(f"{snap.ref.url}, this session's last landing, is {seen.cls.value}; landing {local.branch} now")
                         number = None
                         continue
-                    if caller and snap.state is model.PRState.OPEN:
+                    if lower is not None and seen.cls not in model.NEEDS_FIX | {model.PRClass.STALE_PREVIEW}:
+                        lower = None
+                        continue
+                    if lower is None and snap.stack is not None and seen.cls in model.WAITS:
+                        lower = needs_agent_below(bot, snap, config)
+                        if lower is not None:
+                            note(f"{lower.url}, a layer below {snap.ref.url}, needs work first")
+                            continue
+                    if caller and snap.state is model.PRState.OPEN and lower is None:
                         m = mode.bind(*caller, snap.ref, seen.cls)
+                    if snap.stack is None and snap.state is model.PRState.OPEN and snap.base != local.default_branch:
+                        found_below = bot.find(snap.base)
+                        if found_below and found_below.state is model.PRState.OPEN and found_below.author == bot.login:
+                            below = found_below.ref.number
                     t = workspace.track(local, snap.branch, snap.head)
                 elif local.head and local.ahead and not local.dirty:
                     under = bot.open_under(local.root, local.head, local.branch)
@@ -613,7 +711,7 @@ def advance(cwd: str, request: Request, caller: Optional[tuple[str, str]], make_
                         earlier = (before, classify(before, config))
             if snap is None and request.replies:
                 raise StewardError("--reply answers a pull request's threads and comments, and there is no pull request yet")
-            p = plan(local, snap, seen, request, m, t, earlier)
+            p = plan(local, snap, seen, request, m, t, earlier, below)
             expect = None
             if caller and p.actions and mode.load(*caller).outcome is model.Outcome.OFF:
                 raise StewardError(OFF_MESSAGE)
@@ -627,6 +725,14 @@ def advance(cwd: str, request: Request, caller: Optional[tuple[str, str]], make_
                     request = dataclasses.replace(request, request_reviews=False)
                 note(line)
                 number = opened or number
+                if isinstance(action, model.LinkStack) and line.startswith("GitHub would not stack"):
+                    request = dataclasses.replace(request, unlinked=line.split(": ", 1)[-1])
+                if isinstance(action, model.LinkStack):
+                    expect = lambda s: s.stack is not None
+                if isinstance(action, model.RestackLocal):
+                    request = dataclasses.replace(request, restack=False)
+                if isinstance(action, model.Park) and lower is not None:
+                    lower = None
                 if isinstance(action, model.Reply):
                     request = dataclasses.replace(request, replies=())
                 if isinstance(action, model.UpdateBranch):
@@ -653,6 +759,19 @@ def advance(cwd: str, request: Request, caller: Optional[tuple[str, str]], make_
     return Result(p, did, snap, seen)
 
 
+def needs_agent_below(bot: github.Bot, snap: model.Snapshot, config: model.RepoConfig) -> Optional[model.PRRef]:
+    """The lowest open layer below `snap` that needs a fix round or a preview, which a session waiting on the top must
+    take first: the layers above cannot merge before it. One snapshot per open layer below."""
+    assert snap.stack is not None
+    for layer in snap.stack.below():
+        if layer.state is not model.PRState.OPEN:
+            continue
+        under = bot.snapshot(layer.number, config.checks)
+        if classify(under, config).cls in model.NEEDS_FIX | {model.PRClass.STALE_PREVIEW}:
+            return under.ref
+    return None
+
+
 def config_for(repo: model.Repo, cwd: str, bot: github.Bot) -> model.RepoConfig:
     """The default branch's config as the local clone last fetched it, with no fetch; read through the API when `cwd`
     is not a checkout of `repo`. A repository with none is read with no review paths and no required CI."""
@@ -674,7 +793,8 @@ def watch(pr: model.PRRef, baseline: str, cwd: str, bot: Optional[github.Bot] = 
     """(exit code, one line) for the sentinel: WATCH_ACT when the class is not in model.WAITS or the fingerprint left
     `baseline`, else WATCH_WAIT. One gateway call and one GraphQL call with a read token, both inside PROBE_DEADLINE_S.
     A transient error or the deadline is WATCH_WAIT; any other error is WATCH_ACT with the error, so a revoked install
-    or a deleted PR wakes the agent."""
+    or a deleted PR wakes the agent. On a stack, the layers below are read too (one snapshot each), and one that needs
+    a fix round or a preview wakes the agent; the fingerprint covers every layer's head and state."""
     bot = bot or github.Bot(pr.repo, deadline_s=PROBE_DEADLINE_S)
     try:
         config = config_for(pr.repo, cwd, bot)
@@ -688,6 +808,13 @@ def watch(pr: model.PRRef, baseline: str, cwd: str, bot: Optional[github.Bot] = 
     seen = classify(snap, config)
     if seen.cls not in model.WAITS:
         return WATCH_ACT, f"{pr.text} is {seen.cls.value}: run next"
+    if snap.stack is not None:
+        try:
+            lower = needs_agent_below(bot, snap, config)
+        except github.GitHubError as e:
+            return WATCH_WAIT, f"{pr.text}: could not read the layers below it this time ({e}); still waiting"
+        if lower is not None:
+            return WATCH_ACT, f"{lower.text}, a layer below {pr.text}, needs work: run next"
     if fingerprint(snap, seen) != baseline:
         return WATCH_ACT, f"{pr.text} changed and is {seen.cls.value}: run next"
     return WATCH_WAIT, f"{pr.text} is {seen.cls.value}, unchanged"
@@ -696,7 +823,7 @@ def watch(pr: model.PRRef, baseline: str, cwd: str, bot: Optional[github.Bot] = 
 def status(cwd: str, pr: Optional[model.PRRef], caller: Optional[tuple[str, str]], held_ok: bool = False, landed_since: Optional[float] = None,
            bot: Optional[github.Bot] = None) -> tuple[int, dict]:
     """(exit code, facts). With `pr`: 0 when its class is terminal, and {"pr", "class", "url", "merged_at", "repo", "files",
-    "base", "head", "default_branch"} read from GitHub. Without: 0 when the calling session has no landing in flight, read from its Mode alone (no network).
+    "base", "head", "default_branch", "stack_base"} read from GitHub (`base` is the direct base, `stack_base` the stack's base or None). Without: 0 when the calling session has no landing in flight, read from its Mode alone (no network).
     `held_ok` also passes class HELD while `siblings.sentinel_alive` says its watch runs. `landed_since` fails a session
     whose landing neither began nor ended at or after that time (`mode.landed_since`). Otherwise 1."""
     if pr is not None:
@@ -706,7 +833,7 @@ def status(cwd: str, pr: Optional[model.PRRef], caller: Optional[tuple[str, str]
         seen = classify(snap, config)
         facts = {"pr": pr.text, "class": seen.cls.value, "url": pr.url, "merged_at": snap.merged_at,
                  "repo": pr.repo.slug, "files": list(snap.files), "base": snap.base, "head": snap.head,
-                 "default_branch": bot.default_branch()}
+                 "default_branch": bot.default_branch(), "stack_base": snap.stack.base if snap.stack else None}
         return (0 if seen.cls in model.TERMINAL else 1), facts
     m = mode.load(*caller) if caller else model.Mode()
     facts = {"pr": m.pr.text if m.pr else None, "class": m.cls.value if m.cls else None,

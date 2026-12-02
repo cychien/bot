@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Land finished work: commit to merged pull request, without the user, stopping only where the user must look.
 
-  land.py next [<pr>] [--title T --body-file F] [--reply <id>=<text> ...] [--preview-path /p ...] [--push]
+  land.py next [<pr>] [--title T --body-file F] [--reply <id>=<text> ...] [--preview-path /p ...] [--push] [--restack]
       The whole loop in one command. It pushes and opens the PR as the bot, arms auto-merge, deploys the preview,
       updates a branch that fell behind, counts fix rounds, parks on the third, and prints the one thing left for you:
       a fix to make, a commit to create, or the sentinel to start. Run it again after you did that. Safe to repeat.
@@ -83,7 +83,7 @@ def cmd_next(args: argparse.Namespace) -> int:
         print(f"next: {e}")
         return EXIT_USAGE
     request = steward.Request(pr=pr, title=args.title, body=body, problems=problems, replies=tuple(replies),
-                              preview_paths=tuple(args.preview_path), push=args.push)
+                              preview_paths=tuple(args.preview_path), push=args.push, restack=args.restack)
     try:
         result = steward.advance(os.getcwd(), request, caller, say=lambda line: print(f"- {line}", flush=True))
     except (steward.StewardError, workspace.WorkspaceError, github.GitHubError, model.ConfigError, siblings.MissingSkill) as e:
@@ -199,6 +199,7 @@ def parser() -> argparse.ArgumentParser:
                    help="answer a review thread or comment in words, without a change")
     s.add_argument("--preview-path", action="append", default=[], metavar="PATH", help="a page to link under the preview URL")
     s.add_argument("--push", action="store_true", help="local-merge repository only: the user said push, so push the default branch")
+    s.add_argument("--restack", action="store_true", help="a stacked layer GitHub could not rebase: rebase it locally and push with a lease")
     s.set_defaults(func=cmd_next)
 
     s = sub.add_parser("watch", allow_abbrev=False, help="the sentinel's probe: exit 0 when `next` has something to do, 8 while it does not")

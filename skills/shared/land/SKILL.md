@@ -36,7 +36,7 @@ Until a pull request is open you may still end the turn to ask the user somethin
    - **Local.** This repository has no server gate, so the work is committed on its branch and nothing was pushed. Give the user the `LAND setup` line it printed.
    - **Nothing.** The branch has no commit the default branch lacks.
 
-A plan with phases lands one phase at a time. `next` opens a phase's pull request only after the one it builds on merged, and prints a wait on that one otherwise. There are no stacks.
+A plan with phases lands as a GitHub stack. Run `next` for each phase as soon as it is built, on a branch cut from the previous phase's branch: when that phase's pull request is the top of its stack, `next` opens the new one with it as the base and links it as the next layer. The land relay keeps the stack moving with no agent: it rebases it when main moves, arms or merges the run of ready layers from the bottom, and asks the owner to review a held layer. A layer GitHub cannot stack (stacks off, or a branch that is not the top) waits until the one below merges. When `next` is waiting on the top layer and a layer below needs a fix, it fixes that one first. A conflict on a stacked layer is rebased, never merged, and `next` pushes it with a lease and restacks the layers above it.
 
 ## What `next` owns
 

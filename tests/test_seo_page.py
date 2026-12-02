@@ -234,7 +234,14 @@ class LandedPage(ReadyPage):
         self.pr = {**self.pr, "base": "feature"}
         self.assertIn(f"{PR} merges into feature, not main, the repository's default branch",
                       self.publish("pr-opened", "beans-guide", "--pr", "7", code=1))
+        self.pr = {**self.pr, "base": "land/one", "stack_base": "dev"}
+        self.assertIn(f"{PR} merges into dev, not main", self.publish("pr-opened", "beans-guide", "--pr", "7", code=1))
         self.assertEqual(self.page_json()["stage"], "reviewed")
+
+    def test_pr_opened_records_a_page_on_an_upper_layer_of_a_stack_on_the_default_branch(self):
+        self.pr = {**self.pr, "base": "land/one", "stack_base": "main"}
+        self.publish("pr-opened", "beans-guide", "--pr", "7")
+        self.assertEqual(self.page_json()["stage"], "pr-opened")
 
     def test_pr_opened_refuses_a_head_whose_sources_are_not_what_the_review_passed(self):
         (self.site / "page.mdx").write_text("# 咖啡豆\n\nAn edit nobody reviewed.\n")

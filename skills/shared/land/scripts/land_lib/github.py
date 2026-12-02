@@ -347,7 +347,19 @@ def parse_snapshot(repo: model.Repo, pr: dict, required: tuple[str, ...], bot: s
         feedback=tuple(sorted(feedback, key=lambda f: f.at)), reviews=reviews,
         review_requested=frozenset(plain((n.get("requestedReviewer") or {}).get("login")) for n in nodes(pr["reviewRequests"])
                                    if (n.get("requestedReviewer") or {}).get("login")),
-        journal=journal, preview=preview_link(pr.get("body") or ""), merged_at=pr.get("mergedAt"))
+        journal=journal, preview=preview_link(pr.get("body") or ""), merged_at=pr.get("mergedAt"), stack=stack_of(pr))
+
+
+def stack_of(pr: dict) -> Optional[model.Stack]:
+    """The PR's native stack from the SNAPSHOT node, or None when it is in none."""
+    stack, entry = pr.get("stack"), pr.get("stackEntry")
+    if not stack or not entry:
+        return None
+    states = {"OPEN": model.PRState.OPEN, "MERGED": model.PRState.MERGED}
+    layers = tuple(sorted((model.StackLayer(n["position"], n["pullRequest"]["number"], n["pullRequest"]["headRefName"],
+                                            n["pullRequest"]["headRefOid"], states.get(n["pullRequest"]["state"], model.PRState.CLOSED))
+                           for n in nodes(stack.get("entries")) if n.get("pullRequest")), key=lambda layer: layer.position))
+    return model.Stack(stack["number"], entry["position"], stack["baseRefName"], layers)
 
 
 SNAPSHOT = """
@@ -375,6 +387,8 @@ query($owner: String!, $name: String!, $number: Int!) {
       reviews(last: 50) { nodes { id author { login __typename } state body submittedAt } }
       reviewRequests(first: 20) { nodes { requestedReviewer { ... on User { login } } } }
       comments(last: 100) { totalCount nodes { id author { login __typename } body createdAt } }
+      stack { number baseRefName entries(first: 50) { nodes { position pullRequest { number headRefName headRefOid state } } } }
+      stackEntry { position }
     }
   }
 }
@@ -622,15 +636,20 @@ class Bot:
 
     # --- writes: each one idempotent ---------------------------------------------------------------------------------------
 
-    def push(self, cwd: str, branch: str, head: str, default_branch: Optional[str]) -> None:
-        """`git push https://github.com/<repo>.git <head>:refs/heads/<branch>` as the bot. Never forced, never the default
-        branch (refused here before git runs), no project hooks. Pushing a head the remote already has is a no-op.
+    def push(self, cwd: str, branch: str, head: str, default_branch: Optional[str], lease: Optional[str] = None) -> None:
+        """`git push https://github.com/<repo>.git <head>:refs/heads/<branch>` as the bot. Never the default branch
+        (refused here before git runs), no project hooks. Pushing a head the remote already has is a no-op. With `lease`,
+        a stacked layer's rewritten history replaces the remote only while the remote still holds `lease`
+        (`--force-with-lease`), so a head someone else pushed meanwhile is never lost.
 
         The token travels in the child's environment only, as an `http.extraheader` through `GIT_CONFIG_*`, with the
         user's credential helper switched off: not in argv (visible to `ps`), not in `.git/config`."""
         if not branch or branch == default_branch or branch.startswith("refs/"):
             raise GitHubError(f"land never pushes {branch or 'no branch'}: only a pull request's own branch")
         argv = ["git", "-C", cwd, "push", "--quiet", "--no-verify", f"https://github.com/{self.repo.slug}.git", f"{head}:refs/heads/{branch}"]
+        if lease:
+            argv[6:6] = [f"--force-with-lease=refs/heads/{branch}:{lease}"]
+            argv[-1] = f"+{head}:refs/heads/{branch}"
         try:
             done = self._run(argv, env=push_env(self._token("write")), capture_output=True, text=True, timeout=PUSH_TIMEOUT_S)
         except subprocess.TimeoutExpired:
@@ -653,6 +672,22 @@ class Bot:
             raise GitHubError(f"{found.ref.url} from {branch} was opened by {found.author}, not by {self.login}; land adopts only its own")
         self.edit(found.ref.number, title, body)
         return Opened(found.ref, False)
+
+    def link_stack(self, below: int, above: int) -> Optional[str]:
+        """Make `above` the layer over `below`: `POST stacks/<n>/add` when `below` is in a stack, else `POST stacks` with
+        both. None when linked or already linked, else GitHub's refusal (stacks off, a fork, `below` not a top)."""
+        _, pr = self.rest("read", "GET", f"pulls/{below}")
+        stack = (pr or {}).get("stack") if isinstance(pr, dict) else None
+        if stack:
+            status, answer = self.rest("write", "POST", f"stacks/{stack['number']}/add", {"pull_requests": [above]}, ok=(404, 409, 422))
+        else:
+            status, answer = self.rest("write", "POST", "stacks", {"pull_requests": [below, above]}, ok=(404, 409, 422))
+        if status in (200, 201):
+            return None
+        message = answer.get("message", "") if isinstance(answer, dict) else str(answer)
+        if "already part of a stack" in message.lower():
+            return None
+        return f"HTTP {status}: {message}"[:300]
 
     def edit(self, number: int, title: Optional[str] = None, body: Optional[str] = None) -> None:
         fields = {key: value for key, value in (("title", title), ("body", body)) if value is not None}

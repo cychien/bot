@@ -33,6 +33,7 @@ from .policy import (  # noqa: F401  the policy file owns these names: it is pas
     config_problems,
 )
 
+LABEL_STACKED = "land:stacked"  # added once a PR is linked into a stack; the label event reruns land/policy, which reads the stack
 DEFAULT_PREVIEW_TIMEOUT_S = 600
 MAX_FIX_ROUNDS = 2
 
@@ -265,6 +266,37 @@ class PreviewLink:
 
 
 @dataclasses.dataclass(frozen=True)
+class StackLayer:
+    """One pull request of a stack, as the stack lists it."""
+
+    position: int
+    number: int
+    branch: str
+    head: str
+    state: PRState
+
+
+@dataclasses.dataclass(frozen=True)
+class Stack:
+    """The GitHub native stack a PR is a layer of: GitHub's own record, read with the PR."""
+
+    number: int
+    position: int                    # this PR's layer, 1 at the bottom
+    base: str                        # the stack's base ref, the default branch
+    layers: tuple[StackLayer, ...]   # every layer, bottom to top, merged and closed ones included
+
+    def above(self) -> tuple[StackLayer, ...]:
+        return tuple(layer for layer in self.layers if layer.position > self.position)
+
+    def below(self) -> tuple[StackLayer, ...]:
+        return tuple(layer for layer in self.layers if layer.position < self.position)
+
+    @property
+    def top(self) -> bool:
+        return all(layer.position <= self.position for layer in self.layers if layer.state is PRState.OPEN)
+
+
+@dataclasses.dataclass(frozen=True)
 class Snapshot:
     """Everything the steward loop knows about a PR, from one GraphQL round trip. No field is cached anywhere else."""
 
@@ -290,6 +322,7 @@ class Snapshot:
     journal: tuple[JournalEntry, ...]      # the bot's own marked comments, oldest first
     preview: Optional[PreviewLink]
     merged_at: Optional[str] = None
+    stack: Optional[Stack] = None          # the native stack this PR is a layer of; None for an unstacked PR
 
 
 # --- what the loop concludes from a snapshot ----------------------------------------------------------------------------
@@ -376,6 +409,36 @@ class OpenPR:
     branch: str
     title: str
     body: str
+    base: Optional[str] = None   # the branch of the open PR this work builds on, the layer below; None for the default branch
+
+
+@dataclasses.dataclass(frozen=True)
+class LinkStack:
+    """Make the open PR the layer above `below`: `POST stacks/<n>/add` when `below` tops a stack, else `POST stacks` with
+    both, then label it `land:stacked`, which reruns land/policy so the verdict sees the stack. Not a fix round."""
+
+    below: int
+
+
+@dataclasses.dataclass(frozen=True)
+class SyncRewritten:
+    """GitHub rebased the stacked layer's branch under this checkout: keep the checkout's own unpushed commits on top of
+    `head` (`git rebase --onto <head> <fork point>`), or reset to `head` when it has none."""
+
+    branch: str
+    head: str
+
+
+@dataclasses.dataclass(frozen=True)
+class RestackLocal:
+    """What GitHub's rebase cannot do because it replays the layer's whole history, old commits of the layer below
+    included: rebase the layer's own commits onto its base branch's tip in a scratch worktree, then push with a lease
+    on `head`. A real conflict there is left for a fix round. Not a fix round."""
+
+    number: int
+    branch: str
+    head: str
+    base: str
 
 
 @dataclasses.dataclass(frozen=True)
@@ -466,7 +529,7 @@ class FastForward:
     push: bool
 
 
-Action = Union[MoveToBranch, Checkout, Sync, Push, PushFix, OpenPR, EditPR, Arm, UpdateBranch, DeployPreview, ResolveAnswered,
+Action = Union[MoveToBranch, Checkout, Sync, Push, PushFix, OpenPR, LinkStack, SyncRewritten, RestackLocal, EditPR, Arm, UpdateBranch, DeployPreview, ResolveAnswered,
                Reply, AllowNoReview, RequestReview, Park, FastForward]
 
 

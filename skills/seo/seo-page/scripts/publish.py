@@ -351,8 +351,9 @@ def cmd_pr_opened(args):
     if not set(sources.values()) & set(pr.get("files") or []):
         raise SystemExit(f"{pr['url']} changes none of the page's sources ({', '.join(sources.values())}); record the pull request that "
                          "carries the page")
-    if not pr.get("base") or pr.get("base") != pr.get("default_branch"):
-        raise SystemExit(f"{pr['url']} merges into {pr.get('base')}, not {pr.get('default_branch')}, the repository's default branch; "
+    target = pr.get("stack_base") or pr.get("base")
+    if not target or target != pr.get("default_branch"):
+        raise SystemExit(f"{pr['url']} merges into {target}, not {pr.get('default_branch')}, the repository's default branch; "
                          "land the page into it")
     why = unreviewed_head(page, home, pr, sources)
     if why:

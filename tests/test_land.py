@@ -1162,9 +1162,9 @@ def thread(id="PRRT_1", last="PRRC_1", awaits="agent", resolved=False):
                         "use a set here")
 
 
-def planned(s, l=None, t=ON_BRANCH, request=None, m=None, earlier=None):
+def planned(s, l=None, t=ON_BRANCH, request=None, m=None, earlier=None, below=None):
     return steward.plan(l or local(), s, steward.classify(s, SITE_CONFIG) if s else None, request or steward.Request(),
-                        m or model.Mode(), t, earlier)
+                        m or model.Mode(), t, earlier, below)
 
 
 def watch_line(n, held, baseline):
@@ -1392,13 +1392,19 @@ class Opening(unittest.TestCase):
         self.assertEqual(planned(None, request=r), model.Plan((model.Push("feat-x", H), model.OpenPR("feat-x", "feat(app): add x", "## Scope\n\nx\n"))))
         self.assertEqual(planned(None).instruction, model.Describe(("`next` needs --title and --body-file once, to open the pull request",)))
 
-    def test_a_branch_built_on_an_open_pull_request_waits_for_it(self):
-        before = snap(ref=model.PRRef(SITE, 11), checks=checks(test="pending"))
-        seen = steward.classify(before, SITE_CONFIG)
-        fp = steward.fingerprint(before, seen)
-        p = planned(None, request=steward.Request(title="feat(app): add x", body="## Scope\n\nx\n"), earlier=(before, seen))
-        self.assertEqual(p, model.Plan((), model.Wait(watch_line(11, False, fp), fp,
-                                                      "https://github.com/cychien/site/pull/11, which this branch builds on, lands first: no stacks", False)))
+    def test_a_branch_built_on_the_top_of_a_stack_opens_the_next_layer_and_one_below_the_top_waits(self):
+        ask = steward.Request(title="feat(app): add x", body="## Scope\n\nx\n")
+        before = snap(ref=model.PRRef(SITE, 11), branch="land/one", checks=checks(test="pending"))
+        p = planned(None, request=ask, earlier=(before, steward.classify(before, SITE_CONFIG)))
+        self.assertEqual(p, model.Plan((model.Push("feat-x", H), model.OpenPR("feat-x", "feat(app): add x", "## Scope\n\nx\n", base="land/one"))))
+        layers = (model.StackLayer(1, 11, "land/one", H, model.PRState.OPEN), model.StackLayer(2, 12, "land/two", P, model.PRState.OPEN))
+        lower = dataclasses.replace(before, stack=model.Stack(9, 1, "main", layers))
+        seen = steward.classify(lower, SITE_CONFIG)
+        fp = steward.fingerprint(lower, seen)
+        self.assertEqual(planned(None, request=ask, earlier=(lower, seen)), model.Plan((), model.Wait(watch_line(11, False, fp), fp,
+            "https://github.com/cychien/site/pull/11, which this branch builds on, lands first: it is not the top of its stack", False)))
+        parked = dataclasses.replace(before, labels=frozenset({"land:parked"}))
+        self.assertIsInstance(planned(None, request=ask, earlier=(parked, steward.classify(parked, SITE_CONFIG))).instruction, model.Wait)
 
     def test_a_repo_without_setup_ends_local_and_names_setup(self):
         self.assertEqual(planned(None, l=local(config=None)), model.Plan((), model.Done(
@@ -1642,6 +1648,21 @@ class BotWrites(unittest.TestCase):
             "GIT_TERMINAL_PROMPT": "0", "GIT_CONFIG_COUNT": "2", "GIT_CONFIG_KEY_0": "credential.helper", "GIT_CONFIG_VALUE_0": "",
             "GIT_CONFIG_KEY_1": "http.https://github.com/.extraheader", "GIT_CONFIG_VALUE_1": "AUTHORIZATION: basic eC1hY2Nlc3MtdG9rZW46Z2hzX3NlY3JldA=="})
         self.assertEqual(str(caught.exception), "git push of feat-x: fatal: auth failed for <token>")
+
+    def test_a_rewritten_layer_is_pushed_with_a_lease_on_the_head_it_replaces_and_never_the_default_branch(self):
+        seen = []
+
+        def run(argv, env=None, **kwargs):
+            seen.append(argv)
+            return subprocess.CompletedProcess(argv, 0, "", "")
+
+        bot = github.Bot(SITE, gateway=minted("ghs_secret"), run=run)
+        bot.push("/w", "feat-x", P, "main", lease=H)
+        self.assertEqual(seen[0], ["git", "-C", "/w", "push", "--quiet", "--no-verify", f"--force-with-lease=refs/heads/feat-x:{H}",
+                                   "https://github.com/cychien/site.git", f"+{P}:refs/heads/feat-x"])
+        with self.assertRaises(github.GitHubError):
+            bot.push("/w", "main", P, "main", lease=H)
+        self.assertEqual(len(seen), 1)
 
     def test_no_git_trace_a_users_config_turns_on_can_record_the_pushs_credential(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -1929,6 +1950,45 @@ class FakeBot:
         return answer
 
 
+LAYERS = (model.StackLayer(1, 11, "land/one", P, model.PRState.OPEN), model.StackLayer(2, 12, "feat-x", H, model.PRState.OPEN),
+          model.StackLayer(3, 13, "land/three", R1, model.PRState.OPEN))
+STACKED = model.Stack(9, 2, "main", LAYERS)
+
+
+class Stacks(unittest.TestCase):
+    """A stacked layer in next: the relay alone moves a stack on GitHub; next opens, links, fixes, and restacks."""
+
+    def test_no_stacked_layer_is_armed_or_updated_on_github_by_next(self):
+        for s in (snap(stack=STACKED, armed=False), snap(stack=STACKED, behind=True), snap(stack=STACKED, armed=False, behind=True)):
+            p = planned(s)
+            self.assertFalse(any(isinstance(a, (model.Arm, model.UpdateBranch)) for a in p.actions), p)
+            self.assertNotIn(steward.classify(s, SITE_CONFIG).cls, (model.PRClass.UNARMED, model.PRClass.BEHIND))
+        self.assertEqual(steward.classify(snap(armed=False), SITE_CONFIG).cls, model.PRClass.UNARMED)
+
+    def test_an_unlinked_pull_request_on_a_lower_branch_is_linked_or_waits_saying_why(self):
+        unlinked = snap(base="land/one")
+        self.assertEqual(planned(unlinked, below=11), model.Plan((model.LinkStack(11),)))
+        refused = planned(unlinked, below=11, request=steward.Request(unlinked="HTTP 422: stacks are not enabled"))
+        self.assertIsInstance(refused.instruction, model.Wait)
+        self.assertIn("GitHub would not stack it on the pull request below (HTTP 422: stacks are not enabled)", refused.instruction.why)
+        self.assertIn("no open pull request of the bot has land/one", planned(unlinked).instruction.why)
+
+    def test_restack_and_a_rebased_branch_are_carried_out_without_an_agent(self):
+        self.assertEqual(planned(snap(stack=STACKED, base="land/one"), request=steward.Request(restack=True)),
+                         model.Plan((model.RestackLocal(12, "feat-x", H, "land/one"),)))
+        rewritten = workspace.Track(True, False, False, ())
+        self.assertEqual(planned(snap(stack=STACKED, checks=checks(test="failed")), t=rewritten),
+                         model.Plan((model.SyncRewritten("feat-x", H),)))
+        self.assertIsInstance(planned(snap(checks=checks(test="failed")), t=rewritten).instruction, model.Commit)
+
+    def test_a_stacked_layers_conflict_is_rebased_never_merged(self):
+        conflicted = snap(stack=STACKED, base="land/one", conflicting=True)
+        fix = planned(conflicted).instruction
+        self.assertIsInstance(fix, model.Fix)
+        self.assertIn("git rebase origin/land/one", fix.how)
+        self.assertNotIn("merge origin", fix.how)
+
+
 class RoundJournal(unittest.TestCase):
     """A fix round is journalled before its push, once, and the push carries only the agent's commits."""
 
@@ -1942,7 +2002,7 @@ class RoundJournal(unittest.TestCase):
             self.done.append(("journal", entry))
             return True
 
-        def push(self, root, branch, head, default_branch):
+        def push(self, root, branch, head, default_branch, lease=None):
             self.done.append(("push", branch, head))
 
     def test_the_round_is_written_then_the_head_is_pushed_and_a_retry_writes_no_second_one(self):
@@ -2002,7 +2062,7 @@ class Watch(unittest.TestCase):
             merged = snap(state=model.PRState.MERGED, merged_at="2026-12-01T10:00:00Z")
             self.assertEqual(steward.status(away, REF, None, bot=FakeBot(merged)), (0, {
                 "pr": "cychien/site#12", "class": "merged", "url": "https://github.com/cychien/site/pull/12", "merged_at": "2026-12-01T10:00:00Z",
-                "repo": "cychien/site", "files": ["src/app.py"], "base": "main", "head": H, "default_branch": "trunk"}))
+                "repo": "cychien/site", "files": ["src/app.py"], "base": "main", "head": H, "default_branch": "trunk", "stack_base": None}))
             self.assertEqual(steward.status(away, REF, None, bot=FakeBot(snap()))[0], 1)
 
     def test_the_default_branch_is_read_from_the_repository_with_a_read_token(self):
@@ -2090,6 +2150,40 @@ class Workspace(GitRepos):
         self.assertEqual((tracked.on_branch, tracked.has_remote, tracked.behind_remote, [u.subject for u in tracked.unpushed]),
                          (True, True, False, ["fix(app): handle an empty cart"]))
         self.assertEqual(workspace.track(workspace.read_local(str(self.work)), "main", pushed), workspace.Track(False, False, False, ()))
+
+    def test_a_layer_restacks_onto_a_rewritten_layer_below_in_a_scratch_worktree_or_reports_a_conflict(self):
+        self.git(self.work, "switch", "--quiet", "-c", "lower")
+        old_lower = self.commit("a.txt", "a\n", "lower: a")
+        self.git(self.work, "switch", "--quiet", "-c", "upper")
+        upper = self.commit("b.txt", "b\n", "upper: b")
+        self.git(self.work, "switch", "--quiet", "lower")
+        self.git(self.work, "commit", "--quiet", "--amend", "-m", "lower: a, reworded")
+        new_lower = self.git(self.work, "rev-parse", "HEAD")
+        moved = workspace.restack(str(self.work), upper, new_lower, old_lower)
+        self.assertEqual(self.git(self.work, "log", "--format=%s", f"{new_lower}..{moved}"), "upper: b")
+        self.assertEqual(self.git(self.work, "rev-parse", "HEAD"), new_lower)
+        self.assertEqual(self.git(self.work, "worktree", "list").count("\n"), 0)
+        self.git(self.work, "switch", "--quiet", "upper")
+        clash = self.commit("a.txt", "upper's a\n", "upper: a too")
+        self.git(self.work, "switch", "--quiet", "lower")
+        changed = self.commit("a.txt", "lower's new a\n", "lower: a again")
+        self.assertIsNone(workspace.restack(str(self.work), clash, changed, old_lower))
+
+    def test_a_checkout_follows_a_branch_github_rebased_keeping_its_own_commits(self):
+        self.git(self.work, "switch", "--quiet", "-c", "feat-x")
+        self.commit("a.txt", "a\n", "feat: a")
+        self.git(self.work, "push", "--quiet", "-u", "origin", "feat-x")
+        self.git(self.work, "fetch", "--quiet", "origin")
+        mine = self.commit("b.txt", "b\n", "fix: b, not pushed yet")
+        self.git(self.work, "switch", "--quiet", "-c", "rebased", "main")
+        self.commit("m.txt", "m\n", "main moved")
+        self.commit("a.txt", "a\n", "feat: a, rebased")
+        self.git(self.work, "push", "--quiet", "--force", "origin", "rebased:feat-x")
+        rebased = self.git(self.work, "rev-parse", "HEAD")
+        self.git(self.work, "switch", "--quiet", "feat-x")
+        self.assertIsNone(workspace.sync_rewritten(workspace.read_local(str(self.work)), "feat-x", rebased))
+        self.assertEqual(self.git(self.work, "log", "--format=%s", "-3"), "fix: b, not pushed yet\nfeat: a, rebased\nmain moved")
+        self.assertNotEqual(self.git(self.work, "rev-parse", "HEAD"), mine)
 
     def test_fast_forward_moves_the_default_branch_where_it_is_checked_out_and_pushes_only_when_told(self):
         self.git(self.work, "worktree", "add", "--quiet", "-b", "feat-x", str(self.tmp / "wt"))
