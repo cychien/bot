@@ -2277,6 +2277,60 @@ class CleanGitHub(FakeGitHub):
         return snap(head=self.head, branch=self.branch, armed=False, state=model.PRState.MERGED if merged else model.PRState.OPEN)
 
 
+class StackGitHub:
+    """A bot over the PRs this test opens: #12 on feat-x, then the layer above it."""
+
+    login = "cychien-land[bot]"
+
+    def __init__(self, repo):
+        self.repo, self.calls, self.prs, self.stacked = repo, [], {}, set()
+
+    def find(self, branch):
+        for number, pr in self.prs.items():
+            if pr["branch"] == branch:
+                return github.Found(model.PRRef(self.repo, number), model.PRState.OPEN, pr["head"], self.login)
+        return None
+
+    def open_under(self, root, head, branch):
+        for number, pr in self.prs.items():
+            if pr["branch"] != branch and workspace.is_ancestor(root, pr["head"], head):
+                return model.PRRef(self.repo, number)
+        return None
+
+    def push(self, cwd, branch, head, default, lease=None):
+        self.calls.append(("push", branch, head))
+        self.pushed = (branch, head)
+
+    def open(self, branch, base, title, body):
+        number = 12 + len(self.prs)
+        self.calls.append(("open", number, branch, base))
+        self.prs[number] = {"branch": branch, "head": self.pushed[1], "base": base, "armed": False, "title": title, "body": body}
+        return github.Opened(model.PRRef(self.repo, number), True)
+
+    def arm(self, number, head, merge_if_clean):
+        self.calls.append(("arm", number))
+        self.prs[number]["armed"] = True
+
+    def link_stack(self, below, above):
+        self.calls.append(("link", below, above))
+        self.stacked |= {below, above}
+
+    def label(self, number, add=(), remove=()):
+        self.calls.append(("label", number, add))
+
+    def edit(self, number, title=None, body=None):
+        self.calls.append(("edit", number))
+        self.prs[number].update({k: v for k, v in (("title", title), ("body", body)) if v is not None})
+
+    def snapshot(self, number, required):
+        pr = self.prs[number]
+        layers = tuple(model.StackLayer(i, n, self.prs[n]["branch"], self.prs[n]["head"], model.PRState.OPEN)
+                       for i, n in enumerate(sorted(self.stacked), 1))
+        stack = model.Stack(7, [l.number for l in layers].index(number) + 1, "main", layers) if number in self.stacked else None
+        return snap(ref=model.PRRef(self.repo, number), head=pr["head"], branch=pr["branch"], base=pr["base"], armed=pr["armed"],
+                    checks=checks(test="pending"), stack=stack, title=pr["title"], body=pr["body"])
+
+
 class Advance(GitRepos):
     def test_next_pushes_opens_arms_and_hands_back_the_watch_line_then_a_second_run_changes_nothing(self):
         self.git(self.work, "switch", "--quiet", "-c", "feat-x")
@@ -2296,6 +2350,21 @@ class Advance(GitRepos):
         self.assertEqual(rendered[:2], ["https://github.com/cychien/site/pull/12 is pending (0 of 2 fix rounds used).",
                                         "Waiting: required checks are still running. Start this in the background, exactly as printed:"])
         self.assertEqual(rendered[2:], [f"  {result.plan.instruction.sentinel}", "When it exits, run next again."])
+
+    def test_the_next_phase_built_on_the_sessions_landing_opens_as_the_layer_above_and_never_edits_it(self):
+        self.git(self.work, "switch", "--quiet", "-c", "feat-x")
+        self.commit("src/app.py", "x\n", "feat(app): add x")
+        fake = StackGitHub(SITE)
+        steward.advance(str(self.work), steward.Request(title="feat(app): add x", body="## Scope\n\nx\n"), ("claude", "s1"), make_bot=lambda repo: fake)
+        self.git(self.work, "switch", "--quiet", "-c", "feat-y")
+        head = self.commit("src/app.py", "y\n", "feat(app): add y")
+        result = steward.advance(str(self.work), steward.Request(title="feat(app): add y", body="## Scope\n\ny\n"), ("claude", "s1"),
+                                 make_bot=lambda repo: fake)
+        self.assertEqual(fake.calls[3:7], [("push", "feat-y", head), ("open", 13, "feat-y", "feat-x"), ("link", 12, 13),
+                                           ("label", 13, (model.LABEL_STACKED,))])
+        self.assertNotIn(("edit", 12), fake.calls)
+        self.assertIn("feat-y builds on https://github.com/cychien/site/pull/12, this session's landing: it opens as the layer above", result.did)
+        self.assertEqual(mode.load("claude", "s1").pr, model.PRRef(SITE, 13))
 
     def test_U3_a_green_unarmed_pull_request_left_by_an_interrupted_next_is_merged_by_the_next_next(self):
         self.git(self.work, "switch", "--quiet", "-c", "feat-x")

@@ -689,6 +689,12 @@ def advance(cwd: str, request: Request, caller: Optional[tuple[str, str]], make_
                         note(f"{snap.ref.url}, this session's last landing, is {seen.cls.value}; landing {local.branch} now")
                         number = None
                         continue
+                    if (request.pr is None and lower is None and snap.state is model.PRState.OPEN and local.branch
+                            and snap.branch != local.branch and local.head and local.ahead
+                            and workspace.is_ancestor(local.root, snap.head, local.head) and local.head != snap.head):
+                        note(f"{local.branch} builds on {snap.ref.url}, this session's landing: it opens as the layer above")
+                        number = None
+                        continue
                     if lower is not None and seen.cls not in model.NEEDS_FIX | {model.PRClass.STALE_PREVIEW}:
                         lower = None
                         continue
