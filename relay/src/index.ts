@@ -57,7 +57,8 @@ async function inbox(request: Request, env: Env, path: string): Promise<Response
   if (path === "/v1/inbox" && request.method === "GET") {
     const url = new URL(request.url);
     const wait = Math.min(Math.max(Number(url.searchParams.get("wait") ?? "0") * 1000, 0), MAX_WAIT_MS);
-    const limit = Math.min(Math.max(Math.trunc(Number(url.searchParams.get("limit") ?? "10")) || 10, 1), 10);
+    const asked = url.searchParams.get("limit");
+    const limit = asked === null ? 10 : Math.min(Math.max(Math.trunc(Number(asked)) || 1, 1), 10);
     return json({ items: await box.take(Number.isFinite(wait) ? wait : 0, limit) });
   }
   const m = /^\/v1\/inbox\/([^/]+)\/(ack|release|renew)$/.exec(path);

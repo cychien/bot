@@ -52,6 +52,15 @@ const api = (path: string, init: RequestInit = {}, bearer = "machine-token") =>
   exports.default.fetch(new Request(`https://relay.test${path}`, { ...init, headers: { authorization: `Bearer ${bearer}`, ...(init.headers ?? {}) } }));
 
 describe("the runner API", () => {
+  it("leases at most the limit asked for, one when it asks for none, and ten by default", async () => {
+    const box = env.INBOX.get(env.INBOX.idFromName("inbox"));
+    for (const n of [51, 52, 53]) await box.offer(REPO, n, "ci", Date.now());
+    const zero = (await (await api("/v1/inbox?wait=0&limit=0")).json()) as { items: { number: number }[] };
+    expect(zero.items.map((i) => i.number)).toEqual([51]);
+    const rest = (await (await api("/v1/inbox?wait=0")).json()) as { items: { number: number }[] };
+    expect(rest.items.map((i) => i.number)).toEqual([52, 53]);
+  });
+
   it("needs a machine token the gateway names", async () => {
     expect((await api("/v1/inbox?wait=0", {}, "nope")).status).toBe(401);
     expect((await exports.default.fetch(new Request("https://relay.test/v1/inbox"))).status).toBe(401);
