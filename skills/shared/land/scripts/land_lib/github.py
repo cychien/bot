@@ -141,14 +141,12 @@ def journal_entry(body: str) -> Optional[model.JournalEntry]:
 
 
 def preview_link(body: str) -> Optional[model.PreviewLink]:
-    """The `## Preview` section's marked first line, decoded; None when absent or malformed. `policy.preview_head`
-    reads the same line for the server's verdict."""
-    head = policy.preview_head(body)
-    if head is None:
+    """The `## Preview` section's marked first line, decoded; None when absent or malformed. `policy.preview_mark` is the
+    one parser; the verdict reads the same line through `policy.preview_head`, which counts only a preview with a url."""
+    data = policy.preview_mark(body)
+    if data is None:
         return None
-    text = policy.section(body, policy.PREVIEW_HEADING) or ""
-    first = next(line.strip() for line in text.split("\n") if line.strip())
-    data = json.loads(first[len(PREVIEW_MARK):-len(MARK_END)])
+    head = data["head"]
     url = data.get("url") if isinstance(data.get("url"), str) else None
     paths = tuple(p for p in data.get("paths", []) if isinstance(p, str)) if isinstance(data.get("paths"), list) else ()
     return model.PreviewLink(head, url, paths)

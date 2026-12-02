@@ -10,8 +10,13 @@ This one file runs in two places and must stay importable alone (stdlib only, no
 
 The verdict is a pure function of evidence bound to the head it judges: the PR's files, labels, and description now,
 each reviewer's latest review with the commit it was given on, the commit the `## Preview` section was built from, and
-`.github/land.json` on the base branch, all read live, including who pushed the head, from the repository's activity
-log rather than the event's sender (the owner opening a PR on a branch the bot pushed is not the owner pushing it).
+`.github/land.json` on the default branch (a stacked PR's stack base, never a lower layer's branch), all read live,
+including who pushed the head, from the repository's activity log rather than the event's sender (the owner opening a
+PR on a branch the bot pushed is not the owner pushing it).
+
+An approval given on an older commit counts for the head only when the head's diff is, byte for byte, the diff GitHub
+showed the reviewer. That diff is the commit against the PR's `base.sha` at the moment of the review, which the
+review's land-refresh run records in its run-name, written by GitHub from the review event.
 """
 from __future__ import annotations
 
@@ -38,6 +43,7 @@ CONFIG_PATH = ".github/land.json"
 WORKFLOW_PATH = ".github/workflows/land-policy.yml"
 REFRESH_PATH = ".github/workflows/land-refresh.yml"
 WORKFLOW_PATHS = (WORKFLOW_PATH, REFRESH_PATH)
+REVIEW_EVENT = "pull_request_review"
 GATE_PATHS = (CONFIG_PATH, ".github/workflows/**")
 PREVIEW_MARK = "<!-- land:preview v1 "
 MARK_END = " -->"
@@ -69,12 +75,13 @@ class Rules:
 
 @dataclasses.dataclass(frozen=True)
 class Approval:
-    """A reviewer's latest review, when it is APPROVED. `change_id` is that of the PR's diff against the base at
-    `commit`, or None when GitHub would not give the diff, so the approval counts for its exact commit only."""
+    """A reviewer's latest review, when it is APPROVED, given on `commit`. `change_ids` are the diffs it covers: the
+    commit against the current base, and against the base GitHub showed the reviewer when that was recorded. Empty when
+    GitHub would give neither, so the approval counts for its exact commit only."""
 
     login: str
     commit: str
-    change_id: Optional[str]
+    change_ids: frozenset[str]
 
 
 @dataclasses.dataclass(frozen=True)
@@ -94,6 +101,7 @@ class Facts:
     preview_head: Optional[str]
     head_config_readable: bool            # True when the PR does not touch `.github/land.json`
     owner: str
+    base_problem: Optional[str] = None    # why the PR's base cannot be judged: not the default branch, and no stack on it
 
 
 @dataclasses.dataclass(frozen=True)
@@ -237,9 +245,10 @@ def section(body: str, heading: str) -> Optional[str]:
     return None
 
 
-def preview_head(body: str) -> Optional[str]:
-    """The commit the `## Preview` section says it was built from: its first non-blank line is PREVIEW_MARK, one JSON
-    object with a `head`, then MARK_END. Anything else is no preview."""
+def preview_mark(body: str) -> Optional[dict]:
+    """The `## Preview` section's marked first line, decoded: PREVIEW_MARK, one JSON object with a 40-hex `head`, then
+    MARK_END. None for anything else. A failed deploy is a mark too, with no url, so the CLI does not deploy that head
+    again."""
     text = section(body, PREVIEW_HEADING)
     if text is None:
         return None
@@ -250,8 +259,26 @@ def preview_head(body: str) -> Optional[str]:
         data = json.loads(first[len(PREVIEW_MARK):-len(MARK_END)])
     except ValueError:
         return None
-    head = data.get("head") if isinstance(data, dict) else None
-    return head if isinstance(head, str) and re.fullmatch(r"[0-9a-f]{40}", head) else None
+    if not isinstance(data, dict) or not (isinstance(data.get("head"), str) and re.fullmatch(r"[0-9a-f]{40}", data["head"])):
+        return None
+    return data
+
+
+def preview_head(body: str) -> Optional[str]:
+    """The commit a preview was built from, for the verdict: a mark with a url. A failed deploy is no preview."""
+    data = preview_mark(body)
+    return data["head"] if data and isinstance(data.get("url"), str) and data["url"].strip() else None
+
+
+def counts(approval: Approval, facts: Facts) -> bool:
+    """The approval covers the head: given on it, or on a commit whose covered diff is the head's diff exactly."""
+    return approval.commit == facts.head or (facts.change_id is not None and facts.change_id in approval.change_ids)
+
+
+def counting(facts: Facts, r: Rules) -> tuple[Approval, ...]:
+    """The approvals by a reviewer, not since replaced by their request for changes, that count for the head."""
+    reviewers = r.reviewers or (facts.owner,)
+    return tuple(a for a in facts.approvals if a.login in reviewers and a.login not in facts.changes_requested_by and counts(a, facts))
 
 
 def reviewed_by_owner(facts: Facts, r: Rules) -> Optional[str]:
@@ -262,25 +289,26 @@ def reviewed_by_owner(facts: Facts, r: Rules) -> Optional[str]:
                                     -> facts.author: the owner opened it and pushed this head with their own login, as
                                        setup does for the workflow and the config. GitHub lets nobody approve their own
                                        PR, so authorship stands for the review. A head the bot pushed onto it does not.
-    an Approval in facts.approvals with login in reviewers, not in changes_requested_by, and
-      (approval.commit == facts.head or approval.change_id == facts.change_id, both known)
-                                    -> that login
+    the first of counting(facts, r) -> its login
     else                            -> None
     """
     reviewers = r.reviewers or (facts.owner,)
     if facts.author in reviewers and facts.head_pushed_by == facts.author:
         return facts.author
-    for approval in facts.approvals:
-        if approval.login not in reviewers or approval.login in facts.changes_requested_by:
-            continue
-        same_change = approval.change_id is not None and approval.change_id == facts.change_id
-        if approval.commit == facts.head or same_change:
-            return approval.login
-    return None
+    found = counting(facts, r)
+    return found[0].login if found else None
+
+
+def preview_current(facts: Facts, r: Rules) -> bool:
+    """`## Preview` counts for the head: built from it, or from the commit of an approval that counts for the head,
+    since the reviewer approved that commit having seen its preview and the head carries the same diff."""
+    return facts.preview_head is not None and (facts.preview_head == facts.head or
+                                               any(a.commit == facts.preview_head for a in counting(facts, r)))
 
 
 def verdict(facts: Facts, r: Rules) -> Verdict:
     """
+    base_problem                    -> fail: a base other than the default branch has no rules to judge by
     r.unreadable                    -> fail; no approval, label, or authorship releases it
     LABEL_PARKED in labels          -> fail
     a `## Not ready to merge` heading, or LABEL_DO_NOT_MERGE
@@ -292,12 +320,14 @@ def verdict(facts: Facts, r: Rules) -> Verdict:
     by = reviewed_by_owner(facts, r)
     by is None                      -> fail, waits for a reviewer's approval of this head
     by is the author                -> pass
-    r.preview and a design or content reason and preview_head != head
+    r.preview and a design or content reason and not preview_current(facts, r)
                                     -> fail, the steward deploys one for this head and the edit reruns the verdict
     else                            -> pass
 
     The ruleset does not dismiss stale approvals; this function is what binds an approval to a head.
     """
+    if facts.base_problem:
+        return Verdict(False, (facts.base_problem,))
     if r.unreadable:
         return Verdict(False, ("the base branch's .github/land.json is missing or unreadable; no PR merges until the owner repairs it",))
     if LABEL_PARKED in facts.labels:
@@ -317,7 +347,7 @@ def verdict(facts: Facts, r: Rules) -> Verdict:
         return Verdict(False, (f"waits for {' or '.join(reviewers)} to approve {facts.head[:12]}", *reasons))
     if by == facts.author:
         return Verdict(True, (f"passes: {by} opened this PR and pushed its head",))
-    if r.preview and any(not reason.startswith("gate:") for reason in reasons) and facts.preview_head != facts.head:
+    if r.preview and any(not reason.startswith("gate:") for reason in reasons) and not preview_current(facts, r):
         built = facts.preview_head[:12] if facts.preview_head else "no commit"
         return Verdict(False, (f"approved by {by}, but the preview is for {built}, not {facts.head[:12]}",))
     return Verdict(True, (f"passes: approved by {by}",))
@@ -329,6 +359,12 @@ def verdict(facts: Facts, r: Rules) -> Verdict:
 def run_name(event: str, action: str, number: int, head_repo_id: int, head_sha: str) -> str:
     """`land/<event>/<action>/<pr>/<head repo id>/<head sha>`, the workflow's `run-name:` expression in Python."""
     return f"{RUN_NAME_PREFIX}/{event}/{action}/{number}/{head_repo_id}/{head_sha}"
+
+
+def refresh_run_name(event: str, action: str, number: int, head_repo_id: int, head_sha: str, base_sha: str, review_id: str) -> str:
+    """land-refresh.yml's `run-name:` in Python: `run_name(...)/<base sha>/<review id>`. The base and the review come
+    from GitHub's event, so a review's run records the base GitHub showed the reviewer; `review_id` is "" off reviews."""
+    return f"{run_name(event, action, number, head_repo_id, head_sha)}/{base_sha}/{review_id}"
 
 
 class Api:
@@ -393,21 +429,63 @@ class Api:
                 sleep(POLL_S)
         return None
 
+    def review_base(self, repo: str, number: int, review_id: int, commit: str) -> Optional[str]:
+        """The PR's `base.sha` when review `review_id` was submitted on `commit`, from that review's land-refresh run:
+        the run-name GitHub wrote from the event. None when no such run exists (the refresh workflow predates the
+        record, or the event's head was not `commit`) or GitHub would not list the runs: the approval then covers only
+        what it would without the record."""
+        workflow = REFRESH_PATH.rsplit("/", 1)[1]
+        status, text = self.call("GET", f"repos/{repo}/actions/workflows/{workflow}/runs?event={REVIEW_EVENT}&head_sha={commit}&per_page=100")
+        if status != 200:
+            return None
+        for run in json.loads(text).get("workflow_runs", []):
+            parts = str(run.get("display_title", "")).split("/")
+            if (len(parts) == 8 and parts[:2] == [RUN_NAME_PREFIX, REVIEW_EVENT] and parts[3] == str(number)
+                    and parts[5] == commit and parts[7] == str(review_id) and re.fullmatch(r"[0-9a-f]{40}", parts[6])):
+                return parts[6]
+        return None
+
     def change_id(self, repo: str, base: str, commit: str) -> Optional[str]:
         status, text = self.call("GET", f"repos/{repo}/compare/{urllib.parse.quote(base, safe='')}...{commit}", "application/vnd.github.diff")
         return change_id(text) if status == 200 else None
 
 
+def rules_base(pr: dict, default: Optional[str]) -> tuple[str, Optional[str]]:
+    """(the ref `.github/land.json` is read at, why the PR cannot be judged or None). Pure.
+
+    default unknown                       -> refuse: there is no way to tell a lower layer from the default branch
+    a stack whose base ref is the default -> that ref
+    a stack on any other base             -> refuse
+    no stack, base ref is the default     -> that ref, as before stacks
+    no stack, any other base              -> refuse: opened on a lower layer and not linked yet, or unlinked
+    """
+    base = pr["base"]["ref"]
+    if not default:
+        return base, "GitHub did not name the repository's default branch, so the rules cannot be read"
+    stack = pr.get("stack") or None
+    under = ((stack or {}).get("base") or {}).get("ref") if stack else base
+    if under == default:
+        return default, None
+    if stack:
+        return base, f"this PR's stack is based on {under}, not {default}; only the default branch's rules judge it"
+    return base, f"this PR is based on {base}, not {default}: it waits until it is stacked on {default}"
+
+
 def read_facts(api: Api, repo: str, number: int, payload: dict) -> tuple[Facts, Rules]:
-    """The PR's facts and the base branch's rules, read live. No checkout, so no code from the PR reaches the runner.
+    """The PR's facts and the default branch's rules, read live. No checkout, so no code from the PR reaches the runner.
     Raises RuntimeError when the head moved since the event (a newer head has its own run) or a list is incomplete.
-    Diffs are taken against the base branch, not a base commit, so a base that moved since the PR was opened does not
-    leak its own changes into `change_id`."""
+    The head's diff is taken against the base branch, not a base commit, so a base that moved since the PR was opened
+    does not leak its own changes into `change_id`. An approval on an older commit covers that commit against the base
+    branch now, and against the base GitHub showed the reviewer when the review's run recorded it.
+
+    The rules come from the default branch: a stacked PR's stack base, else the PR's base. A base that is neither is a
+    lower layer's branch the PR author controls, so it sets `base_problem` and is never read."""
     pr = api.json(f"repos/{repo}/pulls/{number}")
     head = pr["head"]["sha"]
     if head != payload["pull_request"]["head"]["sha"]:
         raise RuntimeError(f"stale head: the PR moved to {head[:12]}, whose own run decides")
     base = pr["base"]["ref"]
+    rules_ref, problem = rules_base(pr, payload["repository"].get("default_branch"))
     listed = api.pages(f"repos/{repo}/pulls/{number}/files")
     if len(listed) < pr["changed_files"]:
         raise RuntimeError(f"GitHub listed {len(listed)} of {pr['changed_files']} changed files")
@@ -416,8 +494,12 @@ def read_facts(api: Api, repo: str, number: int, payload: dict) -> tuple[Facts, 
     for review in api.pages(f"repos/{repo}/pulls/{number}/reviews"):
         if review.get("user") and review["state"] in ("APPROVED", "CHANGES_REQUESTED", "DISMISSED"):
             latest[review["user"]["login"]] = review
-    approved = sorted((login, review["commit_id"]) for login, review in latest.items() if review["state"] == "APPROVED")
-    ids = {commit: api.change_id(repo, base, commit) for commit in {head, *(commit for _, commit in approved)}}
+    approved = sorted((login, review["commit_id"], review.get("id")) for login, review in latest.items() if review["state"] == "APPROVED")
+    ids = {commit: api.change_id(repo, base, commit) for commit in {head, *(commit for _, commit, _ in approved)}}
+    covered: dict[tuple[str, str], frozenset[str]] = {}
+    for login, commit, review_id in approved:
+        seen = api.review_base(repo, number, review_id, commit) if commit != head and review_id is not None else None
+        covered[(login, commit)] = frozenset(filter(None, (ids[commit], seen and api.change_id(repo, seen, commit))))
     head_config_readable = CONFIG_PATH not in files or not rules(api.text_at(repo, CONFIG_PATH, head)).unreadable
     same_repo = (pr["head"].get("repo") or {}).get("full_name") == repo
     try:
@@ -428,11 +510,11 @@ def read_facts(api: Api, repo: str, number: int, payload: dict) -> tuple[Facts, 
     facts = Facts(
         head=head, author=pr["user"]["login"], head_pushed_by=pusher, files=tuple(files),
         labels=frozenset(label["name"] for label in pr.get("labels", [])), body=body, change_id=ids[head],
-        approvals=tuple(Approval(login, commit, ids[commit]) for login, commit in approved),
+        approvals=tuple(Approval(login, commit, covered[(login, commit)]) for login, commit, _ in approved),
         changes_requested_by=frozenset(login for login, review in latest.items() if review["state"] == "CHANGES_REQUESTED"),
         preview_head=preview_head(body), head_config_readable=head_config_readable,
-        owner=payload["repository"]["owner"]["login"])
-    return facts, rules(api.text_at(repo, CONFIG_PATH, base))
+        owner=payload["repository"]["owner"]["login"], base_problem=problem)
+    return facts, rules(None if problem else api.text_at(repo, CONFIG_PATH, rules_ref))
 
 
 def rerun_verdicts(api: Api, repo: str, number: int, head_repo_id: int, head_sha: str, sleep: Callable = time.sleep) -> int:

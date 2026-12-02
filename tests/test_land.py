@@ -17,6 +17,7 @@ import time
 import types
 import unittest
 import unittest.mock
+import urllib.parse
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 LAND_SCRIPTS = ROOT / "skills" / "shared" / "land" / "scripts"
@@ -40,7 +41,7 @@ def facts(**changes):
 
 
 def approved(commit=HEAD, change="cid-1", login="cychien"):
-    return (policy.Approval(login, commit, change),)
+    return (policy.Approval(login, commit, frozenset({change}) if change else frozenset()),)
 
 
 class Policy(unittest.TestCase):
@@ -107,11 +108,23 @@ class Policy(unittest.TestCase):
 
     def test_an_approved_design_change_waits_for_a_preview_of_its_head(self):
         r = dataclasses.replace(RULES, preview=True)
-        f = facts(files=("app/a.css",), approvals=approved(commit=OLD), preview_head=OLD)
-        self.assertEqual(policy.verdict(f, r), policy.Verdict(False, (f"approved by cychien, but the preview is for {OLD[:12]}, not {HEAD[:12]}",)))
+        other = "c" * 40
+        f = facts(files=("app/a.css",), approvals=approved(commit=OLD), preview_head=other)
+        self.assertEqual(policy.verdict(f, r), policy.Verdict(False, (f"approved by cychien, but the preview is for {other[:12]}, not {HEAD[:12]}",)))
         self.assertEqual(policy.verdict(dataclasses.replace(f, preview_head=None), r).reasons[0],
                          f"approved by cychien, but the preview is for no commit, not {HEAD[:12]}")
         self.assertTrue(policy.verdict(dataclasses.replace(f, preview_head=HEAD), r).ok)
+
+    def test_a_preview_carries_only_through_an_approval_that_counts_for_the_head(self):
+        r = dataclasses.replace(RULES, preview=True)
+        carried = facts(files=("app/a.css",), approvals=approved(commit=OLD), preview_head=OLD)
+        self.assertEqual(policy.verdict(carried, r), policy.Verdict(True, ("passes: approved by cychien",)))
+        changed = facts(files=("app/a.css",), approvals=approved(commit=HEAD), preview_head=OLD)
+        self.assertFalse(policy.verdict(changed, r).ok)
+        stale = facts(files=("app/a.css",), approvals=approved(commit=OLD, change="cid-0") + approved(), preview_head=OLD)
+        self.assertFalse(policy.verdict(stale, r).ok)
+        by_someone = facts(files=("app/a.css",), approvals=approved() + approved(commit=OLD, login="someone"), preview_head=OLD)
+        self.assertFalse(policy.verdict(by_someone, r).ok)
         gate_only = facts(files=(".github/workflows/x.yml",), approvals=approved())
         self.assertTrue(policy.verdict(gate_only, r).ok)
 
@@ -245,8 +258,195 @@ def runner_routes(reviews=(), files=("design/theme.css",), head=HEAD, author="cy
     ]
 
 
-PAYLOAD = {"action": "opened", "sender": {"login": "cychien-land[bot]"}, "repository": {"owner": {"login": "cychien"}},
+PAYLOAD = {"action": "opened", "sender": {"login": "cychien-land[bot]"}, "repository": {"owner": {"login": "cychien"}, "default_branch": "main"},
            "pull_request": {"number": 5, "head": {"sha": HEAD, "repo": {"id": 77}}}}
+
+
+class StackBase(unittest.TestCase):
+    """Where a PR's rules come from: the default branch, through a stack's base, never a lower layer's branch."""
+
+    def test_the_rules_come_from_the_default_branch_or_the_pr_cannot_be_judged(self):
+        cases = [
+            ({"base": {"ref": "main"}}, "main", ("main", None)),
+            ({"base": {"ref": "land/one"}, "stack": {"base": {"ref": "main", "sha": OLD}}}, "main", ("main", None)),
+            ({"base": {"ref": "land/one"}, "stack": {"base": {"ref": "dev", "sha": OLD}}}, "main",
+             ("land/one", "this PR's stack is based on dev, not main; only the default branch's rules judge it")),
+            ({"base": {"ref": "land/one"}}, "main",
+             ("land/one", "this PR is based on land/one, not main: it waits until it is stacked on main")),
+            ({"base": {"ref": "main"}}, None, ("main", "GitHub did not name the repository's default branch, so the rules cannot be read")),
+        ]
+        for pr, default, expected in cases:
+            self.assertEqual(policy.rules_base(pr, default), expected, pr)
+
+    def test_a_stacked_layer_is_judged_by_the_default_branchs_rules_and_an_unlinked_one_waits(self):
+        def routes(pr_changes):
+            rows = runner_routes(files=("design/theme.css",))
+            at = next(i for i, (pattern, _) in enumerate(rows) if pattern == r"GET repos/o/r/pulls/5")
+            rows[at] = (rows[at][0], (200, {**rows[at][1][1], "base": {"ref": "land/one"}, **pr_changes}))
+            rows.append((r"GET repos/o/r/compare/land%2Fone\.\.\.a{40}", (200, DIFF)))
+            return rows
+        api = FakeApi(routes({"stack": {"base": {"ref": "main", "sha": OLD}, "number": 9, "position": 2, "size": 2}}))
+        f, r = policy.read_facts(api, "o/r", 5, PAYLOAD)
+        self.assertEqual((f.base_problem, r.design), (None, ("design/**",)))
+        self.assertIn("GET repos/o/r/contents/.github/land.json?ref=main", api.calls)
+        api = FakeApi(routes({}))
+        f, r = policy.read_facts(api, "o/r", 5, PAYLOAD)
+        self.assertEqual(policy.verdict(f, r), policy.Verdict(False, ("this PR is based on land/one, not main: it waits until it is stacked on main",)))
+        self.assertEqual([c for c in api.calls if "contents" in c], [])
+
+
+class GitHistory:
+    """A scratch repository whose three-dot diffs stand in for GitHub's compare, the expected answer computed by git."""
+
+    def __init__(self, root: pathlib.Path):
+        self.root = root
+        self.git("init", "-q", "-b", "main")
+        self.git("config", "user.name", "Fixture")
+        self.git("config", "user.email", "fixture@example.invalid")
+        self.git("config", "commit.gpgsign", "false")
+
+    def git(self, *args: str) -> str:
+        return subprocess.run(["git", "-C", str(self.root), *args], check=True, capture_output=True, text=True).stdout.strip()
+
+    def commit(self, on: str, files: dict, message: str) -> str:
+        """A commit whose parent is `on` (a commit or None for a root) holding the files of `on` updated by `files`."""
+        if on:
+            self.git("checkout", "-q", "--detach", on)
+        else:
+            self.git("checkout", "-q", "--orphan", f"root-{len(files)}-{message[:3]}")
+            self.git("rm", "-rq", "--cached", "--ignore-unmatch", ".")
+        for name, text in files.items():
+            path = self.root / name
+            if text is None:
+                path.unlink()
+            else:
+                path.write_text(text)
+        self.git("add", "-A")
+        self.git("commit", "-q", "--allow-empty", "-m", message)
+        return self.git("rev-parse", "HEAD")
+
+    def diff(self, base: str, head: str) -> str:
+        return subprocess.run(["git", "-C", str(self.root), "diff", f"{base}...{head}"], check=True, capture_output=True, text=True).stdout
+
+
+def lines(*rows: str) -> str:
+    return "".join(f"{row}\n" for row in rows)
+
+
+class ReviewBase(unittest.TestCase):
+    """An approval covers exactly the diff GitHub showed the reviewer: the oracle is git's own three-dot diff."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.h = GitHistory(pathlib.Path(self.tmp.name))
+
+    def judge(self, base_ref: str, refs: dict, head: str, approved_at: str, review_base) -> policy.Verdict:
+        """The verdict `read_facts` reaches on a design PR at `head` whose base ref `base_ref` points at refs[base_ref],
+        approved on `approved_at`, with the review run recording `review_base` (None: no record)."""
+        h = self.h
+
+        def resolve(name: str) -> str:
+            name = urllib.parse.unquote(name)
+            return refs.get(name, name)
+
+        def compare(path):
+            a, b = re.fullmatch(r"repos/o/r/compare/(.+)\.\.\.([0-9a-f]{40})", path).groups()
+            return 200, h.diff(resolve(a), b)
+        files = [{"filename": n} for n in h.git("diff", "--name-only", f"{refs[base_ref]}...{head}").splitlines()]
+        pr = {"head": {"sha": head, "ref": "f", "repo": {"full_name": "o/r"}}, "base": {"ref": base_ref},
+              "user": {"login": "cychien-land[bot]"}, "labels": [], "body": "## Scope\n\nx", "changed_files": len(files)}
+        if base_ref != "main":
+            pr["stack"] = {"base": {"ref": "main", "sha": refs["main"]}, "number": 9, "position": 2, "size": 2}
+        runs = [] if review_base is None else [{"display_title": policy.refresh_run_name("pull_request_review", "submitted", 5, 77, approved_at, review_base, "11")}]
+        config = json.dumps({"version": 1, "mode": "gated", "design": ["*.txt"], "content": [], "checks": [], "reviewers": ["cychien"], "preview": None})
+        api = FakeApi([
+            (r"GET repos/o/r/pulls/5", (200, pr)),
+            (r"GET repos/o/r/pulls/5/files\?per_page=100&page=1", (200, files)),
+            (r"GET repos/o/r/pulls/5/reviews\?per_page=100&page=1", (200, [{"id": 11, "user": {"login": "cychien"}, "state": "APPROVED", "commit_id": approved_at}])),
+            (r"GET repos/o/r/compare/.*", compare),
+            (rf"GET repos/o/r/actions/workflows/land-refresh\.yml/runs\?event=pull_request_review&head_sha={approved_at}&per_page=100", (200, {"workflow_runs": runs})),
+            (r"GET repos/o/r/activity\?.*", (200, [])),
+            (r"GET repos/o/r/contents/\.github/land\.json\?ref=main", (200, config)),
+        ])
+        payload = {**PAYLOAD, "pull_request": {"number": 5, "head": {"sha": head, "repo": {"id": 77}}}}
+        with unittest.mock.patch.object(policy, "POLL_S", 0):
+            return policy.verdict(*policy.read_facts(api, "o/r", 5, payload))
+
+    def test_blast_radius_counterexample_a_title_only_approval_never_covers_a_title_and_fee_head(self):
+        h = self.h
+        anchor = h.commit(None, {"fee.txt": "fee=0\n", "title.txt": "old\n"}, "initial")
+        past = h.commit(anchor, {"title.txt": "side\n"}, "an old tip of the lower branch")
+        review_base = h.commit(anchor, {"fee.txt": "fee=10\n"}, "lower raises the fee")
+        approved_at = h.commit(review_base, {"title.txt": "new\n"}, "upper changes the title")
+        current_base = h.commit(review_base, {"fee.txt": "fee=0\n"}, "lower resets the fee")
+        head = h.commit(current_base, {"fee.txt": "fee=10\n", "title.txt": "new\n"}, "upper changes the title and the fee")
+        refs = {"main": anchor, "land/one": current_base}
+        self.assertEqual(policy.change_id(h.diff(past, approved_at)), policy.change_id(h.diff(current_base, head)))
+        for recorded in (review_base, None):
+            self.assertFalse(self.judge("land/one", refs, head, approved_at, recorded).ok, recorded)
+
+    def test_a_layer_retargeted_after_the_layer_below_squash_merged_keeps_its_approval(self):
+        h = self.h
+        anchor = h.commit(None, {"a.txt": "a\n", "b.txt": "b\n"}, "initial")
+        lower = h.commit(anchor, {"a.txt": "a2\n"}, "lower layer")
+        approved_at = h.commit(lower, {"b.txt": "b2\n"}, "upper layer")
+        squash = h.commit(anchor, {"a.txt": "a2\n"}, "lower layer (#1)")
+        head = h.commit(squash, {"b.txt": "b2\n"}, "upper layer, rebased by GitHub")
+        refs = {"main": squash}
+        self.assertTrue(self.judge("main", refs, head, approved_at, lower).ok)
+        self.assertFalse(self.judge("main", refs, head, approved_at, None).ok)
+
+    def test_a_lower_fix_elsewhere_or_a_base_rewritten_twice_keeps_it_and_a_fix_in_its_context_asks_again(self):
+        h = self.h
+        anchor = h.commit(None, {"a.txt": "a\n", "s.txt": lines("1", "2", "3", "4", "5", "6", "7", "8")}, "initial")
+        lower = h.commit(anchor, {"a.txt": "a2\n"}, "lower layer")
+        approved_at = h.commit(lower, {"s.txt": lines("1", "2", "3", "4", "five", "6", "7", "8")}, "upper layer")
+        own = {"s.txt": lines("1", "2", "3", "4", "five", "6", "7", "8")}
+        elsewhere = h.commit(lower, {"c.txt": "c\n"}, "lower fix in another file")
+        self.assertTrue(self.judge("land/one", {"main": anchor, "land/one": elsewhere}, h.commit(elsewhere, own, "rebased"), approved_at, lower).ok)
+        once = h.commit(anchor, {"a.txt": "a3\n"}, "lower rewritten")
+        twice = h.commit(anchor, {"a.txt": "a4\n"}, "lower rewritten again")
+        self.assertTrue(self.judge("land/one", {"main": anchor, "land/one": twice}, h.commit(twice, own, "rebased twice"), approved_at, lower).ok)
+        near = h.commit(lower, {"s.txt": lines("1", "2", "3", "4", "5", "SIX", "7", "8")}, "lower fix beside the upper's line")
+        rebased = h.commit(near, {"s.txt": lines("1", "2", "3", "4", "five", "SIX", "7", "8")}, "rebased onto the fix")
+        self.assertFalse(self.judge("land/one", {"main": anchor, "land/one": near}, rebased, approved_at, lower).ok)
+        self.assertNotEqual(once, twice)
+
+    def test_an_approval_on_the_head_needs_no_record_and_an_edit_of_the_own_lines_asks_again(self):
+        h = self.h
+        root = h.commit(None, {"t.txt": "x\n"}, "first commit")
+        head = h.commit(root, {"t.txt": "y\n"}, "the only change")
+        self.assertTrue(self.judge("main", {"main": root}, head, head, None).ok)
+        edited = h.commit(head, {"t.txt": "z\n"}, "an edit after the approval")
+        self.assertFalse(self.judge("main", {"main": root}, edited, head, root).ok)
+
+    def test_the_record_is_read_only_from_this_prs_run_for_this_review_and_commit(self):
+        base = "d" * 40
+        good = policy.refresh_run_name("pull_request_review", "submitted", 5, 77, OLD, base, "11")
+        cases = [
+            ([good], base),
+            ([policy.refresh_run_name("pull_request_review", "submitted", 6, 77, OLD, base, "11")], None),
+            ([policy.refresh_run_name("pull_request_review", "submitted", 5, 77, OLD, base, "12")], None),
+            ([policy.refresh_run_name("pull_request_review", "submitted", 5, 77, HEAD, base, "11")], None),
+            ([policy.refresh_run_name("pull_request_target", "edited", 5, 77, OLD, base, "11")], None),
+            ([policy.refresh_run_name("pull_request_review", "submitted", 5, 77, OLD, "main", "11")], None),
+            ([policy.run_name("pull_request_review", "submitted", 5, 77, OLD)], None),
+        ]
+        for titles, expected in cases:
+            api = FakeApi([(r"GET repos/o/r/actions/workflows/land-refresh\.yml/runs\?.*", (200, {"workflow_runs": [{"display_title": t} for t in titles]}))])
+            self.assertEqual(api.review_base("o/r", 5, 11, OLD), expected, titles)
+        api = FakeApi([(r"GET repos/o/r/actions/workflows/land-refresh\.yml/runs\?.*", (403, '{"message": "Resource not accessible by integration"}'))])
+        self.assertIsNone(api.review_base("o/r", 5, 11, OLD))
+
+    def test_the_refresh_run_name_matches_the_workflows_expression(self):
+        asset = (LAND_SCRIPTS.parent / "assets" / "land-refresh.yml").read_text()
+        expression = re.search(r"^run-name: (.*)$", asset, re.M).group(1)
+        rendered = (expression.replace("${{ github.event_name }}", "pull_request_review").replace("${{ github.event.action }}", "submitted")
+                    .replace("${{ github.event.pull_request.number }}", "5").replace("${{ github.event.pull_request.head.repo.id }}", "77")
+                    .replace("${{ github.event.pull_request.head.sha }}", HEAD).replace("${{ github.event.pull_request.base.sha }}", OLD)
+                    .replace("${{ github.event.review.id }}", "11"))
+        self.assertEqual(rendered, policy.refresh_run_name("pull_request_review", "submitted", 5, 77, HEAD, OLD, "11"))
 
 
 class Runner(unittest.TestCase):
@@ -257,7 +457,7 @@ class Runner(unittest.TestCase):
                    {"user": {"login": "someone"}, "state": "COMMENTED", "commit_id": HEAD}]
         f, r = policy.read_facts(FakeApi(runner_routes(reviews)), "o/r", 5, PAYLOAD)
         self.assertEqual((f.approvals, f.change_id, f.head_pushed_by, f.files, r.design),
-                         ((policy.Approval("cychien", OLD, policy.change_id(DIFF)),),
+                         ((policy.Approval("cychien", OLD, frozenset({policy.change_id(DIFF)})),),
                           policy.change_id(DIFF), "cychien-land[bot]",
                           ("design/theme.css",), ("design/**",)))
         self.assertTrue(policy.verdict(f, r).ok)
@@ -784,7 +984,7 @@ class Wiring(unittest.TestCase):
         refresh = workflows.parse(model.REFRESH_PATH, setup.render_workflow(model.REFRESH_PATH))
         self.assertEqual((verdict.triggers, [j.name for j in verdict.jobs], verdict.permissions),
                          ({"pull_request_target": {"types": ["opened", "synchronize", "reopened"]}}, ["land/policy"],
-                          {"contents": "read", "pull-requests": "read"}))
+                          {"contents": "read", "pull-requests": "read", "actions": "read"}))
         self.assertEqual((refresh.triggers, [j.name for j in refresh.jobs], refresh.permissions),
                          ({"pull_request_target": {"types": ["edited", "labeled", "unlabeled"]}, "pull_request_review": {"types": ["submitted", "dismissed"]}},
                           ["land/refresh"], {"contents": "read", "pull-requests": "read", "actions": "write"}))
@@ -1276,7 +1476,8 @@ class PreviewSection(unittest.TestCase):
         text = github.with_preview("## Scope\n\nx", model.PreviewLink(H, None))
         self.assertEqual(text, "## Scope\n\nx\n\n## Preview\n\n" '<!-- land:preview v1 {"head": "' + H + '", "paths": [], "url": null} -->'
                                "\nPreview failed for 111111111111; its output is in the session that ran `land.py next`.")
-        self.assertEqual(policy.preview_head(text), H)
+        self.assertIsNone(policy.preview_head(text))
+        self.assertEqual(github.preview_link(text), model.PreviewLink(H, None))
 
 
 def fake_send(answers):

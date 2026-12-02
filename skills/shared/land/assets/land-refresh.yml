@@ -2,9 +2,10 @@
 #
 # A review, a label, or an edited description can change what land/policy decides, but a second green check does not
 # release a pull request while the first red one stands. So this job reruns that head's land-policy run, found by its
-# run-name, and reports no check of its own that the ruleset reads.
+# run-name, and reports no check of its own that the ruleset reads. A review's run-name also records the base GitHub
+# showed the reviewer (the event's base.sha), which land/policy reads to bind an approval to the diff that was seen.
 name: land-refresh
-run-name: land/${{ github.event_name }}/${{ github.event.action }}/${{ github.event.pull_request.number }}/${{ github.event.pull_request.head.repo.id }}/${{ github.event.pull_request.head.sha }}
+run-name: land/${{ github.event_name }}/${{ github.event.action }}/${{ github.event.pull_request.number }}/${{ github.event.pull_request.head.repo.id }}/${{ github.event.pull_request.head.sha }}/${{ github.event.pull_request.base.sha }}/${{ github.event.review.id }}
 
 on:
   pull_request_target:
