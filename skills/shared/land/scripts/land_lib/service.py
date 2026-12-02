@@ -55,11 +55,17 @@ def install(content: bytes, run: Callable = subprocess.run) -> str:
     (runner.home() / "logs").mkdir(parents=True, exist_ok=True)
     target = plist_path()
     target.parent.mkdir(parents=True, exist_ok=True)
+    old = target.read_bytes() if target.exists() else None
     run(["launchctl", "bootout", f"{domain()}/{LABEL}"], capture_output=True)
     target.write_bytes(content)
     done = run(["launchctl", "bootstrap", domain(), str(target)], capture_output=True, text=True)
     if done.returncode:
-        raise OSError(f"launchctl bootstrap failed: {(done.stderr or done.stdout).strip()}")
+        if old is not None:
+            target.write_bytes(old)
+            run(["launchctl", "bootstrap", domain(), str(target)], capture_output=True)
+        else:
+            target.unlink(missing_ok=True)
+        raise OSError(f"launchctl bootstrap failed ({(done.stderr or done.stdout).strip()}); the runner as it was is back")
     return f"installed {target} and started {LABEL}"
 
 

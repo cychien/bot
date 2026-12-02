@@ -243,17 +243,26 @@ def parser() -> argparse.ArgumentParser:
 def cmd_runner(args: argparse.Namespace) -> int:
     from land_lib import runner, service
     if args.verb == "install":
-        repos = dict(pair.split("=", 1) for pair in args.repo or () if "=" in pair)
-        config = runner.decode({"relay": args.relay, "repos": {k: str(pathlib.Path(v).expanduser().resolve()) for k, v in repos.items()},
-                                "agent": list(runner.AGENT), "slots": runner.SLOTS})
+        try:
+            config = runner.install_config(args.relay, args.repo or ())
+        except ValueError as e:
+            print(f"runner install: {e}", file=sys.stderr)
+            return 2
         path_env = service.login_path()
         print(f"runner.json ({runner.config_path()}):\n{json.dumps(config.to_json(), indent=2)}")
         print(f"LaunchAgent {service.plist_path()}: runs `{sys.executable} {runner.LAND_SCRIPT} runner run` at login, PATH from your login shell")
         if not args.apply:
             print("Run again with --apply to write both and start it.")
             return 0
+        previous = runner.config_path().read_bytes() if runner.config_path().exists() else None
         runner.save(config)
-        print(service.install(service.plist(path_env)))
+        try:
+            print(service.install(service.plist(path_env)))
+        except OSError as e:
+            if previous is not None:
+                runner.config_path().write_bytes(previous)
+            print(f"runner install: {e}", file=sys.stderr)
+            return 1
         return 0
     if args.verb == "uninstall":
         print(service.uninstall())
@@ -268,6 +277,9 @@ def cmd_runner(args: argparse.Namespace) -> int:
               f"launchd job {'running' if service.running() else 'not running'}")
         return 0
     if args.verb == "stop":
+        if not args.pr:
+            print("runner stop needs the pull request whose agent to stop: runner stop <owner>/<name>#<n>", file=sys.stderr)
+            return 2
         pr = _pr(args.pr)
         target = runner.stop_path(pr)
         target.parent.mkdir(parents=True, exist_ok=True)

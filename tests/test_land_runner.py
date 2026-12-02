@@ -36,6 +36,10 @@ class Config(Home):
         runner.save(good)
         self.assertEqual(runner.load(), good)
         for bad, why in (({"relay": "ftp://x", "repos": {"a/b": "/w"}}, "relay must be"),
+                         ({"relay": "http://127.0.0.1.evil.example", "repos": {"a/b": "/w"}}, "relay must be"),
+                         ({"relay": "http://127.0.0.1@evil.example/x", "repos": {"a/b": "/w"}}, "relay must be"),
+                         ({"relay": RELAY, "repos": {"a/b": "/w"}, "agent": ["codex", "exec", "{prompt}"]}, "agent must be"),
+                         ({"relay": RELAY, "repos": {"a/b": "/w"}, "agent": ["claude", "-p", "{prompt}"]}, "agent must be"),
                          ({"relay": RELAY, "repos": {}}, "repos must map"),
                          ({"relay": RELAY, "repos": {"a/b": "/w"}, "agent": ["claude", "-p"]}, "agent must be"),
                          ({"relay": RELAY, "repos": {"a/b": "/w"}, "slots": 0}, "slots must be"),
@@ -104,7 +108,10 @@ class Process:
         return 0
 
     def terminate(self):
-        pass
+        self.returncode = -15
+
+    def wait(self, timeout=None):
+        return self.returncode
 
 
 def plan(instruction):
@@ -126,7 +133,7 @@ class Work(Home):
         spawned = []
         r = runner.Runner(runner.Config(RELAY, {"cychien/site": "/w"}), inbox or FakeInbox(), log=lambda line: None, advance=advance,
                           spawn=lambda argv, **kw: spawned.append((argv, kw["cwd"])) or Process(output), clock=lambda: 1000.0,
-                          sleep=lambda s: None, stack_of=lambda pr: ("cychien/site/stack/9", (11, 12)))
+                          sleep=lambda s: None, stack_of=lambda pr: ("cychien/site/stack/9", (model.PRRef(SITE, 11), PR)))
         return r, calls, spawned
 
     def item(self, reasons=("ci",)):
@@ -148,7 +155,7 @@ class Work(Home):
         self.assertIn(f"python3 {runner.LAND_SCRIPT} next cychien/site#12 --session claude:{session}", argv[4])
         self.assertTrue(argv[4].startswith("/auto Land https://github.com/cychien/site/pull/12."))
         marker = mode.load("claude", session)
-        self.assertEqual((marker.origin, marker.scope, marker.pr, marker.bypass), (mode.RUNNER, (11, 12), PR, None))
+        self.assertEqual((marker.origin, marker.scope, marker.pr, marker.bypass), (mode.RUNNER, ("cychien/site#11", "cychien/site#12"), PR, None))
         self.assertEqual(calls[1], (PR, False, ("claude", session)))
         self.assertEqual(r.inbox.done, [("ack", 12)])
 
@@ -199,6 +206,99 @@ class Work(Home):
         self.assertEqual(naps, [1.0, 2.0, 4.0, 8.0, 16.0, 30.0, 30.0])
 
 
+class ReviewFixes(Work):
+    def test_a_renew_the_relay_cannot_answer_leaves_the_agent_running_and_only_a_lost_lease_ends_it(self):
+        clock = [1000.0]
+        answers = iter([None, None, False])
+
+        class Box(FakeInbox):
+            def renew(self, item):
+                self.done.append("renew")
+                return next(answers)
+
+        class Running(Process):
+            def __init__(self):
+                super().__init__("")
+                self.ended = False
+
+            def poll(self):
+                return None if not self.ended else 0
+
+            def terminate(self):
+                self.ended = True
+
+        process = Running()
+        r, _, _ = self.runner([plan(FIX)], inbox=Box())
+        r.clock = lambda: clock[0]
+        r.sleep = lambda s: clock.__setitem__(0, clock[0] + 60)
+        r.spawn = lambda argv, **kw: process
+        with unittest.mock.patch.object(runner, "clone", return_value="/clones/site-0"):
+            r.work(self.item())
+        self.assertEqual((r.inbox.done.count("renew"), process.ended, r.slots.free()), (3, True, 2))
+        self.assertNotIn(("release", 12, unittest.mock.ANY), r.inbox.done)
+
+    def test_two_agents_that_could_not_clear_one_head_leave_the_item_for_the_owner(self):
+        head_snap = model.Snapshot(ref=PR, state=model.PRState.OPEN, title="t", body="b", branch="feat-x", base="main", author="cychien-land[bot]",
+                                   head="a" * 40, receipts=(), conflicting=False, behind=False, armed=True, labels=frozenset(), files=(),
+                                   checks=(), threads=(), feedback=(), reviews=(), review_requested=frozenset(), journal=(), preview=None)
+        stuck = lambda: steward.Result(model.Plan((), FIX), [], head_snap)
+        r, _, spawned = self.runner([stuck(), stuck(), stuck(), stuck(), stuck()])
+        with unittest.mock.patch.object(runner, "clone", return_value="/clones/site-0"):
+            for _ in range(3):
+                r.work(self.item())
+        self.assertEqual(len(spawned), 2)
+        self.assertEqual(r.inbox.done[-1], ("release", 12, 1000.0 + runner.LEFT_S))
+
+    def test_any_failure_hands_the_item_back_at_once_and_frees_its_slot(self):
+        for error in (KeyError("x"), model.ConfigError("bad land.json"), RuntimeError("boom")):
+            r, _, _ = self.runner([])
+            r.advance = lambda *a, **k: (_ for _ in ()).throw(error)
+            with unittest.mock.patch.object(runner, "clone", return_value="/clones/site-0"):
+                r.work(self.item())
+            self.assertEqual((r.inbox.done, r.slots.free()), ([("release", 12, 1000.0 + runner.BUSY_S)], 2))
+        r, _, _ = self.runner([])
+        r.stack_of = lambda pr: (_ for _ in ()).throw(OSError("gateway down"))
+        r.work(self.item())
+        self.assertEqual(r.inbox.done, [("release", 12, 1000.0 + runner.BUSY_S)])
+
+    def test_only_the_clis_own_limit_message_counts_as_a_usage_limit(self):
+        self.assertTrue(runner.LIMIT.search("Claude: You've hit your 5-hour limit · resets 5:20pm"))
+        self.assertTrue(runner.LIMIT.search("Usage limit reached for today"))
+        self.assertFalse(runner.LIMIT.search("guard keeps a usage limit registry; I checked it and pushed the fix"))
+
+
+class Install(Home):
+    def test_install_names_what_is_wrong_and_keeps_a_hand_set_agent(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            main, linked = pathlib.Path(tmp) / "main", pathlib.Path(tmp) / "linked"
+            subprocess.run(["git", "init", "-q", str(main)], check=True)
+            subprocess.run(["git", "-C", str(main), "-c", "user.name=x", "-c", "user.email=x@e", "commit", "-q", "--allow-empty", "-m", "x"], check=True)
+            subprocess.run(["git", "-C", str(main), "worktree", "add", "-q", str(linked)], check=True)
+            for pairs, why in ((["a/b"], "give it as"), ([f"a/b={tmp}/nowhere"], "not a git checkout"), ([f"a/b={linked}"], "linked worktree")):
+                with self.assertRaisesRegex(ValueError, why):
+                    runner.install_config(RELAY, pairs)
+            with self.assertRaisesRegex(ValueError, "--relay"):
+                runner.install_config(None, [f"a/b={main}"])
+            agent = ("claude", "-p", "--model", "claude-sonnet-5-5", "--session-id", "{session}", "{prompt}")
+            runner.save(runner.Config(RELAY, {"a/b": str(main)}, agent, 1))
+            again = runner.install_config(RELAY, [f"c/d={main}"])
+            self.assertEqual((again.repos, again.agent, again.slots), ({"c/d": str(main.resolve())}, agent, 1))
+
+    def test_a_clone_starts_each_item_with_no_branch_and_no_change_of_the_last(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            where = pathlib.Path(tmp)
+            git = lambda *a: subprocess.run(["git", "-C", tmp, *a], check=True, capture_output=True, text=True).stdout.strip()
+            git("init", "-q", "-b", "main")
+            git("-c", "user.name=x", "-c", "user.email=x@e", "commit", "-q", "--allow-empty", "-m", "x")
+            git("switch", "-q", "-c", "feat-x")
+            (where / "left.txt").write_text("an agent's leftover\n")
+            git("add", "left.txt")
+            git("-c", "user.name=x", "-c", "user.email=x@e", "commit", "-q", "-m", "stopped work")
+            (where / "dirty.txt").write_text("x\n")
+            runner.clean(tmp)
+            self.assertEqual((git("for-each-ref", "refs/heads"), git("status", "--porcelain")), ("", ""))
+
+
 class InboxClient(unittest.TestCase):
     def test_the_inbox_is_read_and_answered_under_the_machine_token(self):
         sent = []
@@ -220,18 +320,22 @@ class InboxClient(unittest.TestCase):
 
 class Hooks(Home):
     def test_a_runner_sessions_prompt_never_records_a_waiver_and_its_next_stays_in_its_stack(self):
-        mode.start_runner("claude", "r1", PR, (11,))
+        mode.start_runner("claude", "r1", PR, (model.PRRef(SITE, 11),))
         event = type("Event", (), {"prompt": "這次不用給我 review, ship it", "agent": "claude", "session": "r1", "cwd": "/w",
                                    "can_inject": True, "agent_id": None, "kind": "prompt"})()
         with unittest.mock.patch.object(hooks, "is_delegate", return_value=False):
             self.assertEqual(hooks.on_prompt(event), hooks.PASS)
         self.assertIsNone(mode.load("claude", "r1").bypass)
-        with self.assertRaisesRegex(steward.StewardError, "not its to land"):
-            steward.advance("/nowhere", steward.Request(pr=model.PRRef(SITE, 30)), ("claude", "r1"))
+        for request in (steward.Request(pr=model.PRRef(SITE, 30)), steward.Request(pr=model.PRRef(model.Repo("other", "site"), 12)),
+                        steward.Request(title="feat: new work", body="## Scope\n\nx\n")):
+            with self.assertRaisesRegex(steward.StewardError, "it lands only those, and opens nothing"):
+                steward.advance("/nowhere", request, ("claude", "r1"))
 
     def test_installing_running_or_stopping_the_runner_is_the_users_act_in_an_autonomous_run(self):
         for verb in ("install", "run", "stop", "uninstall"):
             [write] = commands.writes(f"python3 /x/land.py runner {verb}", "/w")
+            [moved] = commands.writes(f"python3 /x/land.py runner --apply {verb} --relay https://r --repo a/b=/p", "/w")
+            self.assertEqual(moved.kind, commands.WriteKind.LAND_RUNNER)
             self.assertEqual(write.kind, commands.WriteKind.LAND_RUNNER)
             self.assertEqual(hooks.deny_reason(write, False, None, True, False), hooks.RUNNER_IS_THE_USERS)
             self.assertIsNone(hooks.deny_reason(write, False, None, False, False))

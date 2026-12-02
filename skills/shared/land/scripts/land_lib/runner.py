@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import dataclasses
 import json
+import re
 import os
 import pathlib
 import shlex
@@ -36,6 +37,9 @@ WAIT_S = 50
 RENEW_S = 5 * 60
 BUSY_S = 60
 LIMITED_S = 30 * 60
+TRIES_PER_HEAD = 2   # agents started for one pull request at one head before the item is left for the owner
+LEFT_S = 6 * 3600
+LIMIT = re.compile(r"(you've hit your (\S+ )?(usage )?limit|usage limit reached|limit resets at)", re.I)
 BACKOFF_MAX_S = 30
 AGENT = ("claude", "-p", "--session-id", "{session}", "{prompt}")
 LAND_SCRIPT = pathlib.Path(__file__).resolve().parent.parent / "land.py"
@@ -75,15 +79,51 @@ def decode(data: object) -> Config:
     if not isinstance(data, dict):
         raise ValueError("runner.json is not a JSON object")
     relay, repos, agent, slots = data.get("relay"), data.get("repos"), data.get("agent", list(AGENT)), data.get("slots", SLOTS)
-    if not (isinstance(relay, str) and (relay.startswith("https://") or relay.startswith("http://127.0.0.1"))):
-        raise ValueError("relay must be the land relay's https URL (or a local one on 127.0.0.1)")
+    if not (isinstance(relay, str) and safe_relay(relay)):
+        raise ValueError("relay must be the land relay's https URL (or http://127.0.0.1:<port> for a local one)")
     if not (isinstance(repos, dict) and repos and all(isinstance(k, str) and "/" in k and isinstance(v, str) for k, v in repos.items())):
         raise ValueError('repos must map "<owner>/<name>" to a checkout path')
-    if not (isinstance(agent, list) and agent and all(isinstance(a, str) for a in agent) and any("{prompt}" in a for a in agent)):
-        raise ValueError("agent must be an argv list holding {prompt}")
+    if not (isinstance(agent, list) and agent and all(isinstance(a, str) for a in agent) and os.path.basename(agent[0]) == "claude"
+            and "{prompt}" in agent and "{session}" in agent):
+        raise ValueError("agent must be a claude argv holding {session} and {prompt}, so the runner's session marker is the "
+                         "session the agent runs as")
     if not (isinstance(slots, int) and not isinstance(slots, bool) and 1 <= slots <= 8):
         raise ValueError("slots must be a whole number from 1 to 8")
     return Config(relay.rstrip("/"), dict(repos), tuple(agent), slots)
+
+
+def safe_relay(url: str) -> bool:
+    """https to any host, or plain http to 127.0.0.1 exactly: the machine token travels in every request."""
+    parsed = urllib.parse.urlsplit(url)
+    if parsed.username or parsed.password or not parsed.hostname:
+        return False
+    return parsed.scheme == "https" or (parsed.scheme == "http" and parsed.hostname == "127.0.0.1")
+
+
+def install_config(relay: Optional[str], pairs) -> Config:
+    """The Config `runner install` writes, or ValueError naming what is wrong with the owner's arguments: each
+    `<owner>/<name>=<path>` a repository's own checkout (a linked worktree cannot be a clone's `--reference`). A
+    hand-set agent and slot count in the runner.json already there are kept."""
+    repos = {}
+    for pair in pairs:
+        if "=" not in pair:
+            raise ValueError(f"--repo {pair}: give it as <owner>/<name>=<path to its checkout>")
+        name, path = pair.split("=", 1)
+        where = pathlib.Path(path).expanduser().resolve()
+        if not (where / ".git").exists():
+            raise ValueError(f"--repo {pair}: {where} is not a git checkout")
+        if (where / ".git").is_file():
+            raise ValueError(f"--repo {pair}: {where} is a linked worktree; name the main checkout, which a clone can reference")
+        repos[name] = str(where)
+    if not relay:
+        raise ValueError("--relay <the land relay's URL> is required")
+    kept = {}
+    try:
+        before = load()
+        kept = {"agent": list(before.agent), "slots": before.slots}
+    except (OSError, ValueError):
+        pass
+    return decode({"relay": relay, "repos": repos, **kept})
 
 
 def load() -> Config:
@@ -113,12 +153,19 @@ class Inbox:
 
     def __init__(self, relay: str, token: Optional[str] = None, send: Optional[Callable] = None):
         self.relay = relay.rstrip("/")
-        self.token = token or (siblings.gateway().config() or (None, None))[1]
+        self.fixed_token = token
         self.send = send or self._urlopen
+
+    def token(self) -> str:
+        """This machine's gateway token, read again for every request, so a rotated token is picked up."""
+        found = self.fixed_token or (siblings.gateway().config() or (None, None))[1]
+        if not found:
+            raise ConnectionError("this machine has no skills gateway token (guard.py gateway connect)")
+        return found
 
     def _urlopen(self, method: str, url: str, body: Optional[bytes], timeout: float) -> tuple[int, str]:
         request = urllib.request.Request(url, data=body, method=method, headers={
-            "Authorization": f"Bearer {self.token}", "Content-Type": "application/json", "User-Agent": "land-runner"})
+            "Authorization": f"Bearer {self.token()}", "Content-Type": "application/json", "User-Agent": "land-runner"})
         try:
             with urllib.request.urlopen(request, timeout=timeout) as response:
                 return response.status, response.read().decode()
@@ -127,6 +174,8 @@ class Inbox:
 
     def take(self, wait_s: int, limit: int) -> list[Item]:
         status, text = self.send("GET", f"{self.relay}/v1/inbox?wait={wait_s}&limit={limit}", None, wait_s + 15)
+        if status == 401:
+            raise ConnectionError("the relay refused this machine's gateway token: reconnect it with guard.py gateway connect")
         if status != 200:
             raise ConnectionError(f"the relay answered {status}: {text[:200]}")
         items = []
@@ -146,9 +195,14 @@ class Inbox:
     def release(self, item: Item, not_before: float) -> bool:
         return self._post(item, "release", {"not_before": not_before}) == 204
 
-    def renew(self, item: Item) -> bool:
-        """False once the lease ran out or another runner holds the item: the work must stop writing for it."""
-        return self._post(item, "renew") == 204
+    def renew(self, item: Item) -> Optional[bool]:
+        """True when renewed; False once the relay says the lease ran out or another runner holds the item, when the
+        work must stop writing for it; None when the relay could not be asked (asleep, offline), which is tried again."""
+        try:
+            status = self._post(item, "renew")
+        except (OSError, ConnectionError):
+            return None
+        return True if status == 204 else False if status in (404, 409) else None
 
 
 # --- slots -----------------------------------------------------------------------------------------------------------------
@@ -190,7 +244,21 @@ def clone(config: Config, repo: model.Repo, slot: int) -> str:
         url = workspace.out(source, "remote", "get-url", "origin")
         workspace.git(str(target.parent), "clone", "--quiet", "--reference", source, url, str(target), timeout=workspace.FETCH_TIMEOUT_S)
     workspace.git(str(target), "fetch", "--quiet", "--prune", "origin", timeout=workspace.FETCH_TIMEOUT_S)
+    clean(str(target))
     return str(target)
+
+
+def clean(where: str) -> None:
+    """Leave nothing of the last item: no tree changes, no untracked files, no local branch (so work an agent made and
+    the owner stopped is never pushed by a later `next`), on a detached HEAD."""
+    workspace.git(where, "rebase", "--abort", check=False)
+    workspace.git(where, "cherry-pick", "--abort", check=False)
+    workspace.git(where, "checkout", "--quiet", "--detach", check=False)
+    workspace.git(where, "reset", "--quiet", "--hard")
+    workspace.git(where, "clean", "-qfdx")
+    branches = [b for b in workspace.out(where, "for-each-ref", "--format=%(refname:short)", "refs/heads").split("\n") if b]
+    if branches:
+        workspace.git(where, "branch", "--quiet", "-D", *branches)
 
 
 def needs_agent(plan: model.Plan) -> bool:
@@ -212,89 +280,144 @@ class Runner:
     spawn: Callable = subprocess.Popen
     clock: Callable[[], float] = time.time
     sleep: Callable[[float], None] = time.sleep
-    stack_of: Optional[Callable[[model.PRRef], tuple[str, tuple[int, ...]]]] = None
+    stack_of: Optional[Callable[[model.PRRef], tuple[str, tuple[model.PRRef, ...]]]] = None
 
     def __post_init__(self):
         self.slots = Slots(self.config.slots)
 
-    def key(self, pr: model.PRRef) -> tuple[str, tuple[int, ...]]:
+    def key(self, pr: model.PRRef) -> tuple[str, tuple[model.PRRef, ...]]:
         """(the slot key, the PR numbers of its stack): one GitHub read, for the stack this item's PR is a layer of."""
         if self.stack_of:
             return self.stack_of(pr)
         snap = github.Bot(pr.repo).snapshot(pr.number, ())
         if snap.stack is None:
-            return f"{pr.repo.slug}#{pr.number}", (pr.number,)
-        return f"{pr.repo.slug}/stack/{snap.stack.number}", tuple(layer.number for layer in snap.stack.layers)
-
-    def next(self, where: str, pr: model.PRRef, restack: bool = False, caller=None) -> model.Plan:
-        result = self.advance(where, steward.Request(pr=pr, restack=restack), caller, say=lambda line: self.log(f"{pr.text}: {line}"))
-        return result.plan
+            return f"{pr.repo.slug}#{pr.number}", (pr,)
+        return f"{pr.repo.slug}/stack/{snap.stack.number}", tuple(model.PRRef(pr.repo, layer.number) for layer in snap.stack.layers)
 
     def work(self, item: Item) -> None:
-        """One item, start to end: its stack's slot, `next`, and an agent only when `next` asks for a fix or a commit."""
-        key, scope = self.key(item.pr)
-        slot = self.slots.take(key)
-        if slot is None:
-            self.inbox.release(item, self.clock() + BUSY_S)
-            return
+        """One item, start to end: its stack's slot, `next`, and an agent only when `next` asks for a fix or a commit.
+        Any failure hands the item back for a later try; nothing is left leased for the lease's whole length."""
+        key = None
         try:
+            key, scope = self.key(item.pr)
+            slot = self.slots.take(key)
+            if slot is None:
+                key = None
+                self.inbox.release(item, self.clock() + BUSY_S)
+                return
             self._work(item, slot, scope)
-        except (steward.StewardError, github.GitHubError, workspace.WorkspaceError, OSError) as e:
-            self.log(f"{item.pr.text}: {e}; handed back for a later try")
-            self.inbox.release(item, self.clock() + BUSY_S)
+        except Exception as e:
+            self.log(f"{item.pr.text}: {type(e).__name__}: {e}; handed back for a later try")
+            try:
+                self.inbox.release(item, self.clock() + BUSY_S)
+            except Exception as again:
+                self.log(f"{item.pr.text}: could not hand it back ({again}); its lease runs out by itself")
         finally:
-            self.slots.give_back(key)
+            if key is not None:
+                self.slots.give_back(key)
 
-    def _work(self, item: Item, slot: int, scope: tuple[int, ...]) -> None:
+    def tries(self, pr: model.PRRef, head: str) -> int:
+        """Agents already started for `pr` at `head`, from the runner's own record."""
+        record = self._record()
+        entry = record.get(pr.text) or {}
+        return entry.get("count", 0) if entry.get("head") == head else 0
+
+    def _record(self) -> dict:
+        try:
+            return json.loads((home() / "tries.json").read_text())
+        except (OSError, ValueError):
+            return {}
+
+    def _count(self, pr: model.PRRef, head: str) -> None:
+        record = self._record()
+        record[pr.text] = {"head": head, "count": self.tries(pr, head) + 1}
+        target = home() / "tries.json"
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(json.dumps(record, indent=2) + "\n")
+
+    def _work(self, item: Item, slot: int, scope: tuple[model.PRRef, ...]) -> None:
         where = clone(self.config, item.pr.repo, slot)
-        plan = self.next(where, item.pr, restack="restack" in item.reasons)
-        if not needs_agent(plan):
+        started = self.clock()
+        result = self.advance(where, steward.Request(pr=item.pr, restack="restack" in item.reasons), None,
+                              say=lambda line: self.log(f"{item.pr.text}: {line}"))
+        if not needs_agent(result.plan):
             self.inbox.ack(item)
             return
+        head = result.snap.head if result.snap else ""
+        if self.tries(item.pr, head) >= TRIES_PER_HEAD:
+            self.log(f"{item.pr.text}: {TRIES_PER_HEAD} agents could not clear what next asks at {head[:12]}; left for the owner")
+            self.inbox.release(item, self.clock() + LEFT_S)
+            return
+        self._count(item.pr, head)
         session = str(uuid.uuid4())
         mode.start_runner("claude", session, item.pr, scope)
-        prompt = PROMPT.format(url=item.pr.url, instruction=steward.render(steward.Result(plan, [])), clone=where, land=LAND_SCRIPT,
+        prompt = PROMPT.format(url=item.pr.url, instruction=steward.render(result), clone=where, land=LAND_SCRIPT,
                                ref=item.pr.text, session=session)
         argv = [part.format(session=session, prompt=prompt) for part in self.config.agent]
         self.log(f"{item.pr.text}: starting {shlex.join(argv[:3])} ... in {where}")
-        output = self._run_agent(item, argv, where)
+        output = self._run_agent(item, scope, argv, where, started)
         if output is None:
             return
-        if "usage limit" in output.lower():
+        tail = output[-2000:]
+        if LIMIT.search(tail):
             self.log(f"{item.pr.text}: the agent hit its usage limit; handed back for after it resets")
             self.inbox.release(item, self.clock() + LIMITED_S)
             return
-        after = self.next(where, item.pr, caller=("claude", session))
-        if needs_agent(after):
+        after = self.advance(where, steward.Request(pr=item.pr), ("claude", session), say=lambda line: self.log(f"{item.pr.text}: {line}"))
+        if needs_agent(after.plan):
             self.inbox.release(item, self.clock() + BUSY_S)
         else:
             self.inbox.ack(item)
 
-    def _run_agent(self, item: Item, argv: list[str], where: str) -> Optional[str]:
-        """The agent's output, or None when the lease was lost or the owner stopped it (`runner stop`), which ends it."""
-        stop = stop_path(item.pr)
-        stop.unlink(missing_ok=True)
+    def stopped(self, scope: tuple[model.PRRef, ...], since: float) -> bool:
+        """The owner ran `runner stop` on any PR of this item's stack since the item's work began."""
+        for pr in scope:
+            path = stop_path(pr)
+            try:
+                if path.stat().st_mtime >= since:
+                    path.unlink(missing_ok=True)
+                    return True
+            except OSError:
+                continue
+        return False
+
+    def _run_agent(self, item: Item, scope: tuple[model.PRRef, ...], argv: list[str], where: str, started: float) -> Optional[str]:
+        """The agent's output, or None when the lease was lost or the owner stopped it, which ends the agent and waits
+        for it to exit before the slot is given back. A renew the relay could not answer (a wake before the network
+        is back) is tried again a minute later; only the relay saying the lease is gone stops the agent."""
         process = self.spawn(argv, cwd=where, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
         chunks: list[str] = []
         reader = threading.Thread(target=lambda: chunks.append(process.stdout.read() if process.stdout else ""), daemon=True)
         reader.start()
         renewed = self.clock()
-        while process.poll() is None:
-            self.sleep(1)
-            if stop.exists():
-                process.terminate()
-                stop.unlink(missing_ok=True)
-                self.inbox.ack(item)
-                self.log(f"{item.pr.text}: stopped by the owner")
-                return None
-            if self.clock() - renewed >= RENEW_S:
-                renewed = self.clock()
-                if not self.inbox.renew(item):
-                    process.terminate()
-                    self.log(f"{item.pr.text}: the lease was lost; the agent stopped so it writes nothing more")
+        try:
+            while process.poll() is None:
+                self.sleep(1)
+                if self.stopped(scope, started):
+                    self._end(process)
+                    self.inbox.ack(item)
+                    self.log(f"{item.pr.text}: stopped by the owner")
                     return None
+                if self.clock() - renewed >= RENEW_S:
+                    answer = self.inbox.renew(item)
+                    if answer is False:
+                        self._end(process)
+                        self.log(f"{item.pr.text}: the lease was lost; the agent stopped so it writes nothing more")
+                        return None
+                    renewed = self.clock() if answer else renewed + 60
+        except BaseException:
+            self._end(process)
+            raise
         reader.join(timeout=5)
         return "".join(chunks)
+
+    def _end(self, process) -> None:
+        process.terminate()
+        try:
+            process.wait(timeout=30)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            process.wait()
 
     def serve(self, rounds: Optional[int] = None) -> None:
         """Long-poll the inbox for as many items as there are free slots, and work each in its own thread. A poll that

@@ -402,7 +402,7 @@ def writes(command: Optional[str], cwd: Optional[str]) -> list[Write]:
                     write = Write(WriteKind.LAND_NEXT, shown, base, push=LAND_NEXT_OPTIONS.parse(args).on("--push"), session=session)
                 elif verb == "setup" and "--apply" in args:
                     write = Write(WriteKind.LAND_SETUP, shown, base)
-                elif verb == "runner" and args[:1] and args[0] in ("install", "run", "stop", "uninstall"):
+                elif verb == "runner" and {"install", "run", "stop", "uninstall"} & set(args):
                     write = Write(WriteKind.LAND_RUNNER, shown, base)
             if write:
                 found.append(write)

@@ -50,7 +50,7 @@ def decode(data: dict) -> model.Mode:
             cls=model.PRClass(data["cls"]) if data.get("cls") in {c.value for c in model.PRClass} else None,
             outcome=model.Outcome(data["outcome"]) if data.get("outcome") in {o.value for o in model.Outcome} else None,
             origin=data["origin"] if data.get("origin") == RUNNER else None,
-            scope=tuple(n for n in data.get("scope") or () if isinstance(n, int) and not isinstance(n, bool)))
+            scope=tuple(t for t in data.get("scope") or () if isinstance(t, str) and _ref(t)))
     except (KeyError, TypeError):
         return model.Mode()
 
@@ -193,14 +193,14 @@ def session_of_caller(given: Optional[str] = None) -> Optional[tuple[str, str]]:
     return next(((agent, os.environ[var]) for agent, var in SESSION_ENV.items() if os.environ.get(var)), None)
 
 
-def start_runner(agent: str, session: str, pr: model.PRRef, scope: tuple[int, ...]) -> model.Mode:
+def start_runner(agent: str, session: str, pr: model.PRRef, scope: tuple[model.PRRef, ...]) -> model.Mode:
     """The marker of a session the local runner starts for `pr`, written before the agent runs: land mode by the
     runner's act (the user's, when they installed it), bound to `pr`, limited to `scope`, never with a waiver. A marker
     already there is replaced whole, because the session id is the runner's own and new."""
     with change(agent, session) as data:
         data.clear()
         data.update({"entry": {"by": RUNNER, "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "pr_hint": pr.number},
-                     "pr": pr.text, "bound_at": time.time(), "origin": RUNNER, "scope": sorted(set(scope) | {pr.number})})
+                     "pr": pr.text, "bound_at": time.time(), "origin": RUNNER, "scope": sorted({r.text for r in scope} | {pr.text})})
         written = dict(data)
     return decode(written)
 
