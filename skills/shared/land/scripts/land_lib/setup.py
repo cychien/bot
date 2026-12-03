@@ -587,6 +587,8 @@ its own once its checks pass.
 """
 
 ARM = "mutation($id: ID!) { enablePullRequestAutoMerge(input: {pullRequestId: $id, mergeMethod: SQUASH}) { clientMutationId } }"
+MERGE = ("mutation($id: ID!, $head: GitObjectID!) { mergePullRequest(input: {pullRequestId: $id, mergeMethod: SQUASH, "
+         "expectedHeadOid: $head}) { pullRequest { merged } } }")
 
 
 def _arm(gh: Gh, node_id: str) -> Optional[str]:
@@ -594,6 +596,18 @@ def _arm(gh: Gh, node_id: str) -> Optional[str]:
     answer = gh.ok("POST", "graphql", {"query": ARM, "variables": {"id": node_id}})
     errors = answer.get("errors") if isinstance(answer, dict) else None
     return "; ".join(e.get("message", "") for e in errors) if errors else None
+
+
+def _merge_now(gh: Gh, slug: str, pr: SetupPR) -> str:
+    """GitHub will not arm auto-merge on a pull request it could merge right now, so ask it to merge the head it holds,
+    once, which the ruleset decides exactly as auto-merge would have."""
+    head = gh.ok("GET", f"repos/{slug}/pulls/{pr.number}")["head"]["sha"]
+    answer = gh.ok("POST", "graphql", {"query": MERGE, "variables": {"id": pr.node_id, "head": head}})
+    errors = answer.get("errors") if isinstance(answer, dict) else None
+    if errors:
+        raise SetupError(f"GitHub could merge {pr.url} right now, so it would not arm auto-merge, and refused to merge "
+                         f"{head[:12]}: {'; '.join(e.get('message', '') for e in errors)}")
+    return f"merged {pr.url} at {head[:12]}: GitHub could merge it right now, so it would not arm auto-merge"
 
 
 def apply(gh: Gh, found: Found, want: Desired, changes: tuple[Change, ...], say: Callable[[str], None] = print) -> None:
@@ -643,9 +657,12 @@ def apply(gh: Gh, found: Found, want: Desired, changes: tuple[Change, ...], say:
             else:
                 say(f"pushed {commit[:12]} to {pr.url}")
         refused = _arm(gh, pr.node_id)
-        if refused:
+        if refused and "clean status" in refused.lower():
+            say(_merge_now(gh, slug, pr))
+        elif refused:
             raise SetupError(f"GitHub would not arm auto-merge on {pr.url}: {refused}")
-        say(f"auto-merge on {pr.url}: armed")
+        else:
+            say(f"auto-merge on {pr.url}: armed")
     if "ruleset" in kinds:
         current = gh.ok("GET", f"repos/{slug}/rulesets/{found.ruleset['id']}") if found.ruleset else None
         body = ruleset_body(pinned(want.ruleset, current), current)

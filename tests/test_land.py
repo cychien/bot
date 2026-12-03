@@ -932,8 +932,22 @@ class Setup(unittest.TestCase):
     def test_a_refused_auto_merge_stops_setup_instead_of_counting_as_applied(self):
         want = setup.desired(CONFIGURED)
         f = found(direct_push=False, ruleset=as_github_returns(want.ruleset), actions=want.actions, labels=want.labels)
-        gh = FakeGh(f, graphql={"data": None, "errors": [{"message": "Pull request is in clean status"}]})
-        with self.assertRaisesRegex(setup.SetupError, "GitHub would not arm auto-merge on https://github.com/x/pull/3: Pull request is in clean status"):
+        gh = FakeGh(f, graphql={"data": None, "errors": [{"message": "Base branch was modified"}]})
+        with self.assertRaisesRegex(setup.SetupError, "GitHub would not arm auto-merge on https://github.com/x/pull/3: Base branch was modified"):
+            setup.apply(gh, f, want, setup.diff(f, want), say=lambda _: None)
+
+    def test_a_setup_pull_request_github_could_merge_right_now_is_merged_at_the_head_it_holds(self):
+        want = setup.desired(CONFIGURED)
+        f = found(direct_push=False, ruleset=as_github_returns(want.ruleset), actions=want.actions, labels=want.labels)
+        clean = {"data": None, "errors": [{"message": "Pull request Pull request is in clean status"}]}
+        said = []
+        gh = FakeGh(f, graphql=[clean, {"data": {"mergePullRequest": {"pullRequest": {"merged": True}}}}])
+        setup.apply(gh, f, want, setup.diff(f, want), say=said.append)
+        merge = [b for m, p, b in gh.calls if p == "graphql"][-1]
+        self.assertEqual((merge["query"], merge["variables"]), (setup.MERGE, {"id": "PR_x", "head": "e" * 40}))
+        self.assertEqual(said[-1], f"merged https://github.com/x/pull/3 at {'e' * 12}: GitHub could merge it right now, so it would not arm auto-merge")
+        gh = FakeGh(f, graphql=[clean, {"data": None, "errors": [{"message": "Required status check land/policy is expected"}]}])
+        with self.assertRaisesRegex(setup.SetupError, "refused to merge eeeeeeeeeeee: Required status check land/policy is expected"):
             setup.apply(gh, f, want, setup.diff(f, want), say=lambda _: None)
 
     def test_a_gated_repository_gets_its_workflow_and_config_through_an_owner_pull_request(self):
@@ -1074,7 +1088,9 @@ class FakeGh(setup.Gh):
         if path.endswith("git/commits"):
             return 201, {"sha": "d" * 40}
         if path.endswith("graphql"):
-            return 200, self.graphql
+            return 200, self.graphql.pop(0) if isinstance(self.graphql, list) else self.graphql
+        if path.endswith("/pulls/3") and method == "GET":
+            return 200, {"head": {"sha": "e" * 40}}
         if path.endswith("pulls") and method == "POST":
             return 201, {"number": 3, "html_url": "https://github.com/x/pull/3", "node_id": "PR_x"}
         if "git/ref/heads/" in path:
