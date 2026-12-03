@@ -716,7 +716,9 @@ def advance(cwd: str, request: Request, caller: Optional[tuple[str, str]], make_
         raise StewardError("this checkout's origin is not on GitHub")
     number = request.pr or (m.pr if m.outcome is None else None)
     if number and local.repo and number.repo != local.repo:
-        raise StewardError(f"{number.text} is not in {local.repo.slug}, this checkout's repository")
+        if request.pr:
+            raise StewardError(f"{number.text} is not in {local.repo.slug}, this checkout's repository")
+        number = None
     did: list[str] = []
     snap = seen = expect = None
     p = model.Plan(())

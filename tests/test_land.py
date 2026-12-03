@@ -2850,6 +2850,17 @@ class Advance(GitRepos):
                 steward.advance(str(self.work), steward.Request(), ("claude", session), make_bot=lambda repo: bot)
             self.assertEqual([c for c in bot.calls if c[0] == "push"], [])
 
+    def test_a_landing_of_this_session_in_another_repository_leaves_this_checkouts_work_its_own(self):
+        elsewhere = model.PRRef(model.Repo("cychien", "land-sandbox"), 119)
+        mode.bind("claude", "s1", elsewhere, model.PRClass.HELD)
+        self.git(self.work, "switch", "--quiet", "-c", "feat-x")
+        head = self.commit("src/app.py", "x\n", "feat(app): add x")
+        fake = FakeGitHub(SITE)
+        steward.advance(str(self.work), steward.Request(title="feat(app): add x", body="## Scope\n\nx\n"), ("claude", "s1"), make_bot=lambda repo: fake)
+        self.assertEqual(fake.calls[:2], [("push", "feat-x", head), ("open", "feat-x", "main", "feat(app): add x")])
+        with self.assertRaisesRegex(steward.StewardError, "cychien/land-sandbox#119 is not in cychien/site"):
+            steward.advance(str(self.work), steward.Request(pr=elsewhere), ("claude", "s1"), make_bot=lambda repo: fake)
+
     def test_next_pushes_opens_arms_and_hands_back_the_watch_line_then_a_second_run_changes_nothing(self):
         self.git(self.work, "switch", "--quiet", "-c", "feat-x")
         head = self.commit("src/app.py", "x\n", "feat(app): add x")
