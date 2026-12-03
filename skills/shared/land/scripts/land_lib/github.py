@@ -535,7 +535,8 @@ class Bot:
             parsed = text
         if status >= 400 and status not in ok:
             message = parsed.get("message") if isinstance(parsed, dict) else str(parsed)[:300]
-            raise GitHubError(self._scrub(f"{method} {path.split('?')[0]}: HTTP {status}: {message}"), status, transient=status >= 500 or status == 429)
+            limited = status == 429 or (status == 403 and "rate limit" in str(message).lower())
+            raise GitHubError(self._scrub(f"{method} {path.split('?')[0]}: HTTP {status}: {message}"), status, transient=status >= 500 or limited)
         return status, parsed, response_headers
 
     def rest(self, access: Access, method: str, path: str, body: object = None, ok: tuple[int, ...] = ()) -> tuple[int, object]:
@@ -554,7 +555,8 @@ class Bot:
         if not isinstance(answer, dict):
             raise GitHubError("GraphQL answered something that is not JSON", transient=True)
         if answer.get("errors"):
-            raise GitHubError(self._scrub("GraphQL: " + "; ".join(e.get("message", "") for e in answer["errors"])))
+            limited = any(e.get("type") == "RATE_LIMITED" or "rate limit" in str(e.get("message", "")).lower() for e in answer["errors"])
+            raise GitHubError(self._scrub("GraphQL: " + "; ".join(e.get("message", "") for e in answer["errors"])), transient=limited)
         return answer.get("data") or {}
 
     def _vars(self, number: int) -> dict:

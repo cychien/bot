@@ -69,7 +69,7 @@ query($owner: String!, $name: String!, $after: String) {
     owner { login }
     defaultBranchRef { name }
     config: object(expression: "HEAD:.github/land.json") { ... on Blob { text } }
-    pullRequests(states: OPEN, first: 100, after: $after) { pageInfo { hasNextPage endCursor } nodes {
+    pullRequests(states: OPEN, first: 20, after: $after) { pageInfo { hasNextPage endCursor } nodes {
       id number body headRefOid headRefName baseRefName isCrossRepository
       author { login __typename }
       mergeable
@@ -82,7 +82,7 @@ query($owner: String!, $name: String!, $after: String) {
         statusCheckRollup { contexts(first: 100) { nodes {
           __typename
           ... on CheckRun { name status conclusion startedAt checkSuite { app { slug } workflowRun { event } }
-            annotations(first: 10) { nodes { title message } } }
+            annotations(first: 5) { nodes { title message } } }
           ... on StatusContext { context state }
         } } }
       } } }
@@ -300,7 +300,7 @@ export class GitHub {
     let repo: Json | null = null;
     let after: string | null = null;
     const all: Json[] = [];
-    for (let page = 0; page < 20; page++) {
+    for (let page = 0; page < 100; page++) {
       const { data, errors } = await this.graphql("read", QUERY, { owner: this.repo.owner, name: this.repo.name, after });
       if (errors.length || !data.repository) throw new Unavailable(`GitHub could not read ${slug(this.repo)}: ${errors.join("; ")}`);
       repo = data.repository;

@@ -1623,6 +1623,21 @@ class Checks(unittest.TestCase):
                                      model.Check("deploy", model.CheckState.PENDING)))
 
 
+class RateLimit(unittest.TestCase):
+    def test_a_spent_rate_limit_is_a_wait_never_work_for_the_agent(self):
+        for answer in ((200, {"errors": [{"type": "RATE_LIMITED", "message": "API rate limit already exceeded for installation ID 1."}]}),
+                       (403, {"message": "API rate limit exceeded for installation ID 1."}), (429, {"message": "slow down"})):
+            send, _ = fake_send([answer])
+            bot = github.Bot(SITE, gateway=minted("ghs_r"), send=send)
+            with self.assertRaises(github.GitHubError) as caught:
+                bot.graphql("read", "query { viewer { login } }", {})
+            self.assertTrue(caught.exception.transient, answer)
+        send, _ = fake_send([(200, {"errors": [{"type": "NOT_FOUND", "message": "no such pull request"}]})])
+        with self.assertRaises(github.GitHubError) as caught:
+            github.Bot(SITE, gateway=minted("ghs_r"), send=send).graphql("read", "query { viewer { login } }", {})
+        self.assertFalse(caught.exception.transient)
+
+
 class ReviewWanted(unittest.TestCase):
     def node(self, conclusion="FAILURE", message=H, title=None):
         run = {**check_run("land/policy", conclusion=conclusion, event="pull_request_target", job=9),
