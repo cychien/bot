@@ -51,6 +51,7 @@ SEQUENCE_CONTROL = frozenset({"--abort", "--quit", "--continue", "--skip", "--ed
 HELP = frozenset({"--help", "-h"})
 GH_PR_WRITES = frozenset({"edit", "close", "reopen", "ready", "comment", "review"})
 LAND_CLI = "land.py"
+LAND_CLIS = (LAND_CLI, "land")  # the script, and the command skit links to it
 WRITING_METHODS = frozenset({"POST", "PUT", "PATCH", "DELETE"})
 FILE_TOOLS = frozenset({"write", "edit", "multiedit", "notebookedit", "write_file", "replace", "create_file", "str_replace_editor",
                         "edit_file", "apply_patch"})
@@ -62,7 +63,7 @@ INTERPRETERS = frozenset({"python", "python3", "ruby", "node", "perl", "bash", "
 LABELS_ADDED_BY_LAND_ONLY = frozenset({"land:no-review"})
 LABELS_REMOVED_BY_THE_USER_ONLY = frozenset({"land:parked", "do not merge"})
 LAND_GLOBAL_VALUED = frozenset({"--session"})
-MENTIONS = ("git", "gh ", "gh\t", "curl", LAND_CLI)
+MENTIONS = ("git", "gh ", "gh\t", "curl", "land")
 REMOTE_TRACKING = re.compile(r"^(?:refs/remotes/|origin/|upstream/)|^FETCH_HEAD$|@\{(?:u|upstream)\}$")
 GIT_TIMEOUT_S = 5
 
@@ -396,7 +397,7 @@ def writes(command: Optional[str], cwd: Optional[str]) -> list[Write]:
             elif name == "curl":
                 kind = api_write(tokens)
                 write = Write(kind, shown, base) if kind else None
-            elif name == LAND_CLI and not HELP & set(rest):
+            elif name in LAND_CLIS and not HELP & set(rest):
                 verb, args, session = land_verb(rest)
                 if verb == "next":
                     write = Write(WriteKind.LAND_NEXT, shown, base, push=LAND_NEXT_OPTIONS.parse(args).on("--push"), session=session)

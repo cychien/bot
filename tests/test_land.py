@@ -1123,6 +1123,14 @@ class Config(unittest.TestCase):
 
 
 class Wiring(unittest.TestCase):
+    def test_the_land_command_runs_land_py_through_any_link_to_it(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            link = pathlib.Path(tmp) / "land"
+            link.symlink_to(LAND_SCRIPTS.parent / "bin" / "land")
+            shown = subprocess.run([str(link), "--help"], capture_output=True, text=True, timeout=60)
+            direct = subprocess.run([sys.executable, str(LAND_SCRIPTS / "land.py"), "--help"], capture_output=True, text=True, timeout=60)
+        self.assertEqual((shown.returncode, shown.stdout), (0, direct.stdout))
+
     def test_both_workflows_setup_renders_hold_policy_py_whole_and_run_it_as_a_script(self):
         source = (LAND_SCRIPTS / "land_lib" / "policy.py").read_text()
         self.assertNotIn("${{", source)
@@ -3154,6 +3162,10 @@ class Commands(unittest.TestCase):
         self.assertTrue(commands.writes("python3 x/land.py next --push", "/w")[0].push)
         self.assertEqual(self.kinds("python3 x/land.py setup --apply --check test"), [("land-setup", "/w")])
         self.assertEqual(self.kinds("python3 x/land.py next --help"), [])
+        self.assertEqual(self.kinds("land next --title t --body-file b"), [("land-next", "/w")])
+        self.assertEqual(self.kinds("~/.local/bin/land setup --apply"), [("land-setup", "/w")])
+        self.assertEqual(self.kinds("land runner install --relay x --apply"), [("land-runner", "/w")])
+        self.assertEqual(self.kinds("landing next"), [])
 
     def test_a_cd_that_only_the_shell_can_follow_makes_the_workdir_unknown(self):
         self.assertEqual(self.kinds("(cd /wt && git commit -m x)"), [("commit", None)])

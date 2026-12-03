@@ -157,6 +157,42 @@ class Update(Harness):
         self.assertIn("everything is installed as recorded", self.skit("doctor"))
 
 
+class Commands(Harness):
+    def setUp(self):
+        super().setUp()
+        bin_dir = self.repo / "skills" / "eng" / "eng-a" / "bin"
+        bin_dir.mkdir()
+        (bin_dir / "enga").write_text("#!/bin/sh\necho eng-a says \"$@\"\n")
+        (bin_dir / "enga").chmod(0o755)
+        (bin_dir / "notes.txt").write_text("not a command")
+        self.commit()
+
+    def bin(self, name):
+        return self.home / ".local" / "bin" / name
+
+    def test_a_skills_command_is_linked_beside_skit_runs_and_leaves_with_the_skill(self):
+        self.assertEqual(self.bootstrap("eng").returncode, 0)
+        self.assertEqual(os.readlink(self.bin("enga")), str(self.store("eng-a") / "bin" / "enga"))
+        self.assertFalse(self.bin("notes.txt").exists())
+        run = subprocess.run(["enga", "hi"], capture_output=True, text=True, env=self.env)
+        self.assertEqual(run.stdout, "eng-a says hi\n")
+        self.assertIn("removed command enga", self.skit("remove", "eng"))
+        self.assertFalse(self.bin("enga").is_symlink())
+        self.skit("install", "eng")
+        self.skit("uninstall")
+        self.assertFalse(self.bin("enga").is_symlink())
+
+    def test_a_command_of_the_same_name_it_did_not_link_is_kept_unless_forced(self):
+        self.bin("enga").parent.mkdir(parents=True, exist_ok=True)
+        self.bin("enga").write_text("mine")
+        r = self.bootstrap("eng")
+        self.assertEqual(r.returncode, 1)
+        self.assertIn(f"conflict: {self.bin('enga')} exists and skit did not install it", r.stdout)
+        self.assertEqual(self.bin("enga").read_text(), "mine")
+        self.assertIn("backed up", self.skit("install", "--force"))
+        self.assertTrue(self.bin("enga").is_symlink())
+
+
 class RemoveAndUninstall(Harness):
     def setUp(self):
         super().setUp()

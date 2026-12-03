@@ -7,7 +7,7 @@ description: Land finished work without the user - push and open the pull reques
 
 Finished work reaches the default branch through one command, and stops exactly where a person must look: a change the site's visitors will see, and a pull request two fix rounds did not turn green. GitHub decides every merge, and the bot only asks it to. In a repository that ran setup, a ruleset nobody can bypass requires the repository's checks and `land/policy`, and auto-merge does the rest. GitHub will not arm auto-merge on a pull request it could merge right now, so for one that is already green the bot asks GitHub to merge its current head instead, and the same ruleset decides. Nothing an agent holds can merge. The bot that pushes is a GitHub App the user owns; the skills gateway holds its key and mints a write token only for a repository behind that ruleset.
 
-`LAND` means `python3 <this skill's folder>/scripts/land.py`.
+`LAND` means `python3 <this skill's folder>/scripts/land.py`. skit also links it as the `land` command, so a person types `land setup` or `land runner status`; the hooks treat `land` and `land.py` alike.
 
 ## When to land
 

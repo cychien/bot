@@ -74,7 +74,7 @@ Install with `skit`, this repository's installer. It needs only `python3` (3.9+)
 curl -fsSL https://raw.githubusercontent.com/cychien/skills/main/install.py | python3 - seo
 ```
 
-Name bundles (the folders above: `eng`, `seo`, `writing`, ...), single skills, or `all`. The `shared` bundle comes with every install, because the other skills build on it. skit puts the skills in `~/.agents/skills`, which Codex, Cursor, and Gemini CLI read, links each one into `~/.claude/skills` for Claude Code, and registers the hooks that `guard`, `autorun`, and `land` enforce their rules through. It installs for the agents it finds; `--agent claude --agent codex` picks them, and `--no-hooks` leaves every agent config alone. The command also puts `skit` in `~/.local/bin`.
+Name bundles (the folders above: `eng`, `seo`, `writing`, ...), single skills, or `all`. The `shared` bundle comes with every install, because the other skills build on it. skit puts the skills in `~/.agents/skills`, which Codex, Cursor, and Gemini CLI read, links each one into `~/.claude/skills` for Claude Code, and registers the hooks that `guard`, `autorun`, and `land` enforce their rules through. It installs for the agents it finds; `--agent claude --agent codex` picks them, and `--no-hooks` leaves every agent config alone. The command also puts `skit` in `~/.local/bin`, beside the commands skills ship for you to type (each file in a skill's `bin/`, such as `land` for the land skill's CLI), which come and go with their skill.
 
 ## Update and check
 
