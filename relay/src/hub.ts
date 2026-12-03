@@ -86,6 +86,7 @@ export class RepoHub extends DurableObject<Env> {
     sql.exec("CREATE TABLE IF NOT EXISTS mark (key TEXT PRIMARY KEY, touch TEXT NOT NULL, reasons TEXT NOT NULL, first_at INTEGER NOT NULL, last_at INTEGER NOT NULL, version INTEGER NOT NULL)");
     sql.exec("CREATE TABLE IF NOT EXISTS offered (number INTEGER PRIMARY KEY, digest TEXT NOT NULL)");
     sql.exec("CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)");
+    sql.exec("CREATE TABLE IF NOT EXISTS rewritten (branch TEXT PRIMARY KEY, at INTEGER NOT NULL)");
   }
 
   private meta(key: string): string | null {
@@ -98,14 +99,18 @@ export class RepoHub extends DurableObject<Env> {
   }
 
   /** One verified delivery. "duplicate" when its id (the hash of its signed body) was seen in the last SEEN_MS, and nothing changes. Otherwise the
-   * id is recorded, its touch is merged into the marks (one row per pull request, commit, or base branch), and the
-   * alarm is set to now. No fetch, so it returns in milliseconds and two deliveries cannot interleave. */
+   * id is recorded, a force push's time is kept for its branch, its touch is merged into the marks (one row per pull
+   * request, commit, or base branch), and the alarm is set to now. No fetch, so it returns in milliseconds and two deliveries cannot interleave. */
   async deliver(delivery: Delivery, at: number): Promise<"marked" | "duplicate"> {
     const sql = this.ctx.storage.sql;
     if (sql.exec("SELECT id FROM seen WHERE id = ?", delivery.id).toArray().length) return "duplicate";
     sql.exec("INSERT INTO seen (id, at) VALUES (?, ?)", delivery.id, at);
     this.setMeta("repo", `${delivery.repo.owner}/${delivery.repo.name}`);
-    this.mark(delivery.touch, at);
+    const t = delivery.touch;
+    if (t.kind === "base" && t.rewrittenAt) {
+      sql.exec("INSERT INTO rewritten (branch, at) VALUES (?, ?) ON CONFLICT(branch) DO UPDATE SET at = MAX(rewritten.at, excluded.at)", t.branch, t.rewrittenAt);
+    }
+    this.mark(t, at);
     await this.ctx.storage.setAlarm(at);
     return "marked";
   }
@@ -134,7 +139,7 @@ export class RepoHub extends DurableObject<Env> {
    *
    *   marks = every row of mark; sweep = now >= sweep_at
    *   no marks and not sweep        -> set the alarm to sweep_at; return
-   *   state = new GitHub(env, repo).read()
+   *   state = new GitHub(env, repo).read(rewritten), when each branch was last force-pushed
    *     any failure                 -> log; set the alarm to now + RETRY_MS; return, the marks kept
    *   not state.gated               -> drop the marks, set no alarm; return
    *   for each landing of state.landings that sweep covers or a mark touches:
@@ -145,7 +150,8 @@ export class RepoHub extends DurableObject<Env> {
    *       later                     -> log; go on
    *     for each [number, reasons] of agentWork(landing, marks, offered):
    *       inbox.offer(repo, number, reason, now) for each; store the digest
-   *   delete the marks read at the start whose version did not move meanwhile; prune seen older than SEEN_MS
+   *   delete the marks read at the start whose version did not move meanwhile; prune seen older than SEEN_MS, and
+   *   rewritten rows whose branch no landing names
    *   sweep_at = now + SWEEP_MS when sweep ran
    *   set the alarm: now when marks remain, sweep_at while state.landings is not empty, else none
    *
@@ -165,7 +171,7 @@ export class RepoHub extends DurableObject<Env> {
     const github = new GitHub(this.env, repo);
     let state;
     try {
-      state = await github.read();
+      state = await github.read(this.rewritten());
     } catch (e) {
       console.log(JSON.stringify({ "event.name": "relay.unavailable", repo: `${repo.owner}/${repo.name}`, message: e instanceof Error ? e.message : String(e) }));
       await this.ctx.storage.setAlarm(now + RETRY_MS);
@@ -203,12 +209,19 @@ export class RepoHub extends DurableObject<Env> {
     this.ctx.storage.sql.exec("DELETE FROM seen WHERE at < ?", now - SEEN_MS);
     const open = new Set(state.landings.flatMap((r) => r.landing.layers.map((l) => l.number)));
     for (const number of offered.keys()) if (!open.has(number)) this.ctx.storage.sql.exec("DELETE FROM offered WHERE number = ?", number);
+    const branches = new Set(state.landings.flatMap((r) => r.branches));
+    for (const branch of this.rewritten().keys()) if (!branches.has(branch)) this.ctx.storage.sql.exec("DELETE FROM rewritten WHERE branch = ?", branch);
     const nextSweep = sweep ? now + SWEEP_MS : sweepAt;
     this.setMeta("sweep_at", String(nextSweep));
     const remaining = this.ctx.storage.sql.exec("SELECT key FROM mark").toArray().length;
     if (remaining) await this.ctx.storage.setAlarm(Date.now());
     else if (state.landings.length) await this.ctx.storage.setAlarm(nextSweep);
     else await this.ctx.storage.deleteAlarm();
+  }
+
+  /** When each branch was last force-pushed, from the deliveries: kept while an open landing still names the branch. */
+  private rewritten(): Map<string, number> {
+    return new Map(this.ctx.storage.sql.exec<Row>("SELECT branch, at FROM rewritten").toArray().map((r) => [String(r.branch), Number(r.at)]));
   }
 
   private repo(): RepoName | null {

@@ -28,6 +28,9 @@ describe("what a delivery says to read again", () => {
   const cases: [string, unknown, unknown][] = [
     ["push", { ref: "refs/heads/main", repository: REPO }, { kind: "base", branch: "main" }],
     ["push", { ref: "refs/tags/v1", repository: REPO }, null],
+    ["push", { ref: "refs/heads/land/86", forced: true, repository: { ...REPO, pushed_at: 1764900000 } }, { kind: "base", branch: "land/86", rewrittenAt: 1764900000000 }],
+    ["push", { ref: "refs/heads/land/86", forced: true, deleted: true, repository: { ...REPO, pushed_at: 1764900000 } }, { kind: "base", branch: "land/86" }],
+    ["push", { ref: "refs/heads/land/86", forced: false, repository: { ...REPO, pushed_at: 1764900000 } }, { kind: "base", branch: "land/86" }],
     ["pull_request", { action: "synchronize", pull_request: { number: 7, head: { repo: REPO } }, repository: REPO }, { kind: "pull", number: 7, reason: null }],
     ["pull_request", { action: "opened", pull_request: { number: 7, head: { repo: { full_name: "fork/land-sandbox" } } }, repository: REPO }, null],
     ["pull_request_review", { action: "submitted", review: { state: "approved", body: "", user: { login: "cychien" } }, pull_request: { number: 7 }, repository: REPO }, { kind: "pull", number: 7, reason: null }],

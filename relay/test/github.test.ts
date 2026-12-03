@@ -116,6 +116,21 @@ describe("open bot pull requests as landings", () => {
     expect(onHead.landings[0].landing.layers[0].asked).toEqual(["cychien"]);
   });
 
+  it("holds a layer whose base was force-pushed until a verdict run that started after the push's second", () => {
+    const at = Date.parse("2026-12-03T10:00:00Z");
+    const startedAt = (iso: string) => ({ head: { nodes: [{ commit: { checkSuites: { nodes: [suite()] }, statusCheckRollup: { contexts: { nodes: [
+      run("test", "COMPLETED", "SUCCESS"), { ...policy("SUCCESS"), startedAt: iso }] } } } }] } });
+    const block = (over: Record<string, unknown>, rewritten: Map<string, number>) =>
+      landingsOf(repo([pr(70, { baseRefName: "land/69", ...over })]), BOT, new Map(), rewritten).landings[0].landing.layers[0].block;
+    expect(block(startedAt("2026-12-03T09:59:00Z"), new Map([["land/69", at]]))).toBe("stale");
+    expect(block(startedAt("2026-12-03T10:00:00Z"), new Map([["land/69", at]]))).toBe("stale");
+    expect(block(startedAt("2026-12-03T10:00:01Z"), new Map([["land/69", at]]))).toBe(null);
+    expect(block({}, new Map([["land/69", at]]))).toBe("stale");
+    expect(block(startedAt("2026-12-03T09:59:00Z"), new Map([["main", at]]))).toBe(null);
+    expect(block({ ...startedAt("2026-12-03T09:59:00Z"), head: { nodes: [{ commit: { checkSuites: { nodes: [suite()] }, statusCheckRollup: { contexts: { nodes: [
+      run("test", "COMPLETED", "FAILURE"), policy("SUCCESS")] } } } }] } }, new Map([["land/69", at]]))).toBe("red");
+  });
+
   it("is not gated without a gated config on the default branch", () => {
     expect(landingsOf(repo([pr(72)], null), BOT, new Map()).gated).toBe(false);
   });

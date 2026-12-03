@@ -4,6 +4,8 @@
 # release a pull request while the first red one stands. So this job reruns that head's land-policy run, found by its
 # run-name, and reports no check of its own that the ruleset reads. A review's run-name also records the base GitHub
 # showed the reviewer (the event's base.sha), which land/policy reads to bind an approval to the diff that was seen.
+# A force push of a branch changes the diff of each pull request based on it under a head that did not move, so it
+# reruns their verdicts too. That trigger runs this file as the pushed commit holds it, which the bot cannot edit.
 name: land-refresh
 run-name: land/${{ github.event_name }}/${{ github.event.action }}/${{ github.event.pull_request.number }}/${{ github.event.pull_request.head.repo.id }}/${{ github.event.pull_request.head.sha }}/${{ github.event.pull_request.base.sha }}/${{ github.event.review.id }}
 
@@ -12,6 +14,8 @@ on:
     types: [edited, labeled, unlabeled]
   pull_request_review:
     types: [submitted, dismissed]
+  push:
+    branches: ["**"]
 
 permissions:
   contents: read
@@ -19,12 +23,13 @@ permissions:
   actions: write
 
 concurrency:
-  group: land-refresh-${{ github.event.pull_request.number }}-${{ github.event.pull_request.head.sha }}
+  group: land-refresh-${{ github.event.pull_request.number || github.ref }}-${{ github.event.pull_request.head.sha || github.sha }}
   cancel-in-progress: false
 
 jobs:
   refresh:
     name: land/refresh
+    if: github.event_name != 'push' || (github.event.forced && !github.event.deleted)
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:

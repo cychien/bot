@@ -627,6 +627,46 @@ class Runner(unittest.TestCase):
         self.assertEqual([c for c in api.calls if c.startswith("POST")], ["POST repos/o/r/actions/runs/1/rerun"])
         self.assertEqual(slept, [policy.POLL_S])
 
+    def test_a_force_push_reruns_the_verdicts_of_the_prs_on_that_branch_whose_runs_started_before_it(self):
+        pushed = {"ref": "refs/heads/land/86", "forced": True, "repository": {"pushed_at": 1796292000}}
+        since = "2026-12-03T10:00:00Z"
+        prs = [{"number": 5, "head": {"sha": HEAD, "repo": {"id": 77, "full_name": "o/r"}}},
+               {"number": 6, "head": {"sha": OLD, "repo": {"id": 77, "full_name": "o/r"}}},
+               {"number": 7, "head": {"sha": "c" * 40, "repo": {"id": 99, "full_name": "fork/r"}}}]
+        started = {HEAD: "2026-12-03T10:00:00Z", OLD: "2026-12-03T10:00:01Z"}
+
+        def runs(path):
+            sha = re.search(r"head_sha=(\w+)", path).group(1)
+            number = 5 if sha == HEAD else 6
+            return 200, {"workflow_runs": [{"id": number, "display_title": policy.run_name("pull_request_target", "opened", number, 77, sha),
+                                            "run_started_at": started[sha]}]}
+
+        api = FakeApi([
+            (r"GET repos/o/r/pulls\?state=open&base=land%2F86&per_page=100&page=1", (200, prs)),
+            (r"GET repos/o/r/actions/workflows/land-policy\.yml/runs\?.*", runs),
+            (r"GET repos/o/r/actions/runs/5", (200, {"status": "completed"})),
+            (r"POST repos/o/r/actions/runs/5/rerun", (201, {})),
+        ])
+        self.assertEqual(time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(1796292000)), since)
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(policy.rerun_rewritten(api, "o/r", pushed), 1)
+        self.assertEqual([c for c in api.calls if c.startswith("POST")], ["POST repos/o/r/actions/runs/5/rerun"])
+        self.assertFalse(any("c" * 40 in c for c in api.calls))
+        for quiet in ({**pushed, "forced": False}, {**pushed, "deleted": True}, {**pushed, "ref": "refs/tags/v1"}):
+            api = FakeApi([])
+            self.assertEqual(policy.rerun_rewritten(api, "o/r", quiet), 0)
+            self.assertEqual(api.calls, [])
+
+    def test_main_on_a_push_reruns_the_rewritten_branchs_verdicts(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            event = pathlib.Path(tmp) / "event.json"
+            event.write_text(json.dumps({"ref": "refs/heads/land/86", "forced": True, "repository": {"pushed_at": 1764756000}}))
+            env = {"GITHUB_EVENT_PATH": str(event), "GITHUB_EVENT_NAME": "push", "GITHUB_REPOSITORY": "o/r"}
+            api = FakeApi([(r"GET repos/o/r/pulls\?.*", (200, []))])
+            with contextlib.redirect_stdout(io.StringIO()) as out:
+                self.assertEqual(policy.main(env, api), 0)
+            self.assertEqual(out.getvalue(), "reran 0 verdict run(s) on refs/heads/land/86\n")
+
     def test_main_fails_the_verdict_and_refreshes_on_every_other_event(self):
         with tempfile.TemporaryDirectory() as tmp:
             event = pathlib.Path(tmp) / "event.json"
@@ -1083,7 +1123,8 @@ class Wiring(unittest.TestCase):
                          ({"pull_request_target": {"types": ["opened", "synchronize", "reopened"]}}, ["land/policy"],
                           {"contents": "read", "pull-requests": "read", "issues": "read", "actions": "read"}))
         self.assertEqual((refresh.triggers, [j.name for j in refresh.jobs], refresh.permissions),
-                         ({"pull_request_target": {"types": ["edited", "labeled", "unlabeled"]}, "pull_request_review": {"types": ["submitted", "dismissed"]}},
+                         ({"pull_request_target": {"types": ["edited", "labeled", "unlabeled"]}, "pull_request_review": {"types": ["submitted", "dismissed"]},
+                           "push": {"branches": ["**"]}},
                           ["land/refresh"], {"contents": "read", "pull-requests": "read", "actions": "write"}))
         self.assertEqual(sorted(set(policy.VERDICT_ACTIONS)), sorted(verdict.triggers["pull_request_target"]["types"]))
 

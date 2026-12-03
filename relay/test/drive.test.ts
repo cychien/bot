@@ -9,7 +9,7 @@ interface Case {
   actions: Action[];
 }
 
-const BLOCKS: readonly (Block | null)[] = [null, "closed", "parked", "conflict", "red", "answer", "held"];
+const BLOCKS: readonly (Block | null)[] = [null, "closed", "parked", "conflict", "red", "answer", "stale", "held"];
 const ACTIONS: readonly Action["action"][] = ["update-branch", "rebase-stack", "request-review", "arm-frontier", "merge-frontier", "disarm"];
 const LAYER_FIELDS = ["armed", "asked", "behind", "block", "head", "number", "pending"];
 

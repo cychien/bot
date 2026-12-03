@@ -1,4 +1,4 @@
-import { env } from "cloudflare:test";
+import { env, runInDurableObject } from "cloudflare:test";
 import { exports } from "cloudflare:workers";
 import { describe, expect, it } from "vitest";
 import type { Read } from "../src/github";
@@ -73,6 +73,17 @@ describe("the webhook route", () => {
     const raw = new TextEncoder().encode(JSON.stringify(body));
     const digest = Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", raw)), (b) => b.toString(16).padStart(2, "0")).join("");
     expect(await hub.deliver({ id: digest, repo: { owner: "refused", name: "hub-test" }, touch: { kind: "base", branch: "main" } }, Date.now())).toBe("duplicate");
+  });
+
+  it("keeps the latest force push of each branch, which a plain push does not move", async () => {
+    const hub = env.REPO_HUB.get(env.REPO_HUB.idFromName("refused/rewritten-test"));
+    const repo = { owner: "refused", name: "rewritten-test" };
+    await hub.deliver({ id: "r-1", repo, touch: { kind: "base", branch: "land/86", rewrittenAt: 2000 } }, Date.now());
+    await hub.deliver({ id: "r-2", repo, touch: { kind: "base", branch: "land/86", rewrittenAt: 1000 } }, Date.now());
+    await hub.deliver({ id: "r-3", repo, touch: { kind: "base", branch: "land/86" } }, Date.now());
+    await hub.deliver({ id: "r-4", repo, touch: { kind: "base", branch: "land/87", rewrittenAt: 3000 } }, Date.now());
+    const rows = await runInDurableObject(hub, (_, state) => state.storage.sql.exec("SELECT branch, at FROM rewritten ORDER BY branch").toArray());
+    expect(rows).toEqual([{ branch: "land/86", at: 2000 }, { branch: "land/87", at: 3000 }]);
   });
 
   it("accepts a signed delivery at once, and a replay of its id changes nothing", async () => {

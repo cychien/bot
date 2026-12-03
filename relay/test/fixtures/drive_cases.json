@@ -757,5 +757,79 @@
       ]
     },
     "actions": []
+  },
+  {
+    "name": "a layer over a force-pushed base takes the merge request off the stack, and only the layers below it merge",
+    "landing": {
+      "stacked": true,
+      "reviewers": [
+        "cychien"
+      ],
+      "layers": [
+        {
+          "number": 11,
+          "head": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "block": null,
+          "pending": false,
+          "behind": false,
+          "armed": false,
+          "asked": []
+        },
+        {
+          "number": 12,
+          "head": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "block": "stale",
+          "pending": false,
+          "behind": false,
+          "armed": true,
+          "asked": []
+        }
+      ]
+    },
+    "actions": [
+      {
+        "action": "merge-frontier",
+        "layer": {
+          "number": 11,
+          "head": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        },
+        "disarm": 12
+      }
+    ]
+  },
+  {
+    "name": "a stale bottom layer takes the merge request off the stack",
+    "landing": {
+      "stacked": true,
+      "reviewers": [
+        "cychien"
+      ],
+      "layers": [
+        {
+          "number": 11,
+          "head": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "block": "stale",
+          "pending": false,
+          "behind": false,
+          "armed": false,
+          "asked": []
+        },
+        {
+          "number": 12,
+          "head": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "block": null,
+          "pending": false,
+          "behind": false,
+          "armed": true,
+          "asked": []
+        }
+      ]
+    },
+    "actions": [
+      {
+        "action": "disarm",
+        "number": 12
+      }
+    ]
   }
 ]

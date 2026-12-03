@@ -7,8 +7,9 @@
 // The relay decides nothing else about a pull request. Whether an approval counts is `land/policy`'s, read here as that
 // check's result; what needs an agent is `land.py next`'s, and the relay only tells the inbox what happened.
 
-/** Why a layer cannot merge until someone acts; the first that holds, in this order. */
-export type Block = "closed" | "parked" | "conflict" | "red" | "answer" | "held";
+/** Why a layer cannot merge until someone acts or a verdict reports; the first that holds, in this order. "stale": its
+ * base was force-pushed, which changed its diff under the same head, and no land/policy run started after that push. */
+export type Block = "closed" | "parked" | "conflict" | "red" | "answer" | "stale" | "held";
 
 /** One open pull request, reduced to what the rule reads. */
 export interface Layer {

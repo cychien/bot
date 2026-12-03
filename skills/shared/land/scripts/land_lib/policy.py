@@ -587,16 +587,21 @@ def read_facts(api: Api, repo: str, number: int, payload: dict) -> tuple[Facts, 
     return facts, rules(None if problem else api.text_at(repo, CONFIG_PATH, rules_ref))
 
 
-def rerun_verdicts(api: Api, repo: str, number: int, head_repo_id: int, head_sha: str, sleep: Callable = time.sleep) -> int:
+def rerun_verdicts(api: Api, repo: str, number: int, head_repo_id: int, head_sha: str, sleep: Callable = time.sleep,
+                   since: Optional[str] = None) -> int:
     """Rerun this PR's verdict runs for `head_sha` (one, or two after a reopen) and return how many it reran. A run still
     going read the PR before this event, so it waits for it to finish first, and stops early when the PR's head moved.
     A second run's green check does not release a PR while the first run's red check stands (prototype P5), so the only
-    way a review, a label, or an edit changes the verdict is to run the same check again."""
+    way a review, a label, or an edit changes the verdict is to run the same check again. With `since` (GitHub's ISO
+    8601 UTC time, to the second), a head whose verdict run started after it already read what changed then: none."""
     titles = {run_name(VERDICT_EVENT, action, number, head_repo_id, head_sha) for action in VERDICT_ACTIONS}
     workflow = WORKFLOW_PATH.rsplit("/", 1)[1]
     listing = api.json(f"repos/{repo}/actions/workflows/{workflow}/runs?event={VERDICT_EVENT}&head_sha={head_sha}&per_page=100")
+    runs = [r for r in listing["workflow_runs"] if r["display_title"] in titles]
+    if since and any(str(r.get("run_started_at") or "") > since for r in runs):
+        return 0
     reran = 0
-    for run in sorted((r for r in listing["workflow_runs"] if r["display_title"] in titles), key=lambda r: r["id"]):
+    for run in sorted(runs, key=lambda r: r["id"]):
         waited = 0
         while api.json(f"repos/{repo}/actions/runs/{run['id']}")["status"] != "completed":
             if waited >= RERUN_WAIT_S or api.json(f"repos/{repo}/pulls/{number}")["head"]["sha"] != head_sha:
@@ -611,13 +616,34 @@ def rerun_verdicts(api: Api, repo: str, number: int, head_repo_id: int, head_sha
     return reran
 
 
+def rerun_rewritten(api: Api, repo: str, payload: dict, sleep: Callable = time.sleep) -> int:
+    """A force push of a branch rewrites the base of each open PR on it: their diffs change under heads that did not move,
+    as when a stacked layer is reset to an older commit, so each one's verdict runs again, unless a run for its head
+    started after the push. Pull requests from forks are not land's. Returns how many runs it reran."""
+    ref = str(payload.get("ref") or "")
+    if not (payload.get("forced") and not payload.get("deleted") and ref.startswith("refs/heads/")):
+        return 0
+    since = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(int(payload["repository"]["pushed_at"])))
+    reran = 0
+    for pr in api.pages(f"repos/{repo}/pulls?state=open&base={urllib.parse.quote(ref[len('refs/heads/'):], safe='')}"):
+        head_repo = pr["head"].get("repo") or {}
+        if head_repo.get("full_name") == repo:
+            reran += rerun_verdicts(api, repo, pr["number"], head_repo["id"], pr["head"]["sha"], sleep, since)
+    return reran
+
+
 def main(environ: Optional[dict] = None, api: Optional[Api] = None) -> int:
-    """The workflow's one step: the verdict on a new head, else a refresh that reruns that head's verdict run."""
+    """The workflow's one step: the verdict on a new head; the verdicts of the PRs on a force-pushed branch; else a
+    refresh that reruns that head's verdict run."""
     environ = os.environ if environ is None else environ
     with open(environ["GITHUB_EVENT_PATH"], encoding="utf-8") as f:
         payload = json.load(f)
     api = api or Api(environ["GH_TOKEN"], environ.get("GITHUB_API_URL", "https://api.github.com"))
-    repo, pr = environ["GITHUB_REPOSITORY"], payload["pull_request"]
+    repo = environ["GITHUB_REPOSITORY"]
+    if environ["GITHUB_EVENT_NAME"] == "push":
+        print(f"reran {rerun_rewritten(api, repo, payload)} verdict run(s) on {payload.get('ref')}")
+        return 0
+    pr = payload["pull_request"]
     if environ["GITHUB_EVENT_NAME"] == VERDICT_EVENT and payload.get("action") in VERDICT_ACTIONS:
         try:
             result = verdict(*read_facts(api, repo, pr["number"], payload))

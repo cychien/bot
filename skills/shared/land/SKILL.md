@@ -98,7 +98,7 @@ When two agents in a row leave what `next` asks unchanged, the runner leaves tha
 2. Setup is the user's command, because it changes repository-wide settings with their own `gh` login. Show them the plan and the line, and let them change any flag and run it. In an autonomous run, put the line in the final report instead and go on.
 3. `--apply` reports each change as it makes it. A second run reports "Already set up, nothing to change."
 
-What it sets: the `land` ruleset on the default branch (required checks that must be up to date, `land/policy` from GitHub Actions, squash only, resolved conversations, no deletion or force push, no bypass for anyone), auto-merge and branch deletion with squash as the only merge method, read-only workflow tokens, the labels `land:parked` and `land:no-review`, the `land-policy` workflow (the check) and the `land-refresh` workflow (which reruns it on a review, a label, or an edited description), and `.github/land.json`:
+What it sets: the `land` ruleset on the default branch (required checks that must be up to date, `land/policy` from GitHub Actions, squash only, resolved conversations, no deletion or force push, no bypass for anyone), auto-merge and branch deletion with squash as the only merge method, read-only workflow tokens, the labels `land:parked` and `land:no-review`, the `land-policy` workflow (the check) and the `land-refresh` workflow (which reruns it on a review, a label, an edited description, or a force push of the branch a pull request is based on), and `.github/land.json`:
 
 ```json
 {

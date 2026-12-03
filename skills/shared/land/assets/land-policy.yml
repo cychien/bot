@@ -3,7 +3,8 @@
 # This workflow is the repository's merge gate for what a person must look at: the ruleset requires its check,
 # `land/policy`, which it reports for each new head of a pull request, from this file as the default branch holds it.
 # The bot that opens pull requests cannot push workflow files, so no pull request changes the rule it is judged by.
-# A review, a label, or an edited description changes the verdict through land-refresh.yml, which reruns this run.
+# A review, a label, an edited description, or a force push of the base changes the verdict through land-refresh.yml,
+# which reruns this run.
 # That job lives in its own file because GitHub reads a required check from the newest run of each workflow, so a
 # refresh run here would hide the check it refreshes.
 name: land-policy
