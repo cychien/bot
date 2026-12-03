@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""skit: install, update, and check skills for Claude Code, Codex, Cursor, and Gemini CLI.
+"""skit: install, update, and check skills for Claude Code, Codex, Cursor, and Gemini CLI, and run what they ship.
 
 usage:
   skit install [TARGET ...] [--agent NAME ...] [--source URL|PATH] [--ref REF] [--link] [--no-hooks | --hooks] [--force]
@@ -8,6 +8,7 @@ usage:
   skit list [--available]
   skit doctor
   skit uninstall [--force]
+  skit COMMAND [ARG ...]   a command a skill ships in its bin/ folder, such as `skit land setup`
 
 A TARGET is a bundle (a category folder such as `seo`), a skill name, or `all`. The `shared` bundle is always installed.
 """
@@ -18,7 +19,7 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from skit_lib import agents, doctor, hooks, place, source, state  # noqa: E402
+from skit_lib import agents, doctor, hooks, place, run, source, state  # noqa: E402
 from skit_lib.catalog import ALWAYS, Catalog  # noqa: E402
 
 
@@ -189,8 +190,17 @@ def require_installed():
     return data
 
 
+VERBS = ("install", "update", "remove", "list", "doctor", "uninstall")
+
+
 def main():
-    parser = argparse.ArgumentParser(prog="skit", description="Install, update, and check skills for coding agents.")
+    if len(sys.argv) > 1 and sys.argv[1] not in VERBS and not sys.argv[1].startswith("-"):
+        target = run.find(sys.argv[1])
+        if target is None:
+            sys.exit(f"skit: no command or skill command named {sys.argv[1]}. Skill commands: {', '.join(run.offered()) or 'none'}")
+        os.execv(str(target), [str(target), *sys.argv[2:]])
+    parser = argparse.ArgumentParser(prog="skit", description="Install, update, and check skills for coding agents, and run what they ship.",
+                                     epilog=f"Skill commands: {', '.join(run.offered()) or 'none'} (skit <command> --help)")
     sub = parser.add_subparsers(dest="cmd", required=True)
     p = sub.add_parser("install", help="install bundles or skills, plus the shared bundle, and register hooks")
     p.add_argument("targets", nargs="*", metavar="TARGET", help="a bundle, a skill, or all; none reinstalls what is selected")

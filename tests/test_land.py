@@ -3163,8 +3163,11 @@ class Commands(unittest.TestCase):
         self.assertEqual(self.kinds("python3 x/land.py setup --apply --check test"), [("land-setup", "/w")])
         self.assertEqual(self.kinds("python3 x/land.py next --help"), [])
         self.assertEqual(self.kinds("land next --title t --body-file b"), [("land-next", "/w")])
-        self.assertEqual(self.kinds("~/.local/bin/land setup --apply"), [("land-setup", "/w")])
-        self.assertEqual(self.kinds("land runner install --relay x --apply"), [("land-runner", "/w")])
+        self.assertEqual(self.kinds("~/s/skills/shared/land/bin/land setup --apply"), [("land-setup", "/w")])
+        self.assertEqual(self.kinds("skit land runner install --relay x --apply"), [("land-runner", "/w")])
+        self.assertEqual(self.kinds("python3 ~/s/skit/skit.py land next --push"), [("land-next", "/w")])
+        self.assertEqual(self.kinds("skit land next --help"), [])
+        self.assertEqual(self.kinds("skit install land"), [])
         self.assertEqual(self.kinds("landing next"), [])
 
     def test_a_cd_that_only_the_shell_can_follow_makes_the_workdir_unknown(self):

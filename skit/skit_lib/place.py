@@ -6,7 +6,7 @@ import pathlib
 import shutil
 import time
 
-from . import agents, commands, state
+from . import agents, state
 
 IGNORED = {"__pycache__", ".DS_Store"}
 
@@ -176,5 +176,4 @@ def apply(data, catalog, wanted, force=False):
         if record is not None:
             data["skills"][name] = record
             link_for_agents(name, data["agents"], force, report)
-    commands.sync(data, force, report)
     return report

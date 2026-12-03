@@ -51,7 +51,8 @@ SEQUENCE_CONTROL = frozenset({"--abort", "--quit", "--continue", "--skip", "--ed
 HELP = frozenset({"--help", "-h"})
 GH_PR_WRITES = frozenset({"edit", "close", "reopen", "ready", "comment", "review"})
 LAND_CLI = "land.py"
-LAND_CLIS = (LAND_CLI, "land")  # the script, and the command skit links to it
+LAND_NAMES = (LAND_CLI, "land")  # the script, and the skill's bin/land that runs it
+SKIT = ("skit", "skit.py")  # `skit land ...` runs bin/land
 WRITING_METHODS = frozenset({"POST", "PUT", "PATCH", "DELETE"})
 FILE_TOOLS = frozenset({"write", "edit", "multiedit", "notebookedit", "write_file", "replace", "create_file", "str_replace_editor",
                         "edit_file", "apply_patch"})
@@ -397,7 +398,9 @@ def writes(command: Optional[str], cwd: Optional[str]) -> list[Write]:
             elif name == "curl":
                 kind = api_write(tokens)
                 write = Write(kind, shown, base) if kind else None
-            elif name in LAND_CLIS and not HELP & set(rest):
+            if name in SKIT and rest[:1] == ["land"]:
+                name, rest = LAND_CLI, rest[1:]
+            if name in LAND_NAMES and not HELP & set(rest):
                 verb, args, session = land_verb(rest)
                 if verb == "next":
                     write = Write(WriteKind.LAND_NEXT, shown, base, push=LAND_NEXT_OPTIONS.parse(args).on("--push"), session=session)
