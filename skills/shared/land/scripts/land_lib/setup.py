@@ -8,6 +8,8 @@ It runs with the user's own `gh` login, because every step is an admin call the 
 
 Order of `--apply`, chosen so the repository is never left looser than it was found. Setup never disables the ruleset:
   1. repository settings, the workflow token's default, and labels      (harmless alone)
+     and, on a public repository, the `land` Actions policy that lets the two workflows run on the events they use:
+     GitHub blocks `pull_request_target` there by default since 2026-12-02, and the verdict runs on it
   2. the two workflows and the config. On a repository where no active rule blocks a direct push to the default branch, one
      commit with the user's login. Otherwise a pull request the user opens with their own login from `land/setup`,
      auto-merge armed: `land/policy` counts a PR the owner opened and pushed as reviewed by the owner, so it merges when
@@ -35,6 +37,12 @@ LABELS = (
     (model.LABEL_PARKED, "b60205", "The agent could not fix it in two rounds; needs the owner"),
     (model.LABEL_NO_REVIEW, "fbca04", "The owner waived their review for this one pull request"),
 )
+POLICY_API = "2026-03-10"
+EVENT_POLICY = {
+    "name": RULESET_NAME, "enforcement": "active",
+    "conditions": {"workflow_path": {"include": list(model.WORKFLOW_PATHS), "exclude": []}},
+    "rules": [{"type": "restrict_action_events", "parameters": {"allowed_events": ["pull_request_review", "pull_request_target", "push"]}}],
+}
 SETTINGS = (("allow_auto_merge", True), ("delete_branch_on_merge", True), ("allow_squash_merge", True),
             ("allow_merge_commit", False), ("allow_rebase_merge", False))
 ACTIONS = (("default_workflow_permissions", "read"), ("can_approve_pull_request_reviews", False))
@@ -63,8 +71,10 @@ class Gh:
     def __init__(self, run: Callable = subprocess.run):
         self.run = run
 
-    def call(self, method: str, path: str, body: object = None, accept: Optional[str] = None) -> tuple[int, object]:
+    def call(self, method: str, path: str, body: object = None, accept: Optional[str] = None, version: Optional[str] = None) -> tuple[int, object]:
         args = ["gh", "api", "--method", method, "--include", "-H", "Cache-Control: no-cache", path]
+        if version:
+            args += ["-H", f"X-GitHub-Api-Version: {version}"]
         if accept:
             args += ["-H", f"Accept: {accept}"]
         if body is not None:
@@ -82,8 +92,8 @@ class Gh:
                 return status, text
         return status, text
 
-    def ok(self, method: str, path: str, body: object = None, accept: Optional[str] = None):
-        status, data = self.call(method, path, body, accept)
+    def ok(self, method: str, path: str, body: object = None, accept: Optional[str] = None, version: Optional[str] = None):
+        status, data = self.call(method, path, body, accept, version) if version else self.call(method, path, body, accept)
         if not 200 <= status < 300:
             message = data.get("message") if isinstance(data, dict) else str(data)[:200]
             errors = data.get("errors") if isinstance(data, dict) else None
@@ -147,6 +157,7 @@ class Found:
     setup_pr: Optional[SetupPR]
     labels: tuple[tuple[str, str, str], ...]
     app: AppStatus
+    event_policy: Optional[dict] = None  # the `land` Actions policy as GitHub holds it; read on a public repository only
 
 
 @dataclasses.dataclass(frozen=True)
@@ -161,7 +172,7 @@ class Desired:
 
 @dataclasses.dataclass(frozen=True)
 class Change:
-    what: Literal["settings", "actions", "label", "files", "setup-pr", "ruleset"]
+    what: Literal["settings", "actions", "events", "label", "files", "setup-pr", "ruleset"]
     summary: str
 
 
@@ -332,13 +343,18 @@ def read(gh: Gh, repo: model.Repo, app: Callable[[model.Repo], AppStatus]) -> Fo
         setup_pr = SetupPR(number=pr["number"], url=pr["html_url"], node_id=pr["node_id"], files=files, armed=bool(pr.get("auto_merge")))
     labels = tuple((label["name"], label.get("color", "").lower(), label.get("description") or "")
                    for label in gh.pages(f"repos/{repo.slug}/labels"))
+    event_policy = None
+    if not info.get("private"):
+        listed = gh.ok("GET", f"repos/{repo.slug}/actions/policies?per_page=100", version=POLICY_API).get("policies", [])
+        mine = next((p for p in listed if p.get("name") == RULESET_NAME and p.get("source_type") == "Repository"), None)
+        event_policy = gh.ok("GET", f"repos/{repo.slug}/actions/policies/{mine['id']}", version=POLICY_API) if mine else None
     return Found(
         repo=repo, default_branch=default, head=head, private=bool(info.get("private")), owner=info["owner"]["login"], paths=paths,
         config_text=gh.text(repo, model.CONFIG_PATH, head), workflows=texts,
         settings=tuple((key, info.get(key)) for key, _ in SETTINGS),
         actions=tuple((key, permissions.get(key)) for key, _ in ACTIONS),
         ruleset=found_ruleset, direct_push=not any(rule.get("type") in PUSH_BLOCKERS for rule in branch_rules),
-        setup_pr=setup_pr, labels=labels, app=app(repo))
+        setup_pr=setup_pr, labels=labels, app=app(repo), event_policy=event_policy)
 
 
 # --- deciding ---------------------------------------------------------------------------------------------------------------
@@ -487,6 +503,23 @@ def _listing(items: list[str]) -> str:
     return items[0] if len(items) == 1 else f"{', '.join(items[:-1])} and {items[-1]}"
 
 
+def _event_view(p: Optional[dict]) -> Optional[tuple]:
+    if not p:
+        return None
+    paths = ((p.get("conditions") or {}).get("workflow_path") or {})
+    rules = tuple(sorted((r.get("type"), tuple(sorted((r.get("parameters") or {}).get("allowed_events") or ()))) for r in p.get("rules") or ()))
+    return p.get("enforcement"), tuple(sorted(paths.get("include") or ())), tuple(sorted(paths.get("exclude") or ())), rules
+
+
+def events_change(found: Found) -> Optional[Change]:
+    """The `land` Actions policy a public repository needs, or None. A private one runs `pull_request_target` as before."""
+    if found.private or _event_view(found.event_policy) == _event_view(EVENT_POLICY):
+        return None
+    verb = "update" if found.event_policy else "create"
+    return Change("events", f"{verb} Actions policy {RULESET_NAME}: {' and '.join(model.WORKFLOW_PATHS)} may run on "
+                            f"{', '.join(EVENT_POLICY['rules'][0]['parameters']['allowed_events'])}")
+
+
 def diff(found: Found, want: Desired) -> tuple[Change, ...]:
     """The changes that turn `found` into `want`, in apply order. () means the repository is set up. Pure."""
     changes = []
@@ -494,6 +527,7 @@ def diff(found: Found, want: Desired) -> tuple[Change, ...]:
     changes += [Change("settings", f"{key}: {json.dumps(have.get(key))} -> {json.dumps(value)}") for key, value in want.settings if have.get(key) != value]
     have = dict(found.actions)
     changes += [Change("actions", f"{key}: {json.dumps(have.get(key))} -> {json.dumps(value)}") for key, value in want.actions if have.get(key) != value]
+    changes += [c for c in (events_change(found),) if c]
     labels = {name: (color, description) for name, color, description in found.labels}
     for name, color, description in want.labels:
         if name not in labels:
@@ -569,6 +603,12 @@ def apply(gh: Gh, found: Found, want: Desired, changes: tuple[Change, ...], say:
     if "actions" in kinds:
         gh.ok("PUT", f"repos/{slug}/actions/permissions/workflow", dict(want.actions))
         say("set " + ", ".join(c.summary for c in changes if c.what == "actions"))
+    if "events" in kinds:
+        if found.event_policy:
+            gh.ok("PUT", f"repos/{slug}/actions/policies/{found.event_policy['id']}", EVENT_POLICY, version=POLICY_API)
+        else:
+            gh.ok("POST", f"repos/{slug}/actions/policies", EVENT_POLICY, version=POLICY_API)
+        say(next(c.summary for c in changes if c.what == "events").replace("create ", "created ", 1).replace("update ", "updated ", 1))
     labels = {name for name, _, _ in found.labels}
     for name, color, description in want.labels:
         if any(c.what == "label" and c.summary.endswith(f" {name}") for c in changes):

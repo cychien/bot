@@ -776,7 +776,8 @@ def found(**changes):
         paths=("README.md", "design/theme.css", "src/app.txt", ".github/workflows/ci.yml"), config_text=None,
         workflows=((".github/workflows/ci.yml", "name: ci\non:\n  pull_request:\n  push:\n    branches: [main]\njobs:\n  test:\n    runs-on: x\n"),),
         settings=setup.SETTINGS, actions=(("default_workflow_permissions", "write"), ("can_approve_pull_request_reviews", False)),
-        ruleset=None, direct_push=True, setup_pr=None, labels=(), app=setup.AppStatus(True, "cychien-land[bot]"))
+        ruleset=None, direct_push=True, setup_pr=None, labels=(), app=setup.AppStatus(True, "cychien-land[bot]"),
+        event_policy={**setup.EVENT_POLICY, "id": 4, "source_type": "Repository"})
     return dataclasses.replace(base, **changes)
 
 
@@ -793,9 +794,9 @@ def as_github_returns(ruleset):
     return {**ruleset, "id": 9, "rules": list(reversed(rules)), "current_user_can_bypass": "never", "node_id": "RRS_x"}
 
 
-def set_up(want):
-    return found(config_text=want.config.to_text(), workflows=found().workflows + want.files[:2], actions=want.actions,
-                 ruleset=as_github_returns(want.ruleset), direct_push=False, labels=want.labels)
+def set_up(want, **changes):
+    return found(**{"config_text": want.config.to_text(), "workflows": found().workflows + want.files[:2], "actions": want.actions,
+                    "ruleset": as_github_returns(want.ruleset), "direct_push": False, "labels": want.labels, **changes})
 
 
 class Setup(unittest.TestCase):
@@ -812,6 +813,29 @@ class Setup(unittest.TestCase):
             setup.Change("ruleset", "create ruleset land on main: required checks land/policy (GitHub Actions), test, up to date, "
                                     "squash only, resolved conversations, no deletion or force push, no bypass"),
         ))
+
+    def test_a_public_repository_gets_the_land_actions_policy_and_a_private_one_none(self):
+        want = setup.desired(CONFIGURED)
+        events = [c for c in setup.diff(set_up(want, event_policy=None), want) if c.what == "events"]
+        self.assertEqual(events, [setup.Change("events", "create Actions policy land: .github/workflows/land-policy.yml and "
+                                                         ".github/workflows/land-refresh.yml may run on pull_request_review, pull_request_target, push")])
+        self.assertEqual([c for c in setup.diff(set_up(want, event_policy=None, private=True), want) if c.what == "events"], [])
+        narrowed = {**setup.EVENT_POLICY, "id": 4, "rules": [{"type": "restrict_action_events", "parameters": {"allowed_events": ["push"]}}]}
+        self.assertEqual([c.summary.split(":")[0] for c in setup.diff(set_up(want, event_policy=narrowed), want) if c.what == "events"],
+                         ["update Actions policy land"])
+        reordered = {**setup.EVENT_POLICY, "id": 4, "rules": [{"type": "restrict_action_events", "parameters": {"allowed_events": ["push", "pull_request_target", "pull_request_review"]}}]}
+        self.assertEqual([c for c in setup.diff(set_up(want, event_policy=reordered), want) if c.what == "events"], [])
+
+    def test_the_policy_is_created_before_the_workflows_that_need_it_or_updated_in_place(self):
+        want = setup.desired(CONFIGURED)
+        for policy_now, call in ((None, ("POST", "repos/cychien/land-sandbox/actions/policies")),
+                                 ({**setup.EVENT_POLICY, "id": 7, "enforcement": "disabled"}, ("PUT", "repos/cychien/land-sandbox/actions/policies/7"))):
+            f = found(event_policy=policy_now)
+            gh = FakeGh(f)
+            setup.apply(gh, f, want, setup.diff(f, want), say=lambda _: None)
+            at = [c[:2] for c in gh.calls].index(call)
+            self.assertEqual(gh.calls[at][2], setup.EVENT_POLICY)
+            self.assertLess(at, next(i for i, c in enumerate(gh.calls) if c[1].endswith("git/trees")))
 
     def test_a_set_up_repository_gets_no_change(self):
         want = setup.desired(CONFIGURED)
@@ -1017,8 +1041,10 @@ class FakeGh(setup.Gh):
         self.current = current if current is not None else f.ruleset
         super().__init__(run=None)
 
-    def call(self, method, path, body=None, accept=None):
+    def call(self, method, path, body=None, accept=None, version=None):
         self.calls.append((method, path, body))
+        if "/actions/policies" in path:
+            return (201 if method == "POST" else 200), {"id": 4}
         if "/rulesets/" in path and method == "GET":
             return 200, self.current
         if path.endswith("/rulesets") or "/rulesets/" in path:
