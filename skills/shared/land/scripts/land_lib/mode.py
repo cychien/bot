@@ -129,7 +129,7 @@ def enter(agent: str, session: str, entry: model.Entry) -> model.Mode:
 
 def leave(agent: str, session: str) -> model.Mode:
     """`/land off`: outcome OFF, written even when no marker exists yet, so an autonomous run in a gated repo leaves land
-    mode too. The bypass goes with it. The PR, if any, stays gated on GitHub and `/land <pr>` picks it up again."""
+    mode too. The bypass goes with it. The PR, if any, stays open on GitHub and `/land <pr>` picks it up again."""
     with change(agent, session) as data:
         data["outcome"] = model.Outcome.OFF.value
         data.pop("bypass", None)

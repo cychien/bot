@@ -30,12 +30,13 @@ import urllib.parse
 import urllib.request
 from typing import Callable, Literal, Optional
 
-from . import model, policy, receipts, siblings
+from . import by_hand, model, paths, policy, receipts, siblings
 
 API = "https://api.github.com"
 MINT_PATH = "/v1/github/installation-token"
 TIMEOUT_S = 20
 PUSH_TIMEOUT_S = 120
+USER_PUSH_TIMEOUT_S = 15 * 60
 REUSE_MARGIN_S = 5 * 60
 REFUSED = ("not_gated", "not_installed")
 JOURNAL_MARK = "<!-- land:journal v1 "
@@ -217,13 +218,29 @@ def nodes(connection: Optional[dict]) -> list[dict]:
     return [node for node in ((connection or {}).get("nodes") or []) if node]
 
 
-def parse_checks(commit: dict, required: tuple[str, ...]) -> tuple[model.Check, ...]:
+def _report(name: str, found: list[dict]) -> model.Check:
+    states = [(_check_state(n), n) for n in found]
+    pick = next((p for p in states if p[0] is model.CheckState.FAILED), None) or \
+        next((p for p in states if p[0] is model.CheckState.PENDING), None) or states[-1]
+    state, node = pick
+    url = node.get("detailsUrl") or node.get("targetUrl")
+    job = node.get("databaseId") if node["__typename"] == "CheckRun" and (node.get("checkSuite") or {}).get("workflowRun") else None
+    return model.Check(name, state, url, job)
+
+
+def parse_checks(commit: dict, required: Optional[tuple[str, ...]]) -> tuple[model.Check, ...]:
     """One Check per name in `required + (CHECK_NAME,)`, from the head commit's rollup. For land/policy only a check run
     from an Actions run on `pull_request_target` counts. A name reported more than once is FAILED when any report
     failed (a second green run does not release a red one, P5), else PENDING when any runs. A name nobody reported is
     PENDING while any Actions run on the head is unfinished or land/policy has not reported, and FAILED once all have:
-    a skipped required check would otherwise wait forever."""
+    a skipped required check would otherwise wait forever. `required` None, a repository merged by hand, which has no
+    land/policy and whose required checks a user's token cannot read: one Check per name the head reports."""
     rollup = nodes((commit.get("statusCheckRollup") or {}).get("contexts"))
+    if required is None:
+        every: dict[str, list[dict]] = {}
+        for node in rollup:
+            every.setdefault(node.get("name") if node.get("__typename") == "CheckRun" else node.get("context"), []).append(node)
+        return tuple(_report(name, found) for name, found in every.items() if name)
     suites = [s for s in nodes(commit.get("checkSuites")) if (s.get("app") or {}).get("slug") == ACTIONS_APP and s.get("workflowRun")]
     names = tuple(dict.fromkeys((*required, model.CHECK_NAME)))
     reports: dict[str, list[dict]] = {name: [] for name in names}
@@ -245,13 +262,7 @@ def parse_checks(commit: dict, required: tuple[str, ...]) -> tuple[model.Check, 
             never = name != model.CHECK_NAME and policy_done and runs_done
             checks.append(model.Check(name, model.CheckState.FAILED if never else model.CheckState.PENDING, missing=True))
             continue
-        states = [(_check_state(n), n) for n in found]
-        pick = next((p for p in states if p[0] is model.CheckState.FAILED), None) or \
-            next((p for p in states if p[0] is model.CheckState.PENDING), None) or states[-1]
-        state, node = pick
-        url = node.get("detailsUrl") or node.get("targetUrl")
-        job = node.get("databaseId") if node["__typename"] == "CheckRun" and (node.get("checkSuite") or {}).get("workflowRun") else None
-        checks.append(model.Check(name, state, url, job))
+        checks.append(_report(name, found))
     return tuple(checks)
 
 
@@ -298,10 +309,12 @@ def rounds_of(found: tuple[model.PushedReceipt, ...], journal: tuple[model.Journ
     return tuple(out)
 
 
-def parse_snapshot(repo: model.Repo, pr: dict, required: tuple[str, ...], bot: str, files: Optional[tuple[str, ...]] = None,
-                   commits: Optional[list[dict]] = None, issue_comments: Optional[list[dict]] = None) -> model.Snapshot:
+def parse_snapshot(repo: model.Repo, pr: dict, required: Optional[tuple[str, ...]], bot: str, files: Optional[tuple[str, ...]] = None,
+                   commits: Optional[list[dict]] = None, issue_comments: Optional[list[dict]] = None,
+                   kept: tuple[model.JournalEntry, ...] = ()) -> model.Snapshot:
     """A Snapshot from the SNAPSHOT query's `pullRequest` node. `bot` is the bot's login (`<slug>[bot]`); `files` and
     `commits` replace the node's own when the caller listed them over REST (renames, or more than the query's window).
+    `kept` is the journal `UserHands` keeps on this machine, after the one in the PR's comments.
     When the commits seen still fall short of the PR's count, receipts may be missing, so the count is padded up to
     the cap with unreadable receipts: an unknown round parks, it never buys another push."""
     me = bot
@@ -340,7 +353,7 @@ def parse_snapshot(repo: model.Repo, pr: dict, required: tuple[str, ...], bot: s
             feedback.append(model.Feedback(node["id"], login, node.get("submittedAt") or "",
                                            _excerpt(node.get("body")) or "(changes requested, no comment)"))
     journal = tuple(entry for node in comment_nodes
-                    if identity(node.get("author")) == me and (entry := journal_entry(node.get("body"))))
+                    if identity(node.get("author")) == me and (entry := journal_entry(node.get("body")))) + kept
     state = {"OPEN": model.PRState.OPEN, "MERGED": model.PRState.MERGED}.get(pr["state"], model.PRState.CLOSED)
     subjects = frozenset((c.get("message") or "").split("\n", 1)[0] for c in commits)
     oids = frozenset(c["oid"] for c in commits if c.get("oid"))
@@ -554,7 +567,7 @@ class Bot:
 
     # --- reads -------------------------------------------------------------------------------------------------------------
 
-    def snapshot(self, number: int, required: tuple[str, ...]) -> model.Snapshot:
+    def snapshot(self, number: int, required: Optional[tuple[str, ...]]) -> model.Snapshot:
         """The PR, from one GraphQL query with a read token (`parse_snapshot` has every parsing decision). A PR with
         more than 100 files or a renamed file also lists its files over REST, so a rename counts under both names."""
         pr = self.graphql("read", SNAPSHOT, self._vars(number))["repository"]["pullRequest"]
@@ -569,7 +582,10 @@ class Bot:
         if pr["commits"]["totalCount"] > len(window):
             commits = merge_commits(pr["headRefOid"], self.commits(number), window)
         comments = self.comments(number) if (pr["comments"].get("totalCount") or 0) > len(nodes(pr["comments"])) else None
-        return parse_snapshot(self.repo, pr, required, self.login, files, commits, comments)
+        return parse_snapshot(self.repo, pr, required, self.login, files, commits, comments, self._kept(number))
+
+    def _kept(self, number: int) -> tuple[model.JournalEntry, ...]:
+        return ()
 
     def comments(self, number: int) -> list[dict]:
         """Every comment of the PR, oldest first, in the snapshot's node shape: the journal is read whole, so a
@@ -835,6 +851,94 @@ class Bot:
         except GitHubError as e:
             return str(e)
         return None
+
+
+class UserHands(Bot):
+    """The user's own hands on a repository they merge by hand (`by_hand`): `gh`'s token for the API, and their own git,
+    remote, and pre-push hooks for the push. It never arms or merges, and keeps land's journal on this machine, so the
+    pull request carries nothing its author would not have written: no journal comment, no label, no receipt."""
+
+    def _token(self, access: Access) -> str:
+        held = self._tokens.get("user")
+        if held:
+            return held[0]
+        try:
+            done = self._run(["gh", "auth", "token", "--hostname", "github.com"], capture_output=True, text=True, timeout=self._timeout())
+        except (OSError, subprocess.TimeoutExpired) as e:
+            raise GitHubError(f"gh gave no token for github.com ({e}); the user runs `gh auth login`") from None
+        token = (done.stdout or "").strip()
+        if done.returncode or not token:
+            raise GitHubError("gh is not logged in to github.com; the user runs `gh auth login`")
+        self._tokens["user"] = (token, float("inf"))
+        return token
+
+    @property
+    def login(self) -> str:
+        if self._login is None:
+            _, me, _ = self._request("read", "GET", "user")
+            if not isinstance(me, dict) or not isinstance(me.get("login"), str):
+                raise GitHubError("GET user named no login")
+            self._login = me["login"]
+        return self._login
+
+    def push(self, cwd: str, branch: str, head: str, default_branch: Optional[str], lease: Optional[str] = None) -> None:
+        """`git push origin <head>:refs/heads/<branch>` as the user would type it, their hooks included. Never the
+        default branch."""
+        if not branch or branch == default_branch or branch.startswith("refs/"):
+            raise GitHubError(f"land never pushes {branch or 'no branch'}: only a pull request's own branch")
+        argv = ["git", "-C", cwd, "push", "--quiet", "origin", f"{head}:refs/heads/{branch}"]
+        if lease:
+            argv[5:5] = [f"--force-with-lease=refs/heads/{branch}:{lease}"]
+        try:
+            done = self._run(argv, env={**os.environ, "GIT_TERMINAL_PROMPT": "0"}, capture_output=True, text=True,
+                             timeout=USER_PUSH_TIMEOUT_S)
+        except subprocess.TimeoutExpired:
+            raise GitHubError(f"git push of {branch} took over {USER_PUSH_TIMEOUT_S} s", transient=True) from None
+        if done.returncode:
+            raise GitHubError(self._scrub(f"git push of {branch}: {(done.stderr or done.stdout).strip()[:500]}"))
+
+    def arm(self, number: int, expected_head: str, merge_if_clean: bool) -> Literal["armed", "merged"]:
+        raise GitHubError(f"{self.repo.slug} merges by hand: land never arms or merges pull request {number}")
+
+    def link_stack(self, below: int, above: int) -> Optional[str]:
+        raise GitHubError(f"{self.repo.slug} merges by hand: land stacks none of its pull requests")
+
+    def journal(self, snap: model.Snapshot, entry: model.JournalEntry, text: str) -> bool:
+        """An answer in words is posted as the comment a person writes, `text` alone; every entry is kept on this
+        machine, after the post, so a retry may post an answer twice but never drops one."""
+        if entry in snap.journal:
+            return False
+        if isinstance(entry, model.Replied):
+            self.rest("write", "POST", f"issues/{snap.ref.number}/comments", {"body": text})
+        path = self._journal_path(snap.ref.number)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with path.open("a", encoding="utf-8") as f:
+            f.write(json.dumps(journal_text(entry), ensure_ascii=False) + "\n")
+        return True
+
+    def _kept(self, number: int) -> tuple[model.JournalEntry, ...]:
+        try:
+            lines = self._journal_path(number).read_text(encoding="utf-8").splitlines()
+        except FileNotFoundError:
+            return ()
+        return tuple(entry for line in lines if line.strip() and (entry := journal_entry(json.loads(line))))
+
+    def _journal_path(self, number: int):
+        return paths.home() / "by-hand" / paths.segment(self.repo.owner) / paths.segment(self.repo.name) / f"{number}.jsonl"
+
+    def park(self, snap: model.Snapshot, action: model.Park) -> Optional[str]:
+        """Parked for this head, on this machine, then the review request: a person's next push unparks it."""
+        self.journal(snap, model.Parked(snap.head), "")
+        try:
+            self.request_review(snap.ref.number, tuple(r for r in action.reviewers if plain(r) not in snap.review_requested))
+        except GitHubError as e:
+            return str(e)
+        return None
+
+
+def hands(repo: model.Repo, deadline_s: Optional[float] = None) -> Bot:
+    """The user's hands on a repository they merge by hand, else the bot's."""
+    return (UserHands if by_hand.config(repo) else Bot)(repo, deadline_s=deadline_s)
 
 
 def park_text(snap: model.Snapshot, action: model.Park) -> str:

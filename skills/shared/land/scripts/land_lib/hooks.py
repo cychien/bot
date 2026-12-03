@@ -131,7 +131,7 @@ def on_prompt(event) -> tuple[str, Optional[str]]:
     agent, session = event.agent, event.session
     if found.kind == "exit":
         m = mode.leave(agent, session)
-        where = f"{m.pr.url} stays gated on GitHub; `/land {m.pr.number}` resumes it." if m.pr else "Nothing lands until the user asks again."
+        where = f"{m.pr.url} stays open on GitHub; `/land {m.pr.number}` resumes it." if m.pr else "Nothing lands until the user asks again."
         return "context", f"Land mode is off for this session. {where}"
     if found.kind == "enter":
         m = mode.enter(agent, session, model.Entry(found.trigger, now(), found.pr))
@@ -263,7 +263,7 @@ def on_stop(event) -> tuple[str, Optional[str]]:
         return PASS
     if mode.note_block(agent, session) >= IDLE_LIMIT:
         return "note", (f"land: {m.pr.url} is still in flight and nothing watches it; the turn ends after {IDLE_LIMIT} stops with "
-                        f"nothing done between them. It stays gated on GitHub, and `/land {m.pr.number}` resumes it.")
+                        f"nothing done between them. It stays open on GitHub, and `/land {m.pr.number}` resumes it.")
     cls = m.cls.value if m.cls else "open"
     if m.cls in model.WAITS:
         return "block", (f"Land mode is on and {m.pr.url} is {cls} with nothing watching it. Run `{cli(agent, session)} next` and start the "

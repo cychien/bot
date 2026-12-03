@@ -17,7 +17,7 @@ import subprocess
 import tempfile
 from typing import Optional
 
-from . import model
+from . import by_hand, model
 
 GIT_TIMEOUT_S = 30
 FETCH_TIMEOUT_S = 120
@@ -72,7 +72,7 @@ class Local:
     head: Optional[str]                    # None before the first commit
     dirty: bool                            # tracked changes or untracked files that are not ignored
     ahead: tuple[str, ...]                 # subjects of the commits on HEAD that origin/<default> lacks, oldest first
-    config: Optional[model.RepoConfig]     # `.github/land.json` at origin/<default>; None when there is none
+    config: Optional[model.RepoConfig]     # by_hand.config, else `.github/land.json` at origin/<default>; None for neither
 
     @property
     def on_default(self) -> bool:
@@ -126,9 +126,9 @@ def read_local(cwd: str, fetch_default: bool = True) -> Local:
         ahead = tuple(line for line in listed.split("\n") if line)
     elif head:
         ahead = tuple(line for line in out(root, "log", "--reverse", "--format=%s", "HEAD").split("\n") if line)
-    config = config_at_default(root, default) if has_default else None
-    return Local(root=root, repo=repo_of_url(url) if url else None, default_branch=default, branch=branch, head=head,
-                 dirty=dirty, ahead=ahead, config=config)
+    repo = repo_of_url(url) if url else None
+    config = by_hand.config(repo) or (config_at_default(root, default) if has_default else None)
+    return Local(root=root, repo=repo, default_branch=default, branch=branch, head=head, dirty=dirty, ahead=ahead, config=config)
 
 
 @dataclasses.dataclass(frozen=True)

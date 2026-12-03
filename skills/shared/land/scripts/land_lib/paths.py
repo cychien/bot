@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import pathlib
+import re
 
 
 def home() -> pathlib.Path:
@@ -28,3 +29,10 @@ def spellings(path: pathlib.Path) -> tuple[str, ...]:
             rest = text[len(user) + 1:]
             found |= {f"~/{rest}", f"$HOME/{rest}", f"${{HOME}}/{rest}"}
     return tuple(sorted(found))
+
+
+def segment(name: str) -> str:
+    """An owner or repository name as one path segment: GitHub's characters only, never `.` or `..`."""
+    if not re.fullmatch(r"[A-Za-z0-9_.-]+", name) or name in (".", ".."):
+        raise ValueError(f"{name!r} is not a GitHub owner or repository name")
+    return name

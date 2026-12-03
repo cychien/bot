@@ -3528,7 +3528,7 @@ class Rules(HookHarness):
     def test_land_off_ends_the_mode_and_push_is_denied_again(self):
         self.say("ship it")
         self.bind(12, model.PRClass.HELD)
-        self.assertEqual(self.say("/land off"), f"Land mode is off for this session. {REF.url} stays gated on GitHub; `/land 12` resumes it.")
+        self.assertEqual(self.say("/land off"), f"Land mode is off for this session. {REF.url} stays open on GitHub; `/land 12` resumes it.")
         self.assertEqual(self.marker()["outcome"], "off")
         self.assertFalse(self.finish(model.Outcome.MERGED))
         self.assertEqual(self.marker()["outcome"], "off")

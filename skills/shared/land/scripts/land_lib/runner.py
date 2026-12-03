@@ -34,7 +34,7 @@ import urllib.request
 import uuid
 from typing import Callable, Optional
 
-from . import github, mode, model, paths, siblings, steward, workspace
+from . import by_hand, github, mode, model, paths, siblings, steward, workspace
 
 SLOTS = 2
 WAIT_S = 50
@@ -116,6 +116,9 @@ def install_config(relay: Optional[str], pairs) -> Config:
         if "=" not in pair:
             raise ValueError(f"--repo {pair}: give it as <owner>/<name>=<path to its checkout>")
         name, path = pair.split("=", 1)
+        if by_hand.config(model.Repo.parse(name)):
+            raise ValueError(f"--repo {pair}: {name} is on {by_hand.KEY} in {paths.config()}; the runner lands only the bot's "
+                             "pull requests, and that repository merges by hand")
         where = pathlib.Path(path).expanduser().resolve()
         if not (where / ".git").exists():
             raise ValueError(f"--repo {pair}: {where} is not a git checkout")
@@ -255,7 +258,7 @@ def clone(config: Config, repo: model.Repo, slot: int) -> str:
     source = config.repos.get(repo.slug)
     if source is None:
         raise steward.StewardError(f"runner.json maps no checkout for {repo.slug}")
-    target = home() / "clones" / _part(repo.owner) / _part(repo.name) / str(slot)
+    target = home() / "clones" / paths.segment(repo.owner) / paths.segment(repo.name) / str(slot)
     if not (target / ".git").exists():
         target.parent.mkdir(parents=True, exist_ok=True)
         url = workspace.out(source, "remote", "get-url", "origin")
@@ -292,14 +295,7 @@ def needs_agent(plan: model.Plan) -> bool:
 
 def stop_path(pr: model.PRRef) -> pathlib.Path:
     """Under land's state folder, which the hooks keep every agent's tools from writing: only `runner stop` does."""
-    return paths.home() / "runner-stop" / _part(pr.repo.owner) / _part(pr.repo.name) / str(pr.number)
-
-
-def _part(name: str) -> str:
-    """An owner or repository name as one path segment: GitHub's characters only, never `.` or `..`."""
-    if not re.fullmatch(r"[A-Za-z0-9_.-]+", name) or name in (".", ".."):
-        raise ValueError(f"{name!r} is not a GitHub owner or repository name")
-    return name
+    return paths.home() / "runner-stop" / paths.segment(pr.repo.owner) / paths.segment(pr.repo.name) / str(pr.number)
 
 
 @contextlib.contextmanager

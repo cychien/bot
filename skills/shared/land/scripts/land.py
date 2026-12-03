@@ -5,6 +5,7 @@
       The whole loop in one command. It pushes and opens the PR as the bot, arms auto-merge, deploys the preview,
       updates a branch that fell behind, counts fix rounds, parks on the third, and prints the one thing left for you:
       a fix to make, a commit to create, or the sentinel to start. Run it again after you did that. Safe to repeat.
+      In a repository on merge_by_hand (~/.agents/land/config.json) it works as the user and never merges.
   land.py watch <owner>/<repo>#<n> --since <baseline>
       The sentinel's probe, exactly as `next` printed it. Exit 0: the PR changed since `next` printed the line, or
       `next` has something to do. Exit 8: keep waiting.
@@ -37,7 +38,7 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from land_lib import github, mode, model, policy, setup, siblings, steward, workspace  # noqa: E402
+from land_lib import by_hand, github, mode, model, paths, policy, setup, siblings, steward, workspace  # noqa: E402
 
 EXIT_OK, EXIT_ACT, EXIT_USAGE = 0, 1, 2
 
@@ -144,6 +145,15 @@ def cmd_setup(args: argparse.Namespace) -> int:
         repo = model.Repo.parse(args.repo) if args.repo else repo_of(os.getcwd())
     except ValueError as e:
         print(f"setup: {e}")
+        return EXIT_USAGE
+    try:
+        listed = by_hand.config(repo)
+    except model.ConfigError as e:
+        print(f"setup: {e}")
+        return EXIT_USAGE
+    if listed:
+        print(f"setup: {repo.slug} is on {by_hand.KEY} in {paths.config()}, so land opens its pull requests as you and never "
+              f"merges them; it gets no gate. Take it off that list first to gate it.")
         return EXIT_USAGE
     gh = setup.Gh()
     try:

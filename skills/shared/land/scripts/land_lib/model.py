@@ -63,6 +63,7 @@ class RepoMode(enum.Enum):
 
     GATED = "gated"              # ran setup: bot PR, server gate, auto-merge
     LOCAL_MERGE = "local-merge"  # this skills repo's own rule: fast-forward the default branch locally, no PR
+    BY_HAND = "by-hand"          # on the user's merge_by_hand list: the user's own PR, which a person merges
 
 
 class ConfigError(ValueError):
@@ -85,6 +86,15 @@ class RepoConfig:
     @property
     def gated(self) -> bool:
         return self.mode is RepoMode.GATED
+
+    @property
+    def opens_prs(self) -> bool:
+        return self.mode in (RepoMode.GATED, RepoMode.BY_HAND)
+
+    @property
+    def required(self) -> Optional[tuple[str, ...]]:
+        """The checks a PR waits on: the config's, or None by hand, where every check the head reports counts."""
+        return None if self.mode is RepoMode.BY_HAND else self.checks
 
     @classmethod
     def from_text(cls, text: str) -> "RepoConfig":

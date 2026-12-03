@@ -15,9 +15,9 @@ Land mode starts only from the user's own words, and hooks hold it, so you do no
 
 - **It starts** when the user tells you to commit, push, open a PR (開 PR, 發 PR), merge, or ship, or types `/land` (`/land <pr>` takes a pull request over). Only an instruction counts: "這個 commit 在做什麼", "explain the merge conflict", "should we ship this?", a word in quotes or code, and a sentence that says not to do it leave the mode off. In a repository that ran setup, an autonomous run is in land mode from its start.
 - **Outside it**, the hooks deny `git push`, `gh pr create`, `gh pr merge`, and a commit on the default branch, in every repository. Finish the task without landing: leave the work uncommitted, or committed on its own branch or worktree, and say where it is. A commit on a worktree's own branch, in a repository with no `origin`, or from a script you run (salvo, verify, publish) is not held, and neither is `git pull` or a `--help`, `--dry-run`, or `--abort`.
-- **Inside it**, raw `git push`, `gh pr create`, `gh pr merge`, and `gh pr edit` or `comment` are denied in favor of `LAND next`, which does each of them as the bot. In a repository without setup this holds even when the user said push: `next` commits the work on a branch, pushes nothing, and prints the setup line for the user.
+- **Inside it**, raw `git push`, `gh pr create`, `gh pr merge`, and `gh pr edit` or `comment` are denied in favor of `LAND next`, which does each of them as the bot. In a repository without setup this holds even when the user said push: `next` commits the work on a branch, pushes nothing, and prints the setup line for the user, unless the repository is one the user merges by hand (below).
 - **In every mode** no agent approves a pull request or changes a ruleset or branch protection, and nothing writes land's state folder but its hook and CLI.
-- **It ends** when the pull request merges, parks, or closes, or when the user says `/land off`; the pull request stays gated on GitHub, and `/land <pr>` resumes it.
+- **It ends** when the pull request merges, parks, or closes, or when the user says `/land off`; the pull request stays open on GitHub, and `/land <pr>` resumes it.
 
 Until a pull request is open you may still end the turn to ask the user something; an autonomous run routes that question through autorun instead. Once one is open, the turn ends only when it is merged, parked, or closed, held for the user's review, or watched by the sentinel line `next` printed; otherwise the stop is sent back with `LAND next`.
 
@@ -28,7 +28,7 @@ Until a pull request is open you may still end the turn to ask the user somethin
 3. Run `LAND next --title "<title>" --body-file <file>`. To take over a pull request that is already open (one you or another session opened), run `LAND next <pr>` instead. Give it a ten minute timeout, because it deploys the preview itself.
 4. Do the one thing it prints, then run `LAND next` again. Repeat until it prints a wait or an outcome.
    - **Commit needed.** It moved your work off the default branch, the tree has changes it will not land, or the pull request's branch moved on GitHub while you committed. Do what it says on the branch it names.
-   - **Fix round 1 or 2.** Red CI (with the failing log's last lines), a conflict with the default branch, or a review comment. Fix the cause, commit on the pull request's branch, and run `next`. It adds an empty `land: fix round` receipt commit on top and pushes both together; that commit is how the round is counted, so leave it in place. Resolve a conflict with the merge it prints, never a rebase, because nothing here force-pushes. To answer a review comment in words instead of a change, pass `--reply <id>="<text>"` with the id it printed: the thread stays open for the user and no round is spent. Push back when a comment drifts from the change's intent.
+   - **Fix round 1 or 2.** Red CI (with the failing log's last lines), a conflict with the default branch, or a review comment. Fix the cause, commit on the pull request's branch, and run `next`. It records the round in the pull request's journal, then pushes your fix. Resolve a conflict with the merge it prints, never a rebase, because nothing here force-pushes. To answer a review comment in words instead of a change, pass `--reply <id>="<text>"` with the id it printed: the thread stays open for the user and no round is spent. Push back when a comment drifts from the change's intent.
    - **Waiting.** Start the sentinel line it prints as a background job of your own, exactly as printed. When the sentinel exits, run `LAND next` again. When it says the turn may end, end it: the pull request is held for the user's review, which can take days, and the watch wakes you for a comment, an approval, or the merge.
 5. Stop at the outcome it prints.
    - **Merged.** GitHub merged it and deleted the branch. The repository's own deploy runs from the merge.
@@ -47,7 +47,7 @@ You never do these by hand, and `next` does each one whenever the pull request n
 - **The preview.** When the change touches the repository's design or content paths, it runs the repository's preview command (from the default branch's config, never your working tree) for the head commit and writes the link under `## Preview`. Pass `--preview-path /blog/<slug>` to link a page under it. A pull request that touches neither has no link.
 - **The review request** to the user, for a held or parked pull request.
 - **The branch update** when the default branch moved, which is not a fix round. A pull request held for the user is updated only once they approved it.
-- **The fix-round count**, kept as receipt commits on the pull request's branch, so it survives the session, a crash, and a takeover, and squash merge keeps them off the default branch.
+- **The fix-round count**, kept in journal comments on the pull request, so it survives the session, a crash, and a takeover.
 
 ## The session's landing
 
@@ -56,6 +56,24 @@ You never do these by hand, and `next` does each one whenever the pull request n
 The record also carries what the user said, which the prompt hook writes: the word that started the landing, and a sentence that waives their review for one pull request ("這次不用給我 review", "no review needed this time"), bound to the pull request in flight or else the next one this session opens. `next` turns it into the `land:no-review` label for that pull request only, and it ends with that pull request. You cannot add that label yourself, and it never covers a change to `.github/land.json` or a workflow. A session whose user said `/land off` gets no landing.
 
 A repository whose config says `"mode": "local-merge"` (this skills repository) has no pull requests: a commit on the default branch is allowed in land mode, a fast-forward of it from a branch is allowed in any mode, and `next` fast-forwards the default branch to your branch locally and pushes it only when the user's word was push, merge, ship, or `/land`. Otherwise it prints the push for the user. `--push` is for a caller with no session, such as the user's own shell; the hook denies it to a session whose user did not say push.
+
+## Repositories the user merges by hand
+
+Some repositories, such as a company's, must never auto-merge. The user lists them in `~/.agents/land/config.json`:
+
+```json
+{"merge_by_hand": ["acme/*", {"repo": "acme-labs/site", "reviewers": ["alice"]}]}
+```
+
+Each entry is an `owner/name` glob, optionally with the logins to ask for review. A listed repository needs no setup, and is treated this way even when it has its own `.github/land.json`:
+
+- **`next` works as the user.** It pushes with the user's own git, which runs their hooks, and opens the pull request with their `gh` login, so it looks like one they opened.
+- **Nothing ever merges it.** `next` never arms auto-merge and never asks GitHub to merge.
+- **It still tends the pull request.** It waits on CI, and it fixes red checks, conflicts, and colleagues' comments for at most two rounds, then parks.
+- **Every check the head reports counts.** A green pull request waits for a person, with its watch running, so the turn may end.
+- **The pull request carries only what a person would write.** There is no journal comment and no label. Rounds and parking are kept in `~/.agents/land/by-hand/`, and a person's own push to a parked pull request unparks it.
+
+`setup` and `runner install` refuse a listed repository. A list that does not parse stops `next` instead of being read as empty.
 
 ## The local runner
 
