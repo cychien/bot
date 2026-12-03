@@ -77,8 +77,8 @@ def briefing(m: model.Mode, cmd: Optional[str] = None) -> str:
         f"\"<title>\" --body-file <file>`{', or take over their pull request with' + take_over if take_over else ''}. Do the one "
         "thing it prints and run it again until it prints a wait or an outcome.",
         "Raw `git push`, `gh pr create`, and `gh pr merge` are denied; `next` pushes and opens the pull request as the bot, and "
-        "GitHub merges it behind the repository's gate. In a repository without that gate, `next` commits on a branch, pushes "
-        "nothing, and prints the setup line for the user.",
+        "GitHub merges it behind the repository's gate. In a repository without that gate, `next` pushes and opens it as the "
+        "user and never merges it: a person does.",
         "Until a pull request is open you may still ask the user a question. Once one is open, the turn ends only when it is "
         "merged, parked, or closed, held for the user's review, or watched by the sentinel line `next` prints.",
     ]

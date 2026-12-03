@@ -15,7 +15,7 @@ Land mode starts only from the user's own words, and hooks hold it, so you do no
 
 - **It starts** when the user tells you to commit, push, open a PR (開 PR, 發 PR), merge, or ship, or types `/land` (`/land <pr>` takes a pull request over). Only an instruction counts: "這個 commit 在做什麼", "explain the merge conflict", "should we ship this?", a word in quotes or code, and a sentence that says not to do it leave the mode off. In a repository that ran setup, an autonomous run is in land mode from its start.
 - **Outside it**, the hooks deny `git push`, `gh pr create`, `gh pr merge`, and a commit on the default branch, in every repository. Finish the task without landing: leave the work uncommitted, or committed on its own branch or worktree, and say where it is. A commit on a worktree's own branch, in a repository with no `origin`, or from a script you run (salvo, verify, publish) is not held, and neither is `git pull` or a `--help`, `--dry-run`, or `--abort`.
-- **Inside it**, raw `git push`, `gh pr create`, `gh pr merge`, and `gh pr edit` or `comment` are denied in favor of `LAND next`, which does each of them as the bot. In a repository without setup this holds even when the user said push: `next` commits the work on a branch, pushes nothing, and prints the setup line for the user, unless the repository is one the user merges by hand (below).
+- **Inside it**, raw `git push`, `gh pr create`, `gh pr merge`, and `gh pr edit` or `comment` are denied in favor of `LAND next`, which does each of them as the bot. In a repository without land's gate, `next` works as the user instead and never merges (below).
 - **In every mode** no agent approves a pull request or changes a ruleset or branch protection, and nothing writes land's state folder but its hook and CLI.
 - **It ends** when the pull request merges, parks, or closes, or when the user says `/land off`; the pull request stays open on GitHub, and `/land <pr>` resumes it.
 
@@ -57,15 +57,15 @@ The record also carries what the user said, which the prompt hook writes: the wo
 
 A repository whose config says `"mode": "local-merge"` (this skills repository) has no pull requests: a commit on the default branch is allowed in land mode, a fast-forward of it from a branch is allowed in any mode, and `next` fast-forwards the default branch to your branch locally and pushes it only when the user's word was push, merge, ship, or `/land`. Otherwise it prints the push for the user. `--push` is for a caller with no session, such as the user's own shell; the hook denies it to a session whose user did not say push.
 
-## Repositories the user merges by hand
+## Repositories merged by hand
 
-Some repositories, such as a company's, must never auto-merge. The user lists them in `~/.agents/land/config.json`:
+A repository without land's gate (no `.github/land.json` on its default branch) lands by hand, with no setup: any repository on GitHub the user can push to, a company's included. A gated repository that must never auto-merge stays by hand when the user lists it in `~/.agents/land/config.json`:
 
 ```json
 {"merge_by_hand": ["acme/*", {"repo": "acme-labs/site", "reviewers": ["alice"]}]}
 ```
 
-Each entry is an `owner/name` glob, optionally with the logins to ask for review. A listed repository needs no setup, and is treated this way even when it has its own `.github/land.json`:
+Each entry is an `owner/name` glob, optionally with the logins to ask for review. A listed repository is by hand even when it has its own `.github/land.json`. By hand:
 
 - **`next` works as the user.** It pushes with the user's own git, which runs their hooks, and opens the pull request with their `gh` login, so it looks like one they opened.
 - **Nothing ever merges it.** `next` never arms auto-merge and never asks GitHub to merge.
@@ -73,7 +73,7 @@ Each entry is an `owner/name` glob, optionally with the logins to ask for review
 - **Every check the head reports counts.** A green pull request waits for a person, with its watch running, so the turn may end.
 - **The pull request carries only what a person would write.** There is no journal comment and no label. Rounds and parking are kept in `~/.agents/land/by-hand/`, and a person's own push to a parked pull request unparks it.
 
-`setup` and `runner install` refuse a listed repository. A list that does not parse stops `next` instead of being read as empty.
+`setup` and `runner install` refuse a listed repository; setup on an unlisted one turns it gated. A list that does not parse stops `next` instead of being read as empty.
 
 ## The local runner
 
@@ -94,9 +94,9 @@ When two agents in a row leave what `next` asks unchanged, the runner leaves tha
 
 ## Setup, once per repository
 
-1. In a checkout of the repository (or with `--repo <owner>/<name>`), run `LAND setup`. It changes nothing. It prints what it would set and, for a repository with no `.github/land.json` yet, a proposal: design and content globs from the repository's layout, the CI checks its pull requests already run, a preview command, and the owner as reviewer, written out as the exact `LAND setup --apply ...` line.
+1. In the repository's main checkout (or with `--repo <owner>/<name>`), run `LAND setup`. It changes nothing. It prints what it would set and, for a repository with no `.github/land.json` yet, a proposal: design and content globs from the repository's layout, the CI checks its pull requests already run, a preview command, and the owner as reviewer. `--apply` applies it as shown; to change any of it, it also prints the exact `LAND setup --apply ...` line with each flag.
 2. Setup is the user's command, because it changes repository-wide settings with their own `gh` login. Show them the plan and the line, and let them change any flag and run it. In an autonomous run, put the line in the final report instead and go on.
-3. `--apply` reports each change as it makes it. A second run reports "Already set up, nothing to change."
+3. `--apply` reports each change as it makes it, and run from the repository's main checkout it adds the repository to an installed runner, which reads it at once. A second run reports "Already set up, nothing to change."
 
 What it sets: the `land` ruleset on the default branch (required checks that must be up to date, `land/policy` from GitHub Actions, squash only, resolved conversations, no deletion or force push, no bypass for anyone), auto-merge and branch deletion with squash as the only merge method, read-only workflow tokens, on a public repository an Actions policy named `land` that lets only the two land workflows run on `pull_request_target`, `pull_request_review`, and `push` (GitHub blocks `pull_request_target` in public repositories by default since 2026-12-02), the labels `land:parked` and `land:no-review`, the `land-policy` workflow (the check) and the `land-refresh` workflow (which reruns it on a review, a label, an edited description, or a force push of the branch a pull request is based on), and `.github/land.json`:
 
@@ -125,4 +125,4 @@ It also lists, before anything changes, the workflows whose token goes from writ
 ## What it needs
 
 - The skills gateway connected on this machine (`guard.py gateway connect`). When the App is not installed on the repository, setup gives the install link; nothing lands until it is installed. When the gateway is down, `next` says so and pushes nothing; run it again later.
-- GitHub Pro for a private repository of a personal account, which rulesets need.
+- GitHub Pro for a private repository of a personal account, which rulesets need. Without it such a repository stays by hand, and setup says so.

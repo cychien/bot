@@ -1,5 +1,6 @@
 """The land skill's tests: the verdict, change_id, the workflow reader, setup's plan, and the bot's token handling, all
 in-process with literal values; and the wiring that spans files and would otherwise drift."""
+import base64
 import contextlib
 import copy
 import io
@@ -1033,6 +1034,23 @@ class Setup(unittest.TestCase):
         self.assertTrue(text.endswith("App: The land App is not installed on cychien/land-sandbox; install it at https://x. Nothing lands until it is installed."))
 
 
+class NoPro(unittest.TestCase):
+    def test_a_private_repository_without_pro_is_told_it_stays_by_hand(self):
+        class Gh(setup.Gh):
+            def call(self, method, path, body=None, accept=None, version=None):
+                if path == "repos/cychien/tallyo":
+                    return 200, {"default_branch": "main", "private": True, "owner": {"login": "cychien"}}
+                if "/rulesets" in path:
+                    return 403, {"message": "Upgrade to GitHub Pro or make this repository public to enable this feature."}
+                if "/git/ref/" in path:
+                    return 200, {"object": {"sha": "c" * 40}}
+                if "/git/trees/" in path:
+                    return 200, {"tree": []}
+                return 200, {}
+        with self.assertRaisesRegex(setup.SetupError, "private, and GitHub gives rulesets.*only with GitHub Pro.*stays by hand"):
+            setup.read(Gh(run=None), model.Repo("cychien", "tallyo"), lambda repo: setup.AppStatus(True, "x"))
+
+
 class FakeGh(setup.Gh):
     """The user's gh login against a fake GitHub that records every call."""
 
@@ -1485,10 +1503,10 @@ class Opening(unittest.TestCase):
         parked = dataclasses.replace(before, labels=frozenset({"land:parked"}))
         self.assertIsInstance(planned(None, request=ask, earlier=(parked, steward.classify(parked, SITE_CONFIG))).instruction, model.Wait)
 
-    def test_a_repo_without_setup_ends_local_and_names_setup(self):
+    def test_a_checkout_off_github_ends_local(self):
         self.assertEqual(planned(None, l=local(config=None)), model.Plan((), model.Done(
-            model.Outcome.LOCAL, f"The work is committed on feat-x; nothing was pushed. This repository has no land gate: the user runs "
-                                 f"`python3 {LAND} setup` to add one.")))
+            model.Outcome.LOCAL, "The work is committed on feat-x; nothing was pushed: this checkout has no GitHub origin with a "
+                                 "default branch to land on.")))
 
     def test_a_local_merge_repo_fast_forwards_and_pushes_only_on_the_users_word(self):
         ff = local(config=model.RepoConfig(model.RepoMode.LOCAL_MERGE))
@@ -2019,7 +2037,7 @@ class FakeBot:
         self.answers = list(answers)
 
     def rest(self, access, method, path, body=None, ok=()):
-        return 404, None
+        return 200, {"content": base64.b64encode(SITE_CONFIG.to_text().encode()).decode()}
 
     def default_branch(self):
         return "trunk"
@@ -2937,18 +2955,6 @@ class Advance(GitRepos):
         mode.finish("claude", "off", model.Outcome.OFF, None)
         with self.assertRaisesRegex(steward.StewardError, "turned land mode off"):
             steward.advance(str(self.work), steward.Request(), ("claude", "off"), make_bot=lambda repo: self.fail("no bot"))
-
-    def test_the_cli_ends_local_in_a_repository_with_no_gate_and_pushes_nothing(self):
-        (self.work / ".github" / "land.json").unlink()
-        self.git(self.work, "commit", "--quiet", "-am", "chore: drop the gate")
-        self.git(self.work, "push", "--quiet", "origin", "main")
-        self.git(self.work, "switch", "--quiet", "-c", "feat-y")
-        self.commit("src/y.py", "y\n", "feat(app): add y")
-        done = subprocess.run([sys.executable, str(LAND), "next"], cwd=self.work, capture_output=True, text=True,
-                              env={**NO_SESSION, **{k: v for k, v in os.environ.items() if k.startswith(("GIT_", "LAND_"))}})
-        self.assertEqual((done.returncode, done.stdout.strip()), (0, f"Local: The work is committed on feat-y; nothing was pushed. This "
-                                                                     f"repository has no land gate: the user runs `python3 {LAND} setup` to add one."))
-        self.assertEqual(self.git(self.origin, "branch", "--list", "feat-y"), "")
 
 
 # --- land mode in the hooks -------------------------------------------------------------------------------------------

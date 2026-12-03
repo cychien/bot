@@ -331,6 +331,11 @@ def read(gh: Gh, repo: model.Repo, app: Callable[[model.Repo], AppStatus]) -> Fo
     workflow_paths = [p for p in paths if p.startswith(".github/workflows/") and p.endswith((".yml", ".yaml")) and p.count("/") == 2]
     texts = tuple((p, gh.text(repo, p, head) or "") for p in workflow_paths)
     permissions = gh.ok("GET", f"repos/{repo.slug}/actions/permissions/workflow")
+    status, _ = gh.call("GET", f"repos/{repo.slug}/rulesets?includes_parents=false&per_page=1")
+    if status == 403 and info.get("private"):
+        raise SetupError(f"{repo.slug} is private, and GitHub gives rulesets, which the gate is, to a private repository of a "
+                         "personal account only with GitHub Pro. Without them it stays by hand: next opens its pull requests as "
+                         "you, and a person merges them. Upgrade to Pro, or make it public, to gate it.")
     listed = [rs for rs in gh.pages(f"repos/{repo.slug}/rulesets?includes_parents=false")
               if rs.get("name") == RULESET_NAME and rs.get("target") == "branch"]
     found_ruleset = gh.ok("GET", f"repos/{repo.slug}/rulesets/{listed[0]['id']}") if listed else None

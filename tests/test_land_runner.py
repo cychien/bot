@@ -36,6 +36,59 @@ class Home(unittest.TestCase):
         self.addCleanup(patch.stop)
 
 
+class JoinedBySetup(Home):
+    def checkout(self, url="https://github.com/cychien/tallyo.git"):
+        where = pathlib.Path(self.tmp.name) / "tallyo"
+        subprocess.run(["git", "init", "-q", str(where)], check=True)
+        subprocess.run(["git", "-C", str(where), "remote", "add", "origin", url], check=True)
+        return where
+
+    def test_setup_adds_its_repository_to_an_installed_runner_once_and_the_runner_reads_it_without_a_restart(self):
+        tallyo, where = model.Repo("cychien", "tallyo"), self.checkout()
+        self.assertIsNone(runner.add_repo(tallyo, str(where)))
+        runner.save(runner.Config(RELAY, {"cychien/site": "/w/site"}))
+        started = runner.load()
+        with unittest.mock.patch("os.getcwd", return_value=str(where)):
+            self.assertEqual(land._join_runner(tallyo), f"runner: lands cychien/tallyo from {runner.config_path()} now, cloning {where.resolve()}")
+            self.assertIsNone(land._join_runner(tallyo))
+            self.assertIsNone(land._join_runner(model.Repo("cychien", "site")))
+        self.assertEqual(runner.load().repos, {"cychien/site": "/w/site", "cychien/tallyo": str(where.resolve())})
+        seen = []
+        with unittest.mock.patch.object(runner.workspace, "out", side_effect=lambda *a, **k: seen.append(a) or "https://github.com/cychien/tallyo.git"), \
+                unittest.mock.patch.object(runner.workspace, "git", side_effect=lambda *a, **k: seen.append(a)), \
+                unittest.mock.patch.object(runner, "clean"):
+            runner.clone(started, tallyo, 0)
+        self.assertEqual(seen[0], (str(where.resolve()), "remote", "get-url", "origin"))
+
+    def test_a_worktree_is_named_and_left_out(self):
+        where = self.checkout()
+        subprocess.run(["git", "-C", str(where), "commit", "-q", "--allow-empty", "-m", "x"], check=True,
+                       env={**os.environ, "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@e", "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@e"})
+        tree = pathlib.Path(self.tmp.name) / "wt"
+        subprocess.run(["git", "-C", str(where), "worktree", "add", "-q", str(tree)], check=True)
+        runner.save(runner.Config(RELAY, {"cychien/site": "/w/site"}))
+        with unittest.mock.patch("os.getcwd", return_value=str(tree)):
+            self.assertIn("is a linked worktree", land._join_runner(model.Repo("cychien", "tallyo")))
+        self.assertEqual(runner.load().repos, {"cychien/site": "/w/site"})
+
+
+class SetupOnce(Home):
+    def test_apply_with_no_config_yet_applies_the_proposal_as_shown(self):
+        sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+        from test_land import found as found_state
+        applied = []
+        args = types.SimpleNamespace(repo="cychien/land-sandbox", design=None, content=None, check=None, reviewer=None, preview=None)
+        with unittest.mock.patch.object(land.setup, "Gh"), unittest.mock.patch.object(land.setup, "read", return_value=found_state()), \
+                unittest.mock.patch.object(land.setup, "apply", side_effect=lambda gh, f, want, changes, say: applied.append(want.config)), \
+                unittest.mock.patch("sys.stdout", io.StringIO()) as out:
+            self.assertEqual(land.cmd_setup(types.SimpleNamespace(**vars(args), apply=False)), land.EXIT_ACT)
+            self.assertEqual(applied, [])
+            self.assertIn("run again with --apply", out.getvalue())
+            self.assertEqual(land.cmd_setup(types.SimpleNamespace(**vars(args), apply=True)), land.EXIT_OK)
+        self.assertEqual([c.mode for c in applied], [model.RepoMode.GATED])
+        self.assertEqual(applied[0].design, ("design/**",))
+
+
 class Config(Home):
     def test_runner_json_is_checked_in_one_place_and_round_trips(self):
         good = runner.decode({"relay": RELAY + "/", "repos": {"cychien/site": "/w/site"}})

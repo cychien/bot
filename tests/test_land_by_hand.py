@@ -181,10 +181,9 @@ class Hands(Home):
         self.assertEqual([c[:2] for c in calls], [("POST", "https://api.github.com/repos/cychien/site/pulls/12/requested_reviewers")])
         self.assertEqual(hands._kept(12), (model.Parked(H),))
 
-    def test_the_hands_are_the_users_only_for_a_listed_repository(self):
-        self.listing("cychien/*")
-        self.assertIs(type(github.hands(SITE)), github.UserHands)
-        self.assertIs(type(github.hands(model.Repo("acme", "api"))), github.Bot)
+    def test_the_hands_are_the_users_for_a_repository_merged_by_hand(self):
+        self.assertIs(github.hands_for(HAND), github.UserHands)
+        self.assertIs(github.hands_for(model.RepoConfig(model.RepoMode.GATED)), github.Bot)
 
 
 class Hand(FakeGitHub):
@@ -210,6 +209,19 @@ class Next(GitRepos):
         self.assertEqual(fake.calls, [("push", "feat-x", head), ("open", "feat-x", "main", "feat(app): add x")])
         self.assertEqual((type(result.plan.instruction), result.plan.instruction.turn_may_end), (model.Wait, True))
         self.assertEqual(workspace.read_local(str(self.work), fetch_default=False).config, HAND)
+
+    def test_a_repository_with_no_gate_lands_by_hand_with_no_list(self):
+        self.git(self.work, "rm", "--quiet", ".github/land.json")
+        self.git(self.work, "commit", "--quiet", "-m", "chore: drop the gate")
+        self.git(self.work, "push", "--quiet", "origin", "main")
+        self.git(self.work, "switch", "--quiet", "-c", "feat-x")
+        head = self.commit("src/app.py", "x\n", "feat(app): add x")
+        self.assertEqual(workspace.read_local(str(self.work)).config, HAND)
+        fake = Hand(SITE)
+        result = steward.advance(str(self.work), steward.Request(title="feat(app): add x", body="## Scope\n\nx\n"), ("claude", "s1"),
+                                 make_bot=lambda repo: fake)
+        self.assertEqual(fake.calls, [("push", "feat-x", head), ("open", "feat-x", "main", "feat(app): add x")])
+        self.assertEqual(result.plan.instruction.turn_may_end, True)
 
     def test_a_broken_list_stops_next_instead_of_reading_the_repo_as_gated(self):
         (self.tmp / "land").mkdir()

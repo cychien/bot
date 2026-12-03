@@ -119,12 +119,10 @@ def install_config(relay: Optional[str], pairs) -> Config:
         if by_hand.config(model.Repo.parse(name)):
             raise ValueError(f"--repo {pair}: {name} is on {by_hand.KEY} in {paths.config()}; the runner lands only the bot's "
                              "pull requests, and that repository merges by hand")
-        where = pathlib.Path(path).expanduser().resolve()
-        if not (where / ".git").exists():
-            raise ValueError(f"--repo {pair}: {where} is not a git checkout")
-        if (where / ".git").is_file():
-            raise ValueError(f"--repo {pair}: {where} is a linked worktree; name the main checkout, which a clone can reference")
-        repos[name] = str(where)
+        try:
+            repos[name] = checkout_of(name, path)
+        except ValueError as e:
+            raise ValueError(f"--repo {pair}: {e}") from None
     if not relay:
         raise ValueError("--relay <the land relay's URL> is required")
     kept = {}
@@ -138,6 +136,29 @@ def install_config(relay: Optional[str], pairs) -> Config:
 
 def load() -> Config:
     return decode(json.loads(config_path().read_text()))
+
+
+def checkout_of(name: str, path: str) -> str:
+    """The resolved main checkout of `name` at `path`, or ValueError: a linked worktree cannot be a clone's `--reference`."""
+    where = pathlib.Path(path).expanduser().resolve()
+    if not (where / ".git").exists():
+        raise ValueError(f"{where} is not a git checkout")
+    if (where / ".git").is_file():
+        raise ValueError(f"{where} is a linked worktree; name the main checkout of {name}, which a clone can reference")
+    return str(where)
+
+
+def add_repo(repo: model.Repo, path: str) -> Optional[str]:
+    """Map `repo` to its checkout in an installed runner's runner.json; the line saying so, or None when no runner is
+    installed or it maps `repo` already. The runner reads the map again for each item, so no restart is needed."""
+    try:
+        config = load()
+    except FileNotFoundError:
+        return None
+    if repo.slug in config.repos:
+        return None
+    save(dataclasses.replace(config, repos={**config.repos, repo.slug: checkout_of(repo.slug, path)}))
+    return f"runner: lands {repo.slug} from {config_path()} now, cloning {path}"
 
 
 def save(config: Config) -> None:
@@ -254,8 +275,13 @@ class Slots:
 
 def clone(config: Config, repo: model.Repo, slot: int) -> str:
     """The slot's own clone of `repo`, made once with `--reference` to the owner's checkout (objects shared, nothing of
-    theirs moved) and fetched before each use."""
-    source = config.repos.get(repo.slug)
+    theirs moved) and fetched before each use. The checkout comes from runner.json as it is now, so a repository setup
+    added since the runner started is found; `config`'s map when the file cannot be read."""
+    try:
+        repos = load().repos
+    except (OSError, ValueError):
+        repos = config.repos
+    source = repos.get(repo.slug)
     if source is None:
         raise steward.StewardError(f"runner.json maps no checkout for {repo.slug}")
     target = home() / "clones" / paths.segment(repo.owner) / paths.segment(repo.name) / str(slot)

@@ -72,7 +72,8 @@ class Local:
     head: Optional[str]                    # None before the first commit
     dirty: bool                            # tracked changes or untracked files that are not ignored
     ahead: tuple[str, ...]                 # subjects of the commits on HEAD that origin/<default> lacks, oldest first
-    config: Optional[model.RepoConfig]     # by_hand.config, else `.github/land.json` at origin/<default>; None for neither
+    config: Optional[model.RepoConfig]     # by_hand.config, else `.github/land.json` at origin/<default>, else by hand;
+                                           # None only off GitHub or with no default branch
 
     @property
     def on_default(self) -> bool:
@@ -127,7 +128,8 @@ def read_local(cwd: str, fetch_default: bool = True) -> Local:
     elif head:
         ahead = tuple(line for line in out(root, "log", "--reverse", "--format=%s", "HEAD").split("\n") if line)
     repo = repo_of_url(url) if url else None
-    config = by_hand.config(repo) or (config_at_default(root, default) if has_default else None)
+    config = by_hand.config(repo) or (config_at_default(root, default) if has_default else None) or (
+        by_hand.UNGATED if repo and has_default else None)
     return Local(root=root, repo=repo, default_branch=default, branch=branch, head=head, dirty=dirty, ahead=ahead, config=config)
 
 

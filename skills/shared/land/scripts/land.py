@@ -5,7 +5,8 @@
       The whole loop in one command. It pushes and opens the PR as the bot, arms auto-merge, deploys the preview,
       updates a branch that fell behind, counts fix rounds, parks on the third, and prints the one thing left for you:
       a fix to make, a commit to create, or the sentinel to start. Run it again after you did that. Safe to repeat.
-      In a repository on merge_by_hand (~/.agents/land/config.json) it works as the user and never merges.
+      In a repository without land's gate, or on merge_by_hand (~/.agents/land/config.json), it works as the user and
+      never merges.
   land.py watch <owner>/<repo>#<n> --since <baseline>
       The sentinel's probe, exactly as `next` printed it. Exit 0: the PR changed since `next` printed the line, or
       `next` has something to do. Exit 8: keep waiting.
@@ -178,9 +179,9 @@ def cmd_setup(args: argparse.Namespace) -> int:
     changes = setup.diff(found, want)
     print(setup.report(found, want, changes, checked))
     app_missing = found.app.installed is False
-    if existing is None and not given:
-        print(f"\nNo {model.CONFIG_PATH} yet. Check the proposal above, change any flag, and run:\n  "
-              + setup.command(os.path.abspath(__file__), config, repo if args.repo else None))
+    if existing is None and not given and not args.apply:
+        print(f"\nNo {model.CONFIG_PATH} yet. To apply the proposal above as it is, run again with --apply; to change any of "
+              f"it, run:\n  " + setup.command(os.path.abspath(__file__), config, repo if args.repo else None))
         return EXIT_ACT
     if checked.refusals:
         print("\nSetup changes nothing until each refusal above is fixed.")
@@ -197,7 +198,24 @@ def cmd_setup(args: argparse.Namespace) -> int:
             print(f"  stopped: {e}\nThe repository is at least as gated as it was; fix the cause and run setup again.")
             return EXIT_USAGE
         print(f"Applied {len(changes)} change{'s' if len(changes) != 1 else ''}.")
+    joined = _join_runner(repo)
+    if joined:
+        print(joined)
     return EXIT_ACT if app_missing else EXIT_OK
+
+
+def _join_runner(repo: model.Repo) -> str | None:
+    """Add a repository set up from its own main checkout to an installed runner; why not, when it cannot."""
+    from land_lib import runner
+    try:
+        root = workspace.out(os.getcwd(), "rev-parse", "--show-toplevel")
+        if workspace.repo_of_url(workspace.out(root, "remote", "get-url", "origin")) != repo:
+            return None
+        return runner.add_repo(repo, root)
+    except workspace.WorkspaceError:
+        return None
+    except (OSError, ValueError) as e:
+        return f"runner: not added ({e}); `skit land runner install` names its checkout"
 
 
 def parser() -> argparse.ArgumentParser:

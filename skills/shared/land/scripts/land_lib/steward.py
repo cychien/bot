@@ -265,7 +265,7 @@ def plan(local: workspace.Local, snap: Optional[model.Snapshot], seen: Optional[
                                                   -> [MoveToBranch(land/<slug>)]
       dirty                                       -> Commit: `next` lands only commits
       nothing ahead of origin/<default>           -> Done(NOTHING)
-      no config at origin/<default>               -> Done(LOCAL, names `land.py setup`)
+      no config: origin is not on GitHub          -> Done(LOCAL); a GitHub repository with no gate is by hand
       local-merge                                 -> [FastForward(push = request.push or the entry word)], Done(MERGED
                                                      when pushed, else LOCAL with the push left to the user)
       built on an open bot PR (`earlier`)         -> [Push, OpenPR(base=its branch)] when it tops its stack (or is in
@@ -441,8 +441,8 @@ def _plan_opening(local: workspace.Local, request: Request, m: model.Mode,
         against = f"origin/{local.default_branch}" if local.default_branch else "the default branch"
         return model.Plan((), model.Done(model.Outcome.NOTHING, f"{local.branch} has no commit that {against} lacks."))
     if config is None:
-        return model.Plan((), model.Done(model.Outcome.LOCAL, f"The work is committed on {local.branch}; nothing was pushed. This "
-                                         f"repository has no land gate: the user runs `python3 {LAND_SCRIPT} setup` to add one."))
+        return model.Plan((), model.Done(model.Outcome.LOCAL, f"The work is committed on {local.branch}; nothing was pushed: this "
+                                         "checkout has no GitHub origin with a default branch to land on."))
     if local_merge:
         push = request.push or mode.may_push(m)
         target = local.default_branch
@@ -685,7 +685,7 @@ def _with_logs(bot: github.Bot, snap: model.Snapshot, fix: model.Fix) -> model.F
     return dataclasses.replace(fix, how="\n\n".join([fix.how, *tails])) if tails else fix
 
 
-def advance(cwd: str, request: Request, caller: Optional[tuple[str, str]], make_bot=github.hands, say=None) -> Result:
+def advance(cwd: str, request: Request, caller: Optional[tuple[str, str]], make_bot=None, say=None) -> Result:
     """One `next`: reconcile until only an instruction is left, then record what the hooks need in the caller's Mode.
 
     The session's marker is read when it exists: a landing it binds is the default PR, and its entry word allows the
@@ -709,7 +709,7 @@ def advance(cwd: str, request: Request, caller: Optional[tuple[str, str]], make_
     config = local.config
     if request.pr and config is None:
         raise StewardError(f"this checkout's origin/{local.default_branch} has no {model.CONFIG_PATH}; run next in a checkout of {request.pr.repo.slug}")
-    bot = make_bot(local.repo) if config is not None and config.opens_prs else None
+    bot = (make_bot or github.hands_for(config))(local.repo) if config is not None and config.opens_prs else None
     if config is not None and config.opens_prs and local.repo is None:
         raise StewardError("this checkout's origin is not on GitHub")
     number = request.pr or (m.pr if m.outcome is None else None)
@@ -852,10 +852,10 @@ def needs_agent_below(bot: github.Bot, snap: model.Snapshot, config: model.RepoC
     return None
 
 
-def config_for(repo: model.Repo, cwd: str, bot: github.Bot) -> model.RepoConfig:
+def config_for(repo: model.Repo, cwd: str, bot: Optional[github.Bot] = None) -> model.RepoConfig:
     """The user's by-hand config of `repo`, else the default branch's as the local clone last fetched it, with no fetch;
-    read through the API when `cwd` is not a checkout of `repo`. A repository with none is read with no review paths and
-    no required CI."""
+    read through the API (`bot`, else the user's own hands) when `cwd` is not a checkout of `repo`. A repository with
+    none is merged by hand."""
     listed = by_hand.config(repo)
     if listed:
         return listed
@@ -864,12 +864,12 @@ def config_for(repo: model.Repo, cwd: str, bot: github.Bot) -> model.RepoConfig:
         if workspace.repo_of_url(workspace.out(local_root, "remote", "get-url", "origin")) == repo:
             default = workspace.default_branch(local_root)
             found = workspace.config_at_default(local_root, default) if default else None
-            return found or model.RepoConfig(model.RepoMode.GATED)
+            return found or by_hand.UNGATED
     except workspace.WorkspaceError:
         pass
-    status, text = bot.rest("read", "GET", f"contents/{model.CONFIG_PATH}", ok=(404,))
+    status, text = (bot or github.UserHands(repo)).rest("read", "GET", f"contents/{model.CONFIG_PATH}", ok=(404,))
     if status == 404 or not isinstance(text, dict):
-        return model.RepoConfig(model.RepoMode.GATED)
+        return by_hand.UNGATED
     return model.RepoConfig.from_text(base64.b64decode(text.get("content", "")).decode())
 
 
@@ -879,9 +879,9 @@ def watch(pr: model.PRRef, baseline: str, cwd: str, bot: Optional[github.Bot] = 
     A transient error or the deadline is WATCH_WAIT; any other error is WATCH_ACT with the error, so a revoked install
     or a deleted PR wakes the agent. On a stack, the layers below are read too (one snapshot each), and one that needs
     a fix round or a preview wakes the agent; the fingerprint covers every layer's head and state."""
-    bot = bot or github.hands(pr.repo, deadline_s=PROBE_DEADLINE_S)
     try:
         config = config_for(pr.repo, cwd, bot)
+        bot = bot or github.hands_for(config)(pr.repo, deadline_s=PROBE_DEADLINE_S)
         snap = bot.snapshot(pr.number, config.required)
     except github.GitHubError as e:
         if e.transient:
@@ -911,8 +911,8 @@ def status(cwd: str, pr: Optional[model.PRRef], caller: Optional[tuple[str, str]
     `held_ok` also passes class HELD while `siblings.sentinel_alive` says its watch runs. `landed_since` fails a session
     whose landing neither began nor ended at or after that time (`mode.landed_since`). Otherwise 1."""
     if pr is not None:
-        bot = bot or github.hands(pr.repo)
         config = config_for(pr.repo, cwd, bot)
+        bot = bot or github.hands_for(config)(pr.repo)
         snap = bot.snapshot(pr.number, config.required)
         seen = classify(snap, config)
         facts = {"pr": pr.text, "class": seen.cls.value, "url": pr.url, "merged_at": snap.merged_at,

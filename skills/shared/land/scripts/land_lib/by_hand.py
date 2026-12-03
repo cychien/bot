@@ -1,4 +1,5 @@
-"""The repositories the user merges by hand: `merge_by_hand` in `~/.agents/land/config.json`.
+"""The repositories the user merges by hand: every one without land's gate, and the ones on `merge_by_hand` in
+`~/.agents/land/config.json`, which stay by hand even when they have the gate.
 
     "merge_by_hand": ["acme/*", {"repo": "acme-labs/site", "reviewers": ["alice"]}]
 
@@ -17,6 +18,7 @@ from typing import Optional
 from . import model, paths
 
 KEY = "merge_by_hand"
+UNGATED = model.RepoConfig(model.RepoMode.BY_HAND)
 
 
 @dataclasses.dataclass(frozen=True)

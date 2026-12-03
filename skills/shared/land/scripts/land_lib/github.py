@@ -30,7 +30,7 @@ import urllib.parse
 import urllib.request
 from typing import Callable, Literal, Optional
 
-from . import by_hand, model, paths, policy, receipts, siblings
+from . import model, paths, policy, receipts, siblings
 
 API = "https://api.github.com"
 MINT_PATH = "/v1/github/installation-token"
@@ -936,9 +936,9 @@ class UserHands(Bot):
         return None
 
 
-def hands(repo: model.Repo, deadline_s: Optional[float] = None) -> Bot:
-    """The user's hands on a repository they merge by hand, else the bot's."""
-    return (UserHands if by_hand.config(repo) else Bot)(repo, deadline_s=deadline_s)
+def hands_for(config: model.RepoConfig) -> type:
+    """The user's hands on a repository merged by hand, else the bot's."""
+    return UserHands if config.mode is model.RepoMode.BY_HAND else Bot
 
 
 def park_text(snap: model.Snapshot, action: model.Park) -> str:
