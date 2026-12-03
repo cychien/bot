@@ -48,6 +48,9 @@ GATE_PATHS = (CONFIG_PATH, ".github/workflows/**")
 PREVIEW_MARK = "<!-- land:preview v1 "
 MARK_END = " -->"
 VERDICT_EVENT = "pull_request_target"
+# The annotation a verdict that waits for a review leaves on its check run, with the head as its message: GitHub moves
+# an approval to the new head when it rebases a stacked layer, so the reviews list cannot tell whether one counts.
+REVIEW_WANTED = "land/policy waits for a review"
 VERDICT_ACTIONS = ("opened", "synchronize", "reopened")
 RUN_NAME_PREFIX = "land"
 CONFIG_VERSION = 1
@@ -113,6 +116,7 @@ class Facts:
 class Verdict:
     ok: bool
     reasons: tuple[str, ...]
+    wants_review: bool = False  # it waits for a reviewer's approval of this head, whatever approvals GitHub lists on it
 
 
 def config_problems(data: object) -> tuple[str, ...]:
@@ -351,7 +355,7 @@ def verdict(facts: Facts, r: Rules) -> Verdict:
     by = reviewed_by_owner(facts, r)
     if by is None:
         voided = tuple(f"{a.login}'s approval of {a.commit[:12]} does not count: {a.void}" for a in facts.approvals if a.void and a.login in reviewers)
-        return Verdict(False, (f"waits for {' or '.join(reviewers)} to approve {facts.head[:12]}", *voided, *reasons))
+        return Verdict(False, (f"waits for {' or '.join(reviewers)} to approve {facts.head[:12]}", *voided, *reasons), wants_review=True)
     if by == facts.author:
         return Verdict(True, (f"passes: {by} opened this PR and pushed its head",))
     if r.preview and any(not reason.startswith("gate:") for reason in reasons) and not preview_current(facts, r):
@@ -651,6 +655,8 @@ def main(environ: Optional[dict] = None, api: Optional[Api] = None) -> int:
             result = Verdict(False, (f"could not read the pull request: {e}",))
         for reason in result.reasons:
             print(reason)
+        if result.wants_review:
+            print(f"::notice title={REVIEW_WANTED}::{pr['head']['sha']}")
         return 0 if result.ok else 1
     reran = rerun_verdicts(api, repo, pr["number"], pr["head"]["repo"]["id"], pr["head"]["sha"])
     print(f"reran {reran} verdict run(s) for {pr['head']['sha'][:12]}")

@@ -54,7 +54,7 @@ class Policy(unittest.TestCase):
     def test_a_design_or_content_path_waits_for_a_listed_reviewers_approval(self):
         for path, reason in (("app/styles/a.css", "design: app/styles/a.css"), ("content/blog/x.md", "content: content/blog/x.md")):
             self.assertEqual(policy.verdict(facts(files=(path,)), RULES),
-                             policy.Verdict(False, (f"waits for cychien to approve {HEAD[:12]}", reason)))
+                             policy.Verdict(False, (f"waits for cychien to approve {HEAD[:12]}", reason), wants_review=True))
         self.assertEqual(policy.verdict(facts(files=("app/styles/a.css",), approvals=approved()), RULES),
                          policy.Verdict(True, ("passes: approved by cychien",)))
 
@@ -76,7 +76,7 @@ class Policy(unittest.TestCase):
                          policy.Verdict(True, ("passes: the owner waived review of this PR",)))
         for gate in (".github/land.json", ".github/workflows/ci.yml"):
             self.assertEqual(policy.verdict(facts(files=(gate,), labels=label), RULES),
-                             policy.Verdict(False, (f"waits for cychien to approve {HEAD[:12]}", f"gate: {gate}")))
+                             policy.Verdict(False, (f"waits for cychien to approve {HEAD[:12]}", f"gate: {gate}"), wants_review=True))
 
     def test_parked_and_do_not_merge_labels_and_a_not_ready_section_fail_whatever_else_holds(self):
         ok = dict(files=("src/a.py",), approvals=approved())
@@ -682,7 +682,8 @@ class Runner(unittest.TestCase):
                 self.assertEqual(policy.main(env, FakeApi([])), 1)
             self.assertEqual(api.calls, [f"GET repos/o/r/actions/workflows/land-policy.yml/runs?event=pull_request_target&head_sha={HEAD}&per_page=100"])
             self.assertEqual(out.getvalue().split("\n"), [
-                f"waits for cychien to approve {HEAD[:12]}", "design: design/theme.css", f"reran 0 verdict run(s) for {HEAD[:12]}",
+                f"waits for cychien to approve {HEAD[:12]}", "design: design/theme.css", f"::notice title={policy.REVIEW_WANTED}::{HEAD}",
+                f"reran 0 verdict run(s) for {HEAD[:12]}",
                 "could not read the pull request: GET repos/o/r/pulls/5: HTTP 404", ""])
 
 
@@ -1620,6 +1621,34 @@ class Checks(unittest.TestCase):
                                                 [suite()]), ("test", "deploy"))
         self.assertEqual(found[:2], (model.Check("test", model.CheckState.FAILED, "https://x/job/1", 1),
                                      model.Check("deploy", model.CheckState.PENDING)))
+
+
+class ReviewWanted(unittest.TestCase):
+    def node(self, conclusion="FAILURE", message=H, title=None):
+        run = {**check_run("land/policy", conclusion=conclusion, event="pull_request_target", job=9),
+               "annotations": {"nodes": [{"title": title or policy.REVIEW_WANTED, "message": message}]}}
+        return {**head_commit([check_run("test"), run], [suite()]), "oid": H}
+
+    def test_a_red_verdict_on_this_head_that_waits_for_a_review_says_so_and_nothing_else_does(self):
+        verdict = lambda commit: github.parse_checks(commit, ("test",))[1].wants_review
+        self.assertTrue(verdict(self.node()))
+        self.assertFalse(verdict(self.node(message=P)))
+        self.assertFalse(verdict(self.node(conclusion="SUCCESS")))
+        self.assertFalse(verdict(self.node(title="something else")))
+        self.assertFalse(github.parse_checks(self.node(), ("test",))[0].wants_review)
+
+    def test_an_approval_github_moved_to_the_head_does_not_stop_the_review_request_the_verdict_waits_for(self):
+        moved = (model.Review("cychien", "APPROVED", H),)
+        red = (model.Check("test", model.CheckState.PASSED), model.Check("land/policy", model.CheckState.FAILED, wants_review=True))
+        built = model.PreviewLink(H, "https://p.example/1", ())
+        held = snap(files=("design/a.css",), checks=red, reviews=moved, preview=built)
+        self.assertEqual(planned(held).actions, (model.RequestReview(("cychien",)),))
+        trusted = snap(files=("design/a.css",), checks=(red[0], model.Check("land/policy", model.CheckState.FAILED)), reviews=moved, preview=built)
+        self.assertEqual(planned(trusted).actions, ())
+
+    def test_the_relay_and_the_policy_name_the_same_annotation(self):
+        ts = (ROOT / "relay" / "src" / "github.ts").read_text()
+        self.assertEqual(re.search(r'REVIEW_WANTED = "([^"]+)"', ts).group(1), policy.REVIEW_WANTED)
 
 
 def pr_node():

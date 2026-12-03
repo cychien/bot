@@ -11,6 +11,8 @@ import { type Env, type RepoName, slug } from "./env";
 
 export const API = "https://api.github.com";
 export const CHECK_NAME = "land/policy";
+/** policy.py's REVIEW_WANTED: the annotation a verdict that waits for a review leaves, with the head as its message. */
+export const REVIEW_WANTED = "land/policy waits for a review";
 export const STACK_LOCK = "another stack operation is in progress";
 /** The prototype's lock cleared in 3 s. */
 export const STACK_LOCK_TRIES = 5;
@@ -79,7 +81,8 @@ query($owner: String!, $name: String!, $after: String) {
         checkSuites(first: 50) { nodes { status app { slug } workflowRun { event } } }
         statusCheckRollup { contexts(first: 100) { nodes {
           __typename
-          ... on CheckRun { name status conclusion startedAt checkSuite { app { slug } workflowRun { event } } }
+          ... on CheckRun { name status conclusion startedAt checkSuite { app { slug } workflowRun { event } }
+            annotations(first: 10) { nodes { title message } } }
           ... on StatusContext { context state }
         } } }
       } } }
@@ -147,6 +150,14 @@ export function checks(commit: Json, required: readonly string[]): Map<string, C
   return out;
 }
 
+/** Whether a failed land/policy run on `head` says its verdict waits for a review. GitHub moves an approval to the new
+ * head when it rebases a stacked layer, so an approval listed on the head is not proof the verdict counts it. */
+export function wantsReview(commit: Json, head: string): boolean {
+  return nodes(commit.statusCheckRollup?.contexts).some((n) => n.__typename === "CheckRun" && n.name === CHECK_NAME &&
+    n.checkSuite?.workflowRun?.event === "pull_request_target" && stateOf(n) === "failed" &&
+    nodes(n.annotations).some((a) => a.title === REVIEW_WANTED && String(a.message ?? "").trim() === head));
+}
+
 /** When the newest land/policy run on the commit started, in ms; 0 when none did. */
 export function verdictStartedAt(commit: Json): number {
   const runs = nodes(commit.statusCheckRollup?.contexts).filter((n) => n.__typename === "CheckRun" && n.name === CHECK_NAME &&
@@ -181,7 +192,8 @@ export function layerOf(pr: Json, required: readonly string[], bot: string, behi
               ? "held"
               : null;
   const requested = nodes(pr.reviewRequests).map((r) => r.requestedReviewer?.login).filter((l): l is string => !!l);
-  const approved = nodes(pr.latestOpinionatedReviews).filter((r) => r.state === "APPROVED" && r.commit?.oid === head).map((r) => String(r.author?.login));
+  const approved = wantsReview(commit, head) ? [] :
+    nodes(pr.latestOpinionatedReviews).filter((r) => r.state === "APPROVED" && r.commit?.oid === head).map((r) => String(r.author?.login));
   return {
     number: Number(pr.number),
     head,

@@ -218,14 +218,16 @@ def nodes(connection: Optional[dict]) -> list[dict]:
     return [node for node in ((connection or {}).get("nodes") or []) if node]
 
 
-def _report(name: str, found: list[dict]) -> model.Check:
+def _report(name: str, found: list[dict], head: Optional[str] = None) -> model.Check:
     states = [(_check_state(n), n) for n in found]
     pick = next((p for p in states if p[0] is model.CheckState.FAILED), None) or \
         next((p for p in states if p[0] is model.CheckState.PENDING), None) or states[-1]
     state, node = pick
     url = node.get("detailsUrl") or node.get("targetUrl")
     job = node.get("databaseId") if node["__typename"] == "CheckRun" and (node.get("checkSuite") or {}).get("workflowRun") else None
-    return model.Check(name, state, url, job)
+    wants = name == model.CHECK_NAME and state is model.CheckState.FAILED and bool(head) and any(
+        a.get("title") == policy.REVIEW_WANTED and (a.get("message") or "").strip() == head for a in nodes(node.get("annotations")))
+    return model.Check(name, state, url, job, wants_review=wants)
 
 
 def parse_checks(commit: dict, required: Optional[tuple[str, ...]]) -> tuple[model.Check, ...]:
@@ -262,7 +264,7 @@ def parse_checks(commit: dict, required: Optional[tuple[str, ...]]) -> tuple[mod
             never = name != model.CHECK_NAME and policy_done and runs_done
             checks.append(model.Check(name, model.CheckState.FAILED if never else model.CheckState.PENDING, missing=True))
             continue
-        checks.append(_report(name, found))
+        checks.append(_report(name, found, commit.get("oid")))
     return tuple(checks)
 
 
@@ -400,7 +402,8 @@ query($owner: String!, $name: String!, $number: Int!) {
         checkSuites(first: 50) { nodes { status app { slug } workflowRun { event } } }
         statusCheckRollup { contexts(first: 100) { nodes {
           __typename
-          ... on CheckRun { name status conclusion databaseId detailsUrl checkSuite { app { slug } workflowRun { event } } }
+          ... on CheckRun { name status conclusion databaseId detailsUrl checkSuite { app { slug } workflowRun { event } }
+            annotations(first: 10) { nodes { title message } } }
           ... on StatusContext { context state targetUrl }
         } } }
       } } }

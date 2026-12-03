@@ -169,6 +169,7 @@ class Check:
     url: Optional[str] = None     # the job's page
     job_id: Optional[int] = None  # the Actions job, for its log; None for a commit status
     missing: bool = False         # required, and no run reported it
+    wants_review: bool = False    # land/policy only: its verdict waits for a reviewer's approval of this head
 
 
 @dataclasses.dataclass(frozen=True)

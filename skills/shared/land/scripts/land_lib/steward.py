@@ -408,7 +408,9 @@ def plan(local: workspace.Local, snap: Optional[model.Snapshot], seen: Optional[
     elif cls is model.PRClass.BEHIND:
         actions.append(model.UpdateBranch(snap.head))
     elif cls is model.PRClass.HELD:
-        approving = {r.author for r in snap.reviews if r.state == "APPROVED" and r.commit == snap.head}
+        verdict = _check(snap, model.CHECK_NAME)
+        approving = set() if verdict and verdict.wants_review else \
+            {r.author for r in snap.reviews if r.state == "APPROVED" and r.commit == snap.head}
         wanted = tuple(r for r in reviewers if github.plain(r) not in snap.review_requested and github.plain(r) not in approving)
         if wanted and request.request_reviews:
             actions.append(model.RequestReview(wanted))

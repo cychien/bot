@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { GitHub, Unavailable, checks, config, landingsOf } from "../src/github";
+import { GitHub, REVIEW_WANTED, Unavailable, checks, config, landingsOf } from "../src/github";
 
 const BOT = "cychien-land[bot]";
 const H = (c: string) => c.repeat(40);
@@ -129,6 +129,18 @@ describe("open bot pull requests as landings", () => {
     expect(block(startedAt("2026-12-03T09:59:00Z"), new Map([["main", at]]))).toBe(null);
     expect(block({ ...startedAt("2026-12-03T09:59:00Z"), head: { nodes: [{ commit: { checkSuites: { nodes: [suite()] }, statusCheckRollup: { contexts: { nodes: [
       run("test", "COMPLETED", "FAILURE"), policy("SUCCESS")] } } } }] } }, new Map([["land/69", at]]))).toBe("red");
+  });
+
+  it("asks again when the verdict waits for a review, whatever approval GitHub moved onto the head", () => {
+    const head = H("0");
+    const moved = { latestOpinionatedReviews: { nodes: [{ author: { login: "cychien" }, state: "APPROVED", commit: { oid: head } }] } };
+    const red = (annotations: unknown[], conclusion = "FAILURE") => ({ head: { nodes: [{ commit: { checkSuites: { nodes: [suite()] }, statusCheckRollup: { contexts: { nodes: [
+      run("test", "COMPLETED", "SUCCESS"), { ...policy(conclusion), annotations: { nodes: annotations } }] } } } }] } });
+    const asked = (over: Record<string, unknown>) => landingsOf(repo([pr(70, { ...moved, ...over })]), BOT, new Map()).landings[0].landing.layers[0].asked;
+    expect(asked(red([{ title: REVIEW_WANTED, message: head }]))).toEqual([]);
+    expect(asked(red([{ title: REVIEW_WANTED, message: H("9") }]))).toEqual(["cychien"]);
+    expect(asked(red([]))).toEqual(["cychien"]);
+    expect(asked(red([{ title: REVIEW_WANTED, message: head }], "SUCCESS"))).toEqual(["cychien"]);
   });
 
   it("is not gated without a gated config on the default branch", () => {
