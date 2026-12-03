@@ -17,9 +17,9 @@
       an earlier run and no /land off passes.
   land.py setup [--repo OWNER/NAME] [--apply] [--design GLOB ...] [--content GLOB ...] [--check NAME ...]
                 [--reviewer LOGIN ...] [--preview CMD]
-      Per repository, by the user, with their own `gh` login: print what the merge gate needs, and with --apply make
-      it so. Flags replace those fields of the repository's .github/land.json; with no config yet and no flags, it
-      prints a proposal as the exact command that applies it.
+      Per repository, by the user, with their own `gh` login: print what the merge gate needs, then, at a terminal,
+      ask whether to make it so (--apply makes it so without asking; with no terminal and no --apply, nothing changes).
+      Flags replace those fields of the repository's .github/land.json; with no config yet it proposes one.
   land.py runner install --relay URL --repo OWNER/NAME=PATH ... [--apply] | run | status | stop <pr> | uninstall
       The local runner, the owner's to install: it long-polls the land relay's inbox and runs `next` for each pull
       request that needs an agent, starting a headless agent when `next` asks for a fix. `install` prints the plan, and
@@ -179,16 +179,16 @@ def cmd_setup(args: argparse.Namespace) -> int:
     changes = setup.diff(found, want)
     print(setup.report(found, want, changes, checked))
     app_missing = found.app.installed is False
-    if existing is None and not given and not args.apply:
-        print(f"\nNo {model.CONFIG_PATH} yet. To apply the proposal above as it is, run again with --apply; to change any of "
-              f"it, run:\n  " + setup.command(os.path.abspath(__file__), config, repo if args.repo else None))
-        return EXIT_ACT
+    if existing is None and not given:
+        print(f"\nNo {model.CONFIG_PATH} yet: the config above is a proposal. To change any of it, run:\n  "
+              + setup.command(os.path.abspath(__file__), config, repo if args.repo else None))
     if checked.refusals:
         print("\nSetup changes nothing until each refusal above is fixed.")
         return EXIT_USAGE if args.apply else EXIT_ACT
-    if not args.apply:
+    if not args.apply and not (changes and _confirmed(len(changes))):
         if changes:
-            print("\nRun again with --apply to make these changes.")
+            print("\nNothing changed. Answer y when setup asks, or pass --apply, to make these changes.")
+            return EXIT_ACT
         return EXIT_ACT if app_missing else EXIT_OK
     if changes:
         print("\nApplying:")
@@ -202,6 +202,17 @@ def cmd_setup(args: argparse.Namespace) -> int:
     if joined:
         print(joined)
     return EXIT_ACT if app_missing else EXIT_OK
+
+
+def _confirmed(count: int) -> bool:
+    """The person at a terminal says yes to the changes listed above. An agent's shell has no terminal, so it never does."""
+    if not sys.stdin.isatty():
+        return False
+    try:
+        answer = input(f"\nApply {'this change' if count == 1 else f'these {count} changes'}? [y/N] ")
+    except EOFError:
+        return False
+    return answer.strip().lower() in ("y", "yes")
 
 
 def _join_runner(repo: model.Repo) -> str | None:
@@ -250,7 +261,7 @@ def parser() -> argparse.ArgumentParser:
 
     s = sub.add_parser("setup", allow_abbrev=False, help="put the merge gate on this repository (the user's command)")
     s.add_argument("--repo", metavar="OWNER/NAME", help="default: the checkout's origin")
-    s.add_argument("--apply", action="store_true", help="make the changes; without it, only print them")
+    s.add_argument("--apply", action="store_true", help="make the changes without asking; without it, setup asks at a terminal and changes nothing elsewhere")
     s.add_argument("--design", action="append", metavar="GLOB", help="a path whose change waits for the owner's review")
     s.add_argument("--content", action="append", metavar="GLOB", help="a published-content path that waits for the owner's review")
     s.add_argument("--check", action="append", metavar="NAME", help="a CI check every pull request must pass")

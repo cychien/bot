@@ -83,10 +83,25 @@ class SetupOnce(Home):
                 unittest.mock.patch("sys.stdout", io.StringIO()) as out:
             self.assertEqual(land.cmd_setup(types.SimpleNamespace(**vars(args), apply=False)), land.EXIT_ACT)
             self.assertEqual(applied, [])
-            self.assertIn("run again with --apply", out.getvalue())
+            self.assertIn("Nothing changed. Answer y when setup asks, or pass --apply", out.getvalue())
             self.assertEqual(land.cmd_setup(types.SimpleNamespace(**vars(args), apply=True)), land.EXIT_OK)
         self.assertEqual([c.mode for c in applied], [model.RepoMode.GATED])
         self.assertEqual(applied[0].design, ("design/**",))
+
+    def test_at_a_terminal_it_asks_and_applies_only_on_yes(self):
+        sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+        from test_land import found as found_state
+        args = types.SimpleNamespace(repo="cychien/land-sandbox", design=None, content=None, check=None, reviewer=None, preview=None, apply=False)
+        for answer, applies, code in (("y", 1, land.EXIT_OK), ("YES", 1, land.EXIT_OK), ("", 0, land.EXIT_ACT), ("n", 0, land.EXIT_ACT)):
+            applied, asked = [], []
+            with unittest.mock.patch.object(land.setup, "Gh"), unittest.mock.patch.object(land.setup, "read", return_value=found_state()), \
+                    unittest.mock.patch.object(land.setup, "apply", side_effect=lambda *a, **k: applied.append(1)), \
+                    unittest.mock.patch("sys.stdin", types.SimpleNamespace(isatty=lambda: True)), \
+                    unittest.mock.patch("builtins.input", side_effect=lambda prompt: asked.append(prompt) or answer), \
+                    unittest.mock.patch("sys.stdout", io.StringIO()):
+                self.assertEqual(land.cmd_setup(args), code, answer)
+            self.assertEqual((len(applied), len(asked)), (applies, 1), answer)
+            self.assertRegex(asked[0], r"Apply these \d+ changes\? \[y/N\] $")
 
 
 class Config(Home):
