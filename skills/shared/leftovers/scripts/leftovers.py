@@ -8,8 +8,8 @@ usage:
 A process counts when its working directory (deleted ones included) or its command line is under a root: each --root,
 and this session's salvo run folders (/tmp/salvo-*, only this session's or ones that record no session). Anything
 under a worktree of the current repo counts only when its parent is init, because the user's own shells and editors
-live there. The caller and its ancestors never count. --running-since EPOCH says a delegate that is still running
-began then: a process started since may be that delegate's, so it is listed as in use and neither counted nor killed.
+live there, and never when it is a launchd job, such as a LaunchAgent, whose parent is init too. The caller and its
+ancestors never count. --running-since EPOCH says a delegate that is still running began then: a process started since may be that delegate's, so it is listed as in use and neither counted nor killed.
 A process whose environment or command line holds VERIFY_LEAD=1, and every descendant of one, is the lead's own (a
 watcher it keeps on purpose): it is listed as spared and neither counted nor killed. Set the marker on the watcher's
 own command, as in sh -c 'VERIFY_LEAD=1 ...', never in the session's environment.
@@ -131,6 +131,15 @@ def lead_test(table, proc=pathlib.Path("/proc")):
     return from_lead
 
 
+def launchd_jobs():
+    """Pids launchd runs as jobs in this user's domain; empty where there is no launchctl (Linux) or it fails."""
+    try:
+        out = subprocess.run(["launchctl", "list"], capture_output=True, text=True, timeout=15).stdout
+    except (OSError, subprocess.TimeoutExpired):
+        return set()
+    return {int(fields[0]) for fields in map(str.split, out.splitlines()) if fields and fields[0].isdigit()}
+
+
 def lineage(table):
     """This process and its ancestors, which must never count as leftovers."""
     parents = {row["pid"]: row["ppid"] for row in table}
@@ -191,9 +200,11 @@ def scan_processes(roots, orphan_roots=()):
     table = process_table()
     skip = lineage(table)
     cwds = process_cwds()
-    found = [{**row, "cwd": cwds.get(row["pid"])} for row in table
-             if row["pid"] not in skip and not row["stat"].startswith("Z")
-             and (under(cwds.get(row["pid"]), row["command"]) or (row["ppid"] == 1 and orphaned_under(cwds.get(row["pid"]), row["command"])))]
+    live = [row for row in table if row["pid"] not in skip and not row["stat"].startswith("Z")]
+    orphans = [row for row in live if row["ppid"] == 1 and orphaned_under(cwds.get(row["pid"]), row["command"])]
+    jobs = launchd_jobs() if orphans else set()
+    found = [{**row, "cwd": cwds.get(row["pid"])} for row in live
+             if under(cwds.get(row["pid"]), row["command"]) or (row in orphans and row["pid"] not in jobs)]
     from_lead = lead_test(table)
     lead = [p for p in found if from_lead(p["pid"])]
     return [p for p in found if p not in lead], lead
@@ -248,8 +259,9 @@ def describe(proc):
 def busiest_lines():
     busiest = sorted((row for row in process_table() if row["cpu"] > 0), key=lambda row: -row["cpu"])[:TOP_CPU]
     cwds = process_cwds()
+    jobs = launchd_jobs() if any(row["ppid"] == 1 for row in busiest) else set()
     return [f"  {describe({**row, 'cwd': cwds.get(row['pid'])})} cpu {row['cpu']:.0f}%"
-            + ("  <- likely leftover: its parent is init" if row["ppid"] == 1 else "") for row in busiest]
+            + ("  <- likely leftover: its parent is init" if row["ppid"] == 1 and row["pid"] not in jobs else "") for row in busiest]
 
 
 def load_report():

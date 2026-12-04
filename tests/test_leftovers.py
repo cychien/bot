@@ -64,10 +64,12 @@ class Sweep(unittest.TestCase):
             {"pid": 900, "ppid": 1, "pgid": 900, "stat": "R", "elapsed": "3-02:00:00", "cpu": 310.0, "command": "node drizzle-kit studio"},
             {"pid": 901, "ppid": 4242, "pgid": 901, "stat": "R", "elapsed": "00:10", "cpu": 90.0, "command": "vitest run"},
             {"pid": 902, "ppid": 1, "pgid": 902, "stat": "S", "elapsed": "01:00", "cpu": 0.0, "command": "idle"},
+            {"pid": 903, "ppid": 1, "pgid": 903, "stat": "R", "elapsed": "9-00:00:00", "cpu": 50.0, "command": "WindowServer"},
         ]
         cwds = {900: "/work/app", 901: "/work/app"}
         with mock.patch.object(leftovers, "process_table", return_value=table), mock.patch.object(leftovers, "process_cwds", return_value=cwds), \
-                mock.patch.object(leftovers.os, "getloadavg", return_value=(50.0, 40.0, 30.0)), mock.patch.object(leftovers.os, "cpu_count", return_value=8):
+                mock.patch.object(leftovers.os, "getloadavg", return_value=(50.0, 40.0, 30.0)), mock.patch.object(leftovers.os, "cpu_count", return_value=8), \
+                mock.patch.object(leftovers, "launchd_jobs", return_value={903}):
             found, out = leftovers.sweep(["/elsewhere"], orphan_roots=[])
         self.assertEqual(found, [])
         self.assertIn("load 50.0 exceeds 8 cores", out)
@@ -76,7 +78,26 @@ class Sweep(unittest.TestCase):
         self.assertIn("likely leftover", first)
         self.assertIn("/work/app", first)
         self.assertNotIn("likely leftover", second)
+        self.assertNotIn("likely leftover", next(line for line in out.splitlines() if "WindowServer" in line))
         self.assertNotIn("idle", out)
+
+    def test_an_orphan_in_a_worktree_counts_but_a_launchd_job_there_does_not(self):
+        table = [
+            {"pid": 700, "ppid": 1, "pgid": 700, "stat": "S", "elapsed": "21:13:33", "cpu": 0.0, "command": "python3 /repo/land.py runner run"},
+            {"pid": 701, "ppid": 1, "pgid": 701, "stat": "S", "elapsed": "05:00", "cpu": 0.0, "command": "node /repo/server.js"},
+        ]
+        with mock.patch.object(leftovers, "process_table", return_value=table), mock.patch.object(leftovers, "process_cwds", return_value={}), \
+                mock.patch.object(leftovers, "launchd_jobs", return_value={700}), mock.patch.object(leftovers.os, "getloadavg", return_value=(0.5,) * 3):
+            found, _ = leftovers.sweep([], orphan_roots=["/repo"])
+        self.assertEqual([p["pid"] for p in found], [701])
+
+    def test_launchd_jobs_are_the_pids_launchctl_lists(self):
+        listing = "PID\tStatus\tLabel\n54788\t-15\tcom.skills.land-runner\n-\t0\tcom.apple.idle\n412\t0\tcom.apple.Finder\n"
+        done = subprocess.CompletedProcess(["launchctl", "list"], 0, stdout=listing, stderr="")
+        with mock.patch.object(leftovers.subprocess, "run", return_value=done):
+            self.assertEqual(leftovers.launchd_jobs(), {54788, 412})
+        with mock.patch.object(leftovers.subprocess, "run", side_effect=FileNotFoundError("launchctl")):
+            self.assertEqual(leftovers.launchd_jobs(), set())
 
     def test_normal_load_prints_no_cpu_report(self):
         with mock.patch.object(leftovers.os, "getloadavg", return_value=(0.5, 0.5, 0.5)):
