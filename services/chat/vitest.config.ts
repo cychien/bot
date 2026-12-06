@@ -8,7 +8,10 @@ function worker() {
   return cloudflareTest({
     wrangler: { configPath: "./wrangler.jsonc" },
     miniflare: {
+      // Every var the specs rely on, so a local .dev.vars (wrangler dev) cannot change what they see.
       bindings: {
+        TIMEZONE: "Asia/Taipei",
+        TELEGRAM_API: "https://api.telegram.org",
         TELEGRAM_API_TOKEN: "tg-token",
         TELEGRAM_WEBHOOK_SECRET: "hook-secret",
         OWNER_TELEGRAM_ID: "1001",

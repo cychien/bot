@@ -33,7 +33,10 @@ export default defineConfig({
     cloudflareTest({
       wrangler: { configPath: "./wrangler.jsonc" },
       miniflare: {
+        // Every var the specs rely on, so a local .dev.vars (wrangler dev) cannot change what they see.
         bindings: {
+          GATEWAY_ORIGIN: "https://skills-gateway.xyz030206.workers.dev",
+          DATAFORSEO_BASE: "",
           DATAFORSEO_LOGIN: "login",
           DATAFORSEO_PASSWORD: "password",
           GOOGLE_CLIENT_ID: "client-1",
