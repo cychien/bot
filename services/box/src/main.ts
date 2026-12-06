@@ -113,8 +113,9 @@ function alive(pid: number): boolean {
   }
 }
 
-/** The daemon, until SIGTERM: hang up, end every process (their turns finish interrupted), compact the journal. */
-export async function run(home: string): Promise<void> {
+/** The daemon, until SIGTERM: hang up, end every process (their turns finish interrupted), compact the journal, and
+ * exit without waiting on the Desk to finish the socket's close handshake. */
+export async function run(home: string): Promise<never> {
   const config = loadConfig(process.env, home);
   const unlock = lock(home);
   const daemon = await start(config);
@@ -124,6 +125,7 @@ export async function run(home: string): Promise<void> {
   });
   await daemon.stop();
   unlock();
+  process.exit(0);
 }
 
 function status(home: string): string {

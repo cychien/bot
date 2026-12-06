@@ -218,5 +218,11 @@ describe("Telegram at the boundary", () => {
     expect(await tg.typing(1, 70)).toEqual({ ok: false, retryAfterS: null, permanent: false, description: "sendChatAction: connection reset" });
     answers.push(new Response("bad gateway", { status: 502 }));
     expect(await tg.createTopic(1, "p")).toEqual({ ok: false, retryAfterS: null, permanent: false, description: "createForumTopic: HTTP 502" });
+    const local = new Telegram("tok", async (input) => {
+      seen.push({ url: String(input), body: null });
+      return Response.json({ ok: true, result: true });
+    }, "http://127.0.0.1:8791");
+    await local.react(1, 2, "✅");
+    expect(seen.at(-1)!.url).toBe("http://127.0.0.1:8791/bottok/setMessageReaction");
   });
 });

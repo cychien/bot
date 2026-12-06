@@ -11,6 +11,8 @@ export interface Env {
   /** The Telegram Bot API token of the owner's bot. */
   TELEGRAM_API_TOKEN?: string;
   TELEGRAM_WEBHOOK_SECRET?: string;
+  /** The Bot API's base URL; unset in production. A local run points it at a fake Bot API. */
+  TELEGRAM_API?: string;
   /** The owner's numeric Telegram user id, which is also the id of their private chat with the bot, where every
    * project's topic lives. Messages from anyone else are dropped silently. */
   OWNER_TELEGRAM_ID?: string;

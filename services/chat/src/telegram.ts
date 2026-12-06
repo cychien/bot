@@ -92,6 +92,7 @@ export class Telegram {
   constructor(
     private readonly token: string,
     private readonly fetcher: typeof fetch = (input, init) => fetch(input, init),
+    private readonly api: string = TELEGRAM_API,
   ) {}
 
   /** Sends a message (into the topic when `topic` is not 0) and returns its id. */
@@ -150,7 +151,7 @@ export class Telegram {
   private async call<T = unknown>(method: string, params: Record<string, unknown>): Promise<Answer<T>> {
     let response: Response;
     try {
-      response = await this.fetcher(`${TELEGRAM_API}/bot${this.token}/${method}`, {
+      response = await this.fetcher(`${this.api}/bot${this.token}/${method}`, {
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify(params),

@@ -177,7 +177,7 @@ export class Desk extends DurableObject<Env> {
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
     this.sql = ctx.storage.sql;
-    this.telegram = new Telegram(env.TELEGRAM_API_TOKEN ?? "");
+    this.telegram = new Telegram(env.TELEGRAM_API_TOKEN ?? "", undefined, env.TELEGRAM_API);
     // A box's keepalive is answered without waking the object.
     ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair("ping", "pong"));
     for (const statement of SCHEMA) this.sql.exec(statement);
@@ -253,9 +253,15 @@ export class Desk extends DurableObject<Env> {
     await this.settle();
   }
 
-  async webSocketClose(): Promise<void> {
-    // Nothing to store: whether a Sprite is connected is read from ctx.getWebSockets(sprite). Turns it held stay as
-    // they are; `sent` ones go again on its next hello, accepted ones come back finished from its journal.
+  /** Nothing to store: whether a Sprite is connected is read from ctx.getWebSockets(sprite). Turns it held stay as
+   * they are; `sent` ones go again on its next hello, accepted ones come back finished from its journal. Only the close
+   * handshake is answered, so the box's socket ends at once instead of waiting out its close timeout. */
+  async webSocketClose(ws: WebSocket): Promise<void> {
+    try {
+      ws.close(1000, "bye");
+    } catch {
+      // the runtime already answered it
+    }
   }
 
   /** From the gateway, through ChatRpc (phase 2 only). */
