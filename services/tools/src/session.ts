@@ -1,29 +1,34 @@
-// The ToolSession: one Agent (a Durable Object) per Claude Code session on one machine, holding that session's Code Mode
-// runtime. Claude Code reaches it as a remote MCP server with three tools:
+// The ToolSession: one Agent (a Durable Object) per caller, holding its Code Mode runtime. Claude Code reaches it as a
+// remote MCP server with three tools:
 //
 //   run({ code, wait_s })        execute the model's function in a fresh sandbox; a paid call the gateway holds pauses
 //                                the execution durably, and run waits up to wait_s for the owner's passkey decision
 //   resume({ execution, wait_s }) wait for a paused execution's decision; approved -> replay to completion
-//   budget({ cap_usd, basis })    ask the owner (passkey) to let this session spend up to cap_usd without per-call
-//                                approval: a gateway grant whose run token stays in this object, never on the box
+//   budget({ cap_usd, basis })    ask the owner (passkey) to let this caller spend up to cap_usd without per-call
+//                                approval: a gateway grant whose run token stays in this object, never on the machine
 //
-// Keyed by (machine, session), not by MCP transport session: a resumed Claude Code process opens a new MCP connection,
-// and must still find the executions it paused. One writer per object (one session), so nothing here is shared.
-import { createCodemodeRuntime, type CodemodeRuntimeHandle, DynamicWorkerExecutor, type ExecuteResult } from "@cloudflare/codemode";
+// Keyed by (owner, machine, session), not by MCP transport session: a resumed Claude Code process opens a new MCP
+// connection, and must still find the executions it paused.
+import {
+  type CodemodeRuntimeHandle,
+  createCodemodeRuntime,
+  DynamicWorkerExecutor,
+  type PendingAction,
+  type ProxyToolOutput,
+} from "@cloudflare/codemode";
 import { Agent } from "agents";
 import type { MenuEntry, OnBehalf } from "../../gateway/src/contract";
+import type { ResultStore } from "./connectors";
 import type { Env } from "./env";
 import type { JsonRpcReply, ToolSurface } from "./mcp";
-import type { ResultStore } from "./connectors";
 
-/** Who is calling, as `caller()` in index.ts established it. `owner` is always the one owner today and is carried so a
- * second owner would get separate objects. `session` is null for interactive Claude Code on the laptop, whose machine
- * shares one ToolSession. */
+/** Who is calling, as `caller()` in index.ts established it from the bot token. `owner` is always the one owner today
+ * and is carried so a second owner would get separate objects. `session` is null for interactive Claude Code, whose
+ * machine shares one ToolSession. */
 export interface Caller {
   owner: string;
   machine: string;
   session: string | null;
-  agent: string;
 }
 
 export interface RunInput {
@@ -42,8 +47,8 @@ export interface BudgetInput {
   basis: string;
 }
 
-/** What `run` and `resume` answer. `waiting` is not a failure: the owner has the card in Telegram and the ntfy push;
- * the model decides whether to wait (resume) or do something else first. */
+/** What `run` and `resume` answer. `waiting` is not a failure: the owner has the approval notice; the model decides
+ * whether to wait (resume) or do something else first. */
 export type RunOutcome =
   | { status: "completed"; execution: string; result: unknown; logs: string[] }
   | { status: "waiting"; execution: string; approval: { ticket: string; operation: string; priceUsd: number; approveUrl: string }; message: string }
@@ -57,25 +62,31 @@ export const DEFAULT_WAIT_S = 30;
 export const POLL_MS = 1000;
 /** What a completed run returns to the model at most; the rest is cut with a note. Results are for a model's context. */
 export const RESULT_LIMIT = 50_000;
-/** Executions kept per session (Code Mode's default is 50, too few for a long session). */
+/** Terminal executions kept per caller (Code Mode's default is 50, too few for a long session). */
 export const MAX_EXECUTIONS = 500;
+/** Above the gateway's slowest call: a pass that times out still finishes its host call, and the model would be told
+ * the run failed after it was paid for. */
+export const PASS_TIMEOUT_MS = 120_000;
+/** Paused executions nobody decided are never pruned by Code Mode; the object expires them from its own schedule. */
+export const PAUSED_TTL_MS = 24 * 3600_000;
 
 export const INSTRUCTIONS = `Run JavaScript against the owner's third-party services. Call run with code that is an async arrow function.
-Inside it, each provider is a global object with one method per operation (for example dataforseo.keywordIdeas({...})).
+Inside it, each provider is an object with one method per operation (for example dataforseo.keywordIdeas({...})).
 Find operations with await codemode.search("...") and await codemode.describe("provider.method").
 The sandbox has no network and no credentials; the owner's gateway makes every call, prices it, and counts it.
-A paid call may need the owner's passkey: run then answers "waiting" and the owner gets a card in Telegram. Call resume to wait.
+A paid call may need the owner's passkey: run then answers "waiting" and the owner gets a notice. Call resume to wait.
 Before many paid calls, ask once with budget({ cap_usd, basis }) so they run without per-call approval.
-Await paid calls one at a time (no Promise.all over them). Use codemode.step(() => Date.now()) for time or randomness.
-Return small results; a result over ${RESULT_LIMIT} characters is cut.`;
+Await paid calls one at a time (no Promise.all over them). For time or randomness use codemode.step("name", () => Date.now()).
+Prefer one run that returns more over many small runs. Return small results; a result over ${RESULT_LIMIT} characters is cut.`;
 
 export class ToolSession extends Agent<Env> {
   private runtime: CodemodeRuntimeHandle | null = null;
   private menu: MenuEntry[] | null = null;
 
-  /** One MCP message from the Worker. The first call in an object's life binds it to its caller (stored), and a later
-   * call from another machine or session is refused: the object name already encodes both, this is the check. */
-  async mcp(message: unknown, caller: Caller): Promise<JsonRpcReply | null> {
+  /** One MCP message from the Worker. Named apart from `Agent.mcp`, an instance property that would shadow an RPC
+   * method of that name. The first call in an object's life binds it to its caller (stored), and a later call from
+   * another owner, machine, or session is refused: the object name already encodes them, this is the check. */
+  async answerMcp(message: unknown, caller: Caller): Promise<JsonRpcReply | null> {
     // bind(caller); return answer(message, this.surface(caller))
     throw new Error("not implemented");
   }
@@ -91,15 +102,16 @@ export class ToolSession extends Agent<Env> {
    * Code Mode requires every connector an execution started with to exist when it resumes, possibly after an eviction
    * and a gateway deploy that renamed or removed an operation. So the object stores the union of every menu it has
    * seen (table `menu(name PRIMARY KEY, entry)`, rows only added), and builds connectors from that: an operation the
-   * gateway dropped still has a method here, and calling it gets the gateway's `unknown_operation`, never a broken
-   * replay. */
+   * gateway dropped still has a method here, and calling it gets the gateway's `unknown_operation` as a value, never a
+   * broken replay. */
   private async ensureRuntime(caller: Caller): Promise<CodemodeRuntimeHandle> {
     // fresh = await env.GATEWAY.operations(); INSERT OR REPLACE each entry into menu; this.menu = SELECT entry FROM menu
-    // connectors = connectorsFor(menu, (op, task, redeem) => env.GATEWAY.call(op, task, this.onBehalf(caller), "tools", redeem),
-    //                            (ticket) => env.GATEWAY.decision(ticket, caller.machine), this.store())
+    // connectors = connectorsFor(this.ctx, this.env, menu, (op, task, redeem) => env.GATEWAY.call(op, task,
+    //   this.onBehalf(caller), "tools", redeem), (ticket) => env.GATEWAY.decision(ticket, caller.machine), this.store())
     // this.runtime ??= createCodemodeRuntime({ ctx: this.ctx, name: "tools", maxExecutions: MAX_EXECUTIONS,
-    //   executor: new DynamicWorkerExecutor({ loader: env.LOADER, timeout: 60_000, globalOutbound: null }),
+    //   executor: new DynamicWorkerExecutor({ loader: env.LOADER, timeout: PASS_TIMEOUT_MS, globalOutbound: null }),
     //   connectors, transformResult: cut to RESULT_LIMIT })
+    // schedule expirePaused({ maxAgeMs: PAUSED_TTL_MS }) once a day while paused executions exist
     throw new Error("not implemented");
   }
 
@@ -112,15 +124,15 @@ export class ToolSession extends Agent<Env> {
   }
 
   async resume(input: ResumeInput, caller: Caller): Promise<RunOutcome> {
-    // pending = (await runtime.pending(input.execution))[0] ?? -> the execution is not paused: report its final state
-    // return this.conclude({ status: "paused", executionId, pending }, caller, deadline)
+    // pending = await runtime.pending(input.execution); empty -> the execution is not paused: report its final state
+    // return this.conclude({ status: "paused", executionId: input.execution, pending }, caller, deadline)
     throw new Error("not implemented");
   }
 
   async budget(input: BudgetInput, caller: Caller): Promise<BudgetOutcome> {
-    // answer: GrantAnswer = await env.GATEWAY.requestGrant({ run: `tools:${caller.session}`, label: input.basis,
-    //   capUsd: input.cap_usd, basis: input.basis }, this.onBehalf(caller), "tools")
-    // store answer.runToken (SQL, replaces an earlier one); the gateway announces the grant -> card in Telegram
+    // answer: GrantAnswer = await env.GATEWAY.requestGrant({ run: `tools:${caller.session ?? caller.machine}`,
+    //   label: input.basis, capUsd: input.cap_usd, basis: input.basis }, this.onBehalf(caller), "tools")
+    // store answer.runToken (SQL, replaces an earlier one); the gateway announces the grant on the phase's channel
     // return { grant, status: "pending", approveUrl, message: "The owner allows it with a passkey; until then paid calls
     //          ask one by one." }
     throw new Error("not implemented");
@@ -131,22 +143,27 @@ export class ToolSession extends Agent<Env> {
    *
    *   loop:
    *     completed -> { completed, result, logs }        error -> { failed, error, logs }
-   *     paused on approvals.wait(held):
+   *     paused: held = waitingOn(result.pending) (the one approvals.wait; anything else -> failed "unexpected pause")
    *       d = await env.GATEWAY.decision(held.ticket, caller.machine)
    *       approved          -> result = await runtime.approve({ executionId }); continue   (replay, then on)
-   *       denied | expired  -> await runtime.reject({ executionId, seq }); return { denied }
+   *       denied | expired  -> ended = await runtime.reject({ executionId, seq }); ended ? return { denied }
+   *                            : report the execution's final state (an approve won the race)
    *       pending, now < deadline -> sleep POLL_MS; continue
    *       pending           -> return { waiting, approval: held }
-   *     paused on anything else -> failed ("unexpected pause"): only approvals.wait requires approval
    *
-   * Idempotent: two resumes racing on one execution both read the same decision; the second approve finds the
-   * execution no longer paused and the loop reports its final state. */
-  private async conclude(result: ExecuteResult, caller: Caller, deadline: number): Promise<RunOutcome> {
+   * Idempotent: two resumes racing on one execution both read the same decision; the second approve answers an error
+   * that the execution is not paused, and the loop reports its final state. */
+  private async conclude(result: ProxyToolOutput, caller: Caller, deadline: number): Promise<RunOutcome> {
+    throw new Error("not implemented");
+  }
+
+  private waitingOn(pending: readonly PendingAction[]): PendingAction | null {
+    // the single pending action with connector "approvals" and method "wait", else null
     throw new Error("not implemented");
   }
 
   private onBehalf(caller: Caller): OnBehalf {
-    // { machine: caller.machine, session: caller.session, agent: caller.agent, runToken: stored run token ?? null }
+    // { machine: caller.machine, session: caller.session, agent: null, runToken: stored run token ?? null }
     throw new Error("not implemented");
   }
 
@@ -155,4 +172,3 @@ export class ToolSession extends Agent<Env> {
     throw new Error("not implemented");
   }
 }
-
