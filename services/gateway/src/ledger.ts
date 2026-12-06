@@ -69,7 +69,7 @@ export const MAX_COMMANDS = 10;
 
 /** Whether an active grant pays for `price` now: within its own cap, and within the owner's daily ceiling on all
  * grant-paid spend when one is set. Tickets are outside the ceiling: a passkey approval of one exact call is the owner
- * deciding that call. The ceiling exists for the cloud box, where a grant may run for days with nobody watching. */
+ * deciding that call. The ceiling exists for project Sprites, where a grant may run for days with nobody watching. */
 export function grantCovers(capUsd: number, spentOnGrant: number, price: number, dailyCeiling: number | null, grantSpentToday: number): boolean {
   // spentOnGrant + price <= capUsd + 1e-9 && (dailyCeiling === null || grantSpentToday + price <= dailyCeiling + 1e-9)
   throw new Error("not implemented");

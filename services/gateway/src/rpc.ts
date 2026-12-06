@@ -39,8 +39,8 @@ export class GatewayRpc extends WorkerEntrypoint<Env> implements GatewayContract
     return described();
   }
 
-  /** The bound Worker vouches for `onBehalf.machine` (it resolved the box's token with `machineToken`); the ledger
-   * records the call under that machine, exactly as if the box had called over HTTP with its own token. */
+  /** The bound Worker vouches for `onBehalf.machine` (it resolved the caller's bot token with `machineToken`); the
+   * ledger records the call under that machine, exactly as if the machine had called over HTTP with its own token. */
   async call(operation: string, task: Record<string, unknown>, onBehalf: OnBehalf, caller: RpcCaller, redeem: string | null): Promise<CallOutcome> {
     const ran = await runCall(this.env, this.ctx, origin(this.env, null), operation, task, onBehalf, caller, redeem);
     return ran.outcome;
