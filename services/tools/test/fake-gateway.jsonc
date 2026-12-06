@@ -1,0 +1,9 @@
+// The fake gateway for a local run: `npx wrangler dev -c wrangler.jsonc -c test/fake-gateway.jsonc`.
+{
+  "$schema": "../node_modules/wrangler/config-schema.json",
+  "name": "skills-gateway",
+  "main": "fake-gateway.ts",
+  "compatibility_date": "2026-11-01",
+  "durable_objects": { "bindings": [{ "name": "FAKE", "class_name": "FakeLedger" }] },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["FakeLedger"] }]
+}

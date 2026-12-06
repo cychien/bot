@@ -46,7 +46,12 @@ export type Delivered =
   | { refused: { error: string; message: string; problems: readonly string[] } }
   /** The request was sent and its answer lost; the provider may have run it. The message says not to repeat it
    * without checking. */
-  | { uncertain: { charge: string; estimateUsd: number; message: string } };
+  | { uncertain: { charge: string; estimateUsd: number; message: string } }
+  /** The provider answered with an error status; the message carries the start of its body. */
+  | { failed: { status: number; message: string } };
+
+/** How much of a stored result its reference shows, and of a provider's error body its message. */
+export const PREVIEW_CHARS = 1000;
 
 /** `approvals.wait`'s answer: approved, or why not (the ticket expired or was denied between the pause and the replay). */
 export type Waited = { approved: true } | { approved: false; status: string };
@@ -65,26 +70,50 @@ export interface ResultStore {
 
 /** `keyword-ideas` -> `keywordIdeas`. */
 export function methodName(operation: string): string {
-  throw new Error("not implemented");
+  return operation.replace(/-([a-z0-9])/g, (_, c: string) => c.toUpperCase());
 }
+
+const RESERVED = new Set(["codemode", "approvals", "results"]);
 
 /** A provider name usable as a sandbox binding, or null (then the provider is left out, and logged). */
 export function providerGlobal(provider: string): string | null {
-  // /^[a-z][a-z0-9]*$/.test(provider) ? provider : null
-  throw new Error("not implemented");
+  return /^[a-z][a-z0-9]*$/.test(provider) && !RESERVED.has(provider) ? provider : null;
 }
 
 /** The JSON Schema of an operation's task: every param a property described by its check's sentence, the required ones
  * listed, nothing else allowed. Loose on types on purpose: the gateway validates, and its problems come back as text.
  * Built as mutable arrays: Code Mode's `JSONSchema7` does not take readonly ones. */
 export function inputSchema(entry: MenuEntry): JsonSchema {
-  throw new Error("not implemented");
+  return {
+    type: "object",
+    properties: Object.fromEntries(entry.params.map((p) => [p.name, { description: p.description }])),
+    required: entry.params.filter((p) => p.required).map((p) => p.name),
+    additionalProperties: false,
+  };
 }
 
 /** A CallOutcome as the sandbox receives it: done -> inline or stored by size; every other kind maps to its own
  * variant, with the gateway's message (and problems) kept. */
 export function delivered(outcome: CallOutcome, store: ResultStore): Delivered {
-  throw new Error("not implemented");
+  switch (outcome.kind) {
+    case "done": {
+      const text = JSON.stringify(outcome.body) ?? "null";
+      if (!outcome.ok) {
+        return { failed: { status: outcome.status, message: `The provider answered HTTP ${outcome.status}: ${text.slice(0, PREVIEW_CHARS)}` } };
+      }
+      return text.length > INLINE_LIMIT ? { stored: store.put(text) } : { done: outcome.body };
+    }
+    case "held":
+      return {
+        held: { ticket: outcome.ticket, operation: outcome.operation, priceUsd: outcome.priceUsd, approveUrl: outcome.approveUrl, message: outcome.message },
+      };
+    case "denied":
+      return { denied: { ticket: outcome.ticket, message: outcome.message } };
+    case "refused":
+      return { refused: { error: outcome.error, message: outcome.message, problems: outcome.problems } };
+    case "uncertain":
+      return { uncertain: { charge: outcome.charge, estimateUsd: outcome.estimateUsd, message: outcome.message } };
+  }
 }
 
 /** One provider's operations. No method requires approval: the gateway decides per call, and a hold becomes a pause
@@ -106,18 +135,20 @@ export class ProviderConnector extends CodemodeConnector<Env> {
   }
 
   protected instructions(): string {
-    // `${provider}: ${entries.length} operations through the owner's gateway. Prices are the gateway's; a paid call may
-    //  wait for the owner's passkey. Await paid calls one at a time.`
-    throw new Error("not implemented");
+    return `${this.provider}: ${this.entries.length} operations through the owner's gateway. Prices are the gateway's; a paid call may wait for the owner's passkey.`;
   }
 
   protected tools(): ConnectorTools {
-    // Object.fromEntries(entries.map(e => [methodName(e.name), {
-    //   description: `${e.summary} Price: ${e.pricing}.`,
-    //   inputSchema: inputSchema(e),
-    //   execute: async (task) => delivered(await this.call(e.name, task as Record<string, unknown>, null), this.store),
-    // }]))
-    throw new Error("not implemented");
+    return Object.fromEntries(
+      this.entries.map((e): [string, ConnectorTool] => [
+        methodName(e.name),
+        {
+          description: `${e.summary}. Price: ${e.pricing}.`,
+          inputSchema: inputSchema(e),
+          execute: async (task) => delivered(await this.call(e.name, asTask(task), null), this.store),
+        },
+      ]),
+    );
   }
 }
 
@@ -152,13 +183,24 @@ export class ApprovalsConnector extends CodemodeConnector<Env> {
   }
 
   protected tools(): ConnectorTools {
-    // wait:   { requiresApproval: true,
-    //           execute: async (held): Promise<Waited> => { d = await this.decision(held.ticket)
-    //                                      return d?.status === "approved" ? { approved: true }
-    //                                                                      : { approved: false, status: d?.status ?? "unknown" } } }
-    // redeem: { execute: async ({ held, task }) => delivered(await this.call(held.operation, task, held.ticket), this.store) }
-    //         (a second hold here means the ticket is no longer approved: the prelude throws, never waits again)
-    throw new Error("not implemented");
+    return {
+      wait: {
+        description: "Pause until the owner decides a held call.",
+        requiresApproval: true,
+        execute: async (args): Promise<Waited> => {
+          const decided = await this.decision((args as Held).ticket);
+          return decided?.status === "approved" ? { approved: true } : { approved: false, status: decided?.status ?? "unknown" };
+        },
+      },
+      // A second hold here means the ticket is no longer approved: the prelude throws, never waits again.
+      redeem: {
+        description: "Run a held call against the ticket the owner approved.",
+        execute: async (args) => {
+          const { held, task } = args as Redeem;
+          return delivered(await this.call(held.operation, asTask(task), held.ticket), this.store);
+        },
+      },
+    };
   }
 }
 
@@ -181,7 +223,24 @@ export class ResultsConnector extends CodemodeConnector<Env> {
   }
 
   protected tools(): ConnectorTools {
-    throw new Error("not implemented");
+    return {
+      read: {
+        description: `Characters [from, to) of a stored result, at most ${INLINE_LIMIT} per read.`,
+        inputSchema: {
+          type: "object",
+          properties: { ref: { type: "string" }, from: { type: "integer", minimum: 0 }, to: { type: "integer", minimum: 0 } },
+          required: ["ref", "from", "to"],
+          additionalProperties: false,
+        },
+        execute: (args) => {
+          const { ref, from, to } = args as { ref: unknown; from: unknown; to: unknown };
+          if (typeof ref !== "string" || !Number.isInteger(from) || !Number.isInteger(to)) {
+            throw new Error("results.read takes { ref: string, from: integer, to: integer }.");
+          }
+          return this.store.read(ref, from as number, to as number);
+        },
+      },
+    };
   }
 }
 
@@ -196,5 +255,27 @@ export function connectorsFor(
   decision: GatewayDecision,
   store: ResultStore,
 ): CodemodeConnector<Env>[] {
-  throw new Error("not implemented");
+  const byProvider = new Map<string, MenuEntry[]>();
+  for (const entry of menu) {
+    const name = providerGlobal(entry.provider);
+    if (name === null) {
+      console.warn(JSON.stringify({ event: "tools.provider_skipped", provider: entry.provider, operation: entry.name }));
+      continue;
+    }
+    byProvider.set(name, [...(byProvider.get(name) ?? []), entry]);
+  }
+  return [
+    ...[...byProvider].map(([provider, entries]) => new ProviderConnector(ctx, env, provider, entries, call, store)),
+    new ApprovalsConnector(ctx, env, decision, call, store),
+    new ResultsConnector(ctx, env, store),
+  ];
+}
+
+/** The providers a menu yields, in the order `connectorsFor` builds their connectors. */
+export function providersOf(menu: readonly MenuEntry[]): string[] {
+  return [...new Set(menu.flatMap((e) => providerGlobal(e.provider) ?? []))];
+}
+
+function asTask(task: unknown): Record<string, unknown> {
+  return typeof task === "object" && task !== null && !Array.isArray(task) ? (task as Record<string, unknown>) : {};
 }
