@@ -44,4 +44,7 @@ export interface TelemetryContract {
   recordCall(call: CallRecord): Promise<void>;
   /** Usage over a range, for the owner's `/usage` in chat. */
   usage(range: UsageRange): Promise<UsageSummary>;
+  /** OTLP logs a machine sent to the gateway's own `/otlp/v1/logs`, which named it `machine` from its bot token:
+   * answered exactly as telemetry's route answers them. The gateway forwards here until every machine sends here. */
+  ingestLogs(request: Request, machine: string): Promise<Response>;
 }

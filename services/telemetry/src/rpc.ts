@@ -1,22 +1,26 @@
-// What a bound Worker may ask of telemetry: the gateway records its calls, chat reads usage for `/usage`. Only the
-// account's owner can deploy a binding to this entrypoint.
+// What a bound Worker may ask of telemetry: the gateway records its calls and forwards OTLP, chat reads usage for
+// `/usage`. Only the account's owner can deploy a binding to this entrypoint.
 import { WorkerEntrypoint } from "cloudflare:workers";
+import { insertCall } from "./calls";
 import type { CallRecord, TelemetryContract, UsageRange, UsageSummary } from "./contract";
 import type { Env } from "./env";
+import { ingest } from "./ingest";
+import { usage } from "./usage";
 
 export class TelemetryRpc extends WorkerEntrypoint<Env> implements TelemetryContract {
   async recordCall(call: CallRecord): Promise<void> {
-    // moved from the gateway's telemetry.ts: INSERT INTO events (..., 'gateway', 'gateway.call', ...), success = ok
-    // === null ? null : ok ? 1 : 0, relayedBy in attrs; catch -> log { "event.name": "telemetry.record_failed" }
-    throw new Error("not implemented");
+    try {
+      await insertCall(this.env.EVENTS, call);
+    } catch (error) {
+      console.log(JSON.stringify({ "event.name": "telemetry.record_failed", operation: call.operation, error: String(error) }));
+    }
   }
 
   async usage(range: UsageRange): Promise<UsageSummary> {
-    // model: SELECT COUNT(*), COUNT(DISTINCT session), SUM(cost_usd), SUM(input_tokens), SUM(output_tokens)
-    //        FROM events WHERE event = 'claude_code.api_request' AND ts >= ? AND ts < ? [AND session = ?]
-    //        (never the telemetry hook's `session.*` attrs: they are running totals, and summing them double counts)
-    // calls: SELECT tool, COUNT(*), SUM(cost_usd), SUM(success = 0), SUM(success IS NULL) FROM events
-    //        WHERE event = 'gateway.call' AND ts >= ? AND ts < ? [AND session = ?] GROUP BY tool
-    throw new Error("not implemented");
+    return usage(this.env.EVENTS, range);
+  }
+
+  async ingestLogs(request: Request, machine: string): Promise<Response> {
+    return ingest(request, this.env.EVENTS, machine);
   }
 }

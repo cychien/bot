@@ -28,6 +28,22 @@ jobs:
       - run: npm run typecheck
       - run: npm test
 
+  telemetry:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: services/telemetry
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: services/telemetry/package-lock.json
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm test
+
   relay:
     runs-on: ubuntu-latest
     defaults:
@@ -48,7 +64,7 @@ jobs:
     runs-on: ubuntu-latest
     strategy:
       matrix:
-        service: [telemetry, tools, chat, box]
+        service: [tools, chat, box]
     defaults:
       run:
         working-directory: services/${{ matrix.service }}
