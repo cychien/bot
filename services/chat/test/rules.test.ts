@@ -7,6 +7,7 @@ import {
   type Turn,
   advance,
   busy,
+  doorbellUrl,
   keepSteps,
   keepWarmAt,
   limitedUntil,
@@ -128,6 +129,35 @@ describe("routing and delivery", () => {
     expect(limitedUntil({ kind: "limited", until: 1000 }, 1000)).toBe(1000 + 3600_000);
     expect(limitedUntil({ kind: "limited", until: null }, 1000)).toBe(1000 + 3600_000);
     expect(limitedUntil({ kind: "done" }, 1000)).toBeNull();
+  });
+
+  it("a doorbell rings only the Sprite's own URL: https on sprites.app, named after that Sprite", () => {
+    expect(doorbellUrl("brew-site", "https://brew-site-abc.sprites.app")).toBe("https://brew-site-abc.sprites.app");
+    expect(doorbellUrl("brew-site", "https://brew-site-abc.sprites.app/")).toBe("https://brew-site-abc.sprites.app");
+    expect(doorbellUrl("brew-site", "https://BREW-SITE-ABC.sprites.app/")).toBe("https://brew-site-abc.sprites.app");
+    expect(doorbellUrl("x", "https://x-0.sprites.app")).toBe("https://x-0.sprites.app");
+    for (const url of [
+      "https://attacker.example",
+      "http://brew-site-abc.sprites.app",
+      "wss://brew-site-abc.sprites.app",
+      "https://seo-abc.sprites.app",
+      "https://brew-site.sprites.app",
+      "https://brew-site-.sprites.app",
+      "https://brew-site-abc-def.sprites.app",
+      "https://brew-site-abc.sprites.app.attacker.example",
+      "https://brew-site-abc.sprites.dev",
+      "https://evil.brew-site-abc.sprites.app",
+      "https://brew-site-abc.sprites.app:8443",
+      "https://user:pw@brew-site-abc.sprites.app",
+      "https://brew-site-abc.sprites.app/doorbell",
+      "https://brew-site-abc.sprites.app/?to=x",
+      "https://brew-site-abc.sprites.app/#x",
+      "",
+      "not a url",
+    ]) {
+      expect(doorbellUrl("brew-site", url), url).toBeNull();
+    }
+    expect(doorbellUrl("brew", "https://brew-site-abc.sprites.app")).toBeNull();
   });
 
   it("keeps the newest five steps", () => {

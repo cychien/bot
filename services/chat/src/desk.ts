@@ -27,6 +27,7 @@ import {
   type TurnState,
   advance,
   busy,
+  doorbellUrl,
   keepSteps,
   keepWarmAt,
   limitedUntil,
@@ -388,15 +389,20 @@ export class Desk extends DurableObject<Env> {
       ws.close(1008, "this Sprite cannot speak for that project");
       return;
     }
+    const url = doorbellUrl(sprite, frame.url);
+    if (url === null) {
+      ws.close(1008, "that URL is not this Sprite's");
+      return;
+    }
     if (byName) {
-      this.sql.exec("UPDATE projects SET url = ?, rings = 0, rang_at = NULL, told = NULL WHERE name = ?", frame.url, frame.project);
+      this.sql.exec("UPDATE projects SET url = ?, rings = 0, rang_at = NULL, told = NULL WHERE name = ?", url, frame.project);
     } else {
       this.sql.exec(
         "INSERT INTO projects (name, sprite, chat, topic, url, created_at) VALUES (?, ?, ?, NULL, ?, ?)",
         frame.project,
         sprite,
         this.ownerChat,
-        frame.url,
+        url,
         now,
       );
       this.ctx.waitUntil(this.openTopics());
@@ -540,8 +546,13 @@ export class Desk extends DurableObject<Env> {
    * so the box starts its Claude Code process while it dials, instead of after the turn arrives. A keep-warm ring sends
    * null. A hint, not work: the turn itself still comes over the link. */
   private async ring(project: Project, warm: SessionRef | null): Promise<void> {
+    const url = doorbellUrl(project.sprite, project.url);
+    if (url === null) {
+      console.log(JSON.stringify({ event: "chat.doorbell_refused_url", project: project.name }));
+      return;
+    }
     try {
-      const response = await fetch(`${project.url.replace(/\/+$/, "")}/doorbell`, {
+      const response = await fetch(`${url}/doorbell`, {
         method: "POST",
         headers: { authorization: `Bearer ${this.env.SPRITES_TOKEN ?? ""}`, "content-type": "application/json" },
         body: JSON.stringify({ warm }),

@@ -110,6 +110,19 @@ describe("phase 2 wiring", () => {
     expect(liar.closed?.code).toBe(1008);
   });
 
+  it("a hello whose URL is not its Sprite's own is refused, so the doorbell's Fly token never goes elsewhere", async () => {
+    const stranger = await Box.connect("bot-laptop", { project: "laptop", sprite: "laptop", url: "https://attacker.example" });
+    expect(stranger.closed).toEqual({ code: 1008, reason: "that URL is not this Sprite's" });
+    await project();
+    const thief = await Box.connect("bot-brew", { url: "https://brew-site-abc.sprites.app.attacker.example" });
+    expect(thief.closed).toEqual({ code: 1008, reason: "that URL is not this Sprite's" });
+    thief.ws.close(1000, "done");
+    await tick(0);
+    await webhook(message("hi", Number((await rows("SELECT topic FROM projects"))[0]!.topic)));
+    expect(await rows("SELECT name, url FROM projects")).toEqual([{ name: "brew-site", url: "https://brew-site-abc.sprites.app" }]);
+    expect(tg.rings.map((r) => r.url)).toEqual(["https://brew-site-abc.sprites.app/doorbell"]);
+  });
+
   it("a topic the bot could not open is retried by the alarm", async () => {
     tg.fail("createForumTopic", { status: 500, description: "Internal Server Error" });
     await Box.connect();

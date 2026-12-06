@@ -145,6 +145,22 @@ export function plan(project: Project, repliedTo: Session | null, current: Sessi
   return { kind: "start", session: { id: newId, project: project.name, createdAt: now, lastTurnAt: now, fresh: true } };
 }
 
+/** The Sprite's own URL, `https://<sprite>-<org id>.sprites.app`, as the origin the doorbell is rung at, or null
+ * for any other URL. The doorbell carries the owner's Fly token, so a box (which only proves its bot token's name)
+ * may name no other host. */
+export function doorbellUrl(sprite: string, url: string): string | null {
+  let u: URL;
+  try {
+    u = new URL(url);
+  } catch {
+    return null;
+  }
+  const host = /^(.+)-[a-z0-9]+\.sprites\.app$/.exec(u.hostname);
+  if (u.protocol !== "https:" || host?.[1] !== sprite || u.port !== "" || u.username !== "" || u.password !== "") return null;
+  if (u.pathname !== "/" || u.search !== "" || u.hash !== "") return null;
+  return u.origin;
+}
+
 /** How a turn reaches its project's Sprite right now. */
 export type Reach =
   | { kind: "send" }
