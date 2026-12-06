@@ -1046,6 +1046,53 @@ describe("calls over RPC", () => {
     expect(pushes()).toHaveLength(1);
   });
 
+  it("end a revoked machine's grants and expire its open tickets, so a token reissued under its name inherits no approval", async () => {
+    const grant = await rpc().requestGrant({ run: "r-7", label: "research", capUsd: 1, basis: "search volume" }, laptop, "tools");
+    await allow(grant.grant, owner);
+    const bound = held(await rpc().call("search-volume", { ...VOLUME, keywords: ["bound"] }, laptop, "tools", null)).ticket;
+    await approve(bound, owner);
+    const unbound = { ...VOLUME, keywords: ["unbound"] };
+    const { ticket: overHttp } = (await (await call("search-volume", unbound, token)).json()) as { ticket: string };
+    await approve(overHttp, owner);
+    const waiting = held(await rpc().call("search-volume", { ...VOLUME, keywords: ["waiting"] }, laptop, "tools", null)).ticket;
+
+    expect((await asOwner("/admin/tokens/laptop/revoke", form({}))).status).toBe(303);
+    expect((await book().grant(grant.grant))!.status).toBe("ended");
+    expect(await Promise.all([bound, overHttp, waiting].map(async (id) => (await book().ticket(id))!.status))).toEqual(["expired", "expired", "expired"]);
+
+    const reissued = await book().createToken("laptop");
+    const heir = { ...laptop, credential: await sha256(reissued), runToken: grant.runToken };
+    const asked = held(await rpc().call("search-volume", VOLUME, heir, "tools", null));
+    expect(asked.grant).toEqual({ id: grant.grant, status: "ended", capUsd: 1, spentUsd: 0 });
+    expect(asked.message).toBe(`This run's spending grant has ended. Approve this one call ($0.09) with the user's passkey at ${GATEWAY}/approve/${asked.ticket}.`);
+    expect(await rpc().call("search-volume", { ...VOLUME, keywords: ["bound"] }, heir, "tools", bound)).toEqual({
+      kind: "refused",
+      error: "ticket_mismatch",
+      message: `This call cannot redeem ticket ${bound}: ticket ${bound} is expired.`,
+      problems: [],
+    });
+    const again = await call("search-volume", unbound, reissued);
+    expect(again.status).toBe(402);
+    expect(((await again.json()) as { ticket: string }).ticket).not.toBe(overHttp);
+    expect(await rpc().call("user-data", {}, { ...heir, credential: laptop.credential }, "tools", null)).toMatchObject({ kind: "refused", error: "unauthorized" });
+    expect(upstreamCalls()).toHaveLength(0);
+  });
+
+  it("end only the revoked machine's approvals, and answer the grants it ended", async () => {
+    const desktop = await book().createToken("desktop");
+    const onDesktop = { ...laptop, machine: "desktop", credential: await sha256(desktop) };
+    const kept = await rpc().requestGrant({ run: "r-8", label: "laptop's", capUsd: 1, basis: "b" }, laptop, "tools");
+    await allow(kept.grant, owner);
+    const keptTicket = held(await rpc().call("search-volume", VOLUME, laptop, "tools", null)).ticket;
+    const gone = await rpc().requestGrant({ run: "r-9", label: "desktop's", capUsd: 1, basis: "b" }, onDesktop, "tools");
+
+    const ended = await book().revokeToken("desktop");
+    expect(ended.map((g) => [g.id, g.token, g.status])).toEqual([[gone.grant, "desktop", "ended"]]);
+    expect(await book().revokeToken("desktop")).toEqual([]);
+    expect([(await book().grant(kept.grant))!.status, (await book().ticket(keptTicket))!.status]).toEqual(["active", "pending"]);
+    expect(await rpc().call("search-volume", { ...VOLUME, keywords: ["k"] }, { ...laptop, runToken: kept.runToken }, "tools", null)).toMatchObject({ kind: "done", via: "grant" });
+  });
+
   it("settle a call whose answer was lost at its estimate, record it as neither ok nor failed, and never send it again", async () => {
     const grant = await rpc().requestGrant({ run: "r-2", label: "research", capUsd: 1, basis: "search volume" }, laptop, "tools");
     await allow(grant.grant, owner);

@@ -234,7 +234,9 @@ async function owner(request: Request, env: Env, ctx: ExecutionContext, path: st
     }
     const revoke = /^\/admin\/tokens\/([A-Za-z0-9._-]+)\/revoke$/.exec(path);
     if (revoke && request.method === "POST") {
-      await book.revokeToken(revoke[1]);
+      for (const ended of await book.revokeToken(revoke[1])) {
+        ctx.waitUntil(announce(env, { kind: "decided", id: ended.id, status: "ended", session: ended.session }));
+      }
       return Response.redirect(new URL("/admin", request.url).toString(), 303);
     }
   } catch (error) {

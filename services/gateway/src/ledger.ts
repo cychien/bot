@@ -482,8 +482,13 @@ export class Ledger extends DurableObject<Env> {
     return token;
   }
 
-  revokeToken(name: string): boolean {
-    return this.sql.exec("DELETE FROM tokens WHERE name = ?", name).rowsWritten > 0;
+  /** Revoking a machine's token also ends what it was allowed: its open grants end and its open tickets expire, so a
+   * token later issued under the same name starts with no approval. Answers the grants it ended. */
+  revokeToken(name: string): GrantStatus[] {
+    this.sql.exec("DELETE FROM tokens WHERE name = ?", name);
+    this.sql.exec("UPDATE tickets SET status = 'expired' WHERE token = ? AND status IN ('pending', 'approved')", name);
+    const open = this.sql.exec<{ id: string }>("SELECT id FROM grants WHERE token = ? AND status IN ('pending', 'active')", name).toArray();
+    return open.map((g) => this.endGrant(g.id)!);
   }
 
   tokens(): { name: string; created_at: number }[] {
