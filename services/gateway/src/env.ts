@@ -1,9 +1,11 @@
+import type { TelemetryContract } from "../../telemetry/src/contract";
 import type { NoticeSink } from "./contract";
 import type { Ledger } from "./ledger";
 
 export interface Env {
   LEDGER: DurableObjectNamespace<Ledger>;
-  TELEMETRY: D1Database;
+  /** telemetry's `TelemetryRpc`: the one writer of `events`, sent every call's row and the forwarded OTLP logs. */
+  TELEMETRY: TelemetryContract;
   /** chat's `ChatRpc`: in phase 2, every approval notice goes there instead of ntfy. */
   NOTICES?: NoticeSink;
   /** The gateway's own origin, for approve links built without a Request (RPC calls). Its hostname is the passkeys' rpID. */

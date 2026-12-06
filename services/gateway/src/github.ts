@@ -327,7 +327,7 @@ export interface Caller {
  * here, so neither can check less than the other. `body` is the untrusted `{repo, access}`; a Refusal is an answer, not
  * an error. Records one `gateway.call` row (operation `installation-token.<access>`, provider github, subject the
  * repository) and one log line; neither holds the token, and nothing GitHub said on success is relayed. */
-export async function issue(env: Env, body: unknown, caller: Caller): Promise<Minted | Refusal> {
+export async function issue(env: Env, ctx: ExecutionContext, body: unknown, caller: Caller): Promise<Minted | Refusal> {
   const started = Date.now();
   const parsed = parseTokenRequest(body);
   if (typeof parsed === "string") return { status: 400, error: "invalid_params", message: parsed };
@@ -340,7 +340,7 @@ export async function issue(env: Env, body: unknown, caller: Caller): Promise<Mi
   }
   const refused = "error" in result ? result : null;
   const subject = `${parsed.repo.owner}/${parsed.repo.name}`;
-  await recordCall(env, {
+  recordCall(env, ctx, {
     machine: caller.machine,
     session: caller.session,
     agent: caller.agent,
@@ -370,14 +370,14 @@ export async function issue(env: Env, body: unknown, caller: Caller): Promise<Mi
 
 /** POST /v1/github/installation-token, for a machine `client()` already named: `issue` behind HTTP. Answers the Minted
  * JSON with `cache-control: no-store`, or the Refusal. */
-export async function installationTokenRoute(request: Request, env: Env, machine: string): Promise<Response> {
+export async function installationTokenRoute(request: Request, env: Env, ctx: ExecutionContext, machine: string): Promise<Response> {
   let body: unknown;
   try {
     body = await request.json();
   } catch {
     return json({ error: "invalid_json", message: 'The body must be {"repo": "<owner>/<name>", "access": "read" | "write"}.' }, 400);
   }
-  const result = await issue(env, body, { machine, session: request.headers.get(SESSION_HEADER), agent: request.headers.get(AGENT_HEADER) });
+  const result = await issue(env, ctx, body, { machine, session: request.headers.get(SESSION_HEADER), agent: request.headers.get(AGENT_HEADER) });
   const headers = { "cache-control": "no-store" };
   return "error" in result ? json({ error: result.error, message: result.message }, result.status, headers) : json(result, 200, headers);
 }

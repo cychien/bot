@@ -7,7 +7,10 @@
   "durable_objects": { "bindings": [{ "name": "LEDGER", "class_name": "Ledger" }] },
   "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Ledger"] }],
   "vars": { "GATEWAY_ORIGIN": "https://skills-gateway.xyz030206.workers.dev" },
-  // chat's notice sink, used only in phase 2 (services/phase.json); in phase 1 approvals go to ntfy.
-  "services": [{ "binding": "NOTICES", "service": "chat", "entrypoint": "ChatRpc" }],
-  "d1_databases": [{ "binding": "TELEMETRY", "database_name": "skills-telemetry", "database_id": "ef264f9c-12e6-448c-8eb5-02c45e8f4adf", "migrations_dir": "migrations" }]
+  // TELEMETRY takes every call's `gateway.call` row and the forwarded OTLP logs. NOTICES is chat's notice sink, used
+  // only in phase 2 (services/phase.json); in phase 1 approvals go to ntfy.
+  "services": [
+    { "binding": "TELEMETRY", "service": "telemetry", "entrypoint": "TelemetryRpc" },
+    { "binding": "NOTICES", "service": "chat", "entrypoint": "ChatRpc" }
+  ]
 }

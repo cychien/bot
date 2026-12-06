@@ -1,7 +1,8 @@
-import { applyD1Migrations, env, reset } from "cloudflare:test";
+import { env, reset } from "cloudflare:test";
 import { exports } from "cloudflare:workers";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { FORBIDDEN, PERMISSIONS, pkcs8 } from "../src/github";
+import type { CallRecord } from "../../telemetry/src/contract";
 import { SoftAuthenticator } from "./authenticator";
 
 const ORIGIN = "https://gw.example.com";
@@ -17,6 +18,9 @@ let appKeyPem: string;
 let keyPair: CryptoKeyPair;
 let jwk: JsonWebKey & { kid: string };
 const realFetch = globalThis.fetch;
+
+type Forwarded = { machine: string; contentType: string; authorization: string | null; body: string };
+const telemetry = env.TELEMETRY as unknown as { seen(): Promise<{ calls: CallRecord[]; forwarded: Forwarded[] }>; reset(): Promise<void> };
 
 function book() {
   return env.LEDGER.get(env.LEDGER.idFromName("ledger"));
@@ -116,7 +120,7 @@ let owner: SoftAuthenticator;
 let token: string;
 
 beforeEach(async () => {
-  await applyD1Migrations(env.TELEMETRY, env.TEST_MIGRATIONS);
+  await telemetry.reset();
   calls = [];
   upstream = () => ok(0.075);
   google = (url) =>
@@ -674,7 +678,8 @@ describe("GitHub installation tokens", () => {
     hub.rules.set("cychien/quiet", []);
     const refused = await answer(await mint({ repo: "cychien/quiet", access: "write" }));
     expect(read.body.token).toBe("ghs_read_1");
-    const rows = JSON.stringify((await env.TELEMETRY.prepare("SELECT * FROM events WHERE event = 'gateway.call'").all()).results);
+    await vi.waitFor(async () => expect((await telemetry.seen()).calls).toHaveLength(2));
+    const rows = JSON.stringify((await telemetry.seen()).calls);
     const keyBody = appKeyPem.split("\n")[1];
     for (const text of [rows, logged.join("\n"), JSON.stringify(refused.body)]) {
       expect(text.includes("ghs_")).toBe(false);
@@ -690,71 +695,20 @@ describe("GitHub installation tokens", () => {
     setUp("cychien/seen");
     await mint({ repo: "cychien/seen", access: "read" }, token, { "x-skills-session": "s-7", "x-skills-agent": "codex" });
     await mint({ repo: "cychien/unseen", access: "write" });
-    const rows = (await env.TELEMETRY.prepare("SELECT * FROM events WHERE event = 'gateway.call' ORDER BY id").all<Record<string, any>>()).results;
-    expect(rows.map((r) => [r.tool, r.session, r.agent, r.machine, r.success, r.cost_usd])).toEqual([
-      ["installation-token.read", "s-7", "codex", "laptop", 1, 0],
-      ["installation-token.write", null, null, "laptop", 0, 0],
-    ]);
-    expect(rows.map((r) => JSON.parse(r.attrs))).toEqual([
-      { provider: "github", via: "free", estimate_usd: 0, status: 200, subject: "cychien/seen" },
-      { provider: "github", via: "free", estimate_usd: 0, status: 404, subject: "cychien/unseen" },
+    await vi.waitFor(async () => expect((await telemetry.seen()).calls).toHaveLength(2));
+    const shared = { provider: "github", via: "free", estimateUsd: 0, chargedUsd: null, started: expect.any(Number) };
+    expect((await telemetry.seen()).calls).toEqual([
+      { ...shared, operation: "installation-token.read", session: "s-7", agent: "codex", machine: "laptop", ok: true, status: 200, subject: "cychien/seen" },
+      { ...shared, operation: "installation-token.write", session: null, agent: null, machine: "laptop", ok: false, status: 404, subject: "cychien/unseen" },
     ]);
   });
 });
 
 describe("telemetry", () => {
-  const str = (key: string, value: string) => ({ key, value: { stringValue: value } });
-  const num = (key: string, value: number) => ({ key, value: { doubleValue: value } });
-  const logs = (service: string, records: unknown[]) => ({
-    resourceLogs: [{ resource: { attributes: [str("service.name", service)] }, scopeLogs: [{ scope: { name: "test" }, logRecords: records }] }],
-  });
-  const send = (body: unknown, init: RequestInit = {}) =>
-    gateway("/otlp/v1/logs", {
-      method: "POST",
-      headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
-      body: JSON.stringify(body),
-      ...init,
-    });
-  const rows = async () => (await env.TELEMETRY.prepare("SELECT * FROM events ORDER BY ts").all<Record<string, any>>()).results;
-
-  it("keeps each OTLP log record's names and numbers, never its text", async () => {
-    const answer = await send(
-      logs("claude-code", [
-        {
-          timeUnixNano: "1764570000000000000",
-          body: { stringValue: "claude_code.api_request" },
-          attributes: [
-            str("event.name", "api_request"), str("session.id", "s-1"), str("model", "claude-opus-5-5"), str("cost_usd", "0.0123"),
-            str("input_tokens", "1200"), str("output_tokens", "80"), str("prompt", "my secret plan"), str("user.email", "me@example.com"),
-          ],
-        },
-        {
-          timeUnixNano: "1764570001000000000",
-          body: { stringValue: "claude_code.tool_result" },
-          attributes: [
-            str("event.name", "tool_result"), str("session.id", "s-1"), str("tool_name", "Bash"), str("success", "false"),
-            num("duration_ms", 812.5), str("tool_input", '{"command":"cat .env"}'), num("tool_input_size_bytes", 40),
-          ],
-        },
-      ]),
-    );
-    expect(answer.status).toBe(200);
-    expect(await answer.json()).toEqual({ partialSuccess: {} });
-    const [request, tool] = await rows();
-    expect(request).toMatchObject({ machine: "laptop", source: "claude-code", event: "api_request", session: "s-1", model: "claude-opus-5-5",
-      cost_usd: 0.0123, input_tokens: 1200, output_tokens: 80, ts: 1764570000000 });
-    expect(tool).toMatchObject({ event: "tool_result", tool: "Bash", success: 0, duration_ms: 812.5 });
-    const stored = JSON.stringify(await rows());
-    for (const text of ["my secret plan", "me@example.com", "cat .env"]) expect(stored).not.toContain(text);
-    expect(JSON.parse(tool.attrs)).toEqual({ tool_input_size_bytes: 40 });
-  });
-
-  it("takes a skills hook event with its skill and agent", async () => {
-    await send(logs("skills-hooks", [{ timeUnixNano: "1764570002000000000", attributes: [
-      str("event.name", "skills.tool_start"), str("session.id", "s-2"), str("agent", "codex"), str("tool", "Skill"), str("skill", "reflect"),
-    ] }]));
-    expect((await rows())[0]).toMatchObject({ source: "skills-hooks", event: "skills.tool_start", agent: "codex", tool: "Skill", skill: "reflect" });
-  });
+  const callRecords = async (count: number) => {
+    await vi.waitFor(async () => expect((await telemetry.seen()).calls).toHaveLength(count));
+    return (await telemetry.seen()).calls;
+  };
 
   it("records every call the gateway makes for a machine, with its session, cost, duration, and outcome", async () => {
     const session = { "x-skills-session": "s-42", "x-skills-agent": "claude" };
@@ -766,6 +720,7 @@ describe("telemetry", () => {
       });
     const grant = await requestGrant(token, { cap_usd: 1 });
     await allow(grant.body.grant, owner);
+    const before = Date.now();
     const paid = await gateway("/v1/dataforseo/search-volume", {
       method: "POST",
       headers: { authorization: `Bearer ${token}`, "content-type": "application/json", "x-skills-run": grant.body.run_token, ...session },
@@ -779,24 +734,42 @@ describe("telemetry", () => {
     };
     expect((await call_("user-data", {}, "dataforseo")).status).toBe(405);
     expect((await gateway("/v1/dataforseo/user-data", { headers: { authorization: `Bearer ${token}`, ...session } })).status).toBe(502);
-    const calls = (await env.TELEMETRY.prepare("SELECT * FROM events WHERE event = 'gateway.call' ORDER BY id").all<Record<string, any>>()).results;
-    expect(calls.map((c) => [c.tool, c.session, c.agent, c.cost_usd, c.success, c.source, c.machine])).toEqual([
-      ["search-volume", "s-42", "claude", 0.075, 1, "gateway", "laptop"],
-      ["gsc-query", null, null, 0, 1, "gateway", "laptop"],
-      ["user-data", "s-42", "claude", 0, 0, "gateway", "laptop"],
+    const records = await callRecords(3);
+    expect(records.map((c) => [c.operation, c.provider, c.session, c.agent, c.machine, c.via, c.chargedUsd, c.ok, c.status])).toEqual([
+      ["search-volume", "dataforseo", "s-42", "claude", "laptop", "grant", 0.075, true, 200],
+      ["gsc-query", "google", null, null, "laptop", "free", null, true, 200],
+      ["user-data", "dataforseo", "s-42", "claude", "laptop", "free", null, false, null],
     ]);
-    expect(calls.every((c) => c.duration_ms >= 0)).toBe(true);
-    expect(JSON.parse(calls[0].attrs)).toMatchObject({ provider: "dataforseo", via: "grant", estimate_usd: expect.any(Number), status: 200 });
+    expect(records[0].estimateUsd).toBeCloseTo(0.09);
+    expect(records.every((c) => c.started >= before && c.started <= Date.now() && c.relayedBy === undefined)).toBe(true);
   });
 
-  it("refuses an unknown machine, protobuf, and an oversized batch", async () => {
-    expect((await send(logs("x", []), { headers: { "content-type": "application/json" } })).status).toBe(401);
-    const proto = await send(logs("x", []), { headers: { authorization: `Bearer ${token}`, "content-type": "application/x-protobuf" } });
-    expect(proto.status).toBe(415);
-    expect(((await proto.json()) as { message: string }).message).toContain("http/json");
-    const many = Array.from({ length: 2001 }, (_, n) => ({ timeUnixNano: String(n), attributes: [str("event.name", "x")] }));
-    expect((await send(logs("x", many))).status).toBe(413);
-    expect(await rows()).toEqual([]);
+  it("never fails a call when telemetry cannot take its row, and logs the failure", async () => {
+    const bound = env.TELEMETRY;
+    (env as { TELEMETRY: unknown }).TELEMETRY = { recordCall: () => Promise.reject(new Error("telemetry is down")) };
+    const logged: string[] = [];
+    vi.spyOn(console, "log").mockImplementation((line: unknown) => void logged.push(String(line)));
+    try {
+      expect((await call("user-data", null, token, undefined, "GET")).status).toBe(200);
+      await vi.waitFor(() =>
+        expect(logged.map((line) => JSON.parse(line))).toContainEqual({ "event.name": "gateway.telemetry_failed", operation: "user-data", error: "Error: telemetry is down" }),
+      );
+    } finally {
+      (env as { TELEMETRY: unknown }).TELEMETRY = bound;
+    }
+  });
+
+  it("forwards a machine's OTLP logs to telemetry, the same body under the machine its token names, and relays the answer", async () => {
+    const body = JSON.stringify({ resourceLogs: [{ scopeLogs: [{ logRecords: [{ attributes: [{ key: "event.name", value: { stringValue: "user_prompt" } }] }] }] }] });
+    const send = (headers: Record<string, string>) => gateway("/otlp/v1/logs", { method: "POST", headers, body });
+    const taken = await send({ authorization: `Bearer ${token}`, "content-type": "application/json" });
+    expect([taken.status, await taken.json()]).toEqual([200, { partialSuccess: {} }]);
+    expect((await send({ authorization: `Bearer ${token}`, "content-type": "application/x-protobuf" })).status).toBe(415);
+    expect((await send({ authorization: "Bearer sg_wrong", "content-type": "application/json" })).status).toBe(401);
+    expect((await telemetry.seen()).forwarded).toEqual([
+      { machine: "laptop", contentType: "application/json", authorization: null, body },
+      { machine: "laptop", contentType: "application/x-protobuf", authorization: null, body },
+    ]);
   });
 });
 

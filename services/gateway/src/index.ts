@@ -6,7 +6,7 @@ import { type GoogleApi, type Operation, OPERATIONS, type Provider, type Task, m
 import { PasskeyError, assertionOptions, register, registrationOptions, verifyAssertion } from "./passkey";
 import { adminPage, approvalPage, decidedPage, grantPage, messagePage, tokenCreatedPage } from "./pages";
 import { AGENT_HEADER, SESSION_HEADER, canonical, grantAsks, json, sha256, usd } from "./util";
-import { ingestLogs, recordCall } from "./telemetry";
+import { forwardLogs, recordCall } from "./telemetry";
 
 export { Ledger };
 export { GatewayRpc } from "./rpc";
@@ -185,7 +185,7 @@ async function execute(request: Request, env: Env, ctx: ExecutionContext, provid
     upstream = await send(op, task, env);
   } catch (error) {
     await ledger(env).settle(decision.charge, null, false);
-    await recordCall(env, { ...call, chargedUsd: null, ok: false, status: null });
+    recordCall(env, ctx, { ...call, chargedUsd: null, ok: false, status: null });
     return json({ error: "upstream_unreachable", message: `${label} did not answer: ${error instanceof Error ? error.message : String(error)}` }, 502);
   }
   const text = await upstream.text();
@@ -198,7 +198,7 @@ async function execute(request: Request, env: Env, ctx: ExecutionContext, provid
   const charged = provider === "dataforseo" && typeof body.cost === "number" ? body.cost : null;
   const ok = upstream.ok && (provider !== "dataforseo" || body.status_code === DATAFORSEO_OK);
   await ledger(env).settle(decision.charge, charged, ok);
-  await recordCall(env, { ...call, chargedUsd: charged, ok, status: upstream.status });
+  recordCall(env, ctx, { ...call, chargedUsd: charged, ok, status: upstream.status });
   console.log(
     JSON.stringify({
       "event.name": "gateway.execute_tool",
@@ -421,11 +421,11 @@ export default {
     }
     if (path === "/otlp/v1/logs" && request.method === "POST") {
       const token = await client(request, env);
-      return token instanceof Response ? token : ingestLogs(request, env, token);
+      return token instanceof Response ? token : forwardLogs(request, env, token);
     }
     if (path === "/v1/github/installation-token" && request.method === "POST") {
       const token = await client(request, env);
-      return token instanceof Response ? token : installationTokenRoute(request, env, token);
+      return token instanceof Response ? token : installationTokenRoute(request, env, ctx, token);
     }
     const op = /^\/v1\/(dataforseo|google)\/([a-z-]+)$/.exec(path);
     if (op) return execute(request, env, ctx, op[1] as Provider, op[2]);

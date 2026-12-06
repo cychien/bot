@@ -1,7 +1,32 @@
-import { cloudflareTest, readD1Migrations } from "@cloudflare/vitest-plugin";
+import { cloudflareTest } from "@cloudflare/vitest-plugin";
 import { defineConfig } from "vitest/config";
 
-const migrations = await readD1Migrations(new URL("./migrations", import.meta.url).pathname);
+// The telemetry the gateway binds, as far as the gateway can tell: it keeps what it is sent, so a test reads the call
+// records and forwarded logs back with `seen()`.
+const TELEMETRY = `
+import { WorkerEntrypoint } from "cloudflare:workers";
+let calls = [];
+let forwarded = [];
+export class TelemetryRpc extends WorkerEntrypoint {
+  async recordCall(call) {
+    calls.push(call);
+  }
+  async ingestLogs(request, machine) {
+    const contentType = request.headers.get("content-type");
+    forwarded.push({ machine, contentType, authorization: request.headers.get("authorization"), body: await request.text() });
+    if (!contentType.includes("application/json")) return Response.json({ error: "unsupported_media_type" }, { status: 415 });
+    return Response.json({ partialSuccess: {} });
+  }
+  async seen() {
+    return { calls, forwarded };
+  }
+  async reset() {
+    calls = [];
+    forwarded = [];
+  }
+}
+export default { fetch: () => new Response(null, { status: 404 }) };
+`;
 
 export default defineConfig({
   plugins: [
@@ -9,7 +34,6 @@ export default defineConfig({
       wrangler: { configPath: "./wrangler.jsonc" },
       miniflare: {
         bindings: {
-          TEST_MIGRATIONS: migrations,
           DATAFORSEO_LOGIN: "login",
           DATAFORSEO_PASSWORD: "password",
           GOOGLE_CLIENT_ID: "client-1",
@@ -22,6 +46,13 @@ export default defineConfig({
           ADMIN_EMAILS: "owner@example.com",
           TIMEZONE: "Asia/Taipei",
         },
+        workers: [
+          {
+            name: "telemetry",
+            modules: [{ type: "ESModule", path: "index.js", contents: TELEMETRY }],
+            compatibilityDate: "2026-11-01",
+          },
+        ],
       },
     }),
   ],

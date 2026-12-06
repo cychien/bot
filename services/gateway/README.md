@@ -56,18 +56,7 @@ Also set a daily spending limit in DataForSEO's own dashboard. It is the only li
 
 ## Telemetry
 
-`POST /otlp/v1/logs` takes OpenTelemetry logs as http/json from a bot token: the `telemetry` skill's hook events, which carry the session's running token totals, or any other OTLP log source. Each record becomes one row of the `events` table in the D1 database `skills-telemetry`, with the common names and numbers in columns (event, session, agent, tool, skill, model, cost, tokens, duration, success) and the rest in `attrs`. Text attributes whose names suggest content (prompts, commands, inputs, outputs, emails) are dropped, so the table holds names and numbers only.
-
-Create the database once, then put its id in `wrangler.jsonc` and apply the schema:
-
-```
-npx wrangler d1 create skills-telemetry
-npx wrangler d1 migrations apply skills-telemetry --remote
-```
-
-Every call the gateway makes to DataForSEO or Google adds a `gateway.call` row too: the operation as `tool`, its actual cost (or the estimate when the provider reports none, and 0 for a failed or free call), its duration, its outcome, and the agent session the client named in `X-Skills-Agent` and `X-Skills-Session`, so a session's agent work and its paid calls join on the session id.
-
-Read it with `npx wrangler d1 execute skills-telemetry --remote --command "SELECT ..."`.
+The `telemetry` Worker (`services/telemetry`) owns the D1 `events` table. Every call the gateway makes, to DataForSEO, Google, or GitHub, is sent there over the `TELEMETRY` binding as one `gateway.call` record, off the call's path: a record telemetry cannot take is logged as `gateway.telemetry_failed` and never fails the call. `POST /otlp/v1/logs` here still takes a machine's OTLP logs under its bot token and forwards them, same body, to telemetry under the machine's name, until every machine sends to telemetry itself.
 
 ## GitHub tokens for land
 

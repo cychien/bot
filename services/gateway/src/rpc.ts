@@ -27,7 +27,7 @@ import { spending } from "./spending";
 
 export class GatewayRpc extends WorkerEntrypoint<Env> implements GatewayContract {
   async installationToken(repo: string, access: Access, caller: RpcCaller): Promise<Minted | Refusal> {
-    return issue(this.env, { repo, access }, { machine: caller, session: null, agent: null });
+    return issue(this.env, this.ctx, { repo, access }, { machine: caller, session: null, agent: null });
   }
 
   async machineToken(token: string): Promise<string | null> {
