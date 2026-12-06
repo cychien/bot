@@ -6,5 +6,8 @@
   "observability": { "enabled": true },
   "durable_objects": { "bindings": [{ "name": "LEDGER", "class_name": "Ledger" }] },
   "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Ledger"] }],
+  "vars": { "GATEWAY_ORIGIN": "https://skills-gateway.xyz030206.workers.dev" },
+  // The bot's notice sink. Optional: deploy chat first, or drop this entry, and approvals go to ntfy only.
+  "services": [{ "binding": "NOTICES", "service": "chat", "entrypoint": "ChatRpc" }],
   "d1_databases": [{ "binding": "TELEMETRY", "database_name": "skills-telemetry", "database_id": "ef264f9c-12e6-448c-8eb5-02c45e8f4adf", "migrations_dir": "migrations" }]
 }

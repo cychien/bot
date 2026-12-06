@@ -1,0 +1,13 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "tools",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-11-01",
+  "compatibility_flags": ["nodejs_compat"],
+  "observability": { "enabled": true },
+  "durable_objects": { "bindings": [{ "name": "SESSIONS", "class_name": "ToolSession" }] },
+  // CodemodeRuntime is the facet that stores executions; it is exported from the entry as Code Mode requires.
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["ToolSession", "CodemodeRuntime"] }],
+  "worker_loaders": [{ "binding": "LOADER" }],
+  "services": [{ "binding": "GATEWAY", "service": "skills-gateway", "entrypoint": "GatewayRpc" }]
+}

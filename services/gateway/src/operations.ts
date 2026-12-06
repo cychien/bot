@@ -1,3 +1,4 @@
+import type { MenuEntry } from "./contract";
 export type Task = Record<string, unknown>;
 type Check = (value: unknown) => string | null;
 
@@ -320,4 +321,12 @@ export function menu() {
     pricing,
     fields: Object.fromEntries(Object.entries(fields).map(([k, f]) => [k, f.required ? "required" : "optional"])),
   }));
+}
+
+/** The menu as a bound Worker shows it to a model: each field with the sentence its check fails with as the
+ * description ("an integer from 1 to 1000"), so the tools's input schemas are derived, never kept in sync by hand. */
+export function described(): MenuEntry[] {
+  // all.map(op => ({ name, provider, method, summary, pricing,
+  //   params: Object.entries(op.fields).map(([name, f]) => ({ name, required: !!f.required, description: f.check(undefined) ?? "" })) }))
+  throw new Error("not implemented");
 }

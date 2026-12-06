@@ -146,6 +146,8 @@ export interface CallRecord {
   ok: boolean;
   status: number | null;
   started: number;
+  /** The Worker that relayed the call over RPC ("tools"), kept in attrs; absent for a machine's own HTTP call. */
+  relayedBy?: string;
 }
 
 /** One row per call the gateway made to a third party, beside the hook events, so a session's agent work and its paid

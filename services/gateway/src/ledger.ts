@@ -9,6 +9,12 @@ const CHALLENGE_TTL_MS = 5 * 60_000;
 export interface Begin {
   token: string;
   runToken: string | null;
+  /** The agent session the call is for, stored on a ticket it opens so the chat card lands in that conversation. */
+  session: string | null;
+  /** The ticket this call redeems (RPC only); null for today's lookup by request hash. */
+  redeem: string | null;
+  /** Open any new ticket as bound: redeemable only by an explicit `redeem`, never by the hash lookup. */
+  bound: boolean;
   operation: string;
   requestHash: string;
   usd: number;
@@ -60,6 +66,14 @@ export function tokenNameProblem(name: string): string | null {
 }
 
 export const MAX_COMMANDS = 10;
+
+/** Whether an active grant pays for `price` now: within its own cap, and within the owner's daily ceiling on all
+ * grant-paid spend when one is set. Tickets are outside the ceiling: a passkey approval of one exact call is the owner
+ * deciding that call. The ceiling exists for the cloud box, where a grant may run for days with nobody watching. */
+export function grantCovers(capUsd: number, spentOnGrant: number, price: number, dailyCeiling: number | null, grantSpentToday: number): boolean {
+  // spentOnGrant + price <= capUsd + 1e-9 && (dailyCeiling === null || grantSpentToday + price <= dailyCeiling + 1e-9)
+  throw new Error("not implemented");
+}
 
 export function grantRequestProblem(capUsd: unknown, basis: unknown, commands: unknown): string | null {
   if (typeof capUsd !== "number" || !Number.isFinite(capUsd) || capUsd < 0) return "cap_usd must be the most the run asks to spend, in dollars, 0 or more";
@@ -114,6 +128,10 @@ export class Ledger extends DurableObject<Env> {
     if (!this.sql.exec<{ name: string }>("PRAGMA table_info(grants)").toArray().some((c) => c.name === "commands")) {
       this.sql.exec("ALTER TABLE grants ADD COLUMN commands TEXT NOT NULL DEFAULT '[]'");
     }
+    // TODO additive, tolerated by old code still running after a deploy:
+    //   tickets.session TEXT, grants.session TEXT (the conversation a notice routes to);
+    //   tickets.bound INTEGER NOT NULL DEFAULT 0 (opened over RPC; skipped by the hash lookup below); settings row
+    //   'daily_grant_ceiling_usd' (absent = no ceiling, today's behavior).
   }
 
   private day(now: number): string {
@@ -147,6 +165,13 @@ export class Ledger extends DurableObject<Env> {
     const now = Date.now();
     this.expireStale(now);
     if (request.usd <= 0) return { kind: "execute", charge: this.reserve(request, now, "free"), via: "free" };
+    // TODO redeem: when request.redeem is set, this is the only path:
+    //   t = SELECT ... FROM tickets WHERE id = request.redeem
+    //   t && t.token === request.token && t.request_hash === request.requestHash && t.status === 'approved'
+    //     ? (UPDATE tickets SET status = 'used'; execute via "ticket")
+    //     : t?.status === 'denied' ? denied : t?.status === 'pending' ? approval (created: false) : mismatch
+    //   (Decision gains { kind: "mismatch" }, which runCall answers as refused ticket_mismatch.)
+    // The hash lookup below adds `AND bound = 0`, and the fall-through INSERT stores bound = request.bound.
     const approved = this.sql
       .exec<{ id: string }>("SELECT id FROM tickets WHERE request_hash = ? AND status = 'approved' ORDER BY created_at LIMIT 1", request.requestHash)
       .toArray()[0];
@@ -155,6 +180,8 @@ export class Ledger extends DurableObject<Env> {
       return { kind: "execute", charge: this.reserve(request, now, "ticket", approved.id), via: "ticket", ticket: approved.id };
     }
     const grant = request.runToken ? await this.grantByToken(request.runToken) : null;
+    // TODO: grantCovers(grant.cap_usd, grant.spent_usd, request.usd, this.dailyGrantCeiling(), this.grantSpentOn(day)),
+    // and store request.session on the ticket the fall-through opens.
     if (grant && grant.status === "active" && grant.spent_usd + request.usd <= grant.cap_usd + 1e-9) {
       return { kind: "execute", charge: this.reserve(request, now, "grant", null, grant.id), via: "grant", grant: grant.id };
     }
@@ -221,6 +248,32 @@ export class Ledger extends DurableObject<Env> {
     if (found.status !== "pending") throw new Error(`ticket ${id} is ${found.status}, not pending`);
     this.sql.exec("UPDATE tickets SET status = ?, decided_by = ?, decided_at = ? WHERE id = ?", approve ? "approved" : "denied", by, Date.now(), id);
     return this.ticket(id)!;
+  }
+
+  /** The session a ticket or grant was asked for, for the `decided` notice. */
+  sessionOf(id: string): string | null {
+    // SELECT session FROM tickets|grants WHERE id = ?
+    throw new Error("not implemented");
+  }
+
+  dailyGrantCeiling(): number | null {
+    // SELECT value FROM settings WHERE key = 'daily_grant_ceiling_usd'
+    throw new Error("not implemented");
+  }
+
+  /** Set on /admin by the owner (Access), never over a machine token. null removes the ceiling. */
+  setDailyGrantCeiling(usd: number | null): void {
+    throw new Error("not implemented");
+  }
+
+  /** Charged and reserved spend between two instants, priced as `SPENT` prices it. */
+  spentBetween(since: number, until: number): number {
+    throw new Error("not implemented");
+  }
+
+  openGrants(): GrantStatus[] {
+    // grants with status pending or active, with spent_usd
+    throw new Error("not implemented");
   }
 
   tickets(limit = 20): Ticket[] {

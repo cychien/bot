@@ -104,6 +104,10 @@ async function send(op: Operation, task: Task, env: Env): Promise<Response> {
   return answer;
 }
 
+// TODO: becomes the HTTP adapter over runCall (call.ts), so the route and GatewayRpc.call share one decider:
+//   token = client(); method check; task = parse body
+//   return httpAnswer(await runCall(env, ctx, origin(env, request), name, task,
+//     { machine: token, session: SESSION_HEADER, agent: AGENT_HEADER, runToken: RUN_HEADER }, "http", null))
 async function execute(request: Request, env: Env, ctx: ExecutionContext, provider: Provider, name: string): Promise<Response> {
   const token = await client(request, env);
   if (token instanceof Response) return token;
@@ -130,6 +134,9 @@ async function execute(request: Request, env: Env, ctx: ExecutionContext, provid
   const decision = await ledger(env).begin({
     token,
     runToken: request.headers.get(RUN_HEADER),
+    session: request.headers.get(SESSION_HEADER),
+    redeem: null,
+    bound: false,
     operation: name,
     requestHash: await sha256(`${name}\n${canonical(task)}`),
     usd: price,
@@ -148,6 +155,7 @@ async function execute(request: Request, env: Env, ctx: ExecutionContext, provid
   }
   if (decision.kind === "approval") {
     const ticketUrl = `${origin}/approve/${decision.ticket}`;
+    // TODO: announce(env, { kind: "ticket", ... }) (notices.ts), which pushes ntfy and the chat card.
     if (decision.created) ctx.waitUntil(notify(env, "Approve spending", `${usd(price)} for ${label} ${detail}`, ticketUrl));
     return json(
       {
@@ -238,6 +246,7 @@ async function grants(request: Request, env: Env, ctx: ExecutionContext, path: s
     const allowed = (commands as string[]).map((c) => c.trim());
     const { grant, runToken } = await book.requestGrant(token, body.run.trim(), label, capUsd, String(body.basis ?? "").trim(), allowed);
     const approveUrl = `${origin}/approve/grant/${grant.id}`;
+    // TODO: announce(env, { kind: "grant", ..., session: request.headers.get(SESSION_HEADER) }), and store the session.
     ctx.waitUntil(notify(env, `Allow a run to ${grantAsks(capUsd, allowed.length)}`, `${token}: ${label}`, approveUrl));
     return json({ grant: grant.id, status: grant.status, run_token: runToken, approve_url: approveUrl }, 201);
   }
@@ -301,6 +310,8 @@ async function approval(request: Request, env: Env, path: string): Promise<Respo
       const body = await jsonBody(request);
       const { data, passkey } = await verifyAssertion(book, request, String(body.challengeId), "ticket", id, body.response as never);
       await book.decide(id, (data as { decision: string }).decision === "approve", `passkey ${passkey}`);
+      // TODO: ctx.waitUntil(announce(env, { kind: "decided", id, status, session: book.sessionOf(id) })), likewise for
+      // a grant allowed or declined below, so the chat card shows the decision and an idle session hears of it.
       return json({ next: `/approve/${id}` });
     }
     const grantStep = /^\/approve\/grant\/(g_[A-Za-z0-9_-]+)(?:\/(options|verify))?$/.exec(path);
