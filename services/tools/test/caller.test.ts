@@ -1,0 +1,75 @@
+import { describe, expect, it } from "vitest";
+import type { Env } from "../src/env";
+import { caller, sessionName, TOKEN_CACHE_MS } from "../src/index";
+
+function gateway(tokens: Record<string, string>) {
+  const asked: string[] = [];
+  const env = {
+    GATEWAY: {
+      async machineToken(token: string) {
+        asked.push(token);
+        return tokens[token] ?? null;
+      },
+    },
+  } as unknown as Env;
+  return { env, asked };
+}
+
+function request(headers: Record<string, string>): Request {
+  return new Request("https://tools.test/mcp", { method: "POST", headers });
+}
+
+const SESSION = "0f8fad5b-d9cb-469f-a165-70867728950e";
+
+describe("caller", () => {
+  it("names the machine its bot token was issued to, and the session the box sent", async () => {
+    const { env } = gateway({ "tok-a": "laptop" });
+    expect(await caller(request({ authorization: "Bearer tok-a" }), env, 0)).toEqual({ owner: "owner", machine: "laptop", session: null });
+    expect(await caller(request({ authorization: "Bearer tok-a", "x-session": SESSION }), env, 0)).toEqual({
+      owner: "owner",
+      machine: "laptop",
+      session: SESSION,
+    });
+  });
+
+  it("ignores a session header that is not a lowercase UUID", async () => {
+    const { env } = gateway({ "tok-b": "sprite" });
+    for (const session of ["", "abc", SESSION.toUpperCase(), `${SESSION}x`, `owner:${SESSION}`]) {
+      expect(await caller(request({ authorization: "Bearer tok-b", "x-session": session }), env, 0)).toEqual({
+        owner: "owner",
+        machine: "sprite",
+        session: null,
+      });
+    }
+  });
+
+  it("asks the gateway once per token per TOKEN_CACHE_MS", async () => {
+    const { env, asked } = gateway({ "tok-c": "laptop" });
+    await caller(request({ authorization: "Bearer tok-c" }), env, 1_000);
+    await caller(request({ authorization: "Bearer tok-c" }), env, 1_000 + TOKEN_CACHE_MS - 1);
+    expect(asked).toEqual(["tok-c"]);
+    await caller(request({ authorization: "Bearer tok-c" }), env, 1_000 + TOKEN_CACHE_MS);
+    expect(asked).toEqual(["tok-c", "tok-c"]);
+  });
+
+  it("answers 401 for a missing, malformed, or unknown token, and never caches a refusal", async () => {
+    const { env, asked } = gateway({});
+    for (const headers of [{} as Record<string, string>, { authorization: "tok-d" }, { authorization: "Basic tok-d" }, { authorization: "Bearer " }]) {
+      const refused = (await caller(request(headers), env, 0)) as Response;
+      expect(refused.status).toBe(401);
+      expect(refused.headers.get("www-authenticate")).toBe("Bearer");
+    }
+    expect(asked).toEqual([]);
+    for (let i = 0; i < 2; i++) {
+      const refused = (await caller(request({ authorization: "Bearer tok-unknown" }), env, 0)) as Response;
+      expect(refused.status).toBe(401);
+      expect(await refused.json()).toEqual({ error: "unauthorized" });
+    }
+    expect(asked).toEqual(["tok-unknown", "tok-unknown"]);
+  });
+
+  it("keys a session's own object apart from the machine's shared one", () => {
+    expect(sessionName({ owner: "owner", machine: "laptop", session: null })).toBe("owner:laptop");
+    expect(sessionName({ owner: "owner", machine: "sprite", session: SESSION })).toBe(`owner:sprite:${SESSION}`);
+  });
+});

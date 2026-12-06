@@ -13,14 +13,18 @@ import {
   type CodemodeRuntimeHandle,
   createCodemodeRuntime,
   DynamicWorkerExecutor,
+  type ExecutionState,
   type PendingAction,
   type ProxyToolOutput,
 } from "@cloudflare/codemode";
 import { Agent } from "agents";
+import { z } from "zod";
 import type { MenuEntry, OnBehalf } from "../../gateway/src/contract";
-import type { ResultStore } from "./connectors";
+import { connectorsFor, type Held, providersOf, type ResultStore } from "./connectors";
 import type { Env } from "./env";
-import type { JsonRpcReply, ToolSurface } from "./mcp";
+import { answer, FORBIDDEN, failure, idOf, type JsonRpcReply, type ToolAnswer, type ToolSpec, type ToolSurface } from "./mcp";
+import { APPROVALS, wrapProgram } from "./prelude";
+import { sqlResults } from "./results";
 
 /** Who is calling, as `caller()` in index.ts established it from the bot token. `owner` is always the one owner today
  * and is carried so a second owner would get separate objects. `session` is null for interactive Claude Code, whose
@@ -76,99 +80,321 @@ Find operations with await codemode.search("...") and await codemode.describe("p
 The sandbox has no network and no credentials; the owner's gateway makes every call, prices it, and counts it.
 A paid call may need the owner's passkey: run then answers "waiting" and the owner gets a notice. Call resume to wait.
 Before many paid calls, ask once with budget({ cap_usd, basis }) so they run without per-call approval.
-Await paid calls one at a time (no Promise.all over them). For time or randomness use codemode.step("name", () => Date.now()).
+Prefer awaiting paid calls one at a time: under Promise.all each held call still needs its own approval, one after another.
+For time or randomness use codemode.step("name", () => Date.now()); everything else must be deterministic, because an approved run replays.
+A result too large to return inline comes back as { ref, chars, preview }; read slices with results.read({ ref, from, to }).
 Prefer one run that returns more over many small runs. Return small results; a result over ${RESULT_LIMIT} characters is cut.`;
+
+/** How often the expiry sweep runs while any execution is paused. */
+export const SWEEP_EVERY_S = 6 * 3600;
+export const VERSION = "1.0.0";
+
+const RunArgs = z.strictObject({
+  code: z.string().min(1).describe("JavaScript: an async arrow function (or statements) using the provider objects."),
+  wait_s: z.number().min(0).max(MAX_WAIT_S).optional().describe(`Seconds to wait for an owner's decision (default ${DEFAULT_WAIT_S}).`),
+});
+const ResumeArgs = z.strictObject({
+  execution: z.string().min(1).describe("The execution id that run or resume answered."),
+  wait_s: z.number().min(0).max(MAX_WAIT_S).optional().describe(`Seconds to wait for an owner's decision (default ${DEFAULT_WAIT_S}).`),
+});
+const BudgetArgs = z.strictObject({
+  cap_usd: z.number().positive().describe("The most this session may spend without asking per call, in USD."),
+  basis: z.string().min(1).describe("What the money is for, as the owner will read it."),
+});
+
+function spec(name: string, description: string, schema: z.ZodType): ToolSpec {
+  const { $schema: _, ...inputSchema } = z.toJSONSchema(schema);
+  return { name, description, inputSchema };
+}
+
+export const TOOLS: readonly ToolSpec[] = [
+  spec("run", "Run JavaScript against the owner's third-party services through the gateway.", RunArgs),
+  spec("resume", "Wait for the owner's decision on a paused execution, and finish it once approved.", ResumeArgs),
+  spec("budget", "Ask the owner to let this session spend up to cap_usd without per-call approval.", BudgetArgs),
+];
+
+/** Where an execution stands, read back from Code Mode: its output, or the states its output has no word for. */
+type Step =
+  | ProxyToolOutput
+  | { status: "rejected"; executionId: string; error: string; held: Held | null }
+  | { status: "running"; executionId: string };
+
+export function cut(result: unknown): unknown {
+  const text = JSON.stringify(result);
+  if (text === undefined || text.length <= RESULT_LIMIT) return result;
+  return `${text.slice(0, RESULT_LIMIT)}\n[cut: the result was ${text.length} characters; return less from the run]`;
+}
+
+function cutLogs(logs: readonly string[] | undefined): string[] {
+  const kept: string[] = [];
+  let used = 0;
+  for (const line of logs ?? []) {
+    if (used + line.length > RESULT_LIMIT) {
+      kept.push(`[cut: ${(logs ?? []).length - kept.length} more log lines]`);
+      break;
+    }
+    kept.push(line);
+    used += line.length;
+  }
+  return kept;
+}
+
+function waitUntil(wait_s: number | undefined): number {
+  return Date.now() + (wait_s ?? DEFAULT_WAIT_S) * 1000;
+}
+
+function lastWait(state: ExecutionState): Held | null {
+  const waits = state.log.filter((e) => e.connector === APPROVALS && e.method === "wait");
+  return (waits.at(-1)?.args as Held | undefined) ?? null;
+}
 
 export class ToolSession extends Agent<Env> {
   private runtime: CodemodeRuntimeHandle | null = null;
-  private menu: MenuEntry[] | null = null;
+  private providers: string[] = [];
+  private builtFrom = "";
+  private results: ResultStore | null = null;
+
+  async onStart(): Promise<void> {
+    this.ctx.storage.sql.exec(`CREATE TABLE IF NOT EXISTS bound (id INTEGER PRIMARY KEY CHECK (id = 1), owner TEXT NOT NULL, machine TEXT NOT NULL, session TEXT);
+      CREATE TABLE IF NOT EXISTS menu (name TEXT PRIMARY KEY, entry TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS run_token (id INTEGER PRIMARY KEY CHECK (id = 1), grant_id TEXT NOT NULL, token TEXT NOT NULL)`);
+  }
 
   /** One MCP message from the Worker. Named apart from `Agent.mcp`, an instance property that would shadow an RPC
    * method of that name. The first call in an object's life binds it to its caller (stored), and a later call from
    * another owner, machine, or session is refused: the object name already encodes them, this is the check. */
   async answerMcp(message: unknown, caller: Caller): Promise<JsonRpcReply | null> {
-    // bind(caller); return answer(message, this.surface(caller))
-    throw new Error("not implemented");
+    if (!this.bind(caller)) return failure(idOf(message), FORBIDDEN, "This tool session belongs to another caller.");
+    return answer(message, this.surface());
   }
 
-  private surface(caller: Caller): ToolSurface {
-    // { name: "tools", version, instructions: INSTRUCTIONS, tools: [run, resume, budget] with JSON schemas,
-    //   call: (name, args) -> parse args (boundary) -> this.run | this.resume | this.budget -> ToolAnswer }
-    throw new Error("not implemented");
+  private bind(caller: Caller): boolean {
+    const sql = this.ctx.storage.sql;
+    sql.exec("INSERT OR IGNORE INTO bound (id, owner, machine, session) VALUES (1, ?, ?, ?)", caller.owner, caller.machine, caller.session);
+    const b = this.boundCaller();
+    return b !== null && b.owner === caller.owner && b.machine === caller.machine && b.session === caller.session;
   }
 
-  /** The runtime, built once per object life from the menu this object keeps.
+  private boundCaller(): Caller | null {
+    const row = this.ctx.storage.sql.exec<{ owner: string; machine: string; session: string | null }>("SELECT owner, machine, session FROM bound").toArray()[0];
+    return row ? { owner: row.owner, machine: row.machine, session: row.session } : null;
+  }
+
+  private surface(): ToolSurface {
+    return {
+      name: "tools",
+      version: VERSION,
+      instructions: INSTRUCTIONS,
+      tools: TOOLS,
+      call: async (name, args) => {
+        if (name === "run") return this.reply(await this.run(RunArgs.parse(args)));
+        if (name === "resume") return this.reply(await this.resume(ResumeArgs.parse(args)));
+        return this.reply(await this.budget(BudgetArgs.parse(args)));
+      },
+    };
+  }
+
+  private reply(outcome: RunOutcome | BudgetOutcome): ToolAnswer {
+    const isError = "status" in outcome && (outcome.status === "failed" || outcome.status === "denied");
+    return { text: JSON.stringify(outcome), structured: outcome, isError };
+  }
+
+  /** The runtime, rebuilt whenever the menu this object keeps changes.
    *
    * Code Mode requires every connector an execution started with to exist when it resumes, possibly after an eviction
    * and a gateway deploy that renamed or removed an operation. So the object stores the union of every menu it has
    * seen (table `menu(name PRIMARY KEY, entry)`, rows only added), and builds connectors from that: an operation the
    * gateway dropped still has a method here, and calling it gets the gateway's `unknown_operation` as a value, never a
-   * broken replay. */
-  private async ensureRuntime(caller: Caller): Promise<CodemodeRuntimeHandle> {
-    // fresh = await env.GATEWAY.operations(); INSERT OR REPLACE each entry into menu; this.menu = SELECT entry FROM menu
-    // connectors = connectorsFor(this.ctx, this.env, menu, (op, task, redeem) => env.GATEWAY.call(op, task,
-    //   this.onBehalf(caller), "tools", redeem), (ticket) => env.GATEWAY.decision(ticket, caller.machine), this.store())
-    // this.runtime ??= createCodemodeRuntime({ ctx: this.ctx, name: "tools", maxExecutions: MAX_EXECUTIONS,
-    //   executor: new DynamicWorkerExecutor({ loader: env.LOADER, timeout: PASS_TIMEOUT_MS, globalOutbound: null }),
-    //   connectors, transformResult: cut to RESULT_LIMIT })
-    // schedule expirePaused({ maxAgeMs: PAUSED_TTL_MS }) once a day while paused executions exist
-    throw new Error("not implemented");
+   * broken replay. `run` refreshes the menu; `resume` and the sweep use what is stored. */
+  private async ensureRuntime(refresh: boolean): Promise<CodemodeRuntimeHandle> {
+    const sql = this.ctx.storage.sql;
+    if (refresh || sql.exec("SELECT 1 FROM menu LIMIT 1").toArray().length === 0) {
+      try {
+        for (const entry of await this.env.GATEWAY.operations()) {
+          sql.exec("INSERT OR REPLACE INTO menu (name, entry) VALUES (?, ?)", entry.name, JSON.stringify(entry));
+        }
+      } catch (err) {
+        if (sql.exec("SELECT 1 FROM menu LIMIT 1").toArray().length === 0) throw err;
+        console.warn(JSON.stringify({ event: "tools.menu_stale", error: String(err) }));
+      }
+    }
+    const rows = sql.exec<{ entry: string }>("SELECT entry FROM menu ORDER BY name").toArray();
+    const signature = rows.map((r) => r.entry).join("\n");
+    if (this.runtime && signature === this.builtFrom) return this.runtime;
+    const menu = rows.map((r) => JSON.parse(r.entry) as MenuEntry);
+    const store = this.store();
+    const connectors = connectorsFor(
+      this.ctx,
+      this.env,
+      menu,
+      (operation, task, redeem) => this.env.GATEWAY.call(operation, task, this.onBehalf(), "tools", redeem),
+      (ticket) => this.env.GATEWAY.decision(ticket, this.owner().machine),
+      store,
+    );
+    this.providers = providersOf(menu);
+    this.builtFrom = signature;
+    this.runtime = createCodemodeRuntime({
+      ctx: this.ctx,
+      name: "tools",
+      maxExecutions: MAX_EXECUTIONS,
+      executor: new DynamicWorkerExecutor({ loader: this.env.LOADER, timeout: PASS_TIMEOUT_MS, globalOutbound: null }),
+      connectors,
+    });
+    return this.runtime;
   }
 
-  async run(input: RunInput, caller: Caller): Promise<RunOutcome> {
-    // runtime = ensureRuntime(caller)
-    // providers = distinct providerGlobal(e.provider) of menu
-    // result = await runtime.execute({ code: wrapProgram(input.code, providers) })
-    // return this.conclude(result, caller, Date.now() + clamp(input.wait_s ?? DEFAULT_WAIT_S, 0, MAX_WAIT_S) * 1000)
-    throw new Error("not implemented");
+  async run(input: RunInput): Promise<RunOutcome> {
+    const runtime = await this.ensureRuntime(true);
+    const deadline = waitUntil(input.wait_s);
+    return this.conclude(await runtime.execute({ code: wrapProgram(input.code, this.providers) }), deadline);
   }
 
-  async resume(input: ResumeInput, caller: Caller): Promise<RunOutcome> {
-    // pending = await runtime.pending(input.execution); empty -> the execution is not paused: report its final state
-    // return this.conclude({ status: "paused", executionId: input.execution, pending }, caller, deadline)
-    throw new Error("not implemented");
+  async resume(input: ResumeInput): Promise<RunOutcome> {
+    await this.ensureRuntime(false);
+    const deadline = waitUntil(input.wait_s);
+    const step = await this.current(input.execution);
+    if (!step) return { status: "failed", execution: input.execution, error: `No execution ${input.execution} in this session.`, logs: [] };
+    return this.conclude(step, deadline);
   }
 
-  async budget(input: BudgetInput, caller: Caller): Promise<BudgetOutcome> {
-    // answer: GrantAnswer = await env.GATEWAY.requestGrant({ run: `tools:${caller.session ?? caller.machine}`,
-    //   label: input.basis, capUsd: input.cap_usd, basis: input.basis }, this.onBehalf(caller), "tools")
-    // store answer.runToken (SQL, replaces an earlier one); the gateway announces the grant on the phase's channel
-    // return { grant, status: "pending", approveUrl, message: "The owner allows it with a passkey; until then paid calls
-    //          ask one by one." }
-    throw new Error("not implemented");
+  async budget(input: BudgetInput): Promise<BudgetOutcome> {
+    const who = this.owner();
+    const answer = await this.env.GATEWAY.requestGrant(
+      { run: `tools:${who.session ?? who.machine}`, label: input.basis, capUsd: input.cap_usd, basis: input.basis },
+      this.onBehalf(),
+      "tools",
+    );
+    this.ctx.storage.sql.exec("INSERT OR REPLACE INTO run_token (id, grant_id, token) VALUES (1, ?, ?)", answer.grant, answer.runToken);
+    return {
+      grant: answer.grant,
+      status: "pending",
+      approveUrl: answer.approveUrl,
+      message: "The owner allows it with a passkey; until then paid calls ask one by one.",
+    };
   }
 
-  /** Drive an execution result to an answer. The only place Code Mode's approve/reject is called, and only on the
-   * gateway's recorded decision for the ticket the pause names:
+  /** Expires executions paused longer than PAUSED_TTL_MS, which Code Mode never prunes; scheduled while any is paused. */
+  async sweepPaused(): Promise<void> {
+    const runtime = await this.ensureRuntime(false);
+    const expired = await runtime.expirePaused({ maxAgeMs: PAUSED_TTL_MS });
+    if (expired.length > 0) console.log(JSON.stringify({ event: "tools.paused_expired", executions: expired }));
+    if ((await runtime.pending()).length > 0) return;
+    for (const s of await this.listSchedules({ type: "interval" })) {
+      if (s.callback === "sweepPaused") await this.cancelSchedule(s.id);
+    }
+  }
+
+  /** Drive an execution to an answer. The only place Code Mode's approve/reject is called, and only on the gateway's
+   * recorded decision for the ticket the pause names:
    *
-   *   loop:
-   *     completed -> { completed, result, logs }        error -> { failed, error, logs }
-   *     paused: held = waitingOn(result.pending) (the one approvals.wait; anything else -> failed "unexpected pause")
-   *       d = await env.GATEWAY.decision(held.ticket, caller.machine)
-   *       approved          -> result = await runtime.approve({ executionId }); continue   (replay, then on)
-   *       denied | expired  -> ended = await runtime.reject({ executionId, seq }); ended ? return { denied }
-   *                            : report the execution's final state (an approve won the race)
-   *       pending, now < deadline -> sleep POLL_MS; continue
-   *       pending           -> return { waiting, approval: held }
+   *   completed -> { completed, result, logs }        error -> { failed, error, logs }
+   *   paused on approvals.wait(held): d = GATEWAY.decision(held.ticket)
+   *     approved (or used)  -> approve: replay, then on
+   *     denied | expired    -> reject; ended ? { denied } : read the execution again (an approve won the race)
+   *     pending             -> before the deadline poll; after it { waiting, approval: held }
+   *   running (another call is replaying it) -> poll until the deadline
    *
    * Idempotent: two resumes racing on one execution both read the same decision; the second approve answers an error
-   * that the execution is not paused, and the loop reports its final state. */
-  private async conclude(result: ProxyToolOutput, caller: Caller, deadline: number): Promise<RunOutcome> {
-    throw new Error("not implemented");
+   * that the execution is not paused, and the loop reads where the execution stands and goes on from there. */
+  private async conclude(first: Step, deadline: number): Promise<RunOutcome> {
+    const runtime = this.runtime!;
+    let step: Step | null = first;
+    for (;;) {
+      if (!step) return { status: "failed", execution: first.executionId, error: "The execution disappeared.", logs: [] };
+      const execution = step.executionId;
+      switch (step.status) {
+        case "completed":
+          return { status: "completed", execution, result: cut(step.result), logs: cutLogs(step.logs) };
+        case "error":
+          return { status: "failed", execution, error: step.error, logs: cutLogs(step.logs) };
+        case "rejected":
+          return step.held
+            ? { status: "denied", execution, ticket: step.held.ticket, message: `${step.held.operation} was not approved; the run ended there.` }
+            : { status: "failed", execution, error: step.error, logs: [] };
+        case "running":
+          if (Date.now() >= deadline) {
+            return { status: "failed", execution, error: "Another call is still running this execution; call resume again.", logs: [] };
+          }
+          await scheduler.wait(POLL_MS);
+          step = await this.current(execution);
+          continue;
+      }
+      const action = this.waitingOn(step.pending);
+      if (!action) return { status: "failed", execution, error: "The execution paused somewhere no approval can pass.", logs: [] };
+      const held = action.args as Held;
+      const status = (await this.env.GATEWAY.decision(held.ticket, this.owner().machine))?.status ?? "unknown";
+      if (status === "approved" || status === "used") {
+        const replayed = await runtime.approve({ executionId: execution });
+        if (replayed.status !== "error") {
+          step = replayed;
+          continue;
+        }
+        step = await this.current(execution);
+        if (step?.status === "paused" && this.waitingOn(step.pending)?.seq === action.seq) {
+          return { status: "failed", execution, error: replayed.error, logs: [] };
+        }
+        continue;
+      }
+      if (status === "pending") {
+        if (Date.now() >= deadline) {
+          await this.scheduleEvery(SWEEP_EVERY_S, "sweepPaused");
+          const { ticket, operation, priceUsd, approveUrl } = held;
+          return {
+            status: "waiting",
+            execution,
+            approval: { ticket, operation, priceUsd, approveUrl },
+            message: `${held.message} Call resume with this execution to wait for the owner's decision.`,
+          };
+        }
+        await scheduler.wait(POLL_MS);
+        step = await this.current(execution);
+        continue;
+      }
+      if (await runtime.reject({ executionId: execution, seq: action.seq })) {
+        return { status: "denied", execution, ticket: held.ticket, message: `${held.operation} was not approved (${status}); the run ended there.` };
+      }
+      step = await this.current(execution);
+    }
+  }
+
+  /** Where an execution stands now, or null when this session has no such execution. */
+  private async current(execution: string): Promise<Step | null> {
+    const runtime = this.runtime!;
+    const pending = await runtime.pending(execution);
+    if (pending.length > 0) return { status: "paused", executionId: execution, pending };
+    const state = (await runtime.executions(MAX_EXECUTIONS)).find((e) => e.id === execution);
+    if (!state) return null;
+    switch (state.status) {
+      case "completed":
+        return { status: "completed", executionId: execution, result: state.result, logs: state.logs };
+      case "rejected":
+        return { status: "rejected", executionId: execution, error: state.error ?? "Rejected.", held: lastWait(state) };
+      case "running":
+      case "paused":
+        return { status: "running", executionId: execution };
+      default:
+        return { status: "error", executionId: execution, error: state.error ?? `The execution ended ${state.status}.`, logs: state.logs };
+    }
   }
 
   private waitingOn(pending: readonly PendingAction[]): PendingAction | null {
-    // the single pending action with connector "approvals" and method "wait", else null
-    throw new Error("not implemented");
+    return pending.find((p) => p.connector === APPROVALS && p.method === "wait") ?? null;
   }
 
-  private onBehalf(caller: Caller): OnBehalf {
-    // { machine: caller.machine, session: caller.session, agent: null, runToken: stored run token ?? null }
-    throw new Error("not implemented");
+  private owner(): Caller {
+    const who = this.boundCaller();
+    if (!who) throw new Error("This tool session has no caller yet.");
+    return who;
+  }
+
+  private onBehalf(): OnBehalf {
+    const who = this.owner();
+    const token = this.ctx.storage.sql.exec<{ token: string }>("SELECT token FROM run_token").toArray()[0]?.token ?? null;
+    return { machine: who.machine, session: who.session, agent: null, runToken: token };
   }
 
   private store(): ResultStore {
-    // results(ref TEXT, part INTEGER, chunk TEXT, PRIMARY KEY (ref, part)), chunks under the 2 MB row limit
-    throw new Error("not implemented");
+    this.results ??= sqlResults(this.ctx.storage.sql, Date.now);
+    return this.results;
   }
 }
