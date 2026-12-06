@@ -1,8 +1,14 @@
-import { env, reset } from "cloudflare:test";
+import { env, reset, runInDurableObject } from "cloudflare:test";
 import { exports } from "cloudflare:workers";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { FORBIDDEN, PERMISSIONS, pkcs8 } from "../src/github";
+import phase from "../../phase.json";
 import type { CallRecord } from "../../telemetry/src/contract";
+import type { CallOutcome, GatewayContract, Notice, OnBehalf } from "../src/contract";
+import type { Env as GatewayEnv } from "../src/env";
+import { grantCovers } from "../src/ledger";
+import { PHASE, announce } from "../src/notices";
+import { canonical, sha256 } from "../src/util";
 import { SoftAuthenticator } from "./authenticator";
 
 const ORIGIN = "https://gw.example.com";
@@ -150,6 +156,8 @@ beforeEach(async () => {
 
 afterEach(async () => {
   vi.restoreAllMocks();
+  // A call's settle runs under waitUntil; let the ledger take it before its storage is wiped.
+  await book().status();
   await reset();
 });
 
@@ -733,12 +741,12 @@ describe("telemetry", () => {
       throw new Error("connection reset");
     };
     expect((await call_("user-data", {}, "dataforseo")).status).toBe(405);
-    expect((await gateway("/v1/dataforseo/user-data", { headers: { authorization: `Bearer ${token}`, ...session } })).status).toBe(502);
+    expect((await gateway("/v1/dataforseo/user-data", { headers: { authorization: `Bearer ${token}`, ...session } })).status).toBe(424);
     const records = await callRecords(3);
     expect(records.map((c) => [c.operation, c.provider, c.session, c.agent, c.machine, c.via, c.chargedUsd, c.ok, c.status])).toEqual([
       ["search-volume", "dataforseo", "s-42", "claude", "laptop", "grant", 0.075, true, 200],
       ["gsc-query", "google", null, null, "laptop", "free", null, true, 200],
-      ["user-data", "dataforseo", "s-42", "claude", "laptop", "free", null, false, null],
+      ["user-data", "dataforseo", "s-42", "claude", "laptop", "free", null, null, null],
     ]);
     expect(records[0].estimateUsd).toBeCloseTo(0.09);
     expect(records.every((c) => c.started >= before && c.started <= Date.now() && c.relayedBy === undefined)).toBe(true);
@@ -912,5 +920,306 @@ describe("the owner's pages", () => {
     const crossSite = await gateway(`/approve/${ticket}/options`, { method: "POST", body: JSON.stringify({ decision: "deny" }), headers: { "content-type": "application/json" } });
     expect(crossSite.status).toBe(403);
     expect((await book().ticket(ticket))!.status).toBe("pending");
+  });
+});
+
+describe("calls over RPC", () => {
+  const rpc = () => (exports as unknown as { GatewayRpc: GatewayContract }).GatewayRpc;
+  const laptop: OnBehalf = { machine: "laptop", session: "s-9", agent: "claude", runToken: null };
+  const GATEWAY = "https://skills-gateway.xyz030206.workers.dev";
+  const held = (outcome: CallOutcome) => {
+    expect(outcome.kind).toBe("held");
+    return outcome as Extract<CallOutcome, { kind: "held" }>;
+  };
+
+  it("run a free call and answer what the HTTP route would, recorded as relayed by tools", async () => {
+    const outcome = await rpc().call("user-data", {}, laptop, "tools", null);
+    expect(outcome).toEqual({
+      kind: "done",
+      ok: true,
+      status: 200,
+      body: { status_code: 20000, cost: 0.075, tasks: [{ status_code: 20000, result: [{ items: [] }] }] },
+      charge: expect.stringMatching(/^c_/),
+      via: "free",
+      estimateUsd: 0,
+      chargedUsd: 0.075,
+    });
+    await vi.waitFor(async () => expect((await telemetry.seen()).calls).toHaveLength(1));
+    expect((await telemetry.seen()).calls[0]).toMatchObject({ operation: "user-data", machine: "laptop", session: "s-9", agent: "claude", ok: true, relayedBy: "tools" });
+  });
+
+  it("hold a paid call on a bound ticket that only its redeem uses, once", async () => {
+    const first = held(await rpc().call("search-volume", VOLUME, laptop, "tools", null));
+    expect(first).toMatchObject({ operation: "search-volume", approveUrl: `${GATEWAY}/approve/${first.ticket}`, grant: null });
+    expect(first.priceUsd).toBeCloseTo(0.09);
+    await vi.waitFor(() => expect(pushes()).toHaveLength(1));
+    expect(await book().ticket(first.ticket)).toMatchObject({ status: "pending", session: "s-9", token: "laptop" });
+    await approve(first.ticket, owner);
+
+    const http = await call("search-volume", VOLUME, token);
+    expect(http.status).toBe(402);
+    expect(((await http.json()) as { ticket: string }).ticket).not.toBe(first.ticket);
+    expect(held(await rpc().call("search-volume", VOLUME, laptop, "tools", null)).ticket).not.toBe(first.ticket);
+    expect(upstreamCalls()).toHaveLength(0);
+
+    const ran = await rpc().call("search-volume", VOLUME, laptop, "tools", first.ticket);
+    expect(ran).toMatchObject({ kind: "done", ok: true, via: "ticket", chargedUsd: 0.075 });
+    expect(upstreamCalls()).toHaveLength(1);
+    expect(await rpc().call("search-volume", VOLUME, laptop, "tools", first.ticket)).toEqual({
+      kind: "refused",
+      error: "ticket_mismatch",
+      message: `This call cannot redeem ticket ${first.ticket}: ticket ${first.ticket} is used.`,
+      problems: [],
+    });
+    expect(upstreamCalls()).toHaveLength(1);
+  });
+
+  it("redeem only that ticket: approved, issued to the same machine, for the same request, never a grant instead", async () => {
+    await book().createToken("desktop");
+    const { ticket } = held(await rpc().call("search-volume", VOLUME, laptop, "tools", null));
+    const grant = await rpc().requestGrant({ run: "r-1", label: "research", capUsd: 1, basis: "search volume" }, laptop, "tools");
+    await allow(grant.grant, owner);
+    const withGrant = { ...laptop, runToken: grant.runToken };
+
+    const pending = held(await rpc().call("search-volume", VOLUME, withGrant, "tools", ticket));
+    expect([pending.ticket, pending.grant]).toEqual([ticket, null]);
+    const mismatch = async (task: unknown, onBehalf: OnBehalf, redeem: string) =>
+      ((await rpc().call("search-volume", task as Record<string, unknown>, onBehalf, "tools", redeem)) as { error?: string; message?: string });
+    expect(await mismatch({ ...VOLUME, keywords: ["x"] }, laptop, ticket)).toMatchObject({ error: "ticket_mismatch", message: expect.stringContaining("another request") });
+    expect(await mismatch(VOLUME, { ...laptop, machine: "desktop" }, ticket)).toMatchObject({ error: "ticket_mismatch", message: expect.stringContaining("no ticket") });
+    expect(await mismatch(VOLUME, laptop, "t_nope")).toMatchObject({ error: "ticket_mismatch", message: expect.stringContaining("no ticket t_nope") });
+
+    await decideTicket(ticket, "deny", owner);
+    expect(await rpc().call("search-volume", VOLUME, laptop, "tools", ticket)).toMatchObject({ kind: "denied", ticket });
+    expect(upstreamCalls()).toHaveLength(0);
+    expect(pushes()).toHaveLength(2);
+  });
+
+  it("never take an approval an HTTP caller waits on, and keep a request the owner denied denied on every path", async () => {
+    const { ticket } = (await (await call("search-volume", VOLUME, token)).json()) as { ticket: string };
+    await approve(ticket, owner);
+    expect(held(await rpc().call("search-volume", VOLUME, laptop, "tools", null)).ticket).not.toBe(ticket);
+    const ran = await call("search-volume", VOLUME, token);
+    expect([ran.status, ran.headers.get("x-gateway-via")]).toEqual([200, "ticket"]);
+
+    const other = { ...VOLUME, keywords: ["denied"] };
+    const refused = (await (await call("search-volume", other, token)).json()) as { ticket: string };
+    await decideTicket(refused.ticket, "deny", owner);
+    expect(await rpc().call("search-volume", other, laptop, "tools", null)).toMatchObject({ kind: "denied", ticket: refused.ticket });
+    expect(upstreamCalls()).toHaveLength(1);
+  });
+
+  it("settle a call whose answer was lost at its estimate, record it as neither ok nor failed, and never send it again", async () => {
+    const grant = await rpc().requestGrant({ run: "r-2", label: "research", capUsd: 1, basis: "search volume" }, laptop, "tools");
+    await allow(grant.grant, owner);
+    upstream = () => {
+      throw new Error("Network connection lost.");
+    };
+    const outcome = await rpc().call("search-volume", VOLUME, { ...laptop, runToken: grant.runToken }, "tools", null);
+    expect(outcome).toMatchObject({ kind: "uncertain", operation: "search-volume", charge: expect.stringMatching(/^c_/) });
+    expect((outcome as { estimateUsd: number }).estimateUsd).toBeCloseTo(0.09);
+    expect((outcome as { message: string }).message).toContain("may have run this call (Network connection lost.)");
+    expect(upstreamCalls()).toHaveLength(1);
+    await vi.waitFor(async () => expect((await telemetry.seen()).calls).toHaveLength(1));
+    expect((await telemetry.seen()).calls[0]).toMatchObject({ operation: "search-volume", via: "grant", ok: null, chargedUsd: null, status: null });
+    const [charge] = (await book().audit()) as Record<string, unknown>[];
+    expect(charge).toMatchObject({ status: "charged", via: "grant" });
+    expect(charge.actual_usd).toBeCloseTo(0.09);
+    expect((await book().status()).spent_usd).toBeCloseTo(0.09);
+
+    const http = await call("search-volume", { ...VOLUME, keywords: ["again"] }, token, grant.runToken);
+    expect(http.status).toBe(424);
+    expect(await http.json()).toEqual({
+      error: "upstream_uncertain",
+      charge: expect.stringMatching(/^c_/),
+      operation: "search-volume",
+      estimate_usd: expect.any(Number),
+      message: expect.stringContaining("is not sent again"),
+    });
+    expect(upstreamCalls()).toHaveLength(2);
+  });
+
+  it("refuse a call whose request was never sent, and charge nothing for it", async () => {
+    google = (url) =>
+      url === "https://oauth2.googleapis.com/token" ? new Response(JSON.stringify({ error: "invalid_grant" }), { status: 400 }) : new Response("{}");
+    const saved = env.GOOGLE_REFRESH_TOKEN;
+    (env as { GOOGLE_REFRESH_TOKEN?: string }).GOOGLE_REFRESH_TOKEN = "refresh-revoked";
+    const outcome = await rpc().call("gsc-sites", {}, laptop, "tools", null).finally(() => {
+      (env as { GOOGLE_REFRESH_TOKEN?: string }).GOOGLE_REFRESH_TOKEN = saved;
+    });
+    expect(outcome).toEqual({
+      kind: "refused",
+      error: "upstream_unreachable",
+      message: "Google did not answer: Google refused the gateway's refresh token (invalid_grant); reconnect Google and update GOOGLE_REFRESH_TOKEN",
+      problems: [],
+    });
+    expect(calls.filter((c) => c.url.includes("webmasters"))).toHaveLength(0);
+    await vi.waitFor(async () => expect((await telemetry.seen()).calls).toHaveLength(1));
+    expect((await telemetry.seen()).calls[0]).toMatchObject({ operation: "gsc-sites", ok: false, status: null });
+  });
+
+  it("answer the menu, a decision, a grant asked for, and what the ledger spent", async () => {
+    const menu = await rpc().operations();
+    expect(menu.find((m) => m.name === "search-volume")).toMatchObject({ provider: "dataforseo", method: "POST", params: expect.arrayContaining([expect.objectContaining({ name: "keywords", required: true })]) });
+
+    const asked = await rpc().requestGrant({ run: "r-3", label: "", capUsd: 0.1, basis: "two keyword sets" }, laptop, "tools");
+    expect(asked).toEqual({ grant: expect.stringMatching(/^g_/), runToken: expect.stringMatching(/^sr_/), status: "pending", approveUrl: `${GATEWAY}/approve/grant/${asked.grant}` });
+    await vi.waitFor(() => expect(pushes()).toHaveLength(1));
+    expect([new Headers(pushes()[0].init?.headers).get("title"), pushes()[0].body]).toEqual(["Allow a run to spend up to $0.10", "laptop: r-3"]);
+    expect(await book().grant(asked.grant)).toMatchObject({ session: "s-9", label: "r-3" });
+    await expect(rpc().requestGrant({ run: "r-4", label: "x", capUsd: -1, basis: "b" }, laptop, "tools")).rejects.toThrow("invalid_params");
+    expect(await rpc().decision(asked.grant, "laptop")).toEqual({ id: asked.grant, status: "pending" });
+    expect(await rpc().decision(asked.grant, "desktop")).toBeNull();
+    expect(await rpc().decision("t_nope", "laptop")).toBeNull();
+    await allow(asked.grant, owner);
+    expect(await rpc().decision(asked.grant, "laptop")).toEqual({ id: asked.grant, status: "active" });
+
+    const since = Date.now();
+    const { ticket } = held(await rpc().call("search-volume", VOLUME, laptop, "tools", null));
+    await approve(ticket, owner);
+    await rpc().call("search-volume", VOLUME, laptop, "tools", ticket);
+    upstream = () => ok(0.06);
+    await rpc().call("search-volume", { ...VOLUME, keywords: ["g"] }, { ...laptop, runToken: asked.runToken }, "tools", null);
+    upstream = () => ok(0);
+    await rpc().call("user-data", {}, laptop, "tools", null);
+    expect(await rpc().decision(ticket, "laptop")).toEqual({ id: ticket, status: "used" });
+    const spent = await rpc().spending({ since, until: Date.now() + 1 });
+    expect(spent.spentUsd).toBeCloseTo(0.135);
+    expect(spent.byVia.ticket).toBeCloseTo(0.075);
+    expect(spent.byVia.grant).toBeCloseTo(0.06);
+    expect(spent.grants).toEqual([{ id: asked.grant, status: "active", capUsd: 0.1, spentUsd: expect.closeTo(0.06) }]);
+    expect(await rpc().spending({ since: 0, until: since })).toEqual({ spentUsd: 0, byVia: { grant: 0, ticket: 0 }, grants: spent.grants });
+  });
+});
+
+describe("the ledger's tables", () => {
+  it("take a ticket written as the code before bound tickets wrote it, as an unbound ticket without a session", async () => {
+    const hash = await sha256(`search-volume\n${canonical(VOLUME)}`);
+    await runInDurableObject(book(), (_: unknown, state: DurableObjectState) => {
+      state.storage.sql.exec(
+        "INSERT INTO tickets (id, request_hash, token, operation, usd, detail, status, created_at, expires_at) VALUES ('t_before', ?, 'laptop', 'search-volume', 0.09, 'x', 'approved', ?, ?)",
+        hash,
+        Date.now(),
+        Date.now() + 60_000,
+      );
+    });
+    expect(await book().ticket("t_before")).toMatchObject({ status: "approved", session: null });
+    const ran = await call("search-volume", VOLUME, token);
+    expect([ran.status, ran.headers.get("x-gateway-via")]).toEqual([200, "ticket"]);
+    expect((await book().ticket("t_before"))!.status).toBe("used");
+  });
+});
+
+describe("the daily grant ceiling", () => {
+  const setCeiling = (usd: string) => asOwner("/admin/ceiling", form({ usd }));
+
+  it("covers a grant's call only within its own cap and the day's ceiling, each inclusive", () => {
+    expect(grantCovers(1, 0, 0.09, null, 100)).toBe(true);
+    expect(grantCovers(0.18, 0.09, 0.09, null, 0)).toBe(true);
+    expect(grantCovers(0.18, 0.1, 0.09, null, 0)).toBe(false);
+    expect(grantCovers(1, 0, 0.09, 0.18, 0.09)).toBe(true);
+    expect(grantCovers(1, 0, 0.09, 0.18, 0.1)).toBe(false);
+    expect(grantCovers(1, 0, 0.09, 0, 0)).toBe(false);
+  });
+
+  it("is off until the owner sets it on /admin, then holds grant calls past it while approved tickets still run", async () => {
+    expect(await (await asOwner("/admin")).text()).toContain("No daily limit");
+    expect((await setCeiling("-1")).status).toBe(400);
+    expect((await setCeiling("lots")).status).toBe(400);
+    expect((await setCeiling("0.18")).status).toBe(303);
+    expect(await (await asOwner("/admin")).text()).toContain("Runs may spend at most $0.18 a day in all");
+    const { body } = await requestGrant(token, { cap_usd: 1 });
+    await allow(body.grant, owner);
+    upstream = () => ok(0.09);
+    const run = (n: number) => call("search-volume", { ...VOLUME, keywords: [`k${n}`] }, token, body.run_token);
+
+    expect((await run(1)).status).toBe(200);
+    expect((await run(2)).status).toBe(200);
+    const over = await run(3);
+    expect(over.status).toBe(402);
+    expect(((await over.json()) as { message: string }).message).toContain("Runs have reached the $0.18 the user allows them to spend in a day.");
+
+    expect((await setCeiling("0.26")).status).toBe(303);
+    expect((await run(3)).status).toBe(402);
+    const { ticket } = (await (await call("search-volume", { ...VOLUME, keywords: ["k9"] }, token)).json()) as { ticket: string };
+    await approve(ticket, owner);
+    const byTicket = await call("search-volume", { ...VOLUME, keywords: ["k9"] }, token);
+    expect([byTicket.status, byTicket.headers.get("x-gateway-via")]).toEqual([200, "ticket"]);
+    expect((await setCeiling("0.27")).status).toBe(303);
+    expect((await run(3)).status).toBe(200);
+    expect((await run(4)).status).toBe(402);
+    expect((await setCeiling("")).status).toBe(303);
+    expect((await run(4)).status).toBe(200);
+    expect(upstreamCalls()).toHaveLength(5);
+  });
+});
+
+describe("notices", () => {
+  const ticketNotice: Notice = {
+    kind: "ticket", ticket: "t_1", machine: "laptop", session: "s-9", operation: "search-volume", priceUsd: 0.09,
+    detail: "DataForSEO search-volume: 2 keywords (a, b)", approveUrl: "https://gw.example.com/approve/t_1",
+  };
+  const grantNotice: Notice = { kind: "grant", grant: "g_1", machine: "laptop", session: null, label: "research", capUsd: 0.5, commands: 1, approveUrl: "https://gw.example.com/approve/grant/g_1" };
+  const decided: Notice = { kind: "decided", id: "t_1", status: "approved", session: "s-9" };
+  const sink = (fail = false) => {
+    const got: Notice[] = [];
+    return { got, notice: async (n: Notice) => (fail ? Promise.reject(new Error("chat is down")) : void got.push(n)) };
+  };
+  const logs = () => {
+    const logged: string[] = [];
+    vi.spyOn(console, "log").mockImplementation((line: unknown) => void logged.push(String(line)));
+    return () => logged.map((line) => JSON.parse(line));
+  };
+  const at = (notices: Notices) => ({ NTFY_TOPIC: "topic", NOTICES: notices }) as unknown as GatewayEnv;
+  type Notices = ReturnType<typeof sink> | undefined;
+
+  it("are built for the phase services/phase.json names", () => {
+    expect(PHASE).toBe(phase.phase);
+  });
+
+  it("go to ntfy alone in phase 1, even with chat bound, and a decision is pushed nowhere", async () => {
+    const chat = sink();
+    for (const notice of [ticketNotice, grantNotice, decided]) await announce(at(chat), notice, 1);
+    expect(chat.got).toEqual([]);
+    expect(pushes().map((p) => [new Headers(p.init?.headers).get("title"), p.body, new Headers(p.init?.headers).get("click")])).toEqual([
+      ["Approve spending", "$0.09 for DataForSEO search-volume: 2 keywords (a, b)", "https://gw.example.com/approve/t_1"],
+      ["Allow a run to spend up to $0.50 and run 1 command", "laptop: research", "https://gw.example.com/approve/grant/g_1"],
+    ]);
+  });
+
+  it("go to chat alone in phase 2", async () => {
+    const chat = sink();
+    for (const notice of [ticketNotice, grantNotice, decided]) await announce(at(chat), notice, 2);
+    expect(chat.got).toEqual([ticketNotice, grantNotice, decided]);
+    expect(pushes()).toEqual([]);
+  });
+
+  it("fall back to ntfy in phase 2 when chat is not bound, and say the gateway is misconfigured", async () => {
+    const logged = logs();
+    await announce(at(undefined), ticketNotice, 2);
+    expect(pushes()).toHaveLength(1);
+    expect(logged()).toEqual([{ "event.name": "gateway.notify_misconfigured", phase: 2, missing: "NOTICES" }]);
+  });
+
+  it("never throw: a notice chat cannot take is logged", async () => {
+    const logged = logs();
+    await expect(announce(at(sink(true)), ticketNotice, 2)).resolves.toBeUndefined();
+    expect(logged()).toEqual([{ "event.name": "gateway.notify_failed", channel: "chat", error: "Error: chat is down" }]);
+    expect(pushes()).toEqual([]);
+  });
+
+  it("are pushed once per approval request, and the session a request was asked for is kept for its decision", async () => {
+    const { ticket } = (await (await call("search-volume", VOLUME, token, undefined, "POST", "dataforseo")).json()) as { ticket: string };
+    await call("search-volume", VOLUME, token);
+    await approve(ticket, owner);
+    await vi.waitFor(() => expect(pushes()).toHaveLength(1));
+    const requested = await gateway("/v1/grants", {
+      method: "POST",
+      headers: { authorization: `Bearer ${token}`, "content-type": "application/json", "x-skills-session": "s-5" },
+      body: JSON.stringify({ run: "r-5", cap_usd: 0.1, basis: "b" }),
+    });
+    const { grant } = (await requested.json()) as { grant: string };
+    expect(await book().grant(grant)).toMatchObject({ session: "s-5" });
+    await vi.waitFor(() => expect(pushes()).toHaveLength(2));
   });
 });

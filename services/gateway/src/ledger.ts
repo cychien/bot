@@ -23,8 +23,10 @@ export interface Begin {
 
 export type Decision =
   | { kind: "execute"; charge: string; via: "grant" | "ticket" | "free"; ticket?: string; grant?: string }
-  | { kind: "approval"; ticket: string; created: boolean; usd: number; grant: GrantStatus | null }
-  | { kind: "denied"; ticket: string; by: string | null };
+  /** `ceiling` is the owner's daily limit on grant spending when it, and not the grant's own cap, held the call. */
+  | { kind: "approval"; ticket: string; created: boolean; usd: number; grant: GrantStatus | null; ceiling: number | null }
+  | { kind: "denied"; ticket: string; by: string | null }
+  | { kind: "mismatch"; reason: string };
 
 export type Ticket = {
   id: string;
@@ -36,6 +38,8 @@ export type Ticket = {
   created_at: number;
   expires_at: number;
   decided_by: string | null;
+  /** The agent session the ticket was asked for, so its notices reach that conversation. */
+  session: string | null;
 };
 
 export type Grant = {
@@ -51,6 +55,7 @@ export type Grant = {
   approved_at: number | null;
   approved_by: string | null;
   ended_at: number | null;
+  session: string | null;
 };
 
 export type GrantStatus = Grant & { spent_usd: number };
@@ -71,8 +76,11 @@ export const MAX_COMMANDS = 10;
  * grant-paid spend when one is set. Tickets are outside the ceiling: a passkey approval of one exact call is the owner
  * deciding that call. The ceiling exists for project Sprites, where a grant may run for days with nobody watching. */
 export function grantCovers(capUsd: number, spentOnGrant: number, price: number, dailyCeiling: number | null, grantSpentToday: number): boolean {
-  // spentOnGrant + price <= capUsd + 1e-9 && (dailyCeiling === null || grantSpentToday + price <= dailyCeiling + 1e-9)
-  throw new Error("not implemented");
+  return spentOnGrant + price <= capUsd + 1e-9 && (dailyCeiling === null || grantSpentToday + price <= dailyCeiling + 1e-9);
+}
+
+export function ceilingProblem(usd: number | null): string | null {
+  return usd === null || (Number.isFinite(usd) && usd >= 0) ? null : "the daily limit is an amount in dollars, 0 or more, or empty for none";
 }
 
 export function grantRequestProblem(capUsd: unknown, basis: unknown, commands: unknown): string | null {
@@ -128,10 +136,13 @@ export class Ledger extends DurableObject<Env> {
     if (!this.sql.exec<{ name: string }>("PRAGMA table_info(grants)").toArray().some((c) => c.name === "commands")) {
       this.sql.exec("ALTER TABLE grants ADD COLUMN commands TEXT NOT NULL DEFAULT '[]'");
     }
-    // TODO additive, tolerated by old code still running after a deploy:
-    //   tickets.session TEXT, grants.session TEXT (the conversation a notice routes to);
-    //   tickets.bound INTEGER NOT NULL DEFAULT 0 (opened over RPC; skipped by the hash lookup below); settings row
-    //   'daily_grant_ceiling_usd' (absent = no ceiling, today's behavior).
+    // Additive only, so code from before this deploy keeps working against the same tables.
+    const ticketColumns = this.sql.exec<{ name: string }>("PRAGMA table_info(tickets)").toArray().map((c) => c.name);
+    if (!ticketColumns.includes("session")) this.sql.exec("ALTER TABLE tickets ADD COLUMN session TEXT");
+    if (!ticketColumns.includes("bound")) this.sql.exec("ALTER TABLE tickets ADD COLUMN bound INTEGER NOT NULL DEFAULT 0");
+    if (!this.sql.exec<{ name: string }>("PRAGMA table_info(grants)").toArray().some((c) => c.name === "session")) {
+      this.sql.exec("ALTER TABLE grants ADD COLUMN session TEXT");
+    }
   }
 
   private day(now: number): string {
@@ -156,47 +167,61 @@ export class Ledger extends DurableObject<Env> {
     return this.sql.exec<{ total: number | null }>(`SELECT ${Ledger.SPENT} AS total FROM charges WHERE grant_id = ?`, grant).toArray()[0]?.total ?? 0;
   }
 
+  private grantSpentOn(day: string): number {
+    return this.sql.exec<{ total: number | null }>(`SELECT ${Ledger.SPENT} AS total FROM charges WHERE day = ? AND via = 'grant'`, day).toArray()[0]?.total ?? 0;
+  }
+
   async tokenName(token: string): Promise<string | null> {
     const row = this.sql.exec<{ name: string }>("SELECT name FROM tokens WHERE hash = ? AND revoked_at IS NULL", await sha256(token)).toArray()[0];
     return row ? row.name : null;
   }
 
+  /** The one decision for one call. A call that names a ticket (`redeem`) runs only by that ticket. Otherwise a free call
+   * runs; an unbound caller (HTTP) uses an approved unbound ticket for the same request; an active grant pays within
+   * its cap and the daily ceiling; a denied request stays denied; else the owner is asked, on an unbound caller's open
+   * ticket for the same request or a new one, bound when the caller is. */
   async begin(request: Begin): Promise<Decision> {
     const now = Date.now();
     this.expireStale(now);
+    if (request.redeem !== null) return this.redeem(request, now);
     if (request.usd <= 0) return { kind: "execute", charge: this.reserve(request, now, "free"), via: "free" };
-    // TODO redeem: when request.redeem is set, this is the only path:
-    //   t = SELECT ... FROM tickets WHERE id = request.redeem
-    //   t && t.token === request.token && t.request_hash === request.requestHash && t.status === 'approved'
-    //     ? (UPDATE tickets SET status = 'used'; execute via "ticket")
-    //     : t?.status === 'denied' ? denied : t?.status === 'pending' ? approval (created: false) : mismatch
-    //   (Decision gains { kind: "mismatch" }, which runCall answers as refused ticket_mismatch.)
-    // The hash lookup below adds `AND bound = 0`, and the fall-through INSERT stores bound = request.bound.
-    const approved = this.sql
-      .exec<{ id: string }>("SELECT id FROM tickets WHERE request_hash = ? AND status = 'approved' ORDER BY created_at LIMIT 1", request.requestHash)
-      .toArray()[0];
+    const approved = request.bound
+      ? undefined
+      : this.sql
+          .exec<{ id: string }>(
+            "SELECT id FROM tickets WHERE request_hash = ? AND status = 'approved' AND bound = 0 ORDER BY created_at LIMIT 1",
+            request.requestHash,
+          )
+          .toArray()[0];
     if (approved) {
       this.sql.exec("UPDATE tickets SET status = 'used' WHERE id = ?", approved.id);
       return { kind: "execute", charge: this.reserve(request, now, "ticket", approved.id), via: "ticket", ticket: approved.id };
     }
     const grant = request.runToken ? await this.grantByToken(request.runToken) : null;
-    // TODO: grantCovers(grant.cap_usd, grant.spent_usd, request.usd, this.dailyGrantCeiling(), this.grantSpentOn(day)),
-    // and store request.session on the ticket the fall-through opens.
-    if (grant && grant.status === "active" && grant.spent_usd + request.usd <= grant.cap_usd + 1e-9) {
-      return { kind: "execute", charge: this.reserve(request, now, "grant", null, grant.id), via: "grant", grant: grant.id };
+    const ceiling = this.dailyGrantCeiling();
+    let ceilingHeld = false;
+    if (grant && grant.status === "active") {
+      const spentToday = this.grantSpentOn(this.day(now));
+      if (grantCovers(grant.cap_usd, grant.spent_usd, request.usd, ceiling, spentToday)) {
+        return { kind: "execute", charge: this.reserve(request, now, "grant", null, grant.id), via: "grant", grant: grant.id };
+      }
+      ceilingHeld = grantCovers(grant.cap_usd, grant.spent_usd, request.usd, null, spentToday);
     }
     const open = this.sql
       .exec<{ id: string; status: string; decided_by: string | null }>(
-        "SELECT id, status, decided_by FROM tickets WHERE request_hash = ? AND status IN ('pending', 'denied') AND expires_at >= ? ORDER BY created_at DESC LIMIT 1",
+        "SELECT id, status, decided_by FROM tickets WHERE request_hash = ? AND expires_at >= ? " +
+          "AND (status = 'denied' OR (status = 'pending' AND bound = 0 AND ? = 0)) ORDER BY created_at DESC LIMIT 1",
         request.requestHash,
         now,
+        request.bound ? 1 : 0,
       )
       .toArray()[0];
     if (open?.status === "denied") return { kind: "denied", ticket: open.id, by: open.decided_by };
-    if (open) return { kind: "approval", ticket: open.id, created: false, usd: request.usd, grant };
+    const held = { usd: request.usd, grant, ceiling: ceilingHeld ? ceiling : null };
+    if (open) return { kind: "approval", ticket: open.id, created: false, ...held };
     const id = randomToken("t_", 9);
     this.sql.exec(
-      "INSERT INTO tickets (id, request_hash, token, operation, usd, detail, status, created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?, 'pending', ?, ?)",
+      "INSERT INTO tickets (id, request_hash, token, operation, usd, detail, status, created_at, expires_at, session, bound) VALUES (?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?)",
       id,
       request.requestHash,
       request.token,
@@ -205,8 +230,29 @@ export class Ledger extends DurableObject<Env> {
       request.detail,
       now,
       now + TICKET_TTL_MS,
+      request.session,
+      request.bound ? 1 : 0,
     );
-    return { kind: "approval", ticket: id, created: true, usd: request.usd, grant };
+    return { kind: "approval", ticket: id, created: true, ...held };
+  }
+
+  /** Exactly the named ticket: issued to this machine for this request, and approved. Never a grant, never another. */
+  private redeem(request: Begin, now: number): Decision {
+    const found = this.sql
+      .exec<{ id: string; token: string; request_hash: string; status: string; decided_by: string | null }>(
+        "SELECT id, token, request_hash, status, decided_by FROM tickets WHERE id = ?",
+        request.redeem,
+      )
+      .toArray()[0];
+    if (!found || found.token !== request.token) return { kind: "mismatch", reason: `this machine was issued no ticket ${request.redeem}` };
+    if (found.request_hash !== request.requestHash) return { kind: "mismatch", reason: `ticket ${found.id} was issued for another request` };
+    if (found.status === "approved") {
+      this.sql.exec("UPDATE tickets SET status = 'used' WHERE id = ?", found.id);
+      return { kind: "execute", charge: this.reserve(request, now, "ticket", found.id), via: "ticket", ticket: found.id };
+    }
+    if (found.status === "denied") return { kind: "denied", ticket: found.id, by: found.decided_by };
+    if (found.status === "pending") return { kind: "approval", ticket: found.id, created: false, usd: request.usd, grant: null, ceiling: null };
+    return { kind: "mismatch", reason: `ticket ${found.id} is ${found.status}` };
   }
 
   private reserve(request: Begin, now: number, via: string, ticket: string | null = null, grant: string | null = null): string {
@@ -227,6 +273,11 @@ export class Ledger extends DurableObject<Env> {
     return id;
   }
 
+  /** The request was sent and its answer lost: the provider may have run it, so it counts at its estimate. */
+  settleUncertain(charge: string): void {
+    this.sql.exec("UPDATE charges SET status = 'charged', actual_usd = estimate_usd, settled_at = ? WHERE id = ? AND status = 'reserved'", Date.now(), charge);
+  }
+
   settle(charge: string, actualUsd: number | null, ok: boolean): void {
     this.sql.exec(
       "UPDATE charges SET status = ?, actual_usd = ?, settled_at = ? WHERE id = ? AND status = 'reserved'",
@@ -239,7 +290,7 @@ export class Ledger extends DurableObject<Env> {
 
   ticket(id: string): Ticket | null {
     this.expireStale(Date.now());
-    return this.sql.exec<Ticket>("SELECT id, operation, token, usd, detail, status, created_at, expires_at, decided_by FROM tickets WHERE id = ?", id).toArray()[0] ?? null;
+    return this.sql.exec<Ticket>("SELECT id, operation, token, usd, detail, status, created_at, expires_at, decided_by, session FROM tickets WHERE id = ?", id).toArray()[0] ?? null;
   }
 
   decide(id: string, approve: boolean, by: string): Ticket {
@@ -250,44 +301,61 @@ export class Ledger extends DurableObject<Env> {
     return this.ticket(id)!;
   }
 
-  /** The session a ticket or grant was asked for, for the `decided` notice. */
-  sessionOf(id: string): string | null {
-    // SELECT session FROM tickets|grants WHERE id = ?
-    throw new Error("not implemented");
-  }
-
   dailyGrantCeiling(): number | null {
-    // SELECT value FROM settings WHERE key = 'daily_grant_ceiling_usd'
-    throw new Error("not implemented");
+    const row = this.sql.exec<{ value: string }>("SELECT value FROM settings WHERE key = 'daily_grant_ceiling_usd'").toArray()[0];
+    return row ? Number(row.value) : null;
   }
 
   /** Set on /admin by the owner (Access), never over a machine token. null removes the ceiling. */
   setDailyGrantCeiling(usd: number | null): void {
-    throw new Error("not implemented");
+    const problem = ceilingProblem(usd);
+    if (problem) throw new Error(problem);
+    if (usd === null) this.sql.exec("DELETE FROM settings WHERE key = 'daily_grant_ceiling_usd'");
+    else this.sql.exec("INSERT INTO settings (key, value) VALUES ('daily_grant_ceiling_usd', ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value", String(usd));
   }
 
-  /** Charged and reserved spend between two instants, priced as `SPENT` prices it. */
-  spentBetween(since: number, until: number): number {
-    throw new Error("not implemented");
+  /** Spend reserved between two instants, by how it was paid, priced as `SPENT` prices it. */
+  spentBetween(since: number, until: number): Record<"free" | "grant" | "ticket", number> {
+    this.expireStale(Date.now());
+    const spent = { free: 0, grant: 0, ticket: 0 };
+    const rows = this.sql.exec<{ via: keyof typeof spent; total: number | null }>(
+      `SELECT via, ${Ledger.SPENT} AS total FROM charges WHERE created_at >= ? AND created_at < ? GROUP BY via`,
+      since,
+      until,
+    );
+    for (const row of rows) spent[row.via] = row.total ?? 0;
+    return spent;
   }
 
   openGrants(): GrantStatus[] {
-    // grants with status pending or active, with spent_usd
-    throw new Error("not implemented");
+    return this.sql
+      .exec<GrantRow>(
+        "SELECT id, run, label, token, cap_usd, basis, commands, status, created_at, approved_at, approved_by, ended_at, session FROM grants WHERE status IN ('pending', 'active') ORDER BY created_at",
+      )
+      .toArray()
+      .map((g) => this.withSpent(g)!);
   }
 
   tickets(limit = 20): Ticket[] {
     this.expireStale(Date.now());
     return this.sql
-      .exec<Ticket>("SELECT id, operation, token, usd, detail, status, created_at, expires_at, decided_by FROM tickets ORDER BY created_at DESC LIMIT ?", limit)
+      .exec<Ticket>("SELECT id, operation, token, usd, detail, status, created_at, expires_at, decided_by, session FROM tickets ORDER BY created_at DESC LIMIT ?", limit)
       .toArray();
   }
 
-  async requestGrant(token: string, run: string, label: string, capUsd: number, basis: string, commands: string[]): Promise<{ grant: Grant; runToken: string }> {
+  async requestGrant(
+    token: string,
+    run: string,
+    label: string,
+    capUsd: number,
+    basis: string,
+    commands: string[],
+    session: string | null,
+  ): Promise<{ grant: Grant; runToken: string }> {
     const runToken = randomToken("sr_", 32);
     const id = randomToken("g_", 9);
     this.sql.exec(
-      "INSERT INTO grants (id, run, label, token, token_hash, cap_usd, basis, commands, status, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?)",
+      "INSERT INTO grants (id, run, label, token, token_hash, cap_usd, basis, commands, status, created_at, session) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?)",
       id,
       run.slice(0, 120),
       label.slice(0, 300),
@@ -297,6 +365,7 @@ export class Ledger extends DurableObject<Env> {
       basis.slice(0, 500),
       JSON.stringify(commands),
       Date.now(),
+      session,
     );
     return { grant: this.grant(id)!, runToken };
   }
@@ -308,7 +377,7 @@ export class Ledger extends DurableObject<Env> {
   grant(id: string): GrantStatus | null {
     return this.withSpent(
       this.sql
-        .exec<GrantRow>("SELECT id, run, label, token, cap_usd, basis, commands, status, created_at, approved_at, approved_by, ended_at FROM grants WHERE id = ?", id)
+        .exec<GrantRow>("SELECT id, run, label, token, cap_usd, basis, commands, status, created_at, approved_at, approved_by, ended_at, session FROM grants WHERE id = ?", id)
         .toArray()[0],
     );
   }
@@ -334,7 +403,7 @@ export class Ledger extends DurableObject<Env> {
   grants(limit = 20): GrantStatus[] {
     return this.sql
       .exec<GrantRow>(
-        "SELECT id, run, label, token, cap_usd, basis, commands, status, created_at, approved_at, approved_by, ended_at FROM grants ORDER BY created_at DESC LIMIT ?",
+        "SELECT id, run, label, token, cap_usd, basis, commands, status, created_at, approved_at, approved_by, ended_at, session FROM grants ORDER BY created_at DESC LIMIT ?",
         limit,
       )
       .toArray()

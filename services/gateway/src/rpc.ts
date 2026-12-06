@@ -21,7 +21,8 @@ import type {
 } from "./contract";
 import type { Env } from "./env";
 import { issue } from "./github";
-import { ledger } from "./ledger";
+import { grantRequestProblem, ledger } from "./ledger";
+import { announce } from "./notices";
 import { described } from "./operations";
 import { spending } from "./spending";
 
@@ -47,17 +48,23 @@ export class GatewayRpc extends WorkerEntrypoint<Env> implements GatewayContract
   }
 
   async decision(id: string, machine: string): Promise<Decided | null> {
-    // found = id.startsWith("t_") ? ledger.ticket(id) : ledger.grant(id)
-    // return found && found.token === machine ? { id, status: found.status } : null
-    throw new Error("not implemented");
+    const book = ledger(this.env);
+    const found = id.startsWith("t_") ? await book.ticket(id) : id.startsWith("g_") ? await book.grant(id) : null;
+    return found && found.token === machine ? { id: found.id, status: found.status as Decided["status"] } : null;
   }
 
+  /** Throws when the ask is not one the owner could allow (the HTTP route's 400). */
   async requestGrant(ask: GrantAsk, onBehalf: OnBehalf, caller: RpcCaller): Promise<GrantAnswer> {
-    // problem = grantRequestProblem(ask.capUsd, ask.basis, []) -> throw
-    // { grant, runToken } = ledger.requestGrant(onBehalf.machine, ask.run, ask.label, ask.capUsd, ask.basis, [], onBehalf.session)
-    // approveUrl = `${origin(env, null)}/approve/grant/${grant.id}`
-    // ctx.waitUntil(announce(env, { kind: "grant", grant: grant.id, machine, session, label, capUsd, approveUrl }))
-    throw new Error("not implemented");
+    const problem = grantRequestProblem(ask.capUsd, ask.basis, []);
+    if (problem) throw new Error(`invalid_params: ${problem}`);
+    if (typeof ask.run !== "string" || !ask.run.trim()) throw new Error("invalid_params: run must name the run");
+    const label = typeof ask.label === "string" && ask.label.trim() ? ask.label.trim() : ask.run.trim();
+    const { grant, runToken } = await ledger(this.env).requestGrant(onBehalf.machine, ask.run.trim(), label, ask.capUsd, ask.basis.trim(), [], onBehalf.session);
+    const approveUrl = `${origin(this.env, null)}/approve/grant/${grant.id}`;
+    const notice = { kind: "grant", grant: grant.id, machine: onBehalf.machine, session: onBehalf.session, label, capUsd: ask.capUsd, commands: 0, approveUrl } as const;
+    this.ctx.waitUntil(announce(this.env, notice));
+    console.log(JSON.stringify({ "event.name": "gateway.grant_requested", "gateway.token": onBehalf.machine, "gateway.caller": caller, "gateway.grant": grant.id }));
+    return { grant: grant.id, runToken, status: "pending", approveUrl };
   }
 
   async spending(range: SpendRange): Promise<Spending> {

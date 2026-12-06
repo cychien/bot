@@ -295,7 +295,9 @@ const all: Operation[] = [
 export const OPERATIONS: ReadonlyMap<string, Operation> = new Map(all.map((op) => [op.name, op]));
 
 export function validate(op: Operation, task: unknown): string[] {
-  if (op.method === "GET") return [];
+  if (op.method === "GET") {
+    return task && typeof task === "object" ? Object.keys(task).map((key) => `${key}: not a field of ${op.name}, which takes none`) : [];
+  }
   if (!task || typeof task !== "object" || Array.isArray(task)) return ["the body must be one task, a JSON object"];
   const given = task as Task;
   const problems = Object.keys(given)
@@ -326,7 +328,12 @@ export function menu() {
 /** The menu as a bound Worker shows it to a model: each field with the sentence its check fails with as the
  * description ("an integer from 1 to 1000"), so the tools's input schemas are derived, never kept in sync by hand. */
 export function described(): MenuEntry[] {
-  // all.map(op => ({ name, provider, method, summary, pricing,
-  //   params: Object.entries(op.fields).map(([name, f]) => ({ name, required: !!f.required, description: f.check(undefined) ?? "" })) }))
-  throw new Error("not implemented");
+  return all.map(({ name, provider, method, summary, pricing, fields }) => ({
+    name,
+    provider,
+    method,
+    summary,
+    pricing,
+    params: Object.entries(fields).map(([field, f]) => ({ name: field, required: !!f.required, description: f.check(undefined) ?? "" })),
+  }));
 }

@@ -168,6 +168,7 @@ interface AdminData {
   passkeys: Passkey[];
   bootstrapped: boolean;
   audit: Record<string, unknown>[];
+  ceiling: number | null;
 }
 
 function table(head: string[], rows: string[][], empty: string): string {
@@ -232,6 +233,8 @@ export function adminPage(data: AdminData): Response {
      <div class="actions"><input id="keyname" placeholder="name, e.g. MacBook Touch ID" value="${data.passkeys.length ? "" : "this device"}">
        <button class="primary" id="register">Register a passkey</button></div><p class="muted">${registerNote}</p>
      <h2>Autonomous grants</h2>${grants}
+     <p>${data.ceiling === null ? "No daily limit: each run is held only by the amount you allowed it." : `Runs may spend at most ${usd(data.ceiling)} a day in all; past that, each call asks you again.`}</p>
+     <form method="post" action="/admin/ceiling" class="inline"><input name="usd" inputmode="decimal" placeholder="dollars a day, empty for none" value="${data.ceiling === null ? "" : data.ceiling}"><button>Set the daily limit</button></form>
      <h2>Tickets</h2>${tickets}
      <h2>Machine tokens</h2>${tokens}
      <form method="post" action="/admin/tokens" class="inline" style="margin-top:12px"><input name="name" placeholder="name, e.g. macbook" required pattern="[A-Za-z0-9._-]{1,64}"><button>Create token</button></form>

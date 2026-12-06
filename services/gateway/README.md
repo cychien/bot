@@ -19,6 +19,11 @@ The gateway cannot tell an interactive session from an autonomous one by what an
 2. The gateway rejects any field, size, or operation outside the menu (`GET /v1/operations` lists it), then prices the call from its own table.
 3. If the owner approved this exact request, or the run's grant has room for its price, the gateway reserves the price in the ledger (a Durable Object, so parallel calls cannot overspend), calls DataForSEO with the credentials only it holds, and charges what DataForSEO reports.
 4. Otherwise it answers `402` with the approval link.
+5. If the request went out and its answer was lost (a reset or a timeout), the provider may have run it: the gateway counts it at its estimate, records it as neither ok nor failed, and answers `424 upstream_uncertain`, a status `gateway.py` does not retry. Nothing sends it again on its own.
+
+The owner may also set a daily limit on what all runs spend together, on `/admin` (off by default). Past it, a run's call asks for a passkey approval like any other; approved one-off calls are outside it. It exists for project Sprites, where a grant may run for days with nobody watching.
+
+The owner's other Workers call the same path over a service binding, `GatewayRpc` (`src/rpc.ts`, its types in `src/contract.ts`): `call` decides exactly as the route does (`src/call.ts` is the one decider for both), and also `operations`, `decision`, `requestGrant`, `spending`, `machineToken`, and `installationToken`. A ticket opened over RPC is bound: only that caller's explicit `redeem` of that ticket, for the same machine and the same request, uses it, so an identical request from another path cannot take an approval a paused execution waits on. Approval notices go to exactly one channel, set by `services/phase.json`: ntfy in phase 1, chat in phase 2.
 
 ## Set up
 
