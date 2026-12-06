@@ -150,6 +150,8 @@ class Projects:
 
     def new(self, name, repos, bot_token_file, oauth_token_file, ssh_key=None, skills_ref="main", workers=WORKERS):
         sprite = sprite_name(name)
+        for url in repos:
+            remote.check_repo_url(url)
         folders = [remote.repo_name(url) for url in repos]
         twice = sorted({f for f in folders if folders.count(f) > 1})
         if twice:

@@ -210,6 +210,12 @@ class New(Harness):
             ("new", "blog", "--repo", "o/x.git", "--repo", "p/x"): "project new: two repositories would clone into x\n",
             ("new", "blog", "--repo", "r/blog", "--ssh-key", str(self.base / "none.pub")):
                 f"project new: --ssh-key {self.base / 'none.pub'}: no such file\n",
+            ("new", "blog", "--repo", "https://github.com/o/notes", "--repo", "https://owner:ghp_SECRET@github.com/o/blog.git"):
+                "project new: https://github.com/o/blog.git: the URL carries credentials; use one without them (a private "
+                "repository gets its credentials another way)\n",
+            ("new", "blog", "--repo", "https://ghp_SECRET@github.com:443/o/blog.git"):
+                "project new: https://github.com:443/o/blog.git: the URL carries credentials; use one without them (a "
+                "private repository gets its credentials another way)\n",
         }
         for argv, message in cases.items():
             fly = Fake()
@@ -589,6 +595,19 @@ class RemoteSteps(unittest.TestCase):
         code, _, err = self.step("repos", "git@github.com:o/notes.git")
         self.assertEqual((code, err), (1, f"remote.py repos: {other} is a clone of https://github.com/o/other, not "
                                           "git@github.com:o/notes.git\n"))
+
+    def test_repos_refuses_a_url_with_credentials_and_never_shows_them(self):
+        code, out, err = self.step("repos", "https://owner:ghp_SECRET@github.com/o/blog.git")
+        self.assertEqual((code, out, err), (1, "", "remote.py repos: https://github.com/o/blog.git: the URL carries "
+                                                   "credentials; use one without them (a private repository gets its "
+                                                   "credentials another way)\n"))
+        self.assertFalse((self.sprite.home / "blog").exists())
+        for url in ("https://github.com/o/blog.git", "git@github.com:o/notes.git", "ssh://git@github.com/o/site.git",
+                    "/srv/repos/site", "file:///srv/repos/site"):
+            remote.check_repo_url(url)
+        for url in ("http://token@example.com/o/x", "HTTPS://u:p@github.com/o/x", "ssh://git:pw@github.com/o/x"):
+            with self.assertRaises(remote.Failed):
+                remote.check_repo_url(url)
 
     def test_repo_names(self):
         cases = {"https://github.com/o/blog.git": "blog", "https://github.com/o/blog/": "blog",

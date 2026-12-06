@@ -22,6 +22,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import urllib.parse
 
 SECRETS = ("BOT_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN")
 FLY_BACKUP = ".claude.fly"
@@ -41,6 +42,16 @@ def repo_name(url):
     if not name or name.startswith("."):
         raise Failed(f"cannot name a folder after {url}")
     return name
+
+
+def check_repo_url(url):
+    """Credentials in a repository URL would be printed, kept in a failed command's error, and stored as the clone's
+    origin. An SSH login name such as git@ is not one."""
+    parts = urllib.parse.urlsplit(url)
+    if parts.password is not None or (parts.scheme in ("http", "https") and parts.username is not None):
+        bare = parts._replace(netloc=parts.netloc.rsplit("@", 1)[1]).geturl()
+        raise Failed(f"{bare}: the URL carries credentials; use one without them (a private repository gets its "
+                     "credentials another way)")
 
 
 def home():
@@ -164,6 +175,8 @@ def env(gateway, telemetry):
 
 
 def repos(urls):
+    for url in urls:
+        check_repo_url(url)
     for url in urls:
         dest = home() / repo_name(url)
         if (dest / ".git").is_dir():

@@ -31,8 +31,8 @@ It refuses while `../phase.json` says phase 1. Otherwise, in order, each step sa
    with another ref moves the skills checkout to it.
 5. Writes `~/.agents/env.sh`, sourced by every shell and by the box: the secrets read from their files, the gateway URL,
    and Claude Code's OpenTelemetry into telemetry.
-6. Clones the repositories into the home folder; the first is where sessions run. A private repository needs a URL
-   the Sprite can clone.
+6. Clones the repositories into the home folder; the first is where sessions run. A URL with credentials in it is
+   refused before anything runs: it would be printed and stored as the clone's origin.
 7. Runs an unprivileged sshd on port 2222 as the Sprite service `sshd`, for the given public key only.
 8. Writes the box's `~/.agents/box/config.json` and registers the Sprite service `box`, its HTTP port (8080) routed from
    the Sprite's URL for the Desk's doorbell. A changed configuration or secret restarts it.
