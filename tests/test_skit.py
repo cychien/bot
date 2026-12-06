@@ -116,6 +116,30 @@ class Install(Harness):
         self.assertEqual(next((self.home / ".agents" / "skit" / "backups").rglob("SKILL.md")).read_text(), "mine")
 
 
+    def test_a_rerun_with_another_ref_moves_the_checkout_to_it_and_a_rerun_with_the_same_ref_leaves_it(self):
+        self.assertEqual(self.bootstrap("seo").returncode, 0)
+        self.git("checkout", "-q", "-b", "next")
+        self.skill("seo", "seo-c")
+        self.commit()
+        self.git("checkout", "-q", "main")
+        checkout = self.home / ".agents" / "skit" / "source"
+        next_commit = subprocess.run(["git", "rev-parse", "next"], cwd=self.repo, capture_output=True, text=True).stdout.strip()
+        r = self.bootstrap("seo", "--ref", "next")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(self.installed(), ["base", "hook-runtime", "seo-a", "seo-b", "seo-c"])
+        head = subprocess.run(["git", "rev-parse", "HEAD"], cwd=checkout, capture_output=True, text=True).stdout.strip()
+        self.assertEqual(head, next_commit)
+        self.assertIn(f"source: file://{self.repo} at main -> file://{self.repo} at next", r.stdout)
+        self.assertIn(f"source: file://{self.repo} at next", self.skit("list"))
+        self.git("checkout", "-q", "next")
+        self.skill("seo", "seo-d")
+        self.commit()
+        r = self.bootstrap("seo", "--ref", "next")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertNotIn("source:", r.stdout)
+        self.assertNotIn("seo-d", self.installed())
+
+
 class Update(Harness):
     def setUp(self):
         super().setUp()

@@ -27,7 +27,8 @@ It refuses while `../phase.json` says phase 1. Otherwise, in order, each step sa
    value goes over the exec's stdin: never an argument, a log line, a template, or another file.
 3. Moves Fly's preinstalled Claude Code configuration (its skills and `bypassPermissions`) to `~/.claude.fly`, once, and
    writes ours: the default permission mode and the `tools` MCP server with `Authorization: Bearer ${BOT_TOKEN}`.
-4. Installs this repository's skills and hook-runtime with `install.py all --agent claude --ref <skills-ref>`.
+4. Installs this repository's skills and hook-runtime with `install.py all --agent claude --ref <skills-ref>`. A rerun
+   with another ref moves the skills checkout to it.
 5. Writes `~/.agents/env.sh`, sourced by every shell and by the box: the secrets read from their files, the gateway URL,
    and Claude Code's OpenTelemetry into telemetry.
 6. Clones the repositories into the home folder; the first is where sessions run. A private repository needs a URL

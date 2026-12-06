@@ -67,9 +67,13 @@ def chosen_source(data, args):
 def cmd_install(args):
     data = state.load()
     src = chosen_source(data, args)
-    if data["source"] and (src["kind"], src["location"]) != (data["source"]["kind"], data["source"]["location"]):
-        print(f"source: {source.describe(data['source'])} -> {source.describe(src)}")
-    source.ensure(src)
+    previous = data["source"]
+    if previous and source.describe(src) != source.describe(previous):
+        print(f"source: {source.describe(previous)} -> {source.describe(src)}")
+    if src["kind"] == "git" and previous and previous.get("ref") != src["ref"]:
+        source.pull(src)
+    else:
+        source.ensure(src)
     catalog = Catalog(source.root(src))
     catalog.check_targets(args.targets)
     dropped = [a for a in data["agents"] if args.agent and a not in args.agent]
