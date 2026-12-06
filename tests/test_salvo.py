@@ -27,7 +27,7 @@ FAKE_AGENT = textwrap.dedent('''\
     calls = os.path.join(home, "calls.jsonl")
     n = sum(1 for _ in open(calls)) if os.path.exists(calls) else 0
     with open(calls, "a") as f:
-        f.write(json.dumps({{"argv": sys.argv, "stdin": prompt, "env": {{k: os.environ.get(k) for k in ("GATEWAY_HOME", "SKILLS_GATEWAY_URL", "SKILLS_RUN_TOKEN", "AUTORUN_RUN", "SALVO_DEADLINE", "AUTORUN_DELEGATE")}}}}) + "\\n")
+        f.write(json.dumps({{"argv": sys.argv, "stdin": prompt, "env": {{k: os.environ.get(k) for k in ("GATEWAY_HOME", "SKILLS_GATEWAY_URL", "BOT_TOKEN", "SKILLS_GATEWAY_TOKEN", "SKILLS_RUN_TOKEN", "AUTORUN_RUN", "SALVO_DEADLINE", "AUTORUN_DELEGATE")}}}}) + "\\n")
     outcome = os.environ["FAKE_PLAN"].split(",")[n]
     if outcome == "nest":
         nested = subprocess.run([sys.executable, os.environ["FAKE_SALVO"], "run", "--clean-room", "--out", os.path.join(home, "nested-out"), "claude:m"],
@@ -349,12 +349,14 @@ class Lifecycle(Harness):
 
 class CleanRoom(Harness):
     def test_a_clean_room_run_reaches_neither_the_callers_run_nor_the_owners_gateway(self):
-        caller = {"SKILLS_GATEWAY_URL": "https://gateway.example", "SKILLS_RUN_TOKEN": "sr_caller", "AUTORUN_RUN": "r-caller"}
+        caller = {"SKILLS_GATEWAY_URL": "https://gateway.example", "BOT_TOKEN": "sg_bot", "SKILLS_GATEWAY_TOKEN": "sg_machine",
+                  "SKILLS_RUN_TOKEN": "sr_caller", "AUTORUN_RUN": "r-caller"}
         with mock.patch.dict(os.environ, caller):
             run, calls, _ = self.salvo("ok", "claude:m", "--clean-room")
         env = calls[0]["env"]
         self.assertEqual(env["GATEWAY_HOME"], os.path.join(run["dir"], "gateway"))
-        self.assertEqual((env["SKILLS_GATEWAY_URL"], env["SKILLS_RUN_TOKEN"], env["AUTORUN_RUN"]), (None, None, None))
+        self.assertEqual([env[k] for k in ("SKILLS_GATEWAY_URL", "BOT_TOKEN", "SKILLS_GATEWAY_TOKEN", "SKILLS_RUN_TOKEN", "AUTORUN_RUN")],
+                         [None] * 5)
 
 
 class Delegates(Harness):

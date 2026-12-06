@@ -3456,7 +3456,7 @@ class HookHarness(unittest.TestCase):
                     "ORCHESTRATOR_HOME": str(base / "orchestrator"), "GUARD_HEADLESS": "0", "SKILLS_GATEWAY_URL": "http://127.0.0.1:9",
                     "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t", "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@t"}
         for key in ("AUTORUN_RUN", "AUTORUN_DELEGATE", "HOOK_RUNTIME_DISABLE", "CURSOR_VERSION", "CLAUDE_CODE_SESSION_ID", "CODEX_THREAD_ID",
-                    "SKILLS_GATEWAY_TOKEN"):
+                    "BOT_TOKEN", "SKILLS_GATEWAY_TOKEN"):
             self.env.pop(key, None)
         (base / "autorun").mkdir()
         (base / "autorun" / "config.json").write_text(json.dumps({"review": False}))

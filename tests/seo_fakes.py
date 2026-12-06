@@ -285,7 +285,7 @@ class SeoTestCase(unittest.TestCase):
         self.apis = FakeApis()
         self.approvals = []
         isolated = {var: "" for var in config.ENV_FIELDS}
-        unset = {var: "" for var in ("SKILLS_GATEWAY_URL", "SKILLS_GATEWAY_TOKEN", "SKILLS_RUN_TOKEN", "AUTORUN_RUN", "CLAUDE_CODE_SESSION_ID",
+        unset = {var: "" for var in ("SKILLS_GATEWAY_URL", "BOT_TOKEN", "SKILLS_GATEWAY_TOKEN", "SKILLS_RUN_TOKEN", "AUTORUN_RUN", "CLAUDE_CODE_SESSION_ID",
                                      "CODEX_THREAD_ID", "GEMINI_SESSION_ID")}
         patches = [mock.patch.dict(os.environ, {**isolated, **unset, "SEO_ENV_FILE": str(self.env_file), "GUARD_SPEND_ESTIMATE": "",
                                                 "GUARD_HOME": str(self.dir / "guard"), "GATEWAY_HOME": str(self.dir / "gateway")}),

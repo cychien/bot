@@ -276,14 +276,15 @@ def run_gateway(args):
     if args.action == "connect":
         if not args.url or not args.token:
             sys.exit("guard: gateway connect needs --url and --token (the token the gateway's admin page created for this machine)")
-        before = os.environ.pop("SKILLS_GATEWAY_URL", None), os.environ.pop("SKILLS_GATEWAY_TOKEN", None)
+        names = ("SKILLS_GATEWAY_URL", *gateway.TOKEN_ENV)
+        before = [os.environ.pop(name, None) for name in names]
         gateway.save_config(args.url, args.token)
         try:
             status = gateway.call("GET", "/v1/status", run=None)
         except gateway.GatewayError as e:
             sys.exit(f"guard: saved, but the gateway refused this machine: {e}")
         finally:
-            for name, value in zip(("SKILLS_GATEWAY_URL", "SKILLS_GATEWAY_TOKEN"), before):
+            for name, value in zip(names, before):
                 if value is not None:
                     os.environ[name] = value
         print(f"Connected to {args.url.rstrip('/')} as {status['token']}; saved in {gateway.home() / 'config.json'}.")

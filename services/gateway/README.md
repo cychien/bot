@@ -9,13 +9,13 @@ It serves the `seo-data` skill: DataForSEO, which is paid, and Google Search Con
 - **One call at a time, by default.** A paid call answers `402` with an approval link and pushes it to the owner's phone. The owner opens it and approves with a passkey (Touch ID, Face ID); the agent reruns the same request and it runs once. A denied request stays denied.
 - **A whole autonomous run.** When an autonomous run that needs paid calls or a user-only command starts, autorun asks the gateway for a grant: the most the run may spend and which calls that counts, and the exact commands only the owner may allow, such as the deploy that publishes the work. The owner sees all of it on the grant's page, beside the price of each call, and allows or declines it as a whole; the gateway stores it with the request, so nothing can change it afterwards. Autorun's hooks let an allowed command through only while the grant is active and only exactly as written. One passkey approval lets that run's calls go through without asking, up to that amount, until the run ends: `done`, `stop`, or the owner leaving autonomous mode ends it, and so can the owner on the admin page. There is no time limit. The run proves it is the run with a run token, which only works once the owner allowed it.
 
-For every paid service, a machine token can only ask, so an agent that reads it gains nothing. The GitHub route is the one exception: it hands the machine a credential, so what that credential can do is bounded by GitHub itself and is the same whoever asks (see "GitHub tokens for land"). Approving needs the owner's passkey with user verification, which nothing on the machine can produce: an agent that drives the browser can click buttons, but not press Touch ID. For the same reason, adding a passkey needs an existing one, so nothing that drives the browser can enroll a virtual authenticator of its own. A grant's amount is stored when the run asks, and an approval carries no amount, so a page edited afterwards cannot change what was allowed.
+For every paid service, a bot token can only ask, so an agent that reads it gains nothing. The GitHub route is the one exception: it hands the machine a credential, so what that credential can do is bounded by GitHub itself and is the same whoever asks (see "GitHub tokens for land"). Approving needs the owner's passkey with user verification, which nothing on the machine can produce: an agent that drives the browser can click buttons, but not press Touch ID. For the same reason, adding a passkey needs an existing one, so nothing that drives the browser can enroll a virtual authenticator of its own. A grant's amount is stored when the run asks, and an approval carries no amount, so a page edited afterwards cannot change what was allowed.
 
 The gateway cannot tell an interactive session from an autonomous one by what an agent says, so the mode is the owner's own act: a run spends without asking only after the owner allowed that run.
 
 ## How a call runs
 
-1. The skill sends one task to `POST /v1/<dataforseo or google>/<operation>` with the machine token (`Authorization: Bearer sg_...`) and, inside a run the owner allowed, the run token (`X-Skills-Run: sr_...`).
+1. The skill sends one task to `POST /v1/<dataforseo or google>/<operation>` with the machine's bot token (`Authorization: Bearer sg_...`) and, inside a run the owner allowed, the run token (`X-Skills-Run: sr_...`).
 2. The gateway rejects any field, size, or operation outside the menu (`GET /v1/operations` lists it), then prices the call from its own table.
 3. If the owner approved this exact request, or the run's grant has room for its price, the gateway reserves the price in the ledger (a Durable Object, so parallel calls cannot overspend), calls DataForSEO with the credentials only it holds, and charges what DataForSEO reports.
 4. Otherwise it answers `402` with the approval link.
@@ -50,13 +50,13 @@ Every route refuses until it is configured: client calls need a token, the owner
 
 **Passkey.** Open `/admin` and register this device's passkey. The first one needs only the Access sign-in; every later one, such as your phone's, needs one you already have.
 
-**Machines.** On `/admin`, create one token per machine, then connect the machine with `python3 <guard>/scripts/guard.py gateway connect --url <gateway> --token <token>`. It keeps them in `~/.agents/gateway/config.json`; a cloud sandbox gets `SKILLS_GATEWAY_URL` and `SKILLS_GATEWAY_TOKEN` instead, and its run token as `SKILLS_RUN_TOKEN`. Remove `DATAFORSEO_LOGIN` and `DATAFORSEO_PASSWORD` from every machine.
+**Machines.** On `/admin`, create one bot token per machine, then connect the machine with `python3 <guard>/scripts/guard.py gateway connect --url <gateway> --token <token>`. It keeps them in `~/.agents/gateway/config.json`; a cloud sandbox gets `SKILLS_GATEWAY_URL` and `BOT_TOKEN` instead (the clients still read `SKILLS_GATEWAY_TOKEN`, its earlier name), and its run token as `SKILLS_RUN_TOKEN`. Remove `DATAFORSEO_LOGIN` and `DATAFORSEO_PASSWORD` from every machine.
 
 Also set a daily spending limit in DataForSEO's own dashboard. It is the only limit that holds even if the gateway were wrong.
 
 ## Telemetry
 
-`POST /otlp/v1/logs` takes OpenTelemetry logs as http/json from a machine token: the `telemetry` skill's hook events, which carry the session's running token totals, or any other OTLP log source. Each record becomes one row of the `events` table in the D1 database `skills-telemetry`, with the common names and numbers in columns (event, session, agent, tool, skill, model, cost, tokens, duration, success) and the rest in `attrs`. Text attributes whose names suggest content (prompts, commands, inputs, outputs, emails) are dropped, so the table holds names and numbers only.
+`POST /otlp/v1/logs` takes OpenTelemetry logs as http/json from a bot token: the `telemetry` skill's hook events, which carry the session's running token totals, or any other OTLP log source. Each record becomes one row of the `events` table in the D1 database `skills-telemetry`, with the common names and numbers in columns (event, session, agent, tool, skill, model, cost, tokens, duration, success) and the rest in `attrs`. Text attributes whose names suggest content (prompts, commands, inputs, outputs, emails) are dropped, so the table holds names and numbers only.
 
 Create the database once, then put its id in `wrangler.jsonc` and apply the schema:
 
@@ -71,7 +71,7 @@ Read it with `npx wrangler d1 execute skills-telemetry --remote --command "SELEC
 
 ## GitHub tokens for land
 
-`POST /v1/github/installation-token` with `{"repo": "<owner>/<name>", "access": "read" | "write"}` and a machine token answers `{token, expires_at, bot, repo, access, permissions}`. The token is a GitHub App installation token: it works for that one repository and expires within the hour. The route takes no other field, so a request cannot name permissions or a second repository.
+`POST /v1/github/installation-token` with `{"repo": "<owner>/<name>", "access": "read" | "write"}` and a bot token answers `{token, expires_at, bot, repo, access, permissions}`. The token is a GitHub App installation token: it works for that one repository and expires within the hour. The route takes no other field, so a request cannot name permissions or a second repository.
 
 - **Where.** Only a repository the owner installed the App on; anything else answers `404 not_installed`. The App is private, so it installs only on the owner's account, and its installation list is the gateway's allowlist.
 - **`read`** carries read access to contents, pull requests, checks, statuses, and Actions. The land skill's probes and `land.py setup`'s check that the App is installed use it.
