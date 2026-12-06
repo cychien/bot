@@ -10,6 +10,8 @@
 import type { Inbound } from "./model";
 
 export const TELEGRAM_API = "https://api.telegram.org";
+/** createForumTopic alone has been seen to take 8.5 s. */
+export const TELEGRAM_TIMEOUT_MS = 30_000;
 
 /** The subset of Telegram's Update the bot reads. */
 export interface TgUpdate {
@@ -95,6 +97,7 @@ export class Telegram {
     private readonly token: string,
     private readonly fetcher: typeof fetch = (input, init) => fetch(input, init),
     private readonly api: string = TELEGRAM_API,
+    private readonly timeoutMs: number = TELEGRAM_TIMEOUT_MS,
   ) {}
 
   /** Sends a message (into the topic when `topic` is not 0) and returns its id. */
@@ -149,7 +152,7 @@ export class Telegram {
     return answer.ok ? { ok: true, result: true } : answer;
   }
 
-  /** One API call. A network failure is an answer too, so a caller's retry rule covers it. */
+  /** One API call. A network failure or a timeout is an answer too, so a caller's retry rule covers it. */
   private async call<T = unknown>(method: string, params: Record<string, unknown>): Promise<Answer<T>> {
     let response: Response;
     try {
@@ -157,6 +160,7 @@ export class Telegram {
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify(params),
+        signal: AbortSignal.timeout(this.timeoutMs),
       });
     } catch (error) {
       return { ok: false, retryAfterS: null, permanent: false, description: `${method}: ${(error as Error).message}` };

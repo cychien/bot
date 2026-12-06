@@ -55,7 +55,7 @@ import {
   waitingLine,
 } from "./render";
 import { type Schedule, cronProblem, dueFire, fireTurnId, nextFire, startOfDay } from "./schedule";
-import { type Answer, type Button, Telegram } from "./telegram";
+import { type Answer, type Button, TELEGRAM_TIMEOUT_MS, Telegram } from "./telegram";
 import { type BoxFrame, type DeskFrame, type DurableBoxFrame, type Outcome, type SessionId, type SessionRef, type Step, type TurnUsage, WIRE_VERSION, parseBoxFrame } from "./wire";
 
 /** The webhook's acknowledgement, which the Worker turns into the 200 that carries a reaction. */
@@ -83,6 +83,8 @@ export const FAILED_GAP_MS = 5000;
 export const GIVE_UP_AFTER = 3;
 export const TOPIC_RETRY_MS = 30_000;
 const DOORBELL_TIMEOUT_MS = 30_000;
+/** A paint the object did not live to finish is resumed by the alarm after one Telegram call's longest wait. */
+const PAINT_STALL_MS = TELEGRAM_TIMEOUT_MS;
 
 /** The order the per-chat budget is spent in when several things want to paint at once. */
 export const PRIORITY = { final: 0, card: 1, started: 2, progress: 3, draft: 4 } as const;
@@ -193,7 +195,7 @@ export class Desk extends DurableObject<Env> {
   }
 
   /** One owner message. Idempotent on the update id. Persists before answering, so a turn Telegram saw acknowledged
-   * is never lost; the doorbell and every Telegram call go off the acknowledgement's path. */
+   * is never lost; the doorbell and every Telegram call go off the acknowledgement's path, painting included. */
   async receive(inbound: Inbound): Promise<Ack> {
     const now = Date.now();
     const ack = (emoji: Ack["emoji"]): Ack => ({ chat: inbound.chat, message: inbound.message, emoji });
@@ -203,11 +205,12 @@ export class Desk extends DurableObject<Env> {
     const s = said(inbound.text);
     if (s.kind === "command") {
       await this.command(project, s.command, inbound, now);
+      await this.settleLater();
       return ack("👀");
     }
     if (!project) {
       this.note(inbound.chat, inbound.topic, "Send messages in a project's topic. /project list shows the projects.", inbound.message, now);
-      await this.settle();
+      await this.settleLater();
       return ack("👀");
     }
     const repliedTo = inbound.replyTo === null ? null : this.sessionOfMessage(inbound.chat, inbound.replyTo);
@@ -228,7 +231,7 @@ export class Desk extends DurableObject<Env> {
     const emoji = limited ? "⏳" : "👀";
     this.insertTurn({ id: `tg:${inbound.chat}:${inbound.update}`, session: p.session.id, project: project.name, text: inbound.text, message: inbound.message }, now, emoji);
     this.dispatch(p.session.id, now);
-    await this.settle();
+    await this.settleLater();
     return ack(emoji);
   }
 
@@ -476,7 +479,6 @@ export class Desk extends DurableObject<Env> {
         this.cron(project, command.command, reply, now);
         break;
     }
-    await this.settle();
   }
 
   private cron(project: Project | null, command: Extract<Command, { kind: "cron" }>["command"], reply: (html: string) => void, now: number): void {
@@ -597,6 +599,12 @@ export class Desk extends DurableObject<Env> {
   /** After any change: paint what can be painted now, then set the alarm to the next thing due. */
   private async settle(): Promise<void> {
     await this.paint();
+    await this.reschedule();
+  }
+
+  /** `settle` without waiting for the paint; the alarm is set first, so a paint cut short is resumed. */
+  private async settleLater(): Promise<void> {
+    this.ctx.waitUntil(this.settle());
     await this.reschedule();
   }
 
@@ -763,7 +771,9 @@ export class Desk extends DurableObject<Env> {
     if (PHASE !== 2) return;
     const now = Date.now();
     const due: number[] = [];
-    for (const job of this.jobs(now)) due.push(Math.max(job.eligibleAt, this.budgetAt(job.chat)));
+    // A running paint reschedules when it ends; until then, only its stall.
+    if (this.pumping) due.push(now + PAINT_STALL_MS);
+    else for (const job of this.jobs(now)) due.push(Math.max(job.eligibleAt, this.budgetAt(job.chat)));
     const until = this.setting("limited_until");
     if (until !== null) due.push(Number(until));
     for (const project of this.projects()) {

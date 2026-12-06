@@ -20,6 +20,8 @@ export interface Fake {
   rings: { url: string; auth: string | null; body: unknown; at: number }[];
   /** Answer the next calls of `method` with these failures first. */
   fail(method: string, ...answers: { status: number; description: string; retry_after?: number }[]): void;
+  /** Hold the next call of `method` unanswered until the returned release is called. */
+  hang(method: string): () => void;
 }
 
 let nextMessage = 500;
@@ -29,12 +31,18 @@ export function fakeWorld(): Fake {
   const calls: TgCall[] = [];
   const rings: Fake["rings"] = [];
   const failures = new Map<string, { status: number; description: string; retry_after?: number }[]>();
+  const hangs = new Map<string, Promise<void>>();
   vi.spyOn(globalThis, "fetch").mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input instanceof Request ? input.url : input);
     const body = init?.body ? JSON.parse(String(init.body)) : null;
     const tg = /^https:\/\/api\.telegram\.org\/bottg-token\/(\w+)$/.exec(url);
     if (tg) {
       const method = tg[1]!;
+      const hung = hangs.get(method);
+      if (hung) {
+        hangs.delete(method);
+        await hung;
+      }
       const failure = failures.get(method)?.shift();
       if (failure) {
         return Response.json(
@@ -58,6 +66,11 @@ export function fakeWorld(): Fake {
     rings,
     fail(method, ...answers) {
       failures.set(method, [...(failures.get(method) ?? []), ...answers]);
+    },
+    hang(method) {
+      let release = () => {};
+      hangs.set(method, new Promise((resolve) => (release = resolve)));
+      return () => release();
     },
   };
 }

@@ -197,7 +197,7 @@ describe("Telegram at the boundary", () => {
     expect(await webhookAnswer(1, 2, "⏳").json()).toEqual({ method: "setMessageReaction", chat_id: 1, message_id: 2, reaction: [{ type: "emoji", emoji: "⏳" }] });
   });
 
-  it("answers are values: ok, a 429 with retry_after, a refusal for good, a network failure, and not-modified as done", async () => {
+  it("answers are values: ok, a 429 with retry_after, a refusal for good, a network failure, a timeout, and not-modified as done", async () => {
     const answers: (Response | Error)[] = [];
     const seen: { url: string; body: unknown }[] = [];
     const tg = new Telegram("tok", async (input, init) => {
@@ -224,6 +224,8 @@ describe("Telegram at the boundary", () => {
     expect(await tg.typing(1, 70)).toEqual({ ok: false, retryAfterS: null, permanent: false, description: "sendChatAction: connection reset" });
     answers.push(new Response("bad gateway", { status: 502 }));
     expect(await tg.createTopic(1, "p")).toEqual({ ok: false, retryAfterS: null, permanent: false, description: "createForumTopic: HTTP 502" });
+    const slow = new Telegram("tok", (_, init) => new Promise((_, reject) => init!.signal!.addEventListener("abort", () => reject(init!.signal!.reason))), "https://api.telegram.org", 20);
+    expect(await slow.send(1, 0, "x")).toEqual({ ok: false, retryAfterS: null, permanent: false, description: "sendMessage: The operation was aborted due to timeout" });
     const local = new Telegram("tok", async (input) => {
       seen.push({ url: String(input), body: null });
       return Response.json({ ok: true, result: true });

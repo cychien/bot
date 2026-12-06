@@ -1,11 +1,12 @@
 // The Desk in phase 2, end to end through the Worker: Telegram's webhook in, a fake Bot API out, a box as a socket the
 // spec holds, and the clock under the spec's hand.
-import { env } from "cloudflare:test";
+import { env, runInDurableObject } from "cloudflare:test";
 import { exports } from "cloudflare:workers";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { decisionPrompt, desk } from "../src/desk";
 import { PHASE } from "../src/phase";
-import { Box, type Fake, OWNER, T0, fakeWorld, message, now, reset, rows, tick, webhook } from "./harness";
+import { REPAINT_MS } from "../src/render";
+import { Box, type Fake, OWNER, T0, fakeWorld, message, now, reset, rows, setNow, settle, tick, webhook } from "./harness";
 
 let tg: Fake;
 
@@ -200,6 +201,30 @@ describe("turns", () => {
     await tick(60_000);
     expect(tg.calls).toHaveLength(7);
     expect(await rows("SELECT settled FROM turns")).toEqual([{ settled: 1 }]);
+  });
+
+  it("the webhook answers at once while Telegram holds the painting of another turn", async () => {
+    const { box, topic } = await project();
+    const a = await ask(box, topic, "one");
+    await box.durable({ t: "started", turn: a.turn, session: a.session, at: now() });
+    await box.send({ t: "progress", turn: a.turn, steps: [{ kind: "tool", name: "Bash", summary: "npm test" }] });
+    const release = tg.hang("editMessageText");
+    setNow(now() + REPAINT_MS);
+    const update = message("two", topic);
+    const answer = exports.default.fetch(
+      new Request("https://chat.example/telegram/webhook", {
+        method: "POST",
+        headers: { "x-telegram-bot-api-secret-token": "hook-secret", "content-type": "application/json" },
+        body: JSON.stringify(update),
+      }),
+    );
+    const first = await Promise.race([answer, new Promise<"held">((r) => setTimeout(() => r("held"), 500))]);
+    expect(await runInDurableObject(desk(env), (_, state) => state.storage.getAlarm())).toBe(now() + 30_000);
+    release();
+    await settle();
+    expect(first).not.toBe("held");
+    expect(await (first as Response).json()).toEqual({ method: "setMessageReaction", chat_id: OWNER, message_id: update.message.message_id, reaction: [{ type: "emoji", emoji: "👀" }] });
+    expect(methods()).toEqual(["sendMessage", "editMessageText"]);
   });
 
   it("a 429 waits its retry_after, and the call is made again then", async () => {
