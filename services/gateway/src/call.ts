@@ -52,8 +52,9 @@ function describe(op: Operation, task: Task): string {
   return `${op.name}: ${parts.join(", ")}`.slice(0, 400);
 }
 
-function heldMessage(price: number, ticketUrl: string, grant: GrantStatus | null, ceiling: number | null, approveOrigin: string): string {
-  const one = `Approve this one call (${usd(price)}) with the user's passkey at ${ticketUrl}; then rerun the same request.`;
+// A bound caller redeems its ticket by id: sending the same request again would only open another ticket.
+function heldMessage(price: number, ticketUrl: string, grant: GrantStatus | null, ceiling: number | null, approveOrigin: string, bound: boolean): string {
+  const one = `Approve this one call (${usd(price)}) with the user's passkey at ${ticketUrl}${bound ? "" : "; then rerun the same request"}.`;
   if (!grant) return `Needs the user's approval. ${one}`;
   if (ceiling !== null) return `Runs have reached the ${usd(ceiling)} the user allows them to spend in a day. ${one}`;
   if (grant.status === "pending") {
@@ -165,7 +166,7 @@ export async function runCall(
       const notice = { kind: "ticket", ticket: decision.ticket, machine: onBehalf.machine, session: onBehalf.session, operation, priceUsd: price, detail: `${label} ${detail}`, approveUrl } as const;
       ctx.waitUntil(announce(env, notice));
     }
-    const message = heldMessage(price, approveUrl, decision.grant, decision.ceiling, approveOrigin);
+    const message = heldMessage(price, approveUrl, decision.grant, decision.ceiling, approveOrigin, caller !== "http");
     return { outcome: { kind: "held", ticket: decision.ticket, operation, priceUsd: price, approveUrl, grant: view(decision.grant), message }, raw: null };
   }
   const call = {

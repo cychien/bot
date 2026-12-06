@@ -200,9 +200,10 @@ describe("per-call approval", () => {
   it("holds every paid call until the owner approves it with a passkey, then runs it once with the request the gateway builds", async () => {
     const held = await call("search-volume", VOLUME, token);
     expect(held.status).toBe(402);
-    const ticket = (await held.json()) as { ticket: string; approve_url: string; price_usd: number };
+    const ticket = (await held.json()) as { ticket: string; approve_url: string; price_usd: number; message: string };
     expect(ticket.price_usd).toBeCloseTo(0.09);
     expect(ticket.approve_url).toBe(`${ORIGIN}/approve/${ticket.ticket}`);
+    expect(ticket.message).toBe(`Needs the user's approval. Approve this one call ($0.09) with the user's passkey at ${ORIGIN}/approve/${ticket.ticket}; then rerun the same request.`);
     await vi.waitFor(() => expect(pushes()).toHaveLength(1));
     expect(new Headers(pushes()[0].init?.headers).get("click")).toBe(ticket.approve_url);
     expect(((await (await call("search-volume", VOLUME, token)).json()) as { ticket: string }).ticket).toBe(ticket.ticket);
@@ -951,6 +952,7 @@ describe("calls over RPC", () => {
   it("hold a paid call on a bound ticket that only its redeem uses, once", async () => {
     const first = held(await rpc().call("search-volume", VOLUME, laptop, "tools", null));
     expect(first).toMatchObject({ operation: "search-volume", approveUrl: `${GATEWAY}/approve/${first.ticket}`, grant: null });
+    expect(first.message).toBe(`Needs the user's approval. Approve this one call ($0.09) with the user's passkey at ${GATEWAY}/approve/${first.ticket}.`);
     expect(first.priceUsd).toBeCloseTo(0.09);
     await vi.waitFor(() => expect(pushes()).toHaveLength(1));
     expect(await book().ticket(first.ticket)).toMatchObject({ status: "pending", session: "s-9", token: "laptop" });
