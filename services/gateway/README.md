@@ -55,7 +55,7 @@ Every route refuses until it is configured: client calls need a token, the owner
 
 **Passkey.** Open `/admin` and register this device's passkey. The first one needs only the Access sign-in; every later one, such as your phone's, needs one you already have.
 
-**Machines.** On `/admin`, create one bot token per machine, then connect the machine with `python3 <guard>/scripts/guard.py gateway connect --url <gateway> --token <token>`. It keeps them in `~/.agents/gateway/config.json`; a cloud sandbox gets `SKILLS_GATEWAY_URL` and `BOT_TOKEN` instead (the clients still read `SKILLS_GATEWAY_TOKEN`, its earlier name), and its run token as `SKILLS_RUN_TOKEN`. Remove `DATAFORSEO_LOGIN` and `DATAFORSEO_PASSWORD` from every machine.
+**Machines.** On `/admin`, create one bot token per machine, then connect the machine with `python3 <guard>/scripts/guard.py gateway connect --url <gateway> --token <token>`. It keeps them in `~/.agents/gateway/config.json`; a cloud sandbox gets `SKILLS_GATEWAY_URL` and `BOT_TOKEN` instead (the clients still read `SKILLS_GATEWAY_TOKEN`, its earlier name), and its run token as `SKILLS_RUN_TOKEN`. Remove `DATAFORSEO_LOGIN` and `DATAFORSEO_PASSWORD` from every machine. Revoking a machine's token on `/admin` also ends its open grants and expires its open tickets, so a token issued again under the same name starts with no approval; the ledger checks the token behind every call, so a Worker that cached it spends nothing with it.
 
 Also set a daily spending limit in DataForSEO's own dashboard. It is the only limit that holds even if the gateway were wrong.
 
@@ -85,6 +85,8 @@ Add it to `src/operations.ts`: the provider path, the fields it accepts with the
 ## Changing the ledger
 
 A deploy reaches the Worker at once, but the Durable Object can keep running the old code for a few minutes. Keep every change between them compatible both ways: add fields and columns, read a missing one as its default, and migrate the table in the Ledger's constructor with a guarded `ALTER TABLE`.
+
+Before rolling back past the change that made tickets opened over RPC `bound`, deny each pending bound ticket (its page is linked from /admin) and wait until no approved one is left unused (tickets expire after 24 hours): older code matches approved tickets by request hash alone, so another machine's identical request could use one.
 
 ## Known limits
 

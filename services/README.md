@@ -22,13 +22,14 @@ or a transport that carries words to it. The architecture and its evidence are i
 
 ## Deploy order
 
-Each Worker deploys from its own folder with `npx wrangler deploy`, after `npm ci` and `npm test`.
+Each Worker deploys from its own folder with `npx wrangler deploy`, after `npm ci` and `npm test`. Wrangler refuses a
+Worker whose service binding names a Worker that does not exist yet, so each one deploys after every Worker it binds.
+`skills-gateway` already runs, which lets telemetry and chat go before it.
 
-1. `telemetry`: the gateway records calls through it.
-2. `gateway`: everything else binds its `GatewayRpc`.
-3. `relay` and `tools`, in either order.
-4. `chat`, in both phases (it is inert in phase 1). The gateway binds chat (`NOTICES`) and chat binds the gateway, so
-   the first time, deploy the gateway once more after chat.
+1. `telemetry`: it binds the gateway, and the gateway records calls through it.
+2. `chat`, in both phases (it is inert in phase 1): it binds the gateway and telemetry.
+3. `gateway`: it binds telemetry and chat (`NOTICES`).
+4. `relay` and `tools`, in either order: each binds the gateway's `GatewayRpc`.
 
 ## The phase switch
 
