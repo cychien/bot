@@ -22,7 +22,7 @@ import urllib.parse
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 LAND_SCRIPTS = ROOT / "skills" / "shared" / "land" / "scripts"
-GATEWAY_GITHUB = ROOT / "gateway" / "src" / "github.ts"
+GATEWAY_GITHUB = ROOT / "services" / "gateway" / "src" / "github.ts"
 
 sys.path.insert(0, str(LAND_SCRIPTS))
 
@@ -1662,7 +1662,7 @@ class ReviewWanted(unittest.TestCase):
         self.assertEqual(planned(trusted).actions, ())
 
     def test_the_relay_and_the_policy_name_the_same_annotation(self):
-        ts = (ROOT / "relay" / "src" / "github.ts").read_text()
+        ts = (ROOT / "services" / "relay" / "src" / "github.ts").read_text()
         self.assertEqual(re.search(r'REVIEW_WANTED = "([^"]+)"', ts).group(1), policy.REVIEW_WANTED)
 
 

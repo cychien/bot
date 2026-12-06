@@ -16,14 +16,14 @@ jobs:
     runs-on: ubuntu-latest
     defaults:
       run:
-        working-directory: gateway
+        working-directory: services/gateway
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-node@v5
         with:
           node-version: 24
           cache: npm
-          cache-dependency-path: gateway/package-lock.json
+          cache-dependency-path: services/gateway/package-lock.json
       - run: npm ci
       - run: npm run typecheck
       - run: npm test
@@ -32,14 +32,14 @@ jobs:
     runs-on: ubuntu-latest
     defaults:
       run:
-        working-directory: relay
+        working-directory: services/relay
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-node@v5
         with:
           node-version: 24
           cache: npm
-          cache-dependency-path: relay/package-lock.json
+          cache-dependency-path: services/relay/package-lock.json
       - run: npm ci
       - run: npm run typecheck
       - run: npm test
