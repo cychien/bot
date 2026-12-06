@@ -63,6 +63,18 @@ describe("phase 2 wiring", () => {
     expect(await rows("SELECT * FROM updates")).toEqual([]);
   });
 
+  it("the owner's message outside the private chat with the bot is dropped: a group's /usage answers nothing", async () => {
+    await project();
+    for (const chat of [{ id: -100777, type: "supergroup" }, { id: -555, type: "group" }, { id: OWNER, type: "channel" }]) {
+      const res = await webhook(message("/usage", 0, { chat }));
+      expect(res.status).toBe(200);
+      expect(await res.text()).toBe("");
+    }
+    await tick(5000);
+    expect(await rows("SELECT * FROM updates")).toEqual([]);
+    expect(tg.calls).toEqual([]);
+  });
+
   it("a box connects only with a bot token, as a WebSocket", async () => {
     const connect = (headers: Record<string, string>) => exports.default.fetch(new Request("https://chat.example/v1/box/connect", { headers }));
     expect((await connect({ upgrade: "websocket" })).status).toBe(401);

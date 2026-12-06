@@ -39,14 +39,16 @@ export async function verifySecret(request: Request, secret: string): Promise<bo
   return crypto.subtle.timingSafeEqual(a, b);
 }
 
-/** The owner's text message as an `Inbound`, or null for anything else: another sender (dropped without a word, so the
- * bot reveals nothing to strangers), an edit, a service message (a topic created), a message with no text. */
+/** The owner's text message in their private chat with the bot (topics included) as an `Inbound`, or null for
+ * anything else: another sender (dropped without a word, so the bot reveals nothing to strangers), the owner in a group
+ * the bot was added to (its answers would be posted there), an edit, a service message (a topic created), a message
+ * with no text. */
 export function parseUpdate(body: unknown, owner: number): Inbound | null {
   if (typeof body !== "object" || body === null) return null;
   const update = body as Partial<TgUpdate>;
   const m = update.message;
   if (typeof update.update_id !== "number" || !m || typeof m.message_id !== "number" || typeof m.chat?.id !== "number") return null;
-  if (m.from?.id !== owner || m.from.is_bot) return null;
+  if (m.from?.id !== owner || m.from.is_bot || m.chat.type !== "private" || m.chat.id !== owner) return null;
   const text = typeof m.text === "string" ? m.text : typeof m.caption === "string" ? m.caption : null;
   if (text === null || text.trim() === "") return null;
   return {
