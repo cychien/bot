@@ -321,6 +321,8 @@ services = json.loads((state / "services.json").read_text()) if (state / "servic
 with open(state / "calls.jsonl", "a") as log:
     log.write(json.dumps(sys.argv[1:]) + "\\n")
 _, verb, name, *rest = sys.argv[1:]
+if (state / "fail").exists() and verb in (state / "fail").read_text().split():
+    sys.exit(f"500: {{verb}} failed")
 if verb == "get":
     if name not in services:
         sys.exit("404: service not found")
@@ -641,6 +643,30 @@ class RemoteSteps(unittest.TestCase):
                          ["get", "create", "get", "get", "restart", "get", "restart", "get", "delete", "create"])
         self.assertEqual(self.step("secret", "BOT_TOKEN", stdin_text="rotated\n")[0], 0)
         self.assertEqual(box(port="8081")[1], "service box: unchanged\n")
+
+    def test_a_restart_that_failed_is_done_by_the_next_run(self):
+        main = self.sprite.home / ".agents" / "skit" / "source" / "services" / "box" / "src" / "main.ts"
+        main.parent.mkdir(parents=True)
+        main.write_text("")
+        fail = self.sprite.state / "fail"
+
+        def box():
+            return self.step("box", "--sprite", "project-blog", "--url", URL, "--project", "blog", "--dir-name", "blog",
+                             "--desk", "wss://d", "--tools", "https://t", "--telemetry", "https://o", "--gateway",
+                             "https://g", "--doorbell-port", "8080")
+
+        def sshd(port):
+            return self.step("sshd", "--port", port, stdin_text=KEY)
+
+        self.assertEqual([box()[0], sshd("2222")[0]], [0, 0])
+        self.step("secret", "BOT_TOKEN", stdin_text="rotated\n")
+        fail.write_text("restart")
+        self.assertEqual(box(), (1, "", "remote.py box: sprite-env services restart box exited 1: 500: restart failed\n"))
+        self.assertEqual(sshd("2223"), (1, "", "remote.py sshd: sprite-env services restart sshd exited 1: 500: restart "
+                                                "failed\n"))
+        fail.unlink()
+        self.assertEqual([box(), sshd("2223")], [(0, "service box: restarted\n", ""), (0, "service sshd: restarted\n", "")])
+        self.assertEqual([box(), sshd("2223")], [(0, "service box: unchanged\n", ""), (0, "service sshd: unchanged\n", "")])
 
     @unittest.skipUnless(shutil.which("node"), "node is not installed")
     def test_the_box_reads_the_configuration_this_step_writes(self):

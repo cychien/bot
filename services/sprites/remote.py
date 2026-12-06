@@ -58,12 +58,7 @@ def private_dir(path):
 
 
 def write(path, text, mode=0o644):
-    """Replace `path` atomically, created with `mode` from the start so a secret is never readable by others. True when
-    the content changed."""
-    try:
-        changed = path.read_text() != text
-    except FileNotFoundError:
-        changed = True
+    """Replace `path` atomically, created with `mode` from the start so a secret is never readable by others."""
     path.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.")
     try:
@@ -74,7 +69,6 @@ def write(path, text, mode=0o644):
     except BaseException:
         pathlib.Path(tmp).unlink(missing_ok=True)
         raise
-    return changed
 
 
 def read_json(path):
@@ -85,7 +79,7 @@ def read_json(path):
 
 
 def write_json(path, value, mode=0o644):
-    return write(path, json.dumps(value, indent=2) + "\n", mode)
+    write(path, json.dumps(value, indent=2) + "\n", mode)
 
 
 def run(argv, **kw):
@@ -184,15 +178,20 @@ def repos(urls):
             print(f"repos: cloned {url} into {dest}")
 
 
-def service(name, cmd, args=(), http_port=None, reload=False):
+def service(name, cmd, args=(), http_port=None, reads=()):
     """Create a Sprite service, or replace one whose definition differs. An identical one keeps running, restarted when
-    `reload` says a file it reads at start changed."""
+    a file in `reads` changed since it last started. Their fingerprint is recorded only once the service started on
+    them, so a restart that failed is done by the next run."""
+    stamp = agents() / "sprites" / f"{name}.started-with"
+    started_with = fingerprint(reads) + "\n"
     got = subprocess.run(["sprite-env", "services", "get", name], capture_output=True, text=True)
     if got.returncode == 0:
         have = json.loads(got.stdout)
         if (have.get("cmd"), have.get("args") or [], have.get("http_port")) == (cmd, list(args), http_port):
+            reload = not stamp.exists() or stamp.read_text() != started_with
             if reload:
                 run(["sprite-env", "services", "restart", name])
+            write(stamp, started_with, 0o600)
             print(f"service {name}: {'restarted' if reload else 'unchanged'}")
             return
         run(["sprite-env", "services", "delete", name])
@@ -200,6 +199,7 @@ def service(name, cmd, args=(), http_port=None, reload=False):
     argv += ["--args", ",".join(args)] if args else []
     argv += ["--http-port", str(http_port)] if http_port else []
     run([*argv, "--no-stream"])
+    write(stamp, started_with, 0o600)
     print(f"service {name}: created")
 
 
@@ -233,7 +233,7 @@ def sshd(port):
     if key not in present.splitlines():
         write(authorized, present + ("" if not present or present.endswith("\n") else "\n") + key + "\n", 0o600)
     config = folder / "sshd_config"
-    changed = write(config, "\n".join([
+    write(config, "\n".join([
         f"Port {port}",
         f"HostKey {host_key}",
         f"PidFile {folder / 'sshd.pid'}",
@@ -247,7 +247,7 @@ def sshd(port):
         "AllowTcpForwarding yes",
         "Subsystem sftp internal-sftp",
     ]) + "\n")
-    service("sshd", binary, ["-D", "-e", "-f", str(config)], reload=changed)
+    service("sshd", binary, ["-D", "-e", "-f", str(config)], reads=[config, host_key])
 
 
 def box(a):
@@ -279,9 +279,8 @@ def box(a):
         f"cd {shlex.quote(str(project_dir))}",
         f"exec {shlex.quote(node)} {shlex.quote(str(main))} run",
     ]) + "\n", 0o700)
-    read_at_start = [folder / "config.json", wrapper, agents() / "env.sh", *(agents() / "secrets" / n for n in SECRETS)]
-    changed = write(folder / "started-with", fingerprint(read_at_start) + "\n", 0o600)
-    service("box", str(wrapper), http_port=a.doorbell_port, reload=changed)
+    reads = [folder / "config.json", wrapper, agents() / "env.sh", *(agents() / "secrets" / n for n in SECRETS)]
+    service("box", str(wrapper), http_port=a.doorbell_port, reads=reads)
 
 
 def check(user):
