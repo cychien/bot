@@ -135,8 +135,14 @@ describe("cards and reports", () => {
       html: "💳 <b>Approve a paid call?</b>\n<code>dfs.kw</code> · $0.0050\nfrom brew-site",
       button: { text: "Approve with passkey", url: "https://gw/t" },
     });
-    const grant = approvalCard({ kind: "grant", grant: "g", machine: "seo", session: "s", label: "Weekly <SEO>", capUsd: 5, approveUrl: "https://gw/g" });
+    const grant = approvalCard({ kind: "grant", grant: "g", machine: "seo", session: "s", label: "Weekly <SEO>", capUsd: 5, commands: 0, approveUrl: "https://gw/g" });
     expect(grant).toEqual({ html: "💳 <b>Allow a run budget?</b>\nWeekly &lt;SEO&gt; · up to $5.00\nfrom seo", button: { text: "Allow with passkey", url: "https://gw/g" } });
+    const card = (capUsd: number, commands: number) => approvalCard({ kind: "grant", grant: "g", machine: "seo", session: null, label: "Deploy", capUsd, commands, approveUrl: "u" }).html;
+    expect([card(0, 1), card(0, 2), card(2.5, 1)]).toEqual([
+      "💳 <b>Allow a run budget?</b>\nDeploy · 1 command\nfrom seo",
+      "💳 <b>Allow a run budget?</b>\nDeploy · 2 commands\nfrom seo",
+      "💳 <b>Allow a run budget?</b>\nDeploy · up to $2.50 and 1 command\nfrom seo",
+    ]);
     expect(["approved", "active", "denied", "ended"].map((status) => decidedCard({ kind: "decided", id: "g", status: status as "approved", session: null }, "card"))).toEqual([
       "card\n\n✅ Approved",
       "card\n\n✅ Allowed",

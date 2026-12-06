@@ -259,8 +259,12 @@ export function approvalCard(notice: Extract<Notice, { kind: "ticket" | "grant" 
       button: { text: "Approve with passkey", url: notice.approveUrl },
     };
   }
+  const asks = [
+    notice.capUsd > 0 ? `up to ${dollars(notice.capUsd)}` : "",
+    notice.commands ? `${notice.commands} command${notice.commands === 1 ? "" : "s"}` : "",
+  ].filter(Boolean).join(" and ");
   return {
-    html: `💳 <b>Allow a run budget?</b>\n${escape(notice.label)} · up to ${dollars(notice.capUsd)}\nfrom ${escape(notice.machine)}`,
+    html: `💳 <b>Allow a run budget?</b>\n${escape(notice.label)} · ${asks}\nfrom ${escape(notice.machine)}`,
     button: { text: "Allow with passkey", url: notice.approveUrl },
   };
 }

@@ -411,7 +411,7 @@ describe("cards and commands", () => {
     const { box, topic } = await project();
     const t = await ask(box, topic, "work");
     await box.durable({ t: "accepted", turn: t.turn });
-    await desk(env).notice({ kind: "grant", grant: "g_1", machine: "laptop", session: null, label: "SEO run", capUsd: 5, approveUrl: "https://gw/g_1" });
+    await desk(env).notice({ kind: "grant", grant: "g_1", machine: "laptop", session: null, label: "SEO run", capUsd: 5, commands: 0, approveUrl: "https://gw/g_1" });
     await tick(1000);
     expect(tg.calls.at(-1)).toMatchObject({ params: { chat_id: OWNER, text: "💳 <b>Allow a run budget?</b>\nSEO run · up to $5.00\nfrom laptop" } });
     expect(tg.calls.at(-1)!.params.message_thread_id).toBeUndefined();
