@@ -100,11 +100,12 @@ def run(argv, **kw):
     return r.stdout
 
 
-def fingerprint(paths):
+def fingerprint(paths, revision=""):
     digest = hashlib.sha256()
     for path in paths:
         digest.update(path.read_bytes() if path.exists() else b"")
         digest.update(b"\0")
+    digest.update(revision.encode())
     return digest.hexdigest()
 
 
@@ -191,12 +192,12 @@ def repos(urls):
             print(f"repos: cloned {url} into {dest}")
 
 
-def service(name, cmd, args=(), http_port=None, reads=()):
+def service(name, cmd, args=(), http_port=None, reads=(), revision=""):
     """Create a Sprite service, or replace one whose definition differs. An identical one keeps running, restarted when
-    a file in `reads` changed since it last started. Their fingerprint is recorded only once the service started on
-    them, so a restart that failed is done by the next run."""
+    a file in `reads` or the `revision` of the code it runs changed since it last started. Their fingerprint is
+    recorded only once the service started on them, so a restart that failed is done by the next run."""
     stamp = agents() / "sprites" / f"{name}.started-with"
-    started_with = fingerprint(reads) + "\n"
+    started_with = fingerprint(reads, revision) + "\n"
     got = subprocess.run(["sprite-env", "services", "get", name], capture_output=True, text=True)
     if got.returncode == 0:
         have = json.loads(got.stdout)
@@ -264,7 +265,8 @@ def sshd(port):
 
 
 def box(a):
-    main = agents() / "skit" / "source" / "services" / "box" / "src" / "main.ts"
+    checkout = agents() / "skit" / "source"
+    main = checkout / "services" / "box" / "src" / "main.ts"
     if not main.exists():
         raise Failed(f"{main} is missing: the skills checkout has no box; pick a ref that has it with --skills-ref")
     node = shutil.which("node")
@@ -293,7 +295,8 @@ def box(a):
         f"exec {shlex.quote(node)} {shlex.quote(str(main))} run",
     ]) + "\n", 0o700)
     reads = [folder / "config.json", wrapper, agents() / "env.sh", *(agents() / "secrets" / n for n in SECRETS)]
-    service("box", str(wrapper), http_port=a.doorbell_port, reads=reads)
+    commit = run(["git", "-C", str(checkout), "rev-parse", "HEAD"]).strip()
+    service("box", str(wrapper), http_port=a.doorbell_port, reads=reads, revision=commit)
 
 
 def check(user):

@@ -35,7 +35,7 @@ It refuses while `../phase.json` says phase 1. Otherwise, in order, each step sa
    refused before anything runs: it would be printed and stored as the clone's origin.
 7. Runs an unprivileged sshd on port 2222 as the Sprite service `sshd`, for the given public key only.
 8. Writes the box's `~/.agents/box/config.json` and registers the Sprite service `box`, its HTTP port (8080) routed from
-   the Sprite's URL for the Desk's doorbell. A changed configuration or secret restarts it.
+   the Sprite's URL for the Desk's doorbell. A changed configuration, secret, or skills commit restarts it.
 9. Checks the result: no `bypassPermissions` left, skit's hooks and only our skills, the MCP server, both services.
 
 Then it writes the SSH entry below. The steps that run on the Sprite are `remote.py`, uploaded with each exec.

@@ -421,9 +421,19 @@ class Sprite:
         settings = json.loads(settings_file.read_text())
         settings["hooks"] = {"PreToolUse": [{"hooks": [{"type": "command", "command": "hook_runtime.py"}]}]}
         settings_file.write_text(json.dumps(settings))
-        main = self.home / ".agents" / "skit" / "source" / "services" / "box" / "src" / "main.ts"
+        if not (self.home / ".agents" / "skit" / "source" / ".git").is_dir():
+            self.commit_box("")
+
+    def commit_box(self, code):
+        """What skit's checkout holds after it moves to a commit whose box main.ts is `code`."""
+        source = self.home / ".agents" / "skit" / "source"
+        main = source / "services" / "box" / "src" / "main.ts"
         main.parent.mkdir(parents=True, exist_ok=True)
-        main.write_text("")
+        main.write_text(code)
+        git = ["git", "-C", str(source), "-c", "user.name=t", "-c", "user.email=t@t"]
+        subprocess.run([*git, "init", "-q"], check=True)
+        subprocess.run([*git, "add", "-A"], check=True)
+        subprocess.run([*git, "commit", "-q", "--allow-empty", "-m", "box"], check=True)
 
     def services_calls(self):
         log = self.state / "calls.jsonl"
@@ -643,9 +653,7 @@ class RemoteSteps(unittest.TestCase):
         self.assertEqual(self.sprite.services_calls(), [])
 
     def test_box_restarts_when_what_it_reads_at_start_changes_and_is_replaced_when_its_definition_does(self):
-        main = self.sprite.home / ".agents" / "skit" / "source" / "services" / "box" / "src" / "main.ts"
-        main.parent.mkdir(parents=True)
-        main.write_text("")
+        self.sprite.commit_box("")
 
         def box(port="8080", desk="wss://d"):
             return self.step("box", "--sprite", "project-blog", "--url", URL, "--project", "blog", "--dir-name", "blog",
@@ -663,10 +671,25 @@ class RemoteSteps(unittest.TestCase):
         self.assertEqual(self.step("secret", "BOT_TOKEN", stdin_text="rotated\n")[0], 0)
         self.assertEqual(box(port="8081")[1], "service box: unchanged\n")
 
+    def test_box_restarts_when_the_skills_checkout_moves_to_a_commit_that_changes_only_its_code(self):
+        self.sprite.commit_box("")
+
+        def box():
+            return self.step("box", "--sprite", "project-blog", "--url", URL, "--project", "blog", "--dir-name", "blog",
+                             "--desk", "wss://d", "--tools", "https://t", "--telemetry", "https://o", "--gateway",
+                             "https://g", "--doorbell-port", "8080")
+
+        config = self.sprite.home / ".agents" / "box" / "config.json"
+        self.assertEqual(box(), (0, "service box: created\n", ""))
+        written = config.read_text()
+        self.sprite.commit_box("console.log('new box')\n")
+        self.assertEqual(box(), (0, "service box: restarted\n", ""))
+        self.assertEqual(config.read_text(), written)
+        self.assertEqual(box(), (0, "service box: unchanged\n", ""))
+        self.assertEqual([c[1] for c in self.sprite.services_calls()], ["get", "create", "get", "restart", "get"])
+
     def test_a_restart_that_failed_is_done_by_the_next_run(self):
-        main = self.sprite.home / ".agents" / "skit" / "source" / "services" / "box" / "src" / "main.ts"
-        main.parent.mkdir(parents=True)
-        main.write_text("")
+        self.sprite.commit_box("")
         fail = self.sprite.state / "fail"
 
         def box():
@@ -689,9 +712,7 @@ class RemoteSteps(unittest.TestCase):
 
     @unittest.skipUnless(shutil.which("node"), "node is not installed")
     def test_the_box_reads_the_configuration_this_step_writes(self):
-        main = self.sprite.home / ".agents" / "skit" / "source" / "services" / "box" / "src" / "main.ts"
-        main.parent.mkdir(parents=True)
-        main.write_text("")
+        self.sprite.commit_box("")
         code, _, err = self.step("box", "--sprite", "project-blog", "--url", URL, "--project", "blog", "--dir-name",
                                  "blog", "--desk", "wss://chat.a.workers.dev/v1/box/connect", "--tools",
                                  "https://tools.a.workers.dev/mcp", "--telemetry", "https://telemetry.a.workers.dev/otlp/v1/logs",
