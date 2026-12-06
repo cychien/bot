@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Env } from "../src/env";
-import { caller, sessionName, TOKEN_CACHE_MS } from "../src/index";
+import { caller, sessionName, TOKEN_CACHE_MS } from "../src/caller";
 
 function gateway(tokens: Record<string, string>) {
   const asked: string[] = [];

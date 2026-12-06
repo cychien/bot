@@ -1,4 +1,5 @@
-// The fake gateway for a local run: `npx wrangler dev -c wrangler.jsonc -c test/fake-gateway.jsonc`.
+// The fake gateway for a local run, beside tools in its own process so its control routes have a port:
+//   npx wrangler dev -c test/fake-gateway.jsonc --port 8812    then    npx wrangler dev --port 8811
 {
   "$schema": "../node_modules/wrangler/config-schema.json",
   "name": "skills-gateway",

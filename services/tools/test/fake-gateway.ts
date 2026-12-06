@@ -21,11 +21,11 @@ interface FakeEnv {
   FAKE: DurableObjectNamespace<FakeLedger>;
 }
 
-export const TOKENS: Readonly<Record<string, string>> = { "bot-laptop": "laptop", "bot-sprite": "sprite" };
+const TOKENS: Readonly<Record<string, string>> = { "bot-laptop": "laptop", "bot-sprite": "sprite" };
 
 const param = (name: string, required: boolean, description: string) => ({ name, required, description });
 
-export const MENU: MenuEntry[] = [
+const MENU: MenuEntry[] = [
   { name: "user-data", provider: "dataforseo", method: "GET", summary: "The account's balance", pricing: "free", params: [] },
   {
     name: "keyword-ideas",
