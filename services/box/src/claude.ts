@@ -54,24 +54,44 @@ export function mcpConfig(config: BoxConfig, session: string): string {
   });
 }
 
-/** Routes to other providers that would move a session off its configured model auth. Every ANTHROPIC_* name is
- * removed as well: credentials, base URLs, headers, and model overrides alike. */
-const CLOUD_ROUTES = ["CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX"] as const;
+/** Provider switches and credentials Claude Code reads (as of 2.1.337) that would move a session off its configured
+ * model auth. Every ANTHROPIC_* name is removed as well: credentials, base URLs, headers, and model overrides alike. */
+const OTHER_ROUTES = [
+  "CLAUDE_CODE_USE_BEDROCK",
+  "CLAUDE_CODE_USE_VERTEX",
+  "CLAUDE_CODE_USE_FOUNDRY",
+  "CLAUDE_CODE_USE_ANTHROPIC_AWS",
+  "CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD",
+  "CLAUDE_CODE_USE_MANTLE",
+  "CLAUDE_CODE_USE_GATEWAY",
+  "CLAUDE_CODE_SKIP_BEDROCK_AUTH",
+  "CLAUDE_CODE_SKIP_VERTEX_AUTH",
+  "CLAUDE_CODE_SKIP_FOUNDRY_AUTH",
+  "CLAUDE_CODE_SKIP_ANTHROPIC_AWS_AUTH",
+  "CLAUDE_CODE_SKIP_ANTHROPIC_GOOGLE_CLOUD_AUTH",
+  "CLAUDE_CODE_SKIP_MANTLE_AUTH",
+  "AWS_BEARER_TOKEN_BEDROCK",
+  "CLAUDE_CODE_GATEWAY_TOKEN",
+  "CLAUDE_CODE_GATEWAY_TOKEN_FILE_DESCRIPTOR",
+  "CLAUDE_CODE_API_KEY_FILE_DESCRIPTOR",
+] as const;
+
+const SUBSCRIPTION_CREDENTIALS = ["CLAUDE_CODE_OAUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR", "CLAUDE_CODE_OAUTH_REFRESH_TOKEN"] as const;
 
 export class AuthError extends Error {}
 
-/** The child's environment: `base` with no ANTHROPIC_* name, then only what the model auth needs, then telemetry and
- * the gateway connection. The bot token passes through (tools and the skills read it); nothing else of the service's
- * secrets is added. */
+/** The child's environment: `base` with no ANTHROPIC_* name or other route, then only what the model auth needs, then
+ * telemetry and the gateway connection. The bot token passes through (tools and the skills read it); nothing else of
+ * the service's secrets is added. */
 export function childEnv(base: NodeJS.ProcessEnv, auth: ModelAuth, config: BoxConfig): Record<string, string> {
   const env: Record<string, string> = {};
   for (const [key, value] of Object.entries(base)) if (value !== undefined && !key.startsWith("ANTHROPIC_")) env[key] = value;
-  for (const key of CLOUD_ROUTES) delete env[key];
+  for (const key of OTHER_ROUTES) delete env[key];
   delete env.AUTORUN_BOUNDARY_PID;
   if (auth.kind === "api-key") {
     const key = base[auth.keyEnv];
     if (!key) throw new AuthError(`modelAuth is api-key but ${auth.keyEnv} is not set`);
-    delete env.CLAUDE_CODE_OAUTH_TOKEN;
+    for (const key of SUBSCRIPTION_CREDENTIALS) delete env[key];
     env.ANTHROPIC_API_KEY = key;
     if (auth.baseUrl) env.ANTHROPIC_BASE_URL = auth.baseUrl;
   }

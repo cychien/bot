@@ -64,7 +64,7 @@ describe("spawning", () => {
     assert.deepEqual(telemetryEnv(config), TELEMETRY);
   });
 
-  test("subscription: every ANTHROPIC_* name and cloud route is removed, the OAuth token and the rest stay", () => {
+  test("subscription: every ANTHROPIC_* name, provider switch, and other credential is removed, the OAuth token and the rest stay", () => {
     const env = childEnv(
       {
         PATH: "/usr/bin",
@@ -76,6 +76,25 @@ describe("spawning", () => {
         CLAUDE_CODE_USE_BEDROCK: "1",
         AUTORUN_BOUNDARY_PID: "42",
         CLAUDE_CODE_USE_VERTEX: "1",
+        CLAUDE_CODE_USE_FOUNDRY: "1",
+        CLAUDE_CODE_USE_ANTHROPIC_AWS: "1",
+        CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD: "1",
+        CLAUDE_CODE_USE_MANTLE: "1",
+        CLAUDE_CODE_USE_GATEWAY: "1",
+        CLAUDE_CODE_SKIP_BEDROCK_AUTH: "1",
+        CLAUDE_CODE_SKIP_VERTEX_AUTH: "1",
+        CLAUDE_CODE_SKIP_FOUNDRY_AUTH: "1",
+        CLAUDE_CODE_SKIP_ANTHROPIC_AWS_AUTH: "1",
+        CLAUDE_CODE_SKIP_ANTHROPIC_GOOGLE_CLOUD_AUTH: "1",
+        CLAUDE_CODE_SKIP_MANTLE_AUTH: "1",
+        AWS_BEARER_TOKEN_BEDROCK: "bedrock",
+        CLAUDE_CODE_GATEWAY_TOKEN: "gw",
+        CLAUDE_CODE_GATEWAY_TOKEN_FILE_DESCRIPTOR: "3",
+        CLAUDE_CODE_API_KEY_FILE_DESCRIPTOR: "4",
+        ANTHROPIC_FOUNDRY_API_KEY: "foundry",
+        ANTHROPIC_AWS_API_KEY: "aws",
+        CLAUDE_CODE_USE_POWERSHELL_TOOL: "0",
+        AWS_REGION: "us-east-1",
         ANTHROPIC_MODEL: "opus",
         ANTHROPIC_SMALL_FAST_MODEL: "haiku",
         ANTHROPIC_DEFAULT_SONNET_MODEL: "sonnet",
@@ -85,12 +104,28 @@ describe("spawning", () => {
       { kind: "subscription" },
       config,
     );
-    assert.deepEqual(env, { PATH: "/usr/bin", CLAUDE_CODE_OAUTH_TOKEN: "oauth", ...TELEMETRY, BOT_TOKEN: "bot-1" });
+    assert.deepEqual(env, {
+      PATH: "/usr/bin",
+      CLAUDE_CODE_OAUTH_TOKEN: "oauth",
+      CLAUDE_CODE_USE_POWERSHELL_TOOL: "0",
+      AWS_REGION: "us-east-1",
+      ...TELEMETRY,
+      BOT_TOKEN: "bot-1",
+    });
   });
 
-  test("api-key: the key comes from keyEnv, the OAuth token is removed, the base URL is set when given", () => {
+  test("api-key: the key comes from keyEnv, every OAuth credential and provider switch is removed, the base URL is set when given", () => {
     const env = childEnv(
-      { CLAUDE_CODE_OAUTH_TOKEN: "oauth", ANTHROPIC_AUTH_TOKEN: "t", CRON_KEY: "sk-1", ANTHROPIC_BASE_URL: "https://stray", ANTHROPIC_MODEL: "opus" },
+      {
+        CLAUDE_CODE_OAUTH_TOKEN: "oauth",
+        CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR: "3",
+        CLAUDE_CODE_OAUTH_REFRESH_TOKEN: "refresh",
+        CLAUDE_CODE_USE_FOUNDRY: "1",
+        ANTHROPIC_AUTH_TOKEN: "t",
+        CRON_KEY: "sk-1",
+        ANTHROPIC_BASE_URL: "https://stray",
+        ANTHROPIC_MODEL: "opus",
+      },
       { kind: "api-key", keyEnv: "CRON_KEY", baseUrl: "https://gateway.ai.cloudflare.com/v1/a/g/anthropic" },
       config,
     );
