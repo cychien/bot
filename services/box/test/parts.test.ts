@@ -38,6 +38,31 @@ describe("journal", () => {
     assert.equal(again.nextSeq(), 3);
   });
 
+  test("a torn last line is cut off at open, so the next record starts on its own line and survives the next open", () => {
+    const path = join(dir(), "journal.jsonl");
+    writeFileSync(path, JSON.stringify({ k: "session", session: S, at: 1 }) + "\n" + '{"k":"accepted","turn":"a","sess');
+    const j = Journal.open(path);
+    j.record({ k: "accepted", turn: "b", session: S, at: 2 });
+    j.close();
+    const again = Journal.open(path);
+    assert.equal(again.turn("a"), null);
+    assert.equal(again.turn("b"), "accepted");
+    assert.equal(again.hasSession(S), true);
+    assert.deepEqual(readFileSync(path, "utf8").split("\n"), [
+      '{"k":"session","session":"11111111-1111-4111-8111-111111111111","at":1}',
+      '{"k":"accepted","turn":"b","session":"11111111-1111-4111-8111-111111111111","at":2}',
+      "",
+    ]);
+  });
+
+  test("a whole last record without its newline was never acknowledged by record, so it is cut off too", () => {
+    const path = join(dir(), "journal.jsonl");
+    writeFileSync(path, '{"k":"accepted","turn":"a","session":"s","at":1}');
+    const j = Journal.open(path);
+    assert.equal(j.turn("a"), null);
+    assert.equal(readFileSync(path, "utf8"), "");
+  });
+
   test("an ack covers every frame up to it; a repeated or older ack changes nothing", () => {
     const j = Journal.open(join(dir(), "journal.jsonl"));
     for (const seq of [1, 2, 3]) j.record({ k: "frame", frame: { t: "accepted", seq, turn: `t${seq}` } });

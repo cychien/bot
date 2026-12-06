@@ -2,7 +2,7 @@
 // sessions it started, and the durable frames the Desk has not acked yet. It is what makes delivery idempotent on the
 // box's side: a turn the Desk sends twice is accepted once, and a frame produced while the link was down is sent when
 // it comes back.
-import { closeSync, existsSync, fsyncSync, openSync, readFileSync, renameSync, writeSync } from "node:fs";
+import { closeSync, existsSync, fsyncSync, ftruncateSync, openSync, readFileSync, renameSync, writeSync } from "node:fs";
 import type { DurableBoxFrame, SessionId, TurnId } from "../../chat/src/wire.ts";
 
 export type Entry =
@@ -37,11 +37,14 @@ export class Journal {
     this.fd = openSync(path, "a");
   }
 
-  /** Open (or create) the journal and replay it into memory. A torn last line (a crash mid-write) is ignored. */
+  /** Open (or create) the journal and replay it into memory. A last line with no newline is a write a crash cut off,
+   * which `record` never returned from: it is truncated away, so the next record starts on a line of its own. */
   static open(path: string): Journal {
-    const lines = existsSync(path) ? readFileSync(path, "utf8").split("\n") : [];
+    const text = existsSync(path) ? readFileSync(path, "utf8") : "";
+    const whole = text.slice(0, text.lastIndexOf("\n") + 1);
+    if (whole.length < text.length) truncate(path, Buffer.byteLength(whole));
     const journal = new Journal(path);
-    for (const line of lines) {
+    for (const line of whole.split("\n")) {
       if (line.trim() === "") continue;
       try {
         journal.apply(JSON.parse(line) as Entry);
@@ -136,4 +139,11 @@ export class Journal {
         return;
     }
   }
+}
+
+function truncate(path: string, length: number): void {
+  const fd = openSync(path, "r+");
+  ftruncateSync(fd, length);
+  fsyncSync(fd);
+  closeSync(fd);
 }
