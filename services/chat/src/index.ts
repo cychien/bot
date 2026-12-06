@@ -8,27 +8,42 @@
 // answers 403.
 import { Desk, desk } from "./desk";
 import type { Env } from "./env";
+import { PHASE } from "./phase";
 import { parseUpdate, verifySecret, webhookAnswer } from "./telegram";
 
 export { Desk };
 export { ChatRpc } from "./rpc";
 
+function nothing(): Response {
+  return new Response(null, { status: 200 });
+}
+
 async function telegramWebhook(request: Request, env: Env): Promise<Response> {
-  // phase 1 -> 200, empty body
-  // secrets missing -> 503; !verifySecret -> 401
-  // inbound = parseUpdate(await request.json(), Number(env.OWNER_TELEGRAM_ID)) ?? return 200 {}
-  // ack = await desk(env).receive(inbound)          -- stored before the 200; a 5xx makes Telegram retry, deduped
-  // return webhookAnswer(ack.chat, ack.message, ack.emoji)
-  throw new Error("not implemented");
+  if (PHASE !== 2) return nothing();
+  if (!env.TELEGRAM_API_TOKEN || !env.TELEGRAM_WEBHOOK_SECRET || !env.OWNER_TELEGRAM_ID) {
+    return Response.json({ error: "not_configured" }, { status: 503 });
+  }
+  if (!(await verifySecret(request, env.TELEGRAM_WEBHOOK_SECRET))) return new Response(null, { status: 401 });
+  const inbound = parseUpdate(await request.json().catch(() => null), Number(env.OWNER_TELEGRAM_ID));
+  if (!inbound) return nothing();
+  // Stored before the 200; a 5xx makes Telegram retry, and the Desk dedupes the update.
+  const ack = await desk(env).receive(inbound);
+  return webhookAnswer(ack.chat, ack.message, ack.emoji);
 }
 
 async function boxConnect(request: Request, env: Env): Promise<Response> {
-  // phase 1 -> 403
-  // Upgrade: websocket required -> 426
-  // sprite = await env.GATEWAY.machineToken(bearer) ?? 401   -- a project Sprite's bot token is named after the Sprite
-  // forward = new Request(request, { headers: { ...request.headers, "x-sprite": sprite } }); return desk(env).fetch(forward)
-  //   (the Desk answers 403 for a Sprite that is no project's)
-  throw new Error("not implemented");
+  if (PHASE !== 2) return new Response(null, { status: 403 });
+  if (!env.TELEGRAM_API_TOKEN || !env.OWNER_TELEGRAM_ID) return Response.json({ error: "not_configured" }, { status: 503 });
+  if (request.headers.get("upgrade")?.toLowerCase() !== "websocket") return new Response(null, { status: 426 });
+  const token = /^Bearer\s+(\S+)$/i.exec(request.headers.get("authorization") ?? "")?.[1];
+  if (!token) return new Response(null, { status: 401 });
+  // A project Sprite's bot token is named after the Sprite.
+  const sprite = await env.GATEWAY.machineToken(token);
+  if (sprite === null) return new Response(null, { status: 401 });
+  const headers = new Headers(request.headers);
+  headers.delete("authorization");
+  headers.set("x-sprite", sprite);
+  return desk(env).fetch(new Request(request, { headers }));
 }
 
 export default {

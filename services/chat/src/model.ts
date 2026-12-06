@@ -4,16 +4,16 @@
 import type { DurableBoxFrame, Outcome, SessionId, Step, TurnId, TurnUsage } from "./wire";
 
 /** One project: one topic in the owner's private chat with the bot, and one Sprite that holds the project's
- * repositories and runs its Claude Code sessions. A schedule is a project too, with its own topic and Sprite, so a
- * scheduled run never competes with interactive work. `sprite` is also the name of the bot token its box connects
- * with. `url` is the Sprite's own HTTP URL, private to the Fly organization: any request to it wakes the Sprite, so it
- * is the doorbell. It is null until the box's first hello reports it. */
+ * repositories and runs its Claude Code sessions. The Desk learns of a project when its Sprite's box first says hello
+ * (services/sprites provisions the Sprite; the Desk never creates one), and opens its topic then. `sprite` is also the
+ * name of the bot token its box connects with. `url` is the Sprite's own HTTP URL, private to the Fly organization: any
+ * request to it wakes the Sprite, so it is the doorbell. `topic` is null until its topic is created. */
 export interface Project {
   name: string;
   chat: number;
-  topic: number;
+  topic: number | null;
   sprite: string;
-  url: string | null;
+  url: string;
   /** The session the project's next prompt continues; null after `/new`. */
   current: SessionId | null;
   lastActivityAt: number | null;
@@ -38,18 +38,19 @@ export type Command =
   | { kind: "status" }
   | { kind: "usage" }
   | { kind: "cron"; command: ScheduleCommand }
-  | { kind: "project"; command: ProjectCommand };
+  | { kind: "project"; command: ProjectCommand }
+  /** A bot command used wrongly: the reply says how to use it. */
+  | { kind: "help"; text: string };
 
-/** `/cron add <5-field cron> <prompt>`, `/cron list`, `/cron rm <id>`. A schedule is the owner's standing prompt; what
- * the run does is Claude Code's, as for any message. */
+/** `/cron add <5-field cron> <prompt>` in a project's topic, `/cron list`, `/cron rm <id>`. A schedule is the owner's
+ * standing prompt for that project; what the run does is Claude Code's, as for any message. */
 export type ScheduleCommand =
   | { kind: "add"; cron: string; text: string }
   | { kind: "list" }
   | { kind: "remove"; id: string };
 
-/** `/project new <name>` creates the project's topic (createForumTopic takes seconds, so never on a message's path)
- * and its row; services/sprites provisions the Sprite of the same name. `/project list` shows each with its state. */
-export type ProjectCommand = { kind: "new"; name: string } | { kind: "list" };
+/** `/project list` shows each project with its Sprite's state. Projects are made by services/sprites, not here. */
+export type ProjectCommand = { kind: "list" };
 
 /** What the owner said: a command for the bot, or a prompt for Claude Code. Only the bot's own commands are taken;
  * any other text, including Claude Code's slash commands (`/auto ...`), goes to Claude Code verbatim. */
@@ -77,6 +78,8 @@ export interface Turn {
   session: SessionId;
   project: string;
   text: string;
+  /** The owner's message this turn answers, which carries its reaction; null for a schedule's run or a decision. */
+  message: number | null;
   state: TurnState;
   outcome: Outcome | null;
   reply: string | null;
@@ -87,51 +90,76 @@ export interface Turn {
   /** What the chat shows of this turn now: the Telegram message ids the Desk has posted and the text each holds. The
    * Desk never composes a message imperatively; it derives `view(turn)` and makes the calls `paintSteps` lists. */
   shown: Shown;
-  /** The last few steps, newest last, for the status message. */
+  /** The last few steps, newest last, for the status message and the draft. */
   steps: readonly Step[];
 }
 
-/** One posted message per page, in order: index 0 is the status message, the reply pages follow. */
+/** One posted message per page, in order: index 0 is the status message, the reply pages follow. `draft` is the text
+ * last streamed with sendMessageDraft. */
 export interface Shown {
   reaction: string | null;
   pages: readonly { message: number; html: string }[];
+  draft: string | null;
 }
+
+export const NOTHING_SHOWN: Shown = { reaction: null, pages: [], draft: null };
+
+/** The bot's own commands. Telegram adds `@<bot>` to a command picked from its menu in a group-like chat. */
+const COMMAND = /^\/(new|stop|status|usage|cron|project)(?:@\w+)?(?:\s+([\s\S]*))?$/;
+
+export const CRON_USAGE = "Use /cron add <minute> <hour> <day> <month> <weekday> <prompt>, /cron list, or /cron rm <id>.";
+export const PROJECT_USAGE =
+  "Projects are made by services/sprites (project new <name>); a project's topic appears here when its Sprite first connects. /project list shows them.";
 
 /** Parse the owner's text. `/new`, `/stop`, `/status`, `/usage`, `/cron ...`, `/project ...` (with or without
  * `@<bot>`); everything else is a prompt. */
 export function said(text: string): Said {
-  throw new Error("not implemented");
+  const m = COMMAND.exec(text.trim());
+  if (!m) return { kind: "prompt", text };
+  const name = m[1]!;
+  const rest = (m[2] ?? "").trim();
+  const command = (c: Command): Said => ({ kind: "command", command: c });
+  if (name === "new" || name === "stop" || name === "status" || name === "usage") return command({ kind: name });
+  if (name === "project") return command(rest === "" || rest === "list" ? { kind: "project", command: { kind: "list" } } : { kind: "help", text: PROJECT_USAGE });
+  const words = rest.split(/\s+/).filter(Boolean);
+  if (words[0] === "list" && words.length === 1) return command({ kind: "cron", command: { kind: "list" } });
+  if (words[0] === "rm" && words.length === 2) return command({ kind: "cron", command: { kind: "remove", id: words[1]! } });
+  if (words[0] === "add" && words.length >= 7) {
+    const fields = rest.split(/\s+/);
+    const prompt = rest.replace(/^add\s+(?:\S+\s+){5}/, "");
+    return command({ kind: "cron", command: { kind: "add", cron: fields.slice(1, 6).join(" "), text: prompt } });
+  }
+  return command({ kind: "help", text: CRON_USAGE });
 }
 
 /** Which session a prompt goes to:
- *  - a reply to a bot message that belongs to a session -> that session (even an older one: the owner picked it)
+ *  - a reply to a bot message that belongs to a session of this project -> that session (the owner picked it)
  *  - else the project's current session -> continue it
  *  - else -> a new session on the project's Sprite, which becomes current.
  * `/new` clears `current` before this runs, so the next prompt starts fresh. */
 export type Plan = { kind: "continue"; session: Session } | { kind: "start"; session: Session };
 
 export function plan(project: Project, repliedTo: Session | null, current: Session | null, newId: SessionId, now: number): Plan {
-  throw new Error("not implemented");
+  if (repliedTo && repliedTo.project === project.name) return { kind: "continue", session: repliedTo };
+  if (current && current.project === project.name) return { kind: "continue", session: current };
+  return { kind: "start", session: { id: newId, project: project.name, createdAt: now, lastTurnAt: now, fresh: true } };
 }
 
 /** How a turn reaches its project's Sprite right now. */
 export type Reach =
   | { kind: "send" }
   /** Ring the doorbell, unless it rang less than RING_AGAIN_MS ago; the turn waits as `queued` for the box's hello. */
-  | { kind: "ring"; url: string; ringAgain: boolean }
-  /** The Sprite was never provisioned (no hello yet, so no URL): the turn waits, and the owner is told once. */
-  | { kind: "unprovisioned" }
+  | { kind: "ring"; ringAgain: boolean }
   /** The subscription's usage limit; retry at `until`. */
   | { kind: "limited"; until: number };
 
 export const RING_AGAIN_MS = 15_000;
+export const DOORBELL_TRIES = 3;
 
-export function reach(project: Project, connected: boolean, rangAt: number | null, limitedUntil: number | null, now: number): Reach {
-  // if limitedUntil !== null && limitedUntil > now -> limited
-  // if connected -> send
-  // if project.url -> ring, ringAgain = rangAt === null || now - rangAt >= RING_AGAIN_MS
-  // else -> unprovisioned
-  throw new Error("not implemented");
+export function reach(connected: boolean, rangAt: number | null, limitedUntil: number | null, now: number): Reach {
+  if (limitedUntil !== null && limitedUntil > now) return { kind: "limited", until: limitedUntil };
+  if (connected) return { kind: "send" };
+  return { kind: "ring", ringAgain: rangAt === null || now - rangAt >= RING_AGAIN_MS };
 }
 
 /** A project's Sprite is kept out of cold for an hour after the project's last activity, by a doorbell request every
@@ -139,23 +167,43 @@ export function reach(project: Project, connected: boolean, rangAt: number | nul
 export const KEEP_WARM_EVERY_MS = 4 * 60_000;
 export const KEEP_WARM_FOR_MS = 3600_000;
 
-/** When to ring the project's doorbell next to keep it warm, or null when its window has closed (or it has no URL).
- * The next ring is KEEP_WARM_EVERY_MS after the later of the last activity and the last ring. */
-export function keepWarmAt(project: Project, lastRangAt: number | null, now: number): number | null {
-  throw new Error("not implemented");
+/** When to ring the project's doorbell next to keep it warm, or null when its window has closed. The next ring is
+ * KEEP_WARM_EVERY_MS after the later of the last activity and the last ring, and no later than the window's end. */
+export function keepWarmAt(lastActivityAt: number | null, lastRangAt: number | null): number | null {
+  if (lastActivityAt === null) return null;
+  const next = Math.max(lastActivityAt, lastRangAt ?? 0) + KEEP_WARM_EVERY_MS;
+  return next <= lastActivityAt + KEEP_WARM_FOR_MS ? next : null;
 }
 
 /** The turn after a durable frame from its box. Monotonic by RANK: a frame that would move a turn back or sideways (a
  * resend after a reconnect, `accepted` after `started`) returns the turn unchanged, so applying any frame twice is a
  * no-op. `finished` sets outcome, reply, usage, finishedAt. */
 export function advance(turn: Turn, frame: DurableBoxFrame): Turn {
-  throw new Error("not implemented");
+  const to: TurnState = frame.t;
+  if (RANK[to] <= RANK[turn.state]) return turn;
+  if (frame.t === "started") return { ...turn, state: "started", startedAt: frame.at };
+  if (frame.t === "finished") {
+    return { ...turn, state: "finished", outcome: frame.outcome, reply: frame.reply, usage: frame.usage, finishedAt: frame.at };
+  }
+  return { ...turn, state: "accepted" };
 }
 
 /** Turns to send again when a project's box says hello: every turn of the project still `sent` (the box may never have
- * got it; it dedupes by turn id if it did) and every `queued` one, oldest first, at most one in flight per session. */
+ * got it; it dedupes by turn id if it did) and, for a session with nothing on the wire, its oldest `queued` one. At
+ * most one per session, oldest first. */
 export function resendOnHello(turns: readonly Turn[]): Turn[] {
-  throw new Error("not implemented");
+  const bySession = new Map<SessionId, Turn[]>();
+  for (const t of [...turns].sort((a, b) => a.queuedAt - b.queuedAt)) bySession.set(t.session, [...(bySession.get(t.session) ?? []), t]);
+  const out: Turn[] = [];
+  for (const list of bySession.values()) {
+    const sent = list.find((t) => t.state === "sent");
+    if (sent) out.push(sent);
+    else if (!busy(list)) {
+      const queued = list.find((t) => t.state === "queued");
+      if (queued) out.push(queued);
+    }
+  }
+  return out.sort((a, b) => a.queuedAt - b.queuedAt);
 }
 
 /** Whether a session has a turn the box has and has not finished. A session is busy iff this holds; nothing stores it. */
@@ -163,7 +211,18 @@ export function busy(turns: readonly Turn[]): boolean {
   return turns.some((t) => t.state !== "queued" && t.state !== "finished");
 }
 
-/** The usage-limit instant in a `limited` outcome, or a fallback an hour out when Claude Code gave none. */
+export const LIMIT_FALLBACK_MS = 3600_000;
+
+/** The usage-limit instant in a `limited` outcome, or a fallback an hour out when Claude Code gave none (or gave one
+ * already past); null for any other outcome. */
 export function limitedUntil(outcome: Outcome, now: number): number | null {
-  throw new Error("not implemented");
+  if (outcome.kind !== "limited") return null;
+  return outcome.until !== null && outcome.until > now ? outcome.until : now + LIMIT_FALLBACK_MS;
+}
+
+/** The steps kept for a running turn: the newest STEPS_KEPT of what it had and what arrived. */
+export const STEPS_KEPT = 5;
+
+export function keepSteps(had: readonly Step[], arrived: readonly Step[]): Step[] {
+  return [...had, ...arrived].slice(-STEPS_KEPT);
 }

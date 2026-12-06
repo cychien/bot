@@ -6,23 +6,62 @@
 //   Telegram -> Worker -> receive()      persist the turn, answer the webhook with the ack, dispatch
 //   box -> WebSocket -> webSocketMessage  apply durable frames (monotonic), paint progress, send the reply
 //   gateway -> ChatRpc -> notice()        approval cards; a decision wakes an idle session with a turn
-//   alarm()                               repaints, doorbell retries, keep-warm, schedules, the usage limit, pruning
+//   alarm()                               painting, doorbell retries, keep-warm, schedules, the usage limit, topics
 //
 // One object, because one owner sends a few messages an hour and every path above touches the same few rows: a second
 // object would add a hop to every event for no concurrency anyone needs. Box links are hibernatable WebSockets, so an
-// idle month costs no duration. In phase 1 its alarm does nothing: no doorbell, no keep-warm, no schedule fires.
+// idle month costs no duration. In phase 1 it does nothing: no doorbell, no keep-warm, no schedule fires, no cards.
 import { DurableObject } from "cloudflare:workers";
 import type { Notice } from "../../gateway/src/contract";
 import type { Env } from "./env";
-import type { Command, Inbound, Project, Session, Turn } from "./model";
-import { Telegram } from "./telegram";
-import type { BoxFrame, DeskFrame, SessionId, SessionRef } from "./wire";
+import {
+  type Command,
+  DOORBELL_TRIES,
+  type Inbound,
+  NOTHING_SHOWN,
+  type Project,
+  RING_AGAIN_MS,
+  type Session,
+  type Shown,
+  type Turn,
+  type TurnState,
+  advance,
+  busy,
+  keepSteps,
+  keepWarmAt,
+  limitedUntil,
+  plan,
+  reach,
+  resendOnHello,
+  said,
+} from "./model";
+import { PHASE } from "./phase";
+import {
+  REPAINT_MS,
+  type PaintStep,
+  approvalCard,
+  clock,
+  decidedCard,
+  escape,
+  paintSteps,
+  painted,
+  projectList,
+  scheduleList,
+  shortId,
+  statusReport,
+  usageReport,
+  view,
+  waitingLine,
+} from "./render";
+import { type Schedule, cronProblem, dueFire, fireTurnId, nextFire, startOfDay } from "./schedule";
+import { type Answer, type Button, Telegram } from "./telegram";
+import { type BoxFrame, type DeskFrame, type DurableBoxFrame, type Outcome, type SessionId, type SessionRef, type Step, type TurnUsage, WIRE_VERSION, parseBoxFrame } from "./wire";
 
 /** The webhook's acknowledgement, which the Worker turns into the 200 that carries a reaction. */
 export interface Ack {
   chat: number;
   message: number;
-  emoji: "👀" | "📴" | "⏳";
+  emoji: "👀" | "⏳";
 }
 
 /** What a hibernated socket remembers: the Sprite (and so the project) on the other end. */
@@ -33,146 +72,461 @@ interface Attachment {
 /** The one owner today; the Desk's name carries it, so a second owner gets a separate Desk with no data to move. */
 export const OWNER = "owner";
 
-const UPDATE_TTL_MS = 24 * 3600_000;
-const DOORBELL_TRIES = 3;
+export const UPDATE_TTL_MS = 24 * 3600_000;
+/** Telegram's pace for one chat: about one message a second, and a draft update about three times a second. */
+export const MESSAGE_GAP_MS = 1000;
+export const DRAFT_GAP_MS = 350;
+/** A failed call that named no retry_after waits this long. One Telegram refused GIVE_UP_AFTER times is given up:
+ * a draft, an edit, or a reaction counts as shown; a post settles its turn, card, or note unshown. */
+export const FAILED_GAP_MS = 5000;
+export const GIVE_UP_AFTER = 3;
+export const TOPIC_RETRY_MS = 30_000;
+const DOORBELL_TIMEOUT_MS = 30_000;
+
+/** The order the per-chat budget is spent in when several things want to paint at once. */
+export const PRIORITY = { final: 0, card: 1, started: 2, progress: 3, draft: 4 } as const;
+
+const SCHEMA = [
+  `CREATE TABLE IF NOT EXISTS updates (id INTEGER PRIMARY KEY, at INTEGER NOT NULL)`,
+  `CREATE TABLE IF NOT EXISTS projects (name TEXT PRIMARY KEY, sprite TEXT NOT NULL UNIQUE, chat INTEGER NOT NULL,
+     topic INTEGER, url TEXT NOT NULL, current TEXT, last_activity_at INTEGER, rang_at INTEGER, rings INTEGER NOT NULL DEFAULT 0,
+     warm_rang_at INTEGER, told TEXT, created_at INTEGER NOT NULL)`,
+  `CREATE TABLE IF NOT EXISTS sessions (id TEXT PRIMARY KEY, project TEXT NOT NULL, created_at INTEGER NOT NULL,
+     last_turn_at INTEGER NOT NULL, fresh INTEGER NOT NULL)`,
+  `CREATE TABLE IF NOT EXISTS turns (id TEXT PRIMARY KEY, session TEXT NOT NULL, project TEXT NOT NULL, text TEXT NOT NULL,
+     message INTEGER, state TEXT NOT NULL, outcome TEXT, reply TEXT, usage TEXT, queued_at INTEGER NOT NULL, started_at INTEGER,
+     finished_at INTEGER, shown TEXT NOT NULL, steps TEXT NOT NULL, painted_at INTEGER, settled INTEGER NOT NULL DEFAULT 0)`,
+  `CREATE INDEX IF NOT EXISTS turns_session ON turns (session, queued_at)`,
+  `CREATE INDEX IF NOT EXISTS turns_open ON turns (settled, state)`,
+  `CREATE TABLE IF NOT EXISTS messages (chat INTEGER NOT NULL, message_id INTEGER NOT NULL, session TEXT NOT NULL,
+     PRIMARY KEY (chat, message_id))`,
+  `CREATE TABLE IF NOT EXISTS cards (id TEXT PRIMARY KEY, chat INTEGER NOT NULL, topic INTEGER NOT NULL, session TEXT,
+     original TEXT NOT NULL, html TEXT NOT NULL, button TEXT, message_id INTEGER, shown_html TEXT, shown_button INTEGER,
+     created_at INTEGER NOT NULL, settled INTEGER NOT NULL DEFAULT 0)`,
+  `CREATE TABLE IF NOT EXISTS notes (id INTEGER PRIMARY KEY AUTOINCREMENT, chat INTEGER NOT NULL, topic INTEGER NOT NULL,
+     html TEXT NOT NULL, reply_to INTEGER, message_id INTEGER, settled INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL)`,
+  `CREATE TABLE IF NOT EXISTS schedules (id TEXT PRIMARY KEY, cron TEXT NOT NULL, text TEXT NOT NULL, project TEXT NOT NULL,
+     last_fired_at INTEGER, created_at INTEGER NOT NULL)`,
+  `CREATE TABLE IF NOT EXISTS budget (chat INTEGER PRIMARY KEY, next_at INTEGER NOT NULL)`,
+  `CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)`,
+];
+
+type Row = Record<string, SqlStorageValue>;
+
+interface Card {
+  id: string;
+  chat: number;
+  topic: number;
+  session: SessionId | null;
+  original: string;
+  html: string;
+  button: Button | null;
+  message: number | null;
+  shownHtml: string | null;
+  shownButton: boolean;
+  createdAt: number;
+}
+
+interface Note {
+  id: number;
+  chat: number;
+  topic: number;
+  html: string;
+  replyTo: number | null;
+  createdAt: number;
+}
+
+/** One Telegram call the painter could make now or later, and what to store when it succeeds. */
+interface Job {
+  key: string;
+  chat: number;
+  priority: number;
+  at: number;
+  /** Not before this (a progress edit waits REPAINT_MS after the last paint of its turn). */
+  eligibleAt: number;
+  gap: number;
+  run(): Promise<Answer<unknown>>;
+  done(result: unknown, now: number): void;
+  /** Telegram refused the call for good. */
+  abandon(now: number): void;
+}
+
+function json<T>(value: SqlStorageValue): T {
+  return JSON.parse(value as string) as T;
+}
+
+function num(value: SqlStorageValue): number | null {
+  return value === null ? null : Number(value);
+}
+
+/** sendMessageDraft names a draft with a non-zero integer; one per turn, from its id. */
+export function draftId(turn: string): number {
+  let h = 0;
+  for (let i = 0; i < turn.length; i++) h = (Math.imul(h, 31) + turn.charCodeAt(i)) | 0;
+  return (h & 0x7fffffff) || 1;
+}
 
 export class Desk extends DurableObject<Env> {
   private readonly sql: SqlStorage;
   private readonly telegram: Telegram;
+  private pumping = false;
+  private again = false;
+  private readonly failures = new Map<string, number>();
+  private readonly creating = new Set<string>();
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
     this.sql = ctx.storage.sql;
     this.telegram = new Telegram(env.TELEGRAM_API_TOKEN ?? "");
-    // ctx.setWebSocketAutoResponse(ping -> pong): a box's keepalive never wakes the object.
-    // CREATE TABLE IF NOT EXISTS
-    //   updates   (id INTEGER PRIMARY KEY, at INTEGER)                      -- Telegram retries, deduped
-    //   projects  (name TEXT PRIMARY KEY, chat, topic, sprite UNIQUE, url, current, last_activity_at,
-    //              rang_at, rings, warm_rang_at, unprovisioned_told)        -- one per topic; doorbell and keep-warm state
-    //   sessions  (id TEXT PRIMARY KEY, project, created_at, last_turn_at, fresh)
-    //   turns     (id TEXT PRIMARY KEY, session, project, text, state, outcome, reply, usage, queued_at, started_at,
-    //              finished_at, shown, steps, painted_at, paint_due)
-    //   messages  (chat, message_id, session, PRIMARY KEY (chat, message_id))  -- bot message -> session, for replies
-    //   cards     (id TEXT PRIMARY KEY, chat, message_id, session, html, state) -- approval cards by ticket/grant id
-    //   schedules (id TEXT PRIMARY KEY, cron, text, project, last_fired_at, created_at)
-    //   budget    (chat INTEGER PRIMARY KEY, next_at)                          -- Telegram's ~1 message/s per chat
-    //   settings  (key TEXT PRIMARY KEY, value)                               -- limited_until
-    throw new Error("not implemented");
+    // A box's keepalive is answered without waking the object.
+    ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair("ping", "pong"));
+    for (const statement of SCHEMA) this.sql.exec(statement);
+  }
+
+  private get timezone(): string {
+    return this.env.TIMEZONE ?? "UTC";
+  }
+
+  private get ownerChat(): number {
+    return Number(this.env.OWNER_TELEGRAM_ID);
   }
 
   /** One owner message. Idempotent on the update id. Persists before answering, so a turn Telegram saw acknowledged
-   * is never lost; the doorbell and every Telegram call go to waitUntil, off the acknowledgement's path. */
+   * is never lost; the doorbell and every Telegram call go off the acknowledgement's path. */
   async receive(inbound: Inbound): Promise<Ack> {
-    // if updates has inbound.update -> return { ..., emoji: "👀" }
-    // insert update; s = said(inbound.text)
-    // command -> ctx.waitUntil(this.command(project of (chat, topic) | null, s.command, inbound)); return 👀
-    // prompt:
-    //   project = projects by (chat, topic) ?? tell the owner to use a project's topic or `/project new`; return 👀
-    //   repliedTo = inbound.replyTo ? session of messages(chat, replyTo) : null
-    //   p = plan(project, repliedTo, current(project), crypto.randomUUID(), now)
-    //   start -> insert p.session; project.current = p.session.id  |  continue -> project.current = p.session.id
-    //   insert turn { id: `tg:${chat}:${update}`, session, project, state: "queued", text, queuedAt: now }
-    //   project.last_activity_at = now; await this.dispatch(p.session.id); set the alarm for keep-warm
-    //   emoji = reach(...) is "unprovisioned" ? "📴" : reach is "limited" ? "⏳" : "👀"
-    throw new Error("not implemented");
+    const now = Date.now();
+    const ack = (emoji: Ack["emoji"]): Ack => ({ chat: inbound.chat, message: inbound.message, emoji });
+    if (this.sql.exec("SELECT 1 FROM updates WHERE id = ?", inbound.update).toArray().length) return ack("👀");
+    this.sql.exec("INSERT INTO updates (id, at) VALUES (?, ?)", inbound.update, now);
+    const project = this.projectAt(inbound.chat, inbound.topic);
+    const s = said(inbound.text);
+    if (s.kind === "command") {
+      await this.command(project, s.command, inbound, now);
+      return ack("👀");
+    }
+    if (!project) {
+      this.note(inbound.chat, inbound.topic, "Send messages in a project's topic. /project list shows the projects.", inbound.message, now);
+      await this.settle();
+      return ack("👀");
+    }
+    const repliedTo = inbound.replyTo === null ? null : this.sessionOfMessage(inbound.chat, inbound.replyTo);
+    const current = project.current === null ? null : this.session(project.current);
+    const p = plan(project, repliedTo, current, crypto.randomUUID(), now);
+    if (p.kind === "start") this.insertSession(p.session);
+    const limited = this.limitedUntil(now) !== null;
+    this.sql.exec(
+      `UPDATE projects SET current = ?, last_activity_at = ?, rings = CASE WHEN rings >= ? THEN 0 ELSE rings END,
+         told = CASE WHEN rings >= ? THEN NULL ELSE told END WHERE name = ?`,
+      p.session.id,
+      now,
+      DOORBELL_TRIES,
+      DOORBELL_TRIES,
+      project.name,
+    );
+    this.sql.exec("UPDATE sessions SET last_turn_at = ? WHERE id = ?", now, p.session.id);
+    const emoji = limited ? "⏳" : "👀";
+    this.insertTurn({ id: `tg:${inbound.chat}:${inbound.update}`, session: p.session.id, project: project.name, text: inbound.text, message: inbound.message }, now, emoji);
+    this.dispatch(p.session.id, now);
+    await this.settle();
+    return ack(emoji);
   }
 
-  /** A box's WebSocket, after the Worker checked its bot token (`x-sprite`): 403 unless the Sprite is a project's.
-   * An older socket of the same Sprite is closed (1000, "replaced"): one link per Sprite. */
+  /** A box's WebSocket, after the Worker checked its bot token and named its Sprite (`x-sprite`). Any of the owner's
+   * Sprites may connect: its first hello makes it a project. An older socket of the same Sprite is closed (1000,
+   * "replaced"): one link per Sprite. */
   async fetch(request: Request): Promise<Response> {
-    // pair = new WebSocketPair(); this.ctx.acceptWebSocket(pair[1], [sprite]); serializeAttachment({ sprite })
-    // return new Response(null, { status: 101, webSocket: pair[0] })
-    throw new Error("not implemented");
+    const sprite = request.headers.get("x-sprite");
+    if (PHASE !== 2 || !sprite) return new Response(null, { status: 403 });
+    if (request.headers.get("upgrade")?.toLowerCase() !== "websocket") return new Response(null, { status: 426 });
+    for (const old of this.ctx.getWebSockets(sprite)) old.close(1000, "replaced");
+    const pair = new WebSocketPair();
+    this.ctx.acceptWebSocket(pair[1], [sprite]);
+    pair[1].serializeAttachment({ sprite } satisfies Attachment);
+    return new Response(null, { status: 101, webSocket: pair[0] });
   }
 
   async webSocketMessage(ws: WebSocket, data: string | ArrayBuffer): Promise<void> {
-    // sprite = attachment(ws).sprite; frame = parseBoxFrame(text) ?? return
-    // await this.apply(sprite, ws, frame)
-    throw new Error("not implemented");
+    if (typeof data !== "string") return;
+    const frame = parseBoxFrame(data);
+    if (!frame) return;
+    this.apply(attachment(ws).sprite, ws, frame, Date.now());
+    await this.settle();
   }
 
-  async webSocketClose(ws: WebSocket, code: number, reason: string, wasClean: boolean): Promise<void> {
+  async webSocketClose(): Promise<void> {
     // Nothing to store: whether a Sprite is connected is read from ctx.getWebSockets(sprite). Turns it held stay as
     // they are; `sent` ones go again on its next hello, accepted ones come back finished from its journal.
   }
 
   /** From the gateway, through ChatRpc (phase 2 only). */
   async notice(notice: Notice): Promise<void> {
-    // ticket | grant:
-    //   session = notice.session ? sessions.get(notice.session) : null      -- a terminal session the bot did not start
-    //   project = session ? projects.get(session.project) : the project whose Sprite is notice.machine
-    //   where = project ? (project.chat, project.topic) : the owner's private chat, topic 0
-    //   card = approvalCard(notice); id = telegram.send(where, card.html, { buttons: [card.button] })
-    //   insert cards (notice.ticket ?? notice.grant, chat, id, session, html)        -- idempotent on the id
-    // decided:
-    //   card = cards.get(notice.id) ?? return; telegram.edit(card.chat, card.message_id, decidedCard(notice, card.html))
-    //   if card.session && !busy(turns of card.session):
-    //     insert turn { id: `notice:${notice.id}`, session: card.session, text: decisionPrompt(notice) }  -- idempotent
-    //     dispatch(card.session)
-    // Why a turn: a session that asked for approval and ended its turn would otherwise wait for the owner to say
-    // "go on"; the decision itself is that message. A session still working (blocked in tools' resume) is left alone:
-    // it sees the decision there.
-    throw new Error("not implemented");
+    if (PHASE !== 2) return;
+    const now = Date.now();
+    if (notice.kind === "decided") this.decided(notice, now);
+    else this.card(notice, now);
+    await this.settle();
   }
 
+  /** Every due time is derived from rows, so a lost alarm is recovered by the next one set. Phase 1: nothing. */
   async alarm(): Promise<void> {
-    // phase 1 -> return, setting nothing.
-    // Every due time is derived from rows, so a lost alarm is recovered by the next one set:
-    //   turns with paint_due <= now          -> this.paint(turn) and clear paint_due
-    //   settings.limited_until <= now         -> clear it; dispatch every session with a queued turn
-    //   projects rang_at + RING_AGAIN_MS <= now with queued turns and no socket
-    //                                         -> ring again while rings < DOORBELL_TRIES, then tell the owner once
-    //   projects with keepWarmAt(...) <= now  -> ctx.waitUntil(this.ring(project, null)); warm_rang_at = now
-    //   schedules with dueFire(...)           -> insert turn { id: fireTurnId, session: new, project: the schedule's }
-    //                                            (idempotent on the id); last_fired_at = fireAt; dispatch
-    //   updates older than UPDATE_TTL_MS      -> delete
-    //   setAlarm(min of the next due times), or none
-    throw new Error("not implemented");
+    if (PHASE !== 2) return;
+    const now = Date.now();
+    const until = this.setting("limited_until");
+    if (until !== null && Number(until) <= now) {
+      this.sql.exec("DELETE FROM settings WHERE key IN ('limited_until', 'limit_told')");
+      const waiting = this.sql.exec("SELECT session FROM turns WHERE state = 'queued' GROUP BY session ORDER BY MIN(queued_at), MIN(rowid)").toArray();
+      for (const r of waiting) this.dispatch(String(r.session), now);
+    }
+    for (const project of this.projects()) {
+      const row = this.projectRow(project.name)!;
+      if (this.socket(project.sprite) === null && this.waiting(project.name)) {
+        const rangAt = num(row.rang_at);
+        if (rangAt === null || now - rangAt >= RING_AGAIN_MS) {
+          if (Number(row.rings) < DOORBELL_TRIES) {
+            const oldest = this.sql.exec("SELECT session FROM turns WHERE project = ? AND state = 'queued' ORDER BY queued_at, rowid LIMIT 1", project.name).one();
+            this.sql.exec("UPDATE projects SET rang_at = ?, rings = rings + 1 WHERE name = ?", now, project.name);
+            this.ctx.waitUntil(this.ring(project, this.sessionRef(String(oldest.session))));
+          } else if (row.told !== "unreachable") {
+            this.sql.exec("UPDATE projects SET told = 'unreachable' WHERE name = ?", project.name);
+            if (project.topic !== null) this.note(project.chat, project.topic, waitingLine(project, "unreachable", null, this.timezone), null, now);
+          }
+        }
+      }
+      const warmAt = keepWarmAt(project.lastActivityAt, num(row.warm_rang_at));
+      if (warmAt !== null && warmAt <= now) {
+        this.sql.exec("UPDATE projects SET warm_rang_at = ? WHERE name = ?", now, project.name);
+        if (this.socket(project.sprite) === null) this.ctx.waitUntil(this.ring(project, null));
+      }
+    }
+    for (const schedule of this.schedules()) {
+      const fire = dueFire(schedule, this.timezone, now);
+      if (fire !== null) this.fire(schedule, fire, now);
+    }
+    this.sql.exec("DELETE FROM updates WHERE at < ?", now - UPDATE_TTL_MS);
+    this.ctx.waitUntil(this.openTopics());
+    await this.settle();
   }
 
   /** Send the session's oldest queued turn, if nothing of it is on the wire: one turn per session in flight, so the
    * box maps each Claude Code `result` to exactly one turn. Sessions are independent: any number of a project run at
    * once on its Sprite. */
-  private async dispatch(session: SessionId): Promise<void> {
-    // s = sessions.get(session); project = projects.get(s.project); turns = turns of s ordered by queued_at
-    // if busy(turns) -> return; next = first queued ?? return
-    // r = reach(project, this.socket(project.sprite) !== null, project.rang_at, limitedUntil(), now)
-    // send          -> this.socket(project.sprite).send(frame({ t: "turn", turn: next.id, session: { id, fresh }, text }))
-    //                  next.state = "sent"
-    // ring          -> if ringAgain: rang_at = now, rings += 1
-    //                  ctx.waitUntil(this.ring(project, { id, fresh }) + telegram.typing); setAlarm(now + RING_AGAIN_MS)
-    // unprovisioned -> tell the owner once per project that its Sprite has not connected yet (unprovisioned_told)
-    // limited       -> tell the owner once; setAlarm(until)
-    throw new Error("not implemented");
+  private dispatch(sessionId: SessionId, now: number): void {
+    const session = this.session(sessionId);
+    if (!session) return;
+    const project = this.project(session.project);
+    if (!project) return;
+    const turns = this.turnsOf(sessionId);
+    if (busy(turns)) return;
+    const next = turns.find((t) => t.state === "queued");
+    if (!next) return;
+    const socket = this.socket(project.sprite);
+    const row = this.projectRow(project.name)!;
+    const r = reach(socket !== null, num(row.rang_at), this.limitedUntil(now), now);
+    if (r.kind === "send") {
+      this.send(socket!, { t: "turn", turn: next.id, session: { id: session.id, fresh: session.fresh }, text: next.text });
+      this.setState(next.id, "sent");
+    } else if (r.kind === "ring") {
+      if (!r.ringAgain) return;
+      this.sql.exec("UPDATE projects SET rang_at = ?, rings = rings + 1 WHERE name = ?", now, project.name);
+      this.ctx.waitUntil(this.ring(project, { id: session.id, fresh: session.fresh }));
+      if (project.topic !== null) this.ctx.waitUntil(this.telegram.typing(project.chat, project.topic));
+    } else if (this.setting("limit_told") === null) {
+      this.sql.exec("INSERT OR REPLACE INTO settings (key, value) VALUES ('limit_told', '1')");
+      if (project.topic !== null) this.note(project.chat, project.topic, waitingLine(project, "limited", r.until, this.timezone), next.message, now);
+    }
   }
 
-  /** One frame from `sprite`. Durable frames are acked back by seq after they are stored. */
-  private async apply(sprite: string, ws: WebSocket, frame: BoxFrame): Promise<void> {
-    // hello    -> projects.url = frame.url; rings = 0, rang_at = null, unprovisioned_told = 0;
-    //             send welcome { limitedUntil }; for t of resendOnHello(turns of the project): send, state "sent"
-    // accepted -> advance; sessions.fresh = 0
-    // started  -> advance; this.paint(turn)
-    // progress -> steps = last 5 of steps + frame.steps; paint_due = max(now, painted_at + REPAINT_MS); setAlarm
-    // finished -> advance; this.paint(turn); limited -> settings.limited_until = limitedUntil(outcome)
-    //             last_activity_at = now; dispatch(session)               -- the next queued turn of that session
-    // leaving  -> nothing: the socket closes next and the next turn rings
-    // durable  -> ws.send(frame({ t: "ack", seq }))
-    throw new Error("not implemented");
+  /** One frame from `sprite`. Durable frames are acked back by seq once they are stored. */
+  private apply(sprite: string, ws: WebSocket, frame: BoxFrame, now: number): void {
+    if (frame.t === "hello") return this.hello(sprite, ws, frame, now);
+    if (frame.t === "leaving") return;
+    const project = this.projectOfSprite(sprite);
+    const turn = this.turn(frame.turn);
+    if (frame.t === "progress") {
+      if (project && turn && turn.project === project.name && turn.state === "started") {
+        this.sql.exec("UPDATE turns SET steps = ? WHERE id = ?", JSON.stringify(keepSteps(turn.steps, frame.steps)), turn.id);
+      }
+      return;
+    }
+    if (project && turn && turn.project === project.name) this.advanceTurn(turn, frame, now);
+    this.send(ws, { t: "ack", seq: frame.seq });
+    if (project && turn && frame.t === "finished") this.dispatch(turn.session, now);
   }
 
-  private async command(project: Project | null, command: Command, inbound: Inbound): Promise<void> {
-    // new         -> project.current = null; "Next message starts a new session."
-    // stop        -> running turn of project.current ? socket(sprite).send({ t: "stop", session }) : "Nothing is running."
-    // status      -> statusReport(projects with connected, this project's current session, its running turn)
-    // usage       -> usageReport(await env.TELEMETRY.usage({ since: start of today in TIMEZONE, until: now,
-    //                session: null }), await env.GATEWAY.spending({ since, until }))
-    // project new -> name taken ? say so : topic = telegram.createTopic(chat, name); insert project { sprite: name,
-    //                url: null }; reply in the topic how to provision it (services/sprites)
-    // project list -> each project with its Sprite's state (connected, asleep, unprovisioned) and last activity
-    // cron add    -> cronProblem ? say it : create the schedule's own project (topic "⏰ " + text cut to 40, Sprite
-    //                `cron-<id>`) and insert the schedule; reply with nextFire; set the alarm
-    // cron list   -> each schedule with its next fire; cron rm -> delete it (its project and topic stay, with history)
-    throw new Error("not implemented");
+  private advanceTurn(turn: Turn, frame: DurableBoxFrame, now: number): void {
+    const next = advance(turn, frame);
+    if (next === turn) return;
+    this.sql.exec(
+      "UPDATE turns SET state = ?, outcome = ?, reply = ?, usage = ?, started_at = ?, finished_at = ? WHERE id = ?",
+      next.state,
+      next.outcome === null ? null : JSON.stringify(next.outcome),
+      next.reply,
+      next.usage === null ? null : JSON.stringify(next.usage),
+      next.startedAt,
+      next.finishedAt,
+      next.id,
+    );
+    this.sql.exec("UPDATE sessions SET fresh = 0 WHERE id = ?", turn.session);
+    if (next.state !== "finished") return;
+    this.sql.exec("UPDATE projects SET last_activity_at = ? WHERE name = ?", now, turn.project);
+    const until = limitedUntil(next.outcome!, now);
+    if (until !== null) this.sql.exec("INSERT OR REPLACE INTO settings (key, value) VALUES ('limited_until', ?)", String(until));
+  }
+
+  /** A box's first frame. A Sprite the Desk has not seen becomes a project, and its topic is opened off this path;
+   * a known one has its URL refreshed and its doorbell count reset. Then the box gets every turn waiting for it. */
+  private hello(sprite: string, ws: WebSocket, frame: Extract<BoxFrame, { t: "hello" }>, now: number): void {
+    const byName = this.project(frame.project);
+    const bySprite = this.projectOfSprite(sprite);
+    if (frame.v !== WIRE_VERSION || frame.sprite !== sprite || (byName && byName.sprite !== sprite) || (bySprite && bySprite.name !== frame.project)) {
+      ws.close(1008, "this Sprite cannot speak for that project");
+      return;
+    }
+    if (byName) {
+      this.sql.exec("UPDATE projects SET url = ?, rings = 0, rang_at = NULL, told = NULL WHERE name = ?", frame.url, frame.project);
+    } else {
+      this.sql.exec(
+        "INSERT INTO projects (name, sprite, chat, topic, url, created_at) VALUES (?, ?, ?, NULL, ?, ?)",
+        frame.project,
+        sprite,
+        this.ownerChat,
+        frame.url,
+        now,
+      );
+      this.ctx.waitUntil(this.openTopics());
+    }
+    this.send(ws, { t: "welcome", limitedUntil: this.limitedUntil(now) });
+    if (this.limitedUntil(now) !== null) return;
+    const open = this.sql.exec("SELECT * FROM turns WHERE project = ? AND state != 'finished' ORDER BY queued_at, rowid", frame.project).toArray().map(toTurn);
+    for (const t of resendOnHello(open)) {
+      const session = this.session(t.session)!;
+      this.send(ws, { t: "turn", turn: t.id, session: { id: session.id, fresh: session.fresh }, text: t.text });
+      this.setState(t.id, "sent");
+    }
+  }
+
+  private async command(project: Project | null, command: Command, inbound: Inbound, now: number): Promise<void> {
+    const reply = (html: string) => this.note(inbound.chat, inbound.topic, html, inbound.message, now);
+    const inTopic = "Send this in a project's topic.";
+    switch (command.kind) {
+      case "new":
+        if (!project) reply(inTopic);
+        else {
+          this.sql.exec("UPDATE projects SET current = NULL WHERE name = ?", project.name);
+          reply("The next message starts a new session.");
+        }
+        break;
+      case "stop": {
+        const running = project?.current ? this.turnsOf(project.current).find((t) => busy([t])) : undefined;
+        const socket = project ? this.socket(project.sprite) : null;
+        if (!project) reply(inTopic);
+        else if (!running) reply("Nothing is running here.");
+        else if (!socket) reply(`${escape(project.name)}'s Sprite is not connected; its box finishes the turn when it reconnects.`);
+        else {
+          this.send(socket, { t: "stop", session: running.session });
+          reply(`Stopping session ${shortId(running.session)}.`);
+        }
+        break;
+      }
+      case "status": {
+        const session = project?.current ? this.session(project.current) : null;
+        const running = session ? (this.turnsOf(session.id).find((t) => busy([t])) ?? null) : null;
+        reply(statusReport(this.projectStates(), session, running, this.timezone, now));
+        break;
+      }
+      case "usage": {
+        const range = { since: startOfDay(now, this.timezone), until: now + 1 };
+        try {
+          const [usage, spending] = await Promise.all([this.env.TELEMETRY.usage({ ...range, session: null }), this.env.GATEWAY.spending(range)]);
+          reply(usageReport(usage, spending));
+        } catch (error) {
+          console.log(JSON.stringify({ event: "chat.usage_failed", message: (error as Error).message }));
+          reply("Usage is unavailable right now.");
+        }
+        break;
+      }
+      case "project":
+        reply(projectList(this.projectStates(), this.timezone));
+        break;
+      case "help":
+        reply(escape(command.text));
+        break;
+      case "cron":
+        this.cron(project, command.command, reply, now);
+        break;
+    }
+    await this.settle();
+  }
+
+  private cron(project: Project | null, command: Extract<Command, { kind: "cron" }>["command"], reply: (html: string) => void, now: number): void {
+    if (command.kind === "list") {
+      reply(scheduleList(this.schedules().map((schedule) => ({ schedule, next: nextFire(schedule.cron, this.timezone, now) })), this.timezone));
+      return;
+    }
+    if (command.kind === "remove") {
+      const removed = this.sql.exec("DELETE FROM schedules WHERE id = ? RETURNING id", command.id).toArray().length;
+      reply(removed ? `Schedule <code>${escape(command.id)}</code> removed.` : `No schedule <code>${escape(command.id)}</code>.`);
+      return;
+    }
+    if (!project) return reply("Send /cron add in the topic of the project it runs in.");
+    const problem = cronProblem(command.cron);
+    if (problem) return reply(`That cron does not parse: ${escape(problem)}.`);
+    const next = nextFire(command.cron, this.timezone, now);
+    if (!Number.isFinite(next)) return reply("That cron never fires.");
+    const id = crypto.randomUUID().slice(0, 6);
+    this.sql.exec("INSERT INTO schedules (id, cron, text, project, last_fired_at, created_at) VALUES (?, ?, ?, ?, NULL, ?)", id, command.cron, command.text, project.name, now);
+    reply(`⏰ Schedule <code>${id}</code>: ${escape(command.cron)} in ${escape(project.name)}, a new session each time. Next: ${clock(next, this.timezone)}.`);
+  }
+
+  /** A schedule's fire: a turn in a new session of its project, added once however often the alarm runs. It does not
+   * become the topic's current session, so the owner's own conversation there carries on; a reply to the run's message
+   * continues the run's session. */
+  private fire(schedule: Schedule, fireAt: number, now: number): void {
+    this.sql.exec("UPDATE schedules SET last_fired_at = ? WHERE id = ?", fireAt, schedule.id);
+    const id = fireTurnId(schedule, fireAt);
+    if (this.turn(id) || !this.project(schedule.project)) return;
+    const session: Session = { id: crypto.randomUUID(), project: schedule.project, createdAt: now, lastTurnAt: now, fresh: true };
+    this.insertSession(session);
+    this.insertTurn({ id, session: session.id, project: schedule.project, text: schedule.text, message: null }, now, null);
+    this.sql.exec("UPDATE projects SET last_activity_at = ? WHERE name = ?", now, schedule.project);
+    this.dispatch(session.id, now);
+  }
+
+  /** An approval to give: a card in the topic of the session that asked, or of the Sprite that asked, or the private
+   * chat's general topic. Idempotent on the ticket or grant id. */
+  private card(notice: Extract<Notice, { kind: "ticket" | "grant" }>, now: number): void {
+    const id = notice.kind === "ticket" ? notice.ticket : notice.grant;
+    if (this.sql.exec("SELECT 1 FROM cards WHERE id = ?", id).toArray().length) return;
+    const session = notice.session ? this.session(notice.session) : null;
+    const project = session ? this.project(session.project) : this.projectOfSprite(notice.machine);
+    const { html, button } = approvalCard(notice);
+    this.sql.exec(
+      "INSERT INTO cards (id, chat, topic, session, original, html, button, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+      id,
+      project?.chat ?? this.ownerChat,
+      project?.topic ?? 0,
+      session?.id ?? null,
+      html,
+      html,
+      JSON.stringify(button),
+      now,
+    );
+  }
+
+  /** A decision: the card shows it, its button goes, and a session that asked and then went idle gets a turn saying
+   * so. Why a turn: a session that asked for approval and ended its turn would otherwise wait for the owner to say "go
+   * on"; the decision itself is that message. A session still working (blocked in tools' resume) is left alone: it
+   * sees the decision there. */
+  private decided(notice: Extract<Notice, { kind: "decided" }>, now: number): void {
+    const row = this.sql.exec("SELECT * FROM cards WHERE id = ?", notice.id).toArray()[0];
+    if (!row) return;
+    this.sql.exec("UPDATE cards SET html = ?, button = NULL, settled = 0 WHERE id = ?", decidedCard(notice, String(row.original)), notice.id);
+    const session = row.session === null ? null : this.session(String(row.session));
+    if (!session || notice.status === "ended" || busy(this.turnsOf(session.id))) return;
+    const id = `notice:${notice.id}`;
+    if (this.turn(id)) return;
+    this.insertTurn({ id, session: session.id, project: session.project, text: decisionPrompt(notice), message: null }, now, null);
+    this.dispatch(session.id, now);
   }
 
   /** POST the project's doorbell with `{ warm: SessionRef | null }`, authenticated with SPRITES_TOKEN (the URL is
@@ -180,20 +534,344 @@ export class Desk extends DurableObject<Env> {
    * so the box starts its Claude Code process while it dials, instead of after the turn arrives. A keep-warm ring sends
    * null. A hint, not work: the turn itself still comes over the link. */
   private async ring(project: Project, warm: SessionRef | null): Promise<void> {
-    throw new Error("not implemented");
+    try {
+      const response = await fetch(`${project.url.replace(/\/+$/, "")}/doorbell`, {
+        method: "POST",
+        headers: { authorization: `Bearer ${this.env.SPRITES_TOKEN ?? ""}`, "content-type": "application/json" },
+        body: JSON.stringify({ warm }),
+        signal: AbortSignal.timeout(DOORBELL_TIMEOUT_MS),
+      });
+      if (response.status !== 202) console.log(JSON.stringify({ event: "chat.doorbell_refused", project: project.name, status: response.status }));
+    } catch (error) {
+      console.log(JSON.stringify({ event: "chat.doorbell_failed", project: project.name, message: (error as Error).message }));
+    }
   }
 
-  /** Bring the chat to `view(turn)`: run `paintSteps(view, shown)` one call at a time, storing `painted(...)` after each
-   * success and every posted message id in `messages` (so a reply to it finds the session). A failed call stops the
-   * pass and sets paint_due for the alarm; the next pass lists it again. The only code that talks to Telegram about a
-   * turn.
-   *
-   * Every topic shares one private chat, and Telegram allows about one message a second per chat, so all turns draw
-   * from one budget per chat (`budget.next_at`). When several turns want to paint at once, the order is: final replies,
-   * then approval cards, then the status of turns that just started, then progress; progress of one turn is coalesced
-   * to its latest view, and the streaming draft (`sendMessageDraft`, at most about 3 updates a second) comes last. */
-  private async paint(turn: Turn): Promise<void> {
-    throw new Error("not implemented");
+  /** Projects whose topic is not open yet get one (createForumTopic takes seconds, so never on a message's path),
+   * and a first line in it. A failure is retried by the alarm. */
+  private async openTopics(): Promise<void> {
+    for (const project of this.projects()) {
+      if (project.topic !== null || this.creating.has(project.name)) continue;
+      this.creating.add(project.name);
+      try {
+        const answer = await this.telegram.createTopic(project.chat, project.name);
+        if (!answer.ok) {
+          console.log(JSON.stringify({ event: "chat.topic_failed", project: project.name, message: answer.description }));
+          continue;
+        }
+        this.sql.exec("UPDATE projects SET topic = ? WHERE name = ?", answer.result, project.name);
+        this.note(project.chat, answer.result, `🟢 ${escape(project.name)} is connected. Messages here run on its Sprite.`, null, Date.now());
+      } finally {
+        this.creating.delete(project.name);
+      }
+    }
+    await this.settle();
+  }
+
+  /** After any change: paint what can be painted now, then set the alarm to the next thing due. */
+  private async settle(): Promise<void> {
+    await this.paint();
+    await this.reschedule();
+  }
+
+  /** Bring the chat to what the rows say, one call at a time from one budget per chat. Every topic shares one private
+   * chat, and Telegram allows about one message a second per chat, so all turns, cards, and notes draw from one budget
+   * (`budget.next_at`), in PRIORITY order: final replies and command answers, then approval cards, then the status of
+   * turns that just started, then progress (coalesced to its latest view, at most every REPAINT_MS), and the streaming
+   * draft last. A call that would overdraw the budget waits for the alarm. The only code that talks to Telegram about
+   * a turn. */
+  private async paint(): Promise<void> {
+    if (this.pumping) {
+      this.again = true;
+      return;
+    }
+    this.pumping = true;
+    try {
+      do {
+        this.again = false;
+        while (await this.paintOne()) {
+          // each pass re-derives the jobs from the rows the last call changed
+        }
+      } while (this.again);
+    } finally {
+      this.pumping = false;
+    }
+  }
+
+  private async paintOne(): Promise<boolean> {
+    const now = Date.now();
+    const job = this.jobs(now)
+      .filter((j) => j.eligibleAt <= now)
+      .sort((a, b) => a.priority - b.priority || a.at - b.at)[0];
+    if (!job || this.budgetAt(job.chat) > now) return false;
+    const answer = await job.run();
+    const after = Date.now();
+    if (answer.ok) {
+      this.failures.delete(job.key);
+      job.done(answer.result, after);
+      this.setBudget(job.chat, after + job.gap);
+      return true;
+    }
+    console.log(JSON.stringify({ event: "chat.telegram_failed", job: job.key, message: answer.description, retryAfterS: answer.retryAfterS }));
+    if (answer.retryAfterS !== null) {
+      this.setBudget(job.chat, after + answer.retryAfterS * 1000);
+      return false;
+    }
+    const failures = (this.failures.get(job.key) ?? 0) + (answer.permanent ? 1 : 0);
+    this.failures.set(job.key, failures);
+    if (failures >= GIVE_UP_AFTER) {
+      this.failures.delete(job.key);
+      job.abandon(after);
+    }
+    this.setBudget(job.chat, after + FAILED_GAP_MS);
+    return false;
+  }
+
+  /** Every call the rows want made, each with its priority and when it may go. */
+  private jobs(now: number): Job[] {
+    const jobs: Job[] = [];
+    for (const r of this.sql.exec("SELECT * FROM notes WHERE settled = 0")) {
+      const note: Note = { id: Number(r.id), chat: Number(r.chat), topic: Number(r.topic), html: String(r.html), replyTo: num(r.reply_to), createdAt: Number(r.created_at) };
+      jobs.push({
+        key: `note:${note.id}`,
+        chat: note.chat,
+        priority: PRIORITY.final,
+        at: note.createdAt,
+        eligibleAt: now,
+        gap: MESSAGE_GAP_MS,
+        run: () => this.telegram.send(note.chat, note.topic, note.html, { replyTo: note.replyTo ?? undefined }),
+        done: (id) => this.sql.exec("UPDATE notes SET message_id = ?, settled = 1 WHERE id = ?", id as number, note.id),
+        abandon: () => this.sql.exec("UPDATE notes SET settled = 1 WHERE id = ?", note.id),
+      });
+    }
+    for (const r of this.sql.exec("SELECT * FROM cards WHERE settled = 0")) {
+      const job = this.cardJob(toCard(r));
+      if (job) jobs.push(job);
+    }
+    for (const r of this.sql.exec("SELECT * FROM turns WHERE settled = 0 AND state IN ('started', 'finished')")) {
+      const job = this.turnJob(toTurn(r), num(r.painted_at), now);
+      if (job) jobs.push(job);
+    }
+    return jobs;
+  }
+
+  private cardJob(card: Card): Job | null {
+    const base = { key: `card:${card.id}`, chat: card.chat, priority: PRIORITY.card, at: card.createdAt, eligibleAt: 0, gap: MESSAGE_GAP_MS };
+    const buttons = card.button ? [card.button] : [];
+    const close = () => this.sql.exec("UPDATE cards SET settled = 1 WHERE id = ?", card.id);
+    if (card.message === null) {
+      return {
+        ...base,
+        run: () => this.telegram.send(card.chat, card.topic, card.html, { buttons }),
+        done: (id) => {
+          this.sql.exec("UPDATE cards SET message_id = ?, shown_html = ?, shown_button = ? WHERE id = ?", id as number, card.html, card.button ? 1 : 0, card.id);
+          if (card.session) this.remember(card.chat, id as number, card.session);
+        },
+        abandon: close,
+      };
+    }
+    const shown = () => this.sql.exec("UPDATE cards SET shown_html = ?, shown_button = ? WHERE id = ?", card.html, card.button ? 1 : 0, card.id);
+    if (card.html === card.shownHtml && (card.button !== null) === card.shownButton) {
+      close();
+      return null;
+    }
+    return { ...base, run: () => this.telegram.edit(card.chat, card.message!, card.html, buttons), done: shown, abandon: shown };
+  }
+
+  private turnJob(turn: Turn, paintedAt: number | null, now: number): Job | null {
+    const project = this.project(turn.project);
+    const session = this.session(turn.session);
+    if (!project || project.topic === null || !session) return null;
+    const topic = project.topic;
+    const steps = paintSteps(view(turn, session, this.timezone), turn.shown);
+    if (steps.length === 0) {
+      if (turn.state === "finished") this.sql.exec("UPDATE turns SET settled = 1 WHERE id = ?", turn.id);
+      return null;
+    }
+    const finished = turn.state === "finished";
+    const progressAt = paintedAt === null ? now : paintedAt + REPAINT_MS;
+    const options = steps.map((step) => {
+      const priority = finished ? PRIORITY.final : step.act === "post" ? PRIORITY.started : step.act === "edit" ? PRIORITY.progress : step.act === "draft" ? PRIORITY.draft : PRIORITY.started;
+      return { step, priority, eligibleAt: !finished && step.act === "edit" ? progressAt : now };
+    });
+    const pick = options.find((o) => o.eligibleAt <= now) ?? options[0]!;
+    const step = pick.step;
+    const show = (result: unknown, at: number) => {
+      const posted = step.act === "post" ? (result as number) : null;
+      const shown = painted(turn.shown, step, posted);
+      const pageZero = (step.act === "post" || step.act === "edit") && step.page === 0;
+      this.sql.exec("UPDATE turns SET shown = ?, painted_at = ? WHERE id = ?", JSON.stringify(shown), pageZero ? at : paintedAt, turn.id);
+      if (posted !== null) this.remember(project.chat, posted, turn.session);
+    };
+    return {
+      key: `turn:${turn.id}:${step.act}:${"page" in step ? step.page : ""}`,
+      chat: project.chat,
+      priority: pick.priority,
+      at: finished ? (turn.finishedAt ?? turn.queuedAt) : turn.queuedAt,
+      eligibleAt: pick.eligibleAt,
+      gap: step.act === "draft" ? DRAFT_GAP_MS : MESSAGE_GAP_MS,
+      run: () => this.paintCall(project.chat, topic, turn, step),
+      done: show,
+      abandon: (at) => (step.act === "post" ? this.sql.exec("UPDATE turns SET settled = 1 WHERE id = ?", turn.id) : show(null, at)),
+    };
+  }
+
+  private paintCall(chat: number, topic: number, turn: Turn, step: PaintStep): Promise<Answer<unknown>> {
+    switch (step.act) {
+      case "post":
+        return step.page === 0
+          ? this.telegram.send(chat, topic, step.html, { replyTo: turn.message ?? undefined, silent: turn.state !== "finished" })
+          : this.telegram.send(chat, topic, step.html);
+      case "edit":
+        return this.telegram.edit(chat, step.message, step.html);
+      case "draft":
+        return this.telegram.draft(chat, topic, draftId(turn.id), step.text);
+      case "react":
+        return this.telegram.react(chat, turn.message!, step.emoji);
+    }
+  }
+
+  /** The alarm at the next thing due, from the rows: painting, the usage limit, doorbell retries, keep-warm,
+   * schedules, topics to open, and updates to forget. None in phase 1. */
+  private async reschedule(): Promise<void> {
+    if (PHASE !== 2) return;
+    const now = Date.now();
+    const due: number[] = [];
+    for (const job of this.jobs(now)) due.push(Math.max(job.eligibleAt, this.budgetAt(job.chat)));
+    const until = this.setting("limited_until");
+    if (until !== null) due.push(Number(until));
+    for (const project of this.projects()) {
+      const row = this.projectRow(project.name)!;
+      if (this.socket(project.sprite) === null && this.waiting(project.name) && (Number(row.rings) < DOORBELL_TRIES || row.told !== "unreachable")) {
+        due.push((num(row.rang_at) ?? now) + RING_AGAIN_MS);
+      }
+      const warm = keepWarmAt(project.lastActivityAt, num(row.warm_rang_at));
+      if (warm !== null) due.push(warm);
+      if (project.topic === null) due.push(now + TOPIC_RETRY_MS);
+    }
+    for (const s of this.schedules()) {
+      const next = nextFire(s.cron, this.timezone, s.lastFiredAt ?? s.createdAt);
+      if (Number.isFinite(next)) due.push(next);
+    }
+    const oldest = this.sql.exec("SELECT MIN(at) AS at FROM updates").one().at;
+    if (oldest !== null) due.push(Number(oldest) + UPDATE_TTL_MS);
+    if (due.length === 0) await this.ctx.storage.deleteAlarm();
+    else await this.ctx.storage.setAlarm(Math.max(now, Math.min(...due)));
+  }
+
+  private note(chat: number, topic: number, html: string, replyTo: number | null, now: number): void {
+    this.sql.exec("INSERT INTO notes (chat, topic, html, reply_to, created_at) VALUES (?, ?, ?, ?, ?)", chat, topic, html, replyTo, now);
+  }
+
+  private remember(chat: number, message: number, session: SessionId): void {
+    this.sql.exec("INSERT OR IGNORE INTO messages (chat, message_id, session) VALUES (?, ?, ?)", chat, message, session);
+  }
+
+  private budgetAt(chat: number): number {
+    return num(this.sql.exec("SELECT next_at FROM budget WHERE chat = ?", chat).toArray()[0]?.next_at ?? null) ?? 0;
+  }
+
+  private setBudget(chat: number, at: number): void {
+    this.sql.exec("INSERT INTO budget (chat, next_at) VALUES (?, ?) ON CONFLICT (chat) DO UPDATE SET next_at = excluded.next_at", chat, at);
+  }
+
+  private setting(key: string): string | null {
+    const row = this.sql.exec("SELECT value FROM settings WHERE key = ?", key).toArray()[0];
+    return row ? String(row.value) : null;
+  }
+
+  private limitedUntil(now: number): number | null {
+    const until = this.setting("limited_until");
+    return until !== null && Number(until) > now ? Number(until) : null;
+  }
+
+  /** Whether the project has a turn waiting for its box. */
+  private waiting(project: string): boolean {
+    return this.sql.exec("SELECT 1 FROM turns WHERE project = ? AND state = 'queued' LIMIT 1", project).toArray().length > 0;
+  }
+
+  private insertSession(s: Session): void {
+    this.sql.exec("INSERT INTO sessions (id, project, created_at, last_turn_at, fresh) VALUES (?, ?, ?, ?, ?)", s.id, s.project, s.createdAt, s.lastTurnAt, s.fresh ? 1 : 0);
+  }
+
+  private insertTurn(t: Pick<Turn, "id" | "session" | "project" | "text" | "message">, now: number, reaction: string | null): void {
+    const shown: Shown = { ...NOTHING_SHOWN, reaction };
+    this.sql.exec(
+      "INSERT OR IGNORE INTO turns (id, session, project, text, message, state, queued_at, shown, steps) VALUES (?, ?, ?, ?, ?, 'queued', ?, ?, '[]')",
+      t.id,
+      t.session,
+      t.project,
+      t.text,
+      t.message,
+      now,
+      JSON.stringify(shown),
+    );
+  }
+
+  private setState(turn: string, state: TurnState): void {
+    this.sql.exec("UPDATE turns SET state = ? WHERE id = ?", state, turn);
+  }
+
+  private projectRow(name: string): Row | null {
+    return this.sql.exec("SELECT * FROM projects WHERE name = ?", name).toArray()[0] ?? null;
+  }
+
+  private project(name: string): Project | null {
+    const row = this.projectRow(name);
+    return row ? toProject(row) : null;
+  }
+
+  private projects(): Project[] {
+    return this.sql.exec("SELECT * FROM projects ORDER BY name").toArray().map(toProject);
+  }
+
+  private projectStates(): { project: Project; connected: boolean }[] {
+    return this.projects().map((project) => ({ project, connected: this.socket(project.sprite) !== null }));
+  }
+
+  private projectAt(chat: number, topic: number): Project | null {
+    const row = this.sql.exec("SELECT * FROM projects WHERE chat = ? AND topic = ?", chat, topic).toArray()[0];
+    return row ? toProject(row) : null;
+  }
+
+  private projectOfSprite(sprite: string): Project | null {
+    const row = this.sql.exec("SELECT * FROM projects WHERE sprite = ?", sprite).toArray()[0];
+    return row ? toProject(row) : null;
+  }
+
+  private session(id: SessionId): Session | null {
+    const row = this.sql.exec("SELECT * FROM sessions WHERE id = ?", id).toArray()[0];
+    return row ? toSession(row) : null;
+  }
+
+  private sessionRef(id: SessionId): SessionRef | null {
+    const s = this.session(id);
+    return s ? { id: s.id, fresh: s.fresh } : null;
+  }
+
+  private sessionOfMessage(chat: number, message: number): Session | null {
+    const row = this.sql.exec("SELECT session FROM messages WHERE chat = ? AND message_id = ?", chat, message).toArray()[0];
+    return row ? this.session(String(row.session)) : null;
+  }
+
+  private turn(id: string): Turn | null {
+    const row = this.sql.exec("SELECT * FROM turns WHERE id = ?", id).toArray()[0];
+    return row ? toTurn(row) : null;
+  }
+
+  private turnsOf(session: SessionId): Turn[] {
+    return this.sql.exec("SELECT * FROM turns WHERE session = ? ORDER BY queued_at, rowid", session).toArray().map(toTurn);
+  }
+
+  private schedules(): Schedule[] {
+    return this.sql.exec("SELECT * FROM schedules ORDER BY created_at").toArray().map((r) => ({
+      id: String(r.id),
+      cron: String(r.cron),
+      text: String(r.text),
+      project: String(r.project),
+      lastFiredAt: num(r.last_fired_at),
+      createdAt: Number(r.created_at),
+    }));
   }
 
   private socket(sprite: string): WebSocket | null {
@@ -203,10 +881,57 @@ export class Desk extends DurableObject<Env> {
   private send(ws: WebSocket, frame: DeskFrame): void {
     ws.send(JSON.stringify(frame));
   }
+}
 
-  private load(): { projects: Project[]; sessions: Session[]; turns: Turn[] } {
-    throw new Error("not implemented");
-  }
+function toProject(r: Row): Project {
+  return {
+    name: String(r.name),
+    chat: Number(r.chat),
+    topic: num(r.topic),
+    sprite: String(r.sprite),
+    url: String(r.url),
+    current: r.current === null ? null : String(r.current),
+    lastActivityAt: num(r.last_activity_at),
+  };
+}
+
+function toSession(r: Row): Session {
+  return { id: String(r.id), project: String(r.project), createdAt: Number(r.created_at), lastTurnAt: Number(r.last_turn_at), fresh: Number(r.fresh) === 1 };
+}
+
+function toTurn(r: Row): Turn {
+  return {
+    id: String(r.id),
+    session: String(r.session),
+    project: String(r.project),
+    text: String(r.text),
+    message: num(r.message),
+    state: String(r.state) as TurnState,
+    outcome: r.outcome === null ? null : json<Outcome>(r.outcome),
+    reply: r.reply === null ? null : String(r.reply),
+    usage: r.usage === null ? null : json<TurnUsage>(r.usage),
+    queuedAt: Number(r.queued_at),
+    startedAt: num(r.started_at),
+    finishedAt: num(r.finished_at),
+    shown: json<Shown>(r.shown),
+    steps: json<Step[]>(r.steps),
+  };
+}
+
+function toCard(r: Row): Card {
+  return {
+    id: String(r.id),
+    chat: Number(r.chat),
+    topic: Number(r.topic),
+    session: r.session === null ? null : String(r.session),
+    original: String(r.original),
+    html: String(r.html),
+    button: r.button === null ? null : json<Button>(r.button),
+    message: num(r.message_id),
+    shownHtml: r.shown_html === null ? null : String(r.shown_html),
+    shownButton: Number(r.shown_button) === 1,
+    createdAt: Number(r.created_at),
+  };
 }
 
 /** The owner's one Desk. locationHint "enam": the Sprites run in Virginia, and the box links carry more frames than the
@@ -220,11 +945,14 @@ export function attachment(ws: WebSocket): Attachment {
   return ws.deserializeAttachment() as Attachment;
 }
 
+const VERBS: Record<Extract<Notice, { kind: "decided" }>["status"], string> = {
+  approved: "approved",
+  denied: "denied",
+  active: "allowed",
+  ended: "ended",
+};
+
 /** The text of the turn a decision adds to an idle session. It reports; Claude Code decides what follows. */
 export function decisionPrompt(notice: Extract<Notice, { kind: "decided" }>): string {
-  // `[bot] The owner ${approved|denied|allowed|declined} ${id} with their passkey. If a tools execution waits on it,
-  //  call resume with its execution id; otherwise carry on.`
-  throw new Error("not implemented");
+  return `[bot] The owner ${VERBS[notice.status]} ${notice.id} with their passkey. If a tools execution waits on it, call resume with its execution id; otherwise carry on.`;
 }
-
-export { DOORBELL_TRIES, UPDATE_TTL_MS };

@@ -11,7 +11,8 @@ export interface Env {
   /** The Telegram Bot API token of the owner's bot. */
   TELEGRAM_API_TOKEN?: string;
   TELEGRAM_WEBHOOK_SECRET?: string;
-  /** The owner's numeric Telegram user id. Messages from anyone else are dropped silently. */
+  /** The owner's numeric Telegram user id, which is also the id of their private chat with the bot, where every
+   * project's topic lives. Messages from anyone else are dropped silently. */
   OWNER_TELEGRAM_ID?: string;
   /** A Fly.io token that may reach the Sprites' private URLs: ringing a doorbell is one authenticated request. */
   SPRITES_TOKEN?: string;
