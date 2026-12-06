@@ -619,6 +619,23 @@ class RemoteSteps(unittest.TestCase):
             with self.assertRaises(remote.Failed):
                 remote.check_repo_url(url)
 
+    def test_repos_never_shows_the_credentials_in_an_existing_clones_origin(self):
+        notes = self.sprite.home / "notes"
+        subprocess.run(["git", "init", "-q", str(notes)], check=True)
+        subprocess.run(["git", "-C", str(notes), "remote", "add", "origin", "https://owner:ghp_FAKE123@github.com/o/notes"],
+                       check=True)
+        code, out, err = self.step("repos", "https://github.com/o/notes.git")
+        self.assertEqual((code, out, err), (1, "", f"remote.py repos: {notes} is a clone of https://github.com/o/notes, not "
+                                                   "https://github.com/o/notes.git\n"))
+        cases = {"https://owner:ghp_FAKE123@github.com/o/x": "https://github.com/o/x",
+                 "http://ghp_FAKE123@example.com:8080/o/x": "http://example.com:8080/o/x",
+                 "ssh://git:ghp_FAKE123@github.com/o/x": "ssh://github.com/o/x",
+                 "https://github.com/o/x": "https://github.com/o/x",
+                 "ssh://git@github.com/o/x": "ssh://git@github.com/o/x",
+                 "git@github.com:o/x.git": "git@github.com:o/x.git",
+                 "/srv/repos/site": "/srv/repos/site"}
+        self.assertEqual({url: remote.without_credentials(url) for url in cases}, cases)
+
     def test_repo_names(self):
         cases = {"https://github.com/o/blog.git": "blog", "https://github.com/o/blog/": "blog",
                  "git@github.com:o/notes.git": "notes", "git@github.com:notes": "notes", "/srv/repos/site": "site"}

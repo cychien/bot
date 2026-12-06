@@ -44,12 +44,19 @@ def repo_name(url):
     return name
 
 
+def without_credentials(url):
+    """`url` without the credentials in it. An SSH login name such as git@ is not one."""
+    parts = urllib.parse.urlsplit(url)
+    if parts.password is None and not (parts.scheme in ("http", "https") and parts.username is not None):
+        return url
+    return parts._replace(netloc=parts.netloc.rsplit("@", 1)[1]).geturl()
+
+
 def check_repo_url(url):
     """Credentials in a repository URL would be printed, kept in a failed command's error, and stored as the clone's
-    origin. An SSH login name such as git@ is not one."""
-    parts = urllib.parse.urlsplit(url)
-    if parts.password is not None or (parts.scheme in ("http", "https") and parts.username is not None):
-        bare = parts._replace(netloc=parts.netloc.rsplit("@", 1)[1]).geturl()
+    origin."""
+    bare = without_credentials(url)
+    if bare != url:
         raise Failed(f"{bare}: the URL carries credentials; use one without them (a private repository gets its "
                      "credentials another way)")
 
@@ -183,7 +190,7 @@ def repos(urls):
         if (dest / ".git").is_dir():
             origin = run(["git", "-C", str(dest), "remote", "get-url", "origin"]).strip()
             if origin != url:
-                raise Failed(f"{dest} is a clone of {origin}, not {url}")
+                raise Failed(f"{dest} is a clone of {without_credentials(origin)}, not {url}")
             print(f"repos: {dest} already cloned")
         elif dest.exists():
             raise Failed(f"{dest} exists and is not a clone of {url}")
