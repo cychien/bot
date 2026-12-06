@@ -20,14 +20,18 @@ function request(headers: Record<string, string>): Request {
 }
 
 const SESSION = "0f8fad5b-d9cb-469f-a165-70867728950e";
+// SHA-256 of "tok-a" and "tok-b", from Python's hashlib.
+const TOK_A = "4f66a4283f8bc9768c3cb97fd06d267b79315aee941c9c1727b9354509242ffe";
+const TOK_B = "efa1cd32d437a4dd30463a379503cadfb2b13481660f6345110f3bde01f2e773";
 
 describe("caller", () => {
-  it("names the machine its bot token was issued to, and the session the box sent", async () => {
+  it("names the machine its bot token was issued to, the token's SHA-256, and the session the box sent", async () => {
     const { env } = gateway({ "tok-a": "laptop" });
-    expect(await caller(request({ authorization: "Bearer tok-a" }), env, 0)).toEqual({ owner: "owner", machine: "laptop", session: null });
+    expect(await caller(request({ authorization: "Bearer tok-a" }), env, 0)).toEqual({ owner: "owner", machine: "laptop", credential: TOK_A, session: null });
     expect(await caller(request({ authorization: "Bearer tok-a", "x-session": SESSION }), env, 0)).toEqual({
       owner: "owner",
       machine: "laptop",
+      credential: TOK_A,
       session: SESSION,
     });
   });
@@ -38,6 +42,7 @@ describe("caller", () => {
       expect(await caller(request({ authorization: "Bearer tok-b", "x-session": session }), env, 0)).toEqual({
         owner: "owner",
         machine: "sprite",
+        credential: TOK_B,
         session: null,
       });
     }
@@ -68,8 +73,9 @@ describe("caller", () => {
     expect(asked).toEqual(["tok-unknown", "tok-unknown"]);
   });
 
-  it("keys a session's own object apart from the machine's shared one", () => {
-    expect(sessionName({ owner: "owner", machine: "laptop", session: null })).toBe("owner:laptop");
-    expect(sessionName({ owner: "owner", machine: "sprite", session: SESSION })).toBe(`owner:sprite:${SESSION}`);
+  it("keys a session's own object apart from the credential's shared one, and a reissued token apart from the revoked one", () => {
+    expect(sessionName({ owner: "owner", machine: "laptop", credential: TOK_A, session: null })).toBe(`owner:laptop:${TOK_A}`);
+    expect(sessionName({ owner: "owner", machine: "sprite", credential: TOK_B, session: SESSION })).toBe(`owner:sprite:${TOK_B}:${SESSION}`);
+    expect(sessionName({ owner: "owner", machine: "laptop", credential: TOK_B, session: null })).toBe(`owner:laptop:${TOK_B}`);
   });
 });

@@ -59,7 +59,9 @@ export class GatewayRpc extends WorkerEntrypoint<Env> implements GatewayContract
     if (problem) throw new Error(`invalid_params: ${problem}`);
     if (typeof ask.run !== "string" || !ask.run.trim()) throw new Error("invalid_params: run must name the run");
     const label = typeof ask.label === "string" && ask.label.trim() ? ask.label.trim() : ask.run.trim();
-    const { grant, runToken } = await ledger(this.env).requestGrant(onBehalf.machine, ask.run.trim(), label, ask.capUsd, ask.basis.trim(), [], onBehalf.session);
+    const asked = await ledger(this.env).requestGrant(onBehalf.machine, ask.run.trim(), label, ask.capUsd, ask.basis.trim(), [], onBehalf.session, onBehalf.credential);
+    if (!asked) throw new Error("unauthorized: the bot token this grant was asked with is revoked");
+    const { grant, runToken } = asked;
     const approveUrl = `${origin(this.env, null)}/approve/grant/${grant.id}`;
     const notice = { kind: "grant", grant: grant.id, machine: onBehalf.machine, session: onBehalf.session, label, capUsd: ask.capUsd, commands: 0, approveUrl } as const;
     this.ctx.waitUntil(announce(this.env, notice));

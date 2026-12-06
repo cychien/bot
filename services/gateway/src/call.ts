@@ -8,7 +8,7 @@ import { type GrantStatus, ledger } from "./ledger";
 import { announce } from "./notices";
 import { type GoogleApi, type Operation, OPERATIONS, type Provider, type Task, validate } from "./operations";
 import { recordCall } from "./telemetry";
-import { canonical, json, sha256, usd } from "./util";
+import { canonical, json, sha256, unauthorized, usd } from "./util";
 
 const DATAFORSEO_BASE = "https://api.dataforseo.com/v3";
 const DATAFORSEO_OK = 20000;
@@ -146,6 +146,7 @@ export async function runCall(
   const book = ledger(env);
   const decision = await book.begin({
     token: onBehalf.machine,
+    credential: onBehalf.credential,
     runToken: onBehalf.runToken,
     session: onBehalf.session,
     redeem,
@@ -155,6 +156,7 @@ export async function runCall(
     usd: price,
     detail,
   });
+  if (decision.kind === "unauthorized") return refused("unauthorized", "The bot token this call came with is revoked; nothing ran.");
   if (decision.kind === "mismatch") return refused("ticket_mismatch", `This call cannot redeem ticket ${redeem}: ${decision.reason}.`);
   if (decision.kind === "denied") {
     const message = `The user denied this exact request (ticket ${decision.ticket}${decision.by ? `, by ${decision.by}` : ""}). Do not retry it; work without it or ask the user.`;
@@ -257,6 +259,7 @@ export function httpAnswer(operation: string, ran: Ran): Response {
       // Not 502: gateway.py retries 429 and 5xx, and this call must not be sent again.
       return json({ error: "upstream_uncertain", charge: outcome.charge, operation, estimate_usd: outcome.estimateUsd, message: outcome.message }, 424);
     case "refused": {
+      if (outcome.error === "unauthorized") return unauthorized();
       const body = outcome.error === "invalid_params" ? { error: outcome.error, operation, problems: outcome.problems } : { error: outcome.error, message: outcome.message };
       return json(body, REFUSED_STATUS[outcome.error]);
     }

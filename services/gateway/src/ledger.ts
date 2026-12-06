@@ -8,6 +8,8 @@ const CHALLENGE_TTL_MS = 5 * 60_000;
 
 export interface Begin {
   token: string;
+  /** SHA-256 of the bot token the call came with; it must still be a live token named `token`. */
+  credential: string;
   runToken: string | null;
   /** The agent session the call is for, stored on a ticket it opens so the chat card lands in that conversation. */
   session: string | null;
@@ -22,6 +24,7 @@ export interface Begin {
 }
 
 export type Decision =
+  | { kind: "unauthorized" }
   | { kind: "execute"; charge: string; via: "grant" | "ticket" | "free"; ticket?: string; grant?: string }
   /** `ceiling` is the owner's daily limit on grant spending when it, and not the grant's own cap, held the call. */
   | { kind: "approval"; ticket: string; created: boolean; usd: number; grant: GrantStatus | null; ceiling: number | null }
@@ -172,17 +175,26 @@ export class Ledger extends DurableObject<Env> {
   }
 
   async tokenName(token: string): Promise<string | null> {
-    const row = this.sql.exec<{ name: string }>("SELECT name FROM tokens WHERE hash = ? AND revoked_at IS NULL", await sha256(token)).toArray()[0];
-    return row ? row.name : null;
+    return this.machineOf(await sha256(token));
   }
 
-  /** The one decision for one call. A call that names a ticket (`redeem`) runs only by that ticket. Otherwise a free call
+  private machineOf(credential: string): string | null {
+    return this.sql.exec<{ name: string }>("SELECT name FROM tokens WHERE hash = ? AND revoked_at IS NULL", credential).toArray()[0]?.name ?? null;
+  }
+
+  private holds(credential: string, machine: string): boolean {
+    return this.machineOf(credential) === machine;
+  }
+
+  /** The one decision for one call. A call whose credential is no longer a live token of its machine is refused. A
+   * call that names a ticket (`redeem`) runs only by that ticket. Otherwise a free call
    * runs; an unbound caller (HTTP) uses an approved unbound ticket for the same request; an active grant pays within
    * its cap and the daily ceiling; a denied request stays denied; else the owner is asked, on an unbound caller's open
    * ticket for the same request or a new one, bound when the caller is. */
   async begin(request: Begin): Promise<Decision> {
     const now = Date.now();
     this.expireStale(now);
+    if (!this.holds(request.credential, request.token)) return { kind: "unauthorized" };
     if (request.redeem !== null) return this.redeem(request, now);
     if (request.usd <= 0) return { kind: "execute", charge: this.reserve(request, now, "free"), via: "free" };
     const approved = request.bound
@@ -343,6 +355,7 @@ export class Ledger extends DurableObject<Env> {
       .toArray();
   }
 
+  /** Null when `credential` is no longer a live token of `token`. */
   async requestGrant(
     token: string,
     run: string,
@@ -351,7 +364,9 @@ export class Ledger extends DurableObject<Env> {
     basis: string,
     commands: string[],
     session: string | null,
-  ): Promise<{ grant: Grant; runToken: string }> {
+    credential: string,
+  ): Promise<{ grant: Grant; runToken: string } | null> {
+    if (!this.holds(credential, token)) return null;
     const runToken = randomToken("sr_", 32);
     const id = randomToken("g_", 9);
     this.sql.exec(

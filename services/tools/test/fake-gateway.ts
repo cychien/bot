@@ -1,5 +1,5 @@
-// A stand-in for the gateway's `GatewayRpc`, for the specs and for `wrangler dev`: a small menu, tickets and grants the
-// test decides, and a count of every call that reached the "provider". State lives in one Durable Object so the
+// A stand-in for the gateway's `GatewayRpc`, for the specs and for `wrangler dev`: a small menu, bot tokens, tickets and
+// grants the test decides, and a count of every call that reached the "provider". State lives in one Durable Object so the
 // entrypoint, the control routes, and every isolate see the same ledger.
 import { DurableObject, WorkerEntrypoint } from "cloudflare:workers";
 import type {
@@ -22,6 +22,11 @@ interface FakeEnv {
 }
 
 const TOKENS: Readonly<Record<string, string>> = { "bot-laptop": "laptop", "bot-sprite": "sprite" };
+
+async function sha256(text: string): Promise<string> {
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
+  return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, "0")).join("");
+}
 
 const param = (name: string, required: boolean, description: string) => ({ name, required, description });
 
@@ -72,17 +77,21 @@ export interface FakeState {
   ran: Record<string, number>;
   calls: Recorded[];
   machineTokenCalls: number;
+  /** Live bot tokens, token to machine name. */
+  tokens: Record<string, string>;
   tickets: Ticket[];
   grants: Grant[];
 }
 
+const fresh = (): FakeState => ({ ran: {}, calls: [], machineTokenCalls: 0, tokens: { ...TOKENS }, tickets: [], grants: [] });
+
 const ORIGIN = "https://gateway.test";
 
 export class FakeLedger extends DurableObject {
-  private state: FakeState = { ran: {}, calls: [], machineTokenCalls: 0, tickets: [], grants: [] };
+  private state: FakeState = fresh();
 
   reset(): void {
-    this.state = { ran: {}, calls: [], machineTokenCalls: 0, tickets: [], grants: [] };
+    this.state = fresh();
   }
 
   snapshot(): FakeState {
@@ -91,7 +100,25 @@ export class FakeLedger extends DurableObject {
 
   machineToken(token: string): string | null {
     this.state.machineTokenCalls += 1;
-    return TOKENS[token] ?? null;
+    return this.state.tokens[token] ?? null;
+  }
+
+  /** As the gateway's revoke: the machine's tokens stop, its open grants end, its open tickets expire. */
+  revoke(machine: string): void {
+    for (const [token, name] of Object.entries(this.state.tokens)) if (name === machine) delete this.state.tokens[token];
+    for (const g of this.state.grants) if (g.machine === machine && (g.status === "pending" || g.status === "active")) g.status = "ended";
+    for (const t of this.state.tickets) if (t.machine === machine && (t.status === "pending" || t.status === "approved")) t.status = "expired";
+  }
+
+  issue(token: string, machine: string): void {
+    this.state.tokens[token] = machine;
+  }
+
+  private async holds(onBehalf: OnBehalf): Promise<boolean> {
+    for (const [token, name] of Object.entries(this.state.tokens)) {
+      if (name === onBehalf.machine && (await sha256(token)) === onBehalf.credential) return true;
+    }
+    return false;
   }
 
   decide(id: string, status: Decided["status"]): boolean {
@@ -105,15 +132,18 @@ export class FakeLedger extends DurableObject {
     return found ? { id, status: found.status } : null;
   }
 
-  requestGrant(ask: GrantAsk, onBehalf: OnBehalf): GrantAnswer {
+  async requestGrant(ask: GrantAsk, onBehalf: OnBehalf): Promise<GrantAnswer> {
+    if (!(await this.holds(onBehalf))) throw new Error("unauthorized: the bot token this grant was asked with is revoked");
     const id = `g_${this.state.grants.length + 1}`;
     const runToken = `run_${this.state.grants.length + 1}`;
     this.state.grants.push({ id, machine: onBehalf.machine, runToken, status: "pending" });
     return { grant: id, runToken, status: "pending", approveUrl: `${ORIGIN}/approve/${id}?cap=${ask.capUsd}` };
   }
 
-  call(operation: string, task: Record<string, unknown>, onBehalf: OnBehalf, caller: RpcCaller, redeem: string | null): CallOutcome {
-    const outcome = this.decideCall(operation, task, onBehalf, redeem);
+  async call(operation: string, task: Record<string, unknown>, onBehalf: OnBehalf, caller: RpcCaller, redeem: string | null): Promise<CallOutcome> {
+    const outcome: CallOutcome = (await this.holds(onBehalf))
+      ? this.decideCall(operation, task, onBehalf, redeem)
+      : { kind: "refused", error: "unauthorized", message: "The bot token this call came with is revoked; nothing ran.", problems: [] };
     this.state.calls.push({ operation, task, onBehalf, caller, redeem, outcome: outcome.kind });
     if (outcome.kind === "done" || outcome.kind === "uncertain") this.state.ran[operation] = (this.state.ran[operation] ?? 0) + 1;
     return outcome;
@@ -212,6 +242,14 @@ export class GatewayRpc extends WorkerEntrypoint<FakeEnv> implements GatewayCont
   /** Stands in for the owner's passkey: approved, denied, or expired; `active` for a grant. */
   async decide(id: string, status: Decided["status"]): Promise<boolean> {
     return ledger(this.env).decide(id, status);
+  }
+
+  async revoke(machine: string): Promise<void> {
+    await ledger(this.env).revoke(machine);
+  }
+
+  async issue(token: string, machine: string): Promise<void> {
+    await ledger(this.env).issue(token, machine);
   }
 }
 

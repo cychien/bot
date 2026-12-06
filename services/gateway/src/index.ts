@@ -8,17 +8,24 @@ import { OPERATIONS, type Provider, type Task, menu } from "./operations";
 import { PasskeyError, assertionOptions, register, registrationOptions, verifyAssertion } from "./passkey";
 import { adminPage, approvalPage, grantPage, messagePage, tokenCreatedPage } from "./pages";
 import { forwardLogs } from "./telemetry";
-import { AGENT_HEADER, SESSION_HEADER, json } from "./util";
+import { AGENT_HEADER, SESSION_HEADER, json, sha256, unauthorized } from "./util";
 
 export { Ledger };
 export { GatewayRpc } from "./rpc";
 
 const RUN_HEADER = "x-skills-run";
 
-async function client(request: Request, env: Env): Promise<string | Response> {
+/** The machine a request's bot token names, and the token's SHA-256, which the ledger checks again on every call. */
+interface Machine {
+  name: string;
+  credential: string;
+}
+
+async function client(request: Request, env: Env): Promise<Machine | Response> {
   const match = /^Bearer\s+(\S+)$/i.exec(request.headers.get("authorization") ?? "");
-  const name = match ? await ledger(env).tokenName(match[1]) : null;
-  return name ?? json({ error: "unauthorized", message: "Send a machine token the gateway issued: Authorization: Bearer <token>." }, 401);
+  if (!match) return unauthorized();
+  const name = await ledger(env).tokenName(match[1]);
+  return name === null ? unauthorized() : { name, credential: await sha256(match[1]) };
 }
 
 /** `POST /v1/<provider>/<op>`: the route's own checks (token, provider, method, JSON), then `runCall` decides. */
@@ -37,7 +44,8 @@ async function execute(request: Request, env: Env, ctx: ExecutionContext, provid
     }
   }
   const onBehalf = {
-    machine,
+    machine: machine.name,
+    credential: machine.credential,
     session: request.headers.get(SESSION_HEADER),
     agent: request.headers.get(AGENT_HEADER),
     runToken: request.headers.get(RUN_HEADER),
@@ -46,8 +54,8 @@ async function execute(request: Request, env: Env, ctx: ExecutionContext, provid
 }
 
 async function grants(request: Request, env: Env, ctx: ExecutionContext, path: string): Promise<Response> {
-  const token = await client(request, env);
-  if (token instanceof Response) return token;
+  const machine = await client(request, env);
+  if (machine instanceof Response) return machine;
   const book = ledger(env);
   const origin = new URL(request.url).origin;
   if (path === "/v1/grants" && request.method === "POST") {
@@ -65,9 +73,11 @@ async function grants(request: Request, env: Env, ctx: ExecutionContext, path: s
     const label = typeof body.label === "string" && body.label.trim() ? body.label.trim() : body.run;
     const allowed = (commands as string[]).map((c) => c.trim());
     const session = request.headers.get(SESSION_HEADER);
-    const { grant, runToken } = await book.requestGrant(token, body.run.trim(), label, capUsd, String(body.basis ?? "").trim(), allowed, session);
+    const asked = await book.requestGrant(machine.name, body.run.trim(), label, capUsd, String(body.basis ?? "").trim(), allowed, session, machine.credential);
+    if (!asked) return unauthorized();
+    const { grant, runToken } = asked;
     const approveUrl = `${origin}/approve/grant/${grant.id}`;
-    ctx.waitUntil(announce(env, { kind: "grant", grant: grant.id, machine: token, session, label, capUsd, commands: allowed.length, approveUrl }));
+    ctx.waitUntil(announce(env, { kind: "grant", grant: grant.id, machine: machine.name, session, label, capUsd, commands: allowed.length, approveUrl }));
     return json({ grant: grant.id, status: grant.status, run_token: runToken, approve_url: approveUrl }, 201);
   }
   const runToken = request.headers.get(RUN_HEADER);
@@ -85,11 +95,11 @@ async function grants(request: Request, env: Env, ctx: ExecutionContext, path: s
 
 // Lets the agent that asked wait for the owner's answer instead of the owner telling it.
 async function decisionStatus(request: Request, env: Env, kind: "tickets" | "grants", id: string): Promise<Response> {
-  const token = await client(request, env);
-  if (token instanceof Response) return token;
+  const machine = await client(request, env);
+  if (machine instanceof Response) return machine;
   const book = ledger(env);
   const found = kind === "tickets" ? await book.ticket(id) : await book.grant(id);
-  if (!found || found.token !== token) return json({ error: "not_found", message: `This machine asked for no ${id}.` }, 404);
+  if (!found || found.token !== machine.name) return json({ error: "not_found", message: `This machine asked for no ${id}.` }, 404);
   return json({ id: found.id, status: found.status });
 }
 
@@ -239,23 +249,23 @@ export default {
   async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
     const path = new URL(request.url).pathname;
     if (path === "/v1/operations") {
-      const token = await client(request, env);
-      return token instanceof Response ? token : json({ operations: menu() });
+      const machine = await client(request, env);
+      return machine instanceof Response ? machine : json({ operations: menu() });
     }
     if (path === "/v1/status") {
-      const token = await client(request, env);
-      if (token instanceof Response) return token;
+      const machine = await client(request, env);
+      if (machine instanceof Response) return machine;
       const runToken = request.headers.get(RUN_HEADER);
       const grant = runToken ? await ledger(env).grantByToken(runToken) : null;
-      return json({ token, ...(await ledger(env).status()), grant: grant && { id: grant.id, status: grant.status, cap_usd: grant.cap_usd, spent_usd: grant.spent_usd } });
+      return json({ token: machine.name, ...(await ledger(env).status()), grant: grant && { id: grant.id, status: grant.status, cap_usd: grant.cap_usd, spent_usd: grant.spent_usd } });
     }
     if (path === "/otlp/v1/logs" && request.method === "POST") {
-      const token = await client(request, env);
-      return token instanceof Response ? token : forwardLogs(request, env, token);
+      const machine = await client(request, env);
+      return machine instanceof Response ? machine : forwardLogs(request, env, machine.name);
     }
     if (path === "/v1/github/installation-token" && request.method === "POST") {
-      const token = await client(request, env);
-      return token instanceof Response ? token : installationTokenRoute(request, env, ctx, token);
+      const machine = await client(request, env);
+      return machine instanceof Response ? machine : installationTokenRoute(request, env, ctx, machine.name);
     }
     const op = /^\/v1\/(dataforseo|google)\/([a-z-]+)$/.exec(path);
     if (op) return execute(request, env, ctx, op[1] as Provider, op[2]);

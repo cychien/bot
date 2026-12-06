@@ -1,6 +1,7 @@
 import { env, reset, runInDurableObject } from "cloudflare:test";
 import { exports } from "cloudflare:workers";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { httpAnswer } from "../src/call";
 import { FORBIDDEN, PERMISSIONS, pkcs8 } from "../src/github";
 import phase from "../../phase.json";
 import type { CallRecord } from "../../telemetry/src/contract";
@@ -178,6 +179,21 @@ describe("machine tokens", () => {
     expect((await gateway("/v1/status", { headers: { authorization: `Bearer ${desktop}` } })).status).toBe(200);
     expect((await asOwner("/admin/tokens/desktop/revoke", form({}))).status).toBe(303);
     expect((await gateway("/v1/status", { headers: { authorization: `Bearer ${desktop}` } })).status).toBe(401);
+  });
+
+  it("answers a call the ledger refuses for a revoked token exactly as the route answers an unknown token", async () => {
+    const refused = httpAnswer("search-volume", { outcome: { kind: "refused", error: "unauthorized", message: "revoked", problems: [] }, raw: null });
+    const unknown = await call("search-volume", VOLUME, "sg_wrong");
+    expect([refused.status, refused.headers.get("content-type"), await refused.text()]).toEqual([
+      401,
+      "application/json",
+      '{"error":"unauthorized","message":"Send a machine token the gateway issued: Authorization: Bearer <token>."}',
+    ]);
+    expect([unknown.status, unknown.headers.get("content-type"), await unknown.text()]).toEqual([
+      401,
+      "application/json",
+      '{"error":"unauthorized","message":"Send a machine token the gateway issued: Authorization: Bearer <token>."}',
+    ]);
   });
 });
 
@@ -926,7 +942,10 @@ describe("the owner's pages", () => {
 
 describe("calls over RPC", () => {
   const rpc = () => (exports as unknown as { GatewayRpc: GatewayContract }).GatewayRpc;
-  const laptop: OnBehalf = { machine: "laptop", session: "s-9", agent: "claude", runToken: null };
+  let laptop: OnBehalf;
+  beforeEach(async () => {
+    laptop = { machine: "laptop", credential: await sha256(token), session: "s-9", agent: "claude", runToken: null };
+  });
   const GATEWAY = "https://skills-gateway.xyz030206.workers.dev";
   const held = (outcome: CallOutcome) => {
     expect(outcome.kind).toBe("held");
@@ -977,7 +996,7 @@ describe("calls over RPC", () => {
   });
 
   it("redeem only that ticket: approved, issued to the same machine, for the same request, never a grant instead", async () => {
-    await book().createToken("desktop");
+    const desktop = await book().createToken("desktop");
     const { ticket } = held(await rpc().call("search-volume", VOLUME, laptop, "tools", null));
     const grant = await rpc().requestGrant({ run: "r-1", label: "research", capUsd: 1, basis: "search volume" }, laptop, "tools");
     await allow(grant.grant, owner);
@@ -988,7 +1007,7 @@ describe("calls over RPC", () => {
     const mismatch = async (task: unknown, onBehalf: OnBehalf, redeem: string) =>
       ((await rpc().call("search-volume", task as Record<string, unknown>, onBehalf, "tools", redeem)) as { error?: string; message?: string });
     expect(await mismatch({ ...VOLUME, keywords: ["x"] }, laptop, ticket)).toMatchObject({ error: "ticket_mismatch", message: expect.stringContaining("another request") });
-    expect(await mismatch(VOLUME, { ...laptop, machine: "desktop" }, ticket)).toMatchObject({ error: "ticket_mismatch", message: expect.stringContaining("no ticket") });
+    expect(await mismatch(VOLUME, { ...laptop, machine: "desktop", credential: await sha256(desktop) }, ticket)).toMatchObject({ error: "ticket_mismatch", message: expect.stringContaining("no ticket") });
     expect(await mismatch(VOLUME, laptop, "t_nope")).toMatchObject({ error: "ticket_mismatch", message: expect.stringContaining("no ticket t_nope") });
 
     await decideTicket(ticket, "deny", owner);
@@ -1009,6 +1028,22 @@ describe("calls over RPC", () => {
     await decideTicket(refused.ticket, "deny", owner);
     expect(await rpc().call("search-volume", other, laptop, "tools", null)).toMatchObject({ kind: "denied", ticket: refused.ticket });
     expect(upstreamCalls()).toHaveLength(1);
+  });
+
+  it("refuse every call and grant ask once the machine's bot token is revoked, whatever the bound Worker cached", async () => {
+    const grant = await rpc().requestGrant({ run: "r-5", label: "research", capUsd: 1, basis: "search volume" }, laptop, "tools");
+    await allow(grant.grant, owner);
+    const spender = { ...laptop, runToken: grant.runToken };
+    expect(await rpc().call("search-volume", VOLUME, spender, "tools", null)).toMatchObject({ kind: "done", via: "grant" });
+    expect((await asOwner("/admin/tokens/laptop/revoke", form({}))).status).toBe(303);
+
+    const revoked = { kind: "refused", error: "unauthorized", message: "The bot token this call came with is revoked; nothing ran.", problems: [] };
+    expect(await rpc().call("search-volume", { ...VOLUME, keywords: ["again"] }, spender, "tools", null)).toEqual(revoked);
+    expect(await rpc().call("user-data", {}, laptop, "tools", null)).toEqual(revoked);
+    const asked = await rpc().requestGrant({ run: "r-6", label: "more", capUsd: 1, basis: "b" }, laptop, "tools").then(() => null, (e: Error) => e.message);
+    expect(asked).toBe("unauthorized: the bot token this grant was asked with is revoked");
+    expect(upstreamCalls()).toHaveLength(1);
+    expect(pushes()).toHaveLength(1);
   });
 
   it("settle a call whose answer was lost at its estimate, record it as neither ok nor failed, and never send it again", async () => {

@@ -30,6 +30,10 @@ export type RpcCaller = "relay" | "tools" | "chat";
  * Code runs on), never a name the caller made up: the bound Worker resolved it with `machineToken` first. */
 export interface OnBehalf {
   machine: string;
+  /** SHA-256 (hex) of that bot token. The ledger refuses a call or grant ask whose credential is not a live token named
+   * `machine`, so a revoked token cannot spend through a Worker that cached it, nor through a token reissued under its
+   * name. */
+  credential: string;
   session: string | null;
   agent: string | null;
   /** The run token of a grant the caller holds. Tools keeps it in Cloudflare; the machine never sees it. */
@@ -66,8 +70,9 @@ export interface GrantView {
  * - done: the upstream answered (ok or not); a charge was reserved and is settled after the answer.
  * - held: nothing ran; a ticket waits for the owner's passkey. The same call again redeems it once approved.
  * - denied: the owner denied this exact request; it stays denied for the ticket's lifetime.
- * - refused: the request never reached the ledger (unknown operation, bad params, no credentials), the redeemed ticket
- *   does not match, or the connection to the upstream failed before the request was sent; nothing ran or was charged.
+ * - refused: the request never reached the ledger (unknown operation, bad params, no credentials), its bot token is
+ *   revoked, the redeemed ticket does not match, or the connection to the upstream failed before the request was sent;
+ *   nothing ran or was charged.
  * - uncertain: the request was sent and its answer was lost (a reset or a timeout after sending). The provider may have
  *   run it, so the reservation stays charged at the estimate, the `gateway.call` row records `ok = null`, and nobody
  *   sends it again automatically: the caller learns that it may have run and decides. */
@@ -88,7 +93,7 @@ export type CallOutcome =
   | { kind: "uncertain"; charge: string; operation: string; estimateUsd: number; message: string }
   | {
       kind: "refused";
-      error: "unknown_operation" | "invalid_params" | "not_configured" | "upstream_unreachable" | "ticket_mismatch";
+      error: "unknown_operation" | "invalid_params" | "not_configured" | "unauthorized" | "upstream_unreachable" | "ticket_mismatch";
       message: string;
       problems: readonly string[];
     };
@@ -161,7 +166,8 @@ export interface GatewayContract {
   call(operation: string, task: Record<string, unknown>, onBehalf: OnBehalf, caller: RpcCaller, redeem: string | null): Promise<CallOutcome>;
   /** A ticket's or grant's state, or null when `machine` did not ask for it. */
   decision(id: string, machine: string): Promise<Decided | null>;
-  /** A run grant asked for on a session's behalf, as `POST /v1/grants` asks; the owner allows it with a passkey. */
+  /** A run grant asked for on a session's behalf, as `POST /v1/grants` asks; the owner allows it with a passkey. Throws
+   * `invalid_params: ...` for an ask the owner could not allow and `unauthorized: ...` for a revoked credential. */
   requestGrant(ask: GrantAsk, onBehalf: OnBehalf, caller: RpcCaller): Promise<GrantAnswer>;
   /** What the ledger charged over a range, for the owner's `/usage` in chat beside telemetry's usage. */
   spending(range: SpendRange): Promise<Spending>;

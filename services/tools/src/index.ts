@@ -2,7 +2,7 @@
 // A remote MCP server whose tools run Code Mode executions; every third-party call inside goes through the gateway.
 //
 //   POST /mcp    Authorization: Bearer <bot token>, X-Session: <Claude Code session id, optional>
-//                ->  the ToolSession for (owner, machine, session)  ->  one JSON-RPC answer
+//                ->  the ToolSession for (owner, machine, credential, session)  ->  one JSON-RPC answer
 //
 // Claude Code reaches this directly: a tool call is one round trip from its machine to Cloudflare plus the gateway's
 // upstream call, and never passes through the chat.
@@ -16,7 +16,6 @@ import { ToolSession } from "./session";
 
 export { CodemodeRuntime } from "@cloudflare/codemode";
 export { ToolSession };
-
 
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {

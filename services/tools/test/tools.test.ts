@@ -10,7 +10,14 @@ interface FakeControls {
   reset(): Promise<void>;
   snapshot(): Promise<FakeState>;
   decide(id: string, status: Decided["status"]): Promise<boolean>;
+  revoke(machine: string): Promise<void>;
+  issue(token: string, machine: string): Promise<void>;
 }
+
+// SHA-256 of the fake gateway's bot tokens, from Python's hashlib.
+const LAPTOP = "af964ba4847fc1f9cc6f592f2cdbcc05e6bf0d1b6a17fad62d1fe6a733c5aea2";
+const SPRITE = "63d9e402352c7b9ab8fcb46024dd70d1d1b14012076c19a29688fba69af85fb1";
+const LAPTOP_REISSUED = "78f3633bb7be0b5ae86bae41b99a32cd611f69a1e1a2549367d2e994e8395ee2";
 
 const fake = env.GATEWAY as unknown as FakeControls;
 
@@ -109,21 +116,62 @@ describe("auth", () => {
     await tool("run", { code: "async () => await dataforseo.userData()" });
     await tool("run", { code: "async () => await dataforseo.userData()" }, { token: "bot-sprite", session: b });
     expect((await fake.snapshot()).calls.map((c) => [c.operation, c.onBehalf, c.caller])).toEqual([
-      ["keyword-ideas", { machine: "laptop", session: a, agent: null, runToken: null }, "tools"],
-      ["user-data", { machine: "laptop", session: null, agent: null, runToken: null }, "tools"],
-      ["user-data", { machine: "sprite", session: b, agent: null, runToken: null }, "tools"],
+      ["keyword-ideas", { machine: "laptop", credential: LAPTOP, session: a, agent: null, runToken: null }, "tools"],
+      ["user-data", { machine: "laptop", credential: LAPTOP, session: null, agent: null, runToken: null }, "tools"],
+      ["user-data", { machine: "sprite", credential: SPRITE, session: b, agent: null, runToken: null }, "tools"],
     ]);
   });
 
   it("refuses a ToolSession to any caller but the one it was first bound to", async () => {
-    const stub = await getAgentByName(env.SESSIONS, "owner:bound-check");
+    const stub = await getAgentByName(env.SESSIONS, "owner:bound-check:c1");
     const ping = { jsonrpc: "2.0", id: 1, method: "ping" };
-    expect(await stub.answerMcp(ping, { owner: "owner", machine: "bound-check", session: null })).toEqual({ jsonrpc: "2.0", id: 1, result: {} });
-    expect(await stub.answerMcp(ping, { owner: "owner", machine: "other", session: null })).toEqual({
-      jsonrpc: "2.0",
-      id: 1,
-      error: { code: -32003, message: "This tool session belongs to another caller." },
-    });
+    expect(await stub.answerMcp(ping, { owner: "owner", machine: "bound-check", credential: "c1", session: null })).toEqual({ jsonrpc: "2.0", id: 1, result: {} });
+    for (const other of [{ machine: "other", credential: "c1" }, { machine: "bound-check", credential: "c2" }]) {
+      expect(await stub.answerMcp(ping, { owner: "owner", ...other, session: null })).toEqual({
+        jsonrpc: "2.0",
+        id: 1,
+        error: { code: -32003, message: "This tool session belongs to another caller." },
+      });
+    }
+  });
+
+  it("spends nothing once the machine's bot token is revoked, though caller() still admits it from its cache", async () => {
+    await tool("budget", { cap_usd: 5, basis: "keyword research" });
+    await fake.decide("g_1", "active");
+    expect((await tool("run", { code: "async () => (await dataforseo.serp({ keyword: 'a' })).n" })).out).toMatchObject({ status: "completed", result: 1 });
+    await fake.revoke("laptop");
+
+    const spent = await tool("run", { code: "async () => (await dataforseo.serp({ keyword: 'b' })).n" });
+    expect(spent.out).toMatchObject({ status: "failed", error: "Code execution failed: The bot token this call came with is revoked; nothing ran." });
+    const asked = await tool("budget", { cap_usd: 5, basis: "more" });
+    expect([asked.isError, asked.text]).toEqual([true, "unauthorized: the bot token this grant was asked with is revoked"]);
+    const state = await fake.snapshot();
+    expect(state.calls.map((c) => [c.operation, c.onBehalf.runToken, c.outcome])).toEqual([
+      ["serp", "run_1", "done"],
+      ["serp", "run_1", "refused"],
+    ]);
+    expect(state.ran).toEqual({ serp: 1 });
+  });
+
+  it("gives a token reissued under the machine's name its own ToolSession, with none of the revoked one's executions or grant", async () => {
+    await tool("budget", { cap_usd: 5, basis: "keyword research" });
+    const paused = await tool("run", { code: "async () => await dataforseo.keywordIdeas({ keywords: ['a'] })", wait_s: 0 });
+    const execution = paused.out.execution as string;
+    await fake.revoke("laptop");
+    await fake.issue("bot-laptop-2", "laptop");
+
+    const heir = { token: "bot-laptop-2" };
+    expect((await tool("resume", { execution, wait_s: 0 }, heir)).out).toEqual({ status: "failed", execution, error: `No execution ${execution} in this session.`, logs: [] });
+    expect((await tool("run", { code: "async () => await dataforseo.serp({ keyword: 'a' })", wait_s: 0 }, heir)).out).toMatchObject(PAUSED_ON("t_2", "serp", 0.002));
+    const state = await fake.snapshot();
+    expect(state.calls.map((c) => [c.operation, c.onBehalf, c.outcome])).toEqual([
+      ["keyword-ideas", { machine: "laptop", credential: LAPTOP, session: null, agent: null, runToken: "run_1" }, "held"],
+      ["serp", { machine: "laptop", credential: LAPTOP_REISSUED, session: null, agent: null, runToken: null }, "held"],
+    ]);
+    expect(state.tickets.map((t) => [t.id, t.status])).toEqual([
+      ["t_1", "expired"],
+      ["t_2", "pending"],
+    ]);
   });
 });
 
@@ -335,7 +383,7 @@ describe("run", () => {
   it("sweeps stale pauses on a schedule while any execution is paused, and stops when none is", async () => {
     const session = newSession();
     const paused = await tool("run", { code: "async () => await dataforseo.serp({ keyword: 's' })", wait_s: 0 }, { session });
-    const stub = await getAgentByName(env.SESSIONS, `owner:laptop:${session}`);
+    const stub = await getAgentByName(env.SESSIONS, `owner:laptop:${LAPTOP}:${session}`);
     const sweeps = () => runInDurableObject(stub, async (agent: ToolSession) => (await agent.listSchedules()).filter((s) => s.callback === "sweepPaused").length);
     expect(await sweeps()).toBe(1);
     await runInDurableObject(stub, (agent: ToolSession) => agent.sweepPaused());

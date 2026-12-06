@@ -10,7 +10,8 @@ import type { Caller, ToolSession } from "./session";
 export const OWNER = "owner";
 
 /** Machine names by token hash, per isolate, for TOKEN_CACHE_MS: most tool calls skip the Ledger round trip that
- * `GatewayRpc.machineToken` costs. A revoked token keeps working here for at most that long. */
+ * `GatewayRpc.machineToken` costs. A revoked token still reaches its own ToolSession here for at most that long, but
+ * spends nothing: the gateway checks the credential again on every call and grant ask. */
 export const TOKEN_CACHE_MS = 60_000;
 export const SESSION_HEADER = "x-session";
 const SESSION = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
@@ -35,20 +36,20 @@ function unauthorized(): Response {
 export async function caller(request: Request, env: Env, now: number): Promise<Caller | Response> {
   const token = /^Bearer (\S+)$/.exec(request.headers.get("authorization") ?? "")?.[1];
   if (!token) return unauthorized();
-  const key = await sha256(token);
-  let machine = machines.get(key);
+  const credential = await sha256(token);
+  let machine = machines.get(credential);
   if (!machine || machine.until <= now) {
-    machines.delete(key);
+    machines.delete(credential);
     const name = await env.GATEWAY.machineToken(token);
     if (name === null) return unauthorized();
     machine = { machine: name, until: now + TOKEN_CACHE_MS };
-    machines.set(key, machine);
+    machines.set(credential, machine);
   }
   const session = request.headers.get(SESSION_HEADER);
-  return { owner: OWNER, machine: machine.machine, session: session !== null && SESSION.test(session) ? session : null };
+  return { owner: OWNER, machine: machine.machine, credential, session: session !== null && SESSION.test(session) ? session : null };
 }
 
-/** The caller's ToolSession: its session's own, or the machine's shared one for interactive sessions. No location
+/** The caller's ToolSession: its session's own, or the credential's shared one for interactive sessions. No location
  * hint: an object is made at the colo of its first request, which is the nearest to the machine that uses it (the
  * laptop's in Asia, a Sprite's in Virginia), and a Durable Object never moves afterwards. */
 export function toolSession(env: Env, who: Caller): Promise<DurableObjectStub<ToolSession>> {
@@ -56,5 +57,6 @@ export function toolSession(env: Env, who: Caller): Promise<DurableObjectStub<To
 }
 
 export function sessionName(who: Caller): string {
-  return who.session ? `${who.owner}:${who.machine}:${who.session}` : `${who.owner}:${who.machine}`;
+  const shared = `${who.owner}:${who.machine}:${who.credential}`;
+  return who.session ? `${shared}:${who.session}` : shared;
 }

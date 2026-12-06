@@ -7,8 +7,8 @@
 //   budget({ cap_usd, basis })    ask the owner (passkey) to let this caller spend up to cap_usd without per-call
 //                                approval: a gateway grant whose run token stays in this object, never on the machine
 //
-// Keyed by (owner, machine, session), not by MCP transport session: a resumed Claude Code process opens a new MCP
-// connection, and must still find the executions it paused.
+// Keyed by (owner, machine, credential, session), not by MCP transport session: a resumed Claude Code process opens a
+// new MCP connection, and must still find the executions it paused.
 import {
   type CodemodeRuntimeHandle,
   createCodemodeRuntime,
@@ -27,11 +27,14 @@ import { APPROVALS, wrapProgram } from "./prelude";
 import { sqlResults } from "./results";
 
 /** Who is calling, as `caller()` in index.ts established it from the bot token. `owner` is always the one owner today
- * and is carried so a second owner would get separate objects. `session` is null for interactive Claude Code, whose
- * machine shares one ToolSession. */
+ * and is carried so a second owner would get separate objects. `credential` is the bot token's SHA-256: the gateway
+ * refuses a call whose credential it revoked, and a token reissued under the same machine name gets a new ToolSession,
+ * never the old one's executions, results, or grant. `session` is null for interactive Claude Code, whose machine
+ * shares one ToolSession. */
 export interface Caller {
   owner: string;
   machine: string;
+  credential: string;
   session: string | null;
 }
 
@@ -156,14 +159,15 @@ export class ToolSession extends Agent<Env> {
   private results: ResultStore | null = null;
 
   async onStart(): Promise<void> {
-    this.ctx.storage.sql.exec(`CREATE TABLE IF NOT EXISTS bound (id INTEGER PRIMARY KEY CHECK (id = 1), owner TEXT NOT NULL, machine TEXT NOT NULL, session TEXT);
+    this.ctx.storage.sql.exec(`CREATE TABLE IF NOT EXISTS bound (id INTEGER PRIMARY KEY CHECK (id = 1), owner TEXT NOT NULL, machine TEXT NOT NULL,
+        credential TEXT NOT NULL, session TEXT);
       CREATE TABLE IF NOT EXISTS menu (name TEXT PRIMARY KEY, entry TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS run_token (id INTEGER PRIMARY KEY CHECK (id = 1), grant_id TEXT NOT NULL, token TEXT NOT NULL)`);
   }
 
   /** One MCP message from the Worker. Named apart from `Agent.mcp`, an instance property that would shadow an RPC
    * method of that name. The first call in an object's life binds it to its caller (stored), and a later call from
-   * another owner, machine, or session is refused: the object name already encodes them, this is the check. */
+   * another owner, machine, credential, or session is refused: the object name already encodes them, this is the check. */
   async answerMcp(message: unknown, caller: Caller): Promise<JsonRpcReply | null> {
     if (!this.bind(caller)) return failure(idOf(message), FORBIDDEN, "This tool session belongs to another caller.");
     return answer(message, this.surface());
@@ -171,14 +175,22 @@ export class ToolSession extends Agent<Env> {
 
   private bind(caller: Caller): boolean {
     const sql = this.ctx.storage.sql;
-    sql.exec("INSERT OR IGNORE INTO bound (id, owner, machine, session) VALUES (1, ?, ?, ?)", caller.owner, caller.machine, caller.session);
+    sql.exec(
+      "INSERT OR IGNORE INTO bound (id, owner, machine, credential, session) VALUES (1, ?, ?, ?, ?)",
+      caller.owner,
+      caller.machine,
+      caller.credential,
+      caller.session,
+    );
     const b = this.boundCaller();
-    return b !== null && b.owner === caller.owner && b.machine === caller.machine && b.session === caller.session;
+    return b !== null && b.owner === caller.owner && b.machine === caller.machine && b.credential === caller.credential && b.session === caller.session;
   }
 
   private boundCaller(): Caller | null {
-    const row = this.ctx.storage.sql.exec<{ owner: string; machine: string; session: string | null }>("SELECT owner, machine, session FROM bound").toArray()[0];
-    return row ? { owner: row.owner, machine: row.machine, session: row.session } : null;
+    const row = this.ctx.storage.sql
+      .exec<{ owner: string; machine: string; credential: string; session: string | null }>("SELECT owner, machine, credential, session FROM bound")
+      .toArray()[0];
+    return row ? { owner: row.owner, machine: row.machine, credential: row.credential, session: row.session } : null;
   }
 
   private surface(): ToolSurface {
@@ -391,7 +403,7 @@ export class ToolSession extends Agent<Env> {
   private onBehalf(): OnBehalf {
     const who = this.owner();
     const token = this.ctx.storage.sql.exec<{ token: string }>("SELECT token FROM run_token").toArray()[0]?.token ?? null;
-    return { machine: who.machine, session: who.session, agent: null, runToken: token };
+    return { machine: who.machine, credential: who.credential, session: who.session, agent: null, runToken: token };
   }
 
   private store(): ResultStore {
