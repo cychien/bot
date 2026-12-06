@@ -297,6 +297,27 @@ describe("turns", () => {
     expect(third.turns()).toEqual([]);
   });
 
+  it("a turn left sent by a dropped link while another session hit the usage limit goes again when the limit ends", async () => {
+    const { box, topic } = await project();
+    const a = await ask(box, topic, "one");
+    await webhook(message("/new", topic));
+    const b = await ask(box, topic, "two");
+    const until = T0 + 2 * HOUR;
+    await box.durable({ t: "accepted", turn: b.turn });
+    await box.durable({ t: "finished", turn: b.turn, outcome: { kind: "limited", until }, reply: "", usage: null, at: now() });
+    box.ws.close(1000, "gone");
+    await tick(0);
+    const next = await Box.connect();
+    expect(next.received[0]).toEqual({ t: "welcome", limitedUntil: until });
+    expect(next.turns()).toEqual([]);
+    expect(await rows("SELECT id, state FROM turns ORDER BY queued_at, rowid")).toEqual([
+      { id: a.turn, state: "sent" },
+      { id: b.turn, state: "finished" },
+    ]);
+    await tick(until - now());
+    expect(next.turns()).toEqual([{ t: "turn", turn: a.turn, session: { id: a.session, fresh: true }, text: "one" }]);
+  });
+
   it("/stop asks the box to stop the running turn", async () => {
     const { box, topic } = await project();
     const t = await ask(box, topic, "long job");

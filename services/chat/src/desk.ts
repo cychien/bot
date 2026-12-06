@@ -281,6 +281,11 @@ export class Desk extends DurableObject<Env> {
     const until = this.setting("limited_until");
     if (until !== null && Number(until) <= now) {
       this.sql.exec("DELETE FROM settings WHERE key IN ('limited_until', 'limit_told')");
+      // A hello during the limit delivered nothing, so each connected box gets now what its hello would have.
+      for (const project of this.projects()) {
+        const socket = this.socket(project.sprite);
+        if (socket) this.deliver(project.name, socket);
+      }
       const waiting = this.sql.exec("SELECT session FROM turns WHERE state = 'queued' GROUP BY session ORDER BY MIN(queued_at), MIN(rowid)").toArray();
       for (const r of waiting) this.dispatch(String(r.session), now);
     }
@@ -408,8 +413,12 @@ export class Desk extends DurableObject<Env> {
       this.ctx.waitUntil(this.openTopics());
     }
     this.send(ws, { t: "welcome", limitedUntil: this.limitedUntil(now) });
-    if (this.limitedUntil(now) !== null) return;
-    const open = this.sql.exec("SELECT * FROM turns WHERE project = ? AND state != 'finished' ORDER BY queued_at, rowid", frame.project).toArray().map(toTurn);
+    if (this.limitedUntil(now) === null) this.deliver(frame.project, ws);
+  }
+
+  /** Every turn of the project waiting for its box (resendOnHello), sent over `ws`. */
+  private deliver(project: string, ws: WebSocket): void {
+    const open = this.sql.exec("SELECT * FROM turns WHERE project = ? AND state != 'finished' ORDER BY queued_at, rowid", project).toArray().map(toTurn);
     for (const t of resendOnHello(open)) {
       const session = this.session(t.session)!;
       this.send(ws, { t: "turn", turn: t.id, session: { id: session.id, fresh: session.fresh }, text: t.text });
