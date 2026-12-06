@@ -4,7 +4,7 @@ import type { Ledger } from "./ledger";
 export interface Env {
   LEDGER: DurableObjectNamespace<Ledger>;
   TELEMETRY: D1Database;
-  /** The bot's `ChatRpc`, bound when the owner runs the chat bot; approval cards go to the chat as well as to ntfy. */
+  /** chat's `ChatRpc`: in phase 2, every approval notice goes there instead of ntfy. */
   NOTICES?: NoticeSink;
   /** The gateway's own origin, for approve links built without a Request (RPC calls). Its hostname is the passkeys' rpID. */
   GATEWAY_ORIGIN?: string;

@@ -1,3 +1,4 @@
+import type { CallRecord } from "../../telemetry/src/contract";
 import type { Env } from "./env";
 import { json } from "./util";
 
@@ -133,22 +134,7 @@ export async function ingestLogs(request: Request, env: Env, machine: string): P
   return json({ partialSuccess: {} });
 }
 
-export interface CallRecord {
-  machine: string;
-  session: string | null;
-  agent: string | null;
-  operation: string;
-  provider: string;
-  subject?: string;
-  via: string;
-  estimateUsd: number;
-  chargedUsd: number | null;
-  ok: boolean;
-  status: number | null;
-  started: number;
-  /** The Worker that relayed the call over RPC ("tools"), kept in attrs; absent for a machine's own HTTP call. */
-  relayedBy?: string;
-}
+export type { CallRecord };
 
 /** One row per call the gateway made to a third party, beside the hook events, so a session's agent work and its paid
  * calls join on the session id. A failure to record never fails the call. */

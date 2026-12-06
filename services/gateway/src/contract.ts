@@ -1,5 +1,5 @@
 // What the gateway offers another Worker over a service binding, and the types both sides speak. This file imports
-// nothing, so a bound Worker (the land relay, the tools, the bot) imports its types without pulling the gateway's
+// nothing, so a bound Worker (the land relay, tools, chat) imports its types without pulling the gateway's
 // code into its build. `GatewayRpc` in rpc.ts implements `GatewayContract`, so a method changed on one side fails the
 // other's typecheck.
 
@@ -26,13 +26,13 @@ export type Refusal =
 /** The Workers allowed to bind the gateway, by the name their calls are recorded under. */
 export type RpcCaller = "relay" | "tools" | "chat";
 
-/** Who a call is made for. `machine` is the name of the gateway token the box authenticated with (the box Claude Code
- * runs on), never a name the caller made up: the bound Worker resolved it with `machineToken` first. */
+/** Who a call is made for. `machine` is the name of the bot token the caller authenticated with (the machine Claude
+ * Code runs on), never a name the caller made up: the bound Worker resolved it with `machineToken` first. */
 export interface OnBehalf {
   machine: string;
   session: string | null;
   agent: string | null;
-  /** The run token of a grant the session holds. The tools keeps it in Cloudflare; a box never sees it. */
+  /** The run token of a grant the caller holds. Tools keeps it in Cloudflare; the machine never sees it. */
   runToken: string | null;
 }
 
@@ -113,34 +113,31 @@ export interface GrantAnswer {
   approveUrl: string;
 }
 
-export interface UsageRange {
+export interface SpendRange {
   /** Epoch milliseconds, inclusive. */
   since: number;
   /** Epoch milliseconds, exclusive. */
   until: number;
-  /** One session only, or every session. */
-  session: string | null;
 }
 
-/** Usage over a range, read from the two places it lives: model usage from Claude Code's own OTel `api_request` events
- * in D1 (API-equivalent dollars, a client-side estimate under a subscription), and third-party calls from the
- * `gateway.call` rows and the ledger's charges. */
-export interface UsageSummary {
-  model: { apiEquivalentUsd: number; inputTokens: number; outputTokens: number; requests: number; sessions: number };
-  thirdParty: { calls: number; failed: number; spentUsd: number; byOperation: readonly { operation: string; calls: number; usd: number }[] };
+/** What the ledger charged over a range (reservations counted at their estimate, as every cap counts them) and the
+ * grants still open. Model usage and call counts are telemetry's (`TelemetryContract.usage`). */
+export interface Spending {
+  spentUsd: number;
+  byVia: { grant: number; ticket: number };
   grants: readonly GrantView[];
 }
 
-/** What the gateway tells the owner's chat, besides its ntfy push: an approval to give, and a decision made. Every
- * approval request comes from the ledger, whichever path asked (a skill script over HTTP, the tools over RPC), so
- * this is the one place the chat learns of them. `session` routes the card to the conversation that asked. */
+/** What the gateway tells the owner: an approval to give, and a decision made. Every approval request comes from the
+ * ledger, whichever path asked (a skill script over HTTP, tools over RPC), so this is the one place notices start. In
+ * phase 2 they go to chat, where `session` routes the card to the project's topic; in phase 1 to ntfy. */
 export type Notice =
   | { kind: "ticket"; ticket: string; machine: string; session: string | null; operation: string; priceUsd: number; detail: string; approveUrl: string }
   | { kind: "grant"; grant: string; machine: string; session: string | null; label: string; capUsd: number; approveUrl: string }
   | { kind: "decided"; id: string; status: "approved" | "denied" | "active" | "ended"; session: string | null };
 
-/** Implemented by the bot's `BotRpc`. The gateway binds it optionally: without the binding, ntfy alone carries
- * approvals, exactly as before. A notice that fails to deliver never fails the gateway's own work. */
+/** Implemented by chat's `ChatRpc`, bound as `NOTICES` and used only in phase 2. A notice that fails to deliver never
+ * fails the gateway's own work. */
 export interface NoticeSink {
   notice(notice: Notice): Promise<void>;
 }
@@ -166,6 +163,6 @@ export interface GatewayContract {
   decision(id: string, machine: string): Promise<Decided | null>;
   /** A run grant asked for on a session's behalf, as `POST /v1/grants` asks; the owner allows it with a passkey. */
   requestGrant(ask: GrantAsk, onBehalf: OnBehalf, caller: RpcCaller): Promise<GrantAnswer>;
-  /** Usage over a range, for the owner's `/usage` in chat. */
-  usage(range: UsageRange): Promise<UsageSummary>;
+  /** What the ledger charged over a range, for the owner's `/usage` in chat beside telemetry's usage. */
+  spending(range: SpendRange): Promise<Spending>;
 }

@@ -16,14 +16,14 @@ import type {
   OnBehalf,
   Refusal,
   RpcCaller,
-  UsageRange,
-  UsageSummary,
+  SpendRange,
+  Spending,
 } from "./contract";
 import type { Env } from "./env";
 import { issue } from "./github";
 import { ledger } from "./ledger";
 import { described } from "./operations";
-import { usage } from "./usage";
+import { spending } from "./spending";
 
 export class GatewayRpc extends WorkerEntrypoint<Env> implements GatewayContract {
   async installationToken(repo: string, access: Access, caller: RpcCaller): Promise<Minted | Refusal> {
@@ -60,7 +60,7 @@ export class GatewayRpc extends WorkerEntrypoint<Env> implements GatewayContract
     throw new Error("not implemented");
   }
 
-  async usage(range: UsageRange): Promise<UsageSummary> {
-    return usage(this.env, range);
+  async spending(range: SpendRange): Promise<Spending> {
+    return spending(this.env, range);
   }
 }
