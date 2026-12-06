@@ -43,6 +43,8 @@ async function boxConnect(request: Request, env: Env): Promise<Response> {
   const headers = new Headers(request.headers);
   headers.delete("authorization");
   headers.set("x-sprite", sprite);
+  // The Desk checks it again while the link lasts, so revoking it ends the link.
+  headers.set("x-bot-token", token);
   return desk(env).fetch(new Request(request, { headers }));
 }
 

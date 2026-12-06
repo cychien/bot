@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { decisionPrompt, desk } from "../src/desk";
 import { PHASE } from "../src/phase";
 import { REPAINT_MS } from "../src/render";
-import { Box, type Fake, OWNER, T0, fakeWorld, message, now, reset, rows, setNow, settle, tick, webhook } from "./harness";
+import { Box, type Fake, OWNER, T0, fakeWorld, gateway, message, now, reset, rows, setNow, settle, tick, webhook } from "./harness";
 
 let tg: Fake;
 
@@ -122,6 +122,53 @@ describe("phase 2 wiring", () => {
     await webhook(message("hi", Number((await rows("SELECT topic FROM projects"))[0]!.topic)));
     expect(await rows("SELECT name, url FROM projects")).toEqual([{ name: "brew-site", url: "https://brew-site-abc.sprites.app" }]);
     expect(tg.rings.map((r) => r.url)).toEqual(["https://brew-site-abc.sprites.app/doorbell"]);
+  });
+
+  it("a revoked bot token stops being served within five minutes, by the alarm, with nothing else due", async () => {
+    const { box, topic } = await project();
+    await gateway().revoke("bot-brew");
+    await tick(T0 + 5 * MIN - 1 - now());
+    expect(box.closed).toBeNull();
+    await tick(1);
+    expect(box.closed).toEqual({ code: 1008, reason: "bot token revoked" });
+    await webhook(message("hi", topic));
+    expect(box.turns()).toEqual([]);
+    expect(await rows("SELECT state FROM turns")).toEqual([{ state: "queued" }]);
+  });
+
+  it("a schedule due in the alarm that closes a revoked link rings the doorbell instead of sending into the closed link", async () => {
+    const { box, topic } = await project();
+    await webhook(message("/cron add 5 9 * * * check", topic));
+    await gateway().revoke("bot-brew");
+    await tick(T0 + 5 * MIN - now());
+    expect(box.closed).toEqual({ code: 1008, reason: "bot token revoked" });
+    expect(box.turns()).toEqual([]);
+    const [turn] = await rows("SELECT id, session, state FROM turns");
+    expect(turn).toEqual({ id: expect.stringMatching(/^cron:/), session: expect.any(String), state: "queued" });
+    expect(tg.rings.map((r) => [r.at - T0, r.body])).toEqual([[5 * MIN, { warm: { id: turn!.session, fresh: true } }]]);
+  });
+
+  it("a revoked bot token is checked again before a frame is taken once five minutes have passed", async () => {
+    const { box, topic } = await project();
+    const t = await ask(box, topic, "hi");
+    await box.durable({ t: "accepted", turn: t.turn });
+    await gateway().revoke("bot-brew");
+    setNow(now() + 5 * MIN);
+    await box.durable({ t: "finished", turn: t.turn, outcome: { kind: "done" }, reply: "forged", usage: null, at: now() });
+    expect(box.closed).toEqual({ code: 1008, reason: "bot token revoked" });
+    expect(box.acks()).toEqual([1]);
+    expect(await rows("SELECT state, reply FROM turns")).toEqual([{ state: "accepted", reply: null }]);
+  });
+
+  it("a bot token the gateway cannot check closes the link, and the box's next dial is checked afresh", async () => {
+    const { box } = await project();
+    const outage = vi.spyOn(env.GATEWAY, "machineToken").mockRejectedValue(new Error("gateway unreachable"));
+    await tick(5 * MIN);
+    expect(box.closed).toEqual({ code: 1011, reason: "cannot check the bot token" });
+    outage.mockRestore();
+    const again = await Box.connect();
+    await tick(5 * MIN);
+    expect(again.closed).toBeNull();
   });
 
   it("a topic the bot could not open is retried by the alarm", async () => {

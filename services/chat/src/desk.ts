@@ -65,9 +65,12 @@ export interface Ack {
   emoji: "👀" | "⏳";
 }
 
-/** What a hibernated socket remembers: the Sprite (and so the project) on the other end. */
+/** What a hibernated socket remembers: the Sprite (and so the project) on the other end, the bot token it connected
+ * with, and when the gateway last said that token still names that Sprite. */
 interface Attachment {
   sprite: string;
+  token: string;
+  checkedAt: number;
 }
 
 /** The one owner today; the Desk's name carries it, so a second owner gets a separate Desk with no data to move. */
@@ -83,6 +86,9 @@ export const FAILED_GAP_MS = 5000;
 export const GIVE_UP_AFTER = 3;
 export const TOPIC_RETRY_MS = 30_000;
 const DOORBELL_TIMEOUT_MS = 30_000;
+const PHASE_ONE = "chat is in phase 1";
+/** A revoked bot token stops being served within this long. */
+export const TOKEN_RECHECK_MS = 5 * 60_000;
 /** A paint the object did not live to finish is resumed by the alarm after one Telegram call's longest wait. */
 const PAINT_STALL_MS = TELEGRAM_TIMEOUT_MS;
 
@@ -176,6 +182,8 @@ export class Desk extends DurableObject<Env> {
   private again = false;
   private readonly failures = new Map<string, number>();
   private readonly creating = new Set<string>();
+  /** One gateway check per socket at a time, so the frames that wait on it are taken in the order they came. */
+  private readonly rechecks = new Map<WebSocket, Promise<boolean>>();
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -235,37 +243,68 @@ export class Desk extends DurableObject<Env> {
     return ack(emoji);
   }
 
-  /** A box's WebSocket, after the Worker checked its bot token and named its Sprite (`x-sprite`). Any of the owner's
-   * Sprites may connect: its first hello makes it a project. An older socket of the same Sprite is closed (1000,
-   * "replaced"): one link per Sprite. */
+  /** A box's WebSocket, after the Worker checked its bot token (`x-bot-token`) and named its Sprite (`x-sprite`). Any
+   * of the owner's Sprites may connect: its first hello makes it a project. An older socket of the same Sprite is
+   * closed (1000, "replaced"): one link per Sprite. */
   async fetch(request: Request): Promise<Response> {
     const sprite = request.headers.get("x-sprite");
-    if (PHASE !== 2 || !sprite) return new Response(null, { status: 403 });
+    const token = request.headers.get("x-bot-token");
+    if (PHASE !== 2 || !sprite || !token) return new Response(null, { status: 403 });
     if (request.headers.get("upgrade")?.toLowerCase() !== "websocket") return new Response(null, { status: 426 });
-    for (const old of this.ctx.getWebSockets(sprite)) old.close(1000, "replaced");
+    for (const old of this.ctx.getWebSockets(sprite)) hangUp(old, 1000, "replaced");
     const pair = new WebSocketPair();
     this.ctx.acceptWebSocket(pair[1], [sprite]);
-    pair[1].serializeAttachment({ sprite } satisfies Attachment);
+    pair[1].serializeAttachment({ sprite, token, checkedAt: Date.now() } satisfies Attachment);
     return new Response(null, { status: 101, webSocket: pair[0] });
   }
 
   async webSocketMessage(ws: WebSocket, data: string | ArrayBuffer): Promise<void> {
-    if (typeof data !== "string") return;
+    if (!(await this.serving(ws, Date.now())) || typeof data !== "string") return;
     const frame = parseBoxFrame(data);
     if (!frame) return;
     this.apply(attachment(ws).sprite, ws, frame, Date.now());
     await this.settle();
   }
 
+  /** Whether the box on `ws` is still served: only in phase 2, and only while its bot token names its Sprite, asked of
+   * the gateway again once TOKEN_RECHECK_MS has passed. A socket that is not is closed. */
+  private serving(ws: WebSocket, now: number): Promise<boolean> | boolean {
+    if (PHASE !== 2) {
+      hangUp(ws, 1008, PHASE_ONE);
+      return false;
+    }
+    const a = attachment(ws);
+    if (now - a.checkedAt < TOKEN_RECHECK_MS) return true;
+    let check = this.rechecks.get(ws);
+    if (!check) {
+      check = this.recheck(ws, a, now).finally(() => this.rechecks.delete(ws));
+      this.rechecks.set(ws, check);
+    }
+    return check;
+  }
+
+  private async recheck(ws: WebSocket, a: Attachment, now: number): Promise<boolean> {
+    let sprite: string | null;
+    try {
+      sprite = await this.env.GATEWAY.machineToken(a.token);
+    } catch (error) {
+      console.log(JSON.stringify({ event: "chat.token_check_failed", sprite: a.sprite, message: (error as Error).message }));
+      hangUp(ws, 1011, "cannot check the bot token");
+      return false;
+    }
+    if (sprite !== a.sprite) {
+      hangUp(ws, 1008, "bot token revoked");
+      return false;
+    }
+    ws.serializeAttachment({ ...a, checkedAt: now } satisfies Attachment);
+    return true;
+  }
+
   /** Nothing to store: whether a Sprite is connected is read from ctx.getWebSockets(sprite). Turns it held stay as
    * they are; `sent` ones go again on its next hello, accepted ones come back finished from its journal. Only the close
    * handshake is answered, so the box's socket ends at once instead of waiting out its close timeout. */
   async webSocketClose(ws: WebSocket): Promise<void> {
-    try {
-      ws.close(1000, "bye");
-    } catch {
-      // the runtime already answered it
-    }
+    hangUp(ws, 1000, "bye");
   }
 
   /** From the gateway, through ChatRpc (phase 2 only). */
@@ -277,10 +316,15 @@ export class Desk extends DurableObject<Env> {
     await this.settle();
   }
 
-  /** Every due time is derived from rows, so a lost alarm is recovered by the next one set. Phase 1: nothing. */
+  /** Every due time is derived from rows, so a lost alarm is recovered by the next one set. Phase 1: nothing, and a
+   * box socket left from phase 2 is closed. */
   async alarm(): Promise<void> {
-    if (PHASE !== 2) return;
+    if (PHASE !== 2) {
+      for (const ws of this.ctx.getWebSockets()) hangUp(ws, 1008, PHASE_ONE);
+      return;
+    }
     const now = Date.now();
+    await Promise.all(this.links().map((ws) => this.serving(ws, now)));
     const until = this.setting("limited_until");
     if (until !== null && Number(until) <= now) {
       this.sql.exec("DELETE FROM settings WHERE key IN ('limited_until', 'limit_told')");
@@ -789,6 +833,7 @@ export class Desk extends DurableObject<Env> {
       const next = nextFire(s.cron, this.timezone, s.lastFiredAt ?? s.createdAt);
       if (Number.isFinite(next)) due.push(next);
     }
+    for (const ws of this.links()) due.push(attachment(ws).checkedAt + TOKEN_RECHECK_MS);
     const oldest = this.sql.exec("SELECT MIN(at) AS at FROM updates").one().at;
     if (oldest !== null) due.push(Number(oldest) + UPDATE_TTL_MS);
     if (due.length === 0) await this.ctx.storage.deleteAlarm();
@@ -910,8 +955,14 @@ export class Desk extends DurableObject<Env> {
     }));
   }
 
+  /** The Sprite's open link. A socket the Desk closed stays listed until its close handshake ends, which a dead peer
+   * never finishes. */
   private socket(sprite: string): WebSocket | null {
-    return this.ctx.getWebSockets(sprite)[0] ?? null;
+    return this.links(sprite)[0] ?? null;
+  }
+
+  private links(sprite?: string): WebSocket[] {
+    return this.ctx.getWebSockets(sprite).filter((ws) => ws.readyState === WebSocket.OPEN);
   }
 
   private send(ws: WebSocket, frame: DeskFrame): void {
@@ -979,6 +1030,14 @@ export function desk(env: Env): DurableObjectStub<Desk> {
 
 export function attachment(ws: WebSocket): Attachment {
   return ws.deserializeAttachment() as Attachment;
+}
+
+function hangUp(ws: WebSocket, code: number, reason: string): void {
+  try {
+    ws.close(code, reason);
+  } catch {
+    // already closed, or its close already answered by the runtime
+  }
 }
 
 const VERBS: Record<Extract<Notice, { kind: "decided" }>["status"], string> = {

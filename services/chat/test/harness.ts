@@ -103,9 +103,15 @@ export async function tick(ms: number): Promise<void> {
   }
 }
 
+/** The fake gateway's spec controls. */
+export function gateway(): { revoke(token: string): Promise<void>; restore(): Promise<void> } {
+  return env.GATEWAY as unknown as ReturnType<typeof gateway>;
+}
+
 export async function reset(): Promise<void> {
   vi.useFakeTimers({ toFake: ["Date"] });
   setNow(T0);
+  await gateway().restore();
   const stub = desk(env);
   await runInDurableObject(stub, async (_, state) => {
     for (const ws of state.getWebSockets()) ws.close(1000, "reset");

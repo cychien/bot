@@ -1,11 +1,22 @@
-// The gateway's GatewayRpc as chat sees it: bot tokens named after Sprites, and a fixed day of spending.
+// The gateway's GatewayRpc as chat sees it: bot tokens named after Sprites (which a spec may revoke), and a fixed
+// day of spending.
 import { WorkerEntrypoint } from "cloudflare:workers";
 
 const TOKENS = { "bot-brew": "brew-site", "bot-seo": "seo", "bot-laptop": "laptop" };
+const revoked = new Set();
 
 export class GatewayRpc extends WorkerEntrypoint {
   async machineToken(token) {
-    return TOKENS[token] ?? null;
+    return revoked.has(token) ? null : (TOKENS[token] ?? null);
+  }
+
+  /** Spec controls, not part of the gateway's contract. */
+  async revoke(token) {
+    revoked.add(token);
+  }
+
+  async restore() {
+    revoked.clear();
   }
 
   async spending() {
