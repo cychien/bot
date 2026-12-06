@@ -1,0 +1,66 @@
+# Services
+
+Everything the personal assistant deploys. Claude Code is the only orchestrator; each service here is a tool it calls
+or a transport that carries words to it. The architecture and its evidence are in `docs/features/chat-bot/plan.md`.
+
+## What each one is
+
+- `gateway/`: the Cloudflare Worker `skills-gateway`: third-party credentials, the operation menu and prices, the Ledger.
+  It approves spending with the owner's passkey, issues bot tokens, mints GitHub tokens, and sends approval notices.
+- `telemetry/`: the Worker `telemetry`: the D1 `events` table, fed by Claude Code's OTel and `gateway.call` rows.
+  It answers usage queries (`TelemetryRpc.usage`) and decides nothing.
+- `tools/`: the Worker `tools`: a Code Mode MCP server, one `ToolSession` Durable Object per caller.
+  It authenticates bot tokens only and runs every third-party call through the gateway; it holds no secret.
+- `relay/`: the Worker `land-relay`: the `land` skill's GitHub webhooks, stack rebases, and the runner's inbox.
+  Unchanged by the assistant.
+- `chat/`: the Worker `chat`: the Telegram webhook and the `Desk` Durable Object, one topic per project.
+  It wakes and keeps warm each project's Sprite and carries turns to its box; phase 2 only.
+- `box/`: the Node daemon on each project Sprite: a WebSocket to the Desk, Claude Code processes, the turn journal.
+  Phase 2 only; it never runs on the laptop.
+- `sprites/`: the provisioning script for project Sprites and the `project` helper (console, proxy, SSH config).
+  Phase 2 only; it refuses to create a Sprite in phase 1.
+
+## Deploy order
+
+Each Worker deploys from its own folder with `npx wrangler deploy`, after `npm ci` and `npm test`.
+
+1. `telemetry`: the gateway records calls through it.
+2. `gateway`: everything else binds its `GatewayRpc`.
+3. `relay` and `tools`, in either order.
+4. `chat`, in both phases (it is inert in phase 1). The gateway binds chat (`NOTICES`) and chat binds the gateway, so
+   the first time, deploy the gateway once more after chat.
+
+## The phase switch
+
+`phase.json` is the only place the phase is written: `{ "phase": 1 }` or `{ "phase": 2 }`. The gateway and chat import
+it when they are built, and the provisioning script reads it, so a change takes effect on the next deploy.
+
+| | Phase 1 (the default) | Phase 2 |
+| --- | --- | --- |
+| Approval notices (gateway) | ntfy | the project's topic in Telegram, through the `NOTICES` binding; ntfy and a logged `gateway.notify_misconfigured` if the binding is missing |
+| Telegram webhook (chat) | answers 200 with an empty body, does nothing | takes the owner's messages |
+| Box connect (chat) | 403 | a project Sprite's box dials in |
+| Desk alarm (chat) | does nothing: no doorbell, no keep-warm, no schedule | rings doorbells, keeps Sprites warm, fires schedules |
+| Provisioning (sprites) | refuses | creates project Sprites |
+
+`tools`, `telemetry`, and `relay` do not read it: they serve both phases unchanged.
+
+### Flip to phase 2
+
+1. Set `phase.json` to `{ "phase": 2 }` and commit it.
+2. Set chat's secrets, from `services/chat`: `npx wrangler secret put` for `TELEGRAM_API_TOKEN`,
+   `TELEGRAM_WEBHOOK_SECRET`, `OWNER_TELEGRAM_ID`, and `SPRITES_TOKEN`.
+3. Deploy chat, then the gateway, so the gateway's `NOTICES` binding finds the chat it sends to.
+4. Point the bot at chat: Telegram's `setWebhook` with `https://<chat>/telegram/webhook` and the webhook secret.
+5. Provision each project's Sprite with `services/sprites`.
+6. Check: a message in a project's topic gets 👀 and a reply from its Sprite; a paid call's approval arrives as a card in
+   that topic and not on ntfy.
+
+### Flip back to phase 1
+
+1. Set `phase.json` to `{ "phase": 1 }` and commit it.
+2. Deploy the gateway, then chat. Approvals go to ntfy again; the webhook, box connect, and the Desk's alarm go quiet.
+3. Optionally, Telegram's `deleteWebhook`, so the bot stops receiving messages it would ignore.
+
+Nothing is deleted: chat's secrets, the Desk's topics and schedules, and the project Sprites stay, and an idle Sprite
+costs only its cold storage. Push each project's work from its Sprite before relying on the laptop's checkout.
