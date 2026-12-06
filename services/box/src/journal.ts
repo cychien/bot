@@ -8,6 +8,8 @@ import type { DurableBoxFrame, SessionId, TurnId } from "../../chat/src/wire.ts"
 export type Entry =
   /** Written before the message goes to Claude Code's stdin. */
   | { k: "accepted"; turn: TurnId; session: SessionId; at: number }
+  /** Written by compaction only: live, a turn finishes with its durable `finished` frame, one write, so a crash can
+   * never leave a turn finished with no frame to send. */
   | { k: "finished"; turn: TurnId; at: number }
   /** A session this box started: later turns resume it, and a fresh request for it resumes instead of failing. */
   | { k: "session"; session: SessionId; at: number }
@@ -115,20 +117,24 @@ export class Journal {
     closeSync(this.fd);
   }
 
+  private finished(turn: TurnId, at: number): void {
+    const r = this.turns.get(turn);
+    if (r) this.turns.set(turn, { ...r, state: "finished", finishedAt: at });
+  }
+
   private apply(entry: Entry): void {
     switch (entry.k) {
       case "accepted":
         if (!this.turns.has(entry.turn)) this.turns.set(entry.turn, { session: entry.session, state: "accepted", acceptedAt: entry.at, finishedAt: null });
         return;
-      case "finished": {
-        const r = this.turns.get(entry.turn);
-        if (r) this.turns.set(entry.turn, { ...r, state: "finished", finishedAt: entry.at });
+      case "finished":
+        this.finished(entry.turn, entry.at);
         return;
-      }
       case "session":
         if (!this.sessions.has(entry.session)) this.sessions.set(entry.session, entry.at);
         return;
       case "frame":
+        if (entry.frame.t === "finished") this.finished(entry.frame.turn, entry.frame.at);
         this.highest = Math.max(this.highest, entry.frame.seq);
         if (entry.frame.seq > this.acked) this.frames.set(entry.frame.seq, entry.frame);
         return;

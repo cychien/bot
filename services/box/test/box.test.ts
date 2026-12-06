@@ -2,11 +2,15 @@
 // fake `claude` that keeps transcripts and session locks the way the real one does.
 import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { randomUUID } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, test } from "node:test";
 import type { BoxConfig } from "../src/config.ts";
+import { Journal } from "../src/journal.ts";
+import { DeskLink } from "../src/link.ts";
 import { type Daemon, start } from "../src/main.ts";
+import { Supervisor } from "../src/supervisor.ts";
 import { FakeDesk } from "./fake-desk.ts";
 
 const TOKEN = "bot-token-1";
@@ -281,5 +285,49 @@ describe("box against a fake Desk", () => {
     assert.equal(starts().length, 1);
     const other = await fetch(`http://127.0.0.1:${daemon.port}/`, { method: "GET" });
     assert.equal(other.status, 404);
+  });
+});
+
+describe("a crash at any journal write of a turn's life", () => {
+  async function crashAfter(writes: number, home: string, turn: string, session: string): Promise<void> {
+    const c = { ...config(), home };
+    const journal = Journal.open(join(home, "journal.jsonl"));
+    const write = journal.record.bind(journal);
+    let written = 0;
+    journal.record = (entry) => {
+      if (written++ < writes) write(entry);
+    };
+    const supervisor = new Supervisor(c, journal, new DeskLink(c, journal, () => [], { frame() {}, opened() {} }), undefined, undefined, env());
+    supervisor.turn({ t: "turn", turn, session: { id: session, fresh: true }, text: "hi" });
+    while (supervisor.busy()) await new Promise((r) => setTimeout(r, 10));
+    await supervisor.shutdown();
+    journal.close();
+  }
+
+  test("after the restart the Desk gets the turn's finished frame, and a turn the journal accepted never runs again", async () => {
+    const seen: string[] = [];
+    for (let writes = 0; writes <= 6; writes++) {
+      const home = join(root, `crash-${writes}`);
+      const turn = `tg:1:3${writes}`;
+      mkdirSync(home);
+      const session = randomUUID();
+      await crashAfter(writes, home, turn, session);
+      const before = starts().length;
+      const daemon = await boot({ ...config(), home });
+      await desk.until("hello", () => desk.connected && desk.frames.filter((f) => f.t === "hello").length === writes + 1);
+      desk.send({ t: "turn", turn, session: { id: session, fresh: true }, text: "hi" });
+      await desk.until(`the finished frame after a crash at write ${writes}`, () => desk.finished(turn) !== undefined);
+      seen.push(`${desk.finished(turn)!.outcome.kind}, ${starts().length > before ? "run" : "not run"}`);
+      await halt(daemon);
+    }
+    assert.deepEqual(seen, [
+      "done, run",
+      "done, run",
+      "interrupted, not run",
+      "interrupted, not run",
+      "interrupted, not run",
+      "done, not run",
+      "done, not run",
+    ]);
   });
 });

@@ -63,6 +63,19 @@ describe("journal", () => {
     assert.equal(readFileSync(path, "utf8"), "");
   });
 
+  test("a turn's durable finished frame is its finish: one write, replayed as finished and still owed to the Desk", () => {
+    const path = join(dir(), "journal.jsonl");
+    const j = Journal.open(path);
+    j.record({ k: "accepted", turn: "a", session: S, at: 2 });
+    j.record({ k: "frame", frame: { t: "finished", seq: 1, turn: "a", outcome: { kind: "done" }, reply: "ok", usage: null, at: 5 } });
+    assert.equal(j.turn("a"), "finished");
+    j.close();
+    const again = Journal.open(path);
+    assert.equal(again.turn("a"), "finished");
+    assert.deepEqual(again.unfinished(), []);
+    assert.deepEqual(again.unacked(), [{ t: "finished", seq: 1, turn: "a", outcome: { kind: "done" }, reply: "ok", usage: null, at: 5 }]);
+  });
+
   test("an ack covers every frame up to it; a repeated or older ack changes nothing", () => {
     const j = Journal.open(join(dir(), "journal.jsonl"));
     for (const seq of [1, 2, 3]) j.record({ k: "frame", frame: { t: "accepted", seq, turn: `t${seq}` } });

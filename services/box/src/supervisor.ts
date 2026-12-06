@@ -8,7 +8,8 @@ import { type Emit, FRESH_READING, LIMIT, type Reading, inTerminal, limitResetsA
 import type { BoxConfig } from "./config.ts";
 import type { Journal } from "./journal.ts";
 
-/** Where frames go: the link numbers durable ones through the journal and sends whatever it can. */
+/** Where frames go: the link numbers durable ones and journals them before it sends whatever it can. A turn is finished
+ * in the journal by its `finished` frame alone. */
 export interface Outbound {
   emit(frame: Emit): void;
 }
@@ -225,9 +226,9 @@ export class Supervisor {
     return hot;
   }
 
-  /** A turn's result: journal its finish, send it, and give the process the next waiting turn. */
+  /** A turn's result: send it (its durable frame is the journal's record of the finish), and give the process the next
+   * waiting turn. */
   private settle(hot: Hot, finished: Extract<Emit, { t: "finished" }>): void {
-    this.journal.record({ k: "finished", turn: finished.turn, at: this.now() });
     this.out.emit(finished);
     hot.inflight = null;
     const next = hot.waiting.shift();
@@ -245,7 +246,6 @@ export class Supervisor {
   }
 
   private finish(turn: TurnId, outcome: Outcome, reply: string): void {
-    this.journal.record({ k: "finished", turn, at: this.now() });
     this.out.emit({ t: "finished", turn, outcome, reply, usage: null, at: this.now() });
   }
 
