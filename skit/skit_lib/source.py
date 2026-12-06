@@ -71,6 +71,10 @@ def pull(source):
     _git("checkout", "--quiet", "--detach", "FETCH_HEAD", cwd=target)
 
 
+def restore(commit):
+    _git("checkout", "--quiet", "--detach", commit, cwd=checkout())
+
+
 def commit(source):
     folder = root(source)
     if not (folder / ".git").exists():

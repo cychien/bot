@@ -139,6 +139,21 @@ class Install(Harness):
         self.assertNotIn("source:", r.stdout)
         self.assertNotIn("seo-d", self.installed())
 
+    def test_a_ref_switch_that_names_an_unknown_target_leaves_the_checkout_at_the_ref_the_state_names(self):
+        self.assertEqual(self.bootstrap("seo").returncode, 0)
+        self.git("checkout", "-q", "-b", "next")
+        self.skill("seo", "seo-c")
+        self.commit()
+        self.git("checkout", "-q", "main")
+        checkout = self.home / ".agents" / "skit" / "source"
+        main_commit = subprocess.run(["git", "rev-parse", "main"], cwd=self.repo, capture_output=True, text=True).stdout.strip()
+        self.assertIn("no bundle or skill named nope", self.skit("install", "nope", "--ref", "next", ok=False))
+        head = subprocess.run(["git", "rev-parse", "HEAD"], cwd=checkout, capture_output=True, text=True).stdout.strip()
+        self.assertEqual(head, main_commit)
+        self.skit("install", "seo", "--ref", "main")
+        self.assertEqual(self.installed(), ["base", "hook-runtime", "seo-a", "seo-b"])
+        self.assertIn(f"source: file://{self.repo} at main, commit {main_commit[:7]}", self.skit("list"))
+
 
 class Update(Harness):
     def setUp(self):

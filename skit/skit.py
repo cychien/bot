@@ -64,18 +64,32 @@ def chosen_source(data, args):
     return current
 
 
+def targets_catalog(data, src, targets):
+    """The catalog of `src`, which must name every target. A failed check moves the checkout back to the commit the
+    state names, so the state and what a later install reads still agree."""
+    previous = data["source"]
+    moved = src["kind"] == "git" and previous and previous.get("ref") != src["ref"]
+    if moved:
+        source.pull(src)
+    else:
+        source.ensure(src)
+    catalog = Catalog(source.root(src))
+    try:
+        catalog.check_targets(targets)
+    except SystemExit:
+        if moved and previous["kind"] == "git" and previous["location"] == src["location"] and data["commit"]:
+            source.restore(data["commit"])
+        raise
+    return catalog
+
+
 def cmd_install(args):
     data = state.load()
     src = chosen_source(data, args)
     previous = data["source"]
     if previous and source.describe(src) != source.describe(previous):
         print(f"source: {source.describe(previous)} -> {source.describe(src)}")
-    if src["kind"] == "git" and previous and previous.get("ref") != src["ref"]:
-        source.pull(src)
-    else:
-        source.ensure(src)
-    catalog = Catalog(source.root(src))
-    catalog.check_targets(args.targets)
+    catalog = targets_catalog(data, src, args.targets)
     dropped = [a for a in data["agents"] if args.agent and a not in args.agent]
     if dropped:
         place.unlink_agents(dropped, data["skills"])
