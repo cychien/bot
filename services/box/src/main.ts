@@ -2,18 +2,15 @@
 // box: runs Claude Code sessions for the owner's chat on this project Sprite.
 //
 //   node services/box/src/main.ts run          the daemon (what the Sprite service runs)
-//   node services/box/src/main.ts install      the Sprite service
 //   node services/box/src/main.ts status       config, daemon, journal backlog
-//   node services/box/src/main.ts uninstall
 //
-// Configuration: ~/.agents/box/config.json (config.ts), written by services/sprites.
+// Configuration: ~/.agents/box/config.json (config.ts). services/sprites writes it and registers the Sprite service.
 import { closeSync, mkdirSync, openSync, readFileSync, rmSync, writeFileSync, writeSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { type BoxConfig, loadConfig } from "./config.ts";
 import { DeskLink, Doorbell, holdAction } from "./link.ts";
 import { Journal } from "./journal.ts";
-import { install, uninstall } from "./service.ts";
 import { Supervisor } from "./supervisor.ts";
 
 export const TICK_MS = 1000;
@@ -154,11 +151,9 @@ async function main(argv: string[]): Promise<number> {
   const command = argv[0] ?? "run";
   try {
     if (command === "run") await run(home);
-    else if (command === "install") console.log(await install(loadConfig(process.env, home)));
-    else if (command === "uninstall") console.log(await uninstall());
     else if (command === "status") console.log(status(home));
     else {
-      console.error("usage: box run | install | status | uninstall");
+      console.error("usage: box run | status");
       return 2;
     }
   } catch (error) {

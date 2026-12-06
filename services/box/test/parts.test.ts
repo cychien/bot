@@ -7,7 +7,6 @@ import { describe, test } from "node:test";
 import { ConfigError, loadConfig } from "../src/config.ts";
 import { type Entry, Journal, KEPT_TURNS } from "../src/journal.ts";
 import { backoff, holdAction, warmHint } from "../src/link.ts";
-import { spriteService } from "../src/service.ts";
 
 const S = "11111111-1111-4111-8111-111111111111";
 
@@ -183,30 +182,5 @@ describe("configuration", () => {
   test("plain ws and http are allowed to this machine only", () => {
     const { config } = load({ ...good, desk: "ws://127.0.0.1:8787/v1/box/connect", tools: "http://localhost:8788/mcp" });
     assert.equal(config().desk.href, "ws://127.0.0.1:8787/v1/box/connect");
-  });
-});
-
-describe("Sprite service", () => {
-  test("runs the daemon in the project folder with its secrets, and routes the Sprite's URL to the doorbell", () => {
-    const home = dir();
-    writeFileSync(
-      join(home, "config.json"),
-      JSON.stringify({
-        sprite: "brew-site",
-        url: "https://brew-site-abc.sprites.app",
-        project: { name: "brew-site", dir: "/home/sprite/brew-site" },
-        desk: "wss://chat.example.workers.dev/v1/box/connect",
-        tools: "https://tools.example.workers.dev/mcp",
-        telemetry: "https://telemetry.example.workers.dev/otlp/v1/logs",
-        gateway: "https://skills-gateway.example.workers.dev",
-      }),
-    );
-    const config = loadConfig({ BOT_TOKEN: "bot-1" }, home);
-    assert.deepEqual(spriteService("/usr/bin/node", "/opt/skills/services/box/src/main.ts", config, { BOT_TOKEN: "bot-1", CLAUDE_CODE_OAUTH_TOKEN: "oauth-1" }), [
-      "sprite-env", "services", "create", "box", "--cmd", "/usr/bin/node", "--args", "/opt/skills/services/box/src/main.ts,run",
-      "--dir", "/home/sprite/brew-site", "--env", "BOT_TOKEN=bot-1,CLAUDE_CODE_OAUTH_TOKEN=oauth-1", "--http-port", "8080", "--no-stream",
-    ]);
-    assert.throws(() => spriteService("node", "main.ts", config, { BOT_TOKEN: "bot-1" }), /CLAUDE_CODE_OAUTH_TOKEN is not set/);
-    assert.throws(() => spriteService("node", "main.ts", config, { BOT_TOKEN: "a,b", CLAUDE_CODE_OAUTH_TOKEN: "o" }), /comma/);
   });
 });

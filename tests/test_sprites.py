@@ -642,6 +642,29 @@ class RemoteSteps(unittest.TestCase):
         self.assertEqual(self.step("secret", "BOT_TOKEN", stdin_text="rotated\n")[0], 0)
         self.assertEqual(box(port="8081")[1], "service box: unchanged\n")
 
+    @unittest.skipUnless(shutil.which("node"), "node is not installed")
+    def test_the_box_reads_the_configuration_this_step_writes(self):
+        main = self.sprite.home / ".agents" / "skit" / "source" / "services" / "box" / "src" / "main.ts"
+        main.parent.mkdir(parents=True)
+        main.write_text("")
+        code, _, err = self.step("box", "--sprite", "project-blog", "--url", URL, "--project", "blog", "--dir-name",
+                                 "blog", "--desk", "wss://chat.a.workers.dev/v1/box/connect", "--tools",
+                                 "https://tools.a.workers.dev/mcp", "--telemetry", "https://telemetry.a.workers.dev/otlp/v1/logs",
+                                 "--gateway", "https://skills-gateway.a.workers.dev", "--doorbell-port", "8080")
+        self.assertEqual((code, err), (0, ""))
+        reader = ("import { loadConfig } from %s;"
+                  "const c = loadConfig({ BOT_TOKEN: 'b' }, process.argv[1]);"
+                  "console.log(JSON.stringify({ sprite: c.sprite, url: c.url.href, project: c.project, desk: c.desk.href,"
+                  " modelAuth: c.modelAuth, hold: c.hold }));") % json.dumps((ROOT / "services/box/src/config.ts").as_uri())
+        r = subprocess.run(["node", "--input-type=module", "-e", reader, str(self.sprite.home / ".agents" / "box")],
+                           capture_output=True, text=True)
+        self.assertEqual(r.stderr, "")
+        self.assertEqual(json.loads(r.stdout), {
+            "sprite": "project-blog", "url": URL + "/", "project": {"name": "blog", "dir": str(self.sprite.home / "blog")},
+            "desk": "wss://chat.a.workers.dev/v1/box/connect", "modelAuth": {"kind": "subscription"},
+            "hold": {"graceS": 60, "processGraceS": 21600, "doorbellPort": 8080},
+        })
+
     def test_check_names_every_problem(self):
         h = self.sprite.home
         self.sprite.flys_preinstalled_claude()
