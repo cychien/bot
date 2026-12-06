@@ -64,7 +64,7 @@ describe("spawning", () => {
     assert.deepEqual(telemetryEnv(config), TELEMETRY);
   });
 
-  test("subscription: every stray ANTHROPIC credential and route is removed, the OAuth token and the rest stay", () => {
+  test("subscription: every ANTHROPIC_* name and cloud route is removed, the OAuth token and the rest stay", () => {
     const env = childEnv(
       {
         PATH: "/usr/bin",
@@ -75,18 +75,22 @@ describe("spawning", () => {
         ANTHROPIC_CUSTOM_HEADERS: "h: 1",
         CLAUDE_CODE_USE_BEDROCK: "1",
         AUTORUN_BOUNDARY_PID: "42",
+        CLAUDE_CODE_USE_VERTEX: "1",
         ANTHROPIC_MODEL: "opus",
+        ANTHROPIC_SMALL_FAST_MODEL: "haiku",
+        ANTHROPIC_DEFAULT_SONNET_MODEL: "sonnet",
+        ANTHROPIC_BETAS: "x",
         UNSET: undefined,
       },
       { kind: "subscription" },
       config,
     );
-    assert.deepEqual(env, { PATH: "/usr/bin", CLAUDE_CODE_OAUTH_TOKEN: "oauth", ANTHROPIC_MODEL: "opus", ...TELEMETRY, BOT_TOKEN: "bot-1" });
+    assert.deepEqual(env, { PATH: "/usr/bin", CLAUDE_CODE_OAUTH_TOKEN: "oauth", ...TELEMETRY, BOT_TOKEN: "bot-1" });
   });
 
   test("api-key: the key comes from keyEnv, the OAuth token is removed, the base URL is set when given", () => {
     const env = childEnv(
-      { CLAUDE_CODE_OAUTH_TOKEN: "oauth", ANTHROPIC_AUTH_TOKEN: "t", CRON_KEY: "sk-1", ANTHROPIC_BASE_URL: "https://stray" },
+      { CLAUDE_CODE_OAUTH_TOKEN: "oauth", ANTHROPIC_AUTH_TOKEN: "t", CRON_KEY: "sk-1", ANTHROPIC_BASE_URL: "https://stray", ANTHROPIC_MODEL: "opus" },
       { kind: "api-key", keyEnv: "CRON_KEY", baseUrl: "https://gateway.ai.cloudflare.com/v1/a/g/anthropic" },
       config,
     );
@@ -100,6 +104,8 @@ describe("spawning", () => {
     const plain = childEnv({ CRON_KEY: "sk-1", ANTHROPIC_BASE_URL: "https://stray" }, { kind: "api-key", keyEnv: "CRON_KEY", baseUrl: null }, config);
     assert.equal(plain.ANTHROPIC_BASE_URL, undefined);
     assert.throws(() => childEnv({}, { kind: "api-key", keyEnv: "CRON_KEY", baseUrl: null }, config), AuthError);
+    const named = childEnv({ ANTHROPIC_API_KEY: "sk-2", ANTHROPIC_CUSTOM_HEADERS: "h: 1" }, { kind: "api-key", keyEnv: "ANTHROPIC_API_KEY", baseUrl: null }, config);
+    assert.deepEqual(named, { ANTHROPIC_API_KEY: "sk-2", ...TELEMETRY, BOT_TOKEN: "bot-1" });
   });
 
   test("a user line is one stream-json message and a newline", () => {

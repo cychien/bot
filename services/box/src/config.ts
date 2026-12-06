@@ -17,8 +17,8 @@ import { isAbsolute, join, resolve } from "node:path";
  * else: `childEnv` enforces it on every spawn, so a stray key in the Sprite's environment can never silently take over a
  * subscription session (Claude Code ranks ANTHROPIC_AUTH_TOKEN and ANTHROPIC_API_KEY above CLAUDE_CODE_OAUTH_TOKEN). */
 export type ModelAuth =
-  /** CLAUDE_CODE_OAUTH_TOKEN from `claude setup-token`, in the service's environment. Every ANTHROPIC_* credential and
-   * base URL is removed from the child's environment. */
+  /** CLAUDE_CODE_OAUTH_TOKEN from `claude setup-token`, in the service's environment. Every ANTHROPIC_* name is removed
+   * from the child's environment. */
   | { kind: "subscription" }
   /** ANTHROPIC_API_KEY read from `keyEnv`; `baseUrl` (for example Cloudflare AI Gateway's Anthropic endpoint) when model
    * traffic should be metered and capped in dollars there. CLAUDE_CODE_OAUTH_TOKEN is removed. */

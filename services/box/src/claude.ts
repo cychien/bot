@@ -54,24 +54,19 @@ export function mcpConfig(config: BoxConfig, session: string): string {
   });
 }
 
-/** Credentials and routes that would move a session off its configured model auth. */
-const MODEL_ROUTES = [
-  "ANTHROPIC_API_KEY",
-  "ANTHROPIC_AUTH_TOKEN",
-  "ANTHROPIC_BASE_URL",
-  "ANTHROPIC_CUSTOM_HEADERS",
-  "CLAUDE_CODE_USE_BEDROCK",
-  "CLAUDE_CODE_USE_VERTEX",
-] as const;
+/** Routes to other providers that would move a session off its configured model auth. Every ANTHROPIC_* name is
+ * removed as well: credentials, base URLs, headers, and model overrides alike. */
+const CLOUD_ROUTES = ["CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX"] as const;
 
 export class AuthError extends Error {}
 
-/** The child's environment: `base`, then the model auth enforced, then telemetry and the gateway connection. The bot
- * token passes through (tools and the skills read it); nothing else of the service's secrets is added. */
+/** The child's environment: `base` with no ANTHROPIC_* name, then only what the model auth needs, then telemetry and
+ * the gateway connection. The bot token passes through (tools and the skills read it); nothing else of the service's
+ * secrets is added. */
 export function childEnv(base: NodeJS.ProcessEnv, auth: ModelAuth, config: BoxConfig): Record<string, string> {
   const env: Record<string, string> = {};
-  for (const [key, value] of Object.entries(base)) if (value !== undefined) env[key] = value;
-  for (const key of MODEL_ROUTES) delete env[key];
+  for (const [key, value] of Object.entries(base)) if (value !== undefined && !key.startsWith("ANTHROPIC_")) env[key] = value;
+  for (const key of CLOUD_ROUTES) delete env[key];
   delete env.AUTORUN_BOUNDARY_PID;
   if (auth.kind === "api-key") {
     const key = base[auth.keyEnv];

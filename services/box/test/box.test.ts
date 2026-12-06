@@ -251,8 +251,8 @@ describe("box against a fake Desk", () => {
     assert.equal(reply("tg:1:14"), "echo: next (turn 1 of this process, 2 in session)");
   });
 
-  test("stray ANTHROPIC credentials never reach a subscription session; the bot token and X-Session do", async () => {
-    await boot(config(), env({ ANTHROPIC_API_KEY: "stray-key", ANTHROPIC_AUTH_TOKEN: "stray-token", ANTHROPIC_BASE_URL: "https://elsewhere.example" }));
+  test("stray ANTHROPIC credentials and model overrides never reach a subscription session; the bot token and X-Session do", async () => {
+    await boot(config(), env({ ANTHROPIC_API_KEY: "stray-key", ANTHROPIC_AUTH_TOKEN: "stray-token", ANTHROPIC_BASE_URL: "https://elsewhere.example", ANTHROPIC_MODEL: "stray-model" }));
     await desk.until("hello", () => desk.connected && desk.frames.length > 0);
     desk.send({ t: "turn", turn: "tg:1:15", session: { id: S1, fresh: true }, text: "hi" });
     await desk.until("finished", () => desk.finished("tg:1:15") !== undefined);
@@ -261,6 +261,7 @@ describe("box against a fake Desk", () => {
       ANTHROPIC_API_KEY: null,
       ANTHROPIC_AUTH_TOKEN: null,
       ANTHROPIC_BASE_URL: null,
+      ANTHROPIC_MODEL: null,
       CLAUDE_CODE_OAUTH_TOKEN: "oauth-1",
       BOT_TOKEN: TOKEN,
       CLAUDE_CODE_ENABLE_TELEMETRY: "1",

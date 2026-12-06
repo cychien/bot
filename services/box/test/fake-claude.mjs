@@ -27,7 +27,7 @@ appendFileSync(
     args,
     cwd: process.cwd(),
     env: Object.fromEntries(
-      ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL", "CLAUDE_CODE_OAUTH_TOKEN", "BOT_TOKEN", "CLAUDE_CODE_ENABLE_TELEMETRY", "OTEL_EXPORTER_OTLP_LOGS_ENDPOINT"].map((k) => [k, process.env[k] ?? null]),
+      ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL", "ANTHROPIC_MODEL", "CLAUDE_CODE_OAUTH_TOKEN", "BOT_TOKEN", "CLAUDE_CODE_ENABLE_TELEMETRY", "OTEL_EXPORTER_OTLP_LOGS_ENDPOINT"].map((k) => [k, process.env[k] ?? null]),
     ),
   }) + "\n",
 );
