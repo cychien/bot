@@ -1,4 +1,4 @@
-// The Claude Code processes on this box: at most one per session, at most `slots` at once, each fed one turn at a time.
+// The Claude Code processes on this Sprite: at most one per session, each fed one turn at a time.
 // It decides nothing about the work. It starts, feeds, reads, and ends processes, and reports each turn's life to the
 // Desk as durable frames through the journal.
 import { type ChildProcess, spawn } from "node:child_process";
@@ -27,9 +27,6 @@ export const END_GRACE_MS = 10_000;
 
 export class Supervisor {
   private readonly hot = new Map<SessionId, Hot>();
-  /** Turns waiting for a free slot. Not journaled and not accepted: the Desk still holds them as `sent` and resends
-   * them on the next hello if this process dies. */
-  private readonly waiting: TurnFrame[] = [];
 
   private readonly config: BoxConfig;
   private readonly journal: Journal;
@@ -55,18 +52,17 @@ export class Supervisor {
   /** A turn from the Desk.
    *   journal says finished -> re-emit nothing (the frame is in the journal's unacked list, or the Desk already has it)
    *   journal says accepted -> nothing: it is running here
-   *   workspace unknown     -> finished { error: "no workspace <name> on <box>" }
-   *   session not fresh and not in the journal -> finished { error: "session <id> is not on this box" }
+   *   session not fresh and not in the journal -> finished { error: "session <id> is not on this Sprite" }
    *   hot process idle      -> inject
-   *   no process, slot free -> spawn (resume iff journal.hasSession), journal "session" if fresh, inject
-   *   no slot               -> waiting (a slot frees when a session's process ends) */
+   *   no process            -> spawn (resume iff journal.hasSession), journal "session" if fresh, inject
+   * A session open in another process here (the owner's terminal) makes Claude Code refuse it: the turn finishes
+   * `in-terminal` and the owner reads that in the topic. */
   turn(frame: TurnFrame): void {
     throw new Error("not implemented");
   }
 
   /** The doorbell's hint: start the session's process now, with no turn, so the turn that follows over the link is
-   * injected into a live process. Ignored when the session is hot, no slot is free, or a fresh session's id is already
-   * in the journal. */
+   * injected into a live process. Ignored when the session is hot, or a fresh session's id is already in the journal. */
   warm(session: SessionRef): void {
     throw new Error("not implemented");
   }
@@ -82,7 +78,7 @@ export class Supervisor {
     return [...this.hot.keys()];
   }
 
-  /** Whether any turn is in flight or waiting. */
+  /** Whether any turn is in flight. */
   busy(): boolean {
     throw new Error("not implemented");
   }
@@ -92,8 +88,8 @@ export class Supervisor {
     throw new Error("not implemented");
   }
 
-  /** End idle processes whose hold ran out (Hold.always: hotS; Hold.while-busy: graceS): close stdin, which ends a
-   * stream-json session cleanly; process-group kill after END_GRACE_MS if it lingers. Then start waiting turns. */
+  /** End processes idle for `hold.processGraceS`: close stdin, which ends a stream-json session cleanly; process-group
+   * kill after END_GRACE_MS if it lingers. */
   reap(): void {
     throw new Error("not implemented");
   }

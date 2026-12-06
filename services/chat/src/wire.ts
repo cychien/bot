@@ -1,7 +1,7 @@
-// The protocol between the Desk (the bot's Durable Object) and a box daemon (box/), over one WebSocket the box dials.
-// This file imports nothing and holds the only definition of every frame and its validation: box/ imports it by
-// relative path (as the relay imports the gateway's contract), so a frame changed on one side fails the other's
-// typecheck, and both sides parse what they receive with the same function.
+// The protocol between the Desk (chat's Durable Object) and a box daemon (box/) on a project Sprite, over one WebSocket
+// the box dials. This file imports nothing and holds the only definition of every frame and its validation: box/
+// imports it by relative path (as the relay imports the gateway's contract), so a frame changed on one side fails the
+// other's typecheck, and both sides parse what they receive with the same function.
 //
 // Delivery: the Desk is the durable queue of turns until the box answers `accepted`; the box is the durable record of a
 // turn after that (its journal). The box numbers every durable frame (`seq`) and resends what the Desk has not acked
@@ -9,18 +9,18 @@
 
 export const WIRE_VERSION = 1;
 
-/** A Claude Code session id: the UUID the Desk chose when the conversation started it, passed to `--session-id`. */
+/** A Claude Code session id: the UUID the Desk chose when the session started, passed to `--session-id`. */
 export type SessionId = string;
 
-/** A turn id, stable across Telegram's webhook retries: `tg:<chat>:<update_id>`, or `notice:<ticket or grant id>` for a
- * turn the Desk adds when an approval is decided while the session sits idle. */
+/** A turn id, stable across Telegram's webhook retries: `tg:<chat>:<update_id>`, `cron:<schedule>:<fireAt>` for a
+ * schedule's run, or `notice:<ticket or grant id>` for a turn the Desk adds when an approval is decided while the
+ * session sits idle. */
 export type TurnId = string;
 
-/** Where a turn runs. `fresh` starts the session (`--session-id`); otherwise it resumes (`--resume`), which needs the
- * session's transcript on this box's disk: a session never moves between boxes. */
+/** Where a turn runs on the box's one project. `fresh` starts the session (`--session-id`); otherwise it resumes
+ * (`--resume`), which needs the session's transcript on this Sprite's disk: a session never leaves its Sprite. */
 export interface SessionRef {
   id: SessionId;
-  workspace: string;
   fresh: boolean;
 }
 
@@ -44,6 +44,8 @@ export type Outcome =
   | { kind: "stopped" }
   /** The box restarted or the process died mid-turn. Not retried by anyone: the turn may have had effects. */
   | { kind: "interrupted" }
+  /** Claude Code refused the session because it is open elsewhere on this Sprite (the owner's terminal). */
+  | { kind: "in-terminal" }
   /** The subscription's usage limit; `until` when Claude Code said when it resets. */
   | { kind: "limited"; until: number | null };
 
@@ -60,8 +62,9 @@ export interface TurnUsage {
 }
 
 export type BoxFrame =
-  /** First frame on every connection. `hot` lists sessions with a live process (a turn to them starts without a spawn). */
-  | { t: "hello"; v: number; box: string; slots: number; hot: SessionId[] }
+  /** First frame on every connection. `sprite` is the Sprite this box runs on and `url` its own HTTP URL, which the
+   * Desk stores to wake it; `hot` lists sessions with a live process (a turn to them starts without a spawn). */
+  | { t: "hello"; v: number; sprite: string; url: string; hot: SessionId[] }
   | { t: "accepted"; seq: number; turn: TurnId }
   /** Claude Code took the turn: it echoed the message back (`--replay-user-messages`). The owner's "it started" signal. */
   | { t: "started"; seq: number; turn: TurnId; session: SessionId; at: number }
@@ -75,8 +78,8 @@ export type DurableBoxFrame = Extract<BoxFrame, { seq: number }>;
 
 /** Parse a frame the Desk sent, or null for anything that is not one. The box trusts nothing it did not parse here. */
 export function parseDeskFrame(data: string): DeskFrame | null {
-  // JSON.parse in try; switch on t; check every field's type (turn/session ids are strings of bounded length,
-  // workspace is a name, not a path: /^[A-Za-z0-9._-]{1,64}$/); anything else -> null
+  // JSON.parse in try; switch on t; check every field's type (turn and session ids are strings of bounded length);
+  // anything else -> null
   throw new Error("not implemented");
 }
 

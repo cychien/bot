@@ -1,8 +1,7 @@
-// Scheduled runs. A schedule is a standing prompt with a cron expression; at each fire the Desk adds a turn to a new
-// session in the schedule's own topic, on the cron lane, exactly as if the owner had typed the prompt there. The Desk's
-// alarm is the only clock: no Worker cron trigger, so a schedule added in chat works at once and nothing else needs
-// deploying. Every function here is pure.
-import type { Lane } from "./model";
+// Scheduled runs. A schedule is a standing prompt with a cron expression and its own project (topic and Sprite); at
+// each fire the Desk adds a turn to a new session in that project, exactly as if the owner had typed the prompt in its
+// topic. The Desk's alarm is the only clock: no Worker cron trigger, so a schedule added in chat works at once and
+// nothing else needs deploying. Every function here is pure.
 import type { TurnId } from "./wire";
 
 export interface Schedule {
@@ -10,11 +9,8 @@ export interface Schedule {
   /** Five-field cron, in the Desk's TIMEZONE. */
   cron: string;
   text: string;
-  /** The topic the schedule's runs post to, created with the schedule. */
-  chat: number;
-  topic: number;
-  lane: Lane;
-  workspace: string;
+  /** The schedule's own project, created with it: its runs post to that topic and run on that Sprite. */
+  project: string;
   /** The fire time the last run was added for, so a fire is added once however often the alarm runs. */
   lastFiredAt: number | null;
   createdAt: number;

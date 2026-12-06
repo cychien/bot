@@ -6,12 +6,10 @@
   "observability": { "enabled": true },
   "durable_objects": { "bindings": [{ "name": "DESK", "class_name": "Desk" }] },
   "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Desk"] }],
-  "services": [{ "binding": "GATEWAY", "service": "skills-gateway", "entrypoint": "GatewayRpc" }],
-  "vars": {
-    // One Sprite per lane to start; more capacity is another entry in the same lane.
-    "BOXES": "[{\"name\":\"main-1\",\"machine\":\"sprite-main-1\",\"doorbell\":\"https://main-1-<org>.sprites.app/\",\"lane\":\"main\",\"slots\":6},{\"name\":\"cron-1\",\"machine\":\"sprite-cron-1\",\"doorbell\":\"https://cron-1-<org>.sprites.app/\",\"lane\":\"cron\",\"slots\":2}]",
-    "DEFAULT_WORKSPACE": "home",
-    "TIMEZONE": "Asia/Taipei"
-  }
-  // secrets: TELEGRAM_BOT_TOKEN, TELEGRAM_WEBHOOK_SECRET, OWNER_TELEGRAM_ID, SPRITES_TOKEN
+  "services": [
+    { "binding": "GATEWAY", "service": "skills-gateway", "entrypoint": "GatewayRpc" },
+    { "binding": "TELEMETRY", "service": "telemetry", "entrypoint": "TelemetryRpc" }
+  ],
+  "vars": { "TIMEZONE": "Asia/Taipei" }
+  // secrets: TELEGRAM_API_TOKEN, TELEGRAM_WEBHOOK_SECRET, OWNER_TELEGRAM_ID, SPRITES_TOKEN
 }

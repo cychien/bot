@@ -1,8 +1,8 @@
 {
-  "name": "skills-box",
+  "name": "box",
   "private": true,
   "type": "module",
-  "description": "The box daemon: runs Claude Code sessions for the owner's chat bot, on the laptop or a cloud box.",
+  "description": "The box daemon: runs Claude Code sessions for the owner's chat on a project Sprite.",
   "engines": { "node": ">=22.18" },
   "bin": { "box": "src/main.ts" },
   "scripts": {
@@ -10,7 +10,7 @@
     "typecheck": "tsc --noEmit"
   },
   "devDependencies": {
-    "@types/node": "^26.6.11",
-    "typescript": "^7.0.2"
+    "@types/node": "26.6.11",
+    "typescript": "7.0.2"
   }
 }

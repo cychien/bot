@@ -1,7 +1,6 @@
-// The box's one link to the Desk: a WebSocket the box dials (no public address is needed, so the laptop works behind
-// any NAT), and, on a cloud box, a doorbell the Desk rings to wake it. The doorbell carries no work: it only makes the
-// box dial; the turn then arrives over the link like every other. So the laptop and the cloud box share one delivery
-// path, and moving from phase 1 to phase 2 adds a doorbell, not a protocol.
+// The box's one link to the Desk: a WebSocket the box dials, and a doorbell the Desk rings to wake the Sprite. The
+// doorbell carries no work: it only makes the box dial (and may warm a session's process); the turn then arrives over
+// the link like every other. A keep-warm ring from the Desk is the same request with no session.
 import { createServer, type Server } from "node:http";
 import { type BoxFrame, type DeskFrame, type SessionRef, WIRE_VERSION, parseDeskFrame } from "../../chat/src/wire.ts";
 import type { Emit } from "./claude.ts";
@@ -34,9 +33,9 @@ export class DeskLink implements Outbound {
     return this.socket?.readyState === WebSocket.OPEN;
   }
 
-  /** Dial unless open or dialing. `Authorization: Bearer <machine token>` on the upgrade (Node's WebSocket takes
-   * headers). On open: hello { v: WIRE_VERSION, box, slots, hot }, then every journal.unacked() frame in order. On
-   * close or error: dial again after backoff(attempt), unless hung up on purpose. */
+  /** Dial unless open or dialing. `Authorization: Bearer <bot token>` on the upgrade (Node's WebSocket takes headers).
+   * On open: hello { v: WIRE_VERSION, sprite, url, hot }, then every journal.unacked() frame in order. On close or
+   * error: dial again after backoff(attempt), unless hung up on purpose. */
   dial(): void {
     throw new Error("not implemented");
   }
@@ -63,29 +62,28 @@ export class DeskLink implements Outbound {
   }
 }
 
-/** 0.5 s doubling to 30 s, with jitter; reset on a successful open. A laptop waking from sleep dials at once (the
+/** 0.5 s doubling to 30 s, with jitter; reset on a successful open. A Sprite waking from warm dials at once (the
  * daemon sees a timer that fired far too late and resets the attempt). */
 export function backoff(attempt: number): number {
   throw new Error("not implemented");
 }
 
-/** The doorbell: `POST /doorbell` with `Authorization: Bearer <secret>` and `{ warm: SessionRef | null }`, answered 202
- * at once (the box is awake, which is all the request was for), then `ring(warm)`: dial, and start the hinted session's
- * process at the same time. Any other request: 404, and nothing else happens. */
+/** The doorbell: `POST /doorbell` with `{ warm: SessionRef | null }`, answered 202 at once (the Sprite is awake, which
+ * is all the request was for), then `ring(warm)`: dial, and start the hinted session's process at the same time. The
+ * Sprite's URL is private to the Fly organization, so Fly has authenticated the request before it arrives. Any other
+ * request: 404, and nothing else happens. */
 export class Doorbell {
   private server: Server | null = null;
   private readonly port: number;
-  private readonly secret: string;
   private readonly ring: (warm: SessionRef | null) => void;
 
-  constructor(port: number, secret: string, ring: (warm: SessionRef | null) => void) {
+  constructor(port: number, ring: (warm: SessionRef | null) => void) {
     this.port = port;
-    this.secret = secret;
     this.ring = ring;
   }
 
   listen(): void {
-    // this.server = createServer((req, res) => constant-time check of the bearer; 202 + ring() | 404).listen(port)
+    // this.server = createServer((req, res) => POST /doorbell -> 202 + ring(parsed warm) | 404).listen(port)
     throw new Error("not implemented");
   }
 
@@ -95,10 +93,9 @@ export class Doorbell {
 }
 
 /** What the link should do now, from the hold policy and the box's state:
- *   always:     closed -> dial; open -> stay
- *   while-busy: closed and (rang, or busy, or a hot process) -> dial
- *               open and not busy and now - lastActivity >= graceS -> hang up (the supervisor ends the processes too)
- *               else stay */
+ *   closed and (rang, or busy, or a hot process) -> dial
+ *   open and not busy and now - lastActivity >= graceS -> hang up
+ *   else stay */
 export type HoldAction = "dial" | "hang-up" | "stay";
 
 export function holdAction(hold: Hold, state: { open: boolean; busy: boolean; hot: number; lastActivity: number; rangAt: number | null }, now: number): HoldAction {

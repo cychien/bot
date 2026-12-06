@@ -1,7 +1,8 @@
 // What the owner reads, as pure functions from domain values to Telegram HTML. No I/O, so every message the bot can
 // send is tested as a string.
-import type { Notice, UsageSummary } from "../../gateway/src/contract";
-import type { BoxSpec, Session, Shown, Turn } from "./model";
+import type { Notice, Spending } from "../../gateway/src/contract";
+import type { UsageSummary } from "../../telemetry/src/contract";
+import type { Project, Session, Shown, Turn } from "./model";
 
 export const MESSAGE_LIMIT = 4096;
 /** Telegram rate-limits edits; a status message is repainted at most this often, the latest state winning. */
@@ -41,7 +42,7 @@ export function painted(shown: Shown, step: PaintStep, posted: number | null): S
   throw new Error("not implemented");
 }
 
-/** The status message of a running turn: "⚙️ Working · sprite · 3f2a · 1m12s" and the last few steps. */
+/** The status message of a running turn: "⚙️ Working · 3f2a · 1m12s" and the last few steps. */
 export function statusLine(turn: Turn, session: Session, now: number): string {
   throw new Error("not implemented");
 }
@@ -69,17 +70,20 @@ export function decidedCard(notice: Extract<Notice, { kind: "decided" }>, origin
   throw new Error("not implemented");
 }
 
-/** "📴 laptop is offline; this runs when it connects." / "⏳ usage limit until 14:00; this runs then." */
-export function waitingLine(box: BoxSpec, reason: "offline" | "waking" | "limited", until: number | null): string {
+/** "📴 brew-site's Sprite has not connected yet; provision it with services/sprites." / "⏳ usage limit until 14:00; this
+ * runs then." A Sprite that is waking needs no line: the typing indicator covers it. */
+export function waitingLine(project: Project, reason: "unprovisioned" | "limited", until: number | null): string {
   throw new Error("not implemented");
 }
 
-/** /usage: today's model usage (API-equivalent), third-party calls by operation, spend, open grants. */
-export function usageReport(summary: UsageSummary): string {
+/** /usage: today's model usage (API-equivalent) and calls by operation from telemetry, then what the ledger charged and
+ * the open grants from the gateway. */
+export function usageReport(usage: UsageSummary, spending: Spending): string {
   throw new Error("not implemented");
 }
 
-/** /status: each box (connected, asleep, offline), this thread's current session, its running turn if any. */
-export function statusReport(boxes: readonly { box: BoxSpec; connected: boolean }[], session: Session | null, running: Turn | null): string {
+/** /status: each project's Sprite (connected, asleep, unprovisioned), this project's current session, and its running
+ * turn if any. */
+export function statusReport(projects: readonly { project: Project; connected: boolean }[], session: Session | null, running: Turn | null): string {
   throw new Error("not implemented");
 }

@@ -68,7 +68,8 @@ export class Telegram {
     throw new Error("not implemented");
   }
 
-  /** A topic in the owner's private chat (createForumTopic), for a schedule's runs. Returns its message_thread_id. */
+  /** A topic in the owner's private chat (createForumTopic), for a project or a schedule. It takes seconds, so it is
+   * never on a message's path. Returns its message_thread_id. */
   async createTopic(chat: number, name: string): Promise<number> {
     throw new Error("not implemented");
   }
@@ -78,7 +79,7 @@ export class Telegram {
     throw new Error("not implemented");
   }
 
-  /** "typing..." for up to 5 s, while a box wakes. */
+  /** "typing..." for up to 5 s, while a Sprite wakes. */
   async typing(chat: number, topic: number): Promise<void> {
     throw new Error("not implemented");
   }

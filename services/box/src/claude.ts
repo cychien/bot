@@ -4,8 +4,9 @@
 //
 // One process per hot session: `claude -p --input-format stream-json --output-format stream-json`, fed one owner
 // message at a time on stdin. A follow-up while the process lives costs no spawn; after the hold it ends, and the next
-// turn spawns `--resume <id>`. The CLI is spawned directly, not through the Agent SDK: same process, same settings and
-// hooks (hook-runtime's rule sets apply to these sessions as to any other), one dependency fewer.
+// turn spawns `--resume <id>` (about 0.65 s to init, as a new session). The CLI is spawned directly, not through the
+// Agent SDK: same process, same settings and hooks (hook-runtime's rule sets apply to these sessions as to any other),
+// one dependency fewer.
 import type { BoxFrame, SessionRef, Step, TurnId, TurnUsage } from "../../chat/src/wire.ts";
 import type { BoxConfig, ModelAuth } from "./config.ts";
 
@@ -15,27 +16,29 @@ export interface SpawnSpec {
   cwd: string;
 }
 
-/** The process for `session`: started fresh (`--session-id`) or resumed (`--resume`), per the box's own journal.
+/** The process for `session`, in the project's folder: started fresh (`--session-id`) or resumed (`--resume`), per
+ * the box's own journal.
  *
  *   [claude, -p, --input-format, stream-json, --output-format, stream-json, --verbose, --replay-user-messages,
  *    --session-id | --resume, <id>, --mcp-config, <mcpConfig(...)>]
  *
- * No --model, --permission-mode, or --max-turns: the box's ~/.claude/settings.json decides those, as it does for the
- * land runner's sessions. No AUTORUN_BOUNDARY_PID: that marks a session as an experiment in telemetry. */
+ * No --model, --permission-mode, or --max-turns: the Sprite's ~/.claude/settings.json, written at provisioning in place
+ * of Fly's, decides those. No AUTORUN_BOUNDARY_PID: that marks a session as an experiment in telemetry. */
 export function spawnSpec(config: BoxConfig, session: SessionRef, resume: boolean, base: NodeJS.ProcessEnv): SpawnSpec {
   throw new Error("not implemented");
 }
 
-/** The tools as this session's MCP server: the box's gateway token, read from the environment by Claude Code's own
- * `${VAR}` expansion so it is not written into the file, and this session's id, so the tools finds the session's
- * executions again after a resume. */
+/** tools as this session's MCP server: the bot token, read from the environment by Claude Code's own `${VAR}`
+ * expansion so it is not written into the file, and this session's id, so tools finds the session's executions again
+ * after a resume. */
 export function mcpConfig(config: BoxConfig, session: string): string {
   // JSON.stringify({ mcpServers: { tools: { type: "http", url: config.tools.href,
-  //   headers: { Authorization: "Bearer ${SKILLS_GATEWAY_TOKEN}", "X-Session": session } } } })
+  //   headers: { Authorization: "Bearer ${BOT_TOKEN}", "X-Session": session } } } })
   throw new Error("not implemented");
 }
 
-/** The child's environment: `base`, then the model auth enforced, then telemetry and the gateway connection.
+/** The child's environment: `base`, then the model auth enforced, then telemetry and the gateway connection. The bot
+ * token passes through (tools and the skills read it); nothing else of the service's secrets is added.
  *
  *   subscription: delete ANTHROPIC_API_KEY, ANTHROPIC_AUTH_TOKEN, ANTHROPIC_BASE_URL, ANTHROPIC_CUSTOM_HEADERS, apiKeyHelper
  *                 is the settings file's business (left alone)
@@ -45,14 +48,14 @@ export function childEnv(base: NodeJS.ProcessEnv, auth: ModelAuth, config: BoxCo
   throw new Error("not implemented");
 }
 
-/** Claude Code's native OpenTelemetry, into the gateway's existing OTLP route: `claude_code.api_request` rows land in
- * the typed columns (model, cost_usd, input_tokens, output_tokens, session) that were built for them. Logs only: the
- * gateway has no metrics route.
+/** Claude Code's native OpenTelemetry, into telemetry's OTLP route: `claude_code.api_request` rows land in the typed
+ * columns (model, cost_usd, input_tokens, output_tokens, session) that were built for them. Logs only: telemetry has no
+ * metrics route.
  *
  *   CLAUDE_CODE_ENABLE_TELEMETRY=1, OTEL_LOGS_EXPORTER=otlp, OTEL_METRICS_EXPORTER=none,
- *   OTEL_EXPORTER_OTLP_LOGS_PROTOCOL=http/json, OTEL_EXPORTER_OTLP_LOGS_ENDPOINT=<gateway>/otlp/v1/logs,
- *   OTEL_EXPORTER_OTLP_HEADERS=Authorization=Bearer <token>, OTEL_LOGS_EXPORT_INTERVAL=10000,
- *   SKILLS_GATEWAY_URL, SKILLS_GATEWAY_TOKEN (for the skills' own gateway.py), MCP_TOOL_TIMEOUT=180000,
+ *   OTEL_EXPORTER_OTLP_LOGS_PROTOCOL=http/json, OTEL_EXPORTER_OTLP_LOGS_ENDPOINT=<config.telemetry>,
+ *   OTEL_EXPORTER_OTLP_HEADERS=Authorization=Bearer <bot token>, OTEL_LOGS_EXPORT_INTERVAL=10000,
+ *   SKILLS_GATEWAY_URL (for the skills' own gateway.py, which reads BOT_TOKEN), MCP_TOOL_TIMEOUT=180000,
  *   MCP_DISCOVERY_CACHE=1 (start with the cached tool list instead of waiting on the MCP handshake) */
 export function telemetryEnv(config: BoxConfig): Record<string, string> {
   throw new Error("not implemented");
@@ -105,8 +108,9 @@ export type Emit =
 /** The frames one message yields, and the reading after it:
  *   user replay (first of the turn)  -> started
  *   assistant                       -> progress (text cut to 300 chars, tool_use -> { name, summary(input) })
- *   result                          -> finished { outcome: done | error | limited (LIMIT matches result text),
- *                                       reply: result, usage: turnUsage(totals before, after) }; turn cleared */
+ *   result                          -> finished { outcome: done | error | limited (LIMIT matches result text)
+ *                                       | in-terminal (inTerminal(result text)), reply: result,
+ *                                       usage: turnUsage(totals before, after) }; turn cleared */
 export function translate(message: StreamMessage, reading: Reading, session: string, now: number): { emits: Emit[]; reading: Reading } {
   throw new Error("not implemented");
 }
@@ -124,6 +128,12 @@ export function turnUsage(before: Reading["totals"], after: NonNullable<Reading[
 /** The land runner's usage-limit pattern (runner.py LIMIT), plus the reset time when the message names one. */
 export const LIMIT =
   /you(?:'|’)ve (?:hit|reached) your [^\n]{0,40}?limit|you(?:'|’)re out of (?:usage )?credits|usage limit reached|limit resets at/i;
+
+/** Whether Claude Code refused the session because it is already open in another process on this Sprite (the owner's
+ * terminal through `fly sprites console` or SSH). The CLI's wording is matched once measured on a Sprite. */
+export function inTerminal(text: string): boolean {
+  throw new Error("not implemented");
+}
 
 export function limitResetsAt(text: string, now: number): number | null {
   throw new Error("not implemented");

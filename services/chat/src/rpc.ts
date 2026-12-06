@@ -1,4 +1,4 @@
-// What the gateway may tell the bot, over the `NOTICES` service binding. Only the account owner can deploy that
+// What the gateway may tell chat, over its `NOTICES` service binding (phase 2). Only the account owner can deploy that
 // binding, as with the gateway's own `GatewayRpc`.
 import { WorkerEntrypoint } from "cloudflare:workers";
 import type { Notice, NoticeSink } from "../../gateway/src/contract";
