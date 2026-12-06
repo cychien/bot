@@ -1069,7 +1069,8 @@ describe("calls over RPC", () => {
     await vi.waitFor(() => expect(pushes()).toHaveLength(1));
     expect([new Headers(pushes()[0].init?.headers).get("title"), pushes()[0].body]).toEqual(["Allow a run to spend up to $0.10", "laptop: r-3"]);
     expect(await book().grant(asked.grant)).toMatchObject({ session: "s-9", label: "r-3" });
-    await expect(rpc().requestGrant({ run: "r-4", label: "x", capUsd: -1, basis: "b" }, laptop, "tools")).rejects.toThrow("invalid_params");
+    const refused = await rpc().requestGrant({ run: "r-4", label: "x", capUsd: -1, basis: "b" }, laptop, "tools").then(() => null, (e: Error) => e.message);
+    expect(refused).toBe("invalid_params: cap_usd must be the most the run asks to spend, in dollars, 0 or more");
     expect(await rpc().decision(asked.grant, "laptop")).toEqual({ id: asked.grant, status: "pending" });
     expect(await rpc().decision(asked.grant, "desktop")).toBeNull();
     expect(await rpc().decision("t_nope", "laptop")).toBeNull();

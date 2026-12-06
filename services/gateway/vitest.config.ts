@@ -13,7 +13,7 @@ export class TelemetryRpc extends WorkerEntrypoint {
   }
   async ingestLogs(request, machine) {
     const contentType = request.headers.get("content-type");
-    forwarded.push({ machine, contentType, authorization: request.headers.get("authorization"), body: await request.text() });
+    forwarded.push({ machine, contentType, authorization: request.headers.get("authorization"), body: new TextDecoder().decode(await request.arrayBuffer()) });
     if (!contentType.includes("application/json")) return Response.json({ error: "unsupported_media_type" }, { status: 415 });
     return Response.json({ partialSuccess: {} });
   }
