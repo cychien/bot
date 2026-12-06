@@ -3,14 +3,21 @@
   "private": true,
   "type": "module",
   "description": "The box daemon: runs Claude Code sessions for the owner's chat on a project Sprite.",
-  "engines": { "node": ">=22.18" },
-  "bin": { "box": "src/main.ts" },
+  "engines": {
+    "node": ">=22.18"
+  },
+  "bin": {
+    "box": "src/main.ts"
+  },
   "scripts": {
     "start": "node src/main.ts run",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "test": "node --test --test-concurrency=1 test/*.test.ts"
   },
   "devDependencies": {
     "@types/node": "26.6.11",
-    "typescript": "7.0.2"
+    "@types/ws": "8.18.1",
+    "typescript": "7.0.2",
+    "ws": "8.23.0"
   }
 }

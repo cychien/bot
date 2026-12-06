@@ -9,6 +9,11 @@
 
 export const WIRE_VERSION = 1;
 
+/** Telegram's message limit, applied to every step a frame carries. */
+export const TEXT_LIMIT = 4096;
+/** A reply is split into pages by the Desk; this bounds how many. */
+export const REPLY_LIMIT = 16 * TEXT_LIMIT;
+
 /** A Claude Code session id: the UUID the Desk chose when the session started, passed to `--session-id`. */
 export type SessionId = string;
 
@@ -34,7 +39,8 @@ export type DeskFrame =
   /** The answer to `hello`: the Desk's view of the plan's usage limit, so a box does not start turns into it. */
   | { t: "welcome"; limitedUntil: number | null };
 
-/** One step of visible progress, for the status message. Names and short summaries only, never file contents. */
+/** One step of visible progress. A text step is Claude Code's latest text block (the Desk streams it as the draft); a
+ * tool step is a name and a short summary, never file contents. */
 export type Step = { kind: "text"; text: string } | { kind: "tool"; name: string; summary: string };
 
 export type Outcome =
@@ -62,9 +68,10 @@ export interface TurnUsage {
 }
 
 export type BoxFrame =
-  /** First frame on every connection. `sprite` is the Sprite this box runs on and `url` its own HTTP URL, which the
-   * Desk stores to wake it; `hot` lists sessions with a live process (a turn to them starts without a spawn). */
-  | { t: "hello"; v: number; sprite: string; url: string; hot: SessionId[] }
+  /** First frame on every connection. `project` is the project this Sprite holds (its topic is named after it),
+   * `sprite` the Sprite this box runs on, and `url` its own HTTP URL, which the Desk stores to wake it; `hot` lists
+   * sessions with a live process (a turn to them starts without a spawn). */
+  | { t: "hello"; v: number; project: string; sprite: string; url: string; hot: SessionId[] }
   | { t: "accepted"; seq: number; turn: TurnId }
   /** Claude Code took the turn: it echoed the message back (`--replay-user-messages`). The owner's "it started" signal. */
   | { t: "started"; seq: number; turn: TurnId; session: SessionId; at: number }
@@ -76,14 +83,129 @@ export type BoxFrame =
 
 export type DurableBoxFrame = Extract<BoxFrame, { seq: number }>;
 
-/** Parse a frame the Desk sent, or null for anything that is not one. The box trusts nothing it did not parse here. */
-export function parseDeskFrame(data: string): DeskFrame | null {
-  // JSON.parse in try; switch on t; check every field's type (turn and session ids are strings of bounded length);
-  // anything else -> null
-  throw new Error("not implemented");
+const ID_LIMIT = 200;
+const STEPS_LIMIT = 20;
+const SUMMARY_LIMIT = 200;
+
+type Fields = Record<string, unknown>;
+
+function object(value: unknown): Fields | null {
+  return typeof value === "object" && value !== null && !Array.isArray(value) ? (value as Fields) : null;
 }
 
-/** Parse a frame a box sent, or null. Text and summaries are cut to the Telegram message limit here, once. */
+function record(data: string): Fields | null {
+  try {
+    return object(JSON.parse(data));
+  } catch {
+    return null;
+  }
+}
+
+function id(value: unknown): value is string {
+  return typeof value === "string" && value.length > 0 && value.length <= ID_LIMIT;
+}
+
+function count(value: unknown): value is number {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+}
+
+function finite(value: unknown): value is number {
+  return typeof value === "number" && Number.isFinite(value);
+}
+
+export function cut(text: string, limit: number): string {
+  return text.length <= limit ? text : text.slice(0, limit - 1) + "…";
+}
+
+function sessionRef(value: unknown): SessionRef | null {
+  const v = object(value);
+  return v && id(v.id) && typeof v.fresh === "boolean" ? { id: v.id, fresh: v.fresh } : null;
+}
+
+function step(value: unknown): Step | null {
+  const v = object(value);
+  if (v?.kind === "text" && typeof v.text === "string") return { kind: "text", text: cut(v.text, TEXT_LIMIT) };
+  if (v?.kind === "tool" && typeof v.name === "string" && typeof v.summary === "string") {
+    return { kind: "tool", name: cut(v.name, SUMMARY_LIMIT), summary: cut(v.summary, SUMMARY_LIMIT) };
+  }
+  return null;
+}
+
+function outcome(value: unknown): Outcome | null {
+  const v = object(value);
+  switch (v?.kind) {
+    case "done":
+    case "stopped":
+    case "interrupted":
+    case "in-terminal":
+      return { kind: v.kind };
+    case "error":
+      return typeof v.message === "string" ? { kind: "error", message: cut(v.message, TEXT_LIMIT) } : null;
+    case "limited":
+      return v.until === null || finite(v.until) ? { kind: "limited", until: v.until } : null;
+    default:
+      return null;
+  }
+}
+
+const USAGE_KEYS = ["apiEquivalentUsd", "inputTokens", "outputTokens", "cacheReadTokens", "cacheCreationTokens", "durationMs"] as const;
+
+/** A TurnUsage, null for none, or undefined when the value is malformed. */
+function usage(value: unknown): TurnUsage | null | undefined {
+  if (value === null) return null;
+  const v = object(value);
+  if (!v || !USAGE_KEYS.every((k) => finite(v[k]))) return undefined;
+  return Object.fromEntries(USAGE_KEYS.map((k) => [k, v[k]])) as unknown as TurnUsage;
+}
+
+/** Parse a frame the Desk sent, or null for anything that is not one. The box trusts nothing it did not parse here. */
+export function parseDeskFrame(data: string): DeskFrame | null {
+  const f = record(data);
+  switch (f?.t) {
+    case "turn": {
+      const session = sessionRef(f.session);
+      return id(f.turn) && session && typeof f.text === "string" ? { t: "turn", turn: f.turn, session, text: f.text } : null;
+    }
+    case "stop":
+      return id(f.session) ? { t: "stop", session: f.session } : null;
+    case "ack":
+      return count(f.seq) ? { t: "ack", seq: f.seq } : null;
+    case "welcome":
+      return f.limitedUntil === null || finite(f.limitedUntil) ? { t: "welcome", limitedUntil: f.limitedUntil } : null;
+    default:
+      return null;
+  }
+}
+
+/** Parse a frame a box sent, or null. Steps are cut to the Telegram message limit here, once. */
 export function parseBoxFrame(data: string): BoxFrame | null {
-  throw new Error("not implemented");
+  const f = record(data);
+  switch (f?.t) {
+    case "hello": {
+      if (!count(f.v) || !id(f.project) || !id(f.sprite) || typeof f.url !== "string") return null;
+      if (!Array.isArray(f.hot) || !f.hot.every(id)) return null;
+      return { t: "hello", v: f.v, project: f.project, sprite: f.sprite, url: f.url, hot: f.hot as string[] };
+    }
+    case "accepted":
+      return count(f.seq) && id(f.turn) ? { t: "accepted", seq: f.seq, turn: f.turn } : null;
+    case "started":
+      return count(f.seq) && id(f.turn) && id(f.session) && finite(f.at)
+        ? { t: "started", seq: f.seq, turn: f.turn, session: f.session, at: f.at }
+        : null;
+    case "progress": {
+      if (!id(f.turn) || !Array.isArray(f.steps)) return null;
+      const steps = f.steps.slice(-STEPS_LIMIT).map(step);
+      return steps.every((s) => s !== null) ? { t: "progress", turn: f.turn, steps: steps as Step[] } : null;
+    }
+    case "finished": {
+      const o = outcome(f.outcome);
+      const u = usage(f.usage);
+      if (!count(f.seq) || !id(f.turn) || !o || typeof f.reply !== "string" || u === undefined || !finite(f.at)) return null;
+      return { t: "finished", seq: f.seq, turn: f.turn, outcome: o, reply: cut(f.reply, REPLY_LIMIT), usage: u, at: f.at };
+    }
+    case "leaving":
+      return { t: "leaving" };
+    default:
+      return null;
+  }
 }

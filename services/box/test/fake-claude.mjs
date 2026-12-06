@@ -1,0 +1,87 @@
+#!/usr/bin/env node
+// A stand-in for `claude -p --input-format stream-json --output-format stream-json --replay-user-messages`, speaking
+// the stream-json shapes a real Claude Code printed (exp-sprite/turn_timing.py). It keeps each session's transcript in
+// FAKE_CLAUDE_STATE, so --resume works only for a session it started, and a lock file per session there stands for the
+// owner's terminal holding it. Every start is logged to FAKE_CLAUDE_LOG with its argv and the credentials it saw.
+//
+// Messages: "slow:<ms>" waits before answering, "die" exits mid-turn, "limit" answers with the usage-limit error,
+// "tool" uses a tool first; anything else is echoed.
+import { appendFileSync, existsSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+import { createInterface } from "node:readline";
+
+const state = process.env.FAKE_CLAUDE_STATE;
+const args = process.argv.slice(2);
+const flag = (name) => {
+  const i = args.indexOf(name);
+  return i === -1 ? null : args[i + 1];
+};
+const fresh = flag("--session-id");
+const session = fresh ?? flag("--resume");
+const transcript = join(state, `${session}.jsonl`);
+
+appendFileSync(
+  process.env.FAKE_CLAUDE_LOG,
+  JSON.stringify({
+    pid: process.pid,
+    args,
+    cwd: process.cwd(),
+    env: Object.fromEntries(
+      ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL", "CLAUDE_CODE_OAUTH_TOKEN", "BOT_TOKEN", "CLAUDE_CODE_ENABLE_TELEMETRY", "OTEL_EXPORTER_OTLP_LOGS_ENDPOINT"].map((k) => [k, process.env[k] ?? null]),
+    ),
+  }) + "\n",
+);
+
+// Pipes are asynchronous on macOS: exit only once the words are out.
+const fail = (words) => process.stderr.write(words, () => process.exit(1));
+
+const out = (message) => process.stdout.write(JSON.stringify({ ...message, session_id: session }) + "\n");
+const prior = existsSync(transcript) ? readFileSync(transcript, "utf8").split("\n").filter(Boolean).length : 0;
+let turns = 0;
+const totals = { cost: 0, input: 0, output: 0 };
+
+
+function result(text, isError = false) {
+  totals.cost += 0.0125;
+  totals.input += 100;
+  totals.output += 20;
+  out({
+    type: "result",
+    subtype: isError ? "error_during_execution" : "success",
+    is_error: isError,
+    duration_ms: 42,
+    result: text,
+    total_cost_usd: totals.cost,
+    usage: { input_tokens: totals.input, output_tokens: totals.output, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 },
+  });
+}
+
+function serve() {
+  out({ type: "system", subtype: "init", cwd: process.cwd(), tools: ["Bash"], model: "fake" });
+  let queue = Promise.resolve();
+  createInterface({ input: process.stdin }).on("line", (line) => {
+    queue = queue.then(() => answer(JSON.parse(line)));
+  });
+  process.stdin.on("end", () => queue.then(() => process.exit(0)));
+}
+
+async function answer(message) {
+  const text = message.message.content[0].text;
+  appendFileSync(transcript, JSON.stringify({ text }) + "\n");
+  turns += 1;
+  const replay = JSON.stringify({ type: "user", message: message.message, isReplay: true, session_id: session }) + "\n";
+  if (text === "die") return new Promise(() => process.stdout.write(replay, () => process.exit(137)));
+  process.stdout.write(replay);
+  if (text.startsWith("slow:")) await new Promise((r) => setTimeout(r, Number(text.slice(5))));
+  if (text === "limit") return result("You've hit your limit · resets 3pm (UTC)", true);
+  if (text === "tool") {
+    out({ type: "assistant", message: { content: [{ type: "tool_use", id: "t1", name: "Bash", input: { command: "git status\ngit log" } }] } });
+    out({ type: "user", message: { role: "user", content: [{ type: "tool_result", tool_use_id: "t1", content: "clean" }] } });
+  }
+  out({ type: "assistant", message: { content: [{ type: "text", text: `echo: ${text}` }] } });
+  result(`echo: ${text} (turn ${turns} of this process, ${prior + turns} in session)`);
+}
+
+if (existsSync(join(state, `${session}.lock`))) fail(`Error: Session ${session} is already in use by another process.\n`);
+else if (!fresh && !existsSync(transcript)) fail(`No conversation found with session ID: ${session}\n`);
+else serve();

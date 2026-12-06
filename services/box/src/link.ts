@@ -2,6 +2,7 @@
 // doorbell carries no work: it only makes the box dial (and may warm a session's process); the turn then arrives over
 // the link like every other. A keep-warm ring from the Desk is the same request with no session.
 import { createServer, type Server } from "node:http";
+import type { AddressInfo } from "node:net";
 import { type BoxFrame, type DeskFrame, type SessionRef, WIRE_VERSION, parseDeskFrame } from "../../chat/src/wire.ts";
 import type { Emit } from "./claude.ts";
 import type { BoxConfig, Hold } from "./config.ts";
@@ -17,44 +18,109 @@ export interface LinkHandlers {
 export class DeskLink implements Outbound {
   private socket: WebSocket | null = null;
   private attempt = 0;
+  private nextDialAt = 0;
+  private hungUp = false;
+  private lastHeard = 0;
+  private lastPing = 0;
+  /** When the box last hung up on purpose: a ring after it is a reason to dial again. */
+  hungUpAt: number | null = null;
   private readonly config: BoxConfig;
   private readonly journal: Journal;
   private readonly hot: () => string[];
   private readonly handlers: LinkHandlers;
+  private readonly now: () => number;
 
-  constructor(config: BoxConfig, journal: Journal, hot: () => string[], handlers: LinkHandlers) {
+  constructor(config: BoxConfig, journal: Journal, hot: () => string[], handlers: LinkHandlers, now: () => number = Date.now) {
     this.config = config;
     this.journal = journal;
     this.hot = hot;
     this.handlers = handlers;
+    this.now = now;
   }
 
   get open(): boolean {
     return this.socket?.readyState === WebSocket.OPEN;
   }
 
-  /** Dial unless open or dialing. `Authorization: Bearer <bot token>` on the upgrade (Node's WebSocket takes headers).
-   * On open: hello { v: WIRE_VERSION, sprite, url, hot }, then every journal.unacked() frame in order. On close or
-   * error: dial again after backoff(attempt), unless hung up on purpose. */
+  /** Dial unless open, dialing, or still backing off from the last failure. `Authorization: Bearer <bot token>` on the
+   * upgrade (Node's WebSocket takes headers). On open: hello, then every journal.unacked() frame in order. On a close
+   * the box did not ask for, the next dial waits backoff(attempt). */
   dial(): void {
-    throw new Error("not implemented");
+    if (this.socket !== null || this.now() < this.nextDialAt) return;
+    this.hungUp = false;
+    const socket = new WebSocket(this.config.desk, { headers: { Authorization: `Bearer ${this.config.botToken}` } } as WebSocketInit);
+    this.socket = socket;
+    socket.onopen = () => {
+      this.attempt = 0;
+      this.lastHeard = this.lastPing = this.now();
+      this.send({ t: "hello", v: WIRE_VERSION, project: this.config.project.name, sprite: this.config.sprite, url: this.config.url.href, hot: this.hot() });
+      for (const frame of this.journal.unacked()) this.send(frame);
+      this.handlers.opened();
+    };
+    socket.onmessage = (event) => {
+      this.lastHeard = this.now();
+      if (typeof event.data === "string") this.receive(event.data);
+    };
+    socket.onclose = () => {
+      if (this.socket !== socket) return;
+      this.socket = null;
+      if (this.hungUp) return;
+      this.attempt += 1;
+      this.nextDialAt = this.now() + backoff(this.attempt);
+    };
+    socket.onerror = () => {};
+  }
+
+  /** A link can die without a close (a Sprite paused mid-connection, a half-open TCP): ping every PING_MS, which the
+   * Desk answers without waking, and drop the link when nothing was heard for SILENT_MS, so the next tick redials. */
+  keepalive(): void {
+    if (!this.open || this.socket === null) return;
+    const now = this.now();
+    if (now - this.lastHeard >= SILENT_MS) {
+      const socket = this.socket;
+      this.socket = null;
+      socket.close(4000, "silent");
+      return;
+    }
+    if (now - this.lastPing >= PING_MS) {
+      this.lastPing = now;
+      this.socket.send("ping");
+    }
+  }
+
+  /** Dial at once on the next chance: the doorbell rang, or the Sprite just woke, so the last failure is old news. */
+  resetBackoff(): void {
+    this.attempt = 0;
+    this.nextDialAt = 0;
   }
 
   /** The hold policy ended the link: send `leaving`, close 1000. The Desk rings the doorbell for the next turn. */
   hangUp(): void {
-    throw new Error("not implemented");
+    if (this.socket === null) return;
+    if (this.open) this.send({ t: "leaving" });
+    this.hungUp = true;
+    this.hungUpAt = this.now();
+    const socket = this.socket;
+    this.socket = null;
+    socket.close(1000, "leaving");
   }
 
   /** Durable frames get the next seq and go to the journal before the socket; progress is sent if open, else dropped. */
   emit(frame: Emit): void {
-    // if frame.t === "progress": open && send(frame); return
-    // durable = { ...frame, seq: journal.nextSeq() }; journal.record({ k: "frame", frame: durable }); open && send(durable)
-    throw new Error("not implemented");
+    if (frame.t === "progress") {
+      if (this.open) this.send(frame);
+      return;
+    }
+    const durable = { ...frame, seq: this.journal.nextSeq() } as Extract<BoxFrame, { seq: number }>;
+    this.journal.record({ k: "frame", frame: durable });
+    if (this.open) this.send(durable);
   }
 
   private receive(data: string): void {
-    // frame = parseDeskFrame(data) ?? return; ack -> journal.record({ k: "acked", seq }); else handlers.frame(frame)
-    throw new Error("not implemented");
+    const frame = parseDeskFrame(data);
+    if (!frame) return;
+    if (frame.t === "ack") this.journal.record({ k: "acked", seq: frame.seq });
+    else this.handlers.frame(frame);
   }
 
   private send(frame: BoxFrame): void {
@@ -62,11 +128,18 @@ export class DeskLink implements Outbound {
   }
 }
 
-/** 0.5 s doubling to 30 s, with jitter; reset on a successful open. A Sprite waking from warm dials at once (the
- * daemon sees a timer that fired far too late and resets the attempt). */
-export function backoff(attempt: number): number {
-  throw new Error("not implemented");
+export const PING_MS = 30_000;
+export const SILENT_MS = 75_000;
+export const BACKOFF_FIRST_MS = 500;
+export const BACKOFF_MAX_MS = 30_000;
+
+/** 0.5 s doubling to 30 s, with jitter of a fifth either way; attempt 1 is the first retry. */
+export function backoff(attempt: number, random: () => number = Math.random): number {
+  const base = Math.min(BACKOFF_MAX_MS, BACKOFF_FIRST_MS * 2 ** Math.max(0, attempt - 1));
+  return Math.round(base * (0.8 + 0.4 * random()));
 }
+
+const BODY_LIMIT = 4096;
 
 /** The doorbell: `POST /doorbell` with `{ warm: SessionRef | null }`, answered 202 at once (the Sprite is awake, which
  * is all the request was for), then `ring(warm)`: dial, and start the hinted session's process at the same time. The
@@ -82,9 +155,26 @@ export class Doorbell {
     this.ring = ring;
   }
 
-  listen(): void {
-    // this.server = createServer((req, res) => POST /doorbell -> 202 + ring(parsed warm) | 404).listen(port)
-    throw new Error("not implemented");
+  /** Resolves with the port it listens on (the configured one, or the one picked for port 0). */
+  listen(host?: string): Promise<number> {
+    const server = createServer((req, res) => {
+      if (req.method !== "POST" || req.url !== "/doorbell") {
+        res.writeHead(404).end();
+        return;
+      }
+      let body = "";
+      req.setEncoding("utf8");
+      req.on("data", (chunk: string) => {
+        body += chunk;
+        if (body.length > BODY_LIMIT) req.destroy();
+      });
+      req.on("end", () => {
+        res.writeHead(202).end();
+        this.ring(warmHint(body));
+      });
+    });
+    this.server = server;
+    return new Promise((resolve) => server.listen(this.port, host, () => resolve((server.address() as AddressInfo).port)));
   }
 
   close(): void {
@@ -92,14 +182,42 @@ export class Doorbell {
   }
 }
 
+/** The session named in a doorbell body, or null for a keep-warm ring or anything malformed. */
+export function warmHint(body: string): SessionRef | null {
+  try {
+    const warm = (JSON.parse(body) as { warm?: unknown }).warm as Partial<SessionRef> | null | undefined;
+    if (warm && typeof warm.id === "string" && warm.id.length > 0 && warm.id.length <= 200 && typeof warm.fresh === "boolean") {
+      return { id: warm.id, fresh: warm.fresh };
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
 /** What the link should do now, from the hold policy and the box's state:
- *   closed and (rang, or busy, or a hot process) -> dial
- *   open and not busy and now - lastActivity >= graceS -> hang up
- *   else stay */
+ *   closed and (a turn in flight, frames to deliver, or a ring since the last hang-up) -> dial
+ *   open, nothing in flight or unacked, and graceS since the last activity or ring -> hang up
+ *   else stay
+ * A hot process alone keeps nothing open: it lives on through a warm Sprite, and the doorbell brings the link back. */
 export type HoldAction = "dial" | "hang-up" | "stay";
 
-export function holdAction(hold: Hold, state: { open: boolean; busy: boolean; hot: number; lastActivity: number; rangAt: number | null }, now: number): HoldAction {
-  throw new Error("not implemented");
+export interface HoldState {
+  open: boolean;
+  busy: boolean;
+  unacked: number;
+  lastActivity: number;
+  rangAt: number | null;
+  hungUpAt: number | null;
+}
+
+export function holdAction(hold: Hold, state: HoldState, now: number): HoldAction {
+  if (!state.open) {
+    const rang = state.rangAt !== null && (state.hungUpAt === null || state.rangAt > state.hungUpAt);
+    return state.busy || state.unacked > 0 || rang ? "dial" : "stay";
+  }
+  if (state.busy || state.unacked > 0) return "stay";
+  return now - Math.max(state.lastActivity, state.rangAt ?? 0) >= hold.graceS * 1000 ? "hang-up" : "stay";
 }
 
 export { WIRE_VERSION };

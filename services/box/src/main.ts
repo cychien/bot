@@ -3,44 +3,166 @@
 //
 //   node services/box/src/main.ts run          the daemon (what the Sprite service runs)
 //   node services/box/src/main.ts install      the Sprite service
-//   node services/box/src/main.ts status       config, link, hot sessions, journal backlog
+//   node services/box/src/main.ts status       config, daemon, journal backlog
 //   node services/box/src/main.ts uninstall
 //
 // Configuration: ~/.agents/box/config.json (config.ts), written by services/sprites.
+import { closeSync, mkdirSync, openSync, readFileSync, rmSync, writeFileSync, writeSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { loadConfig } from "./config.ts";
+import { type BoxConfig, loadConfig } from "./config.ts";
 import { DeskLink, Doorbell, holdAction } from "./link.ts";
 import { Journal } from "./journal.ts";
 import { install, uninstall } from "./service.ts";
 import { Supervisor } from "./supervisor.ts";
 
 export const TICK_MS = 1000;
+/** A tick this late means the Sprite was paused: whatever backoff was running is stale. */
+const WOKE_AFTER_MS = 5 * TICK_MS;
 
-/** The daemon. One per Sprite (an exclusive lock on ~/.agents/box/box.lock, as the runner's only_runner).
- *
- *   config = loadConfig(process.env, home); journal = Journal.open(join(home, "journal.jsonl"))
- *   link = new DeskLink(config, journal, () => supervisor.sessions(), {
- *     frame: f => turn -> supervisor.turn(f) | stop -> supervisor.stop(f.session) | welcome -> (limit noted),
- *     opened: () => {} })
- *   supervisor = new Supervisor(config, journal, link); supervisor.recover()
- *   doorbell = new Doorbell(config.hold.doorbellPort, warm => { rangAt = now; link.dial(); warm && supervisor.warm(warm) })
- *   every TICK_MS: supervisor.reap(); act on holdAction(config.hold, { open, busy, hot, lastActivity, rangAt }, now)
- *   SIGTERM: link.hangUp(); await supervisor.shutdown(); journal.compact(); exit 0 */
-export async function run(home: string): Promise<never> {
-  throw new Error("not implemented");
+export interface Daemon {
+  link: DeskLink;
+  supervisor: Supervisor;
+  doorbell: Doorbell;
+  journal: Journal;
+  /** The doorbell's port (the configured one, or the one picked when it is 0). */
+  port: number;
+  stop(): Promise<void>;
+}
+
+/** The parts of the daemon, wired and started: the journal replayed, cut-off turns finished, the doorbell listening,
+ * the link dialed, and the hold policy ticking. Booting counts as a ring: a Sprite service starts when the Sprite
+ * wakes, and a wake is usually the Desk's doorbell. */
+export async function start(config: BoxConfig, env: NodeJS.ProcessEnv = process.env): Promise<Daemon> {
+  mkdirSync(config.home, { recursive: true });
+  const journal = Journal.open(join(config.home, "journal.jsonl"));
+  let rangAt: number | null = Date.now();
+  const supervisor: Supervisor = new Supervisor(config, journal, { emit: (frame) => link.emit(frame) }, undefined, undefined, env);
+  const link: DeskLink = new DeskLink(config, journal, () => supervisor.sessions(), {
+    frame: (frame) => {
+      if (frame.t === "turn") supervisor.turn(frame);
+      else if (frame.t === "stop") supervisor.stop(frame.session);
+    },
+    opened: () => {},
+  });
+  supervisor.recover();
+  const doorbell = new Doorbell(config.hold.doorbellPort, (warm) => {
+    rangAt = Date.now();
+    link.resetBackoff();
+    link.dial();
+    if (warm) supervisor.warm(warm);
+  });
+  const port = await doorbell.listen();
+  let lastTick = Date.now();
+  const tick = () => {
+    const now = Date.now();
+    if (now - lastTick > WOKE_AFTER_MS) link.resetBackoff();
+    lastTick = now;
+    supervisor.reap();
+    link.keepalive();
+    const action = holdAction(
+      config.hold,
+      { open: link.open, busy: supervisor.busy(), unacked: journal.unacked().length, lastActivity: supervisor.lastActivity(), rangAt, hungUpAt: link.hungUpAt },
+      now,
+    );
+    if (action === "dial") link.dial();
+    if (action === "hang-up") link.hangUp();
+  };
+  const timer = setInterval(tick, TICK_MS);
+  tick();
+  return {
+    link,
+    supervisor,
+    doorbell,
+    journal,
+    port,
+    async stop() {
+      clearInterval(timer);
+      link.hangUp();
+      doorbell.close();
+      await supervisor.shutdown();
+      journal.compact();
+      journal.close();
+    },
+  };
+}
+
+/** One daemon per Sprite: a pid file that a live process holds. */
+function lock(home: string): () => void {
+  mkdirSync(home, { recursive: true });
+  const path = join(home, "box.pid");
+  try {
+    const fd = openSync(path, "wx");
+    writeSync(fd, String(process.pid));
+    closeSync(fd);
+  } catch {
+    const holder = Number(readFileSync(path, "utf8"));
+    if (alive(holder)) throw new Error(`another box runs here (pid ${holder})`);
+    writeFileSync(path, String(process.pid));
+  }
+  return () => rmSync(path, { force: true });
+}
+
+function alive(pid: number): boolean {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** The daemon, until SIGTERM: hang up, end every process (their turns finish interrupted), compact the journal. */
+export async function run(home: string): Promise<void> {
+  const config = loadConfig(process.env, home);
+  const unlock = lock(home);
+  const daemon = await start(config);
+  console.log(`box: ${config.project.name} on ${config.sprite}, doorbell on port ${daemon.port}, dialing ${config.desk.host}`);
+  await new Promise<void>((resolve) => {
+    for (const signal of ["SIGTERM", "SIGINT"] as const) process.once(signal, () => resolve());
+  });
+  await daemon.stop();
+  unlock();
+}
+
+function status(home: string): string {
+  const config = loadConfig(process.env, home);
+  let holder: number | null = null;
+  try {
+    holder = Number(readFileSync(join(home, "box.pid"), "utf8"));
+  } catch {
+    holder = null;
+  }
+  const journal = Journal.open(join(home, "journal.jsonl"));
+  const lines = [
+    `project ${config.project.name} in ${config.project.dir}`,
+    `sprite ${config.sprite} at ${config.url.href}`,
+    `desk ${config.desk.href}`,
+    holder !== null && alive(holder) ? `daemon running (pid ${holder})` : "daemon not running",
+    `turns cut off and not yet reported: ${journal.unfinished().length}`,
+    `frames not yet acked by the Desk: ${journal.unacked().length}`,
+  ];
+  journal.close();
+  return lines.join("\n");
 }
 
 async function main(argv: string[]): Promise<number> {
   const home = join(homedir(), ".agents", "box");
   const command = argv[0] ?? "run";
-  if (command === "run") await run(home);
-  if (command === "install") console.log(await install(loadConfig(process.env, home)));
-  else if (command === "uninstall") console.log(await uninstall());
-  else if (command === "status") throw new Error("not implemented");
-  else {
-    console.error("usage: box run | install | status | uninstall");
-    return 2;
+  try {
+    if (command === "run") await run(home);
+    else if (command === "install") console.log(await install(loadConfig(process.env, home)));
+    else if (command === "uninstall") console.log(await uninstall());
+    else if (command === "status") console.log(status(home));
+    else {
+      console.error("usage: box run | install | status | uninstall");
+      return 2;
+    }
+  } catch (error) {
+    if (!(error instanceof Error)) throw error;
+    console.error(`box: ${error.message}`);
+    return 1;
   }
   return 0;
 }

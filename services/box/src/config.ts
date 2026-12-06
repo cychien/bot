@@ -1,5 +1,17 @@
 // The box's configuration: ~/.agents/box/config.json on a project Sprite, written by services/sprites at provisioning
 // and parsed once into a `BoxConfig`. Secrets are not in it: they are the Sprite service's environment.
+//
+//   { "sprite": "brew-site", "url": "https://brew-site-abc.sprites.app",
+//     "project": { "name": "brew-site", "dir": "/home/sprite/brew-site" },
+//     "desk": "wss://chat.<account>.workers.dev/v1/box/connect",
+//     "tools": "https://tools.<account>.workers.dev/mcp",
+//     "telemetry": "https://telemetry.<account>.workers.dev/otlp/v1/logs",
+//     "gateway": "https://skills-gateway.<account>.workers.dev",
+//     "claude": "claude",                                       (optional)
+//     "modelAuth": { "kind": "subscription" },                  (optional)
+//     "hold": { "graceS": 60, "processGraceS": 3600, "doorbellPort": 8080 } }   (optional, each field)
+import { readFileSync } from "node:fs";
+import { isAbsolute, join, resolve } from "node:path";
 
 /** How Claude Code authenticates. Switching between the owner's subscription and an API key is this value, nothing
  * else: `childEnv` enforces it on every spawn, so a stray key in the Sprite's environment can never silently take over a
@@ -22,12 +34,14 @@ export interface Hold {
   doorbellPort: number;
 }
 
+export const DEFAULT_HOLD: Hold = { graceS: 60, processGraceS: 3600, doorbellPort: 8080 };
+
 export interface BoxConfig {
   /** This Sprite's name: the project's Sprite in the Desk, and the name of the bot token in BOT_TOKEN. */
   sprite: string;
   /** The Sprite's own HTTP URL, reported in hello so the Desk can ring it. */
   url: URL;
-  /** The project this Sprite holds, and the folder its sessions run in. */
+  /** The project this Sprite holds (its topic is named after it), and the folder its sessions run in. */
   project: { name: string; dir: string };
   /** wss://chat.<account>.workers.dev/v1/box/connect */
   desk: URL;
@@ -49,8 +63,92 @@ export interface BoxConfig {
 
 export class ConfigError extends Error {}
 
+const NAME = /^[a-z0-9][a-z0-9-]{0,62}$/;
+const ENV_NAME = /^[A-Z_][A-Z0-9_]*$/;
+const LOCAL = new Set(["127.0.0.1", "localhost", "[::1]"]);
+
+type Fields = Record<string, unknown>;
+
+function fields(value: unknown, where: string): Fields {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) throw new ConfigError(`${where} must be an object`);
+  return value as Fields;
+}
+
+function text(value: unknown, where: string): string {
+  if (typeof value !== "string" || value.trim() === "") throw new ConfigError(`${where} must be a non-empty string`);
+  return value.trim();
+}
+
+function name(value: unknown, where: string): string {
+  const v = text(value, where);
+  if (!NAME.test(v)) throw new ConfigError(`${where} must be lowercase letters, digits, and dashes`);
+  return v;
+}
+
+/** https (wss for the Desk), or plain http (ws) only to this machine, for tests. */
+function url(value: unknown, where: string, secure: "https:" | "wss:"): URL {
+  let parsed: URL;
+  try {
+    parsed = new URL(text(value, where));
+  } catch {
+    throw new ConfigError(`${where} must be a URL`);
+  }
+  const plain = secure === "wss:" ? "ws:" : "http:";
+  if (parsed.protocol === secure || (parsed.protocol === plain && LOCAL.has(parsed.hostname))) return parsed;
+  throw new ConfigError(`${where} must be ${secure}//`);
+}
+
+function seconds(value: unknown, where: string, fallback: number): number {
+  if (value === undefined) return fallback;
+  if (typeof value !== "number" || !Number.isInteger(value) || value <= 0) throw new ConfigError(`${where} must be a positive integer`);
+  return value;
+}
+
+function modelAuth(value: unknown): ModelAuth {
+  if (value === undefined) return { kind: "subscription" };
+  const v = fields(value, "modelAuth");
+  if (v.kind === "subscription") return { kind: "subscription" };
+  if (v.kind === "api-key") {
+    const keyEnv = text(v.keyEnv, "modelAuth.keyEnv");
+    if (!ENV_NAME.test(keyEnv)) throw new ConfigError("modelAuth.keyEnv must be an environment variable name");
+    const baseUrl = v.baseUrl === undefined || v.baseUrl === null ? null : url(v.baseUrl, "modelAuth.baseUrl", "https:").href;
+    return { kind: "api-key", keyEnv, baseUrl };
+  }
+  throw new ConfigError('modelAuth.kind must be "subscription" or "api-key"');
+}
+
 /** Read and check the configuration, or throw ConfigError naming the field. Paths are made absolute; URLs must be
  * https (or http on 127.0.0.1 for tests), as the land runner's `safe_relay` requires. */
 export function loadConfig(env: NodeJS.ProcessEnv, home: string): BoxConfig {
-  throw new Error("not implemented");
+  const path = join(home, "config.json");
+  let raw: unknown;
+  try {
+    raw = JSON.parse(readFileSync(path, "utf8"));
+  } catch (error) {
+    throw new ConfigError(`cannot read ${path}: ${(error as Error).message}`);
+  }
+  const c = fields(raw, "config");
+  const project = fields(c.project, "project");
+  const dir = text(project.dir, "project.dir");
+  const hold = c.hold === undefined ? {} : fields(c.hold, "hold");
+  const botToken = env.BOT_TOKEN?.trim();
+  if (!botToken) throw new ConfigError("BOT_TOKEN is not set in the service's environment");
+  return {
+    sprite: name(c.sprite, "sprite"),
+    url: url(c.url, "url", "https:"),
+    project: { name: name(project.name, "project.name"), dir: isAbsolute(dir) ? dir : resolve(home, dir) },
+    desk: url(c.desk, "desk", "wss:"),
+    tools: url(c.tools, "tools", "https:"),
+    telemetry: url(c.telemetry, "telemetry", "https:"),
+    gateway: url(c.gateway, "gateway", "https:"),
+    botToken,
+    claude: c.claude === undefined ? "claude" : text(c.claude, "claude"),
+    modelAuth: modelAuth(c.modelAuth),
+    hold: {
+      graceS: seconds(hold.graceS, "hold.graceS", DEFAULT_HOLD.graceS),
+      processGraceS: seconds(hold.processGraceS, "hold.processGraceS", DEFAULT_HOLD.processGraceS),
+      doorbellPort: seconds(hold.doorbellPort, "hold.doorbellPort", DEFAULT_HOLD.doorbellPort),
+    },
+    home: resolve(home),
+  };
 }

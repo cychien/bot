@@ -2,8 +2,9 @@
 // It decides nothing about the work. It starts, feeds, reads, and ends processes, and reports each turn's life to the
 // Desk as durable frames through the journal.
 import { type ChildProcess, spawn } from "node:child_process";
-import type { DeskFrame, SessionId, SessionRef, TurnId } from "../../chat/src/wire.ts";
-import type { Emit, Reading } from "./claude.ts";
+import { createInterface } from "node:readline";
+import type { DeskFrame, Outcome, SessionId, SessionRef, TurnId } from "../../chat/src/wire.ts";
+import { type Emit, FRESH_READING, LIMIT, type Reading, inTerminal, limitResetsAt, parseLine, spawnSpec, translate, userLine } from "./claude.ts";
 import type { BoxConfig } from "./config.ts";
 import type { Journal } from "./journal.ts";
 
@@ -19,11 +20,21 @@ export interface Hot {
   session: SessionId;
   child: ChildProcess;
   inflight: TurnId | null;
+  /** Turns that arrived while one was in flight, injected in order as each finishes. */
+  waiting: TurnFrame[];
   reading: Reading;
   lastActivity: number;
+  /** Started with --session-id and not yet given a turn: the journal learns of the session at its first turn, so a
+   * warmed process that dies unused is started fresh again rather than resumed from a transcript that never existed. */
+  unrecorded: boolean;
+  /** Why the box is ending it, so its exit is not mistaken for a crash. */
+  ending: "stop" | "reap" | "shutdown" | null;
+  /** The last lines of output that were not stream-json, and stderr: where Claude Code says why it refused. */
+  tail: string;
 }
 
 export const END_GRACE_MS = 10_000;
+const TAIL_LIMIT = 4000;
 
 export class Supervisor {
   private readonly hot = new Map<SessionId, Hot>();
@@ -33,44 +44,75 @@ export class Supervisor {
   private readonly out: Outbound;
   private readonly spawner: typeof spawn;
   private readonly now: () => number;
+  private readonly env: NodeJS.ProcessEnv;
+  private quietSince: number;
 
-  constructor(config: BoxConfig, journal: Journal, out: Outbound, spawner: typeof spawn = spawn, now: () => number = Date.now) {
+  constructor(
+    config: BoxConfig,
+    journal: Journal,
+    out: Outbound,
+    spawner: typeof spawn = spawn,
+    now: () => number = Date.now,
+    env: NodeJS.ProcessEnv = process.env,
+  ) {
     this.config = config;
     this.journal = journal;
     this.out = out;
     this.spawner = spawner;
     this.now = now;
+    this.env = env;
+    this.quietSince = now();
   }
 
   /** At startup, before the link opens: every turn the journal accepted and never finished was cut off with the old
    * daemon (its processes died with it). Each is reported `finished: interrupted`; none is run again, because a turn
    * may have pushed, paid, or written before it died. The owner decides. */
   recover(): void {
-    throw new Error("not implemented");
+    for (const { turn } of this.journal.unfinished()) this.finish(turn, { kind: "interrupted" }, "");
   }
 
   /** A turn from the Desk.
-   *   journal says finished -> re-emit nothing (the frame is in the journal's unacked list, or the Desk already has it)
-   *   journal says accepted -> nothing: it is running here
+   *   journal knows the turn -> nothing: it runs here, or its `finished` is in the unacked frames or already acked
    *   session not fresh and not in the journal -> finished { error: "session <id> is not on this Sprite" }
-   *   hot process idle      -> inject
-   *   no process            -> spawn (resume iff journal.hasSession), journal "session" if fresh, inject
+   *   hot process idle      -> inject; busy -> wait behind its turn
+   *   no process            -> spawn (resume iff journal.hasSession), inject
    * A session open in another process here (the owner's terminal) makes Claude Code refuse it: the turn finishes
    * `in-terminal` and the owner reads that in the topic. */
   turn(frame: TurnFrame): void {
-    throw new Error("not implemented");
+    if (this.journal.turn(frame.turn) !== null) return;
+    const hot = this.hot.get(frame.session.id);
+    if (hot) {
+      if (hot.waiting.some((w) => w.turn === frame.turn)) return;
+      if (hot.inflight === null && hot.ending === null) this.inject(hot, frame);
+      else hot.waiting.push(frame);
+      return;
+    }
+    const resume = this.journal.hasSession(frame.session.id);
+    if (!frame.session.fresh && !resume) {
+      this.journal.record({ k: "accepted", turn: frame.turn, session: frame.session.id, at: this.now() });
+      this.out.emit({ t: "accepted", turn: frame.turn });
+      this.finish(frame.turn, { kind: "error", message: `Session ${frame.session.id} is not on this Sprite.` }, "");
+      return;
+    }
+    this.inject(this.start(frame.session, resume), frame);
   }
 
   /** The doorbell's hint: start the session's process now, with no turn, so the turn that follows over the link is
-   * injected into a live process. Ignored when the session is hot, or a fresh session's id is already in the journal. */
+   * injected into a live process. Ignored when the session is hot, or a resumed session this Sprite never ran. */
   warm(session: SessionRef): void {
-    throw new Error("not implemented");
+    if (this.hot.has(session.id)) return;
+    const resume = this.journal.hasSession(session.id);
+    if (!session.fresh && !resume) return;
+    this.start(session, resume);
   }
 
   /** The owner's /stop: SIGTERM the session's process group, SIGKILL after END_GRACE_MS (the runner's _end). Its
    * in-flight turn finishes as `stopped`; the transcript stays for the next resume. */
   stop(session: SessionId): void {
-    throw new Error("not implemented");
+    const hot = this.hot.get(session);
+    if (!hot || hot.ending !== null) return;
+    hot.ending = "stop";
+    this.end(hot, "SIGTERM");
   }
 
   /** Sessions with a live process, for hello. */
@@ -80,38 +122,162 @@ export class Supervisor {
 
   /** Whether any turn is in flight. */
   busy(): boolean {
-    throw new Error("not implemented");
+    return [...this.hot.values()].some((h) => h.inflight !== null || h.waiting.length > 0);
   }
 
-  /** The newest activity on any process (a line read, a turn injected), for the hold policy. */
+  /** The newest activity on any process (a line read, a turn injected), or when the last process ended, for the hold
+   * policy. */
   lastActivity(): number {
-    throw new Error("not implemented");
+    return Math.max(this.quietSince, ...[...this.hot.values()].map((h) => h.lastActivity));
   }
 
   /** End processes idle for `hold.processGraceS`: close stdin, which ends a stream-json session cleanly; process-group
    * kill after END_GRACE_MS if it lingers. */
   reap(): void {
-    throw new Error("not implemented");
+    const now = this.now();
+    for (const hot of this.hot.values()) {
+      if (hot.ending !== null || hot.inflight !== null || hot.waiting.length > 0) continue;
+      if (now - hot.lastActivity < this.config.hold.processGraceS * 1000) continue;
+      hot.ending = "reap";
+      hot.child.stdin?.end();
+      this.killLater(hot);
+    }
   }
 
   /** End every process (daemon shutdown). In-flight turns finish as interrupted. */
   async shutdown(): Promise<void> {
-    throw new Error("not implemented");
+    const exits = [...this.hot.values()].map((hot) => {
+      const exited = new Promise<void>((resolve) => hot.child.once("close", () => resolve()));
+      if (hot.inflight !== null) this.finish(hot.inflight, { kind: "interrupted" }, "");
+      hot.inflight = null;
+      hot.waiting = [];
+      hot.ending = "shutdown";
+      this.end(hot, "SIGTERM");
+      return hot.child.exitCode === null && hot.child.signalCode === null ? exited : Promise.resolve();
+    });
+    await Promise.all(exits);
   }
 
   /** journal.record accepted -> out.emit({ t: "accepted", turn }) -> write userLine(text) to stdin; inflight = turn. */
   private inject(hot: Hot, frame: TurnFrame): void {
-    throw new Error("not implemented");
+    const now = this.now();
+    if (hot.unrecorded) {
+      this.journal.record({ k: "session", session: hot.session, at: now });
+      hot.unrecorded = false;
+    }
+    this.journal.record({ k: "accepted", turn: frame.turn, session: hot.session, at: now });
+    this.out.emit({ t: "accepted", turn: frame.turn });
+    hot.inflight = frame.turn;
+    hot.reading = { ...hot.reading, turn: frame.turn, started: false };
+    hot.lastActivity = now;
+    hot.child.stdin?.write(userLine(frame.text));
   }
 
   /** Spawn per spawnSpec in its own process group (`detached: true`, never unref'd: the runner's start_new_session),
-   * read stdout line by line through parseLine and translate, and on exit finish an in-flight turn as interrupted, or
-   * limited when the last output matched LIMIT. */
-  private start(frame: TurnFrame, resume: boolean): Hot {
-    throw new Error("not implemented");
+   * read stdout line by line through parseLine and translate, and on exit finish an in-flight turn. */
+  private start(session: SessionRef, resume: boolean): Hot {
+    const spec = spawnSpec(this.config, session, resume, this.env);
+    const child = this.spawner(spec.argv[0]!, spec.argv.slice(1), { cwd: spec.cwd, env: spec.env, detached: true, stdio: ["pipe", "pipe", "pipe"] });
+    const hot: Hot = {
+      session: session.id,
+      child,
+      inflight: null,
+      waiting: [],
+      reading: FRESH_READING,
+      lastActivity: this.now(),
+      unrecorded: !resume,
+      ending: null,
+      tail: "",
+    };
+    this.hot.set(session.id, hot);
+    const keep = (text: string) => {
+      hot.tail = (hot.tail + text).slice(-TAIL_LIMIT);
+    };
+    child.stdin?.on("error", () => {});
+    child.stderr?.setEncoding("utf8").on("data", keep);
+    createInterface({ input: child.stdout! }).on("line", (line) => {
+      hot.lastActivity = this.now();
+      const message = parseLine(line);
+      if (!message) {
+        if (line.trim() !== "") keep(line + "\n");
+        return;
+      }
+      const { emits, reading } = translate(message, hot.reading, hot.session, this.now());
+      hot.reading = reading;
+      for (const emit of emits) {
+        if (emit.t === "finished") this.settle(hot, emit);
+        else this.out.emit(emit);
+      }
+    });
+    let closed = false;
+    const close = (code: number | null, signal: NodeJS.Signals | null) => {
+      if (closed) return;
+      closed = true;
+      this.onExit(hot, code, signal, hot.tail);
+    };
+    // A spawn that failed (no such binary) may never emit close.
+    child.on("error", (error) => {
+      keep(`${error.message}\n`);
+      if (child.pid === undefined) close(null, null);
+    });
+    // close, not exit: it comes after stdout ended, so a last result line is read before the turn is judged cut off.
+    child.on("close", close);
+    return hot;
+  }
+
+  /** A turn's result: journal its finish, send it, and give the process the next waiting turn. */
+  private settle(hot: Hot, finished: Extract<Emit, { t: "finished" }>): void {
+    this.journal.record({ k: "finished", turn: finished.turn, at: this.now() });
+    this.out.emit(finished);
+    hot.inflight = null;
+    const next = hot.waiting.shift();
+    if (next && hot.ending === null) this.inject(hot, next);
   }
 
   private onExit(hot: Hot, code: number | null, signal: NodeJS.Signals | null, tail: string): void {
-    throw new Error("not implemented");
+    if (this.hot.get(hot.session) === hot) this.hot.delete(hot.session);
+    this.quietSince = this.now();
+    if (hot.inflight !== null) this.finish(hot.inflight, exitOutcome(hot, code, signal, tail, this.now()), "");
+    hot.inflight = null;
+    const waiting = hot.waiting;
+    hot.waiting = [];
+    for (const frame of waiting) this.turn(frame);
   }
+
+  private finish(turn: TurnId, outcome: Outcome, reply: string): void {
+    this.journal.record({ k: "finished", turn, at: this.now() });
+    this.out.emit({ t: "finished", turn, outcome, reply, usage: null, at: this.now() });
+  }
+
+  private end(hot: Hot, signal: NodeJS.Signals): void {
+    signalGroup(hot.child, signal);
+    this.killLater(hot);
+  }
+
+  private killLater(hot: Hot): void {
+    const timer = setTimeout(() => signalGroup(hot.child, "SIGKILL"), END_GRACE_MS);
+    hot.child.once("exit", () => clearTimeout(timer));
+  }
+}
+
+function signalGroup(child: ChildProcess, signal: NodeJS.Signals): void {
+  if (child.pid === undefined || child.exitCode !== null || child.signalCode !== null) return;
+  try {
+    process.kill(-child.pid, signal);
+  } catch {
+    child.kill(signal);
+  }
+}
+
+/** Why a process that ended with a turn in flight ended it. A process that never echoed the turn back refused it, so
+ * nothing ran and Claude Code's own words are the error; one that started it and died may have had effects. */
+export function exitOutcome(hot: Pick<Hot, "ending" | "reading">, code: number | null, signal: NodeJS.Signals | null, tail: string, now: number): Outcome {
+  if (hot.ending === "stop") return { kind: "stopped" };
+  if (inTerminal(tail)) return { kind: "in-terminal" };
+  if (LIMIT.test(tail)) return { kind: "limited", until: limitResetsAt(tail, now) };
+  if (!hot.reading.started) {
+    const words = tail.trim().split("\n").slice(-3).join("\n");
+    return { kind: "error", message: words || `Claude Code exited (${signal ?? `code ${code}`}) before it took the turn.` };
+  }
+  return { kind: "interrupted" };
 }

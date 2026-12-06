@@ -7,7 +7,8 @@
 // turn spawns `--resume <id>` (about 0.65 s to init, as a new session). The CLI is spawned directly, not through the
 // Agent SDK: same process, same settings and hooks (hook-runtime's rule sets apply to these sessions as to any other),
 // one dependency fewer.
-import type { BoxFrame, SessionRef, Step, TurnId, TurnUsage } from "../../chat/src/wire.ts";
+import { basename } from "node:path";
+import type { BoxFrame, Outcome, SessionRef, Step, TurnId, TurnUsage } from "../../chat/src/wire.ts";
 import type { BoxConfig, ModelAuth } from "./config.ts";
 
 export interface SpawnSpec {
@@ -19,52 +20,90 @@ export interface SpawnSpec {
 /** The process for `session`, in the project's folder: started fresh (`--session-id`) or resumed (`--resume`), per
  * the box's own journal.
  *
- *   [claude, -p, --input-format, stream-json, --output-format, stream-json, --verbose, --replay-user-messages,
- *    --session-id | --resume, <id>, --mcp-config, <mcpConfig(...)>]
- *
  * No --model, --permission-mode, or --max-turns: the Sprite's ~/.claude/settings.json, written at provisioning in place
  * of Fly's, decides those. No AUTORUN_BOUNDARY_PID: that marks a session as an experiment in telemetry. */
 export function spawnSpec(config: BoxConfig, session: SessionRef, resume: boolean, base: NodeJS.ProcessEnv): SpawnSpec {
-  throw new Error("not implemented");
+  return {
+    argv: [
+      config.claude,
+      "-p",
+      "--input-format",
+      "stream-json",
+      "--output-format",
+      "stream-json",
+      "--verbose",
+      "--replay-user-messages",
+      resume ? "--resume" : "--session-id",
+      session.id,
+      "--mcp-config",
+      mcpConfig(config, session.id),
+    ],
+    env: childEnv(base, config.modelAuth, config),
+    cwd: config.project.dir,
+  };
 }
 
 /** tools as this session's MCP server: the bot token, read from the environment by Claude Code's own `${VAR}`
- * expansion so it is not written into the file, and this session's id, so tools finds the session's executions again
- * after a resume. */
+ * expansion so it is not written into the argument list, and this session's id, so tools finds the session's
+ * executions again after a resume. */
 export function mcpConfig(config: BoxConfig, session: string): string {
-  // JSON.stringify({ mcpServers: { tools: { type: "http", url: config.tools.href,
-  //   headers: { Authorization: "Bearer ${BOT_TOKEN}", "X-Session": session } } } })
-  throw new Error("not implemented");
+  return JSON.stringify({
+    mcpServers: {
+      tools: { type: "http", url: config.tools.href, headers: { Authorization: "Bearer ${BOT_TOKEN}", "X-Session": session } },
+    },
+  });
 }
 
+/** Credentials and routes that would move a session off its configured model auth. */
+const MODEL_ROUTES = [
+  "ANTHROPIC_API_KEY",
+  "ANTHROPIC_AUTH_TOKEN",
+  "ANTHROPIC_BASE_URL",
+  "ANTHROPIC_CUSTOM_HEADERS",
+  "CLAUDE_CODE_USE_BEDROCK",
+  "CLAUDE_CODE_USE_VERTEX",
+] as const;
+
+export class AuthError extends Error {}
+
 /** The child's environment: `base`, then the model auth enforced, then telemetry and the gateway connection. The bot
- * token passes through (tools and the skills read it); nothing else of the service's secrets is added.
- *
- *   subscription: delete ANTHROPIC_API_KEY, ANTHROPIC_AUTH_TOKEN, ANTHROPIC_BASE_URL, ANTHROPIC_CUSTOM_HEADERS, apiKeyHelper
- *                 is the settings file's business (left alone)
- *   api-key:      ANTHROPIC_API_KEY = base[keyEnv] (missing -> throw); delete CLAUDE_CODE_OAUTH_TOKEN, ANTHROPIC_AUTH_TOKEN;
- *                 ANTHROPIC_BASE_URL = baseUrl when set */
+ * token passes through (tools and the skills read it); nothing else of the service's secrets is added. */
 export function childEnv(base: NodeJS.ProcessEnv, auth: ModelAuth, config: BoxConfig): Record<string, string> {
-  throw new Error("not implemented");
+  const env: Record<string, string> = {};
+  for (const [key, value] of Object.entries(base)) if (value !== undefined) env[key] = value;
+  for (const key of MODEL_ROUTES) delete env[key];
+  delete env.AUTORUN_BOUNDARY_PID;
+  if (auth.kind === "api-key") {
+    const key = base[auth.keyEnv];
+    if (!key) throw new AuthError(`modelAuth is api-key but ${auth.keyEnv} is not set`);
+    delete env.CLAUDE_CODE_OAUTH_TOKEN;
+    env.ANTHROPIC_API_KEY = key;
+    if (auth.baseUrl) env.ANTHROPIC_BASE_URL = auth.baseUrl;
+  }
+  return { ...env, ...telemetryEnv(config), BOT_TOKEN: config.botToken };
 }
 
 /** Claude Code's native OpenTelemetry, into telemetry's OTLP route: `claude_code.api_request` rows land in the typed
  * columns (model, cost_usd, input_tokens, output_tokens, session) that were built for them. Logs only: telemetry has no
- * metrics route.
- *
- *   CLAUDE_CODE_ENABLE_TELEMETRY=1, OTEL_LOGS_EXPORTER=otlp, OTEL_METRICS_EXPORTER=none,
- *   OTEL_EXPORTER_OTLP_LOGS_PROTOCOL=http/json, OTEL_EXPORTER_OTLP_LOGS_ENDPOINT=<config.telemetry>,
- *   OTEL_EXPORTER_OTLP_HEADERS=Authorization=Bearer <bot token>, OTEL_LOGS_EXPORT_INTERVAL=10000,
- *   SKILLS_GATEWAY_URL (for the skills' own gateway.py, which reads BOT_TOKEN), MCP_TOOL_TIMEOUT=180000,
- *   MCP_DISCOVERY_CACHE=1 (start with the cached tool list instead of waiting on the MCP handshake) */
+ * metrics route. MCP_DISCOVERY_CACHE starts with the cached tool list instead of waiting on the MCP handshake. */
 export function telemetryEnv(config: BoxConfig): Record<string, string> {
-  throw new Error("not implemented");
+  return {
+    CLAUDE_CODE_ENABLE_TELEMETRY: "1",
+    OTEL_LOGS_EXPORTER: "otlp",
+    OTEL_METRICS_EXPORTER: "none",
+    OTEL_EXPORTER_OTLP_LOGS_PROTOCOL: "http/json",
+    OTEL_EXPORTER_OTLP_LOGS_ENDPOINT: config.telemetry.href,
+    OTEL_EXPORTER_OTLP_HEADERS: `Authorization=Bearer ${config.botToken}`,
+    OTEL_LOGS_EXPORT_INTERVAL: "10000",
+    SKILLS_GATEWAY_URL: config.gateway.href.replace(/\/$/, ""),
+    MCP_TOOL_TIMEOUT: "180000",
+    MCP_DISCOVERY_CACHE: "1",
+  };
 }
 
 /** One owner message as a stream-json input line. */
 export function userLine(text: string): string {
-  // JSON.stringify({ type: "user", message: { role: "user", content: [{ type: "text", text }] } }) + "\n"
-  throw new Error("not implemented");
+  return JSON.stringify({ type: "user", message: { role: "user", content: [{ type: "text", text }] } }) + "\n";
 }
 
 /** The subset of Claude Code's stream-json output the box reads. Everything else is skipped. */
@@ -85,9 +124,58 @@ export type StreamMessage =
 
 export type ContentBlock = { type: "text"; text: string } | { type: "tool_use"; name: string; input: unknown };
 
+type Fields = Record<string, unknown>;
+
+function object(value: unknown): Fields | null {
+  return typeof value === "object" && value !== null && !Array.isArray(value) ? (value as Fields) : null;
+}
+
+function number(value: unknown): number {
+  return typeof value === "number" && Number.isFinite(value) ? value : 0;
+}
+
 /** One stdout line, parsed and narrowed, or null for a line the box does not read. */
 export function parseLine(line: string): StreamMessage | null {
-  throw new Error("not implemented");
+  let m: Fields | null;
+  try {
+    m = object(JSON.parse(line));
+  } catch {
+    return null;
+  }
+  if (!m) return null;
+  if (m.type === "system" && m.subtype === "init" && typeof m.session_id === "string") {
+    return { type: "system", subtype: "init", session_id: m.session_id };
+  }
+  if (m.type === "user") return m.isReplay === true ? { type: "user", isReplay: true } : null;
+  if (m.type === "assistant") {
+    const content = object(m.message)?.content;
+    if (!Array.isArray(content)) return null;
+    const blocks: ContentBlock[] = [];
+    for (const raw of content) {
+      const b = object(raw);
+      if (b?.type === "text" && typeof b.text === "string") blocks.push({ type: "text", text: b.text });
+      if (b?.type === "tool_use" && typeof b.name === "string") blocks.push({ type: "tool_use", name: b.name, input: b.input });
+    }
+    return { type: "assistant", content: blocks };
+  }
+  if (m.type === "result") {
+    const usage = object(m.usage) ?? {};
+    return {
+      type: "result",
+      isError: m.is_error === true,
+      subtype: typeof m.subtype === "string" ? m.subtype : "",
+      result: typeof m.result === "string" ? m.result : "",
+      totalCostUsd: number(m.total_cost_usd),
+      usage: {
+        inputTokens: number(usage.input_tokens),
+        outputTokens: number(usage.output_tokens),
+        cacheReadTokens: number(usage.cache_read_input_tokens),
+        cacheCreationTokens: number(usage.cache_creation_input_tokens),
+      },
+      durationMs: number(m.duration_ms),
+    };
+  }
+  return null;
 }
 
 /** What the box knows about a process's output so far: which turn it is on, and the cumulative totals at the previous
@@ -98,6 +186,8 @@ export interface Reading {
   totals: { usd: number; input: number; output: number; cacheRead: number; cacheCreation: number } | null;
 }
 
+export const FRESH_READING: Reading = { turn: null, started: false, totals: null };
+
 /** A turn's frame before the journal numbers it: everything the box says about a turn. */
 export type Emit =
   | Omit<Extract<BoxFrame, { t: "accepted" }>, "seq">
@@ -105,36 +195,162 @@ export type Emit =
   | Extract<BoxFrame, { t: "progress" }>
   | Omit<Extract<BoxFrame, { t: "finished" }>, "seq">;
 
+/** Text this short may be Claude Code's own refusal rather than a reply that happens to mention a limit. */
+const NOTICE_LENGTH = 500;
+
+/** The outcome a result line means. The limit and terminal patterns are only read off errors and short notices, so a
+ * reply that discusses usage limits is still a reply. */
+export function resultOutcome(text: string, isError: boolean, subtype: string, now: number): Outcome {
+  const notice = isError || text.length < NOTICE_LENGTH;
+  if (notice && LIMIT.test(text)) return { kind: "limited", until: limitResetsAt(text, now) };
+  if (notice && inTerminal(text)) return { kind: "in-terminal" };
+  if (isError) return { kind: "error", message: text || subtype || "Claude Code reported an error" };
+  return { kind: "done" };
+}
+
 /** The frames one message yields, and the reading after it:
  *   user replay (first of the turn)  -> started
- *   assistant                       -> progress (text cut to 300 chars, tool_use -> { name, summary(input) })
- *   result                          -> finished { outcome: done | error | limited (LIMIT matches result text)
- *                                       | in-terminal (inTerminal(result text)), reply: result,
- *                                       usage: turnUsage(totals before, after) }; turn cleared */
+ *   assistant                        -> progress (text blocks, and tool_use as { name, summary(input) })
+ *   result                           -> finished { resultOutcome, reply: result, usage: turnUsage(before, after) };
+ *                                       turn cleared */
 export function translate(message: StreamMessage, reading: Reading, session: string, now: number): { emits: Emit[]; reading: Reading } {
-  throw new Error("not implemented");
+  const turn = reading.turn;
+  switch (message.type) {
+    case "system":
+      return { emits: [], reading };
+    case "user":
+      if (turn === null || reading.started) return { emits: [], reading };
+      return { emits: [{ t: "started", turn, session, at: now }], reading: { ...reading, started: true } };
+    case "assistant": {
+      if (turn === null) return { emits: [], reading };
+      const steps: Step[] = [];
+      for (const block of message.content) {
+        if (block.type === "text" && block.text.trim() !== "") steps.push({ kind: "text", text: block.text });
+        if (block.type === "tool_use") steps.push(summary(block.name, block.input));
+      }
+      return { emits: steps.length ? [{ t: "progress", turn, steps }] : [], reading };
+    }
+    case "result": {
+      const after = {
+        usd: message.totalCostUsd,
+        input: message.usage.inputTokens,
+        output: message.usage.outputTokens,
+        cacheRead: message.usage.cacheReadTokens,
+        cacheCreation: message.usage.cacheCreationTokens,
+      };
+      const next: Reading = { turn: null, started: false, totals: after };
+      if (turn === null) return { emits: [], reading: next };
+      const outcome = resultOutcome(message.result, message.isError, message.subtype, now);
+      const usage = turnUsage(reading.totals, after, message.durationMs);
+      return { emits: [{ t: "finished", turn, outcome, reply: message.result, usage, at: now }], reading: next };
+    }
+  }
+}
+
+const SUMMARY_LIMIT = 60;
+
+function short(text: string): string {
+  const line = text.split("\n", 1)[0]!.trim();
+  return line.length <= SUMMARY_LIMIT ? line : line.slice(0, SUMMARY_LIMIT - 1) + "…";
+}
+
+function field(input: unknown, key: string): string | null {
+  const v = object(input)?.[key];
+  return typeof v === "string" && v.trim() !== "" ? v : null;
 }
 
 /** A tool call in a few words, never its arguments' contents: `Edit plan.md`, `Bash git status`, `tools.run`. */
 export function summary(name: string, input: unknown): Step {
-  throw new Error("not implemented");
+  const mcp = /^mcp__(.+?)__(.+)$/.exec(name);
+  if (mcp) return { kind: "tool", name: `${mcp[1]}.${mcp[2]}`, summary: "" };
+  const path = field(input, "file_path") ?? field(input, "notebook_path");
+  if (path) return { kind: "tool", name, summary: basename(path) };
+  const command = field(input, "command");
+  if (name === "Bash" && command) return { kind: "tool", name, summary: short(command) };
+  const pattern = field(input, "pattern");
+  if (pattern) return { kind: "tool", name, summary: short(pattern) };
+  const url = field(input, "url");
+  if (url) {
+    try {
+      return { kind: "tool", name, summary: new URL(url).hostname };
+    } catch {
+      return { kind: "tool", name, summary: "" };
+    }
+  }
+  const words = field(input, "description") ?? field(input, "query");
+  return { kind: "tool", name, summary: words ? short(words) : "" };
 }
 
-/** This turn's usage: the difference between the cumulative totals after and before it. */
+function delta(after: number, before: number | undefined): number {
+  return before === undefined || after < before ? after : after - before;
+}
+
+/** This turn's usage: the difference between the cumulative totals after and before it. A total that went down means
+ * a new counter (a restarted process), so the value after is the turn's own. */
 export function turnUsage(before: Reading["totals"], after: NonNullable<Reading["totals"]>, durationMs: number): TurnUsage {
-  throw new Error("not implemented");
+  return {
+    apiEquivalentUsd: Math.round(delta(after.usd, before?.usd) * 1e6) / 1e6,
+    inputTokens: delta(after.input, before?.input),
+    outputTokens: delta(after.output, before?.output),
+    cacheReadTokens: delta(after.cacheRead, before?.cacheRead),
+    cacheCreationTokens: delta(after.cacheCreation, before?.cacheCreation),
+    durationMs,
+  };
 }
 
 /** The land runner's usage-limit pattern (runner.py LIMIT), plus the reset time when the message names one. */
 export const LIMIT =
   /you(?:'|’)ve (?:hit|reached) your [^\n]{0,40}?limit|you(?:'|’)re out of (?:usage )?credits|usage limit reached|limit resets at/i;
 
+const IN_TERMINAL = [
+  /\b(?:session|conversation)\b[^\n]{0,120}?\b(?:is )?(?:already (?:open|opened|in use|running|active)|in use (?:by|in) another|being used by another|locked by another)/i,
+  /\balready (?:open|running|in use) in another (?:process|terminal|window|session)\b/i,
+];
+
 /** Whether Claude Code refused the session because it is already open in another process on this Sprite (the owner's
- * terminal through `fly sprites console` or SSH). The CLI's wording is matched once measured on a Sprite. */
+ * terminal through `fly sprites console` or SSH). The wording is unmeasured: re-check it on a Sprite (milestone 8). */
 export function inTerminal(text: string): boolean {
-  throw new Error("not implemented");
+  return IN_TERMINAL.some((pattern) => pattern.test(text));
 }
 
+const EPOCH_RESET = /limit reached\|(\d{10})\b/i;
+const CLOCK_RESET = /resets(?: at)? (\d{1,2})(?::(\d{2}))?\s*(am|pm)?(?:\s*\(([A-Za-z_]+(?:\/[A-Za-z_+-]+)*)\))?/i;
+
+/** The wall clock of `at` in `timezone`, read as if it were UTC, minus `at`: the zone's offset at that instant. */
+function offsetMs(timezone: string, at: number): number {
+  const parts = Object.fromEntries(
+    new Intl.DateTimeFormat("en-US", { timeZone: timezone, hourCycle: "h23", year: "numeric", month: "numeric", day: "numeric", hour: "numeric", minute: "numeric", second: "numeric" })
+      .formatToParts(at)
+      .map((p) => [p.type, Number(p.value)]),
+  );
+  return Date.UTC(parts.year!, parts.month! - 1, parts.day!, parts.hour!, parts.minute!, parts.second!) - Math.floor(at / 1000) * 1000;
+}
+
+/** When the usage limit in `text` resets: Claude Code's `limit reached|<epoch>` form, or `resets [at] 3pm (Zone)`
+ * read as the next such clock time after `now` in that zone (UTC when none is named). Null when it names no time. */
 export function limitResetsAt(text: string, now: number): number | null {
-  throw new Error("not implemented");
+  const epoch = EPOCH_RESET.exec(text);
+  if (epoch) return Number(epoch[1]) * 1000;
+  const clock = CLOCK_RESET.exec(text);
+  if (!clock) return null;
+  let hour = Number(clock[1]);
+  const minute = clock[2] ? Number(clock[2]) : 0;
+  const meridiem = clock[3]?.toLowerCase();
+  if (meridiem === "pm" && hour < 12) hour += 12;
+  if (meridiem === "am" && hour === 12) hour = 0;
+  if (hour > 23 || minute > 59) return null;
+  const zone = clock[4] ?? "UTC";
+  try {
+    offsetMs(zone, now);
+  } catch {
+    return null;
+  }
+  const local = new Date(now + offsetMs(zone, now));
+  for (let days = 0; days <= 2; days++) {
+    const wall = Date.UTC(local.getUTCFullYear(), local.getUTCMonth(), local.getUTCDate() + days, hour, minute);
+    const guess = wall - offsetMs(zone, wall);
+    const at = wall - offsetMs(zone, guess);
+    if (at > now) return at;
+  }
+  return null;
 }

@@ -2,6 +2,7 @@
 // sessions it started, and the durable frames the Desk has not acked yet. It is what makes delivery idempotent on the
 // box's side: a turn the Desk sends twice is accepted once, and a frame produced while the link was down is sent when
 // it comes back.
+import { closeSync, existsSync, fsyncSync, openSync, readFileSync, renameSync, writeSync } from "node:fs";
 import type { DurableBoxFrame, SessionId, TurnId } from "../../chat/src/wire.ts";
 
 export type Entry =
@@ -13,48 +14,126 @@ export type Entry =
   | { k: "frame"; frame: DurableBoxFrame }
   | { k: "acked"; seq: number };
 
+export const KEPT_TURNS = 1000;
+
+interface TurnRecord {
+  session: SessionId;
+  state: "accepted" | "finished";
+  acceptedAt: number;
+  finishedAt: number | null;
+}
+
 export class Journal {
   private readonly path: string;
+  private fd: number;
+  private readonly turns = new Map<TurnId, TurnRecord>();
+  private readonly sessions = new Map<SessionId, number>();
+  private readonly frames = new Map<number, DurableBoxFrame>();
+  private acked = 0;
+  private highest = 0;
 
   private constructor(path: string) {
     this.path = path;
+    this.fd = openSync(path, "a");
   }
 
   /** Open (or create) the journal and replay it into memory. A torn last line (a crash mid-write) is ignored. */
   static open(path: string): Journal {
-    throw new Error("not implemented");
+    const lines = existsSync(path) ? readFileSync(path, "utf8").split("\n") : [];
+    const journal = new Journal(path);
+    for (const line of lines) {
+      if (line.trim() === "") continue;
+      try {
+        journal.apply(JSON.parse(line) as Entry);
+      } catch {
+        continue;
+      }
+    }
+    return journal;
   }
 
   turn(turn: TurnId): "accepted" | "finished" | null {
-    throw new Error("not implemented");
+    return this.turns.get(turn)?.state ?? null;
   }
 
   hasSession(session: SessionId): boolean {
-    throw new Error("not implemented");
+    return this.sessions.has(session);
   }
 
   /** Append and fsync, then apply in memory. */
   record(entry: Entry): void {
-    throw new Error("not implemented");
+    writeSync(this.fd, JSON.stringify(entry) + "\n");
+    fsyncSync(this.fd);
+    this.apply(entry);
   }
 
   /** The next durable frame's number: one more than the highest ever written. */
   nextSeq(): number {
-    throw new Error("not implemented");
+    return this.highest + 1;
   }
 
   /** Durable frames after the last ack, oldest first: what goes out after every hello. */
   unacked(): DurableBoxFrame[] {
-    throw new Error("not implemented");
+    return [...this.frames.values()].sort((a, b) => a.seq - b.seq);
   }
 
   /** Accepted turns with no finish: at startup they are the turns a crash or reboot cut off. */
   unfinished(): { turn: TurnId; session: SessionId }[] {
-    throw new Error("not implemented");
+    return [...this.turns].filter(([, r]) => r.state === "accepted").map(([turn, r]) => ({ turn, session: r.session }));
   }
 
-  /** Rewrite the file with only what is still needed: sessions, the last 1,000 turn states, unacked frames. */
+  /** Rewrite the file with only what is still needed: sessions, the last KEPT_TURNS turn states, the last ack, and
+   * unacked frames. The highest seq is the ack or the newest unacked frame, so numbering never restarts. Written beside
+   * and renamed, so a crash keeps one. */
   compact(): void {
-    throw new Error("not implemented");
+    const kept = [...this.turns].sort(([, a], [, b]) => a.acceptedAt - b.acceptedAt).slice(-KEPT_TURNS);
+    const entries: Entry[] = [
+      ...[...this.sessions].map(([session, at]): Entry => ({ k: "session", session, at })),
+      ...kept.flatMap(([turn, r]): Entry[] => [
+        { k: "accepted", turn, session: r.session, at: r.acceptedAt },
+        ...(r.finishedAt === null ? [] : [{ k: "finished", turn, at: r.finishedAt } as Entry]),
+      ]),
+      { k: "acked", seq: this.acked },
+      ...this.unacked().map((frame): Entry => ({ k: "frame", frame })),
+    ];
+    const next = `${this.path}.next`;
+    const fd = openSync(next, "w");
+    writeSync(fd, entries.map((e) => JSON.stringify(e) + "\n").join(""));
+    fsyncSync(fd);
+    closeSync(fd);
+    closeSync(this.fd);
+    renameSync(next, this.path);
+    this.fd = openSync(this.path, "a");
+    this.turns.clear();
+    for (const [turn, r] of kept) this.turns.set(turn, r);
+  }
+
+  close(): void {
+    closeSync(this.fd);
+  }
+
+  private apply(entry: Entry): void {
+    switch (entry.k) {
+      case "accepted":
+        if (!this.turns.has(entry.turn)) this.turns.set(entry.turn, { session: entry.session, state: "accepted", acceptedAt: entry.at, finishedAt: null });
+        return;
+      case "finished": {
+        const r = this.turns.get(entry.turn);
+        if (r) this.turns.set(entry.turn, { ...r, state: "finished", finishedAt: entry.at });
+        return;
+      }
+      case "session":
+        if (!this.sessions.has(entry.session)) this.sessions.set(entry.session, entry.at);
+        return;
+      case "frame":
+        this.highest = Math.max(this.highest, entry.frame.seq);
+        if (entry.frame.seq > this.acked) this.frames.set(entry.frame.seq, entry.frame);
+        return;
+      case "acked":
+        this.acked = Math.max(this.acked, entry.seq);
+        this.highest = Math.max(this.highest, entry.seq);
+        for (const seq of this.frames.keys()) if (seq <= this.acked) this.frames.delete(seq);
+        return;
+    }
   }
 }

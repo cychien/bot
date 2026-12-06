@@ -1,0 +1,285 @@
+// The daemon end to end on this machine: the real journal, supervisor, link, and doorbell, against a fake Desk and a
+// fake `claude` that keeps transcripts and session locks the way the real one does.
+import assert from "node:assert/strict";
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, beforeEach, describe, test } from "node:test";
+import type { BoxConfig } from "../src/config.ts";
+import { type Daemon, start } from "../src/main.ts";
+import { FakeDesk } from "./fake-desk.ts";
+
+const TOKEN = "bot-token-1";
+const FAKE = new URL("./fake-claude.mjs", import.meta.url).pathname;
+const S1 = "11111111-1111-4111-8111-111111111111";
+const S2 = "22222222-2222-4222-8222-222222222222";
+
+interface Started {
+  args: string[];
+  env: Record<string, string | null>;
+}
+
+let desk: FakeDesk;
+let root: string;
+let daemons: Daemon[];
+
+function config(graceS = 120, processGraceS = 3600): BoxConfig {
+  return {
+    sprite: "brew-site",
+    url: new URL("http://127.0.0.1:9/"),
+    project: { name: "brew-site", dir: join(root, "project") },
+    desk: new URL(desk.url),
+    tools: new URL("http://127.0.0.1:9/mcp"),
+    telemetry: new URL("http://127.0.0.1:9/otlp/v1/logs"),
+    gateway: new URL("http://127.0.0.1:9/"),
+    botToken: TOKEN,
+    claude: FAKE,
+    modelAuth: { kind: "subscription" },
+    hold: { graceS, processGraceS, doorbellPort: 0 },
+    home: join(root, "box"),
+  };
+}
+
+function env(extra: Record<string, string> = {}): NodeJS.ProcessEnv {
+  return {
+    PATH: process.env.PATH,
+    HOME: root,
+    FAKE_CLAUDE_STATE: join(root, "state"),
+    FAKE_CLAUDE_LOG: join(root, "starts.jsonl"),
+    CLAUDE_CODE_OAUTH_TOKEN: "oauth-1",
+    ...extra,
+  };
+}
+
+async function boot(c = config(), e = env()): Promise<Daemon> {
+  const daemon = await start(c, e);
+  daemons.push(daemon);
+  return daemon;
+}
+
+async function halt(daemon: Daemon): Promise<void> {
+  daemons = daemons.filter((d) => d !== daemon);
+  await daemon.stop();
+}
+
+function starts(): Started[] {
+  try {
+    return readFileSync(join(root, "starts.jsonl"), "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l) as Started);
+  } catch {
+    return [];
+  }
+}
+
+function reply(turn: string): string {
+  return desk.finished(turn)?.reply ?? "";
+}
+
+beforeEach(async () => {
+  root = mkdtempSync(join(tmpdir(), "box-"));
+  for (const dir of ["project", "state", "box"]) mkdirSync(join(root, dir));
+  desk = await FakeDesk.start(TOKEN);
+  daemons = [];
+});
+
+afterEach(async () => {
+  for (const daemon of daemons) await daemon.stop();
+  await desk.close();
+});
+
+describe("box against a fake Desk", () => {
+  test("dials with the bot token and says hello with its project, Sprite, URL, and no hot sessions", async () => {
+    await boot();
+    await desk.until("hello", () => desk.frames.length > 0);
+    assert.deepEqual(desk.frames[0], { t: "hello", v: 1, project: "brew-site", sprite: "brew-site", url: "http://127.0.0.1:9/", hot: [] });
+  });
+
+  test("a turn runs once: accepted, started, progress, finished with the reply and the turn's usage", async () => {
+    await boot();
+    await desk.until("hello", () => desk.connected && desk.frames.length > 0);
+    desk.send({ t: "turn", turn: "tg:1:1", session: { id: S1, fresh: true }, text: "hi" });
+    await desk.until("finished", () => desk.finished("tg:1:1") !== undefined);
+    const frames = desk.of("tg:1:1").map((f) => f.t);
+    assert.deepEqual(frames, ["accepted", "started", "progress", "finished"]);
+    const finished = desk.finished("tg:1:1")!;
+    assert.deepEqual(finished.outcome, { kind: "done" });
+    assert.equal(finished.reply, "echo: hi (turn 1 of this process, 1 in session)");
+    assert.deepEqual(finished.usage, { apiEquivalentUsd: 0.0125, inputTokens: 100, outputTokens: 20, cacheReadTokens: 0, cacheCreationTokens: 0, durationMs: 42 });
+    assert.deepEqual(starts()[0]!.args.slice(0, 10), [
+      "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--replay-user-messages", "--session-id", S1, "--mcp-config",
+    ]);
+  });
+
+  test("exactly once across a dropped link: the turn the Desk sends again after the drop is not run again", async () => {
+    await boot();
+    await desk.until("hello", () => desk.connected && desk.frames.length > 0);
+    desk.ack = false;
+    desk.onHello = (d) => d.send({ t: "turn", turn: "tg:1:2", session: { id: S1, fresh: true }, text: "slow:1500" });
+    desk.send({ t: "turn", turn: "tg:1:2", session: { id: S1, fresh: true }, text: "slow:1500" });
+    await desk.until("accepted", () => desk.of("tg:1:2").some((f) => f.t === "accepted"));
+    desk.drop();
+    await desk.until("the box to dial again", () => desk.connections === 2);
+    desk.ack = true;
+    await desk.until("finished", () => desk.finished("tg:1:2") !== undefined);
+    assert.deepEqual(desk.of("tg:1:2").filter((f) => "seq" in f).map((f) => f.t), ["accepted", "started", "finished"]);
+    assert.equal(reply("tg:1:2"), "echo: slow:1500 (turn 1 of this process, 1 in session)");
+    assert.equal(starts().length, 1);
+    const transcript = readFileSync(join(root, "state", `${S1}.jsonl`), "utf8").trim().split("\n");
+    assert.equal(transcript.length, 1);
+  });
+
+  test("frames produced while the link is down are sent after the next hello, in order", async () => {
+    await boot();
+    await desk.until("hello", () => desk.connected && desk.frames.length > 0);
+    desk.send({ t: "turn", turn: "tg:1:3", session: { id: S1, fresh: true }, text: "slow:800" });
+    await desk.until("accepted", () => desk.of("tg:1:3").length > 0);
+    desk.drop();
+    await desk.until("finished after the redial", () => desk.finished("tg:1:3") !== undefined);
+    const afterRedial = desk.frames.slice(desk.frames.findIndex((f, i) => i > 0 && f.t === "hello"));
+    assert.equal(afterRedial[0]!.t, "hello");
+    assert.ok(afterRedial.some((f) => f.t === "finished" && f.turn === "tg:1:3"));
+  });
+
+  test("a follow-up goes to the live process: one spawn, and the hello after a drop lists the session as hot", async () => {
+    await boot();
+    await desk.until("hello", () => desk.connected && desk.frames.length > 0);
+    desk.send({ t: "turn", turn: "tg:1:4", session: { id: S1, fresh: true }, text: "one" });
+    await desk.until("first", () => desk.finished("tg:1:4") !== undefined);
+    desk.send({ t: "turn", turn: "tg:1:5", session: { id: S1, fresh: false }, text: "two" });
+    await desk.until("second", () => desk.finished("tg:1:5") !== undefined);
+    assert.equal(reply("tg:1:5"), "echo: two (turn 2 of this process, 2 in session)");
+    assert.equal(desk.finished("tg:1:5")!.usage!.apiEquivalentUsd, 0.0125);
+    assert.equal(desk.finished("tg:1:5")!.usage!.inputTokens, 100);
+    assert.equal(starts().length, 1);
+    desk.drop();
+    await desk.until("hello again", () => desk.connections === 2 && desk.frames.filter((f) => f.t === "hello").length === 2);
+    const hello = desk.frames.filter((f) => f.t === "hello")[1]!;
+    assert.deepEqual(hello.t === "hello" && hello.hot, [S1]);
+  });
+
+  test("an idle process is ended after processGraceS, and the next turn resumes it", async () => {
+    await boot(config(120, 1));
+    await desk.until("hello", () => desk.connected && desk.frames.length > 0);
+    desk.send({ t: "turn", turn: "tg:1:20", session: { id: S1, fresh: true }, text: "one" });
+    await desk.until("first", () => desk.finished("tg:1:20") !== undefined);
+    await new Promise((r) => setTimeout(r, 2500));
+    desk.send({ t: "turn", turn: "tg:1:21", session: { id: S1, fresh: false }, text: "two" });
+    await desk.until("second", () => desk.finished("tg:1:21") !== undefined);
+    assert.equal(reply("tg:1:21"), "echo: two (turn 1 of this process, 2 in session)");
+    assert.deepEqual(starts().map((s) => s.args[7]), ["--session-id", "--resume"]);
+  });
+
+  test("after a restart the session resumes from its transcript with --resume", async () => {
+    const first = await boot();
+    await desk.until("hello", () => desk.connected && desk.frames.length > 0);
+    desk.send({ t: "turn", turn: "tg:1:6", session: { id: S1, fresh: true }, text: "before" });
+    await desk.until("first", () => desk.finished("tg:1:6") !== undefined);
+    await halt(first);
+    await boot();
+    await desk.until("second hello", () => desk.connected && desk.frames.filter((f) => f.t === "hello").length === 2);
+    desk.send({ t: "turn", turn: "tg:1:7", session: { id: S1, fresh: false }, text: "after" });
+    await desk.until("resumed", () => desk.finished("tg:1:7") !== undefined);
+    assert.equal(reply("tg:1:7"), "echo: after (turn 1 of this process, 2 in session)");
+    assert.deepEqual(starts().map((s) => s.args.slice(7, 9)), [["--session-id", S1], ["--resume", S1]]);
+  });
+
+  test("a turn cut off by a crash is reported interrupted at the next start and never run again", async () => {
+    const home = join(root, "box");
+    writeFileSync(
+      join(home, "journal.jsonl"),
+      [
+        { k: "session", session: S1, at: 1 },
+        { k: "accepted", turn: "tg:1:8", session: S1, at: 2 },
+        { k: "frame", frame: { t: "accepted", seq: 1, turn: "tg:1:8" } },
+        { k: "acked", seq: 1 },
+      ].map((e) => JSON.stringify(e) + "\n").join("") + '{"k":"fin',
+    );
+    await boot();
+    await desk.until("finished", () => desk.finished("tg:1:8") !== undefined);
+    assert.deepEqual(desk.finished("tg:1:8")!.outcome, { kind: "interrupted" });
+    assert.equal(desk.finished("tg:1:8")!.seq, 2);
+    desk.send({ t: "turn", turn: "tg:1:8", session: { id: S1, fresh: false }, text: "again" });
+    await new Promise((r) => setTimeout(r, 300));
+    assert.equal(starts().length, 0);
+  });
+
+  test("a session open in the owner's terminal finishes in-terminal and runs nothing", async () => {
+    writeFileSync(join(root, "state", `${S2}.lock`), "");
+    await boot();
+    await desk.until("hello", () => desk.connected && desk.frames.length > 0);
+    desk.send({ t: "turn", turn: "tg:1:9", session: { id: S2, fresh: true }, text: "hi" });
+    await desk.until("finished", () => desk.finished("tg:1:9") !== undefined);
+    assert.deepEqual(desk.finished("tg:1:9")!.outcome, { kind: "in-terminal" });
+    assert.equal(readFileSync(join(root, "starts.jsonl"), "utf8").split("\n").filter(Boolean).length, 1);
+  });
+
+  test("a resume this Sprite never ran is an error, and a process that dies mid-turn is interrupted", async () => {
+    await boot();
+    await desk.until("hello", () => desk.connected && desk.frames.length > 0);
+    desk.send({ t: "turn", turn: "tg:1:10", session: { id: S2, fresh: false }, text: "hi" });
+    desk.send({ t: "turn", turn: "tg:1:11", session: { id: S1, fresh: true }, text: "die" });
+    await desk.until("both", () => desk.finished("tg:1:10") !== undefined && desk.finished("tg:1:11") !== undefined);
+    assert.deepEqual(desk.finished("tg:1:10")!.outcome, { kind: "error", message: `Session ${S2} is not on this Sprite.` });
+    assert.deepEqual(desk.finished("tg:1:11")!.outcome, { kind: "interrupted" });
+  });
+
+  test("the usage limit finishes the turn limited, with the reset time it names", async () => {
+    await boot();
+    await desk.until("hello", () => desk.connected && desk.frames.length > 0);
+    desk.send({ t: "turn", turn: "tg:1:12", session: { id: S1, fresh: true }, text: "limit" });
+    await desk.until("finished", () => desk.finished("tg:1:12") !== undefined);
+    const outcome = desk.finished("tg:1:12")!.outcome;
+    assert.equal(outcome.kind, "limited");
+    const until = outcome.kind === "limited" ? outcome.until! : 0;
+    assert.equal(new Date(until).getUTCHours(), 15);
+    assert.ok(until > Date.now() && until - Date.now() <= 24 * 3600_000);
+  });
+
+  test("/stop ends the running turn as stopped, and the next turn resumes the session", async () => {
+    await boot();
+    await desk.until("hello", () => desk.connected && desk.frames.length > 0);
+    desk.send({ t: "turn", turn: "tg:1:13", session: { id: S1, fresh: true }, text: "slow:20000" });
+    await desk.until("started", () => desk.of("tg:1:13").some((f) => f.t === "started"));
+    desk.send({ t: "stop", session: S1 });
+    await desk.until("stopped", () => desk.finished("tg:1:13") !== undefined);
+    assert.deepEqual(desk.finished("tg:1:13")!.outcome, { kind: "stopped" });
+    desk.send({ t: "turn", turn: "tg:1:14", session: { id: S1, fresh: false }, text: "next" });
+    await desk.until("next", () => desk.finished("tg:1:14") !== undefined);
+    assert.equal(reply("tg:1:14"), "echo: next (turn 1 of this process, 2 in session)");
+  });
+
+  test("stray ANTHROPIC credentials never reach a subscription session; the bot token and X-Session do", async () => {
+    await boot(config(), env({ ANTHROPIC_API_KEY: "stray-key", ANTHROPIC_AUTH_TOKEN: "stray-token", ANTHROPIC_BASE_URL: "https://elsewhere.example" }));
+    await desk.until("hello", () => desk.connected && desk.frames.length > 0);
+    desk.send({ t: "turn", turn: "tg:1:15", session: { id: S1, fresh: true }, text: "hi" });
+    await desk.until("finished", () => desk.finished("tg:1:15") !== undefined);
+    const started = starts()[0]!;
+    assert.deepEqual(started.env, {
+      ANTHROPIC_API_KEY: null,
+      ANTHROPIC_AUTH_TOKEN: null,
+      ANTHROPIC_BASE_URL: null,
+      CLAUDE_CODE_OAUTH_TOKEN: "oauth-1",
+      BOT_TOKEN: TOKEN,
+      CLAUDE_CODE_ENABLE_TELEMETRY: "1",
+      OTEL_EXPORTER_OTLP_LOGS_ENDPOINT: "http://127.0.0.1:9/otlp/v1/logs",
+    });
+    assert.deepEqual(JSON.parse(started.args[started.args.indexOf("--mcp-config") + 1]!), {
+      mcpServers: { tools: { type: "http", url: "http://127.0.0.1:9/mcp", headers: { Authorization: "Bearer ${BOT_TOKEN}", "X-Session": S1 } } },
+    });
+  });
+
+  test("the doorbell answers 202, dials, and warms the hinted session so its turn needs no spawn", async () => {
+    const daemon = await boot(config(1));
+    await desk.until("hello", () => desk.connected && desk.frames.length > 0);
+    await desk.until("hang-up after the grace", () => desk.frames.some((f) => f.t === "leaving") && !desk.connected, 5000);
+    const rang = await fetch(`http://127.0.0.1:${daemon.port}/doorbell`, { method: "POST", body: JSON.stringify({ warm: { id: S1, fresh: true } }) });
+    assert.equal(rang.status, 202);
+    await desk.until("the redial", () => desk.connected && desk.connections === 2);
+    await desk.until("the warmed process", () => starts().length === 1);
+    desk.send({ t: "turn", turn: "tg:1:16", session: { id: S1, fresh: true }, text: "warm" });
+    await desk.until("finished", () => desk.finished("tg:1:16") !== undefined);
+    assert.equal(reply("tg:1:16"), "echo: warm (turn 1 of this process, 1 in session)");
+    assert.equal(starts().length, 1);
+    const other = await fetch(`http://127.0.0.1:${daemon.port}/`, { method: "GET" });
+    assert.equal(other.status, 404);
+  });
+});

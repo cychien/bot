@@ -1,0 +1,248 @@
+import assert from "node:assert/strict";
+import { describe, test } from "node:test";
+import {
+  AuthError,
+  type Reading,
+  childEnv,
+  inTerminal,
+  limitResetsAt,
+  parseLine,
+  resultOutcome,
+  spawnSpec,
+  summary,
+  telemetryEnv,
+  translate,
+  turnUsage,
+  userLine,
+} from "../src/claude.ts";
+import type { BoxConfig } from "../src/config.ts";
+import { exitOutcome } from "../src/supervisor.ts";
+
+const S = "11111111-1111-4111-8111-111111111111";
+
+const config: BoxConfig = {
+  sprite: "brew-site",
+  url: new URL("https://brew-site-abc.sprites.app/"),
+  project: { name: "brew-site", dir: "/home/sprite/brew-site" },
+  desk: new URL("wss://chat.example.workers.dev/v1/box/connect"),
+  tools: new URL("https://tools.example.workers.dev/mcp"),
+  telemetry: new URL("https://telemetry.example.workers.dev/otlp/v1/logs"),
+  gateway: new URL("https://skills-gateway.example.workers.dev/"),
+  botToken: "bot-1",
+  claude: "/usr/local/bin/claude",
+  modelAuth: { kind: "subscription" },
+  hold: { graceS: 60, processGraceS: 3600, doorbellPort: 8080 },
+  home: "/home/sprite/.agents/box",
+};
+
+const TELEMETRY = {
+  CLAUDE_CODE_ENABLE_TELEMETRY: "1",
+  OTEL_LOGS_EXPORTER: "otlp",
+  OTEL_METRICS_EXPORTER: "none",
+  OTEL_EXPORTER_OTLP_LOGS_PROTOCOL: "http/json",
+  OTEL_EXPORTER_OTLP_LOGS_ENDPOINT: "https://telemetry.example.workers.dev/otlp/v1/logs",
+  OTEL_EXPORTER_OTLP_HEADERS: "Authorization=Bearer bot-1",
+  OTEL_LOGS_EXPORT_INTERVAL: "10000",
+  SKILLS_GATEWAY_URL: "https://skills-gateway.example.workers.dev",
+  MCP_TOOL_TIMEOUT: "180000",
+  MCP_DISCOVERY_CACHE: "1",
+};
+
+describe("spawning", () => {
+  test("a fresh session starts with --session-id, a known one with --resume, both in the project folder", () => {
+    const fresh = spawnSpec(config, { id: S, fresh: true }, false, {});
+    assert.deepEqual(fresh.argv, [
+      "/usr/local/bin/claude", "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
+      "--replay-user-messages", "--session-id", S, "--mcp-config",
+      `{"mcpServers":{"tools":{"type":"http","url":"https://tools.example.workers.dev/mcp","headers":{"Authorization":"Bearer \${BOT_TOKEN}","X-Session":"${S}"}}}}`,
+    ]);
+    assert.equal(fresh.cwd, "/home/sprite/brew-site");
+    assert.deepEqual(spawnSpec(config, { id: S, fresh: false }, true, {}).argv.slice(8, 10), ["--resume", S]);
+  });
+
+  test("telemetry goes to the telemetry service under the bot token, logs only", () => {
+    assert.deepEqual(telemetryEnv(config), TELEMETRY);
+  });
+
+  test("subscription: every stray ANTHROPIC credential and route is removed, the OAuth token and the rest stay", () => {
+    const env = childEnv(
+      {
+        PATH: "/usr/bin",
+        CLAUDE_CODE_OAUTH_TOKEN: "oauth",
+        ANTHROPIC_API_KEY: "k",
+        ANTHROPIC_AUTH_TOKEN: "t",
+        ANTHROPIC_BASE_URL: "https://x",
+        ANTHROPIC_CUSTOM_HEADERS: "h: 1",
+        CLAUDE_CODE_USE_BEDROCK: "1",
+        AUTORUN_BOUNDARY_PID: "42",
+        ANTHROPIC_MODEL: "opus",
+        UNSET: undefined,
+      },
+      { kind: "subscription" },
+      config,
+    );
+    assert.deepEqual(env, { PATH: "/usr/bin", CLAUDE_CODE_OAUTH_TOKEN: "oauth", ANTHROPIC_MODEL: "opus", ...TELEMETRY, BOT_TOKEN: "bot-1" });
+  });
+
+  test("api-key: the key comes from keyEnv, the OAuth token is removed, the base URL is set when given", () => {
+    const env = childEnv(
+      { CLAUDE_CODE_OAUTH_TOKEN: "oauth", ANTHROPIC_AUTH_TOKEN: "t", CRON_KEY: "sk-1", ANTHROPIC_BASE_URL: "https://stray" },
+      { kind: "api-key", keyEnv: "CRON_KEY", baseUrl: "https://gateway.ai.cloudflare.com/v1/a/g/anthropic" },
+      config,
+    );
+    assert.deepEqual(env, {
+      CRON_KEY: "sk-1",
+      ANTHROPIC_API_KEY: "sk-1",
+      ANTHROPIC_BASE_URL: "https://gateway.ai.cloudflare.com/v1/a/g/anthropic",
+      ...TELEMETRY,
+      BOT_TOKEN: "bot-1",
+    });
+    const plain = childEnv({ CRON_KEY: "sk-1", ANTHROPIC_BASE_URL: "https://stray" }, { kind: "api-key", keyEnv: "CRON_KEY", baseUrl: null }, config);
+    assert.equal(plain.ANTHROPIC_BASE_URL, undefined);
+    assert.throws(() => childEnv({}, { kind: "api-key", keyEnv: "CRON_KEY", baseUrl: null }, config), AuthError);
+  });
+
+  test("a user line is one stream-json message and a newline", () => {
+    assert.equal(userLine('say "hi"'), '{"type":"user","message":{"role":"user","content":[{"type":"text","text":"say \\"hi\\""}]}}\n');
+  });
+});
+
+describe("reading stream-json", () => {
+  test("the shapes a real claude prints are narrowed; tool results, partial events, and noise are skipped", () => {
+    assert.deepEqual(parseLine('{"type":"system","subtype":"init","session_id":"s","tools":[]}'), { type: "system", subtype: "init", session_id: "s" });
+    assert.deepEqual(parseLine('{"type":"user","message":{},"isReplay":true}'), { type: "user", isReplay: true });
+    assert.equal(parseLine('{"type":"user","message":{"content":[{"type":"tool_result"}]}}'), null);
+    assert.equal(parseLine('{"type":"stream_event","event":{"type":"content_block_delta"}}'), null);
+    assert.equal(parseLine("not json"), null);
+    assert.equal(parseLine("[1,2]"), null);
+    assert.deepEqual(
+      parseLine('{"type":"assistant","message":{"content":[{"type":"text","text":"hi"},{"type":"thinking"},{"type":"tool_use","name":"Bash","input":{"command":"ls"}}]}}'),
+      { type: "assistant", content: [{ type: "text", text: "hi" }, { type: "tool_use", name: "Bash", input: { command: "ls" } }] },
+    );
+    assert.deepEqual(
+      parseLine(
+        '{"type":"result","subtype":"success","is_error":false,"duration_ms":1200,"result":"done","total_cost_usd":0.05,' +
+          '"usage":{"input_tokens":10,"output_tokens":5,"cache_read_input_tokens":300,"cache_creation_input_tokens":40}}',
+      ),
+      {
+        type: "result",
+        isError: false,
+        subtype: "success",
+        result: "done",
+        totalCostUsd: 0.05,
+        usage: { inputTokens: 10, outputTokens: 5, cacheReadTokens: 300, cacheCreationTokens: 40 },
+        durationMs: 1200,
+      },
+    );
+  });
+
+  test("a turn reads as started once, progress per assistant message, then finished with its own usage", () => {
+    let reading: Reading = { turn: "t1", started: false, totals: { usd: 0.1, input: 100, output: 10, cacheRead: 0, cacheCreation: 0 } };
+    const replay = translate({ type: "user", isReplay: true }, reading, S, 1000);
+    assert.deepEqual(replay.emits, [{ t: "started", turn: "t1", session: S, at: 1000 }]);
+    reading = replay.reading;
+    assert.deepEqual(translate({ type: "user", isReplay: true }, reading, S, 1001).emits, []);
+    const assistant = translate(
+      { type: "assistant", content: [{ type: "text", text: "Looking." }, { type: "text", text: "  " }, { type: "tool_use", name: "Edit", input: { file_path: "/a/plan.md" } }] },
+      reading,
+      S,
+      1002,
+    );
+    assert.deepEqual(assistant.emits, [{ t: "progress", turn: "t1", steps: [{ kind: "text", text: "Looking." }, { kind: "tool", name: "Edit", summary: "plan.md" }] }]);
+    const result = translate(
+      { type: "result", isError: false, subtype: "success", result: "All set.", totalCostUsd: 0.25, usage: { inputTokens: 160, outputTokens: 30, cacheReadTokens: 7, cacheCreationTokens: 0 }, durationMs: 900 },
+      reading,
+      S,
+      1003,
+    );
+    assert.deepEqual(result.emits, [
+      {
+        t: "finished",
+        turn: "t1",
+        outcome: { kind: "done" },
+        reply: "All set.",
+        usage: { apiEquivalentUsd: 0.15, inputTokens: 60, outputTokens: 20, cacheReadTokens: 7, cacheCreationTokens: 0, durationMs: 900 },
+        at: 1003,
+      },
+    ]);
+    assert.deepEqual(result.reading, { turn: null, started: false, totals: { usd: 0.25, input: 160, output: 30, cacheRead: 7, cacheCreation: 0 } });
+  });
+
+  test("output with no turn in flight only moves the totals", () => {
+    const idle: Reading = { turn: null, started: false, totals: null };
+    assert.deepEqual(translate({ type: "user", isReplay: true }, idle, S, 1).emits, []);
+    assert.deepEqual(translate({ type: "assistant", content: [{ type: "text", text: "x" }] }, idle, S, 1).emits, []);
+    const r = translate({ type: "result", isError: false, subtype: "success", result: "", totalCostUsd: 1, usage: { inputTokens: 1, outputTokens: 1, cacheReadTokens: 1, cacheCreationTokens: 1 }, durationMs: 1 }, idle, S, 1);
+    assert.deepEqual(r, { emits: [], reading: { turn: null, started: false, totals: { usd: 1, input: 1, output: 1, cacheRead: 1, cacheCreation: 1 } } });
+  });
+
+  test("usage is the difference between cumulative totals; the first result and a counter that went down count whole", () => {
+    const after = { usd: 0.3, input: 50, output: 9, cacheRead: 1000, cacheCreation: 20 };
+    assert.deepEqual(turnUsage(null, after, 5), { apiEquivalentUsd: 0.3, inputTokens: 50, outputTokens: 9, cacheReadTokens: 1000, cacheCreationTokens: 20, durationMs: 5 });
+    assert.deepEqual(turnUsage({ usd: 0.1, input: 20, output: 9, cacheRead: 2000, cacheCreation: 0 }, after, 5), {
+      apiEquivalentUsd: 0.2,
+      inputTokens: 30,
+      outputTokens: 0,
+      cacheReadTokens: 1000,
+      cacheCreationTokens: 20,
+      durationMs: 5,
+    });
+  });
+
+  test("a tool call reads as a few words, never its contents", () => {
+    assert.deepEqual(summary("Bash", { command: "git status\nrm -rf /" }), { kind: "tool", name: "Bash", summary: "git status" });
+    assert.deepEqual(summary("Bash", { command: "x".repeat(80) }), { kind: "tool", name: "Bash", summary: "x".repeat(59) + "…" });
+    assert.deepEqual(summary("Write", { file_path: "/repo/src/a.ts", content: "secret" }), { kind: "tool", name: "Write", summary: "a.ts" });
+    assert.deepEqual(summary("Grep", { pattern: "TODO" }), { kind: "tool", name: "Grep", summary: "TODO" });
+    assert.deepEqual(summary("WebFetch", { url: "https://docs.fly.io/sprites?x=1" }), { kind: "tool", name: "WebFetch", summary: "docs.fly.io" });
+    assert.deepEqual(summary("WebFetch", { url: "not a url" }), { kind: "tool", name: "WebFetch", summary: "" });
+    assert.deepEqual(summary("Task", { description: "Find the bug", prompt: "long" }), { kind: "tool", name: "Task", summary: "Find the bug" });
+    assert.deepEqual(summary("mcp__tools__run", { code: "await x()" }), { kind: "tool", name: "tools.run", summary: "" });
+    assert.deepEqual(summary("TodoWrite", null), { kind: "tool", name: "TodoWrite", summary: "" });
+  });
+});
+
+describe("outcomes", () => {
+  const NOW = Date.UTC(2026, 11, 6, 10, 0);
+
+  test("limits and the terminal lock are read off errors and short notices only", () => {
+    assert.deepEqual(resultOutcome("You've hit your limit · resets 3pm (UTC)", true, "error", NOW), { kind: "limited", until: Date.UTC(2026, 11, 6, 15, 0) });
+    assert.deepEqual(resultOutcome("Claude AI usage limit reached|1796570000", false, "success", NOW), { kind: "limited", until: 1796570000_000 });
+    assert.deepEqual(resultOutcome("Session abc is already in use by another process", true, "error", NOW), { kind: "in-terminal" });
+    assert.deepEqual(resultOutcome("boom", true, "error_during_execution", NOW), { kind: "error", message: "boom" });
+    assert.deepEqual(resultOutcome("", true, "error_max_turns", NOW), { kind: "error", message: "error_max_turns" });
+    assert.deepEqual(resultOutcome("All good.", false, "success", NOW), { kind: "done" });
+    const essay = "When you've hit your usage limit, the CLI says so. ".repeat(12);
+    assert.deepEqual(resultOutcome(essay, false, "success", NOW), { kind: "done" });
+  });
+
+  test("reset times: epoch, a clock time in a named zone, the next day when it passed, and none", () => {
+    assert.equal(limitResetsAt("resets 9am (Asia/Taipei)", NOW), Date.UTC(2026, 11, 7, 1, 0));
+    assert.equal(limitResetsAt("limit resets at 11:30pm", NOW), Date.UTC(2026, 11, 6, 23, 30));
+    assert.equal(limitResetsAt("resets 12am (UTC)", NOW), Date.UTC(2026, 11, 7, 0, 0));
+    assert.equal(limitResetsAt("resets 10am (UTC)", NOW), Date.UTC(2026, 11, 7, 10, 0));
+    assert.equal(limitResetsAt("resets 3pm (Not/AZone)", NOW), null);
+    assert.equal(limitResetsAt("usage limit reached", NOW), null);
+  });
+
+  test("the terminal lock in Claude Code's words", () => {
+    assert.equal(inTerminal("Error: Session 1234 is already in use by another process."), true);
+    assert.equal(inTerminal("This conversation is already open in another terminal"), true);
+    assert.equal(inTerminal("already running in another process"), true);
+    assert.equal(inTerminal("No conversation found with session ID: 1234"), false);
+  });
+
+  test("a process that ends mid-turn: stopped, refused, limited, never started, or interrupted", () => {
+    const started = { ending: null, reading: { turn: "t", started: true, totals: null } } as const;
+    const unstarted = { ending: null, reading: { turn: "t", started: false, totals: null } } as const;
+    assert.deepEqual(exitOutcome({ ...started, ending: "stop" }, null, "SIGTERM", "", NOW), { kind: "stopped" });
+    assert.deepEqual(exitOutcome(unstarted, 1, null, "Session x is already in use by another process\n", NOW), { kind: "in-terminal" });
+    assert.deepEqual(exitOutcome(started, 1, null, "usage limit reached|1796570000", NOW), { kind: "limited", until: 1796570000_000 });
+    assert.deepEqual(exitOutcome(unstarted, 1, null, "a\nb\nc\nNo conversation found with session ID: x\n", NOW), {
+      kind: "error",
+      message: "b\nc\nNo conversation found with session ID: x",
+    });
+    assert.deepEqual(exitOutcome(unstarted, null, "SIGKILL", "", NOW), { kind: "error", message: "Claude Code exited (SIGKILL) before it took the turn." });
+    assert.deepEqual(exitOutcome(started, 137, null, "", NOW), { kind: "interrupted" });
+  });
+});
