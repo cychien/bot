@@ -77,4 +77,4 @@ jobs:
           cache-dependency-path: services/${{ matrix.service }}/package-lock.json
       - run: npm ci
       - run: npm run typecheck
-      - run: npm test --if-present
+      - run: npm test
