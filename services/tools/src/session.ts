@@ -37,7 +37,7 @@ export interface Caller {
 
 export interface RunInput {
   code: string;
-  /** How long to wait for an owner's decision before answering `waiting`; 0..120, default 30. */
+  /** How long to wait for an owner's decision before answering `waiting`; 0..MAX_WAIT_S, default 30. */
   wait_s?: number;
 }
 
@@ -61,7 +61,8 @@ export type RunOutcome =
 
 export type BudgetOutcome = { grant: string; status: "pending"; approveUrl: string; message: string };
 
-export const MAX_WAIT_S = 120;
+// Claude Code abandons an MCP request after 60 s; the wait ends well before, leaving room for the replay.
+export const MAX_WAIT_S = 45;
 export const DEFAULT_WAIT_S = 30;
 export const POLL_MS = 1000;
 /** What a completed run returns to the model at most; the rest is cut with a note. Results are for a model's context. */

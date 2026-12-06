@@ -309,6 +309,22 @@ describe("run", () => {
     expect(logs[50]).toBe("[cut: 10 more log lines]");
   });
 
+  it("never waits as long as Claude Code waits for a tool call (60 s), so a waiting answer always reaches the model", async () => {
+    const listed = (await (await post({ jsonrpc: "2.0", id: 2, method: "tools/list" })).json()) as {
+      result: { tools: Array<{ name: string; inputSchema: { properties: { wait_s?: { maximum?: number } } } }> };
+    };
+    expect(listed.result.tools.map((t) => [t.name, t.inputSchema.properties.wait_s?.maximum])).toEqual([["run", 45], ["resume", 45], ["budget", undefined]]);
+    const session = newSession();
+    const tooLong = await tool("resume", { execution: "exec_x", wait_s: 46 }, { session });
+    expect([tooLong.isError, tooLong.text.includes("wait_s")]).toEqual([true, true]);
+    expect((await tool("resume", { execution: "exec_x", wait_s: 45 }, { session })).out).toEqual({
+      status: "failed",
+      execution: "exec_x",
+      error: "No execution exec_x in this session.",
+      logs: [],
+    });
+  });
+
   it("answers bad arguments as a tool error", async () => {
     const ran = await tool("run", { wait_s: 500 }, { session: newSession() });
     expect(ran.isError).toBe(true);
