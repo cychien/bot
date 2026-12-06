@@ -6,14 +6,13 @@ import type { DurableBoxFrame, Outcome, SessionId, Step, TurnId, TurnUsage } fro
 /** One project: one topic in the owner's private chat with the bot, and one Sprite that holds the project's
  * repositories and runs its Claude Code sessions. The Desk learns of a project when its Sprite's box first says hello
  * (services/sprites provisions the Sprite; the Desk never creates one), and opens its topic then. `sprite` is also the
- * name of the bot token its box connects with. `url` is the Sprite's own HTTP URL, private to the Fly organization: any
- * request to it wakes the Sprite, so it is the doorbell. `topic` is null until its topic is created. */
+ * name of the bot token its box connects with, and names its doorbell (doorbellUrl). `topic` is null until its topic is
+ * created. */
 export interface Project {
   name: string;
   chat: number;
   topic: number | null;
   sprite: string;
-  url: string;
   /** The session the project's next prompt continues; null after `/new`. */
   current: SessionId | null;
   lastActivityAt: number | null;
@@ -145,20 +144,22 @@ export function plan(project: Project, repliedTo: Session | null, current: Sessi
   return { kind: "start", session: { id: newId, project: project.name, createdAt: now, lastTurnAt: now, fresh: true } };
 }
 
-/** The Sprite's own URL, `https://<sprite>-<org id>.sprites.app`, as the origin the doorbell is rung at, or null
- * for any other URL. The doorbell carries the owner's Fly token, so a box (which only proves its bot token's name)
- * may name no other host. */
-export function doorbellUrl(sprite: string, url: string): string | null {
-  let u: URL;
+/** The Sprite's own URL, `https://<sprite>-<org>.sprites.app`, as the origin the doorbell is rung at, where `org` is
+ * the owner's Fly organization's id as it appears in their Sprites' URLs (SPRITES_ORG); null when either is not a
+ * hostname label. The doorbell carries the owner's Fly token, so it rings only this, never a URL a box names: a Sprite
+ * of the same name in another organization is another host. */
+export function doorbellUrl(sprite: string, org: string): string | null {
+  const label = /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/;
+  if (!label.test(sprite) || !/^[a-z0-9]+$/.test(org)) return null;
+  return `https://${sprite}-${org}.sprites.app`;
+}
+
+export function isOrigin(url: string, origin: string): boolean {
   try {
-    u = new URL(url);
+    return new URL(url).href === `${origin}/`;
   } catch {
-    return null;
+    return false;
   }
-  const host = /^(.+)-[a-z0-9]+\.sprites\.app$/.exec(u.hostname);
-  if (u.protocol !== "https:" || host?.[1] !== sprite || u.port !== "" || u.username !== "" || u.password !== "") return null;
-  if (u.pathname !== "/" || u.search !== "" || u.hash !== "") return null;
-  return u.origin;
 }
 
 /** How a turn reaches its project's Sprite right now. */

@@ -28,6 +28,7 @@ import {
   advance,
   busy,
   doorbellUrl,
+  isOrigin,
   keepSteps,
   keepWarmAt,
   limitedUntil,
@@ -441,8 +442,14 @@ export class Desk extends DurableObject<Env> {
       ws.close(1008, "this Sprite cannot speak for that project");
       return;
     }
-    const url = doorbellUrl(sprite, frame.url);
-    if (url === null) {
+    const org = this.env.SPRITES_ORG ?? "";
+    if (org === "") {
+      console.log(JSON.stringify({ event: "chat.sprites_org_missing", message: "SPRITES_ORG is not set, so no hello is accepted" }));
+      ws.close(1008, "chat has no SPRITES_ORG");
+      return;
+    }
+    const url = doorbellUrl(sprite, org);
+    if (url === null || !isOrigin(frame.url, url)) {
       ws.close(1008, "that URL is not this Sprite's");
       return;
     }
@@ -601,7 +608,7 @@ export class Desk extends DurableObject<Env> {
    * so the box starts its Claude Code process while it dials, instead of after the turn arrives. A keep-warm ring sends
    * null. A hint, not work: the turn itself still comes over the link. */
   private async ring(project: Project, warm: SessionRef | null): Promise<void> {
-    const url = doorbellUrl(project.sprite, project.url);
+    const url = doorbellUrl(project.sprite, this.env.SPRITES_ORG ?? "");
     if (url === null) {
       console.log(JSON.stringify({ event: "chat.doorbell_refused_url", project: project.name }));
       return;
@@ -976,7 +983,6 @@ function toProject(r: Row): Project {
     chat: Number(r.chat),
     topic: num(r.topic),
     sprite: String(r.sprite),
-    url: String(r.url),
     current: r.current === null ? null : String(r.current),
     lastActivityAt: num(r.last_activity_at),
   };

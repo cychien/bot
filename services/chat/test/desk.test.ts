@@ -4,6 +4,7 @@ import { env, runInDurableObject } from "cloudflare:test";
 import { exports } from "cloudflare:workers";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { decisionPrompt, desk } from "../src/desk";
+import type { Env } from "../src/env";
 import { PHASE } from "../src/phase";
 import { REPAINT_MS } from "../src/render";
 import { Box, type Fake, OWNER, T0, fakeWorld, gateway, message, now, reset, rows, setNow, settle, tick, webhook } from "./harness";
@@ -122,6 +123,33 @@ describe("phase 2 wiring", () => {
     await webhook(message("hi", Number((await rows("SELECT topic FROM projects"))[0]!.topic)));
     expect(await rows("SELECT name, url FROM projects")).toEqual([{ name: "brew-site", url: "https://brew-site-abc.sprites.app" }]);
     expect(tg.rings.map((r) => r.url)).toEqual(["https://brew-site-abc.sprites.app/doorbell"]);
+  });
+
+  it("a Sprite of the same name in another Fly organization is refused, and the doorbell rings only the owner's", async () => {
+    const twin = await Box.connect("bot-brew", { url: "https://brew-site-xyz.sprites.app" });
+    expect(twin.closed).toEqual({ code: 1008, reason: "that URL is not this Sprite's" });
+    expect(await rows("SELECT name FROM projects")).toEqual([]);
+    const { box, topic } = await project();
+    await runInDurableObject(desk(env), (_, state) => state.storage.sql.exec("UPDATE projects SET url = 'https://brew-site-xyz.sprites.app'"));
+    box.ws.close(1000, "leaving");
+    await tick(0);
+    await webhook(message("hi", topic));
+    expect(tg.rings.map((r) => r.url)).toEqual(["https://brew-site-abc.sprites.app/doorbell"]);
+  });
+
+  it("without SPRITES_ORG every hello is refused, and the log names the missing var", async () => {
+    const deskEnv = await runInDurableObject(desk(env), (instance) => (instance as unknown as { env: Env }).env);
+    deskEnv.SPRITES_ORG = undefined;
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    try {
+      const box = await Box.connect();
+      expect(box.closed).toEqual({ code: 1008, reason: "chat has no SPRITES_ORG" });
+      expect(log.mock.calls.map((c) => JSON.parse(String(c[0])).event)).toEqual(["chat.sprites_org_missing"]);
+      expect(String(log.mock.calls[0]![0])).toContain("SPRITES_ORG is not set");
+      expect(await rows("SELECT name FROM projects")).toEqual([]);
+    } finally {
+      deskEnv.SPRITES_ORG = "abc";
+    }
   });
 
   it("a revoked bot token stops being served within five minutes, by the alarm, with nothing else due", async () => {

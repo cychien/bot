@@ -69,8 +69,8 @@ export interface TurnUsage {
 
 export type BoxFrame =
   /** First frame on every connection. `project` is the project this Sprite holds (its topic is named after it),
-   * `sprite` the Sprite this box runs on, and `url` its own HTTP URL, which the Desk stores to wake it; `hot` lists
-   * sessions with a live process (a turn to them starts without a spawn). */
+   * `sprite` the Sprite this box runs on, and `url` its own HTTP URL, refused unless it is the doorbell the Desk
+   * derives; `hot` lists sessions with a live process (a turn to them starts without a spawn). */
   | { t: "hello"; v: number; project: string; sprite: string; url: string; hot: SessionId[] }
   | { t: "accepted"; seq: number; turn: TurnId }
   /** Claude Code took the turn: it echoed the message back (`--replay-user-messages`). The owner's "it started" signal. */

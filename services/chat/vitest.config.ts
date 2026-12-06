@@ -16,6 +16,7 @@ function worker() {
         TELEGRAM_WEBHOOK_SECRET: "hook-secret",
         OWNER_TELEGRAM_ID: "1001",
         SPRITES_TOKEN: "sprites-token",
+        SPRITES_ORG: "abc",
       },
       workers: [
         { name: "skills-gateway", modules: true, scriptPath: here("./test/fakes/gateway.js"), compatibilityDate: "2026-11-01" },

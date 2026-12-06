@@ -23,7 +23,7 @@ import { Telegram, parseUpdate, verifySecret, webhookAnswer } from "../src/teleg
 const TPE = "Asia/Taipei";
 const T0 = Date.UTC(2026, 11, 7, 1, 0);
 const session: Session = { id: "3f2a9c00-0000-4000-8000-000000000000", project: "brew-site", createdAt: 0, lastTurnAt: 0, fresh: false };
-const project: Project = { name: "brew-site", chat: 1001, topic: 70, sprite: "brew-site", url: "https://b", current: null, lastActivityAt: null };
+const project: Project = { name: "brew-site", chat: 1001, topic: 70, sprite: "brew-site", current: null, lastActivityAt: null };
 
 function turn(over: Partial<Turn>): Turn {
   return {

@@ -8,6 +8,7 @@ import {
   advance,
   busy,
   doorbellUrl,
+  isOrigin,
   keepSteps,
   keepWarmAt,
   limitedUntil,
@@ -24,7 +25,7 @@ const TPE = "Asia/Taipei";
 const MIN = 60_000;
 const T0 = Date.UTC(2026, 11, 7, 1, 0);
 
-const project: Project = { name: "brew-site", chat: 1001, topic: 70, sprite: "brew-site", url: "https://b", current: null, lastActivityAt: null };
+const project: Project = { name: "brew-site", chat: 1001, topic: 70, sprite: "brew-site", current: null, lastActivityAt: null };
 const session = (id: string, projectName = "brew-site"): Session => ({ id, project: projectName, createdAt: 0, lastTurnAt: 0, fresh: false });
 const turn = (id: string, s: string, state: Turn["state"], queuedAt: number): Turn => ({
   id,
@@ -131,21 +132,38 @@ describe("routing and delivery", () => {
     expect(limitedUntil({ kind: "done" }, 1000)).toBeNull();
   });
 
-  it("a doorbell rings only the Sprite's own URL: https on sprites.app, named after that Sprite", () => {
-    expect(doorbellUrl("brew-site", "https://brew-site-abc.sprites.app")).toBe("https://brew-site-abc.sprites.app");
-    expect(doorbellUrl("brew-site", "https://brew-site-abc.sprites.app/")).toBe("https://brew-site-abc.sprites.app");
-    expect(doorbellUrl("brew-site", "https://BREW-SITE-ABC.sprites.app/")).toBe("https://brew-site-abc.sprites.app");
-    expect(doorbellUrl("x", "https://x-0.sprites.app")).toBe("https://x-0.sprites.app");
+  it("a doorbell rings only https://<sprite>-<SPRITES_ORG>.sprites.app", () => {
+    expect(doorbellUrl("brew-site", "abc")).toBe("https://brew-site-abc.sprites.app");
+    expect(doorbellUrl("x", "0")).toBe("https://x-0.sprites.app");
+    for (const [sprite, org] of [
+      ["brew-site", ""],
+      ["brew-site", "ABC"],
+      ["brew-site", "a-b"],
+      ["brew-site", "abc.attacker.example"],
+      ["brew-site", "abc/x"],
+      ["", "abc"],
+      ["-brew", "abc"],
+      ["brew-", "abc"],
+      ["Brew", "abc"],
+      ["attacker.example/x", "abc"],
+      ["user@attacker", "abc"],
+    ] as const) {
+      expect(doorbellUrl(sprite, org), `${sprite} ${org}`).toBeNull();
+    }
+  });
+
+  it("a hello's URL counts only when it is exactly the Sprite's origin", () => {
+    const origin = "https://brew-site-abc.sprites.app";
+    for (const url of [origin, `${origin}/`, "https://BREW-SITE-ABC.sprites.app/", `${origin}:443`]) {
+      expect(isOrigin(url, origin), url).toBe(true);
+    }
     for (const url of [
+      "https://brew-site-xyz.sprites.app",
+      "https://brew-site-abcd.sprites.app",
       "https://attacker.example",
       "http://brew-site-abc.sprites.app",
       "wss://brew-site-abc.sprites.app",
-      "https://seo-abc.sprites.app",
-      "https://brew-site.sprites.app",
-      "https://brew-site-.sprites.app",
-      "https://brew-site-abc-def.sprites.app",
       "https://brew-site-abc.sprites.app.attacker.example",
-      "https://brew-site-abc.sprites.dev",
       "https://evil.brew-site-abc.sprites.app",
       "https://brew-site-abc.sprites.app:8443",
       "https://user:pw@brew-site-abc.sprites.app",
@@ -155,9 +173,8 @@ describe("routing and delivery", () => {
       "",
       "not a url",
     ]) {
-      expect(doorbellUrl("brew-site", url), url).toBeNull();
+      expect(isOrigin(url, origin), url).toBe(false);
     }
-    expect(doorbellUrl("brew", "https://brew-site-abc.sprites.app")).toBeNull();
   });
 
   it("keeps the newest five steps", () => {

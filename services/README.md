@@ -50,7 +50,9 @@ it when they are built, and the provisioning script reads it, so a change takes 
 
 1. Set `phase.json` to `{ "phase": 2 }` and commit it.
 2. Set chat's secrets, from `services/chat`: `npx wrangler secret put` for `TELEGRAM_API_TOKEN`,
-   `TELEGRAM_WEBHOOK_SECRET`, `OWNER_TELEGRAM_ID`, and `SPRITES_TOKEN`.
+   `TELEGRAM_WEBHOOK_SECRET`, `OWNER_TELEGRAM_ID`, and `SPRITES_TOKEN`. Also set `SPRITES_ORG` in
+   `services/chat/wrangler.jsonc` to the org id from a Sprite's URL (`https://<sprite>-<org id>.sprites.app`); unset,
+   chat refuses every box.
 3. Deploy chat, then the gateway, so the gateway's `NOTICES` binding finds the chat it sends to.
 4. Point the bot at chat: Telegram's `setWebhook` with `https://<chat>/telegram/webhook` and the webhook secret.
 5. Provision each project's Sprite with `services/sprites`.
