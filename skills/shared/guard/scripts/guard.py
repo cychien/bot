@@ -26,6 +26,7 @@ An item copied from a skill closes only with the token `todo show` prints for it
 """
 import argparse
 import datetime
+import json
 import os
 import shlex
 import sys
@@ -292,6 +293,9 @@ def run_gateway(args):
     found = gateway.config()
     if not found:
         sys.exit("guard: no gateway is connected; run `guard.py gateway connect --url <url> --token <token>`")
+    if args.action == "headers":
+        print(json.dumps({"Authorization": f"Bearer {found[1]}"}))
+        return
     try:
         status = gateway.call("GET", "/v1/status")
     except gateway.GatewayError as e:
@@ -389,9 +393,10 @@ def main():
     d.add_argument("id", nargs="?")
     d.add_argument("--reason")
     d.add_argument("--session")
-    g = sub.add_parser("gateway", description="The gateway that holds paid services' credentials: connect this machine, or "
-                                              "show what it allows now.")
-    g.add_argument("action", choices=["connect", "status"])
+    g = sub.add_parser("gateway", description="The gateway that holds paid services' credentials: connect this machine, "
+                                              "show what it allows now, or print this machine's bot token as the HTTP "
+                                              "headers Claude Code's headersHelper and otelHeadersHelper read.")
+    g.add_argument("action", choices=["connect", "status", "headers"])
     g.add_argument("--url")
     g.add_argument("--token")
     s = sub.add_parser("spend", description="Spend approvals: what waits for the user, the user's approval of one, the daily "

@@ -324,6 +324,14 @@ class GatewayConnect(unittest.TestCase):
         (self.home / "sessions" / "claude-s-9.json").write_text(json.dumps({"run": "r-1", "grant": "g_1", "run_token": "sr_run"}))
         self.assertIn("run grant g_1 active, $1.25 of $5.00", self.guard("status", CLAUDE_CODE_SESSION_ID="s-9").stdout)
 
+    def test_headers_gives_claude_codes_helpers_the_saved_token_without_a_shell_profile(self):
+        missing = self.guard("headers")
+        self.assertEqual((missing.returncode, missing.stdout), (1, ""))
+        self.assertIn("no gateway is connected", missing.stderr)
+        self.guard("connect", "--url", self.url, "--token", "sg_good")
+        self.assertEqual(json.loads(self.guard("headers").stdout), {"Authorization": "Bearer sg_good"})
+        self.assertEqual(json.loads(self.guard("headers", BOT_TOKEN="sg_env").stdout), {"Authorization": "Bearer sg_env"})
+
     def test_decided_exits_so_a_sentinel_wakes_on_the_owners_answer_and_keeps_waiting_on_a_blip(self):
         client = GUARD.parent / "guard_lib" / "gateway.py"
         expected = {"t_ok": 0, "g_on": 0, "t_wait": 1, "t_no": 3, "t_old": 3, "g_off": 3, "t_missing": 3}
