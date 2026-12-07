@@ -3,7 +3,7 @@ import { exports } from "cloudflare:workers";
 import { getAgentByName } from "agents";
 import { beforeEach, describe, expect, it } from "vitest";
 import type { Decided } from "../../gateway/src/contract";
-import { INSTRUCTIONS, RESULT_LIMIT, type ToolSession } from "../src/session";
+import { INSTRUCTIONS, RESULT_LIMIT, runDescription, type ToolSession } from "../src/session";
 import type { FakeState } from "./fake-gateway";
 
 interface FakeControls {
@@ -73,9 +73,20 @@ describe("the MCP endpoint", () => {
     const note = await post({ jsonrpc: "2.0", method: "notifications/initialized" });
     expect(note.status).toBe(202);
     expect(await note.text()).toBe("");
-    const listed = (await (await post({ jsonrpc: "2.0", id: 2, method: "tools/list" })).json()) as { result: { tools: Array<{ name: string; inputSchema: unknown }> } };
+    const listed = (await (await post({ jsonrpc: "2.0", id: 2, method: "tools/list" })).json()) as {
+      result: { tools: Array<{ name: string; description: string; inputSchema: unknown }> };
+    };
     expect(listed.result.tools.map((t) => t.name)).toEqual(["run", "resume", "budget"]);
+    expect(listed.result.tools[0].description.split("\n").slice(1)).toEqual([
+      "Use it whenever a task needs any of these:",
+      "- dataforseo: Keyword ideas related to seed keywords; A large list; Intent of keywords; One results page; The account's balance",
+      "- google: Search Console sites",
+    ]);
     expect(listed.result.tools[0].inputSchema).toMatchObject({ type: "object", required: ["code"], additionalProperties: false });
+  });
+
+  it("describes run without a list when the gateway's menu is unknown", () => {
+    expect(runDescription([])).not.toContain("\n");
   });
 
   it("answers only POST on /mcp, and a parse error for a body that is not JSON", async () => {

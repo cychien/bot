@@ -111,11 +111,24 @@ function spec(name: string, description: string, schema: z.ZodType): ToolSpec {
   return { name, description, inputSchema };
 }
 
-export const TOOLS: readonly ToolSpec[] = [
-  spec("run", "Run JavaScript against the owner's third-party services through the gateway.", RunArgs),
-  spec("resume", "Wait for the owner's decision on a paused execution, and finish it once approved.", ResumeArgs),
-  spec("budget", "Ask the owner to let this session spend up to cap_usd without per-call approval.", BudgetArgs),
-];
+const RUN = "Run JavaScript against the owner's third-party services through the gateway, which holds the credentials, prices every call, and asks the owner before a paid one.";
+
+/** `run` names what the gateway's menu reaches, so a task that needs any of it picks `run` without being told to. */
+export function runDescription(menu: readonly MenuEntry[]): string {
+  const byProvider = new Map<string, string[]>();
+  for (const entry of menu) byProvider.set(entry.provider, [...(byProvider.get(entry.provider) ?? []), entry.summary]);
+  if (byProvider.size === 0) return RUN;
+  const lines = [...byProvider].sort(([a], [b]) => a.localeCompare(b)).map(([provider, summaries]) => `- ${provider}: ${summaries.join("; ")}`);
+  return [RUN, "Use it whenever a task needs any of these:", ...lines].join("\n");
+}
+
+export function toolsFor(menu: readonly MenuEntry[]): readonly ToolSpec[] {
+  return [
+    spec("run", runDescription(menu), RunArgs),
+    spec("resume", "Wait for the owner's decision on a paused execution, and finish it once approved.", ResumeArgs),
+    spec("budget", "Ask the owner to let this session spend up to cap_usd without per-call approval.", BudgetArgs),
+  ];
+}
 
 /** Where an execution stands, read back from Code Mode: its output, or the states its output has no word for. */
 type Step =
@@ -170,7 +183,19 @@ export class ToolSession extends Agent<Env> {
    * another owner, machine, credential, or session is refused: the object name already encodes them, this is the check. */
   async answerMcp(message: unknown, caller: Caller): Promise<JsonRpcReply | null> {
     if (!this.bind(caller)) return failure(idOf(message), FORBIDDEN, "This tool session belongs to another caller.");
-    return answer(message, this.surface());
+    const method = typeof message === "object" && message !== null ? (message as { method?: unknown }).method : undefined;
+    const listing = method === "initialize" || method === "tools/list";
+    return answer(message, this.surface(listing ? await this.listedMenu(method === "initialize") : []));
+  }
+
+  /** The menu `run` is described with: refreshed when a client connects, and never a reason to fail the listing. */
+  private async listedMenu(refresh: boolean): Promise<MenuEntry[]> {
+    try {
+      return await this.menu(refresh);
+    } catch (err) {
+      console.warn(JSON.stringify({ event: "tools.menu_unlisted", error: String(err) }));
+      return [];
+    }
   }
 
   private bind(caller: Caller): boolean {
@@ -193,12 +218,12 @@ export class ToolSession extends Agent<Env> {
     return row ? { owner: row.owner, machine: row.machine, credential: row.credential, session: row.session } : null;
   }
 
-  private surface(): ToolSurface {
+  private surface(menu: readonly MenuEntry[]): ToolSurface {
     return {
       name: "tools",
       version: VERSION,
       instructions: INSTRUCTIONS,
-      tools: TOOLS,
+      tools: toolsFor(menu),
       call: async (name, args) => {
         if (name === "run") return this.reply(await this.run(RunArgs.parse(args)));
         if (name === "resume") return this.reply(await this.resume(ResumeArgs.parse(args)));
@@ -212,14 +237,8 @@ export class ToolSession extends Agent<Env> {
     return { text: JSON.stringify(outcome), structured: outcome, isError };
   }
 
-  /** The runtime, rebuilt whenever the menu this object keeps changes.
-   *
-   * Code Mode requires every connector an execution started with to exist when it resumes, possibly after an eviction
-   * and a gateway deploy that renamed or removed an operation. So the object stores the union of every menu it has
-   * seen (table `menu(name PRIMARY KEY, entry)`, rows only added), and builds connectors from that: an operation the
-   * gateway dropped still has a method here, and calling it gets the gateway's `unknown_operation` as a value, never a
-   * broken replay. `run` refreshes the menu; `resume` and the sweep use what is stored. */
-  private async ensureRuntime(refresh: boolean): Promise<CodemodeRuntimeHandle> {
+  /** The union of every menu this object has seen, refreshed from the gateway when asked or when none is stored. */
+  private async menu(refresh: boolean): Promise<MenuEntry[]> {
     const sql = this.ctx.storage.sql;
     if (refresh || sql.exec("SELECT 1 FROM menu LIMIT 1").toArray().length === 0) {
       try {
@@ -231,10 +250,20 @@ export class ToolSession extends Agent<Env> {
         console.warn(JSON.stringify({ event: "tools.menu_stale", error: String(err) }));
       }
     }
-    const rows = sql.exec<{ entry: string }>("SELECT entry FROM menu ORDER BY name").toArray();
-    const signature = rows.map((r) => r.entry).join("\n");
+    return sql.exec<{ entry: string }>("SELECT entry FROM menu ORDER BY name").toArray().map((r) => JSON.parse(r.entry) as MenuEntry);
+  }
+
+  /** The runtime, rebuilt whenever the menu this object keeps changes.
+   *
+   * Code Mode requires every connector an execution started with to exist when it resumes, possibly after an eviction
+   * and a gateway deploy that renamed or removed an operation. So the object stores the union of every menu it has
+   * seen (table `menu(name PRIMARY KEY, entry)`, rows only added), and builds connectors from that: an operation the
+   * gateway dropped still has a method here, and calling it gets the gateway's `unknown_operation` as a value, never a
+   * broken replay. `run` refreshes the menu; `resume` and the sweep use what is stored. */
+  private async ensureRuntime(refresh: boolean): Promise<CodemodeRuntimeHandle> {
+    const menu = await this.menu(refresh);
+    const signature = menu.map((entry) => JSON.stringify(entry)).join("\n");
     if (this.runtime && signature === this.builtFrom) return this.runtime;
-    const menu = rows.map((r) => JSON.parse(r.entry) as MenuEntry);
     const store = this.store();
     const connectors = connectorsFor(
       this.ctx,
