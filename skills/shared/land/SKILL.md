@@ -118,14 +118,14 @@ The preview command runs in the checkout with `LAND_PR`, `LAND_BRANCH`, and `LAN
 
 ### Previews on Cloudflare Workers
 
-For a repository with exactly one Wrangler config that serves static assets, setup proposes a Cloudflare Workers Preview per pull request (`pr-<n>`, its URL bound to the head) and its cleanup:
+For a repository whose site is a Wrangler config that serves static assets (the only one, or of several, the one whose folder's package.json builds it), setup proposes a Cloudflare Workers Preview per pull request (`pr-<n>`, its URL bound to the head) and its cleanup, or, for a repository with a config already, prints the two flags that add them:
 
 ```
 preview:          cd site && pnpm install --frozen-lockfile && pnpm run build && npx wrangler preview --name "pr-$LAND_PR" --json
 preview_cleanup:  cd site && npx wrangler preview delete --name "pr-$LAND_PR" --skip-confirmation 2>&1 | grep -E 'deleted successfully|code: 10025'
 ```
 
-The Worker needs `"previews": {}` and a preview host (`"preview_urls": true`, or a route with `previews_enabled`) in its config, published once to production with Wrangler, and Wrangler 4.135 or later; setup notes what the config lacks. A preview is public with `noindex`, shares the Worker's D1 and KV bindings (Durable Objects are isolated per preview), and the oldest is evicted at the plan's cap (100 per Worker on the free plan). Pass `--preview` and `--preview-cleanup` to setup to change either command, `''` to drop it. On a repository that is already gated, the workflow and config changes arrive as a pull request the user's own login opens, with auto-merge armed. `land/policy` counts a pull request the owner opened and pushed as reviewed by the owner, so it merges on green, and setup never turns the ruleset off.
+The Worker needs `"previews": {}` and a preview host (`"preview_urls": true`, or a route with `previews_enabled`) in its config, published once to production with Wrangler, and Wrangler 4.135 or later; setup notes what the config lacks. A preview is public with `noindex`, shares the Worker's D1 and KV bindings (Durable Objects are isolated per preview), and the oldest is evicted at the plan's cap (100 per Worker on the free plan). Pass `--preview` and `--preview-cleanup` to setup to change either command, `''` to drop it; dropping the preview drops its cleanup. On a gated repository whose land workflows are older than setup's, the setup pull request updates the workflows first and setup says to run the same line again once it merges, because the old `land/policy` refuses a config key it predates. On a repository that is already gated, the workflow and config changes arrive as a pull request the user's own login opens, with auto-merge armed. `land/policy` counts a pull request the owner opened and pushed as reviewed by the owner, so it merges on green, and setup never turns the ruleset off.
 
 ### When setup refuses
 

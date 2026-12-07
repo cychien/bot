@@ -10,6 +10,7 @@ import json
 import os
 import pathlib
 import re
+import shlex
 import signal
 import subprocess
 import sys
@@ -1053,6 +1054,12 @@ class Setup(unittest.TestCase):
         self.assertEqual(setup.propose(root).preview, 'npm ci && npx wrangler preview --name "pr-$LAND_PR" --json')
         two = found(paths=("a/wrangler.json", "b/wrangler.json"), site_files=(("a/wrangler.json", site), ("b/wrangler.json", site)))
         self.assertEqual((setup.propose(two).preview, setup.propose(two).preview_cleanup), (None, None))
+        edge = '{"name": "collect", "main": "index.ts", "assets": {"directory": "./public"}}'
+        built = found(paths=("pnpm-lock.yaml", "website/wrangler.jsonc", "website/package.json", "workers/collect/wrangler.jsonc"),
+                      site_files=(("website/wrangler.jsonc", site), ("website/package.json", '{"scripts": {"build": "astro build"}}'),
+                                  ("workers/collect/wrangler.jsonc", edge)))
+        self.assertEqual(setup.wrangler_site(built), "website/wrangler.jsonc")
+        self.assertEqual(setup.propose(built).preview, proposal.preview)
 
     def test_a_cloudflare_site_without_a_previews_block_or_host_is_told_what_its_config_lacks(self):
         bare = '{"name": "site", "assets": {"directory": "./dist"}, "preview_urls": false}'
@@ -1079,13 +1086,23 @@ class Setup(unittest.TestCase):
         self.assertEqual(setup.diff(stale, first), (setup.Change(
             "setup-pr", "open a pull request from land/setup with .github/workflows/land-policy.yml and "
                         ".github/workflows/land-refresh.yml, auto-merge armed"),))
-        self.assertIn(".github/land.json changes in the next setup run, once the pull request with the new land workflows merges",
+        self.assertIn(".github/land.json changes when you run this same setup line again, once the pull request with the new land workflows merges",
                       " ".join(setup.audit(stale, first).notes))
         merged = set_up(old)
         self.assertIs(setup.staged(merged, want), want)
         self.assertEqual(setup.diff(merged, want), (setup.Change(
             "setup-pr", "open a pull request from land/setup with .github/land.json, auto-merge armed"),))
         self.assertIs(setup.staged(found(), want), want)
+
+    def test_a_configured_repository_without_a_preview_is_told_the_flags_that_add_a_cloudflare_one(self):
+        site = '{"name": "site", "assets": {"directory": "./dist"}, "preview_urls": true, "previews": {}}'
+        f = found(paths=("pnpm-lock.yaml", "website/wrangler.jsonc", "website/package.json"), config_text=CONFIGURED.to_text(),
+                  site_files=(("website/wrangler.jsonc", site), ("website/package.json", '{"scripts": {"build": "astro build"}}')))
+        notes = setup.audit(f, setup.desired(CONFIGURED)).notes
+        preview, cleanup = setup.wrangler_preview(f, "website/wrangler.jsonc")
+        self.assertIn(f"website/wrangler.jsonc can get a Cloudflare Workers preview per pull request, taken down once it closes: "
+                      f"run setup with --preview {shlex.quote(preview)} --preview-cleanup {shlex.quote(cleanup)}", notes)
+        self.assertFalse(any("Cloudflare" in n for n in setup.audit(dataclasses.replace(f, config_text=None), setup.desired(CONFIGURED)).notes))
 
     def test_the_lockfile_nearest_the_site_names_its_package_manager(self):
         paths = ("package-lock.json", "apps/site/pnpm-lock.yaml", "apps/site/wrangler.jsonc", "docs/wrangler.toml")

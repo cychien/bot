@@ -425,6 +425,24 @@ def wrangler_sites(found: Found) -> list[str]:
     return [p for p in wrangler_configs(found.paths) if _has_key(texts.get(p, ""), "assets")]
 
 
+def _scripts(found: Found, config_path: str) -> dict:
+    text = dict(found.site_files).get(str(pathlib.PurePosixPath(config_path).with_name("package.json")), "{}")
+    try:
+        scripts = json.loads(text).get("scripts", {})
+    except (ValueError, AttributeError):
+        return {}
+    return scripts if isinstance(scripts, dict) else {}
+
+
+def wrangler_site(found: Found) -> Optional[str]:
+    """The Wrangler config a preview shows: the one that serves static assets, or of several, the one whose folder's
+    package.json builds it (an edge Worker that serves a script beside its code has none). None when that is not one."""
+    sites = wrangler_sites(found)
+    if len(sites) > 1:
+        sites = [p for p in sites if "build" in _scripts(found, p)]
+    return sites[0] if len(sites) == 1 else None
+
+
 def package_manager(found: Found, folder: str) -> str:
     """The package manager of the nearest lockfile at `folder` or above it, else npm."""
     parts = pathlib.PurePosixPath(folder).parts
@@ -443,12 +461,8 @@ def wrangler_preview(found: Found, config_path: str) -> tuple[str, str]:
     folder = str(pathlib.PurePosixPath(config_path).parent)
     pm = package_manager(found, folder)
     install = "npm ci" if pm == "npm" else f"{pm} install --frozen-lockfile"
-    try:
-        scripts = json.loads(dict(found.site_files).get(str(pathlib.PurePosixPath(config_path).with_name("package.json")), "{}")).get("scripts", {})
-    except ValueError:
-        scripts = {}
     cd = [] if folder == "." else [f"cd {shlex.quote(folder)}"]
-    build = [f"{pm} run build"] if isinstance(scripts, dict) and "build" in scripts else []
+    build = [f"{pm} run build"] if "build" in _scripts(found, config_path) else []
     preview = " && ".join([*cd, install, *build, 'npx wrangler preview --name "pr-$LAND_PR" --json'])
     cleanup = " && ".join([*cd, f"""npx wrangler preview delete --name "pr-$LAND_PR" --skip-confirmation 2>&1 | grep -E '{REMOVED_OR_GONE}'"""])
     return preview, cleanup
@@ -495,11 +509,11 @@ def propose(found: Found) -> Proposal:
                 if name and not job.matrix and name not in (model.CHECK_NAME, policy.REFRESH_NAME) and name not in checks:
                     checks.append(name)
     preview, cleanup = None, None
-    sites = wrangler_sites(found)
+    site = wrangler_site(found)
     if any(p in ("vercel.json", ".vercel/project.json") for p in found.paths):
         preview = "npx vercel deploy --yes"
-    elif len(sites) == 1:
-        preview, cleanup = wrangler_preview(found, sites[0])
+    elif site:
+        preview, cleanup = wrangler_preview(found, site)
     return Proposal(design=tuple(design), content=tuple(content), checks=tuple(checks), preview=preview, reviewers=(found.owner,),
                     preview_cleanup=cleanup)
 
@@ -521,9 +535,9 @@ def audit(found: Found, want: Desired) -> Audit:
     refusals = [f"cannot read {problem}; setup checks every workflow before it trusts land/policy" for problem in broken]
     notes = []
     if want.held is not None:
-        notes.append(f"{model.CONFIG_PATH} changes in the next setup run, once the pull request with the new land workflows "
-                     f"merges: until then land/policy judges pull requests with the policy {found.default_branch} holds, "
-                     f"which refuses a config key it predates")
+        notes.append(f"{model.CONFIG_PATH} changes when you run this same setup line again, once the pull request with the new "
+                     f"land workflows merges: until then land/policy judges pull requests with the policy {found.default_branch} "
+                     f"holds, which refuses a config key it predates")
     for wf in parsed:
         if any(event in wf.triggers for event in workflows.PR_EVENTS):
             for job in wf.jobs:
@@ -555,15 +569,19 @@ def audit(found: Found, want: Desired) -> Audit:
         if pushers:
             notes.append(f"{wf.path}: {_jobs(pushers, 'can', 'can')} write contents; a push from it to "
                          f"{found.default_branch} will be refused, because the ruleset has no bypass")
-    if want.config.preview and "wrangler preview" in want.config.preview:
-        texts = dict(found.site_files)
-        for path in wrangler_sites(found):
-            missing = [what for what, ok in (("a `previews` block", _has_key(texts[path], "previews")),
-                                             ("a preview host (`\"preview_urls\": true`, or a route with `previews_enabled`)",
-                                              PREVIEW_HOST.search(texts[path]) is not None)) if not ok]
-            if missing:
-                notes.append(f"{path} lacks {' and '.join(missing)}: add them and publish the Worker once with Wrangler, since "
-                             f"the Worker's own settings decide whether a preview gets a URL")
+    site = wrangler_site(found)
+    if site and want.config.preview and "wrangler preview" in want.config.preview:
+        text = dict(found.site_files)[site]
+        missing = [what for what, ok in (("a `previews` block", _has_key(text, "previews")),
+                                         ("a preview host (`\"preview_urls\": true`, or a route with `previews_enabled`)",
+                                          PREVIEW_HOST.search(text) is not None)) if not ok]
+        if missing:
+            notes.append(f"{site} lacks {' and '.join(missing)}: add them and publish the Worker once with Wrangler, since "
+                         f"the Worker's own settings decide whether a preview gets a URL")
+    elif site and not want.config.preview and found.config_text is not None:
+        preview, cleanup = wrangler_preview(found, site)
+        notes.append(f"{site} can get a Cloudflare Workers preview per pull request, taken down once it closes: run setup with "
+                     f"--preview {shlex.quote(preview)} --preview-cleanup {shlex.quote(cleanup)}")
     if ruleset_waits(found, want):
         notes.append(f"the {RULESET_NAME} ruleset waits for the setup pull request: it requires {model.CHECK_NAME}, which nothing "
                      f"reports until the workflow is on {found.default_branch}; run setup again once that pull request merges")

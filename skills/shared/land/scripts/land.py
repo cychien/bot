@@ -16,7 +16,7 @@
       fails a session whose landing neither began nor ended since then: an autonomous run's check, which no landing of
       an earlier run and no /land off passes.
   land.py setup [--repo OWNER/NAME] [--apply] [--design GLOB ...] [--content GLOB ...] [--check NAME ...]
-                [--reviewer LOGIN ...] [--preview CMD]
+                [--reviewer LOGIN ...] [--preview CMD] [--preview-cleanup CMD]
       Per repository, by the user, with their own `gh` login: print what the merge gate needs, then, at a terminal,
       ask whether to make it so (--apply makes it so without asking; with no terminal and no --apply, nothing changes).
       Flags replace those fields of the repository's .github/land.json; with no config yet it proposes one.
