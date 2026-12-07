@@ -78,7 +78,7 @@ class SetupOnce(Home):
         sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
         from test_land import found as found_state
         applied = []
-        args = types.SimpleNamespace(repo="cychien/land-sandbox", design=None, content=None, check=None, reviewer=None, preview=None)
+        args = types.SimpleNamespace(repo="cychien/land-sandbox", design=None, content=None, check=None, reviewer=None, preview=None, preview_cleanup=None)
         with unittest.mock.patch.object(land.setup, "Gh"), unittest.mock.patch.object(land.setup, "read", return_value=found_state()), \
                 unittest.mock.patch.object(land.setup, "apply", side_effect=lambda gh, f, want, changes, say: applied.append(want.config)), \
                 unittest.mock.patch("sys.stdout", io.StringIO()) as out:
@@ -92,7 +92,7 @@ class SetupOnce(Home):
     def test_at_a_terminal_it_asks_and_applies_only_on_yes(self):
         sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
         from test_land import found as found_state
-        args = types.SimpleNamespace(repo="cychien/land-sandbox", design=None, content=None, check=None, reviewer=None, preview=None, apply=False)
+        args = types.SimpleNamespace(repo="cychien/land-sandbox", design=None, content=None, check=None, reviewer=None, preview=None, preview_cleanup=None, apply=False)
         for answer, applies, code in (("y", 1, land.EXIT_OK), ("YES", 1, land.EXIT_OK), ("", 0, land.EXIT_ACT), ("n", 0, land.EXIT_ACT)):
             applied, asked = [], []
             with unittest.mock.patch.object(land.setup, "Gh"), unittest.mock.patch.object(land.setup, "read", return_value=found_state()), \
