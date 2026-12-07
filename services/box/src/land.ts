@@ -14,14 +14,19 @@ export interface LandSpec {
 
 const REPO = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
 const PR = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+#[1-9][0-9]{0,9}$/;
-const ENDS_WORK = new Set(["fixed", "again", "left", "limited", "no-start", "stopped"]);
+const ENDS_WORK = new Set(["fixed", "again", "left", "limited", "no-start", "stopped", "interrupted"]);
+/** The relay's and the Desk's cap on the repositories one runner names. */
+const REPOS_LIMIT = 50;
+/** How long the box's shutdown waits for a halted drain to end its agents and report them. */
+const SHUTDOWN_MS = 30_000;
 
 /** The repositories runner.json maps, lowercase, for the hello; [] when there is no runner.json or it does not parse. */
 export function landRepos(runnerJson: string): RepoSlug[] {
   try {
     const repos = (JSON.parse(readFileSync(runnerJson, "utf8")) as { repos?: unknown }).repos;
     if (typeof repos !== "object" || repos === null || Array.isArray(repos)) return [];
-    return [...new Set(Object.keys(repos).filter((r) => REPO.test(r)).map((r) => r.toLowerCase()))].sort();
+    const slugs = [...new Set(Object.keys(repos).filter((r) => REPO.test(r)).map((r) => r.toLowerCase()))].sort();
+    return slugs.length > REPOS_LIMIT ? [] : slugs;
   } catch {
     return [];
   }
@@ -98,15 +103,21 @@ export class LandDrain {
     }
   }
 
-  /** End the drain and what it started (its own process group), as the box shuts down. */
-  shutdown(): void {
+  /** As the box shuts down: SIGTERM halts the drain, which ends its agents and reports them; what is left of its
+   * process group after `waitMs` is killed. */
+  async shutdown(waitMs = SHUTDOWN_MS): Promise<void> {
     this.again = false;
-    const pid = this.child?.pid;
-    if (pid === undefined) return;
+    const child = this.child;
+    if (child === null || child.pid === undefined) return;
+    const exited = new Promise<void>((resolve) => child.once("exit", () => resolve()));
+    child.kill("SIGTERM");
+    let timer: NodeJS.Timeout | undefined;
+    await Promise.race([exited, new Promise<void>((resolve) => (timer = setTimeout(resolve, waitMs)))]);
+    clearTimeout(timer);
     try {
-      process.kill(-pid, "SIGTERM");
+      process.kill(-child.pid, "SIGKILL");
     } catch {
-      this.child?.kill("SIGTERM");
+      // the group is gone
     }
   }
 

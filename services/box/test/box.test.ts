@@ -347,14 +347,34 @@ describe("land work", () => {
 
   test("land-stop runs the runner's stop for each pull request an agent started on and has not ended", async () => {
     writeFileSync(join(root, "land-hold"), "");
-    writeFileSync(join(root, "land-events.jsonl"), [event("e1", "started", "cychien/a#1"), event("e2", "started", "cychien/b#2"), event("e3", "fixed", "cychien/a#1")].join("\n") + "\n");
+    writeFileSync(
+      join(root, "land-events.jsonl"),
+      [event("e1", "started", "cychien/a#1"), event("e2", "started", "cychien/b#2"), event("e3", "fixed", "cychien/a#1"), event("e4", "started", "cychien/c#3"), event("e5", "interrupted", "cychien/c#3")].join("\n") + "\n",
+    );
     await boot();
     await desk.until("hello", () => desk.connected && desk.frames.length > 0);
     desk.send({ t: "land" });
-    await desk.until("three landed frames", () => desk.frames.filter((f) => f.t === "landed").length === 3);
+    await desk.until("five landed frames", () => desk.frames.filter((f) => f.t === "landed").length === 5);
     desk.send({ t: "land-stop" });
     await desk.until("the stop", () => landRuns().length === 2, 5000);
     assert.deepEqual(landRuns()[1], ["runner", "stop", "cychien/b#2"]);
+    rmSync(join(root, "land-hold"));
+  });
+});
+
+describe("land work as the box stops", () => {
+  test("the drain is halted and its last event is journaled for the Desk before the box exits", async () => {
+    writeFileSync(join(root, "land-hold"), "");
+    const daemon = await boot();
+    await desk.until("hello", () => desk.connected && desk.frames.length > 0);
+    desk.send({ t: "land" });
+    await desk.until("the drain", () => landRuns().length === 1);
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    await halt(daemon);
+    const journal = Journal.open(join(root, "box", "journal.jsonl"));
+    const unacked = journal.unacked();
+    journal.close();
+    assert.deepEqual(unacked.filter((f) => f.t === "landed").map((f) => (f as { id: string }).id), ["halted"]);
     rmSync(join(root, "land-hold"));
   });
 });

@@ -256,5 +256,10 @@ describe("land", () => {
     assert.deepEqual(landRepos(file), []);
     writeFileSync(file, JSON.stringify({ repos: { "B/x": "/1", "a/y": "/2", "b/X": "/3", "no slash": "/4" } }));
     assert.deepEqual(landRepos(file), ["a/y", "b/x"]);
+    const many = (n: number) => Object.fromEntries(Array.from({ length: n }, (_, i) => [`o/r${i}`, "/w"]));
+    writeFileSync(file, JSON.stringify({ repos: many(50) }));
+    assert.equal(landRepos(file).length, 50);
+    writeFileSync(file, JSON.stringify({ repos: many(51) }));
+    assert.deepEqual(landRepos(file), []);
   });
 });

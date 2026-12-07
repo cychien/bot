@@ -86,10 +86,10 @@ export async function start(config: BoxConfig, env: NodeJS.ProcessEnv = process.
     port,
     async stop() {
       clearInterval(timer);
-      land.shutdown();
+      const drained = land.shutdown();
       link.hangUp();
       doorbell.close();
-      await supervisor.shutdown();
+      await Promise.all([supervisor.shutdown(), drained]);
       journal.compact();
       journal.close();
     },
