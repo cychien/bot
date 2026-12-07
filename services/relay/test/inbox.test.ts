@@ -65,11 +65,13 @@ describe("which repositories have work", () => {
     const held = leased(offered(null, REPO, 1, "ci", 0), 0, L1);
     const later = released(leased(offered(null, REPO, 2, "ci", 0), 0, L2), L2, 5000);
     const waiting = offered(null, REPO, 3, "ci", 0);
-    expect(nextTell([held, later], 100)).toBe(5000);
-    expect(nextTell([held], 100)).toBe(LEASE_MS);
-    expect(nextTell([waiting], 100)).toBe(100 + RETELL_MS);
-    expect(nextTell([held, waiting], 100)).toBe(Math.min(LEASE_MS, 100 + RETELL_MS));
-    expect(nextTell([], 100)).toBeNull();
+    expect(nextTell([held, later], 100, 0)).toBe(5000);
+    expect(nextTell([held], 100, 0)).toBe(LEASE_MS);
+    expect(nextTell([waiting], 100, 100)).toBe(100 + RETELL_MS);
+    expect(nextTell([waiting], 100 + RETELL_MS - 1, 100)).toBe(100 + RETELL_MS);
+    expect(nextTell([waiting], 100 + 2 * RETELL_MS, 100)).toBe(100 + 2 * RETELL_MS);
+    expect(nextTell([held, waiting], 100, 100)).toBe(Math.min(LEASE_MS, 100 + RETELL_MS));
+    expect(nextTell([], 100, 100)).toBeNull();
   });
 
   it("filters by repository without regard to case", () => {
@@ -168,6 +170,16 @@ describe("telling chat about land work", () => {
     expect(alarm).toBeLessThanOrEqual(Date.now() + RETELL_MS);
     await api("/v1/inbox?wait=0");
     expect(await runInDurableObject(box, (_, state) => state.storage.getAlarm())).toBeGreaterThan(Date.now() + RETELL_MS);
+  });
+
+  it("does not put off telling chat again when another repository's item is taken", async () => {
+    const box = env.INBOX.get(env.INBOX.idFromName("inbox"));
+    await box.offer(REPO, 65, "ci", Date.now());
+    await box.offer({ owner: "cychien", name: "blog" }, 66, "ci", Date.now());
+    const before = await runInDurableObject(box, (_, state) => state.storage.getAlarm());
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(((await (await api("/v1/inbox?wait=0&repo=cychien/blog")).json()) as { items: unknown[] }).items).toHaveLength(1);
+    expect(await runInDurableObject(box, (_, state) => state.storage.getAlarm())).toBe(before);
   });
 
   it("does not tell chat when a taker leases the item", async () => {

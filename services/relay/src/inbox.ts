@@ -148,14 +148,18 @@ export function nextReady(items: readonly Item[], now: number): number | null {
   return times.length ? Math.min(...times) : null;
 }
 
-/** When chat must next be told: `nextReady`, or RETELL_MS from now while an available item waits for a taker. */
-export function nextTell(items: readonly Item[], now: number): number | null {
-  const times = [nextReady(items, now), items.some((item) => available(item, now)) ? now + RETELL_MS : null].filter((t) => t !== null);
+/** When chat must next be told: `nextReady`, or RETELL_MS after it was last told (`toldAt`) while an available item
+ * waits for a taker, so takes and renews of other items never put the retelling off. */
+export function nextTell(items: readonly Item[], now: number, toldAt: number): number | null {
+  const retell = items.some((item) => available(item, now)) ? Math.max(toldAt + RETELL_MS, now) : null;
+  const times = [nextReady(items, now), retell].filter((t) => t !== null);
   return times.length ? Math.min(...times) : null;
 }
 
 export class Inbox extends DurableObject<Env> {
   private waiters = new Set<() => void>();
+  /** In memory: an object evicted since forgets it, and only tells chat once more than it had to. */
+  private toldAt = 0;
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -202,10 +206,11 @@ export class Inbox extends DurableObject<Env> {
   private async settle(tell: boolean): Promise<void> {
     const now = Date.now();
     const items = this.items();
-    const next = nextTell(items, now);
+    const repos = tell ? readyRepos(items, now) : [];
+    if (repos.length) this.toldAt = now;
+    const next = nextTell(items, now, this.toldAt);
     if (next === null) await this.ctx.storage.deleteAlarm();
     else await this.ctx.storage.setAlarm(next);
-    const repos = tell ? readyRepos(items, now) : [];
     if (!repos.length || !this.env.CHAT) return;
     this.ctx.waitUntil(
       this.env.CHAT.landWork(repos).catch((error: Error) => console.log(JSON.stringify({ event: "relay.land_work_failed", repos, message: error.message }))),
