@@ -480,11 +480,15 @@ export class Desk extends DurableObject<Env> {
     if (until !== null) this.sql.exec("INSERT OR REPLACE INTO settings (key, value) VALUES ('limited_until', ?)", String(until));
   }
 
-  /** One land runner event: a note in the project's topic, once per event id however often the frame comes. */
+  /** One land runner event: a note in the project's topic (the chat itself, named, while the topic is not open yet),
+   * once per event id however often the frame comes. */
   private landed(sprite: string, ws: WebSocket, frame: Extract<BoxFrame, { t: "landed" }>, now: number): void {
     const project = this.projectOfSprite(sprite);
     const fresh = this.sql.exec("INSERT OR IGNORE INTO land_events (id, at) VALUES (?, ?)", `${sprite}:${frame.id}`, now).rowsWritten > 0;
-    if (project && project.topic !== null && fresh) this.note(project.chat, project.topic, escape(frame.text), null, now);
+    if (project && fresh) {
+      const html = project.topic === null ? `<b>${escape(project.name)}</b>: ${escape(frame.text)}` : escape(frame.text);
+      this.note(project.chat, project.topic ?? 0, html, null, now);
+    }
     this.send(ws, { t: "ack", seq: frame.seq });
   }
 

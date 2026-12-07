@@ -697,6 +697,18 @@ describe("land work", () => {
     expect(notes[0]!.params.parse_mode).toBe("HTML");
   });
 
+  it("a land event before the project's topic is open is a note in the chat itself, naming the project", async () => {
+    tg.fail("createForumTopic", { status: 500, description: "Internal Server Error" });
+    const box = await Box.connect("bot-brew", { repos: [SANDBOX] });
+    await tick(0);
+    expect(await rows("SELECT topic FROM projects")).toEqual([{ topic: null }]);
+    tg.calls.length = 0;
+    await box.durable({ t: "landed", id: "e-2", pr: "cychien/land-sandbox#12", text: "cychien/land-sandbox#12: fixed" });
+    await tick(1000);
+    const notes = tg.calls.filter((c) => c.method === "sendMessage");
+    expect(notes.map((c) => [c.params.message_thread_id, c.params.text])).toEqual([[undefined, "<b>brew-site</b>: cychien/land-sandbox#12: fixed"]]);
+  });
+
   it("/stop also asks the box to stop its land agents, even with no turn running", async () => {
     const { box, topic } = await landProject();
     await webhook(message("/stop", topic));
