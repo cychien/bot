@@ -174,6 +174,8 @@ def cmd_setup(args: argparse.Namespace) -> int:
     given = {key: tuple(value) for key, value in flags.items() if value is not None}
     if args.preview is not None:
         given["preview"] = args.preview or None
+    if args.preview_cleanup is not None:
+        given["preview_cleanup"] = args.preview_cleanup or None
     base = existing or setup.propose(found).config()
     config = dataclasses.replace(base, mode=model.RepoMode.GATED, **given)
     want = setup.desired(config)
@@ -269,6 +271,8 @@ def parser() -> argparse.ArgumentParser:
     s.add_argument("--check", action="append", metavar="NAME", help="a CI check every pull request must pass")
     s.add_argument("--reviewer", action="append", metavar="LOGIN", help="a login whose approval releases a held pull request")
     s.add_argument("--preview", metavar="CMD", help="the command that deploys a preview and prints its URL last; '' for none")
+    s.add_argument("--preview-cleanup", metavar="CMD", help="the command that takes a closed pull request's preview down, exit 0 "
+                                                            "when it is gone; '' for none")
     s.set_defaults(func=cmd_setup)
 
     s = sub.add_parser("runner", allow_abbrev=False, help="the local runner that takes the land relay's inbox (the owner's to install)")

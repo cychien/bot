@@ -23,6 +23,7 @@ import copy
 import dataclasses
 import json
 import pathlib
+import re
 import shlex
 import subprocess
 import urllib.parse
@@ -56,6 +57,11 @@ DESIGN_DIRS = ("styles", "style", "css", "components", "layouts", "layout", "the
 DESIGN_EXTENSIONS = (".css", ".scss", ".sass", ".less", ".styl")
 CONTENT_DIRS = ("content", "posts", "_posts", "blog", "articles")
 SKIP_DIRS = ("node_modules", ".git", ".github", "vendor", "dist", "build", ".next")
+WRANGLER_NAMES = ("wrangler.jsonc", "wrangler.json", "wrangler.toml")
+LOCKFILES = (("pnpm-lock.yaml", "pnpm"), ("bun.lock", "bun"), ("bun.lockb", "bun"), ("yarn.lock", "yarn"), ("package-lock.json", "npm"))
+WRANGLER_KEY = r"""(?m)["']{key}["']\s*:|^\s*(?:{key}\s*=|\[{key}\])"""
+PREVIEW_HOST = re.compile(r"""["']?(?:preview_urls|previews_enabled)["']?\s*[:=]\s*true""")
+REMOVED_OR_GONE = "deleted successfully|code: 10025"
 
 
 class SetupError(Exception):
@@ -158,6 +164,8 @@ class Found:
     labels: tuple[tuple[str, str, str], ...]
     app: AppStatus
     event_policy: Optional[dict] = None  # the `land` Actions policy as GitHub holds it; read on a public repository only
+    site_files: tuple[tuple[str, str], ...] = ()  # each Wrangler config outside dot and dependency folders, and the
+                                                  # package.json beside it, for the preview proposal and its notes
 
 
 @dataclasses.dataclass(frozen=True)
@@ -328,6 +336,8 @@ def read(gh: Gh, repo: model.Repo, app: Callable[[model.Repo], AppStatus]) -> Fo
     head = gh.ok("GET", f"repos/{repo.slug}/git/ref/heads/{urllib.parse.quote(default)}")["object"]["sha"]
     tree = gh.ok("GET", f"repos/{repo.slug}/git/trees/{head}?recursive=1")
     paths = tuple(item["path"] for item in tree.get("tree", []) if item.get("type") == "blob")
+    site_paths = [p for c in wrangler_configs(paths) for p in (c, str(pathlib.PurePosixPath(c).with_name("package.json")))]
+    site_files = tuple((p, text) for p in site_paths if (text := gh.text(repo, p, head)) is not None)
     workflow_paths = [p for p in paths if p.startswith(".github/workflows/") and p.endswith((".yml", ".yaml")) and p.count("/") == 2]
     texts = tuple((p, gh.text(repo, p, head) or "") for p in workflow_paths)
     permissions = gh.ok("GET", f"repos/{repo.slug}/actions/permissions/workflow")
@@ -359,7 +369,7 @@ def read(gh: Gh, repo: model.Repo, app: Callable[[model.Repo], AppStatus]) -> Fo
         settings=tuple((key, info.get(key)) for key, _ in SETTINGS),
         actions=tuple((key, permissions.get(key)) for key, _ in ACTIONS),
         ruleset=found_ruleset, direct_push=not any(rule.get("type") in PUSH_BLOCKERS for rule in branch_rules),
-        setup_pr=setup_pr, labels=labels, app=app(repo), event_policy=event_policy)
+        setup_pr=setup_pr, labels=labels, app=app(repo), event_policy=event_policy, site_files=site_files)
 
 
 # --- deciding ---------------------------------------------------------------------------------------------------------------
@@ -374,10 +384,45 @@ class Proposal:
     checks: tuple[str, ...]
     preview: Optional[str]
     reviewers: tuple[str, ...]
+    preview_cleanup: Optional[str] = None
 
     def config(self) -> model.RepoConfig:
         return model.RepoConfig(mode=model.RepoMode.GATED, design=self.design, content=self.content, checks=self.checks,
-                                reviewers=self.reviewers, preview=self.preview)
+                                reviewers=self.reviewers, preview=self.preview, preview_cleanup=self.preview_cleanup)
+
+
+def wrangler_configs(paths: tuple[str, ...]) -> list[str]:
+    """Each Wrangler config of the repository, outside dependency, build, and dot folders (a generated one lives there)."""
+    return [p for p in paths if pathlib.PurePosixPath(p).name in WRANGLER_NAMES
+            and not any(part in SKIP_DIRS or part.startswith(".") for part in p.split("/")[:-1])]
+
+
+def _has_key(text: str, key: str) -> bool:
+    return re.search(WRANGLER_KEY.format(key=key), text) is not None
+
+
+def wrangler_sites(found: Found) -> list[str]:
+    """The Wrangler configs that serve static assets: the sites a design or content change can show."""
+    texts = dict(found.site_files)
+    return [p for p in wrangler_configs(found.paths) if _has_key(texts.get(p, ""), "assets")]
+
+
+def wrangler_preview(found: Found, config_path: str) -> tuple[str, str]:
+    """(preview, preview_cleanup) for the Worker of `config_path`: Cloudflare Workers Previews, one per pull request
+    (`pr-<n>`), built first when its folder's package.json has a build script. The cleanup exits 0 when the preview is
+    deleted or already gone (Cloudflare's code 10025)."""
+    folder = str(pathlib.PurePosixPath(config_path).parent)
+    pm = next((name for lock, name in LOCKFILES if lock in found.paths), "npm")
+    install = "npm ci" if pm == "npm" else f"{pm} install --frozen-lockfile"
+    try:
+        scripts = json.loads(dict(found.site_files).get(str(pathlib.PurePosixPath(config_path).with_name("package.json")), "{}")).get("scripts", {})
+    except ValueError:
+        scripts = {}
+    cd = [] if folder == "." else [f"cd {shlex.quote(folder)}"]
+    build = [f"{pm} run build"] if isinstance(scripts, dict) and "build" in scripts else []
+    preview = " && ".join([*cd, install, *build, 'npx wrangler preview --name "pr-$LAND_PR" --json'])
+    cleanup = " && ".join([*cd, f"""npx wrangler preview delete --name "pr-$LAND_PR" --skip-confirmation 2>&1 | grep -E '{REMOVED_OR_GONE}'"""])
+    return preview, cleanup
 
 
 def _parsed(found: Found) -> tuple[list[workflows.Workflow], list[str]]:
@@ -420,8 +465,14 @@ def propose(found: Found) -> Proposal:
                 name = workflows.check_name(job)
                 if name and not job.matrix and name not in (model.CHECK_NAME, policy.REFRESH_NAME) and name not in checks:
                     checks.append(name)
-    preview = "npx vercel deploy --yes" if any(p in ("vercel.json", ".vercel/project.json") for p in found.paths) else None
-    return Proposal(design=tuple(design), content=tuple(content), checks=tuple(checks), preview=preview, reviewers=(found.owner,))
+    preview, cleanup = None, None
+    sites = wrangler_sites(found)
+    if any(p in ("vercel.json", ".vercel/project.json") for p in found.paths):
+        preview = "npx vercel deploy --yes"
+    elif len(sites) == 1:
+        preview, cleanup = wrangler_preview(found, sites[0])
+    return Proposal(design=tuple(design), content=tuple(content), checks=tuple(checks), preview=preview, reviewers=(found.owner,),
+                    preview_cleanup=cleanup)
 
 
 def _jobs(ids: list[str], one: str = "declares", many: str = "declare") -> str:
@@ -471,6 +522,15 @@ def audit(found: Found, want: Desired) -> Audit:
         if pushers:
             notes.append(f"{wf.path}: {_jobs(pushers, 'can', 'can')} write contents; a push from it to "
                          f"{found.default_branch} will be refused, because the ruleset has no bypass")
+    if want.config.preview and "wrangler preview" in want.config.preview:
+        texts = dict(found.site_files)
+        for path in wrangler_sites(found):
+            missing = [what for what, ok in (("a `previews` block", _has_key(texts[path], "previews")),
+                                             ("a preview host (`\"preview_urls\": true`, or a route with `previews_enabled`)",
+                                              PREVIEW_HOST.search(texts[path]) is not None)) if not ok]
+            if missing:
+                notes.append(f"{path} lacks {' and '.join(missing)}: add them and publish the Worker once with Wrangler, since "
+                             f"the Worker's own settings decide whether a preview gets a URL")
     if ruleset_waits(found, want):
         notes.append(f"the {RULESET_NAME} ruleset waits for the setup pull request: it requires {model.CHECK_NAME}, which nothing "
                      f"reports until the workflow is on {found.default_branch}; run setup again once that pull request merges")
@@ -685,7 +745,8 @@ def describe(config: model.RepoConfig) -> str:
     def items(values):
         return ", ".join(values) or "none"
     return (f"mode {config.mode.value}; design {items(config.design)}; content {items(config.content)}; checks {items(config.checks)}; "
-            f"reviewers {items(config.reviewers)}; preview {config.preview or 'none'}")
+            f"reviewers {items(config.reviewers)}; preview {config.preview or 'none'}"
+            + (f"; preview cleanup {config.preview_cleanup}" if config.preview_cleanup else ""))
 
 
 def command(script: str, config: model.RepoConfig, repo: Optional[model.Repo] = None) -> str:
@@ -698,6 +759,8 @@ def command(script: str, config: model.RepoConfig, repo: Optional[model.Repo] = 
             parts += [flag, value]
     if config.preview:
         parts += ["--preview", config.preview]
+    if config.preview_cleanup:
+        parts += ["--preview-cleanup", config.preview_cleanup]
     return " ".join(shlex.quote(part) for part in parts)
 
 

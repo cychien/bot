@@ -1037,6 +1037,42 @@ class Setup(unittest.TestCase):
         self.assertEqual(setup.propose(f), setup.Proposal(design=("**/*.css", "app/components/**"), content=("content/**",),
                                                          checks=("test",), preview="npx vercel deploy --yes", reviewers=("cychien",)))
 
+    def test_a_cloudflare_site_gets_a_workers_preview_per_pull_request_and_its_cleanup(self):
+        site = '{\n  "name": "site",\n  "assets": { "directory": "./dist" },\n  "workers_dev": false\n}\n'
+        worker = 'name = "pipeline"\nmain = "src/index.ts"\n'
+        f = found(paths=("pnpm-lock.yaml", "website/wrangler.jsonc", "website/package.json", "website/src/styles/a.css",
+                         "workers/pipeline/wrangler.toml", ".parlor/cloudflare/wrangler.json", "node_modules/x/wrangler.json"),
+                  site_files=(("website/wrangler.jsonc", site), ("website/package.json", '{"scripts": {"build": "astro build"}}'),
+                              ("workers/pipeline/wrangler.toml", worker)))
+        proposal = setup.propose(f)
+        self.assertEqual(proposal.preview, 'cd website && pnpm install --frozen-lockfile && pnpm run build && npx wrangler preview --name "pr-$LAND_PR" --json')
+        self.assertEqual(proposal.preview_cleanup, "cd website && npx wrangler preview delete --name \"pr-$LAND_PR\" --skip-confirmation 2>&1 | "
+                                                   "grep -E 'deleted successfully|code: 10025'")
+        self.assertEqual(setup.wrangler_configs(f.paths), ["website/wrangler.jsonc", "workers/pipeline/wrangler.toml"])
+        root = found(paths=("wrangler.toml", "package-lock.json"), site_files=(("wrangler.toml", '[assets]\ndirectory = "public"\n'),))
+        self.assertEqual(setup.propose(root).preview, 'npm ci && npx wrangler preview --name "pr-$LAND_PR" --json')
+        two = found(paths=("a/wrangler.json", "b/wrangler.json"), site_files=(("a/wrangler.json", site), ("b/wrangler.json", site)))
+        self.assertEqual((setup.propose(two).preview, setup.propose(two).preview_cleanup), (None, None))
+
+    def test_a_cloudflare_site_without_a_previews_block_or_host_is_told_what_its_config_lacks(self):
+        bare = '{"name": "site", "assets": {"directory": "./dist"}, "preview_urls": false}'
+        ready = '{"name": "site", "assets": {"directory": "./dist"}, "preview_urls": true, "previews": {}}'
+        hosted = '{"name": "site", "assets": {}, "previews": {}, "routes": [{"pattern": "x.dev", "custom_domain": true, "previews_enabled": true}]}'
+        config = dataclasses.replace(CONFIGURED, preview='npx wrangler preview --name "pr-$LAND_PR" --json')
+
+        def notes(text):
+            f = found(paths=("wrangler.jsonc",), site_files=(("wrangler.jsonc", text),))
+            return [n for n in setup.audit(f, setup.desired(config)).notes if n.startswith("wrangler.jsonc")]
+
+        self.assertEqual(notes(bare), ['wrangler.jsonc lacks a `previews` block and a preview host (`"preview_urls": true`, or a route with '
+                                       "`previews_enabled`): add them and publish the Worker once with Wrangler, since the Worker's own "
+                                       "settings decide whether a preview gets a URL"])
+        self.assertEqual((notes(ready), notes(hosted)), ([], []))
+
+    def test_the_confirm_command_carries_the_preview_cleanup(self):
+        config = dataclasses.replace(CONFIGURED, preview="echo https://p/x", preview_cleanup="echo down")
+        self.assertTrue(setup.command("/s/land.py", config).endswith("--preview 'echo https://p/x' --preview-cleanup 'echo down'"))
+
     def test_the_confirm_command_writes_the_proposal_back(self):
         config = setup.propose(found()).config()
         self.assertEqual(setup.command("/s/land.py", config, model.Repo("cychien", "land-sandbox")),
