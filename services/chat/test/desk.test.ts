@@ -3,7 +3,7 @@
 import { env, runInDurableObject } from "cloudflare:test";
 import { exports } from "cloudflare:workers";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { decisionPrompt, desk } from "../src/desk";
+import { Desk, decisionPrompt, desk } from "../src/desk";
 import type { Env } from "../src/env";
 import { PHASE } from "../src/phase";
 import { REPAINT_MS } from "../src/render";
@@ -623,5 +623,97 @@ describe("cards and commands", () => {
     expect(texts()).toEqual(["⏳ The usage limit lasts until Dec 7 11:00; this runs then.", "The next message starts a new session."]);
     await tick(until - now());
     expect(box.turns().map((x) => x.text)).toEqual(["one", "two", "three"]);
+  });
+});
+
+describe("land work", () => {
+  const SANDBOX = "cychien/land-sandbox";
+
+  async function landProject(): Promise<{ box: Box; topic: number }> {
+    const box = await Box.connect("bot-brew", { repos: [SANDBOX, "cychien/brew"] });
+    await tick(0);
+    const topic = Number((await rows("SELECT topic FROM projects WHERE name = 'brew-site'"))[0]!.topic);
+    await tick(1000);
+    tg.calls.length = 0;
+    return { box, topic };
+  }
+
+  const lands = (box: Box) => box.received.filter((f) => f.t === "land").length;
+
+  it("a hello's repositories are the project's, and land work for one of them goes to its linked box at once", async () => {
+    const { box } = await landProject();
+    expect(await rows("SELECT repos, land_due FROM projects")).toEqual([{ repos: JSON.stringify([SANDBOX, "cychien/brew"]), land_due: null }]);
+    await desk(env).landWork(["cychien/other"]);
+    expect(lands(box)).toBe(0);
+    await desk(env).landWork(["Cychien/Land-Sandbox"]);
+    await settle();
+    expect(lands(box)).toBe(1);
+    expect(await rows("SELECT land_due FROM projects")).toEqual([{ land_due: null }]);
+    expect(tg.rings).toEqual([]);
+  });
+
+  it("land work for a Sprite that is not linked rings its doorbell, retries, and is sent on the box's hello", async () => {
+    const { box } = await landProject();
+    box.ws.close(1000, "leaving");
+    await tick(0);
+    await desk(env).landWork([SANDBOX]);
+    await settle();
+    expect(tg.rings.map((r) => [r.url, r.body])).toEqual([["https://brew-site-abc.sprites.app/doorbell", { warm: null }]]);
+    await desk(env).landWork([SANDBOX]);
+    await settle();
+    expect(tg.rings).toHaveLength(1);
+    await tick(15_000);
+    expect(tg.rings).toHaveLength(2);
+    const back = await Box.connect("bot-brew", { repos: [SANDBOX] });
+    expect(lands(back)).toBe(1);
+    expect(await rows("SELECT land_due FROM projects")).toEqual([{ land_due: null }]);
+    await tick(15_000);
+    expect(tg.rings).toHaveLength(2);
+  });
+
+  it("while the usage limit holds, land work waits and goes when the limit lifts", async () => {
+    const { box } = await landProject();
+    await runInDurableObject(desk(env), (_, state) => {
+      state.storage.sql.exec("INSERT OR REPLACE INTO settings (key, value) VALUES ('limited_until', ?)", String(now() + 10 * MIN));
+    });
+    await desk(env).landWork([SANDBOX]);
+    await settle();
+    expect(lands(box)).toBe(0);
+    await tick(10 * MIN);
+    expect(lands(box)).toBe(1);
+  });
+
+  it("each land event is a note in the project's topic, once however often its frame is sent, and is acked each time", async () => {
+    const { box, topic } = await landProject();
+    const event = { t: "landed", id: "e-1", pr: "cychien/land-sandbox#12", text: "cychien/land-sandbox#12: CI failed; an agent is fixing it <attempt 1 of 2>." };
+    const first = await box.durable(event);
+    const again = await box.durable(event);
+    await tick(1000);
+    expect(box.acks()).toEqual(expect.arrayContaining([first, again]));
+    const notes = tg.calls.filter((c) => c.method === "sendMessage");
+    expect(notes.map((c) => [c.params.message_thread_id, c.params.text])).toEqual([
+      [topic, "cychien/land-sandbox#12: CI failed; an agent is fixing it &lt;attempt 1 of 2&gt;."],
+    ]);
+    expect(notes[0]!.params.parse_mode).toBe("HTML");
+  });
+
+  it("/stop also asks the box to stop its land agents, even with no turn running", async () => {
+    const { box, topic } = await landProject();
+    await webhook(message("/stop", topic));
+    expect(box.received.filter((f) => f.t === "land-stop")).toEqual([{ t: "land-stop" }]);
+    await tick(1000);
+    expect(texts()).toContain("No turn is running here; any land fix running is asked to stop.");
+  });
+
+  it("an object made before land work gets its new columns once, keeping its projects", async () => {
+    await landProject();
+    await runInDurableObject(desk(env), (_, state) => {
+      const sql = state.storage.sql;
+      sql.exec("ALTER TABLE projects DROP COLUMN land_due");
+      sql.exec("ALTER TABLE projects DROP COLUMN repos");
+      new Desk(state, env as unknown as Env);
+      new Desk(state, env as unknown as Env);
+      expect(sql.exec("SELECT name, repos, land_due FROM projects").toArray()).toEqual([{ name: "brew-site", repos: "[]", land_due: null }]);
+    });
   });
 });

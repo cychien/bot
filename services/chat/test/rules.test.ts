@@ -237,6 +237,8 @@ describe("wire", () => {
       { t: "ack", seq: 3 },
       { t: "welcome", limitedUntil: null },
       { t: "welcome", limitedUntil: 5 },
+      { t: "land" },
+      { t: "land-stop" },
     ];
     for (const f of frames) expect(parseDeskFrame(JSON.stringify(f))).toEqual(f);
     for (const bad of ["", "nope", "[]", '{"t":"turn","turn":"","session":{"id":"s","fresh":true},"text":"x"}', '{"t":"ack","seq":-1}', '{"t":"ack","seq":1.5}', '{"t":"stop"}', '{"t":"other"}']) {
@@ -245,9 +247,21 @@ describe("wire", () => {
   });
 
   it("a box's frames parse, steps and replies are cut to their limits, and malformed ones are null", () => {
-    const hello = { t: "hello", v: 1, project: "p", sprite: "s", url: "https://u", hot: ["a"] };
+    const hello = { t: "hello", v: 1, project: "p", sprite: "s", url: "https://u", hot: ["a"], repos: ["cychien/blog"] };
     expect(parseBoxFrame(JSON.stringify(hello))).toEqual(hello);
     expect(parseBoxFrame(JSON.stringify({ ...hello, hot: [1] }))).toBeNull();
+    const { repos: _, ...older } = hello;
+    expect(parseBoxFrame(JSON.stringify(older))).toEqual({ ...hello, repos: [] });
+    expect(parseBoxFrame(JSON.stringify({ ...hello, repos: ["Cychien/Blog", "cychien/blog"] }))).toEqual({ ...hello, repos: ["cychien/blog"] });
+    for (const repos of [["blog"], ["a/b/c"], [3], "cychien/blog", Array.from({ length: 51 }, (_, i) => `o/r${i}`)]) {
+      expect(parseBoxFrame(JSON.stringify({ ...hello, repos }))).toBeNull();
+    }
+    const landed = { t: "landed", seq: 4, id: "e1", pr: "cychien/blog#12", text: "PR #12: fixed and pushed." };
+    expect(parseBoxFrame(JSON.stringify(landed))).toEqual(landed);
+    expect((parseBoxFrame(JSON.stringify({ ...landed, text: "y".repeat(5000) })) as { text: string }).text).toHaveLength(4096);
+    for (const bad of [{ pr: "blog#12" }, { pr: "a/b#0" }, { pr: "a/b#1; rm -rf /" }, { text: "" }, { id: "" }, { seq: -1 }]) {
+      expect(parseBoxFrame(JSON.stringify({ ...landed, ...bad }))).toBeNull();
+    }
     const long = "x".repeat(5000);
     const progress = parseBoxFrame(JSON.stringify({ t: "progress", turn: "t", steps: [{ kind: "text", text: long }, { kind: "tool", name: "Bash", summary: "y".repeat(300) }] }));
     expect(progress).toEqual({ t: "progress", turn: "t", steps: [{ kind: "text", text: "x".repeat(4095) + "…" }, { kind: "tool", name: "Bash", summary: "y".repeat(199) + "…" }] });

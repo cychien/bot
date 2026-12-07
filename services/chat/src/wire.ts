@@ -37,7 +37,11 @@ export type DeskFrame =
   /** Durable frames up to `seq` arrived; the box may forget them. */
   | { t: "ack"; seq: number }
   /** The answer to `hello`: the Desk's view of the plan's usage limit, so a box does not start turns into it. */
-  | { t: "welcome"; limitedUntil: number | null };
+  | { t: "welcome"; limitedUntil: number | null }
+  /** The land relay has work for a repository this box holds: run the land runner's drain (phase 2). */
+  | { t: "land" }
+  /** The owner's /stop: end every land agent the drain runs, as `land.py runner stop` does. */
+  | { t: "land-stop" };
 
 /** One step of visible progress. A text step is Claude Code's latest text block (the Desk streams it as the draft); a
  * tool step is a name and a short summary, never file contents. */
@@ -71,7 +75,7 @@ export type BoxFrame =
   /** First frame on every connection. `project` is the project this Sprite holds (its topic is named after it),
    * `sprite` the Sprite this box runs on, and `url` its own HTTP URL, refused unless it is the doorbell the Desk
    * derives; `hot` lists sessions with a live process (a turn to them starts without a spawn). */
-  | { t: "hello"; v: number; project: string; sprite: string; url: string; hot: SessionId[] }
+  | { t: "hello"; v: number; project: string; sprite: string; url: string; hot: SessionId[]; repos: RepoSlug[] }
   | { t: "accepted"; seq: number; turn: TurnId }
   /** Claude Code took the turn: it echoed the message back (`--replay-user-messages`). The owner's "it started" signal. */
   | { t: "started"; seq: number; turn: TurnId; session: SessionId; at: number }
@@ -79,9 +83,29 @@ export type BoxFrame =
   | { t: "progress"; turn: TurnId; steps: Step[] }
   | { t: "finished"; seq: number; turn: TurnId; outcome: Outcome; reply: string; usage: TurnUsage | null; at: number }
   /** The box closes the link on purpose (its hold policy), so the Desk rings the doorbell next time instead of waiting. */
-  | { t: "leaving" };
+  | { t: "leaving" }
+  /** One owner-visible event of the land runner's drain, for the project's topic. `id` is the event's own, so a frame
+   * sent again after a reconnect is shown once. */
+  | { t: "landed"; seq: number; id: string; pr: string; text: string };
+
+/** `owner/name` of a GitHub repository, lowercase. */
+export type RepoSlug = string;
+
+export const REPOS_LIMIT = 50;
+const REPO = /^[a-z0-9_.-]+\/[a-z0-9_.-]+$/;
+const PR = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+#[1-9][0-9]{0,9}$/;
+
+/** The repositories a hello names, lowercase; [] when it names none (a box from before land work); null when malformed. */
+function repos(value: unknown): RepoSlug[] | null {
+  if (value === undefined) return [];
+  if (!Array.isArray(value) || value.length > REPOS_LIMIT) return null;
+  const slugs = value.map((v) => (typeof v === "string" ? v.toLowerCase() : ""));
+  return slugs.every((s) => REPO.test(s)) ? [...new Set(slugs)] : null;
+}
 
 export type DurableBoxFrame = Extract<BoxFrame, { seq: number }>;
+/** A durable frame about one turn: what moves a turn's state. */
+export type TurnFrame = Extract<DurableBoxFrame, { turn: TurnId }>;
 
 const ID_LIMIT = 200;
 const STEPS_LIMIT = 20;
@@ -172,6 +196,10 @@ export function parseDeskFrame(data: string): DeskFrame | null {
       return count(f.seq) ? { t: "ack", seq: f.seq } : null;
     case "welcome":
       return f.limitedUntil === null || finite(f.limitedUntil) ? { t: "welcome", limitedUntil: f.limitedUntil } : null;
+    case "land":
+      return { t: "land" };
+    case "land-stop":
+      return { t: "land-stop" };
     default:
       return null;
   }
@@ -184,7 +212,9 @@ export function parseBoxFrame(data: string): BoxFrame | null {
     case "hello": {
       if (!count(f.v) || !id(f.project) || !id(f.sprite) || typeof f.url !== "string") return null;
       if (!Array.isArray(f.hot) || !f.hot.every(id)) return null;
-      return { t: "hello", v: f.v, project: f.project, sprite: f.sprite, url: f.url, hot: f.hot as string[] };
+      const slugs = repos(f.repos);
+      if (!slugs) return null;
+      return { t: "hello", v: f.v, project: f.project, sprite: f.sprite, url: f.url, hot: f.hot as string[], repos: slugs };
     }
     case "accepted":
       return count(f.seq) && id(f.turn) ? { t: "accepted", seq: f.seq, turn: f.turn } : null;
@@ -205,6 +235,9 @@ export function parseBoxFrame(data: string): BoxFrame | null {
     }
     case "leaving":
       return { t: "leaving" };
+    case "landed":
+      if (!count(f.seq) || !id(f.id) || typeof f.pr !== "string" || !PR.test(f.pr) || typeof f.text !== "string" || f.text === "") return null;
+      return { t: "landed", seq: f.seq, id: f.id, pr: f.pr, text: cut(f.text, TEXT_LIMIT) };
     default:
       return null;
   }

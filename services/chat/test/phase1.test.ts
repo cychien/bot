@@ -41,6 +41,7 @@ describe("phase 1, as services/phase.json ships", () => {
     const res = await stub.fetch(new Request("https://desk/", { headers: { upgrade: "websocket", "x-sprite": "brew-site" } }));
     expect(res.status).toBe(403);
     await stub.notice({ kind: "ticket", ticket: "t_1", machine: "brew-site", session: null, operation: "dataforseo.keywords", priceUsd: 0.05, detail: "", approveUrl: "https://gw/a" });
+    await stub.landWork(["cychien/land-sandbox"]);
     await runInDurableObject(stub, async (instance, state) => {
       await instance.alarm();
       expect(await state.storage.getAlarm()).toBeNull();

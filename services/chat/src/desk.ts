@@ -6,6 +6,7 @@
 //   Telegram -> Worker -> receive()      persist the turn, answer the webhook with the ack, dispatch
 //   box -> WebSocket -> webSocketMessage  apply durable frames (monotonic), paint progress, send the reply
 //   gateway -> ChatRpc -> notice()        approval cards; a decision wakes an idle session with a turn
+//   relay -> ChatRpc -> landWork()        land work for a repository: the box that holds it runs the land runner's drain
 //   alarm()                               painting, doorbell retries, keep-warm, schedules, the usage limit, topics
 //
 // One object, because one owner sends a few messages an hour and every path above touches the same few rows: a second
@@ -57,7 +58,7 @@ import {
 } from "./render";
 import { type Schedule, cronProblem, dueFire, fireTurnId, nextFire, startOfDay } from "./schedule";
 import { type Answer, type Button, TELEGRAM_TIMEOUT_MS, Telegram } from "./telegram";
-import { type BoxFrame, type DeskFrame, type DurableBoxFrame, type Outcome, type SessionId, type SessionRef, type Step, type TurnUsage, WIRE_VERSION, parseBoxFrame } from "./wire";
+import { type BoxFrame, type DeskFrame, type Outcome, type TurnFrame, type SessionId, type SessionRef, type Step, type TurnUsage, WIRE_VERSION, parseBoxFrame } from "./wire";
 
 /** The webhook's acknowledgement, which the Worker turns into the 200 that carries a reaction. */
 export interface Ack {
@@ -100,7 +101,7 @@ const SCHEMA = [
   `CREATE TABLE IF NOT EXISTS updates (id INTEGER PRIMARY KEY, at INTEGER NOT NULL)`,
   `CREATE TABLE IF NOT EXISTS projects (name TEXT PRIMARY KEY, sprite TEXT NOT NULL UNIQUE, chat INTEGER NOT NULL,
      topic INTEGER, url TEXT NOT NULL, current TEXT, last_activity_at INTEGER, rang_at INTEGER, rings INTEGER NOT NULL DEFAULT 0,
-     warm_rang_at INTEGER, told TEXT, created_at INTEGER NOT NULL)`,
+     warm_rang_at INTEGER, told TEXT, created_at INTEGER NOT NULL, repos TEXT NOT NULL DEFAULT '[]', land_due INTEGER)`,
   `CREATE TABLE IF NOT EXISTS sessions (id TEXT PRIMARY KEY, project TEXT NOT NULL, created_at INTEGER NOT NULL,
      last_turn_at INTEGER NOT NULL, fresh INTEGER NOT NULL)`,
   `CREATE TABLE IF NOT EXISTS turns (id TEXT PRIMARY KEY, session TEXT NOT NULL, project TEXT NOT NULL, text TEXT NOT NULL,
@@ -119,7 +120,17 @@ const SCHEMA = [
      last_fired_at INTEGER, created_at INTEGER NOT NULL)`,
   `CREATE TABLE IF NOT EXISTS budget (chat INTEGER PRIMARY KEY, next_at INTEGER NOT NULL)`,
   `CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)`,
+  `CREATE TABLE IF NOT EXISTS land_events (id TEXT PRIMARY KEY, at INTEGER NOT NULL)`,
 ];
+
+/** Columns added after a table first shipped; each is added once, to an object made before it. */
+const ADDED_COLUMNS = [
+  ["projects", "repos", "TEXT NOT NULL DEFAULT '[]'"],
+  ["projects", "land_due", "INTEGER"],
+] as const;
+
+/** How long a land event id is remembered, to show a frame resent after a reconnect once. */
+export const LAND_EVENT_TTL_MS = 7 * 24 * 3600_000;
 
 type Row = Record<string, SqlStorageValue>;
 
@@ -193,6 +204,10 @@ export class Desk extends DurableObject<Env> {
     // A box's keepalive is answered without waking the object.
     ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair("ping", "pong"));
     for (const statement of SCHEMA) this.sql.exec(statement);
+    for (const [table, column, type] of ADDED_COLUMNS) {
+      const has = this.sql.exec(`SELECT 1 FROM pragma_table_info('${table}') WHERE name = ?`, column).toArray().length > 0;
+      if (!has) this.sql.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${type}`);
+    }
   }
 
   private get timezone(): string {
@@ -317,6 +332,36 @@ export class Desk extends DurableObject<Env> {
     await this.settle();
   }
 
+  /** From the land relay, through ChatRpc (phase 2 only): `repos` have work. Each project holding one has it marked due
+   * and delivered: at once to a linked box, else by its doorbell, or on its next hello. Marking twice is harmless. */
+  async landWork(repos: string[]): Promise<void> {
+    if (PHASE !== 2) return;
+    const now = Date.now();
+    const wanted = new Set(repos.map((r) => r.toLowerCase()));
+    for (const project of this.projects()) {
+      const row = this.projectRow(project.name)!;
+      if (!json<string[]>(row.repos).some((r) => wanted.has(r))) continue;
+      this.sql.exec("UPDATE projects SET land_due = COALESCE(land_due, ?) WHERE name = ?", now, project.name);
+      this.deliverLand(project, now);
+    }
+    await this.settle();
+  }
+
+  /** The project's due land work, sent to its linked box, or its doorbell rung. Nothing while the usage limit holds:
+   * the limit's end delivers it. */
+  private deliverLand(project: Project, now: number): void {
+    if (num(this.projectRow(project.name)!.land_due) === null) return;
+    const socket = this.socket(project.sprite);
+    const r = reach(socket !== null, num(this.projectRow(project.name)!.rang_at), this.limitedUntil(now), now);
+    if (r.kind === "send") {
+      this.send(socket!, { t: "land" });
+      this.sql.exec("UPDATE projects SET land_due = NULL WHERE name = ?", project.name);
+    } else if (r.kind === "ring" && r.ringAgain) {
+      this.sql.exec("UPDATE projects SET rang_at = ?, rings = rings + 1 WHERE name = ?", now, project.name);
+      this.ctx.waitUntil(this.ring(project, null));
+    }
+  }
+
   /** Every due time is derived from rows, so a lost alarm is recovered by the next one set. Phase 1: nothing, and a
    * box socket left from phase 2 is closed. */
   async alarm(): Promise<void> {
@@ -343,9 +388,9 @@ export class Desk extends DurableObject<Env> {
         const rangAt = num(row.rang_at);
         if (rangAt === null || now - rangAt >= RING_AGAIN_MS) {
           if (Number(row.rings) < DOORBELL_TRIES) {
-            const oldest = this.sql.exec("SELECT session FROM turns WHERE project = ? AND state = 'queued' ORDER BY queued_at, rowid LIMIT 1", project.name).one();
+            const oldest = this.sql.exec("SELECT session FROM turns WHERE project = ? AND state = 'queued' ORDER BY queued_at, rowid LIMIT 1", project.name).toArray()[0];
             this.sql.exec("UPDATE projects SET rang_at = ?, rings = rings + 1 WHERE name = ?", now, project.name);
-            this.ctx.waitUntil(this.ring(project, this.sessionRef(String(oldest.session))));
+            this.ctx.waitUntil(this.ring(project, oldest ? this.sessionRef(String(oldest.session)) : null));
           } else if (row.told !== "unreachable") {
             this.sql.exec("UPDATE projects SET told = 'unreachable' WHERE name = ?", project.name);
             if (project.topic !== null) this.note(project.chat, project.topic, waitingLine(project, "unreachable", null, this.timezone), null, now);
@@ -363,6 +408,7 @@ export class Desk extends DurableObject<Env> {
       if (fire !== null) this.fire(schedule, fire, now);
     }
     this.sql.exec("DELETE FROM updates WHERE at < ?", now - UPDATE_TTL_MS);
+    this.sql.exec("DELETE FROM land_events WHERE at < ?", now - LAND_EVENT_TTL_MS);
     this.ctx.waitUntil(this.openTopics());
     await this.settle();
   }
@@ -400,6 +446,7 @@ export class Desk extends DurableObject<Env> {
   private apply(sprite: string, ws: WebSocket, frame: BoxFrame, now: number): void {
     if (frame.t === "hello") return this.hello(sprite, ws, frame, now);
     if (frame.t === "leaving") return;
+    if (frame.t === "landed") return this.landed(sprite, ws, frame, now);
     const project = this.projectOfSprite(sprite);
     const turn = this.turn(frame.turn);
     if (frame.t === "progress") {
@@ -413,7 +460,7 @@ export class Desk extends DurableObject<Env> {
     if (project && turn && frame.t === "finished") this.dispatch(turn.session, now);
   }
 
-  private advanceTurn(turn: Turn, frame: DurableBoxFrame, now: number): void {
+  private advanceTurn(turn: Turn, frame: TurnFrame, now: number): void {
     const next = advance(turn, frame);
     if (next === turn) return;
     this.sql.exec(
@@ -431,6 +478,14 @@ export class Desk extends DurableObject<Env> {
     this.sql.exec("UPDATE projects SET last_activity_at = ? WHERE name = ?", now, turn.project);
     const until = limitedUntil(next.outcome!, frame.t === "finished" ? Math.min(frame.at, now) : now);
     if (until !== null) this.sql.exec("INSERT OR REPLACE INTO settings (key, value) VALUES ('limited_until', ?)", String(until));
+  }
+
+  /** One land runner event: a note in the project's topic, once per event id however often the frame comes. */
+  private landed(sprite: string, ws: WebSocket, frame: Extract<BoxFrame, { t: "landed" }>, now: number): void {
+    const project = this.projectOfSprite(sprite);
+    const fresh = this.sql.exec("INSERT OR IGNORE INTO land_events (id, at) VALUES (?, ?)", `${sprite}:${frame.id}`, now).rowsWritten > 0;
+    if (project && project.topic !== null && fresh) this.note(project.chat, project.topic, escape(frame.text), null, now);
+    this.send(ws, { t: "ack", seq: frame.seq });
   }
 
   /** A box's first frame. A Sprite the Desk has not seen becomes a project, and its topic is opened off this path;
@@ -453,16 +508,18 @@ export class Desk extends DurableObject<Env> {
       ws.close(1008, "that URL is not this Sprite's");
       return;
     }
+    const repos = JSON.stringify(frame.repos);
     if (byName) {
-      this.sql.exec("UPDATE projects SET url = ?, rings = 0, rang_at = NULL, told = NULL WHERE name = ?", url, frame.project);
+      this.sql.exec("UPDATE projects SET url = ?, repos = ?, rings = 0, rang_at = NULL, told = NULL WHERE name = ?", url, repos, frame.project);
     } else {
       this.sql.exec(
-        "INSERT INTO projects (name, sprite, chat, topic, url, created_at) VALUES (?, ?, ?, NULL, ?, ?)",
+        "INSERT INTO projects (name, sprite, chat, topic, url, created_at, repos) VALUES (?, ?, ?, NULL, ?, ?, ?)",
         frame.project,
         sprite,
         this.ownerChat,
         url,
         now,
+        repos,
       );
       this.ctx.waitUntil(this.openTopics());
     }
@@ -470,8 +527,10 @@ export class Desk extends DurableObject<Env> {
     if (this.limitedUntil(now) === null) this.deliver(frame.project, ws);
   }
 
-  /** Every turn of the project waiting for its box (resendOnHello), sent over `ws`. */
+  /** Every turn of the project waiting for its box (resendOnHello), sent over `ws`, then its due land work. */
   private deliver(project: string, ws: WebSocket): void {
+    const p = this.project(project);
+    if (p) this.deliverLand(p, Date.now());
     const open = this.sql.exec("SELECT * FROM turns WHERE project = ? AND state != 'finished' ORDER BY queued_at, rowid", project).toArray().map(toTurn);
     for (const t of resendOnHello(open)) {
       const session = this.session(t.session)!;
@@ -494,8 +553,9 @@ export class Desk extends DurableObject<Env> {
       case "stop": {
         const running = project?.current ? this.turnsOf(project.current).find((t) => busy([t])) : undefined;
         const socket = project ? this.socket(project.sprite) : null;
+        if (socket) this.send(socket, { t: "land-stop" });
         if (!project) reply(inTopic);
-        else if (!running) reply("Nothing is running here.");
+        else if (!running) reply(socket ? "No turn is running here; any land fix running is asked to stop." : "Nothing is running here.");
         else if (!socket) reply(`${escape(project.name)}'s Sprite is not connected; its box finishes the turn when it reconnects.`);
         else {
           this.send(socket, { t: "stop", session: running.session });
@@ -874,7 +934,9 @@ export class Desk extends DurableObject<Env> {
   }
 
   /** Whether the project has a turn waiting for its box. */
+  /** Whether the project has work its box must be woken for: a queued turn, or land work due. */
   private waiting(project: string): boolean {
+    if (num(this.projectRow(project)?.land_due ?? null) !== null) return true;
     return this.sql.exec("SELECT 1 FROM turns WHERE project = ? AND state = 'queued' LIMIT 1", project).toArray().length > 0;
   }
 

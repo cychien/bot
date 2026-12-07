@@ -1,7 +1,7 @@
 // The Desk's domain: projects and their Sprites, the Claude Code sessions in each project's topic, the turns sent to
 // boxes, and the rules that move them. Every rule is a pure function here, so routing and delivery are tested without a
 // Durable Object; desk.ts only loads rows, calls these, and stores what they return.
-import type { DurableBoxFrame, Outcome, SessionId, Step, TurnId, TurnUsage } from "./wire";
+import type { Outcome, TurnFrame, SessionId, Step, TurnId, TurnUsage } from "./wire";
 
 /** One project: one topic in the owner's private chat with the bot, and one Sprite that holds the project's
  * repositories and runs its Claude Code sessions. The Desk learns of a project when its Sprite's box first says hello
@@ -195,7 +195,7 @@ export function keepWarmAt(lastActivityAt: number | null, lastRangAt: number | n
 /** The turn after a durable frame from its box. Monotonic by RANK: a frame that would move a turn back or sideways (a
  * resend after a reconnect, `accepted` after `started`) returns the turn unchanged, so applying any frame twice is a
  * no-op. `finished` sets outcome, reply, usage, finishedAt. */
-export function advance(turn: Turn, frame: DurableBoxFrame): Turn {
+export function advance(turn: Turn, frame: TurnFrame): Turn {
   const to: TurnState = frame.t;
   if (RANK[to] <= RANK[turn.state]) return turn;
   if (frame.t === "started") return { ...turn, state: "started", startedAt: frame.at };

@@ -117,7 +117,7 @@ export async function reset(): Promise<void> {
   await runInDurableObject(stub, async (_, state) => {
     for (const ws of state.getWebSockets()) ws.close(1000, "reset");
     await state.storage.deleteAlarm();
-    for (const t of ["updates", "projects", "sessions", "turns", "messages", "cards", "notes", "schedules", "budget", "settings"]) {
+    for (const t of ["updates", "projects", "sessions", "turns", "messages", "cards", "notes", "schedules", "budget", "settings", "land_events"]) {
       state.storage.sql.exec(`DELETE FROM ${t}`);
     }
   });
@@ -165,7 +165,7 @@ export class Box {
     if (res.status !== 101 || !res.webSocket) throw new Error(`connect answered ${res.status}`);
     res.webSocket.accept();
     const box = new Box(res.webSocket);
-    if (hello) await box.send({ t: "hello", v: 1, project: "brew-site", sprite: "brew-site", url: "https://brew-site-abc.sprites.app", hot: [], ...hello });
+    if (hello) await box.send({ t: "hello", v: 1, project: "brew-site", sprite: "brew-site", url: "https://brew-site-abc.sprites.app", hot: [], repos: [], ...hello });
     return box;
   }
 
