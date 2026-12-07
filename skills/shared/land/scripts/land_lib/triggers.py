@@ -26,7 +26,8 @@ from typing import Literal, Optional
 from . import paths, siblings
 
 SENTENCE_BREAK = r"[\n，。,.!！；;（）()]|\x00"
-CONJUNCTION = r"\s*[:：、]\s*|\s+(?:and then|and|then)\s+|然後|然后|接著|接着|並且|并且|(?<=[了完後后])就"
+CONJUNCTION = (r"\s*[:：、&]\s*|\s+(?:and then|and|then)\s+|然後|然后|接著|接着|並且|并且|(?<=[了完後后])就|"
+               r"\s*(?:跟|和|以及|還有|还有)\s*")
 
 LEAD_WORD = (r"(?:(?:ok(?:ay)?|sure|yes|yep|yeah|great|good|nice|cool|perfect|alright|all right|lgtm|looks good|now|just|please|"
              r"pls|go ahead and|go ahead|you can|let'?s|so|then|and|also)\b|好的?|好啦|嗯|那就|那|就|請|请|幫我|帮我|幫忙|帮忙|直接|現在|现在|"
@@ -158,7 +159,11 @@ def intent(prompt: str) -> Intent:
     for sentence in sentences(rest):
         if re.search(NEGATION, sentence, re.I):
             continue
-        found += [hit for hit in (instruction(c, listed["enter"]) for c in clauses(sentence)) if hit]
+        parts = clauses(sentence)
+        # A question asks only in its last clause: "commit and push 是什麼意思?" orders neither.
+        if re.search(QUESTION_END, sentence):
+            parts = parts[-1:]
+        found += [hit for hit in (instruction(c, listed["enter"]) for c in parts) if hit]
     if not found:
         return Intent(kind=None, bypass=bypass) if bypass else NONE
     trigger = next((hit for hit in found if pushes(hit)), found[0])

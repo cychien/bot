@@ -3047,6 +3047,8 @@ ENTERS = [
     "fix the test, and then commit", "update the copy, and also open a PR",
     # added from the phase 3 fix review: a colon opens a list of instructions
     "Two things: fix the typo and commit", "做兩件事：修好測試，然後 commit",
+    # added after "ok 都 commit & push" entered nothing in the relay-wakes-sprite session
+    "ok 都 commit & push", "commit & push", "commit 跟 push", "commit 和 push 吧", "改完 commit 還有 push",
 ]
 DOES_NOT_ENTER = [
     "這個 commit 在做什麼", "what does this commit do", "explain the merge conflict", "should we ship this?", "要 merge 嗎", "commit?",
@@ -3065,10 +3067,13 @@ DOES_NOT_ENTER = [
     # added from the phase 3 fix review
     "Do not do either of these things: use /land or skip my review this time.", "Do not use /land off while it is landing.",
     "別做這兩件事：開 PR、merge",
+    # added with the & and 跟 conjunctions
+    "commit 跟 push 差在哪？", "commit & push 是什麼意思?", "不要 commit & push", "commit and push 是什麼意思?",
 ]
 LEAVES = ["/land off", "ok, /land off", "先 /land off"]
 DOES_NOT_LEAVE = ["Do not use /land off while it is landing.", "don't /land off yet", "什麼時候該用 /land off？"]
-LANDS_WITH_A_PUSH = ["commit and push", "push it", "推上去", "ship it", "merge it", "/land", "/land 12"]
+LANDS_WITH_A_PUSH = ["commit and push", "push it", "推上去", "ship it", "merge it", "/land", "/land 12", "ok 都 commit & push",
+                     "commit 跟 push"]
 LANDS_WITHOUT_A_PUSH = ["commit", "commit this", "開 PR", "open a PR"]
 WAIVES_REVIEW = ["這次不用給我 review", "ship it, 這次不用給我 review", "no review needed this time, merge it", "merge this without my review",
                  "这次不用给我 review", "不用等我 review 了", "skip my review this time"]
@@ -3635,6 +3640,14 @@ class Rules(HookHarness):
         self.assertIn('they said "commit this"', self.bash(f"{CLI} next --push", cwd=local)[1])
         self.assertEqual(self.bash(f"{CLI} next", cwd=local), ("pass", ""))
         self.say("ok, push it")
+        self.assertEqual(self.bash(f"{CLI} next --push", cwd=local), ("pass", ""))
+
+    def test_a_push_said_with_an_ampersand_lets_next_push_after_a_landing_no_words_started(self):
+        local = self.clone_on_main(self.base / "skills-origin.git", self.base / "skills-repo", {"mode": "local-merge"})
+        self.bind(122)
+        self.finish(model.Outcome.MERGED, 122)
+        self.assertEqual(self.bash(f"{CLI} next --push", cwd=local)[0], "deny")
+        self.say("ok 都 commit & push")
         self.assertEqual(self.bash(f"{CLI} next --push", cwd=local), ("pass", ""))
 
     def test_before_a_pull_request_exists_the_stop_rule_asks_nothing(self):
