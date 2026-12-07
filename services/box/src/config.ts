@@ -65,7 +65,6 @@ export interface BoxConfig {
   land: LandSpec;
 }
 
-/** land.py beside this box in the skills checkout, run with python3, and the runner.json it reads (LAND_HOME's). */
 export function landSpec(env: NodeJS.ProcessEnv, home: string): LandSpec {
   const script = fileURLToPath(new URL("../../../skills/shared/land/scripts/land.py", import.meta.url));
   const landHome = env.LAND_HOME?.trim() || join(home, "..", "land");

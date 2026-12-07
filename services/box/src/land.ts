@@ -1,7 +1,5 @@
-// The land runner's drain on this Sprite. The Desk sends `land` when the land relay has work for a repository this box
-// holds; the box runs `land.py runner drain --events`, which works what the relay's inbox holds and exits. Every land
-// rule (clones, fix rounds, leases, the usage limit, the owner's stop) stays in the runner: the box only starts it,
-// keeps the Sprite awake while it runs, and carries its owner-visible events to the Desk.
+// Every land rule stays in the Python runner: the box only starts its drain, keeps the Sprite awake while it runs, and
+// carries its events to the Desk.
 import { type ChildProcess, spawn } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { createInterface } from "node:readline";
@@ -9,7 +7,6 @@ import type { BoxFrame, RepoSlug } from "../../chat/src/wire.ts";
 
 export type Landed = Omit<Extract<BoxFrame, { t: "landed" }>, "seq">;
 
-/** How to run the land CLI: the argv before its subcommand, and the runner.json it reads. */
 export interface LandSpec {
   command: string[];
   runnerJson: string;
@@ -30,7 +27,6 @@ export function landRepos(runnerJson: string): RepoSlug[] {
   }
 }
 
-/** One line of the drain's stdout as an event for the Desk, or null for anything else. */
 export function landEvent(line: string): (Landed & { kind: string }) | null {
   let parsed: unknown;
   try {

@@ -88,7 +88,6 @@ export type BoxFrame =
    * sent again after a reconnect is shown once. */
   | { t: "landed"; seq: number; id: string; pr: string; text: string };
 
-/** `owner/name` of a GitHub repository, lowercase. */
 export type RepoSlug = string;
 
 export const REPOS_LIMIT = 50;
@@ -104,7 +103,6 @@ function repos(value: unknown): RepoSlug[] | null {
 }
 
 export type DurableBoxFrame = Extract<BoxFrame, { seq: number }>;
-/** A durable frame about one turn: what moves a turn's state. */
 export type TurnFrame = Extract<DurableBoxFrame, { turn: TurnId }>;
 
 const ID_LIMIT = 200;

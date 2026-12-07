@@ -136,7 +136,6 @@ export function among(item: Item, repos: ReadonlySet<string> | null): boolean {
   return repos === null || repos.has(`${item.repo.owner}/${item.repo.name}`.toLowerCase());
 }
 
-/** The repositories, lowercase `owner/name` and each once, that have an item available at `now`. */
 export function readyRepos(items: readonly Item[], now: number): string[] {
   return [...new Set(items.filter((item) => available(item, now)).map((item) => `${item.repo.owner}/${item.repo.name}`.toLowerCase()))].sort();
 }
