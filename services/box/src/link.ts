@@ -7,6 +7,7 @@ import { type BoxFrame, type DeskFrame, type SessionRef, WIRE_VERSION, parseDesk
 import type { Emit } from "./claude.ts";
 import type { BoxConfig, Hold } from "./config.ts";
 import type { Journal } from "./journal.ts";
+import { type Landed, landRepos } from "./land.ts";
 import type { Outbound } from "./supervisor.ts";
 
 export interface LinkHandlers {
@@ -53,7 +54,15 @@ export class DeskLink implements Outbound {
     socket.onopen = () => {
       this.attempt = 0;
       this.lastHeard = this.lastPing = this.now();
-      this.send({ t: "hello", v: WIRE_VERSION, project: this.config.project.name, sprite: this.config.sprite, url: this.config.url.href, hot: this.hot() });
+      this.send({
+        t: "hello",
+        v: WIRE_VERSION,
+        project: this.config.project.name,
+        sprite: this.config.sprite,
+        url: this.config.url.href,
+        hot: this.hot(),
+        repos: landRepos(this.config.land.runnerJson),
+      });
       for (const frame of this.journal.unacked()) this.send(frame);
       this.handlers.opened();
     };
@@ -106,7 +115,7 @@ export class DeskLink implements Outbound {
   }
 
   /** Durable frames get the next seq and go to the journal before the socket; progress is sent if open, else dropped. */
-  emit(frame: Emit): void {
+  emit(frame: Emit | Landed): void {
     if (frame.t === "progress") {
       if (this.open) this.send(frame);
       return;

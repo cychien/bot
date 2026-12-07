@@ -1,7 +1,7 @@
 // The daemon end to end on this machine: the real journal, supervisor, link, and doorbell, against a fake Desk and a
 // fake `claude` that keeps transcripts and session locks the way the real one does.
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -15,6 +15,7 @@ import { FakeDesk } from "./fake-desk.ts";
 
 const TOKEN = "bot-token-1";
 const FAKE = new URL("./fake-claude.mjs", import.meta.url).pathname;
+const FAKE_LAND = new URL("./fake-land.mjs", import.meta.url).pathname;
 const S1 = "11111111-1111-4111-8111-111111111111";
 const S2 = "22222222-2222-4222-8222-222222222222";
 
@@ -41,6 +42,7 @@ function config(graceS = 120, processGraceS = 3600): BoxConfig {
     modelAuth: { kind: "subscription" },
     hold: { graceS, processGraceS, doorbellPort: 0 },
     home: join(root, "box"),
+    land: { command: [process.execPath, FAKE_LAND], runnerJson: join(root, "land", "runner.json") },
   };
 }
 
@@ -50,6 +52,9 @@ function env(extra: Record<string, string> = {}): NodeJS.ProcessEnv {
     HOME: root,
     FAKE_CLAUDE_STATE: join(root, "state"),
     FAKE_CLAUDE_LOG: join(root, "starts.jsonl"),
+    FAKE_LAND_LOG: join(root, "land.jsonl"),
+    FAKE_LAND_EVENTS: join(root, "land-events.jsonl"),
+    FAKE_LAND_HOLD: join(root, "land-hold"),
     CLAUDE_CODE_OAUTH_TOKEN: "oauth-1",
     ...extra,
   };
@@ -80,7 +85,7 @@ function reply(turn: string): string {
 
 beforeEach(async () => {
   root = mkdtempSync(join(tmpdir(), "box-"));
-  for (const dir of ["project", "state", "box"]) mkdirSync(join(root, dir));
+  for (const dir of ["project", "state", "box", "land"]) mkdirSync(join(root, dir));
   desk = await FakeDesk.start(TOKEN);
   daemons = [];
 });
@@ -94,7 +99,7 @@ describe("box against a fake Desk", () => {
   test("dials with the bot token and says hello with its project, Sprite, URL, and no hot sessions", async () => {
     await boot();
     await desk.until("hello", () => desk.frames.length > 0);
-    assert.deepEqual(desk.frames[0], { t: "hello", v: 1, project: "brew-site", sprite: "brew-site", url: "http://127.0.0.1:9/", hot: [] });
+    assert.deepEqual(desk.frames[0], { t: "hello", v: 1, project: "brew-site", sprite: "brew-site", url: "http://127.0.0.1:9/", hot: [], repos: [] });
   });
 
   test("a turn runs once: accepted, started, progress, finished with the reply and the turn's usage", async () => {
@@ -287,6 +292,70 @@ describe("box against a fake Desk", () => {
     assert.equal(starts().length, 1);
     const other = await fetch(`http://127.0.0.1:${daemon.port}/`, { method: "GET" });
     assert.equal(other.status, 404);
+  });
+});
+
+function landRuns(): string[][] {
+  try {
+    return readFileSync(join(root, "land.jsonl"), "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l) as string[]);
+  } catch {
+    return [];
+  }
+}
+
+const event = (id: string, kind: string, pr = "cychien/land-sandbox#12") => JSON.stringify({ land: { id, kind, pr, text: `${pr}: ${kind}` } });
+
+describe("land work", () => {
+  test("hello names the repositories runner.json maps, lowercase and sorted", async () => {
+    writeFileSync(join(root, "land", "runner.json"), JSON.stringify({ relay: "https://r", repos: { "Cychien/Site": "/s", "cychien/blog": "/b", bad: "/x" } }));
+    await boot();
+    await desk.until("hello", () => desk.frames.length > 0);
+    assert.deepEqual((desk.frames[0] as { repos: string[] }).repos, ["cychien/blog", "cychien/site"]);
+  });
+
+  test("a land frame runs one drain, whose events reach the Desk as durable landed frames", async () => {
+    writeFileSync(join(root, "land-events.jsonl"), [event("e1", "started"), event("e2", "fixed")].join("\n") + "\n");
+    await boot();
+    await desk.until("hello", () => desk.connected && desk.frames.length > 0);
+    desk.send({ t: "land" });
+    await desk.until("two landed frames", () => desk.frames.filter((f) => f.t === "landed").length === 2);
+    const landed = desk.frames.filter((f) => f.t === "landed");
+    assert.deepEqual(landed.map((f) => ({ ...f, seq: 0 })), [
+      { t: "landed", seq: 0, id: "e1", pr: "cychien/land-sandbox#12", text: "cychien/land-sandbox#12: started" },
+      { t: "landed", seq: 0, id: "e2", pr: "cychien/land-sandbox#12", text: "cychien/land-sandbox#12: fixed" },
+    ]);
+    assert.ok(landed.every((f) => "seq" in f && f.seq > 0));
+    assert.deepEqual(landRuns(), [["runner", "drain", "--events"]]);
+  });
+
+  test("a land frame during a drain runs exactly one more after it, and the drain holds the link open past its grace", async () => {
+    writeFileSync(join(root, "land-hold"), "");
+    await boot(config(1));
+    await desk.until("hello", () => desk.connected && desk.frames.length > 0);
+    desk.send({ t: "land" });
+    await desk.until("the drain", () => landRuns().length === 1);
+    desk.send({ t: "land" });
+    desk.send({ t: "land" });
+    await new Promise((resolve) => setTimeout(resolve, 2500));
+    assert.equal(desk.frames.some((f) => f.t === "leaving"), false);
+    assert.equal(landRuns().length, 1);
+    rmSync(join(root, "land-hold"));
+    await desk.until("the second drain", () => landRuns().length === 2);
+    await desk.until("the link to hang up after the grace", () => desk.frames.some((f) => f.t === "leaving"), 5000);
+    assert.equal(landRuns().length, 2);
+  });
+
+  test("land-stop runs the runner's stop for each pull request an agent started on and has not ended", async () => {
+    writeFileSync(join(root, "land-hold"), "");
+    writeFileSync(join(root, "land-events.jsonl"), [event("e1", "started", "cychien/a#1"), event("e2", "started", "cychien/b#2"), event("e3", "fixed", "cychien/a#1")].join("\n") + "\n");
+    await boot();
+    await desk.until("hello", () => desk.connected && desk.frames.length > 0);
+    desk.send({ t: "land" });
+    await desk.until("three landed frames", () => desk.frames.filter((f) => f.t === "landed").length === 3);
+    desk.send({ t: "land-stop" });
+    await desk.until("the stop", () => landRuns().length === 2, 5000);
+    assert.deepEqual(landRuns()[1], ["runner", "stop", "cychien/b#2"]);
+    rmSync(join(root, "land-hold"));
   });
 });
 

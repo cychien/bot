@@ -12,6 +12,8 @@
 //     "hold": { "graceS": 60, "processGraceS": 3600, "doorbellPort": 8080 } }   (optional, each field)
 import { readFileSync } from "node:fs";
 import { isAbsolute, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import type { LandSpec } from "./land.ts";
 
 /** How Claude Code authenticates. Switching between the owner's subscription and an API key is this value, nothing
  * else: `childEnv` enforces it on every spawn, so a stray key in the Sprite's environment can never silently take over a
@@ -59,6 +61,15 @@ export interface BoxConfig {
   hold: Hold;
   /** ~/.agents/box: journal, logs. */
   home: string;
+  /** The land CLI of the skills checkout this box runs from, so the box and the runner are one commit. */
+  land: LandSpec;
+}
+
+/** land.py beside this box in the skills checkout, run with python3, and the runner.json it reads (LAND_HOME's). */
+export function landSpec(env: NodeJS.ProcessEnv, home: string): LandSpec {
+  const script = fileURLToPath(new URL("../../../skills/shared/land/scripts/land.py", import.meta.url));
+  const landHome = env.LAND_HOME?.trim() || join(home, "..", "land");
+  return { command: ["python3", script], runnerJson: join(landHome, "runner.json") };
 }
 
 export class ConfigError extends Error {}
@@ -150,5 +161,6 @@ export function loadConfig(env: NodeJS.ProcessEnv, home: string): BoxConfig {
       doorbellPort: seconds(hold.doorbellPort, "hold.doorbellPort", DEFAULT_HOLD.doorbellPort),
     },
     home: resolve(home),
+    land: landSpec(env, resolve(home)),
   };
 }

@@ -11,6 +11,7 @@ import { join } from "node:path";
 import { type BoxConfig, loadConfig } from "./config.ts";
 import { DeskLink, Doorbell, holdAction } from "./link.ts";
 import { Journal } from "./journal.ts";
+import { LandDrain } from "./land.ts";
 import { Supervisor } from "./supervisor.ts";
 
 export const TICK_MS = 1000;
@@ -35,10 +36,13 @@ export async function start(config: BoxConfig, env: NodeJS.ProcessEnv = process.
   const journal = Journal.open(join(config.home, "journal.jsonl"));
   let rangAt: number | null = Date.now();
   const supervisor: Supervisor = new Supervisor(config, journal, { emit: (frame) => link.emit(frame) }, undefined, undefined, env);
+  const land = new LandDrain(config.land, (frame) => link.emit(frame), env);
   const link: DeskLink = new DeskLink(config, journal, () => supervisor.sessions(), {
     frame: (frame) => {
       if (frame.t === "turn") supervisor.turn(frame);
       else if (frame.t === "stop") supervisor.stop(frame.session);
+      else if (frame.t === "land") land.run();
+      else if (frame.t === "land-stop") land.stop();
     },
     opened: () => {},
   });
@@ -59,7 +63,14 @@ export async function start(config: BoxConfig, env: NodeJS.ProcessEnv = process.
     link.keepalive();
     const action = holdAction(
       config.hold,
-      { open: link.open, busy: supervisor.busy(), unacked: journal.unacked().length, lastActivity: supervisor.lastActivity(), rangAt, hungUpAt: link.hungUpAt },
+      {
+        open: link.open,
+        busy: supervisor.busy() || land.busy(),
+        unacked: journal.unacked().length,
+        lastActivity: Math.max(supervisor.lastActivity(), land.lastActivity()),
+        rangAt,
+        hungUpAt: link.hungUpAt,
+      },
       now,
     );
     if (action === "dial") link.dial();
@@ -75,6 +86,7 @@ export async function start(config: BoxConfig, env: NodeJS.ProcessEnv = process.
     port,
     async stop() {
       clearInterval(timer);
+      land.shutdown();
       link.hangUp();
       doorbell.close();
       await supervisor.shutdown();

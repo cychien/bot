@@ -33,6 +33,7 @@ const config: BoxConfig = {
   modelAuth: { kind: "subscription" },
   hold: { graceS: 60, processGraceS: 3600, doorbellPort: 8080 },
   home: "/home/sprite/.agents/box",
+  land: { command: ["python3", "/home/sprite/.agents/skit/source/skills/shared/land/scripts/land.py"], runnerJson: "/home/sprite/.agents/land/runner.json" },
 };
 
 const TELEMETRY = {

@@ -1,11 +1,12 @@
 // The journal, the hold policy, the doorbell's body, the configuration, and the Sprite service, each on its own.
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, test } from "node:test";
 import { ConfigError, loadConfig } from "../src/config.ts";
 import { type Entry, Journal, KEPT_TURNS } from "../src/journal.ts";
+import { landEvent, landRepos } from "../src/land.ts";
 import { backoff, holdAction, warmHint } from "../src/link.ts";
 
 const S = "11111111-1111-4111-8111-111111111111";
@@ -195,6 +196,15 @@ describe("configuration", () => {
     assert.equal(c.desk.href, "wss://chat.example.workers.dev/v1/box/connect");
   });
 
+  test("land runs the land.py of this box's own checkout with python3, and reads runner.json beside the box's home", () => {
+    const { home, config } = load(good);
+    const { command, runnerJson } = config().land;
+    assert.equal(command[0], "python3");
+    assert.ok(command[1]!.endsWith("/skills/shared/land/scripts/land.py") && existsSync(command[1]!), command[1]);
+    assert.equal(runnerJson, join(home, "..", "land", "runner.json"));
+    assert.equal(loadConfig({ BOT_TOKEN: "bot-1", LAND_HOME: "/x/land" }, home).land.runnerJson, "/x/land/runner.json");
+  });
+
   test("an api key and a partial hold are read as given", () => {
     const { config } = load({ ...good, modelAuth: { kind: "api-key", keyEnv: "CRON_KEY", baseUrl: null }, hold: { graceS: 30 } });
     assert.deepEqual(config().modelAuth, { kind: "api-key", keyEnv: "CRON_KEY", baseUrl: null });
@@ -220,5 +230,31 @@ describe("configuration", () => {
   test("plain ws and http are allowed to this machine only", () => {
     const { config } = load({ ...good, desk: "ws://127.0.0.1:8787/v1/box/connect", tools: "http://localhost:8788/mcp" });
     assert.equal(config().desk.href, "ws://127.0.0.1:8787/v1/box/connect");
+  });
+});
+
+describe("land", () => {
+  test("a drain's line is an event only when it is a land object with an id, a kind, a pull request, and text", () => {
+    const line = (land: unknown) => JSON.stringify({ land });
+    const good = { id: "e1", kind: "started", pr: "cychien/site#12", text: "cychien/site#12: started" };
+    assert.deepEqual(landEvent(line(good)), { t: "landed", ...good });
+    for (const bad of [{ id: "" }, { kind: 3 }, { pr: "site#12" }, { pr: "a/b#1 x" }, { text: "" }]) {
+      assert.equal(landEvent(line({ ...good, ...bad })), null);
+    }
+    assert.equal(landEvent("a line that is not an event"), null);
+    assert.equal(landEvent("null"), null);
+    assert.equal(landEvent(JSON.stringify({ other: good })), null);
+  });
+
+  test("the hello's repositories are runner.json's, lowercase, sorted, once; none when it is missing or malformed", () => {
+    const home = dir();
+    const file = join(home, "runner.json");
+    assert.deepEqual(landRepos(file), []);
+    writeFileSync(file, "not json");
+    assert.deepEqual(landRepos(file), []);
+    writeFileSync(file, JSON.stringify({ repos: ["a/b"] }));
+    assert.deepEqual(landRepos(file), []);
+    writeFileSync(file, JSON.stringify({ repos: { "B/x": "/1", "a/y": "/2", "b/X": "/3", "no slash": "/4" } }));
+    assert.deepEqual(landRepos(file), ["a/y", "b/x"]);
   });
 });
