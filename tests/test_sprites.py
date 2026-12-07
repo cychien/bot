@@ -673,10 +673,17 @@ class RemoteSteps(unittest.TestCase):
         git("-C", str(origins["notes"]), "commit", "-q", "-m", "land setup")
         self.assertEqual(self.step("land", "--relay", "https://relay", *urls),
                          (0, "land: the box works land for o/blog, o/notes\n", ""))
+        git("-C", str(origins["blog"]), "switch", "-q", "-c", "trunk")
+        git("-C", str(origins["blog"]), "rm", "-q", ".github/land.json")
+        git("-C", str(origins["blog"]), "commit", "-q", "-m", "a default branch without land setup")
+        git("-C", str(origins["blog"]), "branch", "-q", "-D", "main")
+        self.assertEqual(self.step("land", "--relay", "https://relay", *urls),
+                         (0, "land: the box works land for o/notes\n", ""))
         self.assertEqual([json.loads(line) for line in (state / "land.log").read_text().splitlines()], [
             ["runner", "install", "--relay", "https://relay", "--repo", f"o/blog={h / 'blog'}", "--apply"],
             ["runner", "install", "--relay", "https://relay", "--repo", f"o/blog={h / 'blog'}", "--repo",
              f"o/notes={h / 'notes'}", "--apply"],
+            ["runner", "install", "--relay", "https://relay", "--repo", f"o/notes={h / 'notes'}", "--apply"],
         ])
         runner_json = h / ".agents" / "land" / "runner.json"
         runner_json.parent.mkdir(parents=True)

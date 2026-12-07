@@ -224,6 +224,7 @@ def land(relay, urls):
         if not slug:
             continue
         run(["git", "-C", str(dest), "fetch", "--quiet", "origin"])
+        run(["git", "-C", str(dest), "remote", "set-head", "origin", "--auto"])
         if subprocess.run(["git", "-C", str(dest), "cat-file", "-e", "origin/HEAD:.github/land.json"],
                           capture_output=True).returncode == 0:
             pairs.append((slug, dest))
