@@ -46,6 +46,8 @@ export interface Read {
 export interface RepoState {
   /** False when the default branch holds no `.github/land.json` with mode gated: the relay then does nothing here. */
   gated: boolean;
+  /** Whether that config names a `preview_cleanup`: only then does a closed pull request's live preview need a runner. */
+  previewCleanup: boolean;
   defaultBranch: string;
   /** Every open pull request the bot opened, grouped into landings. */
   landings: readonly Read[];
@@ -96,6 +98,7 @@ query($owner: String!, $name: String!, $after: String) {
 
 export interface Config {
   gated: boolean;
+  previewCleanup: boolean;
   checks: readonly string[];
   reviewers: readonly string[];
 }
@@ -106,9 +109,10 @@ export function config(text: string | null | undefined): Config {
   try {
     const data = JSON.parse(text ?? "") as Json;
     const strings = (v: unknown) => (Array.isArray(v) && v.every((x) => typeof x === "string") ? (v as string[]) : []);
-    return { gated: data.version === 1 && data.mode === "gated", checks: strings(data.checks), reviewers: strings(data.reviewers) };
+    return { gated: data.version === 1 && data.mode === "gated", previewCleanup: typeof data.preview_cleanup === "string" && data.preview_cleanup.trim() !== "",
+      checks: strings(data.checks), reviewers: strings(data.reviewers) };
   } catch {
-    return { gated: false, checks: [], reviewers: [] };
+    return { gated: false, previewCleanup: false, checks: [], reviewers: [] };
   }
 }
 
@@ -246,7 +250,7 @@ export function landingsOf(repo: Json, bot: string, behind: ReadonlyMap<number, 
       branches: [...new Set(ordered.flatMap((pr) => [String(pr.headRefName), String(pr.baseRefName)]))],
     };
   });
-  return { gated: conf.gated, defaultBranch, landings };
+  return { gated: conf.gated, previewCleanup: conf.previewCleanup, defaultBranch, landings };
 }
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));

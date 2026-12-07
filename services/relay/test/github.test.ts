@@ -26,7 +26,10 @@ const repo = (prs: unknown[], conf: unknown = { version: 1, mode: "gated", check
 
 describe("the default branch's config", () => {
   it("is gated only as a version 1 config whose mode is gated", () => {
-    expect(config(JSON.stringify({ version: 1, mode: "gated", checks: ["test"], reviewers: ["cychien"] }))).toEqual({ gated: true, checks: ["test"], reviewers: ["cychien"] });
+    expect(config(JSON.stringify({ version: 1, mode: "gated", checks: ["test"], reviewers: ["cychien"] })))
+      .toEqual({ gated: true, previewCleanup: false, checks: ["test"], reviewers: ["cychien"] });
+    expect(config(JSON.stringify({ version: 1, mode: "gated", preview: "x", preview_cleanup: "y" })).previewCleanup).toBe(true);
+    expect(config(JSON.stringify({ version: 1, mode: "gated", preview: "x", preview_cleanup: " " })).previewCleanup).toBe(false);
     expect(config(JSON.stringify({ version: 1, mode: "local-merge" })).gated).toBe(false);
     expect(config("{broken").gated).toBe(false);
     expect(config(null).gated).toBe(false);

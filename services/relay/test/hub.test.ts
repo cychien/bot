@@ -2,7 +2,7 @@ import { env, runInDurableObject } from "cloudflare:test";
 import { exports } from "cloudflare:workers";
 import { describe, expect, it, vi } from "vitest";
 import type { Read } from "../src/github";
-import { type Mark, PREVIEW_SWEEP_MS, agentWork, closing, touches } from "../src/hub";
+import { type Mark, PREVIEW_SWEEP_MS, RETRY_MS, agentWork, closing, touches } from "../src/hub";
 
 const H = (c: string) => c.repeat(40);
 const read: Read = {
@@ -65,8 +65,8 @@ describe("closed pull requests and their previews", () => {
       queries.push(query);
       const repository = query.includes("recent:")
         ? { p90: live(90), recent: { nodes: [live(90), live(92), live(93, { body: "## Scope" }), live(94, { author: { login: "someone", __typename: "User" } })] } }
-        : { owner: { login: "cychien" }, defaultBranchRef: { name: "main" }, config: { text: JSON.stringify({ version: 1, mode: "gated", checks: [] }) },
-            pullRequests: { nodes: [], pageInfo: { hasNextPage: false, endCursor: null } } };
+        : { owner: { login: "cychien" }, defaultBranchRef: { name: "main" }, pullRequests: { nodes: [], pageInfo: { hasNextPage: false, endCursor: null } },
+            config: { text: JSON.stringify({ version: 1, mode: "gated", checks: [], preview: "echo https://p.example/x", preview_cleanup: "echo down" }) } };
       return new Response(JSON.stringify({ data: { repository } }));
     });
     const hub = env.REPO_HUB.get(env.REPO_HUB.idFromName("cychien/preview-sweep"));
@@ -83,6 +83,52 @@ describe("closed pull requests and their previews", () => {
         Number(state.storage.sql.exec("SELECT value FROM meta WHERE key = 'preview_sweep_at'").one().value), await state.storage.getAlarm()]);
       expect(sweepAt).toBeGreaterThanOrEqual(at + PREVIEW_SWEEP_MS);
       expect(alarm).toBe(sweepAt);
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
+  it("reads no closed pull request in a repository whose config names no preview_cleanup", async () => {
+    const queries: string[] = [];
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async (_input, init) => {
+      queries.push(String(JSON.parse(String(init?.body)).query));
+      return new Response(JSON.stringify({ data: { repository: { owner: { login: "cychien" }, defaultBranchRef: { name: "main" },
+        config: { text: JSON.stringify({ version: 1, mode: "gated", checks: [], preview: "npx vercel deploy --yes" }) },
+        pullRequests: { nodes: [], pageInfo: { hasNextPage: false, endCursor: null } } } } }));
+    });
+    const hub = env.REPO_HUB.get(env.REPO_HUB.idFromName("cychien/vercel-previews"));
+    try {
+      await hub.deliver({ id: "closed-5", repo: { owner: "cychien", name: "vercel-previews" }, touch: { kind: "pull", number: 5, reason: "closed" } }, Date.now());
+      await vi.waitFor(async () => expect(await runInDurableObject(hub, (_, state) => state.storage.sql.exec("SELECT key FROM mark").toArray())).toEqual([]));
+      expect(queries.some((q) => q.includes("pullRequest(number:"))).toBe(false);
+      expect(await runInDurableObject(hub, async (_, state) => state.storage.getAlarm())).toBeNull();
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
+  it("keeps a closed delivery and retries later when its preview cannot be read, and lets every other mark go", async () => {
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async (_input, init) => {
+      const query = String(JSON.parse(String(init?.body)).query);
+      if (query.includes("pullRequest(number:")) return new Response(JSON.stringify({ errors: [{ message: "secondary rate limit" }] }));
+      return new Response(JSON.stringify({ data: { repository: { owner: { login: "cychien" }, defaultBranchRef: { name: "main" },
+        config: { text: JSON.stringify({ version: 1, mode: "gated", checks: [], preview: "x", preview_cleanup: "y" }) },
+        pullRequests: { nodes: [], pageInfo: { hasNextPage: false, endCursor: null } } } } }));
+    });
+    const hub = env.REPO_HUB.get(env.REPO_HUB.idFromName("cychien/preview-unread"));
+    try {
+      const repo = { owner: "cychien", name: "preview-unread" };
+      await runInDurableObject(hub, async (instance, state) => {
+        await instance.deliver({ id: "c-1", repo, touch: { kind: "pull", number: 6, reason: "closed" } }, Date.now());
+        await instance.deliver({ id: "b-1", repo, touch: { kind: "base", branch: "main" } }, Date.now());
+        await state.storage.deleteAlarm();
+      });
+      const before = Date.now();
+      await runInDurableObject(hub, (instance) => instance.alarm());
+      const [keys, alarm] = await runInDurableObject(hub, async (_, state) => [
+        state.storage.sql.exec("SELECT key FROM mark").toArray().map((r) => String(r.key)), await state.storage.getAlarm()]);
+      expect(keys).toEqual(["pull:6"]);
+      expect(Number(alarm)).toBeGreaterThanOrEqual(before + RETRY_MS);
     } finally {
       fetchSpy.mockRestore();
     }

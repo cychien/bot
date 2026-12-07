@@ -104,7 +104,7 @@ def _check(snap: model.Snapshot, name: str) -> Optional[model.Check]:
 
 def _preview_stale(snap: model.Snapshot, config: model.RepoConfig, reasons: tuple[str, ...]) -> bool:
     wants = any(not reason.startswith("gate:") for reason in reasons)
-    return bool(config.preview) and wants and (snap.preview is None or snap.preview.head != snap.head)
+    return bool(config.preview) and wants and (snap.preview is None or snap.preview.head != snap.head or snap.preview.removed)
 
 
 def _where(t: model.Thread) -> str:

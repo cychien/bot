@@ -176,6 +176,7 @@ class Desired:
     actions: tuple[tuple[str, object], ...]
     ruleset: dict
     labels: tuple[tuple[str, str, str], ...]
+    held: Optional[model.RepoConfig] = None  # the config `files` keeps while `config` waits for the next run: see `staged`
 
 
 @dataclasses.dataclass(frozen=True)
@@ -241,7 +242,24 @@ def desired(config: model.RepoConfig) -> Desired:
 def differing(have: Callable[[str], Optional[str]], want: Desired) -> list[str]:
     """The managed paths whose text `have` gives differs from what setup writes; the config compares by value."""
     return [path for path, text in want.files
-            if not (_same_config(have(path), want.config) if path == model.CONFIG_PATH else have(path) == text)]
+            if not (_same_config(have(path), want.held or want.config) if path == model.CONFIG_PATH else have(path) == text)]
+
+
+def staged(found: Found, want: Desired) -> Desired:
+    """`want`, with the config held at the default branch's while a setup pull request updates the land workflows. The
+    default branch's land-policy workflow judges that pull request with the policy pasted in it, which refuses a config
+    key it predates, so the config follows in the next setup run, once the new workflows are on the default branch."""
+    if found.direct_push or model.WORKFLOW_PATH not in dict(found.workflows) or found.config_text is None:
+        return want
+    try:
+        current = model.RepoConfig.from_text(found.config_text)
+    except model.ConfigError:
+        return want
+    what = differing(lambda path: found_text(found, path), want)
+    if model.CONFIG_PATH not in what or not set(what) & set(model.WORKFLOW_PATHS):
+        return want
+    files = tuple((path, found.config_text if path == model.CONFIG_PATH else text) for path, text in want.files)
+    return dataclasses.replace(want, files=files, held=current)
 
 
 def found_text(found: Found, path: str) -> Optional[str]:
@@ -407,12 +425,23 @@ def wrangler_sites(found: Found) -> list[str]:
     return [p for p in wrangler_configs(found.paths) if _has_key(texts.get(p, ""), "assets")]
 
 
+def package_manager(found: Found, folder: str) -> str:
+    """The package manager of the nearest lockfile at `folder` or above it, else npm."""
+    parts = pathlib.PurePosixPath(folder).parts
+    for depth in range(len(parts), -1, -1):
+        prefix = "".join(part + "/" for part in parts[:depth])
+        for lock, name in LOCKFILES:
+            if prefix + lock in found.paths:
+                return name
+    return "npm"
+
+
 def wrangler_preview(found: Found, config_path: str) -> tuple[str, str]:
     """(preview, preview_cleanup) for the Worker of `config_path`: Cloudflare Workers Previews, one per pull request
     (`pr-<n>`), built first when its folder's package.json has a build script. The cleanup exits 0 when the preview is
     deleted or already gone (Cloudflare's code 10025)."""
     folder = str(pathlib.PurePosixPath(config_path).parent)
-    pm = next((name for lock, name in LOCKFILES if lock in found.paths), "npm")
+    pm = package_manager(found, folder)
     install = "npm ci" if pm == "npm" else f"{pm} install --frozen-lockfile"
     try:
         scripts = json.loads(dict(found.site_files).get(str(pathlib.PurePosixPath(config_path).with_name("package.json")), "{}")).get("scripts", {})
@@ -491,6 +520,10 @@ def audit(found: Found, want: Desired) -> Audit:
     parsed, broken = _parsed(found)
     refusals = [f"cannot read {problem}; setup checks every workflow before it trusts land/policy" for problem in broken]
     notes = []
+    if want.held is not None:
+        notes.append(f"{model.CONFIG_PATH} changes in the next setup run, once the pull request with the new land workflows "
+                     f"merges: until then land/policy judges pull requests with the policy {found.default_branch} holds, "
+                     f"which refuses a config key it predates")
     for wf in parsed:
         if any(event in wf.triggers for event in workflows.PR_EVENTS):
             for job in wf.jobs:

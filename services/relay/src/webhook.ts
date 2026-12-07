@@ -51,7 +51,7 @@ function repoOf(payload: Json): RepoName | null {
  *
  *   push                         ref refs/heads/<b>                       -> base <b>; forced, not a deletion -> with
  *                                                                            rewrittenAt = repository.pushed_at
- *   pull_request                 closed                                   -> pull <n>, "closed"
+ *   pull_request                 closed, or any action on a closed one    -> pull <n>, "closed"
  *                                any other action                         -> pull <n>
  *   pull_request_review          submitted, changes_requested or a body   -> pull <n>, "review"
  *                                submitted approved, dismissed            -> pull <n>
@@ -88,7 +88,7 @@ export function parse(event: string, id: string, body: string): Delivery | null 
         : { id, repo, touch: { kind: "base", branch } };
     }
     case "pull_request":
-      return pull(payload.pull_request, payload.action === "closed" ? "closed" : null);
+      return pull(payload.pull_request, payload.action === "closed" || payload.pull_request?.state === "closed" ? "closed" : null);
     case "pull_request_review": {
       const review = payload.review ?? {};
       const asks = payload.action === "submitted" && (review.state === "changes_requested" || (typeof review.body === "string" && review.body.trim() !== ""));

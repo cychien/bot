@@ -174,11 +174,18 @@ def cmd_setup(args: argparse.Namespace) -> int:
     given = {key: tuple(value) for key, value in flags.items() if value is not None}
     if args.preview is not None:
         given["preview"] = args.preview or None
+        if not args.preview and args.preview_cleanup is None:
+            given["preview_cleanup"] = None
     if args.preview_cleanup is not None:
         given["preview_cleanup"] = args.preview_cleanup or None
     base = existing or setup.propose(found).config()
     config = dataclasses.replace(base, mode=model.RepoMode.GATED, **given)
-    want = setup.desired(config)
+    try:
+        model.RepoConfig.from_text(config.to_text())
+    except model.ConfigError as e:
+        print(f"setup: {e}")
+        return EXIT_USAGE
+    want = setup.staged(found, setup.desired(config))
     checked = setup.audit(found, want)
     changes = setup.diff(found, want)
     print(setup.report(found, want, changes, checked))

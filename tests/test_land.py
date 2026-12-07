@@ -1069,6 +1069,31 @@ class Setup(unittest.TestCase):
                                        "settings decide whether a preview gets a URL"])
         self.assertEqual((notes(ready), notes(hosted)), ([], []))
 
+    def test_a_gated_repository_updates_its_workflows_before_a_config_their_old_policy_would_refuse(self):
+        old = setup.desired(CONFIGURED)
+        want = setup.desired(dataclasses.replace(CONFIGURED, preview="echo https://p/x", preview_cleanup="echo down"))
+        stale = set_up(old, workflows=found().workflows + tuple((path, "name: land-policy (older)\n") for path, _ in old.files[:2]))
+        first = setup.staged(stale, want)
+        self.assertEqual(first.held, CONFIGURED)
+        self.assertEqual(dict(first.files)[".github/land.json"], stale.config_text)
+        self.assertEqual(setup.diff(stale, first), (setup.Change(
+            "setup-pr", "open a pull request from land/setup with .github/workflows/land-policy.yml and "
+                        ".github/workflows/land-refresh.yml, auto-merge armed"),))
+        self.assertIn(".github/land.json changes in the next setup run, once the pull request with the new land workflows merges",
+                      " ".join(setup.audit(stale, first).notes))
+        merged = set_up(old)
+        self.assertIs(setup.staged(merged, want), want)
+        self.assertEqual(setup.diff(merged, want), (setup.Change(
+            "setup-pr", "open a pull request from land/setup with .github/land.json, auto-merge armed"),))
+        self.assertIs(setup.staged(found(), want), want)
+
+    def test_the_lockfile_nearest_the_site_names_its_package_manager(self):
+        paths = ("package-lock.json", "apps/site/pnpm-lock.yaml", "apps/site/wrangler.jsonc", "docs/wrangler.toml")
+        f = found(paths=paths)
+        self.assertEqual([setup.package_manager(f, d) for d in ("apps/site", "apps", "docs", ".")], ["pnpm", "npm", "npm", "npm"])
+        self.assertEqual(setup.package_manager(found(paths=("README.md",)), "site"), "npm")
+        self.assertEqual(setup.package_manager(found(paths=("bun.lock", "site/wrangler.toml")), "site"), "bun")
+
     def test_the_confirm_command_carries_the_preview_cleanup(self):
         config = dataclasses.replace(CONFIGURED, preview="echo https://p/x", preview_cleanup="echo down")
         self.assertTrue(setup.command("/s/land.py", config).endswith("--preview 'echo https://p/x' --preview-cleanup 'echo down'"))
@@ -1393,6 +1418,7 @@ class Classify(unittest.TestCase):
         design = ("design/a.css",)
         self.assertEqual(self.cls(files=design, preview=model.PreviewLink(H, None)), model.PRClass.READY)
         self.assertEqual(self.cls(files=design, preview=model.PreviewLink(P, "https://p/x")), model.PRClass.STALE_PREVIEW)
+        self.assertEqual(self.cls(files=design, preview=model.PreviewLink(H, "https://p/x", removed=True)), model.PRClass.STALE_PREVIEW)
         self.assertEqual(self.cls(files=(".github/land.json",)), model.PRClass.READY)
         self.assertEqual(steward.classify(snap(files=design), dataclasses.replace(SITE_CONFIG, preview=None)).cls, model.PRClass.READY)
 

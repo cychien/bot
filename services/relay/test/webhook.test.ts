@@ -33,6 +33,8 @@ describe("what a delivery says to read again", () => {
     ["push", { ref: "refs/heads/land/86", forced: false, repository: { ...REPO, pushed_at: 1764900000 } }, { kind: "base", branch: "land/86" }],
     ["pull_request", { action: "synchronize", pull_request: { number: 7, head: { repo: REPO } }, repository: REPO }, { kind: "pull", number: 7, reason: null }],
     ["pull_request", { action: "closed", pull_request: { number: 7, head: { repo: REPO } }, repository: REPO }, { kind: "pull", number: 7, reason: "closed" }],
+    ["pull_request", { action: "edited", pull_request: { number: 7, state: "closed", head: { repo: REPO } }, repository: REPO }, { kind: "pull", number: 7, reason: "closed" }],
+    ["pull_request", { action: "edited", pull_request: { number: 7, state: "open", head: { repo: REPO } }, repository: REPO }, { kind: "pull", number: 7, reason: null }],
     ["pull_request", { action: "opened", pull_request: { number: 7, head: { repo: { full_name: "fork/land-sandbox" } } }, repository: REPO }, null],
     ["pull_request_review", { action: "submitted", review: { state: "approved", body: "", user: { login: "cychien" } }, pull_request: { number: 7 }, repository: REPO }, { kind: "pull", number: 7, reason: null }],
     ["pull_request_review", { action: "submitted", review: { state: "changes_requested", body: "", user: { login: "cychien" } }, pull_request: { number: 7 }, repository: REPO }, { kind: "pull", number: 7, reason: "review" }],

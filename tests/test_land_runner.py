@@ -89,6 +89,23 @@ class SetupOnce(Home):
         self.assertEqual([c.mode for c in applied], [model.RepoMode.GATED])
         self.assertEqual(applied[0].design, ("design/**",))
 
+    def test_dropping_the_preview_drops_its_cleanup_and_a_cleanup_alone_is_refused(self):
+        sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+        from test_land import CONFIGURED, found as found_state
+        configured = dataclasses.replace(CONFIGURED, preview="echo https://p/x", preview_cleanup="echo down")
+        args = dict(repo="cychien/land-sandbox", design=None, content=None, check=None, reviewer=None, apply=True)
+        for preview, cleanup, code, written in (("", None, land.EXIT_OK, (None, None)), ("", "echo down", land.EXIT_USAGE, None),
+                                                (None, "echo gone", land.EXIT_OK, ("echo https://p/x", "echo gone"))):
+            applied = []
+            with unittest.mock.patch.object(land.setup, "Gh"), \
+                    unittest.mock.patch.object(land.setup, "read", return_value=found_state(config_text=configured.to_text())), \
+                    unittest.mock.patch.object(land.setup, "apply", side_effect=lambda gh, f, want, changes, say: applied.append(want.config)), \
+                    unittest.mock.patch("sys.stdout", io.StringIO()) as out:
+                self.assertEqual(land.cmd_setup(types.SimpleNamespace(**args, preview=preview, preview_cleanup=cleanup)), code, out.getvalue())
+            self.assertEqual([(c.preview, c.preview_cleanup) for c in applied], [written] if written else [])
+            if code == land.EXIT_USAGE:
+                self.assertIn("preview_cleanup needs a preview command", out.getvalue())
+
     def test_at_a_terminal_it_asks_and_applies_only_on_yes(self):
         sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
         from test_land import found as found_state
