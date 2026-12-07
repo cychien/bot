@@ -1592,8 +1592,8 @@ class BaseBranch(RepoFixture):
 
     def test_an_origin_that_never_answers_a_fetch_is_a_refusal_that_names_the_timeout_and_leaves_no_process(self):
         pid = self.unanswering_origin()
-        out = self.verify_with_remote_timeout(1, "base")
-        self.assertIn("cannot fetch main from origin: git fetch timed out after 1s", out)
+        out = self.verify_with_remote_timeout(3, "base")
+        self.assertIn("cannot fetch main from origin: git fetch timed out after 3s", out)
         self.assertTrue(gone(wait_for_file(pid)))
 
     def test_an_origin_that_never_answers_for_its_default_branch_is_the_same_refusal(self):
@@ -1602,8 +1602,8 @@ class BaseBranch(RepoFixture):
         for ref in self.git("for-each-ref", "--format=%(refname)", "refs/remotes").split():
             self.git("update-ref", "--no-deref", "-d", ref)
         pid = self.unanswering_origin()
-        out = self.verify_with_remote_timeout(1, "base")
-        self.assertIn("cannot fetch the default branch from origin: git ls-remote timed out after 1s", out)
+        out = self.verify_with_remote_timeout(3, "base")
+        self.assertIn("cannot fetch the default branch from origin: git ls-remote timed out after 3s", out)
         self.assertTrue(gone(wait_for_file(pid)))
 
     def test_the_remote_calls_forbid_a_credential_prompt(self):

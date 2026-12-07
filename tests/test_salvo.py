@@ -399,12 +399,19 @@ class Deadline(Harness):
         self.assertTrue(gone(int((self.root / "grandchild.pid").read_text())))
 
     def test_a_nested_run_ends_by_the_deadline_its_caller_passed_down(self):
-        with mock.patch.dict(os.environ, {"SALVO_DEADLINE": str(time.time() + 2)}):
+        deadline = time.time() + 5
+        with mock.patch.dict(os.environ, {"SALVO_DEADLINE": str(deadline)}):
             started = time.time()
             run, calls, _ = self.salvo("hang", "claude:m", "--timeout", "600")
         self.assertLess(time.time() - started, 20)
         self.assertIn("timed out", run["error"])
-        self.assertLessEqual(float(calls[0]["env"]["SALVO_DEADLINE"]), started + 3)
+        self.assertLessEqual(float(calls[0]["env"]["SALVO_DEADLINE"]), deadline)
+
+    def test_a_run_started_past_its_callers_deadline_hands_down_no_later_deadline(self):
+        deadline = time.time() - 30
+        with mock.patch.dict(os.environ, {"SALVO_DEADLINE": str(deadline)}):
+            _, calls, _ = self.salvo("ok", "claude:m", "--timeout", "600")
+        self.assertEqual(float(calls[0]["env"]["SALVO_DEADLINE"]), deadline)
 
     def test_a_run_with_a_timeout_hands_its_deadline_to_what_it_starts(self):
         started = time.time()

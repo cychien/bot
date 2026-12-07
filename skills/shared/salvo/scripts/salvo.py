@@ -368,6 +368,11 @@ def effective_timeout(timeout, now):
     return max(1, int(left)) if timeout is None else max(1, min(timeout, int(left)))
 
 
+def handed_deadline(start, timeout):
+    inherited = os.environ.get(DEADLINE_ENV)
+    return min(start + timeout, float(inherited)) if inherited else start + timeout
+
+
 def execute(run, prompt, manifest, timeout, hidden, wait_for_reset=False):
     agent, model, effort = run["agent"], run["model"], run["effort"]
     timeout = effective_timeout(timeout, time.time())
@@ -384,7 +389,7 @@ def execute(run, prompt, manifest, timeout, hidden, wait_for_reset=False):
         env = {**(env or os.environ), "AUTORUN_DELEGATE": "1"}
     start = time.time()
     if timeout is not None:
-        env = {**(env or os.environ), DEADLINE_ENV: str(start + timeout)}
+        env = {**(env or os.environ), DEADLINE_ENV: str(handed_deadline(start, timeout))}
     print(f"started  {run['label']}", flush=True)
     session, waits = None, []
     while True:
