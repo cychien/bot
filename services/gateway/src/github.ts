@@ -116,7 +116,7 @@ async function github(path: string, bearer: string, init: { method?: string; bod
       headers: {
         accept: "application/vnd.github+json",
         authorization: `Bearer ${bearer}`,
-        "user-agent": "skills-gateway",
+        "user-agent": "gateway",
         "x-github-api-version": "2022-11-28",
         ...(init.body === undefined ? {} : { "content-type": "application/json" }),
       },

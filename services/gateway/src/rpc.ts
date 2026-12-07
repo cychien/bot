@@ -1,6 +1,6 @@
 // The gateway's service-binding entrypoint: what another of the owner's Workers may ask it, with no public route.
 // A Worker reaches it only by naming this class in its own wrangler config (`services: [{ binding, service:
-// "skills-gateway", entrypoint: "GatewayRpc" }]`), which only the account's owner can deploy. It holds no logic of
+// "gateway", entrypoint: "GatewayRpc" }]`), which only the account's owner can deploy. It holds no logic of
 // its own: each method is the function a public route already runs.
 import { WorkerEntrypoint } from "cloudflare:workers";
 import { origin, runCall } from "./call";

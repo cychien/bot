@@ -159,7 +159,7 @@ class FakeApis:
         """seodata.gateway's transport: (status, JSON body), the way the gateway answers."""
         self.calls.append((method, url, headers, body, None))
         assert headers["Authorization"] == f"Bearer {GATEWAY_TOKEN}", headers
-        assert headers["User-Agent"] == "skills-gateway-client", "Cloudflare answers 1010 to Python's default user agent"
+        assert headers["User-Agent"] == "gateway-client", "Cloudflare answers 1010 to Python's default user agent"
         self.run_headers.append(headers.get("X-Skills-Run"))
         self.session_headers.append((headers.get("X-Skills-Agent"), headers.get("X-Skills-Session")))
         path = url[len(GATEWAY_URL):]

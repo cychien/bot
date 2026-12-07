@@ -99,7 +99,7 @@ class Harness(unittest.TestCase):
             ([*EXEC, "--file", INSTALL_PY, "--no-stdin", "--", "python3", "/tmp/skills-install.py", "all", "--agent",
               "claude", "--ref", "main"], None),
             ([*EXEC, "--file", REMOTE_PY, "--no-stdin", "--", "python3", "/tmp/sprites-remote.py", "env", "--gateway",
-              "https://skills-gateway.xyz030206.workers.dev", "--telemetry",
+              "https://gateway.xyz030206.workers.dev", "--telemetry",
               "https://telemetry.xyz030206.workers.dev/otlp/v1/logs"], None),
             ([*EXEC, "--file", REMOTE_PY, "--no-stdin", "--", "python3", "/tmp/sprites-remote.py", "repos",
               "https://github.com/o/blog.git", "https://github.com/o/notes"], None),
@@ -109,7 +109,7 @@ class Harness(unittest.TestCase):
               "project-blog", "--url", URL, "--project", "blog", "--dir-name", "blog", "--desk",
               "wss://chat.xyz030206.workers.dev/v1/box/connect", "--tools", "https://tools.xyz030206.workers.dev/mcp",
               "--telemetry", "https://telemetry.xyz030206.workers.dev/otlp/v1/logs", "--gateway",
-              "https://skills-gateway.xyz030206.workers.dev", "--doorbell-port", "8080"], None),
+              "https://gateway.xyz030206.workers.dev", "--doorbell-port", "8080"], None),
             ([*EXEC, "--file", REMOTE_PY, "--no-stdin", "--", "python3", "/tmp/sprites-remote.py", "check", "--user",
               "sprite"], None),
         ]
@@ -487,7 +487,7 @@ class OnTheSprite(Harness):
             "desk": "wss://chat.xyz030206.workers.dev/v1/box/connect",
             "tools": "https://tools.xyz030206.workers.dev/mcp",
             "telemetry": "https://telemetry.xyz030206.workers.dev/otlp/v1/logs",
-            "gateway": "https://skills-gateway.xyz030206.workers.dev",
+            "gateway": "https://gateway.xyz030206.workers.dev",
             "claude": str(self.sprite.bin / "claude"),
             "modelAuth": {"kind": "subscription"},
             "hold": {"graceS": 60, "processGraceS": 21600, "doorbellPort": 8080},
@@ -733,7 +733,7 @@ class RemoteSteps(unittest.TestCase):
         code, _, err = self.step("box", "--sprite", "project-blog", "--url", URL, "--project", "blog", "--dir-name",
                                  "blog", "--desk", "wss://chat.a.workers.dev/v1/box/connect", "--tools",
                                  "https://tools.a.workers.dev/mcp", "--telemetry", "https://telemetry.a.workers.dev/otlp/v1/logs",
-                                 "--gateway", "https://skills-gateway.a.workers.dev", "--doorbell-port", "8080")
+                                 "--gateway", "https://gateway.a.workers.dev", "--doorbell-port", "8080")
         self.assertEqual((code, err), (0, ""))
         reader = ("import { loadConfig } from %s;"
                   "const c = loadConfig({ BOT_TOKEN: 'b' }, process.argv[1]);"

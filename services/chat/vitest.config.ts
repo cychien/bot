@@ -19,7 +19,7 @@ function worker() {
         SPRITES_ORG: "abc",
       },
       workers: [
-        { name: "skills-gateway", modules: true, scriptPath: here("./test/fakes/gateway.js"), compatibilityDate: "2026-11-01" },
+        { name: "gateway", modules: true, scriptPath: here("./test/fakes/gateway.js"), compatibilityDate: "2026-11-01" },
         { name: "telemetry", modules: true, scriptPath: here("./test/fakes/telemetry.js"), compatibilityDate: "2026-11-01" },
       ],
     },

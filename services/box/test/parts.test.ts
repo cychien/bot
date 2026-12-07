@@ -175,7 +175,7 @@ describe("configuration", () => {
     desk: "wss://chat.example.workers.dev/v1/box/connect",
     tools: "https://tools.example.workers.dev/mcp",
     telemetry: "https://telemetry.example.workers.dev/otlp/v1/logs",
-    gateway: "https://skills-gateway.example.workers.dev",
+    gateway: "https://gateway.example.workers.dev",
   };
 
   function load(value: unknown, env: NodeJS.ProcessEnv = { BOT_TOKEN: "bot-1" }) {

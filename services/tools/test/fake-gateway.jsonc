@@ -2,7 +2,7 @@
 //   npx wrangler dev -c test/fake-gateway.jsonc --port 8812    then    npx wrangler dev --port 8811
 {
   "$schema": "../node_modules/wrangler/config-schema.json",
-  "name": "skills-gateway",
+  "name": "gateway",
   "main": "fake-gateway.ts",
   "compatibility_date": "2026-11-01",
   "durable_objects": { "bindings": [{ "name": "FAKE", "class_name": "FakeLedger" }] },

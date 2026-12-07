@@ -5,6 +5,6 @@
   "compatibility_date": "2026-11-01",
   "observability": { "enabled": true },
   // Bot tokens are the gateway's: OTLP senders are checked with GatewayRpc.machineToken.
-  "services": [{ "binding": "GATEWAY", "service": "skills-gateway", "entrypoint": "GatewayRpc" }],
+  "services": [{ "binding": "GATEWAY", "service": "gateway", "entrypoint": "GatewayRpc" }],
   "d1_databases": [{ "binding": "EVENTS", "database_name": "skills-telemetry", "database_id": "ef264f9c-12e6-448c-8eb5-02c45e8f4adf", "migrations_dir": "migrations" }]
 }

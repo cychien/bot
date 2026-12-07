@@ -1214,7 +1214,7 @@ class Wiring(unittest.TestCase):
     def test_land_carries_no_copy_of_the_gateway_client(self):
         sources = "\n".join(p.read_text() for p in (LAND_SCRIPTS / "land_lib").glob("*.py"))
         self.assertNotIn("def save_config", sources)
-        self.assertNotIn("skills-gateway-client", sources)
+        self.assertNotIn("gateway-client", sources)
         from land_lib import siblings
         self.assertEqual(pathlib.Path(siblings.gateway().__file__).resolve(),
                          (ROOT / "skills" / "shared" / "guard" / "scripts" / "guard_lib" / "gateway.py").resolve())

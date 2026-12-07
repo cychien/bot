@@ -946,7 +946,7 @@ describe("calls over RPC", () => {
   beforeEach(async () => {
     laptop = { machine: "laptop", credential: await sha256(token), session: "s-9", agent: "claude", runToken: null };
   });
-  const GATEWAY = "https://skills-gateway.xyz030206.workers.dev";
+  const GATEWAY = "https://gateway.xyz030206.workers.dev";
   const held = (outcome: CallOutcome) => {
     expect(outcome.kind).toBe("held");
     return outcome as Extract<CallOutcome, { kind: "held" }>;

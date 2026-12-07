@@ -18,7 +18,7 @@ import time
 import urllib.error
 import urllib.request
 
-USER_AGENT = "skills-gateway-client"
+USER_AGENT = "gateway-client"
 RUN_HEADER = "X-Skills-Run"
 SESSION_HEADER = "X-Skills-Session"
 AGENT_HEADER = "X-Skills-Agent"

@@ -1,12 +1,12 @@
 {
   "$schema": "node_modules/wrangler/config-schema.json",
-  "name": "skills-gateway",
+  "name": "gateway",
   "main": "src/index.ts",
   "compatibility_date": "2026-11-01",
   "observability": { "enabled": true },
   "durable_objects": { "bindings": [{ "name": "LEDGER", "class_name": "Ledger" }] },
   "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Ledger"] }],
-  "vars": { "GATEWAY_ORIGIN": "https://skills-gateway.xyz030206.workers.dev" },
+  "vars": { "GATEWAY_ORIGIN": "https://gateway.xyz030206.workers.dev" },
   // TELEMETRY takes every call's `gateway.call` row and the forwarded OTLP logs. NOTICES is chat's notice sink, used
   // only in phase 2 (services/phase.json); in phase 1 approvals go to ntfy.
   "services": [

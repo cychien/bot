@@ -7,7 +7,7 @@
   "durable_objects": { "bindings": [{ "name": "DESK", "class_name": "Desk" }] },
   "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Desk"] }],
   "services": [
-    { "binding": "GATEWAY", "service": "skills-gateway", "entrypoint": "GatewayRpc" },
+    { "binding": "GATEWAY", "service": "gateway", "entrypoint": "GatewayRpc" },
     { "binding": "TELEMETRY", "service": "telemetry", "entrypoint": "TelemetryRpc" }
   ],
   // SPRITES_ORG: the org id in the owner's Sprite URLs, https://<sprite>-<SPRITES_ORG>.sprites.app; set before phase 2

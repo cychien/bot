@@ -22,7 +22,7 @@ export default defineConfig({
         bindings: { TEST_MIGRATIONS: migrations },
         workers: [
           {
-            name: "skills-gateway",
+            name: "gateway",
             modules: [{ type: "ESModule", path: "index.js", contents: GATEWAY }],
             compatibilityDate: "2026-11-01",
           },

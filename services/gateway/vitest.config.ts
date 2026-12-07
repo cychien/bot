@@ -35,7 +35,7 @@ export default defineConfig({
       miniflare: {
         // Every var the specs rely on, so a local .dev.vars (wrangler dev) cannot change what they see.
         bindings: {
-          GATEWAY_ORIGIN: "https://skills-gateway.xyz030206.workers.dev",
+          GATEWAY_ORIGIN: "https://gateway.xyz030206.workers.dev",
           DATAFORSEO_BASE: "",
           DATAFORSEO_LOGIN: "login",
           DATAFORSEO_PASSWORD: "password",

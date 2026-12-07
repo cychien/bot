@@ -6,7 +6,7 @@
 //     "desk": "wss://chat.<account>.workers.dev/v1/box/connect",
 //     "tools": "https://tools.<account>.workers.dev/mcp",
 //     "telemetry": "https://telemetry.<account>.workers.dev/otlp/v1/logs",
-//     "gateway": "https://skills-gateway.<account>.workers.dev",
+//     "gateway": "https://gateway.<account>.workers.dev",
 //     "claude": "claude",                                       (optional)
 //     "modelAuth": { "kind": "subscription" },                  (optional)
 //     "hold": { "graceS": 60, "processGraceS": 3600, "doorbellPort": 8080 } }   (optional, each field)

@@ -9,5 +9,5 @@
   // CodemodeRuntime, exported from the entry, is a facet of each ToolSession: it needs no binding and no migration.
   "migrations": [{ "tag": "v1", "new_sqlite_classes": ["ToolSession"] }],
   "worker_loaders": [{ "binding": "LOADER" }],
-  "services": [{ "binding": "GATEWAY", "service": "skills-gateway", "entrypoint": "GatewayRpc" }]
+  "services": [{ "binding": "GATEWAY", "service": "gateway", "entrypoint": "GatewayRpc" }]
 }

@@ -5,7 +5,7 @@ or a transport that carries words to it. The architecture and its evidence are i
 
 ## What each one is
 
-- `gateway/`: the Cloudflare Worker `skills-gateway`: third-party credentials, the operation menu and prices, the Ledger.
+- `gateway/`: the Cloudflare Worker `gateway`: third-party credentials, the operation menu and prices, the Ledger.
   It approves spending with the owner's passkey, issues bot tokens, mints GitHub tokens, and sends approval notices.
 - `telemetry/`: the Worker `telemetry`: the D1 `events` table, fed by Claude Code's OTel and `gateway.call` rows.
   It answers usage queries (`TelemetryRpc.usage`) and decides nothing.
@@ -24,7 +24,7 @@ or a transport that carries words to it. The architecture and its evidence are i
 
 Each Worker deploys from its own folder with `npx wrangler deploy`, after `npm ci` and `npm test`. Wrangler refuses a
 Worker whose service binding names a Worker that does not exist yet, so each one deploys after every Worker it binds.
-`skills-gateway` already runs, which lets telemetry and chat go before it.
+`gateway` already runs, which lets telemetry and chat go before it.
 
 1. `telemetry`: it binds the gateway, and the gateway records calls through it.
 2. `chat`, in both phases (it is inert in phase 1): it binds the gateway and telemetry.

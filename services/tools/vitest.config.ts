@@ -20,7 +20,7 @@ export default defineConfig({
       miniflare: {
         workers: [
           {
-            name: "skills-gateway",
+            name: "gateway",
             modules: true,
             script: fakeGateway.outputFiles[0].text,
             compatibilityDate: "2026-11-01",

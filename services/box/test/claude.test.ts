@@ -27,7 +27,7 @@ const config: BoxConfig = {
   desk: new URL("wss://chat.example.workers.dev/v1/box/connect"),
   tools: new URL("https://tools.example.workers.dev/mcp"),
   telemetry: new URL("https://telemetry.example.workers.dev/otlp/v1/logs"),
-  gateway: new URL("https://skills-gateway.example.workers.dev/"),
+  gateway: new URL("https://gateway.example.workers.dev/"),
   botToken: "bot-1",
   claude: "/usr/local/bin/claude",
   modelAuth: { kind: "subscription" },
@@ -43,7 +43,7 @@ const TELEMETRY = {
   OTEL_EXPORTER_OTLP_LOGS_ENDPOINT: "https://telemetry.example.workers.dev/otlp/v1/logs",
   OTEL_EXPORTER_OTLP_HEADERS: "Authorization=Bearer bot-1",
   OTEL_LOGS_EXPORT_INTERVAL: "10000",
-  SKILLS_GATEWAY_URL: "https://skills-gateway.example.workers.dev",
+  SKILLS_GATEWAY_URL: "https://gateway.example.workers.dev",
   MCP_TOOL_TIMEOUT: "180000",
   MCP_DISCOVERY_CACHE: "1",
 };

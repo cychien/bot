@@ -81,7 +81,7 @@ def endpoints(workers):
         "desk": f"wss://chat.{workers}/v1/box/connect",
         "tools": f"https://tools.{workers}/mcp",
         "telemetry": f"https://telemetry.{workers}/otlp/v1/logs",
-        "gateway": f"https://skills-gateway.{workers}",
+        "gateway": f"https://gateway.{workers}",
     }
 
 
