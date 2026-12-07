@@ -427,6 +427,16 @@ class Install(Home):
         with self.assertRaisesRegex(ValueError, f"repos maps 51 repositories; one runner serves at most {runner.REPOS_LIMIT}"):
             runner.decode({"relay": RELAY, "repos": {**repos, "o/extra": "/w"}})
 
+    def test_setup_never_adds_a_repository_past_the_cap(self):
+        repos = {f"o/r{n}": "/w" for n in range(runner.REPOS_LIMIT)}
+        runner.save(runner.Config(RELAY, repos))
+        before = runner.config_path().read_bytes()
+        with tempfile.TemporaryDirectory() as tmp:
+            subprocess.run(["git", "init", "-q", tmp], check=True)
+            with self.assertRaisesRegex(ValueError, "one runner serves at most"):
+                runner.add_repo(model.Repo("o", "extra"), tmp)
+        self.assertEqual(runner.config_path().read_bytes(), before)
+
     def test_a_clone_finds_its_checkout_whatever_the_case_of_its_name(self):
         with tempfile.TemporaryDirectory() as tmp:
             source = pathlib.Path(tmp) / "source"
@@ -863,6 +873,24 @@ class Events(Work):
             r.drain()
         self.assertEqual((ended, inbox.done, [e["kind"] for e in events]), ([True], [("release", 12, 1000.0)], ["started", "interrupted"]))
         self.assertEqual(events[1]["text"], "cychien/site#12: the agent stopped because this machine stopped its runner; it is tried again.")
+
+    def test_an_agent_that_exits_on_the_runners_sigterm_is_interrupted_and_never_told_fixed(self):
+        events = []
+        r, _, _ = self.runner([plan(FIX), plan(WAIT)], events=events)
+
+        class Dies(Process):
+            asked = False
+
+            def poll(self):
+                if not self.asked:
+                    self.asked = True
+                    r.shut_down()
+                return None if self.returncode == 0 else self.returncode
+
+        r.spawn = lambda argv, **kw: Dies("")
+        with unittest.mock.patch.object(runner, "clone", return_value="/clones/site-0"):
+            r.work(self.item())
+        self.assertEqual(([e["kind"] for e in events], r.inbox.done, r.agents), (["started", "interrupted"], [("release", 12, 1000.0)], set()))
 
     def test_an_event_is_one_json_line_the_box_reads(self):
         out = io.StringIO()

@@ -351,7 +351,7 @@ def cmd_runner(args: argparse.Namespace) -> int:
                 worker = runner.Runner(config, runner.Inbox(config.relay), log=lambda line: print(line, file=sys.stderr), event=events)
             else:
                 worker = runner.Runner(config, runner.Inbox(config.relay))
-            signal.signal(signal.SIGTERM, lambda *_: worker.halt.set())
+            signal.signal(signal.SIGTERM, lambda *_: worker.shut_down())
             worker.drain() if args.verb == "drain" else worker.serve()
     except OSError as e:
         print(f"runner {args.verb}: {e}", file=sys.stderr)

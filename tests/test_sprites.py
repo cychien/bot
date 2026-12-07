@@ -685,6 +685,13 @@ class RemoteSteps(unittest.TestCase):
              f"o/notes={h / 'notes'}", "--apply"],
             ["runner", "install", "--relay", "https://relay", "--repo", f"o/notes={h / 'notes'}", "--apply"],
         ])
+        empty = self.sprite.state / "origin-empty"
+        git("init", "-q", "--bare", str(empty))
+        git("clone", "-q", str(empty), str(h / "empty"))
+        self.assertEqual(self.step("land", "--relay", "https://relay", "https://github.com/o/empty", *urls),
+                         (0, "land: the box works land for o/notes\n", ""))
+        self.assertEqual(json.loads((state / "land.log").read_text().splitlines()[-1]),
+                         ["runner", "install", "--relay", "https://relay", "--repo", f"o/notes={h / 'notes'}", "--apply"])
         runner_json = h / ".agents" / "land" / "runner.json"
         runner_json.parent.mkdir(parents=True)
         runner_json.write_text("{}")

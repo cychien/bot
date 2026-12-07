@@ -166,6 +166,8 @@ def add_repo(repo: model.Repo, path: str) -> Optional[str]:
 
 
 def save(config: Config) -> None:
+    """Write runner.json, or ValueError when `decode` would refuse it, so no writer leaves a file the runner cannot load."""
+    decode(config.to_json())
     target = config_path()
     target.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     tmp = target.with_name(f".{target.name}.{os.getpid()}.tmp")
@@ -442,6 +444,14 @@ class Runner:
     def __post_init__(self):
         self.slots = Slots(self.config.slots)
         self.started: set[str] = set()
+        self.agents: set = set()
+
+    def shut_down(self) -> None:
+        """SIGTERM's handler: take nothing more, and SIGTERM each running agent's group now, even while its thread waits
+        on the relay. Each thread then hands its item back."""
+        self.halt.set()
+        for process in list(self.agents):
+            self._signal(process, signal.SIGTERM)
 
     def tell(self, kind: str, pr: model.PRRef, text: str) -> None:
         (self.started.add if kind == "started" else self.started.discard)(pr.text)
@@ -628,6 +638,7 @@ class Runner:
         env["AUTORUN_BOUNDARY_PID"] = str(os.getpid())
         process = self.spawn(argv, cwd=where, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, start_new_session=True,
                              env=env)
+        self.agents.add(process)
         chunks: list[str] = []
         reader = threading.Thread(target=lambda: chunks.append(process.stdout.read() if process.stdout else ""), daemon=True)
         reader.start()
@@ -636,11 +647,7 @@ class Runner:
             while process.poll() is None:
                 self.sleep(1)
                 if self.halt.is_set():
-                    self._end(process)
-                    self.log(f"{item.pr.text}: this runner is stopping; the agent stopped and the item is handed back")
-                    self.inbox.release(item, self.clock())
-                    self._interrupted(item, "this machine stopped its runner")
-                    return None
+                    break
                 if self.clock() >= held_until:
                     self._end(process)
                     self.log(f"{item.pr.text}: the relay renewed no lease in time; the agent stopped so it writes nothing more")
@@ -665,8 +672,15 @@ class Runner:
         except BaseException:
             self._end(process)
             raise
+        finally:
+            self.agents.discard(process)
         self._end(process)
         reader.join(timeout=5)
+        if self.halt.is_set():
+            self.log(f"{item.pr.text}: this runner is stopping; the agent stopped and the item is handed back")
+            self.inbox.release(item, self.clock())
+            self._interrupted(item, "this machine stopped its runner")
+            return None
         return "".join(chunks)
 
     def _interrupted(self, item: Item, why: str) -> None:
