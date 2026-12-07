@@ -71,7 +71,7 @@ Agent skills that work in Claude Code, Codex, Cursor, Gemini CLI, GitHub Copilot
 Install with `skit`, this repository's installer. It needs only `python3` (3.9+) and `git`:
 
 ```
-curl -fsSL https://raw.githubusercontent.com/cychien/skills/main/install.py | python3 - seo
+curl -fsSL https://raw.githubusercontent.com/cychien/bot/main/install.py | python3 - seo
 ```
 
 Name bundles (the folders above: `eng`, `seo`, `writing`, ...), single skills, or `all`. The `shared` bundle comes with every install, because the other skills build on it. skit puts the skills in `~/.agents/skills`, which Codex, Cursor, and Gemini CLI read, links each one into `~/.claude/skills` for Claude Code, and registers the hooks that `guard`, `autorun`, and `land` enforce their rules through. It installs for the agents it finds; `--agent claude --agent codex` picks them, and `--no-hooks` leaves every agent config alone. The command also puts `skit` in `~/.local/bin`. skit is the one command for everything in this repository: besides installing, it runs the commands skills ship in their `bin/` folders, such as `skit land setup` for the land skill's CLI.

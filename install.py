@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Install skit, then install skills with it. Needs only python3 (3.9+) and git.
 
-  curl -fsSL https://raw.githubusercontent.com/cychien/skills/main/install.py | python3 - [TARGET ...] [skit install options]
+  curl -fsSL https://raw.githubusercontent.com/cychien/bot/main/install.py | python3 - [TARGET ...] [skit install options]
 
 It keeps a checkout of the skills repository in ~/.agents/skit/source, puts a `skit` command in ~/.local/bin, and runs
 `skit install` with the arguments given. From a local checkout, `python3 install.py --source . --link all` installs that
@@ -13,7 +13,7 @@ import shutil
 import subprocess
 import sys
 
-DEFAULT_REPO = "https://github.com/cychien/skills.git"
+DEFAULT_REPO = "https://github.com/cychien/bot.git"
 
 
 def fail(message):

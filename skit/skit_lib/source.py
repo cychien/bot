@@ -6,7 +6,7 @@ import subprocess
 
 from . import state
 
-DEFAULT_REPO = "https://github.com/cychien/skills.git"
+DEFAULT_REPO = "https://github.com/cychien/bot.git"
 DEFAULT_REF = "main"
 
 
