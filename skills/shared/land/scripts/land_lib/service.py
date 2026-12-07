@@ -24,6 +24,14 @@ def plist_path() -> pathlib.Path:
     return pathlib.Path.home() / "Library" / "LaunchAgents" / f"{LABEL}.plist"
 
 
+UNSUPPORTED = ("no LaunchAgent off macOS: `land.py runner run` serves the inbox in the foreground, and "
+               "`land.py runner drain` works what it holds now")
+
+
+def supported() -> bool:
+    return sys.platform == "darwin"
+
+
 def login_path(run: Callable = subprocess.run) -> str:
     """The PATH the owner's login shell sets, which is what their agent CLIs need."""
     shell = os.environ.get("SHELL") or "/bin/zsh"
@@ -66,8 +74,6 @@ def install(content: bytes, run: Callable = subprocess.run, sleep: Callable[[flo
             restore: Callable[[], None] = lambda: None) -> str:
     """Write the plist and (re)start the job. What it did, in one line; OSError saying what runs now when it failed.
     `restore` puts the runner.json of before back first, so a runner launchd starts again never reads the new one."""
-    if sys.platform != "darwin":
-        return "the runner installs as a LaunchAgent on macOS only; elsewhere run `land.py runner run` in the foreground"
     (runner.home() / "logs").mkdir(parents=True, exist_ok=True)
     target = plist_path()
     target.parent.mkdir(parents=True, exist_ok=True)

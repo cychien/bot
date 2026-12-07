@@ -289,8 +289,13 @@ def cmd_runner(args: argparse.Namespace) -> int:
         except ValueError as e:
             print(f"runner install: {e}", file=sys.stderr)
             return 2
-        path_env = service.login_path()
         print(f"runner.json ({runner.config_path()}):\n{json.dumps(config.to_json(), indent=2)}")
+        if not service.supported():
+            if args.apply:
+                runner.save(config)
+            print(service.UNSUPPORTED if args.apply else "Run again with --apply to write it.")
+            return 0
+        path_env = service.login_path()
         print(f"LaunchAgent {service.plist_path()}: runs `{sys.executable} {runner.LAND_SCRIPT} runner run` at login, PATH from your login shell")
         if not args.apply:
             print("Run again with --apply to write both and start it.")
@@ -324,8 +329,8 @@ def cmd_runner(args: argparse.Namespace) -> int:
         except (OSError, ValueError) as e:
             print(f"no runner configured ({e})")
             return 1
-        print(f"relay {config.relay}; repos {', '.join(sorted(config.repos))}; {config.slots} slots; "
-              f"launchd job {'running' if service.running() else 'not running'}")
+        job = f"; launchd job {'running' if service.running() else 'not running'}" if service.supported() else ""
+        print(f"relay {config.relay}; repos {', '.join(sorted(config.repos))}; {config.slots} slots{job}")
         return 0
     if args.verb == "stop":
         if not args.pr:

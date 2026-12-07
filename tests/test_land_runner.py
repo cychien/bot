@@ -489,7 +489,7 @@ class Launchd(Home):
                 return subprocess.CompletedProcess(argv, 0 if argv[1] == "bootout" else next(answers), "", "Input/output error")
             return call
 
-        with unittest.mock.patch.object(service, "plist_path", return_value=target), unittest.mock.patch.object(sys, "platform", "darwin"):
+        with unittest.mock.patch.object(service, "plist_path", return_value=target):
             self.assertIn("started", service.install(b"new", run([5, 5, 0]), sleep=lambda s: None))
             self.assertEqual((calls, target.read_bytes()), (["bootout", "bootstrap", "bootstrap", "bootstrap"], b"new"))
             with self.assertRaisesRegex(OSError, "Input/output error\\); the runner as it was is back"):
@@ -512,7 +512,7 @@ class Launchd(Home):
             order.append(argv[1])
             return subprocess.CompletedProcess(argv, 0 if argv[1] == "bootout" or order.count("restore") else 5, "", "Input/output error")
 
-        with unittest.mock.patch.object(service, "plist_path", return_value=target), unittest.mock.patch.object(sys, "platform", "darwin"):
+        with unittest.mock.patch.object(service, "plist_path", return_value=target):
             with self.assertRaisesRegex(OSError, "the runner as it was is back"):
                 service.install(b"new", run, sleep=lambda s: None, restore=lambda: order.append("restore"))
         self.assertEqual(order, ["bootout", *["bootstrap"] * service.BOOTSTRAP_TRIES, "restore", "bootstrap"])
@@ -665,6 +665,20 @@ class FixReview(Work):
         self.assertEqual((seen[0].get("AUTORUN_BOUNDARY_PID"), "AUTORUN_DELEGATE" in seen[0], "AUTORUN_RUN" in seen[0]),
                          (str(os.getpid()), False, False))
 
+    def test_off_macos_install_writes_runner_json_and_starts_no_service(self):
+        args = types.SimpleNamespace(verb="install", relay=RELAY, repo=["c/d=/w/d"], apply=True, pr=None)
+        out = io.StringIO()
+        with unittest.mock.patch.object(runner, "install_config", return_value=runner.Config(RELAY, {"c/d": "/w/d"})), \
+                unittest.mock.patch.object(service, "supported", return_value=False), \
+                unittest.mock.patch.object(service, "login_path", side_effect=AssertionError("no login shell")), \
+                unittest.mock.patch.object(service, "install", side_effect=AssertionError("no launchd")), \
+                unittest.mock.patch("sys.stdout", out):
+            self.assertEqual(land.cmd_runner(args), 0)
+            self.assertEqual(land.cmd_runner(types.SimpleNamespace(verb="status", pr=None)), 0)
+        self.assertEqual(runner.load().repos, {"c/d": "/w/d"})
+        self.assertEqual(out.getvalue().splitlines()[-2:],
+                         [service.UNSUPPORTED, f"relay {RELAY}; repos c/d; {runner.load().slots} slots"])
+
     def test_a_name_that_is_no_github_name_never_becomes_a_path(self):
         for owner, name in (("..", "x"), ("a", ".."), ("a/b", "c"), (".", "x")):
             with self.assertRaises(ValueError):
@@ -675,6 +689,7 @@ class FixReview(Work):
         before = runner.config_path().read_bytes()
         args = types.SimpleNamespace(verb="install", relay="https://other.example", repo=["c/d=/w/d"], apply=True, pr=None)
         with unittest.mock.patch.object(runner, "install_config", return_value=runner.Config("https://other.example", {"c/d": "/w/d"})), \
+                unittest.mock.patch.object(service, "supported", return_value=True), \
                 unittest.mock.patch.object(service, "login_path", return_value="/usr/bin"), \
                 unittest.mock.patch.object(service, "install", side_effect=PermissionError(13, "Permission denied")), \
                 unittest.mock.patch("sys.stdout", io.StringIO()), unittest.mock.patch("sys.stderr", io.StringIO()):
