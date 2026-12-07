@@ -12,6 +12,8 @@ import type { Reason } from "./webhook";
 
 export const LEASE_MS = 15 * 60_000;
 export const MAX_WAIT_MS = 50_000;
+/** How soon chat is told again of work nobody took: a lost tell, or a box that restarted before it leased the item. */
+export const RETELL_MS = 5 * 60_000;
 
 /** One pull request's pending work. A row exists exactly while there is work nobody acknowledged. */
 export interface Item {
@@ -146,6 +148,12 @@ export function nextReady(items: readonly Item[], now: number): number | null {
   return times.length ? Math.min(...times) : null;
 }
 
+/** When chat must next be told: `nextReady`, or RETELL_MS from now while an available item waits for a taker. */
+export function nextTell(items: readonly Item[], now: number): number | null {
+  const times = [nextReady(items, now), items.some((item) => available(item, now)) ? now + RETELL_MS : null].filter((t) => t !== null);
+  return times.length ? Math.min(...times) : null;
+}
+
 export class Inbox extends DurableObject<Env> {
   private waiters = new Set<() => void>();
 
@@ -194,7 +202,7 @@ export class Inbox extends DurableObject<Env> {
   private async settle(tell: boolean): Promise<void> {
     const now = Date.now();
     const items = this.items();
-    const next = nextReady(items, now);
+    const next = nextTell(items, now);
     if (next === null) await this.ctx.storage.deleteAlarm();
     else await this.ctx.storage.setAlarm(next);
     const repos = tell ? readyRepos(items, now) : [];
@@ -204,7 +212,7 @@ export class Inbox extends DurableObject<Env> {
     );
   }
 
-  /** A released item's not-before or a lease's end came: its repository has work again. */
+  /** A released item's not-before or a lease's end came, or work still waits for a taker: tell chat again. */
   async alarm(): Promise<void> {
     this.wake();
     await this.settle(true);
