@@ -10,6 +10,7 @@ import json
 import os
 import pathlib
 import re
+import signal
 import subprocess
 import sys
 import tempfile
@@ -3667,16 +3668,20 @@ class Rules(HookHarness):
         self.assertIsNone(self.hook("Stop", {"agent_id": "a1"}))
         self.assertIsNone(self.hook("SubagentStop", {"agent_id": "a1"}))
         watch = subprocess.Popen([sys.executable, str(SENTINEL), "until", "--every", "20s", "--label", "land-cychien-site-12", "--session",
-                                  "claude:s1", "--", "sleep", "60"], env=self.env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                                  "claude:s1", "--", "sleep", "60"], env=self.env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                 start_new_session=True)
         self.addCleanup(watch.wait)
-        self.addCleanup(watch.kill)
+        def stop_watch():
+            with contextlib.suppress(ProcessLookupError):
+                os.killpg(watch.pid, signal.SIGKILL)
+        self.addCleanup(stop_watch)
         sentinel_record = self.base / "sentinel"
         for _ in range(50):
             if self.stop() is None:
                 break
             time.sleep(0.1)
         self.assertIsNone(self.stop(), list(sentinel_record.rglob("*")))
-        watch.kill()
+        os.killpg(watch.pid, signal.SIGKILL)
         watch.wait()
         self.bind(12, model.PRClass.CI_RED)
         self.hook("PreToolUse", {"tool_name": "Read", "tool_input": {"file_path": "/x"}})
