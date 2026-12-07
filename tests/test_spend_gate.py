@@ -227,8 +227,8 @@ class SpendGate(unittest.TestCase):
 
 
 class BotToken(unittest.TestCase):
-    """The machine's token is the bot token now: BOT_TOKEN first, SKILLS_GATEWAY_TOKEN while machines move, then the
-    token `guard.py gateway connect` saved."""
+    """The machine's token is BOT_TOKEN, else the token `guard.py gateway connect` saved; SKILLS_GATEWAY_TOKEN, its
+    name before the assistant, is no longer read."""
 
     def setUp(self):
         sys.path.insert(0, str(GUARD_SCRIPTS))
@@ -238,7 +238,7 @@ class BotToken(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         (pathlib.Path(tmp.name) / "config.json").write_text(json.dumps({"url": "https://saved.test/", "token": "sg_saved"}))
-        patch = mock.patch.dict(os.environ, {"GATEWAY_HOME": tmp.name, "SKILLS_GATEWAY_URL": "", "BOT_TOKEN": "", "SKILLS_GATEWAY_TOKEN": ""})
+        patch = mock.patch.dict(os.environ, {"GATEWAY_HOME": tmp.name, "SKILLS_GATEWAY_URL": "", "BOT_TOKEN": ""})
         patch.start()
         self.addCleanup(patch.stop)
 
@@ -246,11 +246,11 @@ class BotToken(unittest.TestCase):
         with mock.patch.dict(os.environ, env):
             return self.gateway.config()
 
-    def test_the_bot_token_comes_before_the_old_name_and_the_saved_token(self):
-        self.assertEqual(self.config(BOT_TOKEN="sg_bot", SKILLS_GATEWAY_TOKEN="sg_old"), ("https://saved.test", "sg_bot"))
+    def test_the_bot_token_comes_before_the_saved_token(self):
+        self.assertEqual(self.config(BOT_TOKEN="sg_bot"), ("https://saved.test", "sg_bot"))
 
-    def test_the_old_name_still_works_without_a_bot_token(self):
-        self.assertEqual(self.config(SKILLS_GATEWAY_TOKEN="sg_old"), ("https://saved.test", "sg_old"))
+    def test_the_old_name_is_not_read(self):
+        self.assertEqual(self.config(SKILLS_GATEWAY_TOKEN="sg_old"), ("https://saved.test", "sg_saved"))
 
     def test_the_saved_token_serves_when_neither_is_set(self):
         self.assertEqual(self.config(), ("https://saved.test", "sg_saved"))
@@ -294,7 +294,7 @@ class GatewayConnect(unittest.TestCase):
         self.addCleanup(server.shutdown)
         self.url = f"http://127.0.0.1:{server.server_port}"
         self.env = {**os.environ, "GATEWAY_HOME": str(self.home)}
-        for name in ("SKILLS_GATEWAY_URL", "BOT_TOKEN", "SKILLS_GATEWAY_TOKEN", "SKILLS_RUN_TOKEN", "AUTORUN_RUN", "CLAUDE_CODE_SESSION_ID", "CODEX_THREAD_ID"):
+        for name in ("SKILLS_GATEWAY_URL", "BOT_TOKEN", "SKILLS_RUN_TOKEN", "AUTORUN_RUN", "CLAUDE_CODE_SESSION_ID", "CODEX_THREAD_ID"):
             self.env.pop(name, None)
 
     def guard(self, *args, **env):
@@ -322,7 +322,7 @@ class GatewayConnect(unittest.TestCase):
     def test_decided_exits_so_a_sentinel_wakes_on_the_owners_answer_and_keeps_waiting_on_a_blip(self):
         client = GUARD.parent / "guard_lib" / "gateway.py"
         expected = {"t_ok": 0, "g_on": 0, "t_wait": 1, "t_no": 3, "t_old": 3, "g_off": 3, "t_missing": 3}
-        env = {**self.env, "SKILLS_GATEWAY_URL": self.url, "SKILLS_GATEWAY_TOKEN": "sg_good"}
+        env = {**self.env, "SKILLS_GATEWAY_URL": self.url, "BOT_TOKEN": "sg_good"}
         for id, code in expected.items():
             ran = subprocess.run([sys.executable, str(client), "decided", id], capture_output=True, text=True, env=env)
             self.assertEqual(ran.returncode, code, (id, ran.stdout, ran.stderr))

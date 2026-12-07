@@ -662,7 +662,7 @@ class SpendingGrant(Harness):
         self.addCleanup(self.server.server_close)
         self.addCleanup(self.server.shutdown)
         self.url = f"http://127.0.0.1:{self.server.server_port}"
-        self.env.update({"SKILLS_GATEWAY_URL": self.url, "SKILLS_GATEWAY_TOKEN": "sg_machine"})
+        self.env.update({"SKILLS_GATEWAY_URL": self.url, "BOT_TOKEN": "sg_machine"})
         self.grants = pathlib.Path(self.env["GATEWAY_HOME"])
 
     def test_a_run_asks_once_at_start_and_shows_the_link_while_the_user_is_here(self):
@@ -720,7 +720,7 @@ class SpendingGrant(Harness):
         self.assertEqual(self.hook("PermissionRequest", other)["hookSpecificOutput"]["decision"]["behavior"], "deny")
 
     def test_without_a_gateway_a_run_asks_nothing(self):
-        for name in ("SKILLS_GATEWAY_URL", "SKILLS_GATEWAY_TOKEN"):
+        for name in ("SKILLS_GATEWAY_URL", "BOT_TOKEN"):
             self.env.pop(name)
         out = self.cli("start", "--session", "claude:s-root", "--done", "ship it", "--spend", "1.5", "--spend-basis", "SERPs")
         self.assertNotIn("Spending", out)

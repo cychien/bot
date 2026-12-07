@@ -2,9 +2,8 @@
 run's spending grant. Copy this file unchanged into a skill that needs it; guard's tests keep the copies identical.
 
 Where things live, so the same code runs on a laptop and in a cloud sandbox:
-- The gateway's URL and this machine's bot token: SKILLS_GATEWAY_URL and BOT_TOKEN (SKILLS_GATEWAY_TOKEN, its name
-  before the assistant, still works), else `config.json` in `~/.agents/gateway/` (GATEWAY_HOME overrides the folder),
-  which `guard.py gateway connect` writes.
+- The gateway's URL and this machine's bot token: SKILLS_GATEWAY_URL and BOT_TOKEN, else `config.json` in
+  `~/.agents/gateway/` (GATEWAY_HOME overrides the folder), which `guard.py gateway connect` writes.
 - A run's token, which lets the run spend what the owner allowed: SKILLS_RUN_TOKEN (a cloud orchestrator injects it),
   else the grant autorun saved for this agent session, else for the run AUTORUN_RUN names.
 - The agent session a call works for: CLAUDE_CODE_SESSION_ID, CODEX_THREAD_ID, or GEMINI_SESSION_ID, sent with every call
@@ -23,7 +22,6 @@ USER_AGENT = "skills-gateway-client"
 RUN_HEADER = "X-Skills-Run"
 SESSION_HEADER = "X-Skills-Session"
 AGENT_HEADER = "X-Skills-Agent"
-TOKEN_ENV = ("BOT_TOKEN", "SKILLS_GATEWAY_TOKEN")
 SESSION_ENV = {"claude": "CLAUDE_CODE_SESSION_ID", "codex": "CODEX_THREAD_ID", "gemini": "GEMINI_SESSION_ID"}
 RETRYABLE = {429, 500, 502, 503, 504}
 AUTO = object()
@@ -58,7 +56,7 @@ def config():
     """(url, token) of the gateway this machine uses, or None."""
     saved = _read(home() / "config.json") or {}
     url = os.environ.get("SKILLS_GATEWAY_URL") or saved.get("url")
-    token = next((os.environ[name] for name in TOKEN_ENV if os.environ.get(name)), None) or saved.get("token")
+    token = os.environ.get("BOT_TOKEN") or saved.get("token")
     return (url.rstrip("/"), token) if url and token else None
 
 
