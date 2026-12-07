@@ -38,7 +38,7 @@ it when they are built, and the provisioning script reads it, so a change takes 
 
 | | Phase 1 (the default) | Phase 2 |
 | --- | --- | --- |
-| Approval notices (gateway) | ntfy | the project's topic in Telegram, through the `NOTICES` binding; ntfy and a logged `gateway.notify_misconfigured` if the binding is missing |
+| Approval notices (gateway) | a message from the owner's bot in their Telegram chat | the project's topic in Telegram, through the `NOTICES` binding; the phase 1 message and a logged `gateway.notify_misconfigured` if the binding is missing |
 | Telegram webhook (chat) | answers 200 with an empty body, does nothing | takes the owner's messages |
 | Box connect (chat) | 403 | a project Sprite's box dials in |
 | Desk alarm (chat) | does nothing: no doorbell, no keep-warm, no schedule | rings doorbells, keeps Sprites warm, fires schedules |
@@ -57,12 +57,12 @@ it when they are built, and the provisioning script reads it, so a change takes 
 4. Point the bot at chat: Telegram's `setWebhook` with `https://<chat>/telegram/webhook` and the webhook secret.
 5. Provision each project's Sprite with `services/sprites`.
 6. Check: a message in a project's topic gets 👀 and a reply from its Sprite; a paid call's approval arrives as a card in
-   that topic and not on ntfy.
+   that topic and not as a plain message in the bot's chat.
 
 ### Flip back to phase 1
 
 1. Set `phase.json` to `{ "phase": 1 }` and commit it.
-2. Deploy the gateway, then chat. Approvals go to ntfy again; the webhook, box connect, and the Desk's alarm go quiet.
+2. Deploy the gateway, then chat. Approvals go to the bot's chat as plain messages again; the webhook, box connect, and the Desk's alarm go quiet.
 3. Optionally, Telegram's `deleteWebhook`, so the bot stops receiving messages it would ignore.
 
 Nothing is deleted: chat's secrets, the Desk's topics and schedules, and the project Sprites stay, and an idle Sprite

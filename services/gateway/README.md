@@ -23,7 +23,7 @@ The gateway cannot tell an interactive session from an autonomous one by what an
 
 The owner may also set a daily limit on what all runs spend together, on `/admin` (off by default). Past it, a run's call asks for a passkey approval like any other; approved one-off calls are outside it. It exists for project Sprites, where a grant may run for days with nobody watching.
 
-The owner's other Workers call the same path over a service binding, `GatewayRpc` (`src/rpc.ts`, its types in `src/contract.ts`): `call` decides exactly as the route does (`src/call.ts` is the one decider for both), and also `operations`, `decision`, `requestGrant`, `spending`, `machineToken`, and `installationToken`. A ticket opened over RPC is bound: only that caller's explicit `redeem` of that ticket, for the same machine and the same request, uses it, so an identical request from another path cannot take an approval a paused execution waits on. Approval notices go to exactly one channel, set by `services/phase.json`: ntfy in phase 1, chat in phase 2.
+The owner's other Workers call the same path over a service binding, `GatewayRpc` (`src/rpc.ts`, its types in `src/contract.ts`): `call` decides exactly as the route does (`src/call.ts` is the one decider for both), and also `operations`, `decision`, `requestGrant`, `spending`, `machineToken`, and `installationToken`. A ticket opened over RPC is bound: only that caller's explicit `redeem` of that ticket, for the same machine and the same request, uses it, so an identical request from another path cannot take an approval a paused execution waits on. Approval notices go to exactly one channel, set by `services/phase.json`: a Telegram message from your bot in phase 1, chat in phase 2.
 
 ## Set up
 
@@ -45,8 +45,8 @@ Every route refuses until it is configured: client calls need a token, the owner
 | `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `GOOGLE_REFRESH_TOKEN` | The Google OAuth desktop client and the refresh token `seo_data.py connect google` obtains (seo-data's `references/setup.md`) |
 | `GITHUB_APP_ID`, `GITHUB_APP_PRIVATE_KEY` | The land App's id and its private key, the PEM file exactly as GitHub downloads it (`npx wrangler secret put GITHUB_APP_PRIVATE_KEY < app.pem`); a PKCS#8 PEM works too |
 | `GOOGLE_ADS_VERSION` | Optional: the Google Ads API version, such as `v26`, when Google sunsets the gateway's default |
-| `NTFY_TOPIC` | A long random topic name; subscribe to it in the ntfy app to get approval pushes |
-| `NTFY_TOKEN` | An access token of your ntfy.sh account (Account, Access tokens). Without it ntfy.sh limits pushes by the IP Workers share with everyone else, and answers 429 |
+| `TELEGRAM_API_TOKEN` | Your bot's token from @BotFather; phase 1 sends every approval request from it (the same bot chat uses in phase 2) |
+| `OWNER_TELEGRAM_ID` | Your numeric Telegram user id: message the bot once, then read `message.from.id` from `getUpdates` |
 | `TIMEZONE` | The IANA zone the admin page counts days in, such as `Asia/Taipei` (default UTC) |
 | `ACCESS_TEAM_DOMAIN` | Your Zero Trust team domain, such as `myteam.cloudflareaccess.com` |
 | `ACCESS_AUD` | The Access application's Audience (AUD) tag |

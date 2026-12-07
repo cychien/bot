@@ -6,7 +6,7 @@ export interface Env {
   LEDGER: DurableObjectNamespace<Ledger>;
   /** telemetry's `TelemetryRpc`: the one writer of `events`, sent every call's row and the forwarded OTLP logs. */
   TELEMETRY: TelemetryContract;
-  /** chat's `ChatRpc`: in phase 2, every approval notice goes there instead of ntfy. */
+  /** chat's `ChatRpc`: in phase 2, every approval notice goes there instead of the owner's Telegram chat. */
   NOTICES?: NoticeSink;
   /** The gateway's own origin, for approve links built without a Request (RPC calls). Its hostname is the passkeys' rpID. */
   GATEWAY_ORIGIN?: string;
@@ -18,15 +18,15 @@ export interface Env {
   GOOGLE_ADS_VERSION?: string;
   GITHUB_APP_ID?: string;
   GITHUB_APP_PRIVATE_KEY?: string;
-  NTFY_TOPIC?: string;
-  /** An ntfy access token, so ntfy.sh rate-limits the owner's account instead of the IP Workers share with everyone. */
-  NTFY_TOKEN?: string;
+  /** The owner's bot and Telegram user id: phase 1 sends each approval request there. */
+  TELEGRAM_API_TOKEN?: string;
+  OWNER_TELEGRAM_ID?: string;
   ACCESS_TEAM_DOMAIN?: string;
   ACCESS_AUD?: string;
   ADMIN_EMAILS?: string;
   TIMEZONE?: string;
   DATAFORSEO_BASE?: string;
-  NTFY_BASE?: string;
+  TELEGRAM_API_BASE?: string;
   /** A new value forgets every passkey on the next /admin visit (`wrangler deploy --var PASSKEY_RESET:<date>`). */
   PASSKEY_RESET?: string;
 }

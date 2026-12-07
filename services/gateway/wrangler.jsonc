@@ -8,7 +8,7 @@
   "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Ledger"] }],
   "vars": { "GATEWAY_ORIGIN": "https://gateway.xyz030206.workers.dev" },
   // TELEMETRY takes every call's `gateway.call` row and the forwarded OTLP logs. NOTICES is chat's notice sink, used
-  // only in phase 2 (services/phase.json); in phase 1 approvals go to ntfy.
+  // only in phase 2 (services/phase.json); in phase 1 approvals go to the owner's Telegram chat.
   "services": [
     { "binding": "TELEMETRY", "service": "telemetry", "entrypoint": "TelemetryRpc" },
     { "binding": "NOTICES", "service": "chat", "entrypoint": "ChatRpc" }

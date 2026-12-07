@@ -135,7 +135,7 @@ export interface Spending {
 
 /** What the gateway tells the owner: an approval to give, and a decision made. Every approval request comes from the
  * ledger, whichever path asked (a skill script over HTTP, tools over RPC), so this is the one place notices start. In
- * phase 2 they go to chat, where `session` routes the card to the project's topic; in phase 1 to ntfy. */
+ * phase 2 they go to chat, where `session` routes the card to the project's topic; in phase 1 to the owner's Telegram chat. */
 export type Notice =
   | { kind: "ticket"; ticket: string; machine: string; session: string | null; operation: string; priceUsd: number; detail: string; approveUrl: string }
   | { kind: "grant"; grant: string; machine: string; session: string | null; label: string; capUsd: number; commands: number; approveUrl: string }
