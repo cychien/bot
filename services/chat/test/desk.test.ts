@@ -477,7 +477,7 @@ describe("schedules", () => {
     const [schedule] = await rows("SELECT id, cron, text, project FROM schedules");
     expect(schedule).toEqual({ id: expect.any(String), cron: "0 9 * * *", text: "daily report", project: "brew-site" });
     expect(texts()).toEqual([`⏰ Schedule <code>${schedule!.id}</code>: 0 9 * * * in brew-site, a new session each time. Next: Dec 8 09:00.`]);
-    const fire1 = Date.UTC(2026, 11, 8, 1, 0);
+    const fire1 = Date.UTC(2037, 11, 8, 1, 0);
     await tick(fire1 - now() - 1);
     expect(box.turns()).toEqual([]);
     await tick(1);
@@ -485,7 +485,7 @@ describe("schedules", () => {
     await tick(1000);
     expect(box.turns()).toHaveLength(1);
     box.ws.close(1000, "away");
-    const fire4 = Date.UTC(2026, 11, 11, 1, 0);
+    const fire4 = Date.UTC(2037, 11, 11, 1, 0);
     await tick(fire4 + HOUR - now());
     const next = await Box.connect();
     expect((await rows("SELECT id FROM turns WHERE id LIKE 'cron:%' ORDER BY id")).map((r) => r.id)).toEqual([`cron:${schedule!.id}:${fire1}`, `cron:${schedule!.id}:${fire4}`]);
