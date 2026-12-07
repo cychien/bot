@@ -57,7 +57,7 @@ async function create(options) {
 async function run(button, work) {
   button.disabled = true; say("");
   try { const done = await work(); location.href = done.next || location.href; }
-  catch (err) { say(err.name === "NotAllowedError" ? "The passkey prompt was cancelled." : err.message); button.disabled = false; }
+  catch (err) { say(err.name === "NotAllowedError" ? "The passkey prompt was cancelled, or this browser cannot use passkeys. If this page opened inside an app such as Telegram, open it in Safari or Chrome." : err.message); button.disabled = false; }
 }
 `;
 
