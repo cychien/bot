@@ -131,6 +131,22 @@ type Row = Record<string, string | number | null>;
 
 export type Answer = "applied" | "stale" | "unknown";
 
+/** Whether `item` belongs to one of `repos` (lowercase `owner/name`), or `repos` is null for every repository. */
+export function among(item: Item, repos: ReadonlySet<string> | null): boolean {
+  return repos === null || repos.has(`${item.repo.owner}/${item.repo.name}`.toLowerCase());
+}
+
+/** The repositories, lowercase `owner/name` and each once, that have an item available at `now`. */
+export function readyRepos(items: readonly Item[], now: number): string[] {
+  return [...new Set(items.filter((item) => available(item, now)).map((item) => `${item.repo.owner}/${item.repo.name}`.toLowerCase()))].sort();
+}
+
+/** The earliest time after `now` an unavailable item becomes available (a lease end or a not-before), or null. */
+export function nextReady(items: readonly Item[], now: number): number | null {
+  const times = items.map((item) => Math.max(held(item, now) ? item.leasedUntil! : 0, item.notBefore)).filter((t) => t > now);
+  return times.length ? Math.min(...times) : null;
+}
+
 export class Inbox extends DurableObject<Env> {
   private waiters = new Set<() => void>();
 
@@ -170,20 +186,45 @@ export class Inbox extends DurableObject<Env> {
     this.waiters.clear();
   }
 
+  private items(): Item[] {
+    return this.ctx.storage.sql.exec<Row>("SELECT * FROM item ORDER BY first_at").toArray().map((r) => this.decode(r));
+  }
+
+  /** Set the alarm for the next item to become available, and with `tell`, name the repositories that have work now
+   * to chat (phase 2's Desk wakes the Sprite that holds them). Telling twice is harmless: the Desk only marks work due. */
+  private async settle(tell: boolean): Promise<void> {
+    const now = Date.now();
+    const items = this.items();
+    const next = nextReady(items, now);
+    if (next === null) await this.ctx.storage.deleteAlarm();
+    else await this.ctx.storage.setAlarm(next);
+    const repos = tell ? readyRepos(items, now) : [];
+    if (!repos.length || !this.env.CHAT) return;
+    this.ctx.waitUntil(
+      this.env.CHAT.landWork(repos).catch((error: Error) => console.log(JSON.stringify({ event: "relay.land_work_failed", repos, message: error.message }))),
+    );
+  }
+
+  /** A released item's not-before or a lease's end came: its repository has work again. */
+  async alarm(): Promise<void> {
+    this.wake();
+    await this.settle(true);
+  }
+
   /** RepoHub's one call: merge `reason` into the pull request's item, and wake a waiting `take` when the item is
    * available. Offering the same reason again changes only `lastAt`. */
   async offer(repo: RepoName, number: number, reason: Reason, at: number): Promise<void> {
     const item = offered(this.load(`${repo.owner}/${repo.name}#${number}`), repo, number, reason, at);
     this.save(item);
     if (available(item, Date.now())) this.wake();
+    await this.settle(true);
   }
 
-  private lease(limit: number, now: number): WireItem[] {
-    const rows = this.ctx.storage.sql.exec<Row>("SELECT * FROM item ORDER BY first_at").toArray().map((r) => this.decode(r));
+  private lease(limit: number, now: number, repos: ReadonlySet<string> | null): WireItem[] {
     const out: WireItem[] = [];
-    for (const item of rows) {
+    for (const item of this.items()) {
       if (out.length >= limit) break;
-      if (!available(item, now)) continue;
+      if (!among(item, repos) || !available(item, now)) continue;
       const taken = leased(item, now, token());
       this.save(taken);
       out.push(wire(taken));
@@ -191,23 +232,19 @@ export class Inbox extends DurableObject<Env> {
     return out;
   }
 
-  /** The earliest time an unavailable item becomes available (a lease end or a not-before), or null. */
-  private nextReady(now: number): number | null {
-    const rows = this.ctx.storage.sql.exec<Row>("SELECT * FROM item").toArray().map((r) => this.decode(r));
-    const times = rows.map((item) => Math.max(held(item, now) ? item.leasedUntil! : 0, item.notBefore)).filter((t) => t > now);
-    return times.length ? Math.min(...times) : null;
-  }
-
-  /** `GET /v1/inbox`: up to `limit` available items, oldest `firstAt` first, each leased to the caller. When none is
-   * available it waits, at most `min(waitMs, MAX_WAIT_MS)`, for an offer or for the earliest `notBefore` or lease end
-   * inside the wait, and answers [] when the wait ends. */
-  async take(waitMs: number, limit: number): Promise<WireItem[]> {
+  /** `GET /v1/inbox`: up to `limit` available items of `repos` (lowercase `owner/name`; null for every repository),
+   * oldest `firstAt` first, each leased to the caller. When none is available it waits, at most
+   * `min(waitMs, MAX_WAIT_MS)`, for an offer or for the earliest `notBefore` or lease end inside the wait, and answers
+   * [] when the wait ends. */
+  async take(waitMs: number, limit: number, repos: readonly string[] | null = null): Promise<WireItem[]> {
     const deadline = Date.now() + Math.max(0, Math.min(waitMs, MAX_WAIT_MS));
+    const wanted = repos === null ? null : new Set(repos.map((r) => r.toLowerCase()));
     for (;;) {
       const now = Date.now();
-      const items = this.lease(limit, now);
+      const items = this.lease(limit, now, wanted);
+      if (items.length) await this.settle(false);
       if (items.length || now >= deadline) return items;
-      const ready = this.nextReady(now);
+      const ready = nextReady(this.items().filter((item) => among(item, wanted)), now);
       const until = Math.min(deadline, ready ?? deadline);
       await new Promise<void>((resolve) => {
         const waiters = this.waiters;
@@ -222,7 +259,7 @@ export class Inbox extends DurableObject<Env> {
     }
   }
 
-  private change(id: string, step: (item: Item, lease: string) => Item | null): Answer {
+  private async change(id: string, step: (item: Item, lease: string) => Item | null): Promise<Answer> {
     const parsed = parseWireId(id);
     const item = parsed && this.load(parsed.pr);
     if (!parsed || !item) return "unknown";
@@ -230,7 +267,9 @@ export class Inbox extends DurableObject<Env> {
     const next = step(item, parsed.lease);
     if (next === null) this.ctx.storage.sql.exec("DELETE FROM item WHERE pr = ?", item.pr);
     else this.save(next);
-    if (next && available(next, Date.now())) this.wake();
+    const ready = next !== null && available(next, Date.now());
+    if (ready) this.wake();
+    await this.settle(ready);
     return "applied";
   }
 

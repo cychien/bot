@@ -11,5 +11,8 @@
     ]
   },
   "migrations": [{ "tag": "v1", "new_sqlite_classes": ["RepoHub", "Inbox"] }],
-  "services": [{ "binding": "GATEWAY", "service": "gateway", "entrypoint": "GatewayRpc" }]
+  "services": [
+    { "binding": "GATEWAY", "service": "gateway", "entrypoint": "GatewayRpc" },
+    { "binding": "CHAT", "service": "chat", "entrypoint": "ChatRpc" }
+  ]
 }

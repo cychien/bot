@@ -1,7 +1,7 @@
 import { env } from "cloudflare:test";
 import { exports } from "cloudflare:workers";
-import { describe, expect, it } from "vitest";
-import { LEASE_MS, acked, available, leased, offered, parseWireId, released, renewed, wireId } from "../src/inbox";
+import { beforeEach, describe, expect, it } from "vitest";
+import { LEASE_MS, acked, among, available, leased, nextReady, offered, parseWireId, readyRepos, released, renewed, wireId } from "../src/inbox";
 
 const REPO = { owner: "cychien", name: "land-sandbox" };
 const L1 = "1".repeat(32);
@@ -48,6 +48,38 @@ describe("an item's lease", () => {
   });
 });
 
+describe("which repositories have work", () => {
+  const OTHER = { owner: "Cychien", name: "Blog" };
+
+  it("names each repository with an available item once, lowercase, and none that is leased or not yet due", () => {
+    const free = offered(null, REPO, 1, "ci", 0);
+    const twice = offered(null, REPO, 2, "ci", 0);
+    const held = leased(offered(null, OTHER, 3, "ci", 0), 0, L1);
+    const later = released(leased(offered(null, OTHER, 4, "ci", 0), 0, L2), L2, 5000);
+    expect(readyRepos([free, twice, held, later], 100)).toEqual(["cychien/land-sandbox"]);
+    expect(readyRepos([held, later], 5000)).toEqual(["cychien/blog"]);
+    expect(readyRepos([], 0)).toEqual([]);
+  });
+
+  it("finds the next lease end or not-before after now", () => {
+    const held = leased(offered(null, REPO, 1, "ci", 0), 0, L1);
+    const later = released(leased(offered(null, REPO, 2, "ci", 0), 0, L2), L2, 5000);
+    expect(nextReady([held, later], 100)).toBe(5000);
+    expect(nextReady([held], 100)).toBe(LEASE_MS);
+    expect(nextReady([offered(null, REPO, 3, "ci", 0)], 100)).toBeNull();
+  });
+
+  it("filters by repository without regard to case", () => {
+    const item = offered(null, OTHER, 1, "ci", 0);
+    expect(among(item, new Set(["cychien/blog"]))).toBe(true);
+    expect(among(item, new Set(["cychien/land-sandbox"]))).toBe(false);
+    expect(among(item, null)).toBe(true);
+  });
+});
+
+type Told = { told(): Promise<string[][]> };
+const chat = () => env.CHAT as unknown as Told;
+
 const api = (path: string, init: RequestInit = {}, bearer = "machine-token") =>
   exports.default.fetch(new Request(`https://relay.test${path}`, { ...init, headers: { authorization: `Bearer ${bearer}`, ...(init.headers ?? {}) } }));
 
@@ -90,5 +122,66 @@ describe("the runner API", () => {
     expect(released.status).toBe(204);
     expect(((await (await api("/v1/inbox?wait=0")).json()) as { items: unknown[] }).items).toEqual([]);
     expect((await api(`/v1/inbox/${encodeURIComponent(got.items[0].id)}/release`, { method: "POST", body: "{}" })).status).toBe(400);
+  });
+});
+
+/** Close every item available now, so a test starts from an inbox with no work left over from the tests before it. */
+async function drain(): Promise<void> {
+  for (;;) {
+    const { items } = (await (await api("/v1/inbox?wait=0")).json()) as { items: { id: string }[] };
+    if (!items.length) return;
+    for (const item of items) await api(`/v1/inbox/${encodeURIComponent(item.id)}/ack`, { method: "POST" });
+  }
+}
+
+describe("telling chat about land work", () => {
+  beforeEach(drain);
+
+  it("tells chat the repository when an item is offered", async () => {
+    await chat().told();
+    const box = env.INBOX.get(env.INBOX.idFromName("inbox"));
+    await box.offer(REPO, 61, "ci", Date.now());
+    await box.offer(REPO, 61, "review", Date.now());
+    expect(await chat().told()).toEqual([["cychien/land-sandbox"], ["cychien/land-sandbox"]]);
+  });
+
+  it("tells chat again when a released item comes due, from the inbox's alarm", async () => {
+    const box = env.INBOX.get(env.INBOX.idFromName("inbox"));
+    await box.offer(REPO, 62, "ci", Date.now());
+    const [item] = (await (await api("/v1/inbox?wait=0")).json() as { items: { id: string }[] }).items;
+    await chat().told();
+    await api(`/v1/inbox/${encodeURIComponent(item.id)}/release`, { method: "POST", body: JSON.stringify({ not_before: Date.now() / 1000 + 0.2 }) });
+    expect(await chat().told()).toEqual([]);
+    await new Promise((resolve) => setTimeout(resolve, 700));
+    expect(await chat().told()).toEqual([["cychien/land-sandbox"]]);
+  });
+
+  it("does not tell chat when a taker leases the item", async () => {
+    const box = env.INBOX.get(env.INBOX.idFromName("inbox"));
+    await box.offer(REPO, 63, "ci", Date.now());
+    await chat().told();
+    expect(((await (await api("/v1/inbox?wait=0")).json()) as { items: unknown[] }).items).toHaveLength(1);
+    expect(await chat().told()).toEqual([]);
+  });
+});
+
+describe("taking only one's own repositories", () => {
+  beforeEach(drain);
+
+  it("leases items of the named repositories only, matching case-insensitively", async () => {
+    const box = env.INBOX.get(env.INBOX.idFromName("inbox"));
+    await box.offer({ owner: "cychien", name: "blog" }, 71, "ci", Date.now());
+    await box.offer(REPO, 72, "ci", Date.now());
+    const mine = (await (await api("/v1/inbox?wait=0&repo=Cychien/Land-Sandbox")).json()) as { items: { number: number }[] };
+    expect(mine.items.map((i) => i.number)).toEqual([72]);
+    const none = (await (await api("/v1/inbox?wait=0&repo=cychien/land-sandbox")).json()) as { items: unknown[] };
+    expect(none.items).toEqual([]);
+    const rest = (await (await api("/v1/inbox?wait=0&repo=cychien/blog&repo=cychien/land-sandbox")).json()) as { items: { number: number }[] };
+    expect(rest.items.map((i) => i.number)).toEqual([71]);
+  });
+
+  it("refuses a repository that is not owner/name", async () => {
+    expect((await api("/v1/inbox?wait=0&repo=nope")).status).toBe(400);
+    expect((await api("/v1/inbox?wait=0&repo=a/b/c")).status).toBe(400);
   });
 });

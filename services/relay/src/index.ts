@@ -3,7 +3,7 @@
 // token are the gateway's, asked over a service binding.
 //
 //   POST /github/webhook            GitHub -> verify -> RepoHub.deliver, answered 202 before any work
-//   GET  /v1/inbox?wait=&limit=     a runner's long poll, under a machine token
+//   GET  /v1/inbox?wait=&limit=&repo=  a runner's long poll, under a machine token, for its own repositories
 //   POST /v1/inbox/<id>/ack
 //   POST /v1/inbox/<id>/release     {"not_before": <epoch seconds>}
 //   POST /v1/inbox/<id>/renew
@@ -15,6 +15,8 @@ import { parse, verify } from "./webhook";
 export { Inbox, RepoHub };
 
 const INBOX_NAME = "inbox";
+const REPO_NAME = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
+const REPOS_LIMIT = 50;
 
 function json(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json", "cache-control": "no-store" } });
@@ -46,7 +48,9 @@ async function webhook(request: Request, env: Env, ctx: ExecutionContext): Promi
 /** The runner API. Every route first names the machine; the inbox is the owner's, so any of the owner's machines may
  * take any item.
  *
- *   GET  /v1/inbox?wait=<s>&limit=<n>   -> {"items": WireItem[]}; wait capped at MAX_WAIT_MS, limit 1..10, default 10
+ *   GET  /v1/inbox?wait=<s>&limit=<n>&repo=<owner/name>...
+ *                                       -> {"items": WireItem[]}; wait capped at MAX_WAIT_MS, limit 1..10, default 10; with
+ *                                          repo (repeatable, case-insensitive), only items of those repositories
  *   POST /v1/inbox/<id>/ack             -> 204; 409 for a lease that is no longer the caller's; 404 for an unknown id
  *   POST /v1/inbox/<id>/release         -> 204; body {"not_before": <epoch seconds>}, 400 when it is not a number
  *   POST /v1/inbox/<id>/renew           -> 204; 409 once the lease ran out or another holds the item */
@@ -59,7 +63,11 @@ async function inbox(request: Request, env: Env, path: string): Promise<Response
     const wait = Math.min(Math.max(Number(url.searchParams.get("wait") ?? "0") * 1000, 0), MAX_WAIT_MS);
     const asked = url.searchParams.get("limit");
     const limit = asked === null ? 10 : Math.min(Math.max(Math.trunc(Number(asked)) || 1, 1), 10);
-    return json({ items: await box.take(Number.isFinite(wait) ? wait : 0, limit) });
+    const repos = url.searchParams.getAll("repo");
+    if (repos.length > REPOS_LIMIT || !repos.every((r) => REPO_NAME.test(r))) {
+      return json({ error: "invalid_params", message: `repo must be <owner>/<name>, at most ${REPOS_LIMIT} of them.` }, 400);
+    }
+    return json({ items: await box.take(Number.isFinite(wait) ? wait : 0, limit, repos.length ? repos : null) });
   }
   const m = /^\/v1\/inbox\/([^/]+)\/(ack|release|renew)$/.exec(path);
   if (!m || request.method !== "POST") return json({ error: "not_found" }, 404);
