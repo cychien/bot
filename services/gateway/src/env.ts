@@ -19,6 +19,8 @@ export interface Env {
   GITHUB_APP_ID?: string;
   GITHUB_APP_PRIVATE_KEY?: string;
   NTFY_TOPIC?: string;
+  /** An ntfy access token, so ntfy.sh rate-limits the owner's account instead of the IP Workers share with everyone. */
+  NTFY_TOKEN?: string;
   ACCESS_TEAM_DOMAIN?: string;
   ACCESS_AUD?: string;
   ADMIN_EMAILS?: string;

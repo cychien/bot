@@ -33,7 +33,14 @@ async function ntfy(env: Env, notice: Notice): Promise<void> {
   const response = await fetch(`${env.NTFY_BASE || "https://ntfy.sh"}/${env.NTFY_TOPIC}`, {
     method: "POST",
     body: message.text,
-    headers: { Title: message.title, Click: message.url, Priority: "high", Tags: "moneybag", Actions: `view, Open, ${message.url}` },
+    headers: {
+      Title: message.title,
+      Click: message.url,
+      Priority: "high",
+      Tags: "moneybag",
+      Actions: `view, Open, ${message.url}`,
+      ...(env.NTFY_TOKEN ? { Authorization: `Bearer ${env.NTFY_TOKEN}` } : {}),
+    },
   });
   if (!response.ok) console.log(JSON.stringify({ "event.name": "gateway.notify_failed", channel: "ntfy", status: response.status }));
 }

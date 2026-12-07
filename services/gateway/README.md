@@ -46,6 +46,7 @@ Every route refuses until it is configured: client calls need a token, the owner
 | `GITHUB_APP_ID`, `GITHUB_APP_PRIVATE_KEY` | The land App's id and its private key, the PEM file exactly as GitHub downloads it (`npx wrangler secret put GITHUB_APP_PRIVATE_KEY < app.pem`); a PKCS#8 PEM works too |
 | `GOOGLE_ADS_VERSION` | Optional: the Google Ads API version, such as `v26`, when Google sunsets the gateway's default |
 | `NTFY_TOPIC` | A long random topic name; subscribe to it in the ntfy app to get approval pushes |
+| `NTFY_TOKEN` | An access token of your ntfy.sh account (Account, Access tokens). Without it ntfy.sh limits pushes by the IP Workers share with everyone else, and answers 429 |
 | `TIMEZONE` | The IANA zone the admin page counts days in, such as `Asia/Taipei` (default UTC) |
 | `ACCESS_TEAM_DOMAIN` | Your Zero Trust team domain, such as `myteam.cloudflareaccess.com` |
 | `ACCESS_AUD` | The Access application's Audience (AUD) tag |

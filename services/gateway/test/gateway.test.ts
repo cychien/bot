@@ -1277,6 +1277,12 @@ describe("notices", () => {
     ]);
   });
 
+  it("carry the owner's ntfy token when one is set, and no Authorization header otherwise", async () => {
+    await announce({ NTFY_TOPIC: "topic", NTFY_TOKEN: "tk_owner" } as unknown as GatewayEnv, ticketNotice, 1);
+    await announce(at(undefined), ticketNotice, 1);
+    expect(pushes().map((p) => new Headers(p.init?.headers).get("authorization"))).toEqual(["Bearer tk_owner", null]);
+  });
+
   it("go to chat alone in phase 2", async () => {
     const chat = sink();
     for (const notice of [ticketNotice, grantNotice, decided]) await announce(at(chat), notice, 2);
