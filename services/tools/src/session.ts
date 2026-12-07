@@ -111,24 +111,15 @@ function spec(name: string, description: string, schema: z.ZodType): ToolSpec {
   return { name, description, inputSchema };
 }
 
-const RUN = "Run JavaScript against the owner's third-party services through the gateway, which holds the credentials, prices every call, and asks the owner before a paid one.";
-
-/** `run` names what the gateway's menu reaches, so a task that needs any of it picks `run` without being told to. */
-export function runDescription(menu: readonly MenuEntry[]): string {
-  const byProvider = new Map<string, string[]>();
-  for (const entry of menu) byProvider.set(entry.provider, [...(byProvider.get(entry.provider) ?? []), entry.summary]);
-  if (byProvider.size === 0) return RUN;
-  const lines = [...byProvider].sort(([a], [b]) => a.localeCompare(b)).map(([provider, summaries]) => `- ${provider}: ${summaries.join("; ")}`);
-  return [RUN, "Use it whenever a task needs any of these:", ...lines].join("\n");
-}
-
-export function toolsFor(menu: readonly MenuEntry[]): readonly ToolSpec[] {
-  return [
-    spec("run", runDescription(menu), RunArgs),
-    spec("resume", "Wait for the owner's decision on a paused execution, and finish it once approved.", ResumeArgs),
-    spec("budget", "Ask the owner to let this session spend up to cap_usd without per-call approval.", BudgetArgs),
-  ];
-}
+export const TOOLS: readonly ToolSpec[] = [
+  spec(
+    "run",
+    "Run JavaScript against the owner's third-party services through the gateway, which holds the credentials, prices every call, and asks the owner before a paid one. Use it for any third-party data a task needs: keyword, search volume, and SERP data (DataForSEO), Google Search Console, and Google Ads. Find operations with codemode.search.",
+    RunArgs,
+  ),
+  spec("resume", "Wait for the owner's decision on a paused execution, and finish it once approved.", ResumeArgs),
+  spec("budget", "Ask the owner to let this session spend up to cap_usd without per-call approval.", BudgetArgs),
+];
 
 /** Where an execution stands, read back from Code Mode: its output, or the states its output has no word for. */
 type Step =
@@ -183,19 +174,7 @@ export class ToolSession extends Agent<Env> {
    * another owner, machine, credential, or session is refused: the object name already encodes them, this is the check. */
   async answerMcp(message: unknown, caller: Caller): Promise<JsonRpcReply | null> {
     if (!this.bind(caller)) return failure(idOf(message), FORBIDDEN, "This tool session belongs to another caller.");
-    const method = typeof message === "object" && message !== null ? (message as { method?: unknown }).method : undefined;
-    const listing = method === "initialize" || method === "tools/list";
-    return answer(message, this.surface(listing ? await this.listedMenu(method === "initialize") : []));
-  }
-
-  /** The menu `run` is described with: refreshed when a client connects, and never a reason to fail the listing. */
-  private async listedMenu(refresh: boolean): Promise<MenuEntry[]> {
-    try {
-      return await this.menu(refresh);
-    } catch (err) {
-      console.warn(JSON.stringify({ event: "tools.menu_unlisted", error: String(err) }));
-      return [];
-    }
+    return answer(message, this.surface());
   }
 
   private bind(caller: Caller): boolean {
@@ -218,12 +197,12 @@ export class ToolSession extends Agent<Env> {
     return row ? { owner: row.owner, machine: row.machine, credential: row.credential, session: row.session } : null;
   }
 
-  private surface(menu: readonly MenuEntry[]): ToolSurface {
+  private surface(): ToolSurface {
     return {
       name: "tools",
       version: VERSION,
       instructions: INSTRUCTIONS,
-      tools: toolsFor(menu),
+      tools: TOOLS,
       call: async (name, args) => {
         if (name === "run") return this.reply(await this.run(RunArgs.parse(args)));
         if (name === "resume") return this.reply(await this.resume(ResumeArgs.parse(args)));
