@@ -8,6 +8,8 @@ Where things live, so the same code runs on a laptop and in a cloud sandbox:
   else the grant autorun saved for this agent session, else for the run AUTORUN_RUN names.
 - The agent session a call works for: CLAUDE_CODE_SESSION_ID, CODEX_THREAD_ID, or GEMINI_SESSION_ID, sent with every call
   so the gateway's record of it joins that session's telemetry.
+A paid call the owner must approve waits here up to BOT_APPROVAL_WAIT seconds (default 45) for their passkey, and goes
+on once approved, as the tools MCP server's `run` does; after that it fails with the approval link, for a sentinel.
 Stdlib only. Run as a script, `decided <ticket or grant id>` tells how the owner answered, for a sentinel to wait on.
 """
 import json
@@ -24,6 +26,8 @@ SESSION_HEADER = "X-Bot-Session"
 AGENT_HEADER = "X-Bot-Agent"
 SESSION_ENV = {"claude": "CLAUDE_CODE_SESSION_ID", "codex": "CODEX_THREAD_ID", "gemini": "GEMINI_SESSION_ID"}
 RETRYABLE = {429, 500, 502, 503, 504}
+APPROVAL_WAIT_S = 45
+APPROVAL_POLL_S = 2
 AUTO = object()
 
 
@@ -127,7 +131,8 @@ def _send(method, url, headers, body, timeout):
 
 def call(method, path, body=None, run=AUTO, timeout=120, attempts=3):
     """The gateway's JSON answer to one request; raises GatewayError with the gateway's own message otherwise. run=AUTO
-    sends this process's run token when it has one; pass a token, or None to send none."""
+    sends this process's run token when it has one; pass a token, or None to send none. A held call waits for the
+    owner's answer only outside a run, because a run's owner is not there to answer."""
     found = config()
     if not found:
         raise GatewayError("no gateway is connected; the user runs `guard.py gateway connect --url <url> --token <token>`")
@@ -139,6 +144,43 @@ def call(method, path, body=None, run=AUTO, timeout=120, attempts=3):
     working_for = session()
     if working_for:
         headers[AGENT_HEADER], headers[SESSION_HEADER] = working_for
+    try:
+        return _exchange(method, url, path, headers, body, timeout, attempts)
+    except GatewayError as held:
+        ticket = held.body.get("ticket") if held.status == 402 and held.body.get("error") == "approval_required" else None
+        if not ticket or run or _await_decision(ticket, held.body) == "pending":
+            raise
+        return _exchange(method, url, path, headers, body, timeout, attempts)
+
+
+def _approval_wait():
+    try:
+        return max(0.0, float(os.environ.get("BOT_APPROVAL_WAIT", APPROVAL_WAIT_S)))
+    except ValueError:
+        return APPROVAL_WAIT_S
+
+
+def _await_decision(ticket, held):
+    """The owner's answer to `ticket` within the approval wait, or "pending"."""
+    wait = _approval_wait()
+    if not wait:
+        return "pending"
+    price = held.get("price_usd")
+    cost = f" ${price:.2f}" if isinstance(price, (int, float)) else ""
+    print(f"gateway: waiting up to {wait:.0f}s for the owner to approve{cost}: {held.get('approve_url', ticket)}", file=sys.stderr, flush=True)
+    deadline = time.monotonic() + wait
+    while time.monotonic() < deadline:
+        time.sleep(min(APPROVAL_POLL_S, max(0.0, deadline - time.monotonic())))
+        try:
+            status = decided(ticket)
+        except GatewayError:
+            continue
+        if status != "pending":
+            return status
+    return "pending"
+
+
+def _exchange(method, url, path, headers, body, timeout, attempts):
     for attempt in range(attempts):
         last = attempt == attempts - 1
         try:

@@ -154,6 +154,41 @@ class Gateway(SeoTestCase):
         self.assertIn("This run's spending grant is waiting for the user", out)
         self.assertIn("gateway.py decided g_1", out)
 
+    def posts(self):
+        return [url for method, url, *_ in self.apis.calls if method == "POST"]
+
+    def test_a_held_call_waits_for_the_owners_passkey_and_goes_on_once_approved(self):
+        self.apis.gateway_holds = True
+        self.apis.owner_answers = ["pending", "approved"]
+        with mock.patch.dict(os.environ, {"BOT_APPROVAL_WAIT": "30"}):
+            out = self.data("labs-ideas", "--seed", "咖啡豆")
+        self.assertIn(f"gateway: waiting up to 30s for the owner to approve $0.10: {GATEWAY_URL}/approve/t_abc", out)
+        self.assertEqual(self.posts(), [f"{GATEWAY_URL}/v1/dataforseo/keyword-ideas"] * 2)
+        self.assertEqual(len(self.records("keyword_ideas")), 1)
+
+    def test_a_denied_call_stops_with_the_owners_answer_and_is_not_asked_again(self):
+        self.apis.gateway_holds = True
+        self.apis.owner_answers = ["denied"]
+        with mock.patch.dict(os.environ, {"BOT_APPROVAL_WAIT": "30"}):
+            out = self.data("labs-ideas", "--seed", "咖啡豆", code=1)
+        self.assertIn("The user denied this exact request (ticket t_abc)", out)
+        self.assertEqual(len(self.posts()), 2)
+
+    def test_a_call_still_held_after_the_wait_falls_back_to_the_link_and_a_sentinel(self):
+        self.apis.gateway_holds = True
+        with mock.patch.dict(os.environ, {"BOT_APPROVAL_WAIT": "0.05"}):
+            out = self.data("labs-ideas", "--seed", "咖啡豆", code=1)
+        self.assertIn("gateway.py decided t_abc", out)
+        self.assertEqual(len(self.posts()), 1)
+
+    def test_a_run_never_waits_because_its_owner_is_not_there(self):
+        self.apis.gateway_holds = True
+        self.apis.owner_answers = ["approved"]
+        with mock.patch.dict(os.environ, {"BOT_APPROVAL_WAIT": "30", "BOT_RUN_TOKEN": "sr_run"}):
+            out = self.data("labs-ideas", "--seed", "咖啡豆", code=1)
+        self.assertNotIn("waiting up to", out)
+        self.assertFalse([url for _, url, *_ in self.apis.calls if "/v1/tickets/" in url])
+
     def test_doctor_checks_the_gateway_and_warns_about_credentials_left_on_the_machine(self):
         out = self.data("doctor")
         self.assertIn(f"gateway     ok       {GATEWAY_URL} as laptop; today $0.42 spent; each paid call waits for the user's passkey", out)

@@ -119,6 +119,8 @@ class FakeApis:
         self.pages = {}
         self.gateway_holds = False
         self.gateway_grant = None
+        self.owner_answers = []
+        self.owner_denied = False
         self.run_headers = []
         self.gateway_google = []
         self.session_headers = []
@@ -167,7 +169,14 @@ class FakeApis:
             return 200, {"token": "laptop", "day": "2026-11-30", "spent_usd": 0.42, "grant": self.gateway_grant}
         if path.startswith("/v1/google/"):
             return self.google_through_gateway(path.removeprefix("/v1/google/"), body or {})
+        if path == "/v1/tickets/t_abc":
+            answer = self.owner_answers.pop(0) if self.owner_answers else "pending"
+            self.gateway_holds = answer == "pending"
+            self.owner_denied = answer == "denied"
+            return 200, {"status": answer}
         operation = path.removeprefix("/v1/dataforseo/")
+        if self.owner_denied and method == "POST":
+            return 403, {"error": "denied", "ticket": "t_abc", "message": "The user denied this exact request (ticket t_abc). Do not retry it."}
         if self.gateway_holds and method == "POST":
             return 402, {"error": "approval_required", "ticket": "t_abc", "price_usd": 0.096, "approve_url": f"{GATEWAY_URL}/approve/t_abc",
                          "grant": self.gateway_grant,
@@ -288,7 +297,8 @@ class SeoTestCase(unittest.TestCase):
         unset = {var: "" for var in ("BOT_GATEWAY_URL", "BOT_TOKEN", "BOT_RUN_TOKEN", "AUTORUN_RUN", "CLAUDE_CODE_SESSION_ID",
                                      "CODEX_THREAD_ID", "GEMINI_SESSION_ID")}
         patches = [mock.patch.dict(os.environ, {**isolated, **unset, "SEO_ENV_FILE": str(self.env_file), "GUARD_SPEND_ESTIMATE": "",
-                                                "GUARD_HOME": str(self.dir / "guard"), "GATEWAY_HOME": str(self.dir / "gateway")}),
+                                                "GUARD_HOME": str(self.dir / "guard"), "GATEWAY_HOME": str(self.dir / "gateway"),
+                                                "BOT_APPROVAL_WAIT": "0"}),
                    mock.patch("seodata.http.request", new=self.apis),
                    mock.patch("seodata.gateway._send", new=self.apis.send_gateway),
                    mock.patch("seodata.commands.spend.require", side_effect=lambda *a, **k: self.approvals.append((a, k))),
