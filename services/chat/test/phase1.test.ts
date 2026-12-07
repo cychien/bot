@@ -42,9 +42,8 @@ describe("phase 1, as services/phase.json ships", () => {
     expect(res.status).toBe(403);
     await stub.notice({ kind: "ticket", ticket: "t_1", machine: "brew-site", session: null, operation: "dataforseo.keywords", priceUsd: 0.05, detail: "", approveUrl: "https://gw/a" });
     await runInDurableObject(stub, async (instance, state) => {
-      await state.storage.setAlarm(Date.now());
       await instance.alarm();
-      await state.storage.deleteAlarm();
+      expect(await state.storage.getAlarm()).toBeNull();
       expect(state.storage.sql.exec("SELECT COUNT(*) AS n FROM cards").one().n).toBe(0);
     });
     expect(await runDurableObjectAlarm(stub)).toBe(false);

@@ -8,7 +8,7 @@ import { type BoxFrame, type DeskFrame, parseDeskFrame } from "../src/wire";
 
 export const OWNER = 1001;
 // 09:00 in Asia/Taipei, years ahead: workerd fires an alarm that is already due by the real clock on its own.
-export const T0 = Date.UTC(2037, 11, 7, 1, 0);
+export const T0 = Date.UTC(2093, 11, 7, 1, 0);
 
 export interface TgCall {
   method: string;

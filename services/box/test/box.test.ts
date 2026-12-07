@@ -229,13 +229,14 @@ describe("box against a fake Desk", () => {
   test("the usage limit finishes the turn limited, with the reset time it names", async () => {
     await boot();
     await desk.until("hello", () => desk.connected && desk.frames.length > 0);
+    const sent = Date.now();
     desk.send({ t: "turn", turn: "tg:1:12", session: { id: S1, fresh: true }, text: "limit" });
     await desk.until("finished", () => desk.finished("tg:1:12") !== undefined);
     const outcome = desk.finished("tg:1:12")!.outcome;
     assert.equal(outcome.kind, "limited");
     const until = outcome.kind === "limited" ? outcome.until! : 0;
     assert.equal(new Date(until).getUTCHours(), 15);
-    assert.ok(until > Date.now() && until - Date.now() <= 24 * 3600_000);
+    assert.ok(until > sent && until - sent <= 24 * 3600_000);
   });
 
   test("/stop ends the running turn as stopped, and the next turn resumes the session", async () => {

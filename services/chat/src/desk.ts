@@ -429,7 +429,7 @@ export class Desk extends DurableObject<Env> {
     this.sql.exec("UPDATE sessions SET fresh = 0 WHERE id = ?", turn.session);
     if (next.state !== "finished") return;
     this.sql.exec("UPDATE projects SET last_activity_at = ? WHERE name = ?", now, turn.project);
-    const until = limitedUntil(next.outcome!, now);
+    const until = limitedUntil(next.outcome!, frame.t === "finished" ? Math.min(frame.at, now) : now);
     if (until !== null) this.sql.exec("INSERT OR REPLACE INTO settings (key, value) VALUES ('limited_until', ?)", String(until));
   }
 

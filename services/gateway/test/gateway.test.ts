@@ -1,6 +1,6 @@
 import { env, reset, runInDurableObject } from "cloudflare:test";
 import { exports } from "cloudflare:workers";
-import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { httpAnswer } from "../src/call";
 import { FORBIDDEN, PERMISSIONS, pkcs8 } from "../src/github";
 import phase from "../../phase.json";
@@ -1208,6 +1208,11 @@ describe("the daily grant ceiling", () => {
   });
 
   it("is off until the owner sets it on /admin, then holds grant calls past it while approved tickets still run", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(Date.UTC(2093, 11, 7, 4, 0));
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
     expect(await (await asOwner("/admin")).text()).toContain("No daily limit");
     expect((await setCeiling("-1")).status).toBe(400);
     expect((await setCeiling("lots")).status).toBe(400);
