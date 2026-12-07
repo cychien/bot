@@ -153,7 +153,7 @@ describe("cards and reports", () => {
 
   it("waiting lines, usage with no open grant, status with no session or idle, and empty schedule lists", () => {
     expect(waitingLine(project, "limited", null, TPE)).toBe("⏳ The usage limit lasts until later; this runs then.");
-    expect(waitingLine(project, "unreachable", null, TPE)).toBe("📴 brew-site's Sprite did not answer its doorbell; the message waits until its box connects.");
+    expect(waitingLine(project, "unreachable", null, TPE)).toBe("📴 brew-site's Sprite did not answer its doorbell; its work waits until its box connects.");
     const usage = { model: { apiEquivalentUsd: 0, inputTokens: 0, outputTokens: 0, requests: 0, sessions: 0 }, calls: { total: 0, failed: 0, uncertain: 0, byOperation: [] } };
     expect(usageReport(usage, { spentUsd: 0, byVia: { grant: 0, ticket: 0 }, grants: [] })).toBe(
       "<b>Today</b>\nModel: $0.00 API-equivalent · 0 requests · 0 sessions · 0 in · 0 out\nCalls: 0 (0 failed, 0 uncertain)\nCharged: $0.00 (grants $0.00, tickets $0.00)",

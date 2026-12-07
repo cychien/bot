@@ -460,7 +460,7 @@ describe("waking a Sprite", () => {
     await tick(15_000);
     await tick(15_000);
     expect(tg.rings).toHaveLength(3);
-    expect(texts()).toEqual(["📴 brew-site's Sprite did not answer its doorbell; the message waits until its box connects."]);
+    expect(texts()).toEqual(["📴 brew-site's Sprite did not answer its doorbell; its work waits until its box connects."]);
     const back = await Box.connect();
     expect(back.turns()).toEqual([{ t: "turn", turn: expect.stringMatching(/^tg:/), session: { id: session, fresh: true }, text: "hi" }]);
   });

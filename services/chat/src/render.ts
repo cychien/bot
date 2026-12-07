@@ -281,11 +281,11 @@ export function decidedCard(notice: Extract<Notice, { kind: "decided" }>, origin
   return `${original}\n\n${DECIDED[notice.status]}`;
 }
 
-/** Why a project's turns wait, said once: the usage limit, or a Sprite that did not answer its doorbell. A Sprite that
- * is waking needs no line: the typing indicator covers it. */
+/** Why a project's turns or land work wait, said once: the usage limit, or a Sprite that did not answer its doorbell.
+ * A Sprite that is waking needs no line: the typing indicator covers it. */
 export function waitingLine(project: Project, reason: "unreachable" | "limited", until: number | null, timezone: string): string {
   if (reason === "limited") return `⏳ The usage limit lasts until ${until === null ? "later" : clock(until, timezone)}; this runs then.`;
-  return `📴 ${escape(project.name)}'s Sprite did not answer its doorbell; the message waits until its box connects.`;
+  return `📴 ${escape(project.name)}'s Sprite did not answer its doorbell; its work waits until its box connects.`;
 }
 
 function grantLine(g: GrantView): string {
