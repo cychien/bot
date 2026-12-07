@@ -1,4 +1,5 @@
 """The local runner: its config, slots, LaunchAgent, the inbox client, and one item's work from lease to ack."""
+import contextlib
 import dataclasses
 import http.server
 import io
@@ -154,11 +155,15 @@ class SlotsAndService(unittest.TestCase):
 
 
 class FakeInbox:
-    def __init__(self, items=()):
-        self.items, self.done = list(items), []
+    def __init__(self, items=(), empty_answers=False):
+        self.items, self.done, self.asked = list(items), [], []
+        self.empty_answers = empty_answers
 
-    def take(self, wait_s, limit):
+    def take(self, wait_s, limit, repos=()):
+        self.asked.append((wait_s, limit, repos))
         if not self.items:
+            if self.empty_answers:
+                return []
             raise ConnectionError("asleep")
         batch, self.items = self.items[:limit], self.items[limit:]
         return batch
@@ -209,7 +214,7 @@ def stuck(instruction=FIX, number=12, head="a" * 40):
 
 
 class Work(Home):
-    def runner(self, plans, output="done", inbox=None):
+    def runner(self, plans, output="done", inbox=None, events=None):
         calls = []
 
         def advance(cwd, request, caller, say=None):
@@ -219,7 +224,8 @@ class Work(Home):
         spawned = []
         r = runner.Runner(runner.Config(RELAY, {"cychien/site": "/w"}), inbox or FakeInbox(), log=lambda line: None, advance=advance,
                           spawn=lambda argv, **kw: spawned.append((argv, kw["cwd"])) or Process(output), clock=lambda: 1000.0,
-                          sleep=lambda s: None, stack_of=lambda pr: ("cychien/site/stack/9", (model.PRRef(SITE, 11), PR)))
+                          sleep=lambda s: None, stack_of=lambda pr: ("cychien/site/stack/9", (model.PRRef(SITE, 11), PR)),
+                          event=(events.append if events is not None else (lambda event: None)))
         return r, calls, spawned
 
     def item(self, reasons=("ci",)):
@@ -710,6 +716,74 @@ class Redirect(Home):
         self.assertEqual(seen, [])
 
 
+class Drain(Work):
+    def test_a_drain_works_what_is_available_for_its_repositories_and_returns_once_none_is_left(self):
+        inbox = FakeInbox([self.item()], empty_answers=True)
+        r, _, spawned = self.runner([plan(WAIT)], inbox=inbox)
+        with unittest.mock.patch.object(runner, "clone", return_value="/clones/site-0"), \
+                unittest.mock.patch.object(runner, "load", side_effect=FileNotFoundError):
+            r.drain()
+        self.assertEqual((inbox.done, spawned), ([("ack", 12)], []))
+        self.assertEqual(inbox.asked[0], (0, runner.SLOTS, ("cychien/site",)))
+        self.assertEqual(inbox.asked[-1][0], 0)
+
+    def test_a_drain_with_nothing_to_do_returns_at_once(self):
+        inbox = FakeInbox(empty_answers=True)
+        r, calls, _ = self.runner([], inbox=inbox)
+        with unittest.mock.patch.object(runner, "load", side_effect=FileNotFoundError):
+            r.drain()
+        self.assertEqual((len(inbox.asked), calls), (1, []))
+
+    def test_an_inbox_that_does_not_answer_ends_the_drain(self):
+        r, calls, _ = self.runner([], inbox=FakeInbox())
+        with unittest.mock.patch.object(runner, "load", side_effect=FileNotFoundError):
+            r.drain()
+        self.assertEqual(calls, [])
+
+    def test_the_takers_repositories_come_from_runner_json_as_it_is_now(self):
+        inbox = FakeInbox(empty_answers=True)
+        r, _, _ = self.runner([], inbox=inbox)
+        with unittest.mock.patch.object(runner, "load", return_value=runner.Config(RELAY, {"cychien/site": "/w", "cychien/blog": "/b"})):
+            r.drain()
+        self.assertEqual(inbox.asked, [(0, runner.SLOTS, ("cychien/blog", "cychien/site"))])
+
+
+class Events(Work):
+    def run_item(self, plans, output="done"):
+        events = []
+        r, _, _ = self.runner(plans, output=output, events=events)
+        with unittest.mock.patch.object(runner, "clone", return_value="/clones/site-0"):
+            r.work(self.item())
+        return r, [(e["kind"], e["pr"], e["text"]) for e in events], events
+
+    def test_an_agent_that_fixes_the_pull_request_is_told_as_it_starts_and_ends(self):
+        _, told, raw = self.run_item([plan(FIX), plan(WAIT)])
+        url = "https://github.com/cychien/site/pull/12"
+        self.assertEqual(told, [
+            ("started", "cychien/site#12", f"cychien/site#12: Fix round 1 of 2 (ci): test. An agent is working on it (attempt 1 of 2). {url}"),
+            ("fixed", "cychien/site#12", f"cychien/site#12: the agent's fix is pushed, and land watches the pull request again. {url}"),
+        ])
+        self.assertEqual(len({e["id"] for e in raw}), 2)
+
+    def test_a_usage_limit_is_told_with_when_it_is_tried_again(self):
+        _, told, _ = self.run_item([plan(FIX)], output="You've hit your usage limit.")
+        self.assertEqual([k for k, _, _ in told], ["started", "limited"])
+        self.assertEqual(told[1][2], "cychien/site#12: the agent hit the usage limit; it is tried again in 30 minutes.")
+
+    def test_two_agents_that_left_the_head_where_it_was_are_told_once_as_left_for_the_owner(self):
+        _, first, _ = self.run_item([stuck(), stuck()])
+        _, second, _ = self.run_item([stuck(), stuck()])
+        _, third, _ = self.run_item([stuck()])
+        self.assertEqual(([k for k, _, _ in first], [k for k, _, _ in second], third), (["started", "again"], ["started", "left"], []))
+        self.assertIn("2 agents could not move it, so it is left for you until GitHub shows something new.", second[1][2])
+
+    def test_an_event_is_one_json_line_the_box_reads(self):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            runner.print_event({"id": "e", "kind": "fixed", "pr": "a/b#1", "text": "t"})
+        self.assertEqual(json.loads(out.getvalue()), {"land": {"id": "e", "kind": "fixed", "pr": "a/b#1", "text": "t"}})
+
+
 class InboxClient(unittest.TestCase):
     def test_the_inbox_is_read_and_answered_under_the_machine_token(self):
         sent = []
@@ -727,6 +801,8 @@ class InboxClient(unittest.TestCase):
         self.assertEqual(sent[0], ("GET", f"{RELAY}/v1/inbox?wait=50&limit=2", None, 65))
         self.assertEqual([s[1].rsplit("/", 1)[1] for s in sent[1:]], ["ack", "release", "renew"])
         self.assertEqual(sent[2][2], {"not_before": 1234.0})
+        box.take(0, 1, ("cychien/site", "cychien/blog"))
+        self.assertEqual(sent[-1][1], f"{RELAY}/v1/inbox?wait=0&limit=1&repo=cychien/site&repo=cychien/blog")
 
 
 class Hooks(Home):
@@ -743,7 +819,7 @@ class Hooks(Home):
                 steward.advance("/nowhere", request, ("claude", "r1"))
 
     def test_installing_running_or_stopping_the_runner_is_the_users_act_in_an_autonomous_run(self):
-        for verb in ("install", "run", "stop", "uninstall"):
+        for verb in ("install", "run", "drain", "stop", "uninstall"):
             [write] = commands.writes(f"python3 /x/land.py runner {verb}", "/w")
             [moved] = commands.writes(f"python3 /x/land.py runner --apply {verb} --relay https://r --repo a/b=/p", "/w")
             self.assertEqual(moved.kind, commands.WriteKind.LAND_RUNNER)

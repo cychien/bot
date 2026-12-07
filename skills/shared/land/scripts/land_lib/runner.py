@@ -48,6 +48,7 @@ STOP_S = 3600        # how long a stop the runner could not close yet still appl
 LIMIT = re.compile(r"you(?:'|\u2019)ve (?:hit|reached) your [^\n]{0,40}?limit|you(?:'|\u2019)re out of (?:usage )?credits"
                    r"|usage limit reached|limit resets at", re.I)
 BACKOFF_MAX_S = 30
+DRAIN_POLL_S = 5     # how often a drain with work in flight looks for more
 AGENT = ("claude", "-p", "--session-id", "{session}", "{prompt}")
 LAND_SCRIPT = pathlib.Path(__file__).resolve().parent.parent / "land.py"
 PROMPT = """/auto Land {url}. `land.py next` stopped on this:
@@ -213,8 +214,10 @@ class Inbox:
         except urllib.error.HTTPError as e:
             return e.code, e.read().decode(errors="replace")
 
-    def take(self, wait_s: int, limit: int) -> list[Item]:
-        status, text = self.send("GET", f"{self.relay}/v1/inbox?wait={wait_s}&limit={limit}", None, wait_s + 15)
+    def take(self, wait_s: int, limit: int, repos: tuple[str, ...] = ()) -> list[Item]:
+        """Up to `limit` items, waiting up to `wait_s` for one; with `repos`, only items of those repositories."""
+        only = "".join(f"&repo={urllib.parse.quote(r, safe='/')}" for r in repos)
+        status, text = self.send("GET", f"{self.relay}/v1/inbox?wait={wait_s}&limit={limit}{only}", None, wait_s + 15)
         if status == 401:
             raise ConnectionError("the relay refused this machine's gateway token: reconnect it with guard.py gateway connect")
         if status != 200:
@@ -401,9 +404,22 @@ def _tries_lock():
             fcntl.flock(handle, fcntl.LOCK_UN)
 
 
+def headline(instruction: str) -> str:
+    """The line of `next`'s instruction that says what the agent is asked to do, for the owner's topic."""
+    lines = [line.strip() for line in instruction.splitlines() if line.strip()]
+    asked = next((line for line in lines if line.startswith(("Fix round", "Commit needed"))), lines[-1] if lines else "a fix")
+    return asked if len(asked) <= 300 else asked[:299] + "…"
+
+
+def print_event(event: dict) -> None:
+    """One owner-visible event as a JSON line on stdout, which the box carries to the project's topic."""
+    print(json.dumps({"land": event}), flush=True)
+
+
 @dataclasses.dataclass
 class Runner:
-    """One runner process. Every seam a test replaces is a field: the inbox, `next`, the agent's process, the clock."""
+    """One runner process. Every seam a test replaces is a field: the inbox, `next`, the agent's process, the clock, and
+    where owner-visible events go (nowhere, unless `--events` prints them for the box)."""
 
     config: Config
     inbox: Inbox
@@ -413,9 +429,20 @@ class Runner:
     clock: Callable[[], float] = time.time
     sleep: Callable[[float], None] = time.sleep
     stack_of: Optional[Callable[[model.PRRef], tuple[str, tuple[model.PRRef, ...]]]] = None
+    event: Callable[[dict], None] = lambda event: None
 
     def __post_init__(self):
         self.slots = Slots(self.config.slots)
+
+    def tell(self, kind: str, pr: model.PRRef, text: str) -> None:
+        self.event({"id": str(uuid.uuid4()), "kind": kind, "pr": pr.text, "text": text})
+
+    def repos(self) -> tuple[str, ...]:
+        """The repositories this runner has a checkout for, from runner.json as it is now (`config`'s when unreadable)."""
+        try:
+            return tuple(sorted(load().repos))
+        except (OSError, ValueError):
+            return tuple(sorted(self.config.repos))
 
     def key(self, pr: model.PRRef) -> tuple[str, tuple[model.PRRef, ...]]:
         """(the slot key, the PR numbers of its stack): one GitHub read, for the stack this item's PR is a layer of."""
@@ -499,6 +526,8 @@ class Runner:
             self._close_stopped(item, mark)
             return
         session = str(uuid.uuid4())
+        self.tell("started", item.pr, f"{item.pr.text}: {headline(instruction)} An agent is working on it (attempt "
+                                      f"{tries(before) + 1} of {TRIES_PER_ASK}). {item.pr.url}")
         mode.start_runner("claude", session, item.pr, scope)
         prompt = PROMPT.format(url=item.pr.url, instruction=instruction, clone=where, land=LAND_SCRIPT,
                                ref=item.pr.text, session=session)
@@ -508,12 +537,16 @@ class Runner:
             output = self._run_agent(item, scope, argv, where, started)
         except OSError as e:
             self.log(f"{item.pr.text}: the agent could not start ({e}); handed back for {LIMITED_S // 60} minutes")
+            self.tell("no-start", item.pr, f"{item.pr.text}: the agent could not start ({e}); it is tried again in "
+                                           f"{LIMITED_S // 60} minutes.")
             self.inbox.release(item, self.clock() + LIMITED_S)
             return
         if output is None:
             return
         if LIMIT.search(output[-2000:]):
             self.log(f"{item.pr.text}: the agent hit its usage limit; handed back for after it resets")
+            self.tell("limited", item.pr, f"{item.pr.text}: the agent hit the usage limit; it is tried again in "
+                                          f"{LIMITED_S // 60} minutes.")
             self.inbox.release(item, self.clock() + LIMITED_S)
             return
         if self.inbox.renew(item) is not True:
@@ -521,10 +554,16 @@ class Runner:
             return
         _, after = self._next(where, item, ("claude", session), False)
         if after is None:
+            self.tell("fixed", item.pr, f"{item.pr.text}: the agent's fix is pushed, and land watches the pull request again. "
+                                        f"{item.pr.url}")
             self.inbox.ack(item)
         elif after.head == before.head and add_try(before) >= TRIES_PER_ASK:
+            self.tell("left", item.pr, f"{item.pr.text}: {TRIES_PER_ASK} agents could not move it, so it is left for you "
+                                       f"until GitHub shows something new. {item.pr.url}")
             self._leave(item, before)
         else:
+            self.tell("again", item.pr, f"{item.pr.text}: the agent pushed a change and the pull request still needs work; "
+                                        "another agent takes it next.")
             self.inbox.release(item, self.clock() + BUSY_S)
 
     def _leave(self, item: Item, asked: Ask) -> None:
@@ -553,6 +592,7 @@ class Runner:
             closed = self.inbox.ack(item)
         except (OSError, ConnectionError):
             closed = False
+        self.tell("stopped", item.pr, f"{item.pr.text}: stopped by you; it is left for you. {item.pr.url}")
         if closed:
             mark.unlink(missing_ok=True)
             self.log(f"{item.pr.text}: stopped by the owner")
@@ -652,7 +692,7 @@ class Runner:
                 self.sleep(1)
                 continue
             try:
-                items = self.inbox.take(WAIT_S, free)
+                items = self.inbox.take(WAIT_S, free, self.repos())
                 backoff = 1.0
             except (OSError, ConnectionError, ValueError) as e:
                 self.log(f"the inbox did not answer ({e}); polling again in {backoff:.0f} s")
@@ -661,3 +701,28 @@ class Runner:
                 continue
             for item in items:
                 threading.Thread(target=self.work, args=(item,), daemon=True).start()
+
+    def drain(self) -> None:
+        """Work what the inbox holds for this runner's repositories now, and return once nothing is available and no
+        item is in work: the box runs this when the relay says there is work, so the Sprite sleeps between drains. An
+        inbox that does not answer ends the drain once its items in work finish; the relay's next notice runs another."""
+        working: list[threading.Thread] = []
+        while True:
+            working = [t for t in working if t.is_alive()]
+            free = self.slots.free()
+            items: list[Item] = []
+            if free > 0:
+                try:
+                    items = self.inbox.take(0, free, self.repos())
+                except (OSError, ConnectionError, ValueError) as e:
+                    self.log(f"the inbox did not answer ({e}); this drain ends once its work does")
+                    for thread in working:
+                        thread.join()
+                    return
+            for item in items:
+                thread = threading.Thread(target=self.work, args=(item,), daemon=True)
+                thread.start()
+                working.append(thread)
+            if not items and not working:
+                return
+            self.sleep(DRAIN_POLL_S)

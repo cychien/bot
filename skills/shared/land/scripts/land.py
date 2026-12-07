@@ -20,10 +20,11 @@
       Per repository, by the user, with their own `gh` login: print what the merge gate needs, then, at a terminal,
       ask whether to make it so (--apply makes it so without asking; with no terminal and no --apply, nothing changes).
       Flags replace those fields of the repository's .github/land.json; with no config yet it proposes one.
-  land.py runner install --relay URL --repo OWNER/NAME=PATH ... [--apply] | run | status | stop <pr> | uninstall
+  land.py runner install --relay URL --repo OWNER/NAME=PATH ... [--apply] | run | drain [--events] | status | stop <pr> | uninstall
       The local runner, the owner's to install: it long-polls the land relay's inbox and runs `next` for each pull
       request that needs an agent, starting a headless agent when `next` asks for a fix. `install` prints the plan, and
-      with --apply writes ~/.agents/land/runner.json and a LaunchAgent. `stop <pr>` ends the agent working on it.
+      with --apply writes ~/.agents/land/runner.json and a LaunchAgent. `drain` works what the inbox holds now and exits
+      (a project Sprite's box runs it when the relay has work). `stop <pr>` ends the agent working on it.
 
 Exit codes: 0 done, waiting, or nothing to do; 1 the instruction printed needs you (setup: the user must act); 2 usage,
 environment, or a refused --apply; 8 `watch` only, keep waiting.
@@ -270,11 +271,12 @@ def parser() -> argparse.ArgumentParser:
     s.set_defaults(func=cmd_setup)
 
     s = sub.add_parser("runner", allow_abbrev=False, help="the local runner that takes the land relay's inbox (the owner's to install)")
-    s.add_argument("verb", choices=("install", "run", "status", "stop", "uninstall"))
+    s.add_argument("verb", choices=("install", "run", "drain", "status", "stop", "uninstall"))
     s.add_argument("pr", nargs="?", help="stop: the pull request whose agent to stop")
     s.add_argument("--relay", metavar="URL", help="install: the land relay's URL")
     s.add_argument("--repo", action="append", metavar="OWNER/NAME=PATH", help="install: a repository and the checkout the runner clones from")
     s.add_argument("--apply", action="store_true", help="install: write runner.json and the LaunchAgent, and start it")
+    s.add_argument("--events", action="store_true", help="drain: print each owner-visible event as a JSON line, for the box")
     s.set_defaults(func=cmd_runner)
     return p
 
@@ -338,9 +340,13 @@ def cmd_runner(args: argparse.Namespace) -> int:
     config = runner.load()
     try:
         with runner.only_runner():
-            runner.Runner(config, runner.Inbox(config.relay)).serve()
+            if args.verb == "drain":
+                events = runner.print_event if args.events else (lambda event: None)
+                runner.Runner(config, runner.Inbox(config.relay), log=lambda line: print(line, file=sys.stderr), event=events).drain()
+            else:
+                runner.Runner(config, runner.Inbox(config.relay)).serve()
     except OSError as e:
-        print(f"runner run: {e}", file=sys.stderr)
+        print(f"runner {args.verb}: {e}", file=sys.stderr)
         return 1
     return 0
 
