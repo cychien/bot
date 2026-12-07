@@ -49,7 +49,7 @@ export interface BoxConfig {
   tools: URL;
   /** https://telemetry.<account>.workers.dev/otlp/v1/logs */
   telemetry: URL;
-  /** The gateway's URL, for the skills' own gateway.py (SKILLS_GATEWAY_URL). */
+  /** The gateway's URL, for the skills' own gateway.py (BOT_GATEWAY_URL). */
   gateway: URL;
   /** The bot token, from BOT_TOKEN in the service's environment. One token authenticates the link, tools, telemetry,
    * and the skills' gateway calls. */

@@ -166,7 +166,7 @@ def env(gateway, telemetry):
     lines = ["# Written by services/sprites. Secrets are read from their files, never written here."]
     lines += [f'export {name}="$(cat {shlex.quote(str(secrets / name))})"' for name in SECRETS]
     lines += [
-        f"export SKILLS_GATEWAY_URL={shlex.quote(gateway)}",
+        f"export BOT_GATEWAY_URL={shlex.quote(gateway)}",
         "export CLAUDE_CODE_ENABLE_TELEMETRY=1 OTEL_LOGS_EXPORTER=otlp OTEL_METRICS_EXPORTER=none",
         f"export OTEL_EXPORTER_OTLP_LOGS_PROTOCOL=http/json OTEL_EXPORTER_OTLP_LOGS_ENDPOINT={shlex.quote(telemetry)}",
         'export OTEL_EXPORTER_OTLP_HEADERS="Authorization=Bearer $BOT_TOKEN" OTEL_LOGS_EXPORT_INTERVAL=10000',

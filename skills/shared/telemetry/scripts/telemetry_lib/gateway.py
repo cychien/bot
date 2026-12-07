@@ -2,7 +2,7 @@
 run's spending grant. Copy this file unchanged into a skill that needs it; guard's tests keep the copies identical.
 
 Where things live, so the same code runs on a laptop and in a cloud sandbox:
-- The gateway's URL and this machine's bot token: SKILLS_GATEWAY_URL and BOT_TOKEN, else `config.json` in
+- The gateway's URL and this machine's bot token: BOT_GATEWAY_URL and BOT_TOKEN, else `config.json` in
   `~/.agents/gateway/` (GATEWAY_HOME overrides the folder), which `guard.py gateway connect` writes.
 - A run's token, which lets the run spend what the owner allowed: SKILLS_RUN_TOKEN (a cloud orchestrator injects it),
   else the grant autorun saved for this agent session, else for the run AUTORUN_RUN names.
@@ -55,8 +55,8 @@ def _write(path, data):
 def config():
     """(url, token) of the gateway this machine uses, or None. A URL from the environment takes only BOT_TOKEN, so the
     saved token never reaches a gateway the saved config does not name."""
-    if os.environ.get("SKILLS_GATEWAY_URL"):
-        url, token = os.environ["SKILLS_GATEWAY_URL"], os.environ.get("BOT_TOKEN")
+    if os.environ.get("BOT_GATEWAY_URL"):
+        url, token = os.environ["BOT_GATEWAY_URL"], os.environ.get("BOT_TOKEN")
     else:
         saved = _read(home() / "config.json") or {}
         url, token = saved.get("url"), os.environ.get("BOT_TOKEN") or saved.get("token")

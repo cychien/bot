@@ -110,7 +110,7 @@ export function telemetryEnv(config: BoxConfig): Record<string, string> {
     OTEL_EXPORTER_OTLP_LOGS_ENDPOINT: config.telemetry.href,
     OTEL_EXPORTER_OTLP_HEADERS: `Authorization=Bearer ${config.botToken}`,
     OTEL_LOGS_EXPORT_INTERVAL: "10000",
-    SKILLS_GATEWAY_URL: config.gateway.href.replace(/\/$/, ""),
+    BOT_GATEWAY_URL: config.gateway.href.replace(/\/$/, ""),
     MCP_TOOL_TIMEOUT: "180000",
     MCP_DISCOVERY_CACHE: "1",
   };

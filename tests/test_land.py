@@ -3453,7 +3453,7 @@ class HookHarness(unittest.TestCase):
         self.env = {**os.environ, "HOOK_RUNTIME_HOME": str(base / "hook-runtime"), "LAND_HOME": str(self.land_home),
                     "AUTORUN_HOME": str(base / "autorun"), "GUARD_HOME": str(base / "guard"), "SENTINEL_HOME": str(base / "sentinel"),
                     "GATEWAY_HOME": str(base / "gateway"), "GUARD_SKILL_ROOTS": str(self.skills), "AUTORUN_SKILL_ROOTS": str(self.skills),
-                    "ORCHESTRATOR_HOME": str(base / "orchestrator"), "GUARD_HEADLESS": "0", "SKILLS_GATEWAY_URL": "http://127.0.0.1:9",
+                    "ORCHESTRATOR_HOME": str(base / "orchestrator"), "GUARD_HEADLESS": "0", "BOT_GATEWAY_URL": "http://127.0.0.1:9",
                     "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t", "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@t"}
         for key in ("AUTORUN_RUN", "AUTORUN_DELEGATE", "HOOK_RUNTIME_DISABLE", "CURSOR_VERSION", "CLAUDE_CODE_SESSION_ID", "CODEX_THREAD_ID",
                     "BOT_TOKEN"):

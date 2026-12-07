@@ -103,7 +103,7 @@ class Gateway(SeoTestCase):
         super().setUp()
         secrets = ("DATAFORSEO_", "SEO_GOOGLE_CLIENT_", "SEO_GOOGLE_REFRESH_")
         self.env_file.write_text("\n".join(line for line in self.env_file.read_text().splitlines() if not line.startswith(secrets)) + "\n")
-        patch = mock.patch.dict(os.environ, {"SKILLS_GATEWAY_URL": f"{GATEWAY_URL}/", "BOT_TOKEN": GATEWAY_TOKEN})
+        patch = mock.patch.dict(os.environ, {"BOT_GATEWAY_URL": f"{GATEWAY_URL}/", "BOT_TOKEN": GATEWAY_TOKEN})
         patch.start()
         self.addCleanup(patch.stop)
         self.init()

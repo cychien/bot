@@ -28,7 +28,7 @@ class Harness(unittest.TestCase):
         patch = mock.patch.dict(os.environ, self.env)
         patch.start()
         self.addCleanup(patch.stop)
-        for key in ("AUTORUN_BOUNDARY_PID", "AUTORUN_RUN", "SKILLS_GATEWAY_URL", "BOT_TOKEN"):
+        for key in ("AUTORUN_BOUNDARY_PID", "AUTORUN_RUN", "BOT_GATEWAY_URL", "BOT_TOKEN"):
             os.environ.pop(key, None)
         # A flush that just ran keeps hooks from starting a real one in the background while a test reads the spool.
         (self.home / "telemetry").mkdir()

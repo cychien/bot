@@ -276,7 +276,7 @@ def run_gateway(args):
     if args.action == "connect":
         if not args.url or not args.token:
             sys.exit("guard: gateway connect needs --url and --token (the token the gateway's admin page created for this machine)")
-        names = ("SKILLS_GATEWAY_URL", "BOT_TOKEN")
+        names = ("BOT_GATEWAY_URL", "BOT_TOKEN")
         before = [os.environ.pop(name, None) for name in names]
         gateway.save_config(args.url, args.token)
         try:

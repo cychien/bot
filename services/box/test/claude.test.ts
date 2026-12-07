@@ -43,7 +43,7 @@ const TELEMETRY = {
   OTEL_EXPORTER_OTLP_LOGS_ENDPOINT: "https://telemetry.example.workers.dev/otlp/v1/logs",
   OTEL_EXPORTER_OTLP_HEADERS: "Authorization=Bearer bot-1",
   OTEL_LOGS_EXPORT_INTERVAL: "10000",
-  SKILLS_GATEWAY_URL: "https://gateway.example.workers.dev",
+  BOT_GATEWAY_URL: "https://gateway.example.workers.dev",
   MCP_TOOL_TIMEOUT: "180000",
   MCP_DISCOVERY_CACHE: "1",
 };
