@@ -255,6 +255,10 @@ class BotToken(unittest.TestCase):
     def test_the_saved_token_serves_when_neither_is_set(self):
         self.assertEqual(self.config(), ("https://saved.test", "sg_saved"))
 
+    def test_a_url_from_the_environment_never_takes_the_saved_token(self):
+        self.assertIsNone(self.config(SKILLS_GATEWAY_URL="https://other.test"))
+        self.assertEqual(self.config(SKILLS_GATEWAY_URL="https://other.test", BOT_TOKEN="sg_bot"), ("https://other.test", "sg_bot"))
+
     def test_a_bot_token_with_no_url_anywhere_is_no_gateway(self):
         (pathlib.Path(os.environ["GATEWAY_HOME"]) / "config.json").unlink()
         self.assertIsNone(self.config(BOT_TOKEN="sg_bot"))

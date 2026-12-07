@@ -53,10 +53,13 @@ def _write(path, data):
 
 
 def config():
-    """(url, token) of the gateway this machine uses, or None."""
-    saved = _read(home() / "config.json") or {}
-    url = os.environ.get("SKILLS_GATEWAY_URL") or saved.get("url")
-    token = os.environ.get("BOT_TOKEN") or saved.get("token")
+    """(url, token) of the gateway this machine uses, or None. A URL from the environment takes only BOT_TOKEN, so the
+    saved token never reaches a gateway the saved config does not name."""
+    if os.environ.get("SKILLS_GATEWAY_URL"):
+        url, token = os.environ["SKILLS_GATEWAY_URL"], os.environ.get("BOT_TOKEN")
+    else:
+        saved = _read(home() / "config.json") or {}
+        url, token = saved.get("url"), os.environ.get("BOT_TOKEN") or saved.get("token")
     return (url.rstrip("/"), token) if url and token else None
 
 
