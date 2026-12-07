@@ -1,6 +1,6 @@
 # telemetry
 
-The Worker `telemetry`: the one writer of the D1 table `events` in the database `skills-telemetry`. It decides nothing.
+The Worker `telemetry`: the one writer of the D1 table `events` in the database `telemetry`. It decides nothing.
 
 - `POST /otlp/v1/logs` takes OpenTelemetry logs as http/json under a bot token, checked with the gateway's
   `GatewayRpc.machineToken`: Claude Code's native events and the `telemetry` skill's hook events, which carry the
@@ -19,8 +19,8 @@ The Worker `telemetry`: the one writer of the D1 table `events` in the database 
 The database exists; to create it elsewhere, put the new id in `wrangler.jsonc` and apply the schema:
 
 ```
-npx wrangler d1 create skills-telemetry
-npx wrangler d1 migrations apply skills-telemetry --remote
+npx wrangler d1 create telemetry
+npx wrangler d1 migrations apply telemetry --remote
 ```
 
-Read it with `npx wrangler d1 execute skills-telemetry --remote --command "SELECT ..."`.
+Read it with `npx wrangler d1 execute telemetry --remote --command "SELECT ..."`.
