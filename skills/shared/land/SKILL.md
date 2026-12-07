@@ -44,7 +44,7 @@ You never do these by hand, and `next` does each one whenever the pull request n
 
 - **The push and the pull request**, as the bot, so the user can approve with a real review.
 - **Auto-merge**, squash, armed for the current head on every open pull request that is not parked, or a squash merge of that head asked of GitHub when the pull request could merge right now.
-- **The preview.** When the change touches the repository's design or content paths, it runs the repository's preview command (from the default branch's config, never your working tree) for the head commit and writes the link under `## Preview`. Pass `--preview-path /blog/<slug>` to link a page under it. A pull request that touches neither has no link.
+- **The preview.** When the change touches the repository's design or content paths, it runs the repository's preview command (from the default branch's config, never your working tree) for the head commit and writes the link under `## Preview`. Pass `--preview-path /blog/<slug>` to link a page under it. A pull request that touches neither has no link. Once the pull request merges or closes, `next` runs the repository's `preview_cleanup` command and the section says the preview was removed; a closed pull request the session no longer watches reaches the runner through the relay, and a cleanup that failed is offered again by the relay's daily sweep.
 - **The review request** to the user, for a held or parked pull request.
 - **The branch update** when the default branch moved, which is not a fix round. A pull request held for the user is updated only once they approved it.
 - **The fix-round count**, kept in journal comments on the pull request, so it survives the session, a crash, and a takeover.
@@ -114,7 +114,18 @@ What it sets: the `land` ruleset on the default branch (required checks that mus
 }
 ```
 
-The preview command runs in the checkout with `LAND_PR`, `LAND_BRANCH`, and `LAND_HEAD` set, and the last https URL it prints is the link. On a repository that is already gated, the workflow and config changes arrive as a pull request the user's own login opens, with auto-merge armed. `land/policy` counts a pull request the owner opened and pushed as reviewed by the owner, so it merges on green, and setup never turns the ruleset off.
+The preview command runs in the checkout with `LAND_PR`, `LAND_BRANCH`, and `LAND_HEAD` set, and the last https URL it prints is the link. An optional `preview_cleanup` command, valid only beside `preview`, runs the same way once the pull request closes; it exits 0 when the preview is gone, already gone included.
+
+### Previews on Cloudflare Workers
+
+For a repository with exactly one Wrangler config that serves static assets, setup proposes a Cloudflare Workers Preview per pull request (`pr-<n>`, its URL bound to the head) and its cleanup:
+
+```
+preview:          cd site && pnpm install --frozen-lockfile && pnpm run build && npx wrangler preview --name "pr-$LAND_PR" --json
+preview_cleanup:  cd site && npx wrangler preview delete --name "pr-$LAND_PR" --skip-confirmation 2>&1 | grep -E 'deleted successfully|code: 10025'
+```
+
+The Worker needs `"previews": {}` and a preview host (`"preview_urls": true`, or a route with `previews_enabled`) in its config, published once to production with Wrangler, and Wrangler 4.135 or later; setup notes what the config lacks. A preview is public with `noindex`, shares the Worker's D1 and KV bindings (Durable Objects are isolated per preview), and the oldest is evicted at the plan's cap (100 per Worker on the free plan). Pass `--preview` and `--preview-cleanup` to setup to change either command, `''` to drop it. On a repository that is already gated, the workflow and config changes arrive as a pull request the user's own login opens, with auto-merge armed. `land/policy` counts a pull request the owner opened and pushed as reviewed by the owner, so it merges on green, and setup never turns the ruleset off.
 
 ### When setup refuses
 
