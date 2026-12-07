@@ -178,13 +178,16 @@ async function owner(request: Request, env: Env, ctx: ExecutionContext, path: st
   }
   if (request.method === "POST" && !sameOrigin(request)) return messagePage("Not allowed", "This must be sent from the gateway's own page.", 403);
   const book = ledger(env);
+  if (env.PASSKEY_RESET && (await book.resetPasskeys(env.PASSKEY_RESET))) {
+    console.log(JSON.stringify({ "event.name": "gateway.passkeys_reset", mark: env.PASSKEY_RESET, by: email }));
+  }
   const hasPasskey = async () => ((await book.passkeys()) as Passkey[]).length > 0;
   try {
     if (path === "/admin/passkeys/options" && request.method === "POST") {
       const name = String((await jsonBody(request)).name ?? "passkey");
       if (await hasPasskey()) return json({ authorize: true, ...(await assertionOptions(book, request, "authorize-register", "owner", { name })) });
       if (await book.bootstrapped()) {
-        return json({ message: "Every passkey was removed; a new first passkey needs the owner to reset the gateway's ledger." }, 409);
+        return json({ message: "Every passkey was removed; deploy the gateway with a new PASSKEY_RESET to register a first one again." }, 409);
       }
       return json(await registrationOptions(book, request, email, name));
     }

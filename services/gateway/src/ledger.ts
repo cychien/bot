@@ -442,6 +442,16 @@ export class Ledger extends DurableObject<Env> {
     this.sql.exec("INSERT INTO settings (key, value) VALUES ('passkey_bootstrapped', '1') ON CONFLICT (key) DO NOTHING");
   }
 
+  /** Forget every passkey once per `mark`, so the next one registers with only the owner's sign-in. Only a deploy sets
+   * the mark, which makes this the owner's way back from lost passkeys or a gateway hostname that changed. */
+  resetPasskeys(mark: string): boolean {
+    if (this.sql.exec("SELECT 1 FROM settings WHERE key = 'passkey_reset' AND value = ?", mark).toArray().length) return false;
+    this.sql.exec("DELETE FROM passkeys");
+    this.sql.exec("DELETE FROM settings WHERE key = 'passkey_bootstrapped'");
+    this.sql.exec("INSERT INTO settings (key, value) VALUES ('passkey_reset', ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value", mark);
+    return true;
+  }
+
   bootstrapped(): boolean {
     return this.sql.exec("SELECT 1 FROM settings WHERE key = 'passkey_bootstrapped'").toArray().length > 0;
   }

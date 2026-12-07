@@ -1,4 +1,4 @@
-import { env, reset, runInDurableObject } from "cloudflare:test";
+import { createExecutionContext, env, reset, runInDurableObject, waitOnExecutionContext } from "cloudflare:test";
 import { exports } from "cloudflare:workers";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { httpAnswer } from "../src/call";
@@ -10,6 +10,7 @@ import type { Env as GatewayEnv } from "../src/env";
 import { grantCovers } from "../src/ledger";
 import { PHASE, announce } from "../src/notices";
 import { canonical, sha256 } from "../src/util";
+import worker from "../src/index";
 import { SoftAuthenticator } from "./authenticator";
 
 const ORIGIN = "https://gw.example.com";
@@ -930,6 +931,24 @@ describe("the owner's pages", () => {
     const phone = await SoftAuthenticator.create();
     expect((await registerPasskey(phone, "iPhone", owner)).status).toBe(200);
     expect(((await book().passkeys()) as { name: string }[]).map((k) => k.name)).toEqual(["MacBook", "iPhone"]);
+  });
+
+  it("forget every passkey once per PASSKEY_RESET a deploy sets, so a first one registers again on the owner's sign-in", async () => {
+    const adminWith = async (mark: string) => {
+      const ctx = createExecutionContext();
+      const request = new Request(`${ORIGIN}/admin`, { headers: { "cf-access-jwt-assertion": await accessJwt() } });
+      const response = await worker.fetch(request, { ...env, PASSKEY_RESET: mark } as GatewayEnv, ctx);
+      await waitOnExecutionContext(ctx);
+      return response.status;
+    };
+    const newHost = await SoftAuthenticator.create();
+    expect((await registerPasskey(newHost, "iPhone")).body.authorize).toBe(true);
+    expect(await adminWith("2026-12-07")).toBe(200);
+    expect(await book().passkeys()).toEqual([]);
+    expect((await registerPasskey(newHost, "iPhone")).status).toBe(200);
+    expect(await adminWith("2026-12-07")).toBe(200);
+    expect(((await book().passkeys()) as { name: string }[]).map((k) => k.name)).toEqual(["iPhone"]);
+    expect((await registerPasskey(await SoftAuthenticator.create(), "intruder")).body.authorize).toBe(true);
   });
 
   it("refuse a decision posted from another origin", async () => {

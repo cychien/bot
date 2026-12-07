@@ -27,4 +27,6 @@ export interface Env {
   TIMEZONE?: string;
   DATAFORSEO_BASE?: string;
   NTFY_BASE?: string;
+  /** A new value forgets every passkey on the next /admin visit (`wrangler deploy --var PASSKEY_RESET:<date>`). */
+  PASSKEY_RESET?: string;
 }
