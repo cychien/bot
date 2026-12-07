@@ -21,6 +21,8 @@ import type { Delivery, Reason, Touch } from "./webhook";
 export const SWEEP_MS = 5 * 60_000;
 export const SEEN_MS = 24 * 3600_000;
 export const RETRY_MS = 30_000;
+/** How often the hub looks for closed pull requests whose preview is still up: a lost `closed` delivery, a failed removal. */
+export const PREVIEW_SWEEP_MS = 24 * 3600_000;
 
 /** What to read again, as stored: a Touch with the reasons and times of every delivery that named it, and a version
  * that rises with each, so the alarm clears only what it read. */
@@ -41,6 +43,11 @@ export function touches(read: Read, mark: Mark): boolean {
   if (t.kind === "base") return read.base === t.branch || read.branches.includes(t.branch);
   if (t.kind === "pull") return read.landing.layers.some((l) => l.number === t.number);
   return read.heads.includes(t.sha);
+}
+
+/** The pull requests a `closed` delivery named, whose preview the hub reads to see whether one is still up. Pure. */
+export function closing(marks: readonly Mark[]): number[] {
+  return marks.flatMap((mark) => (mark.touch.kind === "pull" && mark.reasons.includes("closed") ? [mark.touch.number] : []));
 }
 
 /** The reasons to offer the inbox for each pull request of a landing, by number, and the digest to store for each. Pure.
@@ -65,7 +72,7 @@ export function agentWork(read: Read, marks: readonly Mark[], offered: ReadonlyM
     for (const mark of marks) {
       const t = mark.touch;
       const mine = (t.kind === "pull" && t.number === layer.number) || (t.kind === "commit" && t.sha === layer.head);
-      if (mine) for (const reason of mark.reasons) if (reason !== "sweep") add(layer.number, reason, null);
+      if (mine) for (const reason of mark.reasons) if (reason !== "sweep" && reason !== "closed") add(layer.number, reason, null);
     }
     const reason = layer.block && layer.block in fromBlock ? fromBlock[layer.block as keyof typeof fromBlock] : null;
     if (reason) {
@@ -150,10 +157,15 @@ export class RepoHub extends DurableObject<Env> {
    *       later                     -> log; go on
    *     for each [number, reasons] of agentWork(landing, marks, offered):
    *       inbox.offer(repo, number, reason, now) for each; store the digest
-   *   delete the marks read at the start whose version did not move meanwhile; prune seen older than SEEN_MS, and
+   *   live = github.livePreviews(closing(marks), preview sweep due): each closed bot pull request whose preview is up
+ *     any failure                 -> log; set the alarm to now + RETRY_MS; return, the marks kept
+ *   inbox.offer(repo, number, "closed", now) for each; `next` on the runner takes the preview down
+ *   preview_sweep_at = now + PREVIEW_SWEEP_MS when it ran; previews_up = whether it found any
+ *   delete the marks read at the start whose version did not move meanwhile; prune seen older than SEEN_MS, and
    *   rewritten rows whose branch no landing names
    *   sweep_at = now + SWEEP_MS when sweep ran
-   *   set the alarm: now when marks remain, sweep_at while state.landings is not empty, else none
+   *   set the alarm: now when marks remain, sweep_at while state.landings is not empty, preview_sweep_at while
+ *   previews_up, else none
    *
    * A throw leaves the marks in place and the runtime calls the alarm again, so every step above is safe to repeat:
    * `drive` over a fresh read gives nothing for what the last attempt finished. */
@@ -205,6 +217,20 @@ export class RepoHub extends DurableObject<Env> {
         if (work.digest) this.ctx.storage.sql.exec("INSERT INTO offered (number, digest) VALUES (?, ?) ON CONFLICT(number) DO UPDATE SET digest = excluded.digest", number, work.digest);
       }
     }
+    const previewSweepAt = Number(this.meta("preview_sweep_at") ?? 0);
+    const previewSweep = now >= previewSweepAt;
+    let live: number[];
+    try {
+      live = await github.livePreviews(closing(marks), previewSweep);
+    } catch (e) {
+      console.log(JSON.stringify({ "event.name": "relay.unavailable", repo: `${repo.owner}/${repo.name}`, message: e instanceof Error ? e.message : String(e) }));
+      await this.ctx.storage.setAlarm(now + RETRY_MS);
+      return;
+    }
+    for (const number of live) await inbox.offer(repo, number, "closed", now);
+    const nextPreviewSweep = previewSweep ? now + PREVIEW_SWEEP_MS : previewSweepAt;
+    if (previewSweep) this.setMeta("preview_sweep_at", String(nextPreviewSweep));
+    if (previewSweep || live.length) this.setMeta("previews_up", live.length ? "1" : "0");
     for (const mark of marks) this.ctx.storage.sql.exec("DELETE FROM mark WHERE key = ? AND version = ?", mark.key, mark.version);
     this.ctx.storage.sql.exec("DELETE FROM seen WHERE at < ?", now - SEEN_MS);
     const open = new Set(state.landings.flatMap((r) => r.landing.layers.map((l) => l.number)));
@@ -214,8 +240,10 @@ export class RepoHub extends DurableObject<Env> {
     const nextSweep = sweep ? now + SWEEP_MS : sweepAt;
     this.setMeta("sweep_at", String(nextSweep));
     const remaining = this.ctx.storage.sql.exec("SELECT key FROM mark").toArray().length;
+    const previewsUp = this.meta("previews_up") === "1";
+    const due = [state.landings.length ? nextSweep : null, previewsUp ? nextPreviewSweep : null].filter((t) => t !== null);
     if (remaining) await this.ctx.storage.setAlarm(Date.now());
-    else if (state.landings.length) await this.ctx.storage.setAlarm(nextSweep);
+    else if (due.length) await this.ctx.storage.setAlarm(Math.min(...due));
     else await this.ctx.storage.deleteAlarm();
   }
 

@@ -1,0 +1,62 @@
+[
+  {
+    "name": "a deployed preview",
+    "body": "## Scope\n\nx\n\n## Preview\n\n<!-- land:preview v1 {\"head\": \"1111111111111111111111111111111111111111\", \"paths\": [], \"url\": \"https://p.example/x\"} -->\nBuilt from 111111111111:",
+    "live": true
+  },
+  {
+    "name": "a heading in another case, then a later section",
+    "body": "## preview  \n<!-- land:preview v1 {\"head\": \"1111111111111111111111111111111111111111\", \"url\": \"https://p/x\"} -->\n\n## Verification\n\n- ok",
+    "live": true
+  },
+  {
+    "name": "removed after the pull request closed",
+    "body": "## Preview\n\n<!-- land:preview v1 {\"head\": \"1111111111111111111111111111111111111111\", \"removed\": true, \"url\": \"https://p/x\"} -->",
+    "live": false
+  },
+  {
+    "name": "a failed deploy",
+    "body": "## Preview\n\n<!-- land:preview v1 {\"head\": \"1111111111111111111111111111111111111111\", \"url\": null} -->",
+    "live": false
+  },
+  {
+    "name": "a blank url",
+    "body": "## Preview\n\n<!-- land:preview v1 {\"head\": \"1111111111111111111111111111111111111111\", \"url\": \"  \"} -->",
+    "live": false
+  },
+  {
+    "name": "a short head",
+    "body": "## Preview\n\n<!-- land:preview v1 {\"head\": \"abc\", \"url\": \"https://p/x\"} -->",
+    "live": false
+  },
+  {
+    "name": "the mark not on the first line",
+    "body": "## Preview\n\nsee below\n<!-- land:preview v1 {\"head\": \"1111111111111111111111111111111111111111\", \"url\": \"https://p/x\"} -->",
+    "live": false
+  },
+  {
+    "name": "the mark under another section",
+    "body": "## Scope\n\n<!-- land:preview v1 {\"head\": \"1111111111111111111111111111111111111111\", \"url\": \"https://p/x\"} -->",
+    "live": false
+  },
+  {
+    "name": "broken JSON",
+    "body": "## Preview\n\n<!-- land:preview v1 {\"head\": -->",
+    "live": false
+  },
+  {
+    "name": "a JSON list",
+    "body": "## Preview\n\n<!-- land:preview v1 [1] -->",
+    "live": false
+  },
+  {
+    "name": "no body",
+    "body": "",
+    "live": false
+  },
+  {
+    "name": "removed is not true",
+    "body": "## Preview\n\n<!-- land:preview v1 {\"head\": \"1111111111111111111111111111111111111111\", \"removed\": \"yes\", \"url\": \"https://p/x\"} -->",
+    "live": true
+  }
+]

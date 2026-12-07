@@ -4,7 +4,7 @@ import type { RepoName } from "./env";
 
 /** What happened on a pull request that an agent may have to answer. The inbox item carries it for the runner's log;
  * `land.py next` decides what, if anything, it means. */
-export type Reason = "ci" | "conflict" | "review" | "comment" | "restack" | "sweep";
+export type Reason = "ci" | "conflict" | "review" | "comment" | "restack" | "sweep" | "closed";
 
 /** What a delivery says to read again. */
 export type Touch =
@@ -51,7 +51,8 @@ function repoOf(payload: Json): RepoName | null {
  *
  *   push                         ref refs/heads/<b>                       -> base <b>; forced, not a deletion -> with
  *                                                                            rewrittenAt = repository.pushed_at
- *   pull_request                 any action                               -> pull <n>
+ *   pull_request                 closed                                   -> pull <n>, "closed"
+ *                                any other action                         -> pull <n>
  *   pull_request_review          submitted, changes_requested or a body   -> pull <n>, "review"
  *                                submitted approved, dismissed            -> pull <n>
  *   pull_request_review_comment  created, sender is not a bot             -> pull <n>, "review"
@@ -87,7 +88,7 @@ export function parse(event: string, id: string, body: string): Delivery | null 
         : { id, repo, touch: { kind: "base", branch } };
     }
     case "pull_request":
-      return pull(payload.pull_request, null);
+      return pull(payload.pull_request, payload.action === "closed" ? "closed" : null);
     case "pull_request_review": {
       const review = payload.review ?? {};
       const asks = payload.action === "submitted" && (review.state === "changes_requested" || (typeof review.body === "string" && review.body.trim() !== ""));

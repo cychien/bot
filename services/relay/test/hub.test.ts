@@ -1,8 +1,8 @@
 import { env, runInDurableObject } from "cloudflare:test";
 import { exports } from "cloudflare:workers";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { Read } from "../src/github";
-import { type Mark, agentWork, touches } from "../src/hub";
+import { type Mark, PREVIEW_SWEEP_MS, agentWork, closing, touches } from "../src/hub";
 
 const H = (c: string) => c.repeat(40);
 const read: Read = {
@@ -43,6 +43,49 @@ describe("the work the hub offers the inbox", () => {
     });
     const later = agentWork(read, [], new Map([[87, `${H("b")}:red`], [88, `${H("c")}:conflict`]]));
     expect(Object.fromEntries(later)).toEqual({});
+  });
+});
+
+describe("closed pull requests and their previews", () => {
+  it("reads only the pull requests a closed delivery named, and never offers their close as a landing's work", () => {
+    const marks = [mark({ kind: "pull", number: 90, reason: "closed" }, ["closed"]), mark({ kind: "pull", number: 86, reason: "closed" }, ["review", "closed"]),
+      mark({ kind: "pull", number: 91, reason: null }), mark({ kind: "base", branch: "main" })];
+    expect(closing(marks)).toEqual([90, 86]);
+    expect(Object.fromEntries(agentWork(read, marks, new Map([[87, `${H("b")}:red`], [88, `${H("c")}:conflict`]])))).toEqual({ 86: { reasons: ["review"], digest: null } });
+  });
+
+  it("offers the inbox each closed bot pull request whose preview is up, then looks again a day later", async () => {
+    const live = (number: number, over: Record<string, unknown> = {}) => ({
+      number, state: "MERGED", isCrossRepository: false, author: { login: "cychien-land", __typename: "Bot" },
+      body: `## Preview\n\n<!-- land:preview v1 {"head": "${H("1")}", "paths": [], "url": "https://p.example/x"} -->`, ...over,
+    });
+    const queries: string[] = [];
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async (_input, init) => {
+      const query = String(JSON.parse(String(init?.body)).query);
+      queries.push(query);
+      const repository = query.includes("recent:")
+        ? { p90: live(90), recent: { nodes: [live(90), live(92), live(93, { body: "## Scope" }), live(94, { author: { login: "someone", __typename: "User" } })] } }
+        : { owner: { login: "cychien" }, defaultBranchRef: { name: "main" }, config: { text: JSON.stringify({ version: 1, mode: "gated", checks: [] }) },
+            pullRequests: { nodes: [], pageInfo: { hasNextPage: false, endCursor: null } } };
+      return new Response(JSON.stringify({ data: { repository } }));
+    });
+    const hub = env.REPO_HUB.get(env.REPO_HUB.idFromName("cychien/preview-sweep"));
+    try {
+      const at = Date.now();
+      await hub.deliver({ id: "closed-90", repo: { owner: "cychien", name: "preview-sweep" }, touch: { kind: "pull", number: 90, reason: "closed" } }, at);
+      const inbox = env.INBOX.get(env.INBOX.idFromName("inbox"));
+      const items = () => runInDurableObject(inbox, (_, state) =>
+        state.storage.sql.exec("SELECT number, reasons FROM item WHERE repo = 'cychien/preview-sweep' ORDER BY number").toArray());
+      await vi.waitFor(async () => expect(await items()).toHaveLength(2));
+      expect(await items()).toEqual([{ number: 90, reasons: '["closed"]' }, { number: 92, reasons: '["closed"]' }]);
+      expect(queries.filter((q) => q.includes("recent:"))).toHaveLength(1);
+      const [sweepAt, alarm] = await runInDurableObject(hub, async (_, state) => [
+        Number(state.storage.sql.exec("SELECT value FROM meta WHERE key = 'preview_sweep_at'").one().value), await state.storage.getAlarm()]);
+      expect(sweepAt).toBeGreaterThanOrEqual(at + PREVIEW_SWEEP_MS);
+      expect(alarm).toBe(sweepAt);
+    } finally {
+      fetchSpy.mockRestore();
+    }
   });
 });
 

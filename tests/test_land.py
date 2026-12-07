@@ -1861,6 +1861,13 @@ class PreviewSection(unittest.TestCase):
         self.assertEqual(github.preview_link(text), removed)
         self.assertFalse(removed.live)
 
+    def test_the_relay_reads_a_mark_live_exactly_when_the_policy_counts_its_head(self):
+        cases = json.loads((ROOT / "services/relay/test/fixtures/preview_marks.json").read_text())
+        self.assertGreater(len(cases), 10)
+        for case in cases:
+            with self.subTest(case["name"]):
+                self.assertEqual(policy.preview_head(case["body"]) is not None, case["live"])
+
 
 def fake_send(answers):
     calls = []

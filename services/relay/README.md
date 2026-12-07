@@ -9,7 +9,8 @@ It holds one secret, the webhook secret. GitHub tokens and the check of a machin
 | File | What it owns |
 | --- | --- |
 | `src/webhook.ts` | Verifying a delivery and reading which pull request, commit, or branch it names. No decision. |
-| `src/hub.ts` | `RepoHub`, one Durable Object per repository. A delivery only marks what to read again; the alarm is the one loop that reads GitHub and acts. |
+| `src/hub.ts` | `RepoHub`, one Durable Object per repository. A delivery only marks what to read again; the alarm is the one loop that reads GitHub and acts. It also offers the inbox each closed bot pull request whose preview is still up, from a `closed` delivery and a daily sweep of the 50 most recently closed, so a runner takes the preview down. |
+| `src/preview.ts` | `previewLive`, the relay's reader of a pull request's `## Preview` mark, held with land's `policy.preview_mark` to `test/fixtures/preview_marks.json`. |
 | `src/drive.ts` | The rule, and its one home: which agentless actions a landing needs now. `land.py next` never arms, merges, or rebases a stack on GitHub. Its cases are `test/fixtures/drive_cases.json`. |
 | `src/github.ts` | One read that gives every landing of a repository, and one `apply` per action. |
 | `src/inbox.ts` | `Inbox`, the queue of pull requests that need an agent: one item per pull request, leased to a runner that names its repositories. Its alarm tells chat again when a released item or an expired lease comes due. |
