@@ -421,6 +421,23 @@ class ReviewFixes(Work):
 
 
 class Install(Home):
+    def test_a_runner_serves_at_most_as_many_repositories_as_one_take_can_name(self):
+        repos = {f"o/r{n}": "/w" for n in range(runner.REPOS_LIMIT)}
+        self.assertEqual(len(runner.decode({"relay": RELAY, "repos": repos}).repos), runner.REPOS_LIMIT)
+        with self.assertRaisesRegex(ValueError, f"repos maps 51 repositories; one runner serves at most {runner.REPOS_LIMIT}"):
+            runner.decode({"relay": RELAY, "repos": {**repos, "o/extra": "/w"}})
+
+    def test_a_clone_finds_its_checkout_whatever_the_case_of_its_name(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            source = pathlib.Path(tmp) / "source"
+            subprocess.run(["git", "init", "-q", "-b", "main", str(source)], check=True)
+            subprocess.run(["git", "-C", str(source), "-c", "user.name=x", "-c", "user.email=x@e", "commit", "-q", "--allow-empty", "-m", "x"], check=True)
+            subprocess.run(["git", "-C", str(source), "remote", "add", "origin", str(source)], check=True)
+            runner.save(runner.Config(RELAY, {"Cychien/Site": str(source)}))
+            with unittest.mock.patch.object(runner, "home", return_value=pathlib.Path(tmp) / "runner-home"):
+                where = runner.clone(runner.load(), SITE, 0)
+            self.assertTrue((pathlib.Path(where) / ".git").exists())
+
     def test_install_names_what_is_wrong_and_keeps_a_hand_set_agent(self):
         with tempfile.TemporaryDirectory() as tmp:
             main, linked = pathlib.Path(tmp) / "main", pathlib.Path(tmp) / "linked"
@@ -755,6 +772,13 @@ class Drain(Work):
             r.drain()
         self.assertEqual(calls, [])
 
+    def test_a_halted_drain_takes_nothing(self):
+        inbox = FakeInbox([self.item()], empty_answers=True)
+        r, calls, _ = self.runner([], inbox=inbox)
+        r.halt.set()
+        r.drain()
+        self.assertEqual((inbox.asked, calls), ([], []))
+
     def test_the_takers_repositories_come_from_runner_json_as_it_is_now(self):
         inbox = FakeInbox(empty_answers=True)
         r, _, _ = self.runner([], inbox=inbox)
@@ -791,6 +815,54 @@ class Events(Work):
         _, third, _ = self.run_item([stuck()])
         self.assertEqual(([k for k, _, _ in first], [k for k, _, _ in second], third), (["started", "again"], ["started", "left"], []))
         self.assertIn("2 agents could not move it, so it is left for you until GitHub shows something new.", second[1][2])
+
+    def test_an_agent_that_left_the_head_unchanged_is_not_told_as_a_push(self):
+        _, unchanged, _ = self.run_item([stuck(), stuck()])
+        _, moved, _ = self.run_item([stuck(), stuck(head="b" * 40)])
+        self.assertEqual(unchanged[1][2], "cychien/site#12: the agent left it unchanged; another agent takes it next.")
+        self.assertEqual(moved[1][2], "cychien/site#12: the agent pushed a change, and the pull request still needs work; "
+                                      "another agent takes it next.")
+
+    def test_every_started_agent_is_told_ending_when_its_lease_is_lost_or_its_run_fails(self):
+        class Lost(FakeInbox):
+            def renew(self, item):
+                return False
+
+        events = []
+        r, _, _ = self.runner([plan(FIX)], inbox=Lost(), events=events)
+        with unittest.mock.patch.object(runner, "clone", return_value="/clones/site-0"):
+            r.work(self.item())
+        self.assertEqual([(e["kind"], e["text"]) for e in events][1:], [
+            ("interrupted", "cychien/site#12: the agent stopped because its hold on this work ran out; it is tried again.")])
+        events.clear()
+        r, _, _ = self.runner([plan(FIX)], events=events)
+        r.advance = lambda *a, **kw: (_ for _ in ()).throw(steward.StewardError("gh failed")) if events else plan(FIX)
+        with unittest.mock.patch.object(runner, "clone", return_value="/clones/site-0"):
+            r.work(self.item())
+        self.assertEqual([(e["kind"], e["text"]) for e in events][1:], [
+            ("interrupted", "cychien/site#12: the agent stopped because its run ended early; it is tried again.")])
+
+    def test_a_halt_ends_the_running_agent_and_hands_its_item_back_at_once(self):
+        events = []
+        inbox = FakeInbox([self.item()], empty_answers=True)
+        r, _, _ = self.runner([plan(FIX)], inbox=inbox, events=events)
+        ended = []
+
+        class Running(Process):
+            def poll(self):
+                r.halt.set()
+                return None if not ended else self.returncode
+
+            def terminate(self):
+                ended.append(True)
+                self.returncode = -15
+
+        r.spawn = lambda argv, **kw: Running("")
+        with unittest.mock.patch.object(runner, "clone", return_value="/clones/site-0"), \
+                unittest.mock.patch.object(runner, "load", side_effect=FileNotFoundError):
+            r.drain()
+        self.assertEqual((ended, inbox.done, [e["kind"] for e in events]), ([True], [("release", 12, 1000.0)], ["started", "interrupted"]))
+        self.assertEqual(events[1]["text"], "cychien/site#12: the agent stopped because this machine stopped its runner; it is tried again.")
 
     def test_an_event_is_one_json_line_the_box_reads(self):
         out = io.StringIO()

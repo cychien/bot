@@ -37,6 +37,7 @@ from typing import Callable, Optional
 from . import by_hand, github, mode, model, paths, siblings, steward, workspace
 
 SLOTS = 2
+REPOS_LIMIT = 50   # the relay's cap on one take's repository filter
 WAIT_S = 50
 RENEW_S = 5 * 60
 END_S = 10
@@ -91,6 +92,8 @@ def decode(data: object) -> Config:
         raise ValueError("relay must be the land relay's https URL (or http://127.0.0.1:<port> for a local one)")
     if not (isinstance(repos, dict) and repos and all(isinstance(k, str) and "/" in k and isinstance(v, str) for k, v in repos.items())):
         raise ValueError('repos must map "<owner>/<name>" to a checkout path')
+    if len(repos) > REPOS_LIMIT:
+        raise ValueError(f"repos maps {len(repos)} repositories; one runner serves at most {REPOS_LIMIT}")
     if not (isinstance(agent, list) and agent and all(isinstance(a, str) for a in agent) and os.path.basename(agent[0]) == "claude"
             and "{prompt}" in agent and "{session}" in agent):
         raise ValueError("agent must be a claude argv holding {session} and {prompt}, so the runner's session marker is the "
@@ -284,7 +287,7 @@ def clone(config: Config, repo: model.Repo, slot: int) -> str:
         repos = load().repos
     except (OSError, ValueError):
         repos = config.repos
-    source = repos.get(repo.slug)
+    source = next((path for name, path in repos.items() if name.lower() == repo.slug.lower()), None)
     if source is None:
         raise steward.StewardError(f"runner.json maps no checkout for {repo.slug}")
     target = home() / "clones" / paths.segment(repo.owner) / paths.segment(repo.name) / str(slot)
@@ -412,8 +415,12 @@ def headline(instruction: str) -> str:
 
 
 def print_event(event: dict) -> None:
-    """One owner-visible event as a JSON line on stdout, which the box carries to the project's topic."""
-    print(json.dumps({"land": event}), flush=True)
+    """One owner-visible event as a JSON line on stdout, which the box carries to the project's topic. A box that
+    already exited loses it, as it would lose any frame it had not journaled."""
+    try:
+        print(json.dumps({"land": event}), flush=True)
+    except BrokenPipeError:
+        pass
 
 
 @dataclasses.dataclass
@@ -430,11 +437,14 @@ class Runner:
     sleep: Callable[[float], None] = time.sleep
     stack_of: Optional[Callable[[model.PRRef], tuple[str, tuple[model.PRRef, ...]]]] = None
     event: Callable[[dict], None] = lambda event: None
+    halt: threading.Event = dataclasses.field(default_factory=threading.Event)
 
     def __post_init__(self):
         self.slots = Slots(self.config.slots)
+        self.started: set[str] = set()
 
     def tell(self, kind: str, pr: model.PRRef, text: str) -> None:
+        (self.started.add if kind == "started" else self.started.discard)(pr.text)
         self.event({"id": str(uuid.uuid4()), "kind": kind, "pr": pr.text, "text": text})
 
     def repos(self) -> tuple[str, ...]:
@@ -474,6 +484,8 @@ class Runner:
             except Exception as again:
                 self.log(f"{item.pr.text}: could not hand it back ({again}); its lease runs out by itself")
         finally:
+            if item.pr.text in self.started:
+                self._interrupted(item, "its run ended early")
             if key is not None:
                 self.slots.give_back(key)
 
@@ -525,6 +537,9 @@ class Runner:
         if mark is not None:
             self._close_stopped(item, mark)
             return
+        if self.halt.is_set():
+            self.inbox.release(item, self.clock())
+            return
         session = str(uuid.uuid4())
         self.tell("started", item.pr, f"{item.pr.text}: {headline(instruction)} An agent is working on it (attempt "
                                       f"{tries(before) + 1} of {TRIES_PER_ASK}). {item.pr.url}")
@@ -551,6 +566,7 @@ class Runner:
             return
         if self.inbox.renew(item) is not True:
             self.log(f"{item.pr.text}: the relay did not renew the lease after the agent; nothing more is written for it")
+            self._interrupted(item, "its hold on this work ran out")
             return
         _, after = self._next(where, item, ("claude", session), False)
         if after is None:
@@ -562,8 +578,8 @@ class Runner:
                                        f"until GitHub shows something new. {item.pr.url}")
             self._leave(item, before)
         else:
-            self.tell("again", item.pr, f"{item.pr.text}: the agent pushed a change and the pull request still needs work; "
-                                        "another agent takes it next.")
+            done = "pushed a change, and the pull request still needs work" if after.head != before.head else "left it unchanged"
+            self.tell("again", item.pr, f"{item.pr.text}: the agent {done}; another agent takes it next.")
             self.inbox.release(item, self.clock() + BUSY_S)
 
     def _leave(self, item: Item, asked: Ask) -> None:
@@ -606,6 +622,7 @@ class Runner:
         held_until = started + LEASE_S
         if self.clock() >= held_until:
             self.log(f"{item.pr.text}: the lease ran out before the agent could start; the relay hands it out again")
+            self._interrupted(item, "its hold on this work ran out before it began")
             return None
         env = {k: v for k, v in os.environ.items() if k not in ("AUTORUN_DELEGATE", "AUTORUN_RUN")}
         env["AUTORUN_BOUNDARY_PID"] = str(os.getpid())
@@ -618,9 +635,16 @@ class Runner:
         try:
             while process.poll() is None:
                 self.sleep(1)
+                if self.halt.is_set():
+                    self._end(process)
+                    self.log(f"{item.pr.text}: this runner is stopping; the agent stopped and the item is handed back")
+                    self.inbox.release(item, self.clock())
+                    self._interrupted(item, "this machine stopped its runner")
+                    return None
                 if self.clock() >= held_until:
                     self._end(process)
                     self.log(f"{item.pr.text}: the relay renewed no lease in time; the agent stopped so it writes nothing more")
+                    self._interrupted(item, "its hold on this work ran out")
                     return None
                 mark = self.stopped(scope, started)
                 if mark is not None:
@@ -632,6 +656,7 @@ class Runner:
                     if answer is False:
                         self._end(process)
                         self.log(f"{item.pr.text}: the lease was lost; the agent stopped so it writes nothing more")
+                        self._interrupted(item, "its hold on this work ran out")
                         return None
                     if answer:
                         renewed, held_until = self.clock(), self.clock() + LEASE_S
@@ -643,6 +668,9 @@ class Runner:
         self._end(process)
         reader.join(timeout=5)
         return "".join(chunks)
+
+    def _interrupted(self, item: Item, why: str) -> None:
+        self.tell("interrupted", item.pr, f"{item.pr.text}: the agent stopped because {why}; it is tried again.")
 
     def _end(self, process) -> None:
         """End the agent and everything it started (its own process group): SIGTERM, up to END_S for the group to go,
@@ -683,10 +711,12 @@ class Runner:
 
     def serve(self, rounds: Optional[int] = None) -> None:
         """Long-poll the inbox for as many items as there are free slots, and work each in its own thread. A poll that
-        fails (a sleep cut the connection, the relay is down) waits with backoff up to BACKOFF_MAX_S and polls again."""
-        backoff, done = 1.0, 0
-        while rounds is None or done < rounds:
+        fails (a sleep cut the connection, the relay is down) waits with backoff up to BACKOFF_MAX_S and polls again.
+        Once halted, it takes nothing more and returns when the work in hand has ended its agents."""
+        backoff, done, working = 1.0, 0, []
+        while (rounds is None or done < rounds) and not self.halt.is_set():
             done += 1
+            working = [t for t in working if t.is_alive()]
             free = self.slots.free()
             if free <= 0:
                 self.sleep(1)
@@ -699,30 +729,35 @@ class Runner:
                 self.sleep(backoff)
                 backoff = min(backoff * 2, BACKOFF_MAX_S)
                 continue
-            for item in items:
-                threading.Thread(target=self.work, args=(item,), daemon=True).start()
+            working += [self._start(item) for item in items]
+        if self.halt.is_set():
+            for thread in working:
+                thread.join()
 
     def drain(self) -> None:
         """Work what the inbox holds for this runner's repositories now, and return once nothing is available and no
         item is in work: the box runs this when the relay says there is work, so the Sprite sleeps between drains. An
-        inbox that does not answer ends the drain once its items in work finish; the relay's next notice runs another."""
+        inbox that does not answer, or a halt, ends the drain once its items in work end."""
         working: list[threading.Thread] = []
+        ending = False
         while True:
             working = [t for t in working if t.is_alive()]
             free = self.slots.free()
             items: list[Item] = []
-            if free > 0:
+            if free > 0 and not (ending or self.halt.is_set()):
                 try:
                     items = self.inbox.take(0, free, self.repos())
                 except (OSError, ConnectionError, ValueError) as e:
                     self.log(f"the inbox did not answer ({e}); this drain ends once its work does")
-                    for thread in working:
-                        thread.join()
-                    return
-            for item in items:
-                thread = threading.Thread(target=self.work, args=(item,), daemon=True)
-                thread.start()
-                working.append(thread)
-            if not items and not working:
+                    ending = True
+            working += [self._start(item) for item in items]
+            if ending or self.halt.is_set() or not (items or working):
+                for thread in working:
+                    thread.join()
                 return
             self.sleep(DRAIN_POLL_S)
+
+    def _start(self, item: Item) -> threading.Thread:
+        thread = threading.Thread(target=self.work, args=(item,), daemon=True)
+        thread.start()
+        return thread

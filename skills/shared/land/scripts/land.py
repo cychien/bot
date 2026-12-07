@@ -36,6 +36,7 @@ import dataclasses
 import json
 import os
 import pathlib
+import signal
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -347,9 +348,11 @@ def cmd_runner(args: argparse.Namespace) -> int:
         with runner.only_runner():
             if args.verb == "drain":
                 events = runner.print_event if args.events else (lambda event: None)
-                runner.Runner(config, runner.Inbox(config.relay), log=lambda line: print(line, file=sys.stderr), event=events).drain()
+                worker = runner.Runner(config, runner.Inbox(config.relay), log=lambda line: print(line, file=sys.stderr), event=events)
             else:
-                runner.Runner(config, runner.Inbox(config.relay)).serve()
+                worker = runner.Runner(config, runner.Inbox(config.relay))
+            signal.signal(signal.SIGTERM, lambda *_: worker.halt.set())
+            worker.drain() if args.verb == "drain" else worker.serve()
     except OSError as e:
         print(f"runner {args.verb}: {e}", file=sys.stderr)
         return 1
