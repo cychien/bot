@@ -1157,6 +1157,15 @@ class Config(unittest.TestCase):
         with self.assertRaisesRegex(model.ConfigError, "version must be 1"):
             model.RepoConfig.from_text('{"version": 3}')
 
+    def test_a_preview_cleanup_command_round_trips_and_needs_a_preview_to_take_down(self):
+        cleaned = dataclasses.replace(CONFIGURED, preview="echo https://p/x", preview_cleanup="echo down")
+        self.assertEqual(json.loads(cleaned.to_text())["preview_cleanup"], "echo down")
+        self.assertEqual(model.RepoConfig.from_text(cleaned.to_text()), cleaned)
+        base = {"version": 1, "mode": "gated"}
+        self.assertEqual(policy.config_problems({**base, "preview_cleanup": "echo down"}), ("preview_cleanup needs a preview command",))
+        self.assertEqual(policy.config_problems({**base, "preview": "echo x", "preview_cleanup": " "}), ("preview_cleanup must be a command or null",))
+        self.assertEqual(policy.config_problems({**base, "preview": "echo x", "preview_cleanup": None}), ())
+
 
 class Wiring(unittest.TestCase):
     def test_the_land_command_runs_land_py_through_any_link_to_it(self):
@@ -1489,6 +1498,38 @@ class Plan(unittest.TestCase):
         self.assertEqual(planned(snap(labels=frozenset({"land:parked"}))).instruction.outcome, model.Outcome.PARKED)
         self.assertEqual(planned(snap(state=model.PRState.CLOSED)).instruction.outcome, model.Outcome.CLOSED)
 
+    def test_a_closed_pull_request_takes_its_live_preview_down_before_it_ends_the_landing(self):
+        cleaning = dataclasses.replace(SITE_CONFIG, preview_cleanup="echo down")
+        live = model.PreviewLink(H, "https://p.example/x", ("/blog/x",))
+
+        def plan(s, config=cleaning):
+            return steward.plan(local(config=config), s, steward.classify(s, config), steward.Request(), model.Mode(), ON_BRANCH, None, None)
+
+        for state, outcome in ((model.PRState.MERGED, model.Outcome.MERGED), (model.PRState.CLOSED, model.Outcome.CLOSED)):
+            p = plan(snap(state=state, preview=live))
+            self.assertEqual((p.actions, p.instruction.outcome), ((model.RemovePreview(live),), outcome))
+        for unchanged in (plan(snap(state=model.PRState.MERGED, preview=live), SITE_CONFIG),
+                          plan(snap(state=model.PRState.MERGED, preview=model.PreviewLink(H, None))),
+                          plan(snap(state=model.PRState.MERGED, preview=dataclasses.replace(live, removed=True))),
+                          plan(snap(state=model.PRState.MERGED)),
+                          plan(snap(labels=frozenset({"land:parked"}), preview=live))):
+            self.assertFalse(any(isinstance(a, model.RemovePreview) for a in unchanged.actions), unchanged)
+        self.assertNotIn(model.RemovePreview(live), plan(snap(files=("design/a.css",), preview=live)).actions)
+
+    def test_a_removed_preview_is_written_once_its_command_succeeds_and_left_live_when_it_fails(self):
+        live = model.PreviewLink(H, "https://p.example/x")
+        merged = snap(state=model.PRState.MERGED, preview=live)
+        writes = []
+        bot = types.SimpleNamespace(write_preview=lambda s, link: writes.append(link))
+        with unittest.mock.patch.object(workspace, "remove_preview", return_value=workspace.Removed(True, "deleted successfully")):
+            line, _ = steward.apply(model.RemovePreview(live), bot, local(), merged)
+        self.assertEqual((line, writes), ("removed the preview of 111111111111", [dataclasses.replace(live, removed=True)]))
+        with unittest.mock.patch.object(workspace, "remove_preview", return_value=workspace.Removed(False, "no token\n(exit 1)")):
+            line, _ = steward.apply(model.RemovePreview(live), bot, local(), merged)
+        self.assertEqual(len(writes), 1)
+        self.assertIn("preview_cleanup failed for 111111111111", line)
+        self.assertIn("    no token", line)
+
 
 class Opening(unittest.TestCase):
     def test_work_on_the_default_branch_moves_to_a_branch_before_anything_is_pushed(self):
@@ -1773,6 +1814,16 @@ class PreviewSection(unittest.TestCase):
                                "\nPreview failed for 111111111111; its output is in the session that ran `land.py next`.")
         self.assertIsNone(policy.preview_head(text))
         self.assertEqual(github.preview_link(text), model.PreviewLink(H, None))
+
+    def test_a_removed_preview_keeps_its_head_says_it_is_gone_and_no_longer_counts(self):
+        removed = model.PreviewLink(H, "https://p.example/x", ("/blog/x",), removed=True)
+        text = github.with_preview("## Scope\n\nx", removed)
+        self.assertEqual(text, "## Scope\n\nx\n\n## Preview\n\n" '<!-- land:preview v1 {"head": "' + H + '", "paths": ["/blog/x"], '
+                               '"removed": true, "url": "https://p.example/x"} -->'
+                               "\nThe preview of 111111111111 was removed after this pull request closed.")
+        self.assertIsNone(policy.preview_head(text))
+        self.assertEqual(github.preview_link(text), removed)
+        self.assertFalse(removed.live)
 
 
 def fake_send(answers):
@@ -2626,6 +2677,17 @@ class Workspace(GitRepos):
         self.git(self.work, "checkout", "--quiet", "--", "README.md")
         builds = dataclasses.replace(found, config=dataclasses.replace(found.config, preview="mkdir -p out; touch out/x; echo https://p.example/x"))
         self.assertEqual(workspace.deploy_preview(builds, REF, "main", head).url, "https://p.example/x")
+
+    def test_preview_cleanup_runs_in_any_checkout_with_the_pull_requests_names_and_reports_a_failure(self):
+        head = self.commit("design/a.css", "a{}\n", "style(design): a")
+        (self.work / "untracked.txt").write_text("x\n")
+        found = workspace.read_local(str(self.work))
+        cleaning = dataclasses.replace(found, config=dataclasses.replace(found.config, preview_cleanup='echo "down pr-$LAND_PR $LAND_BRANCH $LAND_HEAD"'))
+        self.assertEqual(workspace.remove_preview(cleaning, REF, "feat-x", head), workspace.Removed(True, f"down pr-12 feat-x {head}\n"))
+        broken = dataclasses.replace(found, config=dataclasses.replace(found.config, preview_cleanup="echo gone? >&2; exit 4"))
+        self.assertEqual(workspace.remove_preview(broken, REF, "feat-x", head), workspace.Removed(False, "gone?\n\n(exit 4)"))
+        with self.assertRaisesRegex(workspace.WorkspaceError, "names no preview_cleanup"):
+            workspace.remove_preview(found, REF, "feat-x", head)
 
 
 class FakeGitHub:

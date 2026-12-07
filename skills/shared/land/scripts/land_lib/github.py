@@ -155,7 +155,7 @@ def preview_link(body: str) -> Optional[model.PreviewLink]:
     head = data["head"]
     url = data.get("url") if isinstance(data.get("url"), str) else None
     paths = tuple(p for p in data.get("paths", []) if isinstance(p, str)) if isinstance(data.get("paths"), list) else ()
-    return model.PreviewLink(head, url, paths)
+    return model.PreviewLink(head, url, paths, removed=data.get("removed") is True)
 
 
 def without_preview(body: str) -> str:
@@ -176,9 +176,11 @@ def without_preview(body: str) -> str:
 def preview_section(link: model.PreviewLink) -> str:
     """The section for `link`. A failed deploy says only that it failed: its output can hold a deploy credential, and the
     PR is readable by anyone who can read the repository, so the output goes to the agent's `next` output alone."""
-    data = {"head": link.head, "url": link.url, "paths": list(link.paths)}
+    data = {"head": link.head, "url": link.url, "paths": list(link.paths), **({"removed": True} if link.removed else {})}
     lines = [f"## {policy.PREVIEW_HEADING}", "", f"{PREVIEW_MARK}{json.dumps(data, sort_keys=True)}{MARK_END}"]
-    if link.url is None:
+    if link.removed:
+        lines.append(f"The preview of {link.head[:12]} was removed after this pull request closed.")
+    elif link.url is None:
         lines.append(f"Preview failed for {link.head[:12]}; its output is in the session that ran `land.py next`.")
     else:
         base = link.url.rstrip("/")

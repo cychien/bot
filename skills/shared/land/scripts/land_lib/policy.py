@@ -134,10 +134,15 @@ def config_problems(data: object) -> tuple[str, ...]:
             problems.append(f"{key} must be a list of non-empty strings")
     if data.get("preview") is not None and not (isinstance(data["preview"], str) and data["preview"].strip()):
         problems.append("preview must be a command or null")
+    if data.get("preview_cleanup") is not None:
+        if not (isinstance(data["preview_cleanup"], str) and data["preview_cleanup"].strip()):
+            problems.append("preview_cleanup must be a command or null")
+        elif not data.get("preview"):
+            problems.append("preview_cleanup needs a preview command")
     timeout = data.get("preview_timeout_s", 600)
     if not isinstance(timeout, int) or isinstance(timeout, bool) or timeout <= 0:
         problems.append("preview_timeout_s must be a positive whole number of seconds")
-    unknown = sorted(set(data) - {"version", "mode", "preview", "preview_timeout_s", *LIST_KEYS})
+    unknown = sorted(set(data) - {"version", "mode", "preview", "preview_timeout_s", "preview_cleanup", *LIST_KEYS})
     if unknown:
         problems.append(f"unknown keys: {', '.join(unknown)}")
     return tuple(problems)
@@ -274,9 +279,11 @@ def preview_mark(body: str) -> Optional[dict]:
 
 
 def preview_head(body: str) -> Optional[str]:
-    """The commit a preview was built from, for the verdict: a mark with a url. A failed deploy is no preview."""
+    """The commit a preview was built from, for the verdict: a mark with a url. A failed deploy is no preview, and neither
+    is one removed after the pull request closed."""
     data = preview_mark(body)
-    return data["head"] if data and isinstance(data.get("url"), str) and data["url"].strip() else None
+    live = data and isinstance(data.get("url"), str) and data["url"].strip() and data.get("removed") is not True
+    return data["head"] if live else None
 
 
 def counts(approval: Approval, facts: Facts) -> bool:

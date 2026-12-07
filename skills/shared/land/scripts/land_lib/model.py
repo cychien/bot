@@ -82,6 +82,7 @@ class RepoConfig:
     reviewers: tuple[str, ...] = ()
     preview: Optional[str] = None
     preview_timeout_s: int = DEFAULT_PREVIEW_TIMEOUT_S
+    preview_cleanup: Optional[str] = None
 
     @property
     def gated(self) -> bool:
@@ -107,13 +108,15 @@ class RepoConfig:
             raise ConfigError(f"{CONFIG_PATH}: {'; '.join(problems)}")
         return cls(mode=RepoMode(data["mode"]), design=tuple(data.get("design", [])), content=tuple(data.get("content", [])),
                    checks=tuple(data.get("checks", [])), reviewers=tuple(data.get("reviewers", [])), preview=data.get("preview"),
-                   preview_timeout_s=data.get("preview_timeout_s", DEFAULT_PREVIEW_TIMEOUT_S))
+                   preview_timeout_s=data.get("preview_timeout_s", DEFAULT_PREVIEW_TIMEOUT_S), preview_cleanup=data.get("preview_cleanup"))
 
     def to_text(self) -> str:
         data = {"version": CONFIG_VERSION, "mode": self.mode.value, "design": list(self.design), "content": list(self.content),
                 "checks": list(self.checks), "reviewers": list(self.reviewers), "preview": self.preview}
         if self.preview_timeout_s != DEFAULT_PREVIEW_TIMEOUT_S:
             data["preview_timeout_s"] = self.preview_timeout_s
+        if self.preview_cleanup:
+            data["preview_cleanup"] = self.preview_cleanup
         return json.dumps(data, indent=2, ensure_ascii=False) + "\n"
 
 
@@ -275,6 +278,11 @@ class PreviewLink:
     url: Optional[str]           # None when the preview command failed for `head`: the section says so, with the tail,
                                  # and the loop does not deploy that commit again
     paths: tuple[str, ...] = ()  # pages linked under url, such as an article's path; () links the url alone
+    removed: bool = False        # `preview_cleanup` took it down after the PR closed; it no longer counts as a preview
+
+    @property
+    def live(self) -> bool:
+        return self.url is not None and not self.removed
 
 
 @dataclasses.dataclass(frozen=True)
@@ -500,6 +508,13 @@ class DeployPreview:
 
 
 @dataclasses.dataclass(frozen=True)
+class RemovePreview:
+    """Run the config's `preview_cleanup` for a closed PR whose preview is live, then mark the preview removed."""
+
+    link: PreviewLink
+
+
+@dataclasses.dataclass(frozen=True)
 class PushFix:
     """A fix round: commit `receipt` as an empty commit on top of the agent's fix (unless the branch's top commit is
     already this receipt, from a push that did not arrive) and push the fix and the receipt in one push."""
@@ -555,7 +570,7 @@ class FastForward:
     push: bool
 
 
-Action = Union[MoveToBranch, Checkout, Sync, Push, PushFix, OpenPR, LinkStack, SyncRewritten, RestackLocal, EditPR, Arm, UpdateBranch, DeployPreview, ResolveAnswered,
+Action = Union[MoveToBranch, Checkout, Sync, Push, PushFix, OpenPR, LinkStack, SyncRewritten, RestackLocal, EditPR, Arm, UpdateBranch, DeployPreview, RemovePreview, ResolveAnswered,
                Reply, AllowNoReview, RequestReview, Park, FastForward]
 
 

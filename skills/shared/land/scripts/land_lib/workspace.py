@@ -351,6 +351,36 @@ class Deployed:
     tail: str           # the last 2000 characters of its output, for the `## Preview` section when it failed
 
 
+def _run_repo_command(local: Local, command: str, pr: model.PRRef, branch: str, head: str) -> tuple[Optional[int], str, str]:
+    """(exit code or None on timeout, stdout, stdout and stderr) of a command from the config, run with the shell in the
+    checkout with `LAND_PR`, `LAND_BRANCH`, and `LAND_HEAD` set and `config.preview_timeout_s` to finish."""
+    assert local.config is not None
+    env = {**os.environ, "LAND_PR": str(pr.number), "LAND_BRANCH": branch, "LAND_HEAD": head}
+    try:
+        done = subprocess.run(command, shell=True, cwd=local.root, env=env, capture_output=True, text=True,
+                              timeout=local.config.preview_timeout_s)
+        return done.returncode, done.stdout, done.stdout + done.stderr
+    except subprocess.TimeoutExpired as e:
+        partial = "".join(part.decode(errors="replace") if isinstance(part, bytes) else part for part in (e.stdout or "", e.stderr or ""))
+        return None, "", f"{partial}\n(timed out after {local.config.preview_timeout_s} s)"
+
+
+@dataclasses.dataclass(frozen=True)
+class Removed:
+    ok: bool
+    tail: str  # the last 2000 characters of its output, for the caller alone
+
+
+def remove_preview(local: Local, pr: model.PRRef, branch: str, head: str) -> Removed:
+    """Run `config.preview_cleanup` for a closed PR from whatever the checkout holds: it takes down a deployed preview
+    and needs none of the PR's code. Exit 0 means the preview is gone, already gone included."""
+    config = local.config
+    if not (config and config.preview_cleanup):
+        raise WorkspaceError("this repository's config names no preview_cleanup command")
+    code, _, output = _run_repo_command(local, config.preview_cleanup, pr, branch, head)
+    return Removed(code == 0, output[-TAIL_CHARS:] if code == 0 else f"{output[-TAIL_CHARS:]}\n(exit {code})" if code is not None else output[-TAIL_CHARS:])
+
+
 def deploy_preview(local: Local, pr: model.PRRef, branch: str, head: str) -> Deployed:
     """Run `config.preview` (from the default branch, never the working tree) with the shell in `root`, the env
     `LAND_PR`, `LAND_BRANCH`, and `LAND_HEAD` set, and `config.preview_timeout_s` to finish. HEAD and a clean tree are
@@ -367,15 +397,8 @@ def deploy_preview(local: Local, pr: model.PRRef, branch: str, head: str) -> Dep
 
     if not at_head(untracked="normal"):
         raise WorkspaceError(f"the preview must be built from a clean checkout of {head[:12]}")
-    env = {**os.environ, "LAND_PR": str(pr.number), "LAND_BRANCH": branch, "LAND_HEAD": head}
-    try:
-        done = subprocess.run(config.preview, shell=True, cwd=local.root, env=env, capture_output=True, text=True,
-                              timeout=config.preview_timeout_s)
-        output, code = done.stdout + done.stderr, done.returncode
-        urls = URL.findall(done.stdout) or URL.findall(output)
-    except subprocess.TimeoutExpired as e:
-        partial = "".join(part.decode(errors="replace") if isinstance(part, bytes) else part for part in (e.stdout or "", e.stderr or ""))
-        output, code, urls = f"{partial}\n(timed out after {config.preview_timeout_s} s)", None, []
+    code, stdout, output = _run_repo_command(local, config.preview, pr, branch, head)
+    urls = URL.findall(stdout) or URL.findall(output)
     if not at_head(untracked="no"):
         raise WorkspaceError(f"the checkout moved off a clean {head[:12]} while the preview built; it is not a preview of that commit")
     tail = output[-TAIL_CHARS:]

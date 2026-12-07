@@ -280,7 +280,9 @@ def plan(local: workspace.Local, snap: Optional[model.Snapshot], seen: Optional[
     `--restack` on a stacked layer                -> [RestackLocal]
 
     PR open, by class (after the checkout is brought to the PR's branch where a fix or a preview needs it):
-      MERGED / CLOSED / PARKED                    -> Done(that outcome)
+      MERGED / CLOSED                             -> [RemovePreview] when the config has preview_cleanup and the
+                                                     preview is live, Done(that outcome)
+      PARKED                                      -> Done(PARKED)
       title or body given and different           -> + EditPR (rejected by the PR rules -> Describe)
       NEEDS_FIX, rounds_used >= MAX_FIX_ROUNDS    -> [Park], Done(PARKED): nothing more is pushed
       NEEDS_FIX, local commits the PR lacks       -> [PushFix(receipt of round rounds_used + 1)] (+ Reply)
@@ -303,10 +305,12 @@ def plan(local: workspace.Local, snap: Optional[model.Snapshot], seen: Optional[
         return _plan_opening(local, request, m, earlier)
     assert seen is not None and config is not None
     cls, ref = seen.cls, snap.ref
+    removal = ((model.RemovePreview(snap.preview),) if cls in (model.PRClass.MERGED, model.PRClass.CLOSED)
+               and config.preview_cleanup and snap.preview is not None and snap.preview.live else ())
     if cls is model.PRClass.MERGED:
-        return model.Plan((), model.Done(model.Outcome.MERGED, f"{ref.url} merged{' at ' + snap.merged_at if snap.merged_at else ''}."))
+        return model.Plan(removal, model.Done(model.Outcome.MERGED, f"{ref.url} merged{' at ' + snap.merged_at if snap.merged_at else ''}."))
     if cls is model.PRClass.CLOSED:
-        return model.Plan((), model.Done(model.Outcome.CLOSED, f"{ref.url} was closed without merging."))
+        return model.Plan(removal, model.Done(model.Outcome.CLOSED, f"{ref.url} was closed without merging."))
     if cls is model.PRClass.PARKED:
         reviewed = {r.author for r in snap.reviews}
         unasked = tuple(r for r in reviewers_of(config, ref.repo) if github.plain(r) not in snap.review_requested
@@ -582,6 +586,14 @@ def apply(action: model.Action, bot: Optional[github.Bot], local: workspace.Loca
         tail = "\n".join("    " + line for line in deployed.tail.strip()[-1500:].split("\n"))
         return (f"the preview command failed for {action.head[:12]}; the PR says so under ## Preview, without the output, "
                 f"whose last lines are:\n{tail}"), None
+    if isinstance(action, model.RemovePreview):
+        removed = workspace.remove_preview(local, snap.ref, snap.branch, action.link.head)
+        if removed.ok:
+            bot.write_preview(snap, dataclasses.replace(action.link, removed=True))
+            return f"removed the preview of {action.link.head[:12]}", None
+        tail = "\n".join("    " + line for line in removed.tail.strip()[-1500:].split("\n"))
+        return (f"preview_cleanup failed for {action.link.head[:12]}; the preview stays marked live, so the relay's daily "
+                f"sweep asks again. Its last lines:\n{tail}"), None
     if isinstance(action, model.ResolveAnswered):
         bot.resolve_threads(action.threads, action.fixed_in)
         return f"resolved {len(action.threads)} thread(s) fixed in {action.fixed_in[:12]}", None
