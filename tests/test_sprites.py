@@ -25,7 +25,7 @@ OAUTH = "sk-ant-oat01-SECRET-77aa"
 KEY = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIK0wner owner@laptop"
 URL = "https://project-blog-ab12.sprites.app"
 REMOTE_PY = f"{SPRITES / 'remote.py'}:/tmp/sprites-remote.py"
-INSTALL_PY = f"{ROOT / 'install.py'}:/tmp/skills-install.py"
+INSTALL_PY = f"{ROOT / 'install.py'}:/tmp/bot-install.py"
 EXEC = ["fly", "sprites", "exec", "-o", "acme", "-s", "project-blog"]
 
 
@@ -96,7 +96,7 @@ class Harness(unittest.TestCase):
               "CLAUDE_CODE_OAUTH_TOKEN"], self.oauth),
             ([*EXEC, "--file", REMOTE_PY, "--no-stdin", "--", "python3", "/tmp/sprites-remote.py", "claude", "--tools",
               "https://tools.xyz030206.workers.dev/mcp"], None),
-            ([*EXEC, "--file", INSTALL_PY, "--no-stdin", "--", "python3", "/tmp/skills-install.py", "all", "--agent",
+            ([*EXEC, "--file", INSTALL_PY, "--no-stdin", "--", "python3", "/tmp/bot-install.py", "all", "--agent",
               "claude", "--ref", "main"], None),
             ([*EXEC, "--file", REMOTE_PY, "--no-stdin", "--", "python3", "/tmp/sprites-remote.py", "env", "--gateway",
               "https://gateway.xyz030206.workers.dev", "--telemetry",
@@ -159,7 +159,7 @@ class New(Harness):
     def test_dry_run_prints_every_command_and_runs_none(self):
         self.phase(1)
         with mock.patch.object(subprocess, "run", side_effect=AssertionError("ran a command")):
-            code, out, err = self.new(None, "--skills-ref", "feat/assistant", before=["--dry-run"])
+            code, out, err = self.new(None, "--ref", "feat/assistant", before=["--dry-run"])
         lines = [line for line in self.said if line.startswith("  $ ")]
         self.assertEqual((code, err), (0, ""))
         self.assertEqual(self.said[0], "Phase 1: a real run refuses. What it would run in phase 2:")
@@ -398,7 +398,7 @@ class Sprite:
             return 0, ""
         uploads = {dest: src for src, dest in (argv[i + 1].rsplit(":", 1) for i, a in enumerate(argv) if a == "--file")}
         command = argv[argv.index("--") + 1:]
-        if command[1] == "/tmp/skills-install.py":
+        if command[1] == "/tmp/bot-install.py":
             self.skit()
             return 0, ""
         return self.remote(uploads[command[1]], command[2:], stdin)
@@ -665,8 +665,8 @@ class RemoteSteps(unittest.TestCase):
         args = ["box", "--sprite", "project-blog", "--url", URL, "--project", "blog", "--dir-name", "blog", "--desk",
                 "wss://d", "--tools", "https://t", "--telemetry", "https://o", "--gateway", "https://g", "--doorbell-port", "8080"]
         main = self.sprite.home / ".agents" / "skit" / "source" / "services" / "box" / "src" / "main.ts"
-        self.assertEqual(self.step(*args), (1, "", f"remote.py box: {main} is missing: the skills checkout has no box; "
-                                                   "pick a ref that has it with --skills-ref\n"))
+        self.assertEqual(self.step(*args), (1, "", f"remote.py box: {main} is missing: the checkout has no box; "
+                                                   "pick a ref that has it with --ref\n"))
         self.assertEqual(self.sprite.services_calls(), [])
 
     def test_box_restarts_when_what_it_reads_at_start_changes_and_is_replaced_when_its_definition_does(self):

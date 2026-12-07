@@ -9,7 +9,7 @@ import type { Ledger, Passkey } from "./ledger";
 
 type Book = DurableObjectStub<Ledger>;
 
-const RP_NAME = "Skills gateway";
+const RP_NAME = "Bot gateway";
 
 function base64url(bytes: Uint8Array): string {
   return btoa(String.fromCharCode(...bytes)).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");

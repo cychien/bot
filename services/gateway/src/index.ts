@@ -13,7 +13,7 @@ import { AGENT_HEADER, SESSION_HEADER, json, sha256, unauthorized } from "./util
 export { Ledger };
 export { GatewayRpc } from "./rpc";
 
-const RUN_HEADER = "x-skills-run";
+const RUN_HEADER = "x-bot-run";
 
 /** The machine a request's bot token names, and the token's SHA-256, which the ledger checks again on every call. */
 interface Machine {

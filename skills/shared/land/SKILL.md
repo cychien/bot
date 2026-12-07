@@ -5,7 +5,7 @@ description: Land finished work without the user - push and open the pull reques
 
 # Land
 
-Finished work reaches the default branch through one command, and stops exactly where a person must look: a change the site's visitors will see, and a pull request two fix rounds did not turn green. GitHub decides every merge, and the bot only asks it to. In a repository that ran setup, a ruleset nobody can bypass requires the repository's checks and `land/policy`, and auto-merge does the rest. GitHub will not arm auto-merge on a pull request it could merge right now, so for one that is already green the bot asks GitHub to merge its current head instead, and the same ruleset decides. Nothing an agent holds can merge. The bot that pushes is a GitHub App the user owns; the skills gateway holds its key and mints a write token only for a repository behind that ruleset.
+Finished work reaches the default branch through one command, and stops exactly where a person must look: a change the site's visitors will see, and a pull request two fix rounds did not turn green. GitHub decides every merge, and the bot only asks it to. In a repository that ran setup, a ruleset nobody can bypass requires the repository's checks and `land/policy`, and auto-merge does the rest. GitHub will not arm auto-merge on a pull request it could merge right now, so for one that is already green the bot asks GitHub to merge its current head instead, and the same ruleset decides. Nothing an agent holds can merge. The bot that pushes is a GitHub App the user owns; the gateway holds its key and mints a write token only for a repository behind that ruleset.
 
 `LAND` means `python3 <this skill's folder>/scripts/land.py`. A person types it as `skit land` (`skit land setup`, `skit land runner status`); the hooks treat `skit land`, the skill's `bin/land`, and `land.py` alike.
 
@@ -124,5 +124,5 @@ It also lists, before anything changes, the workflows whose token goes from writ
 
 ## What it needs
 
-- The skills gateway connected on this machine (`guard.py gateway connect`). When the App is not installed on the repository, setup gives the install link; nothing lands until it is installed. When the gateway is down, `next` says so and pushes nothing; run it again later.
+- The gateway connected on this machine (`guard.py gateway connect`). When the App is not installed on the repository, setup gives the install link; nothing lands until it is installed. When the gateway is down, `next` says so and pushes nothing; run it again later.
 - GitHub Pro for a private repository of a personal account, which rulesets need. Without it such a repository stays by hand, and setup says so.

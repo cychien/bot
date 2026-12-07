@@ -275,7 +275,7 @@ def box(a):
     checkout = agents() / "skit" / "source"
     main = checkout / "services" / "box" / "src" / "main.ts"
     if not main.exists():
-        raise Failed(f"{main} is missing: the skills checkout has no box; pick a ref that has it with --skills-ref")
+        raise Failed(f"{main} is missing: the checkout has no box; pick a ref that has it with --ref")
     node = shutil.which("node")
     if not node:
         raise Failed("node is not on PATH")

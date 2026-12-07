@@ -153,9 +153,9 @@ def build_shadow_home(root, hidden):
     return home
 
 
-# A clean-room run must not join the caller's autonomous run, nor reach the owner's skills gateway: an experiment never
+# A clean-room run must not join the caller's autonomous run, nor reach the owner's gateway: an experiment never
 # spends money, and never pushes an approval request to the owner's phone.
-CALLER_ONLY = {"AUTORUN_RUN", "BOT_GATEWAY_URL", "BOT_TOKEN", "SKILLS_GATEWAY_URL", "SKILLS_GATEWAY_TOKEN", "SKILLS_RUN_TOKEN"}
+CALLER_ONLY = {"AUTORUN_RUN", "BOT_GATEWAY_URL", "BOT_TOKEN", "SKILLS_GATEWAY_URL", "SKILLS_GATEWAY_TOKEN", "BOT_RUN_TOKEN", "SKILLS_RUN_TOKEN"}
 DEFAULT_MODEL = "default"
 DEADLINE_ENV = "SALVO_DEADLINE"
 BOUNDARY_ENV = "AUTORUN_BOUNDARY_PID"

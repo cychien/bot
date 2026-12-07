@@ -124,7 +124,7 @@ def _fetch_all(project, source, operation, jobs, workers=1, meta=None, market=No
 def _approve(project, usd, detail):
     project.reserve(usd)
     if gateway.config():
-        spend.require(0, "DataForSEO through the skills gateway",
+        spend.require(0, "DataForSEO through the gateway",
                       f"{detail}; the gateway prices it and runs it once the user approved it or the run's grant covers it")
         return
     scope, budget = project.spend_scope()

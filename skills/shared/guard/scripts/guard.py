@@ -18,7 +18,7 @@ usage:
   guard.py quota pick --role <planner|executor> [--avoid AGENT[:MODEL] ...] [--relax]
   guard.py delegates [--session AGENT:ID]                the subagents guard tracks, and whether each still runs
   guard.py delegates end <id> --reason TEXT [--session AGENT:ID]  the lead ends one it confirmed gone
-  guard.py gateway connect --url URL --token TOKEN       connect this machine to the skills gateway (the user runs it)
+  guard.py gateway connect --url URL --token TOKEN       connect this machine to the gateway (the user runs it)
   guard.py gateway status                                the gateway, today's spend, and this session's run grant
 
 A subagent adds --agent ID (its agent id, which guard names when it asks) to every todo command, so its list stays its own.
@@ -291,7 +291,7 @@ def run_gateway(args):
         return
     found = gateway.config()
     if not found:
-        sys.exit("guard: no skills gateway is connected; run `guard.py gateway connect --url <url> --token <token>`")
+        sys.exit("guard: no gateway is connected; run `guard.py gateway connect --url <url> --token <token>`")
     try:
         status = gateway.call("GET", "/v1/status")
     except gateway.GatewayError as e:
@@ -389,7 +389,7 @@ def main():
     d.add_argument("id", nargs="?")
     d.add_argument("--reason")
     d.add_argument("--session")
-    g = sub.add_parser("gateway", description="The skills gateway that holds paid services' credentials: connect this machine, or "
+    g = sub.add_parser("gateway", description="The gateway that holds paid services' credentials: connect this machine, or "
                                               "show what it allows now.")
     g.add_argument("action", choices=["connect", "status"])
     g.add_argument("--url")

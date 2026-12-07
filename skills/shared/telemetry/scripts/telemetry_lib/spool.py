@@ -1,7 +1,7 @@
-"""Every hook event as one line of names and numbers in a local spool, sent to the skills gateway in the background.
+"""Every hook event as one line of names and numbers in a local spool, sent to the gateway in the background.
 
 A hook must stay fast and never fail the agent, so recording only appends a line, and sending runs in a detached
-process at most once a minute. Nothing is recorded without a connected gateway, or with SKILLS_TELEMETRY=0.
+process at most once a minute. Nothing is recorded without a connected gateway, or with BOT_TELEMETRY=0.
 """
 import fcntl
 import json
@@ -14,7 +14,7 @@ import time
 
 from . import gateway, usage
 
-SERVICE = "skills-hooks"
+SERVICE = "bot-hooks"
 FLUSH_EVERY_S = 60
 FLUSH_BYTES = 64_000
 BATCH = 1000
@@ -24,8 +24,8 @@ INTERPRETERS = {"python", "python3", "node", "bun", "deno", "ruby", "bash", "sh"
 SETUP = {"cd", "export", "source", "set", "pushd", "env", "time", "timeout", "nohup"}
 NOTIFICATION = "<task-notification>"
 SNAPSHOTS = {"prompt", "post_tool", "post_tool_failure", "stop", "subagent_stop"}
-KINDS = {"prompt": "skills.prompt", "pre_tool": "skills.tool_start", "post_tool": "skills.tool_end", "post_tool_failure": "skills.tool_end",
-         "stop": "skills.stop", "subagent_start": "skills.subagent_start", "subagent_stop": "skills.subagent_stop"}
+KINDS = {"prompt": "bot.prompt", "pre_tool": "bot.tool_start", "post_tool": "bot.tool_end", "post_tool_failure": "bot.tool_end",
+         "stop": "bot.stop", "subagent_start": "bot.subagent_start", "subagent_stop": "bot.subagent_stop"}
 
 
 def home():
@@ -33,7 +33,7 @@ def home():
 
 
 def enabled():
-    return os.environ.get("SKILLS_TELEMETRY", "1") != "0" and gateway.config() is not None
+    return os.environ.get("BOT_TELEMETRY", "1") != "0" and gateway.config() is not None
 
 
 def shell_kind(command):

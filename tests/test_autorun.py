@@ -618,7 +618,7 @@ class Adapters(Harness):
 
 
 class FakeGateway(http.server.BaseHTTPRequestHandler):
-    """The skills gateway's grant endpoints, recording what autorun asked."""
+    """The gateway's grant endpoints, recording what autorun asked."""
 
     requests = []
     current = {"grant": "g_1", "status": "pending", "commands": []}
@@ -627,7 +627,7 @@ class FakeGateway(http.server.BaseHTTPRequestHandler):
         pass
 
     def do_GET(self):
-        if self.path == "/v1/grants/current" and self.headers.get("x-skills-run") == "sr_run":
+        if self.path == "/v1/grants/current" and self.headers.get("x-bot-run") == "sr_run":
             return self.answer(200, FakeGateway.current)
         return self.answer(404, {"error": "not_found", "message": "no such grant"})
 
@@ -641,11 +641,11 @@ class FakeGateway(http.server.BaseHTTPRequestHandler):
 
     def do_POST(self):
         body = json.loads(self.rfile.read(int(self.headers.get("content-length") or 0)) or b"{}")
-        FakeGateway.requests.append((self.path, self.headers.get("authorization"), self.headers.get("x-skills-run"), body))
+        FakeGateway.requests.append((self.path, self.headers.get("authorization"), self.headers.get("x-bot-run"), body))
         base = f"http://127.0.0.1:{self.server.server_port}"
         if self.path == "/v1/grants":
             return self.answer(201, {"grant": "g_1", "status": "pending", "run_token": "sr_run", "approve_url": f"{base}/approve/grant/g_1"})
-        if self.path == "/v1/grants/current/end" and self.headers.get("x-skills-run") == "sr_run":
+        if self.path == "/v1/grants/current/end" and self.headers.get("x-bot-run") == "sr_run":
             return self.answer(200, {"grant": "g_1", "status": "ended", "spent_usd": 1.5})
         return self.answer(404, {"error": "not_found", "message": "no such grant"})
 

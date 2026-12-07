@@ -40,7 +40,7 @@ function gateway(path: string, init: RequestInit = {}) {
 function call(op: string, task: unknown, token: string, runToken?: string, method = "POST", provider = "dataforseo") {
   return gateway(`/v1/${provider}/${op}`, {
     method,
-    headers: { authorization: `Bearer ${token}`, "content-type": "application/json", ...(runToken ? { "x-skills-run": runToken } : {}) },
+    headers: { authorization: `Bearer ${token}`, "content-type": "application/json", ...(runToken ? { "x-bot-run": runToken } : {}) },
     body: method === "POST" ? JSON.stringify(task) : undefined,
   });
 }
@@ -718,7 +718,7 @@ describe("GitHub installation tokens", () => {
 
   it("records the call under the session that made it, with the repository as its subject", async () => {
     setUp("cychien/seen");
-    await mint({ repo: "cychien/seen", access: "read" }, token, { "x-skills-session": "s-7", "x-skills-agent": "codex" });
+    await mint({ repo: "cychien/seen", access: "read" }, token, { "x-bot-session": "s-7", "x-bot-agent": "codex" });
     await mint({ repo: "cychien/unseen", access: "write" });
     await vi.waitFor(async () => expect((await telemetry.seen()).calls).toHaveLength(2));
     const shared = { provider: "github", via: "free", estimateUsd: 0, chargedUsd: null, started: expect.any(Number) };
@@ -736,7 +736,7 @@ describe("telemetry", () => {
   };
 
   it("records every call the gateway makes for a machine, with its session, cost, duration, and outcome", async () => {
-    const session = { "x-skills-session": "s-42", "x-skills-agent": "claude" };
+    const session = { "x-bot-session": "s-42", "x-bot-agent": "claude" };
     const call_ = (op: string, task: unknown, provider = "dataforseo", headers: Record<string, string> = session) =>
       gateway(`/v1/${provider}/${op}`, {
         method: "POST",
@@ -748,7 +748,7 @@ describe("telemetry", () => {
     const before = Date.now();
     const paid = await gateway("/v1/dataforseo/search-volume", {
       method: "POST",
-      headers: { authorization: `Bearer ${token}`, "content-type": "application/json", "x-skills-run": grant.body.run_token, ...session },
+      headers: { authorization: `Bearer ${token}`, "content-type": "application/json", "x-bot-run": grant.body.run_token, ...session },
       body: JSON.stringify(VOLUME),
     });
     expect(paid.status).toBe(200);
@@ -821,9 +821,9 @@ describe("autonomous grants", () => {
     expect(((await over.json()) as { message: string }).message).toContain("may spend $0.04 more of the $0.10");
     expect((await call("search-volume", { ...VOLUME, keywords: ["三"] }, token)).status).toBe(402);
 
-    const current = (await (await gateway("/v1/grants/current", { headers: { authorization: `Bearer ${token}`, "x-skills-run": run } })).json()) as Record<string, unknown>;
+    const current = (await (await gateway("/v1/grants/current", { headers: { authorization: `Bearer ${token}`, "x-bot-run": run } })).json()) as Record<string, unknown>;
     expect(current).toMatchObject({ status: "active", cap_usd: 0.1, spent_usd: 0.06 });
-    const ended = await gateway("/v1/grants/current/end", { method: "POST", headers: { authorization: `Bearer ${token}`, "x-skills-run": run } });
+    const ended = await gateway("/v1/grants/current/end", { method: "POST", headers: { authorization: `Bearer ${token}`, "x-bot-run": run } });
     expect(((await ended.json()) as { status: string }).status).toBe("ended");
     expect((await call("search-volume", { ...VOLUME, keywords: ["四"] }, token, run)).status).toBe(402);
   });
@@ -880,7 +880,7 @@ describe("autonomous grants", () => {
     expect(page).toContain(`<code>${deploy}</code>`);
     expect(page).not.toContain('class="price"');
     const current = async () =>
-      (await (await gateway("/v1/grants/current", { headers: { authorization: `Bearer ${token}`, "x-skills-run": body.run_token } })).json()) as Record<string, unknown>;
+      (await (await gateway("/v1/grants/current", { headers: { authorization: `Bearer ${token}`, "x-bot-run": body.run_token } })).json()) as Record<string, unknown>;
     expect(await current()).toMatchObject({ status: "pending", commands: [deploy] });
     await allow(body.grant, owner);
     expect(await current()).toMatchObject({ status: "active", cap_usd: 0, commands: [deploy] });
@@ -1311,7 +1311,7 @@ describe("notices", () => {
     await vi.waitFor(() => expect(pushes()).toHaveLength(1));
     const requested = await gateway("/v1/grants", {
       method: "POST",
-      headers: { authorization: `Bearer ${token}`, "content-type": "application/json", "x-skills-session": "s-5" },
+      headers: { authorization: `Bearer ${token}`, "content-type": "application/json", "x-bot-session": "s-5" },
       body: JSON.stringify({ run: "r-5", cap_usd: 0.1, basis: "b" }),
     });
     const { grant } = (await requested.json()) as { grant: string };

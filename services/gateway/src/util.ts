@@ -1,5 +1,5 @@
-export const SESSION_HEADER = "x-skills-session";
-export const AGENT_HEADER = "x-skills-agent";
+export const SESSION_HEADER = "x-bot-session";
+export const AGENT_HEADER = "x-bot-agent";
 
 export function json(body: unknown, status = 200, headers: HeadersInit = {}): Response {
   return new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json", ...headers } });

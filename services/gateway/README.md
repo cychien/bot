@@ -1,4 +1,4 @@
-# Skills gateway
+# Gateway
 
 A Cloudflare Worker that holds the credentials of paid services, so no agent on any machine, laptop or cloud sandbox, ever holds them. A skill asks the gateway to run one call from a fixed menu; the gateway checks the call's fields, prices it itself, and runs it only when the owner allowed it with a passkey. Every call lands in an audit table and in Workers Logs.
 
@@ -15,7 +15,7 @@ The gateway cannot tell an interactive session from an autonomous one by what an
 
 ## How a call runs
 
-1. The skill sends one task to `POST /v1/<dataforseo or google>/<operation>` with the machine's bot token (`Authorization: Bearer sg_...`) and, inside a run the owner allowed, the run token (`X-Skills-Run: sr_...`).
+1. The skill sends one task to `POST /v1/<dataforseo or google>/<operation>` with the machine's bot token (`Authorization: Bearer sg_...`) and, inside a run the owner allowed, the run token (`X-Bot-Run: sr_...`).
 2. The gateway rejects any field, size, or operation outside the menu (`GET /v1/operations` lists it), then prices the call from its own table.
 3. If the owner approved this exact request, or the run's grant has room for its price, the gateway reserves the price in the ledger (a Durable Object, so parallel calls cannot overspend), calls DataForSEO with the credentials only it holds, and charges what DataForSEO reports.
 4. Otherwise it answers `402` with the approval link.
@@ -56,7 +56,7 @@ Every route refuses until it is configured: client calls need a token, the owner
 
 **Passkey.** Open `/admin` and register this device's passkey. The first one needs only the Access sign-in; every later one, such as your phone's, needs one you already have.
 
-**Machines.** On `/admin`, create one bot token per machine, then connect the machine with `python3 <guard>/scripts/guard.py gateway connect --url <gateway> --token <token>`. It keeps them in `~/.agents/gateway/config.json`; a cloud sandbox gets `BOT_GATEWAY_URL` and `BOT_TOKEN` instead, and its run token as `SKILLS_RUN_TOKEN`. Remove `DATAFORSEO_LOGIN` and `DATAFORSEO_PASSWORD` from every machine. Revoking a machine's token on `/admin` also ends its open grants and expires its open tickets, so a token issued again under the same name starts with no approval; the ledger checks the token behind every call, so a Worker that cached it spends nothing with it.
+**Machines.** On `/admin`, create one bot token per machine, then connect the machine with `python3 <guard>/scripts/guard.py gateway connect --url <gateway> --token <token>`. It keeps them in `~/.agents/gateway/config.json`; a cloud sandbox gets `BOT_GATEWAY_URL` and `BOT_TOKEN` instead, and its run token as `BOT_RUN_TOKEN`. Remove `DATAFORSEO_LOGIN` and `DATAFORSEO_PASSWORD` from every machine. Revoking a machine's token on `/admin` also ends its open grants and expires its open tickets, so a token issued again under the same name starts with no approval; the ledger checks the token behind every call, so a Worker that cached it spends nothing with it.
 
 Also set a daily spending limit in DataForSEO's own dashboard. It is the only limit that holds even if the gateway were wrong.
 

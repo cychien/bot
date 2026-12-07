@@ -97,7 +97,7 @@ class Credentials(SeoTestCase):
 
 
 class Gateway(SeoTestCase):
-    """With a skills gateway connected, DataForSEO goes through it and this machine holds no DataForSEO credentials."""
+    """With a gateway connected, DataForSEO goes through it and this machine holds no DataForSEO credentials."""
 
     def setUp(self):
         super().setUp()
@@ -119,7 +119,7 @@ class Gateway(SeoTestCase):
             self.assertNotIn(GATEWAY_TOKEN, path.read_text(), path.name)
 
     def test_a_run_token_rides_along_from_the_cloud_or_from_this_sessions_grant(self):
-        with mock.patch.dict(os.environ, {"SKILLS_RUN_TOKEN": "sr_from-the-orchestrator"}):
+        with mock.patch.dict(os.environ, {"BOT_RUN_TOKEN": "sr_from-the-orchestrator"}):
             self.data("labs-ideas", "--seed", "咖啡豆")
         gateway.save_grant("r-1", {"grant": "g_1", "run_token": "sr_saved-for-the-session"}, [("claude", "s-42")])
         with mock.patch.dict(os.environ, {"CLAUDE_CODE_SESSION_ID": "s-42"}):
@@ -139,7 +139,7 @@ class Gateway(SeoTestCase):
     def test_the_gateway_alone_approves_the_spending_so_the_local_gate_asks_nothing(self):
         self.data("labs-ideas", "--seed", "咖啡豆")
         (usd, service, detail), _ = self.approvals[0]
-        self.assertEqual((usd, service), (0, "DataForSEO through the skills gateway"))
+        self.assertEqual((usd, service), (0, "DataForSEO through the gateway"))
         self.assertIn("the gateway prices it", detail)
 
     def test_a_held_call_names_the_approval_link(self):

@@ -201,7 +201,7 @@ class Inbox:
         """This machine's gateway token, read again for every request, so a rotated token is picked up."""
         found = self.fixed_token or (siblings.gateway().config() or (None, None))[1]
         if not found:
-            raise ConnectionError("this machine has no skills gateway token (guard.py gateway connect)")
+            raise ConnectionError("this machine has no gateway token (guard.py gateway connect)")
         return found
 
     def _urlopen(self, method: str, url: str, body: Optional[bytes], timeout: float) -> tuple[int, str]:

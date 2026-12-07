@@ -1,6 +1,6 @@
 """All of land's traffic with GitHub as the App bot, and the only place a bot token exists.
 
-`Bot` asks the skills gateway for an installation token for one repository and one access level, holds it in this
+`Bot` asks the gateway for an installation token for one repository and one access level, holds it in this
 process's memory, and uses it for `api.github.com` calls and for `git push`. The token is never printed, logged, put on
 a command line, or written to disk: `push` hands it to git through `GIT_CONFIG_*` environment variables of that child
 alone, and every error text is scrubbed of it.
@@ -495,7 +495,7 @@ class Bot:
             if reason in REFUSED:
                 raise NotGated(str(e), e.status, reason) from None
             if reason == "not_found":
-                raise GitHubError("the connected skills gateway has no GitHub token route yet; deploy the gateway from this "
+                raise GitHubError("the connected gateway has no GitHub token route yet; deploy the gateway from this "
                                   "skills version", e.status) from None
             raise GitHubError(str(e), e.status, transient=e.status is None or e.status >= 500) from None
         token, expires, bot = (answer or {}).get("token"), (answer or {}).get("expires_at"), (answer or {}).get("bot")

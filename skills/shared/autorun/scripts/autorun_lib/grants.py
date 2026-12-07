@@ -1,4 +1,4 @@
-"""A run's grant from the skills gateway: asked for when the run starts and ended when the run ends, so the user allows
+"""A run's grant from the gateway: asked for when the run starts and ended when the run ends, so the user allows
 the run's paid calls and the user-only commands it needs (such as its deploy) once, instead of one by one, and never past
 the run."""
 from . import gateway
@@ -13,7 +13,7 @@ def request(run, agent, session, label, spend, allow=()):
     commands in `allow`; the line telling the agent what to show the user, or None when there is nothing to say."""
     allow = list(allow)
     if not gateway.config():
-        return ("Allowed commands: no skills gateway is connected, so nobody can allow these for the run; each one is left for "
+        return ("Allowed commands: no gateway is connected, so nobody can allow these for the run; each one is left for "
                 "the user unless a reviewer approves it.") if allow else None
     if gateway.grant_for_run(run.id):
         return None
@@ -24,7 +24,7 @@ def request(run, agent, session, label, spend, allow=()):
     try:
         grant = gateway.call("POST", "/v1/grants", body, run=None)
     except gateway.GatewayError as e:
-        return f"Spending: the skills gateway refused a grant for this run ({e}), so each paid call waits for the user's passkey."
+        return f"Spending: the gateway refused a grant for this run ({e}), so each paid call waits for the user's passkey."
     gateway.save_grant(run.id, grant, [(agent, session)])
     with run.update() as d:
         d["grant"] = grant["grant"]

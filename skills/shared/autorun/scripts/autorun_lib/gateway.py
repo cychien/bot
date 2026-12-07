@@ -1,10 +1,10 @@
-"""The skills gateway client, shared by every skill that spends through the gateway and by autorun, which asks it for a
+"""The gateway client, shared by every skill that spends through the gateway and by autorun, which asks it for a
 run's spending grant. Copy this file unchanged into a skill that needs it; guard's tests keep the copies identical.
 
 Where things live, so the same code runs on a laptop and in a cloud sandbox:
 - The gateway's URL and this machine's bot token: BOT_GATEWAY_URL and BOT_TOKEN, else `config.json` in
   `~/.agents/gateway/` (GATEWAY_HOME overrides the folder), which `guard.py gateway connect` writes.
-- A run's token, which lets the run spend what the owner allowed: SKILLS_RUN_TOKEN (a cloud orchestrator injects it),
+- A run's token, which lets the run spend what the owner allowed: BOT_RUN_TOKEN (a cloud orchestrator injects it),
   else the grant autorun saved for this agent session, else for the run AUTORUN_RUN names.
 - The agent session a call works for: CLAUDE_CODE_SESSION_ID, CODEX_THREAD_ID, or GEMINI_SESSION_ID, sent with every call
   so the gateway's record of it joins that session's telemetry.
@@ -19,9 +19,9 @@ import urllib.error
 import urllib.request
 
 USER_AGENT = "gateway-client"
-RUN_HEADER = "X-Skills-Run"
-SESSION_HEADER = "X-Skills-Session"
-AGENT_HEADER = "X-Skills-Agent"
+RUN_HEADER = "X-Bot-Run"
+SESSION_HEADER = "X-Bot-Session"
+AGENT_HEADER = "X-Bot-Agent"
 SESSION_ENV = {"claude": "CLAUDE_CODE_SESSION_ID", "codex": "CODEX_THREAD_ID", "gemini": "GEMINI_SESSION_ID"}
 RETRYABLE = {429, 500, 502, 503, 504}
 AUTO = object()
@@ -78,8 +78,8 @@ def _session_files():
 
 def run_token():
     """The token of the run this process works for, or None when it works for no run that may spend."""
-    if os.environ.get("SKILLS_RUN_TOKEN"):
-        return os.environ["SKILLS_RUN_TOKEN"]
+    if os.environ.get("BOT_RUN_TOKEN"):
+        return os.environ["BOT_RUN_TOKEN"]
     paths = _session_files()
     if os.environ.get("AUTORUN_RUN"):
         paths.append(home() / "runs" / f"{os.environ['AUTORUN_RUN']}.json")
@@ -130,7 +130,7 @@ def call(method, path, body=None, run=AUTO, timeout=120, attempts=3):
     sends this process's run token when it has one; pass a token, or None to send none."""
     found = config()
     if not found:
-        raise GatewayError("no skills gateway is connected; the user runs `guard.py gateway connect --url <url> --token <token>`")
+        raise GatewayError("no gateway is connected; the user runs `guard.py gateway connect --url <url> --token <token>`")
     url, token = found
     headers = {"Authorization": f"Bearer {token}", "User-Agent": USER_AGENT, "Content-Type": "application/json"}
     run = run_token() if run is AUTO else run

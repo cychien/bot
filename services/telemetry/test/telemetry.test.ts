@@ -66,10 +66,10 @@ describe("OTLP logs", () => {
   });
 
   it("takes a skills hook event with its skill and agent", async () => {
-    await send(logs("skills-hooks", [{ timeUnixNano: "1764570002000000000", attributes: [
-      str("event.name", "skills.tool_start"), str("session.id", "s-2"), str("agent", "codex"), str("tool", "Skill"), str("skill", "reflect"),
+    await send(logs("bot-hooks", [{ timeUnixNano: "1764570002000000000", attributes: [
+      str("event.name", "bot.tool_start"), str("session.id", "s-2"), str("agent", "codex"), str("tool", "Skill"), str("skill", "reflect"),
     ] }]));
-    expect((await rows())[0]).toMatchObject({ source: "skills-hooks", event: "skills.tool_start", agent: "codex", tool: "Skill", skill: "reflect" });
+    expect((await rows())[0]).toMatchObject({ source: "bot-hooks", event: "bot.tool_start", agent: "codex", tool: "Skill", skill: "reflect" });
   });
 
   it("refuses an unknown machine, protobuf, and an oversized batch", async () => {
@@ -86,9 +86,9 @@ describe("OTLP logs", () => {
   it("never takes a gateway.call record from a machine: only the gateway writes those", async () => {
     await send(logs("gateway", [
       { timeUnixNano: "1764570003000000000", attributes: [str("event.name", "gateway.call"), str("tool", "serp"), str("cost_usd", "9")] },
-      { timeUnixNano: "1764570004000000000", attributes: [str("event.name", "skills.tool_end")] },
+      { timeUnixNano: "1764570004000000000", attributes: [str("event.name", "bot.tool_end")] },
     ]));
-    expect((await rows()).map((r) => r.event)).toEqual(["skills.tool_end"]);
+    expect((await rows()).map((r) => r.event)).toEqual(["bot.tool_end"]);
   });
 
   it("answers the gateway's forwarded logs exactly as its own route, under the machine the gateway named", async () => {
@@ -180,7 +180,7 @@ describe("usage", () => {
       model(T + 3000, "s-2", 0.125, 200, 25, "claude_code.api_request"),
       model(T - 1, "s-1", 4, 1, 1),
       model(T + DAY, "s-1", 8, 9999, 9999),
-      { ts: T + 4000, event: "skills.session_end", source: "skills-hooks", session: "s-1", cost: 2, input: 5000, output: 5000 },
+      { ts: T + 4000, event: "bot.session_end", source: "bot-hooks", session: "s-1", cost: 2, input: 5000, output: 5000 },
       { ts: T + 5000, event: "tool_result", source: "claude-code", session: "s-1", tool: "Bash", success: 1 },
       gatewayCall(T + 10, "s-1", "serp", 0.25, 1),
       gatewayCall(T + 20, "s-2", "serp", 0, 0),

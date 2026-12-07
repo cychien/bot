@@ -1,4 +1,4 @@
-"""telemetry: every hook event as names and numbers in a spool, sent to the skills gateway, never a prompt or a command."""
+"""telemetry: every hook event as names and numbers in a spool, sent to the gateway, never a prompt or a command."""
 import json
 import os
 import pathlib
@@ -24,7 +24,7 @@ class Harness(unittest.TestCase):
         gateway_home = self.home / "gateway"
         gateway_home.mkdir()
         (gateway_home / "config.json").write_text(json.dumps({"url": "https://gw.test", "token": "sg_t"}))
-        self.env = {"TELEMETRY_HOME": str(self.home / "telemetry"), "GATEWAY_HOME": str(gateway_home), "SKILLS_TELEMETRY": "1"}
+        self.env = {"TELEMETRY_HOME": str(self.home / "telemetry"), "GATEWAY_HOME": str(gateway_home), "BOT_TELEMETRY": "1"}
         patch = mock.patch.dict(os.environ, self.env)
         patch.start()
         self.addCleanup(patch.stop)
@@ -58,10 +58,10 @@ class Recording(Harness):
         self.hook("PostToolUse", {"tool_name": "Read", "tool_use_id": "t3", "tool_input": {"file_path": "/h/.agents/skills/reflect/SKILL.md"}, "tool_response": "secret file body"})
         self.hook("UserPromptSubmit", {"prompt": "<task-notification>\n<status>completed</status>"})
         prompt, start, end, skill, read, notification = self.spooled()
-        self.assertEqual(prompt, {"event.name": "skills.prompt", "agent": "claude", "session.id": "s-1", "project": "coursekit",
+        self.assertEqual(prompt, {"event.name": "bot.prompt", "agent": "claude", "session.id": "s-1", "project": "coursekit",
                                   "notification": False, "prompt_chars": 50})
-        self.assertEqual((start["event.name"], start["tool"], start["tool_use_id"], start["shell_kind"]), ("skills.tool_start", "Bash", "t1", "gh pr view"))
-        self.assertEqual((end["event.name"], end["success"]), ("skills.tool_end", False))
+        self.assertEqual((start["event.name"], start["tool"], start["tool_use_id"], start["shell_kind"]), ("bot.tool_start", "Bash", "t1", "gh pr view"))
+        self.assertEqual((end["event.name"], end["success"]), ("bot.tool_end", False))
         self.assertEqual((skill["skill"], read["skill"], read["success"]), ("bug-fix", "reflect", True))
         self.assertTrue(notification["notification"])
         spool_text = (self.home / "telemetry" / "spool.jsonl").read_text()
@@ -69,7 +69,7 @@ class Recording(Harness):
             self.assertNotIn(private, spool_text)
 
     def test_nothing_is_recorded_without_a_gateway_or_when_turned_off(self):
-        with mock.patch.dict(os.environ, {"SKILLS_TELEMETRY": "0"}):
+        with mock.patch.dict(os.environ, {"BOT_TELEMETRY": "0"}):
             self.hook("UserPromptSubmit", {"prompt": "hi"})
         (pathlib.Path(self.env["GATEWAY_HOME"]) / "config.json").unlink()
         self.hook("UserPromptSubmit", {"prompt": "hi"})
@@ -160,7 +160,7 @@ class Sending(Harness):
         folder = self.home / "telemetry"
         with open(folder / "spool.jsonl", "a") as f:
             for i in range(n):
-                f.write(json.dumps({"ns": 1764570000000000000 + i, "attrs": {"event.name": "skills.prompt", "notification": False, "prompt_chars": i}}) + "\n")
+                f.write(json.dumps({"ns": 1764570000000000000 + i, "attrs": {"event.name": "bot.prompt", "notification": False, "prompt_chars": i}}) + "\n")
 
     def test_flush_sends_otlp_json_in_batches_and_empties_the_spool(self):
         self.write_spool(1500)
@@ -169,7 +169,7 @@ class Sending(Harness):
         self.assertEqual([c.args[:2] for c in call.call_args_list], [("POST", "/otlp/v1/logs")] * 2)
         body = call.call_args_list[0].args[2]
         logs = body["resourceLogs"][0]
-        self.assertEqual(logs["resource"]["attributes"], [{"key": "service.name", "value": {"stringValue": "skills-hooks"}}])
+        self.assertEqual(logs["resource"]["attributes"], [{"key": "service.name", "value": {"stringValue": "bot-hooks"}}])
         first = logs["scopeLogs"][0]["logRecords"][0]
         self.assertEqual(first["timeUnixNano"], "1764570000000000000")
         self.assertIn({"key": "notification", "value": {"boolValue": False}}, first["attributes"])

@@ -160,8 +160,8 @@ class FakeApis:
         self.calls.append((method, url, headers, body, None))
         assert headers["Authorization"] == f"Bearer {GATEWAY_TOKEN}", headers
         assert headers["User-Agent"] == "gateway-client", "Cloudflare answers 1010 to Python's default user agent"
-        self.run_headers.append(headers.get("X-Skills-Run"))
-        self.session_headers.append((headers.get("X-Skills-Agent"), headers.get("X-Skills-Session")))
+        self.run_headers.append(headers.get("X-Bot-Run"))
+        self.session_headers.append((headers.get("X-Bot-Agent"), headers.get("X-Bot-Session")))
         path = url[len(GATEWAY_URL):]
         if path == "/v1/status":
             return 200, {"token": "laptop", "day": "2026-11-30", "spent_usd": 0.42, "grant": self.gateway_grant}
@@ -285,7 +285,7 @@ class SeoTestCase(unittest.TestCase):
         self.apis = FakeApis()
         self.approvals = []
         isolated = {var: "" for var in config.ENV_FIELDS}
-        unset = {var: "" for var in ("BOT_GATEWAY_URL", "BOT_TOKEN", "SKILLS_RUN_TOKEN", "AUTORUN_RUN", "CLAUDE_CODE_SESSION_ID",
+        unset = {var: "" for var in ("BOT_GATEWAY_URL", "BOT_TOKEN", "BOT_RUN_TOKEN", "AUTORUN_RUN", "CLAUDE_CODE_SESSION_ID",
                                      "CODEX_THREAD_ID", "GEMINI_SESSION_ID")}
         patches = [mock.patch.dict(os.environ, {**isolated, **unset, "SEO_ENV_FILE": str(self.env_file), "GUARD_SPEND_ESTIMATE": "",
                                                 "GUARD_HOME": str(self.dir / "guard"), "GATEWAY_HOME": str(self.dir / "gateway")}),

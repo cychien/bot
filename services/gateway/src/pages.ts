@@ -226,8 +226,8 @@ export function adminPage(data: AdminData): Response {
     "Nothing charged yet.",
   );
   return page(
-    "Skills gateway",
-    `<h1>Skills gateway</h1><p class="muted">Signed in as ${e(data.email)}. Today (${e(data.status.day)}): ${usd(data.status.spent_usd)} spent.</p>
+    "Bot gateway",
+    `<h1>Bot gateway</h1><p class="muted">Signed in as ${e(data.email)}. Today (${e(data.status.day)}): ${usd(data.status.spent_usd)} spent.</p>
      <p>Every paid call needs your passkey, one by one, unless it comes from an autonomous run you allowed to spend up to an amount until it ends.</p>
      <h2>Passkeys</h2>${passkeys}
      <div class="actions"><input id="keyname" placeholder="name, e.g. MacBook Touch ID" value="${data.passkeys.length ? "" : "this device"}">

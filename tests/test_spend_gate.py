@@ -277,7 +277,7 @@ class StatusGateway(http.server.BaseHTTPRequestHandler):
             found = answers.get(self.path.rsplit("/", 1)[1])
             status, body = (200, {"status": found}) if found else (404, {"error": "not_found", "message": "This machine asked for no such id."})
         else:
-            run = self.headers.get("x-skills-run")
+            run = self.headers.get("x-bot-run")
             grant = {"id": "g_1", "status": "active", "cap_usd": 5.0, "spent_usd": 1.25} if run == "sr_run" else None
             status, body = 200, {"token": "macbook", "day": "2026-11-30", "spent_usd": 0.42, "grant": grant}
         data = json.dumps(body).encode()
@@ -299,7 +299,7 @@ class GatewayConnect(unittest.TestCase):
         self.addCleanup(server.shutdown)
         self.url = f"http://127.0.0.1:{server.server_port}"
         self.env = {**os.environ, "GATEWAY_HOME": str(self.home)}
-        for name in ("BOT_GATEWAY_URL", "BOT_TOKEN", "SKILLS_RUN_TOKEN", "AUTORUN_RUN", "CLAUDE_CODE_SESSION_ID", "CODEX_THREAD_ID"):
+        for name in ("BOT_GATEWAY_URL", "BOT_TOKEN", "BOT_RUN_TOKEN", "AUTORUN_RUN", "CLAUDE_CODE_SESSION_ID", "CODEX_THREAD_ID"):
             self.env.pop(name, None)
 
     def guard(self, *args, **env):

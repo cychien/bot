@@ -78,7 +78,7 @@ def _how_to_wait(error):
 
 
 class DataForSEOGateway:
-    """DataForSEO through the skills gateway, which holds the credentials, prices each call, and runs it when the user
+    """DataForSEO through the gateway, which holds the credentials, prices each call, and runs it when the user
     approved it or the run's grant covers it. Same interface as DataForSEO."""
 
     def __init__(self, url):
@@ -198,7 +198,7 @@ def _google_via_gateway(method, operation, task=None):
 
 
 class GoogleAdsGateway:
-    """Google Ads through the skills gateway, which holds the OAuth client and refresh token and offers only read-only
+    """Google Ads through the gateway, which holds the OAuth client and refresh token and offers only read-only
     calls, so no agent on this machine can change the Ads account. Same interface as GoogleAds."""
 
     def __init__(self, customer_id, login_customer_id=None):
@@ -223,7 +223,7 @@ class GoogleAdsGateway:
 
 
 class SearchConsoleGateway:
-    """Search Console through the skills gateway. Same interface as SearchConsole."""
+    """Search Console through the gateway. Same interface as SearchConsole."""
 
     def sites(self):
         resp = _google_via_gateway("GET", "gsc-sites")

@@ -9,7 +9,7 @@ Code sessions through `services/box`, and is woken and kept warm by chat's Desk 
 
 ```
 python3 services/sprites/project.py --org <org> new blog --repo <url> [--repo <url> ...] \
-    --bot-token-file <file> --oauth-token-file <file> [--ssh-key ~/.ssh/id_ed25519.pub] [--skills-ref main]
+    --bot-token-file <file> --oauth-token-file <file> [--ssh-key ~/.ssh/id_ed25519.pub] [--ref main]
 python3 services/sprites/project.py list
 python3 services/sprites/project.py console blog
 python3 services/sprites/project.py ssh blog [--port 2201]
@@ -27,7 +27,7 @@ It refuses while `../phase.json` says phase 1. Otherwise, in order, each step sa
    value goes over the exec's stdin: never an argument, a log line, a template, or another file.
 3. Moves Fly's preinstalled Claude Code configuration (its skills and `bypassPermissions`) to `~/.claude.fly`, once, and
    writes ours: the default permission mode and the `tools` MCP server with `Authorization: Bearer ${BOT_TOKEN}`.
-4. Installs this repository's skills and hook-runtime with `install.py all --agent claude --ref <skills-ref>`. A rerun
+4. Installs this repository's skills and hook-runtime with `install.py all --agent claude --ref <ref>`. A rerun
    with another ref moves the skills checkout to it.
 5. Writes `~/.agents/env.sh`, sourced by every shell and by the box: the secrets read from their files, the gateway URL,
    and Claude Code's OpenTelemetry into telemetry.

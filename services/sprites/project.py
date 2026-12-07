@@ -2,7 +2,7 @@
 """project: create, reach, and destroy the Fly.io Sprite that holds one project (phase 2 of the assistant).
 
 usage: project.py [--org ORG] [--dry-run] new NAME --repo URL [--repo URL ...] --bot-token-file F --oauth-token-file F
-                                              [--ssh-key F.pub] [--skills-ref REF] [--workers DOMAIN]
+                                              [--ssh-key F.pub] [--ref REF] [--workers DOMAIN]
        project.py [--org ORG] [--dry-run] list
        project.py [--org ORG] [--dry-run] console NAME
        project.py [--org ORG] [--dry-run] ssh NAME [--port LOCAL]
@@ -29,7 +29,7 @@ PHASE_FILE = HERE.parent / "phase.json"
 PREFIX = "project-"
 NAME = re.compile(r"[a-z0-9][a-z0-9-]{0,39}")
 REMOTE = "/tmp/sprites-remote.py"
-INSTALLER = "/tmp/skills-install.py"
+INSTALLER = "/tmp/bot-install.py"
 SPRITE_USER = "sprite"
 SSHD_PORT = 2222
 DOORBELL_PORT = 8080
@@ -148,7 +148,7 @@ class Projects:
                 return path
         raise Failed(f"no public key in {self.home / '.ssh'}; name one with --ssh-key")
 
-    def new(self, name, repos, bot_token_file, oauth_token_file, ssh_key=None, skills_ref="main", workers=WORKERS):
+    def new(self, name, repos, bot_token_file, oauth_token_file, ssh_key=None, ref="main", workers=WORKERS):
         sprite = sprite_name(name)
         for url in repos:
             remote.check_repo_url(url)
@@ -180,7 +180,7 @@ class Projects:
         self.remote("replacing Fly's Claude Code configuration", sprite, "claude", "--tools", urls["tools"])
         self.run("installing the skills", self.fly("exec", sprite=sprite) + [
             "--file", f"{ROOT / 'install.py'}:{INSTALLER}", "--no-stdin", "--",
-            "python3", INSTALLER, "all", "--agent", "claude", "--ref", skills_ref])
+            "python3", INSTALLER, "all", "--agent", "claude", "--ref", ref])
         self.remote("writing the shell environment", sprite, "env", "--gateway", urls["gateway"], "--telemetry", urls["telemetry"])
         self.say(f"{sprite}: repositories")
         self.remote("cloning the repositories", sprite, "repos", *repos)
@@ -264,7 +264,7 @@ def parser():
     new.add_argument("--oauth-token-file", required=True, help="the file holding CLAUDE_CODE_OAUTH_TOKEN "
                      "(`claude setup-token`)")
     new.add_argument("--ssh-key", help="the public key SSH logs in with; the first of ~/.ssh/id_*.pub when omitted")
-    new.add_argument("--skills-ref", default="main", help="the branch of this repository to install (default main)")
+    new.add_argument("--ref", default="main", help="the branch of this repository to install (default main)")
     new.add_argument("--workers", default=WORKERS, help=f"the workers.dev subdomain of the services (default {WORKERS})")
     sub.add_parser("list", help="the project Sprites")
     sub.add_parser("console", help="a shell on a project's Sprite").add_argument("name")
@@ -285,7 +285,7 @@ def main(argv=None, runner=None, **kw):
     projects = Projects(runner, org=a.org, say=say, fly=kw.pop("fly", None) or shutil.which("fly") or "fly", **kw)
     try:
         if a.command == "new":
-            projects.new(a.name, a.repo, a.bot_token_file, a.oauth_token_file, a.ssh_key, a.skills_ref, a.workers)
+            projects.new(a.name, a.repo, a.bot_token_file, a.oauth_token_file, a.ssh_key, a.ref, a.workers)
         elif a.command == "list":
             projects.list()
         elif a.command == "console":

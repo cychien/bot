@@ -24,7 +24,7 @@ function json(body: unknown, status = 200): Response {
 async function machine(request: Request, env: Env): Promise<string | Response> {
   const match = /^Bearer\s+(\S+)$/i.exec(request.headers.get("authorization") ?? "");
   const name = match ? await env.GATEWAY.machineToken(match[1]) : null;
-  return name ?? json({ error: "unauthorized", message: "Send a machine token the skills gateway issued: Authorization: Bearer <token>." }, 401);
+  return name ?? json({ error: "unauthorized", message: "Send a machine token the gateway issued: Authorization: Bearer <token>." }, 401);
 }
 
 /** POST /github/webhook. A delivery is known by the hash of its signed body, not by its unsigned id header, so a replay
