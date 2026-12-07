@@ -33,10 +33,13 @@ It refuses while `../phase.json` says phase 1. Otherwise, in order, each step sa
    and Claude Code's OpenTelemetry into telemetry.
 6. Clones the repositories into the home folder; the first is where sessions run. A URL with credentials in it is
    refused before anything runs: it would be printed and stored as the clone's origin.
-7. Runs an unprivileged sshd on port 2222 as the Sprite service `sshd`, for the given public key only.
-8. Writes the box's `~/.agents/box/config.json` and registers the Sprite service `box`, its HTTP port (8080) routed from
-   the Sprite's URL for the Desk's doorbell. A changed configuration, secret, or skills commit restarts it.
-9. Checks the result: no `bypassPermissions` left, skit's hooks and only our skills, the MCP server, both services.
+7. Writes the land runner's `~/.agents/land/runner.json` (`land.py runner install`) for each GitHub repository whose
+   default branch ran `land setup`, with the land relay's URL, or removes it when none did. The box names those
+   repositories to the Desk, which sends it their land work. A repository set up later joins on the next `new`.
+8. Runs an unprivileged sshd on port 2222 as the Sprite service `sshd`, for the given public key only.
+9. Writes the box's `~/.agents/box/config.json` and registers the Sprite service `box`, its HTTP port (8080) routed from
+   the Sprite's URL for the Desk's doorbell. A changed configuration, secret, runner.json, or skills commit restarts it.
+10. Checks the result: no `bypassPermissions` left, skit's hooks and only our skills, the MCP server, both services.
 
 Then it writes the SSH entry below. The steps that run on the Sprite are `remote.py`, uploaded with each exec.
 

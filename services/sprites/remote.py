@@ -6,6 +6,7 @@ usage: remote.py secret NAME < value
        remote.py claude --tools URL
        remote.py env --gateway URL --telemetry URL
        remote.py repos URL [URL ...]
+       remote.py land --relay URL URL [URL ...]
        remote.py sshd --port PORT < public key
        remote.py box --sprite NAME --url URL --project NAME --dir-name NAME --desk URL --tools URL --telemetry URL
                      --gateway URL --doorbell-port PORT
@@ -21,6 +22,7 @@ import shlex
 import shutil
 import subprocess
 import sys
+import re
 import tempfile
 import urllib.parse
 
@@ -30,6 +32,7 @@ MANAGED_SETTINGS = pathlib.Path("/etc/claude-code/managed-settings.json")
 PROFILE_LINE = '[ -f "$HOME/.agents/env.sh" ] && . "$HOME/.agents/env.sh"'
 KEY_TYPES = ("ssh-", "ecdsa-", "sk-")
 HOLD = {"graceS": 60, "processGraceS": 21600}
+GITHUB_URL = re.compile(r"(?:https://github\.com/|git@github\.com:|ssh://git@github\.com/)([\w.-]+)/([\w.-]+?)(?:\.git)?/?")
 
 
 class Failed(Exception):
@@ -199,6 +202,41 @@ def repos(urls):
             print(f"repos: cloned {url} into {dest}")
 
 
+def skit_checkout():
+    return agents() / "skit" / "source"
+
+
+def runner_json():
+    return agents() / "land" / "runner.json"
+
+
+def github_slug(url):
+    found = GITHUB_URL.fullmatch(url)
+    return f"{found[1]}/{found[2]}" if found else None
+
+
+def land(relay, urls):
+    """runner.json for each clone whose default branch has land's setup, so the box drains their land work; with none,
+    no runner.json, so the box tells the Desk it holds no repository."""
+    pairs = []
+    for url in urls:
+        slug, dest = github_slug(url), home() / repo_name(url)
+        if not slug:
+            continue
+        run(["git", "-C", str(dest), "fetch", "--quiet", "origin"])
+        if subprocess.run(["git", "-C", str(dest), "cat-file", "-e", "origin/HEAD:.github/land.json"],
+                          capture_output=True).returncode == 0:
+            pairs.append((slug, dest))
+    if not pairs:
+        runner_json().unlink(missing_ok=True)
+        print("land: no repository here ran land setup")
+        return
+    script = skit_checkout() / "skills" / "shared" / "land" / "scripts" / "land.py"
+    run([sys.executable, str(script), "runner", "install", "--relay", relay,
+         *(arg for slug, dest in pairs for arg in ("--repo", f"{slug}={dest}")), "--apply"])
+    print(f"land: the box works land for {', '.join(slug for slug, _ in pairs)}")
+
+
 def service(name, cmd, args=(), http_port=None, reads=(), revision=""):
     """Create a Sprite service, or replace one whose definition differs. An identical one keeps running, restarted when
     a file in `reads` or the `revision` of the code it runs changed since it last started. Their fingerprint is
@@ -272,7 +310,7 @@ def sshd(port):
 
 
 def box(a):
-    checkout = agents() / "skit" / "source"
+    checkout = skit_checkout()
     main = checkout / "services" / "box" / "src" / "main.ts"
     if not main.exists():
         raise Failed(f"{main} is missing: the checkout has no box; pick a ref that has it with --ref")
@@ -301,7 +339,7 @@ def box(a):
         f"cd {shlex.quote(str(project_dir))}",
         f"exec {shlex.quote(node)} {shlex.quote(str(main))} run",
     ]) + "\n", 0o700)
-    reads = [folder / "config.json", wrapper, agents() / "env.sh", *(agents() / "secrets" / n for n in SECRETS)]
+    reads = [folder / "config.json", wrapper, agents() / "env.sh", runner_json(), *(agents() / "secrets" / n for n in SECRETS)]
     commit = run(["git", "-C", str(checkout), "rev-parse", "HEAD"]).strip()
     service("box", str(wrapper), http_port=a.doorbell_port, reads=reads, revision=commit)
 
@@ -343,6 +381,9 @@ def main(argv):
     p.add_argument("--gateway", required=True)
     p.add_argument("--telemetry", required=True)
     steps.add_parser("repos").add_argument("urls", nargs="+")
+    p = steps.add_parser("land")
+    p.add_argument("--relay", required=True)
+    p.add_argument("urls", nargs="+")
     steps.add_parser("sshd").add_argument("--port", type=int, required=True)
     p = steps.add_parser("box")
     for flag in ("sprite", "url", "project", "dir-name", "desk", "tools", "telemetry", "gateway"):
@@ -359,6 +400,8 @@ def main(argv):
             env(a.gateway, a.telemetry)
         elif a.step == "repos":
             repos(a.urls)
+        elif a.step == "land":
+            land(a.relay, a.urls)
         elif a.step == "sshd":
             sshd(a.port)
         elif a.step == "box":

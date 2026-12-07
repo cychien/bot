@@ -103,6 +103,9 @@ class Harness(unittest.TestCase):
               "https://telemetry.xyz030206.workers.dev/otlp/v1/logs"], None),
             ([*EXEC, "--file", REMOTE_PY, "--no-stdin", "--", "python3", "/tmp/sprites-remote.py", "repos",
               "https://github.com/o/blog.git", "https://github.com/o/notes"], None),
+            ([*EXEC, "--file", REMOTE_PY, "--no-stdin", "--", "python3", "/tmp/sprites-remote.py", "land", "--relay",
+              "https://land-relay.xyz030206.workers.dev", "https://github.com/o/blog.git", "https://github.com/o/notes"],
+             None),
             ([*EXEC, "--file", REMOTE_PY, "--stdin", "--", "python3", "/tmp/sprites-remote.py", "sshd", "--port", "2222"],
              self.home / ".ssh" / "id_ed25519.pub"),
             ([*EXEC, "--file", REMOTE_PY, "--no-stdin", "--", "python3", "/tmp/sprites-remote.py", "box", "--sprite",
@@ -163,12 +166,12 @@ class New(Harness):
         lines = [line for line in self.said if line.startswith("  $ ")]
         self.assertEqual((code, err), (0, ""))
         self.assertEqual(self.said[0], "Phase 1: a real run refuses. What it would run in phase 2:")
-        self.assertEqual(len(lines), 13)
+        self.assertEqual(len(lines), 14)
         self.assertEqual(lines[1], "  $ fly sprites create --skip-console project-blog -o acme")
         self.assertEqual(lines[4], f"  $ fly sprites exec -o acme -s project-blog --file {REMOTE_PY} --stdin -- python3 "
                                    f"/tmp/sprites-remote.py secret BOT_TOKEN < {self.bot}")
         self.assertIn("all --agent claude --ref feat/assistant", lines[7])
-        self.assertIn("--url '<the URL of project-blog>'", lines[11])
+        self.assertIn("--url '<the URL of project-blog>'", lines[12])
         self.assertEqual(self.said[-1], f"  write {self.home / '.ssh' / 'projects' / 'blog.conf'} and include it from "
                                         f"{self.home / '.ssh' / 'config'}")
         self.assertNotIn(BOT, out)
@@ -188,7 +191,7 @@ class New(Harness):
         code, _, err = self.new(fly)
         self.assertEqual(code, 1)
         self.assertEqual(err, "project new: installing the box failed (exit 1)\n")
-        self.assertEqual(len(fly.calls), 12)
+        self.assertEqual(len(fly.calls), 13)
         self.assertIn("box", fly.calls[-1][0])
         self.assertFalse((self.home / ".ssh" / "projects").exists())
 
@@ -644,6 +647,50 @@ class RemoteSteps(unittest.TestCase):
             with self.assertRaises(remote.Failed):
                 remote.repo_name(bad)
 
+    def test_land_configures_the_runner_for_each_cloned_github_repository_that_ran_land_setup(self):
+        h, state = self.sprite.home, self.sprite.state
+        fake = h / ".agents" / "skit" / "source" / "skills" / "shared" / "land" / "scripts" / "land.py"
+        fake.parent.mkdir(parents=True)
+        fake.write_text("import json, os, sys\n"
+                        "open(os.path.join(os.environ['FAKE_STATE'], 'land.log'), 'a').write(json.dumps(sys.argv[1:]) + '\\n')\n")
+        git = lambda *a: subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", *a], check=True, capture_output=True)
+        origins = {}
+        for name, setup in (("blog", True), ("notes", False)):
+            origins[name] = self.sprite.state / f"origin-{name}"
+            git("init", "-q", "-b", "main", str(origins[name]))
+            if setup:
+                (origins[name] / ".github").mkdir()
+                (origins[name] / ".github" / "land.json").write_text("{}\n")
+                git("-C", str(origins[name]), "add", "-A")
+            git("-C", str(origins[name]), "commit", "-q", "--allow-empty", "-m", "first")
+            git("clone", "-q", str(origins[name]), str(h / name))
+        urls = ["https://github.com/o/blog.git", "git@github.com:o/notes.git", "https://gitlab.com/o/wiki"]
+
+        self.assertEqual(self.step("land", "--relay", "https://relay", *urls), (0, "land: the box works land for o/blog\n", ""))
+        (origins["notes"] / ".github").mkdir()
+        (origins["notes"] / ".github" / "land.json").write_text("{}\n")
+        git("-C", str(origins["notes"]), "add", "-A")
+        git("-C", str(origins["notes"]), "commit", "-q", "-m", "land setup")
+        self.assertEqual(self.step("land", "--relay", "https://relay", *urls),
+                         (0, "land: the box works land for o/blog, o/notes\n", ""))
+        self.assertEqual([json.loads(line) for line in (state / "land.log").read_text().splitlines()], [
+            ["runner", "install", "--relay", "https://relay", "--repo", f"o/blog={h / 'blog'}", "--apply"],
+            ["runner", "install", "--relay", "https://relay", "--repo", f"o/blog={h / 'blog'}", "--repo",
+             f"o/notes={h / 'notes'}", "--apply"],
+        ])
+        runner_json = h / ".agents" / "land" / "runner.json"
+        runner_json.parent.mkdir(parents=True)
+        runner_json.write_text("{}")
+        self.assertEqual(self.step("land", "--relay", "https://relay", "https://gitlab.com/o/wiki"),
+                         (0, "land: no repository here ran land setup\n", ""))
+        self.assertFalse(runner_json.exists())
+
+    def test_github_slugs(self):
+        self.assertEqual([remote.github_slug(u) for u in (
+            "https://github.com/o/blog.git", "https://github.com/o/blog/", "git@github.com:o/my.site.git",
+            "ssh://git@github.com/o/blog", "https://gitlab.com/o/blog", "https://github.com/o", "/srv/blog")],
+            ["o/blog", "o/blog", "o/my.site", "o/blog", None, None, None])
+
     def test_sshd_keeps_other_keys_and_restarts_on_a_changed_config(self):
         ssh = self.sprite.home / ".ssh"
         ssh.mkdir()
@@ -687,6 +734,10 @@ class RemoteSteps(unittest.TestCase):
                          ["get", "create", "get", "get", "restart", "get", "restart", "get", "delete", "create"])
         self.assertEqual(self.step("secret", "BOT_TOKEN", stdin_text="rotated\n")[0], 0)
         self.assertEqual(box(port="8081")[1], "service box: unchanged\n")
+        remote_runner_json = self.sprite.home / ".agents" / "land" / "runner.json"
+        remote_runner_json.parent.mkdir(parents=True)
+        remote_runner_json.write_text('{"relay": "https://r", "repos": {"o/blog": "/b"}}')
+        self.assertEqual(box(port="8081")[1], "service box: restarted\n")
 
     def test_box_restarts_when_the_skills_checkout_moves_to_a_commit_that_changes_only_its_code(self):
         self.sprite.commit_box("")
@@ -738,7 +789,7 @@ class RemoteSteps(unittest.TestCase):
         reader = ("import { loadConfig } from %s;"
                   "const c = loadConfig({ BOT_TOKEN: 'b' }, process.argv[1]);"
                   "console.log(JSON.stringify({ sprite: c.sprite, url: c.url.href, project: c.project, desk: c.desk.href,"
-                  " modelAuth: c.modelAuth, hold: c.hold }));") % json.dumps((ROOT / "services/box/src/config.ts").as_uri())
+                  " modelAuth: c.modelAuth, hold: c.hold, runnerJson: c.land.runnerJson }));") % json.dumps((ROOT / "services/box/src/config.ts").as_uri())
         r = subprocess.run(["node", "--input-type=module", "-e", reader, str(self.sprite.home / ".agents" / "box")],
                            capture_output=True, text=True)
         self.assertEqual(r.stderr, "")
@@ -746,6 +797,7 @@ class RemoteSteps(unittest.TestCase):
             "sprite": "project-blog", "url": URL + "/", "project": {"name": "blog", "dir": str(self.sprite.home / "blog")},
             "desk": "wss://chat.a.workers.dev/v1/box/connect", "modelAuth": {"kind": "subscription"},
             "hold": {"graceS": 60, "processGraceS": 21600, "doorbellPort": 8080},
+            "runnerJson": str(self.sprite.home / ".agents" / "land" / "runner.json"),
         })
 
     def test_check_names_every_problem(self):

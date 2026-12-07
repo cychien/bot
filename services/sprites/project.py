@@ -82,6 +82,7 @@ def endpoints(workers):
         "tools": f"https://tools.{workers}/mcp",
         "telemetry": f"https://telemetry.{workers}/otlp/v1/logs",
         "gateway": f"https://gateway.{workers}",
+        "relay": f"https://land-relay.{workers}",
     }
 
 
@@ -184,6 +185,7 @@ class Projects:
         self.remote("writing the shell environment", sprite, "env", "--gateway", urls["gateway"], "--telemetry", urls["telemetry"])
         self.say(f"{sprite}: repositories")
         self.remote("cloning the repositories", sprite, "repos", *repos)
+        self.remote("configuring land work", sprite, "land", "--relay", urls["relay"], *repos)
         self.say(f"{sprite}: services")
         self.remote("installing sshd", sprite, "sshd", "--port", str(SSHD_PORT), stdin=key)
         self.remote("installing the box", sprite, "box", "--sprite", sprite, "--url", url, "--project", name,
