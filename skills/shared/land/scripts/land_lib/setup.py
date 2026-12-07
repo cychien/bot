@@ -246,9 +246,10 @@ def differing(have: Callable[[str], Optional[str]], want: Desired) -> list[str]:
 
 
 def staged(found: Found, want: Desired) -> Desired:
-    """`want`, with the config held at the default branch's while a setup pull request updates the land workflows. The
-    default branch's land-policy workflow judges that pull request with the policy pasted in it, which refuses a config
-    key it predates, so the config follows in the next setup run, once the new workflows are on the default branch."""
+    """`want`, with the config and the ruleset's checks held at the default branch's while a setup pull request updates
+    the land workflows. The default branch's land-policy workflow judges that pull request with the policy pasted in it,
+    which refuses a config key it predates, so both follow in the next setup run, once the new workflows are on the
+    default branch."""
     if found.direct_push or model.WORKFLOW_PATH not in dict(found.workflows) or found.config_text is None:
         return want
     try:
@@ -259,7 +260,7 @@ def staged(found: Found, want: Desired) -> Desired:
     if model.CONFIG_PATH not in what or not set(what) & set(model.WORKFLOW_PATHS):
         return want
     files = tuple((path, found.config_text if path == model.CONFIG_PATH else text) for path, text in want.files)
-    return dataclasses.replace(want, files=files, held=current)
+    return dataclasses.replace(want, files=files, held=current, ruleset=ruleset(current))
 
 
 def found_text(found: Found, path: str) -> Optional[str]:

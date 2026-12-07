@@ -159,7 +159,8 @@ export class RepoHub extends DurableObject<Env> {
    *       inbox.offer(repo, number, reason, now) for each; store the digest
    *   with a preview_cleanup in the config:
  *     live = github.livePreviews(closing(marks), preview sweep due): each closed bot pull request whose preview is up
- *       any failure               -> log; keep the `closed` marks; the alarm goes to RETRY_MS from the end of this pass
+ *       any failure               -> log; keep the `closed` marks, narrowed to `closed`; the alarm goes to RETRY_MS
+ *                                    from the end of this pass, or now when a delivery marked something meanwhile
  *     inbox.offer(repo, number, "closed", now) for each; `next` on the runner takes the preview down
  *     preview_sweep_at = now + PREVIEW_SWEEP_MS when it ran; previews_up = whether it found any
  *   without one, previews_up = false
@@ -236,9 +237,10 @@ export class RepoHub extends DurableObject<Env> {
       this.setMeta("previews_up", "0");
     }
     const nextPreviewSweep = Number(this.meta("preview_sweep_at") ?? 0);
+    const kept = previewsUnread ? marks.filter((mark) => mark.reasons.includes("closed")) : [];
     for (const mark of marks) {
-      if (previewsUnread && mark.reasons.includes("closed")) continue;
-      this.ctx.storage.sql.exec("DELETE FROM mark WHERE key = ? AND version = ?", mark.key, mark.version);
+      if (kept.includes(mark)) this.ctx.storage.sql.exec("UPDATE mark SET reasons = ? WHERE key = ? AND version = ?", JSON.stringify(["closed"]), mark.key, mark.version);
+      else this.ctx.storage.sql.exec("DELETE FROM mark WHERE key = ? AND version = ?", mark.key, mark.version);
     }
     this.ctx.storage.sql.exec("DELETE FROM seen WHERE at < ?", now - SEEN_MS);
     const open = new Set(state.landings.flatMap((r) => r.landing.layers.map((l) => l.number)));
@@ -250,8 +252,8 @@ export class RepoHub extends DurableObject<Env> {
     const remaining = this.ctx.storage.sql.exec("SELECT key FROM mark").toArray().length;
     const previewsUp = this.meta("previews_up") === "1";
     const due = [state.landings.length ? nextSweep : null, previewsUp ? nextPreviewSweep : null].filter((t) => t !== null);
-    if (previewsUnread) await this.ctx.storage.setAlarm(Date.now() + RETRY_MS);
-    else if (remaining) await this.ctx.storage.setAlarm(Date.now());
+    if (remaining > kept.length) await this.ctx.storage.setAlarm(Date.now());
+    else if (previewsUnread) await this.ctx.storage.setAlarm(Date.now() + RETRY_MS);
     else if (due.length) await this.ctx.storage.setAlarm(Math.min(...due));
     else await this.ctx.storage.deleteAlarm();
   }

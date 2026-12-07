@@ -1082,6 +1082,7 @@ class Setup(unittest.TestCase):
         stale = set_up(old, workflows=found().workflows + tuple((path, "name: land-policy (older)\n") for path, _ in old.files[:2]))
         first = setup.staged(stale, want)
         self.assertEqual(first.held, CONFIGURED)
+        self.assertEqual(setup.staged(stale, setup.desired(dataclasses.replace(want.config, checks=("lint",)))).ruleset, old.ruleset)
         self.assertEqual(dict(first.files)[".github/land.json"], stale.config_text)
         self.assertEqual(setup.diff(stale, first), (setup.Change(
             "setup-pr", "open a pull request from land/setup with .github/workflows/land-policy.yml and "

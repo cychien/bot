@@ -120,14 +120,15 @@ describe("closed pull requests and their previews", () => {
       const repo = { owner: "cychien", name: "preview-unread" };
       await runInDurableObject(hub, async (instance, state) => {
         await instance.deliver({ id: "c-1", repo, touch: { kind: "pull", number: 6, reason: "closed" } }, Date.now());
+        await instance.deliver({ id: "c-2", repo, touch: { kind: "pull", number: 6, reason: "comment" } }, Date.now());
         await instance.deliver({ id: "b-1", repo, touch: { kind: "base", branch: "main" } }, Date.now());
         await state.storage.deleteAlarm();
       });
       const before = Date.now();
       await runInDurableObject(hub, (instance) => instance.alarm());
       const [keys, alarm] = await runInDurableObject(hub, async (_, state) => [
-        state.storage.sql.exec("SELECT key FROM mark").toArray().map((r) => String(r.key)), await state.storage.getAlarm()]);
-      expect(keys).toEqual(["pull:6"]);
+        state.storage.sql.exec("SELECT key, reasons FROM mark").toArray().map((r) => `${r.key} ${r.reasons}`), await state.storage.getAlarm()]);
+      expect(keys).toEqual(['pull:6 ["closed"]']);
       expect(Number(alarm)).toBeGreaterThanOrEqual(before + RETRY_MS);
     } finally {
       fetchSpy.mockRestore();
