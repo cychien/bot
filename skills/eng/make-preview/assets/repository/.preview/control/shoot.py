@@ -6,6 +6,7 @@ import dataclasses
 import re
 import urllib.parse
 from pathlib import Path, PurePosixPath
+from typing import NamedTuple
 
 import preview_request
 from contracts import Evidence, Live, Plan, Released, Screenshot
@@ -21,15 +22,13 @@ def origin_of(url: str) -> str:
 
 
 def broken_request(origin: str, url: str, resource_type: str, failure: str | None) -> bool:
-    """A same-origin call or document that failed on the way. A request the page itself cancelled (a navigation, an
-    AbortController) is not the server failing."""
+    """A request the page itself cancelled (a navigation, an AbortController) is not the server failing."""
     return (origin_of(url) == origin and resource_type in ("fetch", "xhr", "document")
             and (failure or "") != "net::ERR_ABORTED")
 
 
 @dataclasses.dataclass(frozen=True)
 class Visit:
-    """One page to open: on which target, as which shot, from which URL, and what to photograph."""
     target: Live
     path: str
     url: str
@@ -39,9 +38,12 @@ class Visit:
     full_page: bool
 
 
-def visits(plan: Plan, released: Released) -> tuple[tuple[Visit, ...], tuple[Visit, ...]]:
-    """(smoke, named): `/` and each scenario page of every target as the reviewer, then each shot the request names on
-    its target, in the request's session. A visit as the reviewer opens through the target's sign-in route, if any."""
+class Visits(NamedTuple):
+    smoke: tuple[Visit, ...]
+    named: tuple[Visit, ...]
+
+
+def visits(plan: Plan, released: Released) -> Visits:
     smoke, named = [], []
     for target in released.targets:
         for name, path in (("/", "/"), *((s.name, s.path) for s in target.surface.scenarios)):
@@ -52,7 +54,7 @@ def visits(plan: Plan, released: Released) -> tuple[tuple[Visit, ...], tuple[Vis
         named.append(Visit(target, shot.path, target.entry_url(shot.path, plan.request.session), shot.selector,
                            PurePosixPath(f"shot-{len(named) + 1}.png"),
                            f"{target.name}:{shot.path}" if shot.target else shot.path, shot.selector is None))
-    return tuple(smoke), tuple(named)
+    return Visits(tuple(smoke), tuple(named))
 
 
 def _visit(context, visit: Visit, out: Path, allowed: frozenset[str]) -> str | None:

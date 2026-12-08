@@ -17,7 +17,7 @@ from pathlib import Path
 from typing import Callable, Mapping
 
 import health
-from contracts import PIN_VALUE, Boot, Declaration, Live, Plan, Released, Repository, Run, StageFailure, TargetSpec, TestKey, Value
+from contracts import PIN_VALUE, Boot, Declaration, Live, Off, Plan, Released, Repository, Run, StageFailure, TargetSpec, TestKey, Value
 from fly import Fly
 
 BOOT_DEADLINE_S = 300
@@ -39,8 +39,6 @@ def build_config(app: str) -> str:
 
 
 def boot_script(boot: Boot) -> str:
-    """The Machine's command for a target with boot stages: each stage in order under one shell, `serve` last and in the
-    foreground. A stage that exits non-zero logs which one, for this revision, and stops the Machine."""
     run = ('run() { sh -c "$2" || { code=$?; echo "preview-boot: $PREVIEW_REVISION $1 failed with exit $code"; '
            'exit "$code"; }; }')
     stages = [(name, command) for name, command in (("prepare", boot.prepare), ("seed", boot.seed), ("serve", boot.serve))
@@ -49,8 +47,6 @@ def boot_script(boot: Boot) -> str:
 
 
 def release_config(app: str, region: str, target: TargetSpec) -> str:
-    """The whole Fly config of a target's app: one Machine that suspends when idle and starts on a request, no volume,
-    never restarted after it fails, running the boot stages when the target has them."""
     boot = [] if target.boot is None else [
         "[experimental]", '  entrypoint = ["/bin/sh", "-c"]', f"  cmd = [{_string(boot_script(target.boot))}]", ""]
     return "\n".join([
@@ -107,7 +103,6 @@ def image_digest(images_app: str, label: str, token: str, output: str) -> str:
 
 
 def pin_args(tree: Path, target: TargetSpec) -> list[str]:
-    """`--build-arg ARG=value` for each pin, the value read from the production pin in the same tree."""
     args = []
     for pin in target.pins:
         with open(tree / pin.file, "rb") as f:
@@ -121,27 +116,25 @@ def pin_args(tree: Path, target: TargetSpec) -> list[str]:
 
 
 def environment(target: TargetSpec, origin: str, revision: str, test_values: Mapping[str, str]) -> list[str]:
-    """The release's variables: the preview's own, then the target's literal values and test keys; an off service is
-    left unset."""
     env = {"PREVIEW": "1", "PREVIEW_REVISION": revision, "PREVIEW_ORIGIN": origin, "PORT": str(target.port)}
     for name, value in target.environment:
-        if isinstance(value, Value):
-            env[name] = value.text
-        elif isinstance(value, TestKey):
-            if value.name not in test_values:
-                raise StageFailure("deploy", f"target {target.name}: {name} needs the test key {value.name}, which the "
+        match value:
+            case Value(text):
+                env[name] = text
+            case TestKey(key) if key in test_values:
+                env[name] = test_values[key]
+            case TestKey(key):
+                raise StageFailure("deploy", f"target {target.name}: {name} needs the test key {key}, which the "
                                              "PREVIEW_TEST_VALUES secret does not hold")
-            env[name] = test_values[value.name]
+            case Off():
+                pass
     return [f"{name}={text}" for name, text in env.items()]
 
 
-def boot_failure(fly: Fly, app: str, revision: str) -> str | None:
-    """The boot stage of `revision` that failed, read from the app's recent log, or None; the log goes to the run's."""
-    done = fly("logs", "--app", app, "--no-tail", quiet=True, timeout=60)
-    found = [(stage, code) for rev, stage, code in FAILED_STAGE.findall(done.output) if rev == revision]
-    if done.code or not found:
+def failed_stage(log: str, revision: str) -> str | None:
+    found = [(stage, code) for rev, stage, code in FAILED_STAGE.findall(log) if rev == revision]
+    if not found:
         return None
-    fly.show(done.output[-20000:])
     stage, code = found[-1]
     return f"the {stage} stage failed with exit {code}; the run's log has the app's output"
 
@@ -198,6 +191,13 @@ def deploy(repository: Repository, plan: Plan, declaration: Declaration, tree: P
                 raise StageFailure("deploy", str(e)) from None
         lives = list(pool.map(lambda args: release(*args), zip(targets, images, apps, envs)))
         deadline = time.monotonic() + deadline_s
-        list(pool.map(lambda pair: health.wait_ready(pair[0], deadline, failed=lambda: boot_failure(fly, pair[1], revision)),
-                      zip(lives, apps)))
+
+        def boot_failure(app: str) -> str | None:
+            logs = fly("logs", "--app", app, "--no-tail", quiet=True, timeout=60)
+            why = None if logs.code else failed_stage(logs.output, revision)
+            if why:
+                fly.show(logs.output[-20000:])
+            return why
+
+        list(pool.map(lambda pair: health.wait_ready(pair[0], deadline, failed=lambda: boot_failure(pair[1])), zip(lives, apps)))
     return Released(revision, tuple(lives))

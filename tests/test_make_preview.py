@@ -355,12 +355,16 @@ class Release(unittest.TestCase):
     def test_a_failed_stage_is_read_from_this_revisions_log(self):
         logs = (f"2026-12-08T01:00:00Z app[1] nrt [info]preview-boot: {HEAD}/76-1 prepare failed with exit 1\n"
                 f"2026-12-08T01:02:00Z app[2] nrt [info]preview-boot: {REVISION} seed failed with exit 3\n")
-        fly = FakeFly(logs=logs)
-        self.assertEqual(deploy.boot_failure(fly, "site-pr-5", REVISION),
-                         "the seed stage failed with exit 3; the run's log has the app's output")
+        self.assertEqual(deploy.failed_stage(logs, REVISION), "the seed stage failed with exit 3; the run's log has the app's output")
+        self.assertIsNone(deploy.failed_stage(logs, f"{HEAD}/78-1"))
+
+    def test_the_health_wait_reads_the_apps_log_and_shows_it_on_a_failed_stage(self):
+        self.waited.side_effect = lambda live, deadline, failed: failed()
+        logs = f"preview-boot: {REVISION} seed failed with exit 3\n"
+        fly = FakeFly(apps={"site-images"}, logs=logs)
+        deploy.deploy(REPO, PLAN, self.declaration, self.tree, RUN, fly, lambda: True)
         self.assertEqual(fly.calls[-1], ("logs", "--app", "site-pr-5", "--no-tail"))
         self.assertEqual(fly.shown, [logs])
-        self.assertIsNone(deploy.boot_failure(FakeFly(logs=logs), "site-pr-5", f"{HEAD}/78-1"))
 
     def test_a_head_that_moved_touches_no_app_of_the_pr(self):
         fly = FakeFly(apps={"site-images"})

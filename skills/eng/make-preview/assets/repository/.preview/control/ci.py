@@ -50,8 +50,6 @@ def prepare(gh: GitHub, pull: Pull, repository: Repository, fly_available: bool)
 
 
 def release(gh: GitHub, fly: Fly, repository: Repository, plan: Plan, run: Run, values: str = "") -> DeploymentResult:
-    """The plan's head exported as data, its declaration and the test values checked, then built, released, and
-    healthy."""
     def still_current() -> bool:
         live = gh.ok("GET", f"pulls/{plan.pull.number}")
         return live.get("state") == "open" and live["head"]["sha"] == plan.pull.head
