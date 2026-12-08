@@ -7,9 +7,11 @@ import json
 import os
 import secrets
 import subprocess
+import threading
 from typing import Callable, Optional
 
 GONE = ("could not find app", "app not found")
+_PRINTING = threading.Lock()
 
 
 @dataclasses.dataclass(frozen=True)
@@ -23,9 +25,10 @@ def untrusted(text: str, print_line: Callable[[str], None] = print) -> None:
     if not text:
         return
     token = secrets.token_hex(16)
-    print_line(f"::stop-commands::{token}")
-    print_line(text.rstrip("\n"))
-    print_line(f"::{token}::")
+    with _PRINTING:
+        print_line(f"::stop-commands::{token}")
+        print_line(text.rstrip("\n"))
+        print_line(f"::{token}::")
 
 
 class Fly:

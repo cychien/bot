@@ -665,6 +665,16 @@ class Browser(unittest.TestCase):
             [sign_in],
             [sign_in, f"{origin}/sign-in"],
             [sign_in, "https://evil.example/sites/demo/pages?status=archived&q=a%20b"])], [True, True, False, False, False])
+        self.assertFalse(shoot.signed_in([sign_in, f"{origin}/x?tag=one&status=archived"], origin, "/x?tag=one%26status%3Darchived"))
+
+    def test_a_named_shot_must_end_on_its_own_page(self):
+        app = contracts.Live("app", "https://tallyo-pr-5.fly.dev", REVISION, APP_SURFACE)
+        released = contracts.Released(REVISION, (app,))
+        smoke, named = shoot.visits(contracts.Plan(PULL, preview_request.from_flags([["/settings?q=hello world"]], None, False),
+                                                   frozenset()), released)
+        self.assertEqual(([v.stays for v in smoke], [v.stays for v in named]), ([False, False], [True]))
+        self.assertTrue(shoot.same_page("https://tallyo-pr-5.fly.dev/settings?q=hello%20world#top", app.origin, "/settings?q=hello world"))
+        self.assertFalse(shoot.same_page("https://tallyo-pr-5.fly.dev/sign-in", app.origin, "/settings?q=hello world"))
 
     def test_a_request_the_page_cancelled_is_not_a_broken_one(self):
         origin = "https://tallyo-pr-5.fly.dev"
@@ -685,6 +695,23 @@ class Browser(unittest.TestCase):
         with unittest.mock.patch("sys.stdout", out):
             ci.mask('{"STRIPE_KEY": "a%0Ab%25"}')
         self.assertEqual(out.getvalue(), "::add-mask::a%250Ab%2525\n")
+
+    def test_two_threads_never_interleave_their_guarded_output(self):
+        import threading
+        import time
+        lines = []
+
+        def slow(line):
+            lines.append(line)
+            time.sleep(0.01)
+        threads = [threading.Thread(target=untrusted, args=(f"log {n}", slow)) for n in range(4)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+        for block in (lines[i:i + 3] for i in range(0, 12, 3)):
+            self.assertTrue(block[0].startswith("::stop-commands::"))
+            self.assertEqual(block[2], f"::{block[0].split('::')[2]}::")
 
     def test_flyctl_output_cannot_issue_workflow_commands(self):
         lines = []

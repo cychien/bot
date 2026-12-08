@@ -21,13 +21,17 @@ def origin_of(url: str) -> str:
     return f"{parts.scheme}://{parts.netloc}"
 
 
+def same_page(url: str, origin: str, path: str) -> bool:
+    def page(of: str) -> tuple[str, str, list[tuple[str, str]]]:
+        parts = urllib.parse.urlsplit(of)
+        return origin_of(of), urllib.parse.unquote(parts.path), urllib.parse.parse_qsl(parts.query, keep_blank_values=True)
+    return page(url) == page(origin + path.split("#", 1)[0])
+
+
 def signed_in(chain: list[str], origin: str, path: str) -> bool:
     """Whether the sign-in route, the first URL of a visit's redirect chain, sent the reviewer on to `path`: the route
     redirects only once it has made the session."""
-    def page(url: str) -> tuple[str, str, str]:
-        parts = urllib.parse.urlsplit(url)
-        return origin_of(url), urllib.parse.unquote(parts.path), urllib.parse.unquote(parts.query)
-    return len(chain) >= 2 and page(chain[1]) == page(origin + path.split("#", 1)[0])
+    return len(chain) >= 2 and same_page(chain[1], origin, path)
 
 
 def broken_request(origin: str, url: str, resource_type: str, failure: str | None) -> bool:
@@ -45,6 +49,7 @@ class Visit:
     png: PurePosixPath
     name: str
     full_page: bool
+    stays: bool
 
 
 class Visits(NamedTuple):
@@ -57,12 +62,12 @@ def visits(plan: Plan, released: Released) -> Visits:
     for target in released.targets:
         for name, path in (("/", "/"), *((s.name, s.path) for s in target.surface.scenarios)):
             smoke.append(Visit(target, path, target.entry_url(path, "reviewer"), None,
-                               PurePosixPath(f"smoke-{len(smoke) + 1}.png"), f"{target.name} {name}", False))
+                               PurePosixPath(f"smoke-{len(smoke) + 1}.png"), f"{target.name} {name}", False, False))
     for shot in preview_request.shots_of(plan.request):
         target = released.target(shot.target)
         named.append(Visit(target, shot.path, target.entry_url(shot.path, plan.request.session), shot.selector,
                            PurePosixPath(f"shot-{len(named) + 1}.png"),
-                           f"{target.name}:{shot.path}" if shot.target else shot.path, shot.selector is None))
+                           f"{target.name}:{shot.path}" if shot.target else shot.path, shot.selector is None, True))
     return Visits(tuple(smoke), tuple(named))
 
 
@@ -114,6 +119,9 @@ def _visit(context, visit: Visit, out: Path, allowed: frozenset[str]) -> str | N
             pass
         if errors:
             return f"{visit.name}: the page threw {errors[0]}"
+        if visit.stays and not same_page(page.url, origin, visit.path):
+            moved = urllib.parse.urlsplit(page.url)
+            return f"{visit.name}: the page moved on to {moved.path}{'?' + moved.query if moved.query else ''}; name the page it ends on"
         if broken:
             return f"{visit.name}: {broken[0]}"
         if visit.selector is not None:
