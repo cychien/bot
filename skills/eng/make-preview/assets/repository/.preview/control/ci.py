@@ -17,7 +17,7 @@ import post
 import preview_request
 from contracts import (DeploymentResult, Evidence, Failure, Invalid, Plan, Publication, Pull, Released, Repository, Reviewed,
                        Run, Skipped, StageFailure, check_request, evidence_from_json, evidence_json, plan_from_json, plan_json,
-                       read_app, read_repository, result_from_json, result_json, unsupported)
+                       read_app, read_repository, result_from_json, result_json, test_values)
 from fly import Fly, install_flyctl
 from github_api import GitHub
 
@@ -49,8 +49,9 @@ def prepare(gh: GitHub, pull: Pull, repository: Repository, fly_available: bool)
     return Plan(pull, request, repository.browser_test_origins)
 
 
-def release(gh: GitHub, fly: Fly, repository: Repository, plan: Plan, run: Run) -> DeploymentResult:
-    """The plan's head exported as data, its declaration checked, then built, released, and healthy."""
+def release(gh: GitHub, fly: Fly, repository: Repository, plan: Plan, run: Run, values: str = "") -> DeploymentResult:
+    """The plan's head exported as data, its declaration and the test values checked, then built, released, and
+    healthy."""
     def still_current() -> bool:
         live = gh.ok("GET", f"pulls/{plan.pull.number}")
         return live.get("state") == "open" and live["head"]["sha"] == plan.pull.head
@@ -63,10 +64,11 @@ def release(gh: GitHub, fly: Fly, repository: Repository, plan: Plan, run: Run) 
             check_request(declaration, plan.request, repository.limits)
         except Invalid as e:
             return Failure("build", str(e))
-        refused = unsupported(declaration)
-        if refused:
-            return Failure("build", refused)
-        return deploy.deploy(repository, plan, declaration, tree, run, fly, still_current)
+        try:
+            allowed = test_values(values, repository)
+        except Invalid as e:
+            return Failure("deploy", str(e))
+        return deploy.deploy(repository, plan, declaration, tree, run, fly, still_current, test_values=allowed)
     except StageFailure as e:
         return Failure(e.stage, e.summary)
     except deploy.Obsolete:
@@ -83,6 +85,18 @@ def publication(result: DeploymentResult, evidence: Evidence | None, shoot_ok: b
     if evidence.revision != result.revision:
         return Failure("browser", f"the screenshots are of revision {evidence.revision}, not {result.revision}")
     return Reviewed(result, evidence)
+
+
+def mask(values: str) -> None:
+    """Hide each test value in the run's log: GitHub masks a secret as a whole, not the values inside its JSON."""
+    try:
+        data = json.loads(values) if values.strip() else {}
+    except ValueError:
+        return
+    for value in data.values() if isinstance(data, dict) else ():
+        for line in str(value).splitlines():
+            if line.strip():
+                print(f"::add-mask::{line}")
 
 
 def output(values: dict[str, str], env: dict) -> None:
@@ -123,7 +137,9 @@ def main(argv: list[str] | None = None, env: dict | None = None) -> int:
     if command == "fly":
         pull = _pull(event)
         planned = prepare(gh, pull, repository, bool(env.get("FLY_API_TOKEN")))
-        result = release(gh, _fly(env), repository, planned, run) if isinstance(planned, Plan) else planned
+        values = env.get("PREVIEW_TEST_VALUES", "")
+        mask(values)
+        result = release(gh, _fly(env), repository, planned, run, values) if isinstance(planned, Plan) else planned
         landing = result.landing_url(planned.request) if isinstance(result, Released) and isinstance(planned, Plan) else None
         post.record_release(gh, pull, result, run, landing)
         output({"plan": plan_json(planned) if isinstance(planned, Plan) else "", "result": result_json(result),

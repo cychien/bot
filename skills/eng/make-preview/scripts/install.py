@@ -252,9 +252,7 @@ def status(install: Install, list_secrets: Callable[[str], set[str] | None] = se
         return (str(e),)
     contracts = control(root)
     try:
-        refused = contracts.unsupported(contracts.read_app(root, repo))
-        if refused:
-            lines.append(f".preview/app.json: {refused}")
+        contracts.read_app(root, repo)
     except contracts.Invalid as e:
         lines.append(f"{e}; write .preview/app.json and each target's Dockerfile per .preview/README.md")
     agents = root / "AGENTS.md"
@@ -265,8 +263,9 @@ def status(install: Install, list_secrets: Callable[[str], set[str] | None] = se
     names = list_secrets(slug(root))
     if names is None:
         lines.append("`gh` could not list the repository's Actions secrets; check PREVIEW_FLY_TOKEN by hand")
-    elif "PREVIEW_FLY_TOKEN" not in names:
-        lines.append("the repository has no PREVIEW_FLY_TOKEN secret: the owner's `skit make-preview install --apply` stores it")
+    else:
+        lines += [f"the repository has no {name} secret: the owner's `skit make-preview install --apply` stores it"
+                  for name in needed_secrets(repo) if name not in names]
     if on_default(root, WORKFLOW) is None:
         lines.append(f"the previews are not on {default} yet: commit them on a branch, run `make-preview prove`, and hand the "
                      "owner `skit make-preview install --apply`")
@@ -295,12 +294,16 @@ def fly_token(flyctl: str) -> str:
     return token
 
 
+def needed_secrets(repo) -> list[str]:
+    return ["PREVIEW_FLY_TOKEN", *(["PREVIEW_TEST_VALUES"] if repo.runtime_test_keys else [])]
+
+
 def prove(install: Install, shots: list[list[str]], no_shot: str | None, screenshots: Path, say: Callable[[str], None] = print,
-          fly=None, browser: list[str] | None = None) -> Proof:
+          fly=None, browser: list[str] | None = None, signed_out: bool = False, env: dict | None = None) -> Proof:
     """The staged tree (the index) released to throwaway apps through the workflow's own build, release, health, and
     browser code, photographed into `screenshots`, and destroyed whatever happened. A passing proof is recorded for the
     tree, so `install` can refuse any other."""
-    root = install.root
+    root, env = install.root, os.environ if env is None else env
     outdated = sorted(set(stale(install)) | set(stale(install, staged=True)))
     if outdated:
         raise Refused(f"not the current copy, in the working tree or the index: {', '.join(outdated)}; run `make-preview vendor` "
@@ -311,7 +314,11 @@ def prove(install: Install, shots: list[list[str]], no_shot: str | None, screens
     repo = repository(root)
     contracts = control(root)
     deploy, fly_module = importlib.import_module("deploy"), importlib.import_module("fly")
-    request = contracts.preview_request.from_flags(shots, None if shots else no_shot or "make-preview prove", False)
+    request = contracts.preview_request.from_flags(shots, None if shots else no_shot or "make-preview prove", signed_out)
+    try:
+        test_values = contracts.test_values(env.get("PREVIEW_TEST_VALUES", ""), repo)
+    except contracts.Invalid as e:
+        raise Refused(str(e)) from None
     tree = text(root, "write-tree")
     exported = Path(tempfile.mkdtemp(prefix="make-preview-tree-"))
     deploy.extract(git(root, "archive", "--format=tar", tree).stdout, exported, strip_top=False)
@@ -320,9 +327,6 @@ def prove(install: Install, shots: list[list[str]], no_shot: str | None, screens
         contracts.check_request(declaration, request, repo.limits)
     except contracts.Invalid as e:
         raise Refused(f"the staged tree: {e}") from None
-    refused = contracts.unsupported(declaration)
-    if refused:
-        raise Refused(refused)
     stamp = int(time.time())
     screenshots.mkdir(parents=True, exist_ok=True)
     log = screenshots / "flyctl.log"
@@ -343,7 +347,7 @@ def prove(install: Install, shots: list[list[str]], no_shot: str | None, screens
     say(f"proving the staged tree {tree[:12]} on {', '.join(apps)}")
     try:
         released = deploy.deploy(repo, plan, declaration, exported, contracts.Run(stamp, 1, "make-preview prove"), fly,
-                                 lambda: True, number=number)
+                                 lambda: True, number=number, test_values=test_values)
         say(f"healthy at {released.revision}: {', '.join(t.origin for t in released.targets)}")
         python = browser or [os.environ.get("PREVIEW_BROWSER_PYTHON", sys.executable)]
         done = subprocess.run([*python, "-I", "-B", "-c", SHOOT, str(root / CONTROL), contracts.plan_json(plan),
@@ -395,8 +399,8 @@ def install_branch(install: Install, apply: bool, run: Callable = subprocess.run
         raise Refused("`make-preview prove` has not passed on this commit's tree: commit everything, then prove it")
     if not branch or branch == default_branch(root):
         raise Refused("commit the previews on a branch of their own, not the default branch")
-    repo = slug(root)
-    needed = ["PREVIEW_FLY_TOKEN", *(["PREVIEW_TEST_VALUES"] if repository(root).runtime_test_keys else [])]
+    repo, config = slug(root), repository(root)
+    needed = needed_secrets(config)
     steps = [*(["gh", "secret", "set", name, "--repo", repo] for name in needed),
              ["git", "-C", str(root), "push", "--set-upstream", "origin", branch],
              ["gh", "pr", "create", "--repo", repo, "--head", branch, "--title", PR_TITLE, "--body", PR_BODY]]
@@ -409,6 +413,11 @@ def install_branch(install: Install, apply: bool, run: Callable = subprocess.run
         if not env.get(name):
             raise Refused(f"set {name} first: " + ("a deploy token of the previews organization (`flyctl tokens create org`)"
                                                    if name == "PREVIEW_FLY_TOKEN" else "the JSON of the test keys repository.json allows"))
+    if "PREVIEW_TEST_VALUES" in needed:
+        try:
+            control(root).test_values(env["PREVIEW_TEST_VALUES"], config)
+        except ValueError as e:
+            raise Refused(str(e)) from None
     for step in steps:
         secret = step[3] if step[:3] == ["gh", "secret", "set"] else None
         done = run(step, input=env[secret] if secret else None, text=True, capture_output=True)
@@ -439,6 +448,7 @@ def parser() -> argparse.ArgumentParser:
     shots = pr.add_mutually_exclusive_group()
     shots.add_argument("--shot", action="append", nargs="+", default=[], metavar="PATH [SELECTOR]")
     shots.add_argument("--no-shot", metavar="REASON")
+    pr.add_argument("--signed-out", action="store_true", help="photograph the named shots signed out, as for an auth change")
     pr.add_argument("--out", help="where the screenshots go; a new folder by default")
     i = sub.add_parser("install", help="store the secrets, push the branch, and open its pull request, as the owner")
     i.add_argument("--apply", action="store_true")
@@ -458,7 +468,7 @@ def run_command(args: argparse.Namespace, install: Install) -> int:
         return 0
     if args.command == "prove":
         folder = Path(args.out) if args.out else Path(tempfile.mkdtemp(prefix="make-preview-shots-"))
-        proof = prove(install, args.shot, args.no_shot, folder)
+        proof = prove(install, args.shot, args.no_shot, folder, signed_out=args.signed_out)
         print("\n".join([*(f"screenshot: {shot}" for shot in proof.screenshots), *(f"failed: {f}" for f in proof.failures)]))
         print(f"Proved the tree {proof.staged_tree[:12]}." if not proof.failures else "The proof failed; nothing was recorded.")
         return 1 if proof.failures else 0

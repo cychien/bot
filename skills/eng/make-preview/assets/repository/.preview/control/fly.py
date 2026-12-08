@@ -49,6 +49,9 @@ class Fly:
             untrusted(f"$ flyctl {' '.join(args[:3])} ... (exit {done.code})\n{done.output[-20000:]}", self.print_line)
         return done
 
+    def show(self, text: str) -> None:
+        untrusted(text, self.print_line)
+
     def apps(self, org: str) -> set[str]:
         done = self("apps", "list", "--org", org, "--json", quiet=True, timeout=120)
         if done.code:

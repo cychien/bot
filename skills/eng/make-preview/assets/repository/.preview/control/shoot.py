@@ -22,9 +22,10 @@ def origin_of(url: str) -> str:
 
 @dataclasses.dataclass(frozen=True)
 class Visit:
-    """One page to open: on which target, as which shot, and what to photograph."""
+    """One page to open: on which target, as which shot, from which URL, and what to photograph."""
     target: Live
     path: str
+    url: str
     selector: str | None
     png: PurePosixPath
     name: str
@@ -32,14 +33,17 @@ class Visit:
 
 
 def visits(plan: Plan, released: Released) -> tuple[tuple[Visit, ...], tuple[Visit, ...]]:
-    """(smoke, named): `/` and each scenario page of every target, then each shot the request names, on its target."""
+    """(smoke, named): `/` and each scenario page of every target as the reviewer, then each shot the request names on
+    its target, in the request's session. A visit as the reviewer opens through the target's sign-in route, if any."""
     smoke, named = [], []
     for target in released.targets:
         for name, path in (("/", "/"), *((s.name, s.path) for s in target.surface.scenarios)):
-            smoke.append(Visit(target, path, None, PurePosixPath(f"smoke-{len(smoke) + 1}.png"), f"{target.name} {name}", False))
+            smoke.append(Visit(target, path, target.entry_url(path, "reviewer"), None,
+                               PurePosixPath(f"smoke-{len(smoke) + 1}.png"), f"{target.name} {name}", False))
     for shot in preview_request.shots_of(plan.request):
         target = released.target(shot.target)
-        named.append(Visit(target, shot.path, shot.selector, PurePosixPath(f"shot-{len(named) + 1}.png"),
+        named.append(Visit(target, shot.path, target.entry_url(shot.path, plan.request.session), shot.selector,
+                           PurePosixPath(f"shot-{len(named) + 1}.png"),
                            f"{target.name}:{shot.path}" if shot.target else shot.path, shot.selector is None))
     return tuple(smoke), tuple(named)
 
@@ -49,7 +53,7 @@ def _visit(context, visit: Visit, out: Path, allowed: frozenset[str]) -> str | N
     from playwright.sync_api import Error, TimeoutError
 
     origin = visit.target.origin
-    url = origin + visit.path
+    url = visit.url
     errors: list[str] = []
     broken: list[str] = []
     page = context.new_page()
@@ -133,7 +137,8 @@ def _context(browser, allowed: frozenset[str]):
 
 
 def capture(plan: Plan, released: Released, artifact_dir: Path, launch=None) -> Evidence:
-    """Photograph every smoke page and named shot. A page that does not load, throws, has a failed same-origin request,
+    """Photograph every smoke page and named shot, each group in a context of its own, so a signed-out request's shots
+    carry no reviewer session. A page that does not load, throws, has a failed same-origin request,
     answers for another revision, or lacks a unique visible element for its selector is a failure; failures are listed,
     never raised, so the boot job can report each one."""
     artifact_dir.mkdir(parents=True, exist_ok=True)

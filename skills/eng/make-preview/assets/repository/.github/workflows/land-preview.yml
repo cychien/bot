@@ -49,6 +49,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           WORKFLOW_SHA: ${{ github.workflow_sha }}
           FLY_API_TOKEN: ${{ github.event.pull_request.head.repo.id == github.event.repository.id && secrets.PREVIEW_FLY_TOKEN || '' }}
+          PREVIEW_TEST_VALUES: ${{ github.event.pull_request.head.repo.id == github.event.repository.id && secrets.PREVIEW_TEST_VALUES || '' }}
         run: python3 "$CONTROL/ci.py" fly
 
   shoot:

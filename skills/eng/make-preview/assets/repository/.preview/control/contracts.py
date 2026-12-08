@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import re
+import urllib.parse
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from typing import Literal
@@ -20,10 +21,12 @@ NAME = re.compile(r"[a-z][a-z0-9-]{1,29}")
 ORG = re.compile(r"[a-z0-9][a-z0-9-]{0,62}")
 REGION = re.compile(r"[a-z]{3}")
 ENV_NAME = re.compile(r"[A-Z][A-Z0-9_]{0,63}")
-RESERVED_ENV = re.compile(r"PREVIEW|PREVIEW_REVISION|FLY_.*|PORT")
+RESERVED_ENV = re.compile(r"PREVIEW|PREVIEW_.*|FLY_.*|PORT")
 ORIGIN = re.compile(r"https://[a-z0-9.-]+(?::[0-9]{1,5})?")
 SHA = re.compile(r"[0-9a-f]{40}")
 PNG_NAME = re.compile(r"(?:shot|smoke)-[0-9]{1,3}\.png")
+PIN_VALUE = re.compile(r"[A-Za-z0-9._+-]{1,128}")
+LIVE_KEY = re.compile(r"(?:^|[^A-Za-z0-9])(?:sk|rk|pk)_live_|^live_", re.I)
 TARGET_KEYS = {"name", "dockerfile", "context", "port", "memory_mb", "pins", "boot", "health_path", "sign_in_path",
                "environment", "scenarios", "landing_scenario"}
 MEMORY_STEP = 256
@@ -181,6 +184,13 @@ class Live:
     revision: str
     surface: ReviewSurface
 
+    def entry_url(self, path: str, session: preview_request.ReviewSession) -> str:
+        """Where a visit to `path` starts: through the sign-in route for the reviewer when the target has one, which
+        redirects to `next`, else the page itself."""
+        if session == "reviewer" and self.surface.sign_in_path is not None:
+            return f"{self.origin}{self.surface.sign_in_path}?next={urllib.parse.quote(path, safe='/')}"
+        return self.origin + path
+
 
 @dataclass(frozen=True)
 class Released:
@@ -195,8 +205,8 @@ class Released:
     def landing_url(self, request: PreviewRequest) -> str:
         first = next(iter(preview_request.shots_of(request)), None)
         if first is not None:
-            return self.target(first.target).origin + first.path
-        return self.targets[0].origin + self.targets[0].surface.landing_path()
+            return self.target(first.target).entry_url(first.path, request.session)
+        return self.targets[0].entry_url(self.targets[0].surface.landing_path(), request.session)
 
 
 @dataclass(frozen=True)
@@ -340,16 +350,21 @@ def _target(root: Path, data: object, repository: Repository) -> TargetSpec:
     for pin in data["pins"]:
         pin = _object(pin, {"arg", "file", "pattern"}, f"target {name}: a pin")
         try:
-            re.compile(str(pin.get("pattern")))
+            groups = re.compile(str(pin.get("pattern"))).groups
         except re.error as e:
             raise Invalid(f"target {name}: a pin's pattern does not compile: {e}") from None
+        if groups < 1:
+            raise Invalid(f"target {name}: a pin's pattern needs a group around the version")
         pins.append(Pin(_str(pin.get("arg"), ENV_NAME, f"target {name}: a pin's arg"),
                         _inside(root, pin.get("file"), f"target {name}: a pin's file", "file"), str(pin["pattern"])))
     boot = None
     if data["boot"] is not None:
         stages = _object(data["boot"], {"prepare", "seed", "serve"}, f"target {name}: boot")
-        if not isinstance(stages.get("serve"), str) or not all(isinstance(stages.get(k), (str, type(None))) for k in ("prepare", "seed")):
-            raise Invalid(f"target {name}: boot names prepare, seed, and serve commands of the image")
+        commands = [stages.get(k) for k in ("prepare", "seed", "serve")]
+        if (not isinstance(stages.get("serve"), str)
+                or not all(c is None or (isinstance(c, str) and 0 < len(c) <= 1024 and not re.search(r"[\x00-\x1f\x7f]", c))
+                           for c in commands)):
+            raise Invalid(f"target {name}: boot names prepare, seed, and serve as one-line commands of the image")
         boot = Boot(stages.get("prepare"), stages.get("seed"), stages["serve"])
     scenarios = []
     for item in data["scenarios"]:
@@ -396,17 +411,25 @@ def read_app(root: Path, repository: Repository) -> Declaration:
     return Declaration(parsed)
 
 
-def unsupported(declaration: Declaration) -> str | None:
-    """What a declaration asks that this version of the previews does not run yet, or None. Static targets work; an
-    app's boot stages, sign-in route, production pins, and test keys come with application previews."""
-    for target in declaration.targets:
-        asked = [what for what, used in (("boot stages", target.boot is not None),
-                                         ("a sign-in route", target.surface.sign_in_path is not None),
-                                         ("production pins", bool(target.pins)),
-                                         ("test keys", any(isinstance(v, TestKey) for _, v in target.environment))) if used]
-        if asked:
-            return f"target {target.name} asks for {' and '.join(asked)}, which previews do not run yet: only static targets do"
-    return None
+def test_values(text: str, repository: Repository) -> dict[str, str]:
+    """The PREVIEW_TEST_VALUES secret: one line of text per test key repository.json allows, none shaped like a live key."""
+    if not text.strip():
+        return {}
+    try:
+        data = json.loads(text)
+    except ValueError:
+        raise Invalid("PREVIEW_TEST_VALUES is not a JSON object") from None
+    if not isinstance(data, dict):
+        raise Invalid("PREVIEW_TEST_VALUES is not a JSON object")
+    unknown = sorted(set(data) - repository.runtime_test_keys)
+    if unknown:
+        raise Invalid(f"PREVIEW_TEST_VALUES holds {', '.join(unknown)}, which repository.json's runtime_test_keys do not allow")
+    for name, value in data.items():
+        if not isinstance(value, str) or not value or len(value) > 4096 or re.search(r"[\x00-\x1f\x7f]", value):
+            raise Invalid(f"PREVIEW_TEST_VALUES: {name} must be one line of text")
+        if LIVE_KEY.search(value):
+            raise Invalid(f"PREVIEW_TEST_VALUES: {name} looks like a live key; a preview takes a test-mode key or none")
+    return dict(data)
 
 
 def check_request(declaration: Declaration, request: PreviewRequest, limits: Limits) -> None:

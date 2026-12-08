@@ -12,6 +12,7 @@ from contracts import Live, StageFailure
 
 STARTING = (429, 502, 503, 504)
 POLL_S = 2.0
+FAILURE_CHECK_S = 10.0
 
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -33,12 +34,20 @@ def probe(url: str) -> tuple[int, str]:
 
 
 def wait_ready(target: Live, deadline: float, probe: Callable[[str], tuple[int, str]] = probe,
-               clock: Callable[[], float] = time.monotonic, sleep: Callable[[float], None] = time.sleep) -> None:
+               clock: Callable[[], float] = time.monotonic, sleep: Callable[[float], None] = time.sleep,
+               failed: Callable[[], str | None] = lambda: None) -> None:
     """Return once the target's health route answers 200 at its revision; raise StageFailure("boot") when it answers
-    anything but a starting response, or the deadline passes. A 200 at another revision is the previous release still
-    serving, so it is waited out too."""
+    anything but a starting response, `failed` names a boot stage that failed, or the deadline passes. A 200 at another
+    revision is the previous release still serving, so it is waited out too."""
     url = target.origin + target.surface.health_path
     last = "nothing answered"
+    next_check = clock() + FAILURE_CHECK_S
+
+    def stage_failed() -> None:
+        why = failed()
+        if why:
+            raise StageFailure("boot", f"target {target.name}: {why}")
+
     while True:
         status, revision = probe(url)
         if status == 200 and revision == target.revision:
@@ -49,6 +58,10 @@ def wait_ready(target: Live, deadline: float, probe: Callable[[str], tuple[int, 
             raise StageFailure("boot", f"target {target.name}: {target.surface.health_path} answered HTTP {status}")
         elif status:
             last = f"it answered HTTP {status}"
+        if clock() >= next_check:
+            stage_failed()
+            next_check = clock() + FAILURE_CHECK_S
         if clock() >= deadline:
+            stage_failed()
             raise StageFailure("boot", f"target {target.name}: {target.surface.health_path} was not ready in time; {last}")
         sleep(POLL_S)

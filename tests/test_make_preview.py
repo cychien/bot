@@ -52,6 +52,17 @@ PLAN = contracts.Plan(PULL, SHOTS, frozenset())
 REVISION = f"{HEAD}/77-1"
 RELEASED = contracts.Released(REVISION, (contracts.Live("site", "https://site-pr-5.fly.dev", REVISION, SURFACE),))
 PNG = b"\x89PNG\r\n\x1a\n" + b"0" * 32
+VARIABLES_TF = 'variable "clickhouse_version" {\n  type    = string\n  default = "25.8.4.13"\n}\n'
+APP_TARGET = {
+    "boot": {"prepare": "scripts/preview/prepare.sh", "seed": "scripts/preview/seed.sh", "serve": "scripts/preview/serve.sh"},
+    "pins": [{"arg": "CLICKHOUSE_VERSION", "file": "infra/variables.tf",
+              "pattern": 'variable "clickhouse_version" \\{[^}]*?default\\s*=\\s*"([^"]+)"'}],
+    "health_path": "/__preview/health", "sign_in_path": "/__preview/sign-in",
+    "scenarios": [{"name": "archived-site", "path": "/settings/archived"}],
+    "environment": {"BETTER_AUTH_SECRET": {"value": "seed-only"}, "MAIL_FROM": {"off": True}, "STRIPE": {"test_key": "STRIPE_KEY"}},
+}
+APP_SURFACE = contracts.ReviewSurface("/__preview/health", (contracts.Scenario("archived-site", "/settings/archived"),), None,
+                                      "/__preview/sign-in")
 
 
 class FakeSend:
@@ -86,8 +97,8 @@ def pr(state="open", head=HEAD, body=None, changed=1):
 class FakeFly:
     """flyctl over a set of app names: deploy prints a digest, create and destroy change the set."""
 
-    def __init__(self, apps=(), failing=()):
-        self.token, self.known, self.calls, self.failing = "fly-token", set(apps), [], set(failing)
+    def __init__(self, apps=(), failing=(), logs=""):
+        self.token, self.known, self.calls, self.failing, self.logs, self.shown = "fly-token", set(apps), [], set(failing), logs, []
 
     def __call__(self, *args, cwd=None, timeout=900, quiet=False):
         self.calls.append(args)
@@ -97,7 +108,12 @@ class FakeFly:
             label = args[args.index("--image-label") + 1]
             return Done(0, f"#1 FROM docker.io/library/node:22@sha256:{'e' * 64}\n"
                            f"#9 pushing manifest for registry.fly.io/site-images:{label}@sha256:{'d' * 64} done\n")
+        if args[0] == "logs":
+            return Done(0, self.logs)
         return Done(0, "")
+
+    def show(self, text):
+        self.shown.append(text)
 
     def apps(self, org):
         return set(self.known)
@@ -146,11 +162,10 @@ class Contracts(unittest.TestCase):
 
     def test_the_scaffold_is_a_static_target(self):
         declaration = contracts.read_app(self.tree(), REPO)
-        self.assertEqual([t.name for t in declaration.targets], ["site"])
-        self.assertIsNone(contracts.unsupported(declaration))
+        self.assertEqual([(t.name, t.boot, t.pins, t.surface.sign_in_path) for t in declaration.targets], [("site", None, (), None)])
 
     def test_a_reserved_variable_is_refused(self):
-        for name in ("PREVIEW", "PREVIEW_REVISION", "FLY_APP_NAME", "PORT"):
+        for name in ("PREVIEW", "PREVIEW_REVISION", "PREVIEW_ORIGIN", "PREVIEW_TEST_VALUES", "FLY_APP_NAME", "PORT"):
             with self.assertRaisesRegex(contracts.Invalid, "set by the preview itself"):
                 contracts.read_app(self.tree(environment={name: {"value": "1"}}), REPO)
 
@@ -162,13 +177,34 @@ class Contracts(unittest.TestCase):
     def test_memory_is_clamped_to_the_owners_limit(self):
         self.assertEqual(contracts.read_app(self.tree(memory_mb=8192), REPO).targets[0].memory_mb, 2048)
 
-    def test_application_features_are_refused_by_name(self):
-        for change, named in (({"boot": {"prepare": None, "seed": "seed", "serve": "serve"}}, "boot stages"),
-                              ({"sign_in_path": "/__preview/sign-in"}, "a sign-in route"),
-                              ({"environment": {"STRIPE": {"test_key": "STRIPE_KEY"}}}, "test keys")):
-            refused = contracts.unsupported(contracts.read_app(self.tree(**change), REPO))
-            self.assertIn(named, refused)
-            self.assertIn("only static targets", refused)
+    def test_an_application_target_reads_whole(self):
+        root = self.tree(**APP_TARGET)
+        (root / "infra").mkdir()
+        (root / "infra" / "variables.tf").write_text(VARIABLES_TF)
+        target = contracts.read_app(root, REPO).targets[0]
+        self.assertEqual(target.boot, contracts.Boot("scripts/preview/prepare.sh", "scripts/preview/seed.sh", "scripts/preview/serve.sh"))
+        self.assertEqual(target.pins, (contracts.Pin("CLICKHOUSE_VERSION", PurePosixPath("infra/variables.tf"), APP_TARGET["pins"][0]["pattern"]),))
+        self.assertEqual(target.surface, contracts.ReviewSurface("/__preview/health", (contracts.Scenario("archived-site", "/settings/archived"),),
+                                                                 None, "/__preview/sign-in"))
+        self.assertEqual(target.environment, (("BETTER_AUTH_SECRET", contracts.Value("seed-only")), ("MAIL_FROM", contracts.Off()),
+                                              ("STRIPE", contracts.TestKey("STRIPE_KEY"))))
+
+    def test_a_pin_without_a_group_and_a_multi_line_stage_are_refused(self):
+        root = self.tree(**{**APP_TARGET, "pins": [{"arg": "V", "file": ".preview/Dockerfile", "pattern": "FROM .*"}]})
+        with self.assertRaisesRegex(contracts.Invalid, "needs a group"):
+            contracts.read_app(root, REPO)
+        for serve in ("serve\nrm -rf /", "", None):
+            with self.assertRaisesRegex(contracts.Invalid, "one-line commands"):
+                contracts.read_app(self.tree(boot={"prepare": None, "seed": None, "serve": serve}), REPO)
+
+    def test_test_values_hold_only_allowed_test_keys(self):
+        self.assertEqual(contracts.test_values('{"STRIPE_KEY": "sk_test_1"}', REPO), {"STRIPE_KEY": "sk_test_1"})
+        self.assertEqual(contracts.test_values("", REPO), {})
+        for text, why in (('{"OTHER": "x"}', "do not allow"), ('{"STRIPE_KEY": "sk_live_1"}', "looks like a live key"),
+                          ('{"STRIPE_KEY": "rk_live_1"}', "looks like a live key"), ('{"STRIPE_KEY": "a\\nb"}', "one line"),
+                          ('{"STRIPE_KEY": 3}', "one line"), ("[1]", "not a JSON object"), ("{", "not a JSON object")):
+            with self.assertRaisesRegex(contracts.Invalid, why):
+                contracts.test_values(text, REPO)
 
     def test_a_shot_on_an_undeclared_target_is_refused(self):
         request = preview_request.from_flags([["admin:/x"]], None, False)
@@ -253,15 +289,78 @@ class Release(unittest.TestCase):
         self.assertEqual(release[release.index("--image") + 1], f"registry.fly.io/site-images@sha256:{'d' * 64}")
         self.assertEqual(release[release.index("--app") + 1], "site-pr-5")
         envs = [release[i + 1] for i, a in enumerate(release) if a == "--env"]
-        self.assertEqual(envs, ["PREVIEW=1", f"PREVIEW_REVISION={REVISION}", "APP_ENV=preview"])
+        self.assertEqual(envs, ["PREVIEW=1", f"PREVIEW_REVISION={REVISION}", "PREVIEW_ORIGIN=https://site-pr-5.fly.dev",
+                                "PORT=8080", "APP_ENV=preview"])
         self.assertIn(("create", "site-pr-5"), fly.calls)
         self.assertEqual(self.waited.call_args[0][0], RELEASED.targets[0])
 
     def test_the_release_config_suspends_one_machine(self):
         config = deploy.release_config("site-pr-5", "nrt", self.declaration.targets[0])
         for line in ('app = "site-pr-5"', 'auto_stop_machines = "suspend"', "min_machines_running = 0", "internal_port = 8080",
-                     'memory = "512mb"'):
+                     'memory = "512mb"', 'policy = "never"'):
             self.assertIn(line, config)
+        self.assertNotIn("[experimental]", config)
+
+    def app(self):
+        (self.tree / "infra").mkdir(exist_ok=True)
+        (self.tree / "infra" / "variables.tf").write_text(VARIABLES_TF)
+        return contracts.TargetSpec(
+            "app", PurePosixPath(".preview/Dockerfile"), PurePosixPath("."), 8080, 2048,
+            (contracts.Pin("CLICKHOUSE_VERSION", PurePosixPath("infra/variables.tf"), APP_TARGET["pins"][0]["pattern"]),),
+            contracts.Boot("scripts/preview/prepare.sh", "scripts/preview/seed.sh", "scripts/preview/serve.sh"), APP_SURFACE,
+            (("MAIL_FROM", contracts.Off()), ("STRIPE", contracts.TestKey("STRIPE_KEY"))))
+
+    def test_an_app_builds_with_its_pins_and_releases_with_its_test_keys(self):
+        fly = FakeFly(apps={"site-images"})
+        deploy.deploy(REPO, PLAN, contracts.Declaration((self.app(),)), self.tree, RUN, fly, lambda: True,
+                      test_values={"STRIPE_KEY": "sk_test_9"})
+        build, release = [c for c in fly.calls if c[0] == "deploy"]
+        self.assertEqual(build[build.index("--build-arg") + 1], "CLICKHOUSE_VERSION=25.8.4.13")
+        envs = [release[i + 1] for i, a in enumerate(release) if a == "--env"]
+        self.assertEqual(envs, ["PREVIEW=1", f"PREVIEW_REVISION={REVISION}", "PREVIEW_ORIGIN=https://site-pr-5.fly.dev",
+                                "PORT=8080", "STRIPE=sk_test_9"])
+
+    def test_a_missing_test_value_fails_deploy_before_fly_is_called(self):
+        fly = FakeFly(apps={"site-images"})
+        with self.assertRaisesRegex(contracts.StageFailure, "STRIPE needs the test key STRIPE_KEY") as caught:
+            deploy.deploy(REPO, PLAN, contracts.Declaration((self.app(),)), self.tree, RUN, fly, lambda: True)
+        self.assertEqual((caught.exception.stage, fly.calls), ("deploy", []))
+
+    def test_a_pin_that_finds_no_version_fails_build(self):
+        (self.tree / "infra").mkdir(exist_ok=True)
+        for text in ("nothing here\n", 'variable "clickhouse_version" {\n  default = "25.8; rm -rf /"\n}\n'):
+            target = self.app()
+            (self.tree / "infra" / "variables.tf").write_text(text)
+            with self.assertRaisesRegex(contracts.StageFailure, "CLICKHOUSE_VERSION's pattern finds no version in infra/variables.tf"):
+                deploy.pin_args(self.tree, target)
+
+    def test_an_apps_release_config_runs_its_boot_stages(self):
+        config = deploy.release_config("site-pr-5", "nrt", self.app())
+        self.assertIn('entrypoint = ["/bin/sh", "-c"]', config)
+        self.assertIn("run prepare scripts/preview/prepare.sh; run seed scripts/preview/seed.sh; run serve scripts/preview/serve.sh",
+                      config)
+
+    def run_boot(self, boot):
+        done = subprocess.run(["/bin/sh", "-c", deploy.boot_script(boot)], capture_output=True, text=True,
+                              env={"PATH": "/usr/bin:/bin", "PREVIEW_REVISION": REVISION}, timeout=30)
+        return done.returncode, done.stdout
+
+    def test_the_boot_stages_run_in_order_and_a_failure_names_its_stage(self):
+        self.assertEqual(self.run_boot(contracts.Boot("echo prepared", "echo 'seeded it'", "echo served")),
+                         (0, "prepared\nseeded it\nserved\n"))
+        self.assertEqual(self.run_boot(contracts.Boot("echo prepared", "echo seeding; exit 3", "echo served")),
+                         (3, f"prepared\nseeding\npreview-boot: {REVISION} seed failed with exit 3\n"))
+        self.assertEqual(self.run_boot(contracts.Boot(None, None, "exit 7")), (7, f"preview-boot: {REVISION} serve failed with exit 7\n"))
+
+    def test_a_failed_stage_is_read_from_this_revisions_log(self):
+        logs = (f"2026-12-08T01:00:00Z app[1] nrt [info]preview-boot: {HEAD}/76-1 prepare failed with exit 1\n"
+                f"2026-12-08T01:02:00Z app[2] nrt [info]preview-boot: {REVISION} seed failed with exit 3\n")
+        fly = FakeFly(logs=logs)
+        self.assertEqual(deploy.boot_failure(fly, "site-pr-5", REVISION),
+                         "the seed stage failed with exit 3; the run's log has the app's output")
+        self.assertEqual(fly.calls[-1], ("logs", "--app", "site-pr-5", "--no-tail"))
+        self.assertEqual(fly.shown, [logs])
+        self.assertIsNone(deploy.boot_failure(FakeFly(logs=logs), "site-pr-5", f"{HEAD}/78-1"))
 
     def test_a_head_that_moved_touches_no_app_of_the_pr(self):
         fly = FakeFly(apps={"site-images"})
@@ -310,6 +409,20 @@ class Health(unittest.TestCase):
     def test_the_deadline_fails_boot_with_the_last_answer(self):
         with self.assertRaisesRegex(contracts.StageFailure, "not ready in time; it answered HTTP 503"):
             self.wait([(503, "")] * 10, deadline=5.0)
+
+    def test_a_failed_boot_stage_ends_the_wait_before_the_deadline(self):
+        answers, now, asked = [(502, "")] * 100, [0.0], []
+
+        def failed():
+            asked.append(now[0])
+            return "the seed stage failed with exit 3" if now[0] >= 20 else None
+
+        def sleep(seconds):
+            now[0] += seconds
+        with self.assertRaisesRegex(contracts.StageFailure, "^boot: target site: the seed stage failed with exit 3$"):
+            health.wait_ready(RELEASED.targets[0], 300.0, probe=lambda url: answers.pop(0), clock=lambda: now[0], sleep=sleep,
+                              failed=failed)
+        self.assertEqual(asked, [10.0, 20.0])
 
 
 class RecordRelease(unittest.TestCase):
@@ -507,6 +620,33 @@ class Browser(unittest.TestCase):
         self.assertEqual([(v.name, v.selector, v.full_page) for v in named], [("/a", None, True), ("website:/b", "h1", False)])
         self.assertEqual(released.landing_url(request), "https://site-pr-5.fly.dev/a")
 
+    def test_the_reviewer_opens_an_app_through_its_sign_in_route(self):
+        app = contracts.Live("app", "https://tallyo-pr-5.fly.dev", REVISION, APP_SURFACE)
+        released = contracts.Released(REVISION, (app,))
+        sign_in = "https://tallyo-pr-5.fly.dev/__preview/sign-in?next="
+        request = preview_request.from_flags([["/sites/demo/pages?status=archived&q=a b"]], None, False)
+        smoke, named = shoot.visits(contracts.Plan(PULL, request, frozenset()), released)
+        self.assertEqual([v.url for v in smoke], [f"{sign_in}/", f"{sign_in}/settings/archived"])
+        self.assertEqual([v.url for v in named], [f"{sign_in}/sites/demo/pages%3Fstatus%3Darchived%26q%3Da%20b"])
+        self.assertEqual(released.landing_url(request), named[0].url)
+        self.assertEqual(released.landing_url(preview_request.from_flags([], "a backfill", False)), f"{sign_in}/")
+
+    def test_a_signed_out_request_photographs_the_page_itself(self):
+        app = contracts.Live("app", "https://tallyo-pr-5.fly.dev", REVISION, APP_SURFACE)
+        released = contracts.Released(REVISION, (app,))
+        request = preview_request.from_flags([["/sign-in"]], None, True)
+        smoke, named = shoot.visits(contracts.Plan(PULL, request, frozenset()), released)
+        self.assertEqual([v.url for v in named], ["https://tallyo-pr-5.fly.dev/sign-in"])
+        self.assertTrue(smoke[0].url.startswith("https://tallyo-pr-5.fly.dev/__preview/sign-in?next="))
+        self.assertEqual(released.landing_url(request), "https://tallyo-pr-5.fly.dev/sign-in")
+
+    def test_each_test_value_is_masked_line_by_line(self):
+        out = io.StringIO()
+        with unittest.mock.patch("sys.stdout", out):
+            ci.mask('{"STRIPE_KEY": "sk_test_1", "PEM": "line one\\nline two"}')
+            ci.mask("not json")
+        self.assertEqual(out.getvalue(), "::add-mask::sk_test_1\n::add-mask::line one\n::add-mask::line two\n")
+
     def test_flyctl_output_cannot_issue_workflow_commands(self):
         lines = []
         untrusted("::add-mask::x\n::set-output name=a::b", lines.append)
@@ -581,6 +721,12 @@ class Status(GitRepo):
         install.vendor(self.install, self.args())
         self.assertIn("has no name, preview_org, region yet", self.status()[0])
 
+    def test_allowed_test_keys_need_their_secret(self):
+        self.gate()
+        install.vendor(self.install, self.args(name="site", org="previews", region="nrt", key=["STRIPE_KEY"]))
+        self.assertEqual(self.status()[0], "the repository has no PREVIEW_TEST_VALUES secret: the owner's "
+                                           "`skit make-preview install --apply` stores it")
+
 
 class Vendor(GitRepo):
     def test_writes_once_and_keeps_the_owners_files(self):
@@ -613,6 +759,7 @@ from pathlib import Path
 sys.path.insert(0, sys.argv[5])
 import contracts, preview_request
 plan, released = contracts.plan_from_json(sys.argv[6]), contracts.result_from_json(sys.argv[7])
+Path(sys.argv[8], "plan.json").write_text(json.dumps({"session": plan.request.session}))
 named = tuple(contracts.Screenshot(s.path, s.path, contracts.PurePosixPath(f"shot-{i}.png"))
               for i, s in enumerate(preview_request.shots_of(plan.request), 1))
 print(contracts.evidence_json(contracts.Evidence(released.revision, released.landing_url(plan.request), named, ())))
@@ -693,6 +840,18 @@ class Prove(GitRepo):
         with self.assertRaisesRegex(install.Refused, "not the current copy"):
             install.prove(self.install, [["/"]], None, self.tmp / "shots", fly=FakeFly())
 
+    def test_test_values_the_repository_does_not_allow_are_refused_before_fly(self):
+        fly = FakeFly({"site-images"})
+        with self.assertRaisesRegex(install.Refused, "OTHER, which repository.json's runtime_test_keys do not allow"):
+            install.prove(self.install, [["/"]], None, self.tmp / "shots", fly=fly, env={"PREVIEW_TEST_VALUES": '{"OTHER": "x"}'})
+        self.assertEqual(fly.calls, [])
+
+    def test_a_signed_out_proof_photographs_signed_out(self):
+        fly = FakeFly({"site-images"})
+        install.prove(self.install, [["/sign-in"]], None, self.tmp / "shots", lambda line: None, fly=fly, browser=self.browser,
+                      signed_out=True)
+        self.assertEqual(json.loads((self.tmp / "shots" / "plan.json").read_text())["session"], "signed-out")
+
 
 class Install(GitRepo):
     def test_refuses_a_tree_prove_did_not_pass(self):
@@ -717,6 +876,16 @@ class Install(GitRepo):
         install.install_branch(self.install, apply=True, run=run, say=said.append, env={"PREVIEW_FLY_TOKEN": "fo1_x"})
         self.assertEqual(ran[0], (["gh", "secret", "set"], "fo1_x"))
         self.assertEqual([argv for argv, _ in ran[1:]], [["git", "-C", str(self.root)], ["gh", "pr", "create"]])
+
+    def test_a_live_looking_test_value_is_refused_before_any_step(self):
+        install.vendor(self.install, self.args(name="site", org="previews", region="nrt", key=["STRIPE_KEY"]))
+        self.git(self.root, "checkout", "-q", "-b", "previews")
+        self.git(self.root, "add", "-A")
+        self.git(self.root, "commit", "-qm", "previews")
+        (install.git_dir(self.root) / install.PROOF).write_text(json.dumps({"tree": self.git(self.root, "rev-parse", "HEAD^{tree}").strip()}))
+        with self.assertRaisesRegex(install.Refused, "STRIPE_KEY looks like a live key"):
+            install.install_branch(self.install, apply=True, run=self.no_command,
+                                   env={"PREVIEW_FLY_TOKEN": "fo1_x", "PREVIEW_TEST_VALUES": '{"STRIPE_KEY": "sk_live_1"}'})
 
     def no_command(self, *args, **kwargs):
         raise AssertionError("ran a command")

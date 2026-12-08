@@ -8,19 +8,22 @@ import concurrent.futures
 import io
 import json
 import re
+import shlex
 import tarfile
 import tempfile
 import time
 import urllib.request
 from pathlib import Path
-from typing import Callable
+from typing import Callable, Mapping
 
 import health
-from contracts import Declaration, Live, Plan, Released, Repository, Run, StageFailure, TargetSpec, Value
+from contracts import PIN_VALUE, Boot, Declaration, Live, Plan, Released, Repository, Run, StageFailure, TargetSpec, TestKey, Value
 from fly import Fly
 
 BOOT_DEADLINE_S = 300
 MAX_TREE_BYTES = 1 << 30
+MAX_PIN_FILE = 1 << 20
+FAILED_STAGE = re.compile(r"preview-boot: (\S+) (prepare|seed|serve) failed with exit ([0-9]{1,3})")
 
 
 class Obsolete(Exception):
@@ -28,17 +31,31 @@ class Obsolete(Exception):
 
 
 def _string(value: str) -> str:
-    return json.dumps(value)
+    return json.dumps(value, ensure_ascii=False)
 
 
 def build_config(app: str) -> str:
     return f"app = {_string(app)}\n"
 
 
+def boot_script(boot: Boot) -> str:
+    """The Machine's command for a target with boot stages: each stage in order under one shell, `serve` last and in the
+    foreground. A stage that exits non-zero logs which one, for this revision, and stops the Machine."""
+    run = ('run() { sh -c "$2" || { code=$?; echo "preview-boot: $PREVIEW_REVISION $1 failed with exit $code"; '
+           'exit "$code"; }; }')
+    stages = [(name, command) for name, command in (("prepare", boot.prepare), ("seed", boot.seed), ("serve", boot.serve))
+              if command is not None]
+    return "; ".join([run, *(f"run {name} {shlex.quote(command)}" for name, command in stages)])
+
+
 def release_config(app: str, region: str, target: TargetSpec) -> str:
-    """The whole Fly config of a target's app: one Machine that suspends when idle and starts on a request, no volume."""
+    """The whole Fly config of a target's app: one Machine that suspends when idle and starts on a request, no volume,
+    never restarted after it fails, running the boot stages when the target has them."""
+    boot = [] if target.boot is None else [
+        "[experimental]", '  entrypoint = ["/bin/sh", "-c"]', f"  cmd = [{_string(boot_script(target.boot))}]", ""]
     return "\n".join([
-        f"app = {_string(app)}", f"primary_region = {_string(region)}", "",
+        f"app = {_string(app)}", f"primary_region = {_string(region)}", "", *boot,
+        "[[restart]]", '  policy = "never"', "",
         "[http_service]", f"  internal_port = {target.port}", "  force_https = true", '  auto_stop_machines = "suspend"',
         "  auto_start_machines = true", "  min_machines_running = 0", "",
         "[[vm]]", f'  memory = "{target.memory_mb}mb"', '  cpu_kind = "shared"', "  cpus = 1", ""])
@@ -89,13 +106,57 @@ def image_digest(images_app: str, label: str, token: str, output: str) -> str:
     return digest
 
 
+def pin_args(tree: Path, target: TargetSpec) -> list[str]:
+    """`--build-arg ARG=value` for each pin, the value read from the production pin in the same tree."""
+    args = []
+    for pin in target.pins:
+        with open(tree / pin.file, "rb") as f:
+            text = f.read(MAX_PIN_FILE).decode("utf-8", errors="replace")
+        found = re.search(pin.pattern, text)
+        value = found.group(1) if found else None
+        if value is None or not PIN_VALUE.fullmatch(value):
+            raise StageFailure("build", f"target {target.name}: {pin.arg}'s pattern finds no version in {pin.file}")
+        args += ["--build-arg", f"{pin.arg}={value}"]
+    return args
+
+
+def environment(target: TargetSpec, origin: str, revision: str, test_values: Mapping[str, str]) -> list[str]:
+    """The release's variables: the preview's own, then the target's literal values and test keys; an off service is
+    left unset."""
+    env = {"PREVIEW": "1", "PREVIEW_REVISION": revision, "PREVIEW_ORIGIN": origin, "PORT": str(target.port)}
+    for name, value in target.environment:
+        if isinstance(value, Value):
+            env[name] = value.text
+        elif isinstance(value, TestKey):
+            if value.name not in test_values:
+                raise StageFailure("deploy", f"target {target.name}: {name} needs the test key {value.name}, which the "
+                                             "PREVIEW_TEST_VALUES secret does not hold")
+            env[name] = test_values[value.name]
+    return [f"{name}={text}" for name, text in env.items()]
+
+
+def boot_failure(fly: Fly, app: str, revision: str) -> str | None:
+    """The boot stage of `revision` that failed, read from the app's recent log, or None; the log goes to the run's."""
+    done = fly("logs", "--app", app, "--no-tail", quiet=True, timeout=60)
+    found = [(stage, code) for rev, stage, code in FAILED_STAGE.findall(done.output) if rev == revision]
+    if done.code or not found:
+        return None
+    fly.show(done.output[-20000:])
+    stage, code = found[-1]
+    return f"the {stage} stage failed with exit {code}; the run's log has the app's output"
+
+
 def deploy(repository: Repository, plan: Plan, declaration: Declaration, tree: Path, run: Run, fly: Fly,
-           still_current: Callable[[], bool], number: int | None = None, deadline_s: float = BOOT_DEADLINE_S) -> Released:
+           still_current: Callable[[], bool], number: int | None = None, deadline_s: float = BOOT_DEADLINE_S,
+           test_values: Mapping[str, str] | None = None) -> Released:
     """Every target built, released to its own app, and healthy at this head's revision. `number` names the apps (a
     throwaway number for make-preview's proof); `still_current` is asked before any app of the pull request is touched.
     Raises StageFailure for the first stage that failed, or Obsolete."""
     pr = plan.pull.number if number is None else number
     revision = f"{plan.pull.head}/{run.id}-{run.attempt}"
+    targets = declaration.targets
+    apps = [repository.app(pr, target.name, i == 0) for i, target in enumerate(targets)]
+    envs = [environment(target, f"https://{app}.fly.dev", revision, test_values or {}) for target, app in zip(targets, apps)]
     scratch = Path(tempfile.mkdtemp(prefix="preview-fly-"))
     empty = scratch / "empty"
     empty.mkdir()
@@ -110,18 +171,15 @@ def deploy(repository: Repository, plan: Plan, declaration: Declaration, tree: P
         config = scratch / f"{target.name}.build.toml"
         config.write_text(build_config(repository.images_app))
         done = fly("deploy", str(tree / target.context), "--config", str(config), "--app", repository.images_app,
-                   "--dockerfile", str(tree / target.dockerfile), "--build-only", "--push", "--remote-only",
-                   "--image-label", label, timeout=1500)
+                   "--dockerfile", str(tree / target.dockerfile), *pin_args(tree, target), "--build-only", "--push",
+                   "--remote-only", "--image-label", label, timeout=1500)
         if done.code:
             raise StageFailure("build", f"target {target.name}: the image did not build; the run's log has the builder's output")
         return f"registry.fly.io/{repository.images_app}@{image_digest(repository.images_app, label, fly.token, done.output)}"
 
-    def release(target: TargetSpec, image: str, first: bool) -> Live:
-        app = repository.app(pr, target.name, first)
+    def release(target: TargetSpec, image: str, app: str, env: list[str]) -> Live:
         config = scratch / f"{target.name}.fly.toml"
         config.write_text(release_config(app, repository.region, target))
-        env = ["PREVIEW=1", f"PREVIEW_REVISION={revision}",
-               *(f"{name}={value.text}" for name, value in target.environment if isinstance(value, Value))]
         done = fly("deploy", str(empty), "--config", str(config), "--app", app, "--image", image,
                    *(arg for pair in env for arg in ("--env", pair)), "--strategy", "immediate", "--ha=false", "--yes",
                    "--wait-timeout", "5m", timeout=900)
@@ -129,17 +187,17 @@ def deploy(repository: Repository, plan: Plan, declaration: Declaration, tree: P
             raise StageFailure("deploy", f"target {target.name}: Fly did not start the release; the run's log has its output")
         return Live(target.name, f"https://{app}.fly.dev", revision, target.surface)
 
-    targets = declaration.targets
     with concurrent.futures.ThreadPoolExecutor(max_workers=len(targets)) as pool:
         images = list(pool.map(build, targets))
         if not still_current():
             raise Obsolete()
-        for i, target in enumerate(targets):
+        for app in apps:
             try:
-                fly.ensure_app(repository.app(pr, target.name, i == 0), repository.fly_org, known)
+                fly.ensure_app(app, repository.fly_org, known)
             except RuntimeError as e:
                 raise StageFailure("deploy", str(e)) from None
-        lives = list(pool.map(lambda args: release(*args), [(t, image, i == 0) for i, (t, image) in enumerate(zip(targets, images))]))
+        lives = list(pool.map(lambda args: release(*args), zip(targets, images, apps, envs)))
         deadline = time.monotonic() + deadline_s
-        list(pool.map(lambda live: health.wait_ready(live, deadline), lives))
+        list(pool.map(lambda pair: health.wait_ready(pair[0], deadline, failed=lambda: boot_failure(fly, pair[1], revision)),
+                      zip(lives, apps)))
     return Released(revision, tuple(lives))
