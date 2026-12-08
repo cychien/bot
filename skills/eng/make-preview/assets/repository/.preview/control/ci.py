@@ -94,7 +94,7 @@ def mask(values: str) -> None:
     for value in data.values() if isinstance(data, dict) else ():
         for line in str(value).splitlines():
             if line.strip():
-                print(f"::add-mask::{line}")
+                print(f"::add-mask::{line.replace('%', '%25')}")
 
 
 def output(values: dict[str, str], env: dict) -> None:

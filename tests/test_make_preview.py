@@ -104,6 +104,8 @@ class FakeFly:
         self.calls.append(args)
         if args[0] in self.failing or (args[0] == "deploy" and "--build-only" in args and "build" in self.failing):
             return Done(1, "boom")
+        if args[0] == "deploy" and "--image" in args and "release" in self.failing:
+            return Done(1, f"Smoke checks for 1857 failed: the app appears to be crashing\n{self.logs}")
         if args[0] == "deploy" and "--build-only" in args:
             label = args[args.index("--image-label") + 1]
             return Done(0, f"#1 FROM docker.io/library/node:22@sha256:{'e' * 64}\n"
@@ -201,7 +203,8 @@ class Contracts(unittest.TestCase):
         self.assertEqual(contracts.test_values('{"STRIPE_KEY": "sk_test_1"}', REPO), {"STRIPE_KEY": "sk_test_1"})
         self.assertEqual(contracts.test_values("", REPO), {})
         for text, why in (('{"OTHER": "x"}', "do not allow"), ('{"STRIPE_KEY": "sk_live_1"}', "looks like a live key"),
-                          ('{"STRIPE_KEY": "rk_live_1"}', "looks like a live key"), ('{"STRIPE_KEY": "a\\nb"}', "one line"),
+                          ('{"STRIPE_KEY": "rk_live_1"}', "looks like a live key"), ('{"STRIPE_KEY": "tly_live_1"}', "looks like a live key"),
+                          ('{"STRIPE_KEY": "LIVE-1"}', "looks like a live key"), ('{"STRIPE_KEY": "a\\nb"}', "one line"),
                           ('{"STRIPE_KEY": 3}', "one line"), ("[1]", "not a JSON object"), ("{", "not a JSON object")):
             with self.assertRaisesRegex(contracts.Invalid, why):
                 contracts.test_values(text, REPO)
@@ -357,6 +360,15 @@ class Release(unittest.TestCase):
                 f"2026-12-08T01:02:00Z app[2] nrt [info]preview-boot: {REVISION} seed failed with exit 3\n")
         self.assertEqual(deploy.failed_stage(logs, REVISION), "the seed stage failed with exit 3; the run's log has the app's output")
         self.assertIsNone(deploy.failed_stage(logs, f"{HEAD}/78-1"))
+
+    def test_a_release_fly_refuses_reports_the_boot_stage_its_output_names(self):
+        fly = FakeFly(apps={"site-images"}, failing={"release"}, logs=f"preview-boot: {REVISION} prepare failed with exit 1\n")
+        with self.assertRaisesRegex(contracts.StageFailure, "^boot: target site: the prepare stage failed with exit 1"):
+            deploy.deploy(REPO, PLAN, self.declaration, self.tree, RUN, fly, lambda: True)
+        fly = FakeFly(apps={"site-images"}, failing={"release"}, logs="Error: out of capacity\n")
+        with self.assertRaisesRegex(contracts.StageFailure, "^deploy: target site: Fly did not start the release"):
+            deploy.deploy(REPO, PLAN, self.declaration, self.tree, RUN, fly, lambda: True)
+        self.assertEqual(fly.calls[-1], ("logs", "--app", "site-pr-5", "--no-tail"))
 
     def test_the_health_wait_reads_the_apps_log_and_shows_it_on_a_failed_stage(self):
         self.waited.side_effect = lambda live, deadline, failed: failed()
@@ -644,6 +656,16 @@ class Browser(unittest.TestCase):
         self.assertTrue(smoke[0].url.startswith("https://tallyo-pr-5.fly.dev/__preview/sign-in?next="))
         self.assertEqual(released.landing_url(request), "https://tallyo-pr-5.fly.dev/sign-in")
 
+    def test_the_sign_in_must_send_the_reviewer_on_to_the_asked_page(self):
+        origin, sign_in = "https://tallyo-pr-5.fly.dev", "https://tallyo-pr-5.fly.dev/__preview/sign-in?next=/x"
+        path = "/sites/demo/pages?status=archived&q=a b#top"
+        self.assertEqual([shoot.signed_in(chain, origin, path) for chain in (
+            [sign_in, f"{origin}/sites/demo/pages?status=archived&q=a%20b"],
+            [sign_in, f"{origin}/sites/demo/pages?status=archived&q=a%20b", f"{origin}/sites/demo/pages/archived"],
+            [sign_in],
+            [sign_in, f"{origin}/sign-in"],
+            [sign_in, "https://evil.example/sites/demo/pages?status=archived&q=a%20b"])], [True, True, False, False, False])
+
     def test_a_request_the_page_cancelled_is_not_a_broken_one(self):
         origin = "https://tallyo-pr-5.fly.dev"
         self.assertEqual([shoot.broken_request(origin, url, kind, failure) for url, kind, failure in (
@@ -659,6 +681,10 @@ class Browser(unittest.TestCase):
             ci.mask('{"STRIPE_KEY": "sk_test_1", "PEM": "line one\\nline two"}')
             ci.mask("not json")
         self.assertEqual(out.getvalue(), "::add-mask::sk_test_1\n::add-mask::line one\n::add-mask::line two\n")
+        out = io.StringIO()
+        with unittest.mock.patch("sys.stdout", out):
+            ci.mask('{"STRIPE_KEY": "a%0Ab%25"}')
+        self.assertEqual(out.getvalue(), "::add-mask::a%250Ab%2525\n")
 
     def test_flyctl_output_cannot_issue_workflow_commands(self):
         lines = []

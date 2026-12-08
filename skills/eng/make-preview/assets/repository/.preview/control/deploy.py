@@ -170,6 +170,13 @@ def deploy(repository: Repository, plan: Plan, declaration: Declaration, tree: P
             raise StageFailure("build", f"target {target.name}: the image did not build; the run's log has the builder's output")
         return f"registry.fly.io/{repository.images_app}@{image_digest(repository.images_app, label, fly.token, done.output)}"
 
+    def boot_failure(app: str) -> str | None:
+        logs = fly("logs", "--app", app, "--no-tail", quiet=True, timeout=60)
+        why = None if logs.code else failed_stage(logs.output, revision)
+        if why:
+            fly.show(logs.output[-20000:])
+        return why
+
     def release(target: TargetSpec, image: str, app: str, env: list[str]) -> Live:
         config = scratch / f"{target.name}.fly.toml"
         config.write_text(release_config(app, repository.region, target))
@@ -177,6 +184,9 @@ def deploy(repository: Repository, plan: Plan, declaration: Declaration, tree: P
                    *(arg for pair in env for arg in ("--env", pair)), "--strategy", "immediate", "--ha=false", "--yes",
                    "--wait-timeout", "5m", timeout=900)
         if done.code:
+            why = failed_stage(done.output, revision) or boot_failure(app)
+            if why:
+                raise StageFailure("boot", f"target {target.name}: {why}")
             raise StageFailure("deploy", f"target {target.name}: Fly did not start the release; the run's log has its output")
         return Live(target.name, f"https://{app}.fly.dev", revision, target.surface)
 
@@ -191,13 +201,5 @@ def deploy(repository: Repository, plan: Plan, declaration: Declaration, tree: P
                 raise StageFailure("deploy", str(e)) from None
         lives = list(pool.map(lambda args: release(*args), zip(targets, images, apps, envs)))
         deadline = time.monotonic() + deadline_s
-
-        def boot_failure(app: str) -> str | None:
-            logs = fly("logs", "--app", app, "--no-tail", quiet=True, timeout=60)
-            why = None if logs.code else failed_stage(logs.output, revision)
-            if why:
-                fly.show(logs.output[-20000:])
-            return why
-
         list(pool.map(lambda pair: health.wait_ready(pair[0], deadline, failed=lambda: boot_failure(pair[1])), zip(lives, apps)))
     return Released(revision, tuple(lives))

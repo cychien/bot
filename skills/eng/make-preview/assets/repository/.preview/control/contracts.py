@@ -26,7 +26,7 @@ ORIGIN = re.compile(r"https://[a-z0-9.-]+(?::[0-9]{1,5})?")
 SHA = re.compile(r"[0-9a-f]{40}")
 PNG_NAME = re.compile(r"(?:shot|smoke)-[0-9]{1,3}\.png")
 PIN_VALUE = re.compile(r"[A-Za-z0-9._+-]{1,128}")
-LIVE_KEY = re.compile(r"(?:^|[^A-Za-z0-9])(?:sk|rk|pk)_live_|^live_", re.I)
+LIVE_KEY = re.compile(r"(?:^|[^A-Za-z0-9])live[_-]", re.I)
 TARGET_KEYS = {"name", "dockerfile", "context", "port", "memory_mb", "pins", "boot", "health_path", "sign_in_path",
                "environment", "scenarios", "landing_scenario"}
 MEMORY_STEP = 256

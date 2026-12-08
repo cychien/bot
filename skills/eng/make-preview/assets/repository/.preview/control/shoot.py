@@ -21,6 +21,15 @@ def origin_of(url: str) -> str:
     return f"{parts.scheme}://{parts.netloc}"
 
 
+def signed_in(chain: list[str], origin: str, path: str) -> bool:
+    """Whether the sign-in route, the first URL of a visit's redirect chain, sent the reviewer on to `path`: the route
+    redirects only once it has made the session."""
+    def page(url: str) -> tuple[str, str, str]:
+        parts = urllib.parse.urlsplit(url)
+        return origin_of(url), urllib.parse.unquote(parts.path), urllib.parse.unquote(parts.query)
+    return len(chain) >= 2 and page(chain[1]) == page(origin + path.split("#", 1)[0])
+
+
 def broken_request(origin: str, url: str, resource_type: str, failure: str | None) -> bool:
     """A request the page itself cancelled (a navigation, an AbortController) is not the server failing."""
     return (origin_of(url) == origin and resource_type in ("fetch", "xhr", "document")
@@ -89,6 +98,13 @@ def _visit(context, visit: Visit, out: Path, allowed: frozenset[str]) -> str | N
             return f"{visit.name}: the page answered {answer.status if answer else 'nothing'}"
         if origin_of(answer.url) != origin or origin_of(page.url) != origin:
             return f"{visit.name}: the page left the preview for {origin_of(page.url)}"
+        if visit.url != origin + visit.path:
+            chain, request = [], answer.request
+            while request is not None:
+                chain.insert(0, request.url)
+                request = request.redirected_from
+            if not signed_in(chain, origin, visit.path):
+                return f"{visit.name}: the sign-in route did not sign the reviewer in and send them on to {visit.path}"
         revision = answer.headers.get("x-preview-revision")
         if revision and revision != visit.target.revision:
             return f"{visit.name}: the page is from revision {revision}, not {visit.target.revision}"
