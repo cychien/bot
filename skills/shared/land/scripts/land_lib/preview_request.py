@@ -74,8 +74,12 @@ def _request(shots: list[Shot], no_shot: str | None, session: str) -> PreviewReq
     if len(shots) > MAX_SHOTS:
         raise ValueError(f"at most {MAX_SHOTS} shots")
     if no_shot is not None:
-        return PreviewRequest(NoShot(_text(no_shot, "the --no-shot reason")), session)
-    return PreviewRequest(Shots(shots[0], tuple(shots[1:])), session)
+        request = PreviewRequest(NoShot(_text(no_shot, "the --no-shot reason")), session)
+    else:
+        request = PreviewRequest(Shots(shots[0], tuple(shots[1:])), session)
+    if len(_encode(request)) > MAX_BLOCK:
+        raise ValueError(f"the request is longer than a description's block holds ({MAX_BLOCK} characters); name fewer or shorter shots")
+    return request
 
 
 def shots_of(request: PreviewRequest) -> tuple[Shot, ...]:

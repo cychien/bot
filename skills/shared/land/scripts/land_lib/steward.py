@@ -787,8 +787,8 @@ def advance(cwd: str, request: Request, caller: Optional[tuple[str, str]], make_
             p = plan(local, snap, seen, dataclasses.replace(request, title=None, body=None, problems=(), replies=(), restack=False,
                                                             preview_request=None)
                      if lower is not None else request, m, t, earlier, below)
-            if local.preview_installed and any(isinstance(action, (model.OpenPR, model.Push, model.PushFix, model.EditPR))
-                                               for action in p.actions):
+            publishing = (model.OpenPR, model.Push, model.PushFix, model.EditPR, model.UpdateBranch, model.RestackLocal)
+            if local.preview_installed and any(isinstance(action, publishing) for action in p.actions):
                 acting_request = request.preview_request if lower is None else None
                 p = _with_preview_request(local, snap, p, acting_request)
             expect = None

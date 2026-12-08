@@ -23,7 +23,6 @@ import copy
 import dataclasses
 import json
 import pathlib
-import re
 import shlex
 import subprocess
 import urllib.parse
@@ -468,6 +467,17 @@ def _writes(want: Desired, wf: workflows.Workflow, job: workflows.Job, scope: st
     return workflows.grants_write(perms, scope)
 
 
+def _runs_unmerged_code(wf: workflows.Workflow, default_branch: str) -> bool:
+    """Whether a run of `wf` can check out code the default branch does not hold: any pull request, dispatch, or
+    workflow_run event, or a push that is not limited to the default branch."""
+    if any(event in wf.triggers for event in (*workflows.PR_EVENTS, "workflow_run", "workflow_dispatch")):
+        return True
+    push = wf.triggers.get("push")
+    if push is None:
+        return False
+    return set(push) - {"paths", "paths-ignore"} != {"branches"} or list(map(str, push.get("branches") or ())) != [default_branch]
+
+
 def _audit_preview(found: Found, want: Desired, parsed: list[workflows.Workflow]) -> Audit:
     """`preview/boot` comes only from the land-preview workflow on the default branch, which runs on every new head, and
     no other workflow a pull request can start may write a Deployment, the evidence land/policy reads."""
@@ -488,11 +498,11 @@ def _audit_preview(found: Found, want: Desired, parsed: list[workflows.Workflow]
             continue
         if any(workflows.produces(job, policy.PREVIEW_CHECK) for job in wf.jobs):
             refusals.append(f"{wf.path} also reports `{policy.PREVIEW_CHECK}`; only {policy.PREVIEW_WORKFLOW_PATH} may")
-        if any(event in wf.triggers for event in (*workflows.PR_EVENTS, "workflow_run")):
+        if _runs_unmerged_code(wf, found.default_branch):
             jobs = [job.id for job in wf.jobs if _writes(want, wf, job, "deployments")]
             if jobs:
-                refusals.append(f"{wf.path} runs on pull requests and {_jobs(jobs, 'can', 'can')} write deployments, so it could "
-                                f"forge the preview land/policy reads; drop that permission or the trigger")
+                refusals.append(f"{wf.path} can run code that is not on {found.default_branch} and {_jobs(jobs, 'can', 'can')} write "
+                                f"deployments, so it could forge the preview land/policy reads; drop that permission or the trigger")
     if producer is not None and policy.PREVIEW_CHECK not in want.config.checks:
         notes.append(f"{producer.path} is on {found.default_branch}; run setup again to require `{policy.PREVIEW_CHECK}`")
     return Audit(tuple(refusals), tuple(notes))

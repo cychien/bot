@@ -9,8 +9,8 @@ import subprocess
 import sys
 import unittest
 
-from test_land import (CONFIGURED, H, HEAD, LAND_SCRIPTS, OLD, PAYLOAD, REF, ROOT, SITE, SITE_CONFIG, FakeApi, FakeGitHub,
-                       GitRepos, approved, checks, facts, found, runner_routes, set_up, snap)
+from test_land import (CONFIGURED, H, HEAD, LAND_SCRIPTS, OLD, PAYLOAD, ROOT, SITE, SITE_CONFIG, FakeApi, FakeGitHub,
+                       GitRepos, approved, facts, found, runner_routes, set_up, snap)
 
 from land_lib import model, policy, setup, steward, workspace
 from land_lib import preview_request as request_codec
@@ -189,7 +189,7 @@ class ReadPreview(unittest.TestCase):
                 self.assertEqual(policy.read_preview(api, "o/r", 5, HEAD), expected)
 
     def test_a_deployment_another_workflow_or_writer_made_is_not_evidence(self):
-        not_land_preview = f"the Deployment was not written by .github/workflows/land-preview.yml for this pull request and head"
+        not_land_preview = "the Deployment was not written by .github/workflows/land-preview.yml for this pull request and head"
         cases = (
             (deployment(creator={"login": "cychien-land[bot]"}), None, "the Deployment was not created by GitHub Actions"),
             (deployment(sha=OLD), None, "the Deployment is not for this head"),
@@ -395,8 +395,14 @@ class Setup(unittest.TestCase):
                       "its pull request first, or leave the check out", setup.audit(found(), want).refusals)
         forger = ".github/workflows/deploy.yml", "name: deploy\non: pull_request\njobs:\n  d:\n    runs-on: x\n    permissions:\n      deployments: write\n"
         refusals = setup.audit(self.with_preview(forger), want).refusals
-        self.assertEqual(refusals, (".github/workflows/deploy.yml runs on pull requests and job `d` can write deployments, so it could "
-                                    "forge the preview land/policy reads; drop that permission or the trigger",))
+        self.assertEqual(refusals, (".github/workflows/deploy.yml can run code that is not on main and job `d` can write deployments, "
+                                    "so it could forge the preview land/policy reads; drop that permission or the trigger",))
+        job = "jobs:\n  d:\n    runs-on: x\n    permissions:\n      deployments: write\n"
+        for on in ("push", "push:\n    branches: [main, 'land/**']", "push:\n    tags: ['v*']", "workflow_dispatch", "workflow_run:\n    workflows: [ci]"):
+            pusher = ".github/workflows/p.yml", f"name: p\non:\n  {on}\n{job}" if "\n" in on else f"name: p\non: {on}\n{job}"
+            self.assertEqual(len(setup.audit(self.with_preview(pusher), want).refusals), 1, on)
+        main_only = ".github/workflows/p.yml", f"name: p\non:\n  push:\n    branches: [main]\n    paths: ['site/**']\n{job}"
+        self.assertEqual(setup.audit(self.with_preview(main_only), want).refusals, ())
         default_write = ".github/workflows/x.yml", "name: x\non: pull_request_target\njobs:\n  d:\n    runs-on: x\n"
         self.assertEqual(setup.audit(self.with_preview(default_write, actions=(("default_workflow_permissions", "write"),)), want).refusals, ())
         imposter = ".github/workflows/y.yml", "name: y\non: push\njobs:\n  b:\n    name: preview/boot\n    runs-on: x\n"
@@ -501,6 +507,18 @@ class Saved(unittest.TestCase):
         edit = model.EditPR("t", "## Scope\n\ny")
         self.assertEqual(self.plan([edit], "## Scope\n\nx"), model.Plan((), model.Describe((steward.NEEDS_PREVIEW_REQUEST,))))
         self.assertEqual(self.plan([edit], "## Scope\n\nx", files=("docs/a.md",)).actions, (edit,))
+
+    def test_a_branch_update_carries_the_request_first_or_waits_for_one(self):
+        update = model.UpdateBranch(H)
+        self.assertEqual(self.plan([update], "## Scope\n\nx"), model.Plan((), model.Describe((steward.NEEDS_PREVIEW_REQUEST,))))
+        wanted = request_codec.from_flags([["/a"]], None, False)
+        self.assertEqual(self.plan([update], "## Scope\n\nx", wanted).actions,
+                         (model.EditPR("feat(app): add x", request_codec.with_request("## Scope\n\nx", wanted)), update))
+        self.assertEqual(self.plan([update], "## Scope\n\nx", files=("docs/a.md",)).actions, (update,))
+
+    def test_a_request_too_long_for_its_block_is_refused_when_written(self):
+        with self.assertRaisesRegex(ValueError, "longer than a description's block holds"):
+            request_codec.from_flags([["/" + "a" * 801] for _ in range(8)], None, False)
 
 
 if __name__ == "__main__":
