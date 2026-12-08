@@ -8,7 +8,6 @@
 // GraphQL nodes and REST bodies stop in this file. `read` returns the `Landing`s `drive` takes.
 import type { Action, Block, Landing, Layer, LayerHead } from "./drive";
 import { type Env, type RepoName, slug } from "./env";
-import { previewLive } from "./preview";
 
 export const API = "https://api.github.com";
 export const CHECK_NAME = "land/policy";
@@ -46,8 +45,6 @@ export interface Read {
 export interface RepoState {
   /** False when the default branch holds no `.github/land.json` with mode gated: the relay then does nothing here. */
   gated: boolean;
-  /** Whether that config names a `preview_cleanup`: only then does a closed pull request's live preview need a runner. */
-  previewCleanup: boolean;
   defaultBranch: string;
   /** Every open pull request the bot opened, grouped into landings. */
   landings: readonly Read[];
@@ -98,7 +95,6 @@ query($owner: String!, $name: String!, $after: String) {
 
 export interface Config {
   gated: boolean;
-  previewCleanup: boolean;
   checks: readonly string[];
   reviewers: readonly string[];
 }
@@ -109,10 +105,10 @@ export function config(text: string | null | undefined): Config {
   try {
     const data = JSON.parse(text ?? "") as Json;
     const strings = (v: unknown) => (Array.isArray(v) && v.every((x) => typeof x === "string") ? (v as string[]) : []);
-    return { gated: data.version === 1 && data.mode === "gated", previewCleanup: typeof data.preview_cleanup === "string" && data.preview_cleanup.trim() !== "",
+    return { gated: data.version === 1 && data.mode === "gated",
       checks: strings(data.checks), reviewers: strings(data.reviewers) };
   } catch {
-    return { gated: false, previewCleanup: false, checks: [], reviewers: [] };
+    return { gated: false, checks: [], reviewers: [] };
   }
 }
 
@@ -210,16 +206,6 @@ export function layerOf(pr: Json, required: readonly string[], bot: string, behi
   };
 }
 
-/** How many recently closed pull requests the daily preview sweep reads. */
-export const CLOSED_READ = 50;
-
-const CLOSED_FIELDS = "number state body isCrossRepository author { login __typename }";
-
-/** The pull requests among `nodes` the bot opened, closed, whose `## Preview` mark is still live. Pure. */
-export function closedWithLivePreview(prs: readonly Json[], bot: string): number[] {
-  return prs.filter((pr) => (pr.state === "MERGED" || pr.state === "CLOSED") && isMine(pr, bot) && previewLive(pr.body)).map((pr) => Number(pr.number));
-}
-
 /** A pull request the land bot opened in this repository: authored by the App's bot (not a user who took its name). */
 function isMine(pr: Json, bot: string): boolean {
   return pr.author?.__typename === "Bot" && (pr.author?.login === bot.replace(/\[bot\]$/, "") || pr.author?.login === bot) && !pr.isCrossRepository;
@@ -250,7 +236,7 @@ export function landingsOf(repo: Json, bot: string, behind: ReadonlyMap<number, 
       branches: [...new Set(ordered.flatMap((pr) => [String(pr.headRefName), String(pr.baseRefName)]))],
     };
   });
-  return { gated: conf.gated, previewCleanup: conf.previewCleanup, defaultBranch, landings };
+  return { gated: conf.gated, defaultBranch, landings };
 }
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -325,20 +311,6 @@ export class GitHub {
       after = info.endCursor;
     }
     throw new Unavailable(`${slug(this.repo)} has more open pull requests than the relay reads`);
-  }
-
-  /** The closed bot pull requests whose preview is still live: those of `numbers`, and with `recent` the CLOSED_READ most
-   * recently updated closed ones too. One GraphQL request; any error is Unavailable. */
-  async livePreviews(numbers: readonly number[], recent: boolean): Promise<number[]> {
-    if (!numbers.length && !recent) return [];
-    const { bot } = await this.token("read");
-    const fields = numbers.map((n) => `p${n}: pullRequest(number: ${Math.trunc(n)}) { ${CLOSED_FIELDS} }`);
-    if (recent) fields.push(`recent: pullRequests(states: [MERGED, CLOSED], first: ${CLOSED_READ}, orderBy: { field: UPDATED_AT, direction: DESC }) { nodes { ${CLOSED_FIELDS} } }`);
-    const { data, errors } = await this.graphql("read", `query($owner: String!, $name: String!) { repository(owner: $owner, name: $name) { ${fields.join(" ")} } }`,
-      { owner: this.repo.owner, name: this.repo.name });
-    if (errors.length || !data.repository) throw new Unavailable(`GitHub could not read ${slug(this.repo)}'s closed pull requests: ${errors.join("; ")}`);
-    const prs = [...numbers.map((n) => data.repository[`p${n}`]).filter((pr): pr is Json => !!pr), ...nodes(data.repository.recent)];
-    return [...new Set(closedWithLivePreview(prs, bot))];
   }
 
   /** Everything the relay knows about the repository: one GraphQL request with a read token, then one aliased request

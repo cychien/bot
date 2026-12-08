@@ -2,7 +2,7 @@ import { env, runInDurableObject } from "cloudflare:test";
 import { exports } from "cloudflare:workers";
 import { describe, expect, it, vi } from "vitest";
 import type { Read } from "../src/github";
-import { type Mark, PREVIEW_SWEEP_MS, RETRY_MS, agentWork, closing, touches } from "../src/hub";
+import { type Mark, RETRY_MS, agentWork, touches } from "../src/hub";
 
 const H = (c: string) => c.repeat(40);
 const read: Read = {
@@ -43,96 +43,6 @@ describe("the work the hub offers the inbox", () => {
     });
     const later = agentWork(read, [], new Map([[87, `${H("b")}:red`], [88, `${H("c")}:conflict`]]));
     expect(Object.fromEntries(later)).toEqual({});
-  });
-});
-
-describe("closed pull requests and their previews", () => {
-  it("reads only the pull requests a closed delivery named, and never offers their close as a landing's work", () => {
-    const marks = [mark({ kind: "pull", number: 90, reason: "closed" }, ["closed"]), mark({ kind: "pull", number: 86, reason: "closed" }, ["review", "closed"]),
-      mark({ kind: "pull", number: 91, reason: null }), mark({ kind: "base", branch: "main" })];
-    expect(closing(marks)).toEqual([90, 86]);
-    expect(Object.fromEntries(agentWork(read, marks, new Map([[87, `${H("b")}:red`], [88, `${H("c")}:conflict`]])))).toEqual({ 86: { reasons: ["review"], digest: null } });
-  });
-
-  it("offers the inbox each closed bot pull request whose preview is up, then looks again a day later", async () => {
-    const live = (number: number, over: Record<string, unknown> = {}) => ({
-      number, state: "MERGED", isCrossRepository: false, author: { login: "cychien-land", __typename: "Bot" },
-      body: `## Preview\n\n<!-- land:preview v1 {"head": "${H("1")}", "paths": [], "url": "https://p.example/x"} -->`, ...over,
-    });
-    const queries: string[] = [];
-    const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async (_input, init) => {
-      const query = String(JSON.parse(String(init?.body)).query);
-      queries.push(query);
-      const repository = query.includes("recent:")
-        ? { p90: live(90), recent: { nodes: [live(90), live(92), live(93, { body: "## Scope" }), live(94, { author: { login: "someone", __typename: "User" } })] } }
-        : { owner: { login: "cychien" }, defaultBranchRef: { name: "main" }, pullRequests: { nodes: [], pageInfo: { hasNextPage: false, endCursor: null } },
-            config: { text: JSON.stringify({ version: 1, mode: "gated", checks: [], preview: "echo https://p.example/x", preview_cleanup: "echo down" }) } };
-      return new Response(JSON.stringify({ data: { repository } }));
-    });
-    const hub = env.REPO_HUB.get(env.REPO_HUB.idFromName("cychien/preview-sweep"));
-    try {
-      const at = Date.now();
-      await hub.deliver({ id: "closed-90", repo: { owner: "cychien", name: "preview-sweep" }, touch: { kind: "pull", number: 90, reason: "closed" } }, at);
-      const inbox = env.INBOX.get(env.INBOX.idFromName("inbox"));
-      const items = () => runInDurableObject(inbox, (_, state) =>
-        state.storage.sql.exec("SELECT number, reasons FROM item WHERE repo = 'cychien/preview-sweep' ORDER BY number").toArray());
-      await vi.waitFor(async () => expect(await items()).toHaveLength(2));
-      expect(await items()).toEqual([{ number: 90, reasons: '["closed"]' }, { number: 92, reasons: '["closed"]' }]);
-      expect(queries.filter((q) => q.includes("recent:"))).toHaveLength(1);
-      const [sweepAt, alarm] = await runInDurableObject(hub, async (_, state) => [
-        Number(state.storage.sql.exec("SELECT value FROM meta WHERE key = 'preview_sweep_at'").one().value), await state.storage.getAlarm()]);
-      expect(sweepAt).toBeGreaterThanOrEqual(at + PREVIEW_SWEEP_MS);
-      expect(alarm).toBe(sweepAt);
-    } finally {
-      fetchSpy.mockRestore();
-    }
-  });
-
-  it("reads no closed pull request in a repository whose config names no preview_cleanup", async () => {
-    const queries: string[] = [];
-    const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async (_input, init) => {
-      queries.push(String(JSON.parse(String(init?.body)).query));
-      return new Response(JSON.stringify({ data: { repository: { owner: { login: "cychien" }, defaultBranchRef: { name: "main" },
-        config: { text: JSON.stringify({ version: 1, mode: "gated", checks: [], preview: "npx vercel deploy --yes" }) },
-        pullRequests: { nodes: [], pageInfo: { hasNextPage: false, endCursor: null } } } } }));
-    });
-    const hub = env.REPO_HUB.get(env.REPO_HUB.idFromName("cychien/vercel-previews"));
-    try {
-      await hub.deliver({ id: "closed-5", repo: { owner: "cychien", name: "vercel-previews" }, touch: { kind: "pull", number: 5, reason: "closed" } }, Date.now());
-      await vi.waitFor(async () => expect(await runInDurableObject(hub, (_, state) => state.storage.sql.exec("SELECT key FROM mark").toArray())).toEqual([]));
-      expect(queries.some((q) => q.includes("pullRequest(number:"))).toBe(false);
-      expect(await runInDurableObject(hub, async (_, state) => state.storage.getAlarm())).toBeNull();
-    } finally {
-      fetchSpy.mockRestore();
-    }
-  });
-
-  it("keeps a closed delivery and retries later when its preview cannot be read, and lets every other mark go", async () => {
-    const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async (_input, init) => {
-      const query = String(JSON.parse(String(init?.body)).query);
-      if (query.includes("pullRequest(number:")) return new Response(JSON.stringify({ errors: [{ message: "secondary rate limit" }] }));
-      return new Response(JSON.stringify({ data: { repository: { owner: { login: "cychien" }, defaultBranchRef: { name: "main" },
-        config: { text: JSON.stringify({ version: 1, mode: "gated", checks: [], preview: "x", preview_cleanup: "y" }) },
-        pullRequests: { nodes: [], pageInfo: { hasNextPage: false, endCursor: null } } } } }));
-    });
-    const hub = env.REPO_HUB.get(env.REPO_HUB.idFromName("cychien/preview-unread"));
-    try {
-      const repo = { owner: "cychien", name: "preview-unread" };
-      await runInDurableObject(hub, async (instance, state) => {
-        await instance.deliver({ id: "c-1", repo, touch: { kind: "pull", number: 6, reason: "closed" } }, Date.now());
-        await instance.deliver({ id: "c-2", repo, touch: { kind: "pull", number: 6, reason: "comment" } }, Date.now());
-        await instance.deliver({ id: "b-1", repo, touch: { kind: "base", branch: "main" } }, Date.now());
-        await state.storage.deleteAlarm();
-      });
-      const before = Date.now();
-      await runInDurableObject(hub, (instance) => instance.alarm());
-      const [keys, alarm] = await runInDurableObject(hub, async (_, state) => [
-        state.storage.sql.exec("SELECT key, reasons FROM mark").toArray().map((r) => `${r.key} ${r.reasons}`), await state.storage.getAlarm()]);
-      expect(keys).toEqual(['pull:6 ["closed"]']);
-      expect(Number(alarm)).toBeGreaterThanOrEqual(before + RETRY_MS);
-    } finally {
-      fetchSpy.mockRestore();
-    }
   });
 });
 

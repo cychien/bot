@@ -5,7 +5,7 @@
 //   - the permissions: READ or WRITE below, never anything the request names;
 //   - for WRITE, the gate, checked on every request: the default branch must be behind an active ruleset the App cannot
 //     bypass that takes changes by squash-only pull request and requires an up-to-date `land/policy` from GitHub Actions.
-// No token can report a check or a status, edit a workflow, rerun a run, or change repository settings.
+// No token can report a check or a status, edit a workflow, rerun a run, write preview Deployments, or change repository settings.
 import type { Access, Level, Minted, Refusal } from "./contract";
 import type { Env } from "./env";
 import { recordCall } from "./telemetry";
@@ -23,8 +23,8 @@ export const PERMISSIONS: Record<Access, Readonly<Record<string, Level>>> = {
   write: { metadata: "read", contents: "write", pull_requests: "write", issues: "write", checks: "read", statuses: "read", actions: "read" },
 };
 
-/** Permissions no set may hold at write level; `workflows` and `administration` at any level. A test walks PERMISSIONS. */
-export const FORBIDDEN: readonly string[] = ["checks", "statuses", "actions", "workflows", "administration"];
+/** Permissions no set may hold at write level; `deployments`, `workflows` and `administration` at any level. A test walks PERMISSIONS. */
+export const FORBIDDEN: readonly string[] = ["checks", "statuses", "actions", "deployments", "workflows", "administration"];
 
 export interface RepoName {
   owner: string;

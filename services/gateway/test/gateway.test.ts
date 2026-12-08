@@ -629,7 +629,8 @@ describe("GitHub installation tokens", () => {
   it("asks GitHub for exactly one repository and never for checks, statuses, actions, workflows, or administration at write level", async () => {
     for (const [access, permissions] of Object.entries(PERMISSIONS)) {
       for (const scope of FORBIDDEN) expect([access, scope, permissions[scope] === "write"]).toEqual([access, scope, false]);
-      expect([access, "workflows" in permissions, "administration" in permissions]).toEqual([access, false, false]);
+      expect([access, "workflows" in permissions, "administration" in permissions, "deployments" in permissions])
+        .toEqual([access, false, false, false]);
     }
     setUp("cychien/scope");
     await mint({ repo: "cychien/scope", access: "write" });

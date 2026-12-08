@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { GitHub, REVIEW_WANTED, Unavailable, checks, closedWithLivePreview, config, landingsOf } from "../src/github";
+import { GitHub, REVIEW_WANTED, Unavailable, checks, config, landingsOf } from "../src/github";
 
 const BOT = "cychien-land[bot]";
 const H = (c: string) => c.repeat(40);
@@ -27,9 +27,7 @@ const repo = (prs: unknown[], conf: unknown = { version: 1, mode: "gated", check
 describe("the default branch's config", () => {
   it("is gated only as a version 1 config whose mode is gated", () => {
     expect(config(JSON.stringify({ version: 1, mode: "gated", checks: ["test"], reviewers: ["cychien"] })))
-      .toEqual({ gated: true, previewCleanup: false, checks: ["test"], reviewers: ["cychien"] });
-    expect(config(JSON.stringify({ version: 1, mode: "gated", preview: "x", preview_cleanup: "y" })).previewCleanup).toBe(true);
-    expect(config(JSON.stringify({ version: 1, mode: "gated", preview: "x", preview_cleanup: " " })).previewCleanup).toBe(false);
+      .toEqual({ gated: true, checks: ["test"], reviewers: ["cychien"] });
     expect(config(JSON.stringify({ version: 1, mode: "local-merge" })).gated).toBe(false);
     expect(config("{broken").gated).toBe(false);
     expect(config(null).gated).toBe(false);
@@ -200,31 +198,6 @@ describe("the relay's GitHub calls", () => {
     const broken = fake(() => ({ body: { data: { repository: { ...repo([]), config: null, pullRequests: { nodes: [], pageInfo: { hasNextPage: false } } } }, errors: [{ message: "Something went wrong" }] } }));
     try {
       await expect(broken.github.read()).rejects.toBeInstanceOf(Unavailable);
-    } finally {
-      broken.restore();
-    }
-  });
-
-  it("reads the closed pull requests a delivery named and, on a sweep, the recent ones, keeping the bot's with a live preview", async () => {
-    const mark = `## Preview\n\n<!-- land:preview v1 {"head": "${H("1")}", "paths": [], "url": "https://p/x"} -->`;
-    const closed = (number: number, over: Record<string, unknown> = {}) => ({ number, state: "CLOSED", body: mark, isCrossRepository: false,
-      author: { login: "cychien-land", __typename: "Bot" }, ...over });
-    expect(closedWithLivePreview([closed(1), closed(2, { state: "OPEN" }), closed(3, { isCrossRepository: true }),
-      closed(4, { author: { login: "cychien-land", __typename: "User" } }), closed(5, { body: mark.replace("}", ', "removed": true}') }), closed(6, { state: "MERGED" })], BOT))
-      .toEqual([1, 6]);
-    const f = fake((call) => ({ body: { data: { repository: { p7: closed(7), p8: null, recent: { nodes: [closed(7), closed(9)] } } } } }));
-    try {
-      expect(await f.github.livePreviews([], false)).toEqual([]);
-      expect(f.calls).toEqual([]);
-      expect(await f.github.livePreviews([7, 8], true)).toEqual([7, 9]);
-      expect(f.calls[0].body.query).toContain("p7: pullRequest(number: 7)");
-      expect(f.calls[0].body.query).toContain("recent: pullRequests(states: [MERGED, CLOSED], first: 50, orderBy: { field: UPDATED_AT, direction: DESC })");
-    } finally {
-      f.restore();
-    }
-    const broken = fake(() => ({ body: { data: { repository: null }, errors: [{ message: "timeout" }] } }));
-    try {
-      await expect(broken.github.livePreviews([7], false)).rejects.toBeInstanceOf(Unavailable);
     } finally {
       broken.restore();
     }
