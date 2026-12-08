@@ -39,7 +39,7 @@ def facts(**changes):
     """A bot PR that changes one backend file, with no reviews, bound to HEAD."""
     base = policy.Facts(head=HEAD, author="cychien-land[bot]", head_pushed_by="cychien-land[bot]", files=("src/api.py",),
                         labels=frozenset(), body="## Scope\n\nx", change_id="cid-1", approvals=(), changes_requested_by=frozenset(),
-                        preview_head=None, head_config_readable=True, owner="cychien")
+                        head_config_readable=True, owner="cychien")
     return dataclasses.replace(base, **changes)
 
 
@@ -109,36 +109,10 @@ class Policy(unittest.TestCase):
             self.assertFalse(policy.verdict(facts(files=("content/a.md",), approvals=approved(commit=OLD, change=change)), RULES).ok)
         self.assertFalse(policy.verdict(facts(files=("content/a.md",), change_id=None, approvals=approved(commit=OLD, change=None)), RULES).ok)
 
-    def test_an_approved_design_change_waits_for_a_preview_of_its_head(self):
-        r = dataclasses.replace(RULES, preview=True)
-        other = "c" * 40
-        f = facts(files=("app/a.css",), approvals=approved(commit=OLD), preview_head=other)
-        self.assertEqual(policy.verdict(f, r), policy.Verdict(False, (f"approved by cychien, but the preview is for {other[:12]}, not {HEAD[:12]}",)))
-        self.assertEqual(policy.verdict(dataclasses.replace(f, preview_head=None), r).reasons[0],
-                         f"approved by cychien, but the preview is for no commit, not {HEAD[:12]}")
-        self.assertTrue(policy.verdict(dataclasses.replace(f, preview_head=HEAD), r).ok)
-
-    def test_a_failed_preview_holds_an_approved_page_and_says_why(self):
-        r = dataclasses.replace(RULES, preview=True)
-        f = facts(files=("app/a.css",), approvals=approved(), preview_head=None, preview_failed=True)
-        self.assertEqual(policy.verdict(f, r), policy.Verdict(False, (f"approved by cychien, but the preview of {HEAD[:12]} failed to deploy; a new head deploys it again",)))
-
-    def test_a_preview_carries_only_through_an_approval_that_counts_for_the_head(self):
-        r = dataclasses.replace(RULES, preview=True)
-        carried = facts(files=("app/a.css",), approvals=approved(commit=OLD), preview_head=OLD)
-        self.assertEqual(policy.verdict(carried, r), policy.Verdict(True, ("passes: approved by cychien",)))
-        changed = facts(files=("app/a.css",), approvals=approved(commit=HEAD), preview_head=OLD)
-        self.assertFalse(policy.verdict(changed, r).ok)
-        stale = facts(files=("app/a.css",), approvals=approved(commit=OLD, change="cid-0") + approved(), preview_head=OLD)
-        self.assertFalse(policy.verdict(stale, r).ok)
-        by_someone = facts(files=("app/a.css",), approvals=approved() + approved(commit=OLD, login="someone"), preview_head=OLD)
-        self.assertFalse(policy.verdict(by_someone, r).ok)
-        gate_only = facts(files=(".github/workflows/x.yml",), approvals=approved())
-        self.assertTrue(policy.verdict(gate_only, r).ok)
 
     def test_a_pull_request_the_owner_opened_and_pushed_counts_as_reviewed(self):
         f = facts(files=(".github/land.json", ".github/workflows/land-policy.yml"), author="cychien", head_pushed_by="cychien")
-        self.assertEqual(policy.verdict(f, dataclasses.replace(RULES, preview=True)),
+        self.assertEqual(policy.verdict(f, RULES),
                          policy.Verdict(True, ("passes: cychien opened this PR and pushed its head",)))
 
     def test_an_owners_pull_request_with_a_head_the_bot_pushed_or_a_reopen_needs_an_approval(self):
@@ -156,12 +130,6 @@ class Policy(unittest.TestCase):
     def test_review_reasons_count_a_renamed_file_under_both_names(self):
         self.assertEqual(policy.review_reasons(("content/new.md", "app/old.css"), RULES), ("design: app/old.css", "content: content/new.md"))
 
-    def test_the_preview_section_names_its_head_only_in_the_marked_first_line(self):
-        mark = f'{policy.PREVIEW_MARK}{{"head": "{HEAD}", "url": "https://p.example"}}{policy.MARK_END}'
-        self.assertEqual(policy.preview_head(f"## Scope\n\nx\n\n## Preview\n\n{mark}\nhttps://p.example\n"), HEAD)
-        self.assertIsNone(policy.preview_head(f"## Scope\n\n{mark}\n"))
-        self.assertIsNone(policy.preview_head(f"## Preview\n\nsee below\n{mark}\n"))
-        self.assertIsNone(policy.preview_head(f'## Preview\n\n{policy.PREVIEW_MARK}{{"head": "main"}}{policy.MARK_END}\n'))
 
     def test_the_run_name_matches_the_workflows_run_name_expression(self):
         self.assertEqual(policy.run_name("pull_request_target", "opened", 5, 1478945309, HEAD),
@@ -243,7 +211,7 @@ class FakeApi(policy.Api):
         return 404, '{"message": "Not Found"}'
 
 
-CONFIG = json.dumps({"version": 1, "mode": "gated", "design": ["design/**"], "content": [], "checks": ["test"], "reviewers": ["cychien"], "preview": None})
+CONFIG = json.dumps({"version": 1, "mode": "gated", "design": ["design/**"], "content": [], "checks": ["test"], "reviewers": ["cychien"]})
 
 
 def runner_routes(reviews=(), files=("design/theme.css",), head=HEAD, author="cychien-land[bot]", pushes=None, elsewhere=(), fork=False):
@@ -381,7 +349,7 @@ class ReviewBase(unittest.TestCase):
             pr["stack"] = {"base": {"ref": "main", "sha": refs["main"]}, "number": 9, "position": 2, "size": 2}
         runs = [] if review_base is None else [{"display_title": policy.refresh_run_name("pull_request_review", "submitted", 5, 77, approved_at, review_base, "11"),
                                                 "head_repository": {"full_name": "o/r"}}]
-        config = json.dumps({"version": 1, "mode": "gated", "design": ["*.txt"], "content": [], "checks": [], "reviewers": ["cychien"], "preview": None})
+        config = json.dumps({"version": 1, "mode": "gated", "design": ["*.txt"], "content": [], "checks": [], "reviewers": ["cychien"]})
         api = FakeApi([
             (r"GET repos/o/r/pulls/5", (200, pr)),
             (r"GET repos/o/r/pulls/5/files\?per_page=100&page=1", (200, files)),
@@ -1032,53 +1000,16 @@ class Setup(unittest.TestCase):
             ),
         ))
 
-    def test_propose_reads_the_layout_the_checks_and_the_host(self):
+    def test_propose_reads_the_layout_and_the_checks(self):
         f = found(paths=("app/globals.css", "app/components/Nav.tsx", "app/components/ui/Button.tsx", "content/blog/a.mdx",
                          "src/server.ts", "node_modules/x/styles/a.css", "vercel.json"))
         self.assertEqual(setup.propose(f), setup.Proposal(design=("**/*.css", "app/components/**"), content=("content/**",),
-                                                         checks=("test",), preview="npx vercel deploy --yes", reviewers=("cychien",)))
+                                                         checks=("test",), reviewers=("cychien",)))
 
-    def test_a_cloudflare_site_gets_a_workers_preview_per_pull_request_and_its_cleanup(self):
-        site = '{\n  "name": "site",\n  "assets": { "directory": "./dist" },\n  "workers_dev": false\n}\n'
-        worker = 'name = "pipeline"\nmain = "src/index.ts"\n'
-        f = found(paths=("pnpm-lock.yaml", "website/wrangler.jsonc", "website/package.json", "website/src/styles/a.css",
-                         "workers/pipeline/wrangler.toml", ".parlor/cloudflare/wrangler.json", "node_modules/x/wrangler.json"),
-                  site_files=(("website/wrangler.jsonc", site), ("website/package.json", '{"scripts": {"build": "astro build"}}'),
-                              ("workers/pipeline/wrangler.toml", worker)))
-        proposal = setup.propose(f)
-        self.assertEqual(proposal.preview, 'cd website && pnpm install --frozen-lockfile && pnpm run build && npx wrangler preview --name "pr-$LAND_PR" --json')
-        self.assertEqual(proposal.preview_cleanup, "cd website && npx wrangler preview delete --name \"pr-$LAND_PR\" --skip-confirmation 2>&1 | "
-                                                   "grep -E 'deleted successfully|code: 10025'")
-        self.assertEqual(setup.wrangler_configs(f.paths), ["website/wrangler.jsonc", "workers/pipeline/wrangler.toml"])
-        root = found(paths=("wrangler.toml", "package-lock.json"), site_files=(("wrangler.toml", '[assets]\ndirectory = "public"\n'),))
-        self.assertEqual(setup.propose(root).preview, 'npm ci && npx wrangler preview --name "pr-$LAND_PR" --json')
-        two = found(paths=("a/wrangler.json", "b/wrangler.json"), site_files=(("a/wrangler.json", site), ("b/wrangler.json", site)))
-        self.assertEqual((setup.propose(two).preview, setup.propose(two).preview_cleanup), (None, None))
-        edge = '{"name": "collect", "main": "index.ts", "assets": {"directory": "./public"}}'
-        built = found(paths=("pnpm-lock.yaml", "website/wrangler.jsonc", "website/package.json", "workers/collect/wrangler.jsonc"),
-                      site_files=(("website/wrangler.jsonc", site), ("website/package.json", '{"scripts": {"build": "astro build"}}'),
-                                  ("workers/collect/wrangler.jsonc", edge)))
-        self.assertEqual(setup.wrangler_site(built), "website/wrangler.jsonc")
-        self.assertEqual(setup.propose(built).preview, proposal.preview)
-
-    def test_a_cloudflare_site_without_a_previews_block_or_host_is_told_what_its_config_lacks(self):
-        bare = '{"name": "site", "assets": {"directory": "./dist"}, "preview_urls": false}'
-        ready = '{"name": "site", "assets": {"directory": "./dist"}, "preview_urls": true, "previews": {}}'
-        hosted = '{"name": "site", "assets": {}, "previews": {}, "routes": [{"pattern": "x.dev", "custom_domain": true, "previews_enabled": true}]}'
-        config = dataclasses.replace(CONFIGURED, preview='npx wrangler preview --name "pr-$LAND_PR" --json')
-
-        def notes(text):
-            f = found(paths=("wrangler.jsonc",), site_files=(("wrangler.jsonc", text),))
-            return [n for n in setup.audit(f, setup.desired(config)).notes if n.startswith("wrangler.jsonc")]
-
-        self.assertEqual(notes(bare), ['wrangler.jsonc lacks a `previews` block and a preview host (`"preview_urls": true`, or a route with '
-                                       "`previews_enabled`): add them and publish the Worker once with Wrangler, since the Worker's own "
-                                       "settings decide whether a preview gets a URL"])
-        self.assertEqual((notes(ready), notes(hosted)), ([], []))
 
     def test_a_gated_repository_updates_its_workflows_before_a_config_their_old_policy_would_refuse(self):
         old = setup.desired(CONFIGURED)
-        want = setup.desired(dataclasses.replace(CONFIGURED, preview="echo https://p/x", preview_cleanup="echo down"))
+        want = setup.desired(dataclasses.replace(CONFIGURED, content=("articles/**",)))
         stale = set_up(old, workflows=found().workflows + tuple((path, "name: land-policy (older)\n") for path, _ in old.files[:2]))
         first = setup.staged(stale, want)
         self.assertEqual(first.held, CONFIGURED)
@@ -1095,26 +1026,6 @@ class Setup(unittest.TestCase):
             "setup-pr", "open a pull request from land/setup with .github/land.json, auto-merge armed"),))
         self.assertIs(setup.staged(found(), want), want)
 
-    def test_a_configured_repository_without_a_preview_is_told_the_flags_that_add_a_cloudflare_one(self):
-        site = '{"name": "site", "assets": {"directory": "./dist"}, "preview_urls": true, "previews": {}}'
-        f = found(paths=("pnpm-lock.yaml", "website/wrangler.jsonc", "website/package.json"), config_text=CONFIGURED.to_text(),
-                  site_files=(("website/wrangler.jsonc", site), ("website/package.json", '{"scripts": {"build": "astro build"}}')))
-        notes = setup.audit(f, setup.desired(CONFIGURED)).notes
-        preview, cleanup = setup.wrangler_preview(f, "website/wrangler.jsonc")
-        self.assertIn(f"website/wrangler.jsonc can get a Cloudflare Workers preview per pull request, taken down once it closes: "
-                      f"run setup with --preview {shlex.quote(preview)} --preview-cleanup {shlex.quote(cleanup)}", notes)
-        self.assertFalse(any("Cloudflare" in n for n in setup.audit(dataclasses.replace(f, config_text=None), setup.desired(CONFIGURED)).notes))
-
-    def test_the_lockfile_nearest_the_site_names_its_package_manager(self):
-        paths = ("package-lock.json", "apps/site/pnpm-lock.yaml", "apps/site/wrangler.jsonc", "docs/wrangler.toml")
-        f = found(paths=paths)
-        self.assertEqual([setup.package_manager(f, d) for d in ("apps/site", "apps", "docs", ".")], ["pnpm", "npm", "npm", "npm"])
-        self.assertEqual(setup.package_manager(found(paths=("README.md",)), "site"), "npm")
-        self.assertEqual(setup.package_manager(found(paths=("bun.lock", "site/wrangler.toml")), "site"), "bun")
-
-    def test_the_confirm_command_carries_the_preview_cleanup(self):
-        config = dataclasses.replace(CONFIGURED, preview="echo https://p/x", preview_cleanup="echo down")
-        self.assertTrue(setup.command("/s/land.py", config).endswith("--preview 'echo https://p/x' --preview-cleanup 'echo down'"))
 
     def test_the_confirm_command_writes_the_proposal_back(self):
         config = setup.propose(found()).config()
@@ -1228,22 +1139,13 @@ class Config(unittest.TestCase):
     def test_the_config_round_trips_and_names_every_problem(self):
         text = CONFIGURED.to_text()
         self.assertEqual(json.loads(text), {"version": 1, "mode": "gated", "design": ["design/**"], "content": [], "checks": ["test"],
-                                            "reviewers": ["cychien"], "preview": None})
+                                            "reviewers": ["cychien"]})
         self.assertEqual(model.RepoConfig.from_text(text), CONFIGURED)
         self.assertEqual(policy.config_problems({"version": 2, "mode": "ff", "design": [""], "preview": "", "preview_timeout_s": True, "x": 1}), (
             "version must be 1", "mode must be one of gated, local-merge", "design must be a list of non-empty strings",
-            "preview must be a command or null", "preview_timeout_s must be a positive whole number of seconds", "unknown keys: x"))
+            "unknown keys: x"))
         with self.assertRaisesRegex(model.ConfigError, "version must be 1"):
             model.RepoConfig.from_text('{"version": 3}')
-
-    def test_a_preview_cleanup_command_round_trips_and_needs_a_preview_to_take_down(self):
-        cleaned = dataclasses.replace(CONFIGURED, preview="echo https://p/x", preview_cleanup="echo down")
-        self.assertEqual(json.loads(cleaned.to_text())["preview_cleanup"], "echo down")
-        self.assertEqual(model.RepoConfig.from_text(cleaned.to_text()), cleaned)
-        base = {"version": 1, "mode": "gated"}
-        self.assertEqual(policy.config_problems({**base, "preview_cleanup": "echo down"}), ("preview_cleanup needs a preview command",))
-        self.assertEqual(policy.config_problems({**base, "preview": "echo x", "preview_cleanup": " "}), ("preview_cleanup must be a command or null",))
-        self.assertEqual(policy.config_problems({**base, "preview": "echo x", "preview_cleanup": None}), ())
 
 
 class Wiring(unittest.TestCase):
@@ -1279,9 +1181,10 @@ class Wiring(unittest.TestCase):
         refresh = workflows.parse(model.REFRESH_PATH, setup.render_workflow(model.REFRESH_PATH))
         self.assertEqual((verdict.triggers, [j.name for j in verdict.jobs], verdict.permissions),
                          ({"pull_request_target": {"types": ["opened", "synchronize", "reopened"]}}, ["land/policy"],
-                          {"contents": "read", "pull-requests": "read", "issues": "read", "actions": "read"}))
+                          {"contents": "read", "pull-requests": "read", "issues": "read", "actions": "read", "deployments": "read"}))
         self.assertEqual((refresh.triggers, [j.name for j in refresh.jobs], refresh.permissions),
                          ({"pull_request_target": {"types": ["edited", "labeled", "unlabeled"]}, "pull_request_review": {"types": ["submitted", "dismissed"]},
+                           "workflow_run": {"workflows": ["land-preview"], "types": ["completed"]},
                            "push": {"branches": ["**"]}},
                           ["land/refresh"], {"contents": "read", "pull-requests": "read", "actions": "write"}))
         self.assertEqual(sorted(set(policy.VERDICT_ACTIONS)), sorted(verdict.triggers["pull_request_target"]["types"]))
@@ -1298,7 +1201,7 @@ class Wiring(unittest.TestCase):
         for name, text in sets.items():
             levels = dict(re.findall(r"(\w+): \"(read|write)\"", text))
             self.assertEqual([s for s in ("checks", "statuses", "actions") if levels.get(s) == "write"], [], name)
-            self.assertEqual([s for s in ("workflows", "administration") if s in levels], [], name)
+            self.assertEqual([s for s in ("deployments", "workflows", "administration") if s in levels], [], name)
 
     def test_land_carries_no_copy_of_the_gateway_client(self):
         sources = "\n".join(p.read_text() for p in (LAND_SCRIPTS / "land_lib").glob("*.py"))
@@ -1327,7 +1230,7 @@ R2 = "4" * 40
 SENTINEL = ROOT / "skills" / "shared" / "sentinel" / "scripts" / "sentinel.py"
 LAND = LAND_SCRIPTS / "land.py"
 SITE_CONFIG = model.RepoConfig(model.RepoMode.GATED, design=("design/**",), content=("content/**",), checks=("test",),
-                               reviewers=("cychien",), preview="echo https://preview.example/x")
+                               reviewers=("cychien",))
 NO_SESSION = {k: v for k, v in os.environ.items()
               if k not in ("CLAUDE_CODE_SESSION_ID", "CODEX_THREAD_ID", "GEMINI_SESSION_ID")}
 
@@ -1342,7 +1245,7 @@ def snap(**changes):
     base = model.Snapshot(ref=REF, state=model.PRState.OPEN, title="feat(app): add x", body="## Scope\n\nx", branch="feat-x",
                           base="main", author="cychien-land[bot]", head=H, receipts=(), conflicting=False, behind=False, armed=True,
                           labels=frozenset(), files=("src/app.py",), checks=checks(), threads=(), feedback=(), reviews=(),
-                          review_requested=frozenset(), journal=(), preview=None)
+                          review_requested=frozenset(), journal=())
     return dataclasses.replace(base, **changes)
 
 
@@ -1389,7 +1292,7 @@ class Classify(unittest.TestCase):
         self.assertEqual(self.cls(checks=red, threads=(thread(),), armed=False), C.CI_RED)
         self.assertEqual(self.cls(threads=(thread(),), armed=False), C.REVIEW)
         self.assertEqual(self.cls(armed=False, files=("design/a.css",)), C.UNARMED)
-        self.assertEqual(self.cls(files=("design/a.css",), behind=True), C.STALE_PREVIEW)
+        self.assertEqual(self.cls(files=("design/a.css",), behind=True), C.BEHIND)
         self.assertEqual(self.cls(behind=True, checks=checks(test="pending")), C.BEHIND)
         self.assertEqual(self.cls(checks=checks(test="pending", verdict="failed")), C.PENDING)
         self.assertEqual(self.cls(checks=checks(verdict="failed")), C.HELD)
@@ -1401,8 +1304,7 @@ class Classify(unittest.TestCase):
         self.assertEqual(self.cls(behind=True), model.PRClass.BEHIND)
 
     def test_land_policy_alone_failing_is_held_and_names_the_review_paths(self):
-        seen = steward.classify(snap(checks=checks(verdict="failed"), files=("design/a.css",),
-                                     preview=model.PreviewLink(H, "https://p/x")), SITE_CONFIG)
+        seen = steward.classify(snap(checks=checks(verdict="failed"), files=("design/a.css",)), SITE_CONFIG)
         self.assertEqual((seen.cls, seen.failed, seen.review_reasons), (model.PRClass.HELD, (), ("design: design/a.css",)))
 
     def test_a_required_check_that_never_reported_once_every_run_ended_is_red_and_named(self):
@@ -1431,14 +1333,6 @@ class Classify(unittest.TestCase):
                          (model.PRClass.REVIEW, ("[IC_1] cychien: rename the file",), (("IC_1", "IC_1"),)))
         self.assertEqual(self.cls(feedback=(fb,), journal=(model.Replied(("IC_1",)),)), model.PRClass.READY)
         self.assertEqual(self.cls(feedback=(fb,), receipts=(receipt(1, R1, answers=(("IC_1", "IC_1"),)),)), model.PRClass.READY)
-
-    def test_a_preview_of_the_head_even_a_failed_one_is_not_stale_and_an_older_one_is(self):
-        design = ("design/a.css",)
-        self.assertEqual(self.cls(files=design, preview=model.PreviewLink(H, None)), model.PRClass.READY)
-        self.assertEqual(self.cls(files=design, preview=model.PreviewLink(P, "https://p/x")), model.PRClass.STALE_PREVIEW)
-        self.assertEqual(self.cls(files=design, preview=model.PreviewLink(H, "https://p/x", removed=True)), model.PRClass.STALE_PREVIEW)
-        self.assertEqual(self.cls(files=(".github/land.json",)), model.PRClass.READY)
-        self.assertEqual(steward.classify(snap(files=design), dataclasses.replace(SITE_CONFIG, preview=None)).cls, model.PRClass.READY)
 
 
 class Plan(unittest.TestCase):
@@ -1513,33 +1407,6 @@ class Plan(unittest.TestCase):
         s = snap(threads=(thread(),), receipts=(receipt(1, R1, cause="review", answers=(("PRRT_1", "PRRC_1"),)),))
         self.assertEqual(planned(s), model.Plan((model.ResolveAnswered(("PRRT_1",), R1),)))
 
-    def test_review_paths_get_a_preview_for_the_head_and_backend_changes_get_none(self):
-        self.assertEqual(planned(snap(files=("content/post.md",))), model.Plan((model.DeployPreview(H, ()),)))
-        self.assertEqual(planned(snap(files=("content/post.md",)), request=steward.Request(preview_paths=("/blog/post",))).actions,
-                         (model.DeployPreview(H, ("/blog/post",)),))
-        self.assertEqual(planned(snap(files=("content/post.md",)), l=local(head=P), t=workspace.Track(True, True, False, ())).instruction,
-                         model.Commit("feat-x", "the preview must be built from a clean checkout of 111111111111 on feat-x"))
-        self.assertIsInstance(planned(snap()).instruction, model.Wait)
-
-    def test_an_approved_page_whose_preview_failed_is_a_counted_fix_round_and_nothing_else_is(self):
-        held = checks(verdict="failed")
-        approved = (model.Review("cychien", "APPROVED", H),)
-        failed = snap(files=("design/a.css",), checks=held, reviews=approved, preview=model.PreviewLink(H, None))
-        self.assertEqual(planned(failed).instruction, model.Fix(1, "preview", ("the preview of 111111111111 failed to deploy",),
-                         "The preview of 111111111111 failed to deploy (its output was printed when it ran), and land/policy holds "
-                         "the approved page until one deploys. Fix what broke the deploy, commit, and run next, which deploys the new head."))
-        self.assertEqual(steward.classify(failed, SITE_CONFIG).cls, model.PRClass.PREVIEW_FAILED)
-        for other in (dataclasses.replace(failed, reviews=()), dataclasses.replace(failed, labels=frozenset({"land:no-review"})),
-                      dataclasses.replace(failed, body="## Scope\n\nx\n\n## Not ready to merge\n\nthe e2e run failed"),
-                      dataclasses.replace(failed, threads=(thread(awaits="user"),)), dataclasses.replace(failed, checks=checks()),
-                      dataclasses.replace(failed, preview=model.PreviewLink(H, "https://p/x"))):
-            self.assertNotEqual(steward.classify(other, SITE_CONFIG).cls, model.PRClass.PREVIEW_FAILED, other)
-        spent = dataclasses.replace(failed, receipts=(receipt(1, R1, cause="preview"), receipt(2, R1, cause="preview")))
-        self.assertTrue(steward.classify(spent, SITE_CONFIG).must_park)
-
-    def test_an_unarmed_pull_request_is_armed_for_its_head_with_a_stale_preview_in_the_same_pass(self):
-        self.assertEqual(planned(snap(armed=False, files=("design/a.css",))), model.Plan((model.Arm(H, merge_if_clean=True), model.DeployPreview(H, ()))))
-        self.assertEqual(planned(snap(armed=False)), model.Plan((model.Arm(H, merge_if_clean=True),)))
 
     def test_a_recorded_bypass_adds_the_label_and_no_bypass_never_does(self):
         bound = model.Mode(bypass=model.Bypass("這次不用給我 review", "t", REF))
@@ -1568,7 +1435,6 @@ class Plan(unittest.TestCase):
         r = steward.Request(title="feat(app): add x and y", body="## Scope\n\nx and y\n")
         self.assertEqual(planned(snap(), request=r), model.Plan((model.EditPR("feat(app): add x and y", "## Scope\n\nx and y\n"),)))
         same = steward.Request(title="feat(app): add x", body="## Scope\n\nx\n")
-        self.assertIsInstance(planned(snap(body="## Scope\n\nx\n\n## Preview\n\nwhatever"), request=same).instruction, model.Wait)
         bad = steward.Request(title="Add x.", problems=("Title 'Add x.' is not Conventional Commits.",))
         self.assertEqual(planned(snap(), request=bad), model.Plan((), model.Describe(("Title 'Add x.' is not Conventional Commits.",))))
 
@@ -1577,38 +1443,6 @@ class Plan(unittest.TestCase):
             model.Outcome.MERGED, "https://github.com/cychien/site/pull/12 merged at 2026-12-01T10:00:00Z."))
         self.assertEqual(planned(snap(labels=frozenset({"land:parked"}))).instruction.outcome, model.Outcome.PARKED)
         self.assertEqual(planned(snap(state=model.PRState.CLOSED)).instruction.outcome, model.Outcome.CLOSED)
-
-    def test_a_closed_pull_request_takes_its_live_preview_down_before_it_ends_the_landing(self):
-        cleaning = dataclasses.replace(SITE_CONFIG, preview_cleanup="echo down")
-        live = model.PreviewLink(H, "https://p.example/x", ("/blog/x",))
-
-        def plan(s, config=cleaning):
-            return steward.plan(local(config=config), s, steward.classify(s, config), steward.Request(), model.Mode(), ON_BRANCH, None, None)
-
-        for state, outcome in ((model.PRState.MERGED, model.Outcome.MERGED), (model.PRState.CLOSED, model.Outcome.CLOSED)):
-            p = plan(snap(state=state, preview=live))
-            self.assertEqual((p.actions, p.instruction.outcome), ((model.RemovePreview(live),), outcome))
-        for unchanged in (plan(snap(state=model.PRState.MERGED, preview=live), SITE_CONFIG),
-                          plan(snap(state=model.PRState.MERGED, preview=model.PreviewLink(H, None))),
-                          plan(snap(state=model.PRState.MERGED, preview=dataclasses.replace(live, removed=True))),
-                          plan(snap(state=model.PRState.MERGED)),
-                          plan(snap(labels=frozenset({"land:parked"}), preview=live))):
-            self.assertFalse(any(isinstance(a, model.RemovePreview) for a in unchanged.actions), unchanged)
-        self.assertNotIn(model.RemovePreview(live), plan(snap(files=("design/a.css",), preview=live)).actions)
-
-    def test_a_removed_preview_is_written_once_its_command_succeeds_and_left_live_when_it_fails(self):
-        live = model.PreviewLink(H, "https://p.example/x")
-        merged = snap(state=model.PRState.MERGED, preview=live)
-        writes = []
-        bot = types.SimpleNamespace(write_preview=lambda s, link: writes.append(link))
-        with unittest.mock.patch.object(workspace, "remove_preview", return_value=workspace.Removed(True, "deleted successfully")):
-            line, _ = steward.apply(model.RemovePreview(live), bot, local(), merged)
-        self.assertEqual((line, writes), ("removed the preview of 111111111111", [dataclasses.replace(live, removed=True)]))
-        with unittest.mock.patch.object(workspace, "remove_preview", return_value=workspace.Removed(False, "no token\n(exit 1)")):
-            line, _ = steward.apply(model.RemovePreview(live), bot, local(), merged)
-        self.assertEqual(len(writes), 1)
-        self.assertIn("preview_cleanup failed for 111111111111", line)
-        self.assertIn("    no token", line)
 
 
 class Opening(unittest.TestCase):
@@ -1777,10 +1611,9 @@ class ReviewWanted(unittest.TestCase):
     def test_an_approval_github_moved_to_the_head_does_not_stop_the_review_request_the_verdict_waits_for(self):
         moved = (model.Review("cychien", "APPROVED", H),)
         red = (model.Check("test", model.CheckState.PASSED), model.Check("land/policy", model.CheckState.FAILED, wants_review=True))
-        built = model.PreviewLink(H, "https://p.example/1", ())
-        held = snap(files=("design/a.css",), checks=red, reviews=moved, preview=built)
+        held = snap(files=("design/a.css",), checks=red, reviews=moved)
         self.assertEqual(planned(held).actions, (model.RequestReview(("cychien",)),))
-        trusted = snap(files=("design/a.css",), checks=(red[0], model.Check("land/policy", model.CheckState.FAILED)), reviews=moved, preview=built)
+        trusted = snap(files=("design/a.css",), checks=(red[0], model.Check("land/policy", model.CheckState.FAILED)), reviews=moved)
         self.assertEqual(planned(trusted).actions, ())
 
     def test_the_relay_and_the_policy_name_the_same_annotation(self):
@@ -1838,7 +1671,7 @@ class Snapshot(unittest.TestCase):
                       model.Feedback("PRR_3", "friend", "2026-12-01T09:40:00Z", "nice"),
                       model.Feedback("IC_1", "cychien", "2026-12-01T09:50:00Z", "rename it")),
             reviews=(model.Review("cychien", "CHANGES_REQUESTED", P),), review_requested=frozenset({"cychien"}),
-            journal=(model.Replied(("IC_0",)),), preview=model.PreviewLink(H, "https://p.example/1", ("/blog/x",)), merged_at=None,
+            journal=(model.Replied(("IC_0",)),), merged_at=None,
             subjects=frozenset({"feat(app): add x", "land: fix round 1 of 2 (ci: test)"}),
             oids=frozenset(n["commit"]["oid"] for n in pr_node()["commits"]["nodes"])))
 
@@ -1872,45 +1705,6 @@ class Snapshot(unittest.TestCase):
         self.assertEqual(github.journal_text(model.Parked(H)), '<!-- land:journal v1 {"head": "' + H + '", "kind": "parked"} -->')
         for body in ("plain comment", '<!-- land:journal v1 {"kind": "other"} -->', "<!-- land:journal v1 {nope -->"):
             self.assertIsNone(github.journal_entry(body))
-
-
-class PreviewSection(unittest.TestCase):
-    def test_the_section_is_appended_once_then_replaced_in_place_and_every_other_line_kept(self):
-        body = "## Why\n\nbecause\n\n## Scope\n\nx  \n"
-        link = model.PreviewLink(H, "https://p.example/1/", ("/blog/x",))
-        once = github.with_preview(body, link)
-        mark = '<!-- land:preview v1 {"head": "' + H + '", "paths": ["/blog/x"], "url": "https://p.example/1/"} -->'
-        self.assertEqual(once, f"## Why\n\nbecause\n\n## Scope\n\nx  \n\n## Preview\n\n{mark}\nBuilt from 111111111111:\n\n- https://p.example/1/blog/x")
-        self.assertEqual((policy.preview_head(once), github.preview_link(once), github.without_preview(once)), (H, link, body.rstrip("\n")))
-        middle = once + "\n\n## Verification\n\n- ok\n"
-        newer = model.PreviewLink(P, "https://p.example/2", ())
-        mark2 = '<!-- land:preview v1 {"head": "' + P + '", "paths": [], "url": "https://p.example/2"} -->'
-        self.assertEqual(github.with_preview(middle, newer),
-                         f"## Why\n\nbecause\n\n## Scope\n\nx  \n\n## Preview\n\n{mark2}\nBuilt from 222222222222:\n\n- https://p.example/2\n\n## Verification\n\n- ok\n")
-
-    def test_a_failed_deploy_is_recorded_for_its_head_and_its_output_never_reaches_the_pull_request(self):
-        text = github.with_preview("## Scope\n\nx", model.PreviewLink(H, None))
-        self.assertEqual(text, "## Scope\n\nx\n\n## Preview\n\n" '<!-- land:preview v1 {"head": "' + H + '", "paths": [], "url": null} -->'
-                               "\nPreview failed for 111111111111; its output is in the session that ran `land.py next`.")
-        self.assertIsNone(policy.preview_head(text))
-        self.assertEqual(github.preview_link(text), model.PreviewLink(H, None))
-
-    def test_a_removed_preview_keeps_its_head_says_it_is_gone_and_no_longer_counts(self):
-        removed = model.PreviewLink(H, "https://p.example/x", ("/blog/x",), removed=True)
-        text = github.with_preview("## Scope\n\nx", removed)
-        self.assertEqual(text, "## Scope\n\nx\n\n## Preview\n\n" '<!-- land:preview v1 {"head": "' + H + '", "paths": ["/blog/x"], '
-                               '"removed": true, "url": "https://p.example/x"} -->'
-                               "\nThe preview of 111111111111 was removed after this pull request closed.")
-        self.assertIsNone(policy.preview_head(text))
-        self.assertEqual(github.preview_link(text), removed)
-        self.assertFalse(removed.live)
-
-    def test_the_relay_reads_a_mark_live_exactly_when_the_policy_counts_its_head(self):
-        cases = json.loads((ROOT / "services/relay/test/fixtures/preview_marks.json").read_text())
-        self.assertGreater(len(cases), 10)
-        for case in cases:
-            with self.subTest(case["name"]):
-                self.assertEqual(policy.preview_head(case["body"]) is not None, case["live"])
 
 
 def fake_send(answers):
@@ -2532,8 +2326,7 @@ class GitRepos(unittest.TestCase):
         seed = self.tmp / "seed"
         self.git(self.tmp, "clone", "--quiet", str(self.origin), str(seed))
         (seed / ".github").mkdir()
-        config = {"version": 1, "mode": "gated", "design": ["design/**"], "checks": ["test"],
-                  "preview": "echo building; echo https://preview.example/$LAND_PR/$LAND_HEAD"}
+        config = {"version": 1, "mode": "gated", "design": ["design/**"], "checks": ["test"]}
         (seed / ".github" / "land.json").write_text(json.dumps(config))
         (seed / "README.md").write_text("site\n")
         self.git(seed, "add", ".")
@@ -2560,8 +2353,7 @@ class Workspace(GitRepos):
         found = workspace.read_local(str(self.work))
         self.assertEqual((found.repo, found.default_branch, found.branch, found.dirty, found.ahead),
                          (SITE, "main", "main", True, ("feat(app): add x",)))
-        self.assertEqual(found.config, model.RepoConfig(model.RepoMode.GATED, design=("design/**",), checks=("test",),
-                                                        preview="echo building; echo https://preview.example/$LAND_PR/$LAND_HEAD"))
+        self.assertEqual(found.config, model.RepoConfig(model.RepoMode.GATED, design=("design/**",), checks=("test",)))
 
     def test_work_on_the_default_branch_moves_with_its_commits_and_the_default_branch_goes_back(self):
         head = self.commit("src/app.py", "x\n", "feat(app): add x")
@@ -2736,45 +2528,6 @@ class Workspace(GitRepos):
         self.git(self.work, "commit", "--quiet", "-m", "feat: b")
         with self.assertRaisesRegex(workspace.WorkspaceError, "is not a fast-forward of origin/main"):
             workspace.fast_forward_default(workspace.read_local(str(self.work)), push=True)
-
-    def test_the_preview_runs_the_default_branchs_command_for_a_clean_head_and_records_a_failure(self):
-        head = self.commit("design/a.css", "a{}\n", "style(design): a")
-        found = workspace.read_local(str(self.work))
-        deployed = workspace.deploy_preview(found, REF, "main", head)
-        self.assertEqual((deployed.ok, deployed.url), (True, f"https://preview.example/12/{head}"))
-        broken = dataclasses.replace(found, config=dataclasses.replace(found.config, preview="echo half; exit 3"))
-        self.assertEqual(workspace.deploy_preview(broken, REF, "main", head), workspace.Deployed(False, None, "half\n\n(exit 3)"))
-        with self.assertRaises(workspace.WorkspaceError):
-            workspace.deploy_preview(found, REF, "main", P)
-
-    def test_the_preview_reads_head_from_git_and_refuses_a_checkout_that_moved_before_or_during_the_build(self):
-        head = self.commit("design/a.css", "a{}\n", "style(design): a")
-        found = workspace.read_local(str(self.work))
-        self.commit("design/b.css", "b{}\n", "style(design): b")
-        with self.assertRaisesRegex(workspace.WorkspaceError, "clean checkout of"):
-            workspace.deploy_preview(found, REF, "main", head)
-        self.git(self.work, "reset", "--quiet", "--hard", head)
-        moving = dataclasses.replace(found, config=dataclasses.replace(found.config, preview="git commit -q --allow-empty -m moved; echo https://p.example/x"))
-        with self.assertRaisesRegex(workspace.WorkspaceError, "moved off a clean"):
-            workspace.deploy_preview(moving, REF, "main", head)
-        self.git(self.work, "reset", "--quiet", "--hard", head)
-        edits = dataclasses.replace(found, config=dataclasses.replace(found.config, preview="echo changed >> README.md; mkdir -p out; echo https://p.example/x"))
-        with self.assertRaisesRegex(workspace.WorkspaceError, f"moved off a clean {head[:12]}"):
-            workspace.deploy_preview(edits, REF, "main", head)
-        self.git(self.work, "checkout", "--quiet", "--", "README.md")
-        builds = dataclasses.replace(found, config=dataclasses.replace(found.config, preview="mkdir -p out; touch out/x; echo https://p.example/x"))
-        self.assertEqual(workspace.deploy_preview(builds, REF, "main", head).url, "https://p.example/x")
-
-    def test_preview_cleanup_runs_in_any_checkout_with_the_pull_requests_names_and_reports_a_failure(self):
-        head = self.commit("design/a.css", "a{}\n", "style(design): a")
-        (self.work / "untracked.txt").write_text("x\n")
-        found = workspace.read_local(str(self.work))
-        cleaning = dataclasses.replace(found, config=dataclasses.replace(found.config, preview_cleanup='echo "down pr-$LAND_PR $LAND_BRANCH $LAND_HEAD"'))
-        self.assertEqual(workspace.remove_preview(cleaning, REF, "feat-x", head), workspace.Removed(True, f"down pr-12 feat-x {head}\n"))
-        broken = dataclasses.replace(found, config=dataclasses.replace(found.config, preview_cleanup="echo gone? >&2; exit 4"))
-        self.assertEqual(workspace.remove_preview(broken, REF, "feat-x", head), workspace.Removed(False, "gone?\n\n(exit 4)"))
-        with self.assertRaisesRegex(workspace.WorkspaceError, "names no preview_cleanup"):
-            workspace.remove_preview(found, REF, "feat-x", head)
 
 
 class FakeGitHub:
@@ -3470,11 +3223,11 @@ class NextArguments(unittest.TestCase):
                 land.main(["--session", "claude:s", "next", "--title", title, "--body-file", str(path)])
         return seen[0]
 
-    def test_next_applies_guards_text_rules_and_keeps_the_preview_section_its_own(self):
+    def test_next_applies_guards_text_rules_and_keeps_the_preview_request_its_own(self):
         self.assertEqual(self.requested("feat(app): add x", "## Why\nw\n\n## Scope\ns\n").problems, ())
-        refused = ("Leave `## Preview` out of the description: next writes it, for the head it deployed.",)
-        self.assertEqual(self.requested("feat(app): add x", "## Scope\ns\n\n## Preview\nhttps://fake.example\n").problems, refused)
-        self.assertEqual(self.requested("feat(app): add x", "## Scope\ns\n\n   ## preview  \nhttps://fake.example\n").problems[-1:], refused)
+        refused = ("Use --shot or --no-shot for the reserved preview request.",)
+        self.assertEqual(self.requested("feat(app): add x", "## Scope\ns\n\n<!-- land:preview-request v1 untrusted -->\n").problems, refused)
+        self.assertEqual(self.requested("feat(app): add x", "## Scope\ns\n\n  <!-- land:preview-request v1 untrusted -->\n").problems[-1:], refused)
 
     def test_no_option_is_abbreviated_so_the_hook_reads_each_by_its_name(self):
         """Review finding 3: argparse would take `--pus` for `--push` and `--sess` for `--session`."""

@@ -501,7 +501,7 @@ class Runner:
 
     def _next(self, where: str, item: Item, caller: Optional[tuple[str, str]], restack: bool) -> tuple[Optional[str], Optional[Ask]]:
         """(the instruction for an agent, its ask), or (None, None) when `next` asks no agent. A stacked layer the
-        runner cannot rebase by itself is asked of an agent like a fix. The lease is renewed while it runs (a preview
+        runner cannot rebase by itself is asked of an agent like a fix. The lease is renewed while it runs (a fix
         can take minutes); a lease the relay says is gone raises LeaseLost."""
         say = lambda line: self.log(f"{item.pr.text}: {line}")
         with self._renewing(item) as lost:

@@ -30,12 +30,14 @@ from .policy import (  # noqa: F401  the policy file owns these names: it is pas
     REFRESH_PATH,
     WORKFLOW_PATH,
     WORKFLOW_PATHS,
+    LEGACY_PREVIEW_KEYS,
     config_problems,
 )
 
 LABEL_STACKED = "land:stacked"  # added once a PR is linked into a stack; the label event reruns land/policy, which reads the stack
-DEFAULT_PREVIEW_TIMEOUT_S = 600
 MAX_FIX_ROUNDS = 2
+LEGACY_PREVIEW_NOTE = ("This repository's .github/land.json still names a preview command, which land no longer runs, and its "
+                       "land/policy may still wait for a `## Preview` mark: run `skit land setup` here, then make-preview.")
 
 
 # --- the repository and its opt-in -------------------------------------------------------------------------------------
@@ -80,9 +82,7 @@ class RepoConfig:
     content: tuple[str, ...] = ()
     checks: tuple[str, ...] = ()
     reviewers: tuple[str, ...] = ()
-    preview: Optional[str] = None
-    preview_timeout_s: int = DEFAULT_PREVIEW_TIMEOUT_S
-    preview_cleanup: Optional[str] = None
+    legacy_preview: bool = dataclasses.field(default=False, compare=False)
 
     @property
     def gated(self) -> bool:
@@ -107,16 +107,12 @@ class RepoConfig:
         if problems:
             raise ConfigError(f"{CONFIG_PATH}: {'; '.join(problems)}")
         return cls(mode=RepoMode(data["mode"]), design=tuple(data.get("design", [])), content=tuple(data.get("content", [])),
-                   checks=tuple(data.get("checks", [])), reviewers=tuple(data.get("reviewers", [])), preview=data.get("preview"),
-                   preview_timeout_s=data.get("preview_timeout_s", DEFAULT_PREVIEW_TIMEOUT_S), preview_cleanup=data.get("preview_cleanup"))
+                   checks=tuple(data.get("checks", [])), reviewers=tuple(data.get("reviewers", [])),
+                   legacy_preview=any(key in data for key in LEGACY_PREVIEW_KEYS))
 
     def to_text(self) -> str:
         data = {"version": CONFIG_VERSION, "mode": self.mode.value, "design": list(self.design), "content": list(self.content),
-                "checks": list(self.checks), "reviewers": list(self.reviewers), "preview": self.preview}
-        if self.preview_timeout_s != DEFAULT_PREVIEW_TIMEOUT_S:
-            data["preview_timeout_s"] = self.preview_timeout_s
-        if self.preview_cleanup:
-            data["preview_cleanup"] = self.preview_cleanup
+                "checks": list(self.checks), "reviewers": list(self.reviewers)}
         return json.dumps(data, indent=2, ensure_ascii=False) + "\n"
 
 
@@ -208,7 +204,7 @@ class Review:
     commit: Optional[str]
 
 
-FixCause = Literal["ci", "conflict", "review", "preview"]
+FixCause = Literal["ci", "conflict", "review"]
 
 
 @dataclasses.dataclass(frozen=True)
@@ -267,22 +263,6 @@ class Round:
 
 
 JournalEntry = Union[BypassRecorded, Replied, Parked, Round]
-
-
-@dataclasses.dataclass(frozen=True)
-class PreviewLink:
-    """The `## Preview` section of the PR body, decoded. `head` is the commit it was built from; `land/policy` requires
-    it to equal the PR's head before a held PR's approval releases it."""
-
-    head: str
-    url: Optional[str]           # None when the preview command failed for `head`: the section says so, with the tail,
-                                 # and the loop does not deploy that commit again
-    paths: tuple[str, ...] = ()  # pages linked under url, such as an article's path; () links the url alone
-    removed: bool = False        # `preview_cleanup` took it down after the PR closed; it no longer counts as a preview
-
-    @property
-    def live(self) -> bool:
-        return self.url is not None and not self.removed
 
 
 @dataclasses.dataclass(frozen=True)
@@ -349,7 +329,6 @@ class Snapshot:
     reviews: tuple[Review, ...]
     review_requested: frozenset[str]
     journal: tuple[JournalEntry, ...]      # the bot's own marked comments, oldest first
-    preview: Optional[PreviewLink]
     merged_at: Optional[str] = None
     subjects: frozenset[str] = frozenset()  # the first lines of the PR's commits, which a rebase keeps
     oids: frozenset[str] = frozenset()      # the PR's commit ids
@@ -371,9 +350,7 @@ class PRClass(enum.Enum):
     CONFLICT = "conflict"            # fix round
     CI_RED = "ci-red"                # fix round
     REVIEW = "review"                # fix round: a thread or feedback awaits the agent
-    PREVIEW_FAILED = "preview-failed"  # fix round: an approved page waits only for a preview of its head, whose deploy failed
     UNARMED = "unarmed"              # open, not parked, auto-merge off; the loop arms it
-    STALE_PREVIEW = "stale-preview"  # review paths changed and the preview link is not for `head`
     BEHIND = "behind"                # the loop updates the branch itself; not a round. Never while the owner's move is awaited
     PENDING = "pending"              # required checks still run
     HELD = "held"                    # land/policy waits for the owner's approval, or a thread waits for the owner
@@ -381,10 +358,10 @@ class PRClass(enum.Enum):
 
 
 TERMINAL = frozenset({PRClass.MERGED, PRClass.CLOSED, PRClass.PARKED})
-NEEDS_FIX = frozenset({PRClass.CONFLICT, PRClass.CI_RED, PRClass.REVIEW, PRClass.PREVIEW_FAILED})
-NEEDS_LOOP = frozenset({PRClass.BEHIND, PRClass.UNARMED, PRClass.STALE_PREVIEW})
+NEEDS_FIX = frozenset({PRClass.CONFLICT, PRClass.CI_RED, PRClass.REVIEW})
+NEEDS_LOOP = frozenset({PRClass.BEHIND, PRClass.UNARMED})
 WAITS = frozenset({PRClass.PENDING, PRClass.HELD, PRClass.READY})
-CAUSE: dict[PRClass, FixCause] = {PRClass.CONFLICT: "conflict", PRClass.CI_RED: "ci", PRClass.REVIEW: "review", PRClass.PREVIEW_FAILED: "preview"}
+CAUSE: dict[PRClass, FixCause] = {PRClass.CONFLICT: "conflict", PRClass.CI_RED: "ci", PRClass.REVIEW: "review"}
 
 
 @dataclasses.dataclass(frozen=True)
@@ -400,11 +377,6 @@ class Assessment:
     @property
     def must_park(self) -> bool:
         return self.cls in NEEDS_FIX and self.rounds_used >= MAX_FIX_ROUNDS
-
-    @property
-    def wants_preview(self) -> bool:
-        return any(not reason.startswith("gate:") for reason in self.review_reasons)
-
 
 # --- what the loop does: actions it performs itself, then one instruction for the agent ------------------------------------
 
@@ -477,8 +449,7 @@ class RestackLocal:
 
 @dataclasses.dataclass(frozen=True)
 class EditPR:
-    """`next --title --body-file` on an open PR: set the title and the description, keeping the `## Preview` section land
-    wrote. This is how a `## Not ready to merge` section comes off once every check passes."""
+    """`next` on an open PR: edit its description, including its reserved screenshot request block. This is how a `## Not ready to merge` section comes off once every check passes."""
 
     title: str
     body: str
@@ -499,19 +470,6 @@ class Arm:
 @dataclasses.dataclass(frozen=True)
 class UpdateBranch:
     expected_head: str
-
-
-@dataclasses.dataclass(frozen=True)
-class DeployPreview:
-    head: str
-    paths: tuple[str, ...]
-
-
-@dataclasses.dataclass(frozen=True)
-class RemovePreview:
-    """Run the config's `preview_cleanup` for a closed PR whose preview is live, then mark the preview removed."""
-
-    link: PreviewLink
 
 
 @dataclasses.dataclass(frozen=True)
@@ -570,7 +528,7 @@ class FastForward:
     push: bool
 
 
-Action = Union[MoveToBranch, Checkout, Sync, Push, PushFix, OpenPR, LinkStack, SyncRewritten, RestackLocal, EditPR, Arm, UpdateBranch, DeployPreview, RemovePreview, ResolveAnswered,
+Action = Union[MoveToBranch, Checkout, Sync, Push, PushFix, OpenPR, LinkStack, SyncRewritten, RestackLocal, EditPR, Arm, UpdateBranch, ResolveAnswered,
                Reply, AllowNoReview, RequestReview, Park, FastForward]
 
 

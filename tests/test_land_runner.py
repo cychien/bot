@@ -78,7 +78,7 @@ class SetupOnce(Home):
         sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
         from test_land import found as found_state
         applied = []
-        args = types.SimpleNamespace(repo="cychien/land-sandbox", design=None, content=None, check=None, reviewer=None, preview=None, preview_cleanup=None)
+        args = types.SimpleNamespace(repo="cychien/land-sandbox", design=None, content=None, check=None, reviewer=None)
         with unittest.mock.patch.object(land.setup, "Gh"), unittest.mock.patch.object(land.setup, "read", return_value=found_state()), \
                 unittest.mock.patch.object(land.setup, "apply", side_effect=lambda gh, f, want, changes, say: applied.append(want.config)), \
                 unittest.mock.patch("sys.stdout", io.StringIO()) as out:
@@ -89,27 +89,11 @@ class SetupOnce(Home):
         self.assertEqual([c.mode for c in applied], [model.RepoMode.GATED])
         self.assertEqual(applied[0].design, ("design/**",))
 
-    def test_dropping_the_preview_drops_its_cleanup_and_a_cleanup_alone_is_refused(self):
-        sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
-        from test_land import CONFIGURED, found as found_state
-        configured = dataclasses.replace(CONFIGURED, preview="echo https://p/x", preview_cleanup="echo down")
-        args = dict(repo="cychien/land-sandbox", design=None, content=None, check=None, reviewer=None, apply=True)
-        for preview, cleanup, code, written in (("", None, land.EXIT_OK, (None, None)), ("", "echo down", land.EXIT_USAGE, None),
-                                                (None, "echo gone", land.EXIT_OK, ("echo https://p/x", "echo gone"))):
-            applied = []
-            with unittest.mock.patch.object(land.setup, "Gh"), \
-                    unittest.mock.patch.object(land.setup, "read", return_value=found_state(config_text=configured.to_text())), \
-                    unittest.mock.patch.object(land.setup, "apply", side_effect=lambda gh, f, want, changes, say: applied.append(want.config)), \
-                    unittest.mock.patch("sys.stdout", io.StringIO()) as out:
-                self.assertEqual(land.cmd_setup(types.SimpleNamespace(**args, preview=preview, preview_cleanup=cleanup)), code, out.getvalue())
-            self.assertEqual([(c.preview, c.preview_cleanup) for c in applied], [written] if written else [])
-            if code == land.EXIT_USAGE:
-                self.assertIn("preview_cleanup needs a preview command", out.getvalue())
 
     def test_at_a_terminal_it_asks_and_applies_only_on_yes(self):
         sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
         from test_land import found as found_state
-        args = types.SimpleNamespace(repo="cychien/land-sandbox", design=None, content=None, check=None, reviewer=None, preview=None, preview_cleanup=None, apply=False)
+        args = types.SimpleNamespace(repo="cychien/land-sandbox", design=None, content=None, check=None, reviewer=None, apply=False)
         for answer, applies, code in (("y", 1, land.EXIT_OK), ("YES", 1, land.EXIT_OK), ("", 0, land.EXIT_ACT), ("n", 0, land.EXIT_ACT)):
             applied, asked = [], []
             with unittest.mock.patch.object(land.setup, "Gh"), unittest.mock.patch.object(land.setup, "read", return_value=found_state()), \
@@ -223,7 +207,7 @@ def at(number=12, head="a" * 40):
     return model.Snapshot(ref=model.PRRef(SITE, number), state=model.PRState.OPEN, title="t", body="b", branch=f"feat-{number}", base="main",
                           author="cychien-land[bot]", head=head, receipts=(), conflicting=False, behind=False, armed=True,
                           labels=frozenset(), files=(), checks=(), threads=(), feedback=(), reviews=(), review_requested=frozenset(),
-                          journal=(), preview=None)
+                          journal=())
 
 
 def stuck(instruction=FIX, number=12, head="a" * 40):

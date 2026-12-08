@@ -1,6 +1,6 @@
 # Installed by `land.py setup` from the land skill. Do not edit here: change the skill and run setup again.
 #
-# A review, a label, or an edited description can change what land/policy decides, but a second green check does not
+# A review, a label, an edited description, or a completed preview can change what land/policy decides, but a second green check does not
 # release a pull request while the first red one stands. So this job reruns that head's land-policy run, found by its
 # run-name, and reports no check of its own that the ruleset reads. A review's run-name also records the base GitHub
 # showed the reviewer (the event's base.sha), which land/policy reads to bind an approval to the diff that was seen.
@@ -14,6 +14,9 @@ on:
     types: [edited, labeled, unlabeled]
   pull_request_review:
     types: [submitted, dismissed]
+  workflow_run:
+    workflows: [land-preview]
+    types: [completed]
   push:
     branches: ["**"]
 
@@ -23,7 +26,7 @@ permissions:
   actions: write
 
 concurrency:
-  group: land-refresh-${{ github.event.pull_request.number || github.ref }}-${{ github.event.pull_request.head.sha || github.sha }}
+  group: land-refresh-${{ github.event.pull_request.number || github.event.workflow_run.id || github.ref }}-${{ github.event.pull_request.head.sha || github.sha }}
   cancel-in-progress: false
 
 jobs:

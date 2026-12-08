@@ -1,6 +1,6 @@
 ---
 name: land
-description: Land finished work without the user - push and open the pull request as the bot, arm auto-merge behind the repository's server gate, deploy a preview for design and content changes, wait on CI with a sentinel, fix red CI, conflicts, and review comments for at most two rounds, park the pull request on the third, and keep watching one held for the user's review. Also puts the merge gate on a repository (`land.py setup`). Use when the user says commit and ship, open a PR, merge, or land it (開 PR, 發 PR), for /land and /land <pr>, to take over a pull request land opened, to set a repository up for landing, or to debug a landing.
+description: Land finished work without the user - push and open the pull request as the bot, arm auto-merge behind the repository's server gate, wait on CI with a sentinel, fix red CI, conflicts, and review comments for at most two rounds, park the pull request on the third, and keep watching one held for the user's review. Also puts the merge gate on a repository (`land.py setup`). Use when the user says commit and ship, open a PR, merge, or land it (開 PR, 發 PR), for /land and /land <pr>, to take over a pull request land opened, to set a repository up for landing, or to debug a landing.
 ---
 
 # Land
@@ -24,8 +24,8 @@ Until a pull request is open you may still end the turn to ask the user somethin
 ## Steps
 
 1. Commit the work on a branch. Work left on the default branch is fine too: `next` moves it to a new branch first and asks you to commit there.
-2. Write the pull request's title and description to a file, the way the open-pr skill (`../open-pr/SKILL.md`) says when it is installed: a Conventional Commits title, `##` sections in its order, `## Scope` always. Do not write a `## Preview` section; `next` owns it.
-3. Run `LAND next --title "<title>" --body-file <file>`. To take over a pull request that is already open (one you or another session opened), run `LAND next <pr>` instead. Give it a ten minute timeout, because it deploys the preview itself.
+2. Write the pull request's title and description to a file, the way the open-pr skill (`../open-pr/SKILL.md`) says when it is installed: a Conventional Commits title, `##` sections in its order, `## Scope` always. Leave the preview out of it: the flags below ask for it.
+3. Run `LAND next --title "<title>" --body-file <file>`. To take over a pull request that is already open (one you or another session opened), run `LAND next <pr>` instead. In a repository with previews (a `land-preview` workflow on its default branch), a change with code in it also names what its preview should photograph: `--shot <path> [<CSS selector>]` for each page that shows the change, `website:/pricing` for a target other than the first, or `--no-shot "<why there is nothing to see>"`; `next` refuses to publish without one. A change to docs alone takes neither.
 4. Do the one thing it prints, then run `LAND next` again. Repeat until it prints a wait or an outcome.
    - **Commit needed.** It moved your work off the default branch, the tree has changes it will not land, or the pull request's branch moved on GitHub while you committed. Do what it says on the branch it names.
    - **Fix round 1 or 2.** Red CI (with the failing log's last lines), a conflict with the default branch, or a review comment. Fix the cause, commit on the pull request's branch, and run `next`. It records the round in the pull request's journal, then pushes your fix. Resolve a conflict with the merge it prints, never a rebase, because nothing here force-pushes. To answer a review comment in words instead of a change, pass `--reply <id>="<text>"` with the id it printed: the thread stays open for the user and no round is spent. Push back when a comment drifts from the change's intent.
@@ -44,7 +44,7 @@ You never do these by hand, and `next` does each one whenever the pull request n
 
 - **The push and the pull request**, as the bot, so the user can approve with a real review.
 - **Auto-merge**, squash, armed for the current head on every open pull request that is not parked, or a squash merge of that head asked of GitHub when the pull request could merge right now.
-- **The preview.** When the change touches the repository's design or content paths, it runs the repository's preview command (from the default branch's config, never your working tree) for the head commit and writes the link under `## Preview`. Pass `--preview-path /blog/<slug>` to link a page under it. A pull request that touches neither has no link. Once the pull request merges or closes, `next` runs the repository's `preview_cleanup` command and the section says the preview was removed; a closed pull request the session no longer watches reaches the runner through the relay, and a cleanup that failed is offered again by the relay's daily sweep.
+- **The preview request.** `next` writes your `--shot` or `--no-shot` into the description before it pushes, and every later push reuses it until you pass new flags. The `land-preview` workflow does the rest with every machine off: it deploys the head, posts the link and your screenshots in a `## Preview` comment, reports `preview/boot`, and destroys the preview when the pull request closes. A red `preview/boot` is a fix round like any red check. For a change to sign-in itself, add `--preview-signed-out` to photograph the pages signed out.
 - **The review request** to the user, for a held or parked pull request.
 - **The branch update** when the default branch moved, which is not a fix round. A pull request held for the user is updated only once they approved it.
 - **The fix-round count**, kept in journal comments on the pull request, so it survives the session, a crash, and a takeover.
@@ -96,11 +96,11 @@ A runner takes only the repositories in its runner.json. `runner drain` works wh
 
 ## Setup, once per repository
 
-1. In the repository's main checkout (or with `--repo <owner>/<name>`), run `LAND setup`. It prints what it would set and, for a repository with no `.github/land.json` yet, a proposal: design and content globs from the repository's layout, the CI checks its pull requests already run, a preview command, and the owner as reviewer, with the exact line that changes any of it. At a terminal it then asks whether to apply; `--apply` applies without asking, and with neither nothing changes.
+1. In the repository's main checkout (or with `--repo <owner>/<name>`), run `LAND setup`. It prints what it would set and, for a repository with no `.github/land.json` yet, a proposal: design and content globs from the repository's layout, the CI checks its pull requests already run, and the owner as reviewer, with the exact line that changes any of it. At a terminal it then asks whether to apply; `--apply` applies without asking, and with neither nothing changes.
 2. Setup is the user's command, because it changes repository-wide settings with their own `gh` login. Your shell has no terminal, so it never asks you and changes nothing: show the user the plan and tell them to run `skit land setup` in the repository. In an autonomous run, put that in the final report instead and go on.
 3. Applying reports each change as it makes it, and run from the repository's main checkout it adds the repository to an installed runner, which reads it at once. A second run reports "Already set up, nothing to change."
 
-What it sets: the `land` ruleset on the default branch (required checks that must be up to date, `land/policy` from GitHub Actions, squash only, resolved conversations, no deletion or force push, no bypass for anyone), auto-merge and branch deletion with squash as the only merge method, read-only workflow tokens, on a public repository an Actions policy named `land` that lets only the two land workflows run on `pull_request_target`, `pull_request_review`, and `push` (GitHub blocks `pull_request_target` in public repositories by default since 2026-12-02), the labels `land:parked` and `land:no-review`, the `land-policy` workflow (the check) and the `land-refresh` workflow (which reruns it on a review, a label, an edited description, or a force push of the branch a pull request is based on), and `.github/land.json`:
+What it sets: the `land` ruleset on the default branch (required checks that must be up to date, `land/policy` from GitHub Actions, squash only, resolved conversations, no deletion or force push, no bypass for anyone), auto-merge and branch deletion with squash as the only merge method, read-only workflow tokens, on a public repository a scoped Actions policy for the managed workflows and their triggers, the labels `land:parked` and `land:no-review`, the `land-policy` workflow (the check) and the `land-refresh` workflow (which reruns it on a review, a label, an edited description, or a force push of the branch a pull request is based on), and `.github/land.json`:
 
 ```json
 {
@@ -109,23 +109,15 @@ What it sets: the `land` ruleset on the default branch (required checks that mus
   "design": ["app/**/*.css", "app/components/**"],
   "content": ["content/**"],
   "checks": ["test"],
-  "reviewers": ["<owner>"],
-  "preview": "npx vercel deploy --yes"
+  "reviewers": ["<owner>"]
 }
 ```
 
-The preview command runs in the checkout with `LAND_PR`, `LAND_BRANCH`, and `LAND_HEAD` set, and the last https URL it prints is the link. An optional `preview_cleanup` command, valid only beside `preview`, runs the same way once the pull request closes; it exits 0 when the preview is gone, already gone included.
+On a gated repository whose land workflows are older than setup's, the setup pull request updates the workflows first and setup says to run the same line again once it merges, because the old `land/policy` refuses a config key it predates. On a repository that is already gated, the workflow and config changes arrive as a pull request the user's own login opens, with auto-merge armed. `land/policy` counts a pull request the owner opened and pushed as reviewed by the owner, so it merges on green, and setup never turns the ruleset off.
 
-### Previews on Cloudflare Workers
+### Previews
 
-For a repository whose site is a Wrangler config that serves static assets (the only one, or of several, the one whose folder's package.json builds it), setup proposes a Cloudflare Workers Preview per pull request (`pr-<n>`, its URL bound to the head) and its cleanup, or, for a repository with a config already, prints the two flags that add them:
-
-```
-preview:          cd site && pnpm install --frozen-lockfile && pnpm run build && npx wrangler preview --name "pr-$LAND_PR" --json
-preview_cleanup:  cd site && npx wrangler preview delete --name "pr-$LAND_PR" --skip-confirmation 2>&1 | grep -E 'deleted successfully|code: 10025'
-```
-
-The Worker needs `"previews": {}` and a preview host (`"preview_urls": true`, or a route with `previews_enabled`) in its config, published once to production with Wrangler, and Wrangler 4.135 or later; setup notes what the config lacks. A preview is public with `noindex`, shares the Worker's D1 and KV bindings (Durable Objects are isolated per preview), and the oldest is evicted at the plan's cap (100 per Worker on the free plan). Pass `--preview` and `--preview-cleanup` to setup to change either command, `''` to drop it; dropping the preview drops its cleanup. On a gated repository whose land workflows are older than setup's, the setup pull request updates the workflows first and setup says to run the same line again once it merges, because the old `land/policy` refuses a config key it predates. On a repository that is already gated, the workflow and config changes arrive as a pull request the user's own login opens, with auto-merge armed. `land/policy` counts a pull request the owner opened and pushed as reviewed by the owner, so it merges on green, and setup never turns the ruleset off.
+land runs no preview command. A repository gets previews from the make-preview skill (`../make-preview/SKILL.md`), which vendors the `land-preview` workflow: every pull request that changes code gets a Fly app per target, a `## Preview` comment with the link and the screenshots `next` asked for, and the `preview/boot` check, and the app is destroyed when the pull request closes. Once that workflow is on the default branch, setup adds `preview/boot` to the required checks, and `land/policy` releases an approved design or content pull request only when GitHub Actions posted a ready Deployment for its exact head (a fork or a repository with no preview token passes with a note). A config that still names the old `preview`, `preview_cleanup`, or `preview_timeout_s` keys keeps working without a preview, `next` says so, and setup drops the keys.
 
 ### When setup refuses
 

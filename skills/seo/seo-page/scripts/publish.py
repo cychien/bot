@@ -274,7 +274,7 @@ def cmd_publish(args):
     if found:
         raise SystemExit(f"{args.slug} cannot be published with its own command here: {found[0].why}, so the page goes live only when the "
                          "user approves its pull request on GitHub. Commit the page's sources, hand them to `land.py next --title "
-                         "<title> --body-file <file> --preview-path <the page's path>`, then record the pull request with "
+                         "<title> --body-file <file> --shot <the page's path>`, then record the pull request with "
                          f"`publish.py pr-opened {args.slug} --pr <number>`.")
     found = blockers(page)
     if found:

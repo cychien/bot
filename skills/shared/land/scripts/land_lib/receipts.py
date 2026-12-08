@@ -67,7 +67,7 @@ def from_data(data: object) -> Optional[model.FixReceipt]:
     if not (isinstance(rnd, int) and not isinstance(rnd, bool) and rnd >= 1 and cause in ("ci", "conflict", "review", "preview")
             and isinstance(prior, str) and SHA.fullmatch(prior) and failed is not None and tried is not None and pairs_ok):
         return None
-    return model.FixReceipt(round=rnd, cause=cause, prior=prior, failed=failed, tried=tried,
+    return model.FixReceipt(round=rnd, cause="ci" if cause == "preview" else cause, prior=prior, failed=failed, tried=tried,
                             answers=tuple((a, b) for a, b in answers))
 
 

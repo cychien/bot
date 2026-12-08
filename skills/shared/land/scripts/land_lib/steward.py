@@ -28,6 +28,7 @@ import shlex
 import time
 from typing import Optional
 
+from . import preview_request as evidence
 from . import by_hand, github, mode, model, policy, receipts, siblings, workspace
 
 MAX_TRIED = 20         # commit subjects a round records: a journal comment stays far below GitHub's 65536 characters
@@ -62,7 +63,7 @@ class Request:
     body: Optional[str] = None
     problems: tuple[str, ...] = ()              # the PR rules' verdict on title and body, worked out by the CLI
     replies: tuple[tuple[str, str], ...] = ()   # (thread or comment id, text)
-    preview_paths: tuple[str, ...] = ()         # pages to link under the preview URL, such as "/blog/<slug>"
+    preview_request: evidence.PreviewRequest | None = None
     push: bool = False                          # `--push`: the user said push, for a local-merge repo
     request_reviews: bool = True                # False once a review request failed in this call: asked again next call
     restack: bool = False                       # `--restack`: GitHub's rebase of this stacked layer hit a conflict (the relay's inbox)
@@ -102,28 +103,8 @@ def _check(snap: model.Snapshot, name: str) -> Optional[model.Check]:
     return next((c for c in snap.checks if c.name == name), None)
 
 
-def _preview_stale(snap: model.Snapshot, config: model.RepoConfig, reasons: tuple[str, ...]) -> bool:
-    wants = any(not reason.startswith("gate:") for reason in reasons)
-    return bool(config.preview) and wants and (snap.preview is None or snap.preview.head != snap.head or snap.preview.removed)
-
-
 def _where(t: model.Thread) -> str:
     return f"{t.path}:{t.line}" if t.path and t.line else (t.path or "the PR")
-
-
-def preview_failed(snap: model.Snapshot, config: model.RepoConfig, reasons: tuple[str, ...]) -> bool:
-    """land/policy holds an approved page only because the deploy of its head's preview failed: a preview command, a
-    design or content path, the `## Preview` mark naming the head with no url, land/policy red, a reviewer's approval
-    of the head, no waiver, and nothing else holding it. A failed deploy is not retried by itself, so this is a fix
-    round, counted and capped like any other, instead of a wait with no way out."""
-    if not (config.preview and any(not r.startswith("gate:") for r in reasons) and snap.preview and snap.preview.head == snap.head
-            and snap.preview.url is None):
-        return False
-    verdict = _check(snap, model.CHECK_NAME)
-    reviewers = {github.plain(r) for r in reviewers_of(config, snap.ref.repo)}
-    approved = any(r.state == "APPROVED" and r.commit == snap.head and github.plain(r.author) in reviewers for r in snap.reviews)
-    return (verdict is not None and verdict.state is model.CheckState.FAILED and approved and model.LABEL_NO_REVIEW not in snap.labels
-            and not policy.marked_not_ready(snap.body, snap.labels) and not any(not t.resolved and t.awaits == "user" for t in snap.threads))
 
 
 def classify(snap: model.Snapshot, config: model.RepoConfig) -> model.Assessment:
@@ -134,10 +115,7 @@ def classify(snap: model.Snapshot, config: model.RepoConfig) -> model.Assessment
     CONFLICT           snap.conflicting                       failed = the base it conflicts with
     CI_RED             a required check other than land/policy is FAILED, a never-reported one included
     REVIEW             an open thread awaits the agent and no receipt answers it, or feedback is unanswered
-    PREVIEW_FAILED     `preview_failed`: an approved page held only for a preview of its head, whose deploy failed
     UNARMED            gated, not snap.armed, and not a stacked layer: a stack's one merge request is the relay's to place
-    STALE_PREVIEW      a preview command, a design or content path changed, and no preview names `head` (a failed
-                       deploy names its head too, so it is not retried)
     held := land/policy is FAILED, or an open thread awaits the user, or the repository merges by hand
     BEHIND             snap.behind and not held: a PR waiting for the owner is not updated on every merge to main. Never a
                        stacked layer: the relay rebases a stack on GitHub, and land never merges a base into one
@@ -156,8 +134,11 @@ def classify(snap: model.Snapshot, config: model.RepoConfig) -> model.Assessment
         return model.Assessment(model.PRClass.PARKED, **base)
     if snap.conflicting:
         return model.Assessment(model.PRClass.CONFLICT, failed=(f"conflicts with {snap.base}",), **base)
-    red = tuple(f"{c.name} (never reported)" if c.missing else c.name
-                for c in snap.checks if c.name != model.CHECK_NAME and c.state is model.CheckState.FAILED)
+    failing = tuple(c for c in snap.checks if c.name != model.CHECK_NAME and c.state is model.CheckState.FAILED)
+    red = tuple(f"{c.name} (never reported)" if c.missing else c.name for c in failing)
+    if red and snap.behind and snap.stack is None and all(c.missing for c in failing):
+        # A check required after this head was pushed (setup adding preview/boot) reports only on a new head.
+        return model.Assessment(model.PRClass.BEHIND, **base)
     if red:
         return model.Assessment(model.PRClass.CI_RED, failed=red, **base)
     done = set(base["answered"])
@@ -168,12 +149,8 @@ def classify(snap: model.Snapshot, config: model.RepoConfig) -> model.Assessment
             tuple(f"[{f.id}] {f.author}: {f.excerpt}" for f in feedback)
         answers = tuple((t.id, t.last_id) for t in threads) + tuple((f.id, f.id) for f in feedback)
         return model.Assessment(model.PRClass.REVIEW, failed=failed, answers=answers, **base)
-    if preview_failed(snap, config, reasons):
-        return model.Assessment(model.PRClass.PREVIEW_FAILED, failed=(f"the preview of {snap.head[:12]} failed to deploy",), **base)
     if config.gated and not snap.armed and snap.stack is None:
         return model.Assessment(model.PRClass.UNARMED, **base)
-    if _preview_stale(snap, config, reasons):
-        return model.Assessment(model.PRClass.STALE_PREVIEW, **base)
     verdict = _check(snap, model.CHECK_NAME)
     held = by_hand or (verdict is not None and verdict.state is model.CheckState.FAILED) or \
         any(not t.resolved and t.awaits == "user" for t in snap.threads)
@@ -197,7 +174,7 @@ def fingerprint(snap: model.Snapshot, seen: model.Assessment) -> str:
         "requested": sorted(snap.review_requested),
         "threads": sorted([t.id, t.resolved, t.last_id] for t in snap.threads),
         "feedback": sorted(f.id for f in snap.feedback),
-        "preview": snap.preview.head if snap.preview else None, "rounds": len(snap.receipts)}
+        "rounds": len(snap.receipts)}
     if snap.stack is not None:
         parts["stack"] = [[layer.number, layer.head, layer.state.value] for layer in snap.stack.layers]
     return hashlib.sha256(json.dumps(parts, sort_keys=True).encode()).hexdigest()[:16]
@@ -246,9 +223,7 @@ def fix_how(snap: model.Snapshot, seen: model.Assessment) -> str:
         lines = [f"- {c.name}: {'its workflow never reported on this head; it may skip this change' if c.missing else c.url or 'failed'}"
                  for c in snap.checks if c.name != model.CHECK_NAME and c.state is model.CheckState.FAILED]
         return "Failing on {}:\n{}".format(snap.head[:12], "\n".join(lines))
-    if seen.cls is model.PRClass.PREVIEW_FAILED:
-        return (f"The preview of {snap.head[:12]} failed to deploy (its output was printed when it ran), and land/policy holds the "
-                "approved page until one deploys. Fix what broke the deploy, commit, and run next, which deploys the new head.")
+
     return ("Answer each item with a change, or in words with `--reply <id>=\"<text>\"` (no round spent; the thread stays "
             "open for the user). Push back when a comment drifts from the change's intent:\n" + "\n".join(f"- {f}" for f in seen.failed))
 
@@ -279,9 +254,8 @@ def plan(local: workspace.Local, snap: Optional[model.Snapshot], seen: Optional[
     a stacked layer above the bottom without `land:stacked` -> [LinkStack(the layer below)], which only labels it
     `--restack` on a stacked layer                -> [RestackLocal]
 
-    PR open, by class (after the checkout is brought to the PR's branch where a fix or a preview needs it):
-      MERGED / CLOSED                             -> [RemovePreview] when the config has preview_cleanup and the
-                                                     preview is live, Done(that outcome)
+    PR open, by class (after the checkout is brought to the PR's branch where a fix needs it):
+      MERGED / CLOSED                             -> Done(that outcome)
       PARKED                                      -> Done(PARKED)
       title or body given and different           -> + EditPR (rejected by the PR rules -> Describe)
       NEEDS_FIX, rounds_used >= MAX_FIX_ROUNDS    -> [Park], Done(PARKED): nothing more is pushed
@@ -291,11 +265,8 @@ def plan(local: workspace.Local, snap: Optional[model.Snapshot], seen: Optional[
       local commits the PR lacks, other classes   -> [Push]: not a round, since it answers nothing
       answered threads                            -> + ResolveAnswered, per receipt commit
       bypass bound to this PR, label absent       -> + AllowNoReview; never for another PR's bypass, or none
-      UNARMED                                     -> + Arm (and DeployPreview when the preview is stale too)
-      STALE_PREVIEW                               -> + DeployPreview(head, request.preview_paths or the old link's)
+      UNARMED                                     -> + Arm
       BEHIND                                      -> + UpdateBranch(expected_head=head)
-      HELD, the preview of this head failed       -> Commit: a fixed deploy needs a new head, since a failed one
-                                                     is not retried
       HELD, a reviewer neither requested nor approving this head
                                                   -> + RequestReview
       PENDING / HELD / READY, nothing left to do  -> Wait(sentinel_line, turn_may_end = HELD)
@@ -305,12 +276,10 @@ def plan(local: workspace.Local, snap: Optional[model.Snapshot], seen: Optional[
         return _plan_opening(local, request, m, earlier)
     assert seen is not None and config is not None
     cls, ref = seen.cls, snap.ref
-    removal = ((model.RemovePreview(snap.preview),) if cls in (model.PRClass.MERGED, model.PRClass.CLOSED)
-               and config.preview_cleanup and snap.preview is not None and snap.preview.live else ())
     if cls is model.PRClass.MERGED:
-        return model.Plan(removal, model.Done(model.Outcome.MERGED, f"{ref.url} merged{' at ' + snap.merged_at if snap.merged_at else ''}."))
+        return model.Plan((), model.Done(model.Outcome.MERGED, f"{ref.url} merged{' at ' + snap.merged_at if snap.merged_at else ''}."))
     if cls is model.PRClass.CLOSED:
-        return model.Plan(removal, model.Done(model.Outcome.CLOSED, f"{ref.url} was closed without merging."))
+        return model.Plan((), model.Done(model.Outcome.CLOSED, f"{ref.url} was closed without merging."))
     if cls is model.PRClass.PARKED:
         reviewed = {r.author for r in snap.reviews}
         unasked = tuple(r for r in reviewers_of(config, ref.repo) if github.plain(r) not in snap.review_requested
@@ -335,8 +304,8 @@ def plan(local: workspace.Local, snap: Optional[model.Snapshot], seen: Optional[
         if request.problems:
             return model.Plan((), model.Describe(request.problems))
         title = request.title or snap.title
-        body = request.body if request.body is not None else github.without_preview(snap.body)
-        if title != snap.title or body.strip() != github.without_preview(snap.body).strip():
+        body = request.body if request.body is not None else snap.body
+        if title != snap.title or body.strip() != snap.body.strip():
             actions.append(model.EditPR(title, body))
     reviewers = reviewers_of(config, ref.repo)
     pending = next((p.receipt for p in snap.receipts if p.receipt and p.receipt.prior == snap.head), None)
@@ -349,8 +318,7 @@ def plan(local: workspace.Local, snap: Optional[model.Snapshot], seen: Optional[
                           model.Done(model.Outcome.PARKED, f"{ref.url}: a fix round {model.MAX_FIX_ROUNDS + 1} would be needed. "
                                      f"Still failing: {'; '.join(seen.failed)}. Push nothing more; the owner decides."))
     t = track or workspace.Track(False, False, False, ())
-    needs_tree = cls in model.NEEDS_FIX or cls is model.PRClass.STALE_PREVIEW or \
-        (cls is model.PRClass.UNARMED and _preview_stale(snap, config, seen.review_reasons))
+    needs_tree = cls in model.NEEDS_FIX
     if not t.on_branch:
         if needs_tree:
             if local.dirty:
@@ -397,18 +365,10 @@ def plan(local: workspace.Local, snap: Optional[model.Snapshot], seen: Optional[
     actions += [model.ResolveAnswered(tuple(ids), commit) for commit, ids in by_commit.items()]
     if config.gated and m.bypass and m.bypass.pr == ref and model.LABEL_NO_REVIEW not in snap.labels:
         actions.append(model.AllowNoReview(m.bypass.phrase))
-    paths = request.preview_paths or (snap.preview.paths if snap.preview else ())
-    can_build = t.on_branch and local.head == snap.head and not local.dirty
     if cls is model.PRClass.UNARMED:
-        body_after = next((edited_body(snap.body, a.body) for a in actions if isinstance(a, model.EditPR)), snap.body)
-        actions.append(model.Arm(snap.head, merge_if_clean=not policy.marked_not_ready(body_after, snap.labels)))
-        if _preview_stale(snap, config, seen.review_reasons) and can_build:
-            actions.append(model.DeployPreview(snap.head, paths))
-    elif cls is model.PRClass.STALE_PREVIEW:
-        if not can_build:
-            return model.Plan(tuple(actions), model.Commit(snap.branch, f"the preview must be built from a clean checkout of "
-                                                                        f"{snap.head[:12]} on {snap.branch}"))
-        actions.append(model.DeployPreview(snap.head, paths))
+        body_after = next((a.body for a in actions if isinstance(a, model.EditPR)), snap.body)
+        marked = policy.marked_not_ready(snap.body, snap.labels) or policy.marked_not_ready(body_after, snap.labels)
+        actions.append(model.Arm(snap.head, merge_if_clean=not marked))
     elif cls is model.PRClass.BEHIND:
         actions.append(model.UpdateBranch(snap.head))
     elif cls is model.PRClass.HELD:
@@ -431,6 +391,46 @@ def plan(local: workspace.Local, snap: Optional[model.Snapshot], seen: Optional[
            model.PRClass.READY: ("every check passed; it merges with its stack once the layers below it can, and the land relay "
                                  "keeps the stack's merge request" if snap.stack else "every check passed; GitHub merges it on its own")}[cls]
     return model.Plan((), model.Wait(sentinel_line(ref, held, baseline), baseline, why, held))
+
+
+NEEDS_PREVIEW_REQUEST = ("this change has code in it, so its preview needs to know what to photograph: pass `--shot PATH [SELECTOR]` "
+                         "for each page that shows the change (`<target>:/path` for a target other than the first), or "
+                         "`--no-shot \"<why there is nothing to see>\"`")
+
+
+def _with_preview_request(local: workspace.Local, snap: model.Snapshot | None, p: model.Plan,
+                          request: evidence.PreviewRequest | None) -> model.Plan:
+    """`p` with the pull request's preview request in its description, written before any push so the push's
+    land-preview run reads it. A new pull request takes `request`; an open one keeps the request its description holds
+    unless `request` replaces it. A code change with no request publishes nothing: the plan becomes a Describe."""
+    actions = list(p.actions)
+    opening = next((a for a in actions if isinstance(a, model.OpenPR)), None)
+    if opening is not None:
+        if request is None:
+            changed = workspace.publication_paths(local, local.head or "HEAD", opening.base or local.default_branch or "")
+            return p if policy.docs_only(changed) else model.Plan((), model.Describe((NEEDS_PREVIEW_REQUEST,)))
+        body = evidence.with_request(opening.body, request)
+        return dataclasses.replace(p, actions=tuple(dataclasses.replace(a, body=body) if a is opening else a for a in actions))
+    assert snap is not None
+    try:
+        saved = evidence.from_body(snap.body)
+    except ValueError as e:
+        if request is None:
+            return model.Plan((), model.Describe((f"{snap.ref.url}'s preview request is unreadable ({e}); {NEEDS_PREVIEW_REQUEST}",)))
+        saved = None
+    wanted = request or saved
+    if wanted is None:
+        pushed = next((a.head for a in actions if isinstance(a, model.Push)), local.head if any(
+            isinstance(a, model.PushFix) for a in actions) else None)
+        changed = workspace.publication_paths(local, pushed, snap.base) if pushed else snap.files
+        return p if policy.docs_only(changed) else model.Plan((), model.Describe((NEEDS_PREVIEW_REQUEST,)))
+    edit = next((a for a in actions if isinstance(a, model.EditPR)), None)
+    title = edit.title if edit else snap.title
+    body = evidence.with_request(edit.body if edit else snap.body, wanted)
+    rest = tuple(a for a in actions if not isinstance(a, model.EditPR))
+    if title == snap.title and body.strip() == snap.body.strip():
+        return dataclasses.replace(p, actions=rest)
+    return dataclasses.replace(p, actions=(model.EditPR(title, body), *rest))
 
 
 def _plan_opening(local: workspace.Local, request: Request, m: model.Mode,
@@ -568,7 +568,7 @@ def apply(action: model.Action, bot: Optional[github.Bot], local: workspace.Loca
         return f"rebased {snap.ref.url} onto {action.base} locally and pushed it with a lease; " + restack_above(bot, local, snap, action.head, moved), None
     n = snap.ref.number
     if isinstance(action, model.EditPR):
-        bot.edit(n, action.title, edited_body(snap.body, action.body))
+        bot.edit(n, action.title, action.body)
         return "updated the title and description", None
     if isinstance(action, model.Arm):
         if bot.arm(n, action.expected_head, action.merge_if_clean) == "merged":
@@ -577,23 +577,6 @@ def apply(action: model.Action, bot: Optional[github.Bot], local: workspace.Loca
     if isinstance(action, model.UpdateBranch):
         bot.update_branch(n, action.expected_head)
         return f"merged {snap.base} into {snap.branch} on GitHub (a branch update, not a fix round)", None
-    if isinstance(action, model.DeployPreview):
-        deployed = workspace.deploy_preview(local, snap.ref, snap.branch, action.head)
-        link = model.PreviewLink(action.head, deployed.url, action.paths)
-        bot.write_preview(snap, link)
-        if deployed.ok:
-            return f"preview of {action.head[:12]}: {deployed.url}", None
-        tail = "\n".join("    " + line for line in deployed.tail.strip()[-1500:].split("\n"))
-        return (f"the preview command failed for {action.head[:12]}; the PR says so under ## Preview, without the output, "
-                f"whose last lines are:\n{tail}"), None
-    if isinstance(action, model.RemovePreview):
-        removed = workspace.remove_preview(local, snap.ref, snap.branch, action.link.head)
-        if removed.ok:
-            bot.write_preview(snap, dataclasses.replace(action.link, removed=True))
-            return f"removed the preview of {action.link.head[:12]}", None
-        tail = "\n".join("    " + line for line in removed.tail.strip()[-1500:].split("\n"))
-        return (f"preview_cleanup failed for {action.link.head[:12]}; the preview stays marked live, so the relay's daily "
-                f"sweep asks again. Its last lines:\n{tail}"), None
     if isinstance(action, model.ResolveAnswered):
         bot.resolve_threads(action.threads, action.fixed_in)
         return f"resolved {len(action.threads)} thread(s) fixed in {action.fixed_in[:12]}", None
@@ -657,15 +640,6 @@ def restack_above(bot: github.Bot, local: workspace.Local, snap: model.Snapshot,
         done.append(f"#{layer.number}")
         old, new = layer.head, moved
     return f"restacked {', '.join(done)} on the rewritten layer" if done else "no open layer above to restack"
-
-
-def edited_body(old: str, new: str) -> str:
-    """The description an EditPR writes: `new`, with the old body's `## Preview` section kept."""
-    body = new.rstrip("\n")
-    kept = policy.section(old, policy.PREVIEW_HEADING)
-    if kept is not None and kept.strip():
-        body = f"{body}\n\n## {policy.PREVIEW_HEADING}\n\n{kept.strip()}"
-    return body
 
 
 def log_tail(log: str, lines: int = LOG_LINES) -> str:
@@ -732,6 +706,11 @@ def advance(cwd: str, request: Request, caller: Optional[tuple[str, str]], make_
             raise StewardError(f"{number.text} is not in {local.repo.slug}, this checkout's repository")
         number = None
     did: list[str] = []
+    if config is not None and config.legacy_preview:
+        note(model.LEGACY_PREVIEW_NOTE)
+    if request.preview_request is not None and not local.preview_installed:
+        note(f"{local.repo.slug if local.repo else 'this repository'} has no {policy.PREVIEW_WORKFLOW_PATH} on its default branch, "
+             "so the preview request is not used")
     snap = seen = expect = None
     p = model.Plan(())
     try:
@@ -780,7 +759,7 @@ def advance(cwd: str, request: Request, caller: Optional[tuple[str, str]], make_
                         note(f"{local.branch} is {own.ref.url}'s branch: next lands that one, not {snap.ref.url}")
                         number = own.ref
                         continue
-                    if lower is not None and seen.cls not in model.NEEDS_FIX | {model.PRClass.STALE_PREVIEW}:
+                    if lower is not None and seen.cls not in model.NEEDS_FIX:
                         lower = None
                         continue
                     if lower is None and snap.stack is not None and seen.cls in model.WAITS | model.NEEDS_FIX:
@@ -806,8 +785,12 @@ def advance(cwd: str, request: Request, caller: Optional[tuple[str, str]], make_
             if snap is None and request.replies:
                 raise StewardError("--reply answers a pull request's threads and comments, and there is no pull request yet")
             p = plan(local, snap, seen, dataclasses.replace(request, title=None, body=None, problems=(), replies=(), restack=False,
-                                                            preview_paths=())
+                                                            preview_request=None)
                      if lower is not None else request, m, t, earlier, below)
+            if local.preview_installed and any(isinstance(action, (model.OpenPR, model.Push, model.PushFix, model.EditPR))
+                                               for action in p.actions):
+                acting_request = request.preview_request if lower is None else None
+                p = _with_preview_request(local, snap, p, acting_request)
             expect = None
             if caller and p.actions and mode.load(*caller).outcome is model.Outcome.OFF:
                 raise StewardError(OFF_MESSAGE)
@@ -856,14 +839,14 @@ def advance(cwd: str, request: Request, caller: Optional[tuple[str, str]], make_
 
 
 def needs_agent_below(bot: github.Bot, snap: model.Snapshot, config: model.RepoConfig) -> Optional[model.PRRef]:
-    """The lowest open layer below `snap` that needs a fix round or a preview, which a session waiting on the top must
+    """The lowest open layer below `snap` that needs a fix round, which a session waiting on the top must
     take first: the layers above cannot merge before it. One snapshot per open layer below."""
     assert snap.stack is not None
     for layer in snap.stack.below():
         if layer.state is not model.PRState.OPEN or layer.author != bot.login:
             continue
         under = bot.snapshot(layer.number, config.required)
-        if classify(under, config).cls in model.NEEDS_FIX | {model.PRClass.STALE_PREVIEW}:
+        if classify(under, config).cls in model.NEEDS_FIX:
             return under.ref
     return None
 
@@ -894,7 +877,7 @@ def watch(pr: model.PRRef, baseline: str, cwd: str, bot: Optional[github.Bot] = 
     `baseline`, else WATCH_WAIT. One gateway call and one GraphQL call with a read token, both inside PROBE_DEADLINE_S.
     A transient error or the deadline is WATCH_WAIT; any other error is WATCH_ACT with the error, so a revoked install
     or a deleted PR wakes the agent. On a stack, the layers below are read too (one snapshot each), and one that needs
-    a fix round or a preview wakes the agent; the fingerprint covers every layer's head and state."""
+    a fix round wakes the agent; the fingerprint covers every layer's head and state."""
     try:
         config = config_for(pr.repo, cwd, bot)
         bot = bot or github.hands_for(config)(pr.repo, deadline_s=PROBE_DEADLINE_S)
@@ -965,9 +948,9 @@ def render(result: Result, streamed: bool = False) -> str:
     elif isinstance(i, model.Commit):
         lines.append(f"Commit needed{' on ' + i.branch if i.branch else ''}: {i.why}. Then run next again.")
     elif isinstance(i, model.Describe):
-        lines += ["To open the pull request, next needs a title and description that follow the PR rules:",
+        lines += ["Resolve these pull request requirements before publishing:",
                   *[f"  - {problem}" for problem in i.problems],
-                  "Write them (no `## Preview` section; next owns it) and run next --title \"<title>\" --body-file <file>."]
+                  "Write them (leave the preview request to the next flags) and run next --title \"<title>\" --body-file <file>."]
     elif isinstance(i, model.Done):
         lines.append(f"{i.outcome.value.capitalize()}: {i.message}")
     return "\n".join(lines)

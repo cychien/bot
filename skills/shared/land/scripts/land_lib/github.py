@@ -10,7 +10,7 @@ never which endpoint does it.
 
 What the bot can do is fixed by the gateway, not here: `read` for probes; `write` (contents, pull requests, issues) only
 for a repository whose default branch the gateway found behind the land ruleset. No token ever carries checks,
-statuses, workflows, actions write, or administration, so the bot cannot answer `land/policy`, edit a workflow, rerun a
+statuses write, deployments, workflows, actions write, or administration, so the bot cannot answer `land/policy`, edit a workflow, rerun a
 run, or touch the ruleset. GitHub decides every merge; the bot only asks it to, through `arm`, which arms auto-merge, or
 asks GitHub to merge at once when GitHub refuses to arm because the PR could merge right now.
 """
@@ -40,8 +40,7 @@ USER_PUSH_TIMEOUT_S = 15 * 60
 REUSE_MARGIN_S = 5 * 60
 REFUSED = ("not_gated", "not_installed")
 JOURNAL_MARK = "<!-- land:journal v1 "
-PREVIEW_MARK = policy.PREVIEW_MARK
-MARK_END = policy.MARK_END
+MARK_END = " -->"
 EXCERPT_CHARS = 400
 LOG_TAIL_CHARS = 4000
 ACTIONS_APP = "github-actions"
@@ -144,63 +143,6 @@ def journal_entry(body: str) -> Optional[model.JournalEntry]:
         receipt = receipts.from_data(data.get("receipt"))
         return model.Round(receipt, data["head"]) if receipt else None
     return None
-
-
-def preview_link(body: str) -> Optional[model.PreviewLink]:
-    """The `## Preview` section's marked first line, decoded; None when absent or malformed. `policy.preview_mark` is the
-    one parser; the verdict reads the same line through `policy.preview_head`, which counts only a preview with a url."""
-    data = policy.preview_mark(body)
-    if data is None:
-        return None
-    head = data["head"]
-    url = data.get("url") if isinstance(data.get("url"), str) else None
-    paths = tuple(p for p in data.get("paths", []) if isinstance(p, str)) if isinstance(data.get("paths"), list) else ()
-    return model.PreviewLink(head, url, paths, removed=data.get("removed") is True)
-
-
-def without_preview(body: str) -> str:
-    """The body with its `## Preview` section, heading included, taken out."""
-    lines = (body or "").split("\n")
-    out, skipping = [], False
-    for line in lines:
-        if re.fullmatch(rf"##\s+{re.escape(policy.PREVIEW_HEADING)}\s*", line.strip(), re.I):
-            skipping = True
-            continue
-        if skipping and line.startswith("## "):
-            skipping = False
-        if not skipping:
-            out.append(line)
-    return "\n".join(out).rstrip("\n")
-
-
-def preview_section(link: model.PreviewLink) -> str:
-    """The section for `link`. A failed deploy says only that it failed: its output can hold a deploy credential, and the
-    PR is readable by anyone who can read the repository, so the output goes to the agent's `next` output alone."""
-    data = {"head": link.head, "url": link.url, "paths": list(link.paths), **({"removed": True} if link.removed else {})}
-    lines = [f"## {policy.PREVIEW_HEADING}", "", f"{PREVIEW_MARK}{json.dumps(data, sort_keys=True)}{MARK_END}"]
-    if link.removed:
-        lines.append(f"The preview of {link.head[:12]} was removed after this pull request closed.")
-    elif link.url is None:
-        lines.append(f"Preview failed for {link.head[:12]}; its output is in the session that ran `land.py next`.")
-    else:
-        base = link.url.rstrip("/")
-        targets = [base + (p if p.startswith("/") else "/" + p) for p in link.paths] or [link.url]
-        lines += [f"Built from {link.head[:12]}:", ""] + [f"- {target}" for target in targets]
-    return "\n".join(lines)
-
-
-def with_preview(body: str, link: model.PreviewLink) -> str:
-    """Replace the body's `## Preview` section with this one, in place; append it after the last section when absent.
-    Every other line stays byte for byte."""
-    section = preview_section(link)
-    lines = (body or "").split("\n")
-    for i, line in enumerate(lines):
-        if re.fullmatch(rf"##\s+{re.escape(policy.PREVIEW_HEADING)}\s*", line.strip(), re.I):
-            end = next((j for j in range(i + 1, len(lines)) if lines[j].startswith("## ")), len(lines))
-            rest = lines[end:]
-            return "\n".join(lines[:i] + section.split("\n") + ([""] + rest if rest else []))
-    stripped = (body or "").rstrip("\n")
-    return f"{stripped}\n\n{section}" if stripped else section
 
 
 def _check_state(node: dict) -> model.CheckState:
@@ -371,7 +313,7 @@ def parse_snapshot(repo: model.Repo, pr: dict, required: Optional[tuple[str, ...
         feedback=tuple(sorted(feedback, key=lambda f: f.at)), reviews=reviews,
         review_requested=frozenset(plain((n.get("requestedReviewer") or {}).get("login")) for n in nodes(pr["reviewRequests"])
                                    if (n.get("requestedReviewer") or {}).get("login")),
-        journal=journal, preview=preview_link(pr.get("body") or ""), merged_at=pr.get("mergedAt"), stack=stack_of(pr),
+        journal=journal, merged_at=pr.get("mergedAt"), stack=stack_of(pr),
         subjects=subjects, oids=oids)
 
 
@@ -805,13 +747,6 @@ class Bot:
         """`PUT pulls/<n>/update-branch` with `expected_head_sha`: GitHub merges the base in. A head that moved since
         the snapshot answers 422, which is success here: the next snapshot decides again."""
         self.rest("write", "PUT", f"pulls/{number}/update-branch", {"expected_head_sha": expected_head}, ok=(422,))
-
-    def write_preview(self, snap: model.Snapshot, link: model.PreviewLink) -> None:
-        """Replace the body's `## Preview` section. The edit starts `land/refresh`, which reruns the verdict, so a held
-        PR's approval takes effect once the preview names its head."""
-        body = with_preview(snap.body, link)
-        if body != snap.body:
-            self.edit(snap.ref.number, body=body)
 
     def journal(self, snap: model.Snapshot, entry: model.JournalEntry, text: str) -> bool:
         """Comment JOURNAL_MARK + json + MARK_END and then `text` for people. Skipped, returning False, when the snapshot's

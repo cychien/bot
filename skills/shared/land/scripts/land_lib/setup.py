@@ -8,7 +8,7 @@ It runs with the user's own `gh` login, because every step is an admin call the 
 
 Order of `--apply`, chosen so the repository is never left looser than it was found. Setup never disables the ruleset:
   1. repository settings, the workflow token's default, and labels      (harmless alone)
-     and, on a public repository, the `land` Actions policy that lets the two workflows run on the events they use:
+     and, on a public repository, the `land` Actions policy that allows the managed workflow paths to run on their events:
      GitHub blocks `pull_request_target` there by default since 2026-12-02, and the verdict runs on it
   2. the two workflows and the config. On a repository where no active rule blocks a direct push to the default branch, one
      commit with the user's login. Otherwise a pull request the user opens with their own login from `land/setup`,
@@ -29,10 +29,10 @@ import subprocess
 import urllib.parse
 from typing import Callable, Literal, Optional
 
-from . import model, policy, workflows
+from . import model, policy, preview_request, workflows
 
 RULESET_NAME = "land"
-ACTIONS_APP_ID = 15368  # GitHub Actions: the only source the ruleset accepts for land/policy
+ACTIONS_APP_ID = 15368  # GitHub Actions is the source for land/policy and preview/boot.
 SETUP_BRANCH = "land/setup"
 LABELS = (
     (model.LABEL_PARKED, "b60205", "The agent could not fix it in two rounds; needs the owner"),
@@ -53,15 +53,11 @@ PUSH_BLOCKERS = {"pull_request", "required_status_checks", "update", "required_d
 ASSETS = pathlib.Path(__file__).resolve().parents[2] / "assets"
 POLICY_SOURCE = pathlib.Path(policy.__file__).resolve()
 POLICY_MARKER = "{{policy.py}}"
+SETUP_NO_SHOT = "This updates the land gate's workflows and config only; no page changes."
 DESIGN_DIRS = ("styles", "style", "css", "components", "layouts", "layout", "theme", "themes", "design", "public", "static", "assets")
 DESIGN_EXTENSIONS = (".css", ".scss", ".sass", ".less", ".styl")
 CONTENT_DIRS = ("content", "posts", "_posts", "blog", "articles")
 SKIP_DIRS = ("node_modules", ".git", ".github", "vendor", "dist", "build", ".next")
-WRANGLER_NAMES = ("wrangler.jsonc", "wrangler.json", "wrangler.toml")
-LOCKFILES = (("pnpm-lock.yaml", "pnpm"), ("bun.lock", "bun"), ("bun.lockb", "bun"), ("yarn.lock", "yarn"), ("package-lock.json", "npm"))
-WRANGLER_KEY = r"""(?m)["']{key}["']\s*:|^\s*(?:{key}\s*=|\[{key}\])"""
-PREVIEW_HOST = re.compile(r"""["']?(?:preview_urls|previews_enabled)["']?\s*[:=]\s*true""")
-REMOVED_OR_GONE = "deleted successfully|code: 10025"
 
 
 class SetupError(Exception):
@@ -164,8 +160,6 @@ class Found:
     labels: tuple[tuple[str, str, str], ...]
     app: AppStatus
     event_policy: Optional[dict] = None  # the `land` Actions policy as GitHub holds it; read on a public repository only
-    site_files: tuple[tuple[str, str], ...] = ()  # each Wrangler config outside dot and dependency folders, and the
-                                                  # package.json beside it, for the preview proposal and its notes
 
 
 @dataclasses.dataclass(frozen=True)
@@ -218,7 +212,8 @@ def ruleset(config: model.RepoConfig) -> dict:
     """The ruleset body, built from the config so the two cannot disagree. Approvals are counted and bound to a head by
     land/policy, not by the ruleset, because only some PRs need one, and because the ruleset's stale-review dismissal
     would also drop an approval when the steward only merges the base in."""
-    checks = [{"context": check} for check in config.checks]
+    checks = [{"context": check, **({"integration_id": ACTIONS_APP_ID} if check == policy.PREVIEW_CHECK else {})}
+              for check in config.checks]
     checks.append({"context": model.CHECK_NAME, "integration_id": ACTIONS_APP_ID})
     return {
         "name": RULESET_NAME, "target": "branch", "enforcement": "active",
@@ -242,7 +237,8 @@ def desired(config: model.RepoConfig) -> Desired:
 def differing(have: Callable[[str], Optional[str]], want: Desired) -> list[str]:
     """The managed paths whose text `have` gives differs from what setup writes; the config compares by value."""
     return [path for path, text in want.files
-            if not (_same_config(have(path), want.held or want.config) if path == model.CONFIG_PATH else have(path) == text)]
+            if not (_same_config(have(path), want.config)
+                    if path == model.CONFIG_PATH and want.held is None else have(path) == text)]
 
 
 def staged(found: Found, want: Desired) -> Desired:
@@ -258,6 +254,10 @@ def staged(found: Found, want: Desired) -> Desired:
         return want
     what = differing(lambda path: found_text(found, path), want)
     if model.CONFIG_PATH not in what or not set(what) & set(model.WORKFLOW_PATHS):
+        return want
+    current_data, wanted_data = json.loads(found.config_text), json.loads(dict(want.files)[model.CONFIG_PATH])
+    if all(current_data.get(key) == value for key, value in wanted_data.items()):
+        # Only keys dropped (the legacy preview ones): every pasted policy accepts that, and no check is added.
         return want
     files = tuple((path, found.config_text if path == model.CONFIG_PATH else text) for path, text in want.files)
     return dataclasses.replace(want, files=files, held=current, ruleset=ruleset(current))
@@ -343,7 +343,8 @@ def _same_config(text: Optional[str], config: model.RepoConfig) -> bool:
     if text is None:
         return False
     try:
-        return model.RepoConfig.from_text(text) == config
+        parsed = model.RepoConfig.from_text(text)
+        return not parsed.legacy_preview and parsed == config
     except model.ConfigError:
         return False
 
@@ -355,8 +356,6 @@ def read(gh: Gh, repo: model.Repo, app: Callable[[model.Repo], AppStatus]) -> Fo
     head = gh.ok("GET", f"repos/{repo.slug}/git/ref/heads/{urllib.parse.quote(default)}")["object"]["sha"]
     tree = gh.ok("GET", f"repos/{repo.slug}/git/trees/{head}?recursive=1")
     paths = tuple(item["path"] for item in tree.get("tree", []) if item.get("type") == "blob")
-    site_paths = [p for c in wrangler_configs(paths) for p in (c, str(pathlib.PurePosixPath(c).with_name("package.json")))]
-    site_files = tuple((p, text) for p in site_paths if (text := gh.text(repo, p, head)) is not None)
     workflow_paths = [p for p in paths if p.startswith(".github/workflows/") and p.endswith((".yml", ".yaml")) and p.count("/") == 2]
     texts = tuple((p, gh.text(repo, p, head) or "") for p in workflow_paths)
     permissions = gh.ok("GET", f"repos/{repo.slug}/actions/permissions/workflow")
@@ -388,7 +387,7 @@ def read(gh: Gh, repo: model.Repo, app: Callable[[model.Repo], AppStatus]) -> Fo
         settings=tuple((key, info.get(key)) for key, _ in SETTINGS),
         actions=tuple((key, permissions.get(key)) for key, _ in ACTIONS),
         ruleset=found_ruleset, direct_push=not any(rule.get("type") in PUSH_BLOCKERS for rule in branch_rules),
-        setup_pr=setup_pr, labels=labels, app=app(repo), event_policy=event_policy, site_files=site_files)
+        setup_pr=setup_pr, labels=labels, app=app(repo), event_policy=event_policy)
 
 
 # --- deciding ---------------------------------------------------------------------------------------------------------------
@@ -401,72 +400,11 @@ class Proposal:
     design: tuple[str, ...]
     content: tuple[str, ...]
     checks: tuple[str, ...]
-    preview: Optional[str]
     reviewers: tuple[str, ...]
-    preview_cleanup: Optional[str] = None
 
     def config(self) -> model.RepoConfig:
         return model.RepoConfig(mode=model.RepoMode.GATED, design=self.design, content=self.content, checks=self.checks,
-                                reviewers=self.reviewers, preview=self.preview, preview_cleanup=self.preview_cleanup)
-
-
-def wrangler_configs(paths: tuple[str, ...]) -> list[str]:
-    """Each Wrangler config of the repository, outside dependency, build, and dot folders (a generated one lives there)."""
-    return [p for p in paths if pathlib.PurePosixPath(p).name in WRANGLER_NAMES
-            and not any(part in SKIP_DIRS or part.startswith(".") for part in p.split("/")[:-1])]
-
-
-def _has_key(text: str, key: str) -> bool:
-    return re.search(WRANGLER_KEY.format(key=key), text) is not None
-
-
-def wrangler_sites(found: Found) -> list[str]:
-    """The Wrangler configs that serve static assets: the sites a design or content change can show."""
-    texts = dict(found.site_files)
-    return [p for p in wrangler_configs(found.paths) if _has_key(texts.get(p, ""), "assets")]
-
-
-def _scripts(found: Found, config_path: str) -> dict:
-    text = dict(found.site_files).get(str(pathlib.PurePosixPath(config_path).with_name("package.json")), "{}")
-    try:
-        scripts = json.loads(text).get("scripts", {})
-    except (ValueError, AttributeError):
-        return {}
-    return scripts if isinstance(scripts, dict) else {}
-
-
-def wrangler_site(found: Found) -> Optional[str]:
-    """The Wrangler config a preview shows: the one that serves static assets, or of several, the one whose folder's
-    package.json builds it (an edge Worker that serves a script beside its code has none). None when that is not one."""
-    sites = wrangler_sites(found)
-    if len(sites) > 1:
-        sites = [p for p in sites if "build" in _scripts(found, p)]
-    return sites[0] if len(sites) == 1 else None
-
-
-def package_manager(found: Found, folder: str) -> str:
-    """The package manager of the nearest lockfile at `folder` or above it, else npm."""
-    parts = pathlib.PurePosixPath(folder).parts
-    for depth in range(len(parts), -1, -1):
-        prefix = "".join(part + "/" for part in parts[:depth])
-        for lock, name in LOCKFILES:
-            if prefix + lock in found.paths:
-                return name
-    return "npm"
-
-
-def wrangler_preview(found: Found, config_path: str) -> tuple[str, str]:
-    """(preview, preview_cleanup) for the Worker of `config_path`: Cloudflare Workers Previews, one per pull request
-    (`pr-<n>`), built first when its folder's package.json has a build script. The cleanup exits 0 when the preview is
-    deleted or already gone (Cloudflare's code 10025)."""
-    folder = str(pathlib.PurePosixPath(config_path).parent)
-    pm = package_manager(found, folder)
-    install = "npm ci" if pm == "npm" else f"{pm} install --frozen-lockfile"
-    cd = [] if folder == "." else [f"cd {shlex.quote(folder)}"]
-    build = [f"{pm} run build"] if "build" in _scripts(found, config_path) else []
-    preview = " && ".join([*cd, install, *build, 'npx wrangler preview --name "pr-$LAND_PR" --json'])
-    cleanup = " && ".join([*cd, f"""npx wrangler preview delete --name "pr-$LAND_PR" --skip-confirmation 2>&1 | grep -E '{REMOVED_OR_GONE}'"""])
-    return preview, cleanup
+                                reviewers=self.reviewers)
 
 
 def _parsed(found: Found) -> tuple[list[workflows.Workflow], list[str]]:
@@ -482,8 +420,7 @@ def _parsed(found: Found) -> tuple[list[workflows.Workflow], list[str]]:
 
 
 def propose(found: Found) -> Proposal:
-    """Globs from the repository's layout, the checks every pull request already runs, and a preview command from the
-    host's config file."""
+    """Globs from the repository's layout and the checks every pull request already runs."""
     design, content = [], []
     for path in found.paths:
         parts = path.split("/")
@@ -504,19 +441,61 @@ def propose(found: Found) -> Proposal:
     checks = []
     parsed, _ = _parsed(found)
     for wf in parsed:
-        if workflows.skips_prs(wf, found.default_branch) is None:
+        if wf.path != policy.PREVIEW_WORKFLOW_PATH and workflows.skips_prs(wf, found.default_branch) is None:
             for job in wf.jobs:
                 name = workflows.check_name(job)
                 if name and not job.matrix and name not in (model.CHECK_NAME, policy.REFRESH_NAME) and name not in checks:
                     checks.append(name)
-    preview, cleanup = None, None
-    site = wrangler_site(found)
-    if any(p in ("vercel.json", ".vercel/project.json") for p in found.paths):
-        preview = "npx vercel deploy --yes"
-    elif site:
-        preview, cleanup = wrangler_preview(found, site)
-    return Proposal(design=tuple(design), content=tuple(content), checks=tuple(checks), preview=preview, reviewers=(found.owner,),
-                    preview_cleanup=cleanup)
+    return Proposal(design=tuple(design), content=tuple(content), checks=tuple(checks), reviewers=(found.owner,))
+
+
+def preview_workflow_present(found: Found) -> bool:
+    return policy.PREVIEW_WORKFLOW_PATH in dict(found.workflows)
+
+
+def with_boot_check(config: model.RepoConfig) -> model.RepoConfig:
+    """`config` requiring `preview/boot`, once: the check's presence is the only record that previews are on."""
+    if policy.PREVIEW_CHECK in config.checks:
+        return config
+    return dataclasses.replace(config, checks=(*config.checks, policy.PREVIEW_CHECK))
+
+
+def _writes(want: Desired, wf: workflows.Workflow, job: workflows.Job, scope: str) -> bool:
+    """Whether the job's token can write `scope` once setup has set the repository's default token permissions."""
+    perms = workflows.effective_permissions(wf, job)
+    if perms is None:
+        return dict(want.actions).get("default_workflow_permissions") == "write"
+    return workflows.grants_write(perms, scope)
+
+
+def _audit_preview(found: Found, want: Desired, parsed: list[workflows.Workflow]) -> Audit:
+    """`preview/boot` comes only from the land-preview workflow on the default branch, which runs on every new head, and
+    no other workflow a pull request can start may write a Deployment, the evidence land/policy reads."""
+    refusals, notes = [], []
+    producer = next((wf for wf in parsed if wf.path == policy.PREVIEW_WORKFLOW_PATH), None)
+    if producer is None:
+        refusals.append(f"`{policy.PREVIEW_CHECK}` is required, but {policy.PREVIEW_WORKFLOW_PATH} is not on {found.default_branch}: "
+                        "run make-preview and merge its pull request first, or leave the check out")
+    else:
+        types = producer.triggers.get(policy.VERDICT_EVENT)
+        listed = set(map(str, (types or {}).get("types") or ())) if isinstance(types, dict) else set()
+        if types is None or not set(policy.PREVIEW_ACTIONS) | {"closed"} <= listed:
+            refusals.append(f"{producer.path} must run on pull_request_target opened, synchronize, reopened, and closed")
+        if not any(workflows.check_name(job) == policy.PREVIEW_CHECK for job in producer.jobs):
+            refusals.append(f"{producer.path} has no job named `{policy.PREVIEW_CHECK}`; run make-preview vendor again")
+    for wf in parsed:
+        if wf is producer:
+            continue
+        if any(workflows.produces(job, policy.PREVIEW_CHECK) for job in wf.jobs):
+            refusals.append(f"{wf.path} also reports `{policy.PREVIEW_CHECK}`; only {policy.PREVIEW_WORKFLOW_PATH} may")
+        if any(event in wf.triggers for event in (*workflows.PR_EVENTS, "workflow_run")):
+            jobs = [job.id for job in wf.jobs if _writes(want, wf, job, "deployments")]
+            if jobs:
+                refusals.append(f"{wf.path} runs on pull requests and {_jobs(jobs, 'can', 'can')} write deployments, so it could "
+                                f"forge the preview land/policy reads; drop that permission or the trigger")
+    if producer is not None and policy.PREVIEW_CHECK not in want.config.checks:
+        notes.append(f"{producer.path} is on {found.default_branch}; run setup again to require `{policy.PREVIEW_CHECK}`")
+    return Audit(tuple(refusals), tuple(notes))
 
 
 def _jobs(ids: list[str], one: str = "declares", many: str = "declare") -> str:
@@ -570,22 +549,15 @@ def audit(found: Found, want: Desired) -> Audit:
         if pushers:
             notes.append(f"{wf.path}: {_jobs(pushers, 'can', 'can')} write contents; a push from it to "
                          f"{found.default_branch} will be refused, because the ruleset has no bypass")
-    site = wrangler_site(found)
-    if site and want.config.preview and "wrangler preview" in want.config.preview:
-        text = dict(found.site_files)[site]
-        missing = [what for what, ok in (("a `previews` block", _has_key(text, "previews")),
-                                         ("a preview host (`\"preview_urls\": true`, or a route with `previews_enabled`)",
-                                          PREVIEW_HOST.search(text) is not None)) if not ok]
-        if missing:
-            notes.append(f"{site} lacks {' and '.join(missing)}: add them and publish the Worker once with Wrangler, since "
-                         f"the Worker's own settings decide whether a preview gets a URL")
-    elif site and not want.config.preview and found.config_text is not None:
-        preview, cleanup = wrangler_preview(found, site)
-        notes.append(f"{site} can get a Cloudflare Workers preview per pull request, taken down once it closes: run setup with "
-                     f"--preview {shlex.quote(preview)} --preview-cleanup {shlex.quote(cleanup)}")
     if ruleset_waits(found, want):
         notes.append(f"the {RULESET_NAME} ruleset waits for the setup pull request: it requires {model.CHECK_NAME}, which nothing "
                      f"reports until the workflow is on {found.default_branch}; run setup again once that pull request merges")
+    if want.config.legacy_preview:
+        notes.append(model.LEGACY_PREVIEW_NOTE)
+    if policy.PREVIEW_CHECK in want.config.checks or preview_workflow_present(found):
+        preview_audit = _audit_preview(found, want, parsed)
+        refusals.extend(preview_audit.refusals)
+        notes.extend(preview_audit.notes)
     return Audit(tuple(refusals), tuple(notes))
 
 
@@ -628,13 +600,30 @@ def _event_view(p: Optional[dict]) -> Optional[tuple]:
     return p.get("enforcement"), tuple(sorted(paths.get("include") or ())), tuple(sorted(paths.get("exclude") or ())), rules
 
 
+def _events_policy_for(found: Found) -> dict:
+    if found.private or not preview_workflow_present(found):
+        return EVENT_POLICY
+    return _preview_events_policy()
+
+
+def _preview_events_policy() -> dict:
+    """EVENT_POLICY with the preview workflow added: it runs on pull_request_target, its daily schedule, and the
+    sweep's workflow_dispatch, and land-refresh on its workflow_run."""
+    allowed = [*EVENT_POLICY["rules"][0]["parameters"]["allowed_events"], "schedule", "workflow_dispatch", "workflow_run"]
+    return {**EVENT_POLICY,
+            "conditions": {"workflow_path": {"include": [*model.WORKFLOW_PATHS, policy.PREVIEW_WORKFLOW_PATH], "exclude": []}},
+            "rules": [{"type": "restrict_action_events", "parameters": {"allowed_events": sorted(allowed)}}]}
+
+
 def events_change(found: Found) -> Optional[Change]:
     """The `land` Actions policy a public repository needs, or None. A private one runs `pull_request_target` as before."""
-    if found.private or _event_view(found.event_policy) == _event_view(EVENT_POLICY):
+    policy_body = _events_policy_for(found)
+    if found.private or _event_view(found.event_policy) == _event_view(policy_body):
         return None
     verb = "update" if found.event_policy else "create"
-    return Change("events", f"{verb} Actions policy {RULESET_NAME}: {' and '.join(model.WORKFLOW_PATHS)} may run on "
-                            f"{', '.join(EVENT_POLICY['rules'][0]['parameters']['allowed_events'])}")
+    paths = policy_body["conditions"]["workflow_path"]["include"]
+    events = policy_body["rules"][0]["parameters"]["allowed_events"]
+    return Change("events", f"{verb} Actions policy {RULESET_NAME}: {' and '.join(paths)} may run on {', '.join(events)}")
 
 
 def diff(found: Found, want: Desired) -> tuple[Change, ...]:
@@ -689,7 +678,7 @@ SETUP_PR_BODY = """## Scope
 
 Installs or updates land's merge gate: `.github/workflows/land-policy.yml` (the `land/policy` check),
 `.github/workflows/land-refresh.yml` (which reruns that check on a review, a label, or an edited description), both with
-the land skill's `policy.py` inside, and `.github/land.json` (review paths, required checks, reviewers, preview command).
+the land skill's `policy.py` inside, and `.github/land.json` (review paths, required checks, reviewers).
 
 ## Why a pull request
 
@@ -701,6 +690,12 @@ its own once its checks pass.
 ARM = "mutation($id: ID!) { enablePullRequestAutoMerge(input: {pullRequestId: $id, mergeMethod: SQUASH}) { clientMutationId } }"
 MERGE = ("mutation($id: ID!, $head: GitObjectID!) { mergePullRequest(input: {pullRequestId: $id, mergeMethod: SQUASH, "
          "expectedHeadOid: $head}) { pullRequest { merged } } }")
+
+
+def _setup_preview_body(body: str) -> str:
+    """The setup pull request's description with a no-shot request, so land-preview, which refuses a code pull request
+    without one, boots it without asking for screenshots."""
+    return preview_request.with_request(body, preview_request.PreviewRequest(preview_request.NoShot(SETUP_NO_SHOT)))
 
 
 def _arm(gh: Gh, node_id: str) -> Optional[str]:
@@ -735,10 +730,11 @@ def apply(gh: Gh, found: Found, want: Desired, changes: tuple[Change, ...], say:
         gh.ok("PUT", f"repos/{slug}/actions/permissions/workflow", dict(want.actions))
         say("set " + ", ".join(c.summary for c in changes if c.what == "actions"))
     if "events" in kinds:
+        policy_body = _events_policy_for(found)
         if found.event_policy:
-            gh.ok("PUT", f"repos/{slug}/actions/policies/{found.event_policy['id']}", EVENT_POLICY, version=POLICY_API)
+            gh.ok("PUT", f"repos/{slug}/actions/policies/{found.event_policy['id']}", policy_body, version=POLICY_API)
         else:
-            gh.ok("POST", f"repos/{slug}/actions/policies", EVENT_POLICY, version=POLICY_API)
+            gh.ok("POST", f"repos/{slug}/actions/policies", policy_body, version=POLICY_API)
         say(next(c.summary for c in changes if c.what == "events").replace("create ", "created ", 1).replace("update ", "updated ", 1))
     labels = {name for name, _, _ in found.labels}
     for name, color, description in want.labels:
@@ -756,6 +752,9 @@ def apply(gh: Gh, found: Found, want: Desired, changes: tuple[Change, ...], say:
         pr = found.setup_pr
         if not (pr and not differing(lambda path: dict(pr.files).get(path), want)):
             commit = _commit_files(gh, found, want, found.head, "ci(land): update the land/policy gate")
+            body = _setup_preview_body(SETUP_PR_BODY) if preview_workflow_present(found) else SETUP_PR_BODY
+            if pr and preview_workflow_present(found):
+                gh.ok("PATCH", f"repos/{slug}/pulls/{pr.number}", {"body": body})
             status, _ = gh.call("GET", f"repos/{slug}/git/ref/heads/{SETUP_BRANCH}")
             if status == 200:
                 gh.ok("PATCH", f"repos/{slug}/git/refs/heads/{SETUP_BRANCH}", {"sha": commit, "force": True})
@@ -763,7 +762,7 @@ def apply(gh: Gh, found: Found, want: Desired, changes: tuple[Change, ...], say:
                 gh.ok("POST", f"repos/{slug}/git/refs", {"ref": f"refs/heads/{SETUP_BRANCH}", "sha": commit})
             if pr is None:
                 opened = gh.ok("POST", f"repos/{slug}/pulls", {"title": "ci(land): update the land gate", "head": SETUP_BRANCH,
-                                                               "base": found.default_branch, "body": SETUP_PR_BODY})
+                                                               "base": found.default_branch, "body": body})
                 pr = SetupPR(number=opened["number"], url=opened["html_url"], node_id=opened["node_id"], files=want.files, armed=False)
                 say(f"opened {pr.url}")
             else:
@@ -797,8 +796,7 @@ def describe(config: model.RepoConfig) -> str:
     def items(values):
         return ", ".join(values) or "none"
     return (f"mode {config.mode.value}; design {items(config.design)}; content {items(config.content)}; checks {items(config.checks)}; "
-            f"reviewers {items(config.reviewers)}; preview {config.preview or 'none'}"
-            + (f"; preview cleanup {config.preview_cleanup}" if config.preview_cleanup else ""))
+            f"reviewers {items(config.reviewers)}")
 
 
 def command(script: str, config: model.RepoConfig, repo: Optional[model.Repo] = None) -> str:
@@ -809,10 +807,6 @@ def command(script: str, config: model.RepoConfig, repo: Optional[model.Repo] = 
     for flag, values in (("--design", config.design), ("--content", config.content), ("--check", config.checks), ("--reviewer", config.reviewers)):
         for value in values:
             parts += [flag, value]
-    if config.preview:
-        parts += ["--preview", config.preview]
-    if config.preview_cleanup:
-        parts += ["--preview-cleanup", config.preview_cleanup]
     return " ".join(shlex.quote(part) for part in parts)
 
 

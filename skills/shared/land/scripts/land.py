@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Land finished work: commit to merged pull request, without the user, stopping only where the user must look.
 
-  land.py next [<pr>] [--title T --body-file F] [--reply <id>=<text> ...] [--preview-path /p ...] [--push] [--restack]
-      The whole loop in one command. It pushes and opens the PR as the bot, arms auto-merge, deploys the preview,
+  land.py next [<pr>] [--title T --body-file F] [--reply <id>=<text> ...] [--shot PATH [SELECTOR] ... | --no-shot REASON] [--preview-signed-out] [--push] [--restack]
+      The whole loop in one command. It pushes and opens the PR as the bot, arms auto-merge,
       updates a branch that fell behind, counts fix rounds, parks on the third, and prints the one thing left for you:
       a fix to make, a commit to create, or the sentinel to start. Run it again after you did that. Safe to repeat.
       In a repository without land's gate, or on merge_by_hand (~/.agents/land/config.json), it works as the user and
@@ -16,7 +16,7 @@
       fails a session whose landing neither began nor ended since then: an autonomous run's check, which no landing of
       an earlier run and no /land off passes.
   land.py setup [--repo OWNER/NAME] [--apply] [--design GLOB ...] [--content GLOB ...] [--check NAME ...]
-                [--reviewer LOGIN ...] [--preview CMD] [--preview-cleanup CMD]
+                [--reviewer LOGIN ...]
       Per repository, by the user, with their own `gh` login: print what the merge gate needs, then, at a terminal,
       ask whether to make it so (--apply makes it so without asking; with no terminal and no --apply, nothing changes).
       Flags replace those fields of the repository's .github/land.json; with no config yet it proposes one.
@@ -41,6 +41,7 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
+from land_lib import preview_request
 from land_lib import by_hand, github, mode, model, paths, policy, setup, siblings, steward, workspace  # noqa: E402
 
 EXIT_OK, EXIT_ACT, EXIT_USAGE = 0, 1, 2
@@ -86,13 +87,15 @@ def cmd_next(args: argparse.Namespace) -> int:
                 with open(os.path.abspath(args.body_file), encoding="utf-8") as f:
                     body = f.read()
             problems = tuple(siblings.pr_rules().text_problems(args.title, body))
-            if body is not None and policy.section(body, policy.PREVIEW_HEADING) is not None:
-                problems += ("Leave `## Preview` out of the description: next writes it, for the head it deployed.",)
+        if body is not None and preview_request.MARKER in body:
+            problems += ("Use --shot or --no-shot for the reserved preview request.",)
+        intent = preview_request.from_flags(args.shot, args.no_shot, args.preview_signed_out) if (
+            args.shot or args.no_shot is not None or args.preview_signed_out) else None
     except (ValueError, OSError, siblings.MissingSkill) as e:
         print(f"next: {e}")
         return EXIT_USAGE
     request = steward.Request(pr=pr, title=args.title, body=body, problems=problems, replies=tuple(replies),
-                              preview_paths=tuple(args.preview_path), push=args.push, restack=args.restack)
+                              preview_request=intent, push=args.push, restack=args.restack)
     try:
         result = steward.advance(os.getcwd(), request, caller, say=lambda line: print(f"- {line}", flush=True))
     except (steward.StewardError, workspace.WorkspaceError, github.GitHubError, model.ConfigError, siblings.MissingSkill) as e:
@@ -172,14 +175,10 @@ def cmd_setup(args: argparse.Namespace) -> int:
             print(f"setup: the repository's config does not parse ({e}); starting from a proposal")
     flags = {"design": args.design, "content": args.content, "checks": args.check, "reviewers": args.reviewer}
     given = {key: tuple(value) for key, value in flags.items() if value is not None}
-    if args.preview is not None:
-        given["preview"] = args.preview or None
-        if not args.preview and args.preview_cleanup is None:
-            given["preview_cleanup"] = None
-    if args.preview_cleanup is not None:
-        given["preview_cleanup"] = args.preview_cleanup or None
     base = existing or setup.propose(found).config()
     config = dataclasses.replace(base, mode=model.RepoMode.GATED, **given)
+    if setup.preview_workflow_present(found):
+        config = setup.with_boot_check(config)
     try:
         model.RepoConfig.from_text(config.to_text())
     except model.ConfigError as e:
@@ -252,7 +251,11 @@ def parser() -> argparse.ArgumentParser:
     s.add_argument("--body-file", help="the description, with the open-pr sections; needed once")
     s.add_argument("--reply", action="append", default=[], metavar="ID=TEXT",
                    help="answer a review thread or comment in words, without a change")
-    s.add_argument("--preview-path", action="append", default=[], metavar="PATH", help="a page to link under the preview URL")
+    shots = s.add_mutually_exclusive_group()
+    shots.add_argument("--shot", action="append", nargs="+", default=[], metavar="PATH_OR_SELECTOR",
+                       help="a preview page and optional CSS selector; repeat for more pages")
+    shots.add_argument("--no-shot", metavar="REASON", help="why the change has no screenshot")
+    s.add_argument("--preview-signed-out", action="store_true", help="show the signed-out view for an auth change")
     s.add_argument("--push", action="store_true", help="local-merge repository only: the user said push, so push the default branch")
     s.add_argument("--restack", action="store_true", help="a stacked layer GitHub could not rebase: rebase it locally and push with a lease")
     s.set_defaults(func=cmd_next)
@@ -277,9 +280,6 @@ def parser() -> argparse.ArgumentParser:
     s.add_argument("--content", action="append", metavar="GLOB", help="a published-content path that waits for the owner's review")
     s.add_argument("--check", action="append", metavar="NAME", help="a CI check every pull request must pass")
     s.add_argument("--reviewer", action="append", metavar="LOGIN", help="a login whose approval releases a held pull request")
-    s.add_argument("--preview", metavar="CMD", help="the command that deploys a preview and prints its URL last; '' for none")
-    s.add_argument("--preview-cleanup", metavar="CMD", help="the command that takes a closed pull request's preview down, exit 0 "
-                                                            "when it is gone; '' for none")
     s.set_defaults(func=cmd_setup)
 
     s = sub.add_parser("runner", allow_abbrev=False, help="the local runner that takes the land relay's inbox (the owner's to install)")

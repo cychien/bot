@@ -1,8 +1,4 @@
-"""The local checkout: what is committed, which repository it is, the repo's land config, and the preview command.
-
-`next` reads `.github/land.json` from `origin/<default>`, never the working tree: the review globs, the reviewers, and
-above all the preview command it executes. An agent can edit the working tree; it cannot change what the default branch
-holds without the owner approving a PR (the policy holds every change to that file).
+"""Read the local checkout, with rules from the fetched default branch.
 
 Every git call here runs with the user's own login and identity. The bot's token never reaches this module: pushes as
 the bot are `github.Bot.push`.
@@ -17,15 +13,13 @@ import subprocess
 import tempfile
 from typing import Optional
 
-from . import by_hand, model
+from . import by_hand, model, policy
 
 GIT_TIMEOUT_S = 30
 FETCH_TIMEOUT_S = 120
-TAIL_CHARS = 2000
 SLUG_CHARS = 40
 BASE_TIPS = 50
 REMOTE = re.compile(r"github\.com[:/]([^/\s]+)/([^/\s]+?)(?:\.git)?/?$")
-URL = re.compile(r"https://[^\s<>\"'`)\]]+")
 CONVENTIONAL = re.compile(r"^\w+(\([^)]*\))?!?:\s*")
 
 
@@ -74,6 +68,8 @@ class Local:
     ahead: tuple[str, ...]                 # subjects of the commits on HEAD that origin/<default> lacks, oldest first
     config: Optional[model.RepoConfig]     # by_hand.config, else `.github/land.json` at origin/<default>, else by hand;
                                            # None only off GitHub or with no default branch
+
+    preview_installed: bool = False
 
     @property
     def on_default(self) -> bool:
@@ -130,7 +126,10 @@ def read_local(cwd: str, fetch_default: bool = True) -> Local:
     repo = repo_of_url(url) if url else None
     config = by_hand.config(repo) or (config_at_default(root, default) if has_default else None) or (
         by_hand.UNGATED if repo and has_default else None)
-    return Local(root=root, repo=repo, default_branch=default, branch=branch, head=head, dirty=dirty, ahead=ahead, config=config)
+    installed = bool(repo and has_default and ok(root, "cat-file", "-e",
+                                                f"refs/remotes/origin/{default}:{policy.PREVIEW_WORKFLOW_PATH}"))
+    return Local(root=root, repo=repo, default_branch=default, branch=branch, head=head, dirty=dirty, ahead=ahead,
+                 config=config, preview_installed=installed)
 
 
 @dataclasses.dataclass(frozen=True)
@@ -344,64 +343,18 @@ def fast_forward_default(local: Local, push: bool) -> None:
         git(local.root, "push", "--quiet", "origin", f"{head}:refs/heads/{default}", timeout=FETCH_TIMEOUT_S)
 
 
-@dataclasses.dataclass(frozen=True)
-class Deployed:
-    ok: bool
-    url: Optional[str]  # the last https URL the command printed
-    tail: str           # the last 2000 characters of its output, for the `## Preview` section when it failed
-
-
-def _run_repo_command(local: Local, command: str, pr: model.PRRef, branch: str, head: str) -> tuple[Optional[int], str, str]:
-    """(exit code or None on timeout, stdout, stdout and stderr) of a command from the config, run with the shell in the
-    checkout with `LAND_PR`, `LAND_BRANCH`, and `LAND_HEAD` set and `config.preview_timeout_s` to finish."""
-    assert local.config is not None
-    env = {**os.environ, "LAND_PR": str(pr.number), "LAND_BRANCH": branch, "LAND_HEAD": head}
-    try:
-        done = subprocess.run(command, shell=True, cwd=local.root, env=env, capture_output=True, text=True,
-                              timeout=local.config.preview_timeout_s)
-        return done.returncode, done.stdout, done.stdout + done.stderr
-    except subprocess.TimeoutExpired as e:
-        partial = "".join(part.decode(errors="replace") if isinstance(part, bytes) else part for part in (e.stdout or "", e.stderr or ""))
-        return None, "", f"{partial}\n(timed out after {local.config.preview_timeout_s} s)"
-
-
-@dataclasses.dataclass(frozen=True)
-class Removed:
-    ok: bool
-    tail: str  # the last 2000 characters of its output, for the caller alone
-
-
-def remove_preview(local: Local, pr: model.PRRef, branch: str, head: str) -> Removed:
-    """Run `config.preview_cleanup` for a closed PR from whatever the checkout holds: it takes down a deployed preview
-    and needs none of the PR's code. Exit 0 means the preview is gone, already gone included."""
-    config = local.config
-    if not (config and config.preview_cleanup):
-        raise WorkspaceError("this repository's config names no preview_cleanup command")
-    code, _, output = _run_repo_command(local, config.preview_cleanup, pr, branch, head)
-    return Removed(code == 0, output[-TAIL_CHARS:] if code == 0 else f"{output[-TAIL_CHARS:]}\n(exit {code})" if code is not None else output[-TAIL_CHARS:])
-
-
-def deploy_preview(local: Local, pr: model.PRRef, branch: str, head: str) -> Deployed:
-    """Run `config.preview` (from the default branch, never the working tree) with the shell in `root`, the env
-    `LAND_PR`, `LAND_BRANCH`, and `LAND_HEAD` set, and `config.preview_timeout_s` to finish. HEAD and a clean tree are
-    read from git right before the command, not taken from `local`, which is a pass old, and again right after it: HEAD
-    still `head` and no tracked file changed, so neither another process nor the command itself built something else.
-    Untracked output the command leaves (a build folder) is allowed."""
-    config = local.config
-    if not (config and config.preview):
-        raise WorkspaceError("this repository's config names no preview command")
-
-    def at_head(untracked: str) -> bool:
-        now = git(local.root, "rev-parse", "-q", "--verify", "HEAD^{commit}", check=False).stdout.strip()
-        return now == head and not out(local.root, "status", "--porcelain", f"--untracked-files={untracked}")
-
-    if not at_head(untracked="normal"):
-        raise WorkspaceError(f"the preview must be built from a clean checkout of {head[:12]}")
-    code, stdout, output = _run_repo_command(local, config.preview, pr, branch, head)
-    urls = URL.findall(stdout) or URL.findall(output)
-    if not at_head(untracked="no"):
-        raise WorkspaceError(f"the checkout moved off a clean {head[:12]} while the preview built; it is not a preview of that commit")
-    tail = output[-TAIL_CHARS:]
-    if code == 0 and urls:
-        return Deployed(True, urls[-1], tail)
-    return Deployed(False, None, tail if code == 0 else f"{tail}\n(exit {code})" if code is not None else tail)
+def publication_paths(local: Local, head: str, base_branch: str) -> tuple[str, ...]:
+    """The paths `head` changes against where it forks from `origin/<base_branch>`, fetched first: deleted ones, and
+    both names of a rename, included. Raises WorkspaceError when the diff cannot be read, so nothing is published on a
+    guess about whether it is code."""
+    if not fetch(local.root, base_branch) and not ok(local.root, "rev-parse", "-q", "--verify", f"refs/remotes/origin/{base_branch}"):
+        raise WorkspaceError(f"cannot read origin/{base_branch} to tell what {head[:12]} changes")
+    listed = git(local.root, "diff", "-z", "--name-status", "--find-renames", f"refs/remotes/origin/{base_branch}...{head}").stdout
+    fields, paths = listed.split("\0"), []
+    i = 0
+    while i < len(fields) and fields[i]:
+        status = fields[i]
+        count = 2 if status[:1] in ("R", "C") else 1
+        paths += fields[i + 1:i + 1 + count]
+        i += 1 + count
+    return tuple(dict.fromkeys(paths))
