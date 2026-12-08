@@ -184,6 +184,17 @@ class Contracts(unittest.TestCase):
             contracts.evidence_from_json(json.dumps({"revision": "r", "landing_url": "u", "named": [["n", "/", "../x.png"]],
                                                      "smoke": [], "failures": []}))
 
+    def test_a_prefix_that_looks_like_another_repositorys_pull_request_is_refused(self):
+        path = Path(tempfile.mkdtemp()) / "repository.json"
+        data = json.loads((install.ASSETS / install.CONTROL / "repository.json").read_text())
+        for name, ok in (("site", True), ("site-pr-123", False), ("site-prod", True)):
+            path.write_text(json.dumps({**data, "name": name, "preview_org": "previews", "region": "nrt"}))
+            if ok:
+                self.assertEqual(contracts.read_repository(path, 1, "o/r", "").name, name)
+            else:
+                with self.assertRaisesRegex(contracts.Invalid, "may not hold -pr-"):
+                    contracts.read_repository(path, 1, "o/r", "")
+
     def test_apps_are_named_from_the_owners_prefix_and_the_number_alone(self):
         self.assertEqual([REPO.app(5, "site", True), REPO.app(5, "website", False), REPO.images_app],
                          ["site-pr-5", "site-pr-5-website", "site-images"])
@@ -420,6 +431,23 @@ class Publish(unittest.TestCase):
         with self.assertRaisesRegex(post.GitHubError, "not a PNG"):
             post.read_artifact(folder, contracts.Evidence("r", "u", (contracts.Screenshot("/", "/", PurePosixPath("shot-1.png")),), ()))
 
+    def test_a_landing_path_cannot_end_the_link(self):
+        evidence = contracts.Evidence(REVISION, "https://site-pr-5.fly.dev/a)[x](https://evil", (), ())
+        body = post.comment("cychien/site", PULL, PLAN, contracts.Reviewed(RELEASED, evidence), RUN, None)
+        self.assertIn("[Open the preview](https://site-pr-5.fly.dev/a%29%5Bx%5D%28https://evil)", body)
+
+    def test_a_screenshot_ref_that_holds_another_tree_is_refused(self):
+        client, send = gh({("POST", "git/blobs"): (201, {"sha": "blob"}), ("POST", "git/trees"): (201, {"sha": "tree"}),
+                           ("GET", "git/ref/"): (200, {"object": {"sha": "planted"}}),
+                           ("GET", "git/commits/planted"): (200, {"tree": {"sha": "other"}})})
+        with self.assertRaisesRegex(post.GitHubError, "already holds other screenshots"):
+            post.store_images(client, PULL, RUN, {"shot-1.png": PNG})
+        client, send = gh({("POST", "git/blobs"): (201, {"sha": "blob"}), ("POST", "git/trees"): (201, {"sha": "tree"}),
+                           ("GET", "git/ref/"): (200, {"object": {"sha": "mine"}}),
+                           ("GET", "git/commits/mine"): (200, {"tree": {"sha": "tree"}})})
+        self.assertEqual(post.store_images(client, PULL, RUN, {"shot-1.png": PNG}), "mine")
+        self.assertNotIn("git/commits", [p for m, p, b in send.written()])
+
     def test_markdown_in_a_summary_is_escaped(self):
         body = post.comment("cychien/site", PULL, PLAN, contracts.Failure("boot", "[click](https://evil) <img>"), RUN, None)
         self.assertIn("\\[click\\]\\(https://evil\\) \\<img\\>", body)
@@ -525,7 +553,7 @@ class GitRepo(unittest.TestCase):
 
 class Status(GitRepo):
     def status(self):
-        return install.status(self.install, secrets=lambda repo: {"PREVIEW_FLY_TOKEN"})
+        return install.status(self.install, list_secrets=lambda repo: {"PREVIEW_FLY_TOKEN"})
 
     def test_refuses_without_a_gate(self):
         self.assertEqual(len(self.status()), 1)
@@ -625,6 +653,22 @@ class Prove(GitRepo):
         self.assertEqual(len(destroyed), 1)
         self.assertRegex(destroyed[0], r"^site-pr-9[0-9]{8}$")
         self.assertFalse((install.git_dir(self.root) / install.PROOF).exists())
+
+    def test_an_app_left_on_fly_fails_the_proof(self):
+        fly = FakeFly({"site-images"})
+        fly.destroy = lambda name: False
+        with self.assertRaisesRegex(install.Refused, r"left site-pr-9[0-9]{8} on Fly"):
+            install.prove(self.install, [["/"]], None, self.tmp / "shots", lambda line: None, fly=fly, browser=self.browser)
+        self.assertFalse((install.git_dir(self.root) / install.PROOF).exists())
+
+    def test_a_staged_copy_that_differs_is_refused(self):
+        workflow = self.root / install.WORKFLOW
+        good = workflow.read_text()
+        workflow.write_text("broken")
+        self.git(self.root, "add", "-A")
+        workflow.write_text(good)
+        with self.assertRaisesRegex(install.Refused, "land-preview.yml"):
+            install.prove(self.install, [["/"]], None, self.tmp / "shots", fly=FakeFly())
 
     def test_a_stale_vendored_file_is_refused(self):
         (self.root / ".preview" / "control" / "deploy.py").write_text("tampered")

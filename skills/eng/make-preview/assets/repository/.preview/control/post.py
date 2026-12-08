@@ -30,6 +30,11 @@ def escape(text: str) -> str:
     return MARKDOWN.sub(r"\\\1", text.replace("\n", " "))
 
 
+def url(text: str) -> str:
+    """`text` as a Markdown link target: brackets, parentheses, angle brackets, and spaces percent-encoded."""
+    return urllib.parse.quote(text, safe=":/?#&=%~+,;@!$'*")
+
+
 def environment(number: int) -> str:
     return f"{conventions.ENVIRONMENT_PREFIX}{number}"
 
@@ -67,26 +72,36 @@ def record_release(gh: GitHub, pull: Pull, result: Released | Skipped | Failure,
 
 
 def store_images(gh: GitHub, pull: Pull, run: Run, files: dict[str, bytes]) -> str:
-    """The commit that holds `files`, parentless, under refs/pr-assets/<pr>/<head>/<run>-<attempt>, which no clone of a
-    branch fetches; an existing ref from a retry counts as written."""
+    """The commit that holds exactly `files`, parentless, under refs/pr-assets/<pr>/<head>/<run>-<attempt>, which no
+    clone of a branch fetches. A ref a retry already wrote counts only when its tree is this one."""
     ref = f"refs/pr-assets/{pull.number}/{pull.head}/{run.id}-{run.attempt}"
-    status, existing = gh.call("GET", f"git/ref/{ref[len('refs/'):]}")
-    if status == 200 and isinstance(existing, dict):
-        return existing["object"]["sha"]
     entries = []
     for name, data in sorted(files.items()):
         blob = gh.ok("POST", "git/blobs", {"content": base64.b64encode(data).decode(), "encoding": "base64"}, expect=(201,))
         entries.append({"path": name, "mode": "100644", "type": "blob", "sha": blob["sha"]})
-    tree = gh.ok("POST", "git/trees", {"tree": entries}, expect=(201,))
+    tree = gh.ok("POST", "git/trees", {"tree": entries}, expect=(201,))["sha"]
+
+    def existing() -> str | None:
+        status, found = gh.call("GET", f"git/ref/{ref[len('refs/'):]}")
+        if status != 200 or not isinstance(found, dict):
+            return None
+        sha = found["object"]["sha"]
+        if gh.ok("GET", f"git/commits/{sha}")["tree"]["sha"] != tree:
+            raise GitHubError(f"{ref} already holds other screenshots")
+        return sha
+
+    sha = existing()
+    if sha is not None:
+        return sha
     commit = gh.ok("POST", "git/commits", {"message": f"Preview screenshots of #{pull.number} at {pull.head[:12]}",
-                                           "tree": tree["sha"], "parents": []}, expect=(201,))
-    status, made = gh.call("POST", "git/refs", {"ref": ref, "sha": commit["sha"]})
+                                           "tree": tree, "parents": []}, expect=(201,))
+    status, _ = gh.call("POST", "git/refs", {"ref": ref, "sha": commit["sha"]})
     if status == 201:
         return commit["sha"]
-    status, existing = gh.call("GET", f"git/ref/{ref[len('refs/'):]}")
-    if status == 200 and isinstance(existing, dict):
-        return existing["object"]["sha"]
-    raise GitHubError(f"could not write {ref}: HTTP {status}")
+    sha = existing()
+    if sha is None:
+        raise GitHubError(f"could not write {ref}: HTTP {status}")
+    return sha
 
 
 def read_artifact(artifact_dir: Path, evidence: Evidence) -> dict[str, bytes]:
@@ -127,7 +142,7 @@ def comment(slug: str, pull: Pull, plan: Plan | None, result: Publication, run: 
         return "\n".join([*lines, f"The preview of {head} failed at **{result.stage}**: {escape(result.summary)}",
                           "", f"[The run]({run.url}) has the details. The next push deploys it again."])
     evidence = result.evidence
-    lines += [f"**[Open the preview]({evidence.landing_url})** - built from {head} ([run]({run.url})) {LINK_MARK}", ""]
+    lines += [f"**[Open the preview]({url(evidence.landing_url)})** - built from {head} ([run]({run.url})) {LINK_MARK}", ""]
     if evidence.failures:
         lines += ["The preview is up, but these pages failed in the browser:", "",
                   *(f"- {escape(failure)}" for failure in evidence.failures), ""]

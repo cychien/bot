@@ -3,6 +3,7 @@ no Fly or GitHub credential, and the browser reaches only the preview's own orig
 from __future__ import annotations
 
 import dataclasses
+import re
 import urllib.parse
 from pathlib import Path, PurePosixPath
 
@@ -68,6 +69,8 @@ def _visit(context, visit: Visit, out: Path) -> str | None:
         answer = page.goto(url, wait_until="load", timeout=NAVIGATION_MS)
         if answer is None or answer.status >= 400:
             return f"{visit.name}: the page answered {answer.status if answer else 'nothing'}"
+        if origin_of(answer.url) != origin or origin_of(page.url) != origin:
+            return f"{visit.name}: the page left the preview for {origin_of(page.url)}"
         revision = answer.headers.get("x-preview-revision")
         if revision and revision != visit.target.revision:
             return f"{visit.name}: the page is from revision {revision}, not {visit.target.revision}"
@@ -113,7 +116,14 @@ def _context(browser, allowed: frozenset[str]):
         else:
             r.abort("blockedbyclient")
 
+    def socket(ws):
+        if origin_of(ws.url.replace("ws", "http", 1)) in allowed:
+            ws.connect_to_server()
+        else:
+            ws.close()
+
     context.route("**/*", route)
+    context.route_web_socket(re.compile(".*"), socket)
     return context
 
 

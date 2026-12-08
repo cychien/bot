@@ -16,6 +16,7 @@ import inspect
 import json
 import os
 import re
+import secrets
 import shlex
 import subprocess
 import sys
@@ -133,9 +134,15 @@ def generated(assets: Path = ASSETS) -> dict[str, bytes]:
     return files
 
 
-def stale(install: Install) -> tuple[str, ...]:
-    return tuple(rel for rel, data in generated(install.assets).items()
-                 if not (install.root / rel).is_file() or (install.root / rel).read_bytes() != data)
+def stale(install: Install, staged: bool = False) -> tuple[str, ...]:
+    """The generated files that differ from what vendor writes, in the working tree or, with `staged`, in the index."""
+    def held(rel: str) -> bytes | None:
+        if staged:
+            done = git(install.root, "show", f":{rel}", check=False)
+            return done.stdout if done.returncode == 0 else None
+        path = install.root / rel
+        return path.read_bytes() if path.is_file() else None
+    return tuple(rel for rel, data in generated(install.assets).items() if held(rel) != data)
 
 
 def with_rule(body: str) -> str:
@@ -218,7 +225,7 @@ def secret_names(repo: str) -> set[str] | None:
     return {item["name"] for item in json.loads(done.stdout or "[]")}
 
 
-def status(install: Install, secrets: Callable[[str], set[str] | None] = secret_names) -> tuple[str, ...]:
+def status(install: Install, list_secrets: Callable[[str], set[str] | None] = secret_names) -> tuple[str, ...]:
     """What the repository lacks, in order, or () when its previews are installed and current. Refuses to list more
     until the default branch's land/policy gates .preview/control/**, since until then a pull request could change
     the scripts that hold the Fly token."""
@@ -255,7 +262,7 @@ def status(install: Install, secrets: Callable[[str], set[str] | None] = secret_
         lines.append("AGENTS.md lacks the previews rule: run `make-preview vendor`")
     if any((root / "docs" / name).is_file() for name in ("package.json", "index.html", "astro.config.mjs")):
         lines.append("docs/ holds a site, but land treats docs/** as documentation and deploys no preview for a change to it alone")
-    names = secrets(slug(root))
+    names = list_secrets(slug(root))
     if names is None:
         lines.append("`gh` could not list the repository's Actions secrets; check PREVIEW_FLY_TOKEN by hand")
     elif "PREVIEW_FLY_TOKEN" not in names:
@@ -294,9 +301,10 @@ def prove(install: Install, shots: list[list[str]], no_shot: str | None, screens
     browser code, photographed into `screenshots`, and destroyed whatever happened. A passing proof is recorded for the
     tree, so `install` can refuse any other."""
     root = install.root
-    outdated = stale(install)
+    outdated = sorted(set(stale(install)) | set(stale(install, staged=True)))
     if outdated:
-        raise Refused(f"not the current copy: {', '.join(outdated)}; run `make-preview vendor` and stage the result")
+        raise Refused(f"not the current copy, in the working tree or the index: {', '.join(outdated)}; run `make-preview vendor` "
+                      "and stage the result")
     repo = repository(root)
     contracts = control(root)
     deploy, fly_module = importlib.import_module("deploy"), importlib.import_module("fly")
@@ -313,7 +321,7 @@ def prove(install: Install, shots: list[list[str]], no_shot: str | None, screens
     if refused:
         raise Refused(refused)
     stamp = int(time.time())
-    number = PROVE_NUMBER + stamp % 100_000_000
+    number = PROVE_NUMBER + secrets.randbelow(100_000_000)
     screenshots.mkdir(parents=True, exist_ok=True)
     log = screenshots / "flyctl.log"
     if fly is None:
@@ -340,8 +348,11 @@ def prove(install: Install, shots: list[list[str]], no_shot: str | None, screens
     except contracts.StageFailure as e:
         raise Refused(f"the proof failed at {e.stage}: {e.summary}; flyctl's output is in {log}") from None
     finally:
+        left = [app for app in apps if not fly.destroy(app)]
         for app in apps:
-            say(f"destroyed {app}" if fly.destroy(app) else f"could not destroy {app}: run `flyctl apps destroy {app} --yes`")
+            say(f"could not destroy {app}: run `flyctl apps destroy {app} --yes`" if app in left else f"destroyed {app}")
+    if left:
+        raise Refused(f"the proof left {', '.join(left)} on Fly; destroy {'it' if len(left) == 1 else 'them'} and prove again")
     shots = tuple(screenshots / str(s.png) for s in (*evidence.named, *evidence.smoke))
     if not evidence.failures:
         (git_dir(root) / PROOF).write_text(json.dumps({"tree": tree, "at": stamp, "screenshots": [str(p) for p in shots]}) + "\n")
@@ -378,8 +389,8 @@ def install_branch(install: Install, apply: bool, run: Callable = subprocess.run
     if not branch or branch == default_branch(root):
         raise Refused("commit the previews on a branch of their own, not the default branch")
     repo = slug(root)
-    secrets = ["PREVIEW_FLY_TOKEN", *(["PREVIEW_TEST_VALUES"] if repository(root).runtime_test_keys else [])]
-    steps = [*(["gh", "secret", "set", name, "--repo", repo] for name in secrets),
+    needed = ["PREVIEW_FLY_TOKEN", *(["PREVIEW_TEST_VALUES"] if repository(root).runtime_test_keys else [])]
+    steps = [*(["gh", "secret", "set", name, "--repo", repo] for name in needed),
              ["git", "-C", str(root), "push", "--set-upstream", "origin", branch],
              ["gh", "pr", "create", "--repo", repo, "--head", branch, "--title", PR_TITLE, "--body", PR_BODY]]
     if not apply:
@@ -387,7 +398,7 @@ def install_branch(install: Install, apply: bool, run: Callable = subprocess.run
         for step in steps:
             say("  " + shlex.join(step[:9]))
         return
-    for name in secrets:
+    for name in needed:
         if not env.get(name):
             raise Refused(f"set {name} first: " + ("a deploy token of the previews organization (`flyctl tokens create org`)"
                                                    if name == "PREVIEW_FLY_TOKEN" else "the JSON of the test keys repository.json allows"))

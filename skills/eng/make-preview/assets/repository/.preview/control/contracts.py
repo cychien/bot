@@ -280,8 +280,11 @@ def read_repository(path: Path, repo_id: int, slug: str, workflow_sha: str) -> R
     keys, origins = data.get("runtime_test_keys", []), data.get("browser_test_origins", [])
     if not isinstance(keys, list) or not isinstance(origins, list):
         raise Invalid("runtime_test_keys and browser_test_origins must be lists")
+    name = _str(data.get("name"), NAME, "name")
+    if "-pr-" in name:
+        raise Invalid(f"{path.name}: name may not hold -pr-, or one repository's apps would look like another's pull requests")
     return Repository(
-        id=repo_id, slug=slug, default_sha=workflow_sha, name=_str(data.get("name"), NAME, "name"),
+        id=repo_id, slug=slug, default_sha=workflow_sha, name=name,
         fly_org=_str(data.get("preview_org"), ORG, "preview_org"), region=_str(data.get("region"), REGION, "region"),
         limits=Limits(_int(limits.get("targets"), 1, 8, "limits.targets"),
                       _int(limits.get("memory_mb"), MEMORY_STEP, 16384, "limits.memory_mb"),
