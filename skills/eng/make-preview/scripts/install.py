@@ -1,0 +1,467 @@
+#!/usr/bin/env python3
+"""The owner's side of a repository's previews.
+
+  status              what the repository lacks, in order; nothing once its previews are installed and current
+  vendor              write the workflow, .preview/control/, and the AGENTS.md rule; scaffold .preview/ when absent
+  prove               release the staged tree to throwaway apps with the workflow's own code, photograph it, destroy them
+  install [--apply]   the owner's line: store the secrets, push the branch, open its pull request
+  configure-actions   once the workflow is on the default branch: land setup, which requires preview/boot
+"""
+from __future__ import annotations
+
+import argparse
+import dataclasses
+import importlib
+import inspect
+import json
+import os
+import re
+import shlex
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+from typing import Callable
+
+SKILL = Path(__file__).resolve().parent.parent
+ASSETS = SKILL / "assets" / "repository"
+CONTROL = ".preview/control"
+WORKFLOW = ".github/workflows/land-preview.yml"
+SCAFFOLDS = (".preview/app.json", ".preview/Dockerfile", ".preview/Caddyfile")
+RULE_START = "<!-- make-preview:rule -->"
+RULE_END = "<!-- /make-preview:rule -->"
+RULE = """## Previews
+
+Every pull request that changes code gets a preview from `.preview/` (see `.preview/README.md`). A change that adds or
+changes a runtime variable, a service, a build or start command, or a page a feature needs updates `.preview/app.json`
+and its Dockerfile in the same pull request; the required `preview/boot` check fails the pull request that forgets.
+Name what the preview should photograph with `land next --shot <path> [<selector>]`, or say why there is nothing to see
+with `--no-shot "<reason>"`. Never edit `.preview/control/` or `.github/workflows/land-preview.yml`: `make-preview
+vendor` writes them."""
+PROOF = "make-preview-proof.json"
+PROVE_NUMBER = 900_000_000
+PLACEHOLDER = re.compile(r"<.*>")
+
+
+class Refused(Exception):
+    pass
+
+
+def _land_scripts() -> Path:
+    for skill in (Path(os.path.abspath(__file__)).parent.parent, SKILL):
+        for candidate in (skill.parent / "land" / "scripts", skill.parent.parent / "shared" / "land" / "scripts"):
+            if (candidate / "land_lib" / "policy.py").is_file():
+                return candidate
+    raise SystemExit("make-preview: the land skill is not installed beside it")
+
+
+LAND_SCRIPTS = _land_scripts()
+sys.path.insert(0, str(LAND_SCRIPTS))
+from land_lib import policy  # noqa: E402
+
+
+@dataclasses.dataclass(frozen=True)
+class Install:
+    root: Path
+    assets: Path = ASSETS
+    land_scripts: Path = LAND_SCRIPTS
+
+
+@dataclasses.dataclass(frozen=True)
+class Proof:
+    staged_tree: str
+    screenshots: tuple[Path, ...]
+    failures: tuple[str, ...]
+
+
+def git(root: Path, *args: str, check: bool = True) -> subprocess.CompletedProcess:
+    done = subprocess.run(["git", "-C", str(root), *args], capture_output=True)
+    if check and done.returncode:
+        raise Refused(f"git {' '.join(args[:2])}: {done.stderr.decode(errors='replace').strip()[:300]}")
+    return done
+
+
+def text(root: Path, *args: str) -> str:
+    return git(root, *args).stdout.decode().strip()
+
+
+def default_branch(root: Path) -> str:
+    found = git(root, "symbolic-ref", "-q", "--short", "refs/remotes/origin/HEAD", check=False).stdout.decode().strip()
+    return found.split("/", 1)[1] if found.startswith("origin/") else "main"
+
+
+def on_default(root: Path, path: str) -> str | None:
+    done = git(root, "show", f"refs/remotes/origin/{default_branch(root)}:{path}", check=False)
+    return done.stdout.decode() if done.returncode == 0 else None
+
+
+def slug(root: Path) -> str:
+    url = text(root, "config", "--get", "remote.origin.url")
+    found = re.search(r"github\.com[:/]([^/\s]+)/([^/\s]+?)(?:\.git)?/?$", url)
+    if not found:
+        raise Refused("origin is not a GitHub repository")
+    return f"{found.group(1)}/{found.group(2)}"
+
+
+def git_dir(root: Path) -> Path:
+    found = Path(text(root, "rev-parse", "--git-dir"))
+    return found if found.is_absolute() else root / found
+
+
+# --- what vendor writes ------------------------------------------------------------------------------------------------
+
+
+def render_conventions() -> str:
+    names = (("WORKFLOW", policy.PREVIEW_WORKFLOW), ("WORKFLOW_PATH", policy.PREVIEW_WORKFLOW_PATH),
+             ("BOOT_CHECK", policy.PREVIEW_CHECK), ("ENVIRONMENT_PREFIX", policy.PREVIEW_ENVIRONMENT_PREFIX),
+             ("TASK", policy.PREVIEW_TASK), ("SKIP_REASONS", policy.PREVIEW_SKIP_REASONS))
+    return "\n".join([
+        '"""What this workflow shares with land/policy, generated from land\'s policy.py by `make-preview vendor`."""',
+        "import re", "", *(f"{name} = {value!r}" for name, value in names),
+        f"DOCS_ROOT_FILE = re.compile({policy.DOCS_ROOT_FILE.pattern!r})", "", "", inspect.getsource(policy.docs_only).rstrip(), ""])
+
+
+def generated(assets: Path = ASSETS) -> dict[str, bytes]:
+    """Every file vendor owns, by repository path, as it must read."""
+    files = {WORKFLOW: (assets / WORKFLOW).read_bytes(), ".preview/README.md": (assets / ".preview" / "README.md").read_bytes()}
+    for path in sorted((assets / CONTROL).iterdir()):
+        if path.is_file() and path.suffix in (".py", ".txt"):
+            files[f"{CONTROL}/{path.name}"] = path.read_bytes()
+    files[f"{CONTROL}/preview_request.py"] = (LAND_SCRIPTS / "land_lib" / "preview_request.py").read_bytes()
+    files[f"{CONTROL}/conventions.py"] = render_conventions().encode()
+    return files
+
+
+def stale(install: Install) -> tuple[str, ...]:
+    return tuple(rel for rel, data in generated(install.assets).items()
+                 if not (install.root / rel).is_file() or (install.root / rel).read_bytes() != data)
+
+
+def with_rule(body: str) -> str:
+    block = f"{RULE_START}\n{RULE}\n{RULE_END}"
+    if RULE_START in body and RULE_END in body:
+        return body[:body.index(RULE_START)] + block + body[body.index(RULE_END) + len(RULE_END):]
+    return f"{body.rstrip()}\n\n{block}\n" if body.strip() else f"{block}\n"
+
+
+def repository_config(existing: dict | None, args: argparse.Namespace, assets: Path = ASSETS) -> dict:
+    updated = dict(existing or json.loads((assets / CONTROL / "repository.json").read_text()))
+    for key, value in (("name", args.name), ("preview_org", args.org), ("region", args.region)):
+        if value:
+            updated[key] = value
+    if args.key:
+        updated["runtime_test_keys"] = sorted(set(args.key))
+    if args.origin:
+        updated["browser_test_origins"] = sorted(set(args.origin))
+    return updated
+
+
+def vendor(install: Install, args: argparse.Namespace) -> tuple[Path, ...]:
+    """Write each generated file that differs, the owner's repository.json, the scaffolds the app's side starts from
+    when absent, and the AGENTS.md rule; the paths it changed."""
+    root, changed = install.root, []
+
+    def write(rel: str, data: bytes) -> None:
+        path = root / rel
+        if path.is_file() and path.read_bytes() == data:
+            return
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(data)
+        changed.append(Path(rel))
+
+    for rel, data in generated(install.assets).items():
+        write(rel, data)
+    config = root / CONTROL / "repository.json"
+    existing = json.loads(config.read_text()) if config.is_file() else None
+    write(f"{CONTROL}/repository.json", (json.dumps(repository_config(existing, args, install.assets), indent=2) + "\n").encode())
+    if not (root / ".preview" / "app.json").exists():
+        for rel in SCAFFOLDS:
+            write(rel, (install.assets / rel).read_bytes())
+    agents = root / "AGENTS.md"
+    write("AGENTS.md", with_rule(agents.read_text() if agents.is_file() else "").encode())
+    return tuple(changed)
+
+
+# --- status -----------------------------------------------------------------------------------------------------------
+
+
+def control(root: Path):
+    """The repository's vendored control modules, imported from its checkout."""
+    folder = str(root / CONTROL)
+    sys.dont_write_bytecode = True
+    if folder not in sys.path:
+        sys.path.insert(0, folder)
+    return importlib.import_module("contracts")
+
+
+def repository(root: Path):
+    contracts = control(root)
+    path = root / CONTROL / "repository.json"
+    if not path.is_file():
+        raise Refused(f"{CONTROL}/repository.json is missing: run `make-preview vendor --name <prefix> --org <org> --region <region>`")
+    data = json.loads(path.read_text())
+    unset = [key for key in ("name", "preview_org", "region") if PLACEHOLDER.fullmatch(str(data.get(key, "")))]
+    if unset:
+        raise Refused(f"{CONTROL}/repository.json has no {', '.join(unset)} yet: run `make-preview vendor --name <prefix> "
+                      "--org <org> --region <region>`")
+    try:
+        return contracts.read_repository(path, 1, slug(root), "")
+    except contracts.Invalid as e:
+        raise Refused(f"{CONTROL}/repository.json: {e}") from None
+
+
+def secret_names(repo: str) -> set[str] | None:
+    done = subprocess.run(["gh", "secret", "list", "--repo", repo, "--json", "name"], capture_output=True, text=True)
+    if done.returncode:
+        return None
+    return {item["name"] for item in json.loads(done.stdout or "[]")}
+
+
+def status(install: Install, secrets: Callable[[str], set[str] | None] = secret_names) -> tuple[str, ...]:
+    """What the repository lacks, in order, or () when its previews are installed and current. Refuses to list more
+    until the default branch's land/policy gates .preview/control/**, since until then a pull request could change
+    the scripts that hold the Fly token."""
+    root = install.root
+    default = default_branch(root)
+    git(root, "fetch", "--quiet", "origin", default, check=False)
+    try:
+        config = json.loads(on_default(root, policy.CONFIG_PATH) or "null")
+    except ValueError:
+        config = None
+    if not isinstance(config, dict) or config.get("mode") != "gated":
+        return (f"{default} has no land gate: run `skit land setup` first, since without it a pull request could change the "
+                "scripts that hold the Fly token",)
+    if policy.PREVIEW_CONTROL not in (on_default(root, policy.WORKFLOW_PATH) or ""):
+        return (f"{default}'s land/policy does not gate {policy.PREVIEW_CONTROL}: run `skit land setup` and merge its pull "
+                "request first",)
+    outdated = stale(install)
+    if outdated:
+        return (f"not the current copy: {', '.join(outdated)}; run `make-preview vendor`",)
+    lines = []
+    try:
+        repo = repository(root)
+    except Refused as e:
+        return (str(e),)
+    contracts = control(root)
+    try:
+        refused = contracts.unsupported(contracts.read_app(root, repo))
+        if refused:
+            lines.append(f".preview/app.json: {refused}")
+    except contracts.Invalid as e:
+        lines.append(f"{e}; write .preview/app.json and each target's Dockerfile per .preview/README.md")
+    agents = root / "AGENTS.md"
+    if not agents.is_file() or with_rule(agents.read_text()) != agents.read_text():
+        lines.append("AGENTS.md lacks the previews rule: run `make-preview vendor`")
+    if any((root / "docs" / name).is_file() for name in ("package.json", "index.html", "astro.config.mjs")):
+        lines.append("docs/ holds a site, but land treats docs/** as documentation and deploys no preview for a change to it alone")
+    names = secrets(slug(root))
+    if names is None:
+        lines.append("`gh` could not list the repository's Actions secrets; check PREVIEW_FLY_TOKEN by hand")
+    elif "PREVIEW_FLY_TOKEN" not in names:
+        lines.append("the repository has no PREVIEW_FLY_TOKEN secret: the owner's `skit make-preview install --apply` stores it")
+    if on_default(root, WORKFLOW) is None:
+        lines.append(f"the previews are not on {default} yet: commit them on a branch, run `make-preview prove`, and hand the "
+                     "owner `skit make-preview install --apply`")
+    elif policy.PREVIEW_CHECK not in config.get("checks", []):
+        lines.append(f"{policy.PREVIEW_CHECK} is not a required check yet: the owner runs `skit make-preview configure-actions --apply`")
+    return tuple(lines)
+
+
+# --- prove ------------------------------------------------------------------------------------------------------------
+
+
+SHOOT = """
+import sys
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+import contracts, shoot
+evidence = shoot.capture(contracts.plan_from_json(sys.argv[2]), contracts.result_from_json(sys.argv[3]), Path(sys.argv[4]))
+print(contracts.evidence_json(evidence))
+"""
+
+
+def fly_token(flyctl: str) -> str:
+    token = os.environ.get("FLY_API_TOKEN") or subprocess.run([flyctl, "auth", "token"], capture_output=True, text=True).stdout.strip()
+    if not token:
+        raise Refused("no Fly token: set FLY_API_TOKEN to a token of the previews organization, or log flyctl in")
+    return token
+
+
+def prove(install: Install, shots: list[list[str]], no_shot: str | None, screenshots: Path, say: Callable[[str], None] = print,
+          fly=None, browser: list[str] | None = None) -> Proof:
+    """The staged tree (the index) released to throwaway apps through the workflow's own build, release, health, and
+    browser code, photographed into `screenshots`, and destroyed whatever happened. A passing proof is recorded for the
+    tree, so `install` can refuse any other."""
+    root = install.root
+    outdated = stale(install)
+    if outdated:
+        raise Refused(f"not the current copy: {', '.join(outdated)}; run `make-preview vendor` and stage the result")
+    repo = repository(root)
+    contracts = control(root)
+    deploy, fly_module = importlib.import_module("deploy"), importlib.import_module("fly")
+    request = contracts.preview_request.from_flags(shots, None if shots else no_shot or "make-preview prove", False)
+    tree = text(root, "write-tree")
+    exported = Path(tempfile.mkdtemp(prefix="make-preview-tree-"))
+    deploy.extract(git(root, "archive", "--format=tar", tree).stdout, exported, strip_top=False)
+    try:
+        declaration = contracts.read_app(exported, repo)
+        contracts.check_request(declaration, request, repo.limits)
+    except contracts.Invalid as e:
+        raise Refused(f"the staged tree: {e}") from None
+    refused = contracts.unsupported(declaration)
+    if refused:
+        raise Refused(refused)
+    stamp = int(time.time())
+    number = PROVE_NUMBER + stamp % 100_000_000
+    screenshots.mkdir(parents=True, exist_ok=True)
+    log = screenshots / "flyctl.log"
+    if fly is None:
+        flyctl = os.environ.get("FLYCTL", "flyctl")
+
+        def keep(line: str) -> None:
+            with log.open("a") as f:
+                f.write(line + "\n")
+        fly = fly_module.Fly(fly_token(flyctl), flyctl, print_line=keep)
+    plan = contracts.Plan(contracts.Pull(number, tree, 1, "opened"), request, repo.browser_test_origins)
+    apps = [repo.app(number, t.name, i == 0) for i, t in enumerate(declaration.targets)]
+    say(f"proving the staged tree {tree[:12]} on {', '.join(apps)}")
+    try:
+        released = deploy.deploy(repo, plan, declaration, exported, contracts.Run(stamp, 1, "make-preview prove"), fly,
+                                 lambda: True, number=number)
+        say(f"healthy at {released.revision}: {', '.join(t.origin for t in released.targets)}")
+        python = browser or [os.environ.get("PREVIEW_BROWSER_PYTHON", sys.executable)]
+        done = subprocess.run([*python, "-I", "-B", "-c", SHOOT, str(root / CONTROL), contracts.plan_json(plan),
+                               contracts.result_json(released), str(screenshots)], capture_output=True, text=True)
+        if done.returncode:
+            raise Refused(f"the browser did not run: {done.stderr.strip()[-400:]}\nSet PREVIEW_BROWSER_PYTHON to a Python with "
+                          f"{CONTROL}/requirements-browser.txt installed and `playwright install chromium` run.")
+        evidence = contracts.evidence_from_json(done.stdout.strip().splitlines()[-1])
+    except contracts.StageFailure as e:
+        raise Refused(f"the proof failed at {e.stage}: {e.summary}; flyctl's output is in {log}") from None
+    finally:
+        for app in apps:
+            say(f"destroyed {app}" if fly.destroy(app) else f"could not destroy {app}: run `flyctl apps destroy {app} --yes`")
+    shots = tuple(screenshots / str(s.png) for s in (*evidence.named, *evidence.smoke))
+    if not evidence.failures:
+        (git_dir(root) / PROOF).write_text(json.dumps({"tree": tree, "at": stamp, "screenshots": [str(p) for p in shots]}) + "\n")
+    return Proof(tree, shots, evidence.failures)
+
+
+# --- install and configure-actions --------------------------------------------------------------------------------------
+
+
+PR_TITLE = "ci: a preview for every pull request that changes code"
+PR_BODY = """## Scope
+
+Vendors land's previews: `.github/workflows/land-preview.yml`, `.preview/control/`, this repository's `.preview/app.json`
+and Dockerfile, and the AGENTS.md rule that keeps them current.
+
+## Why
+
+Every pull request that changes code gets a Fly preview, the screenshots its author names, and a `preview/boot` check,
+and the preview is destroyed when the pull request closes. After this merges, `skit make-preview configure-actions --apply`
+makes `preview/boot` required.
+"""
+
+
+def install_branch(install: Install, apply: bool, run: Callable = subprocess.run, say: Callable[[str], None] = print,
+                   env: dict | None = None) -> None:
+    """Store the secrets, push the branch, and open its pull request, all with the owner's own logins: the bot may not
+    push a workflow. Refuses a commit whose tree `prove` did not pass."""
+    root, env = install.root, os.environ if env is None else env
+    record = git_dir(root) / PROOF
+    proved = json.loads(record.read_text()).get("tree") if record.is_file() else None
+    branch = text(root, "branch", "--show-current")
+    if proved != text(root, "rev-parse", "HEAD^{tree}"):
+        raise Refused("`make-preview prove` has not passed on this commit's tree: commit everything, then prove it")
+    if not branch or branch == default_branch(root):
+        raise Refused("commit the previews on a branch of their own, not the default branch")
+    repo = slug(root)
+    secrets = ["PREVIEW_FLY_TOKEN", *(["PREVIEW_TEST_VALUES"] if repository(root).runtime_test_keys else [])]
+    steps = [*(["gh", "secret", "set", name, "--repo", repo] for name in secrets),
+             ["git", "-C", str(root), "push", "--set-upstream", "origin", branch],
+             ["gh", "pr", "create", "--repo", repo, "--head", branch, "--title", PR_TITLE, "--body", PR_BODY]]
+    if not apply:
+        say("`install --apply` runs, with your own logins:")
+        for step in steps:
+            say("  " + shlex.join(step[:9]))
+        return
+    for name in secrets:
+        if not env.get(name):
+            raise Refused(f"set {name} first: " + ("a deploy token of the previews organization (`flyctl tokens create org`)"
+                                                   if name == "PREVIEW_FLY_TOKEN" else "the JSON of the test keys repository.json allows"))
+    for step in steps:
+        secret = step[3] if step[:3] == ["gh", "secret", "set"] else None
+        done = run(step, input=env[secret] if secret else None, text=True, capture_output=True)
+        if done.returncode:
+            raise Refused(f"{' '.join(step[:4])} failed: {(done.stderr or done.stdout).strip()[:300]}")
+        say(f"done: {' '.join(step[:4])}")
+
+
+def configure_actions(install: Install, apply: bool, run: Callable = subprocess.run) -> int:
+    """land setup, once the workflow is on the default branch; it adds preview/boot and the Actions policy."""
+    if on_default(install.root, WORKFLOW) is None:
+        raise Refused(f"{WORKFLOW} is not on {default_branch(install.root)} yet: merge the install pull request first")
+    return run([sys.executable, str(install.land_scripts / "land.py"), "setup", *(["--apply"] if apply else [])],
+               cwd=install.root).returncode
+
+
+def parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(prog="make-preview", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = p.add_subparsers(dest="command", required=True)
+    sub.add_parser("status", help="what the repository lacks")
+    v = sub.add_parser("vendor", help="write the vendored files; the flags set repository.json")
+    v.add_argument("--name", help="the prefix of every preview app's name")
+    v.add_argument("--org", help="the Fly organization that holds previews")
+    v.add_argument("--region", help="the Fly region previews run in")
+    v.add_argument("--key", action="append", default=[], help="a runtime test key app.json may name")
+    v.add_argument("--origin", action="append", default=[], help="an https origin the browser may reach besides the preview")
+    pr = sub.add_parser("prove", help="release the staged tree to throwaway apps and photograph it")
+    shots = pr.add_mutually_exclusive_group()
+    shots.add_argument("--shot", action="append", nargs="+", default=[], metavar="PATH [SELECTOR]")
+    shots.add_argument("--no-shot", metavar="REASON")
+    pr.add_argument("--out", help="where the screenshots go; a new folder by default")
+    i = sub.add_parser("install", help="store the secrets, push the branch, and open its pull request, as the owner")
+    i.add_argument("--apply", action="store_true")
+    c = sub.add_parser("configure-actions", help="land setup once the workflow is on the default branch")
+    c.add_argument("--apply", action="store_true")
+    return p
+
+
+def run_command(args: argparse.Namespace, install: Install) -> int:
+    if args.command == "status":
+        lines = status(install)
+        print("\n".join(f"- {line}" for line in lines) or "The previews are installed and current; nothing to do.")
+        return 1 if lines else 0
+    if args.command == "vendor":
+        changed = vendor(install, args)
+        print("\n".join(f"wrote {path}" for path in changed) or "Nothing to do: every vendored file is current.")
+        return 0
+    if args.command == "prove":
+        folder = Path(args.out) if args.out else Path(tempfile.mkdtemp(prefix="make-preview-shots-"))
+        proof = prove(install, args.shot, args.no_shot, folder)
+        print("\n".join([*(f"screenshot: {shot}" for shot in proof.screenshots), *(f"failed: {f}" for f in proof.failures)]))
+        print(f"Proved the tree {proof.staged_tree[:12]}." if not proof.failures else "The proof failed; nothing was recorded.")
+        return 1 if proof.failures else 0
+    if args.command == "install":
+        install_branch(install, args.apply)
+        return 0
+    return configure_actions(install, args.apply)
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = parser().parse_args(argv)
+    top = subprocess.run(["git", "rev-parse", "--show-toplevel"], capture_output=True, text=True)
+    if top.returncode:
+        print("make-preview: run it inside the repository's checkout")
+        return 2
+    try:
+        return run_command(args, Install(Path(top.stdout.strip())))
+    except (Refused, ValueError) as e:
+        print(f"make-preview {args.command}: {e}")
+        return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

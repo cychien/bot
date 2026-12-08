@@ -1,0 +1,13 @@
+{
+  "version": 1,
+  "name": "<app-name-prefix>",
+  "preview_org": "<owner-selected-preview-org>",
+  "region": "<owner-selected-region>",
+  "limits": {
+    "targets": 3,
+    "memory_mb": 2048,
+    "shots": 8
+  },
+  "runtime_test_keys": [],
+  "browser_test_origins": []
+}

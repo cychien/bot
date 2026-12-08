@@ -46,7 +46,7 @@ class PreviewRequest:
     session: ReviewSession = "reviewer"
 
 
-def _path(text: str) -> str:
+def page_path(text: str) -> str:
     if not (text.startswith("/") and not text.startswith("//") and len(text) <= MAX_PATH):
         raise ValueError(f"a shot path is a page of the preview starting with one /, such as /pricing: {text[:80]!r}")
     if "\\" in text or CONTROL.search(text) or UNSAFE_ESCAPE.search(text) or "/../" in text + "/" or "/./" in text + "/":
@@ -63,7 +63,7 @@ def _text(text: str, what: str) -> str:
 def _shot(path: str, selector: str | None, target: str | None) -> Shot:
     if target is not None and not TARGET.fullmatch(target):
         raise ValueError(f"a target is a name from .preview/app.json, [a-z][a-z0-9-]{{0,15}}: {target[:40]!r}")
-    return Shot(_path(path), None if selector is None else _text(selector, "a selector"), target)
+    return Shot(page_path(path), None if selector is None else _text(selector, "a selector"), target)
 
 
 def _request(shots: list[Shot], no_shot: str | None, session: str) -> PreviewRequest:

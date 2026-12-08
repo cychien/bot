@@ -1,0 +1,180 @@
+# Installed by make-preview. Do not edit here: change the skill and run `make-preview vendor` again.
+#
+# Every job runs .preview/control/ as the default branch holds it, never the pull request's copy. The pull request's
+# tree only reaches Fly's remote builder as a build context, and the browser that opens its pages holds no credential.
+name: land-preview
+run-name: ${{ github.event_name == 'pull_request_target' && format('preview/{0}/{1}/{2}/{3}', github.event.action, github.event.pull_request.number, github.event.pull_request.head.repo.id, github.event.pull_request.head.sha) || 'preview/maintenance' }}
+
+on:
+  pull_request_target:
+    types: [opened, synchronize, reopened, closed]
+  workflow_dispatch:
+    inputs:
+      pull_request:
+        description: Closed pull request whose preview to destroy
+        required: true
+        type: number
+  schedule:
+    - cron: "17 4 * * *"
+
+permissions: {}
+
+concurrency:
+  group: land-preview-${{ github.event.pull_request.number || inputs.pull_request || 'sweep' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request_target' && github.event.action == 'closed' }}
+
+env:
+  CONTROL: .preview/control
+
+jobs:
+  fly:
+    if: github.event_name == 'pull_request_target' && github.event.action != 'closed'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      pull-requests: read
+      deployments: write
+    outputs:
+      plan: ${{ steps.fly.outputs.plan }}
+      result: ${{ steps.fly.outputs.result }}
+      capture: ${{ steps.fly.outputs.capture }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.workflow_sha }}
+          persist-credentials: false
+      - id: fly
+        env:
+          GH_TOKEN: ${{ github.token }}
+          WORKFLOW_SHA: ${{ github.workflow_sha }}
+          FLY_API_TOKEN: ${{ github.event.pull_request.head.repo.id == github.event.repository.id && secrets.PREVIEW_FLY_TOKEN || '' }}
+        run: python3 "$CONTROL/ci.py" fly
+
+  shoot:
+    needs: fly
+    if: needs.fly.outputs.capture == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    outputs:
+      evidence: ${{ steps.shoot.outputs.evidence }}
+      artifact_id: ${{ steps.upload.outputs.artifact-id }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.workflow_sha }}
+          persist-credentials: false
+      - name: Install the browser
+        run: |
+          python3 -m venv "$RUNNER_TEMP/browser"
+          "$RUNNER_TEMP/browser/bin/pip" install --disable-pip-version-check --require-hashes -r "$CONTROL/requirements-browser.txt"
+          "$RUNNER_TEMP/browser/bin/python" -m playwright install --with-deps chromium
+      - id: shoot
+        env:
+          PREVIEW_PLAN: ${{ needs.fly.outputs.plan }}
+          PREVIEW_TARGET: ${{ needs.fly.outputs.result }}
+          PREVIEW_ARTIFACT_DIR: ${{ runner.temp }}/preview-evidence
+        run: '"$RUNNER_TEMP/browser/bin/python" "$CONTROL/ci.py" shoot'
+      - id: upload
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: preview-evidence-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/preview-evidence
+          retention-days: 3
+          compression-level: 0
+          if-no-files-found: ignore
+
+  boot:
+    name: preview/boot
+    needs: [fly, shoot]
+    if: always() && github.event_name == 'pull_request_target' && github.event.action != 'closed'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+      pull-requests: write
+      deployments: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.workflow_sha }}
+          persist-credentials: false
+      - id: download
+        if: needs.shoot.result == 'success' && needs.shoot.outputs.artifact_id != ''
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          artifact-ids: ${{ needs.shoot.outputs.artifact_id }}
+          skip-decompress: true
+          digest-mismatch: error
+          path: ${{ runner.temp }}/preview-evidence
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          WORKFLOW_SHA: ${{ github.workflow_sha }}
+          PREVIEW_PLAN: ${{ needs.fly.outputs.plan }}
+          PREVIEW_TARGET: ${{ needs.fly.outputs.result }}
+          PREVIEW_EVIDENCE: ${{ needs.shoot.outputs.evidence }}
+          PREVIEW_FLY_RESULT: ${{ needs.fly.result }}
+          PREVIEW_SHOOT_RESULT: ${{ needs.shoot.result }}
+          PREVIEW_ARTIFACT_DIR: ${{ runner.temp }}/preview-evidence
+        run: python3 "$CONTROL/ci.py" post
+
+  destroy:
+    if: github.event.action == 'closed' || (github.event_name == 'workflow_dispatch' && github.ref_name == github.event.repository.default_branch)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      destroyed: ${{ steps.destroy.outputs.destroyed }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.workflow_sha }}
+          persist-credentials: false
+      - id: destroy
+        env:
+          GH_TOKEN: ${{ github.token }}
+          WORKFLOW_SHA: ${{ github.workflow_sha }}
+          FLY_API_TOKEN: ${{ secrets.PREVIEW_FLY_TOKEN }}
+        run: python3 "$CONTROL/ci.py" destroy
+
+  archive:
+    needs: destroy
+    if: needs.destroy.outputs.destroyed == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: write
+      deployments: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.workflow_sha }}
+          persist-credentials: false
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          WORKFLOW_SHA: ${{ github.workflow_sha }}
+        run: python3 "$CONTROL/ci.py" archive
+
+  sweep:
+    if: github.event_name == 'schedule'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      actions: write
+      contents: read
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.workflow_sha }}
+          persist-credentials: false
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          WORKFLOW_SHA: ${{ github.workflow_sha }}
+          FLY_API_TOKEN: ${{ secrets.PREVIEW_FLY_TOKEN }}
+        run: python3 "$CONTROL/ci.py" sweep

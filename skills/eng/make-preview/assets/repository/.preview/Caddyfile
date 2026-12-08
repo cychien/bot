@@ -1,0 +1,14 @@
+{
+	admin off
+	auto_https off
+}
+
+:8080 {
+	root * /srv
+	header {
+		X-Preview-Revision {$PREVIEW_REVISION}
+		X-Robots-Tag "noindex, nofollow"
+	}
+	try_files {path} {path}/index.html {path}.html
+	file_server
+}
