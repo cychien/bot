@@ -20,6 +20,13 @@ def origin_of(url: str) -> str:
     return f"{parts.scheme}://{parts.netloc}"
 
 
+def broken_request(origin: str, url: str, resource_type: str, failure: str | None) -> bool:
+    """A same-origin call or document that failed on the way. A request the page itself cancelled (a navigation, an
+    AbortController) is not the server failing."""
+    return (origin_of(url) == origin and resource_type in ("fetch", "xhr", "document")
+            and (failure or "") != "net::ERR_ABORTED")
+
+
 @dataclasses.dataclass(frozen=True)
 class Visit:
     """One page to open: on which target, as which shot, from which URL, and what to photograph."""
@@ -68,7 +75,7 @@ def _visit(context, visit: Visit, out: Path, allowed: frozenset[str]) -> str | N
             broken.append(f"{urllib.parse.urlsplit(request.redirected_from.url).path} redirected to {origin_of(request.url)}")
 
     def failed(request):
-        if origin_of(request.url) == origin and request.resource_type in ("fetch", "xhr", "document"):
+        if broken_request(origin, request.url, request.resource_type, request.failure):
             broken.append(f"{request.method} {urllib.parse.urlsplit(request.url).path} failed: {request.failure}")
 
     page.on("request", redirected)

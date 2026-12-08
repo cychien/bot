@@ -640,6 +640,15 @@ class Browser(unittest.TestCase):
         self.assertTrue(smoke[0].url.startswith("https://tallyo-pr-5.fly.dev/__preview/sign-in?next="))
         self.assertEqual(released.landing_url(request), "https://tallyo-pr-5.fly.dev/sign-in")
 
+    def test_a_request_the_page_cancelled_is_not_a_broken_one(self):
+        origin = "https://tallyo-pr-5.fly.dev"
+        self.assertEqual([shoot.broken_request(origin, url, kind, failure) for url, kind, failure in (
+            (f"{origin}/_parlor/sync/token", "fetch", "net::ERR_ABORTED"),
+            (f"{origin}/_parlor/sync/token", "fetch", "net::ERR_CONNECTION_RESET"),
+            (f"{origin}/settings", "document", "net::ERR_EMPTY_RESPONSE"),
+            (f"{origin}/logo.png", "image", "net::ERR_CONNECTION_RESET"),
+            ("https://crisp.chat/l.js", "fetch", "net::ERR_BLOCKED_BY_CLIENT"))], [False, True, True, False, False])
+
     def test_each_test_value_is_masked_line_by_line(self):
         out = io.StringIO()
         with unittest.mock.patch("sys.stdout", out):
