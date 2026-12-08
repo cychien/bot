@@ -398,11 +398,14 @@ class Setup(unittest.TestCase):
         self.assertEqual(refusals, (".github/workflows/deploy.yml can run code that is not on main and job `d` can write deployments, "
                                     "so it could forge the preview land/policy reads; drop that permission or the trigger",))
         job = "jobs:\n  d:\n    runs-on: x\n    permissions:\n      deployments: write\n"
-        for on in ("push", "push:\n    branches: [main, 'land/**']", "push:\n    tags: ['v*']", "workflow_dispatch", "workflow_run:\n    workflows: [ci]"):
+        for on in ("push", "push:\n    branches: [main, 'land/**']", "push:\n    tags: ['v*']", "workflow_dispatch", "workflow_run:\n    workflows: [ci]",
+                   "merge_group", "issue_comment"):
             pusher = ".github/workflows/p.yml", f"name: p\non:\n  {on}\n{job}" if "\n" in on else f"name: p\non: {on}\n{job}"
             self.assertEqual(len(setup.audit(self.with_preview(pusher), want).refusals), 1, on)
         main_only = ".github/workflows/p.yml", f"name: p\non:\n  push:\n    branches: [main]\n    paths: ['site/**']\n{job}"
         self.assertEqual(setup.audit(self.with_preview(main_only), want).refusals, ())
+        nightly = ".github/workflows/n.yml", f"name: n\non:\n  schedule:\n    - cron: '0 3 * * *'\n{job}"
+        self.assertEqual(setup.audit(self.with_preview(nightly), want).refusals, ())
         default_write = ".github/workflows/x.yml", "name: x\non: pull_request_target\njobs:\n  d:\n    runs-on: x\n"
         self.assertEqual(setup.audit(self.with_preview(default_write, actions=(("default_workflow_permissions", "write"),)), want).refusals, ())
         imposter = ".github/workflows/y.yml", "name: y\non: push\njobs:\n  b:\n    name: preview/boot\n    runs-on: x\n"

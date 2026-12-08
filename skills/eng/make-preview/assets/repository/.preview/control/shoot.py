@@ -44,7 +44,7 @@ def visits(plan: Plan, released: Released) -> tuple[tuple[Visit, ...], tuple[Vis
     return tuple(smoke), tuple(named)
 
 
-def _visit(context, visit: Visit, out: Path) -> str | None:
+def _visit(context, visit: Visit, out: Path, allowed: frozenset[str]) -> str | None:
     """Open one page and photograph it; the reason it failed, or None."""
     from playwright.sync_api import Error, TimeoutError
 
@@ -59,10 +59,15 @@ def _visit(context, visit: Visit, out: Path) -> str | None:
         if origin_of(r.url) == origin and r.status >= 400 and r.request.resource_type in ("fetch", "xhr"):
             broken.append(f"{r.request.method} {urllib.parse.urlsplit(r.url).path} answered {r.status}")
 
+    def redirected(request):
+        if request.redirected_from is not None and origin_of(request.url) not in allowed:
+            broken.append(f"{urllib.parse.urlsplit(request.redirected_from.url).path} redirected to {origin_of(request.url)}")
+
     def failed(request):
         if origin_of(request.url) == origin and request.resource_type in ("fetch", "xhr", "document"):
             broken.append(f"{request.method} {urllib.parse.urlsplit(request.url).path} failed: {request.failure}")
 
+    page.on("request", redirected)
     page.on("response", response)
     page.on("requestfailed", failed)
     try:
@@ -145,7 +150,7 @@ def capture(plan: Plan, released: Released, artifact_dir: Path, launch=None) -> 
                 context = _context(browser, allowed)
                 try:
                     for visit in group:
-                        why = _visit(context, visit, artifact_dir / visit.png)
+                        why = _visit(context, visit, artifact_dir / visit.png, allowed)
                         if why:
                             failures.append(why)
                         else:

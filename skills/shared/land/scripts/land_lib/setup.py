@@ -468,14 +468,14 @@ def _writes(want: Desired, wf: workflows.Workflow, job: workflows.Job, scope: st
 
 
 def _runs_unmerged_code(wf: workflows.Workflow, default_branch: str) -> bool:
-    """Whether a run of `wf` can check out code the default branch does not hold: any pull request, dispatch, or
-    workflow_run event, or a push that is not limited to the default branch."""
-    if any(event in wf.triggers for event in (*workflows.PR_EVENTS, "workflow_run", "workflow_dispatch")):
-        return True
-    push = wf.triggers.get("push")
-    if push is None:
-        return False
-    return set(push) - {"paths", "paths-ignore"} != {"branches"} or list(map(str, push.get("branches") or ())) != [default_branch]
+    """Whether a run of `wf` can check out code the default branch does not hold: true for every trigger but a schedule
+    and a push limited to the default branch."""
+    def merged_only(event: str, filters: dict) -> bool:
+        if event == "schedule":
+            return True
+        return (event == "push" and set(filters) - {"paths", "paths-ignore"} == {"branches"}
+                and list(map(str, filters.get("branches") or ())) == [default_branch])
+    return not all(merged_only(event, filters) for event, filters in wf.triggers.items())
 
 
 def _audit_preview(found: Found, want: Desired, parsed: list[workflows.Workflow]) -> Audit:

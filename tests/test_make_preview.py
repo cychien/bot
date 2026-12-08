@@ -448,6 +448,9 @@ class Publish(unittest.TestCase):
         self.assertEqual(post.store_images(client, PULL, RUN, {"shot-1.png": PNG}), "mine")
         self.assertNotIn("git/commits", [p for m, p, b in send.written()])
 
+    def test_a_character_reference_in_a_path_stays_literal(self):
+        self.assertEqual(post.url("https://x.fly.dev/x&amp;y?a=1&b=2"), "https://x.fly.dev/x&amp;amp;y?a=1&amp;b=2")
+
     def test_markdown_in_a_summary_is_escaped(self):
         body = post.comment("cychien/site", PULL, PLAN, contracts.Failure("boot", "[click](https://evil) <img>"), RUN, None)
         self.assertIn("\\[click\\]\\(https://evil\\) \\<img\\>", body)
@@ -668,6 +671,21 @@ class Prove(GitRepo):
         self.git(self.root, "add", "-A")
         workflow.write_text(good)
         with self.assertRaisesRegex(install.Refused, "land-preview.yml"):
+            install.prove(self.install, [["/"]], None, self.tmp / "shots", fly=FakeFly())
+
+    def test_a_number_whose_app_exists_is_never_used(self):
+        fly = FakeFly({"site-images", "site-pr-900000007"}, failing={"build"})
+        numbers = iter([7, 8])
+        with unittest.mock.patch.object(install.secrets, "randbelow", lambda n: next(numbers)):
+            with self.assertRaises(install.Refused):
+                install.prove(self.install, [["/"]], None, self.tmp / "shots", lambda line: None, fly=fly, browser=self.browser)
+        self.assertEqual([c for c in fly.calls if c[0] == "destroy"], [("destroy", "site-pr-900000008")])
+        self.assertIn("site-pr-900000007", fly.known)
+
+    def test_an_unstaged_repository_config_is_refused(self):
+        config = self.root / install.CONTROL / "repository.json"
+        config.write_text(config.read_text().replace('"site"', '"web"'))
+        with self.assertRaisesRegex(install.Refused, "differs from its staged copy"):
             install.prove(self.install, [["/"]], None, self.tmp / "shots", fly=FakeFly())
 
     def test_a_stale_vendored_file_is_refused(self):

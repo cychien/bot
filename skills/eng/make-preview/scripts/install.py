@@ -305,6 +305,9 @@ def prove(install: Install, shots: list[list[str]], no_shot: str | None, screens
     if outdated:
         raise Refused(f"not the current copy, in the working tree or the index: {', '.join(outdated)}; run `make-preview vendor` "
                       "and stage the result")
+    staged_config = git(root, "show", f":{CONTROL}/repository.json", check=False).stdout
+    if staged_config != (root / CONTROL / "repository.json").read_bytes():
+        raise Refused(f"{CONTROL}/repository.json differs from its staged copy; stage it so the proof is of what you commit")
     repo = repository(root)
     contracts = control(root)
     deploy, fly_module = importlib.import_module("deploy"), importlib.import_module("fly")
@@ -321,7 +324,6 @@ def prove(install: Install, shots: list[list[str]], no_shot: str | None, screens
     if refused:
         raise Refused(refused)
     stamp = int(time.time())
-    number = PROVE_NUMBER + secrets.randbelow(100_000_000)
     screenshots.mkdir(parents=True, exist_ok=True)
     log = screenshots / "flyctl.log"
     if fly is None:
@@ -331,8 +333,13 @@ def prove(install: Install, shots: list[list[str]], no_shot: str | None, screens
             with log.open("a") as f:
                 f.write(line + "\n")
         fly = fly_module.Fly(fly_token(flyctl), flyctl, print_line=keep)
+    existing = fly.apps(repo.fly_org)
+    while True:
+        number = PROVE_NUMBER + secrets.randbelow(100_000_000)
+        apps = [repo.app(number, t.name, i == 0) for i, t in enumerate(declaration.targets)]
+        if not existing & set(apps):
+            break
     plan = contracts.Plan(contracts.Pull(number, tree, 1, "opened"), request, repo.browser_test_origins)
-    apps = [repo.app(number, t.name, i == 0) for i, t in enumerate(declaration.targets)]
     say(f"proving the staged tree {tree[:12]} on {', '.join(apps)}")
     try:
         released = deploy.deploy(repo, plan, declaration, exported, contracts.Run(stamp, 1, "make-preview prove"), fly,

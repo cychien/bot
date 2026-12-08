@@ -31,8 +31,9 @@ def escape(text: str) -> str:
 
 
 def url(text: str) -> str:
-    """`text` as a Markdown link target: brackets, parentheses, angle brackets, and spaces percent-encoded."""
-    return urllib.parse.quote(text, safe=":/?#&=%~+,;@!$'*")
+    """`text` as a Markdown link target: brackets, parentheses, angle brackets, and spaces percent-encoded, and `&` as
+    an entity, so no character reference in a page path decodes to something else."""
+    return urllib.parse.quote(text, safe=":/?#&=%~+,;@!$'*").replace("&", "&amp;")
 
 
 def environment(number: int) -> str:
