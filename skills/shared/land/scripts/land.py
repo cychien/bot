@@ -41,7 +41,7 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from land_lib import preview_request
-from land_lib import by_hand, github, mode, model, paths, setup, siblings, steward, workspace  # noqa: E402
+from land_lib import by_hand, github, mode, model, paths, setup, setup_previews, siblings, steward, workspace  # noqa: E402
 
 EXIT_OK, EXIT_ACT, EXIT_USAGE = 0, 1, 2
 
@@ -161,11 +161,70 @@ def cmd_setup(args: argparse.Namespace) -> int:
               f"merges them; it gets no gate. Take it off that list first to gate it.")
         return EXIT_USAGE
     gh = setup.Gh()
-    try:
-        found = setup.read(gh, repo, app_status)
-    except setup.SetupError as e:
-        print(f"setup: {e}")
-        return EXIT_USAGE
+    asked = args.apply
+    for _ in range(SETUP_ROUNDS):
+        try:
+            found = setup.read(gh, repo, app_status)
+        except setup.SetupError as e:
+            print(f"setup: {e}")
+            return EXIT_USAGE
+        planned = _setup_plan(args, repo, found)
+        if isinstance(planned, int):
+            return planned
+        want, changes, checked = planned
+        app_missing = found.app.installed is False
+        if checked.refusals:
+            print("\nSetup changes nothing until each refusal above is fixed.")
+            return EXIT_USAGE if args.apply else EXIT_ACT
+        if not asked and not (changes and _confirmed(len(changes))):
+            if changes:
+                print("\nNothing changed. Answer y when setup asks, or pass --apply, to make these changes.")
+                return EXIT_ACT
+            return EXIT_ACT if app_missing else EXIT_OK
+        asked = True
+        if changes:
+            print("\nApplying:")
+            try:
+                setup.apply(gh, found, want, changes, say=lambda line: print(f"  {line}"))
+            except setup.SetupError as e:
+                print(f"  stopped: {e}\nThe repository is at least as gated as it was; fix the cause and run setup again.")
+                return EXIT_USAGE
+            print(f"Applied {len(changes)} change{'s' if len(changes) != 1 else ''}.")
+        after = setup.follows(found, want)
+        if not after:
+            break
+        try:
+            pr = setup.read(gh, repo, app_status).setup_pr
+        except setup.SetupError as e:
+            print(f"setup: {e}")
+            return EXIT_USAGE
+        if pr is None:
+            break
+        print(f"\nWaiting for {pr.url} to merge (Ctrl-C stops waiting and leaves it armed; run setup again once it merges).")
+        try:
+            outcome = setup.wait_for_merge(gh, repo, pr.number)
+        except KeyboardInterrupt:
+            print(f"\nStopped waiting. {pr.url} stays armed; run setup again once it merges.")
+            return EXIT_ACT
+        except setup.SetupError as e:
+            print(f"setup: {e}")
+            return EXIT_USAGE
+        if outcome != "merged":
+            reason = {"closed": "it was closed without merging", "timeout": "it has not merged in 30 minutes"}.get(outcome, outcome)
+            print(f"{pr.url} did not merge: {reason}. Fix it and run setup again.")
+            return EXIT_ACT
+        print(f"{pr.url} merged.\n")
+    joined = _join_runner(repo)
+    if joined:
+        print(joined)
+    return EXIT_ACT if app_missing else EXIT_OK
+
+
+SETUP_ROUNDS = 3
+
+
+def _setup_plan(args: argparse.Namespace, repo: model.Repo, found: setup.Found):
+    """(want, changes, audit) for `found`, with the report printed, or the exit code when the config does not parse."""
     existing = None
     if found.config_text is not None:
         try:
@@ -176,41 +235,36 @@ def cmd_setup(args: argparse.Namespace) -> int:
     given = {key: tuple(value) for key, value in flags.items() if value is not None}
     base = existing or setup.propose(found).config()
     config = dataclasses.replace(base, mode=model.RepoMode.GATED, **given)
-    if setup.preview_workflow_present(found):
+    gathered = _previews(args, repo, found)
+    previews = gathered.previews
+    if not args.skip_preview and (setup.preview_workflow_present(found) or (previews is not None and previews.entries)):
         config = setup.with_boot_check(config)
     try:
         model.RepoConfig.from_text(config.to_text())
     except model.ConfigError as e:
         print(f"setup: {e}")
         return EXIT_USAGE
-    want = setup.staged(found, setup.desired(config))
+    want = setup.staged(found, setup.desired(config, previews, setup.boot_waits(found, config, previews)))
     checked = setup.audit(found, want)
+    checked = dataclasses.replace(checked, refusals=checked.refusals + gathered.refusals, notes=checked.notes + gathered.notes)
     changes = setup.diff(found, want)
     print(setup.report(found, want, changes, checked))
-    app_missing = found.app.installed is False
     if existing is None and not given:
         print(f"\nNo {model.CONFIG_PATH} yet: the config above is a proposal. To change any of it, run:\n  "
               + setup.command(os.path.abspath(__file__), config, repo if args.repo else None))
-    if checked.refusals:
-        print("\nSetup changes nothing until each refusal above is fixed.")
-        return EXIT_USAGE if args.apply else EXIT_ACT
-    if not args.apply and not (changes and _confirmed(len(changes))):
-        if changes:
-            print("\nNothing changed. Answer y when setup asks, or pass --apply, to make these changes.")
-            return EXIT_ACT
-        return EXIT_ACT if app_missing else EXIT_OK
-    if changes:
-        print("\nApplying:")
-        try:
-            setup.apply(gh, found, want, changes, say=lambda line: print(f"  {line}"))
-        except setup.SetupError as e:
-            print(f"  stopped: {e}\nThe repository is at least as gated as it was; fix the cause and run setup again.")
-            return EXIT_USAGE
-        print(f"Applied {len(changes)} change{'s' if len(changes) != 1 else ''}.")
-    joined = _join_runner(repo)
-    if joined:
-        print(joined)
-    return EXIT_ACT if app_missing else EXIT_OK
+    return want, changes, checked
+
+
+def _previews(args: argparse.Namespace, repo: model.Repo, found: setup.Found) -> setup_previews.Gathered:
+    """The previews setup installs from this checkout, unless --skip-preview; only a checkout of `repo` holds them."""
+    if args.skip_preview:
+        return setup_previews.Gathered(None)
+    root = setup_previews.checkout_of(repo, os.getcwd())
+    if root is None:
+        return setup_previews.Gathered(None, notes=(
+            f"previews: run setup in {repo.slug}'s checkout to store their secrets or install the branch make-preview proved",)
+            if setup.preview_workflow_present(found) else ())
+    return setup_previews.gather(root, found, siblings.make_preview(), dict(os.environ))
 
 
 def _confirmed(count: int) -> bool:
@@ -279,6 +333,9 @@ def parser() -> argparse.ArgumentParser:
     s.add_argument("--content", action="append", metavar="GLOB", help="a published-content path that waits for the owner's review")
     s.add_argument("--check", action="append", metavar="NAME", help="a CI check every pull request must pass")
     s.add_argument("--reviewer", action="append", metavar="LOGIN", help="a login whose approval releases a held pull request")
+    s.add_argument("--skip-preview", action="store_true",
+                   help="set up the gate only: carry no preview branch, store no preview secret, and add no preview/boot; "
+                        "the preview settings the repository has stay as they are")
     s.set_defaults(func=cmd_setup)
 
     s = sub.add_parser("runner", allow_abbrev=False, help="the local runner that takes the land relay's inbox (the owner's to install)")

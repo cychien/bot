@@ -868,7 +868,7 @@ class Setup(unittest.TestCase):
             "setup-pr", "open a pull request from land/setup with .github/workflows/land-policy.yml, .github/workflows/land-refresh.yml and .github/land.json, auto-merge armed"))
         self.assertEqual([c.what for c in setup.diff(f, want)], ["actions", "label", "label", "label", "setup-pr"])
         self.assertIn("the land ruleset waits for the setup pull request: it requires land/policy, which nothing reports until the "
-                      "workflow is on main; run setup again once that pull request merges", setup.audit(f, want).notes)
+                      "workflow is on main; setup waits for that pull request to merge", setup.audit(f, want).notes)
         merged = found(direct_push=False, workflows=found().workflows + want.files[:2], config_text=want.config.to_text(), actions=want.actions,
                        labels=want.labels)
         self.assertEqual([c.what for c in setup.diff(merged, want)], ["ruleset"])

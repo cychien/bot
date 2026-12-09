@@ -803,13 +803,11 @@ class Status(GitRepo):
     def status(self):
         return install.status(self.install, list_secrets=lambda repo: {"PREVIEW_FLY_TOKEN"})
 
-    def test_refuses_without_a_gate(self):
-        self.assertEqual(len(self.status()), 1)
-        self.assertIn("no land gate", self.status()[0])
-
-    def test_refuses_a_gate_that_does_not_cover_the_control_scripts(self):
-        self.gate(workflow="name: land/policy\n")
-        self.assertIn("does not gate .preview/control/**", self.status()[0])
+    def test_needs_no_gate_first_and_names_the_owners_one_setup_line(self):
+        install.vendor(self.install, self.args(name="site", org="previews", region="nrt"))
+        self.assertEqual(self.status(), (
+            "the previews are not on main yet: commit them on a branch, run `make-preview prove`, and hand the owner "
+            "`skit land setup --apply`, run in this repository's checkout, which installs them with the land gate",))
 
     def test_lists_what_is_missing_then_nothing_once_installed(self):
         self.gate()
@@ -830,7 +828,7 @@ class Status(GitRepo):
         self.gate()
         install.vendor(self.install, self.args(name="site", org="previews", region="nrt", key=["STRIPE_KEY"]))
         self.assertEqual(self.status()[0], "the repository has no PREVIEW_TEST_VALUES secret: the owner's "
-                                           "`skit make-preview install --apply` stores it")
+                                           "`skit land setup --apply` stores it")
 
 
 class Vendor(GitRepo):
@@ -897,7 +895,7 @@ class Prove(GitRepo):
         app = [c[1] for c in fly.calls if c[0] == "create"][-1]
         self.assertRegex(app, r"^site-pr-9[0-9]{8}$")
         self.assertIn(("destroy", app), fly.calls)
-        self.assertEqual(json.loads((install.git_dir(self.root) / install.PROOF).read_text())["tree"], tree)
+        self.assertEqual(json.loads((install.common_dir(self.root) / install.PROOF).read_text())["tree"], tree)
 
     def test_a_proof_with_no_shot_still_deploys_and_photographs_the_smoke_pages(self):
         fly = FakeFly({"site-images"})
@@ -914,14 +912,14 @@ class Prove(GitRepo):
         destroyed = [name for kind, name in (c[:2] for c in fly.calls) if kind == "destroy"]
         self.assertEqual(len(destroyed), 1)
         self.assertRegex(destroyed[0], r"^site-pr-9[0-9]{8}$")
-        self.assertFalse((install.git_dir(self.root) / install.PROOF).exists())
+        self.assertFalse((install.common_dir(self.root) / install.PROOF).exists())
 
     def test_an_app_left_on_fly_fails_the_proof(self):
         fly = FakeFly({"site-images"})
         fly.destroy = lambda name: False
         with self.assertRaisesRegex(install.Refused, r"left site-pr-9[0-9]{8} on Fly"):
             install.prove(self.install, [["/"]], self.tmp / "shots", lambda line: None, fly=fly, browser=self.browser)
-        self.assertFalse((install.git_dir(self.root) / install.PROOF).exists())
+        self.assertFalse((install.common_dir(self.root) / install.PROOF).exists())
 
     def test_a_staged_copy_that_differs_is_refused(self):
         workflow = self.root / install.WORKFLOW
@@ -965,47 +963,76 @@ class Prove(GitRepo):
         self.assertEqual(json.loads((self.tmp / "shots" / "plan.json").read_text())["session"], "signed-out")
 
 
-class Install(GitRepo):
-    def test_refuses_a_tree_prove_did_not_pass(self):
-        with self.assertRaisesRegex(install.Refused, "has not passed on this commit's tree"):
-            install.install_branch(self.install, apply=True, run=self.no_command)
+class OwnerSide(GitRepo):
+    """What the owner's `skit land setup --apply` reads from make-preview."""
 
-    def test_prints_the_owners_steps_then_runs_them_with_the_token_on_stdin(self):
-        install.vendor(self.install, self.args(name="site", org="previews", region="nrt"))
+    def proved(self, key=()):
+        install.vendor(self.install, self.args(name="site", org="previews", region="nrt", key=list(key)))
         self.git(self.root, "checkout", "-q", "-b", "previews")
         self.git(self.root, "add", "-A")
         self.git(self.root, "commit", "-qm", "previews")
-        (install.git_dir(self.root) / install.PROOF).write_text(json.dumps({"tree": self.git(self.root, "rev-parse", "HEAD^{tree}").strip()}))
-        said, ran = [], []
-        install.install_branch(self.install, apply=False, run=self.no_command, say=said.append)
-        self.assertEqual(said[1:], ["  gh secret set PREVIEW_FLY_TOKEN --repo cychien/site",
-                                    f"  git -C {self.root} push --set-upstream origin previews",
-                                    f"  gh pr create --repo cychien/site --head previews --title '{install.PR_TITLE}'"])
+        tree = self.git(self.root, "rev-parse", "HEAD^{tree}").strip()
+        (install.common_dir(self.root) / install.PROOF).write_text(json.dumps({"tree": tree}))
 
-        bodies = []
+    def test_the_proved_branch_is_the_one_whose_head_holds_the_proved_tree_seen_from_any_worktree(self):
+        self.assertIsNone(install.proved_branch(self.root))
+        self.assertFalse(install.proof_exists(self.root))
+        self.proved()
+        self.assertEqual(install.proved_branch(self.root), "previews")
+        other = self.tmp / "other"
+        self.git(self.root, "worktree", "add", "-q", "-b", "elsewhere", str(other), "main")
+        self.assertEqual(install.common_dir(other).resolve(), install.common_dir(self.root).resolve())
+        self.assertEqual(install.proved_branch(other), "previews")
+        self.commit({"README.md": "moved on\n"}, branch="previews")
+        self.assertIsNone(install.proved_branch(self.root))
+        self.assertTrue(install.proof_exists(self.root))
 
-        def run(argv, input=None, **kwargs):
-            ran.append((argv[:3], input))
-            bodies.extend(argv[i + 1] for i, arg in enumerate(argv) if arg == "--body")
-            return subprocess.CompletedProcess(argv, 0, "", "")
-        install.install_branch(self.install, apply=True, run=run, say=said.append, env={"PREVIEW_FLY_TOKEN": "fo1_x"})
-        self.assertEqual(ran[0], (["gh", "secret", "set"], "fo1_x"))
-        self.assertEqual([argv for argv, _ in ran[1:]], [["git", "-C", str(self.root)], ["gh", "pr", "create"]])
-        self.assertEqual(preview_request.from_body(bodies[0]),
-                         preview_request.PreviewRequest(preview_request.NoPreview(install.INSTALL_NO_PREVIEW)))
+    def test_owner_needs_the_org_and_each_secret_the_previews_at_a_ref_use(self):
+        self.proved(key=["STRIPE_KEY"])
+        self.assertEqual(install.owner_needs(self.root, "previews"),
+                         install.OwnerNeeds("previews", ("PREVIEW_FLY_TOKEN", "PREVIEW_TEST_VALUES")))
+        with self.assertRaisesRegex(install.Refused, "main has no .preview/control/repository.json"):
+            install.owner_needs(self.root, "main")
 
-    def test_a_live_looking_test_value_is_refused_before_any_step(self):
-        install.vendor(self.install, self.args(name="site", org="previews", region="nrt", key=["STRIPE_KEY"]))
-        self.git(self.root, "checkout", "-q", "-b", "previews")
-        self.git(self.root, "add", "-A")
-        self.git(self.root, "commit", "-qm", "previews")
-        (install.git_dir(self.root) / install.PROOF).write_text(json.dumps({"tree": self.git(self.root, "rev-parse", "HEAD^{tree}").strip()}))
-        with self.assertRaisesRegex(install.Refused, "STRIPE_KEY looks like a live key"):
-            install.install_branch(self.install, apply=True, run=self.no_command,
-                                   env={"PREVIEW_FLY_TOKEN": "fo1_x", "PREVIEW_TEST_VALUES": '{"STRIPE_KEY": "sk_live_1"}'})
+    def test_the_fly_token_comes_from_the_environment_or_a_new_org_token_never_on_argv(self):
+        needs = install.OwnerNeeds("previews", ("PREVIEW_FLY_TOKEN",))
+        ran = []
 
-    def no_command(self, *args, **kwargs):
-        raise AssertionError("ran a command")
+        def run(argv, **kwargs):
+            ran.append(argv)
+            return subprocess.CompletedProcess(argv, 0, "FlyV1 fm2_new\n", "")
+        self.assertEqual(install.secret_value("PREVIEW_FLY_TOKEN", needs, "cychien/site", {"PREVIEW_FLY_TOKEN": "FlyV1 set"}, run), "FlyV1 set")
+        self.assertEqual(ran, [])
+        self.assertEqual(install.secret_value("PREVIEW_FLY_TOKEN", needs, "cychien/site", {}, run), "FlyV1 fm2_new")
+        self.assertEqual(ran, [["flyctl", "tokens", "create", "org", "-o", "previews", "-n", "land previews: cychien/site"]])
+        refused = lambda argv, **kwargs: subprocess.CompletedProcess(argv, 1, "", "not logged in")
+        with self.assertRaisesRegex(install.Refused, "flyctl could not create a token of previews: not logged in"):
+            install.secret_value("PREVIEW_FLY_TOKEN", needs, "cychien/site", {}, refused)
+        self.assertEqual(install.secret_value("PREVIEW_TEST_VALUES", needs, "cychien/site", {"PREVIEW_TEST_VALUES": "{}"}, run), "{}")
+
+    def test_setup_asks_for_a_login_before_it_needs_one(self):
+        ok = lambda argv, **kwargs: subprocess.CompletedProcess(argv, 0, "me@example.com", "")
+        out = lambda argv, **kwargs: subprocess.CompletedProcess(argv, 1, "", "no access token")
+        self.assertIsNone(install.token_ready({"PREVIEW_FLY_TOKEN": "FlyV1 x"}, out))
+        self.assertIsNone(install.token_ready({}, ok))
+        self.assertIn("flyctl is not logged in", install.token_ready({}, out))
+
+        def missing(argv, **kwargs):
+            raise FileNotFoundError(argv[0])
+        self.assertIn("flyctl is not installed", install.token_ready({}, missing))
+
+    def test_test_values_are_checked_by_the_control_at_the_ref_before_anything_changes(self):
+        self.proved(key=["STRIPE_KEY"])
+        problem = lambda value: install.test_values_problem(self.root, "previews", "cychien/site", {"PREVIEW_TEST_VALUES": value} if value else {})
+        self.assertIn("set PREVIEW_TEST_VALUES", problem(None))
+        self.assertEqual(problem('{"STRIPE_KEY": "sk_live_1"}'), "PREVIEW_TEST_VALUES: STRIPE_KEY looks like a live key; a preview takes a test-mode key or none")
+        self.assertIn("runtime_test_keys do not allow", problem('{"OTHER": "x"}'))
+        self.assertIsNone(problem('{"STRIPE_KEY": "sk_test_1"}'))
+
+    def test_install_and_configure_actions_are_gone(self):
+        for command in ("install", "configure-actions"):
+            with self.assertRaises(SystemExit), unittest.mock.patch("sys.stderr", io.StringIO()):
+                install.parser().parse_args([command])
 
 
 if __name__ == "__main__":

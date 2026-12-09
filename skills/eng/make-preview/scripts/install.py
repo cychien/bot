@@ -4,8 +4,9 @@
   status              what the repository lacks, in order; nothing once its previews are installed and current
   vendor              write the workflow, .preview/control/, and the AGENTS.md rule; scaffold .preview/ when absent
   prove               release the staged tree to throwaway apps with the workflow's own code, photograph it, destroy them
-  install [--apply]   the owner's line: store the secrets, push the branch, open its pull request
-  configure-actions   once the workflow is on the default branch: land setup, which requires preview/boot
+
+The owner installs a proved branch with `skit land setup --apply`, which reads `proved_branch`, `owner_needs`, and
+`secret_value` from here.
 """
 from __future__ import annotations
 
@@ -17,7 +18,6 @@ import json
 import os
 import re
 import secrets
-import shlex
 import subprocess
 import sys
 import tempfile
@@ -106,8 +106,9 @@ def slug(root: Path) -> str:
     return f"{found.group(1)}/{found.group(2)}"
 
 
-def git_dir(root: Path) -> Path:
-    found = Path(text(root, "rev-parse", "--git-dir"))
+def common_dir(root: Path) -> Path:
+    """The repository's git dir shared by every worktree, so a proof made in a worktree is found from the main checkout."""
+    found = Path(text(root, "rev-parse", "--git-common-dir"))
     return found if found.is_absolute() else root / found
 
 
@@ -228,9 +229,9 @@ def secret_names(repo: str) -> set[str] | None:
 
 
 def status(install: Install, list_secrets: Callable[[str], set[str] | None] = secret_names) -> tuple[str, ...]:
-    """What the repository lacks, in order, or () when its previews are installed and current. Refuses to list more
-    until the default branch's land/policy gates .preview/control/**, since until then a pull request could change
-    the scripts that hold the Fly token."""
+    """What the repository lacks, in order, or () when its previews are installed and current. The land gate need not
+    come first: the owner's `skit land setup --apply` installs it and the proved previews in one commit or pull request,
+    and stores the Fly token after them."""
     root = install.root
     default = default_branch(root)
     git(root, "fetch", "--quiet", "origin", default, check=False)
@@ -238,12 +239,7 @@ def status(install: Install, list_secrets: Callable[[str], set[str] | None] = se
         config = json.loads(on_default(root, policy.CONFIG_PATH) or "null")
     except ValueError:
         config = None
-    if not isinstance(config, dict) or config.get("mode") != "gated":
-        return (f"{default} has no land gate: run `skit land setup` first, since without it a pull request could change the "
-                "scripts that hold the Fly token",)
-    if policy.PREVIEW_CONTROL not in (on_default(root, policy.WORKFLOW_PATH) or ""):
-        return (f"{default}'s land/policy does not gate {policy.PREVIEW_CONTROL}: run `skit land setup` and merge its pull "
-                "request first",)
+    config = config if isinstance(config, dict) else None
     outdated = stale(install)
     if outdated:
         return (f"not the current copy: {', '.join(outdated)}; run `make-preview vendor`",)
@@ -266,13 +262,13 @@ def status(install: Install, list_secrets: Callable[[str], set[str] | None] = se
     if names is None:
         lines.append("`gh` could not list the repository's Actions secrets; check PREVIEW_FLY_TOKEN by hand")
     else:
-        lines += [f"the repository has no {name} secret: the owner's `skit make-preview install --apply` stores it"
+        lines += [f"the repository has no {name} secret: the owner's `skit land setup --apply` stores it"
                   for name in needed_secrets(repo) if name not in names]
     if on_default(root, WORKFLOW) is None:
         lines.append(f"the previews are not on {default} yet: commit them on a branch, run `make-preview prove`, and hand the "
-                     "owner `skit make-preview install --apply`")
-    elif policy.PREVIEW_CHECK not in config.get("checks", []):
-        lines.append(f"{policy.PREVIEW_CHECK} is not a required check yet: the owner runs `skit make-preview configure-actions --apply`")
+                     "owner `skit land setup --apply`, run in this repository's checkout, which installs them with the land gate")
+    elif policy.PREVIEW_CHECK not in (config or {}).get("checks", []):
+        lines.append(f"{policy.PREVIEW_CHECK} is not a required check yet: the owner runs `skit land setup --apply`")
     return tuple(lines)
 
 
@@ -368,77 +364,101 @@ def prove(install: Install, shots: list[list[str]], screenshots: Path, say: Call
         raise Refused(f"the proof left {', '.join(left)} on Fly; destroy {'it' if len(left) == 1 else 'them'} and prove again")
     shots = tuple(screenshots / str(s.png) for s in (*evidence.named, *evidence.smoke))
     if not evidence.failures:
-        (git_dir(root) / PROOF).write_text(json.dumps({"tree": tree, "at": stamp, "screenshots": [str(p) for p in shots]}) + "\n")
+        (common_dir(root) / PROOF).write_text(json.dumps({"tree": tree, "at": stamp, "screenshots": [str(p) for p in shots]}) + "\n")
     return Proof(tree, shots, evidence.failures)
 
 
-# --- install and configure-actions --------------------------------------------------------------------------------------
+# --- what the owner's land setup reads -------------------------------------------------------------------------------
 
 
-PR_TITLE = "ci: a preview for each pull request that asks for one"
-INSTALL_NO_PREVIEW = ("this changes the preview setup itself, which the default branch's copy cannot judge; "
-                      "`make-preview prove` proved this tree")
-PR_BODY = """## Scope
+@dataclasses.dataclass(frozen=True)
+class OwnerNeeds:
+    org: str
+    secrets: tuple[str, ...]
 
-Vendors land's previews: `.github/workflows/land-preview.yml`, `.preview/control/`, this repository's `.preview/app.json`
-and Dockerfile, and the AGENTS.md rule that keeps them current.
 
-## Why
+def proved_branch(root: Path) -> str | None:
+    """A local branch whose head holds the tree the last `prove` passed on, or None."""
+    record = common_dir(root) / PROOF
+    try:
+        proved = json.loads(record.read_text()).get("tree") if record.is_file() else None
+    except ValueError:
+        return None
+    if not proved:
+        return None
+    heads = text(root, "for-each-ref", "--format=%(tree) %(refname:short)", "refs/heads").splitlines()
+    return next((line.split(" ", 1)[1] for line in sorted(heads) if line.split(" ", 1)[0] == proved), None)
 
-A pull request that changes code either asks for the owner's review through a Fly preview and the screenshots its
-author names (`land next --shot`), or says why it needs none (`--no-preview`); either way the `preview/boot` check reports on it, and a preview is destroyed
-when its pull request closes. After this merges, `skit make-preview configure-actions --apply`
-makes `preview/boot` required.
+
+def proof_exists(root: Path) -> bool:
+    return (common_dir(root) / PROOF).is_file()
+
+
+def owner_needs(root: Path, ref: str) -> OwnerNeeds:
+    """The Fly organization and the repository secrets the previews at `ref` need, from its vendored repository.json."""
+    done = git(root, "show", f"{ref}:{CONTROL}/repository.json", check=False)
+    if done.returncode:
+        raise Refused(f"{ref} has no {CONTROL}/repository.json: run `make-preview vendor`")
+    try:
+        data = json.loads(done.stdout)
+    except ValueError as e:
+        raise Refused(f"{CONTROL}/repository.json at {ref} does not parse: {e}") from None
+    org, keys = data.get("preview_org") if isinstance(data, dict) else None, (data or {}).get("runtime_test_keys") or []
+    if not isinstance(org, str) or not org or PLACEHOLDER.fullmatch(org):
+        raise Refused(f"{CONTROL}/repository.json at {ref} names no preview_org: run `make-preview vendor --org <org>`")
+    return OwnerNeeds(org, ("PREVIEW_FLY_TOKEN", *(("PREVIEW_TEST_VALUES",) if keys else ())))
+
+
+CHECK_TEST_VALUES = """
+import sys
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+import contracts
+try:
+    contracts.test_values(sys.stdin.read(), contracts.read_repository(Path(sys.argv[1]) / "repository.json", 1, sys.argv[2], ""))
+except contracts.Invalid as e:
+    print(e)
+    raise SystemExit(1)
 """
 
 
-def install_branch(install: Install, apply: bool, run: Callable = subprocess.run, say: Callable[[str], None] = print,
-                   env: dict | None = None) -> None:
-    """Store the secrets, push the branch, and open its pull request, all with the owner's own logins: the bot may not
-    push a workflow. Refuses a commit whose tree `prove` did not pass."""
-    root, env = install.root, os.environ if env is None else env
-    record = git_dir(root) / PROOF
-    proved = json.loads(record.read_text()).get("tree") if record.is_file() else None
-    branch = text(root, "branch", "--show-current")
-    if proved != text(root, "rev-parse", "HEAD^{tree}"):
-        raise Refused("`make-preview prove` has not passed on this commit's tree: commit everything, then prove it")
-    if not branch or branch == default_branch(root):
-        raise Refused("commit the previews on a branch of their own, not the default branch")
-    repo, config = slug(root), repository(root)
-    needed = needed_secrets(config)
-    codec = control(root).preview_request
-    body = codec.with_request(PR_BODY, codec.PreviewRequest(codec.NoPreview(INSTALL_NO_PREVIEW)))
-    steps = [*(["gh", "secret", "set", name, "--repo", repo] for name in needed),
-             ["git", "-C", str(root), "push", "--set-upstream", "origin", branch],
-             ["gh", "pr", "create", "--repo", repo, "--head", branch, "--title", PR_TITLE, "--body", body]]
-    if not apply:
-        say("`install --apply` runs, with your own logins:")
-        for step in steps:
-            say("  " + shlex.join(step[:9]))
-        return
-    for name in needed:
-        if not env.get(name):
-            raise Refused(f"set {name} first: " + ("a deploy token of the previews organization (`flyctl tokens create org`)"
-                                                   if name == "PREVIEW_FLY_TOKEN" else "the JSON of the test keys repository.json allows"))
-    if "PREVIEW_TEST_VALUES" in needed:
-        try:
-            control(root).test_values(env["PREVIEW_TEST_VALUES"], config)
-        except ValueError as e:
-            raise Refused(str(e)) from None
-    for step in steps:
-        secret = step[3] if step[:3] == ["gh", "secret", "set"] else None
-        done = run(step, input=env[secret] if secret else None, text=True, capture_output=True)
-        if done.returncode:
-            raise Refused(f"{' '.join(step[:4])} failed: {(done.stderr or done.stdout).strip()[:300]}")
-        say(f"done: {' '.join(step[:4])}")
+def token_ready(env: dict, run: Callable = subprocess.run) -> str | None:
+    """Why setup could not make a Fly token, or None: PREVIEW_FLY_TOKEN is set, or flyctl is logged in."""
+    if env.get("PREVIEW_FLY_TOKEN"):
+        return None
+    try:
+        done = run([env.get("FLYCTL", "flyctl"), "auth", "whoami"], capture_output=True, text=True)
+    except OSError:
+        return "flyctl is not installed: install it and run `fly auth login`, or set PREVIEW_FLY_TOKEN"
+    return None if done.returncode == 0 else "flyctl is not logged in: run `fly auth login`, or set PREVIEW_FLY_TOKEN"
 
 
-def configure_actions(install: Install, apply: bool, run: Callable = subprocess.run) -> int:
-    """land setup, once the workflow is on the default branch; it adds preview/boot and the Actions policy."""
-    if on_default(install.root, WORKFLOW) is None:
-        raise Refused(f"{WORKFLOW} is not on {default_branch(install.root)} yet: merge the install pull request first")
-    return run([sys.executable, str(install.land_scripts / "land.py"), "setup", *(["--apply"] if apply else [])],
-               cwd=install.root).returncode
+def test_values_problem(root: Path, ref: str, slug_: str, env: dict) -> str | None:
+    """Why PREVIEW_TEST_VALUES cannot be stored, or None: it is unset, or the control at `ref` refuses it."""
+    value = env.get("PREVIEW_TEST_VALUES")
+    if not value:
+        return "set PREVIEW_TEST_VALUES to the JSON of the test keys repository.json allows"
+    with tempfile.TemporaryDirectory(prefix="make-preview-control-") as tmp:
+        archive = git(root, "archive", ref, CONTROL).stdout
+        subprocess.run(["tar", "-x", "-C", tmp], input=archive, check=True)
+        done = subprocess.run([sys.executable, "-I", "-c", CHECK_TEST_VALUES, str(Path(tmp) / CONTROL), slug_], input=value,
+                              capture_output=True, text=True)
+    return None if done.returncode == 0 else (done.stdout or done.stderr).strip()[:300]
+
+
+def secret_value(name: str, needs: OwnerNeeds, slug_: str, env: dict, run: Callable = subprocess.run) -> str:
+    """The value setup stores as `name`: PREVIEW_TEST_VALUES from the environment, PREVIEW_FLY_TOKEN from it or else a new
+    token of the previews organization from the owner's flyctl login. Never printed."""
+    if name != "PREVIEW_FLY_TOKEN":
+        return env[name]
+    if env.get(name):
+        return env[name]
+    done = run([env.get("FLYCTL", "flyctl"), "tokens", "create", "org", "-o", needs.org, "-n", f"land previews: {slug_}"],
+               capture_output=True, text=True)
+    token = done.stdout.strip() if done.returncode == 0 else ""
+    if not token:
+        raise Refused(f"flyctl could not create a token of {needs.org}: {done.stderr.strip()[:300]}")
+    return token
 
 
 def parser() -> argparse.ArgumentParser:
@@ -456,10 +476,6 @@ def parser() -> argparse.ArgumentParser:
                     help="a page to photograph besides the smoke pages; repeat for more")
     pr.add_argument("--signed-out", action="store_true", help="photograph the named shots signed out, as for an auth change")
     pr.add_argument("--out", help="where the screenshots go; a new folder by default")
-    i = sub.add_parser("install", help="store the secrets, push the branch, and open its pull request, as the owner")
-    i.add_argument("--apply", action="store_true")
-    c = sub.add_parser("configure-actions", help="land setup once the workflow is on the default branch")
-    c.add_argument("--apply", action="store_true")
     return p
 
 
@@ -472,16 +488,11 @@ def run_command(args: argparse.Namespace, install: Install) -> int:
         changed = vendor(install, args)
         print("\n".join(f"wrote {path}" for path in changed) or "Nothing to do: every vendored file is current.")
         return 0
-    if args.command == "prove":
-        folder = Path(args.out) if args.out else Path(tempfile.mkdtemp(prefix="make-preview-shots-"))
-        proof = prove(install, args.shot, folder, signed_out=args.signed_out)
-        print("\n".join([*(f"screenshot: {shot}" for shot in proof.screenshots), *(f"failed: {f}" for f in proof.failures)]))
-        print(f"Proved the tree {proof.staged_tree[:12]}." if not proof.failures else "The proof failed; nothing was recorded.")
-        return 1 if proof.failures else 0
-    if args.command == "install":
-        install_branch(install, args.apply)
-        return 0
-    return configure_actions(install, args.apply)
+    folder = Path(args.out) if args.out else Path(tempfile.mkdtemp(prefix="make-preview-shots-"))
+    proof = prove(install, args.shot, folder, signed_out=args.signed_out)
+    print("\n".join([*(f"screenshot: {shot}" for shot in proof.screenshots), *(f"failed: {f}" for f in proof.failures)]))
+    print(f"Proved the tree {proof.staged_tree[:12]}." if not proof.failures else "The proof failed; nothing was recorded.")
+    return 1 if proof.failures else 0
 
 
 def main(argv: list[str] | None = None) -> int:

@@ -14,21 +14,28 @@ Order of `--apply`, chosen so the repository is never left looser than it was fo
      commit with the user's login. Otherwise a pull request the user opens with their own login from `land/setup`,
      auto-merge armed: `land/policy` counts a PR the owner opened and pushed as reviewed by the owner, so it merges when
      its checks pass, under the gate it changes. A second run adopts that PR instead of opening another.
-  3. the ruleset, created or updated, enforcement active, bypass list empty
+     Run from the repository's checkout, the same commit or pull request carries the branch `make-preview prove` passed
+     on (see `setup_previews`), so a new repository gets its gate and its previews in one commit
+  3. the secrets the previews need and the repository lacks, each from the owner's own logins, never printed
+  4. the ruleset, created or updated, enforcement active, bypass list empty. It requires `preview/boot` only once the
+     preview workflow is on the default branch, since until then nothing reports it
 The App's installation is checked, never changed: when it is missing, the report gives the install link.
 """
 from __future__ import annotations
 
+import base64
 import copy
 import dataclasses
 import json
 import pathlib
 import shlex
 import subprocess
+import time
 import urllib.parse
 from typing import Callable, Literal, Optional
 
 from . import model, policy, preview_request, workflows
+from .setup_previews import Previews, SecretError, missing_secrets
 
 RULESET_NAME = "land"
 ACTIONS_APP_ID = 15368  # GitHub Actions is the source for land/policy and preview/boot.
@@ -121,6 +128,12 @@ class Gh:
             raise SetupError(f"GET {path} at {ref}: HTTP {status}")
         return data if isinstance(data, str) else json.dumps(data)
 
+    def secret(self, repo: model.Repo, name: str, value: str) -> None:
+        """Store an Actions secret; the value goes on stdin only."""
+        done = self.run(["gh", "secret", "set", name, "--repo", repo.slug], input=value, capture_output=True, text=True, timeout=120)
+        if done.returncode:
+            raise SetupError(f"gh secret set {name} failed: {(done.stderr or done.stdout).strip()[:300]}")
+
 
 # --- what setup owns -------------------------------------------------------------------------------------------------------
 
@@ -138,6 +151,7 @@ class SetupPR:
     node_id: str
     files: tuple[tuple[str, Optional[str]], ...]  # each path setup manages, as the PR's head holds it
     armed: bool
+    tree: tuple[tuple[str, str], ...] = ()  # every blob of the PR's head, by path, to tell whether it carries the previews
 
 
 @dataclasses.dataclass(frozen=True)
@@ -160,6 +174,7 @@ class Found:
     labels: tuple[tuple[str, str, str], ...]
     app: AppStatus
     event_policy: Optional[dict] = None  # the `land` Actions policy as GitHub holds it; read on a public repository only
+    secrets: Optional[frozenset[str]] = None  # the Actions secrets' names, None when GitHub would not list them
 
 
 @dataclasses.dataclass(frozen=True)
@@ -171,11 +186,13 @@ class Desired:
     ruleset: dict
     labels: tuple[tuple[str, str, str], ...]
     held: Optional[model.RepoConfig] = None  # the config `files` keeps while `config` waits for the next run: see `staged`
+    previews: Optional[Previews] = None
+    boot_later: bool = False  # preview/boot stays out of the ruleset until the preview workflow is on the default branch
 
 
 @dataclasses.dataclass(frozen=True)
 class Change:
-    what: Literal["settings", "actions", "events", "label", "files", "setup-pr", "ruleset"]
+    what: Literal["settings", "actions", "events", "label", "files", "setup-pr", "secrets", "ruleset"]
     summary: str
 
 
@@ -229,9 +246,28 @@ def ruleset(config: model.RepoConfig) -> dict:
     }
 
 
-def desired(config: model.RepoConfig) -> Desired:
+def desired(config: model.RepoConfig, previews: Optional[Previews] = None, boot_later: bool = False) -> Desired:
     files = tuple((path, render_workflow(path)) for path in model.WORKFLOW_PATHS) + ((model.CONFIG_PATH, config.to_text()),)
-    return Desired(config=config, files=files, settings=SETTINGS, actions=ACTIONS, ruleset=ruleset(config), labels=LABELS)
+    enforced = without_boot(config) if boot_later else config
+    return Desired(config=config, files=files, settings=SETTINGS, actions=ACTIONS, ruleset=ruleset(enforced), labels=LABELS,
+                   previews=previews, boot_later=boot_later)
+
+
+def without_boot(config: model.RepoConfig) -> model.RepoConfig:
+    return dataclasses.replace(config, checks=tuple(c for c in config.checks if c != policy.PREVIEW_CHECK))
+
+
+def carries(want: Desired) -> bool:
+    return bool(want.previews and want.previews.entries)
+
+
+def boot_waits(found: Found, config: model.RepoConfig, previews: Optional[Previews]) -> bool:
+    """Whether `preview/boot` must stay out of the ruleset for now: the config names it, but the preview workflow is not on
+    the default branch yet, and the pull request carrying it must merge first. A direct commit carries it before the
+    ruleset changes."""
+    if policy.PREVIEW_CHECK not in config.checks or preview_workflow_present(found) or not (previews and previews.entries):
+        return False
+    return not found.direct_push
 
 
 def differing(have: Callable[[str], Optional[str]], want: Desired) -> list[str]:
@@ -373,7 +409,10 @@ def read(gh: Gh, repo: model.Repo, app: Callable[[model.Repo], AppStatus]) -> Fo
     if pulls:
         pr = pulls[0]
         files = tuple((path, gh.text(repo, path, pr["head"]["sha"])) for path in (*model.WORKFLOW_PATHS, model.CONFIG_PATH))
-        setup_pr = SetupPR(number=pr["number"], url=pr["html_url"], node_id=pr["node_id"], files=files, armed=bool(pr.get("auto_merge")))
+        tree = gh.ok("GET", f"repos/{repo.slug}/git/trees/{pr['head']['sha']}?recursive=1")
+        blobs = tuple((item["path"], item["sha"]) for item in tree.get("tree", []) if item.get("type") == "blob")
+        setup_pr = SetupPR(number=pr["number"], url=pr["html_url"], node_id=pr["node_id"], files=files, armed=bool(pr.get("auto_merge")),
+                           tree=blobs)
     labels = tuple((label["name"], label.get("color", "").lower(), label.get("description") or "")
                    for label in gh.pages(f"repos/{repo.slug}/labels"))
     event_policy = None
@@ -381,13 +420,16 @@ def read(gh: Gh, repo: model.Repo, app: Callable[[model.Repo], AppStatus]) -> Fo
         listed = gh.ok("GET", f"repos/{repo.slug}/actions/policies?per_page=100", version=POLICY_API).get("policies", [])
         mine = next((p for p in listed if p.get("name") == RULESET_NAME and p.get("source_type") == "Repository"), None)
         event_policy = gh.ok("GET", f"repos/{repo.slug}/actions/policies/{mine['id']}", version=POLICY_API) if mine else None
+    status, listed_secrets = gh.call("GET", f"repos/{repo.slug}/actions/secrets?per_page=100")
+    secrets = (frozenset(item["name"] for item in listed_secrets.get("secrets", []))
+               if status == 200 and isinstance(listed_secrets, dict) else None)
     return Found(
         repo=repo, default_branch=default, head=head, private=bool(info.get("private")), owner=info["owner"]["login"], paths=paths,
         config_text=gh.text(repo, model.CONFIG_PATH, head), workflows=texts,
         settings=tuple((key, info.get(key)) for key, _ in SETTINGS),
         actions=tuple((key, permissions.get(key)) for key, _ in ACTIONS),
         ruleset=found_ruleset, direct_push=not any(rule.get("type") in PUSH_BLOCKERS for rule in branch_rules),
-        setup_pr=setup_pr, labels=labels, app=app(repo), event_policy=event_policy)
+        setup_pr=setup_pr, labels=labels, app=app(repo), event_policy=event_policy, secrets=secrets)
 
 
 # --- deciding ---------------------------------------------------------------------------------------------------------------
@@ -481,10 +523,17 @@ def _runs_unmerged_code(wf: workflows.Workflow, default_branch: str) -> bool:
 
 def _audit_preview(found: Found, want: Desired, parsed: list[workflows.Workflow]) -> Audit:
     """`preview/boot` comes only from the land-preview workflow on the default branch, which runs on every new head, and
-    no other workflow a pull request can start may write a Deployment, the evidence land/policy reads."""
+    no other workflow a pull request can start may write a Deployment, the evidence land/policy reads. A workflow the
+    previews carry is read as it will land."""
     refusals, notes = [], []
     producer = next((wf for wf in parsed if wf.path == policy.PREVIEW_WORKFLOW_PATH), None)
-    if producer is None:
+    carried = next((e for e in (want.previews.entries if carries(want) else ()) if e.path == policy.PREVIEW_WORKFLOW_PATH), None)
+    if carried is not None and carried.sha is not None:
+        try:
+            producer = workflows.parse(carried.path, want.previews.content(carried.sha).decode())
+        except (workflows.YamlError, UnicodeDecodeError) as e:
+            refusals.append(f"{carried.path} from {want.previews.branch}: {e}")
+    if producer is None and not refusals:
         refusals.append(f"`{policy.PREVIEW_CHECK}` is required, but {policy.PREVIEW_WORKFLOW_PATH} is not on {found.default_branch}: "
                         "run make-preview and merge its pull request first, or leave the check out")
     else:
@@ -495,7 +544,7 @@ def _audit_preview(found: Found, want: Desired, parsed: list[workflows.Workflow]
         if not any(workflows.check_name(job) == policy.PREVIEW_CHECK for job in producer.jobs):
             refusals.append(f"{producer.path} has no job named `{policy.PREVIEW_CHECK}`; run make-preview vendor again")
     for wf in parsed:
-        if wf is producer:
+        if wf.path == policy.PREVIEW_WORKFLOW_PATH:
             continue
         if any(workflows.produces(job, policy.PREVIEW_CHECK) for job in wf.jobs):
             refusals.append(f"{wf.path} also reports `{policy.PREVIEW_CHECK}`; only {policy.PREVIEW_WORKFLOW_PATH} may")
@@ -505,7 +554,8 @@ def _audit_preview(found: Found, want: Desired, parsed: list[workflows.Workflow]
                 refusals.append(f"{wf.path} can run code that is not on {found.default_branch} and {_jobs(jobs, 'can', 'can')} write "
                                 f"deployments, so it could forge the preview land/policy reads; drop that permission or the trigger")
     if producer is not None and policy.PREVIEW_CHECK not in want.config.checks:
-        notes.append(f"{producer.path} is on {found.default_branch}; run setup again to require `{policy.PREVIEW_CHECK}`")
+        notes.append(f"{producer.path} is on {found.default_branch}, but `{policy.PREVIEW_CHECK}` is not required: run setup "
+                     "without --skip-preview to require it")
     return Audit(tuple(refusals), tuple(notes))
 
 
@@ -562,7 +612,7 @@ def audit(found: Found, want: Desired) -> Audit:
                          f"{found.default_branch} will be refused, because the ruleset has no bypass")
     if ruleset_waits(found, want):
         notes.append(f"the {RULESET_NAME} ruleset waits for the setup pull request: it requires {model.CHECK_NAME}, which nothing "
-                     f"reports until the workflow is on {found.default_branch}; run setup again once that pull request merges")
+                     f"reports until the workflow is on {found.default_branch}; setup waits for that pull request to merge")
     if want.config.legacy_preview:
         notes.append(model.LEGACY_PREVIEW_NOTE)
     if policy.PREVIEW_CHECK in want.config.checks or preview_workflow_present(found):
@@ -611,8 +661,8 @@ def _event_view(p: Optional[dict]) -> Optional[tuple]:
     return p.get("enforcement"), tuple(sorted(paths.get("include") or ())), tuple(sorted(paths.get("exclude") or ())), rules
 
 
-def _events_policy_for(found: Found) -> dict:
-    if found.private or not preview_workflow_present(found):
+def _events_policy_for(found: Found, want: Optional[Desired] = None) -> dict:
+    if found.private or not (preview_workflow_present(found) or (want is not None and carries(want))):
         return EVENT_POLICY
     return _preview_events_policy()
 
@@ -626,9 +676,9 @@ def _preview_events_policy() -> dict:
             "rules": [{"type": "restrict_action_events", "parameters": {"allowed_events": sorted(allowed)}}]}
 
 
-def events_change(found: Found) -> Optional[Change]:
+def events_change(found: Found, want: Optional[Desired] = None) -> Optional[Change]:
     """The `land` Actions policy a public repository needs, or None. A private one runs `pull_request_target` as before."""
-    policy_body = _events_policy_for(found)
+    policy_body = _events_policy_for(found, want)
     if found.private or _event_view(found.event_policy) == _event_view(policy_body):
         return None
     verb = "update" if found.event_policy else "create"
@@ -644,7 +694,7 @@ def diff(found: Found, want: Desired) -> tuple[Change, ...]:
     changes += [Change("settings", f"{key}: {json.dumps(have.get(key))} -> {json.dumps(value)}") for key, value in want.settings if have.get(key) != value]
     have = dict(found.actions)
     changes += [Change("actions", f"{key}: {json.dumps(have.get(key))} -> {json.dumps(value)}") for key, value in want.actions if have.get(key) != value]
-    changes += [c for c in (events_change(found),) if c]
+    changes += [c for c in (events_change(found, want),) if c]
     labels = {name: (color, description) for name, color, description in found.labels}
     for name, color, description in want.labels:
         if name not in labels:
@@ -652,9 +702,11 @@ def diff(found: Found, want: Desired) -> tuple[Change, ...]:
         elif labels[name] != (color, description):
             changes.append(Change("label", f"update label {name}"))
     what = differing(lambda path: found_text(found, path), want)
+    if carries(want):
+        what.append(f"the previews from {want.previews.branch} ({len(want.previews.entries)} files)")
     if what:
         pr = found.setup_pr
-        if pr and not differing(lambda path: dict(pr.files).get(path), want):
+        if pr and not differing(lambda path: dict(pr.files).get(path), want) and holds_previews(pr, want):
             if not pr.armed:
                 changes.append(Change("setup-pr", f"arm auto-merge on {pr.url}"))
         elif pr:
@@ -663,6 +715,10 @@ def diff(found: Found, want: Desired) -> tuple[Change, ...]:
             changes.append(Change("files", f"commit {_listing(what)} to {found.default_branch}"))
         else:
             changes.append(Change("setup-pr", f"open a pull request from {SETUP_BRANCH} with {_listing(what)}, auto-merge armed"))
+    for name in missing_secrets(found, want.previews):
+        source = (f"a new token of the Fly organization {want.previews.org} from your flyctl login, or PREVIEW_FLY_TOKEN"
+                  if name == "PREVIEW_FLY_TOKEN" else name)
+        changes.append(Change("secrets", f"store {name}: {source}"))
     if ruleset_waits(found, want):
         pass
     elif found.ruleset is None:
@@ -677,11 +733,34 @@ def diff(found: Found, want: Desired) -> tuple[Change, ...]:
 # --- applying ---------------------------------------------------------------------------------------------------------------
 
 
+def holds_previews(pr: SetupPR, want: Desired) -> bool:
+    """Whether the setup pull request's head holds every change the previews carry."""
+    tree = dict(pr.tree)
+    return all(tree.get(e.path) == e.sha for e in (want.previews.entries if carries(want) else ()))
+
+
+def _carried_entries(gh: Gh, slug: str, want: Desired) -> list[dict]:
+    """The previews' tree entries, each blob uploaded from the owner's checkout. The managed files win a shared path."""
+    managed = {path for path, _ in want.files}
+    entries = []
+    for e in (want.previews.entries if carries(want) else ()):
+        if e.path in managed:
+            continue
+        if e.sha is not None:
+            content = base64.b64encode(want.previews.content(e.sha)).decode()
+            uploaded = gh.ok("POST", f"repos/{slug}/git/blobs", {"content": content, "encoding": "base64"})["sha"]
+            if uploaded != e.sha:
+                raise SetupError(f"GitHub stored {e.path} as {uploaded[:12]}, not {e.sha[:12]}")
+        entries.append({"path": e.path, "mode": e.mode, "type": "blob", "sha": e.sha})
+    return entries
+
+
 def _commit_files(gh: Gh, found: Found, want: Desired, parent: str, message: str) -> str:
     slug = found.repo.slug
     base_tree = gh.ok("GET", f"repos/{slug}/git/commits/{parent}")["tree"]["sha"]
     tree = gh.ok("POST", f"repos/{slug}/git/trees", {"base_tree": base_tree, "tree": [
-        {"path": path, "mode": "100644", "type": "blob", "content": text} for path, text in want.files]})
+        *_carried_entries(gh, slug, want),
+        *({"path": path, "mode": "100644", "type": "blob", "content": text} for path, text in want.files)]})
     return gh.ok("POST", f"repos/{slug}/git/commits", {"message": message, "tree": tree["sha"], "parents": [parent]})["sha"]
 
 
@@ -696,6 +775,13 @@ the land skill's `policy.py` inside, and `.github/land.json` (review paths, requ
 The default branch is already behind the `land` ruleset, so setup changes the gate through it instead of turning it
 off. `land/policy` counts a pull request the owner opened and pushed as reviewed by the owner, so this one merges on
 its own once its checks pass.
+"""
+
+SETUP_PR_PREVIEWS = """
+## Previews
+
+It also carries `{branch}`, the branch `make-preview prove` passed on: `.github/workflows/land-preview.yml`,
+`.preview/`, and the app's side of the preview. Once it merges, setup makes `preview/boot` a required check.
 """
 
 ARM = "mutation($id: ID!) { enablePullRequestAutoMerge(input: {pullRequestId: $id, mergeMethod: SQUASH}) { clientMutationId } }"
@@ -741,7 +827,7 @@ def apply(gh: Gh, found: Found, want: Desired, changes: tuple[Change, ...], say:
         gh.ok("PUT", f"repos/{slug}/actions/permissions/workflow", dict(want.actions))
         say("set " + ", ".join(c.summary for c in changes if c.what == "actions"))
     if "events" in kinds:
-        policy_body = _events_policy_for(found)
+        policy_body = _events_policy_for(found, want)
         if found.event_policy:
             gh.ok("PUT", f"repos/{slug}/actions/policies/{found.event_policy['id']}", policy_body, version=POLICY_API)
         else:
@@ -755,16 +841,18 @@ def apply(gh: Gh, found: Found, want: Desired, changes: tuple[Change, ...], say:
             else:
                 gh.ok("POST", f"repos/{slug}/labels", {"name": name, "color": color, "description": description})
             say(f"{'updated' if name in labels else 'created'} label {name}")
+    previews = " and previews" if carries(want) else ""
     if "files" in kinds:
-        commit = _commit_files(gh, found, want, found.head, "ci(land): install the land/policy gate")
+        commit = _commit_files(gh, found, want, found.head, f"ci(land): install the land/policy gate{previews}")
         gh.ok("PATCH", f"repos/{slug}/git/refs/heads/{urllib.parse.quote(found.default_branch)}", {"sha": commit, "force": False})
         say(f"committed {', '.join(path for path, _ in want.files)} to {found.default_branch} as {commit[:12]}")
     if "setup-pr" in kinds:
         pr = found.setup_pr
         if not (pr and not differing(lambda path: dict(pr.files).get(path), want)):
-            commit = _commit_files(gh, found, want, found.head, "ci(land): update the land/policy gate")
-            body = _setup_preview_body(SETUP_PR_BODY) if preview_workflow_present(found) else SETUP_PR_BODY
-            if pr and preview_workflow_present(found):
+            commit = _commit_files(gh, found, want, found.head, f"ci(land): update the land/policy gate{previews}")
+            body = SETUP_PR_BODY + (SETUP_PR_PREVIEWS.format(branch=want.previews.branch) if previews else "")
+            body = _setup_preview_body(body) if preview_workflow_present(found) or previews else body
+            if pr and (preview_workflow_present(found) or previews):
                 gh.ok("PATCH", f"repos/{slug}/pulls/{pr.number}", {"body": body})
             status, _ = gh.call("GET", f"repos/{slug}/git/ref/heads/{SETUP_BRANCH}")
             if status == 200:
@@ -772,7 +860,7 @@ def apply(gh: Gh, found: Found, want: Desired, changes: tuple[Change, ...], say:
             else:
                 gh.ok("POST", f"repos/{slug}/git/refs", {"ref": f"refs/heads/{SETUP_BRANCH}", "sha": commit})
             if pr is None:
-                opened = gh.ok("POST", f"repos/{slug}/pulls", {"title": "ci(land): update the land gate", "head": SETUP_BRANCH,
+                opened = gh.ok("POST", f"repos/{slug}/pulls", {"title": f"ci(land): update the land gate{previews}", "head": SETUP_BRANCH,
                                                                "base": found.default_branch, "body": body})
                 pr = SetupPR(number=opened["number"], url=opened["html_url"], node_id=opened["node_id"], files=want.files, armed=False)
                 say(f"opened {pr.url}")
@@ -785,6 +873,14 @@ def apply(gh: Gh, found: Found, want: Desired, changes: tuple[Change, ...], say:
             raise SetupError(f"GitHub would not arm auto-merge on {pr.url}: {refused}")
         else:
             say(f"auto-merge on {pr.url}: armed")
+    if "secrets" in kinds:
+        for name in missing_secrets(found, want.previews):
+            try:
+                value = want.previews.value(name)
+            except SecretError as e:
+                raise SetupError(str(e)) from None
+            gh.secret(found.repo, name, value)
+            say(f"stored {name}")
     if "ruleset" in kinds:
         current = gh.ok("GET", f"repos/{slug}/rulesets/{found.ruleset['id']}") if found.ruleset else None
         body = ruleset_body(pinned(want.ruleset, current), current)
@@ -798,6 +894,44 @@ def apply(gh: Gh, found: Found, want: Desired, changes: tuple[Change, ...], say:
                     if found.private and status in (403, 404, 422) else "")
             raise SetupError(f"GitHub refused the ruleset: HTTP {status} {message}.{plan}")
         say(f"{'created' if found.ruleset is None else 'updated'} ruleset {RULESET_NAME} (id {data.get('id')})")
+
+
+def follows(found: Found, want: Desired) -> tuple[str, ...]:
+    """What setup can change only once its pull request merges."""
+    after = []
+    if want.held is not None:
+        after.append(f"the config change in {model.CONFIG_PATH}")
+    if ruleset_waits(found, want):
+        after.append(f"the {RULESET_NAME} ruleset")
+    if want.boot_later:
+        after.append(f"{policy.PREVIEW_CHECK} as a required check")
+    return tuple(after)
+
+
+FAILED = ("failure", "timed_out", "action_required")
+
+
+def wait_for_merge(gh: Gh, repo: model.Repo, number: int, say: Callable[[str], None] = print, sleep: Callable = time.sleep,
+                   clock: Callable[[], float] = time.monotonic, limit_s: int = 1800, poll_s: int = 15) -> str:
+    """Poll the setup pull request until it merges ("merged"), closes ("closed"), a check fails ("failed: <names>"), or
+    `limit_s` passes ("timeout"). The latest run of each check decides, so a run cancelled by a newer push is no failure."""
+    start = clock()
+    while True:
+        pr = gh.ok("GET", f"repos/{repo.slug}/pulls/{number}")
+        if pr.get("merged"):
+            return "merged"
+        if pr.get("state") == "closed":
+            return "closed"
+        runs = gh.ok("GET", f"repos/{repo.slug}/commits/{pr['head']['sha']}/check-runs?per_page=100").get("check_runs", [])
+        latest = {}
+        for run in sorted(runs, key=lambda r: r["id"]):
+            latest[run["name"]] = run
+        failed = sorted(name for name, run in latest.items() if run.get("conclusion") in FAILED)
+        if failed:
+            return f"failed: {', '.join(failed)}"
+        if clock() - start >= limit_s:
+            return "timeout"
+        sleep(poll_s)
 
 
 # --- reporting --------------------------------------------------------------------------------------------------------------
@@ -836,6 +970,9 @@ def report(found: Found, want: Desired, changes: tuple[Change, ...], checked: Au
         lines.append("Already set up, nothing to change.")
     if checked.refusals:
         lines += ["", "Refused until fixed:"] + [f"  - {r}" for r in checked.refusals]
+    after = follows(found, want)
+    if after:
+        lines += ["", f"Once the setup pull request merges, setup waits for it and then changes {_listing(list(after))}."]
     if checked.notes:
         lines += ["", "Notes:"] + [f"  - {n}" for n in checked.notes]
     lines.append("")
