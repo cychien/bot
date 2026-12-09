@@ -10,7 +10,6 @@ import json
 import os
 import pathlib
 import re
-import shlex
 import signal
 import subprocess
 import sys
@@ -1435,6 +1434,7 @@ class Plan(unittest.TestCase):
         r = steward.Request(title="feat(app): add x and y", body="## Scope\n\nx and y\n")
         self.assertEqual(planned(snap(), request=r), model.Plan((model.EditPR("feat(app): add x and y", "## Scope\n\nx and y\n"),)))
         same = steward.Request(title="feat(app): add x", body="## Scope\n\nx\n")
+        self.assertEqual(planned(snap(), request=same), planned(snap()))
         bad = steward.Request(title="Add x.", problems=("Title 'Add x.' is not Conventional Commits.",))
         self.assertEqual(planned(snap(), request=bad), model.Plan((), model.Describe(("Title 'Add x.' is not Conventional Commits.",))))
 

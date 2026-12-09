@@ -1,10 +1,8 @@
 """The local runner: its config, slots, LaunchAgent, the inbox client, and one item's work from lease to ack."""
 import contextlib
-import dataclasses
 import http.server
 import io
 import json
-import signal
 import threading
 import time
 import types

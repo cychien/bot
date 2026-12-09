@@ -17,7 +17,6 @@ import contextlib
 import fcntl
 import json
 import os
-import pathlib
 import time
 from typing import Iterator, Optional
 
