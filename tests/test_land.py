@@ -3225,7 +3225,7 @@ class NextArguments(unittest.TestCase):
 
     def test_next_applies_guards_text_rules_and_keeps_the_preview_request_its_own(self):
         self.assertEqual(self.requested("feat(app): add x", "## Why\nw\n\n## Scope\ns\n").problems, ())
-        refused = ("Use --shot or --no-shot for the reserved preview request.",)
+        refused = ("Use --shot or --no-preview for the reserved preview request.",)
         self.assertEqual(self.requested("feat(app): add x", "## Scope\ns\n\n<!-- land:preview-request v1 untrusted -->\n").problems, refused)
         self.assertEqual(self.requested("feat(app): add x", "## Scope\ns\n\n  <!-- land:preview-request v1 untrusted -->\n").problems[-1:], refused)
 

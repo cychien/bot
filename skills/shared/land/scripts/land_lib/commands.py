@@ -173,7 +173,7 @@ GH_EDIT = Options(frozenset({"--add-label", "--remove-label", "-t", "--title", "
                              "--remove-project", "-m", "--milestone"}))
 GH_LABEL = Options(frozenset({"-c", "--color", "-d", "--description", "-n", "--name", "-R", "--repo"}))
 LAND_GLOBAL = Options(frozenset({"--session"}))
-LAND_NEXT_OPTIONS = Options(frozenset({"--title", "--body-file", "--reply", "--shot", "--no-shot"}))
+LAND_NEXT_OPTIONS = Options(frozenset({"--title", "--body-file", "--reply", "--shot", "--no-preview"}))
 
 
 def _labels(values: list[str]) -> set[str]:

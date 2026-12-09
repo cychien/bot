@@ -30,7 +30,7 @@ Paths like `../how/SKILL.md` point to skills installed beside this one, relative
 - `## Blast Radius`: 1–2 sentences on who or what it touches and why that is safe or risky. If main is red, state the cost of leaving it red.
 - `## Verification`: 1–3 bullets, each a real run path and its outcome. Perf: one primary number with its unit, `before → after`, and a link to the arena directory for the rest. No sample-size methodology, run recitals, or metric tables. Name each usage-limit relaxation the run made: who replaced whom, for which limit.
 
-Never write a `## Preview` section or a preview request: in a repository with previews, the land skill's `--shot` and `--no-shot` flags write the request, and the preview workflow posts the link and the screenshots in a comment of its own.
+Never write a `## Preview` section or a preview request: in a repository with previews, the land skill's `--shot` and `--no-preview` flags write the request, and the preview workflow posts the link and the screenshots in a comment of its own.
 
 After the sections, attach videos or screenshots when they prove a claim. Full SHAs, arena lane recitals, lever-correction essays, file-by-file checklists, and "CLEAN" verdicts go in a linked artifact, not the body.
 

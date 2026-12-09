@@ -14,9 +14,9 @@ from preview_request import PreviewRequest
 
 Action = Literal["opened", "synchronize", "reopened", "closed"]
 Stage = Literal["request", "build", "deploy", "boot", "browser", "publish"]
-Skip = Literal["docs", "fork", "missing-secret", "obsolete"]
+Skip = Literal["docs", "fork", "missing-secret", "not-requested", "obsolete"]
 STAGES = ("request", "build", "deploy", "boot", "browser", "publish")
-SKIPS = ("docs", "fork", "missing-secret", "obsolete")
+SKIPS = ("docs", "fork", "missing-secret", "not-requested", "obsolete")
 NAME = re.compile(r"[a-z][a-z0-9-]{1,29}")
 ORG = re.compile(r"[a-z0-9][a-z0-9-]{0,62}")
 REGION = re.compile(r"[a-z]{3}")
@@ -212,6 +212,7 @@ class Released:
 @dataclass(frozen=True)
 class Skipped:
     reason: Skip
+    note: str = ""  # the pull request's own words for a not-requested preview
 
 
 @dataclass(frozen=True)
@@ -481,7 +482,7 @@ def result_json(result: DeploymentResult) -> str:
                 "targets": [{"name": t.name, "origin": t.origin, "revision": t.revision, "surface": _surface_data(t.surface)}
                             for t in result.targets]}
     elif isinstance(result, Skipped):
-        data = {"kind": "skipped", "reason": result.reason}
+        data = {"kind": "skipped", "reason": result.reason, "note": result.note}
     else:
         data = {"kind": "failure", "stage": result.stage, "summary": result.summary}
     return json.dumps(data, sort_keys=True)
@@ -497,7 +498,7 @@ def result_from_json(text: str) -> DeploymentResult:
                 raise Invalid("the released targets disagree on the revision")
             return Released(str(data["revision"]), targets)
         if data["kind"] == "skipped" and data["reason"] in SKIPS:
-            return Skipped(data["reason"])
+            return Skipped(data["reason"], str(data.get("note") or "")[:MAX_SUMMARY])
         if data["kind"] == "failure" and data["stage"] in STAGES:
             return Failure(data["stage"], str(data["summary"])[:MAX_SUMMARY])
     except (ValueError, KeyError, TypeError) as e:

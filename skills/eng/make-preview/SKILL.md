@@ -1,6 +1,6 @@
 ---
 name: make-preview
-description: "Give a repository a preview for every pull request that changes code: a Fly app per target built from the pull request's own tree, seeded through the app's own code, opened in a real browser by the required `preview/boot` check, linked and photographed on the pull request, and destroyed when it closes. Writes the app's side (preview flag, boot-time environment check, seed, sign-in route, health route), vendors the workflow and its control scripts, and proves the preview with screenshots before anything is committed. Use for /make-preview, to set a repository's previews up, or to update its vendored files; run once per repository, daily use needs no skill."
+description: "Give a repository a preview for each pull request that asks for one: a Fly app per target built from the pull request's own tree, seeded through the app's own code, opened in a real browser by the required `preview/boot` check, linked and photographed on the pull request, and destroyed when it closes. Writes the app's side (preview flag, boot-time environment check, seed, sign-in route, health route), vendors the workflow and its control scripts, and proves the preview with screenshots before anything is committed. Use for /make-preview, to set a repository's previews up, or to update its vendored files; run once per repository, daily use needs no skill."
 disable-model-invocation: true
 ---
 
@@ -31,8 +31,13 @@ Open a todolist whose first items are the steps below, copied in verbatim, befor
 
 ## Running it again
 
-`MAKE status` on a set-up repository lists only what changed: newer control scripts or workflow in this skill, a test key `app.json` names that the repository does not hold. `MAKE vendor` with no flags keeps the owner's answers and updates the rest; steps 8, 10, and 11 follow. A run that changes nothing prints nothing to do.
+Previews deploy only for the pull requests that ask for one, so the setup can fall behind the app between deploys: a variable, service, migration, or page an earlier pull request added without updating `.preview/`. A rerun brings it back:
+
+1. `MAKE status` lists what changed in this skill: newer control scripts or workflow, a test key `app.json` names that the repository does not hold.
+2. Before changing anything, run `MAKE prove` on the default branch as it is now and read where it fails: its stage names what fell behind. Ground what changed since the setup with the **how** skill when the failure does not say.
+3. Fix the app's side, the seed, and `.preview/app.json` for what step 2 found, then `MAKE vendor` with no flags, which keeps the owner's answers and updates the rest.
+4. Steps 8 to 11 follow: prove the staged tree and judge every screenshot, break it once per kind of drift you fixed, commit, and hand the owner `install --apply`. A run where status lists nothing and the proof passes changes nothing.
 
 ## What daily use looks like
 
-Nobody runs this skill for a feature. A pull request that needs a new variable, service, or scenario changes `.preview/app.json` and the seed itself, told to by the rule `vendor` put in AGENTS.md and held to it by `preview/boot`. The agent landing it names its screenshots to the `land` skill (`--shot`, `--no-shot`).
+Nobody runs this skill for a feature. A pull request that needs a new variable, service, or scenario changes `.preview/app.json` and the seed itself, told to by the rule `vendor` put in AGENTS.md and held to it by `preview/boot`. The agent landing it asks the `land` skill for a preview with `--shot` when the change shows on a page, or skips it with `--no-preview`; when a deploy fails because the setup fell behind, `/make-preview` brings it up to date.

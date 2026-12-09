@@ -60,7 +60,7 @@ class Request(unittest.TestCase):
         self.assertEqual(request_codec.from_body(body), request)
         replaced = request_codec.with_request(body + "\n\nmore text", request_codec.from_flags([], "a backfill", True))
         self.assertEqual(request_codec.from_body(replaced),
-                         request_codec.PreviewRequest(request_codec.NoShot("a backfill"), "signed-out"))
+                         request_codec.PreviewRequest(request_codec.NoPreview("a backfill"), "signed-out"))
         self.assertEqual(replaced.count("land:preview-request"), 1)
         self.assertEqual(request_codec.with_request(replaced, None), "## Scope\n\nx\n\nmore text")
 
@@ -81,7 +81,7 @@ class Request(unittest.TestCase):
         self.assertEqual(len(request_codec.shots_of(request_codec.from_flags([[f"/p{i}"] for i in range(8)], None, False))), 8)
         with self.assertRaisesRegex(ValueError, "a path and at most one CSS selector"):
             request_codec.from_flags([["/a", "b", "c"]], None, False)
-        with self.assertRaisesRegex(ValueError, "needs --shot or --no-shot"):
+        with self.assertRaisesRegex(ValueError, "needs --shot or --no-preview"):
             request_codec.from_flags([], None, True)
         with self.assertRaisesRegex(ValueError, "one line"):
             request_codec.from_flags([], "two\nlines", False)
@@ -336,7 +336,7 @@ class Upgrade(unittest.TestCase):
         self.assertEqual(model.CAUSE[assessed.cls], "ci")
 
     def test_no_skill_passes_a_removed_flag(self):
-        removed = re.compile(r"--preview-path|--preview-cleanup|land[^\n]*setup[^\n]*--preview\b")
+        removed = re.compile(r"--preview-path|--preview-cleanup|--no-shot\b|land[^\n]*setup[^\n]*--preview\b")
         found_in = [str(path.relative_to(ROOT)) for path in (ROOT / "skills").rglob("*")
                     if path.is_file() and path.suffix in (".md", ".py", ".sh", ".yml", ".yaml", ".json")
                     and removed.search(path.read_text(errors="replace"))]
@@ -420,9 +420,9 @@ class Setup(unittest.TestCase):
                                          "pull_request_review, pull_request_target, push, schedule, workflow_dispatch, workflow_run")
         self.assertIsNone(setup.events_change(dataclasses.replace(f, private=True)))
 
-    def test_the_setup_pull_request_carries_a_no_shot_request(self):
+    def test_the_setup_pull_request_carries_a_no_preview_request(self):
         body = setup._setup_preview_body(setup.SETUP_PR_BODY)
-        self.assertEqual(request_codec.from_body(body), request_codec.PreviewRequest(request_codec.NoShot(setup.SETUP_NO_SHOT)))
+        self.assertEqual(request_codec.from_body(body), request_codec.PreviewRequest(request_codec.NoPreview(setup.SETUP_NO_PREVIEW)))
         self.assertTrue(body.startswith(setup.SETUP_PR_BODY.rstrip()))
 
 
@@ -467,6 +467,34 @@ class Publication(GitRepos):
         self.assertEqual(request_codec.from_body(opened[0]), wanted)
         self.assertTrue(opened[0].startswith("## Scope\n\nx\n\n<!-- land:preview-request v1 "))
 
+    def test_a_change_held_for_review_refuses_no_preview_before_any_push(self):
+        self.git(self.work, "switch", "--quiet", "-c", "feat-x")
+        self.commit("design/button.css", "a {}\n", "feat(design): restyle the button")
+        fake = FakeGitHub(SITE)
+        wanted = request_codec.from_flags([], "a style tweak", False)
+        result = steward.advance(str(self.work), steward.Request(title="feat(design): restyle the button", body="## Scope\n\nx\n",
+                                                                 preview_request=wanted), None, make_bot=lambda repo: fake)
+        self.assertEqual(fake.calls, [])
+        self.assertEqual(result.plan.instruction, model.Describe((steward.HELD_NEEDS_PREVIEW.format(reasons="design: design/button.css"),)))
+
+    def test_a_change_nobody_reviews_opens_with_its_no_preview_request(self):
+        self.git(self.work, "switch", "--quiet", "-c", "feat-x")
+        head = self.commit("src/app.py", "x\n", "feat(app): add x")
+        opened = []
+
+        class Recording(FakeGitHub):
+            def open(self, branch, base, title, body):
+                opened.append(body)
+                return super().open(branch, base, title, body)
+
+        fake = Recording(SITE)
+        wanted = request_codec.from_flags([], "a refactor; no page changes", False)
+        steward.advance(str(self.work), steward.Request(title="feat(app): add x", body="## Scope\n\nx\n", preview_request=wanted),
+                        None, make_bot=lambda repo: fake)
+        self.assertEqual(fake.calls[:2], [("push", "feat-x", head), ("open", "feat-x", "main", "feat(app): add x")])
+        self.assertEqual(request_codec.from_body(opened[0]),
+                         request_codec.PreviewRequest(request_codec.NoPreview("a refactor; no page changes")))
+
     def test_a_docs_only_change_needs_no_request(self):
         self.git(self.work, "switch", "--quiet", "-c", "docs-x")
         head = self.commit("docs/guide.md", "x\n", "docs: guide")
@@ -492,9 +520,9 @@ class Publication(GitRepos):
 class Saved(unittest.TestCase):
     """_with_preview_request on an open pull request."""
 
-    def plan(self, actions, body, request=None, files=("src/app.py",)):
-        s = snap(body=body, files=files)
-        return steward._with_preview_request(None, s, model.Plan(tuple(actions)), request)
+    def plan(self, actions, body, request=None, files=("src/app.py",), config=None, labels=frozenset(), waived=False):
+        s = snap(body=body, files=files, labels=labels)
+        return steward._with_preview_request(None, s, model.Plan(tuple(actions)), request, config, waived)
 
     def test_an_edit_keeps_the_saved_request_and_new_flags_replace_it(self):
         saved = request_codec.from_flags([["/a"]], None, False)
@@ -505,6 +533,22 @@ class Saved(unittest.TestCase):
         new = request_codec.from_flags([], "no page changes", False)
         replaced = self.plan([model.Arm(H, True)], body, new)
         self.assertEqual(replaced.actions, (model.EditPR("feat(app): add x", request_codec.with_request(body, new)), model.Arm(H, True)))
+
+    def test_a_saved_no_preview_stops_publishing_once_the_change_is_held_for_review(self):
+        body = request_codec.with_request("## Scope\n\nx", request_codec.from_flags([], "no page changes", False))
+        arm = model.Arm(H, True)
+        held = model.Plan((), model.Describe((steward.HELD_NEEDS_PREVIEW.format(reasons="design: design/a.css; content: content/b.md"),)))
+        self.assertEqual(self.plan([arm], body, files=("design/a.css", "content/b.md", "src/x.py"), config=SITE_CONFIG), held)
+        for files, labels, waived in ((("src/x.py",), frozenset(), False), ((".github/land.json",), frozenset(), False),
+                                      (("design/a.css",), frozenset({"land:no-review"}), False), (("design/a.css",), frozenset(), True),
+                                      (("docs/design/a.css",), frozenset(), False)):
+            with self.subTest(files=files, labels=labels, waived=waived):
+                self.assertEqual(self.plan([arm], body, files=files, config=SITE_CONFIG, labels=labels, waived=waived).actions, (arm,))
+        self.assertEqual(self.plan([arm], body, files=("design/a.css",)).actions, (arm,))
+
+    def test_shots_on_a_held_change_publish(self):
+        body = request_codec.with_request("## Scope\n\nx", request_codec.from_flags([["/a"]], None, False))
+        self.assertEqual(self.plan([model.Arm(H, True)], body, files=("design/a.css",), config=SITE_CONFIG).actions, (model.Arm(H, True),))
 
     def test_an_edit_of_a_code_pull_request_with_no_request_is_refused_and_a_docs_one_is_not(self):
         edit = model.EditPR("t", "## Scope\n\ny")

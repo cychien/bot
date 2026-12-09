@@ -113,7 +113,6 @@ jobs:
       - env:
           GH_TOKEN: ${{ github.token }}
           WORKFLOW_SHA: ${{ github.workflow_sha }}
-          PREVIEW_PLAN: ${{ needs.fly.outputs.plan }}
           PREVIEW_TARGET: ${{ needs.fly.outputs.result }}
           PREVIEW_EVIDENCE: ${{ needs.shoot.outputs.evidence }}
           PREVIEW_FLY_RESULT: ${{ needs.fly.result }}

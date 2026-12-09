@@ -14,4 +14,4 @@ For tallyo, the `app` target uses Parlor's node-server build, PGlite, and ClickH
 
 ## Repository instruction
 
-When changing a runtime variable, service, build or startup command, migration, or data a feature needs, update the preview contract and app adapters in the same PR. Add a scenario when the base seed does not show the feature. Name the route and optional CSS selector with `land next --shot`, or give a specific `--no-shot` reason. In a PR opened outside land, the owner's generated `control/preview_request.py` encoder prints the description block from those same flags.
+When changing a runtime variable, service, build or startup command, migration, or data a feature needs, update the preview contract and app adapters in the same PR. Add a scenario when the base seed does not show the feature. Name the route and optional CSS selector with `land next --shot` when the change shows on a page, or give a specific `--no-preview` reason when nothing anyone sees changes. In a PR opened outside land, the owner's generated `control/preview_request.py` encoder prints the description block from those same flags.

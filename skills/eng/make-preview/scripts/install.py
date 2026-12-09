@@ -34,11 +34,11 @@ RULE_START = "<!-- make-preview:rule -->"
 RULE_END = "<!-- /make-preview:rule -->"
 RULE = """## Previews
 
-Every pull request that changes code gets a preview from `.preview/` (see `.preview/README.md`). A change that adds or
-changes a runtime variable, a service, a build or start command, or a page a feature needs updates `.preview/app.json`
-and its Dockerfile in the same pull request; the required `preview/boot` check fails the pull request that forgets.
-Name what the preview should photograph with `land next --shot <path> [<selector>]`, or say why there is nothing to see
-with `--no-shot "<reason>"`. Never edit `.preview/control/` or `.github/workflows/land-preview.yml`: `make-preview
+A pull request that changes code gets a preview from `.preview/` (see `.preview/README.md`) when it asks for one. A
+change that adds or changes a runtime variable, a service, a build or start command, or a page a feature needs updates
+`.preview/app.json` and its Dockerfile in the same pull request; the required `preview/boot` check fails the next pull
+request that deploys when one forgets. Ask for a preview with `land next --shot <path> [<selector>]` for each page that
+shows the change, or skip it with `--no-preview "<reason>"` when nothing anyone sees changes. Never edit `.preview/control/` or `.github/workflows/land-preview.yml`: `make-preview
 vendor` writes them."""
 PROOF = "make-preview-proof.json"
 PROVE_NUMBER = 900_000_000
@@ -298,7 +298,7 @@ def needed_secrets(repo) -> list[str]:
     return ["PREVIEW_FLY_TOKEN", *(["PREVIEW_TEST_VALUES"] if repo.runtime_test_keys else [])]
 
 
-def prove(install: Install, shots: list[list[str]], no_shot: str | None, screenshots: Path, say: Callable[[str], None] = print,
+def prove(install: Install, shots: list[list[str]], screenshots: Path, say: Callable[[str], None] = print,
           fly=None, browser: list[str] | None = None, signed_out: bool = False, env: dict | None = None) -> Proof:
     """The staged tree (the index) released to throwaway apps through the workflow's own build, release, health, and
     browser code, photographed into `screenshots`, and destroyed whatever happened. A passing proof is recorded for the
@@ -314,7 +314,7 @@ def prove(install: Install, shots: list[list[str]], no_shot: str | None, screens
     repo = repository(root)
     contracts = control(root)
     deploy, fly_module = importlib.import_module("deploy"), importlib.import_module("fly")
-    request = contracts.preview_request.from_flags(shots, None if shots else no_shot or "make-preview prove", signed_out)
+    request = contracts.preview_request.from_flags(shots, None if shots else "make-preview prove: the smoke pages only", signed_out)
     try:
         test_values = contracts.test_values(env.get("PREVIEW_TEST_VALUES", ""), repo)
     except contracts.Invalid as e:
@@ -373,7 +373,7 @@ def prove(install: Install, shots: list[list[str]], no_shot: str | None, screens
 # --- install and configure-actions --------------------------------------------------------------------------------------
 
 
-PR_TITLE = "ci: a preview for every pull request that changes code"
+PR_TITLE = "ci: a preview for each pull request that asks for one"
 PR_BODY = """## Scope
 
 Vendors land's previews: `.github/workflows/land-preview.yml`, `.preview/control/`, this repository's `.preview/app.json`
@@ -381,8 +381,9 @@ and Dockerfile, and the AGENTS.md rule that keeps them current.
 
 ## Why
 
-Every pull request that changes code gets a Fly preview, the screenshots its author names, and a `preview/boot` check,
-and the preview is destroyed when the pull request closes. After this merges, `skit make-preview configure-actions --apply`
+A pull request that changes code asks for a Fly preview and the screenshots its author names (`land next --shot`), or
+says why it needs none (`--no-preview`); either way the `preview/boot` check reports on it, and a preview is destroyed
+when its pull request closes. After this merges, `skit make-preview configure-actions --apply`
 makes `preview/boot` required.
 """
 
@@ -445,9 +446,8 @@ def parser() -> argparse.ArgumentParser:
     v.add_argument("--key", action="append", default=[], help="a runtime test key app.json may name")
     v.add_argument("--origin", action="append", default=[], help="an https origin the browser may reach besides the preview")
     pr = sub.add_parser("prove", help="release the staged tree to throwaway apps and photograph it")
-    shots = pr.add_mutually_exclusive_group()
-    shots.add_argument("--shot", action="append", nargs="+", default=[], metavar="PATH [SELECTOR]")
-    shots.add_argument("--no-shot", metavar="REASON")
+    pr.add_argument("--shot", action="append", nargs="+", default=[], metavar="PATH [SELECTOR]",
+                    help="a page to photograph besides the smoke pages; repeat for more")
     pr.add_argument("--signed-out", action="store_true", help="photograph the named shots signed out, as for an auth change")
     pr.add_argument("--out", help="where the screenshots go; a new folder by default")
     i = sub.add_parser("install", help="store the secrets, push the branch, and open its pull request, as the owner")
@@ -468,7 +468,7 @@ def run_command(args: argparse.Namespace, install: Install) -> int:
         return 0
     if args.command == "prove":
         folder = Path(args.out) if args.out else Path(tempfile.mkdtemp(prefix="make-preview-shots-"))
-        proof = prove(install, args.shot, args.no_shot, folder, signed_out=args.signed_out)
+        proof = prove(install, args.shot, folder, signed_out=args.signed_out)
         print("\n".join([*(f"screenshot: {shot}" for shot in proof.screenshots), *(f"failed: {f}" for f in proof.failures)]))
         print(f"Proved the tree {proof.staged_tree[:12]}." if not proof.failures else "The proof failed; nothing was recorded.")
         return 1 if proof.failures else 0

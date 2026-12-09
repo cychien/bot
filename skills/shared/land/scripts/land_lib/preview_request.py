@@ -19,6 +19,7 @@ TARGET = re.compile(r"[a-z][a-z0-9-]{0,15}")
 CONTROL = re.compile(r"[\x00-\x1f\x7f]")
 UNSAFE_ESCAPE = re.compile(r"%(?:[01][0-9a-f]|7f|2e|2f|5c)", re.I)
 SESSIONS = ("reviewer", "signed-out")
+WIRE_NO_PREVIEW = "no_shot"  # v1's key, kept so an older vendored copy still decodes the block
 ReviewSession = Literal["reviewer", "signed-out"]
 
 
@@ -36,13 +37,13 @@ class Shots:
 
 
 @dataclass(frozen=True)
-class NoShot:
+class NoPreview:
     reason: str
 
 
 @dataclass(frozen=True)
 class PreviewRequest:
-    evidence: Shots | NoShot
+    evidence: Shots | NoPreview
     session: ReviewSession = "reviewer"
 
 
@@ -66,15 +67,15 @@ def _shot(path: str, selector: str | None, target: str | None) -> Shot:
     return Shot(page_path(path), None if selector is None else _text(selector, "a selector"), target)
 
 
-def _request(shots: list[Shot], no_shot: str | None, session: str) -> PreviewRequest:
+def _request(shots: list[Shot], no_preview: str | None, session: str) -> PreviewRequest:
     if session not in SESSIONS:
         raise ValueError(f"session is one of {', '.join(SESSIONS)}")
-    if bool(shots) == (no_shot is not None):
+    if bool(shots) == (no_preview is not None):
         raise ValueError("a preview request names shots or a reason for none, not both")
     if len(shots) > MAX_SHOTS:
         raise ValueError(f"at most {MAX_SHOTS} shots")
-    if no_shot is not None:
-        request = PreviewRequest(NoShot(_text(no_shot, "the --no-shot reason")), session)
+    if no_preview is not None:
+        request = PreviewRequest(NoPreview(_text(no_preview, "the --no-preview reason")), session)
     else:
         request = PreviewRequest(Shots(shots[0], tuple(shots[1:])), session)
     if len(_encode(request)) > MAX_BLOCK:
@@ -86,12 +87,12 @@ def shots_of(request: PreviewRequest) -> tuple[Shot, ...]:
     return (request.evidence.first, *request.evidence.rest) if isinstance(request.evidence, Shots) else ()
 
 
-def from_flags(shots: list[list[str]], no_shot: str | None, signed_out: bool) -> PreviewRequest | None:
-    """The request `--shot PATH [SELECTOR]` (repeatable, PATH may be `<target>:/path`), `--no-shot REASON`, and
+def from_flags(shots: list[list[str]], no_preview: str | None, signed_out: bool) -> PreviewRequest | None:
+    """The request `--shot PATH [SELECTOR]` (repeatable, PATH may be `<target>:/path`), `--no-preview REASON`, and
     `--preview-signed-out` ask for; None when none was given. Raises ValueError for anything else."""
-    if not shots and no_shot is None:
+    if not shots and no_preview is None:
         if signed_out:
-            raise ValueError("--preview-signed-out needs --shot or --no-shot")
+            raise ValueError("--preview-signed-out needs --shot or --no-preview")
         return None
     parsed = []
     for args in shots:
@@ -102,12 +103,12 @@ def from_flags(shots: list[list[str]], no_shot: str | None, signed_out: bool) ->
         if named:
             target, path = named.group(1), named.group(2)
         parsed.append(_shot(path, args[1] if len(args) == 2 else None, target))
-    return _request(parsed, no_shot, "signed-out" if signed_out else "reviewer")
+    return _request(parsed, no_preview, "signed-out" if signed_out else "reviewer")
 
 
 def _data(request: PreviewRequest) -> dict:
-    if isinstance(request.evidence, NoShot):
-        evidence: dict = {"no_shot": request.evidence.reason}
+    if isinstance(request.evidence, NoPreview):
+        evidence: dict = {WIRE_NO_PREVIEW: request.evidence.reason}
     else:
         evidence = {"shots": [{key: value for key, value in (("path", shot.path), ("selector", shot.selector),
                                                               ("target", shot.target)) if value is not None}
@@ -124,8 +125,8 @@ def _decode(data: object) -> PreviewRequest:
     if not (isinstance(data, dict) and set(data) == {"evidence", "session"} and isinstance(data["evidence"], dict)):
         raise ValueError("the preview request block is not a v1 request")
     evidence = data["evidence"]
-    if set(evidence) == {"no_shot"} and isinstance(evidence["no_shot"], str):
-        return _request([], evidence["no_shot"], data["session"])
+    if set(evidence) == {WIRE_NO_PREVIEW} and isinstance(evidence[WIRE_NO_PREVIEW], str):
+        return _request([], evidence[WIRE_NO_PREVIEW], data["session"])
     if set(evidence) != {"shots"} or not isinstance(evidence["shots"], list):
         raise ValueError("the preview request block is not a v1 request")
     shots = []
@@ -183,11 +184,11 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="preview_request.py", description=main.__doc__)
     group = parser.add_mutually_exclusive_group(required=True)
     group.add_argument("--shot", action="append", nargs="+", default=[], metavar="PATH_OR_SELECTOR")
-    group.add_argument("--no-shot", metavar="REASON")
+    group.add_argument("--no-preview", metavar="REASON")
     parser.add_argument("--preview-signed-out", action="store_true")
     args = parser.parse_args(argv)
     try:
-        request = from_flags(args.shot, args.no_shot, args.preview_signed_out)
+        request = from_flags(args.shot, args.no_preview, args.preview_signed_out)
     except ValueError as e:
         parser.error(str(e))
     assert request is not None

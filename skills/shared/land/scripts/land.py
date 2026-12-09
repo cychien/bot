@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Land finished work: commit to merged pull request, without the user, stopping only where the user must look.
 
-  land.py next [<pr>] [--title T --body-file F] [--reply <id>=<text> ...] [--shot PATH [SELECTOR] ... | --no-shot REASON] [--preview-signed-out] [--push] [--restack]
+  land.py next [<pr>] [--title T --body-file F] [--reply <id>=<text> ...] [--shot PATH [SELECTOR] ... | --no-preview REASON] [--preview-signed-out] [--push] [--restack]
       The whole loop in one command. It pushes and opens the PR as the bot, arms auto-merge,
       updates a branch that fell behind, counts fix rounds, parks on the third, and prints the one thing left for you:
       a fix to make, a commit to create, or the sentinel to start. Run it again after you did that. Safe to repeat.
@@ -88,9 +88,9 @@ def cmd_next(args: argparse.Namespace) -> int:
                     body = f.read()
             problems = tuple(siblings.pr_rules().text_problems(args.title, body))
         if body is not None and preview_request.MARKER in body:
-            problems += ("Use --shot or --no-shot for the reserved preview request.",)
-        intent = preview_request.from_flags(args.shot, args.no_shot, args.preview_signed_out) if (
-            args.shot or args.no_shot is not None or args.preview_signed_out) else None
+            problems += ("Use --shot or --no-preview for the reserved preview request.",)
+        intent = preview_request.from_flags(args.shot, args.no_preview, args.preview_signed_out) if (
+            args.shot or args.no_preview is not None or args.preview_signed_out) else None
     except (ValueError, OSError, siblings.MissingSkill) as e:
         print(f"next: {e}")
         return EXIT_USAGE
@@ -254,7 +254,7 @@ def parser() -> argparse.ArgumentParser:
     shots = s.add_mutually_exclusive_group()
     shots.add_argument("--shot", action="append", nargs="+", default=[], metavar="PATH_OR_SELECTOR",
                        help="a preview page and optional CSS selector; repeat for more pages")
-    shots.add_argument("--no-shot", metavar="REASON", help="why the change has no screenshot")
+    shots.add_argument("--no-preview", metavar="REASON", help="why the change needs no preview: nothing anyone sees changes")
     s.add_argument("--preview-signed-out", action="store_true", help="show the signed-out view for an auth change")
     s.add_argument("--push", action="store_true", help="local-merge repository only: the user said push, so push the default branch")
     s.add_argument("--restack", action="store_true", help="a stacked layer GitHub could not rebase: rebase it locally and push with a lease")

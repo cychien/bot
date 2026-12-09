@@ -22,13 +22,13 @@ from fly import Fly, install_flyctl
 from github_api import GitHub
 
 CONTROL = Path(__file__).resolve().parent
-NO_REQUEST = ("the pull request names nothing to photograph: `land next --shot <path>` or `--no-shot \"<reason>\"` writes the "
-              "request into its description")
+NO_REQUEST = ("the pull request does not say whether it gets a preview: `land next --shot <path>` or `--no-preview \"<reason>\"` "
+              "writes the request into its description")
 
 
 def prepare(gh: GitHub, pull: Pull, repository: Repository, fly_available: bool) -> Plan | Skipped | Failure:
     """What this push needs, read from the open pull request itself: nothing for an old head, a fork, a change to docs
-    alone, or a repository with no token; else its request, which a code change must have."""
+    alone, a repository with no token, or a request for no preview; else its request, which a code change must have."""
     pr = gh.ok("GET", f"pulls/{pull.number}")
     if pr.get("state") != "open" or pr["head"]["sha"] != pull.head:
         return Skipped("obsolete")
@@ -46,6 +46,8 @@ def prepare(gh: GitHub, pull: Pull, repository: Repository, fly_available: bool)
         return Failure("request", f"the description's preview request is unreadable: {e}")
     if request is None:
         return Failure("request", NO_REQUEST)
+    if isinstance(request.evidence, preview_request.NoPreview):
+        return Skipped("not-requested", request.evidence.reason)
     return Plan(pull, request, repository.browser_test_origins)
 
 
@@ -156,7 +158,6 @@ def main(argv: list[str] | None = None, env: dict | None = None) -> int:
         return 0
     if command == "post":
         pull = _pull(event)
-        plan = plan_from_json(env["PREVIEW_PLAN"]) if env.get("PREVIEW_PLAN") else None
         if env.get("PREVIEW_FLY_RESULT") == "success" and env.get("PREVIEW_TARGET"):
             result = result_from_json(env["PREVIEW_TARGET"])
         else:
@@ -164,7 +165,7 @@ def main(argv: list[str] | None = None, env: dict | None = None) -> int:
             post.record_release(gh, pull, result, run)
         evidence = evidence_from_json(env["PREVIEW_EVIDENCE"]) if env.get("PREVIEW_EVIDENCE") else None
         outcome = publication(result, evidence, env.get("PREVIEW_SHOOT_RESULT") == "success")
-        code = post.publish(gh, repository, pull, plan, outcome, run, Path(env.get("PREVIEW_ARTIFACT_DIR", "")))
+        code = post.publish(gh, repository, pull, outcome, run, Path(env.get("PREVIEW_ARTIFACT_DIR", "")))
         print(f"preview/boot for {pull.head[:12]}: {'red' if code else 'green'} ({type(outcome).__name__})")
         return code
     number = int((event.get("pull_request") or {}).get("number") or (event.get("inputs") or {}).get("pull_request") or 0)

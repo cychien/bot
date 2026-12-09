@@ -52,7 +52,7 @@ PUSH_BLOCKERS = {"pull_request", "required_status_checks", "update", "required_d
 ASSETS = pathlib.Path(__file__).resolve().parents[2] / "assets"
 POLICY_SOURCE = pathlib.Path(policy.__file__).resolve()
 POLICY_MARKER = "{{policy.py}}"
-SETUP_NO_SHOT = "This updates the land gate's workflows and config only; no page changes."
+SETUP_NO_PREVIEW = "This updates the land gate's workflows and config only; no page changes."
 DESIGN_DIRS = ("styles", "style", "css", "components", "layouts", "layout", "theme", "themes", "design", "public", "static", "assets")
 DESIGN_EXTENSIONS = (".css", ".scss", ".sass", ".less", ".styl")
 CONTENT_DIRS = ("content", "posts", "_posts", "blog", "articles")
@@ -703,9 +703,9 @@ MERGE = ("mutation($id: ID!, $head: GitObjectID!) { mergePullRequest(input: {pul
 
 
 def _setup_preview_body(body: str) -> str:
-    """The setup pull request's description with a no-shot request, so land-preview, which refuses a code pull request
-    without one, boots it without asking for screenshots."""
-    return preview_request.with_request(body, preview_request.PreviewRequest(preview_request.NoShot(SETUP_NO_SHOT)))
+    """The setup pull request's description with a no-preview request, so land-preview, which refuses a code pull
+    request without one, passes it without a deploy."""
+    return preview_request.with_request(body, preview_request.PreviewRequest(preview_request.NoPreview(SETUP_NO_PREVIEW)))
 
 
 def _arm(gh: Gh, node_id: str) -> Optional[str]:

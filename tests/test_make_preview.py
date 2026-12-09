@@ -217,6 +217,9 @@ class Contracts(unittest.TestCase):
     def test_job_handoffs_round_trip(self):
         self.assertEqual(contracts.plan_from_json(contracts.plan_json(PLAN)), PLAN)
         self.assertEqual(contracts.result_from_json(contracts.result_json(RELEASED)), RELEASED)
+        skipped = contracts.Skipped("not-requested", "a refactor")
+        self.assertEqual(contracts.result_from_json(contracts.result_json(skipped)), skipped)
+        self.assertEqual(contracts.result_from_json('{"kind": "skipped", "reason": "fork"}'), contracts.Skipped("fork"))
         evidence = contracts.Evidence(REVISION, "https://x.fly.dev/", (contracts.Screenshot("/", "/", PurePosixPath("shot-1.png")),), ())
         self.assertEqual(contracts.evidence_from_json(contracts.evidence_json(evidence)), evidence)
         with self.assertRaises(contracts.Invalid):
@@ -265,6 +268,20 @@ class Prepare(unittest.TestCase):
         failed = self.prepare(live=pr(body="No block."))
         self.assertEqual((failed.stage, failed.summary), ("request", ci.NO_REQUEST))
         self.assertEqual(self.prepare(live=pr(body="<!-- land:preview-request v1 !!! -->")).stage, "request")
+
+    def test_a_request_for_no_preview_is_a_skip_with_its_reason(self):
+        none = preview_request.PreviewRequest(preview_request.NoPreview("a refactor; no page changes"))
+        body = "Splits x.\n\n" + preview_request.block(none)
+        self.assertEqual(self.prepare(live=pr(body=body)), contracts.Skipped("not-requested", "a refactor; no page changes"))
+        self.assertEqual(self.prepare(live=pr(body=body), fly_available=False), contracts.Skipped("missing-secret"))
+        self.assertEqual(self.prepare(live=pr(body=body), pull=contracts.Pull(5, HEAD, 99, "opened")), contracts.Skipped("fork"))
+
+    def test_a_block_an_older_land_wrote_reads_as_no_preview(self):
+        import base64
+        encoded = base64.urlsafe_b64encode(b'{"evidence":{"no_shot":"no page changes"},"session":"reviewer"}').decode().rstrip("=")
+        old = f"x\n\n<!-- land:preview-request v1 {encoded} -->"
+        self.assertEqual(preview_request.from_body(old), preview_request.PreviewRequest(preview_request.NoPreview("no page changes")))
+        self.assertEqual(preview_request.block(preview_request.from_body(old)), old.split("\n")[-1])
 
 
 class Release(unittest.TestCase):
@@ -471,7 +488,7 @@ class RecordRelease(unittest.TestCase):
         for reason in ("fork", "missing-secret"):
             writes = self.record(contracts.Skipped(reason)).written()
             self.assertEqual((writes[0][2]["payload"]["skipped"], writes[1][2]["state"]), (reason, "inactive"))
-        for reason in ("docs", "obsolete"):
+        for reason in ("docs", "obsolete", "not-requested"):
             self.assertEqual(self.record(contracts.Skipped(reason)).calls, [])
 
 
@@ -492,7 +509,7 @@ class Publish(unittest.TestCase):
                                   (contracts.Screenshot("/pricing", "/pricing", PurePosixPath("shot-1.png")),),
                                   (contracts.Screenshot("site /", "/", PurePosixPath("smoke-1.png")),))
 
-    def publish(self, outcome, live=None, comments=(), names=("shot-1.png", "smoke-1.png"), plan=PLAN, extra=()):
+    def publish(self, outcome, live=None, comments=(), names=("shot-1.png", "smoke-1.png"), extra=()):
         routes = {("GET", "pulls/5"): (200, live or pr()), ("GET", "git/ref/"): (404, {}),
                   ("POST", "git/blobs"): (201, {"sha": "blob"}), ("POST", "git/trees"): (201, {"sha": "tree"}),
                   ("POST", "git/commits"): (201, {"sha": "c0ffee"}), ("POST", "git/refs"): (201, {}),
@@ -500,7 +517,7 @@ class Publish(unittest.TestCase):
                   ("PATCH", "issues/comments/"): (200, {})}
         client, send = gh(routes)
         folder = artifact(Path(tempfile.mkdtemp()) / "a", names, extra)
-        code = post.publish(client, REPO, PULL, plan, outcome, RUN, folder)
+        code = post.publish(client, REPO, PULL, outcome, RUN, folder)
         return code, send
 
     def body(self, send):
@@ -537,6 +554,17 @@ class Publish(unittest.TestCase):
             code, send = self.publish(contracts.Skipped(reason))
             self.assertEqual((code, self.body(send).split("\n")[-1]), (0, post.SKIP_NOTES[reason]))
 
+    def test_no_preview_passes_with_the_pull_requests_reason_and_stores_nothing(self):
+        code, send = self.publish(contracts.Skipped("not-requested", "a *refactor*; no page changes"))
+        self.assertEqual((code, self.body(send).split("\n")[-1]), (0, "No preview: a \\*refactor\\*; no page changes"))
+        self.assertEqual([p for m, p, b in send.written() if p.startswith("git/")], [])
+
+    def test_a_failure_names_make_preview_for_a_setup_that_fell_behind_and_a_missing_request_does_not(self):
+        for stage in ("build", "deploy", "boot", "browser", "publish"):
+            with self.subTest(stage=stage):
+                self.assertTrue(post.comment("cychien/site", PULL, contracts.Failure(stage, "x"), RUN, None).endswith("\n\n" + post.STALE_SETUP))
+        self.assertNotIn("/make-preview", post.comment("cychien/site", PULL, contracts.Failure("request", ci.NO_REQUEST), RUN, None))
+
     def test_a_moved_head_writes_nothing(self):
         code, send = self.publish(contracts.Reviewed(RELEASED, self.EVIDENCE), live=pr(head=OTHER))
         self.assertEqual(send.written(), [])
@@ -562,7 +590,7 @@ class Publish(unittest.TestCase):
 
     def test_a_landing_path_cannot_end_the_link(self):
         evidence = contracts.Evidence(REVISION, "https://site-pr-5.fly.dev/a)[x](https://evil", (), ())
-        body = post.comment("cychien/site", PULL, PLAN, contracts.Reviewed(RELEASED, evidence), RUN, None)
+        body = post.comment("cychien/site", PULL, contracts.Reviewed(RELEASED, evidence), RUN, None)
         self.assertIn("[Open the preview](https://site-pr-5.fly.dev/a%29%5Bx%5D%28https://evil)", body)
 
     def test_a_screenshot_ref_that_holds_another_tree_is_refused(self):
@@ -581,7 +609,7 @@ class Publish(unittest.TestCase):
         self.assertEqual(post.url("https://x.fly.dev/x&amp;y?a=1&b=2"), "https://x.fly.dev/x&amp;amp;y?a=1&amp;b=2")
 
     def test_markdown_in_a_summary_is_escaped(self):
-        body = post.comment("cychien/site", PULL, PLAN, contracts.Failure("boot", "[click](https://evil) <img>"), RUN, None)
+        body = post.comment("cychien/site", PULL, contracts.Failure("boot", "[click](https://evil) <img>"), RUN, None)
         self.assertIn("\\[click\\]\\(https://evil\\) \\<img\\>", body)
 
     def test_publication_needs_the_browser_at_the_same_revision(self):
@@ -850,7 +878,7 @@ class Prove(GitRepo):
 
     def test_a_passing_proof_is_recorded_for_the_staged_tree(self):
         fly, said = FakeFly({"site-images"}), []
-        proof = install.prove(self.install, [["/"], ["/pricing", "#plans"]], None, self.tmp / "shots", said.append, fly=fly,
+        proof = install.prove(self.install, [["/"], ["/pricing", "#plans"]], self.tmp / "shots", said.append, fly=fly,
                               browser=self.browser)
         tree = self.git(self.root, "write-tree").strip()
         self.assertEqual((proof.staged_tree, proof.failures), (tree, ()))
@@ -863,7 +891,7 @@ class Prove(GitRepo):
     def test_a_failed_release_still_destroys_and_records_nothing(self):
         fly = FakeFly({"site-images"}, failing={"build"})
         with self.assertRaisesRegex(install.Refused, "failed at build"):
-            install.prove(self.install, [["/"]], None, self.tmp / "shots", lambda line: None,
+            install.prove(self.install, [["/"]], self.tmp / "shots", lambda line: None,
                           fly=fly, browser=self.browser)
         destroyed = [name for kind, name in (c[:2] for c in fly.calls) if kind == "destroy"]
         self.assertEqual(len(destroyed), 1)
@@ -874,7 +902,7 @@ class Prove(GitRepo):
         fly = FakeFly({"site-images"})
         fly.destroy = lambda name: False
         with self.assertRaisesRegex(install.Refused, r"left site-pr-9[0-9]{8} on Fly"):
-            install.prove(self.install, [["/"]], None, self.tmp / "shots", lambda line: None, fly=fly, browser=self.browser)
+            install.prove(self.install, [["/"]], self.tmp / "shots", lambda line: None, fly=fly, browser=self.browser)
         self.assertFalse((install.git_dir(self.root) / install.PROOF).exists())
 
     def test_a_staged_copy_that_differs_is_refused(self):
@@ -884,14 +912,14 @@ class Prove(GitRepo):
         self.git(self.root, "add", "-A")
         workflow.write_text(good)
         with self.assertRaisesRegex(install.Refused, "land-preview.yml"):
-            install.prove(self.install, [["/"]], None, self.tmp / "shots", fly=FakeFly())
+            install.prove(self.install, [["/"]], self.tmp / "shots", fly=FakeFly())
 
     def test_a_number_whose_app_exists_is_never_used(self):
         fly = FakeFly({"site-images", "site-pr-900000007"}, failing={"build"})
         numbers = iter([7, 8])
         with unittest.mock.patch.object(install.secrets, "randbelow", lambda n: next(numbers)):
             with self.assertRaises(install.Refused):
-                install.prove(self.install, [["/"]], None, self.tmp / "shots", lambda line: None, fly=fly, browser=self.browser)
+                install.prove(self.install, [["/"]], self.tmp / "shots", lambda line: None, fly=fly, browser=self.browser)
         self.assertEqual([c for c in fly.calls if c[0] == "destroy"], [("destroy", "site-pr-900000008")])
         self.assertIn("site-pr-900000007", fly.known)
 
@@ -899,22 +927,22 @@ class Prove(GitRepo):
         config = self.root / install.CONTROL / "repository.json"
         config.write_text(config.read_text().replace('"site"', '"web"'))
         with self.assertRaisesRegex(install.Refused, "differs from its staged copy"):
-            install.prove(self.install, [["/"]], None, self.tmp / "shots", fly=FakeFly())
+            install.prove(self.install, [["/"]], self.tmp / "shots", fly=FakeFly())
 
     def test_a_stale_vendored_file_is_refused(self):
         (self.root / ".preview" / "control" / "deploy.py").write_text("tampered")
         with self.assertRaisesRegex(install.Refused, "not the current copy"):
-            install.prove(self.install, [["/"]], None, self.tmp / "shots", fly=FakeFly())
+            install.prove(self.install, [["/"]], self.tmp / "shots", fly=FakeFly())
 
     def test_test_values_the_repository_does_not_allow_are_refused_before_fly(self):
         fly = FakeFly({"site-images"})
         with self.assertRaisesRegex(install.Refused, "OTHER, which repository.json's runtime_test_keys do not allow"):
-            install.prove(self.install, [["/"]], None, self.tmp / "shots", fly=fly, env={"PREVIEW_TEST_VALUES": '{"OTHER": "x"}'})
+            install.prove(self.install, [["/"]], self.tmp / "shots", fly=fly, env={"PREVIEW_TEST_VALUES": '{"OTHER": "x"}'})
         self.assertEqual(fly.calls, [])
 
     def test_a_signed_out_proof_photographs_signed_out(self):
         fly = FakeFly({"site-images"})
-        install.prove(self.install, [["/sign-in"]], None, self.tmp / "shots", lambda line: None, fly=fly, browser=self.browser,
+        install.prove(self.install, [["/sign-in"]], self.tmp / "shots", lambda line: None, fly=fly, browser=self.browser,
                       signed_out=True)
         self.assertEqual(json.loads((self.tmp / "shots" / "plan.json").read_text())["session"], "signed-out")
 

@@ -9,8 +9,7 @@ import urllib.parse
 from pathlib import Path
 
 import conventions
-import preview_request
-from contracts import Evidence, Failure, Plan, Publication, Pull, Released, Repository, Reviewed, Run, Skipped
+from contracts import Evidence, Failure, Publication, Pull, Released, Repository, Reviewed, Run, Skipped
 from github_api import GitHub, GitHubError
 
 COMMENT_MARK = "<!-- land-preview:comment v1 -->"
@@ -24,6 +23,8 @@ SKIP_NOTES = {
     "missing-secret": "No preview: this repository has no `PREVIEW_FLY_TOKEN` secret, so nothing was deployed.",
     "docs": "No preview: this head changes documentation only.",
 }
+STALE_SETUP = ("If this pull request did not cause the failure, the preview's setup has fallen behind the app: run `/make-preview` "
+               "(or `skit make-preview status`) to bring `.preview/` up to date.")
 
 
 def escape(text: str) -> str:
@@ -131,17 +132,20 @@ def read_artifact(artifact_dir: Path, evidence: Evidence) -> dict[str, bytes]:
     return out
 
 
-def comment(slug: str, pull: Pull, plan: Plan | None, result: Publication, run: Run, assets: str | None) -> str | None:
+def comment(slug: str, pull: Pull, result: Publication, run: Run, assets: str | None) -> str | None:
     """The sticky comment's body for this outcome, or None when this head shows nothing (obsolete)."""
     lines = [COMMENT_MARK, "## Preview", ""]
     head = f"`{pull.head[:12]}`"
     if isinstance(result, Skipped):
         if result.reason == "obsolete":
             return None
+        if result.reason == "not-requested":
+            return "\n".join([*lines, f"No preview: {escape(result.note)}"])
         return "\n".join([*lines, SKIP_NOTES[result.reason]])
     if isinstance(result, Failure):
-        return "\n".join([*lines, f"The preview of {head} failed at **{result.stage}**: {escape(result.summary)}",
-                          "", f"[The run]({run.url}) has the details. The next push deploys it again."])
+        lines += [f"The preview of {head} failed at **{result.stage}**: {escape(result.summary)}",
+                  "", f"[The run]({run.url}) has the details. The next push deploys it again."]
+        return "\n".join([*lines, "", STALE_SETUP] if result.stage != "request" else lines)
     evidence = result.evidence
     lines += [f"**[Open the preview]({url(evidence.landing_url)})** - built from {head} ([run]({run.url})) {LINK_MARK}", ""]
     if evidence.failures:
@@ -151,8 +155,6 @@ def comment(slug: str, pull: Pull, plan: Plan | None, result: Publication, run: 
     def image(shot) -> str:
         return f"![{escape(shot.name)}](https://github.com/{slug}/raw/{assets}/{shot.png})"
 
-    if plan is not None and isinstance(plan.request.evidence, preview_request.NoShot):
-        lines += [f"No screenshot: {escape(plan.request.evidence.reason)}", ""]
     for shot in evidence.named:
         lines += [f"**{escape(shot.name)}**", "", image(shot), ""]
     if evidence.smoke:
@@ -176,7 +178,7 @@ def write_comment(gh: GitHub, number: int, body: str) -> None:
         gh.ok("PATCH", f"issues/comments/{found['id']}", {"body": body})
 
 
-def publish(gh: GitHub, repository: Repository, pull: Pull, plan: Plan | None, result: Publication, run: Run,
+def publish(gh: GitHub, repository: Repository, pull: Pull, result: Publication, run: Run,
             artifact_dir: Path) -> int:
     """Store the screenshots and write the comment for this head; the exit code of `preview/boot`: 0 for a reviewed
     preview with no failure or a skip, 1 otherwise. A head the pull request moved from writes nothing."""
@@ -191,7 +193,7 @@ def publish(gh: GitHub, repository: Repository, pull: Pull, plan: Plan | None, r
             assets = None
     else:
         assets = None
-    body = comment(repository.slug, pull, plan, result, run, assets)
+    body = comment(repository.slug, pull, result, run, assets)
     if current and body is not None:
         write_comment(gh, pull.number, body)
     if isinstance(result, Skipped):
