@@ -888,6 +888,13 @@ class Prove(GitRepo):
         self.assertIn(("destroy", app), fly.calls)
         self.assertEqual(json.loads((install.git_dir(self.root) / install.PROOF).read_text())["tree"], tree)
 
+    def test_a_proof_with_no_shot_still_deploys_and_photographs_the_smoke_pages(self):
+        fly = FakeFly({"site-images"})
+        proof = install.prove(self.install, [], self.tmp / "shots", lambda line: None, fly=fly, browser=self.browser)
+        self.assertEqual(proof.failures, ())
+        self.assertTrue(any(c[0] == "create" for c in fly.calls))
+        self.assertTrue(any(c[:1] == ("deploy",) for c in fly.calls))
+
     def test_a_failed_release_still_destroys_and_records_nothing(self):
         fly = FakeFly({"site-images"}, failing={"build"})
         with self.assertRaisesRegex(install.Refused, "failed at build"):
