@@ -29,7 +29,7 @@ import time
 from typing import Optional
 
 from . import preview_request as evidence
-from . import by_hand, github, mode, model, policy, receipts, siblings, workspace
+from . import by_hand, github, mode, model, policy, receipts, setup, siblings, workspace
 
 MAX_TRIED = 20         # commit subjects a round records: a journal comment stays far below GitHub's 65536 characters
 MAX_PASSES = 6         # snapshot-plan-apply rounds in one `next`; a plan that never settles is a bug, not a wait
@@ -39,6 +39,9 @@ WATCH_ACT, WATCH_WAIT = 0, 8
 LAND_SCRIPT = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "land.py")
 LOG_LINES = 40
 OFF_MESSAGE = "the user turned land mode off (/land off) in this session; leave the work where it is"
+WAIVED = {"review": "their review", "preview": "the preview"}
+STALE_POLICY = ("{repo}'s land/policy is older than this land: until the owner runs `skit land setup` there, a pull request "
+                "whose author asked the owner to see it merges on green, and `land:no-preview` is not read")
 SETTLE_TRIES, SETTLE_S = 8, 1.5  # a stale read after a push: about 12 s at most, then plan on what GitHub says
 
 
@@ -264,7 +267,7 @@ def plan(local: workspace.Local, snap: Optional[model.Snapshot], seen: Optional[
       NEEDS_FIX otherwise                         -> Fix(round, cause, failed, how)
       local commits the PR lacks, other classes   -> [Push]: not a round, since it answers nothing
       answered threads                            -> + ResolveAnswered, per receipt commit
-      bypass bound to this PR, label absent       -> + AllowNoReview; never for another PR's bypass, or none
+      bypass bound to this PR, its label absent   -> + ApplyWaiver; never for another PR's bypass, or none
       UNARMED                                     -> + Arm
       BEHIND                                      -> + UpdateBranch(expected_head=head)
       HELD, a reviewer neither requested nor approving this head
@@ -363,8 +366,8 @@ def plan(local: workspace.Local, snap: Optional[model.Snapshot], seen: Optional[
         if thread.id in seen.answered:
             by_commit.setdefault(pairs[(thread.id, thread.last_id)], []).append(thread.id)
     actions += [model.ResolveAnswered(tuple(ids), commit) for commit, ids in by_commit.items()]
-    if config.gated and m.bypass and m.bypass.pr == ref and model.LABEL_NO_REVIEW not in snap.labels:
-        actions.append(model.AllowNoReview(m.bypass.phrase))
+    if config.gated and m.bypass and m.bypass.pr == ref and model.WAIVER_LABELS[m.bypass.waives] not in snap.labels:
+        actions.append(model.ApplyWaiver(m.bypass.phrase, m.bypass.waives))
     if cls is model.PRClass.UNARMED:
         body_after = next((a.body for a in actions if isinstance(a, model.EditPR)), snap.body)
         marked = policy.marked_not_ready(snap.body, snap.labels) or policy.marked_not_ready(body_after, snap.labels)
@@ -393,41 +396,30 @@ def plan(local: workspace.Local, snap: Optional[model.Snapshot], seen: Optional[
     return model.Plan((), model.Wait(sentinel_line(ref, held, baseline), baseline, why, held))
 
 
-NEEDS_PREVIEW_REQUEST = ("this change has code in it, so it says whether it gets a preview: pass `--shot PATH [SELECTOR]` for each "
-                         "page that shows the change (`<target>:/path` for a target other than the first), or "
-                         "`--no-preview \"<why nothing anyone sees changes>\"`")
-HELD_NEEDS_PREVIEW = ("this pull request waits for the owner's review of a design or content change ({reasons}), and the owner "
-                      "reviews it through its preview, so it takes no `--no-preview`: pass `--shot PATH [SELECTOR]` for each page "
-                      "that shows the change")
+NEEDS_PREVIEW_REQUEST = ("this change has code in it, so it says whether the owner reviews it: pass `--shot PATH [SELECTOR]` for each "
+                         "page that shows the change (`<target>:/path` for a target other than the first) to hold it for their "
+                         "review with a preview, or `--no-preview \"<why it needs no review>\"` to merge it on green")
 
 
-def _held_for_review(files: tuple[str, ...], config: Optional[model.RepoConfig], waived: bool) -> tuple[str, ...]:
-    """The design and content reasons that hold this change for the owner's review, as `policy._needs_preview` reads
-    them; none for a waived review, a gate-only change, or docs alone."""
-    if config is None or waived or policy.docs_only(files):
-        return ()
-    rules = policy.Rules(design=config.design, content=config.content)
-    return tuple(reason for reason in policy.review_reasons(files, rules) if not reason.startswith("gate:"))
+def _owner_no_preview(waiver: model.Bypass) -> evidence.PreviewRequest:
+    reason = " ".join(f"the owner waived {WAIVED[waiver.waives]}: {waiver.phrase}".split())
+    return evidence.PreviewRequest(evidence.NoPreview(reason[:evidence.MAX_TEXT]))
 
 
 def _with_preview_request(local: workspace.Local, snap: model.Snapshot | None, p: model.Plan,
-                          request: evidence.PreviewRequest | None, config: Optional[model.RepoConfig] = None,
-                          waived: bool = False) -> model.Plan:
+                          request: evidence.PreviewRequest | None, waiver: Optional[model.Bypass] = None) -> model.Plan:
     """`p` with the pull request's preview request in its description, written before any push so the push's
-    land-preview run reads it. A new pull request takes `request`; an open one keeps the request its description holds
-    unless `request` replaces it. A code change with no request, or a no-preview request on a change held for the
-    owner's review, publishes nothing: the plan becomes a Describe."""
+    land-preview run reads it. The owner's `waiver` for this pull request writes a no-preview request naming their words,
+    whatever the flags. Otherwise a new pull request takes `request`, and an open one keeps the request its description
+    holds unless `request` replaces it. A code change with no request publishes nothing: the plan becomes a Describe."""
     actions = list(p.actions)
     opening = next((a for a in actions if isinstance(a, model.OpenPR)), None)
+    if waiver is not None:
+        request = _owner_no_preview(waiver)
     if opening is not None:
         if request is None:
             changed = workspace.publication_paths(local, local.head or "HEAD", opening.base or local.default_branch or "")
             return p if policy.docs_only(changed) else model.Plan((), model.Describe((NEEDS_PREVIEW_REQUEST,)))
-        if isinstance(request.evidence, evidence.NoPreview):
-            held = _held_for_review(workspace.publication_paths(local, local.head or "HEAD", opening.base or local.default_branch or ""),
-                                    config, waived)
-            if held:
-                return model.Plan((), model.Describe((HELD_NEEDS_PREVIEW.format(reasons="; ".join(held[:3])),)))
         body = evidence.with_request(opening.body, request)
         return dataclasses.replace(p, actions=tuple(dataclasses.replace(a, body=body) if a is opening else a for a in actions))
     assert snap is not None
@@ -443,11 +435,6 @@ def _with_preview_request(local: workspace.Local, snap: model.Snapshot | None, p
     if wanted is None:
         changed = workspace.publication_paths(local, pushed, snap.base) if pushed else snap.files
         return p if policy.docs_only(changed) else model.Plan((), model.Describe((NEEDS_PREVIEW_REQUEST,)))
-    if isinstance(wanted.evidence, evidence.NoPreview):
-        changed = workspace.publication_paths(local, pushed, snap.base) if pushed else snap.files
-        held = _held_for_review(changed, config, waived or model.LABEL_NO_REVIEW in snap.labels)
-        if held:
-            return model.Plan((), model.Describe((HELD_NEEDS_PREVIEW.format(reasons="; ".join(held[:3])),)))
     edit = next((a for a in actions if isinstance(a, model.EditPR)), None)
     title = edit.title if edit else snap.title
     body = evidence.with_request(edit.body if edit else snap.body, wanted)
@@ -614,10 +601,11 @@ def apply(action: model.Action, bot: Optional[github.Bot], local: workspace.Loca
             text = "\n\n".join(f"{_quote(quoted[i].excerpt) + chr(10) + chr(10) if i in quoted else ''}{reply}" for i, reply in others)
             bot.journal(snap, model.Replied(tuple(i for i, _ in others)), text)
         return f"answered {len(action.replies)} comment(s) in words (no fix round)", None
-    if isinstance(action, model.AllowNoReview):
-        bot.label(n, add=(model.LABEL_NO_REVIEW,))
-        bot.journal(snap, model.BypassRecorded(action.phrase), f"The owner waived review of this pull request: {_quote(action.phrase)}")
-        return f"labelled {model.LABEL_NO_REVIEW}, as the user said", None
+    if isinstance(action, model.ApplyWaiver):
+        label, what = model.WAIVER_LABELS[action.waives], WAIVED[action.waives]
+        bot.label(n, add=(label,))
+        bot.journal(snap, model.BypassRecorded(action.phrase, action.waives), f"The owner waived {what} of this pull request: {_quote(action.phrase)}")
+        return f"labelled {label}, as the user said", None
     if isinstance(action, model.RequestReview):
         bot.request_review(n, action.reviewers)
         return f"requested review from {', '.join(action.reviewers)}", None
@@ -732,6 +720,8 @@ def advance(cwd: str, request: Request, caller: Optional[tuple[str, str]], make_
     did: list[str] = []
     if config is not None and config.legacy_preview:
         note(model.LEGACY_PREVIEW_NOTE)
+    if config is not None and config.gated and local.policy_workflow is not None and local.policy_workflow != setup.render_workflow():
+        note(STALE_POLICY.format(repo=local.repo.slug if local.repo else "this repository"))
     if request.preview_request is not None and not local.preview_installed:
         note(f"{local.repo.slug if local.repo else 'this repository'} has no {policy.PREVIEW_WORKFLOW_PATH} on its default branch, "
              "so the preview request is not used")
@@ -814,9 +804,9 @@ def advance(cwd: str, request: Request, caller: Optional[tuple[str, str]], make_
             publishing = (model.OpenPR, model.Push, model.PushFix, model.EditPR, model.UpdateBranch, model.RestackLocal)
             if local.preview_installed and any(isinstance(action, publishing) for action in p.actions):
                 acting_request = request.preview_request if lower is None else None
-                waived = any(isinstance(action, model.AllowNoReview) for action in p.actions) or (
-                    snap is None and m.bypass is not None and m.bypass.pr is None)
-                p = _with_preview_request(local, snap, p, acting_request, local.config, waived)
+                waiver = m.bypass if lower is None and config.gated and m.bypass is not None and (
+                    m.bypass.pr == snap.ref if snap is not None else m.bypass.pr is None) else None
+                p = _with_preview_request(local, snap, p, acting_request, waiver)
             expect = None
             if caller and p.actions and mode.load(*caller).outcome is model.Outcome.OFF:
                 raise StewardError(OFF_MESSAGE)

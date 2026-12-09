@@ -40,4 +40,4 @@ Previews deploy only for the pull requests that ask for one, so the setup can fa
 
 ## What daily use looks like
 
-Nobody runs this skill for a feature. A pull request that needs a new variable, service, or scenario changes `.preview/app.json` and the seed itself, told to by the rule `vendor` put in AGENTS.md and held to it by `preview/boot`. The agent landing it asks the `land` skill for a preview with `--shot` when the change shows on a page, or skips it with `--no-preview`; when a deploy fails because the setup fell behind, `/make-preview` brings it up to date.
+Nobody runs this skill for a feature. A pull request that needs a new variable, service, or scenario changes `.preview/app.json` and the seed itself, told to by the rule `vendor` put in AGENTS.md and held to it by `preview/boot`. The agent landing it asks the `land` skill for the owner's review and a preview with `--shot` when a design or content change matters, or skips both with `--no-preview`; when a deploy fails because the setup fell behind, `/make-preview` brings it up to date.

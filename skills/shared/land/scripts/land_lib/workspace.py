@@ -70,6 +70,7 @@ class Local:
                                            # None only off GitHub or with no default branch
 
     preview_installed: bool = False
+    policy_workflow: Optional[str] = None  # `.github/workflows/land-policy.yml` at origin/<default>, when there is one
 
     @property
     def on_default(self) -> bool:
@@ -128,8 +129,9 @@ def read_local(cwd: str, fetch_default: bool = True) -> Local:
         by_hand.UNGATED if repo and has_default else None)
     installed = bool(repo and has_default and ok(root, "cat-file", "-e",
                                                 f"refs/remotes/origin/{default}:{policy.PREVIEW_WORKFLOW_PATH}"))
+    shown = git(root, "show", f"refs/remotes/origin/{default}:{policy.WORKFLOW_PATH}", check=False) if repo and has_default else None
     return Local(root=root, repo=repo, default_branch=default, branch=branch, head=head, dirty=dirty, ahead=ahead,
-                 config=config, preview_installed=installed)
+                 config=config, preview_installed=installed, policy_workflow=shown.stdout if shown and not shown.returncode else None)
 
 
 @dataclasses.dataclass(frozen=True)

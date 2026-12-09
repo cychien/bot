@@ -89,8 +89,8 @@ def gh(routes):
     return GitHub("token", "cychien/site", send=send), send
 
 
-def pr(state="open", head=HEAD, body=None, changed=1):
-    return {"state": state, "head": {"sha": head}, "changed_files": changed,
+def pr(state="open", head=HEAD, body=None, changed=1, labels=()):
+    return {"state": state, "head": {"sha": head}, "changed_files": changed, "labels": [{"name": name} for name in labels],
             "body": body if body is not None else "Adds plans.\n\n" + preview_request.block(SHOTS)}
 
 
@@ -136,9 +136,9 @@ class Conventions(unittest.TestCase):
 
     def test_names_match_the_policy(self):
         self.assertEqual((conventions.WORKFLOW_PATH, conventions.BOOT_CHECK, conventions.ENVIRONMENT_PREFIX, conventions.TASK,
-                          conventions.SKIP_REASONS),
+                          conventions.SKIP_REASONS, conventions.OWNER_NO_PREVIEW),
                          (policy.PREVIEW_WORKFLOW_PATH, policy.PREVIEW_CHECK, policy.PREVIEW_ENVIRONMENT_PREFIX, policy.PREVIEW_TASK,
-                          policy.PREVIEW_SKIP_REASONS))
+                          policy.PREVIEW_SKIP_REASONS, ("land:no-review", "land:no-preview")))
 
     def test_docs_only_agrees_with_the_policy(self):
         for files in [(), ("docs/a.md",), ("README.md", "docs/x/y.png"), ("README",), ("LICENSE.txt",), ("src/a.ts",),
@@ -275,6 +275,15 @@ class Prepare(unittest.TestCase):
         self.assertEqual(self.prepare(live=pr(body=body)), contracts.Skipped("not-requested", "a refactor; no page changes"))
         self.assertEqual(self.prepare(live=pr(body=body), fly_available=False), contracts.Skipped("missing-secret"))
         self.assertEqual(self.prepare(live=pr(body=body), pull=contracts.Pull(5, HEAD, 99, "opened")), contracts.Skipped("fork"))
+
+    def test_the_owners_waiver_label_skips_whatever_the_request_asks(self):
+        for label in ("land:no-preview", "land:no-review"):
+            with self.subTest(label=label):
+                self.assertEqual(self.prepare(live=pr(labels=("bug", label))), contracts.Skipped("not-requested", f"the owner waived it ({label})"))
+                self.assertEqual(self.prepare(live=pr(labels=(label,), body="x\n\n<!-- land:preview-request v1 !!! -->")),
+                                 contracts.Skipped("not-requested", f"the owner waived it ({label})"))
+                self.assertEqual(self.prepare(live=pr(labels=(label,)), fly_available=False), contracts.Skipped("missing-secret"))
+        self.assertIsInstance(self.prepare(live=pr(labels=("land:stacked",))), contracts.Plan)
 
     def test_a_block_an_older_land_wrote_reads_as_no_preview(self):
         import base64

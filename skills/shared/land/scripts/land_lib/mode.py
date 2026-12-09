@@ -44,7 +44,8 @@ def decode(data: dict) -> model.Mode:
     try:
         return model.Mode(
             entry=model.Entry(entry["by"], entry["at"], entry.get("pr_hint")) if isinstance(entry, dict) else None,
-            bypass=model.Bypass(bypass["phrase"], bypass["at"], _ref(bypass.get("pr"))) if isinstance(bypass, dict) else None,
+            bypass=model.Bypass(bypass["phrase"], bypass["at"], _ref(bypass.get("pr")),
+                                "preview" if bypass.get("waives") == "preview" else "review") if isinstance(bypass, dict) else None,
             pr=_ref(data.get("pr")),
             cls=model.PRClass(data["cls"]) if data.get("cls") in {c.value for c in model.PRClass} else None,
             outcome=model.Outcome(data["outcome"]) if data.get("outcome") in {o.value for o in model.Outcome} else None,
@@ -139,12 +140,16 @@ def leave(agent: str, session: str) -> model.Mode:
 def record_bypass(agent: str, session: str, bypass: model.Bypass) -> model.Mode:
     """Keep the user's bypass sentence for exactly one PR (model.Bypass): bound to `mode.pr` when a landing with a PR is
     in flight, else unbound until `bind` meets the next PR this session opens or adopts. A newer sentence replaces an
-    unbound one and never rebinds a bound one."""
+    unbound one and never rebinds a bound one, except that a review waiver widens a bound preview one: it covers the
+    same PR, and adds the review the user just waived."""
     with change(agent, session) as data:
         current = decode(data)
-        if not (current.bypass and current.bypass.pr):
+        held = current.bypass
+        if not (held and held.pr):
             bound = current.pr if in_flight(current) else None
-            data["bypass"] = {"phrase": bypass.phrase, "at": bypass.at, "pr": bound.text if bound else None}
+            data["bypass"] = {"phrase": bypass.phrase, "at": bypass.at, "pr": bound.text if bound else None, "waives": bypass.waives}
+        elif held.waives == "preview" and bypass.waives == "review":
+            data["bypass"] = {"phrase": bypass.phrase, "at": bypass.at, "pr": held.pr.text, "waives": "review"}
         written = dict(data)
     return decode(written)
 

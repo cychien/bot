@@ -252,8 +252,8 @@ def parser() -> argparse.ArgumentParser:
                    help="answer a review thread or comment in words, without a change")
     shots = s.add_mutually_exclusive_group()
     shots.add_argument("--shot", action="append", nargs="+", default=[], metavar="PATH_OR_SELECTOR",
-                       help="a preview page and optional CSS selector; repeat for more pages")
-    shots.add_argument("--no-preview", metavar="REASON", help="why the change needs no preview: nothing anyone sees changes")
+                       help="hold for the owner's review: a preview page and optional CSS selector; repeat for more pages")
+    shots.add_argument("--no-preview", metavar="REASON", help="why the change needs no review or preview: it merges on green")
     s.add_argument("--preview-signed-out", action="store_true", help="show the signed-out view for an auth change")
     s.add_argument("--push", action="store_true", help="local-merge repository only: the user said push, so push the default branch")
     s.add_argument("--restack", action="store_true", help="a stacked layer GitHub could not rebase: rebase it locally and push with a lease")

@@ -25,8 +25,10 @@ from .policy import (  # noqa: F401  the policy file owns these names: it is pas
     CONFIG_VERSION,
     GATE_PATHS,
     LABEL_DO_NOT_MERGE,
+    LABEL_NO_PREVIEW,
     LABEL_NO_REVIEW,
     LABEL_PARKED,
+    OWNER_NO_PREVIEW,
     REFRESH_PATH,
     WORKFLOW_PATH,
     WORKFLOW_PATHS,
@@ -34,6 +36,8 @@ from .policy import (  # noqa: F401  the policy file owns these names: it is pas
     config_problems,
 )
 
+Waives = Literal["review", "preview"]  # review: no review and no preview; preview: no preview, the review still held
+WAIVER_LABELS: dict[str, str] = {"review": LABEL_NO_REVIEW, "preview": LABEL_NO_PREVIEW}
 LABEL_STACKED = "land:stacked"  # added once a PR is linked into a stack; the label event reruns land/policy, which reads the stack
 MAX_FIX_ROUNDS = 2
 LEGACY_PREVIEW_NOTE = ("This repository's .github/land.json still names a preview command, which land no longer runs, and its "
@@ -234,9 +238,11 @@ class PushedReceipt:
 
 @dataclasses.dataclass(frozen=True)
 class BypassRecorded:
-    """Journal entry: the user's own words that let this one PR merge without their review, written with the label."""
+    """Journal entry: the user's own words that let this one PR go without their review or its preview, written with
+    the label."""
 
     phrase: str
+    waives: Waives = "review"
 
 
 @dataclasses.dataclass(frozen=True)
@@ -497,11 +503,12 @@ class Reply:
 
 
 @dataclasses.dataclass(frozen=True)
-class AllowNoReview:
-    """Add the bypass label and journal BypassRecorded. Planned only for the PR the session's `Mode.bypass` is bound
-    to; see `Bypass`."""
+class ApplyWaiver:
+    """Add the waiver's label (WAIVER_LABELS) and journal BypassRecorded. Planned only for the PR the session's
+    `Mode.bypass` is bound to; see `Bypass`."""
 
     phrase: str
+    waives: Waives = "review"
 
 
 @dataclasses.dataclass(frozen=True)
@@ -529,7 +536,7 @@ class FastForward:
 
 
 Action = Union[MoveToBranch, Checkout, Sync, Push, PushFix, OpenPR, LinkStack, SyncRewritten, RestackLocal, EditPR, Arm, UpdateBranch, ResolveAnswered,
-               Reply, AllowNoReview, RequestReview, Park, FastForward]
+               Reply, ApplyWaiver, RequestReview, Park, FastForward]
 
 
 class Outcome(enum.Enum):
@@ -611,17 +618,21 @@ class Entry:
 
 @dataclasses.dataclass(frozen=True)
 class Bypass:
-    """The user's sentence that waives their review, for exactly one PR. Invariants:
+    """The user's sentence that waives their review (`/no-review`, "這次不用給我 review"), or only the preview
+    (`/no-preview`), for exactly one PR. Invariants:
     - only the prompt hook creates one, from the user's own words; the agent cannot write the marker;
     - it is bound to one PR: the landing in flight when it was said, else the next PR this session's `next` opens or
       adopts (`mode.bind` fills `pr` once and never moves it);
     - it dies with that landing: merged, parked, closed, or `/land off` (`mode.finish` drops it);
-    - `next` adds LABEL_NO_REVIEW only to `pr`, and only while this holds. `land/policy` trusts the label: this is
-      local trust, the same level as the spend gate's prompt approval, and it never covers the gate's own paths."""
+    - `next` adds its label (WAIVER_LABELS) only to `pr`, and only while this holds. `land/policy` and the preview
+      control trust the label: this is local trust, the same level as the spend gate's prompt approval, and it never
+      covers the gate's own paths;
+    - a review waiver said while a preview one waits unbound replaces it; a bound one is never replaced."""
 
     phrase: str
     at: str
     pr: Optional[PRRef] = None
+    waives: Waives = "review"
 
 
 @dataclasses.dataclass(frozen=True)

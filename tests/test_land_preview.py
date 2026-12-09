@@ -149,6 +149,42 @@ class Verdict(unittest.TestCase):
                        labels=frozenset({"land:no-review"}))
         self.assertTrue(policy.verdict(waived, RULES).ok)
 
+    def test_the_authors_request_decides_the_review_where_it_is_written(self):
+        shots = request_codec.with_request("## Scope\n\nx", request_codec.from_flags([["/"]], None, False))
+        none = request_codec.with_request("## Scope\n\nx", request_codec.from_flags([], "a spacing tweak", False))
+        missing, ready = policy.PreviewMissing(), policy.PreviewReady(URL)
+        waits = f"waits for cychien to approve {HEAD[:12]}"
+        cases = (
+            (dict(body=shots), policy.Verdict(False, (waits, policy.ASKED_REASON), wants_review=True)),
+            (dict(body=shots, approvals=approved(), preview=missing), policy.Verdict(False, (
+                f"approved by cychien, but no preview of {HEAD[:12]} is ready yet; land-refresh reruns this verdict when land-preview finishes",))),
+            (dict(body=shots, approvals=approved(), preview=ready), policy.Verdict(True, (
+                f"passes: approved by cychien, with the preview of {HEAD[:12]} at {URL}",))),
+            (dict(body=none, files=("design/theme.css", "docs/blog/post.md")), policy.Verdict(True, ("passes: its author judged it needs no review",))),
+            (dict(body=none, files=(".github/workflows/ci.yml",)), policy.Verdict(False, (waits, "gate: .github/workflows/ci.yml"), wants_review=True)),
+            (dict(body=shots, labels=frozenset({"land:no-review"})), policy.Verdict(True, ("passes: the owner waived review of this PR",))),
+            (dict(body=none, labels=frozenset({"land:no-preview"})), policy.Verdict(False, (waits, policy.OWNER_REVIEWS_REASON), wants_review=True)),
+            (dict(body=none, labels=frozenset({"land:no-preview"}), approvals=approved(), preview=missing), policy.Verdict(True, ("passes: approved by cychien",))),
+            (dict(body=shots, labels=frozenset({"land:no-preview"}), approvals=approved(), preview=missing), policy.Verdict(True, ("passes: approved by cychien",))),
+            (dict(files=("design/theme.css",)), policy.Verdict(False, (waits, "design: design/theme.css"), wants_review=True)),
+        )
+        for changes, expected in cases:
+            with self.subTest(changes={k: v for k, v in changes.items() if k != "approvals"}):
+                self.assertEqual(policy.verdict(facts(**changes), RULES), expected)
+
+    def test_policy_reads_the_request_block_the_codec_writes_and_holds_one_it_cannot_read(self):
+        marker = request_codec.MARKER
+        self.assertEqual(policy.REQUEST_MARKER, marker)
+        for body, asks in (("## Scope\n\nx", False),
+                           (request_codec.with_request("x", request_codec.from_flags([["/a", ".hero"], ["web:/b"]], None, True)), True),
+                           (request_codec.with_request("x", request_codec.from_flags([], "a refactor", False)), False),
+                           (f"x\n\n{marker}!!! -->", True),
+                           (f"x\n\n{marker}e30 -->", True),
+                           (request_codec.with_request("x", request_codec.from_flags([], "a refactor", False)) + f"\n{marker}e30 -->", True)):
+            with self.subTest(body=body[-40:]):
+                self.assertEqual(policy.asks_owner(body), asks)
+                self.assertEqual(policy.has_request(body), marker.strip() in body)
+
     def test_the_rules_turn_the_requirement_on_from_the_checks_alone(self):
         config = {"version": 1, "mode": "gated", "design": ["design/**"], "checks": ["test", "preview/boot"], "reviewers": ["cychien"]}
         self.assertTrue(policy.rules(json.dumps(config)).preview_required)
@@ -467,19 +503,9 @@ class Publication(GitRepos):
         self.assertEqual(request_codec.from_body(opened[0]), wanted)
         self.assertTrue(opened[0].startswith("## Scope\n\nx\n\n<!-- land:preview-request v1 "))
 
-    def test_a_change_held_for_review_refuses_no_preview_before_any_push(self):
+    def test_a_design_change_the_agent_judges_needs_no_review_opens_with_its_no_preview_request(self):
         self.git(self.work, "switch", "--quiet", "-c", "feat-x")
-        self.commit("design/button.css", "a {}\n", "feat(design): restyle the button")
-        fake = FakeGitHub(SITE)
-        wanted = request_codec.from_flags([], "a style tweak", False)
-        result = steward.advance(str(self.work), steward.Request(title="feat(design): restyle the button", body="## Scope\n\nx\n",
-                                                                 preview_request=wanted), None, make_bot=lambda repo: fake)
-        self.assertEqual(fake.calls, [])
-        self.assertEqual(result.plan.instruction, model.Describe((steward.HELD_NEEDS_PREVIEW.format(reasons="design: design/button.css"),)))
-
-    def test_a_change_nobody_reviews_opens_with_its_no_preview_request(self):
-        self.git(self.work, "switch", "--quiet", "-c", "feat-x")
-        head = self.commit("src/app.py", "x\n", "feat(app): add x")
+        head = self.commit("design/button.css", "a {}\n", "feat(app): add x")
         opened = []
 
         class Recording(FakeGitHub):
@@ -494,6 +520,22 @@ class Publication(GitRepos):
         self.assertEqual(fake.calls[:2], [("push", "feat-x", head), ("open", "feat-x", "main", "feat(app): add x")])
         self.assertEqual(request_codec.from_body(opened[0]),
                          request_codec.PreviewRequest(request_codec.NoPreview("a refactor; no page changes")))
+
+    def test_a_land_policy_older_than_this_land_is_named_until_setup_renews_it(self):
+        self.git(self.work, "switch", "--quiet", "-c", "docs-x")
+        self.commit("docs/guide.md", "x\n", "docs: guide")
+        stale = steward.STALE_POLICY.format(repo="cychien/site")
+        for text, noted in (("on: pull_request_target\n", True), (setup.render_workflow(), False)):
+            self.git(self.work, "switch", "--quiet", "main")
+            (self.work / ".github" / "workflows" / "land-policy.yml").write_text(text)
+            self.git(self.work, "add", ".")
+            self.git(self.work, "commit", "--quiet", "-m", "ci: land policy")
+            self.git(self.work, "push", "--quiet", "origin", "main")
+            self.git(self.work, "switch", "--quiet", "docs-x")
+            with self.subTest(noted=noted):
+                result = steward.advance(str(self.work), steward.Request(title="docs: guide", body="## Scope\n\nx\n"), None,
+                                         make_bot=lambda repo: FakeGitHub(SITE))
+                self.assertEqual(stale in result.did, noted)
 
     def test_a_docs_only_change_needs_no_request(self):
         self.git(self.work, "switch", "--quiet", "-c", "docs-x")
@@ -520,9 +562,9 @@ class Publication(GitRepos):
 class Saved(unittest.TestCase):
     """_with_preview_request on an open pull request."""
 
-    def plan(self, actions, body, request=None, files=("src/app.py",), config=None, labels=frozenset(), waived=False):
+    def plan(self, actions, body, request=None, files=("src/app.py",), labels=frozenset(), waiver=None):
         s = snap(body=body, files=files, labels=labels)
-        return steward._with_preview_request(None, s, model.Plan(tuple(actions)), request, config, waived)
+        return steward._with_preview_request(None, s, model.Plan(tuple(actions)), request, waiver)
 
     def test_an_edit_keeps_the_saved_request_and_new_flags_replace_it(self):
         saved = request_codec.from_flags([["/a"]], None, False)
@@ -534,21 +576,27 @@ class Saved(unittest.TestCase):
         replaced = self.plan([model.Arm(H, True)], body, new)
         self.assertEqual(replaced.actions, (model.EditPR("feat(app): add x", request_codec.with_request(body, new)), model.Arm(H, True)))
 
-    def test_a_saved_no_preview_stops_publishing_once_the_change_is_held_for_review(self):
-        body = request_codec.with_request("## Scope\n\nx", request_codec.from_flags([], "no page changes", False))
-        arm = model.Arm(H, True)
-        held = model.Plan((), model.Describe((steward.HELD_NEEDS_PREVIEW.format(reasons="design: design/a.css; content: content/b.md"),)))
-        self.assertEqual(self.plan([arm], body, files=("design/a.css", "content/b.md", "src/x.py"), config=SITE_CONFIG), held)
-        for files, labels, waived in ((("src/x.py",), frozenset(), False), ((".github/land.json",), frozenset(), False),
-                                      (("design/a.css",), frozenset({"land:no-review"}), False), (("design/a.css",), frozenset(), True),
-                                      (("docs/design/a.css",), frozenset(), False)):
-            with self.subTest(files=files, labels=labels, waived=waived):
-                self.assertEqual(self.plan([arm], body, files=files, config=SITE_CONFIG, labels=labels, waived=waived).actions, (arm,))
-        self.assertEqual(self.plan([arm], body, files=("design/a.css",)).actions, (arm,))
-
-    def test_shots_on_a_held_change_publish(self):
+    def test_the_agent_may_take_a_design_change_from_shots_to_no_preview(self):
         body = request_codec.with_request("## Scope\n\nx", request_codec.from_flags([["/a"]], None, False))
-        self.assertEqual(self.plan([model.Arm(H, True)], body, files=("design/a.css",), config=SITE_CONFIG).actions, (model.Arm(H, True),))
+        new = request_codec.from_flags([], "a spacing tweak nobody needs to approve", False)
+        arm = model.Arm(H, True)
+        self.assertEqual(self.plan([arm], body, new, files=("design/a.css",)).actions,
+                         (model.EditPR("feat(app): add x", request_codec.with_request(body, new)), arm))
+
+    def test_the_owners_waiver_writes_its_no_preview_whatever_the_flags(self):
+        body = request_codec.with_request("## Scope\n\nx", request_codec.from_flags([["/a"]], None, False))
+        arm = model.Arm(H, True)
+        for waives, reason in (("preview", "the owner waived the preview: /no-preview"),
+                               ("review", "the owner waived their review: 這次不用給我 review")):
+            waiver = model.Bypass(reason.split(": ", 1)[1], "t", None, waives)
+            wanted = request_codec.PreviewRequest(request_codec.NoPreview(reason))
+            with self.subTest(waives=waives):
+                self.assertEqual(self.plan([arm], body, request_codec.from_flags([["/b"]], None, False), waiver=waiver).actions,
+                                 (model.EditPR("feat(app): add x", request_codec.with_request(body, wanted)), arm))
+        opening = model.OpenPR("feat-x", "feat(app): add x", "## Scope\n\nx")
+        opened = steward._with_preview_request(None, None, model.Plan((opening,)), None, model.Bypass("/no-preview", "t", None, "preview"))
+        self.assertEqual(request_codec.from_body(opened.actions[0].body),
+                         request_codec.PreviewRequest(request_codec.NoPreview("the owner waived the preview: /no-preview")))
 
     def test_an_edit_of_a_code_pull_request_with_no_request_is_refused_and_a_docs_one_is_not(self):
         edit = model.EditPR("t", "## Scope\n\ny")

@@ -114,7 +114,7 @@ def plain(login: Optional[str]) -> str:
 
 def journal_text(entry: model.JournalEntry) -> str:
     if isinstance(entry, model.BypassRecorded):
-        data = {"kind": "bypass", "phrase": entry.phrase}
+        data = {"kind": "bypass", "phrase": entry.phrase, "waives": entry.waives}
     elif isinstance(entry, model.Replied):
         data = {"kind": "replied", "to": list(entry.to)}
     elif isinstance(entry, model.Round):
@@ -134,7 +134,7 @@ def journal_entry(body: str) -> Optional[model.JournalEntry]:
         return None
     kind = data.get("kind") if isinstance(data, dict) else None
     if kind == "bypass" and isinstance(data.get("phrase"), str):
-        return model.BypassRecorded(data["phrase"])
+        return model.BypassRecorded(data["phrase"], "preview" if data.get("waives") == "preview" else "review")
     if kind == "replied" and isinstance(data.get("to"), list) and all(isinstance(i, str) for i in data["to"]):
         return model.Replied(tuple(data["to"]))
     if kind == "parked" and isinstance(data.get("head"), str):
@@ -786,7 +786,7 @@ class Bot:
         if snap.armed:
             self.disarm(snap.ref.number)
         self.journal(snap, model.Parked(snap.head), park_text(snap, action))
-        self.label(snap.ref.number, remove=tuple(n for n in (model.LABEL_NO_REVIEW,) if n in snap.labels),
+        self.label(snap.ref.number, remove=tuple(n for n in model.OWNER_NO_PREVIEW if n in snap.labels),
                    add=() if model.LABEL_PARKED in snap.labels else (model.LABEL_PARKED,))
         try:
             self.request_review(snap.ref.number, tuple(r for r in action.reviewers if plain(r) not in snap.review_requested))

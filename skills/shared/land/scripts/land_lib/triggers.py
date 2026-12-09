@@ -1,4 +1,4 @@
-"""Which of the user's words enter land mode, leave it, or waive their review. Pure: text in, intent out.
+"""Which of the user's words enter land mode, leave it, or waive their review or the preview. Pure: text in, intent out.
 
 A trigger counts only as an instruction, never as a topic: "commit this" lands, "這個 commit 在做什麼" and "explain the
 merge conflict" do not. Autorun's filter drops quoted and pasted text, code, and system-made prompts first. What is left
@@ -13,7 +13,7 @@ else in the clause makes the word a topic: a determiner before it ("the merge"),
 two files"), or a question ("should we ship this?"). A question mark is allowed only in a polite request ("can you
 commit this?", "可以幫我 commit 嗎"). A sentence that negates anything ("don't commit and push yet") enters nowhere.
 
-`~/.agents/land/config.json` may replace `enter`, `exit`, or `bypass` whole, as autorun's config does for its lists;
+`~/.agents/land/config.json` may replace `enter`, `exit`, `bypass`, or `no_preview` whole, as autorun's config does for its lists;
 each `enter` pattern is one VERB [OBJECT] alternative.
 """
 from __future__ import annotations
@@ -58,13 +58,16 @@ ENTER = [
     r"(?:開|开|發|发|送|提|建立?)\s*(?:一\s*)?(?:個|个)?\s*(?:pr|pull request)",
 ]
 EXIT = [r"(?:^|\s)/land\s+off\b"]
+SLASH = r"(?:^|(?<=\s)){}(?![\w/-])"
 BYPASS = [
+    SLASH.format("/no-review"),
     r"這次不用給我\s*review", r"这次不用给我\s*review", r"這次不用(?:我)?\s*review", r"这次不用(?:我)?\s*review",
     r"不用等我的?\s*review", r"這次不需要我的?\s*review", r"这次不需要我的?\s*review",
     r"\b(?:no|skip)\s+(?:my\s+)?review\s+(?:needed\s+)?(?:this time|for this (?:one|pr|change))\b",
     r"\bthis (?:one|pr|change) (?:does not|doesn'?t) need (?:my|a) review\b",
     r"\b(?:merge|ship|land|push) (?:it|this)(?: one)?(?P<cut>\s+without (?:my|a|any) review)\b",
 ]
+NO_PREVIEW = [SLASH.format("/no-preview")]
 SLASH_LAND = re.compile(r"(?:^|(?<=\s))/land(?:\s+#?(?P<pr>\d+))?(?![\w/-])(?!\s+off\b)", re.I)
 PUSHES = ("push", "推", "merge", "ship", "/land")
 
@@ -78,14 +81,15 @@ class Intent:
     trigger: Optional[str] = None  # the landing words as typed, lead-ins dropped: "push 上去", "開個 PR", "/land 12"
     pr: Optional[int] = None       # `/land <pr>`
     bypass: Optional[str] = None   # the matched bypass sentence, as typed
+    waives: Literal["review", "preview"] = "review"  # what `bypass` waives: a review waiver also waives the preview
 
 
 NONE = Intent(kind=None)
 
 
 def patterns() -> dict[str, list[str]]:
-    """ENTER, EXIT, and BYPASS with `~/.agents/land/config.json` merged over them, list by list."""
-    merged = {"enter": ENTER, "exit": EXIT, "bypass": BYPASS}
+    """ENTER, EXIT, BYPASS, and NO_PREVIEW with `~/.agents/land/config.json` merged over them, list by list."""
+    merged = {"enter": ENTER, "exit": EXIT, "bypass": BYPASS, "no_preview": NO_PREVIEW}
     try:
         data = json.loads(paths.config().read_text())
     except (OSError, ValueError):
@@ -150,11 +154,14 @@ def intent(prompt: str) -> Intent:
     if any(_unnegated(sentence, p) for sentence in sentences(own) for p in listed["exit"]):
         return Intent(kind="exit")
     bypass, rest = _bypass(own, listed["bypass"])
+    skip_preview, rest = _bypass(rest, listed["no_preview"])
+    waives: Literal["review", "preview"] = "review" if bypass or not skip_preview else "preview"
+    bypass = bypass or skip_preview
     for sentence in sentences(rest):
         slash = _unnegated(sentence, SLASH_LAND.pattern)
         if slash:
             pr = int(slash.group("pr")) if slash.group("pr") else None
-            return Intent(kind="enter", trigger=slash.group(0).strip(), pr=pr, bypass=bypass)
+            return Intent(kind="enter", trigger=slash.group(0).strip(), pr=pr, bypass=bypass, waives=waives)
     found = []
     for sentence in sentences(rest):
         if re.search(NEGATION, sentence, re.I):
@@ -165,9 +172,9 @@ def intent(prompt: str) -> Intent:
             parts = parts[-1:]
         found += [hit for hit in (instruction(c, listed["enter"]) for c in parts) if hit]
     if not found:
-        return Intent(kind=None, bypass=bypass) if bypass else NONE
+        return Intent(kind=None, bypass=bypass, waives=waives) if bypass else NONE
     trigger = next((hit for hit in found if pushes(hit)), found[0])
-    return Intent(kind="enter", trigger=trigger, bypass=bypass)
+    return Intent(kind="enter", trigger=trigger, bypass=bypass, waives=waives)
 
 
 def starts_a_run(prompt: str) -> bool:

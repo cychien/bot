@@ -45,8 +45,8 @@ NEVER_APPROVE = ("No agent approves a pull request, in any mode: the user's own 
                  "them. Tell the user it waits for their review.")
 GATE_IS_THE_USERS = ("A repository's rulesets and branch protections are its merge gate, which only the user changes, with "
                      "`{cli} setup` in their own terminal.")
-LABELS_ARE_THE_GATES = ("`land:no-review` comes only from the user's own words, and `next` adds it to the one pull request they "
-                        "waived; `land:parked` and `do not merge` are released by the user. No agent changes these labels.")
+LABELS_ARE_THE_GATES = ("`land:no-review` and `land:no-preview` come only from the user's own words, and `next` adds them to the "
+                        "one pull request they waived; `land:parked` and `do not merge` are released by the user. No agent changes these labels.")
 NOT_THIS_SESSION = "`next` lands this session's work only: drop `--session {named}`, or pass `--session {own}`."
 NAME_THE_SESSION = ("This agent's commands carry no session the CLI can read, so `next` would not find this landing: run it as "
                     "`{cmd} next` with the same arguments.")
@@ -84,8 +84,10 @@ def briefing(m: model.Mode, cmd: Optional[str] = None) -> str:
     ]
     if m.bypass:
         target = m.bypass.pr.url if m.bypass.pr else "the next pull request this session opens"
-        lines.append(f"The user waived their review for {target} (\"{m.bypass.phrase}\"): `next` adds the `land:no-review` label "
-                     "to that one pull request. It never covers `.github/land.json` or a workflow.")
+        what = "their review" if m.bypass.waives == "review" else "the preview, keeping their review,"
+        lines.append(f"The user waived {what} for {target} (\"{m.bypass.phrase}\"): `next` writes a no-preview request and adds "
+                     f"the `{model.WAIVER_LABELS[m.bypass.waives]}` label to that one pull request, whatever preview flags you pass. "
+                     "It never covers `.github/land.json` or a workflow.")
     return "\n".join(lines)
 
 
@@ -136,15 +138,16 @@ def on_prompt(event) -> tuple[str, Optional[str]]:
     if found.kind == "enter":
         m = mode.enter(agent, session, model.Entry(found.trigger, now(), found.pr))
         if found.bypass:
-            m = mode.record_bypass(agent, session, model.Bypass(found.bypass, now()))
+            m = mode.record_bypass(agent, session, model.Bypass(found.bypass, now(), waives=found.waives))
         if not event.can_inject:
             return PASS
         mode.mark_briefed(agent, session)
         return "context", briefing(m, cli(agent, session))
-    m = mode.record_bypass(agent, session, model.Bypass(found.bypass, now()))
+    m = mode.record_bypass(agent, session, model.Bypass(found.bypass, now(), waives=found.waives))
     target = (f"for {m.bypass.pr.url}. `next` applies it there, and it ends with that pull request" if m.bypass and m.bypass.pr
               else "for the next pull request this session opens")
-    return "context", f"The user's review waiver is recorded {target}. It never covers `.github/land.json` or a workflow."
+    what = "review waiver (no review, no preview)" if m.bypass and m.bypass.waives == "review" else "preview waiver (no preview; their review stays)"
+    return "context", f"The user's {what} is recorded {target}. It never covers `.github/land.json` or a workflow."
 
 
 def deny_reason(write: commands.Write, active: bool, checkout: Optional[commands.Checkout], autonomous: bool, subagent: bool,

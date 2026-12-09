@@ -37,8 +37,9 @@ RULE = """## Previews
 A pull request that changes code gets a preview from `.preview/` (see `.preview/README.md`) when it asks for one. A
 change that adds or changes a runtime variable, a service, a build or start command, or a page a feature needs updates
 `.preview/app.json` and its Dockerfile in the same pull request; the required `preview/boot` check fails the next pull
-request that deploys when one forgets. Ask for a preview with `land next --shot <path> [<selector>]` for each page that
-shows the change, or skip it with `--no-preview "<reason>"` when nothing anyone sees changes. Never edit `.preview/control/` or `.github/workflows/land-preview.yml`: `make-preview
+request that deploys when one forgets. Hold a design or content change that matters for the owner's review with
+`land next --shot <path> [<selector>]` for each page that shows it, which deploys a preview; give everything else
+`--no-preview "<reason>"`, which deploys nothing and merges on green. Never edit `.preview/control/` or `.github/workflows/land-preview.yml`: `make-preview
 vendor` writes them."""
 PROOF = "make-preview-proof.json"
 PROVE_NUMBER = 900_000_000
@@ -116,7 +117,8 @@ def git_dir(root: Path) -> Path:
 def render_conventions() -> str:
     names = (("WORKFLOW", policy.PREVIEW_WORKFLOW), ("WORKFLOW_PATH", policy.PREVIEW_WORKFLOW_PATH),
              ("BOOT_CHECK", policy.PREVIEW_CHECK), ("ENVIRONMENT_PREFIX", policy.PREVIEW_ENVIRONMENT_PREFIX),
-             ("TASK", policy.PREVIEW_TASK), ("SKIP_REASONS", policy.PREVIEW_SKIP_REASONS))
+             ("TASK", policy.PREVIEW_TASK), ("SKIP_REASONS", policy.PREVIEW_SKIP_REASONS),
+             ("OWNER_NO_PREVIEW", policy.OWNER_NO_PREVIEW))
     return "\n".join([
         '"""What this workflow shares with land/policy, generated from land\'s policy.py by `make-preview vendor`."""',
         "import re", "", *(f"{name} = {value!r}" for name, value in names),
@@ -383,8 +385,8 @@ and Dockerfile, and the AGENTS.md rule that keeps them current.
 
 ## Why
 
-A pull request that changes code asks for a Fly preview and the screenshots its author names (`land next --shot`), or
-says why it needs none (`--no-preview`); either way the `preview/boot` check reports on it, and a preview is destroyed
+A pull request that changes code either asks for the owner's review through a Fly preview and the screenshots its
+author names (`land next --shot`), or says why it needs none (`--no-preview`); either way the `preview/boot` check reports on it, and a preview is destroyed
 when its pull request closes. After this merges, `skit make-preview configure-actions --apply`
 makes `preview/boot` required.
 """

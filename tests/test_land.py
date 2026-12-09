@@ -780,6 +780,7 @@ class Setup(unittest.TestCase):
             setup.Change("actions", 'default_workflow_permissions: "write" -> "read"'),
             setup.Change("label", "create label land:parked"),
             setup.Change("label", "create label land:no-review"),
+            setup.Change("label", "create label land:no-preview"),
             setup.Change("files", "commit .github/workflows/land-policy.yml, .github/workflows/land-refresh.yml and .github/land.json to main"),
             setup.Change("ruleset", "create ruleset land on main: required checks land/policy (GitHub Actions), test, up to date, "
                                     "squash only, resolved conversations, no deletion or force push, no bypass"),
@@ -861,14 +862,14 @@ class Setup(unittest.TestCase):
         f = found(direct_push=False)
         self.assertEqual(setup.diff(f, want)[-1], setup.Change(
             "setup-pr", "open a pull request from land/setup with .github/workflows/land-policy.yml, .github/workflows/land-refresh.yml and .github/land.json, auto-merge armed"))
-        self.assertEqual([c.what for c in setup.diff(f, want)], ["actions", "label", "label", "setup-pr"])
+        self.assertEqual([c.what for c in setup.diff(f, want)], ["actions", "label", "label", "label", "setup-pr"])
         self.assertIn("the land ruleset waits for the setup pull request: it requires land/policy, which nothing reports until the "
                       "workflow is on main; run setup again once that pull request merges", setup.audit(f, want).notes)
         merged = found(direct_push=False, workflows=found().workflows + want.files[:2], config_text=want.config.to_text(), actions=want.actions,
                        labels=want.labels)
         self.assertEqual([c.what for c in setup.diff(merged, want)], ["ruleset"])
         disabled = {**as_github_returns(want.ruleset), "enforcement": "disabled"}
-        self.assertEqual([c.what for c in setup.diff(dataclasses.replace(f, ruleset=disabled), want)], ["actions", "label", "label", "setup-pr"])
+        self.assertEqual([c.what for c in setup.diff(dataclasses.replace(f, ruleset=disabled), want)], ["actions", "label", "label", "label", "setup-pr"])
 
     def test_a_required_check_keeps_the_source_the_owner_pinned_it_to(self):
         want = setup.desired(CONFIGURED)
@@ -950,6 +951,7 @@ class Setup(unittest.TestCase):
         self.assertEqual(writes, [
             ("PATCH", "repos/cychien/land-sandbox"),
             ("PUT", "repos/cychien/land-sandbox/actions/permissions/workflow"),
+            ("POST", "repos/cychien/land-sandbox/labels"),
             ("POST", "repos/cychien/land-sandbox/labels"),
             ("POST", "repos/cychien/land-sandbox/labels"),
             ("POST", "repos/cychien/land-sandbox/git/trees"),
@@ -1409,9 +1411,16 @@ class Plan(unittest.TestCase):
 
     def test_a_recorded_bypass_adds_the_label_and_no_bypass_never_does(self):
         bound = model.Mode(bypass=model.Bypass("這次不用給我 review", "t", REF))
-        self.assertEqual(planned(snap(), m=bound), model.Plan((model.AllowNoReview("這次不用給我 review"),)))
+        self.assertEqual(planned(snap(), m=bound), model.Plan((model.ApplyWaiver("這次不用給我 review"),)))
         self.assertIsInstance(planned(snap(labels=frozenset({"land:no-review"})), m=bound).instruction, model.Wait)
         self.assertIsInstance(planned(snap()).instruction, model.Wait)
+
+    def test_a_preview_waiver_adds_its_own_label(self):
+        bound = model.Mode(bypass=model.Bypass("/no-preview", "t", REF, "preview"))
+        self.assertEqual(planned(snap(), m=bound), model.Plan((model.ApplyWaiver("/no-preview", "preview"),)))
+        self.assertEqual(planned(snap(labels=frozenset({"land:no-review"})), m=bound),
+                         model.Plan((model.ApplyWaiver("/no-preview", "preview"),)))
+        self.assertIsInstance(planned(snap(labels=frozenset({"land:no-preview"})), m=bound).instruction, model.Wait)
 
     def test_a_bypass_bound_to_another_pull_request_or_to_none_never_adds_the_label(self):
         for pr in (model.PRRef(SITE, 13), None):
@@ -1700,7 +1709,7 @@ class Snapshot(unittest.TestCase):
                          github.parse_snapshot(SITE, pr_node(), ("test",), "cychien-land[bot]"))
 
     def test_journal_marks_round_trip_and_anything_else_is_not_an_entry(self):
-        for entry in (model.BypassRecorded("這次不用給我 review"), model.Replied(("IC_1", "PRR_2")), model.Parked(H)):
+        for entry in (model.BypassRecorded("這次不用給我 review"), model.BypassRecorded("/no-preview", "preview"), model.Replied(("IC_1", "PRR_2")), model.Parked(H)):
             self.assertEqual(github.journal_entry(github.journal_text(entry) + "\nfor people"), entry)
         self.assertEqual(github.journal_text(model.Parked(H)), '<!-- land:journal v1 {"head": "' + H + '", "kind": "parked"} -->')
         for body in ("plain comment", '<!-- land:journal v1 {"kind": "other"} -->', "<!-- land:journal v1 {nope -->"):
@@ -1903,13 +1912,13 @@ class BotWrites(unittest.TestCase):
 
     def test_park_disarms_comments_drops_the_waiver_labels_and_then_requests_the_owner(self):
         s = snap(checks=checks(test="failed"), receipts=(receipt(1, R1, tried=("fix(app): a",)), model.PushedReceipt(R2, None)),
-                 labels=frozenset({"land:no-review"}))
+                 labels=frozenset({"land:no-review", "land:no-preview"}))
         send, calls = fake_send([(200, {"data": {"repository": {"pullRequest": {"id": "PR_1"}}}}), (200, {"data": {}}),
-                                 (201, {}), (201, {}), (200, {}), (200, {})])
+                                 (201, {}), (201, {}), (200, {}), (200, {}), (200, {})])
         github.Bot(SITE, gateway=minted("ghs_r", "ghs_w"), send=send).park(s, model.Park(("test",), s.receipts, ("cychien",)))
         self.assertEqual([(c[0], c[1].split("/repos/cychien/site/")[-1]) for c in calls[1:]], [
             ("POST", "https://api.github.com/graphql"), ("POST", "issues/12/comments"), ("DELETE", "issues/12/labels/land%3Ano-review"),
-            ("POST", "issues/12/labels"), ("POST", "pulls/12/requested_reviewers")])
+            ("DELETE", "issues/12/labels/land%3Ano-preview"), ("POST", "issues/12/labels"), ("POST", "pulls/12/requested_reviewers")])
         self.assertEqual(calls[2][2]["body"], (
             '<!-- land:journal v1 {"head": "' + H + '", "kind": "parked"} -->\n'
             "Parked: 2 fix rounds did not get this pull request through, so land stops here and pushes nothing more.\n\n"
@@ -1918,13 +1927,14 @@ class BotWrites(unittest.TestCase):
             "- 444444444444: a receipt that does not parse, counted as a round\n\n"
             "Auto-merge is off. To hand it back to land, remove the `land:parked` label and run `land.py next cychien/site#12`; "
             "or take it over by hand."))
-        self.assertEqual((calls[4][2], calls[5][2]), ({"labels": ["land:parked"]}, {"reviewers": ["cychien"]}))
-        send, calls = fake_send([(200, {}), (200, {}), (422, {"message": "Reviews may only be requested from collaborators"})])
+        self.assertEqual((calls[5][2], calls[6][2]), ({"labels": ["land:parked"]}, {"reviewers": ["cychien"]}))
+        send, calls = fake_send([(200, {}), (200, {}), (200, {}), (422, {"message": "Reviews may only be requested from collaborators"})])
         refused = dataclasses.replace(s, armed=False, journal=(model.Parked(H),))
         why = github.Bot(SITE, gateway=minted("ghs_w"), send=send).park(refused, model.Park(("test",), s.receipts, ("cychien",)))
         self.assertEqual(why, "POST repos/cychien/site/pulls/12/requested_reviewers: HTTP 422: Reviews may only be requested from collaborators")
         self.assertEqual([(c[0], c[1].split("/repos/cychien/site/")[-1]) for c in calls], [
-            ("DELETE", "issues/12/labels/land%3Ano-review"), ("POST", "issues/12/labels"), ("POST", "pulls/12/requested_reviewers")])
+            ("DELETE", "issues/12/labels/land%3Ano-review"), ("DELETE", "issues/12/labels/land%3Ano-preview"), ("POST", "issues/12/labels"),
+            ("POST", "pulls/12/requested_reviewers")])
         now_parked = dataclasses.replace(refused, labels=frozenset({"land:parked"}))
         self.assertEqual(planned(now_parked).actions, (model.RequestReview(("cychien",)),))
         self.assertEqual(planned(now_parked, request=steward.Request(request_reviews=False)).actions, ())
@@ -2978,12 +2988,15 @@ DOES_NOT_LEAVE = ["Do not use /land off while it is landing.", "don't /land off 
 LANDS_WITH_A_PUSH = ["commit and push", "push it", "推上去", "ship it", "merge it", "/land", "/land 12", "ok 都 commit & push",
                      "commit 跟 push"]
 LANDS_WITHOUT_A_PUSH = ["commit", "commit this", "開 PR", "open a PR"]
-WAIVES_REVIEW = ["這次不用給我 review", "ship it, 這次不用給我 review", "no review needed this time, merge it", "merge this without my review",
+WAIVES_REVIEW = ["/no-review", "ship it /no-review", "這次 /no-review 吧", "這次不用給我 review", "ship it, 這次不用給我 review", "no review needed this time, merge it", "merge this without my review",
                  "这次不用给我 review", "不用等我 review 了", "skip my review this time"]
 DOES_NOT_WAIVE = ["不用 review 的 PR 有哪些", 'he said "no review needed this time"', "do I need a review this time?",
                   "這次不用給我 review 嗎？", "this one needs my review",
                   "Do not skip my review this time.", "不要說這次不用給我 review",
-                  "Do not do either of these things: use /land or skip my review this time."]
+                  "Do not do either of these things: use /land or skip my review this time.", "what does /no-review do?",
+                  "don't /no-review this one", "/no-reviewer", "see docs/no-review"]
+WAIVES_PREVIEW = ["/no-preview", "/land /no-preview", "這個 /no-preview 就好"]
+DOES_NOT_WAIVE_PREVIEW = ["what is /no-preview?", "不要 /no-preview", "/no-previews", "a/no-preview"]
 
 # A18 and A1: (expected decision outside land mode, command), sent through the real hook runtime from a clone of a
 # repository with an `origin` whose checkout is on main, the default branch.
@@ -3032,7 +3045,7 @@ EVERYDAY = [
     ("pass", "gh pr comment 12 --body ok"), ("pass", "gh pr review 12 --comment -b 'looks fine'"), ("pass", "gh release create v1.2.0 --generate-notes"),
     ("pass", "make push"), ("pass", "npm run release"), ("pass", "git -c alias.p=push p"), ("pass", "gh api graphql -F query=@merge.graphql"),
     # added from the phase 3 review
-    ("deny", "gh pr create --dry-run --fill"), ("deny", "gh pr review 12 --approve=true"), ("deny", "gh pr edit 12 --add-label land:no-review"),
+    ("deny", "gh pr create --dry-run --fill"), ("deny", "gh pr review 12 --approve=true"), ("deny", "gh pr edit 12 --add-label land:no-review"), ("deny", "gh pr edit 12 --add-label land:no-preview"),
     ("deny", "gh pr edit 12 --add-label 'bug,land:no-review'"), ("deny", "gh issue edit 12 --add-label land:no-review"),
     ("deny", "gh pr edit 12 --remove-label land:parked"), ("deny", "gh api -X POST repos/o/r/issues/12/labels -f 'labels[]=land:no-review'"),
     ("deny", "gh api -X DELETE 'repos/o/r/issues/12/labels/land:parked'"), ("pass", "gh pr edit 12 --add-label bug"),
@@ -3124,6 +3137,13 @@ class Phrases(unittest.TestCase):
         self.assertEqual(triggers.intent("ship it, 這次不用給我 review"), triggers.Intent("enter", "ship it", bypass="這次不用給我 review"))
         self.assertEqual(triggers.intent("這次不用給我 review"), triggers.Intent(None, bypass="這次不用給我 review"))
         self.assertEqual(triggers.intent("merge this without my review").trigger, "merge this")
+
+    def test_no_preview_waives_only_the_preview_and_no_review_wins_over_it(self):
+        self.assertEqual([p for p in WAIVES_PREVIEW if triggers.intent(p).waives != "preview" or not triggers.intent(p).bypass], [])
+        self.assertEqual([p for p in DOES_NOT_WAIVE_PREVIEW if triggers.intent(p).bypass], [])
+        self.assertEqual(triggers.intent("/land /no-preview"), triggers.Intent("enter", "/land", bypass="/no-preview", waives="preview"))
+        self.assertEqual(triggers.intent("ship it /no-review"), triggers.Intent("enter", "ship it", bypass="/no-review"))
+        self.assertEqual(triggers.intent("/no-preview /no-review"), triggers.Intent(None, bypass="/no-review"))
 
     def test_the_config_replaces_a_list_whole(self):
         (pathlib.Path(self.tmp.name) / "config.json").write_text(json.dumps({"enter": [r"deploy(?:\s+it)?"], "bypass": "not a list"}))
@@ -3646,13 +3666,26 @@ class Rules(HookHarness):
         """(A10)"""
         self.say("ship it")
         self.bind(12, model.PRClass.HELD)
-        self.assertEqual(self.say("這次不用給我 review"), f"The user's review waiver is recorded for {REF.url}. `next` applies it there, and it "
+        self.assertEqual(self.say("這次不用給我 review"), f"The user's review waiver (no review, no preview) is recorded for {REF.url}. `next` applies it there, and it "
                                                     "ends with that pull request. It never covers `.github/land.json` or a workflow.")
         self.assertEqual(self.marker()["bypass"]["pr"], REF.text)
         self.finish(model.Outcome.MERGED)
         self.assertNotIn("bypass", self.marker())
         self.say("ship it")
         self.assertNotIn("bypass", self.marker())
+
+    def test_a_preview_waiver_is_kept_with_its_kind_and_a_review_waiver_widens_it(self):
+        self.say("ship it")
+        self.bind(12, model.PRClass.HELD)
+        self.assertEqual(self.say("/no-preview"), f"The user's preview waiver (no preview; their review stays) is recorded for {REF.url}. "
+                                                  "`next` applies it there, and it ends with that pull request. It never covers "
+                                                  "`.github/land.json` or a workflow.")
+        self.assertEqual(self.marker()["bypass"], {"phrase": "/no-preview", "at": self.marker()["bypass"]["at"], "pr": REF.text, "waives": "preview"})
+        self.say("/no-review")
+        self.assertEqual((self.marker()["bypass"]["phrase"], self.marker()["bypass"]["pr"], self.marker()["bypass"]["waives"]),
+                         ("/no-review", REF.text, "review"))
+        self.say("/no-preview")
+        self.assertEqual(self.marker()["bypass"]["waives"], "review")
 
     def test_a_bypass_said_with_the_entry_waits_for_the_next_pull_request(self):
         self.assertIn("The user waived their review for the next pull request this session opens", self.say("ship it, 這次不用給我 review"))

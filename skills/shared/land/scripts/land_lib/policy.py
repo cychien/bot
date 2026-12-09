@@ -20,6 +20,8 @@ review's land-refresh run records in its run-name, written by GitHub from the re
 """
 from __future__ import annotations
 
+import base64
+import binascii
 import dataclasses
 import hashlib
 import json
@@ -36,6 +38,8 @@ CHECK_NAME = "land/policy"
 REFRESH_NAME = "land/refresh"
 LABEL_PARKED = "land:parked"
 LABEL_NO_REVIEW = "land:no-review"
+LABEL_NO_PREVIEW = "land:no-preview"
+OWNER_NO_PREVIEW = (LABEL_NO_REVIEW, LABEL_NO_PREVIEW)
 LABEL_DO_NOT_MERGE = "do not merge"
 NOT_READY_HEADING = "Not ready to merge"
 CONFIG_PATH = ".github/land.json"
@@ -53,6 +57,9 @@ PREVIEW_TASK = "land-preview"
 PREVIEW_RUN_PREFIX = "preview"
 PREVIEW_ACTIONS = ("opened", "synchronize", "reopened")
 PREVIEW_SKIP_REASONS = ("fork", "missing-secret")
+REQUEST_MARKER = "<!-- land:preview-request v1 "
+ASKED_REASON = "asked: the author asked the owner to see this change"
+OWNER_REVIEWS_REASON = "owner: the owner reviews it without a preview"
 ACTIONS_LOGIN = "github-actions[bot]"
 DOCS_ROOT_FILE = re.compile(r"(?:README|CONTRIBUTING|CHANGELOG|LICENSE|AGENTS)(?:\.(?:md|markdown|rst|txt))?")
 LEGACY_PREVIEW_KEYS = ("preview", "preview_cleanup", "preview_timeout_s")
@@ -221,6 +228,38 @@ def review_reasons(files: tuple[str, ...], r: Rules) -> tuple[str, ...]:
     return tuple(reasons)
 
 
+def asks_owner(body: str) -> bool:
+    """The description's preview request asks for shots, the author's word that the owner sees this change. A block
+    that does not decode, or more than one, asks too: only a well-formed no-preview request lets a change go unseen."""
+    blocks = [line.strip() for line in (body or "").split("\n") if line.strip().startswith(REQUEST_MARKER.strip())]
+    if not blocks:
+        return False
+    if len(blocks) > 1 or not blocks[0].startswith(REQUEST_MARKER) or not blocks[0].endswith(" -->"):
+        return True
+    encoded = blocks[0][len(REQUEST_MARKER):-len(" -->")]
+    try:
+        data = json.loads(base64.urlsafe_b64decode(encoded + "=" * (-len(encoded) % 4)).decode())
+    except (binascii.Error, UnicodeDecodeError, ValueError):
+        return True
+    evidence = data.get("evidence") if isinstance(data, dict) else None
+    return not (isinstance(evidence, dict) and set(evidence) == {"no_shot"} and isinstance(evidence["no_shot"], str))
+
+
+def has_request(body: str) -> bool:
+    return any(line.strip().startswith(REQUEST_MARKER.strip()) for line in (body or "").split("\n"))
+
+
+def held_reasons(files: tuple[str, ...], body: str, labels: frozenset[str], r: Rules) -> tuple[str, ...]:
+    """Why a person must look. A description with a preview request carries its author's judgment, which replaces the
+    design and content paths: ASKED_REASON when it asks the owner to see the change, nothing when it asks for no
+    preview. Without one the paths decide. Gate paths always hold, and LABEL_NO_PREVIEW adds OWNER_REVIEWS_REASON: the
+    owner's `/no-preview` takes the preview away and keeps their review."""
+    paths = review_reasons(files, r)
+    if has_request(body):
+        paths = tuple(reason for reason in paths if reason.startswith("gate:")) + ((ASKED_REASON,) if asks_owner(body) else ())
+    return paths + ((OWNER_REVIEWS_REASON,) if LABEL_NO_PREVIEW in labels else ())
+
+
 def change_id(diff: str) -> str:
     """A digest of what a unified diff changes, blind to where the base has moved: sha256 over each file, in header
     order, of its `diff --git` header, its mode and rename lines, and each hunk's line ranges and lines exactly, context
@@ -317,9 +356,10 @@ def docs_only(files: tuple[str, ...]) -> bool:
 
 
 def _needs_preview(facts: Facts, reasons: tuple[str, ...]) -> bool:
-    """A held design or content change with code in it: the only kind whose release waits for its preview. A waived
-    review or a gate-only change has none to wait for, and a docs-only change deploys nothing."""
-    return (LABEL_NO_REVIEW not in facts.labels and any(not reason.startswith("gate:") for reason in reasons)
+    """A held change with code in it, held for a design or content path or because its author asked the owner to see
+    it: the only kind whose release waits for its preview. The owner's no-review or no-preview label, a gate-only change,
+    and docs alone have none to wait for."""
+    return (not facts.labels & frozenset(OWNER_NO_PREVIEW) and any(not reason.startswith("gate:") for reason in reasons)
             and not docs_only(facts.files))
 
 
@@ -345,12 +385,14 @@ def verdict(facts: Facts, r: Rules) -> Verdict:
                                     -> fail
     CONFIG_PATH in files and its head copy does not parse
                                     -> fail
+    reasons = held_reasons: gate paths; the author's preview request, or without one the design and content paths;
+              and LABEL_NO_PREVIEW
     held = any "gate:" reason, or (any reason and LABEL_NO_REVIEW not in labels)
     not held                        -> pass
     by = reviewed_by_owner(facts, r)
     by is None                      -> fail, waits for a reviewer's approval of this head
     by is the author                -> pass
-    preview/boot is a required check and _needs_preview
+    preview/boot is a required check and _needs_preview (no LABEL_NO_REVIEW or LABEL_NO_PREVIEW)
                                     -> facts.preview, the head's Deployment: ready or unavailable (a fork, no token)
                                        passes; missing, pending, or failed fails, and land-refresh reruns the verdict
                                        when land-preview completes
@@ -368,10 +410,11 @@ def verdict(facts: Facts, r: Rules) -> Verdict:
         return Verdict(False, ("the description lists a verification check that failed or could not run",))
     if CONFIG_PATH in facts.files and not facts.head_config_readable:
         return Verdict(False, (f"this PR's {CONFIG_PATH} is not a valid version {CONFIG_VERSION} config",))
-    reasons = review_reasons(facts.files, r)
+    reasons = held_reasons(facts.files, facts.body, facts.labels, r)
     gate = any(reason.startswith("gate:") for reason in reasons)
     if not (gate or (reasons and LABEL_NO_REVIEW not in facts.labels)):
-        why = "the owner waived review of this PR" if reasons else "no design, content, or gate path changed"
+        why = ("the owner waived review of this PR" if reasons else "its author judged it needs no review" if has_request(facts.body)
+               else "no design, content, or gate path changed")
         return Verdict(True, (f"passes: {why}",))
     reviewers = r.reviewers or (facts.owner,)
     by = reviewed_by_owner(facts, r)
@@ -725,7 +768,7 @@ def read_facts(api: Api, repo: str, number: int, payload: dict) -> tuple[Facts, 
         head_config_readable=head_config_readable, owner=payload["repository"]["owner"]["login"],
         base_problem=problem)
     by = reviewed_by_owner(facts, rule)
-    if rule.preview_required and by and by != facts.author and _needs_preview(facts, review_reasons(facts.files, rule)):
+    if rule.preview_required and by and by != facts.author and _needs_preview(facts, held_reasons(facts.files, facts.body, facts.labels, rule)):
         facts = dataclasses.replace(facts, preview=read_preview(api, repo, number, head))
     return facts, rule
 

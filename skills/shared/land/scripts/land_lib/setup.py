@@ -36,6 +36,7 @@ SETUP_BRANCH = "land/setup"
 LABELS = (
     (model.LABEL_PARKED, "b60205", "The agent could not fix it in two rounds; needs the owner"),
     (model.LABEL_NO_REVIEW, "fbca04", "The owner waived their review for this one pull request"),
+    (model.LABEL_NO_PREVIEW, "fef2c0", "The owner reviews this one pull request without a preview"),
 )
 POLICY_API = "2026-03-10"
 EVENT_POLICY = {

@@ -36,7 +36,7 @@ class WriteKind(enum.Enum):
     PR_WRITE = "pr-write"        # gh pr edit, close, reopen, ready, comment, review: the CLI owns these in land mode
     APPROVE = "approve"          # gh pr review --approve, or a review the API submits with event APPROVE
     GATE = "gate"                # an API write to a ruleset or a branch protection
-    GATE_LABEL = "gate-label"    # adding land:no-review, or removing land:parked or do not merge, by gh or the API
+    GATE_LABEL = "gate-label"    # adding land:no-review or land:no-preview, or removing land:parked or do not merge, by gh or the API
     LAND_NEXT = "land-next"      # land.py next: the one command that publishes
     LAND_SETUP = "land-setup"    # land.py setup --apply: changes the repo's merge gate
     LAND_RUNNER = "land-runner"  # land.py runner install|run|drain|stop|uninstall: starts or stops agents nobody asked for here
@@ -61,7 +61,7 @@ WRITES_EVERY_ARGUMENT = frozenset({"mv", "rm", "rmdir", "unlink", "touch", "trun
 WRITES_LAST_ARGUMENT = frozenset({"cp", "ln", "install", "rsync"})
 EDITS_IN_PLACE = frozenset({"sed", "perl"})
 INTERPRETERS = frozenset({"python", "python3", "ruby", "node", "perl", "bash", "sh", "zsh"})
-LABELS_ADDED_BY_LAND_ONLY = frozenset({"land:no-review"})
+LABELS_ADDED_BY_LAND_ONLY = frozenset({"land:no-review", "land:no-preview"})
 LABELS_REMOVED_BY_THE_USER_ONLY = frozenset({"land:parked", "do not merge"})
 LAND_GLOBAL_VALUED = frozenset({"--session"})
 MENTIONS = ("git", "gh ", "gh\t", "curl", "land")

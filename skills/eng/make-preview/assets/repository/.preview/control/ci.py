@@ -28,7 +28,8 @@ NO_REQUEST = ("the pull request does not say whether it gets a preview: `land ne
 
 def prepare(gh: GitHub, pull: Pull, repository: Repository, fly_available: bool) -> Plan | Skipped | Failure:
     """What this push needs, read from the open pull request itself: nothing for an old head, a fork, a change to docs
-    alone, a repository with no token, or a request for no preview; else its request, which a code change must have."""
+    alone, a repository with no token, the owner's no-review or no-preview label, or a request for no preview; else its
+    request, which a code change must have."""
     pr = gh.ok("GET", f"pulls/{pull.number}")
     if pr.get("state") != "open" or pr["head"]["sha"] != pull.head:
         return Skipped("obsolete")
@@ -40,6 +41,9 @@ def prepare(gh: GitHub, pull: Pull, repository: Repository, fly_available: bool)
         return Skipped("docs")
     if not fly_available:
         return Skipped("missing-secret")
+    waived = [label["name"] for label in pr.get("labels") or () if label.get("name") in conventions.OWNER_NO_PREVIEW]
+    if waived:
+        return Skipped("not-requested", f"the owner waived it ({waived[0]})")
     try:
         request = preview_request.from_body(pr.get("body") or "")
     except ValueError as e:
