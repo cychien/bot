@@ -153,7 +153,8 @@ class SetupPR:
     node_id: str
     files: tuple[tuple[str, Optional[str]], ...]  # each path setup manages, as the PR's head holds it
     armed: bool
-    tree: tuple[tuple[str, str, str], ...] = ()  # (path, mode, sha) of every blob of the PR's head
+    tree: tuple[tuple[str, str, str], ...] = ()  # (path, mode, sha) of every blob and gitlink of the PR's head
+    parent: Optional[str] = None  # the parent of the PR's head commit
 
 
 @dataclasses.dataclass(frozen=True)
@@ -177,7 +178,7 @@ class Found:
     app: AppStatus
     event_policy: Optional[dict] = None  # the `land` Actions policy as GitHub holds it; read on a public repository only
     secrets: Optional[frozenset[str]] = None  # the Actions secrets' names, None when GitHub would not list them
-    tree: tuple[tuple[str, str, str], ...] = ()  # (path, mode, sha) of every blob of the default branch's head
+    tree: tuple[tuple[str, str, str], ...] = ()  # (path, mode, sha) of every blob and gitlink of the default branch's head
 
 
 @dataclasses.dataclass(frozen=True)
@@ -270,7 +271,8 @@ def boot_waits(found: Found, config: model.RepoConfig, previews: Optional[Previe
     ruleset changes, and a ruleset that already requires it keeps it."""
     if policy.PREVIEW_CHECK not in config.checks or preview_workflow_present(found) or not (previews and previews.entries):
         return False
-    if policy.PREVIEW_CHECK in {context for context, _ in _ruleset_view(found.ruleset).get("checks") or ()}:
+    view = _ruleset_view(found.ruleset)
+    if view.get("enforcement") == "active" and policy.PREVIEW_CHECK in {context for context, _ in view.get("checks") or ()}:
         return False
     return found.setup_pr is not None or not found.direct_push
 
@@ -397,7 +399,7 @@ def read(gh: Gh, repo: model.Repo, app: Callable[[model.Repo], AppStatus]) -> Fo
     head = gh.ok("GET", f"repos/{repo.slug}/git/ref/heads/{urllib.parse.quote(default)}")["object"]["sha"]
     tree = gh.ok("GET", f"repos/{repo.slug}/git/trees/{head}?recursive=1")
     paths = tuple(item["path"] for item in tree.get("tree", []) if item.get("type") == "blob")
-    blobs = tuple((item["path"], item["mode"], item["sha"]) for item in tree.get("tree", []) if item.get("type") == "blob")
+    blobs = tuple((item["path"], item["mode"], item["sha"]) for item in tree.get("tree", []) if item.get("type") in ("blob", "commit"))
     workflow_paths = [p for p in paths if p.startswith(".github/workflows/") and p.endswith((".yml", ".yaml")) and p.count("/") == 2]
     texts = tuple((p, gh.text(repo, p, head) or "") for p in workflow_paths)
     permissions = gh.ok("GET", f"repos/{repo.slug}/actions/permissions/workflow")
@@ -416,8 +418,10 @@ def read(gh: Gh, repo: model.Repo, app: Callable[[model.Repo], AppStatus]) -> Fo
         pr = pulls[0]
         files = tuple((path, gh.text(repo, path, pr["head"]["sha"])) for path in (*model.WORKFLOW_PATHS, model.CONFIG_PATH))
         listing = gh.ok("GET", f"repos/{repo.slug}/git/trees/{pr['head']['sha']}?recursive=1").get("tree", [])
+        parents = gh.ok("GET", f"repos/{repo.slug}/git/commits/{pr['head']['sha']}").get("parents") or []
         setup_pr = SetupPR(number=pr["number"], url=pr["html_url"], node_id=pr["node_id"], files=files, armed=bool(pr.get("auto_merge")),
-                           tree=tuple((item["path"], item["mode"], item["sha"]) for item in listing if item.get("type") == "blob"))
+                           tree=tuple((item["path"], item["mode"], item["sha"]) for item in listing if item.get("type") in ("blob", "commit")),
+                           parent=parents[0]["sha"] if len(parents) == 1 else None)
     labels = tuple((label["name"], label.get("color", "").lower(), label.get("description") or "")
                    for label in gh.pages(f"repos/{repo.slug}/labels"))
     event_policy = None
@@ -579,6 +583,17 @@ def with_carried_workflows(found: Found, want: Desired) -> Found:
 
 
 def audit(found: Found, want: Desired) -> Audit:
+    """`_audit` of what the default branch will hold once the carried previews land, and of what it holds now: a
+    workflow the previews delete still runs from the default branch until their pull request merges, so the generic
+    checks read both; the preview producer is judged as it will land."""
+    after = _audit(with_carried_workflows(found, want), want)
+    if not carries(want):
+        return after
+    now = _audit(found, want, previews=False)
+    return Audit(tuple(dict.fromkeys(after.refusals + now.refusals)), after.notes)
+
+
+def _audit(found: Found, want: Desired, previews: bool = True) -> Audit:
     """What stops setup, and what the user should know first.
 
     Refused: a workflow setup cannot read; a workflow on pull requests whose token can write checks or statuses, since it
@@ -586,7 +601,6 @@ def audit(found: Found, want: Desired) -> Audit:
     required check stays pending and blocks the pull request forever; `land/policy` listed as a check of its own.
     Noted: workflows whose token goes from write to read; workflows that may push to the default branch; a required
     check no workflow here reports."""
-    found = with_carried_workflows(found, want)
     parsed, broken = _parsed(found)
     refusals = [f"cannot read {problem}; setup checks every workflow before it trusts land/policy" for problem in broken]
     notes = []
@@ -630,7 +644,7 @@ def audit(found: Found, want: Desired) -> Audit:
                      f"reports until the workflow is on {found.default_branch}; setup waits for that pull request to merge")
     if want.config.legacy_preview:
         notes.append(model.LEGACY_PREVIEW_NOTE)
-    if policy.PREVIEW_CHECK in want.config.checks or preview_workflow_present(found):
+    if previews and (policy.PREVIEW_CHECK in want.config.checks or preview_workflow_present(found)):
         preview_audit = _audit_preview(found, want, parsed)
         refusals.extend(preview_audit.refusals)
         notes.extend(preview_audit.notes)
@@ -767,8 +781,10 @@ def expected_tree(found: Found, want: Desired) -> dict[str, tuple[str, str]]:
 
 
 def pr_current(found: Found, want: Desired, pr: SetupPR) -> bool:
-    """Whether the setup pull request's head is exactly setup's commit: nothing more, nothing less, no other mode."""
-    return {path: (mode, sha) for path, mode, sha in pr.tree} == expected_tree(found, want)
+    """Whether the setup pull request's head is exactly setup's commit: one commit on the default branch's head, with
+    nothing more, nothing less, and no other mode. A head built on an older default branch is rebuilt, since its squash
+    would merge three ways and could keep what the default branch changed since."""
+    return pr.parent == found.head and {path: (mode, sha) for path, mode, sha in pr.tree} == expected_tree(found, want)
 
 
 def _carried_entries(gh: Gh, slug: str, want: Desired) -> list[dict]:

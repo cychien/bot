@@ -226,7 +226,7 @@ class Carry(unittest.TestCase):
         self.assertEqual(gh.secrets, [])
         tree = tuple((path, mode, sha) for path, (mode, sha) in setup.expected_tree(f, want).items())
         self.assertIn((".preview/app.json", "100644", previews.entries[1].sha), tree)
-        pr = setup.SetupPR(3, "https://github.com/x/pull/3", "PR_x", tuple(want.files), armed=True, tree=tree)
+        pr = setup.SetupPR(3, "https://github.com/x/pull/3", "PR_x", tuple(want.files), armed=True, tree=tree, parent=f.head)
         self.assertEqual([c.what for c in setup.diff(dataclasses.replace(f, setup_pr=pr), want)], ["events"])
         behind = dataclasses.replace(f, setup_pr=dataclasses.replace(pr, tree=tuple(t for t in tree if t[0] != ".preview/app.json")))
         changes = setup.diff(behind, want)
@@ -247,6 +247,10 @@ class Carry(unittest.TestCase):
         present = dataclasses.replace(f, workflows=f.workflows + ((policy.PREVIEW_WORKFLOW_PATH, WORKFLOW.decode()),))
         dropped = setup.audit(present, setup.desired(config, carrying({policy.PREVIEW_WORKFLOW_PATH: None, "a.txt": b"a"}))).refusals
         self.assertIn("`preview/boot` is required, but .github/workflows/land-preview.yml is not on main", " ".join(dropped))
+        forging = (".github/workflows/x.yml", forger.decode().replace("on: pull_request", "on: pull_request_target"))
+        on_main = dataclasses.replace(f, workflows=f.workflows + (forging,))
+        deleted = setup.audit(on_main, setup.desired(config, carrying({policy.PREVIEW_WORKFLOW_PATH: WORKFLOW, ".github/workflows/x.yml": None}), True))
+        self.assertTrue(any(r.startswith(".github/workflows/x.yml") for r in deleted.refusals), deleted.refusals)
         broken = setup.audit(f, setup.desired(config, carrying({policy.PREVIEW_WORKFLOW_PATH: b"name: x\njobs: [\n"}), True)).refusals
         self.assertTrue(any(r.startswith("cannot read .github/workflows/land-preview.yml") for r in broken), broken)
 
@@ -259,6 +263,8 @@ class Carry(unittest.TestCase):
         self.assertFalse(setup.boot_waits(dataclasses.replace(f, direct_push=True), config, previews))
         required = dataclasses.replace(f, ruleset=as_github_returns(setup.ruleset(config)))
         self.assertFalse(setup.boot_waits(required, config, previews))
+        disabled = dataclasses.replace(f, ruleset={**as_github_returns(setup.ruleset(config)), "enforcement": "disabled"})
+        self.assertTrue(setup.boot_waits(disabled, config, previews))
 
     def test_once_merged_the_ruleset_requires_boot_and_a_repository_with_its_secret_stores_none(self):
         config = setup.with_boot_check(CONFIGURED)

@@ -931,12 +931,16 @@ class Setup(unittest.TestCase):
         self.assertEqual(setup.diff(gated, want), (setup.Change(
             "setup-pr", "open a pull request from land/setup with .github/land.json, auto-merge armed"),))
         pending = setup.SetupPR(3, "https://github.com/cychien/land-sandbox/pull/3", "PR_x", want.files, armed=True,
-                                tree=tuple((path, mode, sha) for path, (mode, sha) in setup.expected_tree(gated, want).items()))
+                                tree=tuple((path, mode, sha) for path, (mode, sha) in setup.expected_tree(gated, want).items()), parent=gated.head)
         self.assertEqual(setup.diff(dataclasses.replace(gated, setup_pr=pending), want), ())
         extra = dataclasses.replace(pending, tree=pending.tree + (("extra.txt", "100644", "a" * 40),))
         self.assertEqual([c.what for c in setup.diff(dataclasses.replace(gated, setup_pr=extra), want)], ["setup-pr"])
         executable = dataclasses.replace(pending, tree=tuple((p, "100755" if p == model.CONFIG_PATH else m, s) for p, m, s in pending.tree))
         self.assertEqual([c.what for c in setup.diff(dataclasses.replace(gated, setup_pr=executable), want)], ["setup-pr"])
+        gitlink = dataclasses.replace(pending, tree=pending.tree + (("vendor/lib", "160000", "b" * 40),))
+        self.assertEqual([c.what for c in setup.diff(dataclasses.replace(gated, setup_pr=gitlink), want)], ["setup-pr"])
+        older = dataclasses.replace(pending, parent="9" * 40)
+        self.assertEqual([c.what for c in setup.diff(dataclasses.replace(gated, setup_pr=older), want)], ["setup-pr"])
         self.assertEqual(setup.diff(dataclasses.replace(gated, setup_pr=dataclasses.replace(pending, armed=False)), want),
                          (setup.Change("setup-pr", "arm auto-merge on https://github.com/cychien/land-sandbox/pull/3"),))
 
