@@ -7,7 +7,7 @@ run-name: ${{ github.event_name == 'pull_request_target' && format('preview/{0}/
 
 on:
   pull_request_target:
-    types: [opened, synchronize, reopened, labeled, closed]
+    types: [opened, synchronize, reopened, closed]
   workflow_dispatch:
     inputs:
       pull_request:
@@ -28,9 +28,7 @@ env:
 
 jobs:
   fly:
-    if: >-
-      github.event_name == 'pull_request_target' && github.event.action != 'closed' && (github.event.action != 'labeled'
-      || github.event.label.name == 'land:no-review' || github.event.label.name == 'land:no-preview')
+    if: github.event_name == 'pull_request_target' && github.event.action != 'closed'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
@@ -92,9 +90,7 @@ jobs:
   boot:
     name: preview/boot
     needs: [fly, shoot]
-    if: >-
-      always() && github.event_name == 'pull_request_target' && github.event.action != 'closed' && (github.event.action != 'labeled'
-      || github.event.label.name == 'land:no-review' || github.event.label.name == 'land:no-preview')
+    if: always() && github.event_name == 'pull_request_target' && github.event.action != 'closed'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:

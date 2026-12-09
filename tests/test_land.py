@@ -647,12 +647,16 @@ class Runner(unittest.TestCase):
                 event.write_text(json.dumps({**PAYLOAD, "action": "labeled"}))
                 api = FakeApi([(r"GET .*/runs\?.*", (200, {"workflow_runs": []}))])
                 self.assertEqual(policy.main(env, api), 0)
+                event.write_text(json.dumps({**PAYLOAD, "action": "labeled", "label": {"name": "land:no-preview"}}))
+                waived = FakeApi([(r"GET .*/land-policy\.yml/runs\?.*", (200, {"workflow_runs": []}))])
+                self.assertEqual(policy.main(env, waived), 0)
                 event.write_text(json.dumps(PAYLOAD))
                 self.assertEqual(policy.main(env, FakeApi([])), 1)
             self.assertEqual(api.calls, [f"GET repos/o/r/actions/workflows/land-policy.yml/runs?event=pull_request_target&head_sha={HEAD}&per_page=100"])
             self.assertEqual(out.getvalue().split("\n"), [
                 f"waits for cychien to approve {HEAD[:12]}", "design: design/theme.css", f"::notice title={policy.REVIEW_WANTED}::{HEAD}",
                 f"reran 0 verdict run(s) for {HEAD[:12]}",
+                "reran no preview run: GET repos/o/r/actions/workflows/land-preview.yml/runs: HTTP 404", f"reran 0 verdict run(s) for {HEAD[:12]}",
                 "could not read the pull request: GET repos/o/r/pulls/5: HTTP 404", ""])
 
 
@@ -1420,6 +1424,14 @@ class Plan(unittest.TestCase):
         p = planned(snap(checks=checks(test="failed")), m=bound)
         self.assertEqual(p.actions, (model.ApplyWaiver("/no-review"),))
         self.assertIsInstance(p.instruction, model.Fix)
+
+    def test_a_pull_request_that_parks_gets_no_waiver_label(self):
+        bound = model.Mode(bypass=model.Bypass("/no-review", "t", REF))
+        s = snap(checks=checks(test="failed"), receipts=(receipt(1, R1), receipt(2, R2)))
+        p = planned(s, m=bound)
+        self.assertIsInstance(p.instruction, model.Done)
+        self.assertFalse(any(isinstance(a, model.ApplyWaiver) for a in p.actions))
+        self.assertTrue(any(isinstance(a, model.Park) for a in p.actions))
 
     def test_a_preview_waiver_adds_its_own_label(self):
         bound = model.Mode(bypass=model.Bypass("/no-preview", "t", REF, "preview"))

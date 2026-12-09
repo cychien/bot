@@ -320,6 +320,7 @@ def plan(local: workspace.Local, snap: Optional[model.Snapshot], seen: Optional[
             or (track.rewrote and snap.stack is not None and local.head != snap.head)):
         return model.Plan((*actions, model.PushFix(snap.branch, pending)))
     if seen.must_park:
+        actions = [a for a in actions if not isinstance(a, model.ApplyWaiver)]
         return model.Plan((*actions, model.Park(seen.failed, snap.receipts, reviewers)),
                           model.Done(model.Outcome.PARKED, f"{ref.url}: a fix round {model.MAX_FIX_ROUNDS + 1} would be needed. "
                                      f"Still failing: {'; '.join(seen.failed)}. Push nothing more; the owner decides."))
@@ -422,7 +423,10 @@ def _with_preview_request(local: workspace.Local, snap: model.Snapshot | None, p
     """`p` with the pull request's preview request in its description, written before any push so the push's
     land-preview run reads it. The owner's `waiver` for this pull request writes a no-preview request naming their words,
     whatever the flags. Otherwise a new pull request takes `request`, and an open one keeps the request its description
-    holds unless `request` replaces it. A code change with no request publishes nothing: the plan becomes a Describe."""
+    holds unless `request` replaces it. A code change with no request publishes nothing: the plan becomes a Describe.
+    The owner's waiver label goes on before the description that names it, so no verdict sees the request without the
+    label, and a pull request the owner must still see, with no approval of its head, is armed but never merged now:
+    GitHub may still hold the verdict from before the edit."""
     actions = list(p.actions)
     opening = next((a for a in actions if isinstance(a, model.OpenPR)), None)
     if waiver is not None:
@@ -449,12 +453,15 @@ def _with_preview_request(local: workspace.Local, snap: model.Snapshot | None, p
     edit = next((a for a in actions if isinstance(a, model.EditPR)), None)
     title = edit.title if edit else snap.title
     body = evidence.with_request(edit.body if edit else snap.body, wanted)
-    rest = tuple(a for a in actions if not isinstance(a, model.EditPR))
-    if policy.asks_owner(body) and not policy.asks_owner(snap.body):
-        rest = tuple(dataclasses.replace(a, merge_if_clean=False) if isinstance(a, model.Arm) else a for a in rest)
+    labels = snap.labels | {model.WAIVER_LABELS[a.waives] for a in actions if isinstance(a, model.ApplyWaiver)}
+    approved = any(r.state == "APPROVED" and r.commit == snap.head for r in snap.reviews)
+    unseen = (policy.asks_owner(body) or model.LABEL_NO_PREVIEW in labels) and model.LABEL_NO_REVIEW not in labels and not approved
+    waivers = tuple(a for a in actions if isinstance(a, model.ApplyWaiver))
+    rest = tuple(dataclasses.replace(a, merge_if_clean=False) if isinstance(a, model.Arm) and unseen else a
+                 for a in actions if not isinstance(a, (model.EditPR, model.ApplyWaiver)))
     if title == snap.title and body.strip() == snap.body.strip():
-        return dataclasses.replace(p, actions=rest)
-    return dataclasses.replace(p, actions=(model.EditPR(title, body), *rest))
+        return dataclasses.replace(p, actions=(*waivers, *rest))
+    return dataclasses.replace(p, actions=(*waivers, model.EditPR(title, body), *rest))
 
 
 def _plan_opening(local: workspace.Local, request: Request, m: model.Mode,

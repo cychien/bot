@@ -56,7 +56,6 @@ PREVIEW_ENVIRONMENT_PREFIX = "land-preview/pr-"
 PREVIEW_TASK = "land-preview"
 PREVIEW_RUN_PREFIX = "preview"
 PREVIEW_ACTIONS = ("opened", "synchronize", "reopened")
-PREVIEW_RUN_ACTIONS = (*PREVIEW_ACTIONS, "labeled")  # a run the owner's waiver label starts reports preview/boot too
 PREVIEW_SKIP_REASONS = ("fork", "missing-secret")
 REQUEST_MARKER = "<!-- land:preview-request v1 "
 ASKED_REASON = "asked: the author asked the owner to see this change"
@@ -247,7 +246,10 @@ def asks_owner(body: str) -> bool:
             and isinstance(data["evidence"], dict) and set(data["evidence"]) == {"no_shot"}):
         return True
     reason = data["evidence"]["no_shot"]
-    canonical = base64.urlsafe_b64encode(json.dumps(data, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode()).decode()
+    try:
+        canonical = base64.urlsafe_b64encode(json.dumps(data, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode()).decode()
+    except UnicodeEncodeError:
+        return True
     return not (isinstance(reason, str) and reason.strip() and len(reason) <= 300 and not re.search(r"[\x00-\x1f\x7f]", reason)
                 and canonical.rstrip("=") == encoded)
 
@@ -610,7 +612,7 @@ def parse_preview_run_name(title: object) -> Optional[tuple[str, int, int, str]]
     """(action, pull request, head repository id, head) from a land-preview run-name of a deploy, else None: the close,
     the sweep, and anything else."""
     parts = str(title or "").split("/")
-    if (len(parts) == 5 and parts[0] == PREVIEW_RUN_PREFIX and parts[1] in PREVIEW_RUN_ACTIONS and parts[2].isdigit()
+    if (len(parts) == 5 and parts[0] == PREVIEW_RUN_PREFIX and parts[1] in PREVIEW_ACTIONS and parts[2].isdigit()
             and parts[3].isdigit() and re.fullmatch(r"[0-9a-f]{40}", parts[4])):
         return parts[1], int(parts[2]), int(parts[3]), parts[4]
     return None
@@ -788,7 +790,33 @@ def rerun_verdicts(api: Api, repo: str, number: int, head_repo_id: int, head_sha
     way a review, a label, or an edit changes the verdict is to run the same check again. With `since` (GitHub's ISO
     8601 UTC time, to the second), a head whose verdict run started after it already read what changed then: none."""
     titles = {run_name(VERDICT_EVENT, action, number, head_repo_id, head_sha) for action in VERDICT_ACTIONS}
-    workflow = WORKFLOW_PATH.rsplit("/", 1)[1]
+    return _rerun(api, repo, number, head_sha, WORKFLOW_PATH, titles, "verdict", sleep, since)
+
+
+def rerun_previews(api: Api, repo: str, number: int, head_repo_id: int, head_sha: str, sleep: Callable = time.sleep) -> int:
+    """Rerun this PR's land-preview runs for `head_sha`, as `rerun_verdicts` does its verdict runs: a new run's
+    `preview/boot` would not replace a red one, so a change to what the preview reads (the owner's waiver label, or
+    the description's preview request) runs the same check again."""
+    titles = {preview_run_name(action, number, head_repo_id, head_sha) for action in PREVIEW_ACTIONS}
+    return _rerun(api, repo, number, head_sha, PREVIEW_WORKFLOW_PATH, titles, "preview", sleep, None)
+
+
+def changes_preview(payload: dict) -> bool:
+    """The event changes what land-preview reads: the owner's waiver label added or removed, or the description's
+    preview request block edited."""
+    if payload.get("action") in ("labeled", "unlabeled"):
+        return (payload.get("label") or {}).get("name") in OWNER_NO_PREVIEW
+    before = ((payload.get("changes") or {}).get("body") or {}).get("from")
+    if payload.get("action") != "edited" or before is None:
+        return False
+    def block(body: object) -> list[str]:
+        return [line.strip() for line in str(body or "").split("\n") if line.strip().startswith(REQUEST_MARKER.strip())]
+    return block(before) != block(payload["pull_request"].get("body"))
+
+
+def _rerun(api: Api, repo: str, number: int, head_sha: str, workflow_path: str, titles: set[str], what: str, sleep: Callable,
+           since: Optional[str]) -> int:
+    workflow = workflow_path.rsplit("/", 1)[1]
     listing = api.json(f"repos/{repo}/actions/workflows/{workflow}/runs?event={VERDICT_EVENT}&head_sha={head_sha}&per_page=100")
     runs = [r for r in listing["workflow_runs"] if r["display_title"] in titles]
     if since and any(str(r.get("run_started_at") or "") > since for r in runs):
@@ -804,7 +832,7 @@ def rerun_verdicts(api: Api, repo: str, number: int, head_repo_id: int, head_sha
         status, _ = api.call("POST", f"repos/{repo}/actions/runs/{run['id']}/rerun")
         if status not in (201, 204):
             raise RuntimeError(f"rerun of run {run['id']}: HTTP {status}")
-        print(f"reran verdict run {run['id']}")
+        print(f"reran {what} run {run['id']}")
         reran += 1
     return reran
 
@@ -850,6 +878,12 @@ def main(environ: Optional[dict] = None, api: Optional[Api] = None) -> int:
         if result.wants_review:
             print(f"::notice title={REVIEW_WANTED}::{pr['head']['sha']}")
         return 0 if result.ok else 1
+    if changes_preview(payload):
+        try:
+            previews = rerun_previews(api, repo, pr["number"], pr["head"]["repo"]["id"], pr["head"]["sha"])
+            print(f"reran {previews} preview run(s) for {pr['head']['sha'][:12]}")
+        except RuntimeError as e:
+            print(f"reran no preview run: {e}")
     reran = rerun_verdicts(api, repo, pr["number"], pr["head"]["repo"]["id"], pr["head"]["sha"])
     print(f"reran {reran} verdict run(s) for {pr['head']['sha'][:12]}")
     return 0

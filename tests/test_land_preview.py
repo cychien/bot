@@ -1,7 +1,9 @@
 """land's side of CI previews: the shot request codec, the docs-only rule, the policy's Deployment evidence, setup's
 preview check and audit, `next`'s refusal of a code change with no request, and the upgrade from the preview command."""
+import contextlib
 import dataclasses
 import importlib.util
+import io
 import json
 import pathlib
 import re
@@ -9,7 +11,7 @@ import subprocess
 import sys
 import unittest
 
-from test_land import (CONFIGURED, H, HEAD, LAND_SCRIPTS, OLD, PAYLOAD, ROOT, SITE, SITE_CONFIG, FakeApi, FakeGitHub,
+from test_land import (CONFIGURED, H, HEAD, REF, LAND_SCRIPTS, OLD, PAYLOAD, ROOT, SITE, SITE_CONFIG, FakeApi, FakeGitHub,
                        GitRepos, approved, facts, found, runner_routes, set_up, snap)
 
 from land_lib import model, policy, setup, steward, workspace
@@ -189,7 +191,8 @@ class Verdict(unittest.TestCase):
                            ('{"evidence":{"no_shot":""},"session":"reviewer"}', True), ('{"evidence":{"no_shot":"  "},"session":"reviewer"}', True),
                            ('{"evidence":{"no_shot":"' + "x" * 301 + '"},"session":"reviewer"}', True),
                            ('{"evidence":{"no_shot":"a\\nb"},"session":"reviewer"}', True),
-                           ('{"session":"reviewer","evidence":{"no_shot":"x"}}', True), ('{"evidence":{"no_shot":"x"},"session":"owner"}', True)):
+                           ('{"session":"reviewer","evidence":{"no_shot":"x"}}', True), ('{"evidence":{"no_shot":"x"},"session":"owner"}', True),
+                           ('{"evidence":{"no_shot":"\\ud800"},"session":"reviewer"}', True)):
             body = f"x\n\n{marker}{base64.urlsafe_b64encode(data.encode()).decode().rstrip('=')} -->"
             with self.subTest(data=data[:60]):
                 self.assertEqual(policy.asks_owner(body), asks)
@@ -199,12 +202,36 @@ class Verdict(unittest.TestCase):
                     decoded = None
                 self.assertEqual(not asks, decoded is not None and isinstance(decoded.evidence, request_codec.NoPreview))
 
+    def test_a_waiver_label_or_a_new_request_reruns_the_heads_preview_runs(self):
+        body = request_codec.with_request("## Scope\n\nx", request_codec.from_flags([["/a"]], None, False))
+        none = request_codec.with_request("## Scope\n\nx", request_codec.from_flags([], "a refactor", False))
+        pr = {"body": body}
+        for payload, changes in (({"action": "labeled", "label": {"name": "land:no-preview"}}, True),
+                                 ({"action": "unlabeled", "label": {"name": "land:no-review"}}, True),
+                                 ({"action": "labeled", "label": {"name": "land:stacked"}}, False),
+                                 ({"action": "edited", "changes": {"body": {"from": none}}}, True),
+                                 ({"action": "edited", "changes": {"body": {"from": body + "\n\nmore words"}}}, False),
+                                 ({"action": "edited", "changes": {"title": {"from": "x"}}}, False),
+                                 ({"action": "submitted"}, False)):
+            with self.subTest(payload=payload):
+                self.assertEqual(policy.changes_preview({**payload, "pull_request": pr}), changes)
+        title = policy.preview_run_name("opened", 5, 77, HEAD)
+        runs = [{"id": 1, "display_title": title}, {"id": 2, "display_title": policy.preview_run_name("opened", 6, 77, HEAD)}]
+        api = FakeApi([
+            (r"GET repos/o/r/actions/workflows/land-preview\.yml/runs\?.*", (200, {"workflow_runs": runs})),
+            (r"GET repos/o/r/actions/runs/1", (200, {"status": "completed"})),
+            (r"POST repos/o/r/actions/runs/1/rerun", (201, {})),
+        ])
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(policy.rerun_previews(api, "o/r", 5, 77, HEAD), 1)
+        self.assertEqual(out.getvalue(), "reran preview run 1\n")
+
     def test_without_previews_a_request_never_replaces_the_paths(self):
         none = request_codec.with_request("## Scope\n\nx", request_codec.from_flags([], "a spacing tweak", False))
         rules = dataclasses.replace(RULES, preview_required=False)
         self.assertEqual(policy.verdict(facts(body=none, files=("design/theme.css",)), rules),
                          policy.Verdict(False, (f"waits for cychien to approve {HEAD[:12]}", "design: design/theme.css"), wants_review=True))
-        self.assertEqual(policy.parse_preview_run_name(policy.preview_run_name("labeled", 5, 7, HEAD)), ("labeled", 5, 7, HEAD))
+
 
     def test_the_rules_turn_the_requirement_on_from_the_checks_alone(self):
         config = {"version": 1, "mode": "gated", "design": ["design/**"], "checks": ["test", "preview/boot"], "reviewers": ["cychien"]}
@@ -576,9 +603,21 @@ class Publication(GitRepos):
         s = snap(body=none, armed=False)
         p = steward._with_preview_request(None, s, model.Plan((model.Arm(H, True),)), shots)
         self.assertEqual(p.actions, (model.EditPR("feat(app): add x", request_codec.with_request(none, shots)), model.Arm(H, False)))
-        kept = steward._with_preview_request(None, dataclasses.replace(s, body=request_codec.with_request("## Scope\n\nx", shots)),
-                                             model.Plan((model.Arm(H, True),)), None)
-        self.assertEqual(kept.actions, (model.Arm(H, True),))
+        asked = dataclasses.replace(s, body=request_codec.with_request("## Scope\n\nx", shots))
+        self.assertEqual(steward._with_preview_request(None, asked, model.Plan((model.Arm(H, True),)), None).actions, (model.Arm(H, False),))
+        approved = dataclasses.replace(asked, reviews=(model.Review("cychien", "APPROVED", H),))
+        self.assertEqual(steward._with_preview_request(None, approved, model.Plan((model.Arm(H, True),)), None).actions, (model.Arm(H, True),))
+        waived = dataclasses.replace(asked, labels=frozenset({"land:no-review"}))
+        self.assertEqual(steward._with_preview_request(None, waived, model.Plan((model.Arm(H, True),)), None).actions, (model.Arm(H, True),))
+
+    def test_the_owners_label_goes_on_before_the_description_that_names_it(self):
+        shots = request_codec.with_request("## Scope\n\nx", request_codec.from_flags([["/a"]], None, False))
+        waiver = model.Bypass("/no-preview", "t", REF, "preview")
+        p = steward._with_preview_request(None, snap(body=shots, armed=False), model.Plan((model.ApplyWaiver("/no-preview", "preview"), model.Arm(H, True))),
+                                          None, waiver)
+        wanted = request_codec.PreviewRequest(request_codec.NoPreview("the owner waived the preview: /no-preview"))
+        self.assertEqual(p.actions, (model.ApplyWaiver("/no-preview", "preview"),
+                                     model.EditPR("feat(app): add x", request_codec.with_request(shots, wanted)), model.Arm(H, False)))
 
     def test_a_docs_only_change_needs_no_request(self):
         self.git(self.work, "switch", "--quiet", "-c", "docs-x")
