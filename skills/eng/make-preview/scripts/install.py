@@ -374,6 +374,8 @@ def prove(install: Install, shots: list[list[str]], screenshots: Path, say: Call
 
 
 PR_TITLE = "ci: a preview for each pull request that asks for one"
+INSTALL_NO_PREVIEW = ("this changes the preview setup itself, which the default branch's copy cannot judge; "
+                      "`make-preview prove` proved this tree")
 PR_BODY = """## Scope
 
 Vendors land's previews: `.github/workflows/land-preview.yml`, `.preview/control/`, this repository's `.preview/app.json`
@@ -403,7 +405,7 @@ def install_branch(install: Install, apply: bool, run: Callable = subprocess.run
     repo, config = slug(root), repository(root)
     needed = needed_secrets(config)
     codec = control(root).preview_request
-    body = codec.with_request(PR_BODY, codec.PreviewRequest(codec.Shots(codec.Shot("/"))))
+    body = codec.with_request(PR_BODY, codec.PreviewRequest(codec.NoPreview(INSTALL_NO_PREVIEW)))
     steps = [*(["gh", "secret", "set", name, "--repo", repo] for name in needed),
              ["git", "-C", str(root), "push", "--set-upstream", "origin", branch],
              ["gh", "pr", "create", "--repo", repo, "--head", branch, "--title", PR_TITLE, "--body", body]]

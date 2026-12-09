@@ -983,7 +983,7 @@ class Install(GitRepo):
         self.assertEqual(ran[0], (["gh", "secret", "set"], "fo1_x"))
         self.assertEqual([argv for argv, _ in ran[1:]], [["git", "-C", str(self.root)], ["gh", "pr", "create"]])
         self.assertEqual(preview_request.from_body(bodies[0]),
-                         preview_request.PreviewRequest(preview_request.Shots(preview_request.Shot("/"))))
+                         preview_request.PreviewRequest(preview_request.NoPreview(install.INSTALL_NO_PREVIEW)))
 
     def test_a_live_looking_test_value_is_refused_before_any_step(self):
         install.vendor(self.install, self.args(name="site", org="previews", region="nrt", key=["STRIPE_KEY"]))
