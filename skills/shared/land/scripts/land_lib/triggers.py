@@ -133,8 +133,10 @@ def _unnegated(sentence: str, pattern: str) -> Optional[re.Match[str]]:
 
 def _bypass(own: str, listed: list[str]) -> tuple[Optional[str], str]:
     """(the bypass sentence, `own` with it cut out) when a sentence that is not a question holds one and nothing before it
-    in that sentence negates it ("Do not skip my review this time")."""
-    for sentence in sentences(own):
+    in that sentence negates it ("Do not skip my review this time"). A line that asks anything, or quotes ("> ..."), waives
+    nothing: "How does /no-review work, exactly?" is a question even though its waiver clause is not."""
+    told = [line for line in own.split("\n") if not line.lstrip().startswith(">") and not re.search(r"[?？]|嗎|吗", line)]
+    for sentence in (s for line in told for s in sentences(line)):
         for pattern in listed:
             found = _unnegated(sentence, pattern)
             if found:

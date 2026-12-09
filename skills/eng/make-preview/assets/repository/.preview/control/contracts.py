@@ -12,7 +12,7 @@ from typing import Literal
 import preview_request
 from preview_request import PreviewRequest
 
-Action = Literal["opened", "synchronize", "reopened", "closed"]
+Action = Literal["opened", "synchronize", "reopened", "labeled", "closed"]
 Stage = Literal["request", "build", "deploy", "boot", "browser", "publish"]
 Skip = Literal["docs", "fork", "missing-secret", "not-requested", "obsolete"]
 STAGES = ("request", "build", "deploy", "boot", "browser", "publish")
@@ -468,7 +468,7 @@ def plan_from_json(text: str) -> Plan:
         data = json.loads(text)
         number, head, repo_id, action = data["pull"]
         request = preview_request.from_body(data["request"])
-        if request is None or not SHA.fullmatch(str(head)) or action not in ("opened", "synchronize", "reopened"):
+        if request is None or not SHA.fullmatch(str(head)) or action not in ("opened", "synchronize", "reopened", "labeled"):
             raise Invalid("the plan is malformed")
         return Plan(Pull(_int(number, 1, 10**9, "number"), head, _int(repo_id, 1, 10**12, "head repo id"), action), request,
                     frozenset(_str(o, ORIGIN, "an origin") for o in data["origins"]))

@@ -1415,6 +1415,12 @@ class Plan(unittest.TestCase):
         self.assertIsInstance(planned(snap(labels=frozenset({"land:no-review"})), m=bound).instruction, model.Wait)
         self.assertIsInstance(planned(snap()).instruction, model.Wait)
 
+    def test_a_waiver_on_a_red_pull_request_is_applied_before_the_fix_is_asked(self):
+        bound = model.Mode(bypass=model.Bypass("/no-review", "t", REF))
+        p = planned(snap(checks=checks(test="failed")), m=bound)
+        self.assertEqual(p.actions, (model.ApplyWaiver("/no-review"),))
+        self.assertIsInstance(p.instruction, model.Fix)
+
     def test_a_preview_waiver_adds_its_own_label(self):
         bound = model.Mode(bypass=model.Bypass("/no-preview", "t", REF, "preview"))
         self.assertEqual(planned(snap(), m=bound), model.Plan((model.ApplyWaiver("/no-preview", "preview"),)))
@@ -2560,15 +2566,20 @@ class FakeGitHub:
 
     def open(self, branch, base, title, body):
         self.calls.append(("open", branch, base, title))
-        self.pr, self.armed = model.PRRef(self.repo, 12), False
+        self.pr, self.armed, self.title, self.body = model.PRRef(self.repo, 12), False, title, body
         return github.Opened(self.pr, True)
+
+    def edit(self, number, title=None, body=None):
+        self.calls.append(("edit", number))
+        self.title, self.body = title or self.title, body if body is not None else self.body
 
     def arm(self, number, head, merge_if_clean):
         self.calls.append(("arm", number, head))
         self.armed = True
 
     def snapshot(self, number, required):
-        return snap(head=self.head, branch=self.branch, armed=self.armed, checks=checks(test="pending"))
+        opened = {"title": self.title, "body": self.body} if getattr(self, "body", None) is not None else {}
+        return snap(head=self.head, branch=self.branch, armed=self.armed, checks=checks(test="pending"), **opened)
 
 
 class CleanGitHub(FakeGitHub):
@@ -2994,9 +3005,11 @@ DOES_NOT_WAIVE = ["不用 review 的 PR 有哪些", 'he said "no review needed t
                   "這次不用給我 review 嗎？", "this one needs my review",
                   "Do not skip my review this time.", "不要說這次不用給我 review",
                   "Do not do either of these things: use /land or skip my review this time.", "what does /no-review do?",
-                  "don't /no-review this one", "/no-reviewer", "see docs/no-review"]
+                  "don't /no-review this one", "/no-reviewer", "see docs/no-review",
+                  "How does /no-review work, exactly?", "> /no-review\n> 這次不用給我 review\nwhat does this quote mean", "no review needed this time, right?"]
 WAIVES_PREVIEW = ["/no-preview", "/land /no-preview", "這個 /no-preview 就好"]
-DOES_NOT_WAIVE_PREVIEW = ["what is /no-preview?", "不要 /no-preview", "/no-previews", "a/no-preview"]
+DOES_NOT_WAIVE_PREVIEW = ["what is /no-preview?", "不要 /no-preview", "/no-previews", "a/no-preview", "How does /no-preview work, exactly?",
+                          "> /no-preview\nwhat did he mean", "/no-preview 是什麼意思嗎"]
 
 # A18 and A1: (expected decision outside land mode, command), sent through the real hook runtime from a clone of a
 # repository with an `origin` whose checkout is on main, the default branch.
@@ -3144,6 +3157,7 @@ class Phrases(unittest.TestCase):
         self.assertEqual(triggers.intent("/land /no-preview"), triggers.Intent("enter", "/land", bypass="/no-preview", waives="preview"))
         self.assertEqual(triggers.intent("ship it /no-review"), triggers.Intent("enter", "ship it", bypass="/no-review"))
         self.assertEqual(triggers.intent("/no-preview /no-review"), triggers.Intent(None, bypass="/no-review"))
+        self.assertEqual(triggers.intent("what is /no-review?\nship it /no-preview"), triggers.Intent("enter", "ship it", bypass="/no-preview", waives="preview"))
 
     def test_the_config_replaces_a_list_whole(self):
         (pathlib.Path(self.tmp.name) / "config.json").write_text(json.dumps({"enter": [r"deploy(?:\s+it)?"], "bypass": "not a list"}))

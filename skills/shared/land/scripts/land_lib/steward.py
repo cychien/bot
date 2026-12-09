@@ -267,7 +267,8 @@ def plan(local: workspace.Local, snap: Optional[model.Snapshot], seen: Optional[
       NEEDS_FIX otherwise                         -> Fix(round, cause, failed, how)
       local commits the PR lacks, other classes   -> [Push]: not a round, since it answers nothing
       answered threads                            -> + ResolveAnswered, per receipt commit
-      bypass bound to this PR, its label absent   -> + ApplyWaiver; never for another PR's bypass, or none
+      bypass bound to this PR, its label absent   -> + ApplyWaiver, before any fix: a red preview/boot is what the owner
+                                                     waives; never for another PR's bypass, or none
       UNARMED                                     -> + Arm
       BEHIND                                      -> + UpdateBranch(expected_head=head)
       HELD, a reviewer neither requested nor approving this head
@@ -308,8 +309,10 @@ def plan(local: workspace.Local, snap: Optional[model.Snapshot], seen: Optional[
             return model.Plan((), model.Describe(request.problems))
         title = request.title or snap.title
         body = request.body if request.body is not None else snap.body
-        if title != snap.title or body.strip() != snap.body.strip():
+        if title != snap.title or _with_saved_request(body, snap.body).strip() != snap.body.strip():
             actions.append(model.EditPR(title, body))
+    if config.gated and m.bypass and m.bypass.pr == ref and model.WAIVER_LABELS[m.bypass.waives] not in snap.labels:
+        actions.append(model.ApplyWaiver(m.bypass.phrase, m.bypass.waives))
     reviewers = reviewers_of(config, ref.repo)
     pending = next((p.receipt for p in snap.receipts if p.receipt and p.receipt.prior == snap.head), None)
     if pending and track and track.on_branch and (track.has_remote or track.rewrote) and (
@@ -366,8 +369,6 @@ def plan(local: workspace.Local, snap: Optional[model.Snapshot], seen: Optional[
         if thread.id in seen.answered:
             by_commit.setdefault(pairs[(thread.id, thread.last_id)], []).append(thread.id)
     actions += [model.ResolveAnswered(tuple(ids), commit) for commit, ids in by_commit.items()]
-    if config.gated and m.bypass and m.bypass.pr == ref and model.WAIVER_LABELS[m.bypass.waives] not in snap.labels:
-        actions.append(model.ApplyWaiver(m.bypass.phrase, m.bypass.waives))
     if cls is model.PRClass.UNARMED:
         body_after = next((a.body for a in actions if isinstance(a, model.EditPR)), snap.body)
         marked = policy.marked_not_ready(snap.body, snap.labels) or policy.marked_not_ready(body_after, snap.labels)
@@ -399,6 +400,16 @@ def plan(local: workspace.Local, snap: Optional[model.Snapshot], seen: Optional[
 NEEDS_PREVIEW_REQUEST = ("this change has code in it, so it says whether the owner reviews it: pass `--shot PATH [SELECTOR]` for each "
                          "page that shows the change (`<target>:/path` for a target other than the first) to hold it for their "
                          "review with a preview, or `--no-preview \"<why it needs no review>\"` to merge it on green")
+
+
+def _with_saved_request(body: str, saved_in: str) -> str:
+    """`body` carrying the preview request `saved_in` holds, as `_with_preview_request` writes it, so a description given
+    again unchanged reads as unchanged."""
+    try:
+        saved = evidence.from_body(saved_in)
+    except ValueError:
+        return body
+    return evidence.with_request(body, saved) if saved is not None else body
 
 
 def _owner_no_preview(waiver: model.Bypass) -> evidence.PreviewRequest:
@@ -439,6 +450,8 @@ def _with_preview_request(local: workspace.Local, snap: model.Snapshot | None, p
     title = edit.title if edit else snap.title
     body = evidence.with_request(edit.body if edit else snap.body, wanted)
     rest = tuple(a for a in actions if not isinstance(a, model.EditPR))
+    if policy.asks_owner(body) and not policy.asks_owner(snap.body):
+        rest = tuple(dataclasses.replace(a, merge_if_clean=False) if isinstance(a, model.Arm) else a for a in rest)
     if title == snap.title and body.strip() == snap.body.strip():
         return dataclasses.replace(p, actions=rest)
     return dataclasses.replace(p, actions=(model.EditPR(title, body), *rest))
@@ -801,11 +814,12 @@ def advance(cwd: str, request: Request, caller: Optional[tuple[str, str]], make_
             p = plan(local, snap, seen, dataclasses.replace(request, title=None, body=None, problems=(), replies=(), restack=False,
                                                             preview_request=None)
                      if lower is not None else request, m, t, earlier, below)
-            publishing = (model.OpenPR, model.Push, model.PushFix, model.EditPR, model.UpdateBranch, model.RestackLocal)
-            if local.preview_installed and any(isinstance(action, publishing) for action in p.actions):
-                acting_request = request.preview_request if lower is None else None
-                waiver = m.bypass if lower is None and config.gated and m.bypass is not None and (
-                    m.bypass.pr == snap.ref if snap is not None else m.bypass.pr is None) else None
+            publishing = (model.OpenPR, model.Push, model.PushFix, model.EditPR, model.UpdateBranch, model.RestackLocal, model.ApplyWaiver)
+            acting_request = request.preview_request if lower is None else None
+            waiver = m.bypass if lower is None and config.gated and m.bypass is not None and (
+                m.bypass.pr == snap.ref if snap is not None else m.bypass.pr is None) else None
+            if local.preview_installed and (any(isinstance(action, publishing) for action in p.actions)
+                                            or (snap is not None and (acting_request is not None or waiver is not None))):
                 p = _with_preview_request(local, snap, p, acting_request, waiver)
             expect = None
             if caller and p.actions and mode.load(*caller).outcome is model.Outcome.OFF:

@@ -56,6 +56,7 @@ PREVIEW_ENVIRONMENT_PREFIX = "land-preview/pr-"
 PREVIEW_TASK = "land-preview"
 PREVIEW_RUN_PREFIX = "preview"
 PREVIEW_ACTIONS = ("opened", "synchronize", "reopened")
+PREVIEW_RUN_ACTIONS = (*PREVIEW_ACTIONS, "labeled")  # a run the owner's waiver label starts reports preview/boot too
 PREVIEW_SKIP_REASONS = ("fork", "missing-secret")
 REQUEST_MARKER = "<!-- land:preview-request v1 "
 ASKED_REASON = "asked: the author asked the owner to see this change"
@@ -229,8 +230,9 @@ def review_reasons(files: tuple[str, ...], r: Rules) -> tuple[str, ...]:
 
 
 def asks_owner(body: str) -> bool:
-    """The description's preview request asks for shots, the author's word that the owner sees this change. A block
-    that does not decode, or more than one, asks too: only a well-formed no-preview request lets a change go unseen."""
+    """The description's preview request asks for shots, the author's word that the owner sees this change. Only one
+    block, in the canonical encoding the codec writes, of a no-preview request whose reason is one non-blank line of at
+    most 300 characters, lets a change go unseen; any other block asks."""
     blocks = [line.strip() for line in (body or "").split("\n") if line.strip().startswith(REQUEST_MARKER.strip())]
     if not blocks:
         return False
@@ -241,8 +243,13 @@ def asks_owner(body: str) -> bool:
         data = json.loads(base64.urlsafe_b64decode(encoded + "=" * (-len(encoded) % 4)).decode())
     except (binascii.Error, UnicodeDecodeError, ValueError):
         return True
-    evidence = data.get("evidence") if isinstance(data, dict) else None
-    return not (isinstance(evidence, dict) and set(evidence) == {"no_shot"} and isinstance(evidence["no_shot"], str))
+    if not (isinstance(data, dict) and set(data) == {"evidence", "session"} and data["session"] in ("reviewer", "signed-out")
+            and isinstance(data["evidence"], dict) and set(data["evidence"]) == {"no_shot"}):
+        return True
+    reason = data["evidence"]["no_shot"]
+    canonical = base64.urlsafe_b64encode(json.dumps(data, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode()).decode()
+    return not (isinstance(reason, str) and reason.strip() and len(reason) <= 300 and not re.search(r"[\x00-\x1f\x7f]", reason)
+                and canonical.rstrip("=") == encoded)
 
 
 def has_request(body: str) -> bool:
@@ -250,12 +257,12 @@ def has_request(body: str) -> bool:
 
 
 def held_reasons(files: tuple[str, ...], body: str, labels: frozenset[str], r: Rules) -> tuple[str, ...]:
-    """Why a person must look. A description with a preview request carries its author's judgment, which replaces the
-    design and content paths: ASKED_REASON when it asks the owner to see the change, nothing when it asks for no
+    """Why a person must look. In a repository that requires previews, a description with a preview request carries its
+    author's judgment, which replaces the design and content paths: ASKED_REASON when it asks the owner to see the change, nothing when it asks for no
     preview. Without one the paths decide. Gate paths always hold, and LABEL_NO_PREVIEW adds OWNER_REVIEWS_REASON: the
     owner's `/no-preview` takes the preview away and keeps their review."""
     paths = review_reasons(files, r)
-    if has_request(body):
+    if r.preview_required and has_request(body):
         paths = tuple(reason for reason in paths if reason.startswith("gate:")) + ((ASKED_REASON,) if asks_owner(body) else ())
     return paths + ((OWNER_REVIEWS_REASON,) if LABEL_NO_PREVIEW in labels else ())
 
@@ -413,7 +420,7 @@ def verdict(facts: Facts, r: Rules) -> Verdict:
     reasons = held_reasons(facts.files, facts.body, facts.labels, r)
     gate = any(reason.startswith("gate:") for reason in reasons)
     if not (gate or (reasons and LABEL_NO_REVIEW not in facts.labels)):
-        why = ("the owner waived review of this PR" if reasons else "its author judged it needs no review" if has_request(facts.body)
+        why = ("the owner waived review of this PR" if reasons else "its author judged it needs no review" if r.preview_required and has_request(facts.body)
                else "no design, content, or gate path changed")
         return Verdict(True, (f"passes: {why}",))
     reviewers = r.reviewers or (facts.owner,)
@@ -603,7 +610,7 @@ def parse_preview_run_name(title: object) -> Optional[tuple[str, int, int, str]]
     """(action, pull request, head repository id, head) from a land-preview run-name of a deploy, else None: the close,
     the sweep, and anything else."""
     parts = str(title or "").split("/")
-    if (len(parts) == 5 and parts[0] == PREVIEW_RUN_PREFIX and parts[1] in PREVIEW_ACTIONS and parts[2].isdigit()
+    if (len(parts) == 5 and parts[0] == PREVIEW_RUN_PREFIX and parts[1] in PREVIEW_RUN_ACTIONS and parts[2].isdigit()
             and parts[3].isdigit() and re.fullmatch(r"[0-9a-f]{40}", parts[4])):
         return parts[1], int(parts[2]), int(parts[3]), parts[4]
     return None

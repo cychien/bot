@@ -184,6 +184,27 @@ class Verdict(unittest.TestCase):
             with self.subTest(body=body[-40:]):
                 self.assertEqual(policy.asks_owner(body), asks)
                 self.assertEqual(policy.has_request(body), marker.strip() in body)
+        import base64
+        for data, asks in (('{"evidence":{"no_shot":"x"},"session":"reviewer"}', False), ('{"evidence":{"no_shot":"x"}}', True),
+                           ('{"evidence":{"no_shot":""},"session":"reviewer"}', True), ('{"evidence":{"no_shot":"  "},"session":"reviewer"}', True),
+                           ('{"evidence":{"no_shot":"' + "x" * 301 + '"},"session":"reviewer"}', True),
+                           ('{"evidence":{"no_shot":"a\\nb"},"session":"reviewer"}', True),
+                           ('{"session":"reviewer","evidence":{"no_shot":"x"}}', True), ('{"evidence":{"no_shot":"x"},"session":"owner"}', True)):
+            body = f"x\n\n{marker}{base64.urlsafe_b64encode(data.encode()).decode().rstrip('=')} -->"
+            with self.subTest(data=data[:60]):
+                self.assertEqual(policy.asks_owner(body), asks)
+                try:
+                    decoded = request_codec.from_body(body)
+                except ValueError:
+                    decoded = None
+                self.assertEqual(not asks, decoded is not None and isinstance(decoded.evidence, request_codec.NoPreview))
+
+    def test_without_previews_a_request_never_replaces_the_paths(self):
+        none = request_codec.with_request("## Scope\n\nx", request_codec.from_flags([], "a spacing tweak", False))
+        rules = dataclasses.replace(RULES, preview_required=False)
+        self.assertEqual(policy.verdict(facts(body=none, files=("design/theme.css",)), rules),
+                         policy.Verdict(False, (f"waits for cychien to approve {HEAD[:12]}", "design: design/theme.css"), wants_review=True))
+        self.assertEqual(policy.parse_preview_run_name(policy.preview_run_name("labeled", 5, 7, HEAD)), ("labeled", 5, 7, HEAD))
 
     def test_the_rules_turn_the_requirement_on_from_the_checks_alone(self):
         config = {"version": 1, "mode": "gated", "design": ["design/**"], "checks": ["test", "preview/boot"], "reviewers": ["cychien"]}
@@ -536,6 +557,28 @@ class Publication(GitRepos):
                 result = steward.advance(str(self.work), steward.Request(title="docs: guide", body="## Scope\n\nx\n"), None,
                                          make_bot=lambda repo: FakeGitHub(SITE))
                 self.assertEqual(stale in result.did, noted)
+
+    def test_new_flags_on_a_quiet_pull_request_rewrite_its_request(self):
+        self.git(self.work, "switch", "--quiet", "-c", "feat-x")
+        self.commit("src/app.py", "x\n", "feat(app): add x")
+        fake = FakeGitHub(SITE)
+        none = request_codec.from_flags([], "a refactor", False)
+        steward.advance(str(self.work), steward.Request(title="feat(app): add x", body="## Scope\n\nx\n", preview_request=none), None,
+                        make_bot=lambda repo: fake)
+        shots = request_codec.from_flags([["/pricing"]], None, False)
+        steward.advance(str(self.work), steward.Request(pr=model.PRRef(SITE, 12), preview_request=shots), None, make_bot=lambda repo: fake)
+        self.assertEqual([c for c in fake.calls if c[0] == "edit"], [("edit", 12)])
+        self.assertEqual(request_codec.from_body(fake.body), shots)
+
+    def test_the_edit_that_asks_for_review_never_merges_on_the_verdict_before_it(self):
+        none = request_codec.with_request("## Scope\n\nx", request_codec.from_flags([], "a refactor", False))
+        shots = request_codec.from_flags([["/a"]], None, False)
+        s = snap(body=none, armed=False)
+        p = steward._with_preview_request(None, s, model.Plan((model.Arm(H, True),)), shots)
+        self.assertEqual(p.actions, (model.EditPR("feat(app): add x", request_codec.with_request(none, shots)), model.Arm(H, False)))
+        kept = steward._with_preview_request(None, dataclasses.replace(s, body=request_codec.with_request("## Scope\n\nx", shots)),
+                                             model.Plan((model.Arm(H, True),)), None)
+        self.assertEqual(kept.actions, (model.Arm(H, True),))
 
     def test_a_docs_only_change_needs_no_request(self):
         self.git(self.work, "switch", "--quiet", "-c", "docs-x")

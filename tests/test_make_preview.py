@@ -284,6 +284,10 @@ class Prepare(unittest.TestCase):
                                  contracts.Skipped("not-requested", f"the owner waived it ({label})"))
                 self.assertEqual(self.prepare(live=pr(labels=(label,)), fly_available=False), contracts.Skipped("missing-secret"))
         self.assertIsInstance(self.prepare(live=pr(labels=("land:stacked",))), contracts.Plan)
+        labeled = contracts.Pull(5, HEAD, PULL.head_repo_id, "labeled")
+        self.assertEqual(self.prepare(live=pr(labels=("land:no-review",)), pull=labeled), contracts.Skipped("not-requested", "the owner waived it (land:no-review)"))
+        plan = self.prepare(pull=labeled)
+        self.assertEqual(contracts.plan_from_json(contracts.plan_json(plan)), plan)
 
     def test_a_block_an_older_land_wrote_reads_as_no_preview(self):
         import base64
