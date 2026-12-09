@@ -14,7 +14,7 @@ them pays for none.
 | `sentinel_script()` | sentinel/scripts/sentinel.py  | the command `next` prints for the agent to wait on         |
 | `sentinel_alive()`  | sentinel_lib.records          | whether this session's `land-<pr>` sentinel still runs     |
 | `make_preview()`    | make-preview/scripts/install  | the proved preview branch and its secrets, for setup; None |
-|                     |                               | when the eng bundle is not installed                       |
+|                     |                               | when it is not installed beside land, or is older than it  |
 """
 from __future__ import annotations
 
@@ -128,4 +128,8 @@ def make_preview() -> Optional[types.ModuleType]:
         module = importlib.util.module_from_spec(spec)
         sys.modules[name] = module
         spec.loader.exec_module(module)
-    return sys.modules[name]
+    module = sys.modules[name]
+    return module if all(hasattr(module, f) for f in MAKE_PREVIEW_API) else None
+
+
+MAKE_PREVIEW_API = ("proved_branch", "proof_exists", "owner_needs", "secret_value", "token_ready", "test_values_problem")

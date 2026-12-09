@@ -978,11 +978,12 @@ class OwnerSide(GitRepo):
         self.assertIsNone(install.proved_branch(self.root))
         self.assertFalse(install.proof_exists(self.root))
         self.proved()
-        self.assertEqual(install.proved_branch(self.root), "previews")
+        head = self.git(self.root, "rev-parse", "previews").strip()
+        self.assertEqual(install.proved_branch(self.root), install.ProvedBranch("previews", head))
         other = self.tmp / "other"
         self.git(self.root, "worktree", "add", "-q", "-b", "elsewhere", str(other), "main")
         self.assertEqual(install.common_dir(other).resolve(), install.common_dir(self.root).resolve())
-        self.assertEqual(install.proved_branch(other), "previews")
+        self.assertEqual(install.proved_branch(other), install.ProvedBranch("previews", head))
         self.commit({"README.md": "moved on\n"}, branch="previews")
         self.assertIsNone(install.proved_branch(self.root))
         self.assertTrue(install.proof_exists(self.root))
@@ -1028,6 +1029,10 @@ class OwnerSide(GitRepo):
         self.assertEqual(problem('{"STRIPE_KEY": "sk_live_1"}'), "PREVIEW_TEST_VALUES: STRIPE_KEY looks like a live key; a preview takes a test-mode key or none")
         self.assertIn("runtime_test_keys do not allow", problem('{"OTHER": "x"}'))
         self.assertIsNone(problem('{"STRIPE_KEY": "sk_test_1"}'))
+        (self.root / ".preview/control/contracts.py").write_text("raise SystemExit('the repository ran its own code')\n")
+        self.git(self.root, "commit", "-qam", "tampered")
+        self.assertIsNone(problem('{"STRIPE_KEY": "sk_test_1"}'))
+        self.assertIn("looks like a live key", problem('{"STRIPE_KEY": "sk_live_1"}'))
 
     def test_install_and_configure_actions_are_gone(self):
         for command in ("install", "configure-actions"):

@@ -101,6 +101,23 @@ class Gather(GitRepo):
         self.assertEqual((gathered.previews.branch, gathered.previews.entries), (None, ()))
         self.assertEqual(gathered.previews.secrets, ("PREVIEW_FLY_TOKEN",))
 
+    def test_the_secrets_follow_the_merged_repository_json_and_a_later_round_carries_nothing(self):
+        install.vendor(self.install, self.args(name="site", org="previews", region="nrt"))
+        self.on_main({})
+        self.git(self.root, "checkout", "-q", "-b", "previews")
+        self.commit({"app.txt": "the app's side\n"}, branch="previews")
+        tree = self.git(self.root, "rev-parse", "HEAD^{tree}").strip()
+        (install.common_dir(self.root) / install.PROOF).write_text(json.dumps({"tree": tree}))
+        self.git(self.root, "checkout", "-q", "main")
+        path = self.root / ".preview/control/repository.json"
+        self.on_main({".preview/control/repository.json": json.dumps({**json.loads(path.read_text()), "preview_org": "moved-org"})})
+        gathered = self.gather(self.found(workflows=((policy.PREVIEW_WORKFLOW_PATH, WORKFLOW.decode()),)))
+        self.assertEqual(gathered.refusals, ())
+        self.assertEqual([e.path for e in gathered.previews.entries], ["app.txt"])
+        self.assertEqual(gathered.previews.org, "moved-org")
+        later = setup_previews.gather(self.root, self.found(), install, {}, self.no_command, carry=False)
+        self.assertEqual((later.previews, later.notes), (None, ()))
+
     def test_a_conflict_with_the_default_branch_refuses_with_what_to_do(self):
         self.proved({"README.md": "the branch's words\n"})
         self.on_main({"README.md": "main's words\n"})
@@ -137,10 +154,12 @@ class Gather(GitRepo):
         with self.assertRaisesRegex(setup_previews.SecretError, "flyctl could not create a token of previews"):
             gathered.previews.value("PREVIEW_FLY_TOKEN")
 
-    def test_land_finds_make_preview_beside_it(self):
+    def test_land_finds_make_preview_beside_it_and_ignores_one_older_than_it(self):
         found_module = siblings.make_preview()
-        for name in ("proved_branch", "proof_exists", "owner_needs", "secret_value", "token_ready", "test_values_problem"):
+        for name in siblings.MAKE_PREVIEW_API:
             self.assertTrue(callable(getattr(found_module, name)), name)
+        with unittest.mock.patch.dict(sys.modules, {"make_preview_install": types.SimpleNamespace(proved_branch=None)}):
+            self.assertIsNone(siblings.make_preview())
 
 
 GATED = dict(config_text=setup.with_boot_check(CONFIGURED).to_text(), direct_push=False)
@@ -162,17 +181,18 @@ class Carry(unittest.TestCase):
         want = setup.desired(config, previews, setup.boot_waits(f, config, previews))
         self.assertEqual(setup.audit(f, want).refusals, ())
         changes = setup.diff(f, want)
-        self.assertEqual([c.what for c in changes], ["actions", "events", "label", "label", "label", "files", "secrets", "ruleset"])
+        self.assertEqual([c.what for c in changes], ["actions", "events", "label", "label", "label", "files", "ruleset", "secrets"])
         self.assertIn("the previews from previews (3 files)", changes[5].summary)
         self.assertIn(".github/workflows/land-preview.yml", changes[1].summary)
-        self.assertEqual(changes[6], setup.Change("secrets", "store PREVIEW_FLY_TOKEN: a new token of the Fly organization previews "
+        self.assertEqual(changes[7], setup.Change("secrets", "store PREVIEW_FLY_TOKEN: a new token of the Fly organization previews "
                                                              "from your flyctl login, or PREVIEW_FLY_TOKEN"))
         self.assertEqual(setup.follows(f, want), ())
         gh = CarryingGh(f)
         setup.apply(gh, f, want, changes, say=lambda line: None)
         kinds = [path.split("/")[-1] if method != "SECRET" else "secret" for method, path, _ in gh.calls if method in ("POST", "SECRET", "PATCH")]
-        self.assertEqual(kinds[kinds.index("blobs"):kinds.index("rulesets") + 1],
-                         ["blobs", "blobs", "trees", "commits", "main", "secret", "rulesets"])
+        self.assertEqual(kinds[kinds.index("blobs"):kinds.index("main") + 1],
+                         ["blobs", "blobs", "trees", "commits", "main"])
+        self.assertEqual(kinds[-2:], ["rulesets", "secret"])
         tree = next(body for method, path, body in gh.calls if path.endswith("git/trees"))["tree"]
         self.assertEqual([(e["path"], e.get("sha")) for e in tree[:3]], [(e.path, e.sha) for e in previews.entries])
         self.assertEqual([e["path"] for e in tree[3:]], [path for path, _ in want.files])
@@ -204,13 +224,41 @@ class Carry(unittest.TestCase):
         self.assertIn("It also carries `previews`, the branch `make-preview prove` passed on", opened["body"])
         self.assertIn("<!-- land:preview-request v1 ", opened["body"])
         self.assertEqual(gh.secrets, [])
-        tree = dict((path, sha) for path, sha in ((e.path, e.sha) for e in previews.entries) if sha) | {
-            path: hashlib.sha1(b"blob %d\0" % len(text.encode()) + text.encode()).hexdigest() for path, text in want.files}
-        pr = setup.SetupPR(3, "https://github.com/x/pull/3", "PR_x", tuple(want.files), armed=True, tree=tuple(tree.items()))
+        tree = tuple((path, mode, sha) for path, (mode, sha) in setup.expected_tree(f, want).items())
+        self.assertIn((".preview/app.json", "100644", previews.entries[1].sha), tree)
+        pr = setup.SetupPR(3, "https://github.com/x/pull/3", "PR_x", tuple(want.files), armed=True, tree=tree)
         self.assertEqual([c.what for c in setup.diff(dataclasses.replace(f, setup_pr=pr), want)], ["events"])
-        behind = dataclasses.replace(pr, tree=tuple((p, s) for p, s in tree.items() if p != ".preview/app.json"))
-        self.assertEqual([c.summary for c in setup.diff(dataclasses.replace(f, setup_pr=behind), want) if c.what == "setup-pr"],
+        behind = dataclasses.replace(f, setup_pr=dataclasses.replace(pr, tree=tuple(t for t in tree if t[0] != ".preview/app.json")))
+        changes = setup.diff(behind, want)
+        self.assertEqual([c.summary for c in changes if c.what == "setup-pr"],
                          ["update https://github.com/x/pull/3 with .github/land.json and the previews from previews (3 files)"])
+        gh = CarryingGh(behind)
+        self.assertEqual(setup.apply(gh, behind, want, changes, say=lambda line: None), behind.setup_pr)
+        self.assertTrue(any(path.endswith("git/commits") and method == "POST" for method, path, _ in gh.calls))
+        skipped = setup.desired(config)
+        self.assertEqual([c.what for c in setup.diff(dataclasses.replace(f, setup_pr=pr), skipped) if c.what == "setup-pr"], ["setup-pr"])
+
+    def test_the_audit_reads_the_workflows_as_the_carried_previews_leave_them(self):
+        config = setup.with_boot_check(CONFIGURED)
+        f = self.gated(setup.desired(config))
+        forger = b"name: x\non: pull_request\npermissions:\n  checks: write\njobs:\n  a:\n    runs-on: x\n"
+        refusals = setup.audit(f, setup.desired(config, carrying({policy.PREVIEW_WORKFLOW_PATH: WORKFLOW, ".github/workflows/x.yml": forger}), True)).refusals
+        self.assertTrue(any(r.startswith(".github/workflows/x.yml") for r in refusals), refusals)
+        present = dataclasses.replace(f, workflows=f.workflows + ((policy.PREVIEW_WORKFLOW_PATH, WORKFLOW.decode()),))
+        dropped = setup.audit(present, setup.desired(config, carrying({policy.PREVIEW_WORKFLOW_PATH: None, "a.txt": b"a"}))).refusals
+        self.assertIn("`preview/boot` is required, but .github/workflows/land-preview.yml is not on main", " ".join(dropped))
+        broken = setup.audit(f, setup.desired(config, carrying({policy.PREVIEW_WORKFLOW_PATH: b"name: x\njobs: [\n"}), True)).refusals
+        self.assertTrue(any(r.startswith("cannot read .github/workflows/land-preview.yml") for r in broken), broken)
+
+    def test_boot_waits_only_for_a_pull_request_and_never_drops_a_required_boot(self):
+        config, previews = setup.with_boot_check(CONFIGURED), carrying()
+        f = self.gated(setup.desired(config))
+        self.assertTrue(setup.boot_waits(f, config, previews))
+        pr = setup.SetupPR(3, "https://github.com/x/pull/3", "PR_x", (), armed=True)
+        self.assertTrue(setup.boot_waits(dataclasses.replace(f, direct_push=True, setup_pr=pr), config, previews))
+        self.assertFalse(setup.boot_waits(dataclasses.replace(f, direct_push=True), config, previews))
+        required = dataclasses.replace(f, ruleset=as_github_returns(setup.ruleset(config)))
+        self.assertFalse(setup.boot_waits(required, config, previews))
 
     def test_once_merged_the_ruleset_requires_boot_and_a_repository_with_its_secret_stores_none(self):
         config = setup.with_boot_check(CONFIGURED)
@@ -253,17 +301,21 @@ class Command(unittest.TestCase):
                                      workflows=before.workflows + ((policy.PREVIEW_WORKFLOW_PATH, WORKFLOW.decode()),))
         landed = dataclasses.replace(previews, branch=None, entries=(), contents=())
         gathered = iter([setup_previews.Gathered(previews), setup_previews.Gathered(landed)])
-        applied, waited = [], []
+        applied, waited, carried = [], [], []
+
+        def gather(args, repo, f, carry):
+            carried.append(carry)
+            return next(gathered)
         with unittest.mock.patch.object(setup, "Gh"), \
-                unittest.mock.patch.object(setup, "read", side_effect=[before, dataclasses.replace(before, setup_pr=pr), merged]), \
-                unittest.mock.patch.object(land, "_previews", side_effect=lambda *a: next(gathered)), \
-                unittest.mock.patch.object(setup, "apply", side_effect=lambda gh, f, want, changes, say: applied.append([c.what for c in changes])), \
+                unittest.mock.patch.object(setup, "read", side_effect=[before, merged]), \
+                unittest.mock.patch.object(land, "_previews", side_effect=gather), \
+                unittest.mock.patch.object(setup, "apply", side_effect=lambda gh, f, want, changes, say: applied.append([c.what for c in changes]) or pr), \
                 unittest.mock.patch.object(setup, "wait_for_merge", side_effect=lambda gh, repo, n: waited.append(n) or "merged"), \
                 unittest.mock.patch.object(land, "_join_runner", return_value=None), \
                 unittest.mock.patch("sys.stdout", io.StringIO()) as out:
             self.assertEqual(land.cmd_setup(types.SimpleNamespace(**self.args)), land.EXIT_OK)
         self.assertEqual(applied, [["events", "setup-pr"], ["events", "ruleset"]])
-        self.assertEqual(waited, [3])
+        self.assertEqual((waited, carried), ([3], [True, False]))
         self.assertIn("Waiting for https://github.com/x/pull/3 to merge", out.getvalue())
 
     def test_a_setup_pull_request_that_does_not_merge_stops_the_wait_with_why(self):
@@ -272,13 +324,29 @@ class Command(unittest.TestCase):
         for outcome, said, code in (("failed: test", "did not merge: failed: test", land.EXIT_ACT),
                                     ("closed", "it was closed without merging", land.EXIT_ACT)):
             with unittest.mock.patch.object(setup, "Gh"), \
-                    unittest.mock.patch.object(setup, "read", side_effect=[before, dataclasses.replace(before, setup_pr=pr)]), \
+                    unittest.mock.patch.object(setup, "read", side_effect=[before]), \
                     unittest.mock.patch.object(land, "_previews", return_value=setup_previews.Gathered(carrying())), \
-                    unittest.mock.patch.object(setup, "apply"), \
+                    unittest.mock.patch.object(setup, "apply", return_value=pr), \
                     unittest.mock.patch.object(setup, "wait_for_merge", return_value=outcome), \
                     unittest.mock.patch("sys.stdout", io.StringIO()) as out:
                 self.assertEqual(land.cmd_setup(types.SimpleNamespace(**self.args)), code)
             self.assertIn(said, out.getvalue())
+
+
+    def test_at_a_terminal_each_round_asks_again(self):
+        before = Carry().gated(setup.desired(setup.with_boot_check(CONFIGURED)))
+        pr = setup.SetupPR(3, "https://github.com/x/pull/3", "PR_x", (), armed=True)
+        asked = []
+        with unittest.mock.patch.object(setup, "Gh"), \
+                unittest.mock.patch.object(setup, "read", side_effect=[before, before]), \
+                unittest.mock.patch.object(land, "_previews", return_value=setup_previews.Gathered(carrying())), \
+                unittest.mock.patch.object(setup, "apply", return_value=pr), \
+                unittest.mock.patch.object(setup, "wait_for_merge", return_value="merged"), \
+                unittest.mock.patch("sys.stdin", types.SimpleNamespace(isatty=lambda: True)), \
+                unittest.mock.patch("builtins.input", side_effect=lambda prompt: asked.append(prompt) or ("y" if len(asked) == 1 else "n")), \
+                unittest.mock.patch("sys.stdout", io.StringIO()):
+            self.assertEqual(land.cmd_setup(types.SimpleNamespace(**{**self.args, "apply": False})), land.EXIT_ACT)
+        self.assertEqual(len(asked), 2)
 
 
 class Wait(unittest.TestCase):

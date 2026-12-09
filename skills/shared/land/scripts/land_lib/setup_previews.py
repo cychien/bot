@@ -74,10 +74,10 @@ def _entries(root: pathlib.Path, base: str, tree: str) -> tuple[Entry, ...]:
     return tuple(entries)
 
 
-def carried(root: pathlib.Path, default: str, branch: str) -> tuple[Entry, ...]:
-    """`branch`'s changes to `origin/<default>`, as a three-way merge of the two makes them; () when the default branch
-    already holds them. GitError on a conflict, naming the paths."""
-    merged = _git(root, "merge-tree", "--write-tree", "--name-only", "--no-messages", f"origin/{default}", branch, check=False)
+def carried(root: pathlib.Path, default: str, base: str, branch: str, commit: str) -> tuple[str, tuple[Entry, ...]]:
+    """(the merged tree, its changes to `base`): `commit` merged three ways onto `base`, the default branch's head; no
+    change when the default branch already holds it. GitError on a conflict, naming the paths."""
+    merged = _git(root, "merge-tree", "--write-tree", "--name-only", "--no-messages", base, commit, check=False)
     lines = merged.stdout.decode().split("\n")
     if merged.returncode == 1:
         paths = sorted({line for line in lines[1:] if line})
@@ -85,12 +85,13 @@ def carried(root: pathlib.Path, default: str, branch: str) -> tuple[Entry, ...]:
                        "and run setup again")
     if merged.returncode:
         raise GitError(f"git merge-tree: {merged.stderr.decode(errors='replace').strip()[:300]} (setup needs git 2.38 or later)")
-    return _entries(root, f"origin/{default}", lines[0])
+    return lines[0], _entries(root, base, lines[0])
 
 
-def gather(root: pathlib.Path, found, make_preview, env: dict, run: Callable = subprocess.run) -> Gathered:
+def gather(root: pathlib.Path, found, make_preview, env: dict, run: Callable = subprocess.run, carry: bool = True) -> Gathered:
     """The previews setup installs on `found` from the checkout at `root`, with what stops it and what the owner should
-    know. `make_preview` is make-preview's install module, or None when it is not installed beside land."""
+    know. `make_preview` is make-preview's install module, or None when it is not installed beside land. Without
+    `carry`, no branch is carried: a later round of the same setup installs only what the owner agreed to."""
     present = policy.PREVIEW_WORKFLOW_PATH in dict(found.workflows)
     if make_preview is None:
         return Gathered(None, notes=() if not present else (
@@ -102,24 +103,26 @@ def gather(root: pathlib.Path, found, make_preview, env: dict, run: Callable = s
         if origin != found.head:
             return Gathered(None, refusals=(f"origin/{default} is at {origin[:12]} here, but GitHub's {default} is at "
                                             f"{found.head[:12]}: run setup again",))
-        branch = make_preview.proved_branch(root)
-        entries = carried(root, default, branch) if branch else ()
+        proved = make_preview.proved_branch(root) if carry else None
+        merged, entries = carried(root, default, found.head, proved.name, proved.commit) if proved else (found.head, ())
     except GitError as e:
         return Gathered(None, refusals=(str(e),))
+    branch = proved.name if proved else None
     if branch is None and not present:
         note = ("the tree `make-preview prove` last passed on is no branch's head: commit it, or prove the branch again"
                 if make_preview.proof_exists(root) else
                 "no previews: run /make-preview in this repository for a preview of each pull request that asks for one, "
                 "then run setup again")
-        return Gathered(None, notes=(note,))
+        return Gathered(None, notes=(note,) if carry else ())
     if any(e.mode == SUBMODULE for e in entries):
         return Gathered(None, refusals=(f"{branch} changes a submodule, which setup cannot carry",))
-    ref = branch if entries else f"origin/{default}"
+    ref = merged
     try:
         needs = make_preview.owner_needs(root, ref)
     except make_preview.Refused as e:
         return Gathered(None, refusals=(str(e),))
     contents = tuple((e.sha, _git(root, "cat-file", "blob", e.sha).stdout) for e in entries if e.sha)
+
     def value(name: str) -> str:
         try:
             return make_preview.secret_value(name, needs, found.repo.slug, env, run)

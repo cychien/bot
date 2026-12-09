@@ -377,8 +377,15 @@ class OwnerNeeds:
     secrets: tuple[str, ...]
 
 
-def proved_branch(root: Path) -> str | None:
-    """A local branch whose head holds the tree the last `prove` passed on, or None."""
+@dataclasses.dataclass(frozen=True)
+class ProvedBranch:
+    name: str
+    commit: str
+
+
+def proved_branch(root: Path) -> ProvedBranch | None:
+    """A local branch whose head holds the tree the last `prove` passed on, with that head read in the same listing, so
+    a later move of the branch carries nothing unproved; or None."""
     record = common_dir(root) / PROOF
     try:
         proved = json.loads(record.read_text()).get("tree") if record.is_file() else None
@@ -386,8 +393,9 @@ def proved_branch(root: Path) -> str | None:
         return None
     if not proved:
         return None
-    heads = text(root, "for-each-ref", "--format=%(tree) %(refname:short)", "refs/heads").splitlines()
-    return next((line.split(" ", 1)[1] for line in sorted(heads) if line.split(" ", 1)[0] == proved), None)
+    heads = [line.split(" ", 2) for line in text(root, "for-each-ref", "--format=%(tree) %(objectname) %(refname:short)",
+                                                  "refs/heads").splitlines()]
+    return next((ProvedBranch(name, commit) for tree, commit, name in sorted(heads, key=lambda h: h[2]) if tree == proved), None)
 
 
 def proof_exists(root: Path) -> bool:
@@ -434,14 +442,22 @@ def token_ready(env: dict, run: Callable = subprocess.run) -> str | None:
 
 
 def test_values_problem(root: Path, ref: str, slug_: str, env: dict) -> str | None:
-    """Why PREVIEW_TEST_VALUES cannot be stored, or None: it is unset, or the control at `ref` refuses it."""
+    """Why PREVIEW_TEST_VALUES cannot be stored, or None: it is unset, or this skill's own control refuses it against the
+    repository.json at `ref`. No code from the repository runs."""
     value = env.get("PREVIEW_TEST_VALUES")
     if not value:
         return "set PREVIEW_TEST_VALUES to the JSON of the test keys repository.json allows"
+    config = git(root, "show", f"{ref}:{CONTROL}/repository.json", check=False)
+    if config.returncode:
+        return f"{ref} has no {CONTROL}/repository.json"
     with tempfile.TemporaryDirectory(prefix="make-preview-control-") as tmp:
-        archive = git(root, "archive", ref, CONTROL).stdout
-        subprocess.run(["tar", "-x", "-C", tmp], input=archive, check=True)
-        done = subprocess.run([sys.executable, "-I", "-c", CHECK_TEST_VALUES, str(Path(tmp) / CONTROL), slug_], input=value,
+        folder = Path(tmp) / CONTROL
+        folder.mkdir(parents=True)
+        for rel, data in generated().items():
+            if rel.startswith(CONTROL + "/"):
+                (Path(tmp) / rel).write_bytes(data)
+        (folder / "repository.json").write_bytes(config.stdout)
+        done = subprocess.run([sys.executable, "-I", "-c", CHECK_TEST_VALUES, str(folder), slug_], input=value,
                               capture_output=True, text=True)
     return None if done.returncode == 0 else (done.stdout or done.stderr).strip()[:300]
 

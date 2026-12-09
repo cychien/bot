@@ -930,8 +930,13 @@ class Setup(unittest.TestCase):
         gated = set_up(setup.desired(CONFIGURED))
         self.assertEqual(setup.diff(gated, want), (setup.Change(
             "setup-pr", "open a pull request from land/setup with .github/land.json, auto-merge armed"),))
-        pending = setup.SetupPR(3, "https://github.com/cychien/land-sandbox/pull/3", "PR_x", want.files, armed=True)
+        pending = setup.SetupPR(3, "https://github.com/cychien/land-sandbox/pull/3", "PR_x", want.files, armed=True,
+                                tree=tuple((path, mode, sha) for path, (mode, sha) in setup.expected_tree(gated, want).items()))
         self.assertEqual(setup.diff(dataclasses.replace(gated, setup_pr=pending), want), ())
+        extra = dataclasses.replace(pending, tree=pending.tree + (("extra.txt", "100644", "a" * 40),))
+        self.assertEqual([c.what for c in setup.diff(dataclasses.replace(gated, setup_pr=extra), want)], ["setup-pr"])
+        executable = dataclasses.replace(pending, tree=tuple((p, "100755" if p == model.CONFIG_PATH else m, s) for p, m, s in pending.tree))
+        self.assertEqual([c.what for c in setup.diff(dataclasses.replace(gated, setup_pr=executable), want)], ["setup-pr"])
         self.assertEqual(setup.diff(dataclasses.replace(gated, setup_pr=dataclasses.replace(pending, armed=False)), want),
                          (setup.Change("setup-pr", "arm auto-merge on https://github.com/cychien/land-sandbox/pull/3"),))
 
@@ -1023,7 +1028,7 @@ class Setup(unittest.TestCase):
         self.assertEqual(setup.diff(stale, first), (setup.Change(
             "setup-pr", "open a pull request from land/setup with .github/workflows/land-policy.yml and "
                         ".github/workflows/land-refresh.yml, auto-merge armed"),))
-        self.assertIn(".github/land.json changes when you run this same setup line again, once the pull request with the new land workflows merges",
+        self.assertIn(".github/land.json changes once the pull request with the new land workflows merges, which setup waits for",
                       " ".join(setup.audit(stale, first).notes))
         merged = set_up(old)
         self.assertIs(setup.staged(merged, want), want)
