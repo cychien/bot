@@ -150,7 +150,7 @@ def comment(slug: str, pull: Pull, result: Publication, run: Run, assets: str | 
     lines += [f"**[Open the preview]({url(evidence.landing_url)})** - built from {head} ([run]({run.url})) {LINK_MARK}", ""]
     if evidence.failures:
         lines += ["The preview is up, but these pages failed in the browser:", "",
-                  *(f"- {escape(failure)}" for failure in evidence.failures), ""]
+                  *(f"- {escape(failure)}" for failure in evidence.failures), "", STALE_SETUP, ""]
 
     def image(shot) -> str:
         return f"![{escape(shot.name)}](https://github.com/{slug}/raw/{assets}/{shot.png})"

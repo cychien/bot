@@ -402,9 +402,11 @@ def install_branch(install: Install, apply: bool, run: Callable = subprocess.run
         raise Refused("commit the previews on a branch of their own, not the default branch")
     repo, config = slug(root), repository(root)
     needed = needed_secrets(config)
+    codec = control(root).preview_request
+    body = codec.with_request(PR_BODY, codec.PreviewRequest(codec.Shots(codec.Shot("/"))))
     steps = [*(["gh", "secret", "set", name, "--repo", repo] for name in needed),
              ["git", "-C", str(root), "push", "--set-upstream", "origin", branch],
-             ["gh", "pr", "create", "--repo", repo, "--head", branch, "--title", PR_TITLE, "--body", PR_BODY]]
+             ["gh", "pr", "create", "--repo", repo, "--head", branch, "--title", PR_TITLE, "--body", body]]
     if not apply:
         say("`install --apply` runs, with your own logins:")
         for step in steps:

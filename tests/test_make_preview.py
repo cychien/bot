@@ -560,6 +560,8 @@ class Publish(unittest.TestCase):
         self.assertEqual([p for m, p, b in send.written() if p.startswith("git/")], [])
 
     def test_a_failure_names_make_preview_for_a_setup_that_fell_behind_and_a_missing_request_does_not(self):
+        evidence = contracts.Evidence(REVISION, "https://site-pr-5.fly.dev/", (), (), ("/: an uncaught TypeError",))
+        self.assertIn(post.STALE_SETUP, post.comment("cychien/site", PULL, contracts.Reviewed(RELEASED, evidence), RUN, None))
         for stage in ("build", "deploy", "boot", "browser", "publish"):
             with self.subTest(stage=stage):
                 self.assertTrue(post.comment("cychien/site", PULL, contracts.Failure(stage, "x"), RUN, None).endswith("\n\n" + post.STALE_SETUP))
@@ -971,12 +973,17 @@ class Install(GitRepo):
                                     f"  git -C {self.root} push --set-upstream origin previews",
                                     f"  gh pr create --repo cychien/site --head previews --title '{install.PR_TITLE}'"])
 
+        bodies = []
+
         def run(argv, input=None, **kwargs):
             ran.append((argv[:3], input))
+            bodies.extend(argv[i + 1] for i, arg in enumerate(argv) if arg == "--body")
             return subprocess.CompletedProcess(argv, 0, "", "")
         install.install_branch(self.install, apply=True, run=run, say=said.append, env={"PREVIEW_FLY_TOKEN": "fo1_x"})
         self.assertEqual(ran[0], (["gh", "secret", "set"], "fo1_x"))
         self.assertEqual([argv for argv, _ in ran[1:]], [["git", "-C", str(self.root)], ["gh", "pr", "create"]])
+        self.assertEqual(preview_request.from_body(bodies[0]),
+                         preview_request.PreviewRequest(preview_request.Shots(preview_request.Shot("/"))))
 
     def test_a_live_looking_test_value_is_refused_before_any_step(self):
         install.vendor(self.install, self.args(name="site", org="previews", region="nrt", key=["STRIPE_KEY"]))
