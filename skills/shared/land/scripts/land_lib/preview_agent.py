@@ -106,6 +106,24 @@ def final(line: str) -> Optional[str]:
     return str(event.get("result") or "") if isinstance(event, dict) and event.get("type") == "result" else None
 
 
+MASKED_MIN = 4
+
+
+def masker(test_values: Optional[str]) -> Callable[[str], str]:
+    """Hides each test value in a line of the agent's output, longest first, so one that contains another stays hidden."""
+    try:
+        given = [v for v in json.loads(test_values or "{}").values() if isinstance(v, str) and len(v) >= MASKED_MIN]
+        values = sorted({form for v in given for form in (v, json.dumps(v)[1:-1])}, key=len, reverse=True)
+    except ValueError:
+        values = []
+
+    def mask(line: str) -> str:
+        for value in values:
+            line = line.replace(value, "[test value]")
+        return line
+    return mask
+
+
 def run(root: pathlib.Path, repo: model.Repo, default: str, verb: str, answers: Answers, test_values: Optional[str],
         say: Callable[[str], None] = print, spawn: Callable = subprocess.Popen, agent: tuple[str, ...] = AGENT,
         clock: Callable[[], float] = time.time) -> Outcome:
@@ -123,6 +141,7 @@ def run(root: pathlib.Path, repo: model.Repo, default: str, verb: str, answers: 
     log = where.parent / f"{where.name}.log"
     say(f"agent: started in {where} on {branch} (session {session}); its whole output goes to {log}")
     last = ""
+    mask = masker(test_values)
     with open(os.open(log, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as out:
         try:
             process = spawn(argv, cwd=str(where), stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
@@ -130,7 +149,7 @@ def run(root: pathlib.Path, repo: model.Repo, default: str, verb: str, answers: 
         except OSError as e:
             raise AgentError(f"the agent could not start: {e}") from None
         try:
-            for line in process.stdout:
+            for line in map(mask, process.stdout):
                 out.write(line)
                 out.flush()
                 text = said(line)

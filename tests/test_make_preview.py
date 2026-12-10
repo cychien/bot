@@ -216,8 +216,13 @@ class Contracts(unittest.TestCase):
         tree = self.tree(environment={"STRIPE": {"test_key": "STRIPE_KEY"}, "MAIL": {"test_key": "MAIL_KEY"}})
         with self.assertRaisesRegex(contracts.Invalid, "MAIL names test key MAIL_KEY, which repository.json does not allow"):
             contracts.read_app(tree, REPO)
-        self.assertEqual(contracts.read_app(tree, REPO, unallowed_off=True).targets[0].environment,
+        self.assertEqual(contracts.read_app(tree, REPO, pending_keys=frozenset({"MAIL_KEY"})).targets[0].environment,
                          (("MAIL", contracts.Off()), ("STRIPE", contracts.TestKey("STRIPE_KEY"))))
+        with self.assertRaisesRegex(contracts.Invalid, "MAIL names test key MAIL_KEY"):
+            contracts.read_app(tree, REPO, pending_keys=frozenset({"MAIL_KEYS"}))
+        (tree / ".preview" / "control").mkdir()
+        (tree / ".preview" / "control" / "repository.json").write_text(json.dumps({"runtime_test_keys": ["STRIPE_KEY", "MAIL_KEY"]}))
+        self.assertEqual(contracts.declared_keys(tree), frozenset({"STRIPE_KEY", "MAIL_KEY"}))
         self.assertEqual(contracts.test_values('{"STRIPE_KEY": "sk_test_1", "MAIL_KEY": "m"}', REPO, drop_unallowed=True),
                          {"STRIPE_KEY": "sk_test_1"})
         with self.assertRaisesRegex(contracts.Invalid, "looks like a live key"):
@@ -230,6 +235,11 @@ class Contracts(unittest.TestCase):
             self.assertEqual(ci.release(gh, None, REPO, unittest.mock.Mock(request=SHOTS),
                                         None, '{"STRIPE_KEY": "sk_test_1", "MAIL_KEY": "m"}'), "released")
         self.assertEqual(released, [((("MAIL", contracts.Off()), ("STRIPE", contracts.TestKey("STRIPE_KEY"))), {"STRIPE_KEY": "sk_test_1"})])
+        (tree / ".preview" / "control" / "repository.json").write_text(json.dumps({"runtime_test_keys": ["STRIPE_KEY"]}))
+        with unittest.mock.patch.object(ci.deploy, "extract", return_value=tree):
+            failed = ci.release(unittest.mock.Mock(), None, REPO, unittest.mock.Mock(request=SHOTS), None, "")
+        self.assertEqual(failed.stage, "build")
+        self.assertIn("MAIL names test key MAIL_KEY", failed.summary)
 
     def test_a_shot_on_an_undeclared_target_is_refused(self):
         request = preview_request.from_flags([["admin:/x"]], None, False)

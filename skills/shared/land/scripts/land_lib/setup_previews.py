@@ -38,6 +38,7 @@ class Previews:
     secrets: tuple[str, ...]
     value: Callable[[str], str] = dataclasses.field(compare=False, repr=False)
     store: frozenset[str] = frozenset()
+    commit: Optional[str] = None
 
     def content(self, sha: str) -> bytes:
         return dict(self.contents)[sha]
@@ -140,7 +141,7 @@ def gather(root: pathlib.Path, found, make_preview, env: dict, run: Callable = s
             raise SecretError(str(e)) from None
 
     previews = Previews(branch if entries else None, entries, contents, needs.org, needs.secrets, value=value,
-                        store=frozenset(store) & frozenset(needs.secrets))
+                        store=frozenset(store) & frozenset(needs.secrets), commit=proved.commit if entries else None)
     if found.secrets is None:
         return Gathered(previews, notes=("GitHub would not list the repository's Actions secrets, so none is stored; "
                                          f"check {', '.join(needs.secrets)} by hand",))
@@ -148,7 +149,7 @@ def gather(root: pathlib.Path, found, make_preview, env: dict, run: Callable = s
     refusals = []
     if "PREVIEW_FLY_TOKEN" in missing:
         refusals.append(make_preview.token_ready(env, run))
-    if "PREVIEW_TEST_VALUES" in missing:
+    if "PREVIEW_TEST_VALUES" in missing and not (proved is None and "PREVIEW_TEST_VALUES" in previews.store):
         refusals.append(make_preview.test_values_problem(root, ref, found.repo.slug, env))
     return Gathered(previews, refusals=tuple(r for r in refusals if r))
 

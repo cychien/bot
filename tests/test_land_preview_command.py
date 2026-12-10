@@ -193,6 +193,18 @@ class Agent(unittest.TestCase):
         else:
             self.fail(f"child {child} still runs")
 
+    def test_a_test_value_the_agent_echoes_is_hidden_in_the_log_the_terminal_and_its_last_message(self):
+        agent = FakeAgent([{"type": "assistant", "message": {"content": [{"type": "text", "text": "STRIPE_KEY is sk_test_12345"}]}},
+                           {"type": "result", "result": "used sk_test_12345 and sk_test_1"}])
+        said = []
+        outcome = preview_agent.run(self.root, model.Repo("cychien", "site"), "main", "enable", preview_agent.Answers("s", "o", "r", ("K",)),
+                                    '{"K": "sk_test_12345", "L": "sk_test_1"}', said.append, spawn=agent)
+        self.assertEqual(said[1:], ["agent: STRIPE_KEY is [test value]"])
+        self.assertEqual(outcome.last, "used [test value] and [test value]")
+        self.assertNotIn("sk_test_1", outcome.log.read_text())
+        mask = preview_agent.masker('{"Q": "a\\"b\\\\c", "short": "abc"}')
+        self.assertEqual(mask('{"text": "a\\"b\\\\c"} and a"b\\c and abc'), '{"text": "[test value]"} and [test value] and abc')
+
     def test_the_log_is_the_owners_alone(self):
         agent = FakeAgent([{"type": "result", "result": "done"}])
         outcome = preview_agent.run(self.root, model.Repo("cychien", "site"), "main", "enable", preview_agent.Answers("s", "o", "r", ()), None,

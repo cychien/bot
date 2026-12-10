@@ -318,7 +318,7 @@ def _inside(root: Path, value: object, what: str, kind: Literal["file", "dir"]) 
     return rel
 
 
-def _environment(data: object, repository: Repository, target: str, unallowed_off: bool) -> tuple[tuple[str, EnvValue], ...]:
+def _environment(data: object, repository: Repository, target: str, pending_keys: frozenset[str]) -> tuple[tuple[str, EnvValue], ...]:
     if not isinstance(data, dict):
         raise Invalid(f"target {target}: environment must be an object")
     out: list[tuple[str, EnvValue]] = []
@@ -331,7 +331,7 @@ def _environment(data: object, repository: Repository, target: str, unallowed_of
         elif isinstance(spec, dict) and set(spec) == {"value"} and isinstance(spec["value"], str) and len(spec["value"]) <= 4096:
             out.append((name, Value(spec["value"])))
         elif isinstance(spec, dict) and set(spec) == {"test_key"} and isinstance(spec["test_key"], str):
-            if spec["test_key"] not in repository.runtime_test_keys and unallowed_off:
+            if spec["test_key"] not in repository.runtime_test_keys and spec["test_key"] in pending_keys:
                 out.append((name, Off()))
                 continue
             if spec["test_key"] not in repository.runtime_test_keys:
@@ -342,7 +342,7 @@ def _environment(data: object, repository: Repository, target: str, unallowed_of
     return tuple(out)
 
 
-def _target(root: Path, data: object, repository: Repository, unallowed_off: bool) -> TargetSpec:
+def _target(root: Path, data: object, repository: Repository, pending_keys: frozenset[str]) -> TargetSpec:
     data = _object(data, TARGET_KEYS, "a target")
     missing = sorted(TARGET_KEYS - set(data))
     if missing:
@@ -390,14 +390,14 @@ def _target(root: Path, data: object, repository: Repository, unallowed_off: boo
         pins=tuple(pins), boot=boot,
         surface=ReviewSurface(page(data["health_path"], f"target {name}: health_path"), tuple(scenarios), landing,
                               None if data["sign_in_path"] is None else page(data["sign_in_path"], f"target {name}: sign_in_path")),
-        environment=_environment(data["environment"], repository, name, unallowed_off))
+        environment=_environment(data["environment"], repository, name, pending_keys))
 
 
-def read_app(root: Path, repository: Repository, unallowed_off: bool = False) -> Declaration:
+def read_app(root: Path, repository: Repository, pending_keys: frozenset[str] = frozenset()) -> Declaration:
     """.preview/app.json of the exported tree at `root`, as data: bounded by the owner's limits, every path inside the
-    tree, and no field that names a command for the runner or a Fly config of its own. With `unallowed_off`, a test key
-    repository.json does not allow runs switched off instead of refusing the app, as the default branch reads a pull
-    request that adds one."""
+    tree, and no field that names a command for the runner or a Fly config of its own. A test key in `pending_keys` that
+    repository.json does not allow yet runs switched off instead of refusing the app, as the default branch reads a
+    pull request that adds one."""
     path = root / ".preview" / "app.json"
     if path.is_symlink() or not path.is_file():
         raise Invalid(".preview/app.json is missing from this commit")
@@ -411,10 +411,20 @@ def read_app(root: Path, repository: Repository, unallowed_off: bool = False) ->
     targets = data.get("targets")
     if not isinstance(targets, list) or not 1 <= len(targets) <= repository.limits.targets:
         raise Invalid(f".preview/app.json declares 1 to {repository.limits.targets} targets")
-    parsed = tuple(_target(root, t, repository, unallowed_off) for t in targets)
+    parsed = tuple(_target(root, t, repository, pending_keys) for t in targets)
     if len({t.name for t in parsed}) != len(parsed):
         raise Invalid(".preview/app.json: target names must be unique")
     return Declaration(parsed)
+
+
+def declared_keys(root: Path) -> frozenset[str]:
+    """The runtime test keys the exported tree's own repository.json declares, or none when it holds no readable list."""
+    path = root / ".preview" / "control" / "repository.json"
+    try:
+        keys = json.loads(path.read_text(encoding="utf-8")).get("runtime_test_keys", []) if path.is_file() and not path.is_symlink() else []
+    except (OSError, ValueError, AttributeError):
+        return frozenset()
+    return frozenset(k for k in keys if isinstance(k, str)) if isinstance(keys, list) else frozenset()
 
 
 def test_values(text: str, repository: Repository, drop_unallowed: bool = False) -> dict[str, str]:

@@ -173,6 +173,29 @@ class Gather(GitRepo):
         self.assertEqual(setup_previews.secrets_to_store(held, entered.previews), ("PREVIEW_TEST_VALUES",))
         self.assertIn("STRIPE_KEY looks like a live key", entered.refusals[0])
 
+    def test_entered_values_are_checked_against_the_branch_that_declares_them_never_main_before_the_agent(self):
+        install.vendor(self.install, self.args(name="site", org="previews", region="nrt", key=["A_KEY"]))
+        self.on_main({})
+        values = {"PREVIEW_TEST_VALUES": '{"A_KEY": "a", "B_KEY": "b"}'}
+        on = self.found(workflows=((policy.PREVIEW_WORKFLOW_PATH, WORKFLOW.decode()),))
+        before = setup_previews.gather(self.root, on, install, values, self.no_command, store=frozenset({"PREVIEW_TEST_VALUES"}))
+        self.assertEqual((before.refusals, before.previews.branch), ((), None))
+        unentered = setup_previews.gather(self.root, on, install, values, self.no_command)
+        self.assertIn("B_KEY", unentered.refusals[0])
+        path = self.root / ".preview/control/repository.json"
+        self.git(self.root, "checkout", "-q", "-b", "previews")
+        self.commit({".preview/control/repository.json": json.dumps({**json.loads(path.read_text()), "runtime_test_keys": ["A_KEY", "B_KEY"]})},
+                    branch="previews")
+        tree = self.git(self.root, "rev-parse", "HEAD^{tree}").strip()
+        (install.common_dir(self.root) / install.PROOF).write_text(json.dumps({"tree": tree}))
+        self.git(self.root, "checkout", "-q", "main")
+        waiting = setup_previews.gather(self.root, self.found(), install, values, self.no_command, store=frozenset({"PREVIEW_TEST_VALUES"}))
+        self.assertEqual((waiting.refusals, waiting.previews.branch), ((), "previews"))
+        self.assertEqual(waiting.previews.commit, self.git(self.root, "rev-parse", "previews").strip())
+        live = setup_previews.gather(self.root, self.found(), install, {"PREVIEW_TEST_VALUES": '{"A_KEY": "sk_live_x"}'}, self.no_command,
+                                     store=frozenset({"PREVIEW_TEST_VALUES"}))
+        self.assertIn("looks like a live key", live.refusals[0])
+
     def test_a_commit_the_checkout_lacks_is_named_not_read_as_a_conflict(self):
         self.proved()
         with self.assertRaisesRegex(setup_previews.GitError, "^ffffffffffff is not in this checkout: fetch origin"):
@@ -394,9 +417,12 @@ class Converge(unittest.TestCase):
         self.assertEqual((code, applied, waited), (land.EXIT_OK, [["setup-pr"]], [3]))
         self.assertIn("https://github.com/x/pull/3 merged.", out)
         armed = dataclasses.replace(on, setup_pr=dataclasses.replace(pr, tree=tuple(
-            (path, mode, sha) for path, (mode, sha) in setup.expected_tree(on, setup.desired(required, carrying())).items())))
+            (path, mode, sha) for path, (mode, sha) in setup.expected_tree(on, setup.desired(required, carrying())).items()), parent=on.head))
         code, applied, waited, _, _ = self.converge([armed, on], plan_of([carrying(), landed]), pr, iter(["failed: test"]), wait=True)
         self.assertEqual((code, waited), (land.EXIT_ACT, [3]))
+        code, applied, waited, asked, _ = self.converge([armed, on], plan_of([carrying(), landed]), pr, iter(["merged"]), apply=False,
+                                                        wait=True)
+        self.assertEqual((code, applied, waited, asked), (land.EXIT_OK, [], [3], []))
 
     def test_a_pull_request_that_does_not_merge_stops_the_wait_with_why(self):
         pr = setup.SetupPR(3, "https://github.com/x/pull/3", "PR_x", (), armed=True)
@@ -514,7 +540,7 @@ class Enable(unittest.TestCase):
         self.assertEqual(code, land.EXIT_OK)
         self.assertEqual(calls.agent[0][1].keys, ("STRIPE_KEY",))
         self.assertEqual(calls.agent[0][2], '{"STRIPE_KEY": "sk_test_1"}')
-        self.assertEqual(calls.gather, [(None, frozenset()), ('{"STRIPE_KEY": "sk_test_1"}', frozenset({"PREVIEW_TEST_VALUES"}))])
+        self.assertEqual(calls.gather, [('{"STRIPE_KEY": "sk_test_1"}', frozenset({"PREVIEW_TEST_VALUES"}))] * 2)
         self.assertNotIn("sk_test_1", out)
         code, calls, out = self.run_enable(gated_found(), keys=["STRIPE_KEY"], tty=True, typed=["sk_live_1"])
         self.assertEqual((code, calls.agent), (land.EXIT_USAGE, []))
@@ -527,13 +553,19 @@ class Enable(unittest.TestCase):
         self.assertEqual(code, land.EXIT_USAGE)
 
     def test_a_branch_proved_after_the_agreed_one_installs_neither(self):
-        other = dataclasses.replace(carrying(), branch="other")
-        code, calls, out = self.run_enable(gated_found(), gathered=[setup_previews.Gathered(None), setup_previews.Gathered(other)])
+        def proof(branch, commit):
+            return setup_previews.Gathered(dataclasses.replace(carrying(), branch=branch, commit=commit))
+        _, calls, _ = self.run_enable(gated_found(), gathered=[setup_previews.Gathered(None), proof("other", "d" * 40)])
         self.assertEqual(calls.converge, [(True, True)])
-        self.assertEqual(calls.planned[2].refusals[-1], "other was proved in this checkout after land-previews/20261210-150000, so "
-                                                       "this command installs neither: run it again to install other")
-        _, calls, _ = self.run_enable(gated_found(), gathered=[setup_previews.Gathered(carrying())] * 2)
+        self.assertEqual(calls.planned[2].refusals[-1], "other at dddddddddddd was proved in this checkout after "
+                                                       "land-previews/20261210-150000 at cccccccccccc, so this command installs "
+                                                       "neither: run it again to install the newer proof")
+        _, calls, _ = self.run_enable(gated_found(), gathered=[setup_previews.Gathered(None), proof(PROVED.name, "e" * 40)])
+        self.assertIn("installs neither", calls.planned[2].refusals[-1])
+        _, calls, _ = self.run_enable(gated_found(), gathered=[setup_previews.Gathered(None), proof(PROVED.name, PROVED.commit)])
         self.assertEqual(calls.planned[2].refusals, ())
+        _, calls, _ = self.run_enable(gated_found(), gathered=[proof("previews", "f" * 40)] * 2)
+        self.assertEqual((calls.agent, calls.planned[2].refusals), ([], ()))
 
     def test_a_new_key_waits_for_the_default_branchs_control_to_take_it(self):
         on = dataclasses.replace(self.previews_on(), tree=((".preview/control/contracts.py", "100644", blob_sha(b"older\n")),))
@@ -556,7 +588,7 @@ class Enable(unittest.TestCase):
         code, calls, out = self.run_enable(on, verb="update", declared=("A_KEY",), keys=["B_KEY"], tty=True, typed=["a", "b"])
         self.assertEqual(code, land.EXIT_OK, out)
         self.assertEqual((calls.agent[0][0], calls.agent[0][1].keys, calls.agent[0][2]),
-                         ("update", ("B_KEY",), '{"A_KEY": "a", "B_KEY": "b"}'))
+                         ("update", ("A_KEY", "B_KEY"), '{"A_KEY": "a", "B_KEY": "b"}'))
 
 
 class Wait(unittest.TestCase):

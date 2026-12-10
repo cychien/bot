@@ -17,7 +17,7 @@ import post
 import preview_request
 from contracts import (DeploymentResult, Evidence, Failure, Invalid, Plan, Publication, Pull, Released, Repository, Reviewed,
                        Run, Skipped, StageFailure, check_request, evidence_from_json, evidence_json, plan_from_json, plan_json,
-                       read_app, read_repository, result_from_json, result_json, test_values)
+                       declared_keys, read_app, read_repository, result_from_json, result_json, test_values)
 from fly import Fly, install_flyctl
 from github_api import GitHub
 
@@ -64,7 +64,7 @@ def release(gh: GitHub, fly: Fly, repository: Repository, plan: Plan, run: Run, 
         tree = deploy.extract(gh.raw(f"tarball/{plan.pull.head}", "application/vnd.github+json"),
                               Path(tempfile.mkdtemp(prefix="preview-tree-")), strip_top=True)
         try:
-            declaration = read_app(tree, repository, unallowed_off=True)
+            declaration = read_app(tree, repository, pending_keys=declared_keys(tree))
             check_request(declaration, plan.request, repository.limits)
         except Invalid as e:
             return Failure("build", str(e))

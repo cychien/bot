@@ -207,7 +207,7 @@ def commands(line, depth=0):
     return found
 
 
-PYTHON_OPTIONS_WITH_VALUE = ("-W", "-X", "--check-hash-based-pycs")
+PYTHON_LONG_OPTIONS_WITH_VALUE = ("--check-hash-based-pycs",)
 
 
 def script(tokens):
@@ -215,9 +215,20 @@ def script(tokens):
     first = os.path.basename(tokens[0])
     if re.fullmatch(r"python[\d.]*", first):
         args = tokens[1:]
-        while args and args[0].startswith("-") and args[0] not in ("-c", "-m"):
-            args = args[2:] if args[0] in PYTHON_OPTIONS_WITH_VALUE else args[1:]
-        if args and args[0] not in ("-c", "-m"):
+        while args and args[0].startswith("-") and args[0] != "-":
+            option = args[0]
+            if option.startswith("--"):
+                args = args[2:] if option in PYTHON_LONG_OPTIONS_WITH_VALUE else args[1:]
+                continue
+            flags = option[1:]
+            at = next((i for i, flag in enumerate(flags) if flag in "cmWX"), None)
+            if at is None:
+                args = args[1:]
+            elif flags[at] in "cm":
+                return first, tokens[1:]
+            else:
+                args = args[1:] if flags[at + 1:] else args[2:]
+        if args:
             return os.path.basename(args[0]), args[1:]
     return first, tokens[1:]
 

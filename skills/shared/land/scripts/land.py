@@ -212,11 +212,12 @@ def _converge(gh: setup.Gh, repo: model.Repo, plan, apply: bool, command: str, a
         if checked.refusals:
             print("\nNothing changes until each refusal above is fixed.")
             return (EXIT_USAGE if apply or agreed else EXIT_ACT), app_missing
-        if not (apply or agreed) and not (changes and _confirmed(len(changes))):
-            if changes:
+        if not (apply or agreed):
+            if changes and not _confirmed(len(changes)):
                 print("\nNothing changed. Answer y when it asks, or pass --apply, to make these changes.")
                 return EXIT_ACT, app_missing
-            return (EXIT_ACT if app_missing else EXIT_OK), app_missing
+            if not changes and not (wait and found.setup_pr):
+                return (EXIT_ACT if app_missing else EXIT_OK), app_missing
         pr = found.setup_pr
         if changes:
             print("\nApplying:")
@@ -413,15 +414,15 @@ def _preview_install(args: argparse.Namespace, repo: model.Repo, verb: str, gh: 
         env["PREVIEW_TEST_VALUES"] = test_values
         store = frozenset({"PREVIEW_TEST_VALUES"})
 
-    agreed_branch = None
+    agreed_proof = None
 
     def plan(found: setup.Found, round_: int):
         gathered = setup_previews.gather(root, found, make_preview, env, carry=round_ == 0, store=store if round_ == 0 else frozenset())
         previews = gathered.previews
-        if previews is not None and previews.branch not in (None, agreed_branch):
+        if previews is not None and previews.branch is not None and (previews.branch, previews.commit) != agreed_proof:
             gathered = dataclasses.replace(gathered, refusals=gathered.refusals + (
-                f"{previews.branch} was proved in this checkout after {agreed_branch}, so this command installs neither: "
-                f"run it again to install {previews.branch}",))
+                f"{previews.branch} at {(previews.commit or '')[:12]} was proved in this checkout after {agreed_proof[0]} at "
+                f"{agreed_proof[1][:12]}, so this command installs neither: run it again to install the newer proof",))
         config = setup.with_boot_check(model.RepoConfig.from_text(found.config_text))
         want = setup.staged(found, setup.desired(config, previews, setup.boot_waits(found, config, previews)))
         checked = setup.audit(found, want)
@@ -430,13 +431,12 @@ def _preview_install(args: argparse.Namespace, repo: model.Repo, verb: str, gh: 
         print(setup.report(found, want, changes, checked, f"land preview {verb}"))
         return want, changes, checked
 
-    probe_env = {name: value for name, value in os.environ.items() if name != "PREVIEW_TEST_VALUES"}
-    waiting = setup_previews.gather(root, found, make_preview, probe_env, carry=True)
+    waiting = setup_previews.gather(root, found, make_preview, env, carry=True, store=store)
     if waiting.refusals:
         print("\n".join(f"preview {verb}: {r}" for r in waiting.refusals))
         return EXIT_ACT
     if waiting.previews is None or not waiting.previews.entries:
-        answers = _answers(args, gh, found, on, keys or names)
+        answers = _answers(args, gh, found, on, names)
         if isinstance(answers, int):
             return answers
         print(f"No proved branch waits in this checkout, so an agent prepares the previews: it runs /make-preview in a new "
@@ -461,10 +461,10 @@ def _preview_install(args: argparse.Namespace, repo: model.Repo, verb: str, gh: 
                   f"whole output {outcome.log}; nothing on GitHub changed.")
             return EXIT_ACT
         print(f"\nThe agent proved {proved.name} at {proved.commit[:12]}.\n")
-        agreed, agreed_branch = True, proved.name
+        agreed, agreed_proof = True, (proved.name, proved.commit)
     else:
         print(f"{waiting.previews.branch} is proved and waits in this checkout, so no agent runs.\n")
-        agreed, agreed_branch = False, waiting.previews.branch
+        agreed, agreed_proof = False, (waiting.previews.branch, waiting.previews.commit)
     code, _ = _converge(gh, repo, plan, args.apply, command, agreed=agreed, wait=True)
     if code == EXIT_OK:
         try:
