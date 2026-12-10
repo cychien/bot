@@ -37,7 +37,7 @@ class Fly:
         self.run = run or self._run
 
     def _run(self, argv: list[str], cwd: Optional[str], timeout: int) -> Done:
-        env = {key: value for key, value in os.environ.items() if not key.startswith(("GH_", "GITHUB_TOKEN", "PREVIEW_TEST"))}
+        env = {key: value for key, value in os.environ.items() if not key.startswith(("GH_", "GITHUB_TOKEN", "PREVIEW_TEST", "PREVIEW_SECRETS", "ACTIONS_ID_TOKEN"))}
         env.update(FLY_API_TOKEN=self.token, FLY_NO_UPDATE_CHECK="1", NO_COLOR="1", FLY_NO_METRICS="1")
         try:
             done = subprocess.run(argv, cwd=cwd, env=env, capture_output=True, text=True, timeout=timeout, stdin=subprocess.DEVNULL)

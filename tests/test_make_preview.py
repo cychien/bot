@@ -2,6 +2,7 @@
 push deploys or skips, the Deployment and the comment it writes, the screenshots it stores, health, build and release,
 and the destroy on close."""
 import argparse
+import dataclasses
 import fcntl
 import io
 import json
@@ -14,6 +15,7 @@ import tempfile
 import threading
 import unittest
 import unittest.mock
+import urllib.error
 import zipfile
 from pathlib import Path, PurePosixPath
 
@@ -22,6 +24,8 @@ SKILL = ROOT / "skills" / "eng" / "make-preview"
 sys.path.insert(0, str(SKILL / "scripts"))
 
 import install  # noqa: E402
+
+install.GATEWAY_CONFIG = pathlib.Path(tempfile.mkdtemp(prefix="make-preview-no-gateway-")) / "config.json"
 from land_lib import policy, setup  # noqa: E402
 
 VENDORED = pathlib.Path(tempfile.mkdtemp(prefix="make-preview-control-"))
@@ -202,15 +206,15 @@ class Contracts(unittest.TestCase):
             with self.assertRaisesRegex(contracts.Invalid, "one-line commands"):
                 contracts.read_app(self.tree(boot={"prepare": None, "seed": None, "serve": serve}), REPO)
 
-    def test_test_values_hold_only_allowed_test_keys(self):
-        self.assertEqual(contracts.test_values('{"STRIPE_KEY": "sk_test_1"}', REPO), {"STRIPE_KEY": "sk_test_1"})
-        self.assertEqual(contracts.test_values("", REPO), {})
-        for text, why in (('{"OTHER": "x"}', "do not allow"), ('{"STRIPE_KEY": "sk_live_1"}', "looks like a live key"),
-                          ('{"STRIPE_KEY": "rk_live_1"}', "looks like a live key"), ('{"STRIPE_KEY": "tly_live_1"}', "looks like a live key"),
-                          ('{"STRIPE_KEY": "LIVE-1"}', "looks like a live key"), ('{"STRIPE_KEY": "a\\nb"}', "one line"),
-                          ('{"STRIPE_KEY": 3}', "one line"), ("[1]", "not a JSON object"), ("{", "not a JSON object")):
-            with self.assertRaisesRegex(contracts.Invalid, why):
-                contracts.test_values(text, REPO)
+    def test_test_values_are_the_allowed_keys_prefixed_secrets(self):
+        found = {"PREVIEW_TEST_STRIPE_KEY": "sk_test_1", "PREVIEW_TEST_OTHER": "x", "PREVIEW_FLY_TOKEN": "f", "github_token": "g"}
+        self.assertEqual(contracts.test_values(found, REPO), {"STRIPE_KEY": "sk_test_1"})
+        self.assertEqual(contracts.test_values({}, REPO), {})
+        self.assertEqual(contracts.test_values({"PREVIEW_TEST_STRIPE_KEY": ""}, REPO), {})
+        for value, why in (("sk_live_1", "looks like a live key"), ("rk_live_1", "looks like a live key"),
+                           ("tly_live_1", "looks like a live key"), ("LIVE-1", "looks like a live key"), ("a\nb", "one line"), (3, "one line")):
+            with self.assertRaisesRegex(contracts.Invalid, f"^PREVIEW_TEST_STRIPE_KEY .*{why}"):
+                contracts.test_values({"PREVIEW_TEST_STRIPE_KEY": value}, REPO)
 
     def test_the_default_branch_runs_a_test_key_it_does_not_allow_yet_switched_off(self):
         tree = self.tree(environment={"STRIPE": {"test_key": "STRIPE_KEY"}, "MAIL": {"test_key": "MAIL_KEY"}})
@@ -223,21 +227,20 @@ class Contracts(unittest.TestCase):
         (tree / ".preview" / "control").mkdir()
         (tree / ".preview" / "control" / "repository.json").write_text(json.dumps({"runtime_test_keys": ["STRIPE_KEY", "MAIL_KEY"]}))
         self.assertEqual(contracts.declared_keys(tree), frozenset({"STRIPE_KEY", "MAIL_KEY"}))
-        self.assertEqual(contracts.test_values('{"STRIPE_KEY": "sk_test_1", "MAIL_KEY": "m"}', REPO, drop_unallowed=True),
+        self.assertEqual(contracts.test_values({"PREVIEW_TEST_STRIPE_KEY": "sk_test_1", "PREVIEW_TEST_MAIL_KEY": "m"}, REPO),
                          {"STRIPE_KEY": "sk_test_1"})
-        with self.assertRaisesRegex(contracts.Invalid, "looks like a live key"):
-            contracts.test_values('{"STRIPE_KEY": "sk_live_1", "MAIL_KEY": "m"}', REPO, drop_unallowed=True)
         released = []
         with unittest.mock.patch.object(ci.deploy, "extract", return_value=tree), \
                 unittest.mock.patch.object(ci.deploy, "deploy", side_effect=lambda repo, plan, declaration, tree, run, fly, current, test_values:
                                            released.append((declaration.targets[0].environment, test_values)) or "released"):
             gh = unittest.mock.Mock()
-            self.assertEqual(ci.release(gh, None, REPO, unittest.mock.Mock(request=SHOTS),
-                                        None, '{"STRIPE_KEY": "sk_test_1", "MAIL_KEY": "m"}'), "released")
+            with unittest.mock.patch("sys.stdout", io.StringIO()):
+                self.assertEqual(ci.release(gh, None, REPO, unittest.mock.Mock(request=SHOTS), None,
+                                            {"PREVIEW_TEST_STRIPE_KEY": "sk_test_1", "PREVIEW_TEST_MAIL_KEY": "m"}), "released")
         self.assertEqual(released, [((("MAIL", contracts.Off()), ("STRIPE", contracts.TestKey("STRIPE_KEY"))), {"STRIPE_KEY": "sk_test_1"})])
         (tree / ".preview" / "control" / "repository.json").write_text(json.dumps({"runtime_test_keys": ["STRIPE_KEY"]}))
         with unittest.mock.patch.object(ci.deploy, "extract", return_value=tree):
-            failed = ci.release(unittest.mock.Mock(), None, REPO, unittest.mock.Mock(request=SHOTS), None, "")
+            failed = ci.release(unittest.mock.Mock(), None, REPO, unittest.mock.Mock(request=SHOTS), None, {})
         self.assertEqual(failed.stage, "build")
         self.assertIn("MAIL names test key MAIL_KEY", failed.summary)
 
@@ -276,14 +279,76 @@ class Contracts(unittest.TestCase):
                          [5, 5, None, None, None])
 
 
+class Answer(io.BytesIO):
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+
+class FlyToken(unittest.TestCase):
+    """The Fly token: the PREVIEW_FLY_TOKEN secret, else the gateway's answer to the run's GitHub Actions identity."""
+
+    GATEWAY = dataclasses.replace(REPO, gateway="https://gateway.example.com")
+    ENV = {"ACTIONS_ID_TOKEN_REQUEST_URL": "https://actions.example/idtoken?api-version=2.0", "ACTIONS_ID_TOKEN_REQUEST_TOKEN": "rt"}
+
+    def opener(self, answers):
+        sent = []
+
+        def open_(request, timeout):
+            sent.append((request.get_method(), request.full_url, request.get_header("Authorization")))
+            reply = answers[len(sent) - 1]
+            if isinstance(reply, Exception):
+                raise reply
+            return Answer(json.dumps(reply).encode())
+        return open_, sent
+
+    def token(self, answers, env=None, repository=None):
+        opener, sent = self.opener(answers)
+        out = io.StringIO()
+        with unittest.mock.patch("sys.stdout", out):
+            try:
+                return ci.fly_token(self.ENV if env is None else env, repository or self.GATEWAY, opener), sent, out.getvalue()
+            except contracts.StageFailure as e:
+                return e, sent, out.getvalue()
+
+    def test_the_secret_wins_and_asks_nobody(self):
+        token, sent, out = self.token([], env={**self.ENV, "FLY_API_TOKEN": "fo1_secret"})
+        self.assertEqual((token, sent, out), ("fo1_secret", [], ""))
+
+    def test_the_gateway_answers_the_runs_identity_for_its_own_origin_and_both_are_masked(self):
+        token, sent, out = self.token([{"value": "oidc.jwt"}, {"token": "fo1_gateway"}])
+        self.assertEqual(token, "fo1_gateway")
+        self.assertEqual(sent, [("GET", "https://actions.example/idtoken?api-version=2.0&audience=https%3A%2F%2Fgateway.example.com", "Bearer rt"),
+                                ("POST", "https://gateway.example.com/v1/fly/preview-token", "Bearer oidc.jwt")])
+        self.assertEqual(out, "::add-mask::oidc.jwt\n::add-mask::fo1_gateway\n")
+
+    def test_a_refusal_names_the_gateways_reason_and_never_a_token(self):
+        refused = urllib.error.HTTPError("https://gateway.example.com/v1/fly/preview-token", 403, "Forbidden", {},
+                                         io.BytesIO(b'{"error": "not_installed"}'))
+        failure, _, _ = self.token([{"value": "oidc.jwt"}, refused])
+        self.assertEqual((failure.stage, failure.summary), ("token", "the gateway refused the token: HTTP 403 not_installed"))
+        failure, _, _ = self.token([OSError("connection refused")])
+        self.assertEqual((failure.stage, failure.summary), ("token", "no token from the gateway: connection refused"))
+        failure, _, _ = self.token([{"value": "oidc.jwt"}, {"token": ""}])
+        self.assertEqual(failure.summary, "the gateway answered with no token")
+
+    def test_with_no_gateway_or_no_id_token_there_is_no_token(self):
+        for env, repository in (({}, self.GATEWAY), (self.ENV, REPO)):
+            failure, sent, _ = self.token([], env=env, repository=repository)
+            self.assertEqual((failure.stage, sent), ("token", []))
+            self.assertIn("no PREVIEW_FLY_TOKEN secret", failure.summary)
+
+
 class Prepare(unittest.TestCase):
     """What a push deploys: nothing for an old head, a fork, docs alone, or no token (AC3, AC12); a code change with no
     request fails the request stage."""
 
-    def prepare(self, live=None, files=(("src/a.ts", None),), pull=PULL, fly_available=True):
+    def prepare(self, live=None, files=(("src/a.ts", None),), pull=PULL, fly_available=True, stacked=False):
         client, _ = gh({("GET", "pulls/5/files"): (200, [{"filename": f, **({"previous_filename": p} if p else {})} for f, p in files]),
                         ("GET", "pulls/5"): (200, live or pr())})
-        return ci.prepare(client, pull, REPO, fly_available)
+        return ci.prepare(client, pull, REPO, fly_available, stacked)
 
     def test_each_skip(self):
         self.assertEqual(self.prepare(live=pr(head=OTHER)), contracts.Skipped("obsolete"))
@@ -291,6 +356,15 @@ class Prepare(unittest.TestCase):
         self.assertEqual(self.prepare(pull=contracts.Pull(5, HEAD, 99, "opened")), contracts.Skipped("fork"))
         self.assertEqual(self.prepare(files=(("docs/a.md", None), ("README.md", None))), contracts.Skipped("docs"))
         self.assertEqual(self.prepare(fly_available=False), contracts.Skipped("missing-secret"))
+        self.assertEqual(self.prepare(stacked=True), contracts.Skipped(
+            "stacked", "its preview deploys once the layers below it merge and it is based on the default branch"))
+        self.assertEqual(self.prepare(stacked=True, files=(("docs/a.md", None),)), contracts.Skipped("docs"))
+
+    def test_a_stacked_layer_is_one_whose_base_is_not_the_default_branch(self):
+        event = {"repository": {"default_branch": "main"}, "pull_request": {"base": {"ref": "main"}}}
+        self.assertFalse(ci._stacked(event))
+        self.assertTrue(ci._stacked({**event, "pull_request": {"base": {"ref": "land/phase-1"}}}))
+        self.assertFalse(ci._stacked({"repository": {"default_branch": "main"}, "inputs": {"pull_request": 5}}))
 
     def test_a_rename_out_of_docs_is_code(self):
         self.assertIsInstance(self.prepare(files=(("docs/a.md", "src/a.md"),)), contracts.Plan)
@@ -381,11 +455,15 @@ class Release(unittest.TestCase):
         self.assertEqual(envs, ["PREVIEW=1", f"PREVIEW_REVISION={REVISION}", "PREVIEW_ORIGIN=https://site-pr-5.fly.dev",
                                 "PORT=8080", "STRIPE=sk_test_9"])
 
-    def test_a_missing_test_value_fails_deploy_before_fly_is_called(self):
-        fly = FakeFly(apps={"site-images"})
-        with self.assertRaisesRegex(contracts.StageFailure, "STRIPE needs the test key STRIPE_KEY") as caught:
-            deploy.deploy(REPO, PLAN, contracts.Declaration((self.app(),)), self.tree, RUN, fly, lambda: True)
-        self.assertEqual((caught.exception.stage, fly.calls), ("deploy", []))
+    def test_a_test_key_with_no_value_runs_its_service_off_and_is_named(self):
+        target = self.app()
+        self.assertFalse([pair for pair in deploy.environment(target, "https://x.fly.dev", REVISION, {}) if pair.startswith("STRIPE=")])
+        self.assertIn("STRIPE=sk_test_1", deploy.environment(target, "https://x.fly.dev", REVISION, {"STRIPE_KEY": "sk_test_1"}))
+        self.assertEqual(deploy.waiting(contracts.Declaration((target,)), {}), ("STRIPE_KEY",))
+        self.assertEqual(deploy.waiting(contracts.Declaration((target,)), {"STRIPE_KEY": "sk_test_1"}), ())
+        waiting = contracts.Released(REVISION, RELEASED.targets, ("STRIPE_KEY",))
+        self.assertEqual(contracts.result_from_json(contracts.result_json(waiting)), waiting)
+        self.assertEqual(contracts.result_from_json(contracts.result_json(RELEASED)).waiting, ())
 
     def test_a_pin_that_finds_no_version_fails_build(self):
         (self.tree / "infra").mkdir(exist_ok=True)
@@ -608,6 +686,18 @@ class Publish(unittest.TestCase):
                 self.assertTrue(post.comment("cychien/site", PULL, contracts.Failure(stage, "x"), RUN, None).endswith("\n\n" + post.STALE_SETUP))
         self.assertNotIn("/make-preview", post.comment("cychien/site", PULL, contracts.Failure("request", ci.NO_REQUEST), RUN, None))
 
+    def test_the_comment_names_each_secret_a_switched_off_service_waits_for(self):
+        waiting = contracts.Released(REVISION, RELEASED.targets, ("MAIL_KEY", "STRIPE_KEY"))
+        body = post.comment("cychien/site", PULL, contracts.Reviewed(waiting, self.EVIDENCE), RUN, None)
+        self.assertIn("Switched off until the repository has its secret: `PREVIEW_TEST_MAIL_KEY`, `PREVIEW_TEST_STRIPE_KEY`. Set it "
+                      "from `.env.preview` with `gh secret set -f .env.preview`; the next push uses it.", body)
+        self.assertNotIn("Switched off", post.comment("cychien/site", PULL, contracts.Reviewed(RELEASED, self.EVIDENCE), RUN, None))
+
+    def test_a_token_failure_names_the_gateways_reason_not_a_stale_setup(self):
+        body = post.comment("cychien/site", PULL, contracts.Failure("token", "the gateway refused the token: HTTP 403 not_installed"), RUN, None)
+        self.assertIn("failed at **token**: the gateway refused the token: HTTP 403 not\\_installed", body)
+        self.assertNotIn(post.STALE_SETUP, body)
+
     def test_a_moved_head_writes_nothing(self):
         code, send = self.publish(contracts.Reviewed(RELEASED, self.EVIDENCE), live=pr(head=OTHER))
         self.assertEqual(send.written(), [])
@@ -756,16 +846,20 @@ class Browser(unittest.TestCase):
             (f"{origin}/logo.png", "image", "net::ERR_CONNECTION_RESET"),
             ("https://crisp.chat/l.js", "fetch", "net::ERR_BLOCKED_BY_CLIENT"))], [False, True, True, False, False])
 
-    def test_each_test_value_is_masked_line_by_line(self):
+    def test_each_kept_test_value_is_masked(self):
         out = io.StringIO()
         with unittest.mock.patch("sys.stdout", out):
-            ci.mask('{"STRIPE_KEY": "sk_test_1", "PEM": "line one\\nline two"}')
-            ci.mask("not json")
-        self.assertEqual(out.getvalue(), "::add-mask::sk_test_1\n::add-mask::line one\n::add-mask::line two\n")
-        out = io.StringIO()
-        with unittest.mock.patch("sys.stdout", out):
-            ci.mask('{"STRIPE_KEY": "a%0Ab%25"}')
-        self.assertEqual(out.getvalue(), "::add-mask::a%250Ab%2525\n")
+            ci.mask({"STRIPE_KEY": "sk_test_1", "MAIL_KEY": "a%0Ab%25"})
+        self.assertEqual(out.getvalue(), "::add-mask::sk_test_1\n::add-mask::a%250Ab%2525\n")
+
+    def test_the_repository_secrets_leave_the_environment_before_anything_runs(self):
+        env = {"PREVIEW_SECRETS": '{"PREVIEW_TEST_STRIPE_KEY": "sk_test_1", "github_token": "g"}'}
+        with unittest.mock.patch.dict("os.environ", {"PREVIEW_SECRETS": "x"}):
+            self.assertEqual(ci.repository_secrets(env), {"PREVIEW_TEST_STRIPE_KEY": "sk_test_1", "github_token": "g"})
+            self.assertNotIn("PREVIEW_SECRETS", os.environ)
+        self.assertEqual(env, {})
+        for text in ("", "not json", "[1]"):
+            self.assertEqual(ci.repository_secrets({"PREVIEW_SECRETS": text}), {})
 
     def test_two_threads_never_interleave_their_guarded_output(self):
         import threading
@@ -824,7 +918,7 @@ class GitRepo(unittest.TestCase):
         self.git(self.root, "remote", "set-head", "origin", "main")
 
     def args(self, **values):
-        return argparse.Namespace(**{"name": None, "org": None, "region": None, "key": [], "origin": [], **values})
+        return argparse.Namespace(**{"name": None, "org": None, "region": None, "key": [], "origin": [], "gateway": None, **values})
 
     def gate(self, workflow=None):
         self.commit({".github/land.json": json.dumps({"version": 1, "mode": "gated"}),
@@ -835,11 +929,12 @@ class Status(GitRepo):
     def status(self):
         return install.status(self.install, list_secrets=lambda repo: {"PREVIEW_FLY_TOKEN"})
 
-    def test_names_the_owners_one_enable_line(self):
+    def test_names_land_next_and_the_owners_push_of_the_workflow(self):
         install.vendor(self.install, self.args(name="site", org="previews", region="nrt"))
         self.assertEqual(self.status(), (
-            "the previews are not on main yet: commit them on a branch, run `make-preview prove`, and hand the owner "
-            "`skit land preview enable`, run in this repository's checkout, which installs them",))
+            "the previews are not on main yet: commit them on a branch, run `make-preview prove`, and open the pull request with "
+            "`land next`; when the branch adds or changes .github/workflows/land-preview.yml, the owner pushes it first with "
+            "`! git push -u origin <branch>`, since the bot may not push a workflow",))
 
     def test_lists_what_is_missing_then_nothing_once_installed(self):
         self.gate()
@@ -847,8 +942,6 @@ class Status(GitRepo):
         install.vendor(self.install, self.args(name="site", org="previews", region="nrt"))
         self.assertEqual([line.split(":")[0] for line in self.status()], ["the previews are not on main yet"])
         self.commit({})
-        self.assertIn("preview/boot is not a required check", self.status()[0])
-        self.commit({".github/land.json": json.dumps({"version": 1, "mode": "gated", "checks": ["preview/boot"]})})
         self.assertEqual(self.status(), ())
 
     def test_placeholders_are_named(self):
@@ -856,15 +949,52 @@ class Status(GitRepo):
         install.vendor(self.install, self.args())
         self.assertIn("has no name, preview_org, region yet", self.status()[0])
 
-    def test_allowed_test_keys_need_their_secret(self):
+    def test_each_allowed_test_key_without_its_secret_is_named_with_the_env_file(self):
         self.gate()
-        install.vendor(self.install, self.args(name="site", org="previews", region="nrt", key=["STRIPE_KEY"]))
-        self.assertEqual(self.status()[0], "the repository has no PREVIEW_TEST_VALUES secret: the owner's "
-                                           "`skit land preview enable --key <NAME>` stores it")
+        install.vendor(self.install, self.args(name="site", org="previews", region="nrt", key=["STRIPE_KEY", "MAIL_KEY"]))
         self.commit({})
-        self.assertEqual(self.status()[0], "the repository has no PREVIEW_TEST_VALUES secret: the owner's "
-                                           "`skit land preview keys` stores it")
+        self.assertEqual(self.status(), (
+            "the repository has no PREVIEW_TEST_MAIL_KEY, PREVIEW_TEST_STRIPE_KEY secret, so those services run switched off: the "
+            "owner fills .env.preview from .env.preview.example and runs `gh secret set -f .env.preview`",))
+        known = {"PREVIEW_FLY_TOKEN", "PREVIEW_TEST_MAIL_KEY", "PREVIEW_TEST_STRIPE_KEY"}
+        self.assertEqual(install.status(self.install, list_secrets=lambda repo: known), ())
 
+    def test_a_fly_token_comes_from_the_gateway_or_the_secret(self):
+        self.gate()
+        install.vendor(self.install, self.args(name="site", org="previews", region="nrt"))
+        self.commit({})
+        self.assertEqual(install.status(self.install, list_secrets=lambda repo: set()), (
+            "no Fly token: repository.json names no gateway and the repository has no PREVIEW_FLY_TOKEN secret; connect this "
+            "machine to the gateway (`guard.py gateway connect`) and run `make-preview vendor`",))
+        install.vendor(self.install, self.args(gateway="https://gateway.example.com/"))
+        self.commit({})
+        self.assertEqual(install.status(self.install, list_secrets=lambda repo: set()), ())
+        self.assertEqual(json.loads((self.root / install.CONTROL / "repository.json").read_text())["gateway"], "https://gateway.example.com")
+
+    def test_vendor_writes_the_example_env_file_and_ignores_the_real_one(self):
+        install.vendor(self.install, self.args(name="site", org="previews", region="nrt"))
+        self.assertFalse((self.root / ".env.preview.example").exists())
+        (self.root / ".gitignore").write_text("node_modules")
+        install.vendor(self.install, self.args(key=["STRIPE_KEY"]))
+        example = (self.root / ".env.preview.example").read_text()
+        self.assertEqual(example, install.ENV_HEADER + "\n\n# STRIPE_KEY: <where the owner gets a test-mode value>\nPREVIEW_TEST_STRIPE_KEY=\n")
+        self.assertEqual((self.root / ".gitignore").read_text(), "node_modules\n.env.preview\n")
+        (self.root / ".env.preview.example").write_text(example.replace("<where the owner gets a test-mode value>", "dashboard.stripe.com, test mode")
+                                                        .replace("PREVIEW_TEST_STRIPE_KEY=", "PREVIEW_TEST_STRIPE_KEY=sk_test_leaked"))
+        install.vendor(self.install, self.args(key=["STRIPE_KEY", "MAIL_KEY"]))
+        self.assertEqual((self.root / ".env.preview.example").read_text(), install.ENV_HEADER + (
+            "\n\n# MAIL_KEY: <where the owner gets a test-mode value>\nPREVIEW_TEST_MAIL_KEY=\n"
+            "\n# STRIPE_KEY: dashboard.stripe.com, test mode\nPREVIEW_TEST_STRIPE_KEY=\n"))
+        self.assertEqual((self.root / ".gitignore").read_text(), "node_modules\n.env.preview\n")
+        self.git(self.root, "add", "-A")
+        (self.root / ".env.preview").write_text("PREVIEW_TEST_STRIPE_KEY=sk_test_1\n")
+        self.assertEqual(self.git(self.root, "status", "--porcelain", "--", ".env.preview"), "")
+
+    def test_the_env_file_reads_as_gh_secret_set_reads_it(self):
+        path = self.tmp / "env"
+        path.write_text("# comment\n\nexport PREVIEW_TEST_A=\"a b\"\nPREVIEW_TEST_B='x=y'\nPREVIEW_TEST_C=\nnot a pair\n")
+        self.assertEqual(install.read_env_file(path), {"PREVIEW_TEST_A": "a b", "PREVIEW_TEST_B": "x=y", "PREVIEW_TEST_C": ""})
+        self.assertEqual(install.read_env_file(self.tmp / "missing"), {})
 
 class Vendor(GitRepo):
     def test_writes_once_and_keeps_the_owners_files(self):
@@ -1022,8 +1152,7 @@ class Prove(GitRepo):
         self.assertIn("not the current copy", outcome["refused"])
         self.assertEqual(said, [])
 
-    def test_a_missing_test_value_is_refused_without_waiting_for_the_turn(self):
-        self.hold("/work/tallyo (pid 4242, the tree 0123456789ab, since 10:00:00)")
+    def declare_stripe(self):
         config = self.root / install.CONTROL / "repository.json"
         config.write_text(json.dumps({**json.loads(config.read_text()), "runtime_test_keys": ["STRIPE_KEY"]}))
         app = self.root / ".preview" / "app.json"
@@ -1031,13 +1160,17 @@ class Prove(GitRepo):
         declared["targets"][0]["environment"] = {"STRIPE": {"test_key": "STRIPE_KEY"}}
         app.write_text(json.dumps(declared))
         self.git(self.root, "add", "-A")
+
+    def test_a_live_value_in_env_preview_is_refused_without_waiting_for_the_turn(self):
+        self.hold("/work/tallyo (pid 4242, the tree 0123456789ab, since 10:00:00)")
+        self.declare_stripe()
+        (self.root / ".env.preview").write_text("PREVIEW_TEST_STRIPE_KEY=sk_live_1\n")
         said, fly = [], FakeFly({"site-images"})
         thread, outcome, _ = self.in_thread(said, fly)
         thread.join(30)
         self.assertFalse(thread.is_alive())
-        self.assertEqual(outcome["refused"], "the staged tree: target site: STRIPE needs the test key STRIPE_KEY, which the "
-                                             "PREVIEW_TEST_VALUES secret does not hold; set PREVIEW_TEST_VALUES to the JSON "
-                                             "of its test keys")
+        self.assertEqual(outcome["refused"], ".env.preview: PREVIEW_TEST_STRIPE_KEY looks like a live key; a preview takes a "
+                                             "test-mode key or none")
         self.assertEqual((said, fly.calls), ([], []))
 
     def test_a_waiter_names_itself_before_it_says_it_proves(self):
@@ -1077,7 +1210,7 @@ class Prove(GitRepo):
         thread.join(30)
         self.assertEqual((outcome, self.lock_file.read_text()), ({"broken": True}, ""))
 
-    def test_a_passing_proof_is_recorded_for_the_staged_tree(self):
+    def test_a_passing_proof_photographs_the_staged_tree_and_destroys_its_apps(self):
         fly, said = FakeFly({"site-images"}), []
         proof = install.prove(self.install, [["/"], ["/pricing", "#plans"]], self.tmp / "shots", said.append, fly=fly,
                               browser=self.browser)
@@ -1087,7 +1220,6 @@ class Prove(GitRepo):
         app = [c[1] for c in fly.calls if c[0] == "create"][-1]
         self.assertRegex(app, r"^site-pr-9[0-9]{8}$")
         self.assertIn(("destroy", app), fly.calls)
-        self.assertEqual(json.loads((install.common_dir(self.root) / install.PROOF).read_text())["tree"], tree)
 
     def test_a_proof_with_no_shot_still_deploys_and_photographs_the_smoke_pages(self):
         fly = FakeFly({"site-images"})
@@ -1096,7 +1228,7 @@ class Prove(GitRepo):
         self.assertTrue(any(c[0] == "create" for c in fly.calls))
         self.assertTrue(any(c[:1] == ("deploy",) for c in fly.calls))
 
-    def test_a_failed_release_still_destroys_and_records_nothing(self):
+    def test_a_failed_release_still_destroys(self):
         fly = FakeFly({"site-images"}, failing={"build"})
         with self.assertRaisesRegex(install.Refused, "failed at build"):
             install.prove(self.install, [["/"]], self.tmp / "shots", lambda line: None,
@@ -1104,14 +1236,12 @@ class Prove(GitRepo):
         destroyed = [name for kind, name in (c[:2] for c in fly.calls) if kind == "destroy"]
         self.assertEqual(len(destroyed), 1)
         self.assertRegex(destroyed[0], r"^site-pr-9[0-9]{8}$")
-        self.assertFalse((install.common_dir(self.root) / install.PROOF).exists())
 
     def test_an_app_left_on_fly_fails_the_proof(self):
         fly = FakeFly({"site-images"})
         fly.destroy = lambda name: False
         with self.assertRaisesRegex(install.Refused, r"left site-pr-9[0-9]{8} on Fly"):
             install.prove(self.install, [["/"]], self.tmp / "shots", lambda line: None, fly=fly, browser=self.browser)
-        self.assertFalse((install.common_dir(self.root) / install.PROOF).exists())
 
     def test_a_staged_copy_that_differs_is_refused(self):
         workflow = self.root / install.WORKFLOW
@@ -1142,94 +1272,22 @@ class Prove(GitRepo):
         with self.assertRaisesRegex(install.Refused, "not the current copy"):
             install.prove(self.install, [["/"]], self.tmp / "shots", fly=FakeFly())
 
-    def test_test_values_the_repository_does_not_allow_are_refused_before_fly(self):
-        fly = FakeFly({"site-images"})
-        with self.assertRaisesRegex(install.Refused, "OTHER, which repository.json's runtime_test_keys do not allow"):
-            install.prove(self.install, [["/"]], self.tmp / "shots", fly=fly, env={"PREVIEW_TEST_VALUES": '{"OTHER": "x"}'})
-        self.assertEqual(fly.calls, [])
+    def test_a_test_key_runs_with_its_env_preview_value_or_switched_off(self):
+        self.declare_stripe()
+        said = []
+        install.prove(self.install, [["/"]], self.tmp / "shots", said.append, fly=FakeFly({"site-images"}), browser=self.browser, env={})
+        self.assertIn("switched off for want of a value in .env.preview: PREVIEW_TEST_STRIPE_KEY", said)
+        (self.root / ".env.preview").write_text("# test mode\nexport PREVIEW_TEST_STRIPE_KEY='sk_test_1'\n")
+        fly, said = FakeFly({"site-images"}), []
+        install.prove(self.install, [["/"]], self.tmp / "shots", said.append, fly=fly, browser=self.browser, env={})
+        self.assertFalse([line for line in said if "switched off" in line])
+        self.assertIn("STRIPE=sk_test_1", [arg for call in fly.calls for arg in call])
 
     def test_a_signed_out_proof_photographs_signed_out(self):
         fly = FakeFly({"site-images"})
         install.prove(self.install, [["/sign-in"]], self.tmp / "shots", lambda line: None, fly=fly, browser=self.browser,
                       signed_out=True)
         self.assertEqual(json.loads((self.tmp / "shots" / "plan.json").read_text())["session"], "signed-out")
-
-
-class OwnerSide(GitRepo):
-    """What the owner's `skit land setup --apply` reads from make-preview."""
-
-    def proved(self, key=()):
-        install.vendor(self.install, self.args(name="site", org="previews", region="nrt", key=list(key)))
-        self.git(self.root, "checkout", "-q", "-b", "previews")
-        self.git(self.root, "add", "-A")
-        self.git(self.root, "commit", "-qm", "previews")
-        tree = self.git(self.root, "rev-parse", "HEAD^{tree}").strip()
-        (install.common_dir(self.root) / install.PROOF).write_text(json.dumps({"tree": tree}))
-
-    def test_the_proved_branch_is_the_one_whose_head_holds_the_proved_tree_seen_from_any_worktree(self):
-        self.assertIsNone(install.proved_branch(self.root))
-        self.assertFalse(install.proof_exists(self.root))
-        self.proved()
-        head = self.git(self.root, "rev-parse", "previews").strip()
-        self.assertEqual(install.proved_branch(self.root), install.ProvedBranch("previews", head))
-        other = self.tmp / "other"
-        self.git(self.root, "worktree", "add", "-q", "-b", "elsewhere", str(other), "main")
-        self.assertEqual(install.common_dir(other).resolve(), install.common_dir(self.root).resolve())
-        self.assertEqual(install.proved_branch(other), install.ProvedBranch("previews", head))
-        self.commit({"README.md": "moved on\n"}, branch="previews")
-        self.assertIsNone(install.proved_branch(self.root))
-        self.assertTrue(install.proof_exists(self.root))
-
-    def test_owner_needs_the_org_and_each_secret_the_previews_at_a_ref_use(self):
-        self.proved(key=["STRIPE_KEY"])
-        self.assertEqual(install.owner_needs(self.root, "previews"),
-                         install.OwnerNeeds("previews", ("PREVIEW_FLY_TOKEN", "PREVIEW_TEST_VALUES")))
-        with self.assertRaisesRegex(install.Refused, "main has no .preview/control/repository.json"):
-            install.owner_needs(self.root, "main")
-
-    def test_the_fly_token_comes_from_the_environment_or_a_new_org_token_never_on_argv(self):
-        needs = install.OwnerNeeds("previews", ("PREVIEW_FLY_TOKEN",))
-        ran = []
-
-        def run(argv, **kwargs):
-            ran.append(argv)
-            return subprocess.CompletedProcess(argv, 0, "FlyV1 fm2_new\n", "")
-        self.assertEqual(install.secret_value("PREVIEW_FLY_TOKEN", needs, "cychien/site", {"PREVIEW_FLY_TOKEN": "FlyV1 set"}, run), "FlyV1 set")
-        self.assertEqual(ran, [])
-        self.assertEqual(install.secret_value("PREVIEW_FLY_TOKEN", needs, "cychien/site", {}, run), "FlyV1 fm2_new")
-        self.assertEqual(ran, [["flyctl", "tokens", "create", "org", "-o", "previews", "-n", "land previews: cychien/site"]])
-        refused = lambda argv, **kwargs: subprocess.CompletedProcess(argv, 1, "", "not logged in")
-        with self.assertRaisesRegex(install.Refused, "flyctl could not create a token of previews: not logged in"):
-            install.secret_value("PREVIEW_FLY_TOKEN", needs, "cychien/site", {}, refused)
-        self.assertEqual(install.secret_value("PREVIEW_TEST_VALUES", needs, "cychien/site", {"PREVIEW_TEST_VALUES": "{}"}, run), "{}")
-
-    def test_setup_asks_for_a_login_before_it_needs_one(self):
-        ok = lambda argv, **kwargs: subprocess.CompletedProcess(argv, 0, "me@example.com", "")
-        out = lambda argv, **kwargs: subprocess.CompletedProcess(argv, 1, "", "no access token")
-        self.assertIsNone(install.token_ready({"PREVIEW_FLY_TOKEN": "FlyV1 x"}, out))
-        self.assertIsNone(install.token_ready({}, ok))
-        self.assertIn("flyctl is not logged in", install.token_ready({}, out))
-
-        def missing(argv, **kwargs):
-            raise FileNotFoundError(argv[0])
-        self.assertIn("flyctl is not installed", install.token_ready({}, missing))
-
-    def test_test_values_are_checked_by_the_control_at_the_ref_before_anything_changes(self):
-        self.proved(key=["STRIPE_KEY"])
-        problem = lambda value: install.test_values_problem(self.root, "previews", "cychien/site", {"PREVIEW_TEST_VALUES": value} if value else {})
-        self.assertIn("set PREVIEW_TEST_VALUES", problem(None))
-        self.assertEqual(problem('{"STRIPE_KEY": "sk_live_1"}'), "PREVIEW_TEST_VALUES: STRIPE_KEY looks like a live key; a preview takes a test-mode key or none")
-        self.assertIn("runtime_test_keys do not allow", problem('{"OTHER": "x"}'))
-        self.assertIsNone(problem('{"STRIPE_KEY": "sk_test_1"}'))
-        (self.root / ".preview/control/contracts.py").write_text("raise SystemExit('the repository ran its own code')\n")
-        self.git(self.root, "commit", "-qam", "tampered")
-        self.assertIsNone(problem('{"STRIPE_KEY": "sk_test_1"}'))
-        self.assertIn("looks like a live key", problem('{"STRIPE_KEY": "sk_live_1"}'))
-
-    def test_install_and_configure_actions_are_gone(self):
-        for command in ("install", "configure-actions"):
-            with self.assertRaises(SystemExit), unittest.mock.patch("sys.stderr", io.StringIO()):
-                install.parser().parse_args([command])
 
 
 if __name__ == "__main__":

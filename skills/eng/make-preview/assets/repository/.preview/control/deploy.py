@@ -123,12 +123,15 @@ def environment(target: TargetSpec, origin: str, revision: str, test_values: Map
                 env[name] = text
             case TestKey(key) if key in test_values:
                 env[name] = test_values[key]
-            case TestKey(key):
-                raise StageFailure("deploy", f"target {target.name}: {name} needs the test key {key}, which the "
-                                             "PREVIEW_TEST_VALUES secret does not hold")
-            case Off():
+            case TestKey() | Off():
                 pass
     return [f"{name}={text}" for name, text in env.items()]
+
+
+def waiting(declaration: Declaration, test_values: Mapping[str, str]) -> tuple[str, ...]:
+    """The test keys a target names that have no value, so their services run switched off."""
+    return tuple(sorted({value.name for target in declaration.targets for _, value in target.environment
+                         if isinstance(value, TestKey) and value.name not in test_values}))
 
 
 def failed_stage(log: str, revision: str) -> str | None:
@@ -202,4 +205,4 @@ def deploy(repository: Repository, plan: Plan, declaration: Declaration, tree: P
         lives = list(pool.map(lambda args: release(*args), zip(targets, images, apps, envs)))
         deadline = time.monotonic() + deadline_s
         list(pool.map(lambda pair: health.wait_ready(pair[0], deadline, failed=lambda: boot_failure(pair[1])), zip(lives, apps)))
-    return Released(revision, tuple(lives))
+    return Released(revision, tuple(lives), waiting(declaration, test_values or {}))

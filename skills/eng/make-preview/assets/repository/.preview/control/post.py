@@ -9,7 +9,7 @@ import urllib.parse
 from pathlib import Path
 
 import conventions
-from contracts import Evidence, Failure, Publication, Pull, Released, Repository, Reviewed, Run, Skipped
+from contracts import TEST_SECRET_PREFIX, Evidence, Failure, Publication, Pull, Released, Repository, Reviewed, Run, Skipped
 from github_api import GitHub, GitHubError
 
 COMMENT_MARK = "<!-- land-preview:comment v1 -->"
@@ -20,7 +20,10 @@ MAX_PNG_BYTES = 8 << 20
 MARKDOWN = re.compile(r"([\\`*_{}\[\]()<>#+!|~])")
 SKIP_NOTES = {
     "fork": "No preview: this pull request comes from a fork, and a fork's pull request gets no deploy token.",
-    "missing-secret": "No preview: this repository has no `PREVIEW_FLY_TOKEN` secret, so nothing was deployed.",
+    "missing-secret": ("No preview: this repository has no Fly token, neither a `PREVIEW_FLY_TOKEN` secret nor a `gateway` in "
+                       "`.preview/control/repository.json`, so nothing was deployed."),
+    "stacked": ("No preview yet: this pull request is stacked on another branch, and its preview deploys once the layers below it "
+                "merge and it is based on the default branch."),
     "docs": "No preview: this head changes documentation only.",
 }
 STALE_SETUP = ("If this pull request did not cause the failure, the preview's setup has fallen behind the app: run `/make-preview` "
@@ -145,9 +148,13 @@ def comment(slug: str, pull: Pull, result: Publication, run: Run, assets: str | 
     if isinstance(result, Failure):
         lines += [f"The preview of {head} failed at **{result.stage}**: {escape(result.summary)}",
                   "", f"[The run]({run.url}) has the details. The next push deploys it again."]
-        return "\n".join([*lines, "", STALE_SETUP] if result.stage != "request" else lines)
+        return "\n".join([*lines, "", STALE_SETUP] if result.stage not in ("request", "token") else lines)
     evidence = result.evidence
     lines += [f"**[Open the preview]({url(evidence.landing_url)})** - built from {head} ([run]({run.url})) {LINK_MARK}", ""]
+    if result.released.waiting:
+        secrets = ", ".join(f"`{TEST_SECRET_PREFIX}{key}`" for key in result.released.waiting)
+        lines += [f"Switched off until the repository has its secret: {secrets}. Set it from `.env.preview` with "
+                  "`gh secret set -f .env.preview`; the next push uses it.", ""]
     if evidence.failures:
         lines += ["The preview is up, but these pages failed in the browser:", "",
                   *(f"- {escape(failure)}" for failure in evidence.failures), "", STALE_SETUP, ""]

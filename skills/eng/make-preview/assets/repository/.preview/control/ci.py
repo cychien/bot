@@ -8,6 +8,10 @@ import os
 import secrets
 import sys
 import tempfile
+import urllib.error
+import urllib.parse
+import urllib.request
+from collections.abc import Callable, Mapping
 from pathlib import Path
 
 import cleanup
@@ -26,10 +30,10 @@ NO_REQUEST = ("the pull request does not say whether it gets a preview: `land ne
               "writes the request into its description")
 
 
-def prepare(gh: GitHub, pull: Pull, repository: Repository, fly_available: bool) -> Plan | Skipped | Failure:
+def prepare(gh: GitHub, pull: Pull, repository: Repository, fly_available: bool, stacked: bool = False) -> Plan | Skipped | Failure:
     """What this push needs, read from the open pull request itself: nothing for an old head, a fork, a change to docs
-    alone, a repository with no token, the owner's no-review or no-preview label, or a request for no preview; else its
-    request, which a code change must have."""
+    alone, a repository with no token, a stacked layer the gateway gives no token for, the owner's no-review or
+    no-preview label, or a request for no preview; else its request, which a code change must have."""
     pr = gh.ok("GET", f"pulls/{pull.number}")
     if pr.get("state") != "open" or pr["head"]["sha"] != pull.head:
         return Skipped("obsolete")
@@ -41,6 +45,8 @@ def prepare(gh: GitHub, pull: Pull, repository: Repository, fly_available: bool)
         return Skipped("docs")
     if not fly_available:
         return Skipped("missing-secret")
+    if stacked:
+        return Skipped("stacked", "its preview deploys once the layers below it merge and it is based on the default branch")
     waived = [label["name"] for label in pr.get("labels") or () if label.get("name") in conventions.OWNER_NO_PREVIEW]
     if waived:
         return Skipped("not-requested", f"the owner waived it ({waived[0]})")
@@ -55,7 +61,7 @@ def prepare(gh: GitHub, pull: Pull, repository: Repository, fly_available: bool)
     return Plan(pull, request, repository.browser_test_origins)
 
 
-def release(gh: GitHub, fly: Fly, repository: Repository, plan: Plan, run: Run, values: str = "") -> DeploymentResult:
+def release(gh: GitHub, fly: Fly, repository: Repository, plan: Plan, run: Run, found: Mapping[str, object]) -> DeploymentResult:
     def still_current() -> bool:
         live = gh.ok("GET", f"pulls/{plan.pull.number}")
         return live.get("state") == "open" and live["head"]["sha"] == plan.pull.head
@@ -69,9 +75,10 @@ def release(gh: GitHub, fly: Fly, repository: Repository, plan: Plan, run: Run, 
         except Invalid as e:
             return Failure("build", str(e))
         try:
-            allowed = test_values(values, repository, drop_unallowed=True)
+            allowed = test_values(found, repository)
         except Invalid as e:
             return Failure("deploy", str(e))
+        mask(allowed)
         return deploy.deploy(repository, plan, declaration, tree, run, fly, still_current, test_values=allowed)
     except StageFailure as e:
         return Failure(e.stage, e.summary)
@@ -91,16 +98,54 @@ def publication(result: DeploymentResult, evidence: Evidence | None, shoot_ok: b
     return Reviewed(result, evidence)
 
 
-def mask(values: str) -> None:
-    """Hide each test value in the run's log: GitHub masks a secret as a whole, not the values inside its JSON."""
+def mask(values: Mapping[str, str]) -> None:
+    for value in values.values():
+        print(f"::add-mask::{value.replace('%', '%25')}")
+
+
+def repository_secrets(env: dict) -> dict:
+    """The fly job's `toJSON(secrets)`, taken out of the environment so no child process inherits it."""
+    text = env.pop("PREVIEW_SECRETS", "") or ""
+    os.environ.pop("PREVIEW_SECRETS", None)
     try:
-        data = json.loads(values) if values.strip() else {}
+        found = json.loads(text) if text.strip() else {}
     except ValueError:
-        return
-    for value in data.values() if isinstance(data, dict) else ():
-        for line in str(value).splitlines():
-            if line.strip():
-                print(f"::add-mask::{line.replace('%', '%25')}")
+        return {}
+    return found if isinstance(found, dict) else {}
+
+
+def fly_token(env: Mapping[str, str], repository: Repository, opener: Callable = urllib.request.urlopen) -> str:
+    """The previews organization's token: the PREVIEW_FLY_TOKEN secret when the repository holds one, else the gateway's
+    answer to this run's GitHub Actions identity, masked before anything could print it. Raises StageFailure("token")."""
+    if env.get("FLY_API_TOKEN"):
+        return env["FLY_API_TOKEN"]
+    url, bearer = env.get("ACTIONS_ID_TOKEN_REQUEST_URL"), env.get("ACTIONS_ID_TOKEN_REQUEST_TOKEN")
+    if not (repository.gateway and url and bearer):
+        raise StageFailure("token", "no PREVIEW_FLY_TOKEN secret, and no gateway in repository.json or no id-token permission")
+    audience = urllib.parse.quote(repository.gateway, safe="")
+    try:
+        with opener(urllib.request.Request(f"{url}&audience={audience}", headers={"Authorization": f"Bearer {bearer}"}), timeout=30) as r:
+            identity = json.load(r)["value"]
+        print(f"::add-mask::{identity}")
+        ask = urllib.request.Request(f"{repository.gateway}/v1/fly/preview-token", data=b"", method="POST",
+                                     headers={"Authorization": f"Bearer {identity}", "User-Agent": "land-preview"})
+        with opener(ask, timeout=30) as r:
+            token = json.load(r)["token"]
+    except urllib.error.HTTPError as e:
+        raise StageFailure("token", f"the gateway refused the token: HTTP {e.code} {_error(e)}".rstrip()) from None
+    except (OSError, ValueError, KeyError, TypeError) as e:
+        raise StageFailure("token", f"no token from the gateway: {e}") from None
+    if not isinstance(token, str) or not token:
+        raise StageFailure("token", "the gateway answered with no token")
+    print(f"::add-mask::{token}")
+    return token
+
+
+def _error(e: urllib.error.HTTPError) -> str:
+    try:
+        return str(json.loads(e.read().decode(errors="replace")).get("error") or "")[:200]
+    except (OSError, ValueError, AttributeError):
+        return ""
 
 
 def output(values: dict[str, str], env: dict) -> None:
@@ -125,13 +170,22 @@ def _pull(event: dict) -> Pull:
     return Pull(int(pr["number"]), pr["head"]["sha"], int((pr["head"].get("repo") or {}).get("id") or 0), event["action"])
 
 
-def _fly(env: dict) -> Fly:
+def _fly(env: dict, repository: Repository) -> Fly:
+    token = fly_token(env, repository)
     binary = env.get("FLYCTL") or install_flyctl(tempfile.mkdtemp(prefix="flyctl-"))
-    return Fly(env["FLY_API_TOKEN"], binary)
+    return Fly(token, binary)
+
+
+def _stacked(event: dict) -> bool:
+    """The pull request's base is not the default branch: the gateway gives a token only to the default branch's
+    workflow, and pull_request_target runs the base's."""
+    pr, default = event.get("pull_request") or {}, (event.get("repository") or {}).get("default_branch")
+    return bool(pr) and bool(default) and (pr.get("base") or {}).get("ref") != default
 
 
 def main(argv: list[str] | None = None, env: dict | None = None) -> int:
     env = dict(os.environ) if env is None else env
+    found = repository_secrets(env)
     command = (argv if argv is not None else sys.argv[1:])[0]
     event = _event(env)
     repo_id = int((event.get("repository") or {}).get("id") or env.get("GITHUB_REPOSITORY_ID") or 0)
@@ -140,10 +194,16 @@ def main(argv: list[str] | None = None, env: dict | None = None) -> int:
     run = _run(env)
     if command == "fly":
         pull = _pull(event)
-        planned = prepare(gh, pull, repository, bool(env.get("FLY_API_TOKEN")))
-        values = env.get("PREVIEW_TEST_VALUES", "")
-        mask(values)
-        result = release(gh, _fly(env), repository, planned, run, values) if isinstance(planned, Plan) else planned
+        secret, gateway = bool(env.get("FLY_API_TOKEN")), bool(repository.gateway and env.get("ACTIONS_ID_TOKEN_REQUEST_URL"))
+        planned = prepare(gh, pull, repository, secret or gateway, not secret and _stacked(event))
+        result = planned
+        if isinstance(planned, Plan):
+            try:
+                fly = _fly(env, repository)
+            except StageFailure as e:
+                result = Failure(e.stage, e.summary)
+            else:
+                result = release(gh, fly, repository, planned, run, found)
         landing = result.landing_url(planned.request) if isinstance(result, Released) and isinstance(planned, Plan) else None
         post.record_release(gh, pull, result, run, landing)
         output({"plan": plan_json(planned) if isinstance(planned, Plan) else "", "result": result_json(result),
@@ -174,7 +234,11 @@ def main(argv: list[str] | None = None, env: dict | None = None) -> int:
         return code
     number = int((event.get("pull_request") or {}).get("number") or (event.get("inputs") or {}).get("pull_request") or 0)
     if command == "destroy":
-        destroyed = cleanup.destroy(gh, _fly(env), repository, number)
+        if not env.get("FLY_API_TOKEN") and _stacked(event):
+            output({"destroyed": "false"}, env)
+            print(f"#{number} was a stacked layer, which deploys nothing; the daily sweep destroys any preview left behind")
+            return 0
+        destroyed = cleanup.destroy(gh, _fly(env, repository), repository, number)
         output({"destroyed": "true" if destroyed else "false"}, env)
         print(f"the preview of #{number} {'is gone' if destroyed else 'stays: the pull request is open'}")
         return 0
@@ -183,7 +247,7 @@ def main(argv: list[str] | None = None, env: dict | None = None) -> int:
         return 0
     if command == "sweep":
         default = (event.get("repository") or {}).get("default_branch") or "main"
-        swept = cleanup.sweep(gh, _fly(env), repository, cleanup.dispatcher(gh, default))
+        swept = cleanup.sweep(gh, _fly(env, repository), repository, cleanup.dispatcher(gh, default))
         print(f"dispatched a destroy for {', '.join(f'#{n}' for n in swept) or 'no pull request'}")
         return 0
     print(f"ci.py: unknown command {command}", file=sys.stderr)

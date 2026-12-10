@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import re
 import urllib.parse
+from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from typing import Literal
@@ -15,8 +16,9 @@ from preview_request import PreviewRequest
 Action = Literal["opened", "synchronize", "reopened", "closed"]
 Stage = Literal["request", "build", "deploy", "boot", "browser", "publish"]
 Skip = Literal["docs", "fork", "missing-secret", "not-requested", "obsolete"]
-STAGES = ("request", "build", "deploy", "boot", "browser", "publish")
-SKIPS = ("docs", "fork", "missing-secret", "not-requested", "obsolete")
+STAGES = ("request", "token", "build", "deploy", "boot", "browser", "publish")
+SKIPS = ("docs", "fork", "missing-secret", "not-requested", "obsolete", "stacked")
+TEST_SECRET_PREFIX = "PREVIEW_TEST_"
 NAME = re.compile(r"[a-z][a-z0-9-]{1,29}")
 ORG = re.compile(r"[a-z0-9][a-z0-9-]{0,62}")
 REGION = re.compile(r"[a-z]{3}")
@@ -67,6 +69,7 @@ class Repository:
     limits: Limits
     runtime_test_keys: frozenset[str]
     browser_test_origins: frozenset[str]
+    gateway: str = ""
 
     @property
     def images_app(self) -> str:
@@ -198,6 +201,7 @@ class Released:
     for the browser."""
     revision: str
     targets: tuple[Live, ...]
+    waiting: tuple[str, ...] = ()  # test keys that ran switched off for want of their secret
 
     def target(self, name: str | None) -> Live:
         return self.targets[0] if name is None else next(t for t in self.targets if t.name == name)
@@ -283,8 +287,8 @@ def read_repository(path: Path, repo_id: int, slug: str, workflow_sha: str) -> R
         data = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError) as e:
         raise Invalid(f"{path.name} does not parse: {e}") from None
-    data = _object(data, {"version", "name", "preview_org", "region", "limits", "runtime_test_keys", "browser_test_origins"},
-                   path.name)
+    data = _object(data, {"version", "name", "preview_org", "region", "limits", "runtime_test_keys", "browser_test_origins",
+                          "gateway"}, path.name)
     if data.get("version") != 1:
         raise Invalid(f"{path.name}: version must be 1")
     limits = _object(data.get("limits"), {"targets", "memory_mb", "shots"}, "limits")
@@ -301,7 +305,8 @@ def read_repository(path: Path, repo_id: int, slug: str, workflow_sha: str) -> R
                       _int(limits.get("memory_mb"), MEMORY_STEP, 16384, "limits.memory_mb"),
                       _int(limits.get("shots"), 1, preview_request.MAX_SHOTS, "limits.shots")),
         runtime_test_keys=frozenset(_str(k, ENV_NAME, "a runtime test key") for k in keys),
-        browser_test_origins=frozenset(_str(o, ORIGIN, "a browser test origin") for o in origins))
+        browser_test_origins=frozenset(_str(o, ORIGIN, "a browser test origin") for o in origins),
+        gateway=_str(data["gateway"], ORIGIN, "gateway") if data.get("gateway") else "")
 
 
 def _inside(root: Path, value: object, what: str, kind: Literal["file", "dir"]) -> PurePosixPath:
@@ -427,28 +432,26 @@ def declared_keys(root: Path) -> frozenset[str]:
     return frozenset(k for k in keys if isinstance(k, str)) if isinstance(keys, list) else frozenset()
 
 
-def test_values(text: str, repository: Repository, drop_unallowed: bool = False) -> dict[str, str]:
-    """The PREVIEW_TEST_VALUES secret: one line of text per test key repository.json allows, none shaped like a live key.
-    With `drop_unallowed`, a value for a key it does not allow yet is left out instead of refusing the secret."""
-    if not text.strip():
-        return {}
-    try:
-        data = json.loads(text)
-    except ValueError:
-        raise Invalid("PREVIEW_TEST_VALUES is not a JSON object") from None
-    if not isinstance(data, dict):
-        raise Invalid("PREVIEW_TEST_VALUES is not a JSON object")
-    unknown = sorted(set(data) - repository.runtime_test_keys)
-    if drop_unallowed:
-        data, unknown = {k: v for k, v in data.items() if k in repository.runtime_test_keys}, []
-    if unknown:
-        raise Invalid(f"PREVIEW_TEST_VALUES holds {', '.join(unknown)}, which repository.json's runtime_test_keys do not allow")
-    for name, value in data.items():
-        if not isinstance(value, str) or not value or len(value) > 4096 or re.search(r"[\x00-\x1f\x7f]", value):
-            raise Invalid(f"PREVIEW_TEST_VALUES: {name} must be one line of text")
+def test_secret(key: str) -> str:
+    """The repository secret, or `.env.preview` line, that holds test key `key`."""
+    return f"{TEST_SECRET_PREFIX}{key}"
+
+
+def test_values(found: Mapping[str, object], repository: Repository) -> dict[str, str]:
+    """Each test key repository.json allows whose `PREVIEW_TEST_<KEY>` in `found` (the repository's secrets, or
+    `.env.preview`) holds a value: one line of text, not shaped like a live key. Any other entry is ignored, and a key
+    with no value is left out, so its service runs switched off."""
+    values = {}
+    for key in sorted(repository.runtime_test_keys):
+        value = found.get(test_secret(key))
+        if value in (None, ""):
+            continue
+        if not isinstance(value, str) or len(value) > 4096 or re.search(r"[\x00-\x1f\x7f]", value):
+            raise Invalid(f"{test_secret(key)} must be one line of text")
         if LIVE_KEY.search(value):
-            raise Invalid(f"PREVIEW_TEST_VALUES: {name} looks like a live key; a preview takes a test-mode key or none")
-    return dict(data)
+            raise Invalid(f"{test_secret(key)} looks like a live key; a preview takes a test-mode key or none")
+        values[key] = value
+    return values
 
 
 def check_request(declaration: Declaration, request: PreviewRequest, limits: Limits) -> None:
@@ -496,7 +499,7 @@ def plan_from_json(text: str) -> Plan:
 
 def result_json(result: DeploymentResult) -> str:
     if isinstance(result, Released):
-        data = {"kind": "released", "revision": result.revision,
+        data = {"kind": "released", "revision": result.revision, "waiting": list(result.waiting),
                 "targets": [{"name": t.name, "origin": t.origin, "revision": t.revision, "surface": _surface_data(t.surface)}
                             for t in result.targets]}
     elif isinstance(result, Skipped):
@@ -514,7 +517,8 @@ def result_from_json(text: str) -> DeploymentResult:
                                  str(t["revision"]), _surface(t["surface"])) for t in data["targets"])
             if not targets or any(t.revision != data["revision"] for t in targets):
                 raise Invalid("the released targets disagree on the revision")
-            return Released(str(data["revision"]), targets)
+            waiting = tuple(_str(k, ENV_NAME, "a waiting test key") for k in data.get("waiting") or ())
+            return Released(str(data["revision"]), targets, waiting)
         if data["kind"] == "skipped" and data["reason"] in SKIPS:
             return Skipped(data["reason"], str(data.get("note") or "")[:MAX_SUMMARY])
         if data["kind"] == "failure" and data["stage"] in STAGES:
