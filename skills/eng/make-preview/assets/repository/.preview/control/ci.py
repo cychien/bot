@@ -162,13 +162,13 @@ def _without(summary: str, sent: list[str]) -> str:
     for value in sent:
         if isinstance(value, str) and value:
             summary = summary.replace(value, "***")
-    return "".join(c if c.isprintable() else " " for c in summary)
+    return "".join(c if c.isprintable() else " " for c in summary)[:400]
 
 
 def _error(e: urllib.error.HTTPError) -> str:
     try:
         answer = json.loads(e.read().decode(errors="replace"))
-        return ": ".join(str(answer[k]) for k in ("error", "message") if answer.get(k))[:300]
+        return ": ".join(str(answer[k]) for k in ("error", "message") if answer.get(k))
     except (OSError, ValueError, AttributeError):
         return ""
 

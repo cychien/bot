@@ -318,20 +318,26 @@ export async function installationToken(env: Env, request: TokenRequest, now: nu
 }
 
 /** The repository's id and default branch, read with the App's read token, so only a repository the owner installed the
- * App on has one; else the Refusal. A cached token GitHub no longer accepts (the App reinstalled) is dropped and the
- * read tried once more with a new one. */
+ * App on has one; else the Refusal. The token must have been minted for the repository the slug names now: a public
+ * repository reads with any token, so a cached one for a repository since renamed away would vouch for whatever took
+ * its name. A cached token GitHub stopped accepting (the App reinstalled), or one minted for another repository, is
+ * dropped and the read tried once more with a new one. */
 export async function installedRepository(env: Env, repo: RepoName, now: number): Promise<{ id: number; branch: string } | Refusal> {
+  const key = cacheKey(env, `${repo.owner}/${repo.name}`, "read");
   try {
     for (let attempt = 0; ; attempt += 1) {
       const read = await installationToken(env, { repo, access: "read" }, now);
       if ("error" in read) return read;
       const response = await github(`/repos/${repo.owner}/${repo.name}`, read.token);
-      if ((response.status === 401 || response.status === 404) && attempt === 0) {
-        minted.delete(cacheKey(env, `${repo.owner}/${repo.name}`, "read"));
-        continue;
+      const refused = response.status === 401 || response.status === 404;
+      const info = refused ? null : await expect<{ id: number; default_branch: string }>(response, "repository");
+      if (info && info.id === minted.get(key)?.repoId) return { id: info.id, branch: info.default_branch };
+      minted.delete(key);
+      if (attempt > 0) {
+        return refused
+          ? { status: 502, error: "upstream_error", message: `GitHub refused the App's new read token for ${repo.owner}/${repo.name}.` }
+          : { status: 404, error: "not_installed", message: `The land App's token for ${repo.owner}/${repo.name} is for another repository.` };
       }
-      const info = await expect<{ id: number; default_branch: string }>(response, "repository");
-      return { id: info.id, branch: info.default_branch };
     }
   } catch (error) {
     if (!(error instanceof GitHubFailure)) throw error;

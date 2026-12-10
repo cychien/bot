@@ -178,6 +178,8 @@ def parse_checks(commit: dict, required: Optional[tuple[str, ...]]) -> tuple[mod
     """One Check per name in `required + (CHECK_NAME,)`, from the head commit's rollup. For land/policy only a check run
     from an Actions run on `pull_request_target` counts. A name reported more than once is FAILED when any report
     failed (a second green run does not release a red one, P5), else PENDING when any runs. A name nobody reported is
+    preview/boot, like land/policy's read of it, is only its newest report from the land-preview run, so a red one a
+    reopened pull request's new run replaced is over. A name nobody reported is
     PENDING while any Actions run on the head is unfinished or land/policy has not reported, and FAILED once all have:
     a skipped required check would otherwise wait forever. `required` None, a repository merged by hand, which has no
     land/policy and whose required checks a user's token cannot read: one Check per name the head reports."""
@@ -194,11 +196,13 @@ def parse_checks(commit: dict, required: Optional[tuple[str, ...]]) -> tuple[mod
         name = node.get("name") if node.get("__typename") == "CheckRun" else node.get("context")
         if name not in reports:
             continue
-        if name == model.CHECK_NAME:
+        if name in (model.CHECK_NAME, policy.PREVIEW_CHECK):
             suite = node.get("checkSuite") or {}
             if (suite.get("app") or {}).get("slug") != ACTIONS_APP or (suite.get("workflowRun") or {}).get("event") != policy.VERDICT_EVENT:
                 continue
         reports[name].append(node)
+    if reports.get(policy.PREVIEW_CHECK):
+        reports[policy.PREVIEW_CHECK] = [max(reports[policy.PREVIEW_CHECK], key=lambda node: node.get("databaseId") or 0)]
     policy_done = bool(reports[model.CHECK_NAME]) and all(_check_state(n) is not model.CheckState.PENDING for n in reports[model.CHECK_NAME])
     runs_done = bool(suites) and all(s.get("status") == "COMPLETED" for s in suites)
     checks = []

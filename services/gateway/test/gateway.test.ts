@@ -857,6 +857,7 @@ describe("the Fly token for land-preview", () => {
       ["no repository", await identity({ repository: "not a repo" })],
       ["a null header", `${b64url("null")}.${b64url("{}")}.c2ln`],
       ["null claims", `${b64url(JSON.stringify({ alg: "RS256", kid: "actions-key" }))}.${b64url("null")}.c2ln`],
+      ["a signature that is not base64url", (await identity()).replace(/\.[^.]+$/, ".***")],
     ];
     for (const [what, bearer] of cases) {
       const answer = await ask(bearer);
@@ -885,6 +886,17 @@ describe("the Fly token for land-preview", () => {
     expect((await ask(await identity({ repository: "cychien/fly-reinstalled" }))).status).toBe(200);
     expect(refused).toBe(1);
     expect(calls.filter((c) => c.url.endsWith("/app/installations/7/access_tokens")).length).toBe(2);
+  });
+
+  it("refuses a repository that took the name of one the App was installed on", async () => {
+    installed.set("cychien/fly-moved", { id: 510, branch: "main" });
+    expect((await ask(await identity({ repository: "cychien/fly-moved" }))).status).toBe(200);
+    installed.delete("cychien/fly-moved");
+    const serve = github;
+    github = (url, init) =>
+      url.endsWith("/repos/cychien/fly-moved") ? new Response(JSON.stringify({ id: 511, default_branch: "main" })) : serve(url, init);
+    const taken = await ask(await identity({ repository: "cychien/fly-moved", repository_id: "511" }));
+    expect([taken.status, taken.body.error]).toEqual([403, "not_installed"]);
   });
 
   it("answers not_configured with no Fly token held", async () => {

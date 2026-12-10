@@ -60,9 +60,11 @@ export async function actionsClaims(token: string, audience: string, now: number
   if (parts.length !== 3 || parts.some((part) => !part)) throw new Refused(401, "invalid_identity", "The bearer is not a JWT.");
   let header: { alg?: unknown; kid?: unknown };
   let claims: Claims;
+  let signature: Uint8Array;
   try {
     header = JSON.parse(new TextDecoder().decode(decode(parts[0])));
     claims = JSON.parse(new TextDecoder().decode(decode(parts[1])));
+    signature = decode(parts[2]);
   } catch {
     throw new Refused(401, "invalid_identity", "The bearer is not a JWT.");
   }
@@ -73,7 +75,7 @@ export async function actionsClaims(token: string, audience: string, now: number
   const jwk = find(await signingKeys(false)) ?? find(await signingKeys(true));
   if (!jwk) throw new Refused(401, "invalid_identity", "The token was signed with a key GitHub does not publish.");
   const key = await crypto.subtle.importKey("jwk", jwk, { name: "RSASSA-PKCS1-v1_5", hash: "SHA-256" }, false, ["verify"]);
-  const valid = await crypto.subtle.verify("RSASSA-PKCS1-v1_5", key, decode(parts[2]), new TextEncoder().encode(`${parts[0]}.${parts[1]}`));
+  const valid = await crypto.subtle.verify("RSASSA-PKCS1-v1_5", key, signature, new TextEncoder().encode(`${parts[0]}.${parts[1]}`));
   if (!valid) throw new Refused(401, "invalid_identity", "The token's signature is invalid.");
   if (claims.iss !== ACTIONS_ISSUER) throw new Refused(401, "invalid_identity", "The token was not issued by GitHub Actions.");
   const audiences = Array.isArray(claims.aud) ? claims.aud : [claims.aud];

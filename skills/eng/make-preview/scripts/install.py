@@ -212,13 +212,12 @@ def read_env_file(path: Path) -> dict[str, str]:
         if not sep or not name or name.startswith("#"):
             continue
         value = value.strip()
-        if len(value) >= 2 and value[0] == value[-1] == "'":
-            value = value[1:-1]
-        else:
-            if len(value) >= 2 and value[0] == value[-1] == '"':
-                value = value[1:-1]
-            elif " #" in value or "\t#" in value:
-                value = value[:min(i for i in (value.find(" #"), value.find("\t#")) if i >= 0)].rstrip()
+        quote = value[:1] if value[:1] in ("'", '"') else ""
+        if quote and quote in value[1:]:
+            value = value[1:value.index(quote, 1)]
+        elif " #" in value or "\t#" in value:
+            value = value[:min(i for i in (value.find(" #"), value.find("\t#")) if i >= 0)].rstrip()
+        if quote != "'":
             if "$" in value or "\\" in value:
                 raise Refused(f"{path.name} line {number}: {name.strip()} holds a $ or a backslash, which `gh secret set -f` "
                               "would expand; put the value in single quotes")
@@ -331,8 +330,8 @@ def status(install: Install, list_secrets: Callable[[str], set[str] | None] = se
                          f"{ENV_FILE} from {ENV_EXAMPLE} and runs `gh secret set -f {ENV_FILE}`")
     gate = on_default(root, LAND_POLICY)
     if gate is not None and PREVIEWS_POLICY_MARK not in gate:
-        lines.append(f"land's policy on {default} predates previews and will not wait for preview/boot: the owner runs "
-                     "`skit land setup` here once")
+        lines.append(f"land's setup on {default} predates previews: its policy will not wait for preview/boot, and on a public "
+                     "repository GitHub will not run the preview workflow; the owner runs `skit land setup` here once")
     if on_default(root, WORKFLOW) is None:
         lines.append(f"the previews are not on {default} yet: commit them on a branch, run `make-preview prove`, and open the pull "
                      f"request with `land next`; when the branch adds or changes {WORKFLOW}, the owner pushes it first with "

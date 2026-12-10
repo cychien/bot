@@ -339,6 +339,10 @@ class FlyToken(unittest.TestCase):
         echo = urllib.error.HTTPError("u", 401, "x", {}, io.BytesIO(b'{"error": "invalid_identity", "message": "bad oidc.jwt\\nfrom rt"}'))
         failure, _, _ = self.token([{"value": "oidc.jwt"}, echo])
         self.assertEqual(failure.summary, "the gateway refused the token: HTTP 401 invalid_identity: bad *** from ***")
+        long = "j" * 500
+        echo = urllib.error.HTTPError("u", 401, "x", {}, io.BytesIO(json.dumps({"error": "e", "message": "x" * 290 + long}).encode()))
+        failure, _, _ = self.token([{"value": long}, echo])
+        self.assertNotIn("j", failure.summary)
 
     def test_a_redirect_carries_no_bearer_anywhere(self):
         hits = []
@@ -898,7 +902,7 @@ class Browser(unittest.TestCase):
         script = workflow.split("run: |\n", 1)[1].split("\n\n", 1)[0]
         lines = [line.strip() for line in script.splitlines()]
         self.assertEqual(lines[0], """(umask 077 && cat > "$PREVIEW_SECRETS_FILE") <<'PREVIEW_SECRETS_END'""")
-        self.assertEqual(lines[2:], ["PREVIEW_SECRETS_END", 'python3 "$CONTROL/ci.py" fly'])
+        self.assertEqual(lines[2:], ["PREVIEW_SECRETS_END", 'rm -f -- "$0"', 'exec python3 "$CONTROL/ci.py" fly'])
         rendered = json.dumps({"PREVIEW_SECRETS_END": "PREVIEW_SECRETS_END\nx", "k": "a\nPREVIEW_SECRETS_END"}, indent=2)
         self.assertNotIn("PREVIEW_SECRETS_END", [line.strip() for line in rendered.splitlines()])
 
@@ -989,8 +993,9 @@ class Status(GitRepo):
         self.gate(workflow=setup.render_workflow().replace(install.PREVIEWS_POLICY_MARK, "def read_something_else("))
         install.vendor(self.install, self.args(name="site", org="previews", region="nrt"))
         self.commit({})
-        self.assertEqual(self.status(), ("land's policy on main predates previews and will not wait for preview/boot: the owner "
-                                         "runs `skit land setup` here once",))
+        self.assertEqual(self.status(), ("land's setup on main predates previews: its policy will not wait for preview/boot, and "
+                                         "on a public repository GitHub will not run the preview workflow; the owner runs "
+                                         "`skit land setup` here once",))
         self.assertIn(install.PREVIEWS_POLICY_MARK, setup.render_workflow())
 
     def test_placeholders_are_named(self):
@@ -1042,9 +1047,11 @@ class Status(GitRepo):
     def test_the_env_file_reads_as_gh_secret_set_reads_it(self):
         path = self.tmp / "env"
         path.write_text("# comment\n\nexport PREVIEW_TEST_A=\"a b\"\nPREVIEW_TEST_B='x=y $HOME #1'\nPREVIEW_TEST_C=\n"
-                        "PREVIEW_TEST_D=sk_test_1 # from the dashboard\nPREVIEW_TEST_E=a#b\nnot a pair\n")
+                        "PREVIEW_TEST_D=sk_test_1 # from the dashboard\nPREVIEW_TEST_E=a#b\nPREVIEW_TEST_F='sk_test_2' # dashboard\n"
+                        "PREVIEW_TEST_G=\"sk_test_3\" # dashboard\nnot a pair\n")
         self.assertEqual(install.read_env_file(path), {"PREVIEW_TEST_A": "a b", "PREVIEW_TEST_B": "x=y $HOME #1", "PREVIEW_TEST_C": "",
-                                                       "PREVIEW_TEST_D": "sk_test_1", "PREVIEW_TEST_E": "a#b"})
+                                                       "PREVIEW_TEST_D": "sk_test_1", "PREVIEW_TEST_E": "a#b",
+                                                       "PREVIEW_TEST_F": "sk_test_2", "PREVIEW_TEST_G": "sk_test_3"})
         self.assertEqual(install.read_env_file(self.tmp / "missing"), {})
         for line in ("PREVIEW_TEST_A=sk_$HOME", 'PREVIEW_TEST_A="sk_${X}"', 'PREVIEW_TEST_A="a\\nb"'):
             path.write_text(line + "\n")

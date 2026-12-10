@@ -1607,6 +1607,18 @@ class Checks(unittest.TestCase):
                                      model.Check("deploy", model.CheckState.PENDING)))
 
 
+class BootChecks(unittest.TestCase):
+    def test_preview_boot_is_its_newest_pull_request_target_report_from_actions(self):
+        boot = lambda job, conclusion="SUCCESS", event="pull_request_target": check_run("preview/boot", conclusion=conclusion, event=event, job=job)
+        verdict = check_run("land/policy", event="pull_request_target", job=9)
+        found = github.parse_checks(head_commit([boot(3, "FAILURE"), boot(5), verdict], [suite()]), ("preview/boot",))
+        self.assertEqual(found[0], model.Check("preview/boot", model.CheckState.PASSED, "https://x/job/5", 5))
+        found = github.parse_checks(head_commit([boot(5), boot(6, "FAILURE"), verdict], [suite()]), ("preview/boot",))
+        self.assertEqual(found[0].state, model.CheckState.FAILED)
+        forged = github.parse_checks(head_commit([boot(7, event="pull_request"), verdict], [suite()]), ("preview/boot",))
+        self.assertEqual(forged[0], model.Check("preview/boot", model.CheckState.FAILED, missing=True))
+
+
 class RateLimit(unittest.TestCase):
     def test_a_spent_rate_limit_is_a_wait_never_work_for_the_agent(self):
         for answer in ((200, {"errors": [{"type": "RATE_LIMITED", "message": "API rate limit already exceeded for installation ID 1."}]}),
