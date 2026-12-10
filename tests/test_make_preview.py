@@ -326,9 +326,9 @@ class FlyToken(unittest.TestCase):
 
     def test_a_refusal_names_the_gateways_reason_and_never_a_token(self):
         refused = urllib.error.HTTPError("https://gateway.example.com/v1/fly/preview-token", 403, "Forbidden", {},
-                                         io.BytesIO(b'{"error": "not_installed"}'))
+                                         io.BytesIO(b'{"error": "not_installed", "message": "The land App is not installed on cychien/site."}'))
         failure, _, _ = self.token([{"value": "oidc.jwt"}, refused])
-        self.assertEqual((failure.stage, failure.summary), ("token", "the gateway refused the token: HTTP 403 not_installed"))
+        self.assertEqual((failure.stage, failure.summary), ("token", "the gateway refused the token: HTTP 403 not_installed: The land App is not installed on cychien/site."))
         failure, _, _ = self.token([OSError("connection refused")])
         self.assertEqual((failure.stage, failure.summary), ("token", "no token from the gateway: connection refused"))
         failure, _, _ = self.token([{"value": "oidc.jwt"}, {"token": ""}])

@@ -143,7 +143,8 @@ def fly_token(env: Mapping[str, str], repository: Repository, opener: Callable =
 
 def _error(e: urllib.error.HTTPError) -> str:
     try:
-        return str(json.loads(e.read().decode(errors="replace")).get("error") or "")[:200]
+        answer = json.loads(e.read().decode(errors="replace"))
+        return ": ".join(str(answer[k]) for k in ("error", "message") if answer.get(k))[:300]
     except (OSError, ValueError, AttributeError):
         return ""
 
