@@ -1,9 +1,11 @@
-"""land setup installs the branch make-preview proved, the secrets its previews need, and preview/boot, in one command."""
+"""land preview enable installs the branch make-preview proved, the secrets its previews need, and preview/boot, through
+setup's machinery; land setup itself puts the gate on alone."""
 import base64
 import dataclasses
 import hashlib
 import io
 import json
+import os
 import pathlib
 import subprocess
 import sys
@@ -16,7 +18,7 @@ from test_land import CONFIGURED, FakeGh, as_github_returns, found  # noqa: E402
 from test_make_preview import GitRepo, install  # noqa: E402
 
 import land  # noqa: E402
-from land_lib import model, policy, setup, setup_previews, siblings  # noqa: E402
+from land_lib import model, policy, preview, preview_agent, setup, setup_previews, siblings  # noqa: E402
 
 WORKFLOW = (install.ASSETS / install.WORKFLOW).read_bytes()
 
@@ -124,17 +126,17 @@ class Gather(GitRepo):
         gathered = self.gather()
         self.assertIsNone(gathered.previews)
         self.assertEqual(gathered.refusals, ("previews conflicts with main at README.md: merge main into it, prove it again, and run "
-                                             "setup again",))
+                                             "`skit land preview enable` again",))
 
     def test_an_origin_behind_github_refuses(self):
         self.proved()
         gathered = self.gather(self.found(head="f" * 40))
-        self.assertIn("but GitHub's main is at ffffffffffff: run setup again", gathered.refusals[0])
+        self.assertIn("but GitHub's main is at ffffffffffff: run it again", gathered.refusals[0])
 
     def test_without_a_proved_branch_only_the_gate_is_set_up_and_make_preview_is_named(self):
         gathered = self.gather()
         self.assertIsNone(gathered.previews)
-        self.assertIn("run /make-preview in this repository", gathered.notes[0])
+        self.assertEqual(gathered.notes, ("no proved branch: `skit land preview enable` starts an agent that makes one",))
         self.proved()
         self.git(self.root, "checkout", "-q", "previews")
         self.commit({"x.txt": "after the proof\n"}, branch="previews")
@@ -150,9 +152,31 @@ class Gather(GitRepo):
         self.assertEqual(self.gather(self.found(secrets=frozenset()), env={"PREVIEW_FLY_TOKEN": "FlyV1 x"}).refusals, ())
         unlisted = self.gather(self.found(secrets=None))
         self.assertIn("GitHub would not list the repository's Actions secrets", unlisted.notes[0])
-        self.assertEqual(setup_previews.missing_secrets(self.found(secrets=None), unlisted.previews), ())
+        self.assertEqual(setup_previews.secrets_to_store(self.found(secrets=None), unlisted.previews), ())
         with self.assertRaisesRegex(setup_previews.SecretError, "flyctl could not create a token of previews"):
             gathered.previews.value("PREVIEW_FLY_TOKEN")
+
+    def test_test_values_the_owner_entered_are_stored_again_and_checked(self):
+        self.proved()
+        held = self.found(secrets=frozenset({"PREVIEW_FLY_TOKEN", "PREVIEW_TEST_VALUES"}))
+        path = self.root / ".preview/control/repository.json"
+        self.git(self.root, "checkout", "-q", "previews")
+        self.commit({".preview/control/repository.json": json.dumps({**json.loads(path.read_text()), "runtime_test_keys": ["STRIPE_KEY"]})},
+                    branch="previews")
+        tree = self.git(self.root, "rev-parse", "HEAD^{tree}").strip()
+        (install.common_dir(self.root) / install.PROOF).write_text(json.dumps({"tree": tree}))
+        self.git(self.root, "checkout", "-q", "main")
+        kept = setup_previews.gather(self.root, held, install, {}, self.no_command)
+        self.assertEqual(setup_previews.secrets_to_store(held, kept.previews), ())
+        entered = setup_previews.gather(self.root, held, install, {"PREVIEW_TEST_VALUES": '{"STRIPE_KEY": "sk_live_x"}'},
+                                        self.no_command, store=frozenset({"PREVIEW_TEST_VALUES"}))
+        self.assertEqual(setup_previews.secrets_to_store(held, entered.previews), ("PREVIEW_TEST_VALUES",))
+        self.assertIn("STRIPE_KEY looks like a live key", entered.refusals[0])
+
+    def test_a_commit_the_checkout_lacks_is_named_not_read_as_a_conflict(self):
+        self.proved()
+        with self.assertRaisesRegex(setup_previews.GitError, "^ffffffffffff is not in this checkout: fetch origin"):
+            setup_previews.carried(self.root, "main", "f" * 40, "previews", self.git(self.root, "rev-parse", "previews").strip())
 
     def test_land_finds_make_preview_beside_it_and_ignores_one_older_than_it(self):
         found_module = siblings.make_preview()
@@ -197,7 +221,7 @@ class Carry(unittest.TestCase):
         self.assertEqual([(e["path"], e.get("sha")) for e in tree[:3]], [(e.path, e.sha) for e in previews.entries])
         self.assertEqual([e["path"] for e in tree[3:]], [path for path, _ in want.files])
         commit = next(body for method, path, body in gh.calls if path.endswith("git/commits") and method == "POST")
-        self.assertEqual(commit["message"], "ci(land): install the land/policy gate and previews")
+        self.assertEqual(commit["message"], "ci(land): install the land/policy gate")
         self.assertEqual(gh.secrets, [("PREVIEW_FLY_TOKEN", "value of PREVIEW_FLY_TOKEN")])
         rules = next(body for method, path, body in gh.calls if path.endswith("/rulesets") and method == "POST")["rules"]
         checks = next(r for r in rules if r["type"] == "required_status_checks")["parameters"]["required_status_checks"]
@@ -215,13 +239,15 @@ class Carry(unittest.TestCase):
         self.assertEqual([c.what for c in changes], ["events", "setup-pr"])
         self.assertEqual(changes[1].summary, "open a pull request from land/setup with .github/land.json and the previews from "
                                              "previews (3 files), auto-merge armed")
-        self.assertIn("Once the setup pull request merges, setup waits for it and then changes preview/boot as a required check.",
+        self.assertIn("The command waits for its pull request to merge, then changes preview/boot as a required check.",
                       setup.report(f, want, changes, setup.audit(f, want)))
         gh = CarryingGh(f)
         setup.apply(gh, f, want, changes, say=lambda line: None)
         opened = next(body for method, path, body in gh.calls if path.endswith("/pulls") and method == "POST")
-        self.assertEqual(opened["title"], "ci(land): update the land gate and previews")
-        self.assertIn("It also carries `previews`, the branch `make-preview prove` passed on", opened["body"])
+        self.assertEqual(opened["title"], "ci(preview): install the previews from previews")
+        self.assertIn("The owner ran `skit land preview enable`, which installs `previews`", opened["body"])
+        commit = next(body for method, path, body in gh.calls if path.endswith("git/commits") and method == "POST")
+        self.assertEqual(commit["message"], "ci(preview): install the previews from previews")
         self.assertIn("<!-- land:preview-request v1 ", opened["body"])
         self.assertEqual(gh.secrets, [])
         tree = tuple((path, mode, sha) for path, (mode, sha) in setup.expected_tree(f, want).items())
@@ -279,80 +305,208 @@ class Carry(unittest.TestCase):
                                                               "test -> land/policy (GitHub Actions), preview/boot (GitHub Actions), test")
 
 
-class Command(unittest.TestCase):
-    """cmd_setup: --skip-preview, and the rounds that wait for the setup pull request."""
+SETUP_ARGS = dict(repo="cychien/land-sandbox", design=None, content=None, check=None, reviewer=None, apply=True, previews=False,
+                  key=None, org=None, name=None, region=None)
 
-    args = dict(repo="cychien/land-sandbox", design=None, content=None, check=None, reviewer=None, apply=True, skip_preview=False)
 
-    def test_skip_preview_adds_no_boot_and_keeps_what_the_repository_has(self):
+def gated_found(**changes):
+    return Carry().gated(setup.desired(CONFIGURED), **changes)
+
+
+def plan_of(previews_by_round):
+    """A plan for land._converge that builds what preview enable builds, from the previews each round gathers."""
+    def plan(f, round_):
+        config = setup.with_boot_check(model.RepoConfig.from_text(f.config_text))
+        previews = previews_by_round[round_]
+        want = setup.desired(config, previews, setup.boot_waits(f, config, previews))
+        return want, setup.diff(f, want), setup.audit(f, want)
+    return plan
+
+
+class Setup(unittest.TestCase):
+    """land setup puts the gate on alone: it never gathers previews, and requires preview/boot while the workflow is on."""
+
+    def test_setup_carries_nothing_and_requires_boot_only_while_the_workflow_is_on(self):
         present = found(workflows=found().workflows + ((policy.PREVIEW_WORKFLOW_PATH, WORKFLOW.decode()),), config_text=CONFIGURED.to_text())
-        args = types.SimpleNamespace(**{**self.args, "skip_preview": True})
-        with unittest.mock.patch("sys.stdout", io.StringIO()) as out, \
+        args = types.SimpleNamespace(**SETUP_ARGS)
+        with unittest.mock.patch("sys.stdout", io.StringIO()), \
                 unittest.mock.patch.object(setup_previews, "gather", side_effect=AssertionError("gathered")):
-            want, _, checked = land._setup_plan(args, present.repo, present)
-            self.assertNotIn("preview/boot", want.config.checks)
-            self.assertIn("run setup without --skip-preview to require it", out.getvalue())
-            kept = dataclasses.replace(present, config_text=setup.with_boot_check(CONFIGURED).to_text())
-            want, _, _ = land._setup_plan(args, kept.repo, kept)
+            want, changes, _ = land._setup_plan(args, present.repo, present)
+            off, _, _ = land._setup_plan(args, present.repo, found(config_text=CONFIGURED.to_text()))
+        self.assertIsNone(want.previews)
         self.assertIn("preview/boot", want.config.checks)
         self.assertIn("preview/boot", json.dumps(want.ruleset))
-        self.assertIsNone(want.previews)
+        self.assertNotIn("secrets", [c.what for c in changes])
+        self.assertNotIn("preview/boot", off.config.checks)
 
-    def test_it_waits_for_the_setup_pull_request_then_finishes_with_the_ruleset(self):
-        previews = carrying()
-        config = setup.with_boot_check(CONFIGURED)
-        before = Carry().gated(setup.desired(config))
-        pr = setup.SetupPR(3, "https://github.com/x/pull/3", "PR_x", (), armed=True)
-        merged = dataclasses.replace(before, config_text=config.to_text(), setup_pr=None,
-                                     workflows=before.workflows + ((policy.PREVIEW_WORKFLOW_PATH, WORKFLOW.decode()),))
-        landed = dataclasses.replace(previews, branch=None, entries=(), contents=())
-        gathered = iter([setup_previews.Gathered(previews), setup_previews.Gathered(landed)])
-        applied, waited, carried = [], [], []
-
-        def gather(args, repo, f, carry):
-            carried.append(carry)
-            return next(gathered)
-        with unittest.mock.patch.object(setup, "Gh"), \
-                unittest.mock.patch.object(setup, "read", side_effect=[before, merged]), \
-                unittest.mock.patch.object(land, "_previews", side_effect=gather), \
-                unittest.mock.patch.object(setup, "apply", side_effect=lambda gh, f, want, changes, say: applied.append([c.what for c in changes]) or pr), \
-                unittest.mock.patch.object(setup, "wait_for_merge", side_effect=lambda gh, repo, n: waited.append(n) or "merged"), \
-                unittest.mock.patch.object(land, "_join_runner", return_value=None), \
-                unittest.mock.patch("sys.stdout", io.StringIO()) as out:
-            self.assertEqual(land.cmd_setup(types.SimpleNamespace(**self.args)), land.EXIT_OK)
-        self.assertEqual(applied, [["events", "setup-pr"], ["events", "ruleset"]])
-        self.assertEqual((waited, carried), ([3], [True, False]))
-        self.assertIn("Waiting for https://github.com/x/pull/3 to merge", out.getvalue())
-
-    def test_a_setup_pull_request_that_does_not_merge_stops_the_wait_with_why(self):
-        before = Carry().gated(setup.desired(setup.with_boot_check(CONFIGURED)))
-        pr = setup.SetupPR(3, "https://github.com/x/pull/3", "PR_x", (), armed=True)
-        for outcome, said, code in (("failed: test", "did not merge: failed: test", land.EXIT_ACT),
-                                    ("closed", "it was closed without merging", land.EXIT_ACT)):
+    def test_previews_runs_enable_after_the_gate_and_never_when_the_gate_stopped(self):
+        for converged, called in ((land.EXIT_OK, ["enable"]), (land.EXIT_ACT, [])):
+            enabled = []
             with unittest.mock.patch.object(setup, "Gh"), \
-                    unittest.mock.patch.object(setup, "read", side_effect=[before]), \
-                    unittest.mock.patch.object(land, "_previews", return_value=setup_previews.Gathered(carrying())), \
-                    unittest.mock.patch.object(setup, "apply", return_value=pr), \
-                    unittest.mock.patch.object(setup, "wait_for_merge", return_value=outcome), \
-                    unittest.mock.patch("sys.stdout", io.StringIO()) as out:
-                self.assertEqual(land.cmd_setup(types.SimpleNamespace(**self.args)), code)
-            self.assertIn(said, out.getvalue())
+                    unittest.mock.patch.object(land, "_converge", return_value=(converged, False)), \
+                    unittest.mock.patch.object(land, "_join_runner", return_value=None), \
+                    unittest.mock.patch.object(land, "_preview_install", side_effect=lambda args, repo, verb, gh: enabled.append(verb) or 0), \
+                    unittest.mock.patch("sys.stdout", io.StringIO()):
+                land.cmd_setup(types.SimpleNamespace(**{**SETUP_ARGS, "previews": True}))
+            self.assertEqual(enabled, called)
 
 
-    def test_at_a_terminal_each_round_asks_again(self):
-        before = Carry().gated(setup.desired(setup.with_boot_check(CONFIGURED)))
-        pr = setup.SetupPR(3, "https://github.com/x/pull/3", "PR_x", (), armed=True)
-        asked = []
-        with unittest.mock.patch.object(setup, "Gh"), \
-                unittest.mock.patch.object(setup, "read", side_effect=[before, before]), \
-                unittest.mock.patch.object(land, "_previews", return_value=setup_previews.Gathered(carrying())), \
-                unittest.mock.patch.object(setup, "apply", return_value=pr), \
-                unittest.mock.patch.object(setup, "wait_for_merge", return_value="merged"), \
+class Converge(unittest.TestCase):
+    """land._converge: the rounds setup and preview enable share."""
+
+    def converge(self, reads, plan, apply_returns, outcomes, apply=True, agreed=False, answers=()):
+        applied, waited, asked = [], [], []
+        answers = iter(answers)
+        with unittest.mock.patch.object(setup, "read", side_effect=reads), \
+                unittest.mock.patch.object(setup, "apply", side_effect=lambda gh, f, want, changes, say: applied.append([c.what for c in changes]) or apply_returns), \
+                unittest.mock.patch.object(setup, "wait_for_merge", side_effect=lambda gh, repo, n: waited.append(n) or next(outcomes)), \
                 unittest.mock.patch("sys.stdin", types.SimpleNamespace(isatty=lambda: True)), \
-                unittest.mock.patch("builtins.input", side_effect=lambda prompt: asked.append(prompt) or ("y" if len(asked) == 1 else "n")), \
-                unittest.mock.patch("sys.stdout", io.StringIO()):
-            self.assertEqual(land.cmd_setup(types.SimpleNamespace(**{**self.args, "apply": False})), land.EXIT_ACT)
-        self.assertEqual(len(asked), 2)
+                unittest.mock.patch("builtins.input", side_effect=lambda prompt: asked.append(prompt) or next(answers)), \
+                unittest.mock.patch("sys.stdout", io.StringIO()) as out:
+            code, _ = land._converge(unittest.mock.Mock(), model.Repo("cychien", "site"), plan, apply, "skit land preview enable", agreed)
+        return code, applied, waited, asked, out.getvalue()
+
+    def test_it_waits_for_the_pull_request_then_finishes_with_the_ruleset(self):
+        before = gated_found()
+        pr = setup.SetupPR(3, "https://github.com/x/pull/3", "PR_x", (), armed=True)
+        merged = dataclasses.replace(before, config_text=setup.with_boot_check(CONFIGURED).to_text(),
+                                     workflows=before.workflows + ((policy.PREVIEW_WORKFLOW_PATH, WORKFLOW.decode()),))
+        landed = dataclasses.replace(carrying(), branch=None, entries=(), contents=())
+        code, applied, waited, asked, out = self.converge([before, merged], plan_of([carrying(), landed]), pr, iter(["merged"]))
+        self.assertEqual(code, land.EXIT_OK)
+        self.assertEqual(applied, [["events", "setup-pr"], ["events", "ruleset"]])
+        self.assertEqual((waited, asked), ([3], []))
+        self.assertIn("Waiting for https://github.com/x/pull/3 to merge (Ctrl-C stops waiting and leaves it armed; run "
+                      "`skit land preview enable` again once it merges)", out)
+
+    def test_a_pull_request_that_does_not_merge_stops_the_wait_with_why(self):
+        pr = setup.SetupPR(3, "https://github.com/x/pull/3", "PR_x", (), armed=True)
+        for outcome, said in (("failed: test", "did not merge: failed: test"), ("closed", "it was closed without merging")):
+            code, _, _, _, out = self.converge([gated_found()], plan_of([carrying()]), pr, iter([outcome]))
+            self.assertEqual(code, land.EXIT_ACT)
+            self.assertIn(said, out)
+
+    def test_at_a_terminal_each_round_asks_again_unless_the_owner_agreed_before_the_agent(self):
+        pr = setup.SetupPR(3, "https://github.com/x/pull/3", "PR_x", (), armed=True)
+        code, applied, _, asked, _ = self.converge([gated_found(), gated_found()], plan_of([carrying(), carrying()]), pr,
+                                                   iter(["merged"]), apply=False, answers=["y", "n"])
+        self.assertEqual((code, len(asked), len(applied)), (land.EXIT_ACT, 2, 1))
+        merged = dataclasses.replace(gated_found(), workflows=gated_found().workflows + ((policy.PREVIEW_WORKFLOW_PATH, WORKFLOW.decode()),))
+        landed = dataclasses.replace(carrying(), branch=None, entries=(), contents=())
+        code, applied, _, asked, _ = self.converge([gated_found(), merged], plan_of([carrying(), landed]), pr, iter(["merged"]),
+                                                   apply=False, agreed=True)
+        self.assertEqual((code, asked, len(applied)), (land.EXIT_OK, [], 2))
+
+
+PROVED = types.SimpleNamespace(name="land-previews/20261210-150000", commit="c" * 40)
+
+
+class Enable(unittest.TestCase):
+    """land.py preview enable and update: what they refuse, when an agent starts, and what reaches it."""
+
+    def run_enable(self, f, verb="enable", gathered=None, proved=PROVED, agent=None, apply=True, tty=False, typed=(),
+                   keys=None, declared=(), env=None, org=None, orgs=None):
+        calls = types.SimpleNamespace(agent=[], converge=[], gather=[])
+        make_preview = types.SimpleNamespace(proved_branch=lambda root: proved, generated=lambda: {},
+                                             new_test_values_problem=install.new_test_values_problem)
+        typed = iter(typed)
+
+        def gather(root, f, mp, env, carry=True, store=frozenset()):
+            calls.gather.append((dict(env).get("PREVIEW_TEST_VALUES"), store))
+            return gathered or setup_previews.Gathered(None)
+
+        def agent_run(root, repo, default, verb, answers, test_values):
+            calls.agent.append((verb, answers, test_values))
+            return agent or preview_agent.Outcome(PROVED.name, pathlib.Path("/w"), pathlib.Path("/w.log"), 0, "done")
+        args = types.SimpleNamespace(repo=None, apply=apply, key=keys, org=org, name=None, region=None, verb_preview=verb)
+        with unittest.mock.patch.object(setup, "read", return_value=f), \
+                unittest.mock.patch.object(land, "repo_of", return_value=model.Repo("cychien", "site")), \
+                unittest.mock.patch.object(setup_previews, "checkout_of", return_value=pathlib.Path("/checkout")), \
+                unittest.mock.patch.object(siblings, "make_preview", return_value=make_preview), \
+                unittest.mock.patch.object(setup_previews, "gather", side_effect=gather), \
+                unittest.mock.patch.object(preview, "declared_keys", return_value=tuple(declared)), \
+                unittest.mock.patch.object(preview, "fly_orgs", return_value=orgs if orgs is not None else {"preview-230": "preview", "personal": "Me"}), \
+                unittest.mock.patch.object(preview, "read", return_value=preview.State(True, True, frozenset(), (), (), ())), \
+                unittest.mock.patch.object(preview_agent, "run", side_effect=agent_run), \
+                unittest.mock.patch.object(land, "_converge", side_effect=lambda gh, repo, plan, apply, command, agreed=False: calls.converge.append(agreed) or (land.EXIT_OK, False)), \
+                unittest.mock.patch.object(land, "_secret_input", side_effect=lambda prompt: next(typed)), \
+                unittest.mock.patch.dict("os.environ", env or {}, clear=False), \
+                unittest.mock.patch("sys.stdin", types.SimpleNamespace(isatty=lambda: tty)), \
+                unittest.mock.patch("builtins.input", return_value="y"), \
+                unittest.mock.patch("sys.stdout", io.StringIO()) as out:
+            if env is None:
+                os.environ.pop("PREVIEW_TEST_VALUES", None)
+            code = land.cmd_preview(args)
+        return code, calls, out.getvalue()
+
+    def test_it_refuses_before_anything_starts_without_a_current_gate(self):
+        code, calls, out = self.run_enable(found(config_text=None))
+        self.assertEqual((code, calls.agent, calls.converge), (land.EXIT_ACT, [], []))
+        self.assertIn("has no land gate yet: `skit land setup --previews` sets it up with previews", out)
+        code, calls, out = self.run_enable(found(config_text=CONFIGURED.to_text()))
+        self.assertEqual((code, calls.agent, calls.gather), (land.EXIT_ACT, [], []))
+        self.assertIn("the land gate on cychien/site is not current: run `skit land setup --apply` first", out)
+        code, calls, out = self.run_enable(gated_found(), verb="update")
+        self.assertEqual((code, calls.agent), (land.EXIT_ACT, []))
+        self.assertIn("previews are off on cychien/site: `skit land preview enable` turns them on", out)
+
+    def test_a_proved_branch_waiting_installs_with_no_agent_and_asks_as_setup_does(self):
+        code, calls, out = self.run_enable(gated_found(), gathered=setup_previews.Gathered(carrying()))
+        self.assertEqual((code, calls.agent, calls.converge), (land.EXIT_OK, [], [False]))
+        self.assertIn("previews is proved and waits in this checkout, so no agent runs", out)
+
+    def test_with_no_branch_waiting_the_agent_starts_with_the_owners_answers_then_its_branch_installs_unasked(self):
+        code, calls, out = self.run_enable(gated_found())
+        self.assertEqual(code, land.EXIT_OK)
+        self.assertEqual(calls.agent, [("enable", preview_agent.Answers("land-sandbox", "preview-230", "the region closest to the app's "
+                                                                         "production", ()), None)])
+        self.assertEqual(calls.converge, [True])
+        self.assertIn("The agent proved land-previews/20261210-150000 at cccccccccccc.", out)
+
+    def test_an_agent_that_proves_nothing_changes_nothing_and_says_where_it_worked(self):
+        failed = preview_agent.Outcome(PROVED.name, pathlib.Path("/w"), pathlib.Path("/w.log"), 1, "the seed failed")
+        code, calls, out = self.run_enable(gated_found(), agent=failed)
+        self.assertEqual((code, calls.converge), (land.EXIT_ACT, []))
+        self.assertIn("the agent ended without a proved commit on land-previews/20261210-150000 (exit 1). Its last message:\n"
+                      "the seed failed\nIts worktree is /w, its whole output /w.log; nothing on GitHub changed.", out)
+        code, calls, out = self.run_enable(gated_found(), proved=types.SimpleNamespace(name="other", commit="d" * 40))
+        self.assertEqual((code, calls.converge), (land.EXIT_ACT, []))
+
+    def test_without_a_terminal_or_apply_nothing_starts(self):
+        code, calls, out = self.run_enable(gated_found(), apply=False)
+        self.assertEqual((code, calls.agent, calls.converge), (land.EXIT_ACT, [], []))
+        self.assertIn("Nothing changed. Answer y, or pass --apply, to start it.", out)
+
+    def test_an_ambiguous_fly_organization_needs_org(self):
+        code, calls, out = self.run_enable(gated_found(), orgs={"a-preview": "x", "b-preview": "y"})
+        self.assertEqual((code, calls.agent), (land.EXIT_USAGE, []))
+        self.assertIn("name the Fly organization that holds previews with --org", out)
+
+    def test_keys_are_typed_hidden_checked_and_reach_the_agent_and_the_secret_only(self):
+        code, calls, out = self.run_enable(gated_found(), keys=["STRIPE_KEY"], tty=True, typed=["sk_test_1"])
+        self.assertEqual(code, land.EXIT_OK)
+        self.assertEqual(calls.agent[0][1].keys, ("STRIPE_KEY",))
+        self.assertEqual(calls.agent[0][2], '{"STRIPE_KEY": "sk_test_1"}')
+        self.assertEqual(calls.gather[0], ('{"STRIPE_KEY": "sk_test_1"}', frozenset({"PREVIEW_TEST_VALUES"})))
+        self.assertNotIn("sk_test_1", out)
+        code, calls, out = self.run_enable(gated_found(), keys=["STRIPE_KEY"], tty=True, typed=["sk_live_1"])
+        self.assertEqual((code, calls.agent), (land.EXIT_USAGE, []))
+        self.assertIn("STRIPE_KEY looks like a live key", out)
+        self.assertNotIn("sk_live_1", out)
+        code, calls, out = self.run_enable(gated_found(), keys=["STRIPE_KEY"], tty=False)
+        self.assertEqual((code, calls.agent), (land.EXIT_USAGE, []))
+        self.assertIn("run it at a terminal, or set PREVIEW_TEST_VALUES to their JSON", out)
+        code, calls, out = self.run_enable(gated_found(), keys=["stripe-key"])
+        self.assertEqual(code, land.EXIT_USAGE)
+
+    def test_update_asks_for_every_declared_key_again(self):
+        on = dataclasses.replace(gated_found(), workflows=gated_found().workflows + ((policy.PREVIEW_WORKFLOW_PATH, WORKFLOW.decode()),),
+                                 config_text=setup.with_boot_check(CONFIGURED).to_text(), ruleset=as_github_returns(setup.ruleset(setup.with_boot_check(CONFIGURED))))
+        on = dataclasses.replace(on, event_policy={**setup._preview_events_policy(), "id": 4})
+        code, calls, out = self.run_enable(on, verb="update", declared=("A_KEY",), keys=["B_KEY"], tty=True, typed=["a", "b"])
+        self.assertEqual(code, land.EXIT_OK, out)
+        self.assertEqual((calls.agent[0][0], calls.agent[0][1].keys, calls.agent[0][2]),
+                         ("update", ("B_KEY",), '{"A_KEY": "a", "B_KEY": "b"}'))
 
 
 class Wait(unittest.TestCase):

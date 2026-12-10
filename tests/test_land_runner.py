@@ -76,13 +76,13 @@ class SetupOnce(Home):
         sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
         from test_land import found as found_state
         applied = []
-        args = types.SimpleNamespace(repo="cychien/land-sandbox", design=None, content=None, check=None, reviewer=None, skip_preview=False)
+        args = types.SimpleNamespace(repo="cychien/land-sandbox", design=None, content=None, check=None, reviewer=None, previews=False)
         with unittest.mock.patch.object(land.setup, "Gh"), unittest.mock.patch.object(land.setup, "read", return_value=found_state()), \
                 unittest.mock.patch.object(land.setup, "apply", side_effect=lambda gh, f, want, changes, say: applied.append(want.config)), \
                 unittest.mock.patch("sys.stdout", io.StringIO()) as out:
             self.assertEqual(land.cmd_setup(types.SimpleNamespace(**vars(args), apply=False)), land.EXIT_ACT)
             self.assertEqual(applied, [])
-            self.assertIn("Nothing changed. Answer y when setup asks, or pass --apply", out.getvalue())
+            self.assertIn("Nothing changed. Answer y when it asks, or pass --apply", out.getvalue())
             self.assertEqual(land.cmd_setup(types.SimpleNamespace(**vars(args), apply=True)), land.EXIT_OK)
         self.assertEqual([c.mode for c in applied], [model.RepoMode.GATED])
         self.assertEqual(applied[0].design, ("design/**",))
@@ -91,7 +91,7 @@ class SetupOnce(Home):
     def test_at_a_terminal_it_asks_and_applies_only_on_yes(self):
         sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
         from test_land import found as found_state
-        args = types.SimpleNamespace(repo="cychien/land-sandbox", design=None, content=None, check=None, reviewer=None, skip_preview=False, apply=False)
+        args = types.SimpleNamespace(repo="cychien/land-sandbox", design=None, content=None, check=None, reviewer=None, previews=False, apply=False)
         for answer, applies, code in (("y", 1, land.EXIT_OK), ("YES", 1, land.EXIT_OK), ("", 0, land.EXIT_ACT), ("n", 0, land.EXIT_ACT)):
             applied, asked = [], []
             with unittest.mock.patch.object(land.setup, "Gh"), unittest.mock.patch.object(land.setup, "read", return_value=found_state()), \

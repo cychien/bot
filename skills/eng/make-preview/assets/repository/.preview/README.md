@@ -18,10 +18,11 @@ When changing a runtime variable, service, build or startup command, migration, 
 
 ## Installing and updating
 
-`make-preview prove` proves the staged tree on a branch. The owner then installs that branch with one line, `skit land setup --apply`, run in the repository's checkout. That one command:
+The owner turns previews on with one line, `skit land preview enable`, run in the repository's checkout. That command:
 
-- carries the branch onto the default branch together with the land gate;
-- stores `PREVIEW_FLY_TOKEN`, from the owner's flyctl login, and `PREVIEW_TEST_VALUES` when the repository lacks them;
+- starts an agent that runs make-preview in a new worktree, unless a branch `make-preview prove` passed on is already waiting;
+- opens the pull request that installs the branch, with the owner's login, so it merges once its checks pass;
+- stores `PREVIEW_FLY_TOKEN`, from the owner's flyctl login, when the repository lacks it, and `PREVIEW_TEST_VALUES` for the keys given with `--key`;
 - makes `preview/boot` a required check.
 
-An update to `control/` or the workflow is installed the same way. `skit land setup --apply --skip-preview` sets up the gate alone.
+`skit land preview update` brings the previews current the same way, and `skit land preview` prints their state: the variables the preview switches off, the test keys and whether their values are stored, and the vendored files older than make-preview. `skit land preview keys` sets the test values again.

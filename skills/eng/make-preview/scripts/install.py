@@ -5,8 +5,8 @@
   vendor              write the workflow, .preview/control/, and the AGENTS.md rule; scaffold .preview/ when absent
   prove               release the staged tree to throwaway apps with the workflow's own code, photograph it, destroy them
 
-The owner installs a proved branch with `skit land setup --apply`, which reads `proved_branch`, `owner_needs`, and
-`secret_value` from here.
+The owner installs a proved branch with `skit land preview enable`, which reads `proved_branch`, `owner_needs`, and
+`secret_value` from here, and starts an agent running this skill when no proved branch waits.
 """
 from __future__ import annotations
 
@@ -231,9 +231,8 @@ def secret_names(repo: str) -> set[str] | None:
 
 
 def status(install: Install, list_secrets: Callable[[str], set[str] | None] = secret_names) -> tuple[str, ...]:
-    """What the repository lacks, in order, or () when its previews are installed and current. The land gate need not
-    come first: the owner's `skit land setup --apply` installs it and the proved previews in one commit or pull request,
-    and stores the Fly token after them."""
+    """What the repository lacks, in order, or () when its previews are installed and current. The owner's
+    `skit land preview enable` installs the proved previews and stores the Fly token after them."""
     root = install.root
     default = default_branch(root)
     git(root, "fetch", "--quiet", "origin", default, check=False)
@@ -260,17 +259,20 @@ def status(install: Install, list_secrets: Callable[[str], set[str] | None] = se
         lines.append("AGENTS.md lacks the previews rule: run `make-preview vendor`")
     if any((root / "docs" / name).is_file() for name in ("package.json", "index.html", "astro.config.mjs")):
         lines.append("docs/ holds a site, but land treats docs/** as documentation and deploys no preview for a change to it alone")
+    installed = on_default(root, WORKFLOW) is not None
+    storing = {"PREVIEW_FLY_TOKEN": "`skit land preview enable`",
+               "PREVIEW_TEST_VALUES": "`skit land preview keys`" if installed else "`skit land preview enable --key <NAME>`"}
     names = list_secrets(slug(root))
     if names is None:
         lines.append("`gh` could not list the repository's Actions secrets; check PREVIEW_FLY_TOKEN by hand")
     else:
-        lines += [f"the repository has no {name} secret: the owner's `skit land setup --apply` stores it"
+        lines += [f"the repository has no {name} secret: the owner's {storing[name]} stores it"
                   for name in needed_secrets(repo) if name not in names]
-    if on_default(root, WORKFLOW) is None:
+    if not installed:
         lines.append(f"the previews are not on {default} yet: commit them on a branch, run `make-preview prove`, and hand the "
-                     "owner `skit land setup --apply`, run in this repository's checkout, which installs them with the land gate")
+                     "owner `skit land preview enable`, run in this repository's checkout, which installs them")
     elif policy.PREVIEW_CHECK not in (config or {}).get("checks", []):
-        lines.append(f"{policy.PREVIEW_CHECK} is not a required check yet: the owner runs `skit land setup --apply`")
+        lines.append(f"{policy.PREVIEW_CHECK} is not a required check yet: the owner runs `skit land setup`")
     return tuple(lines)
 
 
@@ -406,7 +408,7 @@ def builder_turn(org: str, holder: str, say: Callable[[str], None], env) -> Iter
             lock.flush()
 
 
-# --- what the owner's land setup reads -------------------------------------------------------------------------------
+# --- what the owner's land preview reads -----------------------------------------------------------------------------
 
 
 @dataclasses.dataclass(frozen=True)
@@ -488,13 +490,25 @@ def test_values_problem(root: Path, ref: str, slug_: str, env: dict) -> str | No
     config = git(root, "show", f"{ref}:{CONTROL}/repository.json", check=False)
     if config.returncode:
         return f"{ref} has no {CONTROL}/repository.json"
+    return _test_values_refused(value, config.stdout, slug_)
+
+
+def new_test_values_problem(values: dict[str, str], slug_: str) -> str | None:
+    """Why these test values would be refused once repository.json allows their keys, or None: for values the owner
+    enters before the agent that declares them has run."""
+    config = json.loads((ASSETS / CONTROL / "repository.json").read_text())
+    config.update(name="preview", preview_org="preview", region="nrt", runtime_test_keys=sorted(values))
+    return _test_values_refused(json.dumps(values), json.dumps(config).encode(), slug_)
+
+
+def _test_values_refused(value: str, config: bytes, slug_: str) -> str | None:
     with tempfile.TemporaryDirectory(prefix="make-preview-control-") as tmp:
         folder = Path(tmp) / CONTROL
         folder.mkdir(parents=True)
         for rel, data in generated().items():
             if rel.startswith(CONTROL + "/"):
                 (Path(tmp) / rel).write_bytes(data)
-        (folder / "repository.json").write_bytes(config.stdout)
+        (folder / "repository.json").write_bytes(config)
         done = subprocess.run([sys.executable, "-I", "-c", CHECK_TEST_VALUES, str(folder), slug_], input=value,
                               capture_output=True, text=True)
     return None if done.returncode == 0 else (done.stdout or done.stderr).strip()[:300]

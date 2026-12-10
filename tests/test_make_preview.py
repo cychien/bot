@@ -806,11 +806,11 @@ class Status(GitRepo):
     def status(self):
         return install.status(self.install, list_secrets=lambda repo: {"PREVIEW_FLY_TOKEN"})
 
-    def test_needs_no_gate_first_and_names_the_owners_one_setup_line(self):
+    def test_names_the_owners_one_enable_line(self):
         install.vendor(self.install, self.args(name="site", org="previews", region="nrt"))
         self.assertEqual(self.status(), (
             "the previews are not on main yet: commit them on a branch, run `make-preview prove`, and hand the owner "
-            "`skit land setup --apply`, run in this repository's checkout, which installs them with the land gate",))
+            "`skit land preview enable`, run in this repository's checkout, which installs them",))
 
     def test_lists_what_is_missing_then_nothing_once_installed(self):
         self.gate()
@@ -831,7 +831,10 @@ class Status(GitRepo):
         self.gate()
         install.vendor(self.install, self.args(name="site", org="previews", region="nrt", key=["STRIPE_KEY"]))
         self.assertEqual(self.status()[0], "the repository has no PREVIEW_TEST_VALUES secret: the owner's "
-                                           "`skit land setup --apply` stores it")
+                                           "`skit land preview enable --key <NAME>` stores it")
+        self.commit({})
+        self.assertEqual(self.status()[0], "the repository has no PREVIEW_TEST_VALUES secret: the owner's "
+                                           "`skit land preview keys` stores it")
 
 
 class Vendor(GitRepo):

@@ -475,8 +475,8 @@ class Setup(unittest.TestCase):
     def test_the_audit_requires_the_producer_and_refuses_a_forger(self):
         want = setup.desired(setup.with_boot_check(CONFIGURED))
         self.assertEqual(setup.audit(self.with_preview(), want).refusals, ())
-        self.assertIn("`preview/boot` is required, but .github/workflows/land-preview.yml is not on main: run make-preview and merge "
-                      "its pull request first, or leave the check out", setup.audit(found(), want).refusals)
+        self.assertIn("`preview/boot` is required, but .github/workflows/land-preview.yml is not on main: run `skit land preview enable` "
+                      "first, or leave the check out", setup.audit(found(), want).refusals)
         forger = ".github/workflows/deploy.yml", "name: deploy\non: pull_request\njobs:\n  d:\n    runs-on: x\n    permissions:\n      deployments: write\n"
         refusals = setup.audit(self.with_preview(forger), want).refusals
         self.assertEqual(refusals, (".github/workflows/deploy.yml can run code that is not on main and job `d` can write deployments, "

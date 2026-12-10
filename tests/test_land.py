@@ -3205,6 +3205,12 @@ class Commands(unittest.TestCase):
         self.assertEqual(self.kinds("land next --title t --body-file b"), [("land-next", "/w")])
         self.assertEqual(self.kinds("~/s/skills/shared/land/bin/land setup --apply"), [("land-setup", "/w")])
         self.assertEqual(self.kinds("skit land runner install --relay x --apply"), [("land-runner", "/w")])
+        self.assertEqual(self.kinds("skit land preview enable --apply --key STRIPE_KEY"), [("land-preview", "/w")])
+        self.assertEqual(self.kinds("python3 x/land.py preview update --apply"), [("land-preview", "/w")])
+        self.assertEqual(self.kinds("skit land preview keys"), [("land-preview", "/w")])
+        self.assertEqual(self.kinds("skit land preview enable"), [])
+        self.assertEqual(self.kinds("skit land preview"), [])
+        self.assertEqual(self.kinds("skit land preview keys --help"), [])
         self.assertEqual(self.kinds("python3 ~/s/skit/skit.py land next --push"), [("land-next", "/w")])
         self.assertEqual(self.kinds("skit land next --help"), [])
         self.assertEqual(self.kinds("skit install land"), [])
@@ -3315,6 +3321,7 @@ class DenyTable(unittest.TestCase):
             (K.APPROVE, False, None, "No agent approves"), (K.APPROVE, True, None, "No agent approves"),
             (K.GATE, False, None, "only the user changes"), (K.GATE, True, None, "only the user changes"),
             (K.LAND_SETUP, False, None, None), (K.LAND_SETUP, True, None, None),
+            (K.LAND_PREVIEW, False, None, None), (K.LAND_PREVIEW, True, None, None),
             (K.COMMIT, False, AT_MAIN, "commit on main, the default branch"), (K.COMMIT, True, AT_MAIN, "This would commit on main"),
             (K.COMMIT, False, AT_BRANCH, None), (K.COMMIT, True, AT_BRANCH, None), (K.COMMIT, False, None, None), (K.COMMIT, False, AT_NO_ORIGIN, None),
             (K.COMMIT, False, AT_MAIN_LOCAL_MERGE, "commit on main, the default branch"), (K.COMMIT, True, AT_MAIN_LOCAL_MERGE, None),
@@ -3337,6 +3344,7 @@ class DenyTable(unittest.TestCase):
     def test_setup_apply_is_the_users_in_a_run_and_next_is_the_leads_with_the_users_push_word(self):
         K = commands.WriteKind
         self.assertIn("only the user does", self.reason(K.LAND_SETUP, autonomous=True))
+        self.assertIn("merges with no review", self.reason(K.LAND_PREVIEW, autonomous=True))
         self.assertIn("Only the session that owns the landing", self.reason(K.LAND_NEXT, active=True, subagent=True))
         self.assertIn('they said "commit"', self.reason(K.LAND_NEXT, active=True, push=True))
         self.assertIsNone(self.reason(K.LAND_NEXT, active=True, push=True, may_push=True))
@@ -3688,6 +3696,15 @@ class Rules(HookHarness):
         self.assertIn(OUTSIDE, self.bash(f"{CLI} next", cwd=gated)[1])
         self.say("ship it")
         self.assertEqual(self.bash(f"{CLI} next", cwd=gated), ("pass", ""))
+
+    def test_preview_enable_apply_and_keys_are_the_users_commands_in_an_autonomous_run(self):
+        self.assertEqual(self.bash(f"{CLI} preview enable --apply"), ("pass", ""))
+        self.say("going to bed, finish it")
+        for line in (f"{CLI} preview enable --apply", f"{CLI} preview update --apply", f"{CLI} preview keys"):
+            decision, why = self.bash(line)
+            self.assertEqual(decision, "deny", line)
+            self.assertIn("only the user runs them", why)
+        self.assertEqual(self.bash(f"{CLI} preview"), ("pass", ""))
 
     def test_setup_apply_is_the_users_command_only_in_an_autonomous_run(self):
         self.assertEqual(self.bash(f"{CLI} setup --apply --check test"), ("pass", ""))

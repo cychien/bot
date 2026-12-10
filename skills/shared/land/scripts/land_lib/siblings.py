@@ -132,4 +132,5 @@ def make_preview() -> Optional[types.ModuleType]:
     return module if all(hasattr(module, f) for f in MAKE_PREVIEW_API) else None
 
 
-MAKE_PREVIEW_API = ("proved_branch", "proof_exists", "owner_needs", "secret_value", "token_ready", "test_values_problem")
+MAKE_PREVIEW_API = ("proved_branch", "proof_exists", "owner_needs", "secret_value", "token_ready", "test_values_problem",
+                    "new_test_values_problem", "generated")

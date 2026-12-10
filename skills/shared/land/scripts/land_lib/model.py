@@ -41,7 +41,7 @@ WAIVER_LABELS: dict[str, str] = {"review": LABEL_NO_REVIEW, "preview": LABEL_NO_
 LABEL_STACKED = "land:stacked"  # added once a PR is linked into a stack; the label event reruns land/policy, which reads the stack
 MAX_FIX_ROUNDS = 2
 LEGACY_PREVIEW_NOTE = ("This repository's .github/land.json still names a preview command, which land no longer runs, and its "
-                       "land/policy may still wait for a `## Preview` mark: run `skit land setup` here, then make-preview.")
+                       "land/policy may still wait for a `## Preview` mark: run `skit land setup` here, then `skit land preview enable`.")
 
 
 # --- the repository and its opt-in -------------------------------------------------------------------------------------

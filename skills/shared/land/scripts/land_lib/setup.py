@@ -14,12 +14,12 @@ Order of `--apply`, chosen so the repository is never left looser than it was fo
      commit with the user's login. Otherwise a pull request the user opens with their own login from `land/setup`,
      auto-merge armed: `land/policy` counts a PR the owner opened and pushed as reviewed by the owner, so it merges when
      its checks pass, under the gate it changes. A second run adopts that PR instead of opening another.
-     Run from the repository's checkout, the same commit or pull request carries the branch `make-preview prove` passed
-     on (see `setup_previews`), so a new repository gets its gate and its previews in one commit
+     `land.py preview enable` runs the same steps with the gate already current, so its pull request carries only the
+     branch `make-preview prove` passed on (see `setup_previews`)
   3. the ruleset, created or updated, enforcement active, bypass list empty. It requires `preview/boot` only once the
      preview workflow is on the default branch, since until then nothing reports it
-  4. the secrets the previews need and the repository lacks, each from the owner's own logins, never printed. Last, so
-     a failure to store one leaves the gate whole
+  4. for `preview enable`, the secrets the previews need, each from the owner's own logins, never printed. Last, so a
+     failure to store one leaves the gate whole
 The App's installation is checked, never changed: when it is missing, the report gives the install link.
 """
 from __future__ import annotations
@@ -37,7 +37,7 @@ import urllib.parse
 from typing import Callable, Literal, Optional
 
 from . import model, policy, preview_request, workflows
-from .setup_previews import Previews, SecretError, missing_secrets
+from .setup_previews import Previews, SecretError, secrets_to_store
 
 RULESET_NAME = "land"
 ACTIONS_APP_ID = 15368  # GitHub Actions is the source for land/policy and preview/boot.
@@ -271,10 +271,15 @@ def boot_waits(found: Found, config: model.RepoConfig, previews: Optional[Previe
     ruleset changes, and a ruleset that already requires it keeps it."""
     if policy.PREVIEW_CHECK not in config.checks or preview_workflow_present(found) or not (previews and previews.entries):
         return False
-    view = _ruleset_view(found.ruleset)
-    if view.get("enforcement") == "active" and policy.PREVIEW_CHECK in {context for context, _ in view.get("checks") or ()}:
+    if boot_required(found):
         return False
     return found.setup_pr is not None or not found.direct_push
+
+
+def boot_required(found: Found) -> bool:
+    """An active ruleset requires `preview/boot`."""
+    view = _ruleset_view(found.ruleset)
+    return view.get("enforcement") == "active" and policy.PREVIEW_CHECK in {context for context, _ in view.get("checks") or ()}
 
 
 def differing(have: Callable[[str], Optional[str]], want: Desired) -> list[str]:
@@ -537,7 +542,7 @@ def _audit_preview(found: Found, want: Desired, parsed: list[workflows.Workflow]
     producer = next((wf for wf in parsed if wf.path == policy.PREVIEW_WORKFLOW_PATH), None)
     if producer is None:
         refusals.append(f"`{policy.PREVIEW_CHECK}` is required, but {policy.PREVIEW_WORKFLOW_PATH} is not on {found.default_branch}: "
-                        "run make-preview and merge its pull request first, or leave the check out")
+                        "run `skit land preview enable` first, or leave the check out")
     else:
         types = producer.triggers.get(policy.VERDICT_EVENT)
         listed = set(map(str, (types or {}).get("types") or ())) if isinstance(types, dict) else set()
@@ -556,8 +561,8 @@ def _audit_preview(found: Found, want: Desired, parsed: list[workflows.Workflow]
                 refusals.append(f"{wf.path} can run code that is not on {found.default_branch} and {_jobs(jobs, 'can', 'can')} write "
                                 f"deployments, so it could forge the preview land/policy reads; drop that permission or the trigger")
     if producer is not None and policy.PREVIEW_CHECK not in want.config.checks:
-        notes.append(f"{producer.path} is on {found.default_branch}, but `{policy.PREVIEW_CHECK}` is not required: run setup "
-                     "without --skip-preview to require it")
+        notes.append(f"{producer.path} is on {found.default_branch}, but `{policy.PREVIEW_CHECK}` is not required: "
+                     "`skit land setup` requires it")
     return Audit(tuple(refusals), tuple(notes))
 
 
@@ -752,9 +757,9 @@ def diff(found: Found, want: Desired) -> tuple[Change, ...]:
                                          "resolved conversations, no deletion or force push, no bypass"))
     elif differences := ruleset_differences(found.ruleset, pinned(want.ruleset, found.ruleset)):
         changes.append(Change("ruleset", f"update ruleset {RULESET_NAME}: {'; '.join(differences)}"))
-    for name in missing_secrets(found, want.previews):
+    for name in secrets_to_store(found, want.previews):
         source = (f"a new token of the Fly organization {want.previews.org} from your flyctl login, or PREVIEW_FLY_TOKEN"
-                  if name == "PREVIEW_FLY_TOKEN" else name)
+                  if name == "PREVIEW_FLY_TOKEN" else "the test values you entered" if name in want.previews.store else name)
         changes.append(Change("secrets", f"store {name}: {source}"))
     return tuple(changes)
 
@@ -825,11 +830,12 @@ off. `land/policy` counts a pull request the owner opened and pushed as reviewed
 its own once its checks pass.
 """
 
-SETUP_PR_PREVIEWS = """
-## Previews
+PREVIEWS_PR_BODY = """## Why
 
-It also carries `{branch}`, the branch `make-preview prove` passed on: `.github/workflows/land-preview.yml`,
-`.preview/`, and the app's side of the preview. Once it merges, setup makes `preview/boot` a required check.
+The owner ran `skit land preview enable`, which installs `{branch}`, the branch `make-preview prove` passed on: the
+`land-preview` workflow, `.preview/`, and the app's side of the preview. `land/policy` counts a pull request the owner
+opened and pushed as reviewed by the owner, so this one merges on its own once its checks pass. Once it merges,
+`preview/boot` becomes a required check; `.github/land.json` names it here, when it did not yet.
 """
 
 ARM = "mutation($id: ID!) { enablePullRequestAutoMerge(input: {pullRequestId: $id, mergeMethod: SQUASH}) { clientMutationId } }"
@@ -891,18 +897,21 @@ def apply(gh: Gh, found: Found, want: Desired, changes: tuple[Change, ...], say:
             else:
                 gh.ok("POST", f"repos/{slug}/labels", {"name": name, "color": color, "description": description})
             say(f"{'updated' if name in labels else 'created'} label {name}")
-    previews = " and previews" if carries(want) else ""
     if "files" in kinds:
-        commit = _commit_files(gh, found, want, found.head, f"ci(land): install the land/policy gate{previews}")
+        commit = _commit_files(gh, found, want, found.head, "ci(land): install the land/policy gate")
         gh.ok("PATCH", f"repos/{slug}/git/refs/heads/{urllib.parse.quote(found.default_branch)}", {"sha": commit, "force": False})
         say(f"committed {', '.join(path for path, _ in want.files)} to {found.default_branch} as {commit[:12]}")
     if "setup-pr" in kinds:
         pr = found.setup_pr
         if not (pr and pr_current(found, want, pr)):
-            commit = _commit_files(gh, found, want, found.head, f"ci(land): update the land/policy gate{previews}")
-            body = SETUP_PR_BODY + (SETUP_PR_PREVIEWS.format(branch=want.previews.branch) if previews else "")
-            body = _setup_preview_body(body) if preview_workflow_present(found) or previews else body
-            if pr and (preview_workflow_present(found) or previews):
+            if carries(want):
+                subject = title = f"ci(preview): install the previews from {want.previews.branch}"
+                body = PREVIEWS_PR_BODY.format(branch=want.previews.branch)
+            else:
+                subject, title, body = "ci(land): update the land/policy gate", "ci(land): update the land gate", SETUP_PR_BODY
+            commit = _commit_files(gh, found, want, found.head, subject)
+            body = _setup_preview_body(body) if preview_workflow_present(found) or carries(want) else body
+            if pr and (preview_workflow_present(found) or carries(want)):
                 gh.ok("PATCH", f"repos/{slug}/pulls/{pr.number}", {"body": body})
             status, _ = gh.call("GET", f"repos/{slug}/git/ref/heads/{SETUP_BRANCH}")
             if status == 200:
@@ -910,7 +919,7 @@ def apply(gh: Gh, found: Found, want: Desired, changes: tuple[Change, ...], say:
             else:
                 gh.ok("POST", f"repos/{slug}/git/refs", {"ref": f"refs/heads/{SETUP_BRANCH}", "sha": commit})
             if pr is None:
-                opened = gh.ok("POST", f"repos/{slug}/pulls", {"title": f"ci(land): update the land gate{previews}", "head": SETUP_BRANCH,
+                opened = gh.ok("POST", f"repos/{slug}/pulls", {"title": title, "head": SETUP_BRANCH,
                                                                "base": found.default_branch, "body": body})
                 pr = SetupPR(number=opened["number"], url=opened["html_url"], node_id=opened["node_id"], files=want.files, armed=False)
                 say(f"opened {pr.url}")
@@ -938,7 +947,7 @@ def apply(gh: Gh, found: Found, want: Desired, changes: tuple[Change, ...], say:
             raise SetupError(f"GitHub refused the ruleset: HTTP {status} {message}.{plan}")
         say(f"{'created' if found.ruleset is None else 'updated'} ruleset {RULESET_NAME} (id {data.get('id')})")
     if "secrets" in kinds:
-        for name in missing_secrets(found, want.previews):
+        for name in secrets_to_store(found, want.previews):
             try:
                 value = want.previews.value(name)
             except SecretError as e:
@@ -1024,7 +1033,7 @@ def report(found: Found, want: Desired, changes: tuple[Change, ...], checked: Au
         lines += ["", "Refused until fixed:"] + [f"  - {r}" for r in checked.refusals]
     after = follows(found, want)
     if after:
-        lines += ["", f"Once the setup pull request merges, setup waits for it and then changes {_listing(list(after))}."]
+        lines += ["", f"The command waits for its pull request to merge, then changes {_listing(list(after))}."]
     if checked.notes:
         lines += ["", "Notes:"] + [f"  - {n}" for n in checked.notes]
     lines.append("")
