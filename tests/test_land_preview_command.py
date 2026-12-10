@@ -6,6 +6,7 @@ import pathlib
 import subprocess
 import sys
 import tempfile
+import time
 import types
 import unittest
 import unittest.mock
@@ -73,6 +74,8 @@ class State(unittest.TestCase):
                          "proves them, then installs them.")
         waiting = preview.State(False, False, None, (), (), (), waiting="previews")
         self.assertIn("previews is proved and not installed: `skit land preview enable` installs it", preview.render(waiting, off))
+        self.assertIn("previews is proved and not installed: `skit land preview update` installs it",
+                      preview.render(preview.State(True, True, None, (), (), (), waiting="previews"), off))
         self.assertIn("required; `skit land setup` requires it", preview.render(preview.State(True, False, None, (), (), ()), off))
         self.assertIn("unknown (GitHub would not list the secrets)", preview.render(preview.State(True, True, None, (), (), ()), off))
 
@@ -138,6 +141,7 @@ class Agent(unittest.TestCase):
         self.assertEqual(outcome.where, self.tmp / "previews" / f"cychien-site-{stamp}")
         self.assertEqual(subprocess.run(["git", "-C", str(outcome.where), "branch", "--show-current"], capture_output=True, text=True).stdout.strip(),
                          outcome.branch)
+        self.assertEqual(subprocess.run(["git", "-C", str(outcome.where), "config", f"branch.{outcome.branch}.merge"], capture_output=True).returncode, 1)
         self.assertEqual((outcome.code, outcome.last), (0, "Proved land-previews/x at abc."))
         self.assertEqual(said[1:], ["agent: Grounding the app"])
         self.assertIn(f"its whole output goes to {outcome.log}", said[0])
@@ -166,6 +170,34 @@ class Agent(unittest.TestCase):
                               lambda line: None, spawn=agent)
         self.assertEqual(ended, [agent])
         self.assertEqual(len(list((self.tmp / "previews").glob("cychien-site-*/.git"))), 1)
+
+    def test_ending_the_agent_kills_a_child_that_ignores_sigterm_after_the_agent_exits(self):
+        pid_file = self.tmp / "child.pid"
+        leader = subprocess.Popen([sys.executable, "-c", (
+            "import subprocess, sys, time\n"
+            f"child = subprocess.Popen(['sh', '-c', 'trap \"\" TERM; echo $$ > {pid_file}; while :; do sleep 1; done'])\n"
+            "time.sleep(60)\n")], start_new_session=True)
+        for _ in range(100):
+            if pid_file.exists() and pid_file.read_text().strip():
+                break
+            time.sleep(0.05)
+        child = int(pid_file.read_text())
+        preview_agent.end(leader, grace=0.5)
+        self.assertIsNotNone(leader.returncode)
+        for _ in range(50):
+            try:
+                os.kill(child, 0)
+            except ProcessLookupError:
+                break
+            time.sleep(0.05)
+        else:
+            self.fail(f"child {child} still runs")
+
+    def test_the_log_is_the_owners_alone(self):
+        agent = FakeAgent([{"type": "result", "result": "done"}])
+        outcome = preview_agent.run(self.root, model.Repo("cychien", "site"), "main", "enable", preview_agent.Answers("s", "o", "r", ()), None,
+                                    lambda line: None, spawn=agent)
+        self.assertEqual(outcome.log.stat().st_mode & 0o777, 0o600)
 
     def test_an_agent_that_cannot_start_is_named(self):
         def missing(argv, **kwargs):

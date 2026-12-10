@@ -77,7 +77,7 @@ def worktree(root: pathlib.Path, repo: model.Repo, default: str, stamp: str) -> 
     where = home() / f"{repo.owner}-{repo.name}-{stamp}"
     branch = f"land-previews/{stamp}"
     where.parent.mkdir(parents=True, exist_ok=True)
-    done = subprocess.run(["git", "-C", str(root), "worktree", "add", "-q", "-b", branch, str(where), f"origin/{default}"],
+    done = subprocess.run(["git", "-C", str(root), "worktree", "add", "-q", "--no-track", "-b", branch, str(where), f"origin/{default}"],
                           capture_output=True, text=True)
     if done.returncode:
         raise AgentError(f"git worktree add: {done.stderr.strip()[:300]}")
@@ -123,7 +123,7 @@ def run(root: pathlib.Path, repo: model.Repo, default: str, verb: str, answers: 
     log = where.parent / f"{where.name}.log"
     say(f"agent: started in {where} on {branch} (session {session}); its whole output goes to {log}")
     last = ""
-    with log.open("w") as out:
+    with open(os.open(log, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as out:
         try:
             process = spawn(argv, cwd=str(where), stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
                             start_new_session=True, env=env)
@@ -146,15 +146,23 @@ def run(root: pathlib.Path, repo: model.Repo, default: str, verb: str, answers: 
     return Outcome(branch, where, log, code, last)
 
 
-def end(process) -> None:
-    """SIGTERM to the agent's process group, then SIGKILL to what is left after END_S."""
-    for sig in (signal.SIGTERM, signal.SIGKILL):
+def end(process, grace: float = END_S) -> None:
+    """SIGTERM to the agent's process group, then SIGKILL to whatever of the group is left after `grace`, even once
+    the agent itself has exited."""
+    try:
+        os.killpg(process.pid, signal.SIGTERM)
+    except (ProcessLookupError, PermissionError):
+        return
+    deadline = time.monotonic() + grace
+    while time.monotonic() < deadline:
+        process.poll()
         try:
-            os.killpg(process.pid, sig)
+            os.killpg(process.pid, 0)
         except (ProcessLookupError, PermissionError):
             return
-        try:
-            process.wait(timeout=END_S)
-            return
-        except subprocess.TimeoutExpired:
-            continue
+        time.sleep(0.1)
+    try:
+        os.killpg(process.pid, signal.SIGKILL)
+    except (ProcessLookupError, PermissionError):
+        pass
+    process.wait()

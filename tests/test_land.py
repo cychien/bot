@@ -3211,6 +3211,8 @@ class Commands(unittest.TestCase):
         self.assertEqual(self.kinds("skit land preview enable"), [])
         self.assertEqual(self.kinds("skit land preview"), [])
         self.assertEqual(self.kinds("skit land preview keys --help"), [])
+        self.assertEqual(self.kinds("python3 -W ignore -X utf8 -B x/land.py preview keys"), [("land-preview", "/w")])
+        self.assertEqual(self.kinds("python3 -Wignore x/land.py setup --apply"), [("land-setup", "/w")])
         self.assertEqual(self.kinds("python3 ~/s/skit/skit.py land next --push"), [("land-next", "/w")])
         self.assertEqual(self.kinds("skit land next --help"), [])
         self.assertEqual(self.kinds("skit install land"), [])

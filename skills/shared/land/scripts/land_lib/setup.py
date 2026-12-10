@@ -737,7 +737,8 @@ def diff(found: Found, want: Desired) -> tuple[Change, ...]:
             changes.append(Change("label", f"update label {name}"))
     what = differing(lambda path: found_text(found, path), want)
     if carries(want):
-        what.append(f"the previews from {want.previews.branch} ({len(want.previews.entries)} files)")
+        count = len(want.previews.entries)
+        what.append(f"the previews from {want.previews.branch} ({count} file{'' if count == 1 else 's'})")
     if what:
         pr = found.setup_pr
         if pr and pr_current(found, want, pr):
@@ -1016,8 +1017,8 @@ def command(script: str, config: model.RepoConfig, repo: Optional[model.Repo] = 
     return " ".join(shlex.quote(part) for part in parts)
 
 
-def report(found: Found, want: Desired, changes: tuple[Change, ...], checked: Audit) -> str:
-    lines = [f"land setup for {found.repo.slug} (default branch {found.default_branch})", "",
+def report(found: Found, want: Desired, changes: tuple[Change, ...], checked: Audit, command: str = "land setup") -> str:
+    lines = [f"{command} for {found.repo.slug} (default branch {found.default_branch})", "",
              f"Config ({model.CONFIG_PATH}): {describe(want.config)}"]
     if found.ruleset and found.ruleset.get("enforcement") != "active":
         lines.append(f"Warning: ruleset {RULESET_NAME} is {found.ruleset.get('enforcement')}, so nothing is gated until it is active again.")

@@ -339,22 +339,23 @@ class Setup(unittest.TestCase):
         self.assertNotIn("secrets", [c.what for c in changes])
         self.assertNotIn("preview/boot", off.config.checks)
 
-    def test_previews_runs_enable_after_the_gate_and_never_when_the_gate_stopped(self):
+    def test_previews_runs_enable_after_the_gate_merged_and_never_when_the_gate_stopped(self):
         for converged, called in ((land.EXIT_OK, ["enable"]), (land.EXIT_ACT, [])):
             enabled = []
             with unittest.mock.patch.object(setup, "Gh"), \
-                    unittest.mock.patch.object(land, "_converge", return_value=(converged, False)), \
+                    unittest.mock.patch.object(land, "_converge", return_value=(converged, False)) as converge, \
                     unittest.mock.patch.object(land, "_join_runner", return_value=None), \
                     unittest.mock.patch.object(land, "_preview_install", side_effect=lambda args, repo, verb, gh: enabled.append(verb) or 0), \
                     unittest.mock.patch("sys.stdout", io.StringIO()):
                 land.cmd_setup(types.SimpleNamespace(**{**SETUP_ARGS, "previews": True}))
             self.assertEqual(enabled, called)
+            self.assertIs(converge.call_args.kwargs["wait"], True)
 
 
 class Converge(unittest.TestCase):
     """land._converge: the rounds setup and preview enable share."""
 
-    def converge(self, reads, plan, apply_returns, outcomes, apply=True, agreed=False, answers=()):
+    def converge(self, reads, plan, apply_returns, outcomes, apply=True, agreed=False, answers=(), wait=False):
         applied, waited, asked = [], [], []
         answers = iter(answers)
         with unittest.mock.patch.object(setup, "read", side_effect=reads), \
@@ -363,7 +364,8 @@ class Converge(unittest.TestCase):
                 unittest.mock.patch("sys.stdin", types.SimpleNamespace(isatty=lambda: True)), \
                 unittest.mock.patch("builtins.input", side_effect=lambda prompt: asked.append(prompt) or next(answers)), \
                 unittest.mock.patch("sys.stdout", io.StringIO()) as out:
-            code, _ = land._converge(unittest.mock.Mock(), model.Repo("cychien", "site"), plan, apply, "skit land preview enable", agreed)
+            code, _ = land._converge(unittest.mock.Mock(), model.Repo("cychien", "site"), plan, apply, "skit land preview enable", agreed,
+                                     wait=wait)
         return code, applied, waited, asked, out.getvalue()
 
     def test_it_waits_for_the_pull_request_then_finishes_with_the_ruleset(self):
@@ -378,6 +380,23 @@ class Converge(unittest.TestCase):
         self.assertEqual((waited, asked), ([3], []))
         self.assertIn("Waiting for https://github.com/x/pull/3 to merge (Ctrl-C stops waiting and leaves it armed; run "
                       "`skit land preview enable` again once it merges)", out)
+
+    def test_with_wait_it_waits_for_its_pull_request_even_when_nothing_follows_the_merge(self):
+        required = setup.with_boot_check(CONFIGURED)
+        on = dataclasses.replace(gated_found(), config_text=required.to_text(), ruleset=as_github_returns(setup.ruleset(required)),
+                                 workflows=gated_found().workflows + ((policy.PREVIEW_WORKFLOW_PATH, WORKFLOW.decode()),))
+        on = dataclasses.replace(on, event_policy={**setup._preview_events_policy(), "id": 4})
+        landed = dataclasses.replace(carrying(), branch=None, entries=(), contents=())
+        pr = setup.SetupPR(3, "https://github.com/x/pull/3", "PR_x", (), armed=True)
+        code, applied, waited, _, _ = self.converge([on], plan_of([carrying()]), pr, iter([]))
+        self.assertEqual((code, applied, waited), (land.EXIT_OK, [["setup-pr"]], []))
+        code, applied, waited, _, out = self.converge([on, on], plan_of([carrying(), landed]), pr, iter(["merged"]), wait=True)
+        self.assertEqual((code, applied, waited), (land.EXIT_OK, [["setup-pr"]], [3]))
+        self.assertIn("https://github.com/x/pull/3 merged.", out)
+        armed = dataclasses.replace(on, setup_pr=dataclasses.replace(pr, tree=tuple(
+            (path, mode, sha) for path, (mode, sha) in setup.expected_tree(on, setup.desired(required, carrying())).items())))
+        code, applied, waited, _, _ = self.converge([armed, on], plan_of([carrying(), landed]), pr, iter(["failed: test"]), wait=True)
+        self.assertEqual((code, waited), (land.EXIT_ACT, [3]))
 
     def test_a_pull_request_that_does_not_merge_stops_the_wait_with_why(self):
         pr = setup.SetupPR(3, "https://github.com/x/pull/3", "PR_x", (), armed=True)
@@ -405,15 +424,21 @@ class Enable(unittest.TestCase):
     """land.py preview enable and update: what they refuse, when an agent starts, and what reaches it."""
 
     def run_enable(self, f, verb="enable", gathered=None, proved=PROVED, agent=None, apply=True, tty=False, typed=(),
-                   keys=None, declared=(), env=None, org=None, orgs=None):
-        calls = types.SimpleNamespace(agent=[], converge=[], gather=[])
-        make_preview = types.SimpleNamespace(proved_branch=lambda root: proved, generated=lambda: {},
+                   keys=None, declared=(), env=None, org=None, orgs=None, generated=None):
+        calls = types.SimpleNamespace(agent=[], converge=[], gather=[], planned=None)
+        make_preview = types.SimpleNamespace(proved_branch=lambda root: proved, generated=lambda: generated or {},
                                              new_test_values_problem=install.new_test_values_problem)
         typed = iter(typed)
+        rounds = iter(gathered if isinstance(gathered, list) else [gathered or setup_previews.Gathered(None)] * 2)
 
         def gather(root, f, mp, env, carry=True, store=frozenset()):
             calls.gather.append((dict(env).get("PREVIEW_TEST_VALUES"), store))
-            return gathered or setup_previews.Gathered(None)
+            return next(rounds)
+
+        def converge(gh, repo, plan, apply, command, agreed=False, wait=False):
+            calls.converge.append((agreed, wait))
+            calls.planned = plan(f, 0)
+            return land.EXIT_OK, False
 
         def agent_run(root, repo, default, verb, answers, test_values):
             calls.agent.append((verb, answers, test_values))
@@ -428,7 +453,7 @@ class Enable(unittest.TestCase):
                 unittest.mock.patch.object(preview, "fly_orgs", return_value=orgs if orgs is not None else {"preview-230": "preview", "personal": "Me"}), \
                 unittest.mock.patch.object(preview, "read", return_value=preview.State(True, True, frozenset(), (), (), ())), \
                 unittest.mock.patch.object(preview_agent, "run", side_effect=agent_run), \
-                unittest.mock.patch.object(land, "_converge", side_effect=lambda gh, repo, plan, apply, command, agreed=False: calls.converge.append(agreed) or (land.EXIT_OK, False)), \
+                unittest.mock.patch.object(land, "_converge", side_effect=converge), \
                 unittest.mock.patch.object(land, "_secret_input", side_effect=lambda prompt: next(typed)), \
                 unittest.mock.patch.dict("os.environ", env or {}, clear=False), \
                 unittest.mock.patch("sys.stdin", types.SimpleNamespace(isatty=lambda: tty)), \
@@ -445,22 +470,24 @@ class Enable(unittest.TestCase):
         self.assertIn("has no land gate yet: `skit land setup --previews` sets it up with previews", out)
         code, calls, out = self.run_enable(found(config_text=CONFIGURED.to_text()))
         self.assertEqual((code, calls.agent, calls.gather), (land.EXIT_ACT, [], []))
-        self.assertIn("the land gate on cychien/site is not current: run `skit land setup --apply` first", out)
+        self.assertIn("the land gate on cychien/site is not current: `skit land setup --previews` updates it, then turns previews on", out)
         code, calls, out = self.run_enable(gated_found(), verb="update")
         self.assertEqual((code, calls.agent), (land.EXIT_ACT, []))
         self.assertIn("previews are off on cychien/site: `skit land preview enable` turns them on", out)
 
     def test_a_proved_branch_waiting_installs_with_no_agent_and_asks_as_setup_does(self):
         code, calls, out = self.run_enable(gated_found(), gathered=setup_previews.Gathered(carrying()))
-        self.assertEqual((code, calls.agent, calls.converge), (land.EXIT_OK, [], [False]))
+        self.assertEqual((code, calls.agent, calls.converge), (land.EXIT_OK, [], [(False, True)]))
         self.assertIn("previews is proved and waits in this checkout, so no agent runs", out)
+        self.assertIn("\nland preview enable for cychien/land-sandbox (default branch main)\n", out)
+        self.assertIn("the previews from previews (3 files)", out)
 
     def test_with_no_branch_waiting_the_agent_starts_with_the_owners_answers_then_its_branch_installs_unasked(self):
         code, calls, out = self.run_enable(gated_found())
         self.assertEqual(code, land.EXIT_OK)
         self.assertEqual(calls.agent, [("enable", preview_agent.Answers("land-sandbox", "preview-230", "the region closest to the app's "
                                                                          "production", ()), None)])
-        self.assertEqual(calls.converge, [True])
+        self.assertEqual(calls.converge, [(True, True)])
         self.assertIn("The agent proved land-previews/20261210-150000 at cccccccccccc.", out)
 
     def test_an_agent_that_proves_nothing_changes_nothing_and_says_where_it_worked(self):
@@ -487,7 +514,7 @@ class Enable(unittest.TestCase):
         self.assertEqual(code, land.EXIT_OK)
         self.assertEqual(calls.agent[0][1].keys, ("STRIPE_KEY",))
         self.assertEqual(calls.agent[0][2], '{"STRIPE_KEY": "sk_test_1"}')
-        self.assertEqual(calls.gather[0], ('{"STRIPE_KEY": "sk_test_1"}', frozenset({"PREVIEW_TEST_VALUES"})))
+        self.assertEqual(calls.gather, [(None, frozenset()), ('{"STRIPE_KEY": "sk_test_1"}', frozenset({"PREVIEW_TEST_VALUES"}))])
         self.assertNotIn("sk_test_1", out)
         code, calls, out = self.run_enable(gated_found(), keys=["STRIPE_KEY"], tty=True, typed=["sk_live_1"])
         self.assertEqual((code, calls.agent), (land.EXIT_USAGE, []))
@@ -499,10 +526,33 @@ class Enable(unittest.TestCase):
         code, calls, out = self.run_enable(gated_found(), keys=["stripe-key"])
         self.assertEqual(code, land.EXIT_USAGE)
 
-    def test_update_asks_for_every_declared_key_again(self):
+    def test_a_branch_proved_after_the_agreed_one_installs_neither(self):
+        other = dataclasses.replace(carrying(), branch="other")
+        code, calls, out = self.run_enable(gated_found(), gathered=[setup_previews.Gathered(None), setup_previews.Gathered(other)])
+        self.assertEqual(calls.converge, [(True, True)])
+        self.assertEqual(calls.planned[2].refusals[-1], "other was proved in this checkout after land-previews/20261210-150000, so "
+                                                       "this command installs neither: run it again to install other")
+        _, calls, _ = self.run_enable(gated_found(), gathered=[setup_previews.Gathered(carrying())] * 2)
+        self.assertEqual(calls.planned[2].refusals, ())
+
+    def test_a_new_key_waits_for_the_default_branchs_control_to_take_it(self):
+        on = dataclasses.replace(self.previews_on(), tree=((".preview/control/contracts.py", "100644", blob_sha(b"older\n")),))
+        stale = {".preview/control/contracts.py": b"newer\n"}
+        code, calls, out = self.run_enable(on, verb="update", declared=("A_KEY",), keys=["B_KEY"], tty=True, typed=["a", "b"],
+                                           generated=stale)
+        self.assertEqual((code, calls.agent), (land.EXIT_ACT, []))
+        self.assertIn("preview update: main's .preview/control/ is older than this make-preview and refuses a pull request that "
+                      "adds a test key: run `skit land preview update` without --key first, then add B_KEY", out)
+        code, calls, _ = self.run_enable(on, verb="update", declared=("A_KEY",), keys=["A_KEY"], tty=True, typed=["a"], generated=stale)
+        self.assertEqual((code, len(calls.agent)), (land.EXIT_OK, 1))
+
+    def previews_on(self):
         on = dataclasses.replace(gated_found(), workflows=gated_found().workflows + ((policy.PREVIEW_WORKFLOW_PATH, WORKFLOW.decode()),),
                                  config_text=setup.with_boot_check(CONFIGURED).to_text(), ruleset=as_github_returns(setup.ruleset(setup.with_boot_check(CONFIGURED))))
-        on = dataclasses.replace(on, event_policy={**setup._preview_events_policy(), "id": 4})
+        return dataclasses.replace(on, event_policy={**setup._preview_events_policy(), "id": 4})
+
+    def test_update_asks_for_every_declared_key_again(self):
+        on = self.previews_on()
         code, calls, out = self.run_enable(on, verb="update", declared=("A_KEY",), keys=["B_KEY"], tty=True, typed=["a", "b"])
         self.assertEqual(code, land.EXIT_OK, out)
         self.assertEqual((calls.agent[0][0], calls.agent[0][1].keys, calls.agent[0][2]),

@@ -110,7 +110,7 @@ def render(state: State, found: setup.Found, cli: str = "skit land") -> str:
                          f"`{cli} preview update` brings them current")
     if state.waiting:
         lines.append(f"  - {state.waiting} is proved and not installed: "
-                     + (state.waiting_problem if state.waiting_problem else f"`{cli} preview enable` installs it"))
+                     + (state.waiting_problem if state.waiting_problem else f"`{cli} preview {'update' if state.on else 'enable'}` installs it"))
     elif not state.on:
         lines.append(f"  `{cli} preview enable` starts an agent that prepares and proves them, then installs them.")
     return "\n".join(lines)

@@ -64,12 +64,12 @@ def release(gh: GitHub, fly: Fly, repository: Repository, plan: Plan, run: Run, 
         tree = deploy.extract(gh.raw(f"tarball/{plan.pull.head}", "application/vnd.github+json"),
                               Path(tempfile.mkdtemp(prefix="preview-tree-")), strip_top=True)
         try:
-            declaration = read_app(tree, repository)
+            declaration = read_app(tree, repository, unallowed_off=True)
             check_request(declaration, plan.request, repository.limits)
         except Invalid as e:
             return Failure("build", str(e))
         try:
-            allowed = test_values(values, repository)
+            allowed = test_values(values, repository, drop_unallowed=True)
         except Invalid as e:
             return Failure("deploy", str(e))
         return deploy.deploy(repository, plan, declaration, tree, run, fly, still_current, test_values=allowed)

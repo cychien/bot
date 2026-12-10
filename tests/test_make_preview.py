@@ -212,6 +212,25 @@ class Contracts(unittest.TestCase):
             with self.assertRaisesRegex(contracts.Invalid, why):
                 contracts.test_values(text, REPO)
 
+    def test_the_default_branch_runs_a_test_key_it_does_not_allow_yet_switched_off(self):
+        tree = self.tree(environment={"STRIPE": {"test_key": "STRIPE_KEY"}, "MAIL": {"test_key": "MAIL_KEY"}})
+        with self.assertRaisesRegex(contracts.Invalid, "MAIL names test key MAIL_KEY, which repository.json does not allow"):
+            contracts.read_app(tree, REPO)
+        self.assertEqual(contracts.read_app(tree, REPO, unallowed_off=True).targets[0].environment,
+                         (("MAIL", contracts.Off()), ("STRIPE", contracts.TestKey("STRIPE_KEY"))))
+        self.assertEqual(contracts.test_values('{"STRIPE_KEY": "sk_test_1", "MAIL_KEY": "m"}', REPO, drop_unallowed=True),
+                         {"STRIPE_KEY": "sk_test_1"})
+        with self.assertRaisesRegex(contracts.Invalid, "looks like a live key"):
+            contracts.test_values('{"STRIPE_KEY": "sk_live_1", "MAIL_KEY": "m"}', REPO, drop_unallowed=True)
+        released = []
+        with unittest.mock.patch.object(ci.deploy, "extract", return_value=tree), \
+                unittest.mock.patch.object(ci.deploy, "deploy", side_effect=lambda repo, plan, declaration, tree, run, fly, current, test_values:
+                                           released.append((declaration.targets[0].environment, test_values)) or "released"):
+            gh = unittest.mock.Mock()
+            self.assertEqual(ci.release(gh, None, REPO, unittest.mock.Mock(request=SHOTS),
+                                        None, '{"STRIPE_KEY": "sk_test_1", "MAIL_KEY": "m"}'), "released")
+        self.assertEqual(released, [((("MAIL", contracts.Off()), ("STRIPE", contracts.TestKey("STRIPE_KEY"))), {"STRIPE_KEY": "sk_test_1"})])
+
     def test_a_shot_on_an_undeclared_target_is_refused(self):
         request = preview_request.from_flags([["admin:/x"]], None, False)
         with self.assertRaisesRegex(contracts.Invalid, "target admin"):

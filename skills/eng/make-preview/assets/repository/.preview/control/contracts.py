@@ -318,7 +318,7 @@ def _inside(root: Path, value: object, what: str, kind: Literal["file", "dir"]) 
     return rel
 
 
-def _environment(data: object, repository: Repository, target: str) -> tuple[tuple[str, EnvValue], ...]:
+def _environment(data: object, repository: Repository, target: str, unallowed_off: bool) -> tuple[tuple[str, EnvValue], ...]:
     if not isinstance(data, dict):
         raise Invalid(f"target {target}: environment must be an object")
     out: list[tuple[str, EnvValue]] = []
@@ -331,6 +331,9 @@ def _environment(data: object, repository: Repository, target: str) -> tuple[tup
         elif isinstance(spec, dict) and set(spec) == {"value"} and isinstance(spec["value"], str) and len(spec["value"]) <= 4096:
             out.append((name, Value(spec["value"])))
         elif isinstance(spec, dict) and set(spec) == {"test_key"} and isinstance(spec["test_key"], str):
+            if spec["test_key"] not in repository.runtime_test_keys and unallowed_off:
+                out.append((name, Off()))
+                continue
             if spec["test_key"] not in repository.runtime_test_keys:
                 raise Invalid(f"target {target}: {name} names test key {spec['test_key']}, which repository.json does not allow")
             out.append((name, TestKey(spec["test_key"])))
@@ -339,7 +342,7 @@ def _environment(data: object, repository: Repository, target: str) -> tuple[tup
     return tuple(out)
 
 
-def _target(root: Path, data: object, repository: Repository) -> TargetSpec:
+def _target(root: Path, data: object, repository: Repository, unallowed_off: bool) -> TargetSpec:
     data = _object(data, TARGET_KEYS, "a target")
     missing = sorted(TARGET_KEYS - set(data))
     if missing:
@@ -387,12 +390,14 @@ def _target(root: Path, data: object, repository: Repository) -> TargetSpec:
         pins=tuple(pins), boot=boot,
         surface=ReviewSurface(page(data["health_path"], f"target {name}: health_path"), tuple(scenarios), landing,
                               None if data["sign_in_path"] is None else page(data["sign_in_path"], f"target {name}: sign_in_path")),
-        environment=_environment(data["environment"], repository, name))
+        environment=_environment(data["environment"], repository, name, unallowed_off))
 
 
-def read_app(root: Path, repository: Repository) -> Declaration:
+def read_app(root: Path, repository: Repository, unallowed_off: bool = False) -> Declaration:
     """.preview/app.json of the exported tree at `root`, as data: bounded by the owner's limits, every path inside the
-    tree, and no field that names a command for the runner or a Fly config of its own."""
+    tree, and no field that names a command for the runner or a Fly config of its own. With `unallowed_off`, a test key
+    repository.json does not allow runs switched off instead of refusing the app, as the default branch reads a pull
+    request that adds one."""
     path = root / ".preview" / "app.json"
     if path.is_symlink() or not path.is_file():
         raise Invalid(".preview/app.json is missing from this commit")
@@ -406,14 +411,15 @@ def read_app(root: Path, repository: Repository) -> Declaration:
     targets = data.get("targets")
     if not isinstance(targets, list) or not 1 <= len(targets) <= repository.limits.targets:
         raise Invalid(f".preview/app.json declares 1 to {repository.limits.targets} targets")
-    parsed = tuple(_target(root, t, repository) for t in targets)
+    parsed = tuple(_target(root, t, repository, unallowed_off) for t in targets)
     if len({t.name for t in parsed}) != len(parsed):
         raise Invalid(".preview/app.json: target names must be unique")
     return Declaration(parsed)
 
 
-def test_values(text: str, repository: Repository) -> dict[str, str]:
-    """The PREVIEW_TEST_VALUES secret: one line of text per test key repository.json allows, none shaped like a live key."""
+def test_values(text: str, repository: Repository, drop_unallowed: bool = False) -> dict[str, str]:
+    """The PREVIEW_TEST_VALUES secret: one line of text per test key repository.json allows, none shaped like a live key.
+    With `drop_unallowed`, a value for a key it does not allow yet is left out instead of refusing the secret."""
     if not text.strip():
         return {}
     try:
@@ -423,6 +429,8 @@ def test_values(text: str, repository: Repository) -> dict[str, str]:
     if not isinstance(data, dict):
         raise Invalid("PREVIEW_TEST_VALUES is not a JSON object")
     unknown = sorted(set(data) - repository.runtime_test_keys)
+    if drop_unallowed:
+        data, unknown = {k: v for k, v in data.items() if k in repository.runtime_test_keys}, []
     if unknown:
         raise Invalid(f"PREVIEW_TEST_VALUES holds {', '.join(unknown)}, which repository.json's runtime_test_keys do not allow")
     for name, value in data.items():

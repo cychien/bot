@@ -175,7 +175,8 @@ def cmd_setup(args: argparse.Namespace) -> int:
     if isinstance(repo, int):
         return repo
     gh = setup.Gh()
-    code, app_missing = _converge(gh, repo, lambda found, round_: _setup_plan(args, repo, found), args.apply, "skit land setup")
+    code, app_missing = _converge(gh, repo, lambda found, round_: _setup_plan(args, repo, found), args.apply, "skit land setup",
+                                  wait=args.previews)
     if code != EXIT_OK:
         return code
     joined = _join_runner(repo)
@@ -190,10 +191,12 @@ def cmd_setup(args: argparse.Namespace) -> int:
 SETUP_ROUNDS = 3
 
 
-def _converge(gh: setup.Gh, repo: model.Repo, plan, apply: bool, command: str, agreed: bool = False) -> tuple[int, bool]:
+def _converge(gh: setup.Gh, repo: model.Repo, plan, apply: bool, command: str, agreed: bool = False,
+              wait: bool = False) -> tuple[int, bool]:
     """Plan, agree, apply, and wait for the owner's pull request to merge, for at most SETUP_ROUNDS rounds: (the exit
     code, whether the App is missing). Each round is agreed at the terminal unless `apply` or `agreed` (the owner agreed
-    to the whole of it before an agent ran). `plan(found, round)` returns (want, changes, audit) or an exit code."""
+    to the whole of it before an agent ran). It waits when a change follows the merge, and with `wait` whenever the
+    pull request is open. `plan(found, round)` returns (want, changes, audit) or an exit code."""
     app_missing = False
     for round_ in range(SETUP_ROUNDS):
         try:
@@ -223,7 +226,7 @@ def _converge(gh: setup.Gh, repo: model.Repo, plan, apply: bool, command: str, a
                 print(f"  stopped: {e}\nThe repository is at least as gated as it was; fix the cause and run `{command}` again.")
                 return EXIT_USAGE, app_missing
             print(f"Applied {len(changes)} change{'s' if len(changes) != 1 else ''}.")
-        if not setup.follows(found, want) or pr is None:
+        if pr is None or not (wait or setup.follows(found, want)):
             return EXIT_OK, app_missing
         print(f"\nWaiting for {pr.url} to merge (Ctrl-C stops waiting and leaves it armed; run `{command}` again once it merges).")
         try:
@@ -381,7 +384,8 @@ def _preview_install(args: argparse.Namespace, repo: model.Repo, verb: str, gh: 
         print(f"preview {verb}: the repository's config does not parse ({e}): run `skit land setup` first")
         return EXIT_ACT
     if setup.diff(found, setup.staged(found, setup.desired(_gate_config(found, config)))):
-        print(f"preview {verb}: the land gate on {repo.slug} is not current: run `skit land setup --apply` first")
+        fix = "`skit land setup --previews` updates it, then turns previews on" if verb == "enable" else "run `skit land setup` first"
+        print(f"preview {verb}: the land gate on {repo.slug} is not current: {fix}")
         return EXIT_ACT
     on = setup.preview_workflow_present(found)
     if verb == "update" and not on:
@@ -392,7 +396,14 @@ def _preview_install(args: argparse.Namespace, repo: model.Repo, verb: str, gh: 
     if bad:
         print(f"preview {verb}: {', '.join(bad)}: a key is an environment variable name, such as STRIPE_KEY")
         return EXIT_USAGE
-    names = tuple(sorted(set(keys) | set(preview.declared_keys(gh, found) if on else ())))
+    declared = preview.declared_keys(gh, found) if on else ()
+    added = sorted(set(keys) - set(declared))
+    if on and added and any(path.startswith(f"{preview.CONTROL}/") for path in preview.stale(found, make_preview)):
+        print(f"preview {verb}: {found.default_branch}'s {preview.CONTROL}/ is older than this make-preview and refuses a "
+              f"pull request that adds a test key: run `skit land preview update` without --key first, then add "
+              f"{', '.join(added)}")
+        return EXIT_ACT
+    names = tuple(sorted(set(keys) | set(declared)))
     test_values = _test_values(names, repo.slug, make_preview, f"preview {verb}")
     if isinstance(test_values, int):
         return test_values
@@ -402,18 +413,25 @@ def _preview_install(args: argparse.Namespace, repo: model.Repo, verb: str, gh: 
         env["PREVIEW_TEST_VALUES"] = test_values
         store = frozenset({"PREVIEW_TEST_VALUES"})
 
+    agreed_branch = None
+
     def plan(found: setup.Found, round_: int):
         gathered = setup_previews.gather(root, found, make_preview, env, carry=round_ == 0, store=store if round_ == 0 else frozenset())
-        config = setup.with_boot_check(model.RepoConfig.from_text(found.config_text))
         previews = gathered.previews
+        if previews is not None and previews.branch not in (None, agreed_branch):
+            gathered = dataclasses.replace(gathered, refusals=gathered.refusals + (
+                f"{previews.branch} was proved in this checkout after {agreed_branch}, so this command installs neither: "
+                f"run it again to install {previews.branch}",))
+        config = setup.with_boot_check(model.RepoConfig.from_text(found.config_text))
         want = setup.staged(found, setup.desired(config, previews, setup.boot_waits(found, config, previews)))
         checked = setup.audit(found, want)
         checked = dataclasses.replace(checked, refusals=checked.refusals + gathered.refusals, notes=checked.notes + gathered.notes)
         changes = setup.diff(found, want)
-        print(setup.report(found, want, changes, checked))
+        print(setup.report(found, want, changes, checked, f"land preview {verb}"))
         return want, changes, checked
 
-    waiting = setup_previews.gather(root, found, make_preview, env, carry=True, store=store)
+    probe_env = {name: value for name, value in os.environ.items() if name != "PREVIEW_TEST_VALUES"}
+    waiting = setup_previews.gather(root, found, make_preview, probe_env, carry=True)
     if waiting.refusals:
         print("\n".join(f"preview {verb}: {r}" for r in waiting.refusals))
         return EXIT_ACT
@@ -443,11 +461,11 @@ def _preview_install(args: argparse.Namespace, repo: model.Repo, verb: str, gh: 
                   f"whole output {outcome.log}; nothing on GitHub changed.")
             return EXIT_ACT
         print(f"\nThe agent proved {proved.name} at {proved.commit[:12]}.\n")
-        agreed = True
+        agreed, agreed_branch = True, proved.name
     else:
         print(f"{waiting.previews.branch} is proved and waits in this checkout, so no agent runs.\n")
-        agreed = False
-    code, _ = _converge(gh, repo, plan, args.apply, command, agreed=agreed)
+        agreed, agreed_branch = False, waiting.previews.branch
+    code, _ = _converge(gh, repo, plan, args.apply, command, agreed=agreed, wait=True)
     if code == EXIT_OK:
         try:
             print("\n" + preview.render(preview.read(gh, setup.read(gh, repo, app_status), make_preview, root),

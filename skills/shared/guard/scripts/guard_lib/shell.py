@@ -207,13 +207,16 @@ def commands(line, depth=0):
     return found
 
 
+PYTHON_OPTIONS_WITH_VALUE = ("-W", "-X", "--check-hash-based-pycs")
+
+
 def script(tokens):
     """(the script a command runs, its arguments): argv[0], or the first argument of a python interpreter."""
     first = os.path.basename(tokens[0])
     if re.fullmatch(r"python[\d.]*", first):
         args = tokens[1:]
         while args and args[0].startswith("-") and args[0] not in ("-c", "-m"):
-            args = args[1:]
+            args = args[2:] if args[0] in PYTHON_OPTIONS_WITH_VALUE else args[1:]
         if args and args[0] not in ("-c", "-m"):
             return os.path.basename(args[0]), args[1:]
     return first, tokens[1:]
