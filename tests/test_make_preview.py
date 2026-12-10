@@ -5,6 +5,7 @@ import argparse
 import fcntl
 import io
 import json
+import os
 import pathlib
 import subprocess
 import sys
@@ -930,6 +931,21 @@ class Prove(GitRepo):
         thread.join(30)
         self.assertEqual(outcome["proof"].failures, ())
         self.assertEqual(said[1], "that prove ended; proving now")
+
+    def test_the_command_says_it_waits_while_it_waits_even_into_a_pipe(self):
+        self.hold("/work/tallyo (pid 4242, the tree 0123456789ab, since 10:00:00)")
+        waiting = subprocess.Popen([sys.executable, str(Path(install.__file__)), "prove"], cwd=self.root, text=True,
+                                   stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                   env={**os.environ, "FLY_API_TOKEN": "fly-token", "FLYCTL": "false"})
+        self.addCleanup(waiting.wait)
+        self.addCleanup(waiting.kill)
+        self.addCleanup(waiting.stdout.close)
+        deadline = threading.Timer(30, waiting.kill)
+        deadline.start()
+        self.addCleanup(deadline.cancel)
+        self.assertEqual(waiting.stdout.readline(), "waiting for the prove of /work/tallyo (pid 4242, the tree 0123456789ab, "
+                                                    "since 10:00:00) on the Fly organization previews, which has one remote builder\n")
+        self.assertIsNone(waiting.poll())
 
     def test_a_prove_names_itself_while_it_holds_the_turn_and_clears_it_after(self):
         lock_file = self.lock_file
