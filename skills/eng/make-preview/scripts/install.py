@@ -11,7 +11,9 @@ The owner installs a proved branch with `skit land setup --apply`, which reads `
 from __future__ import annotations
 
 import argparse
+import contextlib
 import dataclasses
+import fcntl
 import importlib
 import inspect
 import json
@@ -23,7 +25,7 @@ import sys
 import tempfile
 import time
 from pathlib import Path
-from typing import Callable
+from typing import Callable, Iterator
 
 SKILL = Path(__file__).resolve().parent.parent
 ASSETS = SKILL / "assets" / "repository"
@@ -335,37 +337,64 @@ def prove(install: Install, shots: list[list[str]], screenshots: Path, say: Call
             with log.open("a") as f:
                 f.write(line + "\n")
         fly = fly_module.Fly(fly_token(flyctl), flyctl, print_line=keep)
-    existing = fly.apps(repo.fly_org)
-    while True:
-        number = PROVE_NUMBER + secrets.randbelow(100_000_000)
-        apps = [repo.app(number, t.name, i == 0) for i, t in enumerate(declaration.targets)]
-        if not existing & set(apps):
-            break
-    plan = contracts.Plan(contracts.Pull(number, tree, 1, "opened"), request, repo.browser_test_origins)
-    say(f"proving the staged tree {tree[:12]} on {', '.join(apps)}")
-    try:
-        released = deploy.deploy(repo, plan, declaration, exported, contracts.Run(stamp, 1, "make-preview prove"), fly,
-                                 lambda: True, number=number, test_values=test_values)
-        say(f"healthy at {released.revision}: {', '.join(t.origin for t in released.targets)}")
-        python = browser or [os.environ.get("PREVIEW_BROWSER_PYTHON", sys.executable)]
-        done = subprocess.run([*python, "-I", "-B", "-c", SHOOT, str(root / CONTROL), contracts.plan_json(plan),
-                               contracts.result_json(released), str(screenshots)], capture_output=True, text=True)
-        if done.returncode:
-            raise Refused(f"the browser did not run: {done.stderr.strip()[-400:]}\nSet PREVIEW_BROWSER_PYTHON to a Python with "
-                          f"{CONTROL}/requirements-browser.txt installed and `playwright install chromium` run.")
-        evidence = contracts.evidence_from_json(done.stdout.strip().splitlines()[-1])
-    except contracts.StageFailure as e:
-        raise Refused(f"the proof failed at {e.stage}: {e.summary}; flyctl's output is in {log}") from None
-    finally:
-        left = [app for app in apps if not fly.destroy(app)]
-        for app in apps:
-            say(f"could not destroy {app}: run `flyctl apps destroy {app} --yes`" if app in left else f"destroyed {app}")
-    if left:
-        raise Refused(f"the proof left {', '.join(left)} on Fly; destroy {'it' if len(left) == 1 else 'them'} and prove again")
+    holder = f"{root} (pid {os.getpid()}, the tree {tree[:12]}, since {time.strftime('%H:%M:%S', time.localtime(stamp))})"
+    with builder_turn(repo.fly_org, holder, say, env):
+        existing = fly.apps(repo.fly_org)
+        while True:
+            number = PROVE_NUMBER + secrets.randbelow(100_000_000)
+            apps = [repo.app(number, t.name, i == 0) for i, t in enumerate(declaration.targets)]
+            if not existing & set(apps):
+                break
+        plan = contracts.Plan(contracts.Pull(number, tree, 1, "opened"), request, repo.browser_test_origins)
+        say(f"proving the staged tree {tree[:12]} on {', '.join(apps)}")
+        try:
+            released = deploy.deploy(repo, plan, declaration, exported, contracts.Run(stamp, 1, "make-preview prove"), fly,
+                                     lambda: True, number=number, test_values=test_values)
+            say(f"healthy at {released.revision}: {', '.join(t.origin for t in released.targets)}")
+            python = browser or [os.environ.get("PREVIEW_BROWSER_PYTHON", sys.executable)]
+            done = subprocess.run([*python, "-I", "-B", "-c", SHOOT, str(root / CONTROL), contracts.plan_json(plan),
+                                   contracts.result_json(released), str(screenshots)], capture_output=True, text=True)
+            if done.returncode:
+                raise Refused(f"the browser did not run: {done.stderr.strip()[-400:]}\nSet PREVIEW_BROWSER_PYTHON to a Python with "
+                              f"{CONTROL}/requirements-browser.txt installed and `playwright install chromium` run.")
+            evidence = contracts.evidence_from_json(done.stdout.strip().splitlines()[-1])
+        except contracts.StageFailure as e:
+            raise Refused(f"the proof failed at {e.stage}: {e.summary}; flyctl's output is in {log}") from None
+        finally:
+            left = [app for app in apps if not fly.destroy(app)]
+            for app in apps:
+                say(f"could not destroy {app}: run `flyctl apps destroy {app} --yes`" if app in left else f"destroyed {app}")
+        if left:
+            raise Refused(f"the proof left {', '.join(left)} on Fly; destroy {'it' if len(left) == 1 else 'them'} and prove again")
     shots = tuple(screenshots / str(s.png) for s in (*evidence.named, *evidence.smoke))
     if not evidence.failures:
         (common_dir(root) / PROOF).write_text(json.dumps({"tree": tree, "at": stamp, "screenshots": [str(p) for p in shots]}) + "\n")
     return Proof(tree, shots, evidence.failures)
+
+
+@contextlib.contextmanager
+def builder_turn(org: str, holder: str, say: Callable[[str], None], env) -> Iterator[None]:
+    """This machine's one prove on `org` at a time, since its proofs share the organization's one remote builder and
+    contend there until each build times out. The kernel frees the lock when its holder dies."""
+    home = Path(env.get("MAKE_PREVIEW_HOME") or Path.home() / ".agents" / "make-preview")
+    (home / "locks").mkdir(parents=True, exist_ok=True)
+    with (home / "locks" / f"{re.sub(r'[^A-Za-z0-9_.-]', '_', org)}.lock").open("a+") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            lock.seek(0)
+            say(f"waiting for the prove of {lock.read().strip() or 'another checkout'} on the Fly organization {org}, "
+                "which has one remote builder")
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            say("that prove ended; proving now")
+        lock.truncate(0)
+        lock.write(holder + "\n")
+        lock.flush()
+        try:
+            yield
+        finally:
+            lock.truncate(0)
+            lock.flush()
 
 
 # --- what the owner's land setup reads -------------------------------------------------------------------------------

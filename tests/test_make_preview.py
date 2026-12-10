@@ -2,6 +2,7 @@
 push deploys or skips, the Deployment and the comment it writes, the screenshots it stores, health, build and release,
 and the destroy on close."""
 import argparse
+import fcntl
 import io
 import json
 import pathlib
@@ -9,6 +10,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import threading
 import unittest
 import unittest.mock
 import zipfile
@@ -884,6 +886,93 @@ class Prove(GitRepo):
         script = self.tmp / "browser.py"
         script.write_text(FAKE_BROWSER)
         self.browser = [sys.executable, str(script)]
+        home = unittest.mock.patch.dict("os.environ", {"MAKE_PREVIEW_HOME": str(self.tmp / "home")})
+        home.start()
+        self.addCleanup(home.stop)
+        self.lock_file = self.tmp / "home" / "locks" / "previews.lock"
+
+    def hold(self, holder: str):
+        self.lock_file.parent.mkdir(parents=True, exist_ok=True)
+        held = self.lock_file.open("a+")
+        self.addCleanup(held.close)
+        fcntl.flock(held, fcntl.LOCK_EX)
+        held.write(holder + "\n")
+        held.flush()
+        return held
+
+    def in_thread(self, said: list, fly) -> tuple[threading.Thread, dict, threading.Event]:
+        outcome, spoke = {}, threading.Event()
+
+        def say(line):
+            said.append(line)
+            spoke.set()
+
+        def run():
+            try:
+                outcome["proof"] = install.prove(self.install, [["/"]], self.tmp / "shots", say, fly=fly,
+                                                 browser=self.browser)
+            except install.Refused as e:
+                outcome["refused"] = str(e)
+        thread = threading.Thread(target=run, daemon=True)
+        thread.start()
+        return thread, outcome, spoke
+
+    def test_a_second_prove_on_the_organization_waits_for_the_first_then_proves(self):
+        held = self.hold("/work/tallyo (pid 4242, the tree 0123456789ab, since 10:00:00)")
+        fly, said = FakeFly({"site-images"}), []
+        thread, outcome, spoke = self.in_thread(said, fly)
+        self.assertTrue(spoke.wait(30))
+        self.assertTrue(thread.is_alive())
+        self.assertEqual(said, ["waiting for the prove of /work/tallyo (pid 4242, the tree 0123456789ab, since 10:00:00) on "
+                                "the Fly organization previews, which has one remote builder"])
+        self.assertEqual(fly.calls, [])
+        fcntl.flock(held, fcntl.LOCK_UN)
+        thread.join(30)
+        self.assertEqual(outcome["proof"].failures, ())
+        self.assertEqual(said[1], "that prove ended; proving now")
+
+    def test_a_prove_names_itself_while_it_holds_the_turn_and_clears_it_after(self):
+        lock_file = self.lock_file
+
+        class Peeking(FakeFly):
+            def apps(self, org):
+                self.holder = lock_file.read_text()
+                return super().apps(org)
+        fly = Peeking({"site-images"})
+        install.prove(self.install, [["/"]], self.tmp / "shots", lambda line: None, fly=fly, browser=self.browser)
+        tree = self.git(self.root, "write-tree").strip()
+        self.assertRegex(fly.holder, rf"^{self.root} \(pid [0-9]+, the tree {tree[:12]}, since [0-9]{{2}}:[0-9]{{2}}:[0-9]{{2}}\)\n$")
+        self.assertEqual(lock_file.read_text(), "")
+
+    def test_a_killed_prove_leaves_no_turn_behind(self):
+        self.lock_file.parent.mkdir(parents=True)
+        holder = subprocess.Popen([sys.executable, "-c", "import fcntl, sys, time\nf = open(sys.argv[1], 'a+')\n"
+                                   "fcntl.flock(f, fcntl.LOCK_EX)\nprint('held', flush=True)\ntime.sleep(60)",
+                                   str(self.lock_file)], stdout=subprocess.PIPE, text=True)
+        self.assertEqual(holder.stdout.readline(), "held\n")
+        holder.kill()
+        holder.wait()
+        holder.stdout.close()
+        said = []
+        install.prove(self.install, [["/"]], self.tmp / "shots", said.append, fly=FakeFly({"site-images"}), browser=self.browser)
+        self.assertFalse([line for line in said if line.startswith("waiting")])
+
+    def test_a_failed_proof_frees_the_turn(self):
+        with self.assertRaisesRegex(install.Refused, "failed at build"):
+            install.prove(self.install, [["/"]], self.tmp / "shots", lambda line: None,
+                          fly=FakeFly({"site-images"}, failing={"build"}), browser=self.browser)
+        with self.lock_file.open("a+") as free:
+            fcntl.flock(free, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+    def test_a_refusal_before_any_fly_call_never_waits_for_the_turn(self):
+        self.hold("/work/tallyo (pid 4242, the tree 0123456789ab, since 10:00:00)")
+        (self.root / install.WORKFLOW).write_text("drifted")
+        said = []
+        thread, outcome, _ = self.in_thread(said, FakeFly({"site-images"}))
+        thread.join(30)
+        self.assertFalse(thread.is_alive())
+        self.assertIn("not the current copy", outcome["refused"])
+        self.assertEqual(said, [])
 
     def test_a_passing_proof_is_recorded_for_the_staged_tree(self):
         fly, said = FakeFly({"site-images"}), []
