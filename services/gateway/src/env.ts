@@ -18,6 +18,8 @@ export interface Env {
   GOOGLE_ADS_VERSION?: string;
   GITHUB_APP_ID?: string;
   GITHUB_APP_PRIVATE_KEY?: string;
+  /** A Fly token of the previews organization, handed only to land-preview.yml runs (`fly.ts`). */
+  FLY_PREVIEW_TOKEN?: string;
   /** The owner's bot and Telegram user id: phase 1 sends each approval request there. */
   TELEGRAM_API_TOKEN?: string;
   OWNER_TELEGRAM_ID?: string;

@@ -150,6 +150,7 @@ beforeEach(async () => {
     if (/^https:\/\/([a-z0-9]+\.)?googleapis\.com\//.test(url)) return google(url, init);
     if (/google/.test(url)) throw new Error(`unmocked Google request ${url}`);
     if (url.startsWith("https://api.github.com/")) return github(url, init);
+    if (url === "https://token.actions.githubusercontent.com/.well-known/jwks") return new Response(JSON.stringify({ keys: [{ ...jwk, kid: "actions-key" }] }));
     return realFetch(input, init);
   });
   owner = await SoftAuthenticator.create();
@@ -733,6 +734,137 @@ describe("GitHub installation tokens", () => {
       { ...shared, operation: "installation-token.read", session: "s-7", agent: "codex", machine: "laptop", ok: true, status: 200, subject: "cychien/seen" },
       { ...shared, operation: "installation-token.write", session: null, agent: null, machine: "laptop", ok: false, status: 404, subject: "cychien/unseen" },
     ]);
+  });
+});
+
+describe("the Fly token for land-preview", () => {
+  // A run of the default branch's land-preview.yml proves itself with GitHub's OIDC token, signed here with the test key
+  // published as "actions-key". Repository names differ per test, because the read-token cache lives as long as the isolate.
+  const AUDIENCE = ORIGIN;
+  let installed: Map<string, { id: number; branch: string }>;
+
+  async function identity(claims: Record<string, unknown> = {}, key: CryptoKey = keyPair.privateKey, kid = "actions-key"): Promise<string> {
+    const repository = (claims.repository as string) ?? "cychien/site";
+    const head = b64url(JSON.stringify({ alg: "RS256", kid, typ: "JWT" }));
+    const now = Math.floor(Date.now() / 1000);
+    const body = b64url(
+      JSON.stringify({
+        iss: "https://token.actions.githubusercontent.com",
+        aud: AUDIENCE,
+        exp: now + 300,
+        nbf: now - 5,
+        iat: now - 5,
+        repository,
+        repository_id: String(installed.get(repository)?.id ?? 1),
+        job_workflow_ref: `${repository}/.github/workflows/land-preview.yml@refs/heads/${installed.get(repository)?.branch ?? "main"}`,
+        ...claims,
+      }),
+    );
+    const signature = await crypto.subtle.sign("RSASSA-PKCS1-v1_5", key, new TextEncoder().encode(`${head}.${body}`));
+    return `${head}.${body}.${b64url(new Uint8Array(signature))}`;
+  }
+
+  const ask = async (bearer?: string) => {
+    const response = await gateway("/v1/fly/preview-token", { method: "POST", headers: bearer === undefined ? {} : { authorization: `Bearer ${bearer}` } });
+    return { status: response.status, cache: response.headers.get("cache-control"), body: (await response.json()) as Record<string, any> };
+  };
+
+  beforeEach(() => {
+    (env as { FLY_PREVIEW_TOKEN?: string }).FLY_PREVIEW_TOKEN = "fo1_preview_token";
+    installed = new Map();
+    github = (url, init) => {
+      const path = url.slice("https://api.github.com".length);
+      let m: RegExpExecArray | null;
+      if (path === "/app") return new Response(JSON.stringify({ slug: "cychien-land" }));
+      if ((m = /^\/repos\/([^/]+\/[^/]+)\/installation$/.exec(path))) {
+        return installed.has(m[1]) ? new Response(JSON.stringify({ id: 7, app_slug: "cychien-land" })) : new Response('{"message":"Not Found"}', { status: 404 });
+      }
+      if (path === "/app/installations/7/access_tokens" && init?.method === "POST") {
+        const asked = JSON.parse(String(init.body)) as { repositories: string[]; permissions: Record<string, string> };
+        const repo = installed.get(`cychien/${asked.repositories[0]}`)!;
+        return new Response(
+          JSON.stringify({ token: "ghs_read", expires_at: new Date(Date.now() + 3600_000).toISOString(), permissions: asked.permissions, repositories: [{ id: repo.id }] }),
+          { status: 201 },
+        );
+      }
+      if ((m = /^\/repos\/([^/]+\/[^/]+)$/.exec(path)) && installed.has(m[1])) {
+        const repo = installed.get(m[1])!;
+        return new Response(JSON.stringify({ id: repo.id, default_branch: repo.branch }));
+      }
+      throw new Error(`unmocked GitHub request ${url}`);
+    };
+  });
+
+  afterEach(() => {
+    delete (env as { FLY_PREVIEW_TOKEN?: string }).FLY_PREVIEW_TOKEN;
+  });
+
+  it("hands the token to the default branch's land-preview run, records the call, and never the token", async () => {
+    installed.set("cychien/fly-ok", { id: 501, branch: "main" });
+    installed.set("cychien/fly-trunk", { id: 502, branch: "trunk" });
+    expect(await ask(await identity({ repository: "cychien/fly-ok" }))).toEqual({ status: 200, cache: "no-store", body: { token: "fo1_preview_token" } });
+    expect((await ask(await identity({ repository: "cychien/fly-trunk" }))).status).toBe(200);
+    const { calls: rows } = await telemetry.seen();
+    const flyRows = rows.filter((row) => row.operation === "fly-preview-token");
+    expect(flyRows.map(({ machine, operation, provider, subject, ok, status }) => ({ machine, operation, provider, subject, ok, status }))).toEqual([
+      { machine: "github-actions", operation: "fly-preview-token", provider: "fly", subject: "cychien/fly-ok", ok: true, status: 200 },
+      { machine: "github-actions", operation: "fly-preview-token", provider: "fly", subject: "cychien/fly-trunk", ok: true, status: 200 },
+    ]);
+    expect(JSON.stringify(rows)).not.toContain("fo1_preview_token");
+  });
+
+  it("refuses any other workflow, branch, or ref of the repository", async () => {
+    installed.set("cychien/fly-ref", { id: 503, branch: "main" });
+    for (const ref of [
+      "cychien/fly-ref/.github/workflows/ci.yml@refs/heads/main",
+      "cychien/fly-ref/.github/workflows/land-preview.yml@refs/heads/land/phase-1",
+      "cychien/fly-ref/.github/workflows/land-preview.yml@refs/pull/5/merge",
+      "cychien/fly-ref/.github/workflows/land-preview.yml@refs/tags/main",
+      "cychien/other/.github/workflows/land-preview.yml@refs/heads/main",
+    ]) {
+      const answer = await ask(await identity({ repository: "cychien/fly-ref", job_workflow_ref: ref }));
+      expect([answer.status, answer.body.error], ref).toEqual([403, "wrong_workflow"]);
+      expect(answer.body.token).toBeUndefined();
+    }
+  });
+
+  it("refuses a repository the App is not installed on, or whose id is another's", async () => {
+    expect((await ask(await identity({ repository: "cychien/fly-absent" }))).body.error).toBe("not_installed");
+    installed.set("cychien/fly-moved", { id: 504, branch: "main" });
+    const moved = await ask(await identity({ repository: "cychien/fly-moved", repository_id: "999" }));
+    expect([moved.status, moved.body.error]).toEqual([403, "wrong_repository"]);
+  });
+
+  it("refuses a token that is not GitHub's, not for this gateway, or not current", async () => {
+    installed.set("cychien/fly-id", { id: 505, branch: "main" });
+    const now = Math.floor(Date.now() / 1000);
+    const other = (await crypto.subtle.generateKey(
+      { name: "RSASSA-PKCS1-v1_5", modulusLength: 2048, publicExponent: new Uint8Array([1, 0, 1]), hash: "SHA-256" },
+      true,
+      ["sign", "verify"],
+    )) as CryptoKeyPair;
+    const cases: [string, string | undefined][] = [
+      ["no bearer", undefined],
+      ["a machine token", token],
+      ["another audience", await identity({ repository: "cychien/fly-id", aud: "https://evil.example.com" })],
+      ["another issuer", await identity({ repository: "cychien/fly-id", iss: "https://token.actions.example.com" })],
+      ["expired", await identity({ repository: "cychien/fly-id", exp: now - 120 })],
+      ["not yet valid", await identity({ repository: "cychien/fly-id", nbf: now + 600 })],
+      ["an unknown key", await identity({ repository: "cychien/fly-id" }, keyPair.privateKey, "rotated-away")],
+      ["a forged signature", await identity({ repository: "cychien/fly-id" }, other.privateKey)],
+      ["no repository", await identity({ repository: "not a repo" })],
+    ];
+    for (const [what, bearer] of cases) {
+      const answer = await ask(bearer);
+      expect([answer.status, answer.body.error], what).toEqual([401, "invalid_identity"]);
+    }
+  });
+
+  it("answers not_configured with no Fly token held", async () => {
+    delete (env as { FLY_PREVIEW_TOKEN?: string }).FLY_PREVIEW_TOKEN;
+    installed.set("cychien/fly-none", { id: 506, branch: "main" });
+    const answer = await ask(await identity({ repository: "cychien/fly-none" }));
+    expect([answer.status, answer.body.error]).toEqual([503, "not_configured"]);
   });
 });
 

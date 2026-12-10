@@ -44,6 +44,7 @@ Every route refuses until it is configured: client calls need a token, the owner
 | `DATAFORSEO_LOGIN`, `DATAFORSEO_PASSWORD` | DataForSEO's API login and password (dashboard, API Access) |
 | `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `GOOGLE_REFRESH_TOKEN` | The Google OAuth desktop client and the refresh token `seo_data.py connect google` obtains (seo-data's `references/setup.md`) |
 | `GITHUB_APP_ID`, `GITHUB_APP_PRIVATE_KEY` | The land App's id and its private key, the PEM file exactly as GitHub downloads it (`npx wrangler secret put GITHUB_APP_PRIVATE_KEY < app.pem`); a PKCS#8 PEM works too |
+| `FLY_PREVIEW_TOKEN` | A Fly token of the organization that holds previews (`flyctl tokens create org <org>`); the land-preview workflow asks for it (below) |
 | `GOOGLE_ADS_VERSION` | Optional: the Google Ads API version, such as `v26`, when Google sunsets the gateway's default |
 | `TELEGRAM_API_TOKEN` | Your bot's token from @BotFather; phase 1 sends every approval request from it (the same bot chat uses in phase 2) |
 | `OWNER_TELEGRAM_ID` | Your numeric Telegram user id: message the bot once, then read `message.from.id` from `getUpdates` |
@@ -78,6 +79,16 @@ A read token cannot see a ruleset's bypass list, only whether its own App may by
 The route is free and needs no approval, as the Google calls do. It records a `gateway.call` row with the repository as its subject and never the token, and it never relays GitHub's answer verbatim, because on success that answer is the secret.
 
 Register the App once from GitHub's settings as a private App with repository permissions Contents, Pull requests, and Issues at read and write, Checks, Commit statuses, and Actions at read, and no Workflows or Administration permission; install it on each repository that runs `land.py setup`.
+
+## The Fly token for previews
+
+`POST /v1/fly/preview-token` with `Authorization: Bearer <GitHub Actions OIDC token>` and no body answers `{token}`, the `FLY_PREVIEW_TOKEN` secret, so a repository with previews stores no Fly token of its own. No bot token works here: the caller is a workflow run, proved by the OIDC token GitHub issued it, which the gateway checks against GitHub's published keys.
+
+- **Who.** Only a run of `.github/workflows/land-preview.yml` on the repository's default branch, read from its `job_workflow_ref` claim; any other workflow, branch, tag, or pull request ref answers `403 wrong_workflow`. The default branch and the repository's id come from GitHub with the land App's read token, so the repository must have the App installed (`403 not_installed`) and the token's `repository_id` must be that repository's (`403 wrong_repository`).
+- **Its own audience.** The OIDC token must be issued for this gateway's origin, and current to within a minute; otherwise `401 invalid_identity`.
+- **Why that is enough.** `pull_request_target` runs the base branch's copy of the workflow, and the App cannot change a workflow, so no agent and no pull request can make a run the gateway accepts. A stacked pull request's base is not the default branch, so its preview waits until it is.
+
+It records a `gateway.call` row (operation `fly-preview-token`, machine `github-actions`, the repository as its subject) and never the token. Without `FLY_PREVIEW_TOKEN` it answers `503 not_configured`.
 
 ## Adding an operation
 

@@ -1,6 +1,7 @@
 import { AccessError, adminEmail, sameOrigin } from "./access";
 import { httpAnswer, origin, runCall } from "./call";
 import type { Env } from "./env";
+import { flyPreviewTokenRoute } from "./fly";
 import { installationTokenRoute } from "./github";
 import { Ledger, type Passkey, ceilingProblem, grantRequestProblem, ledger, tokenNameProblem } from "./ledger";
 import { announce } from "./notices";
@@ -272,6 +273,7 @@ export default {
       const machine = await client(request, env);
       return machine instanceof Response ? machine : installationTokenRoute(request, env, ctx, machine.name);
     }
+    if (path === "/v1/fly/preview-token" && request.method === "POST") return flyPreviewTokenRoute(request, env, ctx, new URL(request.url).origin);
     const op = /^\/v1\/(dataforseo|google)\/([a-z-]+)$/.exec(path);
     if (op) return execute(request, env, ctx, op[1] as Provider, op[2]);
     const decided = /^\/v1\/(tickets|grants)\/([tg]_[A-Za-z0-9_-]+)$/.exec(path);

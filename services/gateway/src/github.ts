@@ -66,10 +66,16 @@ export function parseTokenRequest(body: unknown): TokenRequest | string {
   const extra = Object.keys(body).filter((key) => key !== "repo" && key !== "access");
   if (extra.length) return `Unknown field ${extra.join(", ")}: the route takes only repo and access.`;
   const { repo, access } = body as { repo?: unknown; access?: unknown };
-  const match = typeof repo === "string" ? REPO.exec(repo) : null;
-  if (!match || match[2] === "." || match[2] === "..") return "repo must be one GitHub repository as <owner>/<name>.";
+  const named = repoName(repo);
+  if (!named) return "repo must be one GitHub repository as <owner>/<name>.";
   if (access !== "read" && access !== "write") return 'access must be "read" or "write".';
-  return { repo: { owner: match[1], name: match[2] }, access };
+  return { repo: named, access };
+}
+
+/** `<owner>/<name>` as a RepoName, or null for anything that is not exactly one repository. */
+export function repoName(slug: unknown): RepoName | null {
+  const match = typeof slug === "string" ? REPO.exec(slug) : null;
+  return match && match[2] !== "." && match[2] !== ".." ? { owner: match[1], name: match[2] } : null;
 }
 
 function derLength(length: number): number[] {
@@ -309,6 +315,20 @@ export async function installationToken(env: Env, request: TokenRequest, now: nu
   if (checked.reason) return { status: 409, error: "not_gated", message: `No write token for ${slug}: ${checked.reason}. Run land.py setup there first.` };
   const write = await obtain("write", checked.repoId);
   return write ? strip(write) : notInstalled();
+}
+
+/** The repository's id and default branch, read with the App's read token, so only a repository the owner installed the
+ * App on has one; else the Refusal. */
+export async function installedRepository(env: Env, repo: RepoName, now: number): Promise<{ id: number; branch: string } | Refusal> {
+  try {
+    const read = await installationToken(env, { repo, access: "read" }, now);
+    if ("error" in read) return read;
+    const info = await expect<{ id: number; default_branch: string }>(await github(`/repos/${repo.owner}/${repo.name}`, read.token), "repository");
+    return { id: info.id, branch: info.default_branch };
+  } catch (error) {
+    if (!(error instanceof GitHubFailure)) throw error;
+    return { status: 502, error: error.status === null ? "upstream_unreachable" : "upstream_error", message: error.message };
+  }
 }
 
 function strip(entry: Minted): Minted {
