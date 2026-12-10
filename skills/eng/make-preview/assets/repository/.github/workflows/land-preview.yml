@@ -50,8 +50,14 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           WORKFLOW_SHA: ${{ github.workflow_sha }}
           FLY_API_TOKEN: ${{ github.event.pull_request.head.repo.id == github.event.repository.id && secrets.PREVIEW_FLY_TOKEN || '' }}
-          PREVIEW_SECRETS: ${{ github.event.pull_request.head.repo.id == github.event.repository.id && toJSON(secrets) || '' }}
-        run: python3 "$CONTROL/ci.py" fly
+          PREVIEW_SECRETS_FILE: ${{ runner.temp }}/preview-secrets.json
+        # A file, not an env var: Linux caps one env string at 128 KiB, and a few large secrets pass that. A JSON string
+        # holds no raw newline, so no line of it can end the heredoc.
+        run: |
+          (umask 077 && cat > "$PREVIEW_SECRETS_FILE") <<'PREVIEW_SECRETS_END'
+          ${{ github.event.pull_request.head.repo.id == github.event.repository.id && toJSON(secrets) || '{}' }}
+          PREVIEW_SECRETS_END
+          python3 "$CONTROL/ci.py" fly
 
   shoot:
     needs: fly

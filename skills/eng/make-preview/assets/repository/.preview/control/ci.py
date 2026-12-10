@@ -102,13 +102,19 @@ def mask(values: Mapping[str, str]) -> None:
 
 
 def repository_secrets(env: dict) -> dict:
-    """The fly job's `toJSON(secrets)`, taken out of the environment so no child process inherits it."""
-    text = env.pop("PREVIEW_SECRETS", "") or ""
-    os.environ.pop("PREVIEW_SECRETS", None)
-    try:
-        found = json.loads(text) if text.strip() else {}
-    except ValueError:
+    """The fly job's `toJSON(secrets)`, read from the file its step wrote, which is deleted at once, and its path taken out
+    of the environment, so no child process finds either."""
+    path = env.pop("PREVIEW_SECRETS_FILE", "") or ""
+    os.environ.pop("PREVIEW_SECRETS_FILE", None)
+    if not path:
         return {}
+    try:
+        text = Path(path).read_text(encoding="utf-8")
+        found = json.loads(text) if text.strip() else {}
+    except (OSError, ValueError):
+        return {}
+    finally:
+        Path(path).unlink(missing_ok=True)
     return found if isinstance(found, dict) else {}
 
 
@@ -131,22 +137,32 @@ def fly_token(env: Mapping[str, str], repository: Repository, opener: Callable =
     if not (repository.gateway and url and bearer):
         raise StageFailure("token", "no PREVIEW_FLY_TOKEN secret, and no gateway in repository.json or no id-token permission")
     audience = urllib.parse.quote(repository.gateway, safe="")
+    sent = [bearer]
     try:
         with opener(urllib.request.Request(f"{url}&audience={audience}", headers={"Authorization": f"Bearer {bearer}"}), timeout=30) as r:
             identity = json.load(r)["value"]
         print(f"::add-mask::{identity}")
+        sent.append(identity)
         ask = urllib.request.Request(f"{repository.gateway}/v1/fly/preview-token", data=b"", method="POST",
                                      headers={"Authorization": f"Bearer {identity}", "User-Agent": "land-preview"})
         with opener(ask, timeout=30) as r:
             token = json.load(r)["token"]
     except urllib.error.HTTPError as e:
-        raise StageFailure("token", f"the gateway refused the token: HTTP {e.code} {_error(e)}".rstrip()) from None
+        raise StageFailure("token", _without(f"the gateway refused the token: HTTP {e.code} {_error(e)}".rstrip(), sent)) from None
     except (OSError, ValueError, KeyError, TypeError) as e:
-        raise StageFailure("token", f"no token from the gateway: {e}") from None
+        raise StageFailure("token", _without(f"no token from the gateway: {e}", sent)) from None
     if not isinstance(token, str) or not token:
         raise StageFailure("token", "the gateway answered with no token")
     print(f"::add-mask::{token}")
     return token
+
+
+def _without(summary: str, sent: list[str]) -> str:
+    """The summary goes into the pull request's comment and Deployment: never with a credential the server echoed back."""
+    for value in sent:
+        if isinstance(value, str) and value:
+            summary = summary.replace(value, "***")
+    return "".join(c if c.isprintable() else " " for c in summary)
 
 
 def _error(e: urllib.error.HTTPError) -> str:

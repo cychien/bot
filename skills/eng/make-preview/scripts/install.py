@@ -32,6 +32,8 @@ SKILL = Path(__file__).resolve().parent.parent
 ASSETS = SKILL / "assets" / "repository"
 CONTROL = ".preview/control"
 WORKFLOW = ".github/workflows/land-preview.yml"
+LAND_POLICY = ".github/workflows/land-policy.yml"
+PREVIEWS_POLICY_MARK = "def read_boot("  # in land/policy since previews are its own switch
 SCAFFOLDS = (".preview/app.json", ".preview/Dockerfile", ".preview/Caddyfile")
 RULE_START = "<!-- make-preview:rule -->"
 RULE_END = "<!-- /make-preview:rule -->"
@@ -327,6 +329,10 @@ def status(install: Install, list_secrets: Callable[[str], set[str] | None] = se
         if missing:
             lines.append(f"the repository has no {', '.join(missing)} secret, so those services run switched off: the owner fills "
                          f"{ENV_FILE} from {ENV_EXAMPLE} and runs `gh secret set -f {ENV_FILE}`")
+    gate = on_default(root, LAND_POLICY)
+    if gate is not None and PREVIEWS_POLICY_MARK not in gate:
+        lines.append(f"land's policy on {default} predates previews and will not wait for preview/boot: the owner runs "
+                     "`skit land setup` here once")
     if on_default(root, WORKFLOW) is None:
         lines.append(f"the previews are not on {default} yet: commit them on a branch, run `make-preview prove`, and open the pull "
                      f"request with `land next`; when the branch adds or changes {WORKFLOW}, the owner pushes it first with "
