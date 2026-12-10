@@ -86,7 +86,7 @@ Register the App once from GitHub's settings as a private App with repository pe
 
 - **Who.** Only a run of `.github/workflows/land-preview.yml` on the repository's default branch, read from its `job_workflow_ref` claim; any other workflow, branch, tag, or pull request ref answers `403 wrong_workflow`. The default branch and the repository's id come from GitHub with the land App's read token, so the repository must have the App installed (`403 not_installed`) and the token's `repository_id` must be that repository's (`403 wrong_repository`).
 - **Its own audience.** The OIDC token must be issued for this gateway's origin, and current to within a minute; otherwise `401 invalid_identity`.
-- **Why that is enough.** `pull_request_target` runs the base branch's copy of the workflow, and the App cannot change a workflow, so no agent and no pull request can make a run the gateway accepts. A stacked pull request's base is not the default branch, so its preview waits until it is.
+- **Why that is enough.** `pull_request_target` runs the base branch's copy of the workflow, and the App cannot change a workflow, and since December 2025 every `pull_request_target` run, a stacked pull request's included, takes the workflow and its checkout from the default branch, so no agent and no pull request can make a run the gateway accepts.
 
 It records a `gateway.call` row (operation `fly-preview-token`, machine `github-actions`, the repository as its subject) and never the token. Without `FLY_PREVIEW_TOKEN` it answers `503 not_configured`.
 

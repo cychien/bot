@@ -201,15 +201,25 @@ def env_example(existing: str, keys) -> str:
 
 
 def read_env_file(path: Path) -> dict[str, str]:
-    """`NAME=value` lines, as `gh secret set -f` reads them: comments and blank lines skipped, one pair of quotes removed."""
+    """`NAME=value` lines, read as `gh secret set -f` (godotenv) reads them: comments and blank lines skipped, a single-quoted
+    value taken as written, an unquoted one cut at ` #`. A `$` or `\\` outside single quotes is refused, because godotenv
+    expands or unescapes it, and prove would test another value than the one the secret gets."""
     values = {}
-    for line in path.read_text().splitlines() if path.is_file() else ():
+    for number, line in enumerate(path.read_text().splitlines() if path.is_file() else (), 1):
         name, sep, value = line.strip().removeprefix("export ").partition("=")
         if not sep or not name or name.startswith("#"):
             continue
         value = value.strip()
-        if len(value) >= 2 and value[0] == value[-1] and value[0] in "'\"":
+        if len(value) >= 2 and value[0] == value[-1] == "'":
             value = value[1:-1]
+        else:
+            if len(value) >= 2 and value[0] == value[-1] == '"':
+                value = value[1:-1]
+            elif " #" in value or "\t#" in value:
+                value = value[:min(i for i in (value.find(" #"), value.find("\t#")) if i >= 0)].rstrip()
+            if "$" in value or "\\" in value:
+                raise Refused(f"{path.name} line {number}: {name.strip()} holds a $ or a backslash, which `gh secret set -f` "
+                              "would expand; put the value in single quotes")
         values[name.strip()] = value
     return values
 

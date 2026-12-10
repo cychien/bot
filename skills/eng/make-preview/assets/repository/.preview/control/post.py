@@ -22,8 +22,6 @@ SKIP_NOTES = {
     "fork": "No preview: this pull request comes from a fork, and a fork's pull request gets no deploy token.",
     "missing-secret": ("No preview: this repository has no Fly token, neither a `PREVIEW_FLY_TOKEN` secret nor a `gateway` in "
                        "`.preview/control/repository.json`, so nothing was deployed."),
-    "stacked": ("No preview yet: this pull request is stacked on another branch, and its preview deploys once the layers below it "
-                "merge and it is based on the default branch."),
     "docs": "No preview: this head changes documentation only.",
 }
 STALE_SETUP = ("If this pull request did not cause the failure, the preview's setup has fallen behind the app: run `/make-preview` "

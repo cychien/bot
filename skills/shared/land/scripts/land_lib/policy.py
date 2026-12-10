@@ -89,8 +89,7 @@ class Rules:
     design: tuple[str, ...] = ()
     content: tuple[str, ...] = ()
     reviewers: tuple[str, ...] = ()
-    preview_required: bool = False
-    previews: bool = False  # land-preview.yml is on the base: every PR waits for its head's preview/boot
+    previews: bool = False  # land-preview.yml is on the base: every PR waits for its head's preview/boot and the preview
     unreadable: bool = False
 
 
@@ -226,8 +225,7 @@ def rules(config_text: Optional[str], previews: bool = False) -> Rules:
     if config_problems(data):
         return Rules(unreadable=True)
     return Rules(design=tuple(data.get("design", [])), content=tuple(data.get("content", [])),
-                 reviewers=tuple(data.get("reviewers", [])), preview_required=previews or PREVIEW_CHECK in data.get("checks", ()),
-                 previews=previews)
+                 reviewers=tuple(data.get("reviewers", [])), previews=previews)
 
 
 def review_reasons(files: tuple[str, ...], r: Rules) -> tuple[str, ...]:
@@ -276,7 +274,7 @@ def held_reasons(files: tuple[str, ...], body: str, labels: frozenset[str], r: R
     preview. Without one the paths decide. Gate paths always hold, and LABEL_NO_PREVIEW adds OWNER_REVIEWS_REASON: the
     owner's `/no-preview` takes the preview away and keeps their review."""
     paths = review_reasons(files, r)
-    if r.preview_required and has_request(body):
+    if r.previews and has_request(body):
         paths = tuple(reason for reason in paths if reason.startswith("gate:")) + ((ASKED_REASON,) if asks_owner(body) else ())
     return paths + ((OWNER_REVIEWS_REASON,) if LABEL_NO_PREVIEW in labels else ())
 
@@ -448,7 +446,7 @@ def _review_verdict(facts: Facts, r: Rules) -> Verdict:
     reasons = held_reasons(facts.files, facts.body, facts.labels, r)
     gate = any(reason.startswith("gate:") for reason in reasons)
     if not (gate or (reasons and LABEL_NO_REVIEW not in facts.labels)):
-        why = ("the owner waived review of this PR" if reasons else "its author judged it needs no review" if r.preview_required and has_request(facts.body)
+        why = ("the owner waived review of this PR" if reasons else "its author judged it needs no review" if r.previews and has_request(facts.body)
                else "no design, content, or gate path changed")
         return Verdict(True, (f"passes: {why}",))
     reviewers = r.reviewers or (facts.owner,)
@@ -458,7 +456,7 @@ def _review_verdict(facts: Facts, r: Rules) -> Verdict:
         return Verdict(False, (f"waits for {' or '.join(reviewers)} to approve {facts.head[:12]}", *voided, *reasons), wants_review=True)
     if by == facts.author:
         return Verdict(True, (f"passes: {by} opened this PR and pushed its head",))
-    if r.preview_required and _needs_preview(facts, reasons):
+    if r.previews and _needs_preview(facts, reasons):
         return _preview_verdict(facts, by)
     return Verdict(True, (f"passes: approved by {by}",))
 
@@ -822,7 +820,7 @@ def read_facts(api: Api, repo: str, number: int, payload: dict) -> tuple[Facts, 
         head_config_readable=head_config_readable, owner=payload["repository"]["owner"]["login"],
         base_problem=problem)
     by = reviewed_by_owner(facts, rule)
-    if rule.preview_required and by and by != facts.author and _needs_preview(facts, held_reasons(facts.files, facts.body, facts.labels, rule)):
+    if rule.previews and by and by != facts.author and _needs_preview(facts, held_reasons(facts.files, facts.body, facts.labels, rule)):
         facts = dataclasses.replace(facts, preview=read_preview(api, repo, number, head))
     if rule.previews:
         facts = dataclasses.replace(facts, boot=read_boot(api, repo, number, int((pr["head"].get("repo") or {}).get("id") or 0), head))

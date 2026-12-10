@@ -66,6 +66,8 @@ export async function actionsClaims(token: string, audience: string, now: number
   } catch {
     throw new Refused(401, "invalid_identity", "The bearer is not a JWT.");
   }
+  const isObject = (value: unknown) => typeof value === "object" && value !== null && !Array.isArray(value);
+  if (!isObject(header) || !isObject(claims)) throw new Refused(401, "invalid_identity", "The bearer is not a JWT.");
   if (header.alg !== "RS256") throw new Refused(401, "invalid_identity", "The token is not signed with RS256.");
   const find = (keys: (JsonWebKey & { kid?: string })[]) => keys.find((key) => key.kid === header.kid);
   const jwk = find(await signingKeys(false)) ?? find(await signingKeys(true));
@@ -98,7 +100,7 @@ async function decide(request: Request, env: Env, audience: string, now: number,
     throw new Refused(403, "wrong_repository", `The token's repository id is not ${subject.repo}'s.`);
   }
   const wanted = `${subject.repo}/${PREVIEW_WORKFLOW}@refs/heads/${found.branch}`;
-  if (typeof claims.job_workflow_ref !== "string" || claims.job_workflow_ref.toLowerCase() !== wanted.toLowerCase()) {
+  if (claims.job_workflow_ref !== wanted) {
     throw new Refused(403, "wrong_workflow", `Only ${PREVIEW_WORKFLOW} on ${found.branch} gets the Fly token, not ${String(claims.job_workflow_ref)}.`);
   }
   return { status: 200, token: env.FLY_PREVIEW_TOKEN };

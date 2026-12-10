@@ -41,7 +41,7 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from land_lib import preview_request
-from land_lib import by_hand, github, mode, model, paths, setup, siblings, steward, workspace  # noqa: E402
+from land_lib import by_hand, github, mode, model, paths, policy, setup, siblings, steward, workspace  # noqa: E402
 
 EXIT_OK, EXIT_ACT, EXIT_USAGE = 0, 1, 2
 
@@ -176,6 +176,9 @@ def cmd_setup(args: argparse.Namespace) -> int:
     given = {key: tuple(value) for key, value in flags.items() if value is not None}
     base = existing or setup.propose(found).config()
     config = dataclasses.replace(base, mode=model.RepoMode.GATED, **given)
+    if policy.PREVIEW_CHECK in config.checks:
+        print(f"setup: `{policy.PREVIEW_CHECK}` leaves the checks list: land/policy requires it exactly while "
+              f"{policy.PREVIEW_WORKFLOW_PATH} is on the default branch\n")
     try:
         model.RepoConfig.from_text(config.to_text())
     except model.ConfigError as e:

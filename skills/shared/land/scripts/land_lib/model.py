@@ -100,11 +100,11 @@ class RepoConfig:
 
     @property
     def required(self) -> Optional[tuple[str, ...]]:
-        """The checks a PR waits on: the config's, with preview/boot while previews are on, or None by hand, where every
-        check the head reports counts."""
+        """The checks a PR waits on: the config's, with preview/boot exactly while previews are on, or None by hand, where
+        every check the head reports counts."""
         if self.mode is RepoMode.BY_HAND:
             return None
-        return (*self.checks, PREVIEW_CHECK) if self.previews and PREVIEW_CHECK not in self.checks else self.checks
+        return (*(check for check in self.checks if check != PREVIEW_CHECK), *((PREVIEW_CHECK,) if self.previews else ()))
 
     @classmethod
     def from_text(cls, text: str) -> "RepoConfig":

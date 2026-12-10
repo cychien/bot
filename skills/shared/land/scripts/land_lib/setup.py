@@ -31,7 +31,7 @@ from typing import Callable, Literal, Optional
 from . import model, policy, preview_request, workflows
 
 RULESET_NAME = "land"
-ACTIONS_APP_ID = 15368  # GitHub Actions is the source for land/policy and preview/boot.
+ACTIONS_APP_ID = 15368  # GitHub Actions is the source for land/policy.
 SETUP_BRANCH = "land/setup"
 LABELS = (
     (model.LABEL_PARKED, "b60205", "The agent could not fix it in two rounds; needs the owner"),
@@ -39,10 +39,14 @@ LABELS = (
     (model.LABEL_NO_PREVIEW, "fef2c0", "The owner reviews this one pull request without a preview"),
 )
 POLICY_API = "2026-03-10"
+# The preview workflow is listed with or without previews, so GitHub already lets it run the day make-preview's pull
+# request merges; only a gated merge can put a workflow at that path. It runs on pull_request_target, a daily schedule,
+# and the sweep's workflow_dispatch, and land-refresh on its workflow_run.
 EVENT_POLICY = {
     "name": RULESET_NAME, "enforcement": "active",
-    "conditions": {"workflow_path": {"include": list(model.WORKFLOW_PATHS), "exclude": []}},
-    "rules": [{"type": "restrict_action_events", "parameters": {"allowed_events": ["pull_request_review", "pull_request_target", "push"]}}],
+    "conditions": {"workflow_path": {"include": [*model.WORKFLOW_PATHS, policy.PREVIEW_WORKFLOW_PATH], "exclude": []}},
+    "rules": [{"type": "restrict_action_events", "parameters": {"allowed_events": [
+        "pull_request_review", "pull_request_target", "push", "schedule", "workflow_dispatch", "workflow_run"]}}],
 }
 SETTINGS = (("allow_auto_merge", True), ("delete_branch_on_merge", True), ("allow_squash_merge", True),
             ("allow_merge_commit", False), ("allow_rebase_merge", False))
@@ -212,8 +216,7 @@ def ruleset(config: model.RepoConfig) -> dict:
     """The ruleset body, built from the config so the two cannot disagree. Approvals are counted and bound to a head by
     land/policy, not by the ruleset, because only some PRs need one, and because the ruleset's stale-review dismissal
     would also drop an approval when the steward only merges the base in."""
-    checks = [{"context": check, **({"integration_id": ACTIONS_APP_ID} if check == policy.PREVIEW_CHECK else {})}
-              for check in config.checks]
+    checks = [{"context": check} for check in config.checks]
     checks.append({"context": model.CHECK_NAME, "integration_id": ACTIONS_APP_ID})
     return {
         "name": RULESET_NAME, "target": "branch", "enforcement": "active",
@@ -230,6 +233,7 @@ def ruleset(config: model.RepoConfig) -> dict:
 
 
 def desired(config: model.RepoConfig) -> Desired:
+    config = dataclasses.replace(config, checks=tuple(check for check in config.checks if check != policy.PREVIEW_CHECK))
     files = tuple((path, render_workflow(path)) for path in model.WORKFLOW_PATHS) + ((model.CONFIG_PATH, config.to_text()),)
     return Desired(config=config, files=files, settings=SETTINGS, actions=ACTIONS, ruleset=ruleset(config), labels=LABELS)
 
@@ -477,10 +481,7 @@ def _audit_preview(found: Found, want: Desired, parsed: list[workflows.Workflow]
     no other workflow a pull request can start may write a Deployment, the evidence land/policy reads."""
     refusals, notes = [], []
     producer = next((wf for wf in parsed if wf.path == policy.PREVIEW_WORKFLOW_PATH), None)
-    if producer is None:
-        refusals.append(f"`{policy.PREVIEW_CHECK}` is required, but {policy.PREVIEW_WORKFLOW_PATH} is not on {found.default_branch}: "
-                        "run make-preview and merge its pull request first, or leave the check out")
-    else:
+    if producer is not None:
         types = producer.triggers.get(policy.VERDICT_EVENT)
         listed = set(map(str, (types or {}).get("types") or ())) if isinstance(types, dict) else set()
         if types is None or not set(policy.PREVIEW_ACTIONS) | {"closed"} <= listed:
@@ -556,7 +557,7 @@ def audit(found: Found, want: Desired) -> Audit:
                      f"reports until the workflow is on {found.default_branch}; run setup again once that pull request merges")
     if want.config.legacy_preview:
         notes.append(model.LEGACY_PREVIEW_NOTE)
-    if policy.PREVIEW_CHECK in want.config.checks or preview_workflow_present(found):
+    if preview_workflow_present(found):
         preview_audit = _audit_preview(found, want, parsed)
         refusals.extend(preview_audit.refusals)
         notes.extend(preview_audit.notes)
@@ -602,24 +603,9 @@ def _event_view(p: Optional[dict]) -> Optional[tuple]:
     return p.get("enforcement"), tuple(sorted(paths.get("include") or ())), tuple(sorted(paths.get("exclude") or ())), rules
 
 
-def _events_policy_for(found: Found) -> dict:
-    if found.private or not preview_workflow_present(found):
-        return EVENT_POLICY
-    return _preview_events_policy()
-
-
-def _preview_events_policy() -> dict:
-    """EVENT_POLICY with the preview workflow added: it runs on pull_request_target, its daily schedule, and the
-    sweep's workflow_dispatch, and land-refresh on its workflow_run."""
-    allowed = [*EVENT_POLICY["rules"][0]["parameters"]["allowed_events"], "schedule", "workflow_dispatch", "workflow_run"]
-    return {**EVENT_POLICY,
-            "conditions": {"workflow_path": {"include": [*model.WORKFLOW_PATHS, policy.PREVIEW_WORKFLOW_PATH], "exclude": []}},
-            "rules": [{"type": "restrict_action_events", "parameters": {"allowed_events": sorted(allowed)}}]}
-
-
 def events_change(found: Found) -> Optional[Change]:
     """The `land` Actions policy a public repository needs, or None. A private one runs `pull_request_target` as before."""
-    policy_body = _events_policy_for(found)
+    policy_body = EVENT_POLICY
     if found.private or _event_view(found.event_policy) == _event_view(policy_body):
         return None
     verb = "update" if found.event_policy else "create"
@@ -732,7 +718,7 @@ def apply(gh: Gh, found: Found, want: Desired, changes: tuple[Change, ...], say:
         gh.ok("PUT", f"repos/{slug}/actions/permissions/workflow", dict(want.actions))
         say("set " + ", ".join(c.summary for c in changes if c.what == "actions"))
     if "events" in kinds:
-        policy_body = _events_policy_for(found)
+        policy_body = EVENT_POLICY
         if found.event_policy:
             gh.ok("PUT", f"repos/{slug}/actions/policies/{found.event_policy['id']}", policy_body, version=POLICY_API)
         else:

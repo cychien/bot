@@ -821,6 +821,8 @@ describe("the Fly token for land-preview", () => {
       "cychien/fly-ref/.github/workflows/land-preview.yml@refs/pull/5/merge",
       "cychien/fly-ref/.github/workflows/land-preview.yml@refs/tags/main",
       "cychien/other/.github/workflows/land-preview.yml@refs/heads/main",
+      "cychien/fly-ref/.github/workflows/land-preview.yml@refs/heads/MAIN",
+      "cychien/fly-ref/.github/workflows/Land-Preview.yml@refs/heads/main",
     ]) {
       const answer = await ask(await identity({ repository: "cychien/fly-ref", job_workflow_ref: ref }));
       expect([answer.status, answer.body.error], ref).toEqual([403, "wrong_workflow"]);
@@ -853,11 +855,36 @@ describe("the Fly token for land-preview", () => {
       ["an unknown key", await identity({ repository: "cychien/fly-id" }, keyPair.privateKey, "rotated-away")],
       ["a forged signature", await identity({ repository: "cychien/fly-id" }, other.privateKey)],
       ["no repository", await identity({ repository: "not a repo" })],
+      ["a null header", `${b64url("null")}.${b64url("{}")}.c2ln`],
+      ["null claims", `${b64url(JSON.stringify({ alg: "RS256", kid: "actions-key" }))}.${b64url("null")}.c2ln`],
     ];
     for (const [what, bearer] of cases) {
       const answer = await ask(bearer);
       expect([answer.status, answer.body.error], what).toEqual([401, "invalid_identity"]);
     }
+  });
+
+  it("records a refused identity too", async () => {
+    await ask(`${b64url("null")}.${b64url("{}")}.c2ln`);
+    const { calls: rows } = await telemetry.seen();
+    expect(rows.filter((row) => row.operation === "fly-preview-token").map(({ ok, status }) => ({ ok, status }))).toEqual([{ ok: false, status: 401 }]);
+  });
+
+  it("drops a read token GitHub stopped accepting after the App was reinstalled, and reads again", async () => {
+    installed.set("cychien/fly-reinstalled", { id: 507, branch: "main" });
+    expect((await ask(await identity({ repository: "cychien/fly-reinstalled" }))).status).toBe(200);
+    const serve = github;
+    let refused = 0;
+    github = (url, init) => {
+      if (url.endsWith("/repos/cychien/fly-reinstalled") && refused === 0) {
+        refused += 1;
+        return new Response('{"message":"Bad credentials"}', { status: 401 });
+      }
+      return serve(url, init);
+    };
+    expect((await ask(await identity({ repository: "cychien/fly-reinstalled" }))).status).toBe(200);
+    expect(refused).toBe(1);
+    expect(calls.filter((c) => c.url.endsWith("/app/installations/7/access_tokens")).length).toBe(2);
   });
 
   it("answers not_configured with no Fly token held", async () => {

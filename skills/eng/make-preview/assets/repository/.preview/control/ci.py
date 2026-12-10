@@ -30,10 +30,10 @@ NO_REQUEST = ("the pull request does not say whether it gets a preview: `land ne
               "writes the request into its description")
 
 
-def prepare(gh: GitHub, pull: Pull, repository: Repository, fly_available: bool, stacked: bool = False) -> Plan | Skipped | Failure:
+def prepare(gh: GitHub, pull: Pull, repository: Repository, fly_available: bool) -> Plan | Skipped | Failure:
     """What this push needs, read from the open pull request itself: nothing for an old head, a fork, a change to docs
-    alone, a repository with no token, a stacked layer the gateway gives no token for, the owner's no-review or
-    no-preview label, or a request for no preview; else its request, which a code change must have."""
+    alone, a repository with no token, the owner's no-review or no-preview label, or a request for no preview; else its
+    request, which a code change must have."""
     pr = gh.ok("GET", f"pulls/{pull.number}")
     if pr.get("state") != "open" or pr["head"]["sha"] != pull.head:
         return Skipped("obsolete")
@@ -45,8 +45,6 @@ def prepare(gh: GitHub, pull: Pull, repository: Repository, fly_available: bool,
         return Skipped("docs")
     if not fly_available:
         return Skipped("missing-secret")
-    if stacked:
-        return Skipped("stacked", "its preview deploys once the layers below it merge and it is based on the default branch")
     waived = [label["name"] for label in pr.get("labels") or () if label.get("name") in conventions.OWNER_NO_PREVIEW]
     if waived:
         return Skipped("not-requested", f"the owner waived it ({waived[0]})")
@@ -114,7 +112,17 @@ def repository_secrets(env: dict) -> dict:
     return found if isinstance(found, dict) else {}
 
 
-def fly_token(env: Mapping[str, str], repository: Repository, opener: Callable = urllib.request.urlopen) -> str:
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    """urllib carries Authorization across a redirect to another origin; a bearer here goes to one origin or nowhere."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+OPEN = urllib.request.build_opener(_NoRedirect).open
+
+
+def fly_token(env: Mapping[str, str], repository: Repository, opener: Callable = OPEN) -> str:
     """The previews organization's token: the PREVIEW_FLY_TOKEN secret when the repository holds one, else the gateway's
     answer to this run's GitHub Actions identity, masked before anything could print it. Raises StageFailure("token")."""
     if env.get("FLY_API_TOKEN"):
@@ -177,13 +185,6 @@ def _fly(env: dict, repository: Repository) -> Fly:
     return Fly(token, binary)
 
 
-def _stacked(event: dict) -> bool:
-    """The pull request's base is not the default branch: the gateway gives a token only to the default branch's
-    workflow, and pull_request_target runs the base's."""
-    pr, default = event.get("pull_request") or {}, (event.get("repository") or {}).get("default_branch")
-    return bool(pr) and bool(default) and (pr.get("base") or {}).get("ref") != default
-
-
 def main(argv: list[str] | None = None, env: dict | None = None) -> int:
     env = dict(os.environ) if env is None else env
     found = repository_secrets(env)
@@ -196,7 +197,7 @@ def main(argv: list[str] | None = None, env: dict | None = None) -> int:
     if command == "fly":
         pull = _pull(event)
         secret, gateway = bool(env.get("FLY_API_TOKEN")), bool(repository.gateway and env.get("ACTIONS_ID_TOKEN_REQUEST_URL"))
-        planned = prepare(gh, pull, repository, secret or gateway, not secret and _stacked(event))
+        planned = prepare(gh, pull, repository, secret or gateway)
         result = planned
         if isinstance(planned, Plan):
             try:
@@ -235,10 +236,6 @@ def main(argv: list[str] | None = None, env: dict | None = None) -> int:
         return code
     number = int((event.get("pull_request") or {}).get("number") or (event.get("inputs") or {}).get("pull_request") or 0)
     if command == "destroy":
-        if not env.get("FLY_API_TOKEN") and _stacked(event):
-            output({"destroyed": "false"}, env)
-            print(f"#{number} was a stacked layer, which deploys nothing; the daily sweep destroys any preview left behind")
-            return 0
         destroyed = cleanup.destroy(gh, _fly(env, repository), repository, number)
         output({"destroyed": "true" if destroyed else "false"}, env)
         print(f"the preview of #{number} {'is gone' if destroyed else 'stays: the pull request is open'}")

@@ -4,6 +4,7 @@ and the destroy on close."""
 import argparse
 import dataclasses
 import fcntl
+import http.server
 import io
 import json
 import os
@@ -334,6 +335,34 @@ class FlyToken(unittest.TestCase):
         failure, _, _ = self.token([{"value": "oidc.jwt"}, {"token": ""}])
         self.assertEqual(failure.summary, "the gateway answered with no token")
 
+    def test_a_redirect_carries_no_bearer_anywhere(self):
+        hits = []
+
+        class Hop(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                hits.append((self.server.server_port, self.headers.get("Authorization")))
+                if self.server is first:
+                    self.send_response(302)
+                    self.send_header("Location", f"http://127.0.0.1:{second.server_port}/elsewhere")
+                    self.end_headers()
+                else:
+                    self.send_response(200)
+                    self.end_headers()
+                    self.wfile.write(b'{"value": "oidc.jwt"}')
+
+            def log_message(self, *args):
+                pass
+
+        first, second = http.server.HTTPServer(("127.0.0.1", 0), Hop), http.server.HTTPServer(("127.0.0.1", 0), Hop)
+        for server in (first, second):
+            threading.Thread(target=server.serve_forever, daemon=True).start()
+            self.addCleanup(server.shutdown)
+        env = {"ACTIONS_ID_TOKEN_REQUEST_URL": f"http://127.0.0.1:{first.server_port}/t?v=2", "ACTIONS_ID_TOKEN_REQUEST_TOKEN": "rt"}
+        with self.assertRaises(contracts.StageFailure) as caught:
+            ci.fly_token(env, self.GATEWAY)
+        self.assertEqual(caught.exception.summary, "the gateway refused the token: HTTP 302")
+        self.assertEqual(hits, [(first.server_port, "Bearer rt")])
+
     def test_with_no_gateway_or_no_id_token_there_is_no_token(self):
         for env, repository in (({}, self.GATEWAY), (self.ENV, REPO)):
             failure, sent, _ = self.token([], env=env, repository=repository)
@@ -345,10 +374,10 @@ class Prepare(unittest.TestCase):
     """What a push deploys: nothing for an old head, a fork, docs alone, or no token (AC3, AC12); a code change with no
     request fails the request stage."""
 
-    def prepare(self, live=None, files=(("src/a.ts", None),), pull=PULL, fly_available=True, stacked=False):
+    def prepare(self, live=None, files=(("src/a.ts", None),), pull=PULL, fly_available=True):
         client, _ = gh({("GET", "pulls/5/files"): (200, [{"filename": f, **({"previous_filename": p} if p else {})} for f, p in files]),
                         ("GET", "pulls/5"): (200, live or pr())})
-        return ci.prepare(client, pull, REPO, fly_available, stacked)
+        return ci.prepare(client, pull, REPO, fly_available)
 
     def test_each_skip(self):
         self.assertEqual(self.prepare(live=pr(head=OTHER)), contracts.Skipped("obsolete"))
@@ -356,15 +385,6 @@ class Prepare(unittest.TestCase):
         self.assertEqual(self.prepare(pull=contracts.Pull(5, HEAD, 99, "opened")), contracts.Skipped("fork"))
         self.assertEqual(self.prepare(files=(("docs/a.md", None), ("README.md", None))), contracts.Skipped("docs"))
         self.assertEqual(self.prepare(fly_available=False), contracts.Skipped("missing-secret"))
-        self.assertEqual(self.prepare(stacked=True), contracts.Skipped(
-            "stacked", "its preview deploys once the layers below it merge and it is based on the default branch"))
-        self.assertEqual(self.prepare(stacked=True, files=(("docs/a.md", None),)), contracts.Skipped("docs"))
-
-    def test_a_stacked_layer_is_one_whose_base_is_not_the_default_branch(self):
-        event = {"repository": {"default_branch": "main"}, "pull_request": {"base": {"ref": "main"}}}
-        self.assertFalse(ci._stacked(event))
-        self.assertTrue(ci._stacked({**event, "pull_request": {"base": {"ref": "land/phase-1"}}}))
-        self.assertFalse(ci._stacked({"repository": {"default_branch": "main"}, "inputs": {"pull_request": 5}}))
 
     def test_a_rename_out_of_docs_is_code(self):
         self.assertIsInstance(self.prepare(files=(("docs/a.md", "src/a.md"),)), contracts.Plan)
@@ -992,9 +1012,15 @@ class Status(GitRepo):
 
     def test_the_env_file_reads_as_gh_secret_set_reads_it(self):
         path = self.tmp / "env"
-        path.write_text("# comment\n\nexport PREVIEW_TEST_A=\"a b\"\nPREVIEW_TEST_B='x=y'\nPREVIEW_TEST_C=\nnot a pair\n")
-        self.assertEqual(install.read_env_file(path), {"PREVIEW_TEST_A": "a b", "PREVIEW_TEST_B": "x=y", "PREVIEW_TEST_C": ""})
+        path.write_text("# comment\n\nexport PREVIEW_TEST_A=\"a b\"\nPREVIEW_TEST_B='x=y $HOME #1'\nPREVIEW_TEST_C=\n"
+                        "PREVIEW_TEST_D=sk_test_1 # from the dashboard\nPREVIEW_TEST_E=a#b\nnot a pair\n")
+        self.assertEqual(install.read_env_file(path), {"PREVIEW_TEST_A": "a b", "PREVIEW_TEST_B": "x=y $HOME #1", "PREVIEW_TEST_C": "",
+                                                       "PREVIEW_TEST_D": "sk_test_1", "PREVIEW_TEST_E": "a#b"})
         self.assertEqual(install.read_env_file(self.tmp / "missing"), {})
+        for line in ("PREVIEW_TEST_A=sk_$HOME", 'PREVIEW_TEST_A="sk_${X}"', 'PREVIEW_TEST_A="a\\nb"'):
+            path.write_text(line + "\n")
+            with self.assertRaisesRegex(install.Refused, "env line 1: PREVIEW_TEST_A holds a \\$ or a backslash"):
+                install.read_env_file(path)
 
 class Vendor(GitRepo):
     def test_writes_once_and_keeps_the_owners_files(self):

@@ -794,12 +794,13 @@ class Setup(unittest.TestCase):
         want = setup.desired(CONFIGURED)
         events = [c for c in setup.diff(set_up(want, event_policy=None), want) if c.what == "events"]
         self.assertEqual(events, [setup.Change("events", "create Actions policy land: .github/workflows/land-policy.yml and "
-                                                         ".github/workflows/land-refresh.yml may run on pull_request_review, pull_request_target, push")])
+                                                         ".github/workflows/land-refresh.yml and .github/workflows/land-preview.yml may run on "
+                                                         "pull_request_review, pull_request_target, push, schedule, workflow_dispatch, workflow_run")])
         self.assertEqual([c for c in setup.diff(set_up(want, event_policy=None, private=True), want) if c.what == "events"], [])
         narrowed = {**setup.EVENT_POLICY, "id": 4, "rules": [{"type": "restrict_action_events", "parameters": {"allowed_events": ["push"]}}]}
         self.assertEqual([c.summary.split(":")[0] for c in setup.diff(set_up(want, event_policy=narrowed), want) if c.what == "events"],
                          ["update Actions policy land"])
-        reordered = {**setup.EVENT_POLICY, "id": 4, "rules": [{"type": "restrict_action_events", "parameters": {"allowed_events": ["push", "pull_request_target", "pull_request_review"]}}]}
+        reordered = {**setup.EVENT_POLICY, "id": 4, "rules": [{"type": "restrict_action_events", "parameters": {"allowed_events": ["workflow_run", "push", "workflow_dispatch", "pull_request_target", "schedule", "pull_request_review"]}}]}
         self.assertEqual([c for c in setup.diff(set_up(want, event_policy=reordered), want) if c.what == "events"], [])
 
     def test_the_policy_is_created_before_the_workflows_that_need_it_or_updated_in_place(self):

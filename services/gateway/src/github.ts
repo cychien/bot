@@ -280,7 +280,7 @@ export async function installationToken(env: Env, request: TokenRequest, now: nu
   }
   const { repo } = request;
   const slug = `${repo.owner}/${repo.name}`;
-  const key = (access: Access) => `${env.GITHUB_APP_ID}:${slug.toLowerCase()}:${access}`;
+  const key = (access: Access) => cacheKey(env, slug, access);
   let jwt: string | undefined;
   let found: { id: number; bot: string } | null | undefined;
   const obtain = async (access: Access, repoId?: number): Promise<Held | null> => {
@@ -318,17 +318,29 @@ export async function installationToken(env: Env, request: TokenRequest, now: nu
 }
 
 /** The repository's id and default branch, read with the App's read token, so only a repository the owner installed the
- * App on has one; else the Refusal. */
+ * App on has one; else the Refusal. A cached token GitHub no longer accepts (the App reinstalled) is dropped and the
+ * read tried once more with a new one. */
 export async function installedRepository(env: Env, repo: RepoName, now: number): Promise<{ id: number; branch: string } | Refusal> {
   try {
-    const read = await installationToken(env, { repo, access: "read" }, now);
-    if ("error" in read) return read;
-    const info = await expect<{ id: number; default_branch: string }>(await github(`/repos/${repo.owner}/${repo.name}`, read.token), "repository");
-    return { id: info.id, branch: info.default_branch };
+    for (let attempt = 0; ; attempt += 1) {
+      const read = await installationToken(env, { repo, access: "read" }, now);
+      if ("error" in read) return read;
+      const response = await github(`/repos/${repo.owner}/${repo.name}`, read.token);
+      if ((response.status === 401 || response.status === 404) && attempt === 0) {
+        minted.delete(cacheKey(env, `${repo.owner}/${repo.name}`, "read"));
+        continue;
+      }
+      const info = await expect<{ id: number; default_branch: string }>(response, "repository");
+      return { id: info.id, branch: info.default_branch };
+    }
   } catch (error) {
     if (!(error instanceof GitHubFailure)) throw error;
     return { status: 502, error: error.status === null ? "upstream_unreachable" : "upstream_error", message: error.message };
   }
+}
+
+function cacheKey(env: Env, slug: string, access: Access): string {
+  return `${env.GITHUB_APP_ID}:${slug.toLowerCase()}:${access}`;
 }
 
 function strip(entry: Minted): Minted {
