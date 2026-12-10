@@ -140,7 +140,7 @@ def classify(snap: model.Snapshot, config: model.RepoConfig) -> model.Assessment
     failing = tuple(c for c in snap.checks if c.name != model.CHECK_NAME and c.state is model.CheckState.FAILED)
     red = tuple(f"{c.name} (never reported)" if c.missing else c.name for c in failing)
     if red and snap.behind and snap.stack is None and all(c.missing for c in failing):
-        # A check required after this head was pushed (setup adding preview/boot) reports only on a new head.
+        # A check required after this head was pushed (previews turned on) reports only on a new head.
         return model.Assessment(model.PRClass.BEHIND, **base)
     if red:
         return model.Assessment(model.PRClass.CI_RED, failed=red, **base)
@@ -903,10 +903,12 @@ def config_for(repo: model.Repo, cwd: str, bot: Optional[github.Bot] = None) -> 
             return found or by_hand.UNGATED
     except workspace.WorkspaceError:
         pass
-    status, text = (bot or github.UserHands(repo)).rest("read", "GET", f"contents/{model.CONFIG_PATH}", ok=(404,))
+    hands = bot or github.UserHands(repo)
+    status, text = hands.rest("read", "GET", f"contents/{model.CONFIG_PATH}", ok=(404,))
     if status == 404 or not isinstance(text, dict):
         return by_hand.UNGATED
-    return model.RepoConfig.from_text(base64.b64decode(text.get("content", "")).decode())
+    previews, _ = hands.rest("read", "GET", f"contents/{policy.PREVIEW_WORKFLOW_PATH}", ok=(404,))
+    return dataclasses.replace(model.RepoConfig.from_text(base64.b64decode(text.get("content", "")).decode()), previews=previews != 404)
 
 
 def watch(pr: model.PRRef, baseline: str, cwd: str, bot: Optional[github.Bot] = None) -> tuple[int, str]:

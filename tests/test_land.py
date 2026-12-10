@@ -216,8 +216,8 @@ CONFIG = json.dumps({"version": 1, "mode": "gated", "design": ["design/**"], "co
 def runner_routes(reviews=(), files=("design/theme.css",), head=HEAD, author="cychien-land[bot]", pushes=None, elsewhere=(), fork=False):
     """GitHub for one PR from branch `f`. `pushes` is the branch's activity, newest first, as (actor, after, kind); by
     default the bot created the branch at HEAD. `elsewhere` is activity on other branches."""
-    pr = {"head": {"sha": head, "ref": "f", "repo": {"full_name": "fork/r" if fork else "o/r"}}, "base": {"ref": "main"},
-          "user": {"login": author}, "labels": [], "body": "## Scope\n\nx", "changed_files": len(files)}
+    pr = {"head": {"sha": head, "ref": "f", "repo": {"full_name": "fork/r" if fork else "o/r", "id": 78 if fork else 77}},
+          "base": {"ref": "main"}, "user": {"login": author}, "labels": [], "body": "## Scope\n\nx", "changed_files": len(files)}
     own = [{"actor": {"login": a}, "after": after, "activity_type": kind, "ref": "refs/heads/f"}
            for a, after, kind in (pushes if pushes is not None else [("cychien-land[bot]", HEAD, "branch_creation")])]
     others = [{"actor": {"login": a}, "after": after, "activity_type": kind, "ref": "refs/heads/g"} for a, after, kind in elsewhere]
@@ -868,7 +868,7 @@ class Setup(unittest.TestCase):
             "setup-pr", "open a pull request from land/setup with .github/workflows/land-policy.yml, .github/workflows/land-refresh.yml and .github/land.json, auto-merge armed"))
         self.assertEqual([c.what for c in setup.diff(f, want)], ["actions", "label", "label", "label", "setup-pr"])
         self.assertIn("the land ruleset waits for the setup pull request: it requires land/policy, which nothing reports until the "
-                      "workflow is on main; setup waits for that pull request to merge", setup.audit(f, want).notes)
+                      "workflow is on main; run setup again once that pull request merges", setup.audit(f, want).notes)
         merged = found(direct_push=False, workflows=found().workflows + want.files[:2], config_text=want.config.to_text(), actions=want.actions,
                        labels=want.labels)
         self.assertEqual([c.what for c in setup.diff(merged, want)], ["ruleset"])
@@ -930,17 +930,8 @@ class Setup(unittest.TestCase):
         gated = set_up(setup.desired(CONFIGURED))
         self.assertEqual(setup.diff(gated, want), (setup.Change(
             "setup-pr", "open a pull request from land/setup with .github/land.json, auto-merge armed"),))
-        pending = setup.SetupPR(3, "https://github.com/cychien/land-sandbox/pull/3", "PR_x", want.files, armed=True,
-                                tree=tuple((path, mode, sha) for path, (mode, sha) in setup.expected_tree(gated, want).items()), parent=gated.head)
+        pending = setup.SetupPR(3, "https://github.com/cychien/land-sandbox/pull/3", "PR_x", want.files, armed=True)
         self.assertEqual(setup.diff(dataclasses.replace(gated, setup_pr=pending), want), ())
-        extra = dataclasses.replace(pending, tree=pending.tree + (("extra.txt", "100644", "a" * 40),))
-        self.assertEqual([c.what for c in setup.diff(dataclasses.replace(gated, setup_pr=extra), want)], ["setup-pr"])
-        executable = dataclasses.replace(pending, tree=tuple((p, "100755" if p == model.CONFIG_PATH else m, s) for p, m, s in pending.tree))
-        self.assertEqual([c.what for c in setup.diff(dataclasses.replace(gated, setup_pr=executable), want)], ["setup-pr"])
-        gitlink = dataclasses.replace(pending, tree=pending.tree + (("vendor/lib", "160000", "b" * 40),))
-        self.assertEqual([c.what for c in setup.diff(dataclasses.replace(gated, setup_pr=gitlink), want)], ["setup-pr"])
-        older = dataclasses.replace(pending, parent="9" * 40)
-        self.assertEqual([c.what for c in setup.diff(dataclasses.replace(gated, setup_pr=older), want)], ["setup-pr"])
         self.assertEqual(setup.diff(dataclasses.replace(gated, setup_pr=dataclasses.replace(pending, armed=False)), want),
                          (setup.Change("setup-pr", "arm auto-merge on https://github.com/cychien/land-sandbox/pull/3"),))
 
@@ -1032,7 +1023,7 @@ class Setup(unittest.TestCase):
         self.assertEqual(setup.diff(stale, first), (setup.Change(
             "setup-pr", "open a pull request from land/setup with .github/workflows/land-policy.yml and "
                         ".github/workflows/land-refresh.yml, auto-merge armed"),))
-        self.assertIn(".github/land.json changes once the pull request with the new land workflows merges, which setup waits for",
+        self.assertIn(".github/land.json changes when you run this same setup line again, once the pull request with the new land workflows merges",
                       " ".join(setup.audit(stale, first).notes))
         merged = set_up(old)
         self.assertIs(setup.staged(merged, want), want)
@@ -2392,6 +2383,16 @@ class Workspace(GitRepos):
                          (SITE, "main", "main", True, ("feat(app): add x",)))
         self.assertEqual(found.config, model.RepoConfig(model.RepoMode.GATED, design=("design/**",), checks=("test",)))
 
+    def test_the_config_knows_previews_are_on_once_land_preview_is_on_the_default_branch(self):
+        self.assertEqual((workspace.read_local(str(self.work)).config.previews, workspace.read_local(str(self.work)).config.required),
+                         (False, ("test",)))
+        self.commit(".github/workflows/land-preview.yml", "name: land-preview\n", "ci: previews")
+        self.assertFalse(workspace.read_local(str(self.work), fetch_default=False).config.previews)
+        self.git(self.work, "push", "--quiet", "origin", "main")
+        self.git(self.work, "fetch", "--quiet", "origin")
+        found = workspace.read_local(str(self.work), fetch_default=False)
+        self.assertEqual((found.config.previews, found.config.required), (True, ("test", "preview/boot")))
+
     def test_work_on_the_default_branch_moves_with_its_commits_and_the_default_branch_goes_back(self):
         head = self.commit("src/app.py", "x\n", "feat(app): add x")
         (self.work / "notes.txt").write_text("draft\n")
@@ -3205,17 +3206,6 @@ class Commands(unittest.TestCase):
         self.assertEqual(self.kinds("land next --title t --body-file b"), [("land-next", "/w")])
         self.assertEqual(self.kinds("~/s/skills/shared/land/bin/land setup --apply"), [("land-setup", "/w")])
         self.assertEqual(self.kinds("skit land runner install --relay x --apply"), [("land-runner", "/w")])
-        self.assertEqual(self.kinds("skit land preview enable --apply --key STRIPE_KEY"), [("land-preview", "/w")])
-        self.assertEqual(self.kinds("python3 x/land.py preview update --apply"), [("land-preview", "/w")])
-        self.assertEqual(self.kinds("skit land preview keys"), [("land-preview", "/w")])
-        self.assertEqual(self.kinds("skit land preview enable"), [])
-        self.assertEqual(self.kinds("skit land preview"), [])
-        self.assertEqual(self.kinds("skit land preview keys --help"), [])
-        self.assertEqual(self.kinds("python3 -W ignore -X utf8 -B x/land.py preview keys"), [("land-preview", "/w")])
-        self.assertEqual(self.kinds("python3 -Wignore x/land.py setup --apply"), [("land-setup", "/w")])
-        self.assertEqual(self.kinds("python3 -BW ignore -OX utf8 x/land.py preview keys"), [("land-preview", "/w")])
-        self.assertEqual(self.kinds("python3 -BWignore x/land.py preview keys"), [("land-preview", "/w")])
-        self.assertEqual(self.kinds("python3 -Bc 'x/land.py preview keys'"), [])
         self.assertEqual(self.kinds("python3 ~/s/skit/skit.py land next --push"), [("land-next", "/w")])
         self.assertEqual(self.kinds("skit land next --help"), [])
         self.assertEqual(self.kinds("skit install land"), [])
@@ -3326,7 +3316,6 @@ class DenyTable(unittest.TestCase):
             (K.APPROVE, False, None, "No agent approves"), (K.APPROVE, True, None, "No agent approves"),
             (K.GATE, False, None, "only the user changes"), (K.GATE, True, None, "only the user changes"),
             (K.LAND_SETUP, False, None, None), (K.LAND_SETUP, True, None, None),
-            (K.LAND_PREVIEW, False, None, None), (K.LAND_PREVIEW, True, None, None),
             (K.COMMIT, False, AT_MAIN, "commit on main, the default branch"), (K.COMMIT, True, AT_MAIN, "This would commit on main"),
             (K.COMMIT, False, AT_BRANCH, None), (K.COMMIT, True, AT_BRANCH, None), (K.COMMIT, False, None, None), (K.COMMIT, False, AT_NO_ORIGIN, None),
             (K.COMMIT, False, AT_MAIN_LOCAL_MERGE, "commit on main, the default branch"), (K.COMMIT, True, AT_MAIN_LOCAL_MERGE, None),
@@ -3349,7 +3338,6 @@ class DenyTable(unittest.TestCase):
     def test_setup_apply_is_the_users_in_a_run_and_next_is_the_leads_with_the_users_push_word(self):
         K = commands.WriteKind
         self.assertIn("only the user does", self.reason(K.LAND_SETUP, autonomous=True))
-        self.assertIn("merges with no review", self.reason(K.LAND_PREVIEW, autonomous=True))
         self.assertIn("Only the session that owns the landing", self.reason(K.LAND_NEXT, active=True, subagent=True))
         self.assertIn('they said "commit"', self.reason(K.LAND_NEXT, active=True, push=True))
         self.assertIsNone(self.reason(K.LAND_NEXT, active=True, push=True, may_push=True))
@@ -3701,15 +3689,6 @@ class Rules(HookHarness):
         self.assertIn(OUTSIDE, self.bash(f"{CLI} next", cwd=gated)[1])
         self.say("ship it")
         self.assertEqual(self.bash(f"{CLI} next", cwd=gated), ("pass", ""))
-
-    def test_preview_enable_apply_and_keys_are_the_users_commands_in_an_autonomous_run(self):
-        self.assertEqual(self.bash(f"{CLI} preview enable --apply"), ("pass", ""))
-        self.say("going to bed, finish it")
-        for line in (f"{CLI} preview enable --apply", f"{CLI} preview update --apply", f"{CLI} preview keys"):
-            decision, why = self.bash(line)
-            self.assertEqual(decision, "deny", line)
-            self.assertIn("only the user runs them", why)
-        self.assertEqual(self.bash(f"{CLI} preview"), ("pass", ""))
 
     def test_setup_apply_is_the_users_command_only_in_an_autonomous_run(self):
         self.assertEqual(self.bash(f"{CLI} setup --apply --check test"), ("pass", ""))

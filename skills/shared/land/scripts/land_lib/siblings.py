@@ -13,12 +13,9 @@ them pays for none.
 | `autonomous()`      | autorun_lib.store             | the autonomous run a session belongs to, and its role      |
 | `sentinel_script()` | sentinel/scripts/sentinel.py  | the command `next` prints for the agent to wait on         |
 | `sentinel_alive()`  | sentinel_lib.records          | whether this session's `land-<pr>` sentinel still runs     |
-| `make_preview()`    | make-preview/scripts/install  | the proved preview branch and its secrets, for setup; None |
-|                     |                               | when it is not installed beside land, or is older than it  |
 """
 from __future__ import annotations
 
-import importlib.util
 import os
 import pathlib
 import sys
@@ -116,21 +113,3 @@ def sentinel_alive(agent: str, session: str, pr: model.PRRef) -> bool:
         return records.alive(f"{agent}:{session}", sentinel_label(pr)) is not None
     except procs.Unseen:
         return False
-
-
-def make_preview() -> Optional[types.ModuleType]:
-    scripts = scripts_of("make-preview", "install.py") or scripts_of("../eng/make-preview", "install.py")
-    if scripts is None:
-        return None
-    name = "make_preview_install"
-    if name not in sys.modules:
-        spec = importlib.util.spec_from_file_location(name, scripts / "install.py")
-        module = importlib.util.module_from_spec(spec)
-        sys.modules[name] = module
-        spec.loader.exec_module(module)
-    module = sys.modules[name]
-    return module if all(hasattr(module, f) for f in MAKE_PREVIEW_API) else None
-
-
-MAKE_PREVIEW_API = ("proved_branch", "proof_exists", "owner_needs", "secret_value", "token_ready", "test_values_problem",
-                    "new_test_values_problem", "generated")

@@ -29,6 +29,7 @@ from .policy import (  # noqa: F401  the policy file owns these names: it is pas
     LABEL_NO_REVIEW,
     LABEL_PARKED,
     OWNER_NO_PREVIEW,
+    PREVIEW_CHECK,
     REFRESH_PATH,
     WORKFLOW_PATH,
     WORKFLOW_PATHS,
@@ -41,7 +42,7 @@ WAIVER_LABELS: dict[str, str] = {"review": LABEL_NO_REVIEW, "preview": LABEL_NO_
 LABEL_STACKED = "land:stacked"  # added once a PR is linked into a stack; the label event reruns land/policy, which reads the stack
 MAX_FIX_ROUNDS = 2
 LEGACY_PREVIEW_NOTE = ("This repository's .github/land.json still names a preview command, which land no longer runs, and its "
-                       "land/policy may still wait for a `## Preview` mark: run `skit land setup` here, then `skit land preview enable`.")
+                       "land/policy may still wait for a `## Preview` mark: run `skit land setup` here, then make-preview.")
 
 
 # --- the repository and its opt-in -------------------------------------------------------------------------------------
@@ -87,6 +88,7 @@ class RepoConfig:
     checks: tuple[str, ...] = ()
     reviewers: tuple[str, ...] = ()
     legacy_preview: bool = dataclasses.field(default=False, compare=False)
+    previews: bool = dataclasses.field(default=False, compare=False)  # land-preview.yml is on the default branch
 
     @property
     def gated(self) -> bool:
@@ -98,8 +100,11 @@ class RepoConfig:
 
     @property
     def required(self) -> Optional[tuple[str, ...]]:
-        """The checks a PR waits on: the config's, or None by hand, where every check the head reports counts."""
-        return None if self.mode is RepoMode.BY_HAND else self.checks
+        """The checks a PR waits on: the config's, with preview/boot while previews are on, or None by hand, where every
+        check the head reports counts."""
+        if self.mode is RepoMode.BY_HAND:
+            return None
+        return (*self.checks, PREVIEW_CHECK) if self.previews and PREVIEW_CHECK not in self.checks else self.checks
 
     @classmethod
     def from_text(cls, text: str) -> "RepoConfig":

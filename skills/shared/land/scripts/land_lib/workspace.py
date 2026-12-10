@@ -89,12 +89,13 @@ def default_branch(root: str) -> Optional[str]:
 
 
 def config_at_default(root: str, default: str) -> Optional[model.RepoConfig]:
-    """`git show origin/<default>:.github/land.json`, parsed; None when the file is not there. A file that is present
-    but invalid raises ConfigError: a broken opt-in is never read as "no gate"."""
+    """`git show origin/<default>:.github/land.json`, parsed, with whether land-preview.yml is beside it; None when the
+    file is not there. A file that is present but invalid raises ConfigError: a broken opt-in is never read as "no gate"."""
     done = git(root, "show", f"refs/remotes/origin/{default}:{model.CONFIG_PATH}", check=False)
     if done.returncode:
         return None
-    return model.RepoConfig.from_text(done.stdout)
+    previews = ok(root, "cat-file", "-e", f"refs/remotes/origin/{default}:{policy.PREVIEW_WORKFLOW_PATH}")
+    return dataclasses.replace(model.RepoConfig.from_text(done.stdout), previews=previews)
 
 
 def fetch(root: str, branch: str) -> bool:

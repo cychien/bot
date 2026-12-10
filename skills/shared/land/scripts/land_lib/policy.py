@@ -9,7 +9,8 @@ This one file runs in two places and must stay importable alone (stdlib only, no
   server uses.
 
 The verdict is a pure function of evidence bound to the head it judges: the PR's files, labels, and description now,
-each reviewer's latest review with the commit it was given on, the Deployment for this PR head, and
+each reviewer's latest review with the commit it was given on, the Deployment for this PR head, the head's
+`preview/boot` job when land-preview.yml is on the base, and
 `.github/land.json` on the default branch (a stacked PR's stack base, never a lower layer's branch), all read live,
 including who pushed the head, from the repository's activity log rather than the event's sender (the owner opening a
 PR on a branch the bot pushed is not the owner pushing it).
@@ -89,6 +90,7 @@ class Rules:
     content: tuple[str, ...] = ()
     reviewers: tuple[str, ...] = ()
     preview_required: bool = False
+    previews: bool = False  # land-preview.yml is on the base: every PR waits for its head's preview/boot
     unreadable: bool = False
 
 
@@ -131,6 +133,14 @@ PreviewEvidence = PreviewMissing | PreviewReady | PreviewFailed | PreviewUnavail
 
 
 @dataclasses.dataclass(frozen=True)
+class Boot:
+    """The `preview/boot` job of the newest land-preview run for the head."""
+
+    state: Literal["success", "failure", "pending"]
+    url: str = ""
+
+
+@dataclasses.dataclass(frozen=True)
 class Facts:
     """The pull request as it is now, bound to `head`."""
 
@@ -148,6 +158,7 @@ class Facts:
     owner: str
     base_problem: Optional[str] = None    # why the PR's base cannot be judged: not the default branch, and no stack on it
     preview: PreviewEvidence = dataclasses.field(default_factory=PreviewMissing)
+    boot: Optional[Boot] = None
 
 
 @dataclasses.dataclass(frozen=True)
@@ -203,9 +214,9 @@ def matches(path: str, glob: str) -> bool:
     return re.fullmatch(_glob_regex(glob), path) is not None
 
 
-def rules(config_text: Optional[str]) -> Rules:
-    """Rules from the text of `.github/land.json`; `Rules(unreadable=True)` when it is missing, is not JSON, or is not a
-    valid version 1 config."""
+def rules(config_text: Optional[str], previews: bool = False) -> Rules:
+    """Rules from the text of `.github/land.json`, with `previews` when land-preview.yml is beside it;
+    `Rules(unreadable=True)` when it is missing, is not JSON, or is not a valid version 1 config."""
     if config_text is None:
         return Rules(unreadable=True)
     try:
@@ -215,7 +226,8 @@ def rules(config_text: Optional[str]) -> Rules:
     if config_problems(data):
         return Rules(unreadable=True)
     return Rules(design=tuple(data.get("design", [])), content=tuple(data.get("content", [])),
-                 reviewers=tuple(data.get("reviewers", [])), preview_required=PREVIEW_CHECK in data.get("checks", ()))
+                 reviewers=tuple(data.get("reviewers", [])), preview_required=previews or PREVIEW_CHECK in data.get("checks", ()),
+                 previews=previews)
 
 
 def review_reasons(files: tuple[str, ...], r: Rules) -> tuple[str, ...]:
@@ -386,6 +398,20 @@ def _preview_verdict(facts: Facts, by: str) -> Verdict:
 
 
 def verdict(facts: Facts, r: Rules) -> Verdict:
+    """`_review_verdict`, and with land-preview.yml on the base a green `preview/boot` on the head as well: the
+    workflow on the default branch is the only switch for previews, so no ruleset has to name the check."""
+    judged = _review_verdict(facts, r)
+    if not (judged.ok and r.previews):
+        return judged
+    boot, head = facts.boot or Boot("pending"), facts.head[:12]
+    if boot.state == "failure":
+        return Verdict(False, (f"{PREVIEW_CHECK} failed on {head}: {boot.url or 'see the land-preview run'}",))
+    if boot.state == "pending":
+        return Verdict(False, (f"waits for {PREVIEW_CHECK} on {head}; land-refresh reruns this verdict when land-preview finishes",))
+    return judged
+
+
+def _review_verdict(facts: Facts, r: Rules) -> Verdict:
     """
     base_problem                    -> fail: a base other than the default branch has no rules to judge by
     r.unreadable                    -> fail; no approval, label, or authorship releases it
@@ -687,6 +713,24 @@ def read_preview(api: Api, repo: str, number: int, head: str) -> PreviewEvidence
     return PreviewMissing()
 
 
+def read_boot(api: Api, repo: str, number: int, head_repo_id: int, head: str) -> Boot:
+    """The `preview/boot` job of the newest land-preview run for `head`, in its latest attempt. Only a run of the
+    base's land-preview.yml on pull_request_target counts: its run-name comes from the base's copy, so no workflow a
+    pull request brings can report this job."""
+    titles = {preview_run_name(action, number, head_repo_id, head) for action in PREVIEW_ACTIONS}
+    workflow = PREVIEW_WORKFLOW_PATH.rsplit("/", 1)[1]
+    listing = api.json(f"repos/{repo}/actions/workflows/{workflow}/runs?event={VERDICT_EVENT}&head_sha={head}&per_page=100")
+    runs = [run for run in listing["workflow_runs"] if run.get("display_title") in titles and run.get("path") == PREVIEW_WORKFLOW_PATH]
+    if not runs:
+        return Boot("pending")
+    run = max(runs, key=lambda found: found["id"])
+    jobs = api.json(f"repos/{repo}/actions/runs/{run['id']}/jobs?per_page=100")["jobs"]
+    job = next((found for found in jobs if found.get("name") == PREVIEW_CHECK), None)
+    if job is None or job.get("status") != "completed":
+        return Boot("pending")
+    return Boot("success" if job.get("conclusion") == "success" else "failure", str(job.get("html_url") or run.get("html_url") or ""))
+
+
 def refresh_after_preview(api: Api, repo: str, payload: dict, sleep: Callable = time.sleep) -> int:
     """A completed land-preview run of a pull request's head reruns that head's verdict, so an approval waiting for its
     preview releases the pull request with every machine off. The run's own fields name the workflow, the event, and the
@@ -768,7 +812,8 @@ def read_facts(api: Api, repo: str, number: int, payload: dict) -> tuple[Facts, 
     except RuntimeError:
         pusher = None
     body = pr.get("body") or ""
-    rule = rules(None if problem else api.text_at(repo, CONFIG_PATH, rules_ref))
+    previews = not problem and api.text_at(repo, PREVIEW_WORKFLOW_PATH, rules_ref) is not None
+    rule = rules(None if problem else api.text_at(repo, CONFIG_PATH, rules_ref), previews)
     facts = Facts(
         head=head, author=pr["user"]["login"], head_pushed_by=pusher, files=tuple(files),
         labels=frozenset(label["name"] for label in pr.get("labels", [])), body=body, change_id=ids[head],
@@ -779,6 +824,8 @@ def read_facts(api: Api, repo: str, number: int, payload: dict) -> tuple[Facts, 
     by = reviewed_by_owner(facts, rule)
     if rule.preview_required and by and by != facts.author and _needs_preview(facts, held_reasons(facts.files, facts.body, facts.labels, rule)):
         facts = dataclasses.replace(facts, preview=read_preview(api, repo, number, head))
+    if rule.previews:
+        facts = dataclasses.replace(facts, boot=read_boot(api, repo, number, int((pr["head"].get("repo") or {}).get("id") or 0), head))
     return facts, rule
 
 

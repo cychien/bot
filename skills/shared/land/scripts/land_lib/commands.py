@@ -39,7 +39,6 @@ class WriteKind(enum.Enum):
     GATE_LABEL = "gate-label"    # adding land:no-review or land:no-preview, or removing land:parked or do not merge, by gh or the API
     LAND_NEXT = "land-next"      # land.py next: the one command that publishes
     LAND_SETUP = "land-setup"    # land.py setup --apply: changes the repo's merge gate
-    LAND_PREVIEW = "land-preview"  # land.py preview enable|update --apply, preview keys: an owner's PR that merges unreviewed, or a secret
     LAND_RUNNER = "land-runner"  # land.py runner install|run|drain|stop|uninstall: starts or stops agents nobody asked for here
     STATE = "state"              # a write into LAND_HOME, by a file tool or a shell command
 
@@ -407,8 +406,6 @@ def writes(command: Optional[str], cwd: Optional[str]) -> list[Write]:
                     write = Write(WriteKind.LAND_NEXT, shown, base, push=LAND_NEXT_OPTIONS.parse(args).on("--push"), session=session)
                 elif verb == "setup" and "--apply" in args:
                     write = Write(WriteKind.LAND_SETUP, shown, base)
-                elif verb == "preview" and ("keys" in args or {"enable", "update"} & set(args) and "--apply" in args):
-                    write = Write(WriteKind.LAND_PREVIEW, shown, base)
                 elif verb == "runner" and {"install", "run", "drain", "stop", "uninstall"} & set(args):
                     write = Write(WriteKind.LAND_RUNNER, shown, base)
             if write:

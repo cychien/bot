@@ -36,9 +36,6 @@ PUSH_NOT_SAID = ("The user's words did not ask for a push ({by}), so `next --pus
                  "it fast-forwards the default branch locally and prints the push for the user.")
 RUNNER_IS_THE_USERS = ("The local runner starts agents on its own whenever a pull request needs one, so installing, running, "
                        "stopping, or removing it is the user's act, never an autonomous run's. `runner status` only reads it.")
-PREVIEW_IS_THE_USERS = ("`preview enable` and `update` with --apply open a pull request with the user's login that merges with no "
-                        "review, and `preview keys` writes a secret, so only the user runs them. Print the state with "
-                        "`{cli} preview` and put the exact command in your final report.")
 SETUP_IS_THE_USERS = ("`setup --apply` changes this repository's merge gate, which only the user does. Print the plan with "
                       "`{cli} setup` and put the exact command in your final report.")
 STATE_IS_LANDS = "Land's state under {home} is written by its hook and CLI only."
@@ -164,7 +161,6 @@ def deny_reason(write: commands.Write, active: bool, checkout: Optional[commands
     | GATE          | deny GATE_IS_THE_USERS                  | same                                           |
     | GATE_LABEL    | deny LABELS_ARE_THE_GATES               | same                                           |
     | LAND_SETUP    | deny SETUP_IS_THE_USERS if autonomous   | same                                           |
-    | LAND_PREVIEW  | deny PREVIEW_IS_THE_USERS if autonomous | same                                           |
     | LAND_RUNNER   | deny RUNNER_IS_THE_USERS if autonomous  | same                                           |
     | COMMIT        | deny OUTSIDE if checkout.on_default     | deny ON_DEFAULT if checkout.on_default, except |
     |               |                                         | in a local-merge repo                          |
@@ -192,8 +188,6 @@ def deny_reason(write: commands.Write, active: bool, checkout: Optional[commands
         return LABELS_ARE_THE_GATES
     if kind is K.LAND_SETUP:
         return SETUP_IS_THE_USERS.format(cli=c) if autonomous else None
-    if kind is K.LAND_PREVIEW:
-        return PREVIEW_IS_THE_USERS.format(cli=c) if autonomous else None
     if kind is K.LAND_RUNNER:
         return RUNNER_IS_THE_USERS if autonomous else None
     if kind in (K.COMMIT, K.FAST_FORWARD):
