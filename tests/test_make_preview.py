@@ -1024,6 +1024,27 @@ class Prove(GitRepo):
         thread.join(30)
         self.assertRegex(seen[0], rf"^{self.root} \(pid [0-9]+,")
 
+    def test_a_waiter_that_cannot_say_it_proves_clears_its_name(self):
+        held = self.hold("/work/tallyo (pid 4242, the tree 0123456789ab, since 10:00:00)")
+        spoke, outcome = threading.Event(), {}
+
+        def say(line):
+            spoke.set()
+            if line == "that prove ended; proving now":
+                raise BrokenPipeError
+
+        def run():
+            try:
+                install.prove(self.install, [["/"]], self.tmp / "shots", say, fly=FakeFly({"site-images"}), browser=self.browser)
+            except BrokenPipeError:
+                outcome["broken"] = True
+        thread = threading.Thread(target=run, daemon=True)
+        thread.start()
+        self.assertTrue(spoke.wait(30))
+        fcntl.flock(held, fcntl.LOCK_UN)
+        thread.join(30)
+        self.assertEqual((outcome, self.lock_file.read_text()), ({"broken": True}, ""))
+
     def test_a_passing_proof_is_recorded_for_the_staged_tree(self):
         fly, said = FakeFly({"site-images"}), []
         proof = install.prove(self.install, [["/"], ["/pricing", "#plans"]], self.tmp / "shots", said.append, fly=fly,

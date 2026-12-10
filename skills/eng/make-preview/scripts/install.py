@@ -397,9 +397,9 @@ def builder_turn(org: str, holder: str, say: Callable[[str], None], env) -> Iter
         lock.truncate(0)
         lock.write(holder + "\n")
         lock.flush()
-        if waited:
-            say("that prove ended; proving now")
         try:
+            if waited:
+                say("that prove ended; proving now")
             yield
         finally:
             lock.truncate(0)
