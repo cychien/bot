@@ -33,7 +33,7 @@ Open a todolist whose first items are the steps below, copied in verbatim, befor
 Previews deploy only for the pull requests that ask for one, so the setup can fall behind the app between deploys: a variable, service, migration, or page an earlier pull request added without updating `.preview/`. A rerun brings it back:
 
 1. `MAKE status` lists what changed in this skill: newer control scripts or workflow, a test key `app.json` names that the repository does not hold.
-2. `MAKE vendor` with no flags, which keeps the owner's answers and updates only the vendored files, then stage it and run `MAKE prove` before changing anything else, and read where it fails: its stage names what fell behind. Ground what changed since the setup with the **how** skill when the failure does not say.
+2. `MAKE vendor` with no flags, which keeps the owner's answers and updates only the vendored files, then stage it and, before changing anything else, run it locally as step 8 says and `MAKE prove` once it works there, and read where each fails: the failing stage names what fell behind. Ground what changed since the setup with the **how** skill when the failure does not say.
 3. Fix the app's side, the seed, and `.preview/app.json` for what step 2 found.
 4. Steps 8 to 11 follow: prove the staged tree and judge every screenshot, break it once per kind of drift you fixed, commit, and hand the owner `skit land setup --apply`. A run where status lists nothing and the proof passes changes nothing.
 
