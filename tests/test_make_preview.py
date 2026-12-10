@@ -990,6 +990,40 @@ class Prove(GitRepo):
         self.assertIn("not the current copy", outcome["refused"])
         self.assertEqual(said, [])
 
+    def test_a_missing_test_value_is_refused_without_waiting_for_the_turn(self):
+        self.hold("/work/tallyo (pid 4242, the tree 0123456789ab, since 10:00:00)")
+        config = self.root / install.CONTROL / "repository.json"
+        config.write_text(json.dumps({**json.loads(config.read_text()), "runtime_test_keys": ["STRIPE_KEY"]}))
+        app = self.root / ".preview" / "app.json"
+        declared = json.loads(app.read_text())
+        declared["targets"][0]["environment"] = {"STRIPE": {"test_key": "STRIPE_KEY"}}
+        app.write_text(json.dumps(declared))
+        self.git(self.root, "add", "-A")
+        said, fly = [], FakeFly({"site-images"})
+        thread, outcome, _ = self.in_thread(said, fly)
+        thread.join(30)
+        self.assertFalse(thread.is_alive())
+        self.assertEqual(outcome["refused"], "the staged tree: target site: STRIPE needs the test key STRIPE_KEY, which the "
+                                             "PREVIEW_TEST_VALUES secret does not hold; set PREVIEW_TEST_VALUES to the JSON "
+                                             "of its test keys")
+        self.assertEqual((said, fly.calls), ([], []))
+
+    def test_a_waiter_names_itself_before_it_says_it_proves(self):
+        held = self.hold("/work/killed (pid 1, the tree 0123456789ab, since 09:00:00)")
+        lock_file, seen, spoke = self.lock_file, [], threading.Event()
+
+        def say(line):
+            spoke.set()
+            if line == "that prove ended; proving now":
+                seen.append(lock_file.read_text())
+        thread = threading.Thread(target=lambda: install.prove(self.install, [["/"]], self.tmp / "shots", say,
+                                                               fly=FakeFly({"site-images"}), browser=self.browser), daemon=True)
+        thread.start()
+        self.assertTrue(spoke.wait(30))
+        fcntl.flock(held, fcntl.LOCK_UN)
+        thread.join(30)
+        self.assertRegex(seen[0], rf"^{self.root} \(pid [0-9]+,")
+
     def test_a_passing_proof_is_recorded_for_the_staged_tree(self):
         fly, said = FakeFly({"site-images"}), []
         proof = install.prove(self.install, [["/"], ["/pricing", "#plans"]], self.tmp / "shots", said.append, fly=fly,

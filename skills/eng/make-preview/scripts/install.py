@@ -327,6 +327,11 @@ def prove(install: Install, shots: list[list[str]], screenshots: Path, say: Call
         contracts.check_request(declaration, request, repo.limits)
     except contracts.Invalid as e:
         raise Refused(f"the staged tree: {e}") from None
+    try:
+        for target in declaration.targets:
+            deploy.environment(target, "", "", test_values)
+    except contracts.StageFailure as e:
+        raise Refused(f"the staged tree: {e.summary}; set PREVIEW_TEST_VALUES to the JSON of its test keys") from None
     stamp = int(time.time())
     screenshots.mkdir(parents=True, exist_ok=True)
     log = screenshots / "flyctl.log"
@@ -386,10 +391,14 @@ def builder_turn(org: str, holder: str, say: Callable[[str], None], env) -> Iter
             say(f"waiting for the prove of {lock.read().strip() or 'another checkout'} on the Fly organization {org}, "
                 "which has one remote builder")
             fcntl.flock(lock, fcntl.LOCK_EX)
-            say("that prove ended; proving now")
+            waited = True
+        else:
+            waited = False
         lock.truncate(0)
         lock.write(holder + "\n")
         lock.flush()
+        if waited:
+            say("that prove ended; proving now")
         try:
             yield
         finally:
