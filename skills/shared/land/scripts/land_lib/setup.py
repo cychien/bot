@@ -248,8 +248,8 @@ def differing(have: Callable[[str], Optional[str]], want: Desired) -> list[str]:
 def staged(found: Found, want: Desired) -> Desired:
     """`want`, with the config and the ruleset's checks held at the default branch's while a setup pull request updates
     the land workflows. The default branch's land-policy workflow judges that pull request with the policy pasted in it,
-    which refuses a config key it predates, so both follow in the next setup run, once the new workflows are on the
-    default branch."""
+    which may refuse a config key it predates or read a changed check list differently (an old one waits for preview/boot
+    only while it is listed), so both follow in the next setup run, once the new workflows are on the default branch."""
     if found.direct_push or model.WORKFLOW_PATH not in dict(found.workflows) or found.config_text is None:
         return want
     try:
@@ -520,7 +520,7 @@ def audit(found: Found, want: Desired) -> Audit:
     if want.held is not None:
         notes.append(f"{model.CONFIG_PATH} changes when you run this same setup line again, once the pull request with the new "
                      f"land workflows merges: until then land/policy judges pull requests with the policy {found.default_branch} "
-                     f"holds, which refuses a config key it predates")
+                     f"holds, which would read the new config differently or refuse it")
     for wf in parsed:
         if any(event in wf.triggers for event in workflows.PR_EVENTS):
             for job in wf.jobs:

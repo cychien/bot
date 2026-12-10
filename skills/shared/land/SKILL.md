@@ -121,7 +121,7 @@ What it sets: the `land` ruleset on the default branch (required checks that mus
 }
 ```
 
-On a gated repository whose land workflows are older than setup's, the setup pull request updates the workflows first and setup says to run the same line again once it merges, because the old `land/policy` refuses a config key it predates. On a repository that is already gated, the workflow and config changes arrive as a pull request the user's own login opens, with auto-merge armed. `land/policy` counts a pull request the owner opened and pushed as reviewed by the owner, so it merges on green, and setup never turns the ruleset off.
+On a gated repository whose land workflows are older than setup's, the setup pull request updates the workflows first and setup says to run the same line again once it merges, because the old `land/policy` would refuse a config key it predates or read the new config differently. On a repository that is already gated, the workflow and config changes arrive as a pull request the user's own login opens, with auto-merge armed. `land/policy` counts a pull request the owner opened and pushed as reviewed by the owner, so it merges on green, and setup never turns the ruleset off.
 
 ### Previews
 
