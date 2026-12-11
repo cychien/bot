@@ -18,7 +18,7 @@ When changing a runtime variable, service, build or startup command, migration, 
 
 ## Installing and updating
 
-The owner runs `/make-preview` in a conversation. The agent asks for the answers only the owner has, writes and proves the setup, and opens its pull request through land; when the branch adds or changes the workflow, the owner pushes it first with one line the agent gives, since the bot may not push a workflow. The owner approves that pull request once on GitHub. When it merges, previews are on: `land/policy` waits for `preview/boot` on every pull request while this workflow is on the default branch, and a pull request that deletes it turns them off.
+The owner runs `/make-preview` in a conversation. The agent asks for the answers only the owner has, writes and proves the setup, and opens its pull request through land, which pushes this workflow with the owner's own git while it reads as vendored, since GitHub refuses the bot a workflow. The owner approves that pull request once on GitHub. When it merges, previews are on: `land/policy` waits for `preview/boot` on every pull request while this workflow is on the default branch, and a pull request that deletes it turns them off.
 
 The Fly token comes from the owner's gateway, named in `control/repository.json`: each run asks it with the run's own GitHub Actions identity, and it answers only this repository's default-branch copy of this workflow. A `PREVIEW_FLY_TOKEN` secret, when the repository holds one, is used instead.
 

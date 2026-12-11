@@ -334,8 +334,7 @@ def status(install: Install, list_secrets: Callable[[str], set[str] | None] = se
                      "repository GitHub will not run the preview workflow; the owner runs `skit land setup` here once")
     if on_default(root, WORKFLOW) is None:
         lines.append(f"the previews are not on {default} yet: commit them on a branch, run `make-preview prove`, and open the pull "
-                     f"request with `land next`; when the branch adds or changes {WORKFLOW}, the owner pushes it first with "
-                     "`! git push -u origin <branch>`, since the bot may not push a workflow")
+                     f"request with `land next`, which pushes {WORKFLOW} as vendored with the owner's git")
     return tuple(lines)
 
 

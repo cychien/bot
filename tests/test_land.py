@@ -2581,6 +2581,82 @@ class Workspace(GitRepos):
             workspace.fast_forward_default(workspace.read_local(str(self.work)), push=True)
 
 
+class WorkflowPush(GitRepos):
+    """`next` pushes a branch that changes a workflow, which GitHub refuses the bot, with the owner's git only while every
+    workflow it changes reads as an installed skill ships it."""
+
+    class Bot:
+        login = "cychien-land[bot]"
+        repo = SITE
+
+        def __init__(self):
+            self.pushed = []
+
+        def push(self, root, branch, head, default_branch, lease=None):
+            self.pushed.append((branch, head))
+
+    PREVIEW = ".github/workflows/land-preview.yml"
+
+    def setUp(self):
+        super().setUp()
+        self.shipped = siblings.shipped_workflows()[self.PREVIEW].decode()
+        self.git(self.work, "switch", "--quiet", "-c", "feat")
+        self.by_owner = []
+        patcher = unittest.mock.patch.object(github.UserHands, "push", lambda hands, root, branch, head, default, lease=None:
+                                             self.by_owner.append((hands.repo, branch, head)))
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def push(self, head):
+        bot = self.Bot()
+        local = workspace.Local(root=str(self.work), repo=SITE, branch="feat", head=head, default_branch="main", dirty=False,
+                                ahead=(), config=SITE_CONFIG)
+        return bot, steward.push(bot, local, "feat", head)
+
+    def test_a_branch_without_a_workflow_goes_out_as_the_bot(self):
+        head = self.commit("src/app.py", "x\n", "feat(app): add x")
+        bot, pusher = self.push(head)
+        self.assertEqual((bot.pushed, self.by_owner, pusher), ([("feat", head)], [], "cychien-land[bot]"))
+
+    def test_the_workflow_as_make_preview_ships_it_goes_out_with_the_owners_git(self):
+        self.commit(".preview/app.json", "{}\n", "chore(preview): add the setup")
+        head = self.commit(self.PREVIEW, self.shipped, "chore(preview): add the workflow")
+        bot, pusher = self.push(head)
+        self.assertEqual((bot.pushed, self.by_owner), ([], [(SITE, "feat", head)]))
+        self.assertEqual(pusher, "the owner's git, since every workflow it changes is as its skill ships it")
+
+    def test_an_edited_workflow_waits_for_the_owner(self):
+        head = self.commit(self.PREVIEW, self.shipped + "# tweak\n", "chore(preview): add the workflow")
+        with self.assertRaises(steward.StewardError) as raised:
+            self.push(head)
+        self.assertEqual(str(raised.exception), "feat changes .github/workflows/land-preview.yml, which the bot may not push and no "
+                         "installed skill ships as it reads: the owner pushes it by typing `! git push origin feat` here, then run next")
+        self.assertEqual(self.by_owner, [])
+
+    def test_a_workflow_no_skill_ships_beside_the_shipped_one_waits_for_the_owner(self):
+        self.commit(self.PREVIEW, self.shipped, "chore(preview): add the workflow")
+        head = self.commit(".github/workflows/leak.yml", "on: push\n", "ci: add leak")
+        with self.assertRaises(steward.StewardError) as raised:
+            self.push(head)
+        self.assertIn("feat changes .github/workflows/leak.yml, which", str(raised.exception))
+        self.assertEqual(self.by_owner, [])
+
+    def test_a_workflow_an_earlier_commit_touched_counts_by_what_the_head_holds(self):
+        self.commit(".github/workflows/leak.yml", "on: push\n", "ci: add leak")
+        self.git(self.work, "rm", "--quiet", ".github/workflows/leak.yml")
+        self.git(self.work, "commit", "--quiet", "-m", "ci: drop leak")
+        head = self.commit(self.PREVIEW, self.shipped, "chore(preview): add the workflow")
+        bot, _ = self.push(head)
+        self.assertEqual((bot.pushed, self.by_owner), ([], [(SITE, "feat", head)]))
+
+    def test_a_workflow_origin_already_holds_goes_out_as_the_bot(self):
+        self.commit(self.PREVIEW, self.shipped + "# by the owner\n", "chore(preview): add the workflow")
+        self.git(self.work, "push", "--quiet", "origin", "feat")
+        head = self.commit("src/app.py", "x\n", "feat(app): add x")
+        bot, _ = self.push(head)
+        self.assertEqual((bot.pushed, self.by_owner), ([("feat", head)], []))
+
+
 class FakeGitHub:
     """A bot over one fake pull request whose checks stay pending: enough for `advance` to open, arm, and wait."""
 
