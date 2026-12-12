@@ -889,7 +889,7 @@ def fetch_revision(url: str, budget_s: float = PREVIEW_FETCH_S, sleep: Callable 
         sleep(PREVIEW_FETCH_EVERY_S)
 
 
-def sprite_evidence(report: Optional[BootReport], number: int, head: str, fetch: Callable = fetch_revision) -> PreviewEvidence:
+def sprite_evidence(report: Optional[BootReport], number: int, head: str, fetch: Optional[Callable] = None) -> PreviewEvidence:
     """The preview evidence for exactly `head` from its boot report. Pure but for `fetch`.
 
     no report, or pending                 -> PreviewMissing
@@ -914,7 +914,7 @@ def sprite_evidence(report: Optional[BootReport], number: int, head: str, fetch:
         return PreviewMissing()
     if not is_sprite_preview(report.url, number):
         return PreviewFailed(f"{report.url or 'no link'} is not this pull request's Sprite preview")
-    status, revision = fetch(report.url)
+    status, revision = (fetch or fetch_revision)(report.url)
     if revision == head and status is not None and status < 500:
         return PreviewReady(report.url)
     if revision and status is not None and status < 500:
@@ -923,7 +923,7 @@ def sprite_evidence(report: Optional[BootReport], number: int, head: str, fetch:
 
 
 def with_sprite_preview(api: Api, repo: str, pr: dict, facts: Facts, rule: Rules, app_id: Optional[int],
-                        fetch: Callable = fetch_revision) -> Facts:
+                        fetch: Optional[Callable] = None) -> Facts:
     """`facts` with `boot` and, only when an approval waits on it, `preview`, for a repository on Sprite previews.
 
     the head comes from a fork            -> boot success, preview PreviewUnavailable("fork"): land publishes no fork's code

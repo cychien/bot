@@ -6,7 +6,7 @@
   "observability": { "enabled": true },
   "durable_objects": { "bindings": [{ "name": "LEDGER", "class_name": "Ledger" }] },
   "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Ledger"] }],
-  "vars": { "GATEWAY_ORIGIN": "https://gateway.xyz030206.workers.dev" },
+  "vars": { "GATEWAY_ORIGIN": "https://gateway.xyz030206.workers.dev", "SPRITES_ORG": "bot-979" },
   // TELEMETRY takes every call's `gateway.call` row and the forwarded OTLP logs. NOTICES is chat's notice sink, used
   // only in phase 2 (services/phase.json); in phase 1 approvals go to the owner's Telegram chat.
   "services": [

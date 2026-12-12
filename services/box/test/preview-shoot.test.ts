@@ -1,12 +1,13 @@
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
 import { PassThrough } from "node:stream";
-import { mkdtempSync } from "node:fs";
+import { mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, test } from "node:test";
 import { FRAME_MAX, Jail, LINE_MAX } from "../src/preview/jail.ts";
 import { brokenRequest, originOf, samePage, signedIn } from "../src/preview/shoot.ts";
+import type { DownOk, ShootOk, UpOk } from "../src/preview/wire.ts";
 
 const SITE = "https://site-pr-7--project-site--default--bot-979.sprites.app";
 
@@ -52,5 +53,17 @@ describe("the jail's frames", () => {
     child.emit("close", 0);
     assert.deepEqual(await ran, { code: 0, lines: ["chromium: warning"] });
     assert.deepEqual(frames.map((f) => f.length), [LINE_MAX * 3, 5]);
+  });
+});
+
+describe("the wire fixture land's suite also parses", () => {
+  test("holds the runtime's own answer shapes for up, shoot, and sweep", async () => {
+    const fixture = JSON.parse(readFileSync(new URL("./wire-fixture.json", import.meta.url), "utf8")) as { up: UpOk; shoot: ShootOk; sweep: DownOk };
+    const keys = (o: object) => Object.keys(o).sort();
+    assert.deepEqual(keys(fixture.up), ["head", "ready_ms", "targets", "url"]);
+    assert.deepEqual(keys(fixture.up.targets[0]!), ["name", "public", "service", "url", "waiting"]);
+    assert.deepEqual(keys(fixture.shoot), ["failures", "head", "landing_url", "named", "smoke"]);
+    assert.deepEqual(keys(fixture.shoot.smoke[0]!), ["file", "name", "path"]);
+    assert.deepEqual(keys(fixture.sweep.down[0]!), ["pr", "service"]);
   });
 });

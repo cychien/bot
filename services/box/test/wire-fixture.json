@@ -1,0 +1,5 @@
+{
+  "up": {"head": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "url": "https://site-pr-7--project-site--default--bot-979.sprites.app/", "ready_ms": 41200, "targets": [{"name": "web", "service": "site-pr-7", "url": "https://site-pr-7--project-site--default--bot-979.sprites.app/", "waiting": [], "public": true}]},
+  "shoot": {"head": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "landing_url": "https://site-pr-7--project-site--default--bot-979.sprites.app/", "named": [], "smoke": [{"name": "web /", "path": "/", "file": "/home/sprite/.agents/preview/shots/site-pr-7/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/smoke-1.png"}], "failures": []},
+  "sweep": {"down": [{"service": "site-pr-7", "pr": 7}]}
+}
