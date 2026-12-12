@@ -348,6 +348,36 @@ class Reach(Harness):
         self.assertTrue((self.home / ".ssh" / "projects" / "blog.conf").exists())
 
 
+FAKE_SSH = """#!{python}
+import sys
+line = sys.argv[-1]
+if line.startswith("sprite get"):
+    print('{{"data":{{"name":"project-blog","config":{{"auto_idle":"suspend","idle_timeout_ms":300000}},'
+          '"url_settings":{{"auth":"sprite"}}}}}}')
+elif "--default--" in sys.argv[-2]:
+    print("on the Sprite: " + line.split()[2])
+"""
+
+
+class Terminal(Harness):
+    def test_each_step_is_announced_before_what_the_sprite_prints_for_it(self):
+        bin_dir = self.base / "bin"
+        bin_dir.mkdir()
+        for name in ("ssh", "scp"):
+            (bin_dir / name).write_text(FAKE_SSH.format(python=sys.executable))
+            (bin_dir / name).chmod(0o755)
+        r = subprocess.run([sys.executable, str(SPRITES / "project.py"), "--org", "acme", "new", "blog", "--repo",
+                            "https://github.com/o/blog.git", "--bot-token-file", str(self.bot), "--oauth-token-file",
+                            str(self.oauth)], env={**os.environ, "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}",
+                                                   "HOME": str(self.home)},
+                           capture_output=True, text=True)
+        lines = r.stdout.splitlines()
+        self.assertEqual((r.returncode, r.stderr), (0, ""))
+        self.assertEqual(lines[:4], ["project-blog: the Sprite", "project-blog: secrets", "on the Sprite: secret",
+                                     "on the Sprite: secret"])
+        self.assertLess(lines.index("project-blog: the box"), lines.index("on the Sprite: box"))
+
+
 class ControlPlaneAnswers(unittest.TestCase):
     def test_every_line_is_an_event_and_an_error_line_raises_wherever_it_is(self):
         self.assertEqual(sprites2.events('{"type":"a"}\n\n{"type":"b"}\n', "s"), [{"type": "a"}, {"type": "b"}])

@@ -261,7 +261,7 @@ def parser():
 
 def main(argv=None, runner=None, **kw):
     a = parser().parse_args(argv)
-    say = kw.pop("say", print)
+    say = kw.pop("say", lambda line: print(line, flush=True))
     runner = runner or (DryRun(say) if a.dry_run else Shell())
     try:
         projects = Projects(runner, a.org or sprites2.default_org(), say=say, **kw)
