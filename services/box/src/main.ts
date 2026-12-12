@@ -8,6 +8,7 @@
 import { closeSync, mkdirSync, openSync, readFileSync, rmSync, writeFileSync, writeSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { AwakeLease } from "./awake.ts";
 import { type BoxConfig, loadConfig } from "./config.ts";
 import { DeskLink, Doorbell, holdAction } from "./link.ts";
 import { Journal } from "./journal.ts";
@@ -37,6 +38,7 @@ export async function start(config: BoxConfig, env: NodeJS.ProcessEnv = process.
   let rangAt: number | null = Date.now();
   const supervisor: Supervisor = new Supervisor(config, journal, { emit: (frame) => link.emit(frame) }, undefined, undefined, env);
   const land = new LandDrain(config.land, (frame) => link.emit(frame), env);
+  const awake = new AwakeLease(config.spriteEnv);
   const link: DeskLink = new DeskLink(config, journal, () => supervisor.sessions(), {
     frame: (frame) => {
       if (frame.t === "turn") supervisor.turn(frame);
@@ -61,11 +63,13 @@ export async function start(config: BoxConfig, env: NodeJS.ProcessEnv = process.
     lastTick = now;
     supervisor.reap();
     link.keepalive();
+    const busy = supervisor.busy() || land.busy();
+    awake.update(busy);
     const action = holdAction(
       config.hold,
       {
         open: link.open,
-        busy: supervisor.busy() || land.busy(),
+        busy,
         unacked: journal.unacked().length,
         lastActivity: Math.max(supervisor.lastActivity(), land.lastActivity()),
         rangAt,

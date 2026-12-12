@@ -1,7 +1,7 @@
 // The box's configuration: ~/.agents/box/config.json on a project Sprite, written by services/sprites at provisioning
 // and parsed once into a `BoxConfig`. Secrets are not in it: they are the Sprite service's environment.
 //
-//   { "sprite": "brew-site", "url": "https://brew-site-abc.sprites.app",
+//   { "sprite": "brew-site", "url": "https://http--brew-site--default--bot-979.sprites.app",
 //     "project": { "name": "brew-site", "dir": "/home/sprite/brew-site" },
 //     "desk": "wss://chat.<account>.workers.dev/v1/box/connect",
 //     "tools": "https://tools.<account>.workers.dev/mcp",
@@ -9,6 +9,7 @@
 //     "gateway": "https://gateway.<account>.workers.dev",
 //     "claude": "claude",                                       (optional)
 //     "modelAuth": { "kind": "subscription" },                  (optional)
+//     "spriteEnv": "/.sprite/bin/sprite-env",                   (optional; no keep-awake lease without it)
 //     "hold": { "graceS": 60, "processGraceS": 3600, "doorbellPort": 8080 } }   (optional, each field)
 import { readFileSync } from "node:fs";
 import { isAbsolute, join, resolve } from "node:path";
@@ -41,7 +42,7 @@ export const DEFAULT_HOLD: Hold = { graceS: 60, processGraceS: 3600, doorbellPor
 export interface BoxConfig {
   /** This Sprite's name: the project's Sprite in the Desk, and the name of the bot token in BOT_TOKEN. */
   sprite: string;
-  /** The Sprite's own HTTP URL, reported in hello so the Desk can ring it. */
+  /** The URL of the Sprite's `http` service (this box's doorbell), reported in hello so the Desk can ring it. */
   url: URL;
   /** The project this Sprite holds (its topic is named after it), and the folder its sessions run in. */
   project: { name: string; dir: string };
@@ -59,6 +60,8 @@ export interface BoxConfig {
   claude: string;
   modelAuth: ModelAuth;
   hold: Hold;
+  /** The Sprite's guest CLI, for its keep-awake lease (awake.ts); null off a Sprite. */
+  spriteEnv: string | null;
   /** ~/.agents/box: journal, logs. */
   home: string;
   /** The land CLI of the skills checkout this box runs from, so the box and the runner are one commit. */
@@ -154,6 +157,7 @@ export function loadConfig(env: NodeJS.ProcessEnv, home: string): BoxConfig {
     botToken,
     claude: c.claude === undefined ? "claude" : text(c.claude, "claude"),
     modelAuth: modelAuth(c.modelAuth),
+    spriteEnv: c.spriteEnv === undefined ? null : text(c.spriteEnv, "spriteEnv"),
     hold: {
       graceS: seconds(hold.graceS, "hold.graceS", DEFAULT_HOLD.graceS),
       processGraceS: seconds(hold.processGraceS, "hold.processGraceS", DEFAULT_HOLD.processGraceS),

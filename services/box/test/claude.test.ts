@@ -22,7 +22,7 @@ const S = "11111111-1111-4111-8111-111111111111";
 
 const config: BoxConfig = {
   sprite: "brew-site",
-  url: new URL("https://brew-site-abc.sprites.app/"),
+  url: new URL("https://http--brew-site--default--bot-979.sprites.app/"),
   project: { name: "brew-site", dir: "/home/sprite/brew-site" },
   desk: new URL("wss://chat.example.workers.dev/v1/box/connect"),
   tools: new URL("https://tools.example.workers.dev/mcp"),
@@ -32,6 +32,7 @@ const config: BoxConfig = {
   claude: "/usr/local/bin/claude",
   modelAuth: { kind: "subscription" },
   hold: { graceS: 60, processGraceS: 3600, doorbellPort: 8080 },
+  spriteEnv: null,
   home: "/home/sprite/.agents/box",
   land: { command: ["python3", "/home/sprite/.agents/skit/source/skills/shared/land/scripts/land.py"], runnerJson: "/home/sprite/.agents/land/runner.json" },
 };

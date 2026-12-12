@@ -171,7 +171,7 @@ describe("hold policy", () => {
 describe("configuration", () => {
   const good = {
     sprite: "brew-site",
-    url: "https://brew-site-abc.sprites.app",
+    url: "https://http--brew-site--default--bot-979.sprites.app",
     project: { name: "brew-site", dir: "brew-site" },
     desk: "wss://chat.example.workers.dev/v1/box/connect",
     tools: "https://tools.example.workers.dev/mcp",
@@ -194,6 +194,8 @@ describe("configuration", () => {
     assert.deepEqual(c.hold, { graceS: 60, processGraceS: 3600, doorbellPort: 8080 });
     assert.equal(c.botToken, "bot-1");
     assert.equal(c.desk.href, "wss://chat.example.workers.dev/v1/box/connect");
+    assert.equal(c.spriteEnv, null);
+    assert.equal(load({ ...good, spriteEnv: "/.sprite/bin/sprite-env" }).config().spriteEnv, "/.sprite/bin/sprite-env");
   });
 
   test("land runs the land.py of this box's own checkout with python3, and reads runner.json beside the box's home", () => {
