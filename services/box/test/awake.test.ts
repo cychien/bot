@@ -92,6 +92,20 @@ describe("AwakeLease", () => {
     assert.deepEqual(h.args(), ["keep-awake --for 15m", "keep-awake --for 15m"]);
   });
 
+  test("a hold that hangs is killed, may still have taken, and is released once idle", () => {
+    const h = harness();
+    h.lease.update(false);
+    h.finish(0);
+    h.lease.update(true);
+    h.at(30_000);
+    h.lease.update(false);
+    h.at(60_000);
+    h.lease.update(false);
+    h.finish(0);
+    h.lease.update(false);
+    assert.deepEqual(h.args(), ["keep-awake --release", "keep-awake --for 15m", "keep-awake --release"]);
+  });
+
   test("a failed call is tried again after 30 s", () => {
     const h = harness();
     h.lease.update(true);

@@ -18,8 +18,9 @@ export function leaseAction(busy: boolean, held: Held, now: number): LeaseAction
   return held === "unknown" || (held !== "none" && held > now) ? "release" : "none";
 }
 
-/** The lease through `sprite-env keep-awake`, one call at a time; a call that fails or hangs past CALL_TIMEOUT_MS is
- * tried again after RETRY_MS. Without a `sprite-env` (off a Sprite) it does nothing. */
+/** The lease through `sprite-env keep-awake`, one call at a time; a call that fails or hangs past CALL_TIMEOUT_MS may
+ * still have taken effect, so the lease becomes unknown and the next call comes after RETRY_MS. Without a `sprite-env`
+ * (off a Sprite) it does nothing. */
 export class AwakeLease {
   private held: Held = "unknown";
   private call: { child: ChildProcess; startedAt: number } | null = null;
@@ -57,6 +58,7 @@ export class AwakeLease {
         this.held = action === "hold" ? startedAt + LEASE_MS : "none";
         return;
       }
+      this.held = "unknown";
       this.retryAt = this.now() + RETRY_MS;
       process.stderr.write(`awake: keep-awake ${action} failed: ${why}\n`);
     };
