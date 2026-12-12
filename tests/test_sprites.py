@@ -626,6 +626,11 @@ class OnTheSprite(Harness):
                 if p.is_file() and ".git" not in p.relative_to(h).parts}
 
 
+class Idle(unittest.TestCase):
+    def test_the_box_hangs_up_before_the_sprite_suspends(self):
+        self.assertLess(remote.HOLD["graceS"] * 1000, project.IDLE["idle_timeout_ms"])
+
+
 class RemoteSteps(unittest.TestCase):
     """Each remote step alone, for the edges the end-to-end run does not reach."""
 

@@ -31,6 +31,7 @@ REMOTE = "/tmp/sprites-remote.py"
 INSTALLER = "/tmp/bot-install.py"
 SPRITE_USER = "sprite"
 DOORBELL_PORT = 8080
+# Longer than the box's hold grace (remote.HOLD), so its link hangs up before the Sprite suspends with it open.
 IDLE = {"auto_idle": "suspend", "idle_timeout_ms": 300_000}
 WORKERS = "xyz030206.workers.dev"
 SSH_INCLUDE = "Include projects/*.conf"
