@@ -15,6 +15,12 @@ import { DeskLink, Doorbell, holdAction } from "./link.ts";
 import { Journal } from "./journal.ts";
 import { LandDrain } from "./land.ts";
 import { previewMain } from "./preview/cli.ts";
+
+async function readStdin(): Promise<string> {
+  const chunks: Buffer[] = [];
+  for await (const chunk of process.stdin) chunks.push(chunk as Buffer);
+  return Buffer.concat(chunks).toString("utf8");
+}
 import { Supervisor } from "./supervisor.ts";
 
 export const TICK_MS = 1000;
@@ -40,6 +46,7 @@ export async function start(config: BoxConfig, env: NodeJS.ProcessEnv = process.
   let rangAt: number | null = Date.now();
   const supervisor: Supervisor = new Supervisor(config, journal, { emit: (frame) => link.emit(frame) }, undefined, undefined, env);
   const land = new LandDrain(config.land, (frame) => link.emit(frame), env);
+  land.sweep();
   const awake = new AwakeLease(config.spriteEnv);
   const link: DeskLink = new DeskLink(config, journal, () => supervisor.sessions(), {
     frame: (frame) => {
@@ -167,7 +174,7 @@ function status(home: string): string {
 async function main(argv: string[]): Promise<number> {
   const home = join(homedir(), ".agents", "box");
   const command = argv[0] ?? "run";
-  if (command === "preview") return previewMain(argv.slice(1), { stdout: process.stdout, stderr: process.stderr });
+  if (command === "preview") return previewMain(argv.slice(1), { stdout: process.stdout, stderr: process.stderr, stdin: () => readStdin() });
   try {
     if (command === "run") await run(home);
     else if (command === "status") console.log(status(home));

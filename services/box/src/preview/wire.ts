@@ -3,7 +3,7 @@
 
 export const EXIT = { ok: 0, failed: 1, usage: 2, unavailable: 3 } as const;
 
-export type FailedStage = "contract" | "export" | "install" | "boot" | "health";
+export type FailedStage = "contract" | "export" | "install" | "boot" | "health" | "browser";
 
 export interface UpTarget {
   name: string;
@@ -31,6 +31,28 @@ export interface Failed {
 /** Exit 3: this machine cannot serve a preview (no box config, no sprite-env, no `preview` user). */
 export interface Unavailable {
   unavailable: string;
+}
+
+/** `shoot`'s stdin: the shots land asks for and whose session they carry. */
+export interface ShootRequest {
+  session: "reviewer" | "signed-out";
+  shots: { target: string | null; path: string; selector: string | null }[];
+}
+
+/** `file` is a PNG under ~/.agents/preview/shots, written by the sprite side from the jailed browser's frames. */
+export interface ShotOk {
+  name: string;
+  path: string;
+  file: string;
+}
+
+/** Every page the shoot opened: the named shots and each target's smoke pages; a page that failed is in `failures`. */
+export interface ShootOk {
+  head: string;
+  landing_url: string;
+  named: ShotOk[];
+  smoke: ShotOk[];
+  failures: string[];
 }
 
 export interface DownOk {

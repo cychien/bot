@@ -12,9 +12,11 @@ export const SPEC_VERSION = 1;
 export const JAIL_FAILED = 70;
 export const TIMED_OUT = 124;
 /** A task's output and exit are the preview's to shape, so none may hold `up` or `down` for good. */
-export const TASK_TIMEOUT_MS: Record<JailTask["kind"], number> = { export: 600_000, install: 1_800_000, switch: 60_000, inspect: 30_000, remove: 300_000, has: 30_000 };
+export const TASK_TIMEOUT_MS: Record<JailTask["kind"], number> = { export: 600_000, install: 1_800_000, switch: 60_000, inspect: 30_000, remove: 300_000, has: 30_000, shoot: 600_000 };
 export const LOG_LINES = 40;
 export const LINE_MAX = 4096;
+/** A shoot frame carries one PNG in base64: 8 MB of image and its JSON. */
+export const FRAME_MAX = 12 * 1024 * 1024;
 /** Where jail.sh binds this folder read-only before it hides /home/sprite: the jailed side's only code. */
 export const RUNTIME_MOUNT = "/run/preview-runtime";
 
@@ -33,6 +35,20 @@ export interface ServeSpec {
   boot: Boot;
 }
 
+/** One page a shoot opens: `url` starts at the target's sign-in route for a reviewer's visit (`viaSignIn`). */
+export interface Visit {
+  group: "smoke" | "named";
+  name: string;
+  origin: string;
+  path: string;
+  url: string;
+  selector: string | null;
+  fullPage: boolean;
+  /** A named shot must end on its own page; a smoke page may move on. */
+  stays: boolean;
+  viaSignIn: boolean;
+}
+
 export type JailTask =
   /** stdin is a tar stream of the head's tree, unpacked into a new `<service>/<head>/`. */
   | { v: typeof SPEC_VERSION; kind: "export"; service: ServiceName; head: string }
@@ -43,9 +59,13 @@ export type JailTask =
   | { v: typeof SPEC_VERSION; kind: "inspect"; service: ServiceName }
   | { v: typeof SPEC_VERSION; kind: "remove"; service: ServiceName }
   /** The head's tree is there: `up` with an exported head skips the export. */
-  | { v: typeof SPEC_VERSION; kind: "has"; service: ServiceName; head: string };
+  | { v: typeof SPEC_VERSION; kind: "has"; service: ServiceName; head: string }
+  /** Each visit photographed in a browser: one ShotFrame line on stdout per visit. */
+  | { v: typeof SPEC_VERSION; kind: "shoot"; revision: string; allowed: string[]; visits: Visit[] };
 
 export type JailSpec = ServeSpec | JailTask;
+/** A task on one service's folder: every kind but `shoot`. */
+export type ServiceTask = Exclude<JailTask, { kind: "shoot" }>;
 
 export interface TaskResult {
   code: number;
@@ -73,7 +93,8 @@ export class Jail {
     return argv.length === 4 && argv[0] === "sudo" && argv[1] === this.script;
   }
 
-  async run(task: JailTask, stdin?: Readable): Promise<TaskResult> {
+  /** With `frames`, each stdout line goes there whole (up to FRAME_MAX) and only stderr is the task's log. */
+  async run(task: JailTask, stdin?: Readable, frames?: (line: string) => void): Promise<TaskResult> {
     mkdirSync(this.tasksDir, { recursive: true, mode: 0o700 });
     const file = join(this.tasksDir, `${randomUUID()}.json`);
     writeFileSync(file, JSON.stringify(task), { mode: 0o600 });
@@ -89,7 +110,14 @@ export class Jail {
         lines.push(...parts);
         if (lines.length > LOG_LINES) lines.splice(0, lines.length - LOG_LINES);
       };
-      child.stdout?.on("data", take);
+      let framed = "";
+      const frame = (chunk: Buffer) => {
+        const parts = (framed + chunk.toString("utf8")).split("\n");
+        framed = parts.pop()!;
+        if (framed.length > FRAME_MAX) framed = "";
+        for (const part of parts) if (part && part.length <= FRAME_MAX) frames!(part);
+      };
+      child.stdout?.on("data", frames ? frame : take);
       child.stderr?.on("data", take);
       let timedOut = false;
       const timers: NodeJS.Timeout[] = [];

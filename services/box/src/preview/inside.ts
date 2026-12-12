@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // The jailed side's one entry: jail.sh execs it as `preview` with the spec on fd 3. It imports only node: modules and its
 // neighbors in this folder, because the jail sees this folder alone.
+import { capture } from "./shoot.ts";
 import { spawn, spawnSync } from "node:child_process";
 import { closeSync, constants, existsSync, fstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, renameSync, rmSync, symlinkSync, writeFileSync, writeSync } from "node:fs";
 import { join } from "node:path";
@@ -35,6 +36,10 @@ export function appEnv(spec: ServeSpec, base: NodeJS.ProcessEnv): Record<string,
 export function readSpec(fd: number = SPEC_FD): JailSpec {
   const spec = JSON.parse(readFileSync(fd, "utf8")) as JailSpec;
   if (spec.v !== SPEC_VERSION) throw new Error(`spec version ${spec.v}: run \`skit preview up\` again`);
+  if (spec.kind === "shoot") {
+    if (!HEAD.test(spec.revision)) throw new Error(`${spec.revision} is not a commit id`);
+    return spec;
+  }
   if (!parseService(spec.service)) throw new Error(`${spec.service} is not a preview service`);
   if ("head" in spec && !HEAD.test(spec.head)) throw new Error(`${spec.head} is not a commit id`);
   return spec;
@@ -108,6 +113,10 @@ function readOwnFile(path: string, limit = 64 * 1024): string {
 }
 
 export async function runTask(spec: JailTask): Promise<number> {
+  if (spec.kind === "shoot") {
+    await capture(spec.visits, spec.revision, spec.allowed, (frame) => process.stdout.write(`${JSON.stringify(frame)}\n`));
+    return 0;
+  }
   const dir = serviceDir(spec);
   switch (spec.kind) {
     case "has":

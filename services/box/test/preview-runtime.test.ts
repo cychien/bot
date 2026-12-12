@@ -11,12 +11,13 @@ import type { ServiceName } from "../src/preview/names.ts";
 import { Platform, type Ran, type Registered } from "../src/preview/platform.ts";
 import { PreviewRuntime, sweepPlan, upPlan, type Have } from "../src/preview/runtime.ts";
 import { holdLock, StateDir, type PreviewState } from "../src/preview/state.ts";
-import { parseArgs, UsageError } from "../src/preview/cli.ts";
+import { parseArgs, parseShootRequest, UsageError } from "../src/preview/cli.ts";
 
 const HOST = { sprite: "project-site", org: "bot-979" };
 const A = "a".repeat(40);
 const B = "b".repeat(40);
 const JAIL = "/src/preview/jail.sh";
+const PNG = Buffer.from("89504e470d0a1a0a0000000d49484452", "hex");
 
 function contract(targets: { name: string; serve?: string; environment?: object }[]): string {
   return JSON.stringify({ version: 2, targets: targets.map((t) => ({ name: t.name, install: "npm ci", boot: { serve: t.serve ?? "npm start" }, ...(t.environment ? { environment: t.environment } : {}) })) });
@@ -50,7 +51,7 @@ class World {
     const jail = {
       serviceArgv: (service: string, port: number) => ["sudo", JAIL, service, String(port)],
       isService: (argv: readonly string[]) => argv[0] === "sudo" && argv[1] === JAIL,
-      run: async (task: JailTask): Promise<TaskResult> => this.task(task),
+      run: async (task: JailTask, _stdin?: unknown, frames?: (line: string) => void): Promise<TaskResult> => this.task(task, frames),
     } as unknown as Jail;
     const platform = new Platform({ spriteEnv: "sprite-env", sprite: HOST.sprite, token, run: async (_f, args) => this.spriteEnv(args), fetch: this.fetch });
     const valuesDir = mkdtempSync(join(tmpdir(), "values-"));
@@ -80,7 +81,24 @@ class World {
     return dir;
   }
 
-  private task(task: JailTask): TaskResult {
+  /** What the jailed browser does per visit: a PNG, or the reason it failed for a visit named here. */
+  shotFails = new Map<string, string>();
+  browserDown = false;
+  shoots: Extract<JailTask, { kind: "shoot" }>[] = [];
+
+  private shoot(task: Extract<JailTask, { kind: "shoot" }>, frames?: (line: string) => void): TaskResult {
+    this.shoots.push(task);
+    if (this.browserDown) return { code: 1, lines: ["chromium: error while loading shared libraries"] };
+    for (const [i, visit] of task.visits.entries()) {
+      const why = this.shotFails.get(visit.name);
+      frames!(JSON.stringify(why ? { visit: i, ok: false, why: `${visit.name}: ${why}` } : { visit: i, ok: true, png: PNG.toString("base64") }));
+    }
+    frames!("[chromium] a line that is not a frame");
+    return { code: 0, lines: [] };
+  }
+
+  private task(task: JailTask, frames?: (line: string) => void): TaskResult {
+    if (task.kind === "shoot") return this.shoot(task, frames);
     this.tasks.push(`${task.kind} ${task.service}`);
     switch (task.kind) {
       case "has":
@@ -369,5 +387,114 @@ describe("preview state and arguments", () => {
     for (const argv of [["up", "/r", "12", "--head", "abc"], ["up", "/r", "0", "--head", A], ["down", "/r"], ["sweep", "/r"], ["shoot", "/r", "1"], ["status", "--head", A], []]) {
       assert.throws(() => parseArgs(argv), UsageError, argv.join(" "));
     }
+  });
+});
+
+describe("preview shoot", () => {
+  const SITE = "https://site-pr-7--project-site--default--bot-979.sprites.app";
+  const ADMIN = "https://site-pr-7-admin--project-site--default--bot-979.sprites.app";
+  const signedIn = JSON.stringify({
+    version: 2,
+    targets: [
+      { name: "web", install: "npm ci", boot: { serve: "npm start" }, sign_in_path: "/dev/sign-in", scenarios: [{ name: "pricing", path: "/pricing" }], landing_scenario: "pricing" },
+      { name: "admin", install: "npm ci", boot: { serve: "npm start" } },
+    ],
+  });
+
+  async function booted(world: World, text: string) {
+    const runtime = world.runtime();
+    const source = world.source(A, text);
+    const up = await runtime.up({ repoDir: "/home/sprite/site", source, pr: 7, only: null });
+    assert.ok("targets" in up);
+    return { runtime, source };
+  }
+
+  test("opens every target's smoke pages and each named shot in the jailed browser and writes their PNGs", async () => {
+    const world = new World();
+    const { runtime, source } = await booted(world, signedIn);
+    const answer = await runtime.shoot("/home/sprite/site", source, 7, {
+      session: "reviewer",
+      shots: [{ target: null, path: "/account", selector: null }, { target: "admin", path: "/users", selector: "#table" }],
+    });
+    assert.ok("named" in answer);
+    assert.deepEqual(world.shoots[0]!.allowed, [SITE, ADMIN]);
+    assert.deepEqual(world.shoots[0]!.visits.map((v) => [v.group, v.name, v.url, v.fullPage, v.stays, v.viaSignIn]), [
+      ["smoke", "web /", `${SITE}/dev/sign-in?next=/`, false, false, true],
+      ["smoke", "web pricing", `${SITE}/dev/sign-in?next=/pricing`, false, false, true],
+      ["smoke", "admin /", `${ADMIN}/`, false, false, false],
+      ["named", "/account", `${SITE}/dev/sign-in?next=/account`, true, true, true],
+      ["named", "admin:/users", `${ADMIN}/users`, false, true, false],
+    ]);
+    const shots = join(world.state.root, "shots", "site-pr-7", A);
+    assert.deepEqual(answer, {
+      head: A,
+      landing_url: `${SITE}/dev/sign-in?next=/account`,
+      named: [
+        { name: "/account", path: "/account", file: join(shots, "shot-1.png") },
+        { name: "admin:/users", path: "/users", file: join(shots, "shot-2.png") },
+      ],
+      smoke: [
+        { name: "web /", path: "/", file: join(shots, "smoke-1.png") },
+        { name: "web pricing", path: "/pricing", file: join(shots, "smoke-2.png") },
+        { name: "admin /", path: "/", file: join(shots, "smoke-3.png") },
+      ],
+      failures: [],
+    });
+    assert.deepEqual(fs.readFileSync(join(shots, "shot-2.png")), PNG);
+  });
+
+  test("a signed-out request skips the sign-in route, and with no shots the link opens the landing scenario", async () => {
+    const world = new World();
+    const { runtime, source } = await booted(world, signedIn);
+    const out = await runtime.shoot("/home/sprite/site", source, 7, { session: "signed-out", shots: [{ target: null, path: "/", selector: null }] });
+    assert.ok("named" in out);
+    assert.equal(out.landing_url, `${SITE}/`);
+    assert.deepEqual(world.shoots[0]!.visits.filter((v) => v.group === "named").map((v) => [v.url, v.viaSignIn]), [[`${SITE}/`, false]]);
+    const none = await runtime.shoot("/home/sprite/site", source, 7, { session: "reviewer", shots: [] });
+    assert.ok("named" in none);
+    assert.equal(none.landing_url, `${SITE}/dev/sign-in?next=/pricing`);
+  });
+
+  test("a page that fails is listed and photographs nothing, and the others still land", async () => {
+    const world = new World();
+    const { runtime, source } = await booted(world, contract([{ name: "app" }]));
+    world.shotFails.set("/broken", "the page threw TypeError: x is undefined");
+    const answer = await runtime.shoot("/home/sprite/site", source, 7, { session: "reviewer", shots: [{ target: null, path: "/broken", selector: null }] });
+    assert.ok("named" in answer);
+    assert.deepEqual([answer.named, answer.smoke.length, answer.failures], [[], 1, ["/broken: the page threw TypeError: x is undefined"]]);
+  });
+
+  test("refuses a head that is not up, a target the contract lacks, and a browser that never starts", async () => {
+    const world = new World();
+    const { runtime, source } = await booted(world, contract([{ name: "app" }]));
+    assert.deepEqual(await runtime.shoot("/home/sprite/site", world.source(B, contract([{ name: "app" }])), 7, { session: "reviewer", shots: [] }), {
+      failed: { stage: "browser", target: "app", summary: `the preview of ${B.slice(0, 12)} is not up: run \`skit preview up\` first`, log: [] },
+    });
+    assert.deepEqual(await runtime.shoot("/home/sprite/site", source, 7, { session: "reviewer", shots: [{ target: "admin", path: "/", selector: null }] }), {
+      failed: { stage: "contract", target: "admin", summary: ".preview/app.json declares no target admin", log: [] },
+    });
+    world.browserDown = true;
+    assert.deepEqual(await runtime.shoot("/home/sprite/site", source, 7, { session: "reviewer", shots: [] }), {
+      failed: { stage: "browser", target: null, summary: "the browser could not start", log: ["chromium: error while loading shared libraries"] },
+    });
+  });
+});
+
+describe("the shoot request on stdin", () => {
+  test("takes only the session and the shots land's codec wrote", () => {
+    assert.deepEqual(parseShootRequest('{"session":"reviewer","shots":[{"target":null,"path":"/a?b=1","selector":"#x"}]}'), {
+      session: "reviewer",
+      shots: [{ target: null, path: "/a?b=1", selector: "#x" }],
+    });
+    for (const bad of [
+      "not json",
+      '{"session":"admin","shots":[]}',
+      '{"session":"reviewer","shots":[],"allowed":["https://evil.example"]}',
+      '{"session":"reviewer","shots":[{"target":null,"path":"https://evil.example/","selector":null}]}',
+      '{"session":"reviewer","shots":[{"target":"Bad Name","path":"/","selector":null}]}',
+    ]) {
+      assert.throws(() => parseShootRequest(bad), UsageError, bad);
+    }
+    assert.deepEqual(parseArgs(["shoot", "/home/sprite/site", "7", "--head", A]), { name: "shoot", repoDir: "/home/sprite/site", pr: 7, head: A });
   });
 });

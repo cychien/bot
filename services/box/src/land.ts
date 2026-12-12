@@ -1,7 +1,7 @@
 // Every land rule stays in the Python runner: the box only starts its drain, keeps the Sprite awake while it runs, and
 // carries its events to the Desk.
 import { type ChildProcess, spawn } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { createInterface } from "node:readline";
 import type { BoxFrame, RepoSlug } from "../../chat/src/wire.ts";
 
@@ -80,7 +80,18 @@ export class LandDrain {
       this.again = true;
       return;
     }
-    const child = this.spawner(this.spec.command[0]!, [...this.spec.command.slice(1), "runner", "drain", "--events"], {
+    this.start(["runner", "drain", "--events"]);
+  }
+
+  /** At the box's start: closed pull requests lose their previews (`runner sweep`), counted as busy so the keep-awake
+   * lease covers it. A drain running now ends with a sweep of its own; one asked for meanwhile runs after it. */
+  sweep(): void {
+    if (this.child !== null || !existsSync(this.spec.runnerJson)) return;
+    this.start(["runner", "sweep"]);
+  }
+
+  private start(verb: string[]): void {
+    const child = this.spawner(this.spec.command[0]!, [...this.spec.command.slice(1), ...verb], {
       env: this.env,
       stdio: ["ignore", "pipe", "pipe"],
       detached: true,

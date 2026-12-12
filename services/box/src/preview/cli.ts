@@ -9,15 +9,16 @@ import { resolve } from "node:path";
 import type { Writable } from "node:stream";
 import { HEAD, TARGET } from "./names.ts";
 import { connect, Unavailable, type PreviewRuntime } from "./runtime.ts";
-import { EXIT, type StatusOk } from "./wire.ts";
+import { EXIT, type ShootRequest, type StatusOk } from "./wire.ts";
 
-export const USAGE = "usage: preview up <repo-dir> <pr> --head <sha> [--target <name>] [--tree <dir>] | down <repo-dir> <pr> | status [--json] | sweep <repo-dir> --keep <pr>,...";
+export const USAGE = "usage: preview up <repo-dir> <pr> --head <sha> [--target <name>] [--tree <dir>] | shoot <repo-dir> <pr> --head <sha> < request.json | down <repo-dir> <pr> | status [--json] | sweep <repo-dir> --keep <pr>,...";
 
 export type Command =
   | { name: "up"; repoDir: string; pr: number; head: string; target: string | null; tree: string | null }
   | { name: "down"; repoDir: string; pr: number }
   | { name: "status"; json: boolean }
-  | { name: "sweep"; repoDir: string; keep: number[] };
+  | { name: "sweep"; repoDir: string; keep: number[] }
+  | { name: "shoot"; repoDir: string; pr: number; head: string };
 
 export class UsageError extends Error {}
 
@@ -70,6 +71,13 @@ export function parseArgs(argv: readonly string[]): Command {
       allow("--json");
       count(0);
       return { name, json: flags.has("--json") };
+    case "shoot": {
+      allow("--head");
+      count(2);
+      const head = value("--head");
+      if (head === null || !HEAD.test(head)) throw new UsageError("shoot needs --head with a 40-character commit id");
+      return { name, repoDir: resolve(positional[0]!), pr: pr(positional[1]!), head };
+    }
     case "sweep": {
       allow("--keep");
       count(1);
@@ -85,6 +93,35 @@ export function parseArgs(argv: readonly string[]): Command {
 export interface Io {
   stdout: Writable;
   stderr: Writable;
+  /** The whole of stdin: `shoot` reads its request there. */
+  stdin?: () => Promise<string>;
+}
+
+const SHOT_PATH = /^\/[^\s]*$/;
+const MAX_SHOTS = 20;
+
+/** `shoot`'s request, strictly: land's codec already checked it, and nothing else may widen what the browser opens. */
+export function parseShootRequest(text: string): ShootRequest {
+  let raw: unknown;
+  try {
+    raw = JSON.parse(text);
+  } catch {
+    throw new UsageError("shoot reads a JSON request on stdin");
+  }
+  const r = raw as Record<string, unknown>;
+  if (!r || typeof r !== "object" || Array.isArray(r) || Object.keys(r).some((k) => k !== "session" && k !== "shots")) {
+    throw new UsageError('the shoot request is {"session": "reviewer" | "signed-out", "shots": [...]}');
+  }
+  if (r.session !== "reviewer" && r.session !== "signed-out") throw new UsageError('session must be "reviewer" or "signed-out"');
+  if (!Array.isArray(r.shots) || r.shots.length > MAX_SHOTS) throw new UsageError(`shots must be a list of at most ${MAX_SHOTS}`);
+  const shots = r.shots.map((s: Record<string, unknown>) => {
+    if (!s || typeof s !== "object" || Object.keys(s).some((k) => !["target", "path", "selector"].includes(k))) throw new UsageError("a shot is {target, path, selector}");
+    if (s.target !== null && !(typeof s.target === "string" && TARGET.test(s.target))) throw new UsageError("a shot's target must be a target name or null");
+    if (typeof s.path !== "string" || !SHOT_PATH.test(s.path)) throw new UsageError("a shot's path must start with /");
+    if (s.selector !== null && typeof s.selector !== "string") throw new UsageError("a shot's selector must be a string or null");
+    return { target: s.target as string | null, path: s.path, selector: s.selector as string | null };
+  });
+  return { session: r.session, shots };
 }
 
 export async function previewMain(argv: readonly string[], io: Io, open: () => PreviewRuntime = connect): Promise<number> {
@@ -119,6 +156,24 @@ export async function previewMain(argv: readonly string[], io: Io, open: () => P
     case "down":
       print(await runtime.down(command.repoDir, command.pr));
       return EXIT.ok;
+    case "shoot": {
+      let request: ShootRequest;
+      try {
+        request = parseShootRequest(io.stdin ? await io.stdin() : "");
+      } catch (error) {
+        if (!(error instanceof UsageError)) throw error;
+        io.stderr.write(`${error.message}\n${USAGE}\n`);
+        return EXIT.usage;
+      }
+      const answer = await runtime.shoot(command.repoDir, { kind: "commit", repoDir: command.repoDir, head: command.head }, command.pr, request);
+      print(answer);
+      if ("failed" in answer) {
+        io.stderr.write(`${answer.failed.stage}: ${answer.failed.summary}\n${answer.failed.log.join("\n")}\n`);
+        return EXIT.failed;
+      }
+      for (const failure of answer.failures) io.stderr.write(`${failure}\n`);
+      return EXIT.ok;
+    }
     case "sweep":
       print(await runtime.sweep(command.repoDir, new Set(command.keep)));
       return EXIT.ok;

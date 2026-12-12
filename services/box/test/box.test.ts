@@ -337,6 +337,17 @@ describe("land work", () => {
     assert.deepEqual((desk.frames[0] as { repos: string[] }).repos, ["cychien/blog", "cychien/site"]);
   });
 
+  test("the box's start sweeps closed pull requests' previews once runner.json maps repositories, and not before", async () => {
+    const first = await boot();
+    await desk.until("hello", () => desk.frames.length > 0);
+    await halt(first);
+    assert.deepEqual(landRuns(), []);
+    writeFileSync(join(root, "land", "runner.json"), JSON.stringify({ relay: "https://r", repos: { "cychien/site": "/s" } }));
+    await boot();
+    await desk.until("the sweep", () => landRuns().length === 1);
+    assert.deepEqual(landRuns(), [["runner", "sweep"]]);
+  });
+
   test("a land frame runs one drain, whose events reach the Desk as durable landed frames", async () => {
     writeFileSync(join(root, "land-events.jsonl"), [event("e1", "started"), event("e2", "fixed")].join("\n") + "\n");
     await boot();

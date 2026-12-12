@@ -1,19 +1,20 @@
 // The preview runtime's operations. Each is idempotent: it reads what is there (state, registered services, the port's
 // own answer) and moves it to what was asked, so a rerun or a crash halfway ends in the same place.
 import { spawn, spawnSync } from "node:child_process";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { request } from "node:http";
 import { homedir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import type { Readable } from "node:stream";
 import { fileURLToPath } from "node:url";
-import { ContractError, readApp, readTestValues, resolveEnvironment, type Target, type TreeSource } from "./app.ts";
+import { ContractError, landingPath, readApp, readTestValues, resolveEnvironment, type Target, type TreeSource } from "./app.ts";
 import { ConfigError, spriteIdentity } from "../config.ts";
-import { Jail, JAIL_FAILED, SPEC_VERSION, type JailTask, type ServeSpec } from "./jail.ts";
+import { Jail, JAIL_FAILED, SPEC_VERSION, type ServeSpec, type ServiceTask, type Visit } from "./jail.ts";
 import { hostOf, LABEL_MAX, NameError, parseService, repoKey, serviceNames, serviceUrl, type Host, type ServiceName } from "./names.ts";
 import { Platform, runFile, type Registered } from "./platform.ts";
 import { type PreviewState, StateDir } from "./state.ts";
-import type { DownOk, Failed, FailedStage, StatusOk, StatusRow, UpOk, UpTarget } from "./wire.ts";
+import type { DownOk, Failed, FailedStage, ShootOk, ShootRequest, ShotOk, StatusOk, StatusRow, UpOk, UpTarget } from "./wire.ts";
+import { MAX_PNG_BYTES, type ShotFrame } from "./shoot.ts";
 
 export const HEALTH_S = 180;
 export const HEALTH_EVERY_MS = 1000;
@@ -84,6 +85,49 @@ export function sweepPlan(repo: string, keep: ReadonlySet<number>, have: readonl
     return ours(parsed.key, parsed.pr) ? [parsed.service] : [];
   });
   return [...new Set([...fromState, ...orphans])].sort();
+}
+
+const PNG_SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+
+/** Where a visit to `path` starts: through the target's sign-in route for the reviewer, which redirects to `next`. */
+export function entryUrl(origin: string, target: Target, path: string, session: ShootRequest["session"]): string {
+  if (session === "reviewer" && target.signInPath !== null) {
+    return `${origin}${target.signInPath}?next=${encodeURIComponent(path).replace(/%2F/g, "/")}`;
+  }
+  return origin + path;
+}
+
+/** The pages a shoot opens: each target's root and scenarios as smoke pages, then the request's named shots; and the
+ * page the owner's link opens. Pure. */
+export function visitsFor(live: readonly { target: Target; origin: string }[], request: ShootRequest): { visits: Visit[]; landing: string } {
+  const visits: Visit[] = [];
+  for (const { target, origin } of live) {
+    for (const [name, path] of [["/", "/"], ...target.scenarios.map((s) => [s.name, s.path])] as [string, string][]) {
+      visits.push({ group: "smoke", name: `${target.name} ${name}`, origin, path, url: entryUrl(origin, target, path, "reviewer"), selector: null, fullPage: false, stays: false, viaSignIn: target.signInPath !== null });
+    }
+  }
+  const named = request.shots.map((shot) => {
+    const found = shot.target === null ? live[0]! : live.find((l) => l.target.name === shot.target)!;
+    return { shot, found };
+  });
+  for (const { shot, found } of named) {
+    visits.push({
+      group: "named",
+      name: shot.target ? `${found.target.name}:${shot.path}` : shot.path,
+      origin: found.origin,
+      path: shot.path,
+      url: entryUrl(found.origin, found.target, shot.path, request.session),
+      selector: shot.selector,
+      fullPage: shot.selector === null,
+      stays: true,
+      viaSignIn: request.session === "reviewer" && found.target.signInPath !== null,
+    });
+  }
+  const first = named[0];
+  const landing = first
+    ? entryUrl(first.found.origin, first.found.target, first.shot.path, request.session)
+    : entryUrl(live[0]!.origin, live[0]!.target, landingPath(live[0]!.target), request.session);
+  return { visits, landing };
 }
 
 interface Booted {
@@ -213,7 +257,7 @@ export class PreviewRuntime {
     this.deps.state.remove(service);
   }
 
-  private async task(task: JailTask): Promise<void> {
+  private async task(task: ServiceTask): Promise<void> {
     const ran = await this.deps.jail.run(task);
     if (ran.code !== 0) throw new Error(`the jailed ${task.kind} of ${task.service} exited ${ran.code}: ${ran.lines.slice(-3).join(" / ")}`);
   }
@@ -250,6 +294,66 @@ export class PreviewRuntime {
       return failed("boot", null, `the ${status.failed.stage} stage exited ${status.failed.code}`, seen.lines.slice(1));
     }
     return null;
+  }
+
+  /** Photographs the pull request's live preview of `head` in the jailed browser. Every target must serve `head`;
+   * the PNGs land under `<state>/shots/<first service>/<head>/`. */
+  async shoot(repoDir: string, source: TreeSource, pr: number, request: ShootRequest): Promise<ShootOk | Failed> {
+    const head = source.head;
+    let contract;
+    try {
+      contract = readApp(source);
+    } catch (error) {
+      if (error instanceof ContractError) return failed("contract", null, error.message);
+      throw error;
+    }
+    const names = serviceNames(repoName(repoDir), pr, contract.targets.map((t) => t.name), this.deps.host);
+    const live: { target: Target; origin: string }[] = [];
+    for (const [i, target] of contract.targets.entries()) {
+      const state = this.deps.state.read(names[i]!);
+      if (!state || state.head !== head) return failed("browser", target.name, `the preview of ${head.slice(0, 12)} is not up: run \`skit preview up\` first`);
+      live.push({ target, origin: new URL(state.url).origin });
+    }
+    const unknown = request.shots.filter((s) => s.target !== null && !live.some((l) => l.target.name === s.target));
+    if (unknown.length) return failed("contract", unknown[0]!.target, `.preview/app.json declares no target ${unknown[0]!.target}`);
+    const { visits, landing } = visitsFor(live, request);
+    const frames = new Map<number, ShotFrame>();
+    const result = await this.deps.jail.run({ v: SPEC_VERSION, kind: "shoot", revision: head, allowed: [...new Set(live.map((l) => l.origin))], visits }, undefined, (line) => {
+      try {
+        const frame = JSON.parse(line) as ShotFrame;
+        if (Number.isInteger(frame.visit) && frame.visit >= 0 && frame.visit < visits.length && !frames.has(frame.visit)) frames.set(frame.visit, frame);
+      } catch {
+        // a line that is not a frame is the browser talking; the frames are all that count
+      }
+    });
+    if (result.code !== 0 && frames.size === 0) return failed("browser", null, "the browser could not start", result.lines);
+    const dir = join(this.deps.state.root, "shots", names[0]!, head);
+    rmSync(dir, { recursive: true, force: true });
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
+    const named: ShotOk[] = [];
+    const smoke: ShotOk[] = [];
+    const failures: string[] = [];
+    for (const [i, visit] of visits.entries()) {
+      const frame = frames.get(i);
+      if (!frame) {
+        failures.push(`${visit.name}: the browser never got to it`);
+        continue;
+      }
+      if (!frame.ok) {
+        failures.push(String(frame.why).slice(0, 300));
+        continue;
+      }
+      const png = Buffer.from(frame.png, "base64");
+      if (png.length > MAX_PNG_BYTES || !png.subarray(0, 8).equals(PNG_SIGNATURE)) {
+        failures.push(`${visit.name}: the browser's screenshot is not a PNG`);
+        continue;
+      }
+      const list = visit.group === "named" ? named : smoke;
+      const file = join(dir, `${visit.group === "named" ? "shot" : "smoke"}-${list.length + 1}.png`);
+      writeFileSync(file, png, { mode: 0o600 });
+      list.push({ name: visit.name, path: visit.path, file });
+    }
+    return { head, landing_url: landing, named, smoke, failures };
   }
 
   async down(repoDir: string, pr: number): Promise<DownOk> {
