@@ -482,6 +482,10 @@ with open(state / "sudo.jsonl", "a") as log:
     log.write(json.dumps(sys.argv[1:]) + "\\n")
 if sys.argv[1] == "useradd":
     (state / "preview-user").touch()
+if sys.argv[1] == "touch" and "/.playwright-" in sys.argv[2]:
+    (state / "browser-tools").touch()
+if sys.argv[1] == "test":
+    sys.exit(0 if (state / "browser-tools").exists() else 1)
 """
 
 FAKE_ID = """#!{python}
@@ -968,6 +972,17 @@ class RemoteSteps(unittest.TestCase):
         self.assertIn(["install", "-d", "-m", "750", "-o", "preview", "-g", "preview", "/srv/preview"], calls)
         self.assertIn(["install", "-d", "-m", "755", "-o", "root", "-g", "root", "/run/preview-runtime"], calls)
         self.assertEqual((self.sprite.home / ".agents" / "preview").stat().st_mode & 0o777, 0o700)
+        tools = "/opt/preview/tools"
+        env = ["env", "PATH=/usr/local/share/mise/installs/node/26/bin:/usr/bin:/bin", f"PLAYWRIGHT_BROWSERS_PATH={tools}/browsers",
+               f"npm_config_cache={tools}/.npm"]
+        self.assertEqual([c for c in calls if c[0] != "test" and (c[0] in ("env", "touch") or tools in c[-1])], [
+            ["install", "-d", "-m", "755", "-o", "root", "-g", "root", tools],
+            [*env, "npm", "install", "--prefix", tools, "--no-audit", "--no-fund", "playwright@1.66.0"],
+            [*env, f"{tools}/node_modules/.bin/playwright", "install", "--with-deps", "chromium"],
+            ["rm", "-rf", f"{tools}/.npm"],
+            ["touch", f"{tools}/.playwright-1.66.0"],
+        ])
+        self.assertEqual([c for c in calls if c[0] == "test"], [["test", "-e", f"{tools}/.playwright-1.66.0"]] * 2)
 
     def test_preview_needs_a_checkout_with_the_jail(self):
         code, _, err = self.step("preview")

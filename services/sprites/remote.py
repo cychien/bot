@@ -37,6 +37,9 @@ HOLD = {"graceS": 60, "processGraceS": 21600}
 PREVIEW_USER = "preview"
 PREVIEW_ROOT = pathlib.Path("/srv/preview")
 PREVIEW_RUNTIME_MOUNT = pathlib.Path("/run/preview-runtime")
+PREVIEW_TOOLS = pathlib.Path("/opt/preview/tools")
+PLAYWRIGHT = "1.66.0"
+NODE_BIN = "/usr/local/share/mise/installs/node/26/bin"
 PREVIEW_SERVICE = re.compile(r"[a-z0-9](?:-?[a-z0-9])*-pr-[1-9][0-9]{0,9}(?:-(?=.{1,16}$)[a-z](?:-?[a-z0-9])*)?")
 GITHUB_URL = re.compile(r"(?:https://github\.com/|git@github\.com:|ssh://git@github\.com/)([\w.-]+)/([\w.-]+?)(?:\.git)?/?")
 
@@ -332,6 +335,22 @@ def preview():
     run(["sudo", "install", "-d", "-m", "750", "-o", PREVIEW_USER, "-g", PREVIEW_USER, str(PREVIEW_ROOT)])
     run(["sudo", "install", "-d", "-m", "755", "-o", "root", "-g", "root", str(PREVIEW_RUNTIME_MOUNT)])
     private_dir(agents() / "preview")
+    browser_tools()
+
+
+def browser_tools():
+    """Playwright and its Chromium in PREVIEW_TOOLS, root-owned and readable, which the jailed `shoot` imports: the
+    preview's own install never supplies the browser that judges it. Skipped once this version's marker is there."""
+    marker = PREVIEW_TOOLS / f".playwright-{PLAYWRIGHT}"
+    if subprocess.run(["sudo", "test", "-e", str(marker)], capture_output=True).returncode == 0:
+        return
+    env = ["sudo", "env", f"PATH={NODE_BIN}:/usr/bin:/bin", f"PLAYWRIGHT_BROWSERS_PATH={PREVIEW_TOOLS / 'browsers'}",
+           f"npm_config_cache={PREVIEW_TOOLS / '.npm'}"]
+    run(["sudo", "install", "-d", "-m", "755", "-o", "root", "-g", "root", str(PREVIEW_TOOLS)])
+    run([*env, "npm", "install", "--prefix", str(PREVIEW_TOOLS), "--no-audit", "--no-fund", f"playwright@{PLAYWRIGHT}"])
+    run([*env, str(PREVIEW_TOOLS / "node_modules" / ".bin" / "playwright"), "install", "--with-deps", "chromium"])
+    run(["sudo", "rm", "-rf", str(PREVIEW_TOOLS / ".npm")])
+    run(["sudo", "touch", str(marker)])
 
 
 def answers(port, attempts=20):
