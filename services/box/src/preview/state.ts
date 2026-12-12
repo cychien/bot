@@ -2,6 +2,7 @@
 //   <service>.json          what `up` last proved healthy (the shape spec.md names)
 //   launch/<service>.json   what the service's next start runs: the jail's only input besides its argv (mode 600)
 //   tasks/                  one-shot specs for jailed tasks
+//   ports/<service>         its reserved port pair
 //   locks/, ports.lock      one up or down per service; one port pick at a time
 import type { ServeSpec } from "./jail.ts";
 import { closeSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync, writeSync } from "node:fs";
@@ -71,16 +72,24 @@ export class StateDir {
   remove(service: ServiceName): void {
     rmSync(join(this.root, `${service}.json`), { force: true });
     this.removeLaunch(service);
+    rmSync(join(this.root, "ports", service), { force: true });
   }
 
-  /** The service's port pair (front on it, the app on the next), kept for its life so its registration never changes. */
+  /** The service's port pair (front on it, the app on the next), reserved under a lock the first time and kept for its
+   * life, so two targets booting at once never share one and its registration never changes. */
   port(service: ServiceName): number {
     const release = holdLock(join(this.root, "ports.lock"));
     try {
-      const own = this.read(service)?.port ?? this.launch(service)?.port;
+      const reserved = new Map(names(join(this.root, "ports"), "").map((name) => [name as string, Number(readFileSync(join(this.root, "ports", name), "utf8"))]));
+      const own = reserved.get(service);
       if (own !== undefined) return own;
-      const taken = new Set([...this.launches().map((l) => l.port), ...this.list().map((s) => s.state.port)]);
-      for (let port = PORT_FIRST; port <= PORT_LAST; port += 2) if (!taken.has(port)) return port;
+      const taken = new Set(reserved.values());
+      for (let port = PORT_FIRST; port <= PORT_LAST; port += 2) {
+        if (taken.has(port)) continue;
+        mkdirSync(join(this.root, "ports"), { recursive: true, mode: 0o700 });
+        writeFileSync(join(this.root, "ports", service), String(port), { mode: 0o600 });
+        return port;
+      }
       throw new StateError(`no free port pair between ${PORT_FIRST} and ${PORT_LAST}: take a preview down first`);
     } finally {
       release();
@@ -135,7 +144,8 @@ function names(dir: string, suffix: string): ServiceName[] {
   } catch {
     return [];
   }
-  return entries.filter((name) => name.endsWith(suffix) && parseService(name.slice(0, -suffix.length))).map((name) => name.slice(0, -suffix.length) as ServiceName).sort();
+  const stems = entries.filter((name) => name.endsWith(suffix)).map((name) => name.slice(0, name.length - suffix.length));
+  return stems.filter((stem) => parseService(stem)).map((stem) => stem as ServiceName).sort();
 }
 
 function readJson(path: string): unknown {

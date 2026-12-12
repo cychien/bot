@@ -182,6 +182,7 @@ describe("preview up", () => {
     const runtime = world.runtime();
     await runtime.up({ repoDir: "/home/sprite/site", source: world.source(A, contract([{ name: "app" }, { name: "api" }])), pr: 7, only: null });
     assert.deepEqual(Object.keys(world.services).sort(), ["site-pr-7", "site-pr-7-api"]);
+    assert.deepEqual([world.services["site-pr-7"]!.endpoint.port, world.services["site-pr-7-api"]!.endpoint.port], [4100, 4102]);
     await runtime.up({ repoDir: "/home/sprite/site", source: world.source(B, contract([{ name: "app" }])), pr: 7, only: null });
     assert.deepEqual(Object.keys(world.services), ["site-pr-7"]);
     assert.deepEqual(world.urlSettings.services, { "site-pr-7": { auth: "public" } });
@@ -246,13 +247,10 @@ describe("preview down and sweep", () => {
 });
 
 describe("preview state and arguments", () => {
-  test("each service keeps its own port pair, and a freed pair is reused", () => {
+  test("each service reserves its own port pair at once, keeps it, and a freed pair is reused", () => {
     const state = new StateDir(mkdtempSync(join(tmpdir(), "ports-")));
-    const spec = (service: string, port: number) => ({ v: 1, kind: "serve", service, port, appPort: port + 1, head: A, dir: ".", origin: "", env: {}, boot: { prepare: null, seed: null, serve: "x" } }) as ServeSpec;
     assert.equal(state.port("s-pr-1" as ServiceName), 4100);
-    state.writeLaunch(spec("s-pr-1", 4100));
-    assert.equal(state.port("s-pr-2" as ServiceName), 4102);
-    state.writeLaunch(spec("s-pr-2", 4102));
+    assert.equal(state.port("s-pr-1-api" as ServiceName), 4102);
     assert.equal(state.port("s-pr-1" as ServiceName), 4100);
     state.remove("s-pr-1" as ServiceName);
     assert.equal(state.port("s-pr-3" as ServiceName), 4100);
