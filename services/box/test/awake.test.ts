@@ -8,20 +8,26 @@ import { AwakeLease, leaseAction } from "../src/awake.ts";
 const MIN = 60_000;
 
 describe("leaseAction", () => {
-  test("holds while busy, renews 5 minutes before the end, releases a running lease once idle", () => {
-    assert.equal(leaseAction(true, null, 0), "hold");
+  test("holds while busy, renews 5 minutes before the end, releases one that may still run once idle", () => {
+    assert.equal(leaseAction(true, "none", 0), "hold");
+    assert.equal(leaseAction(true, "unknown", 0), "hold");
     assert.equal(leaseAction(true, 15 * MIN, 0), "none");
     assert.equal(leaseAction(true, 15 * MIN, 10 * MIN - 1), "none");
     assert.equal(leaseAction(true, 15 * MIN, 10 * MIN), "hold");
     assert.equal(leaseAction(true, 15 * MIN, 20 * MIN), "hold");
     assert.equal(leaseAction(false, 15 * MIN, 1), "release");
+    assert.equal(leaseAction(false, "unknown", 0), "release");
     assert.equal(leaseAction(false, 15 * MIN, 15 * MIN), "none");
-    assert.equal(leaseAction(false, null, 0), "none");
+    assert.equal(leaseAction(false, "none", 0), "none");
   });
 });
 
 class FakeChild extends EventEmitter {
   stderr = new EventEmitter();
+  kill(signal: string) {
+    this.emit("exit", null, signal);
+    return true;
+  }
 }
 
 function harness(spriteEnv: string | null = "/.sprite/bin/sprite-env") {
@@ -61,10 +67,33 @@ describe("AwakeLease", () => {
     assert.deepEqual(h.args(), ["keep-awake --for 15m", "keep-awake --for 15m", "keep-awake --release"]);
   });
 
-  test("a failed call is tried again after 30 s, and an idle box never calls", () => {
+  test("a box that starts idle releases whatever lease an earlier box left, once", () => {
     const h = harness();
     h.lease.update(false);
-    assert.deepEqual(h.args(), []);
+    h.finish(0);
+    h.lease.update(false);
+    h.at(20 * MIN);
+    h.lease.update(false);
+    assert.deepEqual(h.args(), ["keep-awake --release"]);
+  });
+
+  test("a call that hangs is killed after 30 s and tried again 30 s later", () => {
+    const h = harness();
+    h.lease.update(true);
+    h.at(29_999);
+    h.lease.update(true);
+    assert.equal(h.calls.length, 1);
+    h.at(30_000);
+    h.lease.update(true);
+    h.at(59_999);
+    h.lease.update(true);
+    h.at(60_000);
+    h.lease.update(true);
+    assert.deepEqual(h.args(), ["keep-awake --for 15m", "keep-awake --for 15m"]);
+  });
+
+  test("a failed call is tried again after 30 s", () => {
+    const h = harness();
     h.lease.update(true);
     h.finish(1);
     h.at(29_999);

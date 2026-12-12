@@ -133,13 +133,13 @@ describe("box against a fake Desk", () => {
     };
     await boot({ ...config(), spriteEnv });
     await desk.until("hello", () => desk.connected && desk.frames.length > 0);
-    assert.deepEqual(lines(), []);
+    await desk.until("the release of any lease left from before", () => lines().length === 1);
     desk.send({ t: "turn", turn: "tg:1:9", session: { id: S1, fresh: true }, text: "slow:3000" });
-    await desk.until("the lease", () => lines().length === 1);
+    await desk.until("the lease", () => lines().length === 2);
     assert.equal(desk.finished("tg:1:9"), undefined);
     await desk.until("finished", () => desk.finished("tg:1:9") !== undefined);
-    await desk.until("the release", () => lines().length === 2);
-    assert.deepEqual(lines(), ["keep-awake --for 15m", "keep-awake --release"]);
+    await desk.until("the release", () => lines().length === 3);
+    assert.deepEqual(lines(), ["keep-awake --release", "keep-awake --for 15m", "keep-awake --release"]);
   });
 
   test("exactly once across a dropped link: the turn the Desk sends again after the drop is not run again", async () => {
