@@ -20,11 +20,12 @@
       Per repository, by the user, with their own `gh` login: print what the merge gate needs, then, at a terminal,
       ask whether to make it so (--apply makes it so without asking; with no terminal and no --apply, nothing changes).
       Flags replace those fields of the repository's .github/land.json; with no config yet it proposes one.
-  land.py runner install --relay URL --repo OWNER/NAME=PATH ... [--apply] | run | drain [--events] | status | stop <pr> | uninstall
+  land.py runner install --relay URL --repo OWNER/NAME=PATH ... [--apply] | run | drain [--events] | sweep | status | stop <pr> | uninstall
       The local runner, the owner's to install: it long-polls the land relay's inbox and runs `next` for each pull
       request that needs an agent, starting a headless agent when `next` asks for a fix. `install` prints the plan, and
       with --apply writes ~/.agents/land/runner.json and a LaunchAgent. `drain` works what the inbox holds now and exits
-      (a project Sprite's box runs it when the relay has work). `stop <pr>` ends the agent working on it.
+      (a project Sprite's box runs it when the relay has work). `stop <pr>` ends the agent working on it. `sweep`
+      takes down the Sprite previews of closed pull requests; a drain ends with one, and the box runs one at its start.
 
 Exit codes: 0 done, waiting, or nothing to do; 1 the instruction printed needs you (setup: the user must act); 2 usage,
 environment, or a refused --apply; 8 `watch` only, keep waiting.
@@ -41,7 +42,7 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from land_lib import preview_request
-from land_lib import by_hand, github, mode, model, paths, policy, setup, siblings, steward, workspace  # noqa: E402
+from land_lib import by_hand, github, mode, model, paths, policy, previews, setup, siblings, steward, workspace  # noqa: E402
 
 EXIT_OK, EXIT_ACT, EXIT_USAGE = 0, 1, 2
 
@@ -184,7 +185,7 @@ def cmd_setup(args: argparse.Namespace) -> int:
     except model.ConfigError as e:
         print(f"setup: {e}")
         return EXIT_USAGE
-    want = setup.staged(found, setup.desired(config))
+    want = setup.staged(found, setup.desired(config, found.app.app_id))
     checked = setup.audit(found, want)
     changes = setup.diff(found, want)
     print(setup.report(found, want, changes, checked))
@@ -283,7 +284,7 @@ def parser() -> argparse.ArgumentParser:
     s.set_defaults(func=cmd_setup)
 
     s = sub.add_parser("runner", allow_abbrev=False, help="the local runner that takes the land relay's inbox (the owner's to install)")
-    s.add_argument("verb", choices=("install", "run", "drain", "status", "stop", "uninstall"))
+    s.add_argument("verb", choices=("install", "run", "drain", "sweep", "status", "stop", "uninstall"))
     s.add_argument("pr", nargs="?", help="stop: the pull request whose agent to stop")
     s.add_argument("--relay", metavar="URL", help="install: the land relay's URL")
     s.add_argument("--repo", action="append", metavar="OWNER/NAME=PATH", help="install: a repository and the checkout the runner clones from")
@@ -355,11 +356,15 @@ def cmd_runner(args: argparse.Namespace) -> int:
         print(f"asked the runner to stop the agent on {pr.text}")
         return 0
     config = runner.load()
+    if args.verb == "sweep":
+        previews.sweep(dict(config.repos), say=lambda line: print(line, file=sys.stderr))
+        return 0
     try:
         with runner.only_runner():
             if args.verb == "drain":
                 events = runner.print_event if args.events else (lambda event: None)
-                worker = runner.Runner(config, runner.Inbox(config.relay), log=lambda line: print(line, file=sys.stderr), event=events)
+                worker = runner.Runner(config, runner.Inbox(config.relay), log=lambda line: print(line, file=sys.stderr), event=events,
+                                       sweep=lambda repos: previews.sweep(repos, say=lambda line: print(line, file=sys.stderr)))
             else:
                 worker = runner.Runner(config, runner.Inbox(config.relay))
             signal.signal(signal.SIGTERM, lambda *_: worker.shut_down())

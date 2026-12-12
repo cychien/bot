@@ -795,12 +795,12 @@ class Setup(unittest.TestCase):
         events = [c for c in setup.diff(set_up(want, event_policy=None), want) if c.what == "events"]
         self.assertEqual(events, [setup.Change("events", "create Actions policy land: .github/workflows/land-policy.yml and "
                                                          ".github/workflows/land-refresh.yml and .github/workflows/land-preview.yml may run on "
-                                                         "pull_request_review, pull_request_target, push, schedule, workflow_dispatch, workflow_run")])
+                                                         "check_run, pull_request_review, pull_request_target, push, schedule, workflow_dispatch, workflow_run")])
         self.assertEqual([c for c in setup.diff(set_up(want, event_policy=None, private=True), want) if c.what == "events"], [])
         narrowed = {**setup.EVENT_POLICY, "id": 4, "rules": [{"type": "restrict_action_events", "parameters": {"allowed_events": ["push"]}}]}
         self.assertEqual([c.summary.split(":")[0] for c in setup.diff(set_up(want, event_policy=narrowed), want) if c.what == "events"],
                          ["update Actions policy land"])
-        reordered = {**setup.EVENT_POLICY, "id": 4, "rules": [{"type": "restrict_action_events", "parameters": {"allowed_events": ["workflow_run", "push", "workflow_dispatch", "pull_request_target", "schedule", "pull_request_review"]}}]}
+        reordered = {**setup.EVENT_POLICY, "id": 4, "rules": [{"type": "restrict_action_events", "parameters": {"allowed_events": ["workflow_run", "push", "workflow_dispatch", "pull_request_target", "schedule", "check_run", "pull_request_review"]}}]}
         self.assertEqual([c for c in setup.diff(set_up(want, event_policy=reordered), want) if c.what == "events"], [])
 
     def test_the_policy_is_created_before_the_workflows_that_need_it_or_updated_in_place(self):
@@ -1187,12 +1187,13 @@ class Wiring(unittest.TestCase):
         refresh = workflows.parse(model.REFRESH_PATH, setup.render_workflow(model.REFRESH_PATH))
         self.assertEqual((verdict.triggers, [j.name for j in verdict.jobs], verdict.permissions),
                          ({"pull_request_target": {"types": ["opened", "synchronize", "reopened"]}}, ["land/policy"],
-                          {"contents": "read", "pull-requests": "read", "issues": "read", "actions": "read", "deployments": "read"}))
+                          {"contents": "read", "pull-requests": "read", "issues": "read", "actions": "read", "checks": "read",
+                           "deployments": "read"}))
         self.assertEqual((refresh.triggers, [j.name for j in refresh.jobs], refresh.permissions),
                          ({"pull_request_target": {"types": ["edited", "labeled", "unlabeled"]}, "pull_request_review": {"types": ["submitted", "dismissed"]},
                            "workflow_run": {"workflows": ["land-preview"], "types": ["completed"]},
-                           "push": {"branches": ["**"]}},
-                          ["land/refresh"], {"contents": "read", "pull-requests": "read", "actions": "write"}))
+                           "check_run": {"types": ["completed"]}, "push": {"branches": ["**"]}},
+                          ["land/refresh"], {"contents": "read", "pull-requests": "read", "checks": "read", "actions": "write"}))
         self.assertEqual(sorted(set(policy.VERDICT_ACTIONS)), sorted(verdict.triggers["pull_request_target"]["types"]))
 
     def test_the_gateway_and_the_policy_name_the_same_required_check_and_source(self):
@@ -2398,13 +2399,13 @@ class Workspace(GitRepos):
 
     def test_the_config_knows_previews_are_on_once_land_preview_is_on_the_default_branch(self):
         self.assertEqual((workspace.read_local(str(self.work)).config.previews, workspace.read_local(str(self.work)).config.required),
-                         (False, ("test",)))
+                         (None, ("test",)))
         self.commit(".github/workflows/land-preview.yml", "name: land-preview\n", "ci: previews")
         self.assertFalse(workspace.read_local(str(self.work), fetch_default=False).config.previews)
         self.git(self.work, "push", "--quiet", "origin", "main")
         self.git(self.work, "fetch", "--quiet", "origin")
         found = workspace.read_local(str(self.work), fetch_default=False)
-        self.assertEqual((found.config.previews, found.config.required), (True, ("test", "preview/boot")))
+        self.assertEqual((found.config.previews, found.config.required), ("fly", ("test", "preview/boot")))
 
     def test_work_on_the_default_branch_moves_with_its_commits_and_the_default_branch_goes_back(self):
         head = self.commit("src/app.py", "x\n", "feat(app): add x")

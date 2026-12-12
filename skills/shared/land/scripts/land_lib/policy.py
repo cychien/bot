@@ -9,8 +9,9 @@ This one file runs in two places and must stay importable alone (stdlib only, no
   server uses.
 
 The verdict is a pure function of evidence bound to the head it judges: the PR's files, labels, and description now,
-each reviewer's latest review with the commit it was given on, the Deployment for this PR head, the head's
-`preview/boot` job when land-preview.yml is on the base, and
+each reviewer's latest review with the commit it was given on, the head's preview (the land App's `preview/boot` check
+run and the public URL it links, where `.preview/app.json` version 2 is on the base; the Deployment and the
+land-preview job, where land-preview.yml still is), and
 `.github/land.json` on the default branch (a stacked PR's stack base, never a lower layer's branch), all read live,
 including who pushed the head, from the repository's activity log rather than the event's sender (the owner opening a
 PR on a branch the bot pushed is not the owner pushing it).
@@ -58,9 +59,19 @@ PREVIEW_TASK = "land-preview"
 PREVIEW_RUN_PREFIX = "preview"
 PREVIEW_ACTIONS = ("opened", "synchronize", "reopened")
 PREVIEW_SKIP_REASONS = ("fork", "missing-secret")
+PREVIEW_APP_PATH = ".preview/app.json"
+SPRITE_PREVIEWS_VERSION = 2
+LAND_APP_ENV = "LAND_APP_ID"  # setup writes the land App's id into both workflows' env: only the owner can push a workflow
+BOOT_ID_PREFIX = "land-boot/v1"
+BOOT_OUTCOMES = ("ready", "failed", "no-sprite", "not-requested", "waived", "docs")
+REVISION_HEADER = "X-Preview-Revision"
+PREVIEW_FETCH_S = 90  # a Sprite woken from cold answers well inside it
+PREVIEW_FETCH_EVERY_S = 3
+SPRITE_PREVIEW_URL = r"https://[a-z0-9-]+-pr-{number}(?:-[a-z][a-z0-9-]{{0,15}})?--[a-z0-9-]+--default--[a-z0-9-]+\.sprites\.app(?:/[^\s<>\"'`]*)?"
 REQUEST_MARKER = "<!-- land:preview-request v1 "
 ASKED_REASON = "asked: the author asked the owner to see this change"
 OWNER_REVIEWS_REASON = "owner: the owner reviews it without a preview"
+PREVIEW_SWITCH_REASON = f"gate: {PREVIEW_APP_PATH} changes what serves this repository's previews"
 ACTIONS_LOGIN = "github-actions[bot]"
 DOCS_ROOT_FILE = re.compile(r"(?:README|CONTRIBUTING|CHANGELOG|LICENSE|AGENTS)(?:\.(?:md|markdown|rst|txt))?")
 LEGACY_PREVIEW_KEYS = ("preview", "preview_cleanup", "preview_timeout_s")
@@ -81,6 +92,10 @@ RERUN_WAIT_S = 300
 POLL_S = 5
 
 
+PreviewKind = Literal["fly", "sprite"]
+BootOutcome = Literal["ready", "failed", "no-sprite", "not-requested", "waived", "docs"]
+
+
 @dataclasses.dataclass(frozen=True)
 class Rules:
     """The part of `.github/land.json` the verdict uses. `unreadable` fails every PR, whatever else holds: a gate with
@@ -89,7 +104,7 @@ class Rules:
     design: tuple[str, ...] = ()
     content: tuple[str, ...] = ()
     reviewers: tuple[str, ...] = ()
-    previews: bool = False  # land-preview.yml is on the base: every PR waits for its head's preview/boot and the preview
+    previews: Optional[PreviewKind] = None  # what serves the base's previews: `preview_kind`
     unreadable: bool = False
 
 
@@ -125,7 +140,7 @@ class PreviewFailed:
 
 @dataclasses.dataclass(frozen=True)
 class PreviewUnavailable:
-    reason: Literal["fork", "missing-secret"]
+    reason: Literal["fork", "missing-secret", "no-sprite"]  # "missing-secret" goes with the Fly previews
 
 
 PreviewEvidence = PreviewMissing | PreviewReady | PreviewFailed | PreviewUnavailable
@@ -133,10 +148,22 @@ PreviewEvidence = PreviewMissing | PreviewReady | PreviewFailed | PreviewUnavail
 
 @dataclasses.dataclass(frozen=True)
 class Boot:
-    """The `preview/boot` job of the newest land-preview run for the head."""
+    """The head's `preview/boot`: the land App's newest check run of that name, or the job of the newest land-preview run."""
 
     state: Literal["success", "failure", "pending"]
     url: str = ""
+
+
+@dataclasses.dataclass(frozen=True)
+class BootReport:
+    """The land App's newest `preview/boot` check run on a head, as the gateway wrote it for a machine: the only writer
+    of that App's check runs. `key` names what the report answered, so land can tell a report that is still owed."""
+
+    outcome: BootOutcome
+    key: str
+    state: Literal["success", "failure", "pending"]
+    url: str = ""      # details_url: the preview's landing page for "ready"
+    summary: str = ""
 
 
 @dataclasses.dataclass(frozen=True)
@@ -156,6 +183,7 @@ class Facts:
     head_config_readable: bool            # True when the PR does not touch `.github/land.json`
     owner: str
     base_problem: Optional[str] = None    # why the PR's base cannot be judged: not the default branch, and no stack on it
+    preview_switch: bool = False          # the head's preview_kind differs from the base's: merging it turns previews on or off
     preview: PreviewEvidence = dataclasses.field(default_factory=PreviewMissing)
     boot: Optional[Boot] = None
 
@@ -213,8 +241,32 @@ def matches(path: str, glob: str) -> bool:
     return re.fullmatch(_glob_regex(glob), path) is not None
 
 
-def rules(config_text: Optional[str], previews: bool = False) -> Rules:
-    """Rules from the text of `.github/land.json`, with `previews` when land-preview.yml is beside it;
+def preview_kind(app_json: Optional[str], workflow: bool) -> Optional[PreviewKind]:
+    """What serves a repository's previews, from its default branch: "sprite" when `.preview/app.json` says version 2,
+    else "fly" while land-preview.yml is there, else None. Only the version is read here; the contract itself has one
+    parser, the preview runtime. The CLI and the verdict share this, so they cannot disagree about a repository."""
+    try:
+        data = json.loads(app_json) if app_json else None
+    except ValueError:
+        data = None
+    if isinstance(data, dict) and data.get("version") == SPRITE_PREVIEWS_VERSION:
+        return "sprite"
+    return "fly" if workflow else None
+
+
+def boot_id(outcome: str, key: str) -> str:
+    """A boot report's `external_id`: `land-boot/v1/<outcome>/<key>`."""
+    return f"{BOOT_ID_PREFIX}/{outcome}/{key}"
+
+
+def parse_boot_id(external_id: object) -> Optional[tuple[str, str]]:
+    """(outcome, key) of a boot report's `external_id`, or None for anything else."""
+    found = re.fullmatch(rf"{re.escape(BOOT_ID_PREFIX)}/([a-z-]+)/([0-9a-f]{{16}})", str(external_id or ""))
+    return (found.group(1), found.group(2)) if found and found.group(1) in BOOT_OUTCOMES else None
+
+
+def rules(config_text: Optional[str], previews: Optional[PreviewKind] = None) -> Rules:
+    """Rules from the text of `.github/land.json`, with what serves its previews (`preview_kind`);
     `Rules(unreadable=True)` when it is missing, is not JSON, or is not a valid version 1 config."""
     if config_text is None:
         return Rules(unreadable=True)
@@ -382,30 +434,51 @@ def _needs_preview(facts: Facts, reasons: tuple[str, ...]) -> bool:
             and not docs_only(facts.files))
 
 
-def _preview_verdict(facts: Facts, by: str) -> Verdict:
+def _reruns_when(kind: Optional[PreviewKind]) -> str:
+    return f"{PREVIEW_CHECK} completes" if kind == "sprite" else "land-preview finishes"
+
+
+def _preview_verdict(facts: Facts, by: str, kind: Optional[PreviewKind] = None) -> Verdict:
     head = facts.head[:12]
     evidence = facts.preview
     if isinstance(evidence, PreviewReady):
         return Verdict(True, (f"passes: approved by {by}, with the preview of {head} at {evidence.url}",))
+    if isinstance(evidence, PreviewUnavailable) and evidence.reason == "no-sprite":
+        return Verdict(False, (f"approved by {by}, but {head} was not published from a Sprite, so it has no preview; "
+                               "the owner's /no-preview releases it without one",))
     if isinstance(evidence, PreviewUnavailable):
         why = "it comes from a fork" if evidence.reason == "fork" else "the repository holds no preview token"
         return Verdict(True, (f"passes: approved by {by}; {head} has no preview because {why}",))
     if isinstance(evidence, PreviewFailed):
         return Verdict(False, (f"approved by {by}, but the preview of {head} failed: {evidence.reason}",))
-    return Verdict(False, (f"approved by {by}, but no preview of {head} is ready yet; land-refresh reruns this verdict when land-preview finishes",))
+    return Verdict(False, (f"approved by {by}, but no preview of {head} is ready yet; land-refresh reruns this verdict when {_reruns_when(kind)}",))
+
+
+def boot_required(facts: Facts, r: Rules) -> bool:
+    """Whether the head must show a green `preview/boot` before anything else passes it.
+
+    fly      every head: the workflow reports on each, a skip included
+    sprite   only a head whose description asks for shots and that the owner's label does not waive. Land reports the
+             others too, but no verdict waits on a machine for a pull request that asks nothing of it (the owner's own
+             setup pull request is published from no Sprite and merges with every Sprite asleep)
+    """
+    if r.previews == "sprite":
+        return asks_owner(facts.body) and not facts.labels & frozenset(OWNER_NO_PREVIEW)
+    return bool(r.previews)
 
 
 def verdict(facts: Facts, r: Rules) -> Verdict:
-    """`_review_verdict`, and with land-preview.yml on the base a green `preview/boot` on the head as well: the
-    workflow on the default branch is the only switch for previews, so no ruleset has to name the check."""
+    """`_review_verdict`, and where `boot_required` a green `preview/boot` on the head as well: what is on the default
+    branch is the only switch for previews, so no ruleset has to name the check."""
     judged = _review_verdict(facts, r)
-    if not (judged.ok and r.previews):
+    if not (judged.ok and boot_required(facts, r)):
         return judged
     boot, head = facts.boot or Boot("pending"), facts.head[:12]
     if boot.state == "failure":
-        return Verdict(False, (f"{PREVIEW_CHECK} failed on {head}: {boot.url or 'see the land-preview run'}",))
+        where = "see the pull request's Preview comment" if r.previews == "sprite" else "see the land-preview run"
+        return Verdict(False, (f"{PREVIEW_CHECK} failed on {head}: {boot.url or where}",))
     if boot.state == "pending":
-        return Verdict(False, (f"waits for {PREVIEW_CHECK} on {head}; land-refresh reruns this verdict when land-preview finishes",))
+        return Verdict(False, (f"waits for {PREVIEW_CHECK} on {head}; land-refresh reruns this verdict when {_reruns_when(r.previews)}",))
     return judged
 
 
@@ -443,7 +516,7 @@ def _review_verdict(facts: Facts, r: Rules) -> Verdict:
         return Verdict(False, ("the description lists a verification check that failed or could not run",))
     if CONFIG_PATH in facts.files and not facts.head_config_readable:
         return Verdict(False, (f"this PR's {CONFIG_PATH} is not a valid version {CONFIG_VERSION} config",))
-    reasons = held_reasons(facts.files, facts.body, facts.labels, r)
+    reasons = ((PREVIEW_SWITCH_REASON,) if facts.preview_switch else ()) + held_reasons(facts.files, facts.body, facts.labels, r)
     gate = any(reason.startswith("gate:") for reason in reasons)
     if not (gate or (reasons and LABEL_NO_REVIEW not in facts.labels)):
         why = ("the owner waived review of this PR" if reasons else "its author judged it needs no review" if r.previews and has_request(facts.body)
@@ -457,7 +530,7 @@ def _review_verdict(facts: Facts, r: Rules) -> Verdict:
     if by == facts.author:
         return Verdict(True, (f"passes: {by} opened this PR and pushed its head",))
     if r.previews and _needs_preview(facts, reasons):
-        return _preview_verdict(facts, by)
+        return _preview_verdict(facts, by, r.previews)
     return Verdict(True, (f"passes: approved by {by}",))
 
 
@@ -711,6 +784,196 @@ def read_preview(api: Api, repo: str, number: int, head: str) -> PreviewEvidence
     return PreviewMissing()
 
 
+# --- Sprite previews: the land App's check run and the URL it links ---------------------------------------------------
+
+
+def preview_switch(api: Api, repo: str, files: tuple[str, ...], head: str, base_kind: Optional[PreviewKind]) -> bool:
+    """Whether the head changes what `preview_kind` says: a pull request that does turns previews on or off for every
+    later one, so it is held as a gate change. Editing a target or its environment keeps the kind and is not held.
+
+    A request that fails raises."""
+    if PREVIEW_APP_PATH not in files:
+        return False
+    at_head = preview_kind(api.text_at(repo, PREVIEW_APP_PATH, head), api.text_at(repo, PREVIEW_WORKFLOW_PATH, head) is not None)
+    return at_head != base_kind
+
+
+def land_app(environ: dict) -> Optional[int]:
+    """The land App's id from the workflow's own env, or None when this copy of the workflow names none."""
+    text = str(environ.get(LAND_APP_ENV) or "")
+    return int(text) if text.isdigit() and int(text) > 0 else None
+
+
+def boot_report(run: dict) -> Optional[BootReport]:
+    """A check run of the land App as a BootReport, or None when its `external_id` is not a boot report's. Pure.
+
+    status not completed                              -> state "pending"
+    outcome "failed", or any conclusion but success   -> "failure"
+    else                                              -> "success"
+    """
+    parsed = parse_boot_id(run.get("external_id"))
+    if parsed is None:
+        return None
+    outcome, key = parsed
+    if run.get("status") != "completed":
+        state = "pending"
+    elif outcome == "failed" or run.get("conclusion") != "success":
+        state = "failure"
+    else:
+        state = "success"
+    output = run.get("output") or {}
+    return BootReport(outcome, key, state, str(run.get("details_url") or ""), str(output.get("summary") or output.get("title") or ""))
+
+
+def read_sprite_boot(api: Api, repo: str, head: str, app_id: int) -> Optional[BootReport]:
+    """The land App's newest `preview/boot` check run on `head`, or None when it reported none.
+
+    GET repos/<repo>/commits/<head>/check-runs?check_name=preview%2Fboot&app_id=<app_id>&filter=latest&per_page=100
+    keep runs whose name is PREVIEW_CHECK, head_sha is `head`, and app.id is `app_id` (the query's filter is not trusted),
+    take the highest id: a later report replaces an earlier one, as the owner's waiver replaces a red boot.
+    A check run is the App's alone to write, and the gateway is the only holder of that App's `checks: write`, so no
+    workflow, pull request, or machine token can forge one. A request that fails raises."""
+    query = urllib.parse.urlencode({"check_name": PREVIEW_CHECK, "app_id": app_id, "filter": "latest", "per_page": 100})
+    runs = [run for run in api.json(f"repos/{repo}/commits/{head}/check-runs?{query}").get("check_runs", [])
+            if run.get("name") == PREVIEW_CHECK and run.get("head_sha") == head and (run.get("app") or {}).get("id") == app_id]
+    reports = [(run["id"], boot_report(run)) for run in runs]
+    reports = [(found, report) for found, report in reports if report is not None]
+    return max(reports, key=lambda pair: pair[0])[1] if reports else None
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+def _fetch_once(url: str, timeout: float, opener) -> tuple[Optional[int], Optional[str]]:
+    request = urllib.request.Request(url, method="GET", headers={"User-Agent": "land-policy"})
+    try:
+        response = opener.open(request, timeout=timeout)
+    except urllib.error.HTTPError as e:
+        response = e
+    except (OSError, ValueError):
+        return None, None
+    with response:
+        found = response.headers.get_all(REVISION_HEADER) or []
+        return response.status if hasattr(response, "status") else response.code, found[0].strip() if len(found) == 1 else None
+
+
+def is_sprite_preview(url: str, number: int) -> bool:
+    """Whether `url` is pull request `number`'s preview on a Sprite: https, no credentials or port, the host shaped
+    like the runtime's service label."""
+    try:
+        parts = urllib.parse.urlsplit(url)
+    except ValueError:
+        return False
+    return (parts.scheme == "https" and parts.username is None and parts.password is None and parts.port is None
+            and re.fullmatch(SPRITE_PREVIEW_URL.format(number=int(number)), url) is not None)
+
+
+def fetch_revision(url: str, budget_s: float = PREVIEW_FETCH_S, sleep: Callable = time.sleep,
+                   clock: Callable = time.monotonic, opener=None) -> tuple[Optional[int], Optional[str]]:
+    """(status, the response's X-Preview-Revision) of one GET of `url`, the only request the verdict makes outside GitHub.
+
+    No redirect is followed (the front proxy puts the header on every response, a sign-in redirect included), no
+    credential is sent, and the body is not read. A refused or timed-out connection and a 503 (the Sprite waking, the
+    app still booting) are asked again every PREVIEW_FETCH_EVERY_S until `budget_s` is spent; (None, None) when nothing
+    ever answered."""
+    opener = opener or urllib.request.build_opener(_NoRedirect)
+    deadline = clock() + budget_s
+    while True:
+        status, revision = _fetch_once(url, max(1.0, min(30.0, deadline - clock())), opener)
+        if status is not None and status != 503:
+            return status, revision
+        if clock() + PREVIEW_FETCH_EVERY_S >= deadline:
+            return status, revision if status is not None else None
+        sleep(PREVIEW_FETCH_EVERY_S)
+
+
+def sprite_evidence(report: Optional[BootReport], number: int, head: str, fetch: Callable = fetch_revision) -> PreviewEvidence:
+    """The preview evidence for exactly `head` from its boot report. Pure but for `fetch`.
+
+    no report, or pending                 -> PreviewMissing
+    failed                                -> PreviewFailed(its summary)
+    no-sprite                             -> PreviewUnavailable("no-sprite")
+    not-requested, waived, docs           -> PreviewMissing: reported before the description asked for shots; land reports again
+    ready, url not SPRITE_PREVIEW_URL for `number`
+                                          -> PreviewFailed: the link is not this pull request's Sprite preview
+    ready: status, revision = fetch(url)
+      revision == head and status < 500   -> PreviewReady(url)
+      revision is another commit          -> PreviewFailed: an older head's preview still serves, or a newer one took over
+      else                                -> PreviewFailed: the preview did not answer within PREVIEW_FETCH_S
+    The check says land booted the head; the fetch proves what the owner's link serves right now.
+    """
+    if report is None or report.state == "pending":
+        return PreviewMissing()
+    if report.outcome == "failed" or report.state == "failure":
+        return PreviewFailed(report.summary or "land reported the boot failed")
+    if report.outcome == "no-sprite":
+        return PreviewUnavailable("no-sprite")
+    if report.outcome != "ready":
+        return PreviewMissing()
+    if not is_sprite_preview(report.url, number):
+        return PreviewFailed(f"{report.url or 'no link'} is not this pull request's Sprite preview")
+    status, revision = fetch(report.url)
+    if revision == head and status is not None and status < 500:
+        return PreviewReady(report.url)
+    if revision and status is not None and status < 500:
+        return PreviewFailed(f"{report.url} serves {revision[:12]}, not {head[:12]}")
+    return PreviewFailed(f"{report.url} did not answer with its revision within {PREVIEW_FETCH_S} s")
+
+
+def with_sprite_preview(api: Api, repo: str, pr: dict, facts: Facts, rule: Rules, app_id: Optional[int],
+                        fetch: Callable = fetch_revision) -> Facts:
+    """`facts` with `boot` and, only when an approval waits on it, `preview`, for a repository on Sprite previews.
+
+    the head comes from a fork            -> boot success, preview PreviewUnavailable("fork"): land publishes no fork's code
+    app_id is None                        -> boot pending, preview PreviewFailed: this land-policy.yml names no land App;
+                                             the owner runs `skit land setup`
+    report = read_sprite_boot(...)        -> boot from report.state and report.url
+    reviewed_by_owner is someone else and _needs_preview
+                                          -> preview = sprite_evidence(report, number, head, fetch); else no fetch at all
+    """
+    head_repo = (pr["head"].get("repo") or {}).get("full_name")
+    if head_repo != repo:
+        return dataclasses.replace(facts, boot=Boot("success"), preview=PreviewUnavailable("fork"))
+    if app_id is None:
+        return dataclasses.replace(facts, boot=Boot("pending"), preview=PreviewFailed(
+            f"this repository's {WORKFLOW_PATH} names no land App; the owner runs `skit land setup`"))
+    report = read_sprite_boot(api, repo, facts.head, app_id)
+    facts = dataclasses.replace(facts, boot=Boot(report.state, report.url) if report else Boot("pending"))
+    by = reviewed_by_owner(facts, rule)
+    if by and by != facts.author and _needs_preview(facts, held_reasons(facts.files, facts.body, facts.labels, rule)):
+        facts = dataclasses.replace(facts, preview=sprite_evidence(report, int(pr["number"]), facts.head, fetch))
+    return facts
+
+
+def refresh_after_boot(api: Api, repo: str, payload: dict, app_id: Optional[int], sleep: Callable = time.sleep) -> int:
+    """A completed `preview/boot` check run of the land App reruns the verdict of each open pull request of this
+    repository whose head it is on, as `refresh_after_preview` does for a land-preview run. Any other check run, app, or
+    head reruns nothing.
+
+    run = payload["check_run"]; name, app.id, status must be PREVIEW_CHECK, app_id, "completed"
+    for pr in GET repos/<repo>/commits/<run.head_sha>/pulls: open, head.sha is the run's, head.repo is `repo`
+        -> rerun_verdicts(api, repo, pr.number, pr.head.repo.id, head, sleep)
+    """
+    run = payload.get("check_run") or {}
+    if (app_id is None or run.get("name") != PREVIEW_CHECK or (run.get("app") or {}).get("id") != app_id
+            or run.get("status") != "completed" or payload.get("action") != "completed"):
+        return 0
+    head = str(run.get("head_sha") or "")
+    if not re.fullmatch(r"[0-9a-f]{40}", head):
+        return 0
+    reran = 0
+    for pr in api.json(f"repos/{repo}/commits/{head}/pulls"):
+        if (pr.get("state") == "open" and pr["head"]["sha"] == head
+                and (pr["head"].get("repo") or {}).get("full_name") == repo):
+            reran += rerun_verdicts(api, repo, pr["number"], pr["head"]["repo"]["id"], head, sleep)
+    return reran
+
+
+# --- Fly previews: the Deployment and the land-preview job, removed with them in phase 4 ------------------------------
+
+
 def read_boot(api: Api, repo: str, number: int, head_repo_id: int, head: str) -> Boot:
     """The `preview/boot` job of the newest land-preview run for `head`, in its latest attempt. Only a run of the
     base's land-preview.yml on pull_request_target counts: its run-name comes from the base's copy, so no workflow a
@@ -762,7 +1025,7 @@ def refresh_after_preview(api: Api, repo: str, payload: dict, sleep: Callable = 
         raise
 
 
-def read_facts(api: Api, repo: str, number: int, payload: dict) -> tuple[Facts, Rules]:
+def read_facts(api: Api, repo: str, number: int, payload: dict, app_id: Optional[int] = None) -> tuple[Facts, Rules]:
     """The PR's facts and the default branch's rules, read live. No checkout, so no code from the PR reaches the runner.
     Raises RuntimeError when the head moved since the event (a newer head has its own run) or a list is incomplete.
     The head's diff is taken against the base branch, not a base commit, so a base that moved since the PR was opened
@@ -810,7 +1073,8 @@ def read_facts(api: Api, repo: str, number: int, payload: dict) -> tuple[Facts, 
     except RuntimeError:
         pusher = None
     body = pr.get("body") or ""
-    previews = not problem and api.text_at(repo, PREVIEW_WORKFLOW_PATH, rules_ref) is not None
+    previews = None if problem else preview_kind(api.text_at(repo, PREVIEW_APP_PATH, rules_ref),
+                                                 api.text_at(repo, PREVIEW_WORKFLOW_PATH, rules_ref) is not None)
     rule = rules(None if problem else api.text_at(repo, CONFIG_PATH, rules_ref), previews)
     facts = Facts(
         head=head, author=pr["user"]["login"], head_pushed_by=pusher, files=tuple(files),
@@ -818,7 +1082,9 @@ def read_facts(api: Api, repo: str, number: int, payload: dict) -> tuple[Facts, 
         approvals=tuple(covered[(login, commit)] for login, commit, _, _ in approved),
         changes_requested_by=frozenset(login for login, review in latest.items() if review["state"] == "CHANGES_REQUESTED"),
         head_config_readable=head_config_readable, owner=payload["repository"]["owner"]["login"],
-        base_problem=problem)
+        base_problem=problem, preview_switch=not problem and preview_switch(api, repo, tuple(files), head, previews))
+    if rule.previews == "sprite":
+        return with_sprite_preview(api, repo, pr, facts, rule, app_id), rule
     by = reviewed_by_owner(facts, rule)
     if rule.previews and by and by != facts.author and _needs_preview(facts, held_reasons(facts.files, facts.body, facts.labels, rule)):
         facts = dataclasses.replace(facts, preview=read_preview(api, repo, number, head))
@@ -912,10 +1178,13 @@ def main(environ: Optional[dict] = None, api: Optional[Api] = None) -> int:
     if environ["GITHUB_EVENT_NAME"] == "workflow_run":
         print(f"reran {refresh_after_preview(api, repo, payload)} verdict run(s)")
         return 0
+    if environ["GITHUB_EVENT_NAME"] == "check_run":
+        print(f"reran {refresh_after_boot(api, repo, payload, land_app(environ))} verdict run(s)")
+        return 0
     pr = payload["pull_request"]
     if environ["GITHUB_EVENT_NAME"] == VERDICT_EVENT and payload.get("action") in VERDICT_ACTIONS:
         try:
-            result = verdict(*read_facts(api, repo, pr["number"], payload))
+            result = verdict(*read_facts(api, repo, pr["number"], payload, land_app(environ)))
         except (RuntimeError, ValueError, KeyError) as e:
             result = Verdict(False, (f"could not read the pull request: {e}",))
         for reason in result.reasons:

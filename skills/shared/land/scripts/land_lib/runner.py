@@ -440,6 +440,7 @@ class Runner:
     stack_of: Optional[Callable[[model.PRRef], tuple[str, tuple[model.PRRef, ...]]]] = None
     event: Callable[[dict], None] = lambda event: None
     halt: threading.Event = dataclasses.field(default_factory=threading.Event)
+    sweep: Callable[[dict], int] = lambda repos: 0   # previews.sweep on a Sprite: closed pull requests lose their previews
 
     def __post_init__(self):
         self.slots = Slots(self.config.slots)
@@ -768,8 +769,24 @@ class Runner:
             if ending or self.halt.is_set() or not (items or working):
                 for thread in working:
                     thread.join()
+                if not self.halt.is_set():
+                    self.sweep_previews()
                 return
             self.sleep(DRAIN_POLL_S)
+
+    def sweep_previews(self) -> None:
+        """`self.sweep` over runner.json's repositories as they are now; a failure is logged and never fails a drain."""
+        try:
+            repos = dict(load().repos)
+        except (OSError, ValueError):
+            repos = dict(self.config.repos)
+        try:
+            gone = self.sweep(repos)
+        except Exception as e:
+            self.log(f"the preview sweep failed ({type(e).__name__}: {e}); the next drain or box start sweeps again")
+            return
+        if gone:
+            self.log(f"took down the previews of {gone} closed pull request(s)")
 
     def _start(self, item: Item) -> threading.Thread:
         thread = threading.Thread(target=self.work, args=(item,), daemon=True)

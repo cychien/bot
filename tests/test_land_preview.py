@@ -19,7 +19,7 @@ from land_lib import model, policy, setup, steward, workspace
 from land_lib import preview_request as request_codec
 
 FIXTURE = pathlib.Path(__file__).resolve().parent / "fixtures" / "land_policy_before_previews.py"
-RULES = policy.Rules(design=("design/**",), content=("docs/blog/**",), reviewers=("cychien",), previews=True)
+RULES = policy.Rules(design=("design/**",), content=("docs/blog/**",), reviewers=("cychien",), previews="fly")
 RUN = 4242
 
 
@@ -152,7 +152,7 @@ class Verdict(unittest.TestCase):
         missing = policy.PreviewMissing()
         self.assertTrue(policy.verdict(facts(files=("docs/blog/post.md",), approvals=approved(), preview=missing), RULES).ok)
         self.assertTrue(policy.verdict(facts(files=("design/theme.css",), approvals=approved(), preview=missing),
-                                       dataclasses.replace(RULES, previews=False)).ok)
+                                       dataclasses.replace(RULES, previews=None)).ok)
         self.assertTrue(policy.verdict(facts(files=("design/theme.css",), author="cychien", head_pushed_by="cychien", preview=missing), RULES).ok)
         self.assertTrue(policy.verdict(facts(files=(".github/land.json",), approvals=approved(), preview=missing), RULES).ok)
         waived = facts(files=("design/theme.css", ".github/workflows/ci.yml"), approvals=approved(), preview=missing,
@@ -236,7 +236,7 @@ class Verdict(unittest.TestCase):
 
     def test_without_previews_a_request_never_replaces_the_paths(self):
         none = request_codec.with_request("## Scope\n\nx", request_codec.from_flags([], "a spacing tweak", False))
-        rules = dataclasses.replace(RULES, previews=False)
+        rules = dataclasses.replace(RULES, previews=None)
         self.assertEqual(policy.verdict(facts(body=none, files=("design/theme.css",)), rules),
                          policy.Verdict(False, (f"waits for cychien to approve {HEAD[:12]}", "design: design/theme.css"), wants_review=True))
 
@@ -317,7 +317,7 @@ class ReadFacts(unittest.TestCase):
         review = {"id": 1, "user": {"login": "cychien"}, "state": "APPROVED", "commit_id": HEAD, "submitted_at": "2026-12-08T00:00:00Z"}
         api = self.api([review])
         found_facts, rules = policy.read_facts(api, "o/r", 5, PAYLOAD)
-        self.assertEqual((found_facts.preview, rules.previews), (policy.PreviewReady(URL), True))
+        self.assertEqual((found_facts.preview, rules.previews), (policy.PreviewReady(URL), "fly"))
         self.assertEqual(policy.verdict(found_facts, rules).ok, True)
         unapproved = self.api([])
         self.assertEqual(policy.read_facts(unapproved, "o/r", 5, PAYLOAD)[0].preview, policy.PreviewMissing())
@@ -358,11 +358,11 @@ class Boot(unittest.TestCase):
     def test_a_verdict_that_fails_anyway_and_a_repository_without_previews_ignore_the_boot(self):
         unreviewed = policy.verdict(facts(files=("design/theme.css",), boot=policy.Boot("failure")), self.ON)
         self.assertEqual((unreviewed.ok, unreviewed.wants_review), (False, True))
-        self.assertEqual(policy.verdict(facts(boot=policy.Boot("failure")), dataclasses.replace(RULES, previews=False)).ok, True)
+        self.assertEqual(policy.verdict(facts(boot=policy.Boot("failure")), dataclasses.replace(RULES, previews=None)).ok, True)
 
     def test_the_rules_turn_previews_on_from_the_workflow_alone(self):
         text = json.dumps({"version": 1, "mode": "gated", "design": [], "content": [], "checks": ["test"], "reviewers": ["cychien"]})
-        self.assertEqual((policy.rules(text).previews, policy.rules(text, True).previews), (False, True))
+        self.assertEqual((policy.rules(text).previews, policy.rules(text, "fly").previews), (None, "fly"))
 
     def test_read_boot_reads_the_newest_land_preview_run_of_this_head(self):
         self.assertEqual(policy.read_boot(boot_api(), "o/r", 5, 77, HEAD), policy.Boot("success", "https://github.com/o/r/job/1"))
@@ -379,17 +379,17 @@ class Boot(unittest.TestCase):
         config = (r"GET repos/o/r/contents/\.github/land\.json\?ref=main", (200, CONFIG_TEXT))
         on = FakeApi([config, *runner_routes(), *boot_api().routes])
         found_facts, rules = policy.read_facts(on, "o/r", 5, PAYLOAD)
-        self.assertEqual((rules.previews, found_facts.boot), (True, policy.Boot("success", "https://github.com/o/r/job/1")))
+        self.assertEqual((rules.previews, found_facts.boot), ("fly", policy.Boot("success", "https://github.com/o/r/job/1")))
         off = FakeApi([config, *runner_routes(), *boot_api(workflow=False).routes])
         found_facts, rules = policy.read_facts(off, "o/r", 5, PAYLOAD)
-        self.assertEqual((rules.previews, found_facts.boot), (False, None))
+        self.assertEqual((rules.previews, found_facts.boot), (None, None))
         self.assertFalse(any("actions/workflows" in call for call in off.calls))
 
     def test_next_waits_on_the_boot_check_while_previews_are_on(self):
-        self.assertEqual(dataclasses.replace(SITE_CONFIG, checks=("test",), previews=True).required, ("test", "preview/boot"))
-        self.assertEqual(dataclasses.replace(SITE_CONFIG, checks=("test", "preview/boot"), previews=True).required, ("test", "preview/boot"))
+        self.assertEqual(dataclasses.replace(SITE_CONFIG, checks=("test",), previews="fly").required, ("test", "preview/boot"))
+        self.assertEqual(dataclasses.replace(SITE_CONFIG, checks=("test", "preview/boot"), previews="fly").required, ("test", "preview/boot"))
         self.assertEqual(dataclasses.replace(SITE_CONFIG, checks=("test",)).required, ("test",))
-        self.assertEqual(dataclasses.replace(SITE_CONFIG, checks=("test",), previews=True), dataclasses.replace(SITE_CONFIG, checks=("test",)))
+        self.assertEqual(dataclasses.replace(SITE_CONFIG, checks=("test",), previews="fly"), dataclasses.replace(SITE_CONFIG, checks=("test",)))
 
 
 CONFIG_TEXT = json.dumps({"version": 1, "mode": "gated", "design": ["design/**"], "content": [], "checks": ["test"], "reviewers": ["cychien"]})
@@ -584,7 +584,7 @@ class Setup(unittest.TestCase):
         for f in (found(event_policy=before_previews), self.with_preview(event_policy=before_previews)):
             self.assertEqual(setup.events_change(f).summary, "update Actions policy land: .github/workflows/land-policy.yml and "
                              ".github/workflows/land-refresh.yml and .github/workflows/land-preview.yml may run on "
-                             "pull_request_review, pull_request_target, push, schedule, workflow_dispatch, workflow_run")
+                             "check_run, pull_request_review, pull_request_target, push, schedule, workflow_dispatch, workflow_run")
             self.assertIsNone(setup.events_change(dataclasses.replace(f, private=True)))
         self.assertIsNone(setup.events_change(found()))
 

@@ -19,6 +19,7 @@ permissions:
   pull-requests: read
   issues: read
   actions: read
+  checks: read
   deployments: read
 
 concurrency:
@@ -36,6 +37,7 @@ jobs:
       - name: Decide
         env:
           GH_TOKEN: ${{ github.token }}
+          LAND_APP_ID: "{{land.app_id}}"
         run: |
           python3 - <<'LAND_POLICY'
           # {{policy.py}}  `land.py setup` pastes skills/shared/land/scripts/land_lib/policy.py here, whole.

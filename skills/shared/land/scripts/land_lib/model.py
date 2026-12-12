@@ -34,8 +34,11 @@ from .policy import (  # noqa: F401  the policy file owns these names: it is pas
     WORKFLOW_PATH,
     WORKFLOW_PATHS,
     LEGACY_PREVIEW_KEYS,
+    BootOutcome,
+    PreviewKind,
     config_problems,
 )
+from .preview_request import PreviewRequest
 
 Waives = Literal["review", "preview"]  # review: no review and no preview; preview: no preview, the review still held
 WAIVER_LABELS: dict[str, str] = {"review": LABEL_NO_REVIEW, "preview": LABEL_NO_PREVIEW}
@@ -88,7 +91,7 @@ class RepoConfig:
     checks: tuple[str, ...] = ()
     reviewers: tuple[str, ...] = ()
     legacy_preview: bool = dataclasses.field(default=False, compare=False)
-    previews: bool = dataclasses.field(default=False, compare=False)  # land-preview.yml is on the default branch
+    previews: Optional[PreviewKind] = dataclasses.field(default=None, compare=False)  # what serves its previews: policy.preview_kind
 
     @property
     def gated(self) -> bool:
@@ -178,6 +181,7 @@ class Check:
     job_id: Optional[int] = None  # the Actions job, for its log; None for a commit status
     missing: bool = False         # required, and no run reported it
     wants_review: bool = False    # land/policy only: its verdict waits for a reviewer's approval of this head
+    external_id: Optional[str] = None  # preview/boot from the land App only: policy.boot_id, which names what it answered
 
 
 @dataclasses.dataclass(frozen=True)
@@ -522,6 +526,19 @@ class RequestReview:
 
 
 @dataclasses.dataclass(frozen=True)
+class Preview:
+    """Make `head`'s `preview/boot` answer what its description and labels ask now (`previews.owed`): boot the
+    head on this Sprite and photograph `request`'s shots, or report `skip` with its reason. Exactly one of the two is
+    set. `key` goes into the report, so a head already reported for the same ask owes nothing, and each step (the
+    runtime's `up`, the sticky comment, the screenshots' ref, the report) is safe to repeat after a crash."""
+
+    head: str
+    key: str
+    request: Optional[PreviewRequest] = None
+    skip: Optional[tuple[BootOutcome, str]] = None
+
+
+@dataclasses.dataclass(frozen=True)
 class Park:
     """Auto-merge off, one comment naming what failed and what each round tried, the parked label, the owner requested."""
 
@@ -541,7 +558,7 @@ class FastForward:
 
 
 Action = Union[MoveToBranch, Checkout, Sync, Push, PushFix, OpenPR, LinkStack, SyncRewritten, RestackLocal, EditPR, Arm, UpdateBranch, ResolveAnswered,
-               Reply, ApplyWaiver, RequestReview, Park, FastForward]
+               Reply, ApplyWaiver, RequestReview, Preview, Park, FastForward]
 
 
 class Outcome(enum.Enum):

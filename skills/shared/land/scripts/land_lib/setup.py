@@ -22,6 +22,7 @@ from __future__ import annotations
 import copy
 import dataclasses
 import json
+import re
 import pathlib
 import shlex
 import subprocess
@@ -41,12 +42,12 @@ LABELS = (
 POLICY_API = "2026-03-10"
 # The preview workflow is listed with or without previews, so GitHub already lets it run the day make-preview's pull
 # request merges; only a gated merge can put a workflow at that path. It runs on pull_request_target, a daily schedule,
-# and the sweep's workflow_dispatch, and land-refresh on its workflow_run.
+# and the sweep's workflow_dispatch, and land-refresh on its workflow_run and on the land App's preview/boot check_run.
 EVENT_POLICY = {
     "name": RULESET_NAME, "enforcement": "active",
     "conditions": {"workflow_path": {"include": [*model.WORKFLOW_PATHS, policy.PREVIEW_WORKFLOW_PATH], "exclude": []}},
     "rules": [{"type": "restrict_action_events", "parameters": {"allowed_events": [
-        "pull_request_review", "pull_request_target", "push", "schedule", "workflow_dispatch", "workflow_run"]}}],
+        "check_run", "pull_request_review", "pull_request_target", "push", "schedule", "workflow_dispatch", "workflow_run"]}}],
 }
 SETTINGS = (("allow_auto_merge", True), ("delete_branch_on_merge", True), ("allow_squash_merge", True),
             ("allow_merge_commit", False), ("allow_rebase_merge", False))
@@ -133,6 +134,7 @@ class Gh:
 class AppStatus:
     installed: Optional[bool]  # None when the gateway could not be asked
     detail: str                # the bot's login, the install instruction, or why the gateway could not be asked
+    app_id: Optional[int] = None  # the land App's id, from its bot's slug: what the workflows trust preview/boot from
 
 
 @dataclasses.dataclass(frozen=True)
@@ -195,9 +197,22 @@ class Audit:
 # --- the desired state ----------------------------------------------------------------------------------------------------
 
 
-def render_workflow(path: str = model.WORKFLOW_PATH) -> str:
+APP_MARKER = "{{land.app_id}}"
+
+
+def land_app_of(workflow_text: Optional[str]) -> Optional[int]:
+    """The land App id a repository's copy of a workflow names in its env (`policy.LAND_APP_ENV`), or None. `next`
+    compares a repository's copy with `render_workflow(path, land_app_of(copy))`, so the staleness check stays offline."""
+    found = re.search(rf"^\s*{policy.LAND_APP_ENV}:\s*\"?(\d+)\"?\s*$", workflow_text or "", re.M)
+    return int(found.group(1)) or None if found else None
+
+
+def render_workflow(path: str = model.WORKFLOW_PATH, app_id: Optional[int] = None) -> str:
     """The workflow at `path` (the verdict or the refresh) from its asset, with the whole text of `policy.py` pasted in at
-    its marker, indented for the heredoc. The repository's copies change exactly when the skill's policy does."""
+    its marker, indented for the heredoc, and `app_id` at APP_MARKER: the land App's id (`gh api apps/<slug>` of the
+    bot the gateway names), or 0 when the gateway could not be asked, so the verdict fails a preview it cannot attribute
+    instead of trusting any app. The repository's copies change exactly when the skill's policy or the App does.
+    That is how policy knows the land App: from the one file the bot can never push."""
     asset = (ASSETS / path.rsplit("/", 1)[1]).read_text()
     source = POLICY_SOURCE.read_text()
     if "${{" in source:
@@ -208,7 +223,7 @@ def render_workflow(path: str = model.WORKFLOW_PATH) -> str:
             indent = line[:len(line) - len(line.lstrip())]
             out += [f"{indent}{src}" if src.strip() else "" for src in source.rstrip("\n").split("\n")]
         else:
-            out.append(line)
+            out.append(line.replace(APP_MARKER, str(app_id or 0)))
     return "\n".join(out)
 
 
@@ -232,9 +247,9 @@ def ruleset(config: model.RepoConfig) -> dict:
     }
 
 
-def desired(config: model.RepoConfig) -> Desired:
+def desired(config: model.RepoConfig, app_id: Optional[int] = None) -> Desired:
     config = dataclasses.replace(config, checks=tuple(check for check in config.checks if check != policy.PREVIEW_CHECK))
-    files = tuple((path, render_workflow(path)) for path in model.WORKFLOW_PATHS) + ((model.CONFIG_PATH, config.to_text()),)
+    files = tuple((path, render_workflow(path, app_id)) for path in model.WORKFLOW_PATHS) + ((model.CONFIG_PATH, config.to_text()),)
     return Desired(config=config, files=files, settings=SETTINGS, actions=ACTIONS, ruleset=ruleset(config), labels=LABELS)
 
 
@@ -391,7 +406,17 @@ def read(gh: Gh, repo: model.Repo, app: Callable[[model.Repo], AppStatus]) -> Fo
         settings=tuple((key, info.get(key)) for key, _ in SETTINGS),
         actions=tuple((key, permissions.get(key)) for key, _ in ACTIONS),
         ruleset=found_ruleset, direct_push=not any(rule.get("type") in PUSH_BLOCKERS for rule in branch_rules),
-        setup_pr=setup_pr, labels=labels, app=app(repo), event_policy=event_policy)
+        setup_pr=setup_pr, labels=labels, app=_with_app_id(gh, app(repo)), event_policy=event_policy)
+
+
+def _with_app_id(gh: Gh, status: AppStatus) -> AppStatus:
+    """`status` with the id of the App its bot belongs to; unchanged when the bot is unknown or GitHub does not say."""
+    slug = status.detail[:-len("[bot]")] if status.installed and status.detail.endswith("[bot]") else None
+    if not slug:
+        return status
+    found, app = gh.call("GET", f"apps/{urllib.parse.quote(slug)}")
+    app_id = app.get("id") if found == 200 and isinstance(app, dict) else None
+    return dataclasses.replace(status, app_id=app_id) if isinstance(app_id, int) and app_id > 0 else status
 
 
 # --- deciding ---------------------------------------------------------------------------------------------------------------

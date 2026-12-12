@@ -1,6 +1,7 @@
 # Installed by `land.py setup` from the land skill. Do not edit here: change the skill and run setup again.
 #
-# A review, a label, an edited description, or a completed preview can change what land/policy decides, but a second green check does not
+# A review, a label, an edited description, or a completed preview (a land-preview run, or the land App's preview/boot
+# check run) can change what land/policy decides, but a second green check does not
 # release a pull request while the first red one stands. So this job reruns that head's land-policy run, found by its
 # run-name, and reports no check of its own that the ruleset reads. A review's run-name also records the base GitHub
 # showed the reviewer (the event's base.sha), which land/policy reads to bind an approval to the diff that was seen.
@@ -17,28 +18,35 @@ on:
   workflow_run:
     workflows: [land-preview]
     types: [completed]
+  check_run:
+    types: [completed]
   push:
     branches: ["**"]
 
 permissions:
   contents: read
   pull-requests: read
+  checks: read
   actions: write
 
 concurrency:
-  group: land-refresh-${{ github.event.pull_request.number || github.event.workflow_run.id || github.ref }}-${{ github.event.pull_request.head.sha || github.sha }}
+  group: land-refresh-${{ github.event.pull_request.number || github.event.workflow_run.id || github.event.check_run.id || github.ref }}-${{ github.event.pull_request.head.sha || github.event.check_run.head_sha || github.sha }}
   cancel-in-progress: false
 
 jobs:
   refresh:
     name: land/refresh
-    if: github.event_name != 'push' || (github.event.forced && !github.event.deleted)
+    if: >-
+      (github.event_name != 'push' || (github.event.forced && !github.event.deleted))
+      && (github.event_name != 'check_run'
+          || (github.event.check_run.name == 'preview/boot' && github.event.check_run.app.id == {{land.app_id}}))
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
       - name: Rerun the verdict
         env:
           GH_TOKEN: ${{ github.token }}
+          LAND_APP_ID: "{{land.app_id}}"
         run: |
           python3 - <<'LAND_POLICY'
           # {{policy.py}}  `land.py setup` pastes skills/shared/land/scripts/land_lib/policy.py here, whole.

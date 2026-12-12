@@ -29,7 +29,7 @@ import time
 from typing import Optional
 
 from . import preview_request as evidence
-from . import by_hand, github, mode, model, policy, receipts, setup, siblings, workspace
+from . import by_hand, github, mode, model, policy, preview_runtime, previews, receipts, setup, siblings, workspace
 
 MAX_TRIED = 20         # commit subjects a round records: a journal comment stays far below GitHub's 65536 characters
 MAX_PASSES = 6         # snapshot-plan-apply rounds in one `next`; a plan that never settles is a bug, not a wait
@@ -110,6 +110,12 @@ def _where(t: model.Thread) -> str:
     return f"{t.path}:{t.line}" if t.path and t.line else (t.path or "the PR")
 
 
+def _land_owes(check: model.Check, config: model.RepoConfig) -> bool:
+    """On Sprite previews a `preview/boot` nobody reported is land's own report still to come (`previews.owed`), not a
+    workflow that skipped the head: it waits, and never starts a fix round."""
+    return check.name == policy.PREVIEW_CHECK and check.missing and config.previews == "sprite"
+
+
 def classify(snap: model.Snapshot, config: model.RepoConfig) -> model.Assessment:
     """The first class that holds:
 
@@ -137,7 +143,8 @@ def classify(snap: model.Snapshot, config: model.RepoConfig) -> model.Assessment
         return model.Assessment(model.PRClass.PARKED, **base)
     if snap.conflicting:
         return model.Assessment(model.PRClass.CONFLICT, failed=(f"conflicts with {snap.base}",), **base)
-    failing = tuple(c for c in snap.checks if c.name != model.CHECK_NAME and c.state is model.CheckState.FAILED)
+    failing = tuple(c for c in snap.checks if c.name != model.CHECK_NAME and c.state is model.CheckState.FAILED
+                    and not _land_owes(c, config))
     red = tuple(f"{c.name} (never reported)" if c.missing else c.name for c in failing)
     if red and snap.behind and snap.stack is None and all(c.missing for c in failing):
         # A check required after this head was pushed (previews turned on) reports only on a new head.
@@ -159,7 +166,7 @@ def classify(snap: model.Snapshot, config: model.RepoConfig) -> model.Assessment
         any(not t.resolved and t.awaits == "user" for t in snap.threads)
     if snap.behind and not held and snap.stack is None:
         return model.Assessment(model.PRClass.BEHIND, **base)
-    if any(c.state is model.CheckState.PENDING for c in snap.checks):
+    if any(c.state is model.CheckState.PENDING or _land_owes(c, config) for c in snap.checks):
         return model.Assessment(model.PRClass.PENDING, **base)
     return model.Assessment(model.PRClass.HELD if held else model.PRClass.READY, **base)
 
@@ -464,6 +471,30 @@ def _with_preview_request(local: workspace.Local, snap: model.Snapshot | None, p
     return dataclasses.replace(p, actions=(*waivers, model.EditPR(title, body), *rest))
 
 
+PUBLISHING = (model.OpenPR, model.Push, model.PushFix, model.EditPR, model.UpdateBranch, model.RestackLocal, model.ApplyWaiver)
+
+
+def _with_preview_duty(p: model.Plan, snap: Optional[model.Snapshot], config: model.RepoConfig) -> model.Plan:
+    """`p` with the head's preview debt as its last action, on Sprite previews. Pure. It is where booting sits relative
+    to the push: never in the pass that moves the head, the description, or the labels (the next pass reads them
+    settled and plans it then), and never while the plan ends in a fix, since that head is about to be replaced.
+
+    no open pull request, or p.instruction is a Fix, Commit, Describe, or Done -> p
+    any PUBLISHING action, a Park, or a LinkStack in p.actions                  -> p
+    duty = previews.owed(snap, config); None                                    -> p
+    else -> Plan((*p.actions, duty)): the Wait is dropped, so `advance` reads again and waits on the report it just made
+
+    So one `next` after a push runs: push -> read -> arm, boot, comment, photograph, report -> read -> Wait. Run twice,
+    the second finds the report with this ask's key and plans nothing.
+    """
+    if snap is None or snap.state is not model.PRState.OPEN or isinstance(p.instruction, (model.Fix, model.Commit, model.Describe, model.Done)):
+        return p
+    if any(isinstance(action, (*PUBLISHING, model.Park, model.LinkStack)) for action in p.actions):
+        return p
+    duty = previews.owed(snap, config)
+    return p if duty is None else model.Plan((*p.actions, duty))
+
+
 def _plan_opening(local: workspace.Local, request: Request, m: model.Mode,
                   earlier: Optional[tuple[model.Snapshot, model.Assessment]]) -> model.Plan:
     config = local.config
@@ -523,7 +554,8 @@ def _quote(text: str) -> str:
     return "\n".join("> " + line for line in text.strip().split("\n"))
 
 
-def apply(action: model.Action, bot: Optional[github.Bot], local: workspace.Local, snap: Optional[model.Snapshot]) -> tuple[str, Optional[model.PRRef]]:
+def apply(action: model.Action, bot: Optional[github.Bot], local: workspace.Local, snap: Optional[model.Snapshot],
+          runtime: Optional[preview_runtime.Runtime] = None) -> tuple[str, Optional[model.PRRef]]:
     """Perform one action; (what it did in one line, the PR it opened or adopted). Every branch is idempotent, so
     `advance` may stop on a failure and be run again."""
     if isinstance(action, model.MoveToBranch):
@@ -629,6 +661,8 @@ def apply(action: model.Action, bot: Optional[github.Bot], local: workspace.Loca
     if isinstance(action, model.RequestReview):
         bot.request_review(n, action.reviewers)
         return f"requested review from {', '.join(action.reviewers)}", None
+    if isinstance(action, model.Preview):
+        return previews.fulfil(action, bot, local, snap, runtime), None
     if isinstance(action, model.Park):
         refused = bot.park(snap, action)
         if refused:
@@ -723,7 +757,8 @@ def _with_logs(bot: github.Bot, snap: model.Snapshot, fix: model.Fix) -> model.F
     return dataclasses.replace(fix, how="\n\n".join([fix.how, *tails])) if tails else fix
 
 
-def advance(cwd: str, request: Request, caller: Optional[tuple[str, str]], make_bot=None, say=None) -> Result:
+def advance(cwd: str, request: Request, caller: Optional[tuple[str, str]], make_bot=None, say=None,
+            runtime: Optional[preview_runtime.Runtime] = None) -> Result:
     """One `next`: reconcile until only an instruction is left, then record what the hooks need in the caller's Mode.
 
     The session's marker is read when it exists: a landing it binds is the default PR, and its entry word allows the
@@ -758,11 +793,13 @@ def advance(cwd: str, request: Request, caller: Optional[tuple[str, str]], make_
     did: list[str] = []
     if config is not None and config.legacy_preview:
         note(model.LEGACY_PREVIEW_NOTE)
-    if config is not None and config.gated and local.policy_workflow is not None and local.policy_workflow != setup.render_workflow():
+    if config is not None and config.gated and local.policy_workflow is not None and local.policy_workflow != setup.render_workflow(
+            model.WORKFLOW_PATH, setup.land_app_of(local.policy_workflow)):
         note(STALE_POLICY.format(repo=local.repo.slug if local.repo else "this repository"))
     if request.preview_request is not None and not local.preview_installed:
-        note(f"{local.repo.slug if local.repo else 'this repository'} has no {policy.PREVIEW_WORKFLOW_PATH} on its default branch, "
-             "so the preview request is not used")
+        note(f"{local.repo.slug if local.repo else 'this repository'} has no {policy.PREVIEW_APP_PATH} version "
+             f"{policy.SPRITE_PREVIEWS_VERSION} (nor {policy.PREVIEW_WORKFLOW_PATH}) on its default branch, so the preview "
+             "request is not used")
     snap = seen = expect = None
     p = model.Plan(())
     try:
@@ -839,19 +876,21 @@ def advance(cwd: str, request: Request, caller: Optional[tuple[str, str]], make_
             p = plan(local, snap, seen, dataclasses.replace(request, title=None, body=None, problems=(), replies=(), restack=False,
                                                             preview_request=None)
                      if lower is not None else request, m, t, earlier, below)
-            publishing = (model.OpenPR, model.Push, model.PushFix, model.EditPR, model.UpdateBranch, model.RestackLocal, model.ApplyWaiver)
+            publishing = PUBLISHING
             acting_request = request.preview_request if lower is None else None
             waiver = m.bypass if lower is None and config.gated and m.bypass is not None and (
                 m.bypass.pr == snap.ref if snap is not None else m.bypass.pr is None) else None
             if local.preview_installed and (any(isinstance(action, publishing) for action in p.actions)
                                             or (snap is not None and (acting_request is not None or waiver is not None))):
                 p = _with_preview_request(local, snap, p, acting_request, waiver)
+            if config is not None and config.previews == "sprite" and lower is None:
+                p = _with_preview_duty(p, snap, config)
             expect = None
             if caller and p.actions and mode.load(*caller).outcome is model.Outcome.OFF:
                 raise StewardError(OFF_MESSAGE)
             for action in p.actions:
                 try:
-                    line, opened = apply(action, bot, local, snap)
+                    line, opened = apply(action, bot, local, snap, runtime)
                 except github.GitHubError as e:
                     if not isinstance(action, model.RequestReview) or isinstance(e, github.NotGated):
                         raise
@@ -925,8 +964,11 @@ def config_for(repo: model.Repo, cwd: str, bot: Optional[github.Bot] = None) -> 
     status, text = hands.rest("read", "GET", f"contents/{model.CONFIG_PATH}", ok=(404,))
     if status == 404 or not isinstance(text, dict):
         return by_hand.UNGATED
-    previews, _ = hands.rest("read", "GET", f"contents/{policy.PREVIEW_WORKFLOW_PATH}", ok=(404,))
-    return dataclasses.replace(model.RepoConfig.from_text(base64.b64decode(text.get("content", "")).decode()), previews=previews != 404)
+    workflow, _ = hands.rest("read", "GET", f"contents/{policy.PREVIEW_WORKFLOW_PATH}", ok=(404,))
+    app_status, app = hands.rest("read", "GET", f"contents/{policy.PREVIEW_APP_PATH}", ok=(404,))
+    app_text = base64.b64decode(app.get("content", "")).decode() if app_status != 404 and isinstance(app, dict) else None
+    return dataclasses.replace(model.RepoConfig.from_text(base64.b64decode(text.get("content", "")).decode()),
+                               previews=policy.preview_kind(app_text, workflow != 404))
 
 
 def watch(pr: model.PRRef, baseline: str, cwd: str, bot: Optional[github.Bot] = None) -> tuple[int, str]:
@@ -948,6 +990,9 @@ def watch(pr: model.PRRef, baseline: str, cwd: str, bot: Optional[github.Bot] = 
     seen = classify(snap, config)
     if seen.cls not in model.WAITS:
         return WATCH_ACT, f"{pr.text} is {seen.cls.value}: run next"
+    if config.previews == "sprite" and previews.owed(snap, config) is not None:
+        # A `next` killed mid-boot, or the owner's label added by hand: nothing reports until `next` runs again.
+        return WATCH_ACT, f"{pr.text} still owes its preview: run next"
     if snap.stack is not None:
         try:
             lower = needs_agent_below(bot, snap, config)

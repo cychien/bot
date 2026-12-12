@@ -11,7 +11,8 @@ never which endpoint does it.
 What the bot can do is fixed by the gateway, not here: `read` for probes; `write` (contents, pull requests, issues) only
 for a repository whose default branch the gateway found behind the land ruleset. No token ever carries checks,
 statuses write, deployments, workflows, actions write, or administration, so the bot cannot answer `land/policy`, edit a workflow, rerun a
-run, or touch the ruleset. GitHub decides every merge; the bot only asks it to, through `arm`, which arms auto-merge, or
+run, or touch the ruleset. The one check land reports, `preview/boot`, is written by the gateway itself (`report_boot`):
+the ruleset takes every CI check from any app, so a token that could write one check could forge them all. GitHub decides every merge; the bot only asks it to, through `arm`, which arms auto-merge, or
 asks GitHub to merge at once when GitHub refuses to arm because the PR could merge right now.
 """
 from __future__ import annotations
@@ -34,6 +35,10 @@ from . import model, paths, policy, receipts, siblings
 
 API = "https://api.github.com"
 MINT_PATH = "/v1/github/installation-token"
+BOOT_PATH = "/v1/github/preview-boot"
+PREVIEW_MARK = "<!-- land:preview v1 -->"
+PREVIEW_LINK_MARK = "<!-- land:preview-link -->"
+ASSETS_REF = "refs/pr-assets/{number}/{head}/{tree}"
 TIMEOUT_S = 20
 PUSH_TIMEOUT_S = 120
 USER_PUSH_TIMEOUT_S = 15 * 60
@@ -67,6 +72,10 @@ class NotGated(GitHubError):
     def __init__(self, message: str, status: int, reason: str):
         super().__init__(message, status)
         self.reason = reason
+
+
+class StaleHead(GitHubError):
+    """The gateway would not report `preview/boot`: the pull request's head is no longer the one named, or it is closed."""
 
 
 @dataclasses.dataclass(frozen=True)
@@ -171,15 +180,17 @@ def _report(name: str, found: list[dict], head: Optional[str] = None) -> model.C
     job = node.get("databaseId") if node["__typename"] == "CheckRun" and (node.get("checkSuite") or {}).get("workflowRun") else None
     wants = name == model.CHECK_NAME and state is model.CheckState.FAILED and bool(head) and any(
         a.get("title") == policy.REVIEW_WANTED and (a.get("message") or "").strip() == head for a in nodes(node.get("annotations")))
-    return model.Check(name, state, url, job, wants_review=wants)
+    external = node.get("externalId") if name == policy.PREVIEW_CHECK and policy.parse_boot_id(node.get("externalId")) else None
+    return model.Check(name, state, url, job, wants_review=wants, external_id=external)
 
 
-def parse_checks(commit: dict, required: Optional[tuple[str, ...]]) -> tuple[model.Check, ...]:
+def parse_checks(commit: dict, required: Optional[tuple[str, ...]], land_app: Optional[str] = None) -> tuple[model.Check, ...]:
     """One Check per name in `required + (CHECK_NAME,)`, from the head commit's rollup. For land/policy only a check run
     from an Actions run on `pull_request_target` counts. A name reported more than once is FAILED when any report
-    failed (a second green run does not release a red one, P5), else PENDING when any runs. A name nobody reported is
-    preview/boot, like land/policy's read of it, is only its newest report from the land-preview run, so a red one a
-    reopened pull request's new run replaced is over. A name nobody reported is
+    failed (a second green run does not release a red one, P5), else PENDING when any runs.
+    preview/boot, like land/policy's read of it, is only its newest report, from the land App (`land_app`, its slug: a
+    check run only that App's token writes, which only the gateway holds) or, until the Fly previews go, from the
+    land-preview run: a red one a newer report replaced is over. A name nobody reported is
     PENDING while any Actions run on the head is unfinished or land/policy has not reported, and FAILED once all have:
     a skipped required check would otherwise wait forever. `required` None, a repository merged by hand, which has no
     land/policy and whose required checks a user's token cannot read: one Check per name the head reports."""
@@ -198,7 +209,10 @@ def parse_checks(commit: dict, required: Optional[tuple[str, ...]]) -> tuple[mod
             continue
         if name in (model.CHECK_NAME, policy.PREVIEW_CHECK):
             suite = node.get("checkSuite") or {}
-            if (suite.get("app") or {}).get("slug") != ACTIONS_APP or (suite.get("workflowRun") or {}).get("event") != policy.VERDICT_EVENT:
+            slug = (suite.get("app") or {}).get("slug")
+            from_actions = slug == ACTIONS_APP and (suite.get("workflowRun") or {}).get("event") == policy.VERDICT_EVENT
+            from_land = name == policy.PREVIEW_CHECK and land_app is not None and slug == land_app
+            if not (from_actions or from_land):
                 continue
         reports[name].append(node)
     if reports.get(policy.PREVIEW_CHECK):
@@ -313,7 +327,7 @@ def parse_snapshot(repo: model.Repo, pr: dict, required: Optional[tuple[str, ...
         receipts=rounds_of(receipts_found, journal, lambda p: model.landed(p, oids, subjects)), conflicting=pr.get("mergeable") == "CONFLICTING", behind=pr.get("mergeStateStatus") == "BEHIND",
         armed=pr.get("autoMergeRequest") is not None, labels=frozenset(n["name"] for n in nodes(pr["labels"])),
         files=files if files is not None else tuple(n["path"] for n in nodes(pr["files"])),
-        checks=parse_checks(head_commit, required), threads=tuple(threads),
+        checks=parse_checks(head_commit, required, plain(bot) if bot.endswith("[bot]") else None), threads=tuple(threads),
         feedback=tuple(sorted(feedback, key=lambda f: f.at)), reviews=reviews,
         review_requested=frozenset(plain((n.get("requestedReviewer") or {}).get("login")) for n in nodes(pr["reviewRequests"])
                                    if (n.get("requestedReviewer") or {}).get("login")),
@@ -350,7 +364,7 @@ query($owner: String!, $name: String!, $number: Int!) {
         checkSuites(first: 50) { nodes { status app { slug } workflowRun { event } } }
         statusCheckRollup { contexts(first: 100) { nodes {
           __typename
-          ... on CheckRun { name status conclusion databaseId detailsUrl checkSuite { app { slug } workflowRun { event } }
+          ... on CheckRun { name status conclusion databaseId detailsUrl externalId checkSuite { app { slug } workflowRun { event } }
             annotations(first: 10) { nodes { title message } } }
           ... on StatusContext { context state targetUrl }
         } } }
@@ -780,6 +794,99 @@ class Bot:
     def request_review(self, number: int, reviewers: tuple[str, ...]) -> None:
         if reviewers:
             self.rest("write", "POST", f"pulls/{number}/requested_reviewers", {"reviewers": list(reviewers)})
+
+    # --- previews ----------------------------------------------------------------------------------------------------------
+
+    def report_boot(self, number: int, head: str, outcome: model.BootOutcome, key: str, url: Optional[str], summary: str) -> None:
+        """Have the gateway write `preview/boot` on `head` as the land App: the only way a machine reports a check.
+
+        POST BOOT_PATH {"repo", "pr": number, "head", "outcome", "key", "url", "summary"} through the gateway client. The
+        request can name neither the check nor its conclusion nor a permission: the gateway fixes the name, derives the
+        conclusion from `outcome` (only "failed" fails), writes `policy.boot_id(outcome, key)` as the external id, and
+        refuses a pull request that is closed or whose head moved (StaleHead: the new head has its own report), a
+        repository off the gate (NotGated), and a "ready" `url` that is not that pull request's preview in the owner's
+        Sprites organization. Each call writes a new check run and the newest wins, so a retry or a later waiver needs
+        no lookup. `summary` is one line for people: a stage and a reason, never a log line."""
+        client = self._client()
+        body = {"repo": self.repo.slug, "pr": number, "head": head, "outcome": outcome, "key": key, "url": url,
+                "summary": summary[:200]}
+        try:
+            client.call("POST", BOOT_PATH, body, run=None, timeout=self._timeout(), attempts=1 if self._end else 2)
+        except client.GatewayError as e:
+            reason = (e.body or {}).get("error")
+            if reason in ("stale_head", "closed"):
+                raise StaleHead(str(e), e.status) from None
+            if reason in REFUSED:
+                raise NotGated(str(e), e.status, reason) from None
+            if reason == "not_found":
+                raise GitHubError("the connected gateway has no preview-boot route yet; deploy the gateway from this "
+                                  "skills version", e.status) from None
+            raise GitHubError(str(e), e.status, transient=e.status is None or e.status >= 500) from None
+
+    def preview_comment(self, number: int, body: str) -> None:
+        """The sticky `## Preview` comment: the bot's own comment that starts with PREVIEW_MARK, written when there is
+        none and edited only when `body` differs, so a rerun writes nothing."""
+        found = self._preview_comment(number)
+        if found is None:
+            self.rest("write", "POST", f"issues/{number}/comments", {"body": body})
+        elif found.get("body") != body:
+            self.rest("write", "PATCH", f"issues/comments/{found['id']}", {"body": body})
+
+    def close_preview_comment(self, number: int) -> None:
+        """After a sweep: the comment's PREVIEW_LINK_MARK line says the preview went with the pull request; the
+        screenshots below it stay. Nothing to do without a comment or a link line."""
+        found = self._preview_comment(number)
+        if found is None:
+            return
+        closed = "The preview went down when this pull request closed; the screenshots below stay."
+        body = "\n".join(closed if PREVIEW_LINK_MARK in line else line for line in str(found.get("body") or "").split("\n"))
+        if body != found.get("body"):
+            self.rest("write", "PATCH", f"issues/comments/{found['id']}", {"body": body})
+
+    def store_images(self, number: int, head: str, files: dict[str, bytes]) -> str:
+        """The parentless commit that holds exactly `files`, under ASSETS_REF with the tree's own id as the last
+        segment, which no clone of a branch fetches. Content-addressed, so a retry that photographed the same pixels
+        finds its ref and one that did not gets a new one: nothing is ever overwritten. (blobs, tree, commit, ref with
+        a write token, as `.preview/control/post.py` did with the workflow's.)"""
+        entries = []
+        for name, data in sorted(files.items()):
+            _, blob = self.rest("write", "POST", "git/blobs", {"content": base64.b64encode(data).decode(), "encoding": "base64"})
+            entries.append({"path": name, "mode": "100644", "type": "blob", "sha": blob["sha"]})
+        _, tree = self.rest("write", "POST", "git/trees", {"tree": entries})
+        ref = ASSETS_REF.format(number=number, head=head, tree=tree["sha"])
+        status, found = self.rest("read", "GET", f"git/ref/{ref[len('refs/'):]}", ok=(404,))
+        if status == 200 and isinstance(found, dict):
+            return found["object"]["sha"]
+        _, commit = self.rest("write", "POST", "git/commits", {"message": f"Preview screenshots of #{number} at {head[:12]}",
+                                                               "tree": tree["sha"], "parents": []})
+        status, _ = self.rest("write", "POST", "git/refs", {"ref": ref, "sha": commit["sha"]}, ok=(422,))
+        if status == 422:
+            status, found = self.rest("read", "GET", f"git/ref/{ref[len('refs/'):]}", ok=(404,))
+            if status != 200 or not isinstance(found, dict):
+                raise GitHubError(f"could not write {ref}")
+            return found["object"]["sha"]
+        return commit["sha"]
+
+    def open_pulls(self) -> frozenset[int]:
+        """Every open pull request's number, from one paged `GET pulls?state=open` with a read token: what a sweep keeps."""
+        found, page = set(), 1
+        while True:
+            _, batch = self.rest("read", "GET", f"pulls?state=open&per_page=100&page={page}")
+            found |= {int(pr["number"]) for pr in batch}
+            if len(batch) < 100:
+                return frozenset(found)
+            page += 1
+
+    def _preview_comment(self, number: int) -> Optional[dict]:
+        login, page = self.login, 1
+        while True:
+            _, batch = self.rest("read", "GET", f"issues/{number}/comments?per_page=100&page={page}")
+            for item in batch:
+                if (item.get("user") or {}).get("login") == login and str(item.get("body") or "").startswith(PREVIEW_MARK):
+                    return item
+            if len(batch) < 100:
+                return None
+            page += 1
 
     def park(self, snap: model.Snapshot, action: model.Park) -> Optional[str]:
         """The safety state first: disarm, the comment (journaled for this head), the review waiver taken off (it ended

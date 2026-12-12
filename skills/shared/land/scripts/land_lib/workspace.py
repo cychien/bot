@@ -108,14 +108,21 @@ def default_branch(root: str) -> Optional[str]:
     return match.group(1) if match else None
 
 
+def preview_kind(root: str, default: str) -> Optional[model.PreviewKind]:
+    """What serves the repository's previews, from `origin/<default>` as last fetched: the same rule the verdict reads
+    on GitHub (`policy.preview_kind`)."""
+    app = git(root, "show", f"refs/remotes/origin/{default}:{policy.PREVIEW_APP_PATH}", check=False)
+    workflow = ok(root, "cat-file", "-e", f"refs/remotes/origin/{default}:{policy.PREVIEW_WORKFLOW_PATH}")
+    return policy.preview_kind(None if app.returncode else app.stdout, workflow)
+
+
 def config_at_default(root: str, default: str) -> Optional[model.RepoConfig]:
-    """`git show origin/<default>:.github/land.json`, parsed, with whether land-preview.yml is beside it; None when the
-    file is not there. A file that is present but invalid raises ConfigError: a broken opt-in is never read as "no gate"."""
+    """`git show origin/<default>:.github/land.json`, parsed, with what serves its previews; None when the file is not
+    there. A file that is present but invalid raises ConfigError: a broken opt-in is never read as "no gate"."""
     done = git(root, "show", f"refs/remotes/origin/{default}:{model.CONFIG_PATH}", check=False)
     if done.returncode:
         return None
-    previews = ok(root, "cat-file", "-e", f"refs/remotes/origin/{default}:{policy.PREVIEW_WORKFLOW_PATH}")
-    return dataclasses.replace(model.RepoConfig.from_text(done.stdout), previews=previews)
+    return dataclasses.replace(model.RepoConfig.from_text(done.stdout), previews=preview_kind(root, default))
 
 
 def fetch(root: str, branch: str) -> bool:
@@ -148,8 +155,7 @@ def read_local(cwd: str, fetch_default: bool = True) -> Local:
     repo = repo_of_url(url) if url else None
     config = by_hand.config(repo) or (config_at_default(root, default) if has_default else None) or (
         by_hand.UNGATED if repo and has_default else None)
-    installed = bool(repo and has_default and ok(root, "cat-file", "-e",
-                                                f"refs/remotes/origin/{default}:{policy.PREVIEW_WORKFLOW_PATH}"))
+    installed = bool(repo and has_default and preview_kind(root, default))
     shown = git(root, "show", f"refs/remotes/origin/{default}:{policy.WORKFLOW_PATH}", check=False) if repo and has_default else None
     return Local(root=root, repo=repo, default_branch=default, branch=branch, head=head, dirty=dirty, ahead=ahead,
                  config=config, preview_installed=installed, policy_workflow=shown.stdout if shown and not shown.returncode else None)
