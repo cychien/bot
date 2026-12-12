@@ -348,7 +348,7 @@ def prove(install: Install, shots: list[list[str]], signed_out: bool, runtime=No
             for target in booted.targets:
                 if target.waiting:
                     say(f"{target.name} runs {', '.join(target.waiting)} switched off: this Sprite holds no value")
-            shot = runtime.shoot(root, PROVE_NUMBER, head, request)
+            shot = runtime.shoot(root, PROVE_NUMBER, head, request, str(tree))
             if isinstance(shot, preview_runtime.Unavailable):
                 shot = preview_runtime.Failed("browser", None, shot.why)
             if isinstance(shot, preview_runtime.Failed):

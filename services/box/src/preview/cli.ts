@@ -11,14 +11,14 @@ import { HEAD, TARGET } from "./names.ts";
 import { connect, Unavailable, type PreviewRuntime } from "./runtime.ts";
 import { EXIT, type ShootRequest, type StatusOk } from "./wire.ts";
 
-export const USAGE = "usage: preview up <repo-dir> <pr> --head <sha> [--target <name>] [--tree <dir>] | shoot <repo-dir> <pr> --head <sha> < request.json | down <repo-dir> <pr> | status [--json] | sweep <repo-dir> --keep <pr>,...";
+export const USAGE = "usage: preview up <repo-dir> <pr> --head <sha> [--target <name>] [--tree <dir>] | shoot <repo-dir> <pr> --head <sha> [--tree <dir>] < request.json | down <repo-dir> <pr> | status [--json] | sweep <repo-dir> --keep <pr>,...";
 
 export type Command =
   | { name: "up"; repoDir: string; pr: number; head: string; target: string | null; tree: string | null }
   | { name: "down"; repoDir: string; pr: number }
   | { name: "status"; json: boolean }
   | { name: "sweep"; repoDir: string; keep: number[] }
-  | { name: "shoot"; repoDir: string; pr: number; head: string };
+  | { name: "shoot"; repoDir: string; pr: number; head: string; tree: string | null };
 
 export class UsageError extends Error {}
 
@@ -72,11 +72,12 @@ export function parseArgs(argv: readonly string[]): Command {
       count(0);
       return { name, json: flags.has("--json") };
     case "shoot": {
-      allow("--head");
+      allow("--head", "--tree");
       count(2);
       const head = value("--head");
       if (head === null || !HEAD.test(head)) throw new UsageError("shoot needs --head with a 40-character commit id");
-      return { name, repoDir: resolve(positional[0]!), pr: pr(positional[1]!), head };
+      const tree = value("--tree");
+      return { name, repoDir: resolve(positional[0]!), pr: pr(positional[1]!), head, tree: tree === null ? null : resolve(tree) };
     }
     case "sweep": {
       allow("--keep");
@@ -165,7 +166,8 @@ export async function previewMain(argv: readonly string[], io: Io, open: () => P
         io.stderr.write(`${error.message}\n${USAGE}\n`);
         return EXIT.usage;
       }
-      const answer = await runtime.shoot(command.repoDir, { kind: "commit", repoDir: command.repoDir, head: command.head }, command.pr, request);
+      const source = command.tree === null ? { kind: "commit" as const, repoDir: command.repoDir, head: command.head } : { kind: "tree" as const, dir: command.tree, head: command.head };
+      const answer = await runtime.shoot(command.repoDir, source, command.pr, request);
       print(answer);
       if ("failed" in answer) {
         io.stderr.write(`${answer.failed.stage}: ${answer.failed.summary}\n${answer.failed.log.join("\n")}\n`);

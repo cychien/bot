@@ -495,6 +495,8 @@ describe("the shoot request on stdin", () => {
     ]) {
       assert.throws(() => parseShootRequest(bad), UsageError, bad);
     }
-    assert.deepEqual(parseArgs(["shoot", "/home/sprite/site", "7", "--head", A]), { name: "shoot", repoDir: "/home/sprite/site", pr: 7, head: A });
+    assert.deepEqual(parseArgs(["shoot", "/home/sprite/site", "7", "--head", A]), { name: "shoot", repoDir: "/home/sprite/site", pr: 7, head: A, tree: null });
+    assert.deepEqual(parseArgs(["shoot", "/home/sprite/site", "900000000", "--head", A, "--tree", "/tmp/proof"]),
+      { name: "shoot", repoDir: "/home/sprite/site", pr: 900000000, head: A, tree: "/tmp/proof" });
   });
 });

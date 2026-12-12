@@ -180,8 +180,9 @@ class FakeRuntime:
         self.calls.append(("up", pr, head, (pathlib.Path(tree) / "index.html").read_text()))
         return self._up
 
-    def shoot(self, root, pr, head, request):
-        self.calls.append(("shoot", pr, [(s.path, s.selector) for s in preview_request.shots_of(request)], request.session))
+    def shoot(self, root, pr, head, request, tree=None):
+        self.calls.append(("shoot", pr, [(s.path, s.selector) for s in preview_request.shots_of(request)], request.session,
+                           (pathlib.Path(tree) / "index.html").read_text()))
         return self._shoot
 
     def down(self, root, pr):
@@ -213,7 +214,7 @@ class Prove(Repo):
             f"booted the staged tree at {self.booted.targets[0].url} in 4.2 s",
             "app runs STRIPE switched off: this Sprite holds no value",
             f"/pricing: {png}"]))
-        self.assertEqual(runtime.calls, [("up", 900000000, self.head, "staged"), ("shoot", 900000000, [("/pricing", "#plans")], "reviewer"),
+        self.assertEqual(runtime.calls, [("up", 900000000, self.head, "staged"), ("shoot", 900000000, [("/pricing", "#plans")], "reviewer", "staged"),
                                          ("down", 900000000)])
 
     def test_a_failed_boot_names_its_stage_and_still_comes_down(self):

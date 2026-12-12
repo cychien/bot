@@ -154,12 +154,14 @@ class Runtime:
             raise RuntimeBroken(f"`skit preview up` booted {booted.head[:12]} with {len(targets)} target(s), not {head[:12]}")
         return booted
 
-    def shoot(self, repo_dir: str, pr: int, head: str, request: preview_request.PreviewRequest) -> Shoot:
-        """`skit preview shoot <repo_dir> <pr> --head <head>` with the request's shots and session as JSON on stdin (the
-        codec's block never leaves land). The runtime adds every scenario's smoke page itself."""
+    def shoot(self, repo_dir: str, pr: int, head: str, request: preview_request.PreviewRequest, tree: Optional[str] = None) -> Shoot:
+        """`skit preview shoot <repo_dir> <pr> --head <head> [--tree <tree>]` with the request's shots and session as JSON
+        on stdin (the codec's block never leaves land). The contract comes from `tree` when given, as `up` booted it. The
+        runtime adds every scenario's smoke page itself."""
         asked = {"session": request.session,
                  "shots": [{"target": s.target, "path": s.path, "selector": s.selector} for s in preview_request.shots_of(request)]}
-        answer = self._call(("shoot", repo_dir, str(pr), "--head", head), SHOOT_TIMEOUT_S, json.dumps(asked))
+        answer = self._call(("shoot", repo_dir, str(pr), "--head", head, *(("--tree", tree) if tree else ())), SHOOT_TIMEOUT_S,
+                            json.dumps(asked))
         if isinstance(answer, Unavailable):
             return answer
         if "failed" in answer:
