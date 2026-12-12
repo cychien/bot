@@ -54,7 +54,8 @@ class Repo(unittest.TestCase):
         git(self.root, "config", "user.email", "t@example.com")
         git(self.root, "config", "user.name", "t")
         git(self.root, "remote", "add", "origin", "https://github.com/cychien/site.git")
-        self.install = install.Install(self.root, test_values=self.values)
+        self.proofs = pathlib.Path(tempfile.mkdtemp(prefix="proofs-"))
+        self.install = install.Install(self.root, test_values=self.values, proofs=self.proofs)
 
     def put(self, path, text):
         target = self.root / path
@@ -114,6 +115,13 @@ class Status(Repo):
         self.assertEqual(install.status(self.install), ())
 
 
+class UnknownVersion(Repo):
+    def test_a_version_this_skill_does_not_write_is_named(self):
+        self.put(".preview/app.json", '{"version": 3, "targets": []}')
+        self.commit()
+        self.assertIn(".preview/app.json says version 3; this skill writes version 2: fix it by hand", install.status(self.install))
+
+
 class Write(Repo):
     def test_it_migrates_a_fly_repository_and_a_second_run_changes_nothing(self):
         self.fly()
@@ -143,6 +151,19 @@ MAPS=
         self.assertEqual((self.root / install.APP).read_bytes(), (install.ASSETS / ".preview" / "app.json").read_bytes())
         self.assertEqual(install.status(self.install), (
             ".preview/app.json still holds placeholders: <the command that installs dependencies>, <the command that serves on $PORT>",))
+
+    def test_a_preview_folder_that_links_outside_the_repository_is_refused_before_anything_is_deleted(self):
+        outside = pathlib.Path(tempfile.mkdtemp(prefix="outside-"))
+        (outside / "control").mkdir()
+        (outside / "control" / "keep.txt").write_text("mine")
+        self.put(".github/workflows/land-preview.yml", "name: land-preview\n")
+        (self.root / ".preview").symlink_to(outside)
+        self.commit()
+        with self.assertRaises(install.Refused) as caught:
+            install.write(self.install, ())
+        self.assertEqual(str(caught.exception), ".preview/control lies outside the repository through a symbolic link; nothing was changed")
+        self.assertEqual((outside / "control" / "keep.txt").read_text(), "mine")
+        self.assertTrue((self.root / ".github" / "workflows" / "land-preview.yml").exists())
 
     def test_a_bad_key_name_changes_nothing(self):
         self.fly()
@@ -176,6 +197,14 @@ class FakeRuntime:
     def __init__(self, up, shoot=None):
         self._up, self._shoot, self.calls = up, shoot, []
 
+    @contextlib.contextmanager
+    def hold(self, key, pr):
+        self.calls.append(("hold", key, pr))
+        try:
+            yield
+        finally:
+            self.calls.append(("release",))
+
     def up(self, root, pr, head, tree=None):
         self.calls.append(("up", pr, head, (pathlib.Path(tree) / "index.html").read_text()))
         return self._up
@@ -187,6 +216,9 @@ class FakeRuntime:
 
     def down(self, root, pr):
         self.calls.append(("down", pr))
+        if any(call[0] == "shoot" for call in self.calls) and isinstance(self._shoot, preview_runtime.Photographed):
+            for item in (*self._shoot.named, *self._shoot.smoke):
+                pathlib.Path(item.file).unlink(missing_ok=True)
 
 
 class Prove(Repo):
@@ -206,21 +238,29 @@ class Prove(Repo):
         code = install.prove(self.install, [list(s) for s in shots], signed_out, runtime, said.append)
         return code, said
 
-    def test_the_staged_tree_boots_is_photographed_and_comes_down(self):
-        png = pathlib.Path("/home/sprite/.agents/preview/shots/site-pr-900000000/x/shot-1.png")
+    def test_the_staged_tree_boots_is_photographed_and_comes_down_with_its_images_kept(self):
+        shots_dir = pathlib.Path(tempfile.mkdtemp(prefix="shots-"))
+        png = shots_dir / "shot-1.png"
+        png.write_bytes(b"\x89PNG")
+        (self.proofs / "site").mkdir()
+        (self.proofs / "site" / "old.png").write_bytes(b"old")
         shots = preview_runtime.Photographed(self.head, self.booted.targets[0].url, (preview_runtime.Shot("/pricing", "/pricing", png),), ())
         runtime = FakeRuntime(self.booted, shots)
+        kept = self.proofs / "site" / "shot-1.png"
         self.assertEqual(self.prove(runtime), (0, [
             f"booted the staged tree at {self.booted.targets[0].url} in 4.2 s",
             "app runs STRIPE switched off: this Sprite holds no value",
-            f"/pricing: {png}"]))
-        self.assertEqual(runtime.calls, [("up", 900000000, self.head, "staged"), ("shoot", 900000000, [("/pricing", "#plans")], "reviewer", "staged"),
-                                         ("down", 900000000)])
+            f"/pricing: {kept}"]))
+        self.assertEqual(runtime.calls, [("hold", "make-preview:site", 900000000), ("down", 900000000),
+                                         ("up", 900000000, self.head, "staged"), ("shoot", 900000000, [("/pricing", "#plans")], "reviewer", "staged"),
+                                         ("down", 900000000), ("release",)])
+        self.assertEqual(kept.read_bytes(), b"\x89PNG")
+        self.assertEqual(sorted(p.name for p in (self.proofs / "site").iterdir()), ["shot-1.png"])
 
     def test_a_failed_boot_names_its_stage_and_still_comes_down(self):
         runtime = FakeRuntime(preview_runtime.Failed("health", "app", "no answer within 180 s", ("npm ERR!",)))
         self.assertEqual(self.prove(runtime), (1, ["failed at health (app): no answer within 180 s", "  npm ERR!"]))
-        self.assertEqual(runtime.calls[-1], ("down", 900000000))
+        self.assertEqual(runtime.calls[-2:], [("down", 900000000), ("release",)])
 
     def test_a_page_that_failed_fails_the_proof(self):
         shots = preview_runtime.Photographed(self.head, self.booted.targets[0].url, (), (), ("/pricing: the page threw x",))
@@ -232,7 +272,7 @@ class Prove(Repo):
             self.prove(runtime)
         self.assertEqual(str(caught.exception), "no preview runtime here (not a Sprite): run make-preview on the project's "
                                                 "Sprite (`ssh project-<name>`)")
-        self.assertEqual(runtime.calls[-1], ("down", 900000000))
+        self.assertEqual(runtime.calls[-2:], [("down", 900000000), ("release",)])
 
 
 class Command(Repo):

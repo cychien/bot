@@ -45,6 +45,7 @@ SERVE_PLACEHOLDER = "<the command that serves on $PORT, from the old Dockerfile>
 VITE_CONFIGS = ("vite.config.ts", "vite.config.js", "vite.config.mts", "vite.config.mjs")
 PROVE_NUMBER = 900_000_000
 TEST_VALUES = Path.home() / ".agents" / "preview" / "test-values"
+PROOFS = Path.home() / ".agents" / "preview" / "proofs"
 RULE_START = "<!-- make-preview:rule -->"
 RULE_END = "<!-- /make-preview:rule -->"
 RULE = """## Previews
@@ -79,6 +80,7 @@ class Install:
     assets: Path = ASSETS
     retired: Path = RETIRED
     test_values: Path = TEST_VALUES
+    proofs: Path = PROOFS
 
 
 def git(root: Path, *args: str, check: bool = True) -> subprocess.CompletedProcess:
@@ -191,6 +193,8 @@ def status(install: Install) -> tuple[str, ...]:
     app = read_app(root)
     if app is None:
         lines.append(f"{APP} is missing: `make-preview write` scaffolds it")
+    elif app.get("version") not in (1, 2):
+        lines.append(f"{APP} says version {app.get('version')!r}; this skill writes version 2: fix it by hand")
     elif app.get("version") == 2:
         holes = sorted(set(PLACEHOLDER.findall((root / APP).read_text())))
         if holes:
@@ -265,9 +269,15 @@ def write(install: Install, extra_keys: tuple[str, ...]) -> tuple[str, ...]:
     for key in extra_keys:
         if not KEY.fullmatch(key):
             raise Refused(f"--key {key} is not a variable name")
+    inside = root.resolve()
+    for path in (*retired_workflows(install.retired), *FLY_FILES, APP, README):
+        if not (root / path).parent.resolve().is_relative_to(inside):
+            raise Refused(f"{path} lies outside the repository through a symbolic link; nothing was changed")
     for path in (*retired_workflows(install.retired), *FLY_FILES):
         target = root / path
-        if target.is_dir():
+        if target.is_symlink():
+            target.unlink()
+        elif target.is_dir():
             shutil.rmtree(target)
         elif target.exists():
             target.unlink()
@@ -331,36 +341,47 @@ def prove(install: Install, shots: list[list[str]], signed_out: bool, runtime=No
         raise Refused("prove needs at least one --shot <path> [<selector>]: the page that shows the app working")
     head = git(install.root, "rev-parse", "HEAD").stdout.decode().strip()
     root = str(install.root)
-    with tempfile.TemporaryDirectory(prefix="make-preview-") as tmp:
+    with runtime.hold(f"make-preview:{repo_name(install.root)}", PROVE_NUMBER), \
+            tempfile.TemporaryDirectory(prefix="make-preview-") as tmp:
         tree = Path(tmp) / "tree"
         git(install.root, "checkout-index", "--all", f"--prefix={tree}/")
+        runtime.down(root, PROVE_NUMBER)
         try:
-            booted = runtime.up(root, PROVE_NUMBER, head, str(tree))
-            if isinstance(booted, preview_runtime.Unavailable):
-                raise Refused(f"no preview runtime here ({booted.why}): run make-preview on the project's Sprite "
-                              "(`ssh project-<name>`)")
-            if isinstance(booted, preview_runtime.Failed):
-                say(f"failed at {booted.stage}{f' ({booted.target})' if booted.target else ''}: {booted.summary}")
-                for line in booted.log:
-                    say(f"  {line}")
-                return 1
-            say(f"booted the staged tree at {booted.targets[0].url} in {booted.ready_ms / 1000:.1f} s")
-            for target in booted.targets:
-                if target.waiting:
-                    say(f"{target.name} runs {', '.join(target.waiting)} switched off: this Sprite holds no value")
-            shot = runtime.shoot(root, PROVE_NUMBER, head, request, str(tree))
-            if isinstance(shot, preview_runtime.Unavailable):
-                shot = preview_runtime.Failed("browser", None, shot.why)
-            if isinstance(shot, preview_runtime.Failed):
-                say(f"failed at {shot.stage}: {shot.summary}")
-                return 1
-            for item in (*shot.named, *shot.smoke):
-                say(f"{item.name}: {item.file}")
-            for failure in shot.failures:
-                say(f"failed: {failure}")
-            return 1 if shot.failures else 0
+            return _boot_and_shoot(install, runtime, root, head, tree, request, say)
         finally:
             runtime.down(root, PROVE_NUMBER)
+
+
+def _boot_and_shoot(install: Install, runtime, root: str, head: str, tree: Path, request, say: Callable[[str], None]) -> int:
+    booted = runtime.up(root, PROVE_NUMBER, head, str(tree))
+    if isinstance(booted, preview_runtime.Unavailable):
+        raise Refused(f"no preview runtime here ({booted.why}): run make-preview on the project's Sprite "
+                      "(`ssh project-<name>`)")
+    if isinstance(booted, preview_runtime.Failed):
+        say(f"failed at {booted.stage}{f' ({booted.target})' if booted.target else ''}: {booted.summary}")
+        for line in booted.log:
+            say(f"  {line}")
+        return 1
+    say(f"booted the staged tree at {booted.targets[0].url} in {booted.ready_ms / 1000:.1f} s")
+    for target in booted.targets:
+        if target.waiting:
+            say(f"{target.name} runs {', '.join(target.waiting)} switched off: this Sprite holds no value")
+    shot = runtime.shoot(root, PROVE_NUMBER, head, request, str(tree))
+    if isinstance(shot, preview_runtime.Unavailable):
+        shot = preview_runtime.Failed("browser", None, shot.why)
+    if isinstance(shot, preview_runtime.Failed):
+        say(f"failed at {shot.stage}: {shot.summary}")
+        return 1
+    kept = install.proofs / repo_name(install.root)
+    shutil.rmtree(kept, ignore_errors=True)
+    kept.mkdir(parents=True, mode=0o700)
+    for item in (*shot.named, *shot.smoke):
+        copy = kept / Path(item.file).name
+        shutil.copyfile(item.file, copy)
+        say(f"{item.name}: {copy}")
+    for failure in shot.failures:
+        say(f"failed: {failure}")
+    return 1 if shot.failures else 0
 
 
 def parser() -> argparse.ArgumentParser:

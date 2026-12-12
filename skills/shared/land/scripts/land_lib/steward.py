@@ -802,7 +802,7 @@ def advance(cwd: str, request: Request, caller: Optional[tuple[str, str]], make_
         note(STALE_POLICY.format(repo=local.repo.slug if local.repo else "this repository"))
     if local.fly_previews:
         note(model.FLY_PREVIEWS_NOTE.format(repo=local.repo.slug if local.repo else "this repository"))
-    if request.preview_request is not None and not local.previews:
+    if request.preview_request is not None and not (local.previews or local.fly_previews):
         note(f"{local.repo.slug if local.repo else 'this repository'} has no {policy.PREVIEW_APP_PATH} version "
              f"{policy.SPRITE_PREVIEWS_VERSION} on its default branch, so the preview request is not used")
     snap = seen = expect = None
@@ -885,7 +885,8 @@ def advance(cwd: str, request: Request, caller: Optional[tuple[str, str]], make_
             acting_request = request.preview_request if lower is None else None
             waiver = m.bypass if lower is None and config.gated and m.bypass is not None and (
                 m.bypass.pr == snap.ref if snap is not None else m.bypass.pr is None) else None
-            if local.previews and (any(isinstance(action, publishing) for action in p.actions)
+            # The default branch's Fly workflow and policy still read the request until the migration merges.
+            if (local.previews or local.fly_previews) and (any(isinstance(action, publishing) for action in p.actions)
                                    or (snap is not None and (acting_request is not None or waiver is not None))):
                 p = _with_preview_request(local, snap, p, acting_request, waiver)
             if config is not None and config.previews == "sprite" and lower is None:

@@ -380,8 +380,8 @@ export class PreviewRuntime {
       if (this.deps.platform.canExpose) await this.deps.platform.conceal(service);
       await this.deps.platform.remove(service);
       await this.task({ v: SPEC_VERSION, kind: "remove", service });
-      this.deps.state.remove(service);
       rmSync(join(this.deps.state.root, "shots", service), { recursive: true, force: true });
+      this.deps.state.remove(service);
     } finally {
       release();
     }

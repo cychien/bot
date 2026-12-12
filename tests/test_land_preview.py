@@ -394,6 +394,24 @@ class StillOnFly(GitRepos):
         self.assertEqual(result.did.count(note), 1)
         self.assertIsInstance(result.plan.instruction, model.Wait)
 
+    def test_the_request_still_goes_into_the_description_for_the_fly_workflow_on_the_default_branch(self):
+        self.commit(".github/workflows/land-preview.yml", "name: land-preview\n", "ci: previews")
+        self.git(self.work, "push", "--quiet", "origin", "main")
+        self.git(self.work, "switch", "--quiet", "-c", "feat-x")
+        self.commit("src/app.py", "x\n", "feat(app): add x")
+        opened = []
+
+        class Recording(FakeGitHub):
+            def open(self, branch, base, title, body):
+                opened.append(body)
+                return super().open(branch, base, title, body)
+
+        wanted = request_codec.from_flags([], "a refactor", False)
+        result = steward.advance(str(self.work), steward.Request(title="feat(app): add x", body="## Scope\n\nx\n", preview_request=wanted),
+                                 None, make_bot=lambda repo: Recording(SITE))
+        self.assertEqual(request_codec.from_body(opened[0]), wanted)
+        self.assertFalse(any("the preview request is not used" in line for line in result.did))
+
 
 class Publication(GitRepos):
     """`next` in a repository whose default branch holds `.preview/app.json` version 2."""
