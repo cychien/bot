@@ -38,6 +38,26 @@ def git(root: str, *args: str, check: bool = True, timeout: int = GIT_TIMEOUT_S,
     return done
 
 
+WORKFLOWS = ".github/workflows/"
+
+
+def workflows_sent(root: str, head: str) -> tuple[str, ...]:
+    """The workflow files changed by commits of `head` that no `origin` ref holds yet: what makes GitHub refuse the push
+    from a token without the workflows permission. Empty when git cannot tell, so the bot's push meets GitHub's own refusal."""
+    done = git(root, "log", "--format=", "--name-only", "--no-renames", head, "--not", "--remotes=origin", "--", WORKFLOWS, check=False)
+    return tuple(sorted({p for p in done.stdout.splitlines() if p})) if done.returncode == 0 else ()
+
+
+def workflows_differing(root: str, base: str, head: str) -> tuple[str, ...]:
+    done = git(root, "diff", "--name-only", "--no-renames", base, head, "--", WORKFLOWS)
+    return tuple(p for p in done.stdout.splitlines() if p)
+
+
+def blob(root: str, commit: str, path: str) -> Optional[bytes]:
+    done = subprocess.run(["git", "-C", root, "cat-file", "blob", f"{commit}:{path}"], capture_output=True, timeout=GIT_TIMEOUT_S)
+    return done.stdout if done.returncode == 0 else None
+
+
 def out(root: str, *args: str) -> str:
     return git(root, *args).stdout.strip()
 

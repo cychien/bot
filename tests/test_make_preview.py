@@ -978,8 +978,7 @@ class Status(GitRepo):
         install.vendor(self.install, self.args(name="site", org="previews", region="nrt"))
         self.assertEqual(self.status(), (
             "the previews are not on main yet: commit them on a branch, run `make-preview prove`, and open the pull request with "
-            "`land next`; when the branch adds or changes .github/workflows/land-preview.yml, the owner pushes it first with "
-            "`! git push -u origin <branch>`, since the bot may not push a workflow",))
+            "`land next`, which pushes .github/workflows/land-preview.yml as vendored with the owner's git",))
 
     def test_lists_what_is_missing_then_nothing_once_installed(self):
         self.gate()

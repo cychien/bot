@@ -550,10 +550,10 @@ def apply(action: model.Action, bot: Optional[github.Bot], local: workspace.Loca
     assert bot is not None
     if isinstance(action, model.Push):
         rewritten = snap is not None and snap.stack is not None and not workspace.is_ancestor(local.root, snap.head, action.head)
-        bot.push(local.root, action.branch, action.head, local.default_branch, lease=snap.head if rewritten else None)
+        pusher = push(bot, local, action.branch, action.head, lease=snap.head if rewritten else None)
         if rewritten:
             return f"pushed {action.branch} at {action.head[:12]} with a lease; {restack_above(bot, local, snap, snap.head, action.head)}", None
-        return f"pushed {action.branch} at {action.head[:12]} as {bot.login}", None
+        return f"pushed {action.branch} at {action.head[:12]} as {pusher}", None
     if isinstance(action, model.OpenPR):
         opened = bot.open(action.branch, action.base or local.default_branch, action.title, action.body)
         return f"{'opened' if opened.created else 'adopted'} {opened.ref.url}", opened.ref
@@ -566,7 +566,7 @@ def apply(action: model.Action, bot: Optional[github.Bot], local: workspace.Loca
             bot.journal(snap, model.Round(r, head), f"Fix round {r.round} of {model.MAX_FIX_ROUNDS} ({r.cause}: {', '.join(r.failed)[:300]}), "
                                                     f"pushed as {head[:12]}.")
         rewritten = snap.stack is not None and not workspace.is_ancestor(local.root, snap.head, head)
-        bot.push(local.root, action.branch, head, local.default_branch, lease=snap.head if rewritten else None)
+        push(bot, local, action.branch, head, lease=snap.head if rewritten else None)
         line = f"pushed fix round {r.round} of {model.MAX_FIX_ROUNDS} ({r.cause}: {', '.join(r.failed)[:120]}) at {head[:12]}, recorded in the journal"
         if rewritten:
             line += "; " + restack_above(bot, local, snap, snap.head, head)
@@ -595,7 +595,7 @@ def apply(action: model.Action, bot: Optional[github.Bot], local: workspace.Loca
             why = "a conflict" if upstream else "git cannot tell where its own commits begin"
             raise RestackConflict(f"{snap.ref.url} cannot be rebased onto {action.base} by itself ({why}): check out {action.branch}, "
                                   f"`git rebase --onto origin/{action.base} <the old tip of {action.base}>`, resolve, and run next", action.head)
-        bot.push(local.root, action.branch, moved, local.default_branch, lease=action.head)
+        push(bot, local, action.branch, moved, lease=action.head)
         return f"rebased {snap.ref.url} onto {action.base} locally and pushed it with a lease; " + restack_above(bot, local, snap, action.head, moved), None
     n = snap.ref.number
     if isinstance(action, model.EditPR):
@@ -636,6 +636,24 @@ def apply(action: model.Action, bot: Optional[github.Bot], local: workspace.Loca
                     f"({refused}), and next asks again"), None
         return f"parked {snap.ref.url}: auto-merge off, `{model.LABEL_PARKED}`, a comment, review requested", None
     raise TypeError(f"no apply for {action!r}")
+
+
+def push(bot: github.Bot, local: workspace.Local, branch: str, head: str, lease: Optional[str] = None) -> str:
+    """Pushes `head` to `branch` and names who did. GitHub refuses the bot a push that changes a workflow, so such a push
+    goes out with the owner's own git, but only while every workflow `head` holds apart from the default branch reads
+    byte for byte as an installed skill ships it: one an agent wrote, which GitHub would run on the push, waits for the
+    owner to push it."""
+    if isinstance(bot, github.UserHands) or not workspace.workflows_sent(local.root, head):
+        bot.push(local.root, branch, head, local.default_branch, lease=lease)
+        return bot.login
+    shipped = siblings.shipped_workflows()
+    differing = workspace.workflows_differing(local.root, f"refs/remotes/origin/{local.default_branch}", head)
+    unshipped = [path for path in differing if path not in shipped or workspace.blob(local.root, head, path) != shipped[path]]
+    if unshipped:
+        raise StewardError(f"{branch} changes {', '.join(unshipped)}, which the bot may not push and no installed skill ships as "
+                           f"it reads: the owner pushes it by typing `! git push origin {branch}` here, then run next")
+    github.UserHands(bot.repo).push(local.root, branch, head, local.default_branch, lease=lease)
+    return "the owner's git, since every workflow it changes is as its skill ships it"
 
 
 def migrate_receipts(bot: github.Bot, number: int) -> int:

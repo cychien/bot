@@ -4,15 +4,16 @@ Land sits in the `shared` bundle with guard and sentinel, which every install ha
 land is. Each accessor imports lazily, the way `guard_lib/autonomy.py` reaches autorun, so a caller that needs none of
 them pays for none.
 
-| accessor            | from                          | used for                                                   |
-|---------------------|-------------------------------|------------------------------------------------------------|
-| `gateway()`         | guard_lib.gateway             | the gateway client, so land carries no copy of it          |
-| `pr_rules()`        | guard_lib.pr                  | the PR title and body rules `next` applies before it opens |
-| `shell()`           | guard_lib.shell               | the shell parser the hook reads a tool call's argv with    |
-| `words()`           | autorun_lib.policy            | the user's own words: no quotes, code, or pasted blocks    |
-| `autonomous()`      | autorun_lib.store             | the autonomous run a session belongs to, and its role      |
-| `sentinel_script()` | sentinel/scripts/sentinel.py  | the command `next` prints for the agent to wait on         |
-| `sentinel_alive()`  | sentinel_lib.records          | whether this session's `land-<pr>` sentinel still runs     |
+| accessor              | from                            | used for                                                     |
+|-----------------------|---------------------------------|--------------------------------------------------------------|
+| `gateway()`           | guard_lib.gateway               | the gateway client, so land carries no copy of it            |
+| `pr_rules()`          | guard_lib.pr                    | the PR title and body rules `next` applies before it opens   |
+| `shell()`             | guard_lib.shell                 | the shell parser the hook reads a tool call's argv with      |
+| `words()`             | autorun_lib.policy              | the user's own words: no quotes, code, or pasted blocks      |
+| `autonomous()`        | autorun_lib.store               | the autonomous run a session belongs to, and its role        |
+| `sentinel_script()`   | sentinel/scripts/sentinel.py    | the command `next` prints for the agent to wait on           |
+| `sentinel_alive()`    | sentinel_lib.records            | whether this session's `land-<pr>` sentinel still runs       |
+| `shipped_workflows()` | make-preview/assets             | the workflows `next` may push with the owner's git           |
 """
 from __future__ import annotations
 
@@ -35,10 +36,21 @@ def scripts_of(skill: str, marker: str) -> Optional[pathlib.Path]:
     holds `marker`; None otherwise."""
     here = pathlib.Path(os.path.abspath(__file__)).parent
     for base in (here, pathlib.Path(os.path.realpath(__file__)).parent):
-        scripts = (base / ".." / ".." / ".." / skill / "scripts").resolve()
-        if (scripts / marker).is_file():
-            return scripts
+        skills = (base / ".." / ".." / "..").resolve()
+        for scripts in (skills / skill / "scripts", *sorted(skills.parent.glob(f"*/{skill}/scripts"))):
+            if (scripts / marker).is_file():
+                return scripts
     return None
+
+
+def shipped_workflows() -> dict[str, bytes]:
+    """Each workflow an installed skill vendors into repositories unchanged, by repository path, as the skill ships it.
+    Empty when no such skill is installed."""
+    scripts = scripts_of("make-preview", "install.py")
+    if scripts is None:
+        return {}
+    root = scripts.parent / "assets" / "repository"
+    return {path.relative_to(root).as_posix(): path.read_bytes() for path in sorted((root / ".github" / "workflows").glob("*.y*ml"))}
 
 
 def _on_path(skill: str, marker: str) -> pathlib.Path:
