@@ -29,8 +29,6 @@ export interface PlatformDeps {
   token: string | null;
   run: (file: string, args: string[]) => Promise<Ran>;
   fetch: typeof fetch;
-  /** Held across the read and the write of the Sprite's URL settings, which hold every service's exposure at once. */
-  lock: () => () => void;
 }
 
 export class PlatformError extends Error {}
@@ -77,30 +75,28 @@ export class Platform {
     return "created";
   }
 
-  /** The setting stays with the name, so `down` conceals a service before it unregisters it. */
+  /** The setting outlives the service's deletion, so `down` conceals a service before it unregisters it. */
   async expose(service: ServiceName): Promise<void> {
-    await this.editServices((services) => ({ ...services, [service]: { auth: "public" } }));
+    await this.setAuth(service, "public");
   }
 
-  /** A PUT replaces every URL setting, so a service left out returns to the org's sign-in. */
+  /** Fine when the service is already gone: the platform then holds no setting to change. */
   async conceal(service: ServiceName): Promise<void> {
-    await this.editServices((services) => Object.fromEntries(Object.entries(services).filter(([name]) => name !== service)));
+    await this.setAuth(service, "sprite", true);
   }
 
-  private async editServices(edit: (services: Record<string, unknown>) => Record<string, unknown>): Promise<void> {
-    if (this.deps.token === null) throw new PlatformError("this Sprite has no SPRITE_TOKEN: run project.py new again");
-    const release = this.deps.lock();
-    try {
-      const url = `${API}/v1/sprites/${this.deps.sprite}`;
-      const current = await this.api(url, { method: "GET" });
-      const settings = ((current.data ?? current) as { url_settings?: Record<string, unknown> }).url_settings ?? {};
-      const services = (settings.services ?? {}) as Record<string, unknown>;
-      const next = edit(services);
-      if (JSON.stringify(next) === JSON.stringify(services)) return;
-      await this.api(url, { method: "PUT", body: JSON.stringify({ url_settings: { ...settings, services: next } }) });
-    } finally {
-      release();
-    }
+  /** An update changes only the services it names (the Sprites docs), so no read comes first. */
+  private async setAuth(service: ServiceName, auth: "public" | "sprite", missingOk = false): Promise<void> {
+    if (this.deps.token === null) throw new PlatformError("this Sprite has no SPRITE_TOKEN: run project.py new again with --sprite-token-file");
+    const response = await this.deps.fetch(`${API}/v1/sprites/${this.deps.sprite}`, {
+      method: "PUT",
+      body: JSON.stringify({ url_settings: { services: { [service]: { auth } } } }),
+      headers: { authorization: `Bearer ${this.deps.token}`, "content-type": "application/json", "sprites-api-beta": API_BETA, "user-agent": "skit-preview" },
+      signal: AbortSignal.timeout(CALL_TIMEOUT_MS),
+    });
+    const text = await response.text();
+    if (response.ok || (missingOk && response.status === 404 && text.includes("service_not_found"))) return;
+    throw new PlatformError(`setting ${service} ${auth}: ${response.status} ${text.slice(0, 200)}`);
   }
 
   async remove(service: ServiceName): Promise<void> {
@@ -114,16 +110,5 @@ export class Platform {
     const answer = await this.deps.run(this.deps.spriteEnv, args);
     if (answer.code !== 0) throw new PlatformError(`sprite-env ${args.slice(0, 2).join(" ")}: ${(answer.stderr || answer.stdout).trim()}`);
     return answer.stdout;
-  }
-
-  private async api(url: string, init: { method: string; body?: string }): Promise<Record<string, unknown>> {
-    const response = await this.deps.fetch(url, {
-      ...init,
-      headers: { authorization: `Bearer ${this.deps.token}`, "content-type": "application/json", "sprites-api-beta": API_BETA, "user-agent": "skit-preview" },
-      signal: AbortSignal.timeout(CALL_TIMEOUT_MS),
-    });
-    const text = await response.text();
-    if (!response.ok) throw new PlatformError(`${init.method} ${url}: ${response.status} ${text.slice(0, 200)}`);
-    return text ? (JSON.parse(text) as Record<string, unknown>) : {};
   }
 }

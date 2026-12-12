@@ -26,7 +26,11 @@ function contract(targets: { name: string; serve?: string; environment?: object 
  * serves once its service starts. A head in `broken` fails its boot. */
 class World {
   services: Record<string, { process: { argv: string[] }; endpoint: { port: number }; exposure: string }> = {};
-  urlSettings: { auth: string; services?: Record<string, { auth: string }> } = { auth: "sprite" };
+  /** Kept per name, as the platform keeps it after the service's deletion. */
+  urlSettings: { auth: string; services: Record<string, { auth: string }> } = { auth: "sprite", services: {} };
+  failStart = false;
+  switchFails = false;
+  testValues = new Map<string, object>();
   trees = new Set<string>();
   tasks: string[] = [];
   serving = new Map<number, string>();
@@ -46,14 +50,16 @@ class World {
       isService: (argv: readonly string[]) => argv[0] === "sudo" && argv[1] === JAIL,
       run: async (task: JailTask): Promise<TaskResult> => this.task(task),
     } as unknown as Jail;
-    const platform = new Platform({ spriteEnv: "sprite-env", sprite: HOST.sprite, token, run: async (_f, args) => this.spriteEnv(args), fetch: this.fetch, lock: () => () => {} });
+    const platform = new Platform({ spriteEnv: "sprite-env", sprite: HOST.sprite, token, run: async (_f, args) => this.spriteEnv(args), fetch: this.fetch });
+    const valuesDir = mkdtempSync(join(tmpdir(), "values-"));
+    for (const [repo, values] of this.testValues) fs.writeFileSync(join(valuesDir, `${repo}.json`), JSON.stringify(values));
     let clock = 0;
     return new PreviewRuntime({
       host: HOST,
       state: this.state,
       jail,
       platform,
-      testValuesPath: "/nonexistent/test-values.json",
+      testValuesDir: valuesDir,
       probe: async (port) => (this.serving.has(port) ? { status: 200, revision: this.serving.get(port)! } : null),
       archive: () => Readable.from([]),
       now: () => (clock += 1000),
@@ -87,6 +93,8 @@ class World {
       case "remove":
         for (const tree of [...this.trees]) if (tree.startsWith(`${task.service}/`)) this.trees.delete(tree);
         return { code: 0, lines: [] };
+      case "switch":
+        return { code: this.switchFails ? 1 : 0, lines: this.switchFails ? ["EROFS"] : [] };
       default:
         return { code: 0, lines: [] };
     }
@@ -102,7 +110,11 @@ class World {
 
   private spriteEnv(args: string[]): Ran {
     const [, verb, name] = args;
-    if (verb === "list") return { code: 0, stdout: JSON.stringify({ services: this.services }), stderr: "" };
+    if (verb === "list") {
+      for (const [name, s] of Object.entries(this.services)) s.exposure = this.urlSettings.services[name]?.auth === "public" ? "public" : "authenticated";
+      return { code: 0, stdout: JSON.stringify({ services: this.services }), stderr: "" };
+    }
+    if (this.failStart && (verb === "create" || verb === "restart")) return { code: 1, stdout: "", stderr: "bridge request failed status=500" };
     if (verb === "create") {
       const argv = args.slice(args.indexOf("--") + 1);
       this.services[name!] = { process: { argv }, endpoint: { port: Number(args[args.indexOf("--http-port") + 1]) }, exposure: "authenticated" };
@@ -118,12 +130,12 @@ class World {
 
   private readonly fetch = (async (url: string, init: { method: string; body?: string; headers: Record<string, string> }) => {
     assert.equal(url, `https://api.sprites.dev/v1/sprites/${HOST.sprite}`);
-    assert.equal(init.headers.authorization, "Bearer sprite-token");
-    if (init.method === "PUT") {
-      this.puts++;
-      this.urlSettings = JSON.parse(init.body!).url_settings;
-      for (const [name, s] of Object.entries(this.services)) s.exposure = this.urlSettings.services?.[name]?.auth === "public" ? "public" : "authenticated";
-    }
+    assert.deepEqual([init.method, init.headers.authorization, init.headers["sprites-api-beta"]], ["PUT", "Bearer sprite-token", "2026-12-01"]);
+    const named = JSON.parse(init.body!).url_settings.services as Record<string, { auth: string }>;
+    const missing = Object.keys(named).find((name) => !this.services[name]);
+    if (missing) return new Response('{"error":{"code":"service_not_found"}}', { status: 404 });
+    this.puts++;
+    Object.assign(this.urlSettings.services, named);
     return new Response(JSON.stringify({ name: HOST.sprite, url_settings: this.urlSettings }), { status: 200 });
   }) as unknown as typeof fetch;
 }
@@ -142,6 +154,7 @@ describe("preview up", () => {
     assert.deepEqual(world.tasks, ["has site-pr-7", "export site-pr-7", "install site-pr-7", "switch site-pr-7"]);
     assert.deepEqual(world.services["site-pr-7"]!.process.argv, ["sudo", JAIL, "site-pr-7", "4100"]);
     assert.deepEqual(world.urlSettings, { auth: "sprite", services: { "site-pr-7": { auth: "public" } } });
+    assert.equal(world.puts, 2);
     assert.equal(world.state.read("site-pr-7" as ServiceName)?.head, A);
     assert.equal(world.state.launch("site-pr-7" as ServiceName)?.appPort, 4101);
   });
@@ -152,9 +165,10 @@ describe("preview up", () => {
     const request = { repoDir: "/home/sprite/site", source: world.source(A, contract([{ name: "app" }])), pr: 7, only: null };
     await runtime.up(request);
     world.tasks = [];
-    const puts = world.puts;
+    world.urlSettings.services["site-pr-7"] = { auth: "sprite" };
     await runtime.up(request);
-    assert.deepEqual([world.tasks, world.puts], [[], puts]);
+    assert.deepEqual(world.tasks, []);
+    assert.deepEqual(world.urlSettings.services, { "site-pr-7": { auth: "public" } });
   });
 
   test("a new head that fails to boot puts the last good head back and reports the stage", async () => {
@@ -163,7 +177,7 @@ describe("preview up", () => {
     await runtime.up({ repoDir: "/home/sprite/site", source: world.source(A, contract([{ name: "app" }])), pr: 7, only: null });
     world.broken.add(B);
     const answer = await runtime.up({ repoDir: "/home/sprite/site", source: world.source(B, contract([{ name: "app" }])), pr: 7, only: null });
-    assert.deepEqual(answer, { failed: { stage: "boot", target: null, summary: "the prepare stage exited 2", log: ["migration failed"] } });
+    assert.deepEqual(answer, { failed: { stage: "boot", target: "app", summary: "the prepare stage exited 2", log: ["migration failed"] } });
     assert.equal(world.state.launch("site-pr-7" as ServiceName)?.head, A);
     assert.equal(world.state.read("site-pr-7" as ServiceName)?.head, A);
     assert.equal(world.serving.get(4100), A);
@@ -174,7 +188,9 @@ describe("preview up", () => {
     world.broken.add(A);
     const answer = await world.runtime().up({ repoDir: "/home/sprite/site", source: world.source(A, contract([{ name: "app" }])), pr: 7, only: null });
     assert.equal("failed" in answer && answer.failed.stage, "boot");
-    assert.deepEqual([world.services, world.state.list(), world.state.launches(), [...world.trees], world.puts], [{}, [], [], [], 0]);
+    assert.deepEqual([world.services, world.state.list(), world.state.launches(), [...world.trees]], [{}, [], [], []]);
+    assert.deepEqual(world.urlSettings.services, { "site-pr-7": { auth: "sprite" } });
+    assert.equal(world.state.port("site-pr-8" as ServiceName), 4100);
   });
 
   test("a target dropped from the contract is taken down when the others are up", async () => {
@@ -185,7 +201,41 @@ describe("preview up", () => {
     assert.deepEqual([world.services["site-pr-7"]!.endpoint.port, world.services["site-pr-7-api"]!.endpoint.port], [4100, 4102]);
     await runtime.up({ repoDir: "/home/sprite/site", source: world.source(B, contract([{ name: "app" }])), pr: 7, only: null });
     assert.deepEqual(Object.keys(world.services), ["site-pr-7"]);
-    assert.deepEqual(world.urlSettings.services, { "site-pr-7": { auth: "public" } });
+    assert.deepEqual(world.urlSettings.services, { "site-pr-7": { auth: "public" }, "site-pr-7-api": { auth: "sprite" } });
+  });
+
+  test("a platform call that throws puts the previous head back before it reports", async () => {
+    const world = new World();
+    const runtime = world.runtime();
+    await runtime.up({ repoDir: "/home/sprite/site", source: world.source(A, contract([{ name: "app" }])), pr: 7, only: null });
+    world.failStart = true;
+    await assert.rejects(runtime.up({ repoDir: "/home/sprite/site", source: world.source(B, contract([{ name: "app" }])), pr: 7, only: null }), /bridge request failed/);
+    assert.equal(world.state.launch("site-pr-7" as ServiceName)?.head, A);
+  });
+
+  test("a switch that fails is an error, and the state keeps the head it had", async () => {
+    const world = new World();
+    world.switchFails = true;
+    await assert.rejects(world.runtime().up({ repoDir: "/home/sprite/site", source: world.source(A, contract([{ name: "app" }])), pr: 7, only: null }), /jailed switch of site-pr-7 exited 1: EROFS/);
+    assert.equal(world.state.read("site-pr-7" as ServiceName), null);
+  });
+
+  test("a name made public before its service was deleted is private again until the new head is healthy", async () => {
+    const world = new World();
+    world.urlSettings.services["site-pr-7"] = { auth: "public" };
+    world.broken.add(A);
+    await world.runtime().up({ repoDir: "/home/sprite/site", source: world.source(A, contract([{ name: "app" }])), pr: 7, only: null });
+    assert.deepEqual(world.urlSettings.services, { "site-pr-7": { auth: "sprite" } });
+  });
+
+  test("a test key comes from the repository's own values, never another repository's", async () => {
+    const world = new World();
+    world.testValues.set("other", { STRIPE_TEST_KEY: "sk_test_other" });
+    world.testValues.set("site", { SITE_KEY: "sk_test_site" });
+    const text = contract([{ name: "app", environment: { A: { test_key: "STRIPE_TEST_KEY" }, B: { test_key: "SITE_KEY" } } }]);
+    const answer = await world.runtime().up({ repoDir: "/home/sprite/site", source: world.source(A, text), pr: 7, only: null });
+    assert.deepEqual("targets" in answer && answer.targets[0]!.waiting, ["STRIPE_TEST_KEY"]);
+    assert.deepEqual(world.state.launch("site-pr-7" as ServiceName)?.env, { B: "sk_test_site" });
   });
 
   test("without a Sprite token the preview boots private and nothing calls the API", async () => {
@@ -210,7 +260,7 @@ describe("preview down and sweep", () => {
     for (const pr of [7, 8]) await runtime.up({ repoDir: "/home/sprite/site", source: world.source(A, contract([{ name: "app" }])), pr, only: null });
     assert.deepEqual(await runtime.down("/home/sprite/site", 7), { down: [{ service: "site-pr-7", pr: 7 }] });
     assert.deepEqual(Object.keys(world.services), ["site-pr-8"]);
-    assert.deepEqual(world.urlSettings.services, { "site-pr-8": { auth: "public" } });
+    assert.deepEqual(world.urlSettings.services, { "site-pr-7": { auth: "sprite" }, "site-pr-8": { auth: "public" } });
     assert.deepEqual([...world.trees], [`site-pr-8/${A}`]);
     assert.deepEqual(world.state.list().map((h) => h.service), ["site-pr-8"]);
     assert.deepEqual(await runtime.down("/home/sprite/site", 7), { down: [] });
@@ -231,10 +281,11 @@ describe("preview down and sweep", () => {
 
   test("sweep finds a registered preview with no state by its repository key, and never another repository's", () => {
     assert.deepEqual(
-      sweepPlan("site", new Set([2]), [have("other-pr-1", "other", 1)], [jailed("site-pr-1"), jailed("site-pr-2"), jailed("other-pr-1"), jailed("other-pr-3"), { ...jailed("site-pr-4"), argv: ["x"] }], isPreview),
+      sweepPlan("site", new Set([2]), [have("other-pr-1", "other", 1)], [jailed("site-pr-1"), jailed("site-pr-2"), jailed("other-pr-1"), jailed("other-pr-3"), { ...jailed("site-pr-4"), argv: ["x"] }], isPreview, HOST),
       ["site-pr-1"],
     );
-    assert.deepEqual(sweepPlan("a-very-long-repository-name", new Set(), [], [jailed("a-very-long-r-pr-4821")], isPreview), ["a-very-long-r-pr-4821"]);
+    assert.deepEqual(sweepPlan("a-very-long-repository-name", new Set(), [], [jailed("a-very-long-r-pr-4821")], isPreview, HOST), ["a-very-long-r-pr-4821"]);
+    assert.deepEqual(sweepPlan("foobar", new Set(), [], [jailed("foo-pr-7"), jailed("foobar-pr-7")], isPreview, HOST), ["foobar-pr-7"]);
   });
 
   test("upPlan keeps a service already on the head and drops what the contract no longer names", () => {

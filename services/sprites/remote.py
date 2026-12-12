@@ -312,9 +312,11 @@ def jail_script():
 
 def is_preview(name, definition):
     """Whether a service is one the preview runtime registered: named like a preview and started by the box's own
-    jail launcher, so whatever it serves runs jailed. Only such a service may be public."""
+    jail launcher on the port the platform sends its URL to, so whatever that URL reaches runs jailed. Only such a
+    service may be public."""
     argv = (definition.get("process") or {}).get("argv") or []
-    return bool(PREVIEW_SERVICE.fullmatch(name)) and argv[:3] == ["sudo", str(jail_script()), name]
+    port = (definition.get("endpoint") or {}).get("port")
+    return bool(PREVIEW_SERVICE.fullmatch(name)) and argv == ["sudo", str(jail_script()), name, str(port)]
 
 
 def preview():

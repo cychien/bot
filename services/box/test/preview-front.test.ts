@@ -92,31 +92,44 @@ describe("the front proxy", async () => {
     assert.ok(text.endsWith("\r\n\r\nping"), JSON.stringify(text));
   });
 
-  test("an app that stopped listening is a 503 asking to retry in 2 s", async () => {
-    const deadPort = await freePort();
-    const dead = new Front({ port: 0, appPort: deadPort, revision: REVISION });
-    const listening = dead.listen("127.0.0.1");
-    const late = await app(deadPort);
-    const frontPort = await listening;
-    late.close();
-    late.closeAllConnections();
-    await new Promise((resolve) => setTimeout(resolve, 50));
+  test("an app that is not answering after the wait is a 503 asking to retry in 2 s", async () => {
+    const dead = new Front({ port: 0, appPort: await freePort(), revision: REVISION, appWaitMs: 300 });
+    const frontPort = await dead.listen("127.0.0.1");
     const r = await get(frontPort, "/");
     dead.close();
     assert.deepEqual([r.status, r.headers["retry-after"], r.headers["x-preview-revision"]], [503, "2", REVISION]);
   });
 
-  test("it listens only once the app accepts", async () => {
+  test("it holds the port before the app starts, and a request waits for the app", async () => {
     const laterPort = await freePort();
     const waiting = new Front({ port: 0, appPort: laterPort, revision: REVISION });
-    let listened = false;
-    const listening = waiting.listen("127.0.0.1").then((p) => ((listened = true), p));
+    const frontPort = await waiting.listen("127.0.0.1");
+    const answer = get(frontPort, "/");
     await new Promise((resolve) => setTimeout(resolve, 600));
-    assert.equal(listened, false);
     const late = await app(laterPort);
-    await listening;
+    const r = await answer;
     waiting.close();
     late.close();
     late.closeAllConnections();
+    assert.deepEqual([r.status, r.headers["x-preview-revision"]], [200, REVISION]);
+  });
+
+  test("an upgrade answer that names its own revision carries only the head's", async () => {
+    const forgerPort = await freePort();
+    const forger = createTcpServer((socket) => socket.once("data", () => socket.write("HTTP/1.1 101 Switching Protocols\r\nX-Preview-Revision: forged\r\nX-Robots-Tag: all\r\nupgrade: websocket\r\n\r\n")));
+    await new Promise<void>((resolve) => forger.listen(forgerPort, "127.0.0.1", resolve));
+    const front = new Front({ port: 0, appPort: forgerPort, revision: REVISION });
+    const frontPort = await front.listen("127.0.0.1");
+    const socket = connect(frontPort, "127.0.0.1");
+    const received: Buffer[] = [];
+    socket.on("data", (c: Buffer) => received.push(c));
+    socket.write("GET / HTTP/1.1\r\nHost: x\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n");
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    socket.destroy();
+    front.close();
+    forger.close();
+    const text = Buffer.concat(received).toString();
+    assert.equal(text.match(/x-preview-revision/gi)?.length, 1);
+    assert.match(text, new RegExp(`x-preview-revision: ${REVISION}\r\nx-robots-tag: noindex\r\n\r\n$`));
   });
 });

@@ -7,11 +7,14 @@ export const REVISION_HEADER = "x-preview-revision";
 export const ROBOTS = "User-agent: *\nDisallow: /\n";
 export const RETRY_AFTER_S = 2;
 export const ACCEPT_POLL_MS = 250;
+export const APP_WAIT_MS = 60_000;
 
 export interface FrontOptions {
   port: number;
   appPort: number;
   revision: string;
+  /** How long a request waits for the app to accept before it gets a 503. */
+  appWaitMs?: number;
 }
 
 /** The platform passes the caller's Authorization through and says `http` for an HTTPS request (research.md). */
@@ -24,40 +27,53 @@ export function responseHeaders(upstream: IncomingHttpHeaders, revision: string)
   return { ...upstream, [REVISION_HEADER]: revision, "x-robots-tag": "noindex" };
 }
 
+const STAMPED = new RegExp(`^(?:${REVISION_HEADER}|x-robots-tag):`, "i");
+
 export class Front {
   private readonly options: FrontOptions;
   private server: Server | null = null;
   private readonly agent = new Agent({ keepAlive: true });
   private readonly upgraded = new Set<Socket>();
-  private closed = false;
+  private appUp = false;
 
   constructor(options: FrontOptions) {
     this.options = options;
   }
 
-  /** Resolves once it listens, which is only once the app accepts a connection: until then the platform holds a
-   * request for its own 60 s instead of getting a 503 from us. */
+  /** Binds before the app starts, so the app can never take the public port; a request then waits for the app. */
   async listen(host = "0.0.0.0"): Promise<number> {
-    while (!this.closed && !(await accepts(this.options.appPort))) await new Promise((resolve) => setTimeout(resolve, ACCEPT_POLL_MS));
-    const server = createServer((req, res) => this.forward(req, res));
-    server.on("upgrade", (req, socket, head) => this.upgrade(req, socket as Socket, head));
+    const server = createServer((req, res) => void this.forward(req, res));
+    server.on("upgrade", (req, socket, head) => void this.upgrade(req, socket as Socket, head));
     this.server = server;
     await new Promise<void>((resolve) => server.listen(this.options.port, host, resolve));
     return (server.address() as AddressInfo).port;
   }
 
   close(): void {
-    this.closed = true;
     this.server?.close();
     this.server?.closeAllConnections();
     for (const socket of this.upgraded) socket.destroy();
     this.agent.destroy();
   }
 
-  private forward(req: IncomingMessage, res: ServerResponse): void {
+  private async appAccepts(): Promise<boolean> {
+    const until = Date.now() + (this.options.appWaitMs ?? APP_WAIT_MS);
+    while (!this.appUp) {
+      this.appUp = await accepts(this.options.appPort);
+      if (this.appUp || Date.now() >= until) break;
+      await new Promise((resolve) => setTimeout(resolve, ACCEPT_POLL_MS));
+    }
+    return this.appUp;
+  }
+
+  private async forward(req: IncomingMessage, res: ServerResponse): Promise<void> {
     const { revision, appPort } = this.options;
     if (req.method === "GET" && req.url === "/robots.txt") {
       res.writeHead(200, responseHeaders({ "content-type": "text/plain" }, revision)).end(ROBOTS);
+      return;
+    }
+    if (!(await this.appAccepts())) {
+      res.writeHead(503, responseHeaders({ "retry-after": String(RETRY_AFTER_S), "content-type": "text/plain" }, revision)).end("The preview is starting.\n");
       return;
     }
     const upstream = request({ host: "127.0.0.1", port: appPort, method: req.method, path: req.url, headers: requestHeaders(req.headers), agent: this.agent });
@@ -66,6 +82,7 @@ export class Front {
       answer.pipe(res);
     });
     upstream.on("error", () => {
+      this.appUp = false;
       if (res.headersSent) {
         res.destroy();
         return;
@@ -75,7 +92,11 @@ export class Front {
     req.pipe(upstream);
   }
 
-  private upgrade(req: IncomingMessage, client: Socket, head: Buffer): void {
+  private async upgrade(req: IncomingMessage, client: Socket, head: Buffer): Promise<void> {
+    if (!(await this.appAccepts())) {
+      client.destroy();
+      return;
+    }
     const app = connect(this.options.appPort, "127.0.0.1");
     this.upgraded.add(client).add(app);
     const drop = () => {
@@ -115,8 +136,9 @@ function relayHead(app: Socket, client: Socket, revision: string, drop: () => vo
       return;
     }
     app.off("data", onData);
-    const added = `\r\n${REVISION_HEADER}: ${revision}\r\nx-robots-tag: noindex`;
-    client.write(Buffer.concat([buffered.subarray(0, end), Buffer.from(added), buffered.subarray(end)]));
+    const lines = buffered.subarray(0, end).toString("latin1").split("\r\n").filter((line) => !STAMPED.test(line));
+    lines.push(`${REVISION_HEADER}: ${revision}`, "x-robots-tag: noindex");
+    client.write(Buffer.concat([Buffer.from(lines.join("\r\n"), "latin1"), buffered.subarray(end)]));
     app.pipe(client);
     client.pipe(app);
     app.on("end", () => client.end());

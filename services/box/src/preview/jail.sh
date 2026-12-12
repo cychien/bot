@@ -28,6 +28,7 @@ exec unshare --mount --propagation private sh -c '
   mount --bind "$here" "$mount_at" && mount -o remount,bind,ro "$mount_at" || exit 70
   mount -t tmpfs -o size=1m none /home/sprite || exit 70
   mount -t tmpfs -o size=1m none /root || exit 70
+  for shared in /tmp /var/tmp /dev/shm; do mount -t tmpfs -o size=512m,mode=1777 none "$shared" || exit 70; done
   cd /srv/preview || exit 70
   exec setpriv --reuid=preview --regid=preview --init-groups --no-new-privs --inh-caps=-all \
     env -i PATH="$node_bin:/usr/bin:/bin" HOME=/srv/preview PORT="$port" PREVIEW=1 \

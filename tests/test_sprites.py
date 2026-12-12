@@ -44,7 +44,7 @@ def guest(*words):
 
 
 def step(*words):
-    return guest("python3", "/tmp/sprites-remote.py", *words)
+    return guest("python3", "-I", "/tmp/sprites-remote.py", *words)
 
 
 class ControlPlane:
@@ -134,7 +134,7 @@ class Harness(unittest.TestCase):
             (step("secret", "CLAUDE_CODE_OAUTH_TOKEN"), self.oauth),
             (step("claude", "--tools", "https://tools.xyz030206.workers.dev/mcp"), None),
             ([*SCP, str(ROOT / "install.py"), "project-blog--default--acme@sprites.dev:/tmp/bot-install.py"], None),
-            (guest("python3", "/tmp/bot-install.py", "all", "--agent", "claude", "--ref", "main"), None),
+            (guest("python3", "-I", "/tmp/bot-install.py", "all", "--agent", "claude", "--ref", "main"), None),
             (step("env", "--gateway", "https://gateway.xyz030206.workers.dev", "--telemetry",
                   "https://telemetry.xyz030206.workers.dev/otlp/v1/logs"), None),
             (step("repos", "https://github.com/o/blog.git", "https://github.com/o/notes"), None),
@@ -228,7 +228,7 @@ class New(Harness):
         self.assertEqual(lines[1], f"  $ ssh -T -o BatchMode=yes acme@sprites.dev "
                                    f"{shlex.quote(f'sprite create project-blog --input-json {shlex.quote(IDLE_JSON)}')}")
         self.assertEqual(lines[4], f"  $ ssh -T -o BatchMode=yes project-blog--default--acme@sprites.dev "
-                                   f"'python3 /tmp/sprites-remote.py secret BOT_TOKEN' < {self.bot}")
+                                   f"'python3 -I /tmp/sprites-remote.py secret BOT_TOKEN' < {self.bot}")
         self.assertIn("all --agent claude --ref feat/assistant", lines[8])
         self.assertIn(f"--url {URL}", lines[12])
         self.assertEqual(self.said[-1], f"  write {self.home / '.ssh' / 'projects' / 'blog.conf'} and include it from "
@@ -380,7 +380,7 @@ if line.startswith("sprite get"):
     print('{{"data":{{"name":"project-blog","config":{{"auto_idle":"suspend","idle_timeout_ms":300000}},'
           '"url_settings":{{"auth":"sprite"}}}}}}')
 elif "--default--" in sys.argv[-2]:
-    print("on the Sprite: " + line.split()[2])
+    print("on the Sprite: " + line.split()[3])
 """
 
 
@@ -523,10 +523,11 @@ class Sprite(ControlPlane):
             self.uploads[argv[-1].rsplit(":", 1)[1]] = argv[-2]
             return 0, ""
         command = shlex.split(argv[-1])
-        if command[1] == "/tmp/bot-install.py":
+        assert command[:2] == ["python3", "-I"], command
+        if command[2] == "/tmp/bot-install.py":
             self.skit()
             return 0, ""
-        return self.remote(self.uploads[command[1]], command[2:], stdin)
+        return self.remote(self.uploads[command[2]], command[3:], stdin)
 
     def remote(self, script, args, stdin=None):
         with open(stdin, "rb") if stdin else open(os.devnull, "rb") as f:
@@ -980,11 +981,13 @@ class RemoteSteps(unittest.TestCase):
             "http": {"endpoint": {"port": 8080, "protocol": "http"}, "process": {"argv": ["box"]}, "exposure": "authenticated"},
             "blog-pr-1": {"endpoint": {"port": 4100}, "process": {"argv": ["sudo", jail, "blog-pr-1", "4100"]}, "exposure": "public"},
             "blog-pr-2": {"endpoint": {"port": 4102}, "process": {"argv": ["sudo", jail, "blog-pr-9", "4102"]}, "exposure": "public"},
+            "blog-pr-4": {"endpoint": {"port": 8080}, "process": {"argv": ["sudo", jail, "blog-pr-4", "4106"]}, "exposure": "public"},
             "blog-pr-3-a--b": {"endpoint": {"port": 4104}, "process": {"argv": ["sudo", jail, "blog-pr-3-a--b", "4104"]}, "exposure": "public"}}))
         _, out, _ = self.step("check", "--user", "sprite")
         problems = [line for line in out.splitlines() if "blog-pr" in line]
         self.assertEqual(problems, ["check: service blog-pr-2 is not ours", "check: service blog-pr-2 is not private (exposure public)",
-                                    "check: service blog-pr-3-a--b is not ours", "check: service blog-pr-3-a--b is not private (exposure public)"])
+                                    "check: service blog-pr-3-a--b is not ours", "check: service blog-pr-3-a--b is not private (exposure public)",
+                                    "check: service blog-pr-4 is not ours", "check: service blog-pr-4 is not private (exposure public)"])
 
     def test_check_names_every_problem(self):
         h = self.sprite.home

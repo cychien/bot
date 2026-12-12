@@ -5,7 +5,8 @@
 //   ports/<service>         its reserved port pair
 //   locks/, ports.lock      one up or down per service; one port pick at a time
 import type { ServeSpec } from "./jail.ts";
-import { closeSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync, writeSync } from "node:fs";
+import { randomUUID } from "node:crypto";
+import { linkSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { parseService, type ServiceName } from "./names.ts";
 
@@ -109,21 +110,45 @@ export function holdLock(path: string, waitMs = LOCK_WAIT_MS, now: () => number 
   mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
   const until = now() + waitMs;
   for (;;) {
+    const claim = `${path}.${process.pid}.${randomUUID()}`;
+    writeFileSync(claim, String(process.pid), { mode: 0o600 });
     try {
-      const fd = openSync(path, "wx", 0o600);
-      writeSync(fd, String(process.pid));
-      closeSync(fd);
+      linkSync(claim, path);
       return () => rmSync(path, { force: true });
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+    } finally {
+      rmSync(claim, { force: true });
     }
-    const holder = Number(readFileSync(path, "utf8").trim() || "0");
+    let holder: number;
+    try {
+      holder = Number(readFileSync(path, "utf8"));
+    } catch {
+      continue;
+    }
     if (!alive(holder)) {
-      rmSync(path, { force: true });
+      takeOver(path, holder);
       continue;
     }
     if (now() > until) throw new StateError(`${path} is held by pid ${holder}`);
     Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 100);
+  }
+}
+
+/** Removes a dead holder's lock only if it still names that holder, so two waiters cannot remove a third's new lock. */
+function takeOver(path: string, holder: number): void {
+  const aside = `${path}.dead.${randomUUID()}`;
+  try {
+    renameSync(path, aside);
+  } catch {
+    return;
+  }
+  if (Number(readFileSync(aside, "utf8")) === holder) rmSync(aside, { force: true });
+  else {
+    try {
+      linkSync(aside, path);
+    } catch {}
+    rmSync(aside, { force: true });
   }
 }
 

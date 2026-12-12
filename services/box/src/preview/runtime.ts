@@ -9,10 +9,10 @@ import type { Readable } from "node:stream";
 import { fileURLToPath } from "node:url";
 import { ContractError, readApp, readTestValues, resolveEnvironment, type Target, type TreeSource } from "./app.ts";
 import { ConfigError, spriteIdentity } from "../config.ts";
-import { Jail, JAIL_FAILED, SPEC_VERSION, type ServeSpec } from "./jail.ts";
-import { hostOf, NameError, parseService, repoKey, serviceNames, serviceUrl, type Host, type ServiceName } from "./names.ts";
+import { Jail, JAIL_FAILED, SPEC_VERSION, type JailTask, type ServeSpec } from "./jail.ts";
+import { hostOf, LABEL_MAX, NameError, parseService, repoKey, serviceNames, serviceUrl, type Host, type ServiceName } from "./names.ts";
 import { Platform, runFile, type Registered } from "./platform.ts";
-import { holdLock, type PreviewState, StateDir } from "./state.ts";
+import { type PreviewState, StateDir } from "./state.ts";
 import type { DownOk, Failed, FailedStage, StatusOk, StatusRow, UpOk, UpTarget } from "./wire.ts";
 
 export const HEALTH_S = 180;
@@ -40,7 +40,8 @@ export interface Deps {
   state: StateDir;
   jail: Jail;
   platform: Platform;
-  testValuesPath: string;
+  /** `<repo>.json` per repository: a pull request names test keys of its own repository only. */
+  testValuesDir: string;
   /** GET http://127.0.0.1:<port><path>, or null when nothing accepts. */
   probe: (port: number, path: string) => Promise<Probe | null>;
   /** The head's tree as a tar stream: `git archive`, or the tree folder for make-preview's proof. */
@@ -66,16 +67,18 @@ export function upPlan(names: readonly ServiceName[], have: readonly Have[], hea
 }
 
 /** Every trace of the repository's previews whose pull request is not kept: a service with state, and a registered
- * preview service with no state whose name carries the repository's key. Pure. */
-export function sweepPlan(repo: string, keep: ReadonlySet<number>, have: readonly Have[], registered: readonly Registered[], isPreview: (argv: readonly string[]) => boolean): ServiceName[] {
+ * preview service with no state whose name carries the repository's key, or a key cut from it when the host label
+ * forced a cut. A key another repository's state holds is never this one's. Pure. */
+export function sweepPlan(repo: string, keep: ReadonlySet<number>, have: readonly Have[], registered: readonly Registered[], isPreview: (argv: readonly string[]) => boolean, host: Host): ServiceName[] {
   const fromState = have.filter((h) => h.state.repo === repo && !keep.has(h.state.pr)).map((h) => h.service);
   const known = new Set(have.map((h) => h.service as string));
   const claimed = new Set(have.filter((h) => h.state.repo !== repo).map((h) => parseService(h.service)!.key));
   const key = repoKey(repo);
+  const ours = (found: string, pr: number) => found === key || (key.startsWith(found) && `${key}-pr-${pr}-${"t".repeat(16)}--${host.sprite}--default--${host.org}`.length > LABEL_MAX);
   const orphans = registered.flatMap((r) => {
     const parsed = parseService(r.name);
     if (!parsed || known.has(r.name) || !isPreview(r.argv) || keep.has(parsed.pr) || claimed.has(parsed.key)) return [];
-    return key.startsWith(parsed.key) ? [parsed.service] : [];
+    return ours(parsed.key, parsed.pr) ? [parsed.service] : [];
   });
   return [...new Set([...fromState, ...orphans])].sort();
 }
@@ -113,7 +116,7 @@ export class PreviewRuntime {
     if (chosen.length === 0) return failed("contract", request.only, `.preview/app.json declares no target ${request.only}`);
     const have = this.deps.state.list().filter((h) => h.state.repo === repo && h.state.pr === request.pr);
     const plan = upPlan(names, have, head);
-    const testValues = readTestValues(this.deps.testValuesPath);
+    const testValues = readTestValues(join(this.deps.testValuesDir, `${repo}.json`));
     const results = await Promise.all(chosen.map(({ target, service }) => this.bootTarget(request, repo, target, service, testValues)));
     const failure = results.find((r): r is Failed => "failed" in r);
     if (failure) return failure;
@@ -127,11 +130,14 @@ export class PreviewRuntime {
     const head = request.source.head;
     const url = serviceUrl(service, host).href;
     const { env, waiting } = resolveEnvironment(target, testValues);
+    const answer = { name: target.name, service, url, waiting, public: platform.canExpose };
     const release = state.lock(service);
     try {
       const was = state.read(service);
-      const answer = (u: string) => ({ name: target.name, service, url: u, waiting, public: platform.canExpose });
-      if (was?.head === head && (await this.healthy(was.port, target.healthPath, head))) return answer(url);
+      if (was?.head === head && (await this.healthy(was.port, target.healthPath, head))) {
+        if (platform.canExpose) await platform.expose(service);
+        return answer;
+      }
       const port = state.port(service);
       if ((await jail.run({ v: SPEC_VERSION, kind: "has", service, head })).code !== 0) {
         const exported = await jail.run({ v: SPEC_VERSION, kind: "export", service, head }, this.deps.archive(request.source));
@@ -143,26 +149,44 @@ export class PreviewRuntime {
       }
       const spec: ServeSpec = { v: SPEC_VERSION, kind: "serve", service, port, appPort: port + 1, head, dir: target.dir, origin: url.replace(/\/$/, ""), env, boot: target.boot };
       const previous = state.writeLaunch(spec);
-      await platform.start(service, jail.serviceArgv(service, port), port);
-      const outcome = await this.waitHealthy(service, port, target.healthPath, head);
-      if (outcome !== "healthy") {
-        if (previous) {
-          state.writeLaunch(previous);
-          await platform.start(service, jail.serviceArgv(service, port), port);
-        } else {
-          await platform.remove(service);
-          state.removeLaunch(service);
-          await jail.run({ v: SPEC_VERSION, kind: "remove", service });
-        }
-        return outcome;
+      let outcome: "healthy" | Failed;
+      try {
+        const started = await platform.start(service, jail.serviceArgv(service, port), port);
+        if (started === "created" && platform.canExpose) await platform.conceal(service);
+        outcome = await this.waitHealthy(service, port, target.healthPath, head);
+        if (outcome === "healthy" && platform.canExpose) await platform.expose(service);
+      } catch (error) {
+        await this.putBack(service, previous, port);
+        throw error;
       }
-      if (platform.canExpose) await platform.expose(service);
-      await jail.run({ v: SPEC_VERSION, kind: "switch", service, head });
+      if (outcome !== "healthy") {
+        await this.putBack(service, previous, port);
+        return { failed: { ...outcome.failed, target: target.name } };
+      }
+      await this.task({ v: SPEC_VERSION, kind: "switch", service, head });
       state.write(service, { repo, pr: request.pr, target: target.name, head, port, url, booted_at: new Date(this.deps.now()).toISOString() });
-      return answer(url);
+      return answer;
     } finally {
       release();
     }
+  }
+
+  /** The previous head's launch back and started, or a first head's every trace gone. */
+  private async putBack(service: ServiceName, previous: ServeSpec | null, port: number): Promise<void> {
+    if (previous) {
+      this.deps.state.writeLaunch(previous);
+      await this.deps.platform.start(service, this.deps.jail.serviceArgv(service, port), port);
+      return;
+    }
+    if (this.deps.platform.canExpose) await this.deps.platform.conceal(service);
+    await this.deps.platform.remove(service);
+    await this.task({ v: SPEC_VERSION, kind: "remove", service });
+    this.deps.state.remove(service);
+  }
+
+  private async task(task: JailTask): Promise<void> {
+    const ran = await this.deps.jail.run(task);
+    if (ran.code !== 0) throw new Error(`the jailed ${task.kind} of ${task.service} exited ${ran.code}: ${ran.lines.slice(-3).join(" / ")}`);
   }
 
   private async healthy(port: number, path: string, head: string): Promise<boolean> {
@@ -203,7 +227,7 @@ export class PreviewRuntime {
     const repo = repoName(repoDir);
     const services = this.deps.state.list().filter((h) => h.state.repo === repo && h.state.pr === pr).map((h) => h.service);
     const registered = await this.deps.platform.list();
-    const orphans = sweepPlan(repo, new Set(), [], registered, (argv) => this.deps.jail.isService(argv)).filter((s) => parseService(s)!.pr === pr);
+    const orphans = sweepPlan(repo, new Set(), this.deps.state.list(), registered, (argv) => this.deps.jail.isService(argv), this.deps.host).filter((s) => parseService(s)!.pr === pr);
     const all = [...new Set([...services, ...orphans])].sort();
     for (const service of all) await this.takeDown(service);
     return { down: all.map((service) => ({ service, pr })) };
@@ -211,7 +235,7 @@ export class PreviewRuntime {
 
   async sweep(repoDir: string, keep: ReadonlySet<number>): Promise<DownOk> {
     const repo = repoName(repoDir);
-    const plan = sweepPlan(repo, keep, this.deps.state.list(), await this.deps.platform.list(), (argv) => this.deps.jail.isService(argv));
+    const plan = sweepPlan(repo, keep, this.deps.state.list(), await this.deps.platform.list(), (argv) => this.deps.jail.isService(argv), this.deps.host);
     for (const service of plan) await this.takeDown(service);
     return { down: plan.map((service) => ({ service, pr: parseService(service)!.pr })) };
   }
@@ -222,7 +246,7 @@ export class PreviewRuntime {
     try {
       if (this.deps.platform.canExpose) await this.deps.platform.conceal(service);
       await this.deps.platform.remove(service);
-      await this.deps.jail.run({ v: SPEC_VERSION, kind: "remove", service });
+      await this.task({ v: SPEC_VERSION, kind: "remove", service });
       this.deps.state.remove(service);
     } finally {
       release();
@@ -294,8 +318,8 @@ export function connect(agents: string = join(homedir(), ".agents")): PreviewRun
     host: hostOf(identity.url),
     state,
     jail: new Jail(join(dirname(fileURLToPath(import.meta.url)), "jail.sh"), state.tasksDir),
-    platform: new Platform({ spriteEnv: identity.spriteEnv, sprite: identity.sprite, token, run: runFile, fetch, lock: () => holdLock(join(state.root, "exposure.lock")) }),
-    testValuesPath: join(agents, "preview", "test-values.json"),
+    platform: new Platform({ spriteEnv: identity.spriteEnv, sprite: identity.sprite, token, run: runFile, fetch }),
+    testValuesDir: join(agents, "preview", "test-values"),
     probe: probeLocal,
     archive: archiveOf,
     now: Date.now,

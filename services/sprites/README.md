@@ -28,8 +28,8 @@ It runs in either phase, in order, each step safe to run again:
 3. Writes `BOT_TOKEN` and `CLAUDE_CODE_OAUTH_TOKEN` from the files named into `~/.agents/secrets/` (mode 600). Each
    value goes over the command's stdin: never an argument, a log line, a template, or another file. With
    `--sprite-token-file`, also `SPRITE_TOKEN`: a token limited to this one Sprite, made by the owner (`ssh
-   <org>@sprites.dev token attenuate <org token> --sprite project-<name>=...`, or the dashboard), with which its
-   previews make themselves public. A rerun without the flag keeps the one written; without one, previews stay private.
+   <org>@sprites.dev token attenuate <org token> --ttl 31536000 --sprite project-<name>=update`, or the dashboard),
+   with which its previews make themselves public. A rerun without the flag keeps the one written; without one, previews stay private.
 4. Moves the image's preinstalled Claude Code configuration (its skills and `bypassPermissions`) to `~/.claude.image`,
    once, and writes ours: the default permission mode and the `tools` MCP server with `Authorization: Bearer
    ${BOT_TOKEN}`.

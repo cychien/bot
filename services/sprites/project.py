@@ -114,7 +114,7 @@ class Projects:
         self.home = pathlib.Path(home or pathlib.Path.home())
 
     def remote(self, step, sprite, *words, stdin=None):
-        self.sprites.guest(step, sprite, ["python3", REMOTE, *words], stdin=stdin)
+        self.sprites.guest(step, sprite, ["python3", "-I", REMOTE, *words], stdin=stdin)
 
     def phase(self):
         phase = json.loads(self.phase_file.read_text()).get("phase")
@@ -167,7 +167,7 @@ class Projects:
         self.say(f"{sprite}: Claude Code configuration, skills, and hooks")
         self.remote("replacing the image's Claude Code configuration", sprite, "claude", "--tools", urls["tools"])
         self.sprites.upload("uploading the installer", sprite, ROOT / "install.py", INSTALLER)
-        self.sprites.guest("installing the skills", sprite, ["python3", INSTALLER, "all", "--agent", "claude", "--ref", ref])
+        self.sprites.guest("installing the skills", sprite, ["python3", "-I", INSTALLER, "all", "--agent", "claude", "--ref", ref])
         self.remote("writing the shell environment", sprite, "env", "--gateway", urls["gateway"], "--telemetry", urls["telemetry"])
         self.say(f"{sprite}: repositories")
         self.remote("cloning the repositories", sprite, "repos", *repos)

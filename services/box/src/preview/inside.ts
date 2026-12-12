@@ -2,7 +2,7 @@
 // The jailed side's one entry: jail.sh execs it as `preview` with the spec on fd 3. It imports only node: modules and its
 // neighbors in this folder, because the jail sees this folder alone.
 import { spawn, spawnSync } from "node:child_process";
-import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync, writeSync } from "node:fs";
+import { closeSync, constants, existsSync, fstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, renameSync, rmSync, symlinkSync, writeFileSync, writeSync } from "node:fs";
 import { join } from "node:path";
 import { Front } from "./front.ts";
 import { SPEC_VERSION, type JailSpec, type JailTask, type ServeSpec } from "./jail.ts";
@@ -49,38 +49,61 @@ export async function serve(spec: ServeSpec): Promise<number> {
   const log = openSync(join(dir, "boot.log"), "w");
   const status = (failed: BootStatus["failed"]) => writeFileSync(join(dir, "boot.json"), JSON.stringify({ revision: spec.head, failed } satisfies BootStatus));
   status(null);
-  const cwd = join(dir, spec.head, spec.dir);
-  const env = appEnv(spec, process.env);
-  for (const stage of ["prepare", "seed"] as const) {
-    const command = spec.boot[stage];
-    if (command === null) continue;
-    writeSync(log, `== ${stage}: ${command}\n`);
-    const ran = spawnSync("sh", ["-c", command], { cwd, env, stdio: ["ignore", log, log] });
-    if (ran.status !== 0) {
-      status({ stage, code: ran.status ?? 1 });
-      return ran.status ?? 1;
-    }
-  }
-  writeSync(log, `== serve: ${spec.boot.serve}\n`);
-  const app = spawn("sh", ["-c", spec.boot.serve], { cwd, env, stdio: ["ignore", log, log], detached: true });
   const front = new Front({ port: spec.port, appPort: spec.appPort, revision: spec.head });
-  const ended = new Promise<number>((resolve) => {
-    app.on("exit", (code, signal) => resolve(code ?? (signal ? 0 : 1)));
-    app.on("error", () => resolve(1));
-  });
-  const stop = () => {
-    try {
-      process.kill(-app.pid!, "SIGTERM");
-    } catch {}
-  };
-  process.on("SIGTERM", stop);
-  process.on("SIGINT", stop);
-  void front.listen();
-  const code = await ended;
-  front.close();
-  if (code !== 0) status({ stage: "serve", code });
-  closeSync(log);
-  return code;
+  await front.listen();
+  try {
+    const cwd = join(dir, spec.head, spec.dir);
+    const env = appEnv(spec, process.env);
+    for (const stage of ["prepare", "seed"] as const) {
+      const command = spec.boot[stage];
+      if (command === null) continue;
+      writeSync(log, `== ${stage}: ${command}\n`);
+      const ran = spawnSync("sh", ["-c", command], { cwd, env, stdio: ["ignore", log, log] });
+      if (ran.status !== 0) {
+        status({ stage, code: ran.status ?? 1 });
+        return ran.status ?? 1;
+      }
+    }
+    writeSync(log, `== serve: ${spec.boot.serve}\n`);
+    const app = spawn("sh", ["-c", spec.boot.serve], { cwd, env, stdio: ["ignore", log, log], detached: true });
+    const ended = new Promise<number>((resolve) => {
+      app.on("exit", (code, signal) => resolve(code ?? (signal ? 0 : 1)));
+      app.on("error", () => resolve(1));
+    });
+    const stop = () => {
+      try {
+        process.kill(-app.pid!, "SIGTERM");
+      } catch {}
+    };
+    process.on("SIGTERM", stop);
+    process.on("SIGINT", stop);
+    const code = await ended;
+    if (code !== 0) status({ stage: "serve", code });
+    return code;
+  } finally {
+    front.close();
+    closeSync(log);
+  }
+}
+
+/** The tail of a file the preview wrote, opened without following a link or waiting on a FIFO it planted. */
+function readOwnFile(path: string, limit = 64 * 1024): string {
+  let fd: number;
+  try {
+    fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  } catch {
+    return "";
+  }
+  try {
+    const stat = fstatSync(fd);
+    if (!stat.isFile()) return "";
+    const length = Math.min(stat.size, limit);
+    const buffer = Buffer.alloc(length);
+    readSync(fd, buffer, 0, length, stat.size - length);
+    return buffer.toString("utf8");
+  } finally {
+    closeSync(fd);
+  }
 }
 
 export async function runTask(spec: JailTask): Promise<number> {
@@ -111,9 +134,8 @@ export async function runTask(spec: JailTask): Promise<number> {
       return 0;
     }
     case "inspect": {
-      const read = (name: string) => (existsSync(join(dir, name)) ? readFileSync(join(dir, name), "utf8") : "");
-      process.stdout.write(`${read("boot.json").trim() || "null"}\n`);
-      process.stdout.write(read("boot.log").split("\n").slice(-40).join("\n"));
+      process.stdout.write(`${readOwnFile(join(dir, "boot.json")).trim().split("\n")[0] || "null"}\n`);
+      process.stdout.write(readOwnFile(join(dir, "boot.log")).split("\n").slice(-40).join("\n"));
       return 0;
     }
     case "remove":

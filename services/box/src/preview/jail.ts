@@ -10,6 +10,9 @@ import type { ServiceName } from "./names.ts";
 
 export const SPEC_VERSION = 1;
 export const JAIL_FAILED = 70;
+export const TIMED_OUT = 124;
+/** A task's output and exit are the preview's to shape, so none may hold `up` or `down` for good. */
+export const TASK_TIMEOUT_MS: Record<JailTask["kind"], number> = { export: 600_000, install: 1_800_000, switch: 60_000, inspect: 30_000, remove: 300_000, has: 30_000 };
 export const LOG_LINES = 40;
 /** Where jail.sh binds this folder read-only before it hides /home/sprite: the jailed side's only code. */
 export const RUNTIME_MOUNT = "/run/preview-runtime";
@@ -86,10 +89,25 @@ export class Jail {
       };
       child.stdout?.on("data", take);
       child.stderr?.on("data", take);
+      let timedOut = false;
+      const timers: NodeJS.Timeout[] = [];
       const code = await new Promise<number>((resolve) => {
+        timers.push(
+          setTimeout(() => {
+            timedOut = true;
+            child.kill("SIGTERM");
+            timers.push(setTimeout(() => child.kill("SIGKILL"), 5000));
+          }, TASK_TIMEOUT_MS[task.kind]),
+        );
         child.on("error", () => resolve(JAIL_FAILED));
         child.on("close", (exit) => resolve(exit ?? JAIL_FAILED));
+        // sudo relays the TERM to the task, but a process the task left behind may still hold its output open.
+        child.on("exit", () => timedOut && resolve(TIMED_OUT));
       });
+      for (const timer of timers) clearTimeout(timer);
+      child.stdout?.destroy();
+      child.stderr?.destroy();
+      if (timedOut) lines.push(`the ${task.kind} task did not end within ${TASK_TIMEOUT_MS[task.kind] / 1000} s`);
       if (partial) lines.push(partial);
       return { code, lines: lines.slice(-LOG_LINES) };
     } finally {
