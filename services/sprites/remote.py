@@ -23,7 +23,10 @@ import subprocess
 import sys
 import re
 import tempfile
+import time
+import urllib.error
 import urllib.parse
+import urllib.request
 
 SECRETS = ("BOT_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN")
 IMAGE_BACKUP = ".claude.image"
@@ -302,6 +305,20 @@ def box(a):
     service("http", [str(wrapper)], a.doorbell_port, reads=reads, revision=commit)
 
 
+def answers(port, attempts=20):
+    """Whether something answers HTTP on the port, tried every half second: a box just restarted takes a moment."""
+    for attempt in range(attempts):
+        try:
+            urllib.request.urlopen(f"http://127.0.0.1:{port}/", timeout=2).close()
+            return True
+        except urllib.error.HTTPError:
+            return True
+        except OSError:
+            if attempt + 1 < attempts:
+                time.sleep(0.5)
+    return False
+
+
 def check(user):
     """What a live run must show: our Claude configuration only, skit's hooks, the tools MCP server, the box as the only
     service and private, and the guest API reachable."""
@@ -329,6 +346,8 @@ def check(user):
         problems.append("service http (the box) is missing")
     elif services["http"].get("desired_state") != "running":
         problems.append(f"service http (the box) is {services['http'].get('desired_state')}, not running")
+    elif not answers(port := (services["http"].get("endpoint") or {}).get("port")):
+        problems.append(f"service http (the box) does not answer on port {port}")
     for service_name, definition in sorted(services.items()):
         if service_name != "http":
             problems.append(f"service {service_name} is not ours")

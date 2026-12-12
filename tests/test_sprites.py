@@ -1,6 +1,7 @@
 """sprites: `project` provisions a project's Sprite on Sprites 2 in a fixed, idempotent sequence, leaves land work with
 the laptop in phase 1, and never lets a secret reach an argument, an output, or any file but its own on the Sprite."""
 import contextlib
+import http.server
 import io
 import json
 import os
@@ -11,6 +12,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import threading
 import unittest
 from unittest import mock
 
@@ -87,6 +89,11 @@ class ControlPlane:
 
     def guest(self, argv, stdin):
         return 0, ""
+
+
+class QuietHandler(http.server.BaseHTTPRequestHandler):
+    def log_message(self, *args):
+        pass
 
 
 class Harness(unittest.TestCase):
@@ -411,6 +418,15 @@ class ControlPlaneAnswers(unittest.TestCase):
         with self.assertRaises(sprites2.Failed):
             sprites2.service_url("p" * 40, "http", "bot-979")
 
+    def test_only_a_not_found_code_means_no_such_sprite(self):
+        plane = ControlPlane()
+        sprites = sprites2.Sprites(plane, "acme")
+        self.assertIsNone(sprites.get("project-blog"))
+        plane.control = lambda words: (1, '{"type":"error","code":"forbidden","message":"lookup failed: not_found: image"}\n')
+        with self.assertRaises(sprites2.Failed) as caught:
+            sprites.get("project-blog")
+        self.assertEqual(str(caught.exception), "reading project-blog: forbidden: lookup failed: not_found: image")
+
     def test_a_nonzero_exit_without_an_error_line_still_fails(self):
         plane = ControlPlane()
         plane.control = lambda words: (255, "")
@@ -534,6 +550,14 @@ class OnTheSprite(Harness):
         super().setUp()
         self.sprite = Sprite(self.base)
         self.sprite.images_preinstalled_claude()
+        box = http.server.HTTPServer(("127.0.0.1", 0), QuietHandler)
+        threading.Thread(target=box.serve_forever, daemon=True).start()
+        self.addCleanup(box.server_close)
+        self.addCleanup(box.shutdown)
+        self.port = box.server_address[1]
+        patcher = mock.patch.object(project, "DOORBELL_PORT", self.port)
+        patcher.start()
+        self.addCleanup(patcher.stop)
         self.origin = self.base / "blog"
         subprocess.run(["git", "init", "-q", str(self.origin)], check=True)
         subprocess.run(["git", "-C", str(self.origin), "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q",
@@ -570,11 +594,11 @@ class OnTheSprite(Harness):
             "gateway": "https://gateway.xyz030206.workers.dev",
             "claude": str(self.sprite.bin / "claude"),
             "modelAuth": {"kind": "subscription"},
-            "hold": {"graceS": 60, "processGraceS": 21600, "doorbellPort": 8080},
+            "hold": {"graceS": 60, "processGraceS": 21600, "doorbellPort": self.port},
             "spriteEnv": str(self.sprite.bin / "sprite-env"),
         })
         creates = [c for c in self.sprite.services_calls() if c[1] == "create"]
-        self.assertEqual(creates, [["services", "create", "http", "--http-port", "8080", "--restart", "always", "--",
+        self.assertEqual(creates, [["services", "create", "http", "--http-port", str(self.port), "--restart", "always", "--",
                                     str(h / ".agents" / "box" / "run")]])
         self.assertFalse((h / ".agents" / "land" / "runner.json").exists())
 
@@ -845,17 +869,26 @@ class RemoteSteps(unittest.TestCase):
         self.assertEqual(box(), (0, "service http: restarted\n", ""))
         self.assertEqual(box(), (0, "service http: unchanged\n", ""))
 
-    def test_a_stopped_box_is_started_again(self):
+    def test_a_stopped_box_is_started_again_and_check_asks_its_port(self):
         self.sprite.commit_box("")
+        server = http.server.HTTPServer(("127.0.0.1", 0), QuietHandler)
+        port = server.server_address[1]
         args = ["box", "--sprite", "project-blog", "--url", URL, "--project", "blog", "--dir-name", "blog", "--desk",
                 "wss://d", "--tools", "https://t", "--telemetry", "https://o", "--gateway", "https://g", "--doorbell-port",
-                "8080"]
+                str(port)]
         self.assertEqual(self.step(*args)[1], "service http: created\n")
         subprocess.run([str(self.sprite.bin / "sprite-env"), "services", "stop", "http"], env=self.sprite.env, check=True)
         self.assertIn("check: service http (the box) is stopped, not running\n", self.step("check", "--user", "sprite")[1])
         self.assertEqual(self.step(*args), (0, "service http: started\n", ""))
         self.assertEqual(self.step(*args), (0, "service http: unchanged\n", ""))
-        self.assertNotIn("is stopped", self.step("check", "--user", "sprite")[1])
+        server.server_close()
+        self.assertIn(f"check: service http (the box) does not answer on port {port}\n",
+                      self.step("check", "--user", "sprite")[1])
+        server = http.server.HTTPServer(("127.0.0.1", port), QuietHandler)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        self.assertNotIn("service http", self.step("check", "--user", "sprite")[1])
 
     @unittest.skipUnless(shutil.which("node"), "node is not installed")
     def test_the_box_reads_the_configuration_this_step_writes(self):

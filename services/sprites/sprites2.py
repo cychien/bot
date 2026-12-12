@@ -17,7 +17,9 @@ LABEL_MAX = 63
 
 
 class Failed(Exception):
-    pass
+    def __init__(self, message, code=None):
+        super().__init__(message)
+        self.code = code
 
 
 def default_org():
@@ -50,7 +52,7 @@ def events(text, step):
                 error = {"code": event.get("code"), "message": error or event.get("message"),
                          "request_id": event.get("request_id")}
             request = f", request {error['request_id']}" if error.get("request_id") else ""
-            raise Failed(f"{step}: {error.get('code')}: {error.get('message')}{request}")
+            raise Failed(f"{step}: {error.get('code')}: {error.get('message')}{request}", error.get("code"))
         found.append(event)
     return found
 
@@ -74,7 +76,7 @@ class Sprites:
         try:
             found = self.control(f"reading {sprite}", "sprite", "get", sprite)
         except Failed as e:
-            if ": not_found:" in str(e):
+            if e.code == "not_found":
                 return None
             raise
         return found[-1].get("data", found[-1]) if found else None
