@@ -20,7 +20,6 @@ permissions:
   issues: read
   actions: read
   checks: read
-  deployments: read
 
 concurrency:
   group: land-policy-${{ github.event.pull_request.number }}-${{ github.event.pull_request.head.sha }}

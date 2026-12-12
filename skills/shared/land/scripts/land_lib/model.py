@@ -46,6 +46,8 @@ LABEL_STACKED = "land:stacked"  # added once a PR is linked into a stack; the la
 MAX_FIX_ROUNDS = 2
 LEGACY_PREVIEW_NOTE = ("This repository's .github/land.json still names a preview command, which land no longer runs, and its "
                        "land/policy may still wait for a `## Preview` mark: run `skit land setup` here, then make-preview.")
+FLY_WORKFLOW_PATH = ".github/workflows/land-preview.yml"  # retired: land only says a repository still has it
+FLY_PREVIEWS_NOTE = "{repo} is still on Fly previews: run /make-preview to move them to the Sprite"
 
 
 # --- the repository and its opt-in -------------------------------------------------------------------------------------

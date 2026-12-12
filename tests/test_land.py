@@ -648,15 +648,14 @@ class Runner(unittest.TestCase):
                 api = FakeApi([(r"GET .*/runs\?.*", (200, {"workflow_runs": []}))])
                 self.assertEqual(policy.main(env, api), 0)
                 event.write_text(json.dumps({**PAYLOAD, "action": "labeled", "label": {"name": "land:no-preview"}}))
-                waived = FakeApi([(r"GET .*/land-policy\.yml/runs\?.*", (200, {"workflow_runs": []}))])
+                waived = FakeApi([(r"GET .*/runs\?.*", (200, {"workflow_runs": []}))])
                 self.assertEqual(policy.main(env, waived), 0)
                 event.write_text(json.dumps(PAYLOAD))
                 self.assertEqual(policy.main(env, FakeApi([])), 1)
             self.assertEqual(api.calls, [f"GET repos/o/r/actions/workflows/land-policy.yml/runs?event=pull_request_target&head_sha={HEAD}&per_page=100"])
             self.assertEqual(out.getvalue().split("\n"), [
                 f"waits for cychien to approve {HEAD[:12]}", "design: design/theme.css", f"::notice title={policy.REVIEW_WANTED}::{HEAD}",
-                f"reran 0 verdict run(s) for {HEAD[:12]}",
-                "reran no preview run: GET repos/o/r/actions/workflows/land-preview.yml/runs: HTTP 404", f"reran 0 verdict run(s) for {HEAD[:12]}",
+                f"reran 0 verdict run(s) for {HEAD[:12]}", f"reran 0 verdict run(s) for {HEAD[:12]}",
                 "could not read the pull request: GET repos/o/r/pulls/5: HTTP 404", ""])
 
 
@@ -794,13 +793,13 @@ class Setup(unittest.TestCase):
         want = setup.desired(CONFIGURED)
         events = [c for c in setup.diff(set_up(want, event_policy=None), want) if c.what == "events"]
         self.assertEqual(events, [setup.Change("events", "create Actions policy land: .github/workflows/land-policy.yml and "
-                                                         ".github/workflows/land-refresh.yml and .github/workflows/land-preview.yml may run on "
-                                                         "check_run, pull_request_review, pull_request_target, push, schedule, workflow_dispatch, workflow_run")])
+                                                         ".github/workflows/land-refresh.yml may run on "
+                                                         "check_run, pull_request_review, pull_request_target, push")])
         self.assertEqual([c for c in setup.diff(set_up(want, event_policy=None, private=True), want) if c.what == "events"], [])
         narrowed = {**setup.EVENT_POLICY, "id": 4, "rules": [{"type": "restrict_action_events", "parameters": {"allowed_events": ["push"]}}]}
         self.assertEqual([c.summary.split(":")[0] for c in setup.diff(set_up(want, event_policy=narrowed), want) if c.what == "events"],
                          ["update Actions policy land"])
-        reordered = {**setup.EVENT_POLICY, "id": 4, "rules": [{"type": "restrict_action_events", "parameters": {"allowed_events": ["workflow_run", "push", "workflow_dispatch", "pull_request_target", "schedule", "check_run", "pull_request_review"]}}]}
+        reordered = {**setup.EVENT_POLICY, "id": 4, "rules": [{"type": "restrict_action_events", "parameters": {"allowed_events": ["push", "pull_request_target", "check_run", "pull_request_review"]}}]}
         self.assertEqual([c for c in setup.diff(set_up(want, event_policy=reordered), want) if c.what == "events"], [])
 
     def test_the_policy_is_created_before_the_workflows_that_need_it_or_updated_in_place(self):
@@ -1187,11 +1186,9 @@ class Wiring(unittest.TestCase):
         refresh = workflows.parse(model.REFRESH_PATH, setup.render_workflow(model.REFRESH_PATH))
         self.assertEqual((verdict.triggers, [j.name for j in verdict.jobs], verdict.permissions),
                          ({"pull_request_target": {"types": ["opened", "synchronize", "reopened"]}}, ["land/policy"],
-                          {"contents": "read", "pull-requests": "read", "issues": "read", "actions": "read", "checks": "read",
-                           "deployments": "read"}))
+                          {"contents": "read", "pull-requests": "read", "issues": "read", "actions": "read", "checks": "read"}))
         self.assertEqual((refresh.triggers, [j.name for j in refresh.jobs], refresh.permissions),
                          ({"pull_request_target": {"types": ["edited", "labeled", "unlabeled"]}, "pull_request_review": {"types": ["submitted", "dismissed"]},
-                           "workflow_run": {"workflows": ["land-preview"], "types": ["completed"]},
                            "check_run": {"types": ["completed"]}, "push": {"branches": ["**"]}},
                           ["land/refresh"], {"contents": "read", "pull-requests": "read", "checks": "read", "actions": "write"}))
         self.assertEqual(sorted(set(policy.VERDICT_ACTIONS)), sorted(verdict.triggers["pull_request_target"]["types"]))
@@ -1609,15 +1606,24 @@ class Checks(unittest.TestCase):
 
 
 class BootChecks(unittest.TestCase):
-    def test_preview_boot_is_its_newest_pull_request_target_report_from_actions(self):
-        boot = lambda job, conclusion="SUCCESS", event="pull_request_target": check_run("preview/boot", conclusion=conclusion, event=event, job=job)
+    def test_preview_boot_is_the_land_apps_newest_report(self):
+        def boot(job, conclusion="SUCCESS"):
+            return {**check_run("preview/boot", conclusion=conclusion, job=job), "checkSuite": {"app": {"slug": "cychien-land"}}}
         verdict = check_run("land/policy", event="pull_request_target", job=9)
-        found = github.parse_checks(head_commit([boot(3, "FAILURE"), boot(5), verdict], [suite()]), ("preview/boot",))
-        self.assertEqual(found[0], model.Check("preview/boot", model.CheckState.PASSED, "https://x/job/5", 5))
-        found = github.parse_checks(head_commit([boot(5), boot(6, "FAILURE"), verdict], [suite()]), ("preview/boot",))
+        found = github.parse_checks(head_commit([boot(3, "FAILURE"), boot(5), verdict], [suite()]), ("preview/boot",), "cychien-land")
+        self.assertEqual(found[0], model.Check("preview/boot", model.CheckState.PASSED, "https://x/job/5"))
+        found = github.parse_checks(head_commit([boot(5), boot(6, "FAILURE"), verdict], [suite()]), ("preview/boot",), "cychien-land")
         self.assertEqual(found[0].state, model.CheckState.FAILED)
-        forged = github.parse_checks(head_commit([boot(7, event="pull_request"), verdict], [suite()]), ("preview/boot",))
-        self.assertEqual(forged[0], model.Check("preview/boot", model.CheckState.FAILED, missing=True))
+        unknown = github.parse_checks(head_commit([boot(5), verdict], [suite()]), ("preview/boot",))
+        self.assertEqual(unknown[0], model.Check("preview/boot", model.CheckState.FAILED, missing=True))
+
+    def test_an_actions_preview_boot_never_counts(self):
+        verdict = check_run("land/policy", event="pull_request_target", job=9)
+        for event in ("pull_request_target", "pull_request"):
+            actions = check_run("preview/boot", event=event, job=5)
+            with self.subTest(event=event):
+                self.assertEqual(github.parse_checks(head_commit([actions, verdict], [suite()]), ("preview/boot",), "cychien-land")[0],
+                                 model.Check("preview/boot", model.CheckState.FAILED, missing=True))
 
 
 class RateLimit(unittest.TestCase):
@@ -2397,15 +2403,23 @@ class Workspace(GitRepos):
                          (SITE, "main", "main", True, ("feat(app): add x",)))
         self.assertEqual(found.config, model.RepoConfig(model.RepoMode.GATED, design=("design/**",), checks=("test",)))
 
-    def test_the_config_knows_previews_are_on_once_land_preview_is_on_the_default_branch(self):
+    def test_the_config_knows_previews_are_on_once_app_json_version_2_is_on_the_default_branch(self):
         self.assertEqual((workspace.read_local(str(self.work)).config.previews, workspace.read_local(str(self.work)).config.required),
                          (None, ("test",)))
-        self.commit(".github/workflows/land-preview.yml", "name: land-preview\n", "ci: previews")
+        self.commit(".preview/app.json", '{"version": 2, "targets": []}\n', "chore(preview): add the setup")
         self.assertFalse(workspace.read_local(str(self.work), fetch_default=False).config.previews)
         self.git(self.work, "push", "--quiet", "origin", "main")
         self.git(self.work, "fetch", "--quiet", "origin")
         found = workspace.read_local(str(self.work), fetch_default=False)
-        self.assertEqual((found.config.previews, found.config.required), ("fly", ("test", "preview/boot")))
+        self.assertEqual((found.config.previews, found.config.required, found.previews, found.fly_previews),
+                         ("sprite", ("test", "preview/boot"), "sprite", False))
+
+    def test_the_retired_fly_workflow_on_the_default_branch_turns_nothing_on(self):
+        self.commit(".github/workflows/land-preview.yml", "name: land-preview\n", "ci: previews")
+        self.git(self.work, "push", "--quiet", "origin", "main")
+        found = workspace.read_local(str(self.work))
+        self.assertEqual((found.config.previews, found.config.required, found.previews, found.fly_previews),
+                         (None, ("test",), None, True))
 
     def test_work_on_the_default_branch_moves_with_its_commits_and_the_default_branch_goes_back(self):
         head = self.commit("src/app.py", "x\n", "feat(app): add x")
@@ -2584,7 +2598,7 @@ class Workspace(GitRepos):
 
 class WorkflowPush(GitRepos):
     """`next` pushes a branch that changes a workflow, which GitHub refuses the bot, with the owner's git only while every
-    workflow it changes reads as an installed skill ships it."""
+    workflow it changes is the deletion of one an installed skill retired."""
 
     class Bot:
         login = "cychien-land[bot]"
@@ -2596,17 +2610,28 @@ class WorkflowPush(GitRepos):
         def push(self, root, branch, head, default_branch, lease=None):
             self.pushed.append((branch, head))
 
-    PREVIEW = ".github/workflows/land-preview.yml"
+    RETIRED = ".github/workflows/land-preview.yml"
 
     def setUp(self):
         super().setUp()
-        self.shipped = siblings.shipped_workflows()[self.PREVIEW].decode()
-        self.git(self.work, "switch", "--quiet", "-c", "feat")
         self.by_owner = []
         patcher = unittest.mock.patch.object(github.UserHands, "push", lambda hands, root, branch, head, default, lease=None:
                                              self.by_owner.append((hands.repo, branch, head)))
         patcher.start()
         self.addCleanup(patcher.stop)
+
+    def on_main(self, *paths):
+        for path in paths:
+            self.commit(path, "name: x\non: push\n", f"ci: add {path}")
+        self.git(self.work, "push", "--quiet", "origin", "main")
+
+    def on_feat(self):
+        self.git(self.work, "switch", "--quiet", "-c", "feat")
+
+    def delete(self, path):
+        self.git(self.work, "rm", "--quiet", path)
+        self.git(self.work, "commit", "--quiet", "-m", f"ci: drop {path}")
+        return self.git(self.work, "rev-parse", "HEAD")
 
     def push(self, head):
         bot = self.Bot()
@@ -2614,48 +2639,83 @@ class WorkflowPush(GitRepos):
                                 ahead=(), config=SITE_CONFIG)
         return bot, steward.push(bot, local, "feat", head)
 
+    def refused(self, head):
+        with self.assertRaises(steward.StewardError) as raised:
+            self.push(head)
+        self.assertEqual(self.by_owner, [])
+        return str(raised.exception)
+
+    def test_the_installed_make_preview_retires_the_fly_workflow(self):
+        self.assertEqual(siblings.retired_workflows(), frozenset({self.RETIRED}))
+
     def test_a_branch_without_a_workflow_goes_out_as_the_bot(self):
+        self.on_feat()
         head = self.commit("src/app.py", "x\n", "feat(app): add x")
         bot, pusher = self.push(head)
         self.assertEqual((bot.pushed, self.by_owner, pusher), ([("feat", head)], [], "cychien-land[bot]"))
 
-    def test_the_workflow_as_make_preview_ships_it_goes_out_with_the_owners_git(self):
-        self.commit(".preview/app.json", "{}\n", "chore(preview): add the setup")
-        head = self.commit(self.PREVIEW, self.shipped, "chore(preview): add the workflow")
+    def test_deleting_the_retired_workflow_goes_out_with_the_owners_git(self):
+        self.on_main(self.RETIRED)
+        self.on_feat()
+        self.commit(".preview/app.json", '{"version": 2}\n', "chore(preview): move to the Sprite")
+        head = self.delete(self.RETIRED)
         bot, pusher = self.push(head)
         self.assertEqual((bot.pushed, self.by_owner), ([], [(SITE, "feat", head)]))
-        self.assertEqual(pusher, "the owner's git, since every workflow it changes is as its skill ships it")
+        self.assertEqual(pusher, "the owner's git, since the only workflows it changes are deletions of ones a skill retired")
 
-    def test_an_edited_workflow_waits_for_the_owner(self):
-        head = self.commit(self.PREVIEW, self.shipped + "# tweak\n", "chore(preview): add the workflow")
-        with self.assertRaises(steward.StewardError) as raised:
-            self.push(head)
-        self.assertEqual(str(raised.exception), "feat changes .github/workflows/land-preview.yml, which the bot may not push and no "
-                         "installed skill ships as it reads: the owner pushes it by typing `! git push origin feat` here, then run next")
-        self.assertEqual(self.by_owner, [])
+    def test_adding_the_retired_workflow_waits_for_the_owner(self):
+        self.on_feat()
+        head = self.commit(self.RETIRED, "name: land-preview\n", "ci: add previews")
+        self.assertEqual(self.refused(head), "feat changes .github/workflows/land-preview.yml, which the bot may not push and no "
+                         "installed skill retired: the owner pushes it by typing `! git push origin feat` here, then run next")
 
-    def test_a_workflow_no_skill_ships_beside_the_shipped_one_waits_for_the_owner(self):
-        self.commit(self.PREVIEW, self.shipped, "chore(preview): add the workflow")
-        head = self.commit(".github/workflows/leak.yml", "on: push\n", "ci: add leak")
-        with self.assertRaises(steward.StewardError) as raised:
-            self.push(head)
-        self.assertIn("feat changes .github/workflows/leak.yml, which", str(raised.exception))
-        self.assertEqual(self.by_owner, [])
+    def test_editing_the_retired_workflow_waits_for_the_owner(self):
+        self.on_main(self.RETIRED)
+        self.on_feat()
+        head = self.commit(self.RETIRED, "name: x\non: push\n# tweak\n", "ci: tweak previews")
+        self.assertIn("feat changes .github/workflows/land-preview.yml, which", self.refused(head))
+
+    def test_deleting_another_workflow_waits_for_the_owner(self):
+        self.on_main(self.RETIRED, ".github/workflows/ci.yml")
+        self.on_feat()
+        self.delete(self.RETIRED)
+        head = self.delete(".github/workflows/ci.yml")
+        self.assertEqual(self.refused(head), "feat changes .github/workflows/ci.yml, which the bot may not push and no installed "
+                         "skill retired: the owner pushes it by typing `! git push origin feat` here, then run next")
 
     def test_a_workflow_an_earlier_commit_touched_counts_by_what_the_head_holds(self):
+        self.on_main(self.RETIRED)
+        self.on_feat()
         self.commit(".github/workflows/leak.yml", "on: push\n", "ci: add leak")
-        self.git(self.work, "rm", "--quiet", ".github/workflows/leak.yml")
-        self.git(self.work, "commit", "--quiet", "-m", "ci: drop leak")
-        head = self.commit(self.PREVIEW, self.shipped, "chore(preview): add the workflow")
+        self.delete(".github/workflows/leak.yml")
+        head = self.delete(self.RETIRED)
         bot, _ = self.push(head)
         self.assertEqual((bot.pushed, self.by_owner), ([], [(SITE, "feat", head)]))
 
     def test_a_workflow_origin_already_holds_goes_out_as_the_bot(self):
-        self.commit(self.PREVIEW, self.shipped + "# by the owner\n", "chore(preview): add the workflow")
+        self.on_feat()
+        self.commit(".github/workflows/ci.yml", "on: push\n", "ci: add ci")
         self.git(self.work, "push", "--quiet", "origin", "feat")
         head = self.commit("src/app.py", "x\n", "feat(app): add x")
         bot, _ = self.push(head)
         self.assertEqual((bot.pushed, self.by_owner), ([("feat", head)], []))
+
+
+class RetiredWorkflows(unittest.TestCase):
+    def test_the_list_skips_comments_and_blank_lines_and_is_empty_without_the_skill(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            scripts = pathlib.Path(tmp) / "make-preview" / "scripts"
+            scripts.mkdir(parents=True)
+            (scripts.parent / "assets").mkdir()
+            (scripts.parent / "assets" / "retired-workflows").write_text(
+                "# why\n\n.github/workflows/a.yml\n  .github/workflows/b.yml  \n  # indented\n")
+            with unittest.mock.patch.object(siblings, "scripts_of", lambda skill, marker: scripts):
+                self.assertEqual(siblings.retired_workflows(), frozenset({".github/workflows/a.yml", ".github/workflows/b.yml"}))
+            (scripts.parent / "assets" / "retired-workflows").unlink()
+            with unittest.mock.patch.object(siblings, "scripts_of", lambda skill, marker: scripts):
+                self.assertEqual(siblings.retired_workflows(), frozenset())
+        with unittest.mock.patch.object(siblings, "scripts_of", lambda skill, marker: None):
+            self.assertEqual(siblings.retired_workflows(), frozenset())
 
 
 class FakeGitHub:

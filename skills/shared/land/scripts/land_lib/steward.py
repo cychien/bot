@@ -432,7 +432,7 @@ def _owner_no_preview(waiver: model.Bypass) -> evidence.PreviewRequest:
 def _with_preview_request(local: workspace.Local, snap: model.Snapshot | None, p: model.Plan,
                           request: evidence.PreviewRequest | None, waiver: Optional[model.Bypass] = None) -> model.Plan:
     """`p` with the pull request's preview request in its description, written before any push so the push's
-    land-preview run reads it. The owner's `waiver` for this pull request writes a no-preview request naming their words,
+    verdict reads it. The owner's `waiver` for this pull request writes a no-preview request naming their words,
     whatever the flags. Otherwise a new pull request takes `request`, and an open one keeps the request its description
     holds unless `request` replaces it. A code change with no request publishes nothing: the plan becomes a Describe.
     The owner's waiver label goes on before the description that names it, so no verdict sees the request without the
@@ -678,20 +678,20 @@ def apply(action: model.Action, bot: Optional[github.Bot], local: workspace.Loca
 
 def push(bot: github.Bot, local: workspace.Local, branch: str, head: str, lease: Optional[str] = None) -> str:
     """Pushes `head` to `branch` and names who did. GitHub refuses the bot a push that changes a workflow, so such a push
-    goes out with the owner's own git, but only while every workflow `head` holds apart from the default branch reads
-    byte for byte as an installed skill ships it: one an agent wrote, which GitHub would run on the push, waits for the
-    owner to push it."""
+    goes out with the owner's own git, but only while every workflow `head` changes against the default branch is the
+    deletion of one an installed skill retired (`siblings.retired_workflows`): any other workflow change, which GitHub
+    would run on the push, waits for the owner to push it."""
     if isinstance(bot, github.UserHands) or not workspace.workflows_sent(local.root, head):
         bot.push(local.root, branch, head, local.default_branch, lease=lease)
         return bot.login
-    shipped = siblings.shipped_workflows()
+    retired = siblings.retired_workflows()
     differing = workspace.workflows_differing(local.root, f"refs/remotes/origin/{local.default_branch}", head)
-    unshipped = [path for path in differing if path not in shipped or workspace.blob(local.root, head, path) != shipped[path]]
-    if unshipped:
-        raise StewardError(f"{branch} changes {', '.join(unshipped)}, which the bot may not push and no installed skill ships as "
-                           f"it reads: the owner pushes it by typing `! git push origin {branch}` here, then run next")
+    kept = [path for path in differing if path not in retired or workspace.blob(local.root, head, path) is not None]
+    if kept:
+        raise StewardError(f"{branch} changes {', '.join(kept)}, which the bot may not push and no installed skill retired: "
+                           f"the owner pushes it by typing `! git push origin {branch}` here, then run next")
     github.UserHands(bot.repo).push(local.root, branch, head, local.default_branch, lease=lease)
-    return "the owner's git, since every workflow it changes is as its skill ships it"
+    return "the owner's git, since the only workflows it changes are deletions of ones a skill retired"
 
 
 def migrate_receipts(bot: github.Bot, number: int) -> int:
@@ -800,10 +800,11 @@ def advance(cwd: str, request: Request, caller: Optional[tuple[str, str]], make_
     if config is not None and config.gated and local.policy_workflow is not None and local.policy_workflow != setup.render_workflow(
             model.WORKFLOW_PATH, setup.land_app_of(local.policy_workflow)):
         note(STALE_POLICY.format(repo=local.repo.slug if local.repo else "this repository"))
-    if request.preview_request is not None and not local.preview_installed:
+    if local.fly_previews:
+        note(model.FLY_PREVIEWS_NOTE.format(repo=local.repo.slug if local.repo else "this repository"))
+    if request.preview_request is not None and not local.previews:
         note(f"{local.repo.slug if local.repo else 'this repository'} has no {policy.PREVIEW_APP_PATH} version "
-             f"{policy.SPRITE_PREVIEWS_VERSION} (nor {policy.PREVIEW_WORKFLOW_PATH}) on its default branch, so the preview "
-             "request is not used")
+             f"{policy.SPRITE_PREVIEWS_VERSION} on its default branch, so the preview request is not used")
     snap = seen = expect = None
     p = model.Plan(())
     try:
@@ -884,8 +885,8 @@ def advance(cwd: str, request: Request, caller: Optional[tuple[str, str]], make_
             acting_request = request.preview_request if lower is None else None
             waiver = m.bypass if lower is None and config.gated and m.bypass is not None and (
                 m.bypass.pr == snap.ref if snap is not None else m.bypass.pr is None) else None
-            if local.preview_installed and (any(isinstance(action, publishing) for action in p.actions)
-                                            or (snap is not None and (acting_request is not None or waiver is not None))):
+            if local.previews and (any(isinstance(action, publishing) for action in p.actions)
+                                   or (snap is not None and (acting_request is not None or waiver is not None))):
                 p = _with_preview_request(local, snap, p, acting_request, waiver)
             if config is not None and config.previews == "sprite" and lower is None:
                 p = _with_preview_duty(p, snap, config)
@@ -968,11 +969,10 @@ def config_for(repo: model.Repo, cwd: str, bot: Optional[github.Bot] = None) -> 
     status, text = hands.rest("read", "GET", f"contents/{model.CONFIG_PATH}", ok=(404,))
     if status == 404 or not isinstance(text, dict):
         return by_hand.UNGATED
-    workflow, _ = hands.rest("read", "GET", f"contents/{policy.PREVIEW_WORKFLOW_PATH}", ok=(404,))
     app_status, app = hands.rest("read", "GET", f"contents/{policy.PREVIEW_APP_PATH}", ok=(404,))
     app_text = base64.b64decode(app.get("content", "")).decode() if app_status != 404 and isinstance(app, dict) else None
     return dataclasses.replace(model.RepoConfig.from_text(base64.b64decode(text.get("content", "")).decode()),
-                               previews=policy.preview_kind(app_text, workflow != 404))
+                               previews=policy.preview_kind(app_text))
 
 
 def watch(pr: model.PRRef, baseline: str, cwd: str, bot: Optional[github.Bot] = None) -> tuple[int, str]:

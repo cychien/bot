@@ -6,6 +6,7 @@ import dataclasses
 import fcntl
 import http.server
 import importlib.util
+import io
 import itertools
 import json
 import pathlib
@@ -51,14 +52,12 @@ def fly_policy():
 
 class Switch(unittest.TestCase):
     def test_s1_the_default_branch_says_what_serves_previews(self):
-        self.assertEqual([policy.preview_kind(V2, False), policy.preview_kind(V2, True), policy.preview_kind(None, True),
-                          policy.preview_kind(None, False), policy.preview_kind('{"version": 1}', True),
-                          policy.preview_kind("not json", False), policy.preview_kind("[2]", False), policy.preview_kind('{"version": 1}', False)],
-                         ["sprite", "fly", "fly", None, "fly", "sprite", "sprite", None])
+        self.assertEqual([policy.preview_kind(V2), policy.preview_kind(None), policy.preview_kind('{"version": 1}'),
+                          policy.preview_kind('{"version": "2"}'), policy.preview_kind("not json"), policy.preview_kind("[2]")],
+                         ["sprite", None, None, None, "sprite", "sprite"])
 
     def test_s8_a_pull_request_that_turns_previews_on_or_off_is_held_as_a_gate_change(self):
-        api = FakeApi([(r"GET repos/o/r/contents/\.preview/app\.json\?ref=a{40}", (200, V2)),
-                       (r"GET repos/o/r/contents/\.github/workflows/land-preview\.yml\?ref=a{40}", (404, ""))])
+        api = FakeApi([(r"GET repos/o/r/contents/\.preview/app\.json\?ref=a{40}", (200, V2))])
         self.assertEqual(policy.preview_switch(api, "o/r", (".preview/app.json",), HEAD, None), True)
         self.assertEqual(policy.preview_switch(api, "o/r", (".preview/app.json",), HEAD, "sprite"), False)
         self.assertEqual(policy.preview_switch(api, "o/r", ("src/app.py",), HEAD, None), False)
@@ -208,7 +207,6 @@ class ReadFacts(unittest.TestCase):
             (r"GET repos/o/r/contents/\.github/land\.json\?ref=main",
              (200, json.dumps({"version": 1, "mode": "gated", "design": ["design/**"], "checks": ["test"], "reviewers": ["cychien"]}))),
             (r"GET repos/o/r/contents/\.preview/app\.json\?ref=main", (200, V2)),
-            (r"GET repos/o/r/contents/\.github/workflows/land-preview\.yml\?ref=main", (404, "")),
             (rf"GET repos/o/r/commits/{HEAD}/check-runs\?.*", (200, {"check_runs": [r_run()] if runs is None else runs})),
             *routes,
         ])
@@ -259,7 +257,9 @@ class Refresh(unittest.TestCase):
     def test_s9_a_completed_land_app_report_reruns_its_open_pull_requests_verdict(self):
         pr = {"number": 5, "state": "open", "head": {"sha": HEAD, "repo": {"id": 77, "full_name": "o/r"}}}
         api = self.api([pr, {**pr, "number": 6, "state": "closed"}, {**pr, "number": 7, "head": {"sha": HEAD, "repo": {"id": 78, "full_name": "fork/r"}}}])
-        self.assertEqual(policy.refresh_after_boot(api, "o/r", self.payload(), APP_ID, sleep=lambda s: None), 1)
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(policy.refresh_after_boot(api, "o/r", self.payload(), APP_ID, sleep=lambda s: None), 1)
+        self.assertEqual(out.getvalue(), "reran verdict run 31\n")
         self.assertIn("POST repos/o/r/actions/runs/31/rerun", api.calls)
 
     def test_s9_another_name_app_status_or_a_policy_without_the_app_reruns_nothing(self):
@@ -276,25 +276,26 @@ class Refresh(unittest.TestCase):
             event.write_text(json.dumps(self.payload(name="test")))
             environ = {"GITHUB_EVENT_PATH": str(event), "GITHUB_EVENT_NAME": "check_run", "GITHUB_REPOSITORY": "o/r", "GH_TOKEN": "x",
                        policy.LAND_APP_ENV: str(APP_ID)}
-            self.assertEqual(policy.main(environ, self.api([])), 0)
+            with contextlib.redirect_stdout(io.StringIO()) as out:
+                self.assertEqual(policy.main(environ, self.api([])), 0)
+            self.assertEqual(out.getvalue(), "reran 0 verdict run(s)\n")
         self.assertEqual((policy.land_app({policy.LAND_APP_ENV: "424242"}), policy.land_app({policy.LAND_APP_ENV: "0"}),
                           policy.land_app({})), (APP_ID, None, None))
 
 
 class Differential(unittest.TestCase):
-    """S2: on Fly previews, and with none, the new policy answers exactly as the policy every gated repository runs."""
+    """S2: with no previews, the new policy answers exactly as the Fly-era policy every gated repository runs."""
 
-    def test_s2_every_verdict_matches_the_fly_era_policy(self):
+    def test_s2_every_verdict_without_previews_matches_the_fly_era_policy(self):
         old = fly_policy()
         bodies = ("## Scope\n\nx", SHOTS, NO_SHOT, "## Scope\n\nx\n\n## Verification\n\n- [ ] failed: y")
-        evidences = ((policy.PreviewMissing(), old.PreviewMissing()), (policy.PreviewReady("https://p.fly.dev/"), old.PreviewReady("https://p.fly.dev/")),
-                     (policy.PreviewFailed("boot"), old.PreviewFailed("boot")), (policy.PreviewUnavailable("fork"), old.PreviewUnavailable("fork")),
-                     (policy.PreviewUnavailable("missing-secret"), old.PreviewUnavailable("missing-secret")))
+        evidences = ((policy.PreviewMissing(), old.PreviewMissing()), (policy.PreviewReady("https://p.example/"), old.PreviewReady("https://p.example/")),
+                     (policy.PreviewFailed("boot"), old.PreviewFailed("boot")), (policy.PreviewUnavailable("fork"), old.PreviewUnavailable("fork")))
         boots = ((None, None), (policy.Boot("success"), old.Boot("success")), (policy.Boot("failure", "u"), old.Boot("failure", "u")),
                  (policy.Boot("pending"), old.Boot("pending")))
         compared = 0
-        for previews_on, files, labels, body, approver, (new_ev, old_ev), (new_boot, old_boot), author in itertools.product(
-                (True, False), (("src/a.py",), ("design/a.css",), ("docs/blog/x.md",), (".github/land.json",), ("README.md",)),
+        for files, labels, body, approver, (new_ev, old_ev), (new_boot, old_boot), author in itertools.product(
+                (("src/a.py",), ("design/a.css",), ("docs/blog/x.md",), (".github/land.json",), ("README.md",)),
                 (frozenset(), frozenset({policy.LABEL_NO_PREVIEW}), frozenset({policy.LABEL_NO_REVIEW})), bodies, (None, "cychien"),
                 evidences, boots, ("cychien-land[bot]", "cychien")):
             fields = dict(head=HEAD, author=author, head_pushed_by=author, files=files, labels=labels, body=body, change_id="cid-1",
@@ -302,13 +303,13 @@ class Differential(unittest.TestCase):
             new_facts = policy.Facts(**fields, approvals=approved() if approver else (), preview=new_ev, boot=new_boot)
             old_facts = old.Facts(**fields, approvals=(old.Approval("cychien", HEAD, frozenset({"cid-1"})),) if approver else (),
                                   preview=old_ev, boot=old_boot)
-            new_rules = policy.Rules(design=("design/**",), content=("docs/blog/**",), reviewers=("cychien",), previews="fly" if previews_on else None)
-            old_rules = old.Rules(design=("design/**",), content=("docs/blog/**",), reviewers=("cychien",), previews=previews_on)
+            new_rules = policy.Rules(design=("design/**",), content=("docs/blog/**",), reviewers=("cychien",), previews=None)
+            old_rules = old.Rules(design=("design/**",), content=("docs/blog/**",), reviewers=("cychien",), previews=False)
             mine, theirs = policy.verdict(new_facts, new_rules), old.verdict(old_facts, old_rules)
             self.assertEqual((mine.ok, mine.reasons, mine.wants_review), (theirs.ok, theirs.reasons, theirs.wants_review),
-                             (previews_on, files, labels, body, approver, new_ev, new_boot, author))
+                             (files, labels, body, approver, new_ev, new_boot, author))
             compared += 1
-        self.assertEqual(compared, 2 * 5 * 3 * 4 * 2 * 5 * 4 * 2)
+        self.assertEqual(compared, 5 * 3 * 4 * 2 * 4 * 4 * 2)
 
     def test_s7_setups_config_is_valid_under_every_shipped_policy(self):
         text = json.loads(setup.desired(CONFIGURED, APP_ID).files[-1][1])
@@ -385,7 +386,7 @@ class Owed(unittest.TestCase):
     def test_a_missing_boot_on_sprite_previews_is_lands_own_debt_never_a_fix_round(self):
         missing = snap(checks=(*snap().checks, boot_check(state=model.CheckState.FAILED, missing=True)))
         self.assertEqual(steward.classify(missing, SPRITE_CONFIG).cls, model.PRClass.PENDING)
-        self.assertEqual(steward.classify(missing, dataclasses.replace(SITE_CONFIG, previews="fly")).cls, model.PRClass.CI_RED)
+        self.assertEqual(steward.classify(missing, SITE_CONFIG).cls, model.PRClass.CI_RED)
 
     def test_a_red_report_that_answered_an_earlier_ask_waits_for_the_new_one_instead_of_a_fix_round(self):
         earlier = policy.request_key(NO_SHOT, frozenset())

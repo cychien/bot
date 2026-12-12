@@ -1,9 +1,8 @@
-"""land's side of CI previews: the shot request codec, the docs-only rule, the policy's Deployment evidence, setup's
-preview check and audit, `next`'s refusal of a code change with no request, and the upgrade from the preview command."""
-import contextlib
+"""land's side of previews: the shot request codec, the docs-only rule, the verdict on a repository with previews, setup's
+preview check and its note for a repository still on Fly previews, `next`'s refusal of a code change with no request, and
+the upgrade from the preview command."""
 import dataclasses
 import importlib.util
-import io
 import json
 import pathlib
 import re
@@ -11,16 +10,15 @@ import subprocess
 import sys
 import unittest
 
-from test_land import (CONFIGURED, H, HEAD, REF, LAND_SCRIPTS, OLD, PAYLOAD, ROOT, SITE, SITE_CONFIG, FakeApi, FakeGitHub,
-                       GitRepos, approved, found, runner_routes, set_up, snap)
+from test_land import (CONFIGURED, H, HEAD, REF, LAND_SCRIPTS, ROOT, SITE, SITE_CONFIG, FakeGitHub, GitRepos, approved, found,
+                       set_up, snap)
 from test_land import facts as land_facts
 
 from land_lib import model, policy, setup, steward, workspace
 from land_lib import preview_request as request_codec
 
 FIXTURE = pathlib.Path(__file__).resolve().parent / "fixtures" / "land_policy_before_previews.py"
-RULES = policy.Rules(design=("design/**",), content=("docs/blog/**",), reviewers=("cychien",), previews="fly")
-RUN = 4242
+RULES = policy.Rules(design=("design/**",), content=("docs/blog/**",), reviewers=("cychien",), previews="sprite")
 
 
 def facts(**changes):
@@ -28,33 +26,8 @@ def facts(**changes):
     return land_facts(**{"boot": policy.Boot("success"), **changes})
 
 
-URL = "https://site-pr-5.fly.dev/"
-
-
-def deployment(**changes):
-    base = {"id": 9, "sha": HEAD, "task": "land-preview", "environment": "land-preview/pr-5", "transient_environment": True,
-            "production_environment": False, "creator": {"login": "github-actions[bot]", "type": "Bot"},
-            "payload": {"version": 1, "pull_request": 5, "head": HEAD, "run_id": RUN, "run_attempt": 1, "skipped": None}}
-    return {**base, **changes}
-
-
-def preview_run(**changes):
-    base = {"id": RUN, "path": ".github/workflows/land-preview.yml", "event": "pull_request_target",
-            "display_title": f"preview/synchronize/5/77/{HEAD}", "repository": {"id": 1, "full_name": "o/r"}}
-    return {**base, **changes}
-
-
-def status(state="success", **changes):
-    return {"state": state, "environment_url": URL, "description": "", "creator": {"login": "github-actions[bot]"}, **changes}
-
-
-def evidence_api(deployments=None, run=None, statuses=None):
-    return FakeApi([
-        (r"GET repos/o/r/deployments\?sha=a{40}&environment=land-preview%2Fpr-5&task=land-preview&per_page=1",
-         (200, [deployment()] if deployments is None else deployments)),
-        (rf"GET repos/o/r/actions/runs/{RUN}", (200, preview_run()) if run is None else run),
-        (r"GET repos/o/r/deployments/9/statuses\?per_page=1", (200, [status()] if statuses is None else statuses)),
-    ])
+URL = "https://site-pr-5--project-site--default--bot-979.sprites.app/"
+V2 = '{"version": 2, "targets": []}\n'
 
 
 class Request(unittest.TestCase):
@@ -140,13 +113,11 @@ class Verdict(unittest.TestCase):
     def test_an_approved_design_change_waits_for_the_preview_of_its_exact_head(self):
         self.assertEqual(self.held(policy.PreviewReady(URL)), policy.Verdict(True, (f"passes: approved by cychien, with the preview of {HEAD[:12]} at {URL}",)))
         self.assertEqual(self.held(policy.PreviewMissing()), policy.Verdict(False, (
-            f"approved by cychien, but no preview of {HEAD[:12]} is ready yet; land-refresh reruns this verdict when land-preview finishes",)))
+            f"approved by cychien, but no preview of {HEAD[:12]} is ready yet; land-refresh reruns this verdict when preview/boot completes",)))
         self.assertEqual(self.held(policy.PreviewFailed("build: the Dockerfile failed")), policy.Verdict(False, (
             f"approved by cychien, but the preview of {HEAD[:12]} failed: build: the Dockerfile failed",)))
         self.assertEqual(self.held(policy.PreviewUnavailable("fork")), policy.Verdict(True, (
             f"passes: approved by cychien; {HEAD[:12]} has no preview because it comes from a fork",)))
-        self.assertEqual(self.held(policy.PreviewUnavailable("missing-secret")), policy.Verdict(True, (
-            f"passes: approved by cychien; {HEAD[:12]} has no preview because the repository holds no preview token",)))
 
     def test_no_preview_is_asked_where_none_is_deployed_or_needed(self):
         missing = policy.PreviewMissing()
@@ -167,7 +138,7 @@ class Verdict(unittest.TestCase):
         cases = (
             (dict(body=shots), policy.Verdict(False, (waits, policy.ASKED_REASON), wants_review=True)),
             (dict(body=shots, approvals=approved(), preview=missing), policy.Verdict(False, (
-                f"approved by cychien, but no preview of {HEAD[:12]} is ready yet; land-refresh reruns this verdict when land-preview finishes",))),
+                f"approved by cychien, but no preview of {HEAD[:12]} is ready yet; land-refresh reruns this verdict when preview/boot completes",))),
             (dict(body=shots, approvals=approved(), preview=ready), policy.Verdict(True, (
                 f"passes: approved by cychien, with the preview of {HEAD[:12]} at {URL}",))),
             (dict(body=none, files=("design/theme.css", "docs/blog/post.md")), policy.Verdict(True, ("passes: its author judged it needs no review",))),
@@ -210,36 +181,11 @@ class Verdict(unittest.TestCase):
                     decoded = None
                 self.assertEqual(not asks, decoded is not None and isinstance(decoded.evidence, request_codec.NoPreview))
 
-    def test_a_waiver_label_or_a_new_request_reruns_the_heads_preview_runs(self):
-        body = request_codec.with_request("## Scope\n\nx", request_codec.from_flags([["/a"]], None, False))
-        none = request_codec.with_request("## Scope\n\nx", request_codec.from_flags([], "a refactor", False))
-        pr = {"body": body}
-        for payload, changes in (({"action": "labeled", "label": {"name": "land:no-preview"}}, True),
-                                 ({"action": "unlabeled", "label": {"name": "land:no-review"}}, True),
-                                 ({"action": "labeled", "label": {"name": "land:stacked"}}, False),
-                                 ({"action": "edited", "changes": {"body": {"from": none}}}, True),
-                                 ({"action": "edited", "changes": {"body": {"from": body + "\n\nmore words"}}}, False),
-                                 ({"action": "edited", "changes": {"title": {"from": "x"}}}, False),
-                                 ({"action": "submitted"}, False)):
-            with self.subTest(payload=payload):
-                self.assertEqual(policy.changes_preview({**payload, "pull_request": pr}), changes)
-        title = policy.preview_run_name("opened", 5, 77, HEAD)
-        runs = [{"id": 1, "display_title": title}, {"id": 2, "display_title": policy.preview_run_name("opened", 6, 77, HEAD)}]
-        api = FakeApi([
-            (r"GET repos/o/r/actions/workflows/land-preview\.yml/runs\?.*", (200, {"workflow_runs": runs})),
-            (r"GET repos/o/r/actions/runs/1", (200, {"status": "completed"})),
-            (r"POST repos/o/r/actions/runs/1/rerun", (201, {})),
-        ])
-        with contextlib.redirect_stdout(io.StringIO()) as out:
-            self.assertEqual(policy.rerun_previews(api, "o/r", 5, 77, HEAD), 1)
-        self.assertEqual(out.getvalue(), "reran preview run 1\n")
-
     def test_without_previews_a_request_never_replaces_the_paths(self):
         none = request_codec.with_request("## Scope\n\nx", request_codec.from_flags([], "a spacing tweak", False))
         rules = dataclasses.replace(RULES, previews=None)
         self.assertEqual(policy.verdict(facts(body=none, files=("design/theme.css",)), rules),
                          policy.Verdict(False, (f"waits for cychien to approve {HEAD[:12]}", "design: design/theme.css"), wants_review=True))
-
 
     def test_a_listed_boot_check_turns_nothing_on(self):
         config = {"version": 1, "mode": "gated", "design": ["design/**"], "checks": ["test", "preview/boot"], "reviewers": ["cychien"]}
@@ -248,195 +194,42 @@ class Verdict(unittest.TestCase):
         self.assertEqual(policy.rules(json.dumps(legacy)), policy.Rules(design=("design/**",), reviewers=("cychien",)))
 
 
-class ReadPreview(unittest.TestCase):
-    """policy.read_preview over GitHub's answers."""
-
-    def test_a_ready_deployment_from_land_preview_for_the_head_is_ready(self):
-        api = evidence_api()
-        self.assertEqual(policy.read_preview(api, "o/r", 5, HEAD), policy.PreviewReady(URL))
-        self.assertEqual(api.calls, [
-            f"GET repos/o/r/deployments?sha={HEAD}&environment=land-preview%2Fpr-5&task=land-preview&per_page=1",
-            f"GET repos/o/r/actions/runs/{RUN}", "GET repos/o/r/deployments/9/statuses?per_page=1"])
-
-    def test_the_latest_status_decides(self):
-        cases = (
-            ([], policy.PreviewMissing()),
-            ([status("in_progress")], policy.PreviewMissing()),
-            ([status("failure", description="deploy: the app did not answer")], policy.PreviewFailed("deploy: the app did not answer")),
-            ([status("inactive")], policy.PreviewMissing()),
-            ([status("success", environment_url="http://site-pr-5.fly.dev/")], policy.PreviewFailed("the Deployment has no https link")),
-            ([status(creator={"login": "cychien-land[bot]"})], policy.PreviewFailed("the Deployment's status was not written by GitHub Actions")),
-        )
-        for statuses, expected in cases:
-            with self.subTest(statuses=statuses):
-                self.assertEqual(policy.read_preview(evidence_api(statuses=statuses), "o/r", 5, HEAD), expected)
-        self.assertEqual(policy.read_preview(evidence_api(deployments=[]), "o/r", 5, HEAD), policy.PreviewMissing())
-
-    def test_an_inactive_status_passes_only_for_a_typed_skip(self):
-        for skipped, expected in (("fork", policy.PreviewUnavailable("fork")), ("missing-secret", policy.PreviewUnavailable("missing-secret")),
-                                  ("docs", policy.PreviewMissing()), (None, policy.PreviewMissing())):
-            payload = {**deployment()["payload"], "skipped": skipped}
-            api = evidence_api(deployments=[deployment(payload=payload)], statuses=[status("inactive")])
-            with self.subTest(skipped=skipped):
-                self.assertEqual(policy.read_preview(api, "o/r", 5, HEAD), expected)
-
-    def test_a_deployment_another_workflow_or_writer_made_is_not_evidence(self):
-        not_land_preview = "the Deployment was not written by .github/workflows/land-preview.yml for this pull request and head"
-        cases = (
-            (deployment(creator={"login": "cychien-land[bot]"}), None, "the Deployment was not created by GitHub Actions"),
-            (deployment(sha=OLD), None, "the Deployment is not for this head"),
-            (deployment(transient_environment=False), None, "the Deployment is not a transient preview environment"),
-            (deployment(payload={**deployment()["payload"], "pull_request": 6}), None,
-             "the Deployment's payload does not name this pull request and head"),
-            (deployment(), (200, preview_run(path=".github/workflows/ci.yml")), not_land_preview),
-            (deployment(), (200, preview_run(event="pull_request")), not_land_preview),
-            (deployment(), (200, preview_run(display_title=f"preview/synchronize/6/77/{HEAD}")), not_land_preview),
-            (deployment(), (200, preview_run(display_title="preview/maintenance")), not_land_preview),
-            (deployment(), (404, {"message": "Not Found"}), "the run that wrote the Deployment cannot be read"),
-        )
-        for found_deployment, run, why in cases:
-            with self.subTest(why=why, run=run):
-                api = evidence_api(deployments=[found_deployment], run=run)
-                self.assertEqual(policy.read_preview(api, "o/r", 5, HEAD), policy.PreviewFailed(why))
-                self.assertNotIn("GET repos/o/r/deployments/9/statuses?per_page=1", api.calls)
-
-    def test_a_request_that_fails_raises(self):
-        with self.assertRaisesRegex(RuntimeError, "HTTP 502"):
-            policy.read_preview(evidence_api(run=(502, "bad gateway")), "o/r", 5, HEAD)
-
-
-class ReadFacts(unittest.TestCase):
-    CONFIG = json.dumps({"version": 1, "mode": "gated", "design": ["design/**"], "content": [], "checks": ["test", "preview/boot"],
-                         "reviewers": ["cychien"]})
-
-    def api(self, reviews):
-        routes = [(r"GET repos/o/r/contents/\.github/land\.json\?ref=main", (200, self.CONFIG))] + runner_routes(reviews=reviews)
-        return FakeApi(routes + evidence_api().routes + boot_api().routes)
-
-    def test_the_deployment_is_read_only_for_an_approved_held_change(self):
-        review = {"id": 1, "user": {"login": "cychien"}, "state": "APPROVED", "commit_id": HEAD, "submitted_at": "2026-12-08T00:00:00Z"}
-        api = self.api([review])
-        found_facts, rules = policy.read_facts(api, "o/r", 5, PAYLOAD)
-        self.assertEqual((found_facts.preview, rules.previews), (policy.PreviewReady(URL), "fly"))
-        self.assertEqual(policy.verdict(found_facts, rules).ok, True)
-        unapproved = self.api([])
-        self.assertEqual(policy.read_facts(unapproved, "o/r", 5, PAYLOAD)[0].preview, policy.PreviewMissing())
-        self.assertFalse(any("deployments" in call for call in unapproved.calls))
-
-
-def boot_api(runs=None, jobs=None, workflow=True):
-    title = f"preview/synchronize/5/77/{HEAD}"
-    listed = [preview_run(id=RUN, display_title=title), preview_run(id=RUN - 1, display_title=title),
-              preview_run(id=RUN + 1, display_title=f"preview/synchronize/6/77/{HEAD}"),
-              preview_run(id=RUN + 2, display_title=title, path=".github/workflows/other.yml")] if runs is None else runs
-    boot = {"name": "preview/boot", "status": "completed", "conclusion": "success", "html_url": "https://github.com/o/r/job/1"}
-    return FakeApi([
-        (r"GET repos/o/r/contents/\.github/workflows/land-preview\.yml\?ref=main", (200, "name: land-preview\n") if workflow else (404, "")),
-        (rf"GET repos/o/r/actions/workflows/land-preview\.yml/runs\?event=pull_request_target&head_sha={HEAD}&per_page=100",
-         (200, {"workflow_runs": listed})),
-        (rf"GET repos/o/r/actions/runs/{RUN}/jobs\?per_page=100",
-         (200, {"jobs": [{"name": "fly", "status": "completed", "conclusion": "failure"}, boot] if jobs is None else jobs})),
-    ])
-
-
 class Boot(unittest.TestCase):
-    """With land-preview.yml on the base, land/policy itself waits for the head's preview/boot."""
+    """With `.preview/app.json` version 2 on the base, land/policy itself waits for the preview/boot of a head that asks
+    for shots."""
 
     ON = RULES
+    SHOTS = request_codec.with_request("## Scope\n\nx", request_codec.from_flags([["/"]], None, False))
 
-    def test_a_change_that_would_pass_waits_for_a_green_boot(self):
-        head = HEAD[:12]
-        self.assertEqual(policy.verdict(facts(boot=policy.Boot("success")), self.ON),
+    def test_a_change_that_asks_for_shots_waits_for_a_green_boot(self):
+        head, approved_shots = HEAD[:12], dict(body=self.SHOTS, approvals=approved(), preview=policy.PreviewReady(URL))
+        self.assertEqual(policy.verdict(facts(boot=policy.Boot("success"), **approved_shots), self.ON),
+                         policy.Verdict(True, (f"passes: approved by cychien, with the preview of {head} at {URL}",)))
+        self.assertEqual(policy.verdict(facts(boot=policy.Boot("pending"), **approved_shots), self.ON), policy.Verdict(False, (
+            f"waits for preview/boot on {head}; land-refresh reruns this verdict when preview/boot completes",)))
+        self.assertEqual(policy.verdict(facts(boot=None, **approved_shots), self.ON),
+                         policy.verdict(facts(boot=policy.Boot("pending"), **approved_shots), self.ON))
+        self.assertEqual(policy.verdict(facts(boot=policy.Boot("failure", URL), **approved_shots), self.ON),
+                         policy.Verdict(False, (f"preview/boot failed on {head}: {URL}",)))
+        self.assertEqual(policy.verdict(facts(boot=policy.Boot("failure"), **approved_shots), self.ON),
+                         policy.Verdict(False, (f"preview/boot failed on {head}: see the pull request's Preview comment",)))
+        self.assertEqual(policy.verdict(facts(boot=policy.Boot("pending")), self.ON),
                          policy.Verdict(True, ("passes: no design, content, or gate path changed",)))
-        self.assertEqual(policy.verdict(facts(boot=policy.Boot("pending")), self.ON), policy.Verdict(False, (
-            f"waits for preview/boot on {head}; land-refresh reruns this verdict when land-preview finishes",)))
-        self.assertEqual(policy.verdict(facts(boot=None), self.ON), policy.verdict(facts(boot=policy.Boot("pending")), self.ON))
-        self.assertEqual(policy.verdict(facts(boot=policy.Boot("failure", "https://github.com/o/r/job/1")), self.ON),
-                         policy.Verdict(False, (f"preview/boot failed on {head}: https://github.com/o/r/job/1",)))
-        self.assertEqual(policy.verdict(facts(files=("README.md",), boot=policy.Boot("success")), self.ON).ok, True)
 
     def test_a_verdict_that_fails_anyway_and_a_repository_without_previews_ignore_the_boot(self):
         unreviewed = policy.verdict(facts(files=("design/theme.css",), boot=policy.Boot("failure")), self.ON)
         self.assertEqual((unreviewed.ok, unreviewed.wants_review), (False, True))
         self.assertEqual(policy.verdict(facts(boot=policy.Boot("failure")), dataclasses.replace(RULES, previews=None)).ok, True)
 
-    def test_the_rules_turn_previews_on_from_the_workflow_alone(self):
+    def test_the_rules_turn_previews_on_from_app_json_alone(self):
         text = json.dumps({"version": 1, "mode": "gated", "design": [], "content": [], "checks": ["test"], "reviewers": ["cychien"]})
-        self.assertEqual((policy.rules(text).previews, policy.rules(text, "fly").previews), (None, "fly"))
-
-    def test_read_boot_reads_the_newest_land_preview_run_of_this_head(self):
-        self.assertEqual(policy.read_boot(boot_api(), "o/r", 5, 77, HEAD), policy.Boot("success", "https://github.com/o/r/job/1"))
-        red = {"name": "preview/boot", "status": "completed", "conclusion": "failure", "html_url": "https://github.com/o/r/job/2"}
-        self.assertEqual(policy.read_boot(boot_api(jobs=[red]), "o/r", 5, 77, HEAD), policy.Boot("failure", "https://github.com/o/r/job/2"))
-        running = {"name": "preview/boot", "status": "in_progress", "conclusion": None}
-        self.assertEqual(policy.read_boot(boot_api(jobs=[running]), "o/r", 5, 77, HEAD), policy.Boot("pending"))
-        self.assertEqual(policy.read_boot(boot_api(jobs=[]), "o/r", 5, 77, HEAD), policy.Boot("pending"))
-        self.assertEqual(policy.read_boot(boot_api(runs=[]), "o/r", 5, 77, HEAD), policy.Boot("pending"))
-        forged = [preview_run(id=RUN, display_title=f"preview/synchronize/5/77/{HEAD}", path=".github/workflows/ci.yml")]
-        self.assertEqual(policy.read_boot(boot_api(runs=forged), "o/r", 5, 77, HEAD), policy.Boot("pending"))
-
-    def test_read_facts_reads_the_boot_only_with_the_workflow_on_the_base(self):
-        config = (r"GET repos/o/r/contents/\.github/land\.json\?ref=main", (200, CONFIG_TEXT))
-        on = FakeApi([config, *runner_routes(), *boot_api().routes])
-        found_facts, rules = policy.read_facts(on, "o/r", 5, PAYLOAD)
-        self.assertEqual((rules.previews, found_facts.boot), ("fly", policy.Boot("success", "https://github.com/o/r/job/1")))
-        off = FakeApi([config, *runner_routes(), *boot_api(workflow=False).routes])
-        found_facts, rules = policy.read_facts(off, "o/r", 5, PAYLOAD)
-        self.assertEqual((rules.previews, found_facts.boot), (None, None))
-        self.assertFalse(any("actions/workflows" in call for call in off.calls))
+        self.assertEqual((policy.rules(text).previews, policy.rules(text, "sprite").previews), (None, "sprite"))
 
     def test_next_waits_on_the_boot_check_while_previews_are_on(self):
-        self.assertEqual(dataclasses.replace(SITE_CONFIG, checks=("test",), previews="fly").required, ("test", "preview/boot"))
-        self.assertEqual(dataclasses.replace(SITE_CONFIG, checks=("test", "preview/boot"), previews="fly").required, ("test", "preview/boot"))
+        self.assertEqual(dataclasses.replace(SITE_CONFIG, checks=("test",), previews="sprite").required, ("test", "preview/boot"))
+        self.assertEqual(dataclasses.replace(SITE_CONFIG, checks=("test", "preview/boot"), previews="sprite").required, ("test", "preview/boot"))
         self.assertEqual(dataclasses.replace(SITE_CONFIG, checks=("test",)).required, ("test",))
-        self.assertEqual(dataclasses.replace(SITE_CONFIG, checks=("test",), previews="fly"), dataclasses.replace(SITE_CONFIG, checks=("test",)))
-
-
-CONFIG_TEXT = json.dumps({"version": 1, "mode": "gated", "design": ["design/**"], "content": [], "checks": ["test"], "reviewers": ["cychien"]})
-
-
-class Refresh(unittest.TestCase):
-    """A completed land-preview run reruns its head's verdict."""
-
-    def payload(self, **run):
-        return {"repository": {"id": 1}, "workflow_run": {"path": ".github/workflows/land-preview.yml", "event": "pull_request_target",
-                                                          "display_title": f"preview/opened/5/77/{HEAD}", "repository": {"id": 1}, **run}}
-
-    def api(self, pr_head=HEAD, pr_state="open", rerun=(201, "")):
-        return FakeApi([
-            (r"GET repos/o/r/pulls/5", (200, {"state": pr_state, "head": {"sha": pr_head}})),
-            (rf"GET repos/o/r/actions/workflows/land-policy\.yml/runs\?event=pull_request_target&head_sha={HEAD}&per_page=100",
-             (200, {"workflow_runs": [{"id": 31, "display_title": f"land/pull_request_target/opened/5/77/{HEAD}", "status": "completed"}]})),
-            (r"GET repos/o/r/actions/runs/31", (200, {"status": "completed"})),
-            (r"POST repos/o/r/actions/runs/31/rerun", rerun),
-        ])
-
-    def test_it_reruns_the_verdict_of_the_head_the_run_deployed(self):
-        api = self.api()
-        self.assertEqual(policy.refresh_after_preview(api, "o/r", self.payload()), 1)
-        self.assertIn("POST repos/o/r/actions/runs/31/rerun", api.calls)
-
-    def test_anything_else_reruns_nothing(self):
-        cases = (
-            (self.payload(path=".github/workflows/ci.yml"), self.api()),
-            (self.payload(event="pull_request"), self.api()),
-            (self.payload(repository={"id": 2}), self.api()),
-            (self.payload(display_title=f"preview/closed/5/77/{HEAD}"), self.api()),
-            (self.payload(display_title="preview/maintenance"), self.api()),
-            (self.payload(), self.api(pr_head=OLD)),
-            (self.payload(), self.api(pr_state="closed")),
-        )
-        for payload, api in cases:
-            with self.subTest(run=payload["workflow_run"]):
-                self.assertEqual(policy.refresh_after_preview(api, "o/r", payload), 0)
-                self.assertFalse(any(call.startswith("POST") for call in api.calls))
-
-    def test_the_policy_entry_point_takes_a_workflow_run(self):
-        event = ROOT / "tests" / "__pycache__" / "workflow_run_event.json"
-        event.parent.mkdir(exist_ok=True)
-        event.write_text(json.dumps(self.payload()))
-        environ = {"GITHUB_EVENT_PATH": str(event), "GITHUB_EVENT_NAME": "workflow_run", "GITHUB_REPOSITORY": "o/r", "GH_TOKEN": "x"}
-        self.assertEqual(policy.main(environ, self.api()), 0)
+        self.assertEqual(dataclasses.replace(SITE_CONFIG, checks=("test",), previews="sprite"), dataclasses.replace(SITE_CONFIG, checks=("test",)))
 
 
 def old_policy():
@@ -520,7 +313,7 @@ class Upgrade(unittest.TestCase):
         self.assertEqual(receipts.from_data(receipt).cause, "ci")
 
 
-PREVIEW_WORKFLOW = """name: land-preview
+FLY_WORKFLOW = """name: land-preview
 on:
   pull_request_target:
     types: [opened, synchronize, reopened, closed]
@@ -538,80 +331,82 @@ jobs:
     permissions:
       contents: write
 """
+STILL_ON_FLY = "cychien/land-sandbox is still on Fly previews: run /make-preview to move them to the Sprite"
 
 
 class Setup(unittest.TestCase):
-    """setup with the land-preview workflow on the default branch."""
+    """setup on a repository whose default branch still holds the retired Fly previews' land-preview workflow."""
 
-    def with_preview(self, *extra, **changes):
-        return found(workflows=found().workflows + ((".github/workflows/land-preview.yml", PREVIEW_WORKFLOW), *extra), **changes)
+    def on_fly(self, *extra, **changes):
+        return found(workflows=found().workflows + ((".github/workflows/land-preview.yml", FLY_WORKFLOW), *extra), **changes)
 
     def test_a_listed_boot_check_leaves_the_config_and_the_ruleset(self):
         want = setup.desired(with_boot(CONFIGURED))
         checks_rule = next(r for r in want.ruleset["rules"] if r["type"] == "required_status_checks")
         self.assertEqual(checks_rule["parameters"]["required_status_checks"], [{"context": "test"}, {"context": "land/policy", "integration_id": 15368}])
         self.assertEqual(want.config.checks, ("test",))
-        self.assertEqual(setup.propose(self.with_preview()).checks, ("test",))
+        self.assertEqual(setup.propose(self.on_fly()).checks, ("test",))
 
-    def test_the_audit_requires_the_producer_and_refuses_a_forger(self):
+    def test_a_repository_still_on_fly_previews_gets_a_note_and_no_refusal(self):
         want = setup.desired(with_boot(CONFIGURED))
-        self.assertEqual(setup.audit(self.with_preview(), want).refusals, ())
-        self.assertEqual(setup.audit(found(), want).refusals, ())
-        forger = ".github/workflows/deploy.yml", "name: deploy\non: pull_request\njobs:\n  d:\n    runs-on: x\n    permissions:\n      deployments: write\n"
-        refusals = setup.audit(self.with_preview(forger), want).refusals
-        self.assertEqual(refusals, (".github/workflows/deploy.yml can run code that is not on main and job `d` can write deployments, "
-                                    "so it could forge the preview land/policy reads; drop that permission or the trigger",))
-        job = "jobs:\n  d:\n    runs-on: x\n    permissions:\n      deployments: write\n"
-        for on in ("push", "push:\n    branches: [main, 'land/**']", "push:\n    tags: ['v*']", "workflow_dispatch", "workflow_run:\n    workflows: [ci]",
-                   "merge_group", "issue_comment"):
-            pusher = ".github/workflows/p.yml", f"name: p\non:\n  {on}\n{job}" if "\n" in on else f"name: p\non: {on}\n{job}"
-            self.assertEqual(len(setup.audit(self.with_preview(pusher), want).refusals), 1, on)
-        main_only = ".github/workflows/p.yml", f"name: p\non:\n  push:\n    branches: [main]\n    paths: ['site/**']\n{job}"
-        self.assertEqual(setup.audit(self.with_preview(main_only), want).refusals, ())
-        nightly = ".github/workflows/n.yml", f"name: n\non:\n  schedule:\n    - cron: '0 3 * * *'\n{job}"
-        self.assertEqual(setup.audit(self.with_preview(nightly), want).refusals, ())
-        default_write = ".github/workflows/x.yml", "name: x\non: pull_request_target\njobs:\n  d:\n    runs-on: x\n"
-        self.assertEqual(setup.audit(self.with_preview(default_write, actions=(("default_workflow_permissions", "write"),)), want).refusals, ())
-        imposter = ".github/workflows/y.yml", "name: y\non: push\njobs:\n  b:\n    name: preview/boot\n    runs-on: x\n"
-        self.assertIn(".github/workflows/y.yml also reports `preview/boot`; only .github/workflows/land-preview.yml may",
-                      setup.audit(self.with_preview(imposter), want).refusals)
+        deploys = ".github/workflows/deploy.yml", "name: deploy\non: pull_request\njobs:\n  d:\n    runs-on: x\n    permissions:\n      deployments: write\n"
+        checked = setup.audit(self.on_fly(deploys), want)
+        self.assertEqual((checked.refusals, checked.notes[-1]), ((), STILL_ON_FLY))
+        self.assertIn(f"  - {STILL_ON_FLY}", setup.report(self.on_fly(), want, setup.diff(self.on_fly(), want), checked).split("\n"))
+        self.assertNotIn(STILL_ON_FLY, setup.audit(found(), want).notes)
 
-    def test_a_public_repository_lets_the_preview_workflow_run_before_it_has_one(self):
-        before_previews = {**setup.EVENT_POLICY, "id": 4, "source_type": "Repository",
-                           "conditions": {"workflow_path": {"include": list(model.WORKFLOW_PATHS), "exclude": []}},
-                           "rules": [{"type": "restrict_action_events",
-                                      "parameters": {"allowed_events": ["pull_request_review", "pull_request_target", "push"]}}]}
-        for f in (found(event_policy=before_previews), self.with_preview(event_policy=before_previews)):
+    def test_a_public_repository_stops_letting_the_fly_workflow_run(self):
+        fly_era = {**setup.EVENT_POLICY, "id": 4, "source_type": "Repository",
+                   "conditions": {"workflow_path": {"include": [*model.WORKFLOW_PATHS, ".github/workflows/land-preview.yml"], "exclude": []}},
+                   "rules": [{"type": "restrict_action_events", "parameters": {"allowed_events": [
+                       "check_run", "pull_request_review", "pull_request_target", "push", "schedule", "workflow_dispatch", "workflow_run"]}}]}
+        for f in (found(event_policy=fly_era), self.on_fly(event_policy=fly_era)):
             self.assertEqual(setup.events_change(f).summary, "update Actions policy land: .github/workflows/land-policy.yml and "
-                             ".github/workflows/land-refresh.yml and .github/workflows/land-preview.yml may run on "
-                             "check_run, pull_request_review, pull_request_target, push, schedule, workflow_dispatch, workflow_run")
+                             ".github/workflows/land-refresh.yml may run on check_run, pull_request_review, pull_request_target, push")
             self.assertIsNone(setup.events_change(dataclasses.replace(f, private=True)))
         self.assertIsNone(setup.events_change(found()))
 
-    def test_the_setup_pull_request_carries_a_no_preview_request(self):
-        body = setup._setup_preview_body(setup.SETUP_PR_BODY)
-        self.assertEqual(request_codec.from_body(body), request_codec.PreviewRequest(request_codec.NoPreview(setup.SETUP_NO_PREVIEW)))
-        self.assertTrue(body.startswith(setup.SETUP_PR_BODY.rstrip()))
+
+class Answered(FakeGitHub):
+    """FakeGitHub whose head already carries land's preview/boot for what its description asks, so a spec reads the
+    request alone and no preview is booted."""
+
+    def snapshot(self, number, required):
+        found = super().snapshot(number, required)
+        report = model.Check(policy.PREVIEW_CHECK, model.CheckState.PASSED,
+                             external_id=policy.boot_id("not-requested", policy.request_key(found.body, found.labels)))
+        return dataclasses.replace(found, checks=(*found.checks, report))
 
 
-INSTALLED = "name: land-preview\non: pull_request_target\njobs: {}\n"
+class StillOnFly(GitRepos):
+    def test_next_says_once_that_the_repository_is_still_on_fly_previews(self):
+        note = "cychien/site is still on Fly previews: run /make-preview to move them to the Sprite"
+        self.git(self.work, "switch", "--quiet", "-c", "docs-x")
+        self.commit("docs/guide.md", "x\n", "docs: guide")
+        request = steward.Request(title="docs: guide", body="## Scope\n\nx\n")
+        result = steward.advance(str(self.work), request, None, make_bot=lambda repo: FakeGitHub(SITE))
+        self.assertNotIn(note, result.did)
+        self.git(self.work, "switch", "--quiet", "main")
+        self.commit(".github/workflows/land-preview.yml", "name: land-preview\n", "ci: previews")
+        self.git(self.work, "push", "--quiet", "origin", "main")
+        self.git(self.work, "switch", "--quiet", "docs-x")
+        result = steward.advance(str(self.work), request, None, make_bot=lambda repo: FakeGitHub(SITE))
+        self.assertEqual(result.did.count(note), 1)
+        self.assertIsInstance(result.plan.instruction, model.Wait)
 
 
 class Publication(GitRepos):
-    """`next` in a repository whose default branch holds land-preview.yml."""
+    """`next` in a repository whose default branch holds `.preview/app.json` version 2."""
 
     def setUp(self):
         super().setUp()
-        (self.work / ".github" / "workflows").mkdir(parents=True)
-        (self.work / ".github" / "workflows" / "land-preview.yml").write_text(INSTALLED)
-        self.git(self.work, "add", ".")
-        self.git(self.work, "commit", "--quiet", "-m", "ci: previews")
+        self.commit(".preview/app.json", V2, "chore(preview): previews")
         self.git(self.work, "push", "--quiet", "origin", "main")
 
     def test_a_code_change_with_no_request_publishes_nothing(self):
         self.git(self.work, "switch", "--quiet", "-c", "feat-x")
         self.commit("src/app.py", "x\n", "feat(app): add x")
-        fake = FakeGitHub(SITE)
+        fake = Answered(SITE)
         result = steward.advance(str(self.work), steward.Request(title="feat(app): add x", body="## Scope\n\nx\n"), None,
                                  make_bot=lambda repo: fake)
         self.assertEqual(fake.calls, [])
@@ -622,7 +417,7 @@ class Publication(GitRepos):
         head = self.commit("src/app.py", "x\n", "feat(app): add x")
         opened = []
 
-        class Recording(FakeGitHub):
+        class Recording(Answered):
             def open(self, branch, base, title, body):
                 opened.append(body)
                 return super().open(branch, base, title, body)
@@ -640,7 +435,7 @@ class Publication(GitRepos):
         head = self.commit("design/button.css", "a {}\n", "feat(app): add x")
         opened = []
 
-        class Recording(FakeGitHub):
+        class Recording(Answered):
             def open(self, branch, base, title, body):
                 opened.append(body)
                 return super().open(branch, base, title, body)
@@ -659,20 +454,18 @@ class Publication(GitRepos):
         stale = steward.STALE_POLICY.format(repo="cychien/site")
         for text, noted in (("on: pull_request_target\n", True), (setup.render_workflow(), False)):
             self.git(self.work, "switch", "--quiet", "main")
-            (self.work / ".github" / "workflows" / "land-policy.yml").write_text(text)
-            self.git(self.work, "add", ".")
-            self.git(self.work, "commit", "--quiet", "-m", "ci: land policy")
+            self.commit(".github/workflows/land-policy.yml", text, "ci: land policy")
             self.git(self.work, "push", "--quiet", "origin", "main")
             self.git(self.work, "switch", "--quiet", "docs-x")
             with self.subTest(noted=noted):
                 result = steward.advance(str(self.work), steward.Request(title="docs: guide", body="## Scope\n\nx\n"), None,
-                                         make_bot=lambda repo: FakeGitHub(SITE))
+                                         make_bot=lambda repo: Answered(SITE))
                 self.assertEqual(stale in result.did, noted)
 
     def test_new_flags_on_a_quiet_pull_request_rewrite_its_request(self):
         self.git(self.work, "switch", "--quiet", "-c", "feat-x")
         self.commit("src/app.py", "x\n", "feat(app): add x")
-        fake = FakeGitHub(SITE)
+        fake = Answered(SITE)
         none = request_codec.from_flags([], "a refactor", False)
         steward.advance(str(self.work), steward.Request(title="feat(app): add x", body="## Scope\n\nx\n", preview_request=none), None,
                         make_bot=lambda repo: fake)
@@ -706,7 +499,7 @@ class Publication(GitRepos):
     def test_a_docs_only_change_needs_no_request(self):
         self.git(self.work, "switch", "--quiet", "-c", "docs-x")
         head = self.commit("docs/guide.md", "x\n", "docs: guide")
-        fake = FakeGitHub(SITE)
+        fake = Answered(SITE)
         steward.advance(str(self.work), steward.Request(title="docs: guide", body="## Scope\n\nx\n"), None, make_bot=lambda repo: fake)
         self.assertEqual(fake.calls[:2], [("push", "docs-x", head), ("open", "docs-x", "main", "docs: guide")])
 

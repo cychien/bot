@@ -88,9 +88,9 @@ class Local:
     ahead: tuple[str, ...]                 # subjects of the commits on HEAD that origin/<default> lacks, oldest first
     config: Optional[model.RepoConfig]     # by_hand.config, else `.github/land.json` at origin/<default>, else by hand;
                                            # None only off GitHub or with no default branch
-
-    preview_installed: bool = False
+    previews: Optional[model.PreviewKind] = None  # what serves previews at origin/<default>: `preview_kind`
     policy_workflow: Optional[str] = None  # `.github/workflows/land-policy.yml` at origin/<default>, when there is one
+    fly_previews: bool = False             # the retired `model.FLY_WORKFLOW_PATH` is still at origin/<default>
 
     @property
     def on_default(self) -> bool:
@@ -112,8 +112,7 @@ def preview_kind(root: str, default: str) -> Optional[model.PreviewKind]:
     """What serves the repository's previews, from `origin/<default>` as last fetched: the same rule the verdict reads
     on GitHub (`policy.preview_kind`)."""
     app = git(root, "show", f"refs/remotes/origin/{default}:{policy.PREVIEW_APP_PATH}", check=False)
-    workflow = ok(root, "cat-file", "-e", f"refs/remotes/origin/{default}:{policy.PREVIEW_WORKFLOW_PATH}")
-    return policy.preview_kind(None if app.returncode else app.stdout, workflow)
+    return policy.preview_kind(None if app.returncode else app.stdout)
 
 
 def config_at_default(root: str, default: str) -> Optional[model.RepoConfig]:
@@ -155,10 +154,12 @@ def read_local(cwd: str, fetch_default: bool = True) -> Local:
     repo = repo_of_url(url) if url else None
     config = by_hand.config(repo) or (config_at_default(root, default) if has_default else None) or (
         by_hand.UNGATED if repo and has_default else None)
-    installed = bool(repo and has_default and preview_kind(root, default))
-    shown = git(root, "show", f"refs/remotes/origin/{default}:{policy.WORKFLOW_PATH}", check=False) if repo and has_default else None
-    return Local(root=root, repo=repo, default_branch=default, branch=branch, head=head, dirty=dirty, ahead=ahead,
-                 config=config, preview_installed=installed, policy_workflow=shown.stdout if shown and not shown.returncode else None)
+    on_github = bool(repo and has_default)
+    shown = git(root, "show", f"refs/remotes/origin/{default}:{policy.WORKFLOW_PATH}", check=False) if on_github else None
+    return Local(root=root, repo=repo, default_branch=default, branch=branch, head=head, dirty=dirty, ahead=ahead, config=config,
+                 previews=preview_kind(root, default) if on_github else None,
+                 policy_workflow=shown.stdout if shown and not shown.returncode else None,
+                 fly_previews=on_github and ok(root, "cat-file", "-e", f"refs/remotes/origin/{default}:{model.FLY_WORKFLOW_PATH}"))
 
 
 @dataclasses.dataclass(frozen=True)

@@ -188,12 +188,12 @@ def parse_checks(commit: dict, required: Optional[tuple[str, ...]], land_app: Op
     """One Check per name in `required + (CHECK_NAME,)`, from the head commit's rollup. For land/policy only a check run
     from an Actions run on `pull_request_target` counts. A name reported more than once is FAILED when any report
     failed (a second green run does not release a red one, P5), else PENDING when any runs.
-    preview/boot, like land/policy's read of it, is only its newest report, from the land App (`land_app`, its slug: a
-    check run only that App's token writes, which only the gateway holds) or, until the Fly previews go, from the
-    land-preview run: a red one a newer report replaced is over. A name nobody reported is
-    PENDING while any Actions run on the head is unfinished or land/policy has not reported, and FAILED once all have:
-    a skipped required check would otherwise wait forever. `required` None, a repository merged by hand, which has no
-    land/policy and whose required checks a user's token cannot read: one Check per name the head reports."""
+    preview/boot, like land/policy's read of it, is only the land App's newest report (`land_app`, its slug: a check
+    run only that App's token writes, which only the gateway holds): a red one a newer report replaced is over. A name
+    nobody reported is PENDING while any Actions run on the head is unfinished or land/policy has not reported, and
+    FAILED once all have: a skipped required check would otherwise wait forever. `required` None, a repository merged
+    by hand, which has no land/policy and whose required checks a user's token cannot read: one Check per name the head
+    reports."""
     rollup = nodes((commit.get("statusCheckRollup") or {}).get("contexts"))
     if required is None:
         every: dict[str, list[dict]] = {}
@@ -207,13 +207,12 @@ def parse_checks(commit: dict, required: Optional[tuple[str, ...]], land_app: Op
         name = node.get("name") if node.get("__typename") == "CheckRun" else node.get("context")
         if name not in reports:
             continue
-        if name in (model.CHECK_NAME, policy.PREVIEW_CHECK):
-            suite = node.get("checkSuite") or {}
-            slug = (suite.get("app") or {}).get("slug")
-            from_actions = slug == ACTIONS_APP and (suite.get("workflowRun") or {}).get("event") == policy.VERDICT_EVENT
-            from_land = name == policy.PREVIEW_CHECK and land_app is not None and slug == land_app
-            if not (from_actions or from_land):
-                continue
+        suite = node.get("checkSuite") or {}
+        slug = (suite.get("app") or {}).get("slug")
+        if name == model.CHECK_NAME and not (slug == ACTIONS_APP and (suite.get("workflowRun") or {}).get("event") == policy.VERDICT_EVENT):
+            continue
+        if name == policy.PREVIEW_CHECK and (land_app is None or slug != land_app):
+            continue
         reports[name].append(node)
     if reports.get(policy.PREVIEW_CHECK):
         reports[policy.PREVIEW_CHECK] = [max(reports[policy.PREVIEW_CHECK], key=lambda node: node.get("databaseId") or 0)]

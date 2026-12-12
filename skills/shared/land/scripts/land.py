@@ -178,8 +178,8 @@ def cmd_setup(args: argparse.Namespace) -> int:
     base = existing or setup.propose(found).config()
     config = dataclasses.replace(base, mode=model.RepoMode.GATED, **given)
     if policy.PREVIEW_CHECK in config.checks:
-        print(f"setup: `{policy.PREVIEW_CHECK}` leaves the checks list: land/policy requires it exactly while "
-              f"{policy.PREVIEW_WORKFLOW_PATH} is on the default branch\n")
+        print(f"setup: `{policy.PREVIEW_CHECK}` leaves the checks list: land reports it as its App, and land/policy waits "
+              "for it exactly where a pull request asks for a preview\n")
     try:
         model.RepoConfig.from_text(config.to_text())
     except model.ConfigError as e:

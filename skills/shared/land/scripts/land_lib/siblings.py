@@ -13,7 +13,7 @@ them pays for none.
 | `autonomous()`        | autorun_lib.store               | the autonomous run a session belongs to, and its role        |
 | `sentinel_script()`   | sentinel/scripts/sentinel.py    | the command `next` prints for the agent to wait on           |
 | `sentinel_alive()`    | sentinel_lib.records            | whether this session's `land-<pr>` sentinel still runs       |
-| `shipped_workflows()` | make-preview/assets             | the workflows `next` may push with the owner's git           |
+| `retired_workflows()` | make-preview/assets             | the workflows `next` may delete with the owner's git         |
 """
 from __future__ import annotations
 
@@ -43,14 +43,14 @@ def scripts_of(skill: str, marker: str) -> Optional[pathlib.Path]:
     return None
 
 
-def shipped_workflows() -> dict[str, bytes]:
-    """Each workflow an installed skill vendors into repositories unchanged, by repository path, as the skill ships it.
-    Empty when no such skill is installed."""
+def retired_workflows() -> frozenset[str]:
+    """The repository paths of the workflows an installed skill once vendored and now deletes, from make-preview's
+    `assets/retired-workflows`: one per line, blank lines and `#` comments skipped. Empty when it is not installed."""
     scripts = scripts_of("make-preview", "install.py")
-    if scripts is None:
-        return {}
-    root = scripts.parent / "assets" / "repository"
-    return {path.relative_to(root).as_posix(): path.read_bytes() for path in sorted((root / ".github" / "workflows").glob("*.y*ml"))}
+    listed = scripts.parent / "assets" / "retired-workflows" if scripts is not None else None
+    if listed is None or not listed.is_file():
+        return frozenset()
+    return frozenset(line.strip() for line in listed.read_text().splitlines() if line.strip() and not line.strip().startswith("#"))
 
 
 def _on_path(skill: str, marker: str) -> pathlib.Path:

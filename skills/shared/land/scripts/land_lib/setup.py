@@ -29,7 +29,7 @@ import subprocess
 import urllib.parse
 from typing import Callable, Literal, Optional
 
-from . import model, policy, preview_request, workflows
+from . import model, policy, workflows
 
 RULESET_NAME = "land"
 ACTIONS_APP_ID = 15368  # GitHub Actions is the source for land/policy.
@@ -40,14 +40,11 @@ LABELS = (
     (model.LABEL_NO_PREVIEW, "fef2c0", "The owner reviews this one pull request without a preview"),
 )
 POLICY_API = "2026-03-10"
-# The preview workflow is listed with or without previews, so GitHub already lets it run the day make-preview's pull
-# request merges; only a gated merge can put a workflow at that path. It runs on pull_request_target, a daily schedule,
-# and the sweep's workflow_dispatch, and land-refresh on its workflow_run and on the land App's preview/boot check_run.
 EVENT_POLICY = {
     "name": RULESET_NAME, "enforcement": "active",
-    "conditions": {"workflow_path": {"include": [*model.WORKFLOW_PATHS, policy.PREVIEW_WORKFLOW_PATH], "exclude": []}},
+    "conditions": {"workflow_path": {"include": list(model.WORKFLOW_PATHS), "exclude": []}},
     "rules": [{"type": "restrict_action_events", "parameters": {"allowed_events": [
-        "check_run", "pull_request_review", "pull_request_target", "push", "schedule", "workflow_dispatch", "workflow_run"]}}],
+        "check_run", "pull_request_review", "pull_request_target", "push"]}}],
 }
 SETTINGS = (("allow_auto_merge", True), ("delete_branch_on_merge", True), ("allow_squash_merge", True),
             ("allow_merge_commit", False), ("allow_rebase_merge", False))
@@ -58,7 +55,6 @@ PUSH_BLOCKERS = {"pull_request", "required_status_checks", "update", "required_d
 ASSETS = pathlib.Path(__file__).resolve().parents[2] / "assets"
 POLICY_SOURCE = pathlib.Path(policy.__file__).resolve()
 POLICY_MARKER = "{{policy.py}}"
-SETUP_NO_PREVIEW = "This updates the land gate's workflows and config only; no page changes."
 DESIGN_DIRS = ("styles", "style", "css", "components", "layouts", "layout", "theme", "themes", "design", "public", "static", "assets")
 DESIGN_EXTENSIONS = (".css", ".scss", ".sass", ".less", ".styl")
 CONTENT_DIRS = ("content", "posts", "_posts", "blog", "articles")
@@ -470,60 +466,12 @@ def propose(found: Found) -> Proposal:
     checks = []
     parsed, _ = _parsed(found)
     for wf in parsed:
-        if wf.path != policy.PREVIEW_WORKFLOW_PATH and workflows.skips_prs(wf, found.default_branch) is None:
+        if wf.path != model.FLY_WORKFLOW_PATH and workflows.skips_prs(wf, found.default_branch) is None:
             for job in wf.jobs:
                 name = workflows.check_name(job)
                 if name and not job.matrix and name not in (model.CHECK_NAME, policy.REFRESH_NAME) and name not in checks:
                     checks.append(name)
     return Proposal(design=tuple(design), content=tuple(content), checks=tuple(checks), reviewers=(found.owner,))
-
-
-def preview_workflow_present(found: Found) -> bool:
-    return policy.PREVIEW_WORKFLOW_PATH in dict(found.workflows)
-
-
-def _writes(want: Desired, wf: workflows.Workflow, job: workflows.Job, scope: str) -> bool:
-    """Whether the job's token can write `scope` once setup has set the repository's default token permissions."""
-    perms = workflows.effective_permissions(wf, job)
-    if perms is None:
-        return dict(want.actions).get("default_workflow_permissions") == "write"
-    return workflows.grants_write(perms, scope)
-
-
-def _runs_unmerged_code(wf: workflows.Workflow, default_branch: str) -> bool:
-    """Whether a run of `wf` can check out code the default branch does not hold: true for every trigger but a schedule
-    and a push limited to the default branch."""
-    def merged_only(event: str, filters: dict) -> bool:
-        if event == "schedule":
-            return True
-        return (event == "push" and set(filters) - {"paths", "paths-ignore"} == {"branches"}
-                and list(map(str, filters.get("branches") or ())) == [default_branch])
-    return not all(merged_only(event, filters) for event, filters in wf.triggers.items())
-
-
-def _audit_preview(found: Found, want: Desired, parsed: list[workflows.Workflow]) -> Audit:
-    """`preview/boot` comes only from the land-preview workflow on the default branch, which runs on every new head, and
-    no other workflow a pull request can start may write a Deployment, the evidence land/policy reads."""
-    refusals, notes = [], []
-    producer = next((wf for wf in parsed if wf.path == policy.PREVIEW_WORKFLOW_PATH), None)
-    if producer is not None:
-        types = producer.triggers.get(policy.VERDICT_EVENT)
-        listed = set(map(str, (types or {}).get("types") or ())) if isinstance(types, dict) else set()
-        if types is None or not set(policy.PREVIEW_ACTIONS) | {"closed"} <= listed:
-            refusals.append(f"{producer.path} must run on pull_request_target opened, synchronize, reopened, and closed")
-        if not any(workflows.check_name(job) == policy.PREVIEW_CHECK for job in producer.jobs):
-            refusals.append(f"{producer.path} has no job named `{policy.PREVIEW_CHECK}`; run make-preview vendor again")
-    for wf in parsed:
-        if wf is producer:
-            continue
-        if any(workflows.produces(job, policy.PREVIEW_CHECK) for job in wf.jobs):
-            refusals.append(f"{wf.path} also reports `{policy.PREVIEW_CHECK}`; only {policy.PREVIEW_WORKFLOW_PATH} may")
-        if _runs_unmerged_code(wf, found.default_branch):
-            jobs = [job.id for job in wf.jobs if _writes(want, wf, job, "deployments")]
-            if jobs:
-                refusals.append(f"{wf.path} can run code that is not on {found.default_branch} and {_jobs(jobs, 'can', 'can')} write "
-                                f"deployments, so it could forge the preview land/policy reads; drop that permission or the trigger")
-    return Audit(tuple(refusals), tuple(notes))
 
 
 def _jobs(ids: list[str], one: str = "declares", many: str = "declare") -> str:
@@ -538,7 +486,7 @@ def audit(found: Found, want: Desired) -> Audit:
     could report a green `land/policy`; a required check whose workflow skips some pull requests, since a skipped
     required check stays pending and blocks the pull request forever; `land/policy` listed as a check of its own.
     Noted: workflows whose token goes from write to read; workflows that may push to the default branch; a required
-    check no workflow here reports."""
+    check no workflow here reports; the retired Fly preview workflow still on the default branch."""
     parsed, broken = _parsed(found)
     refusals = [f"cannot read {problem}; setup checks every workflow before it trusts land/policy" for problem in broken]
     notes = []
@@ -582,10 +530,8 @@ def audit(found: Found, want: Desired) -> Audit:
                      f"reports until the workflow is on {found.default_branch}; run setup again once that pull request merges")
     if want.config.legacy_preview:
         notes.append(model.LEGACY_PREVIEW_NOTE)
-    if preview_workflow_present(found):
-        preview_audit = _audit_preview(found, want, parsed)
-        refusals.extend(preview_audit.refusals)
-        notes.extend(preview_audit.notes)
+    if model.FLY_WORKFLOW_PATH in dict(found.workflows):
+        notes.append(model.FLY_PREVIEWS_NOTE.format(repo=found.repo.slug))
     return Audit(tuple(refusals), tuple(notes))
 
 
@@ -705,12 +651,6 @@ MERGE = ("mutation($id: ID!, $head: GitObjectID!) { mergePullRequest(input: {pul
          "expectedHeadOid: $head}) { pullRequest { merged } } }")
 
 
-def _setup_preview_body(body: str) -> str:
-    """The setup pull request's description with a no-preview request, so land-preview, which refuses a code pull
-    request without one, passes it without a deploy."""
-    return preview_request.with_request(body, preview_request.PreviewRequest(preview_request.NoPreview(SETUP_NO_PREVIEW)))
-
-
 def _arm(gh: Gh, node_id: str) -> Optional[str]:
     """Arm squash auto-merge; the reason GitHub refused, or None."""
     answer = gh.ok("POST", "graphql", {"query": ARM, "variables": {"id": node_id}})
@@ -765,9 +705,6 @@ def apply(gh: Gh, found: Found, want: Desired, changes: tuple[Change, ...], say:
         pr = found.setup_pr
         if not (pr and not differing(lambda path: dict(pr.files).get(path), want)):
             commit = _commit_files(gh, found, want, found.head, "ci(land): update the land/policy gate")
-            body = _setup_preview_body(SETUP_PR_BODY) if preview_workflow_present(found) else SETUP_PR_BODY
-            if pr and preview_workflow_present(found):
-                gh.ok("PATCH", f"repos/{slug}/pulls/{pr.number}", {"body": body})
             status, _ = gh.call("GET", f"repos/{slug}/git/ref/heads/{SETUP_BRANCH}")
             if status == 200:
                 gh.ok("PATCH", f"repos/{slug}/git/refs/heads/{SETUP_BRANCH}", {"sha": commit, "force": True})
@@ -775,7 +712,7 @@ def apply(gh: Gh, found: Found, want: Desired, changes: tuple[Change, ...], say:
                 gh.ok("POST", f"repos/{slug}/git/refs", {"ref": f"refs/heads/{SETUP_BRANCH}", "sha": commit})
             if pr is None:
                 opened = gh.ok("POST", f"repos/{slug}/pulls", {"title": "ci(land): update the land gate", "head": SETUP_BRANCH,
-                                                               "base": found.default_branch, "body": body})
+                                                               "base": found.default_branch, "body": SETUP_PR_BODY})
                 pr = SetupPR(number=opened["number"], url=opened["html_url"], node_id=opened["node_id"], files=want.files, armed=False)
                 say(f"opened {pr.url}")
             else:
