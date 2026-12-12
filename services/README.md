@@ -17,8 +17,8 @@ or a transport that carries words to it. The architecture and its evidence are i
   It wakes each project's Sprite and carries turns to its box; phase 2 only.
 - `box/`: the Node daemon on each project Sprite: a WebSocket to the Desk, Claude Code processes, the turn journal.
   Phase 2 only; it never runs on the laptop.
-- `sprites/`: the provisioning script for project Sprites and the `project` helper (console, proxy, SSH config).
-  Phase 2 only; it refuses to create a Sprite in phase 1.
+- `sprites/`: the provisioning script for project Sprites and the `project` helper (list, SSH, destroy).
+  It provisions in both phases, and adds each Sprite's land runner only in phase 2.
 
 ## Deploy order
 
@@ -50,11 +50,31 @@ it when they are built, and the provisioning script reads it, so a change takes 
 | Telegram webhook (chat) | answers 200 with an empty body, does nothing | takes the owner's messages |
 | Box connect (chat) | 403 | a project Sprite's box dials in |
 | Desk alarm (chat) | does nothing: no doorbell, no keep-warm, no schedule | rings doorbells, keeps Sprites warm, fires schedules |
-| Provisioning (sprites) | refuses | creates project Sprites |
+| Provisioning (sprites) | creates project Sprites, without their land runner | creates them, with the land runner of each gated repository they hold |
 | Land work (red CI, conflicts, review comments) | the laptop's land runner takes it from the relay's inbox | chat sends it to the box of the Sprite that holds the repository, waking it, and the box's drain posts each agent's start and end in the project's topic |
 
 `tools`, `telemetry`, and `relay` do not read it: they serve both phases unchanged, and the relay tells chat about land
 work in both, which chat ignores in phase 1.
+
+### Before the flip
+
+Each step works in phase 1, so the flip itself only switches.
+
+1. For each project, make a token limited to its Sprite, `ssh <org>@sprites.dev token attenuate <org token> --ttl
+   31536000 --sprite project-<name>=update`, into a file only you can read, and provision the Sprite with it:
+   `services/sprites/project.py new <name> --repo <url> ... --bot-token-file <file> --oauth-token-file <file>
+   --sprite-token-file <file>`. With it a preview makes itself public; without it every preview stays private, and its
+   screenshots show the Sprites sign-in page instead of the app.
+2. Give the land App `Checks: Read and write` in its GitHub settings, and accept the new permission on every
+   installation: land reports `preview/boot` as the App.
+3. Deploy the gateway from this repository's main (the `/v1/github/preview-boot` route, `SPRITES_ORG` in
+   `wrangler.jsonc`, and no Fly token route), then `npx wrangler secret delete FLY_PREVIEW_TOKEN` from
+   `services/gateway`.
+4. Run `skit land setup` in each gated repository, so its workflows carry the land App's id and refresh on its
+   `preview/boot`.
+5. In each repository still on Fly previews (`.github/workflows/land-preview.yml` on its default branch, which `next`
+   and setup name), run `/make-preview` in its checkout on its project Sprite and land the result; `skit make-preview
+   status` prints nothing once it is done.
 
 ### Flip to phase 2
 
@@ -69,7 +89,15 @@ work in both, which chat ignores in phase 1.
    adds the Sprite's land runner.
 6. Stop the laptop's land runner, `skit land runner uninstall`, so each pull request's land work goes to its Sprite.
 7. Check: a message in a project's topic gets 👀 and a reply from its Sprite; a paid call's approval arrives as a card in
-   that topic and not as a plain message in the bot's chat.
+   that topic and not as a plain message in the bot's chat; a red check on an open pull request starts an agent on the
+   Sprite that holds its repository, whose start and end appear in the project's topic; `skit land runner status` on
+   the laptop ends `launchd job not running`.
+
+### Measure a day
+
+After a day of normal use, read each project Sprite's cost in the Sprites dashboard's billing for the organization: a
+Sprite left idle costs only its storage, and a day of use stays under $0.50 per Sprite. `sprite usage project-<name>`
+on the control plane shows only a live sample of CPU and memory, not cost.
 
 ### Flip back to phase 1
 
@@ -78,6 +106,10 @@ work in both, which chat ignores in phase 1.
 3. Install the laptop's land runner again, `skit land runner install --relay <the relay's URL> --repo
    <owner>/<name>=<checkout> ... --apply`, so land work has a taker again.
 4. Optionally, Telegram's `deleteWebhook`, so the bot stops receiving messages it would ignore.
+
+Previews keep working for a pull request landed from its project Sprite (`ssh project-<name>`). One landed from the
+laptop reports `preview/boot` as `no-sprite`: it merges on green when it asks for no preview, and one held for review
+waits for the owner's `land:no-preview`.
 
 Nothing is deleted: chat's secrets, the Desk's topics and schedules, and the project Sprites stay, and an idle Sprite
 costs only its cold storage. Push each project's work from its Sprite before relying on the laptop's checkout.
