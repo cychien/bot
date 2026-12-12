@@ -663,6 +663,15 @@ class RemoteSteps(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.sprite = Sprite(pathlib.Path(tmp.name).resolve())
 
+    def listening(self, port=0):
+        """A port where something answers HTTP, as the box does."""
+        server = http.server.HTTPServer(("127.0.0.1", port), QuietHandler)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        self.servers = {**getattr(self, "servers", {}), server.server_address[1]: server}
+        return server.server_address[1]
+
     def step(self, *args, stdin_text=None):
         r = subprocess.run([sys.executable, str(SPRITES / "remote.py"), *args], input=stdin_text, env=self.sprite.env,
                            cwd=self.sprite.home, capture_output=True, text=True)
@@ -814,33 +823,37 @@ class RemoteSteps(unittest.TestCase):
     def test_box_restarts_when_what_it_reads_at_start_changes_and_is_replaced_when_its_definition_does(self):
         self.sprite.commit_box("")
 
-        def box(port="8080", desk="wss://d"):
+        first, second = str(self.listening()), str(self.listening())
+
+        def box(port=first, desk="wss://d"):
             return self.step("box", "--sprite", "project-blog", "--url", URL, "--project", "blog", "--dir-name", "blog",
                              "--desk", desk, "--tools", "https://t", "--telemetry", "https://o", "--gateway", "https://g",
                              "--doorbell-port", port)
 
         outputs = [box(), box()]
         self.step("secret", "BOT_TOKEN", stdin_text="rotated\n")
-        outputs += [box(), box(desk="wss://other"), box(port="8081")]
+        outputs += [box(), box(desk="wss://other"), box(port=second)]
         self.assertEqual([o[1] for o in outputs], ["service http: created\n", "service http: unchanged\n",
                                                    "service http: restarted\n", "service http: restarted\n",
                                                    "service http: replaced\n"])
         self.assertEqual([c[1] for c in self.sprite.services_calls()],
                          ["get", "create", "get", "get", "restart", "get", "restart", "get", "create"])
         self.assertEqual(self.step("secret", "BOT_TOKEN", stdin_text="rotated\n")[0], 0)
-        self.assertEqual(box(port="8081")[1], "service http: unchanged\n")
+        self.assertEqual(box(port=second)[1], "service http: unchanged\n")
         remote_runner_json = self.sprite.home / ".agents" / "land" / "runner.json"
         remote_runner_json.parent.mkdir(parents=True)
         remote_runner_json.write_text('{"relay": "https://r", "repos": {"o/blog": "/b"}}')
-        self.assertEqual(box(port="8081")[1], "service http: restarted\n")
+        self.assertEqual(box(port=second)[1], "service http: restarted\n")
 
     def test_box_restarts_when_the_skills_checkout_moves_to_a_commit_that_changes_only_its_code(self):
         self.sprite.commit_box("")
 
+        port = str(self.listening())
+
         def box():
             return self.step("box", "--sprite", "project-blog", "--url", URL, "--project", "blog", "--dir-name", "blog",
                              "--desk", "wss://d", "--tools", "https://t", "--telemetry", "https://o", "--gateway",
-                             "https://g", "--doorbell-port", "8080")
+                             "https://g", "--doorbell-port", port)
 
         config = self.sprite.home / ".agents" / "box" / "config.json"
         self.assertEqual(box(), (0, "service http: created\n", ""))
@@ -855,10 +868,12 @@ class RemoteSteps(unittest.TestCase):
         self.sprite.commit_box("")
         fail = self.sprite.state / "fail"
 
+        port = str(self.listening())
+
         def box():
             return self.step("box", "--sprite", "project-blog", "--url", URL, "--project", "blog", "--dir-name", "blog",
                              "--desk", "wss://d", "--tools", "https://t", "--telemetry", "https://o", "--gateway",
-                             "https://g", "--doorbell-port", "8080")
+                             "https://g", "--doorbell-port", port)
 
         self.assertEqual(box()[0], 0)
         self.step("secret", "BOT_TOKEN", stdin_text="rotated\n")
@@ -869,26 +884,23 @@ class RemoteSteps(unittest.TestCase):
         self.assertEqual(box(), (0, "service http: restarted\n", ""))
         self.assertEqual(box(), (0, "service http: unchanged\n", ""))
 
-    def test_a_stopped_box_is_started_again_and_check_asks_its_port(self):
+    def test_a_box_that_does_not_answer_is_restarted_and_named_by_check(self):
         self.sprite.commit_box("")
-        server = http.server.HTTPServer(("127.0.0.1", 0), QuietHandler)
-        port = server.server_address[1]
+        port = self.listening()
         args = ["box", "--sprite", "project-blog", "--url", URL, "--project", "blog", "--dir-name", "blog", "--desk",
                 "wss://d", "--tools", "https://t", "--telemetry", "https://o", "--gateway", "https://g", "--doorbell-port",
                 str(port)]
         self.assertEqual(self.step(*args)[1], "service http: created\n")
-        subprocess.run([str(self.sprite.bin / "sprite-env"), "services", "stop", "http"], env=self.sprite.env, check=True)
-        self.assertIn("check: service http (the box) is stopped, not running\n", self.step("check", "--user", "sprite")[1])
-        self.assertEqual(self.step(*args), (0, "service http: started\n", ""))
-        self.assertEqual(self.step(*args), (0, "service http: unchanged\n", ""))
-        server.server_close()
+        self.assertEqual(self.step(*args)[1], "service http: unchanged\n")
+        self.assertNotIn("service http", self.step("check", "--user", "sprite")[1])
+        self.servers[port].shutdown()
+        self.servers[port].server_close()
+        self.assertEqual(self.step(*args), (0, "service http: restarted, as it did not answer\n", ""))
         self.assertIn(f"check: service http (the box) does not answer on port {port}\n",
                       self.step("check", "--user", "sprite")[1])
-        server = http.server.HTTPServer(("127.0.0.1", port), QuietHandler)
-        threading.Thread(target=server.serve_forever, daemon=True).start()
-        self.addCleanup(server.server_close)
-        self.addCleanup(server.shutdown)
-        self.assertNotIn("service http", self.step("check", "--user", "sprite")[1])
+        self.assertEqual([c[1] for c in self.sprite.services_calls()], ["get", "create", "get", "list", "get", "restart", "list"])
+        self.listening(port)
+        self.assertEqual(self.step(*args)[1], "service http: unchanged\n")
 
     @unittest.skipUnless(shutil.which("node"), "node is not installed")
     def test_the_box_reads_the_configuration_this_step_writes(self):

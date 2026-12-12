@@ -243,23 +243,19 @@ def land(relay, urls):
 def service(name, argv, http_port, reads=(), revision=""):
     """Register a Sprite service, or replace one whose definition differs (`services create` replaces in place). An
     identical one keeps running, restarted when a file in `reads` or the `revision` of the code it runs changed since it
-    last started. Their fingerprint is recorded only once the service started on them, so a restart that failed is done
-    by the next run."""
+    last started, or when nothing answers on its port (the guest API shows only the state it was asked for). Their
+    fingerprint is recorded only once the service started on them, so a restart that failed is done by the next run."""
     stamp = agents() / "sprites" / f"{name}.started-with"
     started_with = fingerprint(reads, revision) + "\n"
     got = subprocess.run(["sprite-env", "services", "get", name], capture_output=True, text=True)
     have = json.loads(got.stdout).get("service", {}) if got.returncode == 0 else {}
     if ((have.get("process") or {}).get("argv"), (have.get("endpoint") or {}).get("port")) == (list(argv), http_port):
-        if have.get("desired_state") != "running":
-            run(["sprite-env", "services", "start", name])
-            write(stamp, started_with, 0o600)
-            print(f"service {name}: started")
-            return
-        reload = not stamp.exists() or stamp.read_text() != started_with
-        if reload:
+        changed = not stamp.exists() or stamp.read_text() != started_with
+        silent = not changed and not answers(http_port)
+        if changed or silent:
             run(["sprite-env", "services", "restart", name])
         write(stamp, started_with, 0o600)
-        print(f"service {name}: {'restarted' if reload else 'unchanged'}")
+        print(f"service {name}: {'restarted' if changed else 'restarted, as it did not answer' if silent else 'unchanged'}")
         return
     run(["sprite-env", "services", "create", name, "--http-port", str(http_port), "--restart", "always", "--", *argv])
     write(stamp, started_with, 0o600)
@@ -344,8 +340,6 @@ def check(user):
         problems.append(f"the guest API does not answer: {listed.stderr.strip()}")
     elif not (services.get("http") or {}).get("process"):
         problems.append("service http (the box) is missing")
-    elif services["http"].get("desired_state") != "running":
-        problems.append(f"service http (the box) is {services['http'].get('desired_state')}, not running")
     elif not answers(port := (services["http"].get("endpoint") or {}).get("port")):
         problems.append(f"service http (the box) does not answer on port {port}")
     for service_name, definition in sorted(services.items()):
