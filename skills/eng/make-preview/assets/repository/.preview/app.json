@@ -1,19 +1,11 @@
 {
-  "version": 1,
+  "version": 2,
   "targets": [
     {
       "name": "site",
-      "dockerfile": ".preview/Dockerfile",
-      "context": ".",
-      "port": 8080,
-      "memory_mb": 256,
-      "pins": [],
-      "boot": null,
-      "health_path": "/",
-      "sign_in_path": null,
-      "environment": {},
-      "scenarios": [],
-      "landing_scenario": null
+      "install": "<the command that installs dependencies>",
+      "boot": { "serve": "<the command that serves on $PORT>" },
+      "health_path": "/"
     }
   ]
 }

@@ -1,0 +1,3 @@
+# Workflows make-preview once vendored. `make-preview write` deletes them, and land pushes a branch whose only
+# workflow change deletes one of them with the owner's git, since GitHub refuses the bot a workflow change.
+.github/workflows/land-preview.yml

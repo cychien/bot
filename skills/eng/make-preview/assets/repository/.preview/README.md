@@ -1,25 +1,46 @@
 # Preview contract
 
-The workflow runs the version of `control/` from the default branch. Changes in `app.json`, the Dockerfile, and the app's own scripts are inputs from the exact PR commit. `control/repository.json` belongs to the owner. The Fly organization is isolated from production. GitHub Actions uses Python 3 on Ubuntu and Playwright with Chrome for browser checks. The Fly image runs the app's native build and boot scripts, and has no Python requirement.
+Each pull request that asks for a preview boots on the project's Sprite from the pull request's own tree, under
+`.preview/app.json` version 2. Land runs it: `land next --shot` boots the head, photographs the pages, posts the link and
+the images on the pull request, and reports `preview/boot`. The preview is taken down when the pull request closes.
 
-## App
+## app.json
 
-- The Dockerfile delegates to the repository's own commands. Separate the runtime, the lockfile and workspace manifest dependency layer, and the source layer. Source builds run remotely with no secrets. Read each service version from the production pin in the same tree. Use the preview-specific node-server adapter when a Cloudflare binding has no Node equivalent.
-- `app.json` declares one or more targets (an app, its website), each with its Dockerfile, build context, port, RAM, production pins, boot stages (`prepare`, `seed`, `serve`, or null for the image's own command), health, sign-in, env and scenarios. Each target gets its own Fly app per PR; the first is the default for a shot and the link. The control plane validates path, resource and key bounds. Every env value is literal seed/test data (`{"value": "..."}`), a reference to an allowlisted preview test key (`{"test_key": "NAME"}`, its value from the repository secret `PREVIEW_TEST_NAME`; with no value it runs off, and the preview's comment names the secret), or explicitly off (`{"off": true}`, left unset). A pull request that adds a test key to both `repository.json` and `app.json` runs it off in its own preview, because the default branch's `repository.json` does not allow it until the pull request merges; a key named only in `app.json` is still refused. The preview itself sets `PREVIEW=1`, `PREVIEW_REVISION`, `PREVIEW_ORIGIN` (the target's own `https://` origin, the app's public origin), and `PORT`; `app.json` may not set them. The app validates the complete configuration before boot and rejects preview mode in production. Each off integration is labelled on the affected UI. Public pages and responses carry `noindex`; use no real account, customer secret, or production storage.
-- Start the local services, migrate, apply the base seed and each declared scenario through typed app code, and then serve. Each scenario has a unique name and its own same-origin page. Migrate and seed fresh storage for each deployment generation. Fail startup if any required seed fails. Persist a successful generation marker only within that Machine's root filesystem so a resume retains reviewer edits until redeploy. With `boot`, the Machine runs `prepare`, `seed`, then `serve` (in the foreground) under `/bin/sh` on every cold start and is never restarted after one fails; a stage that exits non-zero fails the preview naming that stage. Static sites set `boot` to null and run the real site against its preview build.
-- The health route must answer success only after migration, seed and service readiness. It returns the exact `PREVIEW_REVISION` as `X-Preview-Revision`. The browser also checks rendered pages after hydration. An app with asynchronous readiness exposes a stable ready sentinel. Static pages are ready when their document loads.
-- A preview-only sign-in handler, `<sign_in_path>?next=<path>`, accepts a canonical same-origin path, establishes a session for the seeded reviewer, and redirects there; the preview's link and the reviewer's screenshots open through it. It is deliberately public with seeded data, and the app only registers it in preview mode, so without the flag it creates no session. Static sites have no sign-in route. Auth PRs request signed-out evidence via `--preview-signed-out`; scenario smoke checks still use the seeded reviewer when one exists.
+```
+{ "version": 2,
+  "targets": [ { "name": "app", "dir": ".", "install": "npm ci",
+    "boot": { "prepare": "...", "seed": "...", "serve": "npm run dev -- --host 0.0.0.0 --port $PORT" },
+    "health_path": "/", "sign_in_path": "/preview/sign-in",
+    "environment": { "NAME": {"value": "..."} | {"test_key": "KEY"} | {"off": true} },
+    "scenarios": [ {"name": "...", "path": "/..."} ], "landing_scenario": "..." } ] }
+```
 
-For tallyo, the `app` target uses Parlor's node-server build, PGlite, and ClickHouse from the production pin, in one 2 GB Machine; its `website` is a second, static target. Name a website page with `--shot website:/pricing`. A static site builds with its own commands in a build stage and serves the output with Caddy and `.preview/Caddyfile`, which sets `X-Preview-Revision` from `PREVIEW_REVISION` and `noindex` on every response; its `health_path` is `/`.
+- Each target is one service with a URL of its own; the first is the default for a shot and the link. Name another
+  target's page with `--shot <target>:/path`.
+- `install` runs once per head in the target's `dir`; `prepare`, `seed`, then `serve` (in the foreground, on `$PORT`)
+  run on every boot under `/bin/sh`, in a jail with no access to the Sprite's home, secrets, or API. A stage that exits
+  non-zero fails the preview naming that stage, and the previous head keeps serving.
+- Every environment value is literal seed or test data, a test key, or off (left unset). A test key's value comes from
+  `.env.preview` on the Sprite (`skit make-preview keys`); with no value its service runs switched off, and the preview's
+  comment says so. The preview itself sets `PREVIEW=1`, `PREVIEW_REVISION`, `PREVIEW_ORIGIN` (the target's own
+  `https://` origin), `PORT`, and `HOME`; `app.json` may not set them.
+
+## The app's side
+
+- The app validates its complete configuration at boot and refuses preview mode in production. Each switched-off
+  integration is labelled where the UI uses it.
+- Migrate and seed fresh storage on every boot, through the app's own typed code, then serve: a base seed with the review
+  account and one scenario per feature that shows nothing without data of its own. Never production data.
+- The health route answers only after migration, seed, and service readiness. The front proxy stamps every answer with
+  `X-Preview-Revision` and `X-Robots-Tag: noindex`, and serves `robots.txt`.
+- A preview-only sign-in route, `<sign_in_path>?next=<path>`, accepts a same-origin path, signs the seeded reviewer in,
+  and redirects there. The app registers it only in preview mode, so without the flag it creates no session.
+- A Vite dev server allows the preview's host: `server.allowedHosts: ['.sprites.app']` (Vite 6 and later refuse a host
+  they do not know).
 
 ## Repository instruction
 
-When changing a runtime variable, service, build or startup command, migration, or data a feature needs, update the preview contract and app adapters in the same PR. Add a scenario when the base seed does not show the feature. Name the route and optional CSS selector with `land next --shot` when a design or content change matters enough for the owner to review it, or give a specific `--no-preview` reason otherwise. In a PR opened outside land, the owner's generated `control/preview_request.py` encoder prints the description block from those same flags.
-
-## Installing and updating
-
-The owner runs `/make-preview` in a conversation. The agent asks for the answers only the owner has, writes and proves the setup, and opens its pull request through land, which pushes this workflow with the owner's own git while it reads as vendored, since GitHub refuses the bot a workflow. The owner approves that pull request once on GitHub. When it merges, previews are on: `land/policy` waits for `preview/boot` on every pull request while this workflow is on the default branch, and a pull request that deletes it turns them off.
-
-The Fly token comes from the owner's gateway, named in `control/repository.json`: each run asks it with the run's own GitHub Actions identity, and it answers only this repository's default-branch copy of this workflow. A `PREVIEW_FLY_TOKEN` secret, when the repository holds one, is used instead.
-
-Test keys are repository secrets, one per key: `PREVIEW_TEST_<NAME>`. `.env.preview.example` lists them with where each value comes from; the owner copies it to `.env.preview` (ignored by git), fills it, and runs `gh secret set -f .env.preview`. The next push uses them. Run `/make-preview` again to bring the vendored files current or add a key.
+A pull request that adds or changes a runtime variable, a service, an install or start command, a migration, or data a
+feature needs updates `.preview/app.json` and the seed in the same pull request. Name the route and optional CSS selector
+with `land next --shot` when a design or content change matters enough for the owner to review it, or give a specific
+`--no-preview` reason otherwise.

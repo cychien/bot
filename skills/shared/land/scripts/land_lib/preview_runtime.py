@@ -135,10 +135,11 @@ class Runtime:
             return Unavailable(str(answer.get("unavailable") or "this machine serves no previews"))
         return answer
 
-    def up(self, repo_dir: str, pr: int, head: str) -> Up:
-        """`skit preview up <repo_dir> <pr> --head <head>`: every target the head declares, booted and public. Idempotent
-        in the runtime: a head already live answers at once."""
-        answer = self._call(("up", repo_dir, str(pr), "--head", head), UP_TIMEOUT_S)
+    def up(self, repo_dir: str, pr: int, head: str, tree: Optional[str] = None) -> Up:
+        """`skit preview up <repo_dir> <pr> --head <head> [--tree <tree>]`: every target the head declares (or the folder
+        `tree`, make-preview's proof of a staged tree), booted and public. Idempotent in the runtime: a head already live
+        answers at once."""
+        answer = self._call(("up", repo_dir, str(pr), "--head", head, *(("--tree", tree) if tree else ())), UP_TIMEOUT_S)
         if isinstance(answer, Unavailable):
             return answer
         if "failed" in answer:
@@ -170,6 +171,11 @@ class Runtime:
                                 tuple(map(str, answer.get("failures") or ())))
         except (KeyError, TypeError, ValueError) as e:
             raise RuntimeBroken(f"`skit preview shoot` answered an unreadable result: {e}") from None
+
+    def down(self, repo_dir: str, pr: int) -> Optional[Unavailable]:
+        """`skit preview down <repo_dir> <pr>`: the pull request's services, files, and state gone."""
+        answer = self._call(("down", repo_dir, str(pr)), SWEEP_TIMEOUT_S)
+        return answer if isinstance(answer, Unavailable) else None
 
     def sweep(self, repo_dir: str, keep: frozenset[int]) -> Union[tuple[int, ...], Unavailable]:
         """`skit preview sweep <repo_dir> --keep <n,...>`: the pull requests whose previews it took down."""
