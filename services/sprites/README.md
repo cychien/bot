@@ -10,7 +10,7 @@ SSH). The project `blog` lives on the Sprite `project-blog`.
 
 ```
 python3 services/sprites/project.py new blog --repo <url> [--repo <url> ...] \
-    --bot-token-file <file> --oauth-token-file <file> [--ref main]
+    --bot-token-file <file> --oauth-token-file <file> [--sprite-token-file <file>] [--ref main]
 python3 services/sprites/project.py list
 python3 services/sprites/project.py ssh blog [--port 5173[:5173]]
 python3 services/sprites/project.py destroy blog [--yes]
@@ -26,7 +26,10 @@ It runs in either phase, in order, each step safe to run again:
    300000`), and sets that policy on an existing one whose policy differs. It refuses a Sprite with any public URL.
 2. Uploads `remote.py` with `scp`; each step on the Sprite below is one guest SSH command running it.
 3. Writes `BOT_TOKEN` and `CLAUDE_CODE_OAUTH_TOKEN` from the files named into `~/.agents/secrets/` (mode 600). Each
-   value goes over the command's stdin: never an argument, a log line, a template, or another file.
+   value goes over the command's stdin: never an argument, a log line, a template, or another file. With
+   `--sprite-token-file`, also `SPRITE_TOKEN`: a token limited to this one Sprite, made by the owner (`ssh
+   <org>@sprites.dev token attenuate <org token> --sprite project-<name>=...`, or the dashboard), with which its
+   previews make themselves public. A rerun without the flag keeps the one written; without one, previews stay private.
 4. Moves the image's preinstalled Claude Code configuration (its skills and `bypassPermissions`) to `~/.claude.image`,
    once, and writes ours: the default permission mode and the `tools` MCP server with `Authorization: Bearer
    ${BOT_TOKEN}`.
@@ -44,8 +47,10 @@ It runs in either phase, in order, each step safe to run again:
    private URL `https://http--<sprite>--default--<org>.sprites.app` is the Desk's doorbell. A changed configuration,
    secret, runner.json, or skills commit restarts it. While a turn or a land drain runs, the box holds the Sprite's
    keep-awake lease, since only inbound traffic keeps a Sprite awake.
-10. Checks the result: no `bypassPermissions` left, skit's hooks and only our skills, the MCP server, the box as the only
-    service and none public, and the guest API answering.
+10. Prepares previews (`skit preview`): the system user `preview`, `/srv/preview` owned by it, and the empty
+    root-owned `/run/preview-runtime` the jail binds the runtime onto.
+11. Checks the result: no `bypassPermissions` left, skit's hooks and only our skills, the MCP server, the box as the only
+    private service beside previews the jail starts, and the guest API answering.
 
 Then it writes the SSH entry below.
 
