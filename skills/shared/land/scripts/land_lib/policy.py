@@ -67,7 +67,10 @@ BOOT_OUTCOMES = ("ready", "failed", "no-sprite", "not-requested", "waived", "doc
 REVISION_HEADER = "X-Preview-Revision"
 PREVIEW_FETCH_S = 90  # a Sprite woken from cold answers well inside it
 PREVIEW_FETCH_EVERY_S = 3
-SPRITE_PREVIEW_URL = r"https://[a-z0-9-]+-pr-{number}(?:-[a-z][a-z0-9-]{{0,15}})?--[a-z0-9-]+--default--[a-z0-9-]+\.sprites\.app(?:/[^\s<>\"'`]*)?"
+SPRITE_PREVIEW_URL = (r"https://(?P<key>[a-z0-9](?:-?[a-z0-9])*)-pr-{number}(?:-[a-z][a-z0-9-]{{0,15}})?"
+                      r"--(?P<tail>[a-z0-9-]+--default--[a-z0-9-]+)\.sprites\.app(?:/[^\s<>\"'`]*)?")
+HOST_LABEL_MAX = 63
+TARGET_MAX = 16
 REQUEST_MARKER = "<!-- land:preview-request v1 "
 ASKED_REASON = "asked: the author asked the owner to see this change"
 OWNER_REVIEWS_REASON = "owner: the owner reviews it without a preview"
@@ -242,16 +245,29 @@ def matches(path: str, glob: str) -> bool:
 
 
 def preview_kind(app_json: Optional[str], workflow: bool) -> Optional[PreviewKind]:
-    """What serves a repository's previews, from its default branch: "sprite" when `.preview/app.json` says version 2,
-    else "fly" while land-preview.yml is there, else None. Only the version is read here; the contract itself has one
-    parser, the preview runtime. The CLI and the verdict share this, so they cannot disagree about a repository."""
+    """What serves a repository's previews, from its default branch: "fly" while land-preview.yml is there, else
+    "sprite" when `.preview/app.json` says version 2 or does not parse (the runtime then reports why each boot fails),
+    else None. Only the version is read here; the contract itself has one parser, the preview runtime. The CLI and the
+    verdict share this, so they cannot disagree about a repository."""
+    if workflow:
+        return "fly"
+    if app_json is None:
+        return None
     try:
-        data = json.loads(app_json) if app_json else None
+        data = json.loads(app_json)
     except ValueError:
-        data = None
-    if isinstance(data, dict) and data.get("version") == SPRITE_PREVIEWS_VERSION:
         return "sprite"
-    return "fly" if workflow else None
+    if not isinstance(data, dict):
+        return "sprite"
+    return "sprite" if data.get("version") == SPRITE_PREVIEWS_VERSION else None
+
+
+def request_key(body: str, labels: frozenset[str]) -> str:
+    """What a boot report answers: sha256 over the description's request block lines and the waiver labels present,
+    16 hex characters. The head is not in it: a check run already sits on one commit."""
+    blocks = [line.strip() for line in (body or "").split("\n") if line.strip().startswith(REQUEST_MARKER.strip())]
+    asked = {"request": blocks, "waived": sorted(labels & frozenset(OWNER_NO_PREVIEW))}
+    return hashlib.sha256(json.dumps(asked, sort_keys=True).encode()).hexdigest()[:16]
 
 
 def boot_id(outcome: str, key: str) -> str:
@@ -859,15 +875,25 @@ def _fetch_once(url: str, timeout: float, opener) -> tuple[Optional[int], Option
         return response.status if hasattr(response, "status") else response.code, found[0].strip() if len(found) == 1 else None
 
 
-def is_sprite_preview(url: str, number: int) -> bool:
-    """Whether `url` is pull request `number`'s preview on a Sprite: https, no credentials or port, the host shaped
-    like the runtime's service label."""
+def repo_key(name: str) -> str:
+    """The repository's name as the runtime writes it into a host label (services/box/src/preview/names.ts)."""
+    return re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-")
+
+
+def is_sprite_preview(url: str, repo: str, number: int) -> bool:
+    """Whether `url` is `repo`'s pull request `number` preview on a Sprite: https, no credentials or port, the host the
+    runtime's service label for this repository and number. The name part is the repository's key, or a cut of it only
+    when the uncut label could not fit a host label."""
     try:
         parts = urllib.parse.urlsplit(url)
     except ValueError:
         return False
-    return (parts.scheme == "https" and parts.username is None and parts.password is None and parts.port is None
-            and re.fullmatch(SPRITE_PREVIEW_URL.format(number=int(number)), url) is not None)
+    found = re.fullmatch(SPRITE_PREVIEW_URL.format(number=int(number)), url or "")
+    if not found or parts.scheme != "https" or parts.username is not None or parts.password is not None or parts.port is not None:
+        return False
+    full, key = repo_key(repo.rsplit("/", 1)[-1]), found["key"]
+    longest = len(full) + len(f"-pr-{int(number)}-") + TARGET_MAX + len(f"--{found['tail']}")
+    return key == full or (full.startswith(key) and longest > HOST_LABEL_MAX)
 
 
 def fetch_revision(url: str, budget_s: float = PREVIEW_FETCH_S, sleep: Callable = time.sleep,
@@ -889,17 +915,18 @@ def fetch_revision(url: str, budget_s: float = PREVIEW_FETCH_S, sleep: Callable 
         sleep(PREVIEW_FETCH_EVERY_S)
 
 
-def sprite_evidence(report: Optional[BootReport], number: int, head: str, fetch: Optional[Callable] = None) -> PreviewEvidence:
+def sprite_evidence(report: Optional[BootReport], repo: str, number: int, head: str, fetch: Optional[Callable] = None) -> PreviewEvidence:
     """The preview evidence for exactly `head` from its boot report. Pure but for `fetch`.
 
     no report, or pending                 -> PreviewMissing
     failed                                -> PreviewFailed(its summary)
     no-sprite                             -> PreviewUnavailable("no-sprite")
     not-requested, waived, docs           -> PreviewMissing: reported before the description asked for shots; land reports again
-    ready, url not SPRITE_PREVIEW_URL for `number`
+    ready, url not is_sprite_preview(url, repo, number)
                                           -> PreviewFailed: the link is not this pull request's Sprite preview
     ready: status, revision = fetch(url)
-      revision == head and status < 500   -> PreviewReady(url)
+      revision == head and status is 2xx  -> PreviewReady(url)
+      revision == head, any other status  -> PreviewFailed: the link answers with that status
       revision is another commit          -> PreviewFailed: an older head's preview still serves, or a newer one took over
       else                                -> PreviewFailed: the preview did not answer within PREVIEW_FETCH_S
     The check says land booted the head; the fetch proves what the owner's link serves right now.
@@ -912,11 +939,13 @@ def sprite_evidence(report: Optional[BootReport], number: int, head: str, fetch:
         return PreviewUnavailable("no-sprite")
     if report.outcome != "ready":
         return PreviewMissing()
-    if not is_sprite_preview(report.url, number):
+    if not is_sprite_preview(report.url, repo, number):
         return PreviewFailed(f"{report.url or 'no link'} is not this pull request's Sprite preview")
     status, revision = (fetch or fetch_revision)(report.url)
-    if revision == head and status is not None and status < 500:
+    if revision == head and status is not None and 200 <= status < 300:
         return PreviewReady(report.url)
+    if revision == head and status is not None and status < 500:
+        return PreviewFailed(f"{report.url} answers {status}, not the page itself")
     if revision and status is not None and status < 500:
         return PreviewFailed(f"{report.url} serves {revision[:12]}, not {head[:12]}")
     return PreviewFailed(f"{report.url} did not answer with its revision within {PREVIEW_FETCH_S} s")
@@ -929,9 +958,10 @@ def with_sprite_preview(api: Api, repo: str, pr: dict, facts: Facts, rule: Rules
     the head comes from a fork            -> boot success, preview PreviewUnavailable("fork"): land publishes no fork's code
     app_id is None                        -> boot pending, preview PreviewFailed: this land-policy.yml names no land App;
                                              the owner runs `skit land setup`
-    report = read_sprite_boot(...)        -> boot from report.state and report.url
+    report = read_sprite_boot(...)        -> boot from report.state and report.url; a report whose key is not
+                                             request_key(body, labels) answered an earlier ask: pending
     reviewed_by_owner is someone else and _needs_preview
-                                          -> preview = sprite_evidence(report, number, head, fetch); else no fetch at all
+                                          -> preview = sprite_evidence(report, repo, number, head, fetch); else no fetch at all
     """
     head_repo = (pr["head"].get("repo") or {}).get("full_name")
     if head_repo != repo:
@@ -940,10 +970,12 @@ def with_sprite_preview(api: Api, repo: str, pr: dict, facts: Facts, rule: Rules
         return dataclasses.replace(facts, boot=Boot("pending"), preview=PreviewFailed(
             f"this repository's {WORKFLOW_PATH} names no land App; the owner runs `skit land setup`"))
     report = read_sprite_boot(api, repo, facts.head, app_id)
+    if report is not None and report.key != request_key(facts.body, facts.labels):
+        report = None
     facts = dataclasses.replace(facts, boot=Boot(report.state, report.url) if report else Boot("pending"))
     by = reviewed_by_owner(facts, rule)
     if by and by != facts.author and _needs_preview(facts, held_reasons(facts.files, facts.body, facts.labels, rule)):
-        facts = dataclasses.replace(facts, preview=sprite_evidence(report, int(pr["number"]), facts.head, fetch))
+        facts = dataclasses.replace(facts, preview=sprite_evidence(report, repo, int(pr["number"]), facts.head, fetch))
     return facts
 
 

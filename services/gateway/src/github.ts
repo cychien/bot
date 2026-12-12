@@ -460,10 +460,22 @@ export function parseBootReport(body: unknown): BootReport | string {
   return { repo, pr: b.pr, head: b.head, outcome: b.outcome as BootOutcome, key: b.key, url: (b.url as string | null) || null, summary: b.summary };
 }
 
-/** Whether `url` is pull request `pr`'s preview on a Sprite of `org`: the host is the runtime's service label. */
-export function isSpritePreview(url: string, pr: number, org: string): boolean {
-  const label = `[a-z0-9-]+-pr-${pr}(?:-[a-z][a-z0-9-]{0,15})?--[a-z0-9-]+--default--${org.replace(/[^a-z0-9-]/g, "")}`;
-  return new RegExp(`^https://${label}\\.sprites\\.app(?:/[^\\s<>"'\`]*)?$`).test(url);
+/** The repository's name as the preview runtime writes it into a host label (services/box/src/preview/names.ts). */
+function repoKey(name: string): string {
+  return name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "");
+}
+
+/** Whether `url` is `repo`'s pull request `pr` preview on a Sprite of `org`: the host is the runtime's service label,
+ * whose name part is the repository's key, or a cut of it only when the uncut label could not fit. */
+export function isSpritePreview(url: string, repo: string, pr: number, org: string): boolean {
+  const found = new RegExp(
+    `^https://([a-z0-9](?:-?[a-z0-9])*)-pr-${pr}(?:-[a-z][a-z0-9-]{0,15})?--([a-z0-9-]+--default--${org.replace(/[^a-z0-9-]/g, "")})\\.sprites\\.app(?:/[^\\s<>"'\`]*)?$`,
+  ).exec(url);
+  if (!found) return false;
+  const full = repoKey(repo);
+  const key = found[1]!;
+  const longest = full.length + `-pr-${pr}-`.length + 16 + `--${found[2]}`.length;
+  return key === full || (full.startsWith(key) && longest > 63);
 }
 
 /** Writes `preview/boot` on the report's head as the land App, for a repository behind the land gate: the gate is the
@@ -472,7 +484,7 @@ export function isSpritePreview(url: string, pr: number, org: string): boolean {
  * newest wins. */
 export async function reportBoot(env: Env, report: BootReport, now: number): Promise<{ check_run: number } | Refusal> {
   const slug = `${report.repo.owner}/${report.repo.name}`;
-  if (report.outcome === "ready" && !(env.SPRITES_ORG && isSpritePreview(report.url!, report.pr, env.SPRITES_ORG))) {
+  if (report.outcome === "ready" && !(env.SPRITES_ORG && isSpritePreview(report.url!, report.repo.name, report.pr, env.SPRITES_ORG))) {
     return env.SPRITES_ORG
       ? { status: 400, error: "invalid_params", message: `${report.url} is not pull request ${report.pr}'s preview in ${env.SPRITES_ORG}.` }
       : { status: 503, error: "not_configured", message: "The gateway has no SPRITES_ORG, so it cannot vouch for a preview's url." };

@@ -110,10 +110,14 @@ def _where(t: model.Thread) -> str:
     return f"{t.path}:{t.line}" if t.path and t.line else (t.path or "the PR")
 
 
-def _land_owes(check: model.Check, config: model.RepoConfig) -> bool:
-    """On Sprite previews a `preview/boot` nobody reported is land's own report still to come (`previews.owed`), not a
-    workflow that skipped the head: it waits, and never starts a fix round."""
-    return check.name == policy.PREVIEW_CHECK and check.missing and config.previews == "sprite"
+def _land_owes(check: model.Check, snap: model.Snapshot, config: model.RepoConfig) -> bool:
+    """On Sprite previews a `preview/boot` nobody reported, or one that answered an earlier ask on this head, is land's
+    own report still to come (`previews.owed`), not a workflow that failed the head: it waits, and never starts a fix
+    round."""
+    if check.name != policy.PREVIEW_CHECK or config.previews != "sprite":
+        return False
+    answered = policy.parse_boot_id(check.external_id)
+    return check.missing or answered is None or answered[1] != policy.request_key(snap.body, snap.labels)
 
 
 def classify(snap: model.Snapshot, config: model.RepoConfig) -> model.Assessment:
@@ -144,7 +148,7 @@ def classify(snap: model.Snapshot, config: model.RepoConfig) -> model.Assessment
     if snap.conflicting:
         return model.Assessment(model.PRClass.CONFLICT, failed=(f"conflicts with {snap.base}",), **base)
     failing = tuple(c for c in snap.checks if c.name != model.CHECK_NAME and c.state is model.CheckState.FAILED
-                    and not _land_owes(c, config))
+                    and not _land_owes(c, snap, config))
     red = tuple(f"{c.name} (never reported)" if c.missing else c.name for c in failing)
     if red and snap.behind and snap.stack is None and all(c.missing for c in failing):
         # A check required after this head was pushed (previews turned on) reports only on a new head.
@@ -166,7 +170,7 @@ def classify(snap: model.Snapshot, config: model.RepoConfig) -> model.Assessment
         any(not t.resolved and t.awaits == "user" for t in snap.threads)
     if snap.behind and not held and snap.stack is None:
         return model.Assessment(model.PRClass.BEHIND, **base)
-    if any(c.state is model.CheckState.PENDING or _land_owes(c, config) for c in snap.checks):
+    if any(c.state is model.CheckState.PENDING or _land_owes(c, snap, config) for c in snap.checks):
         return model.Assessment(model.PRClass.PENDING, **base)
     return model.Assessment(model.PRClass.HELD if held else model.PRClass.READY, **base)
 

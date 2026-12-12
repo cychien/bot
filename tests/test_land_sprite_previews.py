@@ -1,7 +1,9 @@
 """land on Sprite previews (phase 3): the verdict's evidence from the land App's preview/boot and the public URL, the
 switch from `.preview/app.json` version 2, the refresh on check_run, the reconciler that boots, photographs, comments,
 and reports from the Sprite, the runtime client, and the safety facts of blast-radius-policy.md (S1-S13)."""
+import contextlib
 import dataclasses
+import fcntl
 import http.server
 import importlib.util
 import itertools
@@ -51,8 +53,8 @@ class Switch(unittest.TestCase):
     def test_s1_the_default_branch_says_what_serves_previews(self):
         self.assertEqual([policy.preview_kind(V2, False), policy.preview_kind(V2, True), policy.preview_kind(None, True),
                           policy.preview_kind(None, False), policy.preview_kind('{"version": 1}', True),
-                          policy.preview_kind("not json", False)],
-                         ["sprite", "sprite", "fly", None, "fly", None])
+                          policy.preview_kind("not json", False), policy.preview_kind("[2]", False), policy.preview_kind('{"version": 1}', False)],
+                         ["sprite", "fly", "fly", None, "fly", "sprite", "sprite", None])
 
     def test_s8_a_pull_request_that_turns_previews_on_or_off_is_held_as_a_gate_change(self):
         api = FakeApi([(r"GET repos/o/r/contents/\.preview/app\.json\?ref=a{40}", (200, V2)),
@@ -91,12 +93,13 @@ class BootReport(unittest.TestCase):
 class Evidence(unittest.TestCase):
     def evidence(self, report, fetched=(200, HEAD), number=5):
         asked = []
-        return policy.sprite_evidence(report, number, HEAD, lambda url: asked.append(url) or fetched), asked
+        return policy.sprite_evidence(report, "cychien/site", number, HEAD, lambda url: asked.append(url) or fetched), asked
 
     def test_s4_ready_only_when_the_link_is_this_pull_requests_preview_and_serves_the_head(self):
         ready = policy.boot_report(run())
         self.assertEqual(self.evidence(ready), (policy.PreviewReady(URL), [URL]))
-        self.assertEqual(self.evidence(ready, (302, HEAD))[0], policy.PreviewReady(URL))
+        for status in (302, 404):
+            self.assertEqual(self.evidence(ready, (status, HEAD))[0], policy.PreviewFailed(f"{URL} answers {status}, not the page itself"))
         self.assertEqual(self.evidence(ready, (200, OLD))[0], policy.PreviewFailed(f"{URL} serves {OLD[:12]}, not {HEAD[:12]}"))
         for fetched in ((503, HEAD), (None, None), (200, None)):
             self.assertEqual(self.evidence(ready, fetched)[0],
@@ -109,10 +112,15 @@ class Evidence(unittest.TestCase):
                     "https://evil.example/?h=site-pr-5--project-site--default--bot-979.sprites.app",
                     "https://site-pr-5--project-site--default--bot-979.sprites.app@evil.example/",
                     "https://site-pr-5--project-site--default--bot-979.sprites.app:8443/",
-                    "http://site-pr-5--project-site--default--bot-979.sprites.app/", ""):
+                    "http://site-pr-5--project-site--default--bot-979.sprites.app/",
+                    "https://blog-pr-5--project-site--default--bot-979.sprites.app/",
+                    "https://sit-pr-5--project-site--default--bot-979.sprites.app/", ""):
             evidence, asked = self.evidence(policy.boot_report(run(details_url=url)))
             self.assertEqual((type(evidence), asked), (policy.PreviewFailed, []), url)
-        self.assertTrue(policy.is_sprite_preview("https://site-pr-5-admin--project-site--default--bot-979.sprites.app/x?y=1", 5))
+        self.assertTrue(policy.is_sprite_preview("https://site-pr-5-admin--project-site--default--bot-979.sprites.app/x?y=1", "cychien/Site", 5))
+        long = "cychien/a-very-long-repository-name-for-the-host-label"
+        self.assertTrue(policy.is_sprite_preview("https://a-very-long-repo-pr-7--project-x--default--bot-979.sprites.app/", long, 7))
+        self.assertFalse(policy.is_sprite_preview("https://a-pr-7--project-x--default--bot-979.sprites.app/", "cychien/ab", 7))
 
     def test_a_report_that_is_not_ready_maps_without_a_fetch(self):
         cases = {"failed": policy.PreviewFailed("health: no answer"), "no-sprite": policy.PreviewUnavailable("no-sprite"),
@@ -184,6 +192,13 @@ class Fetch(unittest.TestCase):
         self.assertEqual(self.fetch("http://127.0.0.1:9/", budget=1)[0], (None, None))
 
 
+R_URL = "https://r-pr-5--project-site--default--bot-979.sprites.app/pricing"
+
+
+def r_run(body=SHOTS, **changes):
+    return run(details_url=R_URL, external_id=policy.boot_id("ready", policy.request_key(body, frozenset())), **changes)
+
+
 class ReadFacts(unittest.TestCase):
     def api(self, reviews=(), runs=None, body=SHOTS):
         routes = runner_routes(reviews=reviews)
@@ -194,7 +209,7 @@ class ReadFacts(unittest.TestCase):
              (200, json.dumps({"version": 1, "mode": "gated", "design": ["design/**"], "checks": ["test"], "reviewers": ["cychien"]}))),
             (r"GET repos/o/r/contents/\.preview/app\.json\?ref=main", (200, V2)),
             (r"GET repos/o/r/contents/\.github/workflows/land-preview\.yml\?ref=main", (404, "")),
-            (rf"GET repos/o/r/commits/{HEAD}/check-runs\?.*", (200, {"check_runs": [run()] if runs is None else runs})),
+            (rf"GET repos/o/r/commits/{HEAD}/check-runs\?.*", (200, {"check_runs": [r_run()] if runs is None else runs})),
             *routes,
         ])
 
@@ -208,15 +223,23 @@ class ReadFacts(unittest.TestCase):
         finally:
             policy.fetch_revision = original
         self.assertEqual((rules.previews, found_facts.boot, found_facts.preview, fetched),
-                         ("sprite", policy.Boot("success", URL), policy.PreviewReady(URL), [URL]))
+                         ("sprite", policy.Boot("success", R_URL), policy.PreviewReady(R_URL), [R_URL]))
         self.assertEqual(policy.verdict(found_facts, rules).ok, True)
 
     def test_no_approval_fetches_nothing_and_a_copy_without_the_app_id_trusts_no_report(self):
         found_facts, _ = policy.read_facts(self.api(), "o/r", 5, PAYLOAD, APP_ID)
-        self.assertEqual((found_facts.boot, found_facts.preview), (policy.Boot("success", URL), policy.PreviewMissing()))
+        self.assertEqual((found_facts.boot, found_facts.preview), (policy.Boot("success", R_URL), policy.PreviewMissing()))
         unnamed, rules = policy.read_facts(self.api(), "o/r", 5, PAYLOAD, None)
         self.assertEqual(unnamed.boot, policy.Boot("pending"))
         self.assertEqual(policy.verdict(dataclasses.replace(unnamed, approvals=approved()), rules).ok, False)
+
+
+    def test_s3_a_report_that_answered_an_earlier_ask_on_this_head_is_pending(self):
+        review = {"id": 1, "user": {"login": "cychien"}, "state": "APPROVED", "commit_id": HEAD, "submitted_at": "2026-12-08T00:00:00Z"}
+        earlier = preview_request.with_request("## Scope\n\nx", preview_request.from_flags([["/about"]], None, False))
+        found_facts, rules = policy.read_facts(self.api([review], runs=[r_run(body=earlier)]), "o/r", 5, PAYLOAD, APP_ID)
+        self.assertEqual((found_facts.boot, found_facts.preview), (policy.Boot("pending"), policy.PreviewMissing()))
+        self.assertEqual(policy.verdict(found_facts, rules).ok, False)
 
 
 class Refresh(unittest.TestCase):
@@ -336,7 +359,7 @@ def boot_check(outcome=None, key=None, state=model.CheckState.PASSED, missing=Fa
 class Owed(unittest.TestCase):
     def test_the_head_owes_what_its_description_and_labels_ask_until_a_report_answers_that_ask(self):
         shots = snap(body=SHOTS)
-        key = previews.request_key(SHOTS, frozenset())
+        key = policy.request_key(SHOTS, frozenset())
         owed = previews.owed(shots, SPRITE_CONFIG)
         self.assertEqual((owed.head, owed.key, owed.skip, owed.request), (shots.head, key, None, preview_request.from_body(SHOTS)))
         answered = dataclasses.replace(shots, checks=(*shots.checks, boot_check("failed", key, model.CheckState.FAILED)))
@@ -353,16 +376,25 @@ class Owed(unittest.TestCase):
         self.assertIsNone(previews.owed(snap(body=SHOTS, state=model.PRState.MERGED), SPRITE_CONFIG))
 
     def test_the_key_moves_with_the_request_and_the_owners_labels_only(self):
-        base = previews.request_key(SHOTS, frozenset())
-        self.assertEqual(previews.request_key(SHOTS + "\n\nmore words", frozenset({"bug"})), base)
-        self.assertNotEqual(previews.request_key(NO_SHOT, frozenset()), base)
-        self.assertNotEqual(previews.request_key(SHOTS, frozenset({model.LABEL_NO_REVIEW})), base)
+        base = policy.request_key(SHOTS, frozenset())
+        self.assertEqual(policy.request_key(SHOTS + "\n\nmore words", frozenset({"bug"})), base)
+        self.assertNotEqual(policy.request_key(NO_SHOT, frozenset()), base)
+        self.assertNotEqual(policy.request_key(SHOTS, frozenset({model.LABEL_NO_REVIEW})), base)
         self.assertRegex(base, r"^[0-9a-f]{16}$")
 
     def test_a_missing_boot_on_sprite_previews_is_lands_own_debt_never_a_fix_round(self):
         missing = snap(checks=(*snap().checks, boot_check(state=model.CheckState.FAILED, missing=True)))
         self.assertEqual(steward.classify(missing, SPRITE_CONFIG).cls, model.PRClass.PENDING)
         self.assertEqual(steward.classify(missing, dataclasses.replace(SITE_CONFIG, previews="fly")).cls, model.PRClass.CI_RED)
+
+    def test_a_red_report_that_answered_an_earlier_ask_waits_for_the_new_one_instead_of_a_fix_round(self):
+        earlier = policy.request_key(NO_SHOT, frozenset())
+        red = boot_check("failed", earlier, model.CheckState.FAILED)
+        stale = snap(body=SHOTS, checks=(*snap().checks, red))
+        self.assertEqual(steward.classify(stale, SPRITE_CONFIG).cls, model.PRClass.PENDING)
+        self.assertIsNotNone(previews.owed(stale, SPRITE_CONFIG))
+        current = snap(body=NO_SHOT, checks=(*snap().checks, red))
+        self.assertEqual(steward.classify(current, SPRITE_CONFIG).cls, model.PRClass.CI_RED)
 
     def test_the_duty_joins_a_pass_that_publishes_nothing_and_replaces_its_wait(self):
         shots = snap(body=SHOTS)
@@ -378,8 +410,11 @@ H2 = "9" * 40
 
 
 class FakeBot:
-    def __init__(self, stale=False):
-        self.calls, self.stale = [], stale
+    def __init__(self, stale=False, head=None):
+        self.calls, self.stale, self._head = [], stale, head
+
+    def head(self, number):
+        return self._head or H
 
     def report_boot(self, number, head, outcome, key, url, summary):
         if self.stale:
@@ -403,6 +438,10 @@ class FakeBot:
 class FakeRuntime:
     def __init__(self, up, shoot=None, sweep=()):
         self._up, self._shoot, self._sweep, self.calls = up, shoot, sweep, []
+
+    def hold(self, root, n):
+        self.calls.append(("hold", n))
+        return contextlib.nullcontext()
 
     def up(self, root, n, head):
         self.calls.append(("up", n, head))
@@ -459,7 +498,13 @@ class Fulfil(unittest.TestCase):
         bot, runtime = FakeBot(), FakeRuntime(self.booted)
         previews.fulfil(self.action("## Scope\n\nx"), bot, self.local, snap(), runtime)
         self.assertEqual((bot.calls, runtime.calls), ([("comment", f"No preview: {previews.NO_REQUEST}"),
-                                                       ("report", "not-requested", None, previews.NO_REQUEST)], []))
+                                                       ("report", "not-requested", None, previews.NO_REQUEST)], [("hold", 12)]))
+
+    def test_a_head_that_moved_before_the_lock_was_free_boots_and_says_nothing(self):
+        bot, runtime = FakeBot(head=H2), FakeRuntime(self.booted)
+        line = previews.fulfil(self.action(), bot, self.local, snap(body=SHOTS), runtime)
+        self.assertEqual((line, bot.calls, runtime.calls),
+                         ("the head moved while its preview booted; the new head gets its own", [], [("hold", 12)]))
 
     def test_the_sweep_keeps_open_pull_requests_and_closes_the_comments_of_the_rest(self):
         bot, runtime = FakeBot(), FakeRuntime(None, sweep=(7, 9))
@@ -502,6 +547,22 @@ class Runtime(unittest.TestCase):
                        self.runtime(stdout=json.dumps({"head": OLD, "url": URL, "ready_ms": 1, "targets": [{"name": "w", "service": "s", "url": URL}]}))[0]):
             with self.assertRaises(preview_runtime.RuntimeBroken):
                 broken.up("/s", 5, HEAD)
+
+
+class Hold(unittest.TestCase):
+    def test_one_pull_requests_preview_work_runs_at_a_time_and_others_do_not_wait(self):
+        locks = pathlib.Path(tempfile.mkdtemp()) / "locks"
+        rt = preview_runtime.Runtime(locks=locks)
+        with rt.hold("/home/sprite/site", 5):
+            held = next(locks.iterdir())
+            with open(held, "a") as other:
+                with self.assertRaises(BlockingIOError):
+                    fcntl.flock(other, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            with rt.hold("/home/sprite/site", 6), rt.hold("/home/sprite/blog", 5):
+                self.assertEqual(len(list(locks.iterdir())), 3)
+        with open(held, "a") as other:
+            fcntl.flock(other, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        self.assertEqual(locks.stat().st_mode & 0o777, 0o700)
 
 
 class WireFixture(unittest.TestCase):

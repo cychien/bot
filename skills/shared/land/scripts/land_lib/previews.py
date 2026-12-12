@@ -35,19 +35,11 @@ def _url(text: str) -> str:
     return urllib.parse.quote(text, safe=":/?#&=%~+,;@!$'*").replace("&", "&amp;")
 
 
-def request_key(body: str, labels: frozenset[str]) -> str:
-    """What a boot report answered: sha256 over the description's request block lines and the waiver labels present,
-    16 hex characters. The head is not in it: a check run already sits on one commit."""
-    blocks = [line.strip() for line in (body or "").split("\n") if line.strip().startswith(preview_request.MARKER.strip())]
-    asked = {"request": blocks, "waived": sorted(labels & frozenset(model.OWNER_NO_PREVIEW))}
-    return hashlib.sha256(json.dumps(asked, sort_keys=True).encode()).hexdigest()[:16]
-
-
 def owed(snap: model.Snapshot, config: model.RepoConfig) -> Optional[model.Preview]:
     """The preview work the head still needs, or None. Pure.
 
     config.previews is not "sprite", or the pull request is not open -> None
-    key = request_key(snap.body, snap.labels)
+    key = policy.request_key(snap.body, snap.labels)
     the head's preview/boot Check carries policy.boot_id(<any outcome>, key)
                                               -> None: answered, green or red (a red one is the agent's fix round)
     a waiver label (OWNER_NO_PREVIEW)         -> skip ("waived", WAIVED)
@@ -60,7 +52,7 @@ def owed(snap: model.Snapshot, config: model.RepoConfig) -> Optional[model.Previ
     """
     if config.previews != "sprite" or snap.state is not model.PRState.OPEN:
         return None
-    key = request_key(snap.body, snap.labels)
+    key = policy.request_key(snap.body, snap.labels)
     boot = next((c for c in snap.checks if c.name == policy.PREVIEW_CHECK), None)
     answered = policy.parse_boot_id(boot.external_id) if boot is not None else None
     if answered is not None and answered[1] == key:
@@ -125,6 +117,7 @@ def fulfil(action: model.Preview, bot: github.Bot, local: workspace.Local, snap:
     """Pay `action` and say what was done in one line. Every step may be repeated.
 
     n = snap.ref.number
+    all of it under runtime.hold(local.root, n); bot.head(n) is no longer the head -> as StaleHead below
     skip (outcome, reason)       -> bot.preview_comment(n, comment_none(reason)); bot.report_boot(n, head, outcome, key, None, reason)
     request:
       booted = runtime.up(local.root, n, head)
@@ -154,40 +147,43 @@ def fulfil(action: model.Preview, bot: github.Bot, local: workspace.Local, snap:
         report("failed", None, f"{result.stage}: {result.summary}")
         return "\n".join([f"the preview of {head[:12]} failed at {result.stage}: {result.summary}", *result.log])
 
+    runtime = runtime or preview_runtime.Runtime()
     try:
-        if action.skip is not None:
-            outcome, reason = action.skip
-            bot.preview_comment(n, comment_none(reason))
-            report(outcome, None, reason)
-            return f"reported {policy.PREVIEW_CHECK} on {head[:12]}: no preview ({reason})"
-        runtime = runtime or preview_runtime.Runtime()
-        booted = runtime.up(local.root, n, head)
-        if isinstance(booted, preview_runtime.Unavailable):
-            bot.preview_comment(n, comment_none(NOT_FROM_A_SPRITE))
-            report("no-sprite", None, booted.why)
-            return f"reported {policy.PREVIEW_CHECK} on {head[:12]}: no preview here ({booted.why})"
-        if isinstance(booted, preview_runtime.Failed):
-            return failed(booted)
-        names = {t.name for t in booted.targets}
-        unknown = sorted({s.target for s in preview_request.shots_of(action.request) if s.target and s.target not in names})
-        if unknown:
-            return failed(preview_runtime.Failed("contract", None, f"a shot names {', '.join(unknown)}, which "
-                                                 f"{policy.PREVIEW_APP_PATH} does not declare"))
-        bot.preview_comment(n, comment_ready(slug, head, booted.targets[0].url, booted, None, None))
-        shots = runtime.shoot(local.root, n, head, action.request)
-        if isinstance(shots, preview_runtime.Unavailable):
-            shots = preview_runtime.Failed("browser", None, shots.why)
-        if isinstance(shots, preview_runtime.Failed):
-            return failed(shots)
-        files = {shot.file.name: shot.file.read_bytes() for shot in (*shots.named, *shots.smoke)}
-        assets = bot.store_images(n, head, files) if files else None
-        bot.preview_comment(n, comment_ready(slug, head, shots.landing_url, booted, shots, assets))
-        if shots.failures:
-            report("failed", shots.landing_url, f"browser: {len(shots.failures)} page(s) failed")
-            return "\n".join([f"the preview of {head[:12]} is up, but {len(shots.failures)} page(s) failed in the browser",
-                              *shots.failures])
-        report("ready", shots.landing_url, "booted and photographed")
-        return f"booted {head[:12]} at {shots.landing_url} and photographed it ({len(files)} image(s))"
+        with runtime.hold(local.root, n):
+            if bot.head(n) != head:
+                raise github.StaleHead(f"pull request {n} moved past {head[:12]}")
+            if action.skip is not None:
+                outcome, reason = action.skip
+                bot.preview_comment(n, comment_none(reason))
+                report(outcome, None, reason)
+                return f"reported {policy.PREVIEW_CHECK} on {head[:12]}: no preview ({reason})"
+            booted = runtime.up(local.root, n, head)
+            if isinstance(booted, preview_runtime.Unavailable):
+                bot.preview_comment(n, comment_none(NOT_FROM_A_SPRITE))
+                report("no-sprite", None, booted.why)
+                return f"reported {policy.PREVIEW_CHECK} on {head[:12]}: no preview here ({booted.why})"
+            if isinstance(booted, preview_runtime.Failed):
+                return failed(booted)
+            names = {t.name for t in booted.targets}
+            unknown = sorted({s.target for s in preview_request.shots_of(action.request) if s.target and s.target not in names})
+            if unknown:
+                return failed(preview_runtime.Failed("contract", None, f"a shot names {', '.join(unknown)}, which "
+                                                     f"{policy.PREVIEW_APP_PATH} does not declare"))
+            bot.preview_comment(n, comment_ready(slug, head, booted.targets[0].url, booted, None, None))
+            shots = runtime.shoot(local.root, n, head, action.request)
+            if isinstance(shots, preview_runtime.Unavailable):
+                shots = preview_runtime.Failed("browser", None, shots.why)
+            if isinstance(shots, preview_runtime.Failed):
+                return failed(shots)
+            files = {shot.file.name: shot.file.read_bytes() for shot in (*shots.named, *shots.smoke)}
+            assets = bot.store_images(n, head, files) if files else None
+            bot.preview_comment(n, comment_ready(slug, head, shots.landing_url, booted, shots, assets))
+            if shots.failures:
+                report("failed", shots.landing_url, f"browser: {len(shots.failures)} page(s) failed")
+                return "\n".join([f"the preview of {head[:12]} is up, but {len(shots.failures)} page(s) failed in the browser",
+                                  *shots.failures])
+            report("ready", shots.landing_url, "booted and photographed")
+            return f"booted {head[:12]} at {shots.landing_url} and photographed it ({len(files)} image(s))"
     except github.StaleHead:
         return "the head moved while its preview booted; the new head gets its own"
 

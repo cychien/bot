@@ -2,7 +2,7 @@ import { createExecutionContext, env, reset, runInDurableObject, waitOnExecution
 import { exports } from "cloudflare:workers";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { httpAnswer } from "../src/call";
-import { FORBIDDEN, PERMISSIONS, pkcs8 } from "../src/github";
+import { FORBIDDEN, PERMISSIONS, isSpritePreview, pkcs8 } from "../src/github";
 import phase from "../../phase.json";
 import type { CallRecord } from "../../telemetry/src/contract";
 import type { CallOutcome, GatewayContract, Notice, OnBehalf } from "../src/contract";
@@ -737,7 +737,7 @@ describe("GitHub installation tokens", () => {
   });
   describe("preview/boot reports", () => {
     const HEAD = "a".repeat(40);
-    const URL_OK = "https://site-pr-12--project-site--default--bot-979.sprites.app/pricing";
+    const urlOf = (repo: string) => `https://${repo.split("/")[1]}-pr-12--project-site--default--bot-979.sprites.app/pricing`;
     let pull: { state: string; head: { sha: string } };
     let runs: { token: string; body: Record<string, unknown> }[];
     const report = (body: unknown, bearer = token) =>
@@ -747,7 +747,7 @@ describe("GitHub installation tokens", () => {
         body: JSON.stringify(body),
       });
     const ready = (repo: string, extra: Record<string, unknown> = {}) => ({
-      repo, pr: 12, head: HEAD, outcome: "ready", key: "0123456789abcdef", url: URL_OK, summary: "booted and photographed", ...extra,
+      repo, pr: 12, head: HEAD, outcome: "ready", key: "0123456789abcdef", url: urlOf(repo), summary: "booted and photographed", ...extra,
     });
 
     beforeEach(() => {
@@ -775,7 +775,7 @@ describe("GitHub installation tokens", () => {
         token: expect.stringMatching(/^ghs_read_\d+$/),
         body: {
           name: "preview/boot", head_sha: HEAD, status: "completed", conclusion: "success",
-          external_id: "land-boot/v1/ready/0123456789abcdef", details_url: URL_OK,
+          external_id: "land-boot/v1/ready/0123456789abcdef", details_url: urlOf("cychien/boot-1"),
           output: { title: "The preview is ready", summary: "booted and photographed" },
         },
       }]);
@@ -805,21 +805,30 @@ describe("GitHub installation tokens", () => {
       expect(runs).toEqual([]);
     });
 
-    it("refuses a ready url that is not this pull request's preview in the owner's organization", async () => {
+    it("refuses a ready url that is not this repository's pull request preview in the owner's organization", async () => {
       setUp("cychien/boot-4");
       for (const url of [
-        "https://site-pr-13--project-site--default--bot-979.sprites.app/",
-        "https://site-pr-12--project-site--default--other-org.sprites.app/",
-        "https://site-pr-12--project-site--default--bot-979.sprites.app.evil.example/",
-        "https://evil.example/?h=site-pr-12--project-site--default--bot-979.sprites.app",
-        "https://site-pr-12--project-site--default--bot-979.sprites.app@evil.example/",
-        "http://site-pr-12--project-site--default--bot-979.sprites.app/",
+        "https://boot-4-pr-13--project-site--default--bot-979.sprites.app/",
+        "https://site-pr-12--project-site--default--bot-979.sprites.app/",
+        "https://boot-pr-12--project-site--default--bot-979.sprites.app/",
+        "https://boot-4-pr-12--project-site--default--other-org.sprites.app/",
+        "https://boot-4-pr-12--project-site--default--bot-979.sprites.app.evil.example/",
+        "https://evil.example/?h=boot-4-pr-12--project-site--default--bot-979.sprites.app",
+        "https://boot-4-pr-12--project-site--default--bot-979.sprites.app@evil.example/",
+        "http://boot-4-pr-12--project-site--default--bot-979.sprites.app/",
       ]) {
         expect((await answer(await report(ready("cychien/boot-4", { url })))).status, url).toBe(400);
       }
       delete (env as { SPRITES_ORG?: string }).SPRITES_ORG;
       expect((await answer(await report(ready("cychien/boot-4")))).body.error).toBe("not_configured");
       expect(runs).toEqual([]);
+    });
+
+    it("reads a cut repository name only where the uncut label could not fit a host label", () => {
+      const long = "a-very-long-repository-name-for-the-host-label";
+      expect(isSpritePreview(`https://a-very-long-repo-pr-7--project-x--default--bot-979.sprites.app/`, long, 7, "bot-979")).toBe(true);
+      expect(isSpritePreview(`https://a-pr-7--project-x--default--bot-979.sprites.app/`, "ab", 7, "bot-979")).toBe(false);
+      expect(isSpritePreview(`https://ab-pr-7-admin--project-x--default--bot-979.sprites.app/x`, "AB", 7, "bot-979")).toBe(true);
     });
 
     it("takes no name, conclusion, or permission from the caller, and needs a machine token", async () => {

@@ -578,6 +578,10 @@ class Bot:
                 return found
             page += 1
 
+    def head(self, number: int) -> str:
+        _, pr = self.rest("read", "GET", f"pulls/{number}")
+        return pr["head"]["sha"]
+
     def files(self, number: int) -> tuple[str, ...]:
         names, page = [], 1
         while True:

@@ -1,6 +1,7 @@
 // Photographs a preview's pages with Playwright, inside the jail: the browser runs the preview's JavaScript, so it holds
-// no credential and reaches only the preview's own origins. Playwright lives in the root-owned TOOLS_DIR, so the box
-// keeps no dependency on it.
+// no credential, and the jail, not the request allowlist, bounds what it reaches (the preview's own server shares its
+// network). The allowlist keeps each shot to the preview: Chromium follows a redirect past it. Playwright lives in the
+// root-owned TOOLS_DIR, so the box keeps no dependency on it.
 import { pathToFileURL } from "node:url";
 import type { Visit } from "./jail.ts";
 

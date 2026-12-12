@@ -6,12 +6,15 @@ under /srv/preview: it asks here and gets domain types back.
 """
 from __future__ import annotations
 
+import contextlib
 import dataclasses
+import fcntl
+import hashlib
 import json
 import pathlib
 import shutil
 import subprocess
-from typing import Callable, Literal, Optional, Union
+from typing import Callable, Iterator, Literal, Optional, Union
 
 from . import preview_request
 
@@ -20,6 +23,7 @@ EXIT_FAILED, EXIT_USAGE, EXIT_UNAVAILABLE = 1, 2, 3
 UP_TIMEOUT_S = 20 * 60     # a cold `npm ci` and the runtime's own 180 s wait for health
 SHOOT_TIMEOUT_S = 10 * 60
 SWEEP_TIMEOUT_S = 5 * 60
+LOCKS = pathlib.Path.home() / ".agents" / "preview" / "locks"
 Stage = Literal["contract", "export", "install", "boot", "health", "browser"]
 
 
@@ -91,8 +95,18 @@ def _failed(answer: dict) -> Failed:
 class Runtime:
     """`run` and `which` are subprocess.run and shutil.which, replaced in tests."""
 
-    def __init__(self, run: Callable = subprocess.run, which: Callable = shutil.which):
-        self._run, self._which = run, which
+    def __init__(self, run: Callable = subprocess.run, which: Callable = shutil.which, locks: pathlib.Path = LOCKS):
+        self._run, self._which, self._locks = run, which, locks
+
+    @contextlib.contextmanager
+    def hold(self, repo_dir: str, pr: int) -> Iterator[None]:
+        """One pull request's preview work at a time on this machine, so an older head's boot never lands after a newer
+        one's."""
+        self._locks.mkdir(parents=True, exist_ok=True, mode=0o700)
+        name = f"land-{hashlib.sha256(repo_dir.encode()).hexdigest()[:12]}-{int(pr)}.lock"
+        with open(self._locks / name, "a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            yield
 
     def _call(self, args: tuple[str, ...], timeout: float, stdin: Optional[str] = None) -> Union[dict, Unavailable]:
         """The JSON object one `skit preview <args>` printed, whatever its exit code among 0, 1, and 3.
