@@ -23,6 +23,13 @@ export const PERMISSIONS: Record<Access, Readonly<Record<string, Level>>> = {
   write: { metadata: "read", contents: "write", pull_requests: "write", issues: "write", checks: "read", statuses: "read", actions: "read" },
 };
 
+/** The one token with a check write, minted per report and never cached or returned: `reportBoot` writes `preview/boot`
+ * with it and drops it. The ruleset takes every CI check from any app, so a check write handed out could forge them all. */
+export const BOOT_PERMISSIONS: Readonly<Record<string, Level>> = { metadata: "read", checks: "write", pull_requests: "read" };
+export const BOOT_CHECK = "preview/boot";
+export const BOOT_OUTCOMES = ["ready", "failed", "no-sprite", "not-requested", "waived", "docs"] as const;
+export type BootOutcome = (typeof BOOT_OUTCOMES)[number];
+
 /** Permissions no set may hold at write level; `deployments`, `workflows` and `administration` at any level. A test walks PERMISSIONS. */
 export const FORBIDDEN: readonly string[] = ["checks", "statuses", "actions", "deployments", "workflows", "administration"];
 
@@ -168,20 +175,21 @@ const rank = (level: string | undefined) => (level === "write" ? 2 : level === "
 async function mint(
   installationId: number,
   repo: RepoName,
-  access: Access,
+  access: Access | "boot",
   jwt: string,
   verifiedId?: number,
 ): Promise<{ token: string; expires_at: string; repoId: number }> {
   const target = verifiedId === undefined ? { repositories: [repo.name] } : { repository_ids: [verifiedId] };
+  const asked = access === "boot" ? BOOT_PERMISSIONS : PERMISSIONS[access];
   const response = await github(`/app/installations/${installationId}/access_tokens`, jwt, {
     method: "POST",
-    body: { ...target, permissions: PERMISSIONS[access] },
+    body: { ...target, permissions: asked },
   });
   const answer = await expect<{ token: string; expires_at: string; permissions?: Record<string, string>; repositories?: { id: number }[] }>(
     response,
     `${access} token`,
   );
-  const beyond = Object.entries(answer.permissions ?? {}).filter(([scope, level]) => rank(level) > rank(PERMISSIONS[access][scope]));
+  const beyond = Object.entries(answer.permissions ?? {}).filter(([scope, level]) => rank(level) > rank(asked[scope]));
   if (beyond.length) throw new GitHubFailure(response.status, `GitHub granted more than asked: ${beyond.map(([s, l]) => `${s} ${l}`).join(", ")}`);
   const repoId = answer.repositories?.length === 1 ? answer.repositories[0].id : undefined;
   if (repoId === undefined || (verifiedId !== undefined && repoId !== verifiedId)) {
@@ -418,4 +426,127 @@ export async function installationTokenRoute(request: Request, env: Env, ctx: Ex
   const result = await issue(env, ctx, body, { machine, session: request.headers.get(SESSION_HEADER), agent: request.headers.get(AGENT_HEADER) });
   const headers = { "cache-control": "no-store" };
   return "error" in result ? json({ error: result.error, message: result.message }, result.status, headers) : json(result, 200, headers);
+}
+
+// --- preview/boot ---------------------------------------------------------------------------------------------------------
+
+export interface BootReport {
+  repo: RepoName;
+  pr: number;
+  head: string;
+  outcome: BootOutcome;
+  key: string;
+  url: string | null;
+  summary: string;
+}
+
+const BOOT_FIELDS = ["repo", "pr", "head", "outcome", "key", "url", "summary"];
+
+/** The untrusted body of a boot report, or why it is not one. It can name neither the check, its conclusion, nor a
+ * permission: those the gateway derives. */
+export function parseBootReport(body: unknown): BootReport | string {
+  if (!body || typeof body !== "object" || Array.isArray(body)) return "The body must be a boot report object.";
+  const extra = Object.keys(body).filter((key) => !BOOT_FIELDS.includes(key));
+  if (extra.length) return `Unknown field ${extra.join(", ")}: a boot report takes only ${BOOT_FIELDS.join(", ")}.`;
+  const b = body as Record<string, unknown>;
+  const repo = repoName(b.repo);
+  if (!repo) return "repo must be one GitHub repository as <owner>/<name>.";
+  if (typeof b.pr !== "number" || !Number.isSafeInteger(b.pr) || b.pr < 1) return "pr must be a pull request number.";
+  if (typeof b.head !== "string" || !/^[0-9a-f]{40}$/.test(b.head)) return "head must be a full commit id.";
+  if (typeof b.outcome !== "string" || !(BOOT_OUTCOMES as readonly string[]).includes(b.outcome)) return `outcome must be one of ${BOOT_OUTCOMES.join(", ")}.`;
+  if (typeof b.key !== "string" || !/^[0-9a-f]{16}$/.test(b.key)) return "key must be 16 hex characters.";
+  if (b.url !== null && typeof b.url !== "string") return "url must be a string or null.";
+  if (b.outcome === "ready" && !b.url) return "a ready report needs the preview's url.";
+  if (typeof b.summary !== "string" || b.summary.length > 200 || /[\r\n]/.test(b.summary)) return "summary must be one line of at most 200 characters.";
+  return { repo, pr: b.pr, head: b.head, outcome: b.outcome as BootOutcome, key: b.key, url: (b.url as string | null) || null, summary: b.summary };
+}
+
+/** Whether `url` is pull request `pr`'s preview on a Sprite of `org`: the host is the runtime's service label. */
+export function isSpritePreview(url: string, pr: number, org: string): boolean {
+  const label = `[a-z0-9-]+-pr-${pr}(?:-[a-z][a-z0-9-]{0,15})?--[a-z0-9-]+--default--${org.replace(/[^a-z0-9-]/g, "")}`;
+  return new RegExp(`^https://${label}\\.sprites\\.app(?:/[^\\s<>"'\`]*)?$`).test(url);
+}
+
+/** Writes `preview/boot` on the report's head as the land App, for a repository behind the land gate: the gate is the
+ * write token's (`installationToken`), the pull request must be open with exactly that head, and a ready report's url
+ * must be that pull request's preview in the owner's Sprites organization. Each call writes a new check run; the
+ * newest wins. */
+export async function reportBoot(env: Env, report: BootReport, now: number): Promise<{ check_run: number } | Refusal> {
+  const slug = `${report.repo.owner}/${report.repo.name}`;
+  if (report.outcome === "ready" && !(env.SPRITES_ORG && isSpritePreview(report.url!, report.pr, env.SPRITES_ORG))) {
+    return env.SPRITES_ORG
+      ? { status: 400, error: "invalid_params", message: `${report.url} is not pull request ${report.pr}'s preview in ${env.SPRITES_ORG}.` }
+      : { status: 503, error: "not_configured", message: "The gateway has no SPRITES_ORG, so it cannot vouch for a preview's url." };
+  }
+  const write = await installationToken(env, { repo: report.repo, access: "write" }, now);
+  if ("error" in write) return write;
+  const pull = await expect<{ state: string; head: { sha: string } }>(
+    await github(`/repos/${slug}/pulls/${report.pr}`, write.token),
+    "pull request",
+  );
+  if (pull.state !== "open") return { status: 409, error: "closed", message: `${slug}#${report.pr} is closed.` };
+  if (pull.head.sha !== report.head) {
+    return { status: 409, error: "stale_head", message: `${slug}#${report.pr} moved to ${pull.head.sha.slice(0, 12)}; that head gets its own report.` };
+  }
+  const repoId = minted.get(cacheKey(env, slug, "write"))?.repoId;
+  const jwt = await appJwt(env, now);
+  const found = await installation(report.repo, jwt);
+  if (!found || repoId === undefined) return { status: 404, error: "not_installed", message: `The land App is not installed on ${slug}.` };
+  const boot = await mint(found.id, report.repo, "boot", jwt, repoId);
+  const failed = report.outcome === "failed";
+  const run = await expect<{ id: number }>(
+    await github(`/repos/${slug}/check-runs`, boot.token, {
+      method: "POST",
+      body: {
+        name: BOOT_CHECK,
+        head_sha: report.head,
+        status: "completed",
+        conclusion: failed ? "failure" : "success",
+        external_id: `land-boot/v1/${report.outcome}/${report.key}`,
+        ...(report.outcome === "ready" ? { details_url: report.url } : {}),
+        output: { title: failed ? "The preview failed" : report.outcome === "ready" ? "The preview is ready" : `No preview: ${report.outcome}`, summary: report.summary || report.outcome },
+      },
+    }),
+    "check run",
+  );
+  return { check_run: run.id };
+}
+
+/** POST /v1/github/preview-boot, for a machine `client()` already named: `reportBoot` behind HTTP, recorded like a mint. */
+export async function previewBootRoute(request: Request, env: Env, ctx: ExecutionContext, machine: string): Promise<Response> {
+  const started = Date.now();
+  let body: unknown;
+  try {
+    body = await request.json();
+  } catch {
+    return json({ error: "invalid_json", message: "The body must be a boot report object." }, 400);
+  }
+  const parsed = parseBootReport(body);
+  if (typeof parsed === "string") return json({ error: "invalid_params", message: parsed }, 400);
+  if (!env.GITHUB_APP_ID || !env.GITHUB_APP_PRIVATE_KEY) {
+    return json({ error: "not_configured", message: "The gateway has no GitHub App; set GITHUB_APP_ID and GITHUB_APP_PRIVATE_KEY." }, 503);
+  }
+  let result: { check_run: number } | Refusal;
+  try {
+    result = await reportBoot(env, parsed, started);
+  } catch (error) {
+    if (!(error instanceof GitHubFailure)) throw error;
+    result = { status: 502, error: error.status === null ? "upstream_unreachable" : "upstream_error", message: error.message };
+  }
+  const refused = "error" in result ? result : null;
+  recordCall(env, ctx, {
+    machine,
+    session: request.headers.get(SESSION_HEADER),
+    agent: request.headers.get(AGENT_HEADER),
+    operation: `preview-boot.${parsed.outcome}`,
+    provider: "github",
+    subject: `${parsed.repo.owner}/${parsed.repo.name}#${parsed.pr}`,
+    via: "free",
+    estimateUsd: 0,
+    chargedUsd: null,
+    ok: !refused,
+    status: refused ? refused.status : 200,
+    started,
+  });
+  return refused ? json({ error: refused.error, message: refused.message }, refused.status) : json(result, 200);
 }

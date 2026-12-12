@@ -2,7 +2,7 @@ import { AccessError, adminEmail, sameOrigin } from "./access";
 import { httpAnswer, origin, runCall } from "./call";
 import type { Env } from "./env";
 import { flyPreviewTokenRoute } from "./fly";
-import { installationTokenRoute } from "./github";
+import { installationTokenRoute, previewBootRoute } from "./github";
 import { Ledger, type Passkey, ceilingProblem, grantRequestProblem, ledger, tokenNameProblem } from "./ledger";
 import { announce } from "./notices";
 import { OPERATIONS, type Provider, type Task, menu } from "./operations";
@@ -272,6 +272,10 @@ export default {
     if (path === "/v1/github/installation-token" && request.method === "POST") {
       const machine = await client(request, env);
       return machine instanceof Response ? machine : installationTokenRoute(request, env, ctx, machine.name);
+    }
+    if (path === "/v1/github/preview-boot" && request.method === "POST") {
+      const machine = await client(request, env);
+      return machine instanceof Response ? machine : previewBootRoute(request, env, ctx, machine.name);
     }
     if (path === "/v1/fly/preview-token" && request.method === "POST") return flyPreviewTokenRoute(request, env, ctx, new URL(request.url).origin);
     const op = /^\/v1\/(dataforseo|google)\/([a-z-]+)$/.exec(path);

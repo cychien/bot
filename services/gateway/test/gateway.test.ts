@@ -735,6 +735,102 @@ describe("GitHub installation tokens", () => {
       { ...shared, operation: "installation-token.write", session: null, agent: null, machine: "laptop", ok: false, status: 404, subject: "cychien/unseen" },
     ]);
   });
+  describe("preview/boot reports", () => {
+    const HEAD = "a".repeat(40);
+    const URL_OK = "https://site-pr-12--project-site--default--bot-979.sprites.app/pricing";
+    let pull: { state: string; head: { sha: string } };
+    let runs: { token: string; body: Record<string, unknown> }[];
+    const report = (body: unknown, bearer = token) =>
+      gateway("/v1/github/preview-boot", {
+        method: "POST",
+        headers: { authorization: `Bearer ${bearer}`, "content-type": "application/json" },
+        body: JSON.stringify(body),
+      });
+    const ready = (repo: string, extra: Record<string, unknown> = {}) => ({
+      repo, pr: 12, head: HEAD, outcome: "ready", key: "0123456789abcdef", url: URL_OK, summary: "booted and photographed", ...extra,
+    });
+
+    beforeEach(() => {
+      (env as { SPRITES_ORG?: string }).SPRITES_ORG = "bot-979";
+      pull = { state: "open", head: { sha: HEAD } };
+      runs = [];
+      const hubFetch = github;
+      github = (url, init) => {
+        const path = url.slice("https://api.github.com".length);
+        if (/^\/repos\/[^/]+\/[^/]+\/pulls\/12$/.test(path)) return new Response(JSON.stringify(pull));
+        if (/^\/repos\/[^/]+\/[^/]+\/check-runs$/.test(path) && init?.method === "POST") {
+          const bearer = new Headers(init.headers).get("authorization")!.slice("Bearer ".length);
+          runs.push({ token: bearer, body: JSON.parse(String(init.body)) });
+          return new Response(JSON.stringify({ id: 900 + runs.length }), { status: 201 });
+        }
+        return hubFetch(url, init);
+      };
+    });
+    afterEach(() => delete (env as { SPRITES_ORG?: string }).SPRITES_ORG);
+
+    it("writes preview/boot as the land App with a check-write token minted for that one report", async () => {
+      setUp("cychien/boot-1");
+      expect(await answer(await report(ready("cychien/boot-1")))).toEqual({ status: 200, body: { check_run: 901 } });
+      expect(runs).toEqual([{
+        token: expect.stringMatching(/^ghs_read_\d+$/),
+        body: {
+          name: "preview/boot", head_sha: HEAD, status: "completed", conclusion: "success",
+          external_id: "land-boot/v1/ready/0123456789abcdef", details_url: URL_OK,
+          output: { title: "The preview is ready", summary: "booted and photographed" },
+        },
+      }]);
+      const asked = calls.filter((c) => c.url.endsWith("/access_tokens")).map((c) => JSON.parse(String(c.init!.body)).permissions);
+      expect(asked.at(-1)).toEqual({ metadata: "read", checks: "write", pull_requests: "read" });
+      expect(asked.filter((p) => p.checks === "write")).toHaveLength(1);
+    });
+
+    it("derives the conclusion from the outcome: only failed fails, and a skip links nothing", async () => {
+      setUp("cychien/boot-2");
+      await report({ ...ready("cychien/boot-2"), outcome: "failed", url: null, summary: "health: no answer" });
+      await report({ ...ready("cychien/boot-2"), outcome: "waived", url: null, summary: "the owner reviews it without a preview" });
+      expect(runs.map((r) => [r.body.conclusion, r.body.external_id, "details_url" in r.body])).toEqual([
+        ["failure", "land-boot/v1/failed/0123456789abcdef", false],
+        ["success", "land-boot/v1/waived/0123456789abcdef", false],
+      ]);
+    });
+
+    it("refuses a closed pull request, a head it moved from, and a repository off the gate, writing nothing", async () => {
+      setUp("cychien/boot-3");
+      pull = { state: "open", head: { sha: "b".repeat(40) } };
+      expect((await answer(await report(ready("cychien/boot-3")))).body.error).toBe("stale_head");
+      pull = { state: "closed", head: { sha: HEAD } };
+      expect((await answer(await report(ready("cychien/boot-3")))).body.error).toBe("closed");
+      setUp("cychien/boot-ungated", []);
+      expect((await answer(await report(ready("cychien/boot-ungated")))).body.error).toBe("not_gated");
+      expect(runs).toEqual([]);
+    });
+
+    it("refuses a ready url that is not this pull request's preview in the owner's organization", async () => {
+      setUp("cychien/boot-4");
+      for (const url of [
+        "https://site-pr-13--project-site--default--bot-979.sprites.app/",
+        "https://site-pr-12--project-site--default--other-org.sprites.app/",
+        "https://site-pr-12--project-site--default--bot-979.sprites.app.evil.example/",
+        "https://evil.example/?h=site-pr-12--project-site--default--bot-979.sprites.app",
+        "https://site-pr-12--project-site--default--bot-979.sprites.app@evil.example/",
+        "http://site-pr-12--project-site--default--bot-979.sprites.app/",
+      ]) {
+        expect((await answer(await report(ready("cychien/boot-4", { url })))).status, url).toBe(400);
+      }
+      delete (env as { SPRITES_ORG?: string }).SPRITES_ORG;
+      expect((await answer(await report(ready("cychien/boot-4")))).body.error).toBe("not_configured");
+      expect(runs).toEqual([]);
+    });
+
+    it("takes no name, conclusion, or permission from the caller, and needs a machine token", async () => {
+      expect((await answer(await report({ ...ready("cychien/boot-5"), conclusion: "success" }))).status).toBe(400);
+      expect((await answer(await report({ ...ready("cychien/boot-5"), key: "nothex" }))).status).toBe(400);
+      expect((await answer(await report({ ...ready("cychien/boot-5"), summary: "two\nlines" }))).status).toBe(400);
+      expect((await report(ready("cychien/boot-5"), "sg_wrong")).status).toBe(401);
+      expect(runs).toEqual([]);
+    });
+  });
+
 });
 
 describe("the Fly token for land-preview", () => {

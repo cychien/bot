@@ -19,7 +19,7 @@ export interface Minted {
 export type Refusal =
   | { status: 400; error: "invalid_params"; message: string }
   | { status: 404; error: "not_installed"; message: string }
-  | { status: 409; error: "not_gated"; message: string }
+  | { status: 409; error: "not_gated" | "stale_head" | "closed"; message: string }
   | { status: 502; error: "upstream_unreachable" | "upstream_error"; message: string }
   | { status: 503; error: "not_configured"; message: string };
 
