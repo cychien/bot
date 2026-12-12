@@ -10,7 +10,6 @@ import {
   doorbellUrl,
   isOrigin,
   keepSteps,
-  keepWarmAt,
   limitedUntil,
   NOTHING_SHOWN,
   plan,
@@ -22,7 +21,6 @@ import { type Schedule, cronProblem, dueFire, fireTurnId, nextFire, startOfDay, 
 import { parseBoxFrame, parseDeskFrame } from "../src/wire";
 
 const TPE = "Asia/Taipei";
-const MIN = 60_000;
 const T0 = Date.UTC(2026, 11, 7, 1, 0);
 
 const project: Project = { name: "brew-site", chat: 1001, topic: 70, sprite: "brew-site", current: null, lastActivityAt: null };
@@ -83,14 +81,6 @@ describe("routing and delivery", () => {
     expect(reach(false, null, null, 0)).toEqual({ kind: "ring", ringAgain: true });
     expect(reach(false, 0, null, 14_999)).toEqual({ kind: "ring", ringAgain: false });
     expect(reach(false, 0, null, 15_000)).toEqual({ kind: "ring", ringAgain: true });
-  });
-
-  it("keep-warm: every 4 minutes from the later of activity and the last ring, for one hour", () => {
-    expect(keepWarmAt(null, null)).toBeNull();
-    expect(keepWarmAt(0, null)).toBe(4 * MIN);
-    expect(keepWarmAt(10 * MIN, 8 * MIN)).toBe(14 * MIN);
-    expect(keepWarmAt(0, 56 * MIN)).toBe(60 * MIN);
-    expect(keepWarmAt(0, 57 * MIN)).toBeNull();
   });
 
   it("advance only moves a turn forward, so a resent frame is a no-op", () => {

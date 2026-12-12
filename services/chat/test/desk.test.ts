@@ -465,18 +465,16 @@ describe("waking a Sprite", () => {
     expect(back.turns()).toEqual([{ t: "turn", turn: expect.stringMatching(/^tg:/), session: { id: session, fresh: true }, text: "hi" }]);
   });
 
-  it("keeps a project's Sprite warm: a ring every 4 minutes for an hour after its last activity, none while connected", async () => {
+  it("rings no doorbell once nothing waits: the Sprite's own idle policy suspends it", async () => {
     const { box, topic } = await project();
     const t = await ask(box, topic, "hi");
     await tick(6 * MIN);
     expect(tg.rings).toEqual([]);
     await box.durable({ t: "finished", turn: t.turn, outcome: { kind: "done" }, reply: "ok", usage: null, at: now() });
-    const finishedAt = now();
     await box.send({ t: "leaving" });
     box.ws.close(1000, "leaving");
     for (let i = 0; i < 17; i++) await tick(4 * MIN);
-    expect(tg.rings.map((r) => (r.at - finishedAt) / MIN)).toEqual([4, 8, 12, 16, 20, 24, 28, 32, 36, 40, 44, 48, 52, 56, 60]);
-    expect(tg.rings.every((r) => JSON.stringify(r.body) === '{"warm":null}')).toBe(true);
+    expect(tg.rings).toEqual([]);
   });
 });
 

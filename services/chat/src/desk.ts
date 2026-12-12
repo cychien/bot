@@ -1,17 +1,17 @@
 // The Desk: one Durable Object for the owner. It holds the projects (each a topic and a Sprite), the sessions in them,
 // the turns on their way to a Sprite's box, the boxes' WebSockets, schedules, and the approval cards. It decides nothing
 // about the work: every owner message is a turn for Claude Code, and Claude Code decides what to do. The Desk routes,
-// delivers, wakes, keeps warm, and paints.
+// delivers, wakes, and paints.
 //
 //   Telegram -> Worker -> receive()      persist the turn, answer the webhook with the ack, dispatch
 //   box -> WebSocket -> webSocketMessage  apply durable frames (monotonic), paint progress, send the reply
 //   gateway -> ChatRpc -> notice()        approval cards; a decision wakes an idle session with a turn
 //   relay -> ChatRpc -> landWork()        land work for a repository: the box that holds it runs the land runner's drain
-//   alarm()                               painting, doorbell retries, keep-warm, schedules, the usage limit, topics
+//   alarm()                               painting, doorbell retries, schedules, the usage limit, topics
 //
 // One object, because one owner sends a few messages an hour and every path above touches the same few rows: a second
 // object would add a hop to every event for no concurrency anyone needs. Box links are hibernatable WebSockets, so an
-// idle month costs no duration. In phase 1 it does nothing: no doorbell, no keep-warm, no schedule fires, no cards.
+// idle month costs no duration. In phase 1 it does nothing: no doorbell, no schedule fires, no cards.
 import { DurableObject } from "cloudflare:workers";
 import type { Notice } from "../../gateway/src/contract";
 import type { Env } from "./env";
@@ -31,7 +31,6 @@ import {
   doorbellUrl,
   isOrigin,
   keepSteps,
-  keepWarmAt,
   limitedUntil,
   plan,
   reach,
@@ -101,7 +100,7 @@ const SCHEMA = [
   `CREATE TABLE IF NOT EXISTS updates (id INTEGER PRIMARY KEY, at INTEGER NOT NULL)`,
   `CREATE TABLE IF NOT EXISTS projects (name TEXT PRIMARY KEY, sprite TEXT NOT NULL UNIQUE, chat INTEGER NOT NULL,
      topic INTEGER, url TEXT NOT NULL, current TEXT, last_activity_at INTEGER, rang_at INTEGER, rings INTEGER NOT NULL DEFAULT 0,
-     warm_rang_at INTEGER, told TEXT, created_at INTEGER NOT NULL, repos TEXT NOT NULL DEFAULT '[]', land_due INTEGER)`,
+     told TEXT, created_at INTEGER NOT NULL, repos TEXT NOT NULL DEFAULT '[]', land_due INTEGER)`,
   `CREATE TABLE IF NOT EXISTS sessions (id TEXT PRIMARY KEY, project TEXT NOT NULL, created_at INTEGER NOT NULL,
      last_turn_at INTEGER NOT NULL, fresh INTEGER NOT NULL)`,
   `CREATE TABLE IF NOT EXISTS turns (id TEXT PRIMARY KEY, session TEXT NOT NULL, project TEXT NOT NULL, text TEXT NOT NULL,
@@ -397,11 +396,6 @@ export class Desk extends DurableObject<Env> {
           }
         }
       }
-      const warmAt = keepWarmAt(project.lastActivityAt, num(row.warm_rang_at));
-      if (warmAt !== null && warmAt <= now) {
-        this.sql.exec("UPDATE projects SET warm_rang_at = ? WHERE name = ?", now, project.name);
-        if (this.socket(project.sprite) === null) this.ctx.waitUntil(this.ring(project, null));
-      }
     }
     for (const schedule of this.schedules()) {
       const fire = dueFire(schedule, this.timezone, now);
@@ -669,8 +663,8 @@ export class Desk extends DurableObject<Env> {
 
   /** POST the project's doorbell with `{ warm: SessionRef | null }`, authenticated with SPRITES_TOKEN (the URL is
    * private to the Fly organization). Any request wakes the Sprite; `warm` names the session the waiting turn is for,
-   * so the box starts its Claude Code process while it dials, instead of after the turn arrives. A keep-warm ring sends
-   * null. A hint, not work: the turn itself still comes over the link. */
+   * so the box starts its Claude Code process while it dials, instead of after the turn arrives. A hint, not work: the
+   * turn itself still comes over the link. */
   private async ring(project: Project, warm: SessionRef | null): Promise<void> {
     const url = doorbellUrl(project.sprite, this.env.SPRITES_ORG ?? "");
     if (url === null) {
@@ -880,7 +874,7 @@ export class Desk extends DurableObject<Env> {
     }
   }
 
-  /** The alarm at the next thing due, from the rows: painting, the usage limit, doorbell retries, keep-warm,
+  /** The alarm at the next thing due, from the rows: painting, the usage limit, doorbell retries,
    * schedules, topics to open, and updates to forget. None in phase 1. */
   private async reschedule(): Promise<void> {
     if (PHASE !== 2) return;
@@ -896,8 +890,6 @@ export class Desk extends DurableObject<Env> {
       if (this.socket(project.sprite) === null && this.waiting(project.name) && (Number(row.rings) < DOORBELL_TRIES || row.told !== "unreachable")) {
         due.push((num(row.rang_at) ?? now) + RING_AGAIN_MS);
       }
-      const warm = keepWarmAt(project.lastActivityAt, num(row.warm_rang_at));
-      if (warm !== null) due.push(warm);
       if (project.topic === null) due.push(now + TOPIC_RETRY_MS);
     }
     for (const s of this.schedules()) {

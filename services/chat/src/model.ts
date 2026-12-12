@@ -179,19 +179,6 @@ export function reach(connected: boolean, rangAt: number | null, limitedUntil: n
   return { kind: "ring", ringAgain: rangAt === null || now - rangAt >= RING_AGAIN_MS };
 }
 
-/** A project's Sprite is kept out of cold for an hour after the project's last activity, by a doorbell request every
- * 4 minutes: a Sprite goes cold after 5-10.5 min idle, and a cold wake can take 11-13 s. */
-export const KEEP_WARM_EVERY_MS = 4 * 60_000;
-export const KEEP_WARM_FOR_MS = 3600_000;
-
-/** When to ring the project's doorbell next to keep it warm, or null when its window has closed. The next ring is
- * KEEP_WARM_EVERY_MS after the later of the last activity and the last ring, and no later than the window's end. */
-export function keepWarmAt(lastActivityAt: number | null, lastRangAt: number | null): number | null {
-  if (lastActivityAt === null) return null;
-  const next = Math.max(lastActivityAt, lastRangAt ?? 0) + KEEP_WARM_EVERY_MS;
-  return next <= lastActivityAt + KEEP_WARM_FOR_MS ? next : null;
-}
-
 /** The turn after a durable frame from its box. Monotonic by RANK: a frame that would move a turn back or sideways (a
  * resend after a reconnect, `accepted` after `started`) returns the turn unchanged, so applying any frame twice is a
  * no-op. `finished` sets outcome, reply, usage, finishedAt. */
