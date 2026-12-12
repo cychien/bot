@@ -247,6 +247,11 @@ def service(name, argv, http_port, reads=(), revision=""):
     got = subprocess.run(["sprite-env", "services", "get", name], capture_output=True, text=True)
     have = json.loads(got.stdout).get("service", {}) if got.returncode == 0 else {}
     if ((have.get("process") or {}).get("argv"), (have.get("endpoint") or {}).get("port")) == (list(argv), http_port):
+        if have.get("desired_state") != "running":
+            run(["sprite-env", "services", "start", name])
+            write(stamp, started_with, 0o600)
+            print(f"service {name}: started")
+            return
         reload = not stamp.exists() or stamp.read_text() != started_with
         if reload:
             run(["sprite-env", "services", "restart", name])
@@ -322,11 +327,13 @@ def check(user):
         problems.append(f"the guest API does not answer: {listed.stderr.strip()}")
     elif not (services.get("http") or {}).get("process"):
         problems.append("service http (the box) is missing")
+    elif services["http"].get("desired_state") != "running":
+        problems.append(f"service http (the box) is {services['http'].get('desired_state')}, not running")
     for service_name, definition in sorted(services.items()):
         if service_name != "http":
             problems.append(f"service {service_name} is not ours")
-        if definition.get("exposure") == "public":
-            problems.append(f"service {service_name} is public")
+        if definition.get("exposure") != "authenticated":
+            problems.append(f"service {service_name} is not private (exposure {definition.get('exposure')})")
     for problem in problems:
         print(f"check: {problem}")
     if problems:

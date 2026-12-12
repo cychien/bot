@@ -46,7 +46,9 @@ def events(text, step):
             raise Failed(f"{step}: the control plane answered {line!r}") from None
         if isinstance(event, dict) and (event.get("type") == "error" or "type" not in event and "error" in event):
             error = event.get("error")
-            error = error if isinstance(error, dict) else {"code": event.get("code"), "message": error}
+            if not isinstance(error, dict):
+                error = {"code": event.get("code"), "message": error or event.get("message"),
+                         "request_id": event.get("request_id")}
             request = f", request {error['request_id']}" if error.get("request_id") else ""
             raise Failed(f"{step}: {error.get('code')}: {error.get('message')}{request}")
         found.append(event)

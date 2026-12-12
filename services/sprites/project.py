@@ -97,11 +97,12 @@ def secret_file(flag, path):
     return path
 
 
-def public_services(sprite):
-    """The services whose URL is public: `http` from the Sprite's own setting, then every other service's."""
+def not_private(sprite):
+    """The services whose URL is not shown private: `http` from the Sprite's own setting (missing counts as not
+    private), then every other service's."""
     settings = sprite.get("url_settings") or {}
-    found = ["http"] if settings.get("auth") == "public" else []
-    return found + sorted(n for n, s in (settings.get("services") or {}).items() if s.get("auth") == "public")
+    found = [] if settings.get("auth") == "sprite" else ["http"]
+    return found + sorted(n for n, s in (settings.get("services") or {}).items() if s.get("auth") != "sprite")
 
 
 class Projects:
@@ -133,9 +134,9 @@ class Projects:
             if self.runner.dry:
                 return
             raise Failed(f"{sprite} is not there after its create")
-        public = public_services(found)
+        public = not_private(found)
         if public:
-            raise Failed(f"{sprite} has public URLs ({', '.join(public)}); make them private first, as in "
+            raise Failed(f"{sprite} has URLs not shown private ({', '.join(public)}); make them private first, as in "
                          f"`ssh {self.org}@{sprites2.HOST} sprite update {sprite} --private`")
 
     def new(self, name, repos, bot_token_file, oauth_token_file, ref="main", workers=WORKERS):

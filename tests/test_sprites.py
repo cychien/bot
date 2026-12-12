@@ -183,9 +183,17 @@ class New(Harness):
             plane = ControlPlane(existing={"project-blog"}, public=public)
             code, _, err = self.new(plane)
             self.assertEqual(code, 1)
-            self.assertEqual(err, f"project new: project-blog has public URLs ({named}); make them private first, as in "
-                                  "`ssh acme@sprites.dev sprite update project-blog --private`\n")
+            self.assertEqual(err, f"project new: project-blog has URLs not shown private ({named}); make them private "
+                                  "first, as in `ssh acme@sprites.dev sprite update project-blog --private`\n")
             self.assertEqual(plane.calls, [(control("sprite get project-blog"), None)])
+
+    def test_a_sprite_whose_url_setting_is_not_shown_counts_as_public(self):
+        plane = ControlPlane(existing={"project-blog"})
+        plane.control = lambda words: (0, json.dumps({"data": {"name": "project-blog", "config": project.IDLE}}) + "\n")
+        code, _, err = self.new(plane)
+        self.assertEqual((code, err), (1, "project new: project-blog has URLs not shown private (http); make them private "
+                                          "first, as in `ssh acme@sprites.dev sprite update project-blog --private`\n"))
+        self.assertEqual(len(plane.calls), 1)
 
     def test_phase_one_provisions_everything_but_the_land_runner(self):
         self.phase(1)
@@ -385,6 +393,8 @@ class ControlPlaneAnswers(unittest.TestCase):
             '{"type":"a"}\n{"type":"error","error":{"code":"exec_timeout","message":"timed out","request_id":"GN4c"}}\n':
                 "s: exec_timeout: timed out, request GN4c",
             '{"type":"error","code":"fork_source_busy","error":"busy"}\n': "s: fork_source_busy: busy",
+            '{"type":"error","code":"exec_timeout","message":"timed out","request_id":"r1"}\n':
+                "s: exec_timeout: timed out, request r1",
             '{"error":{"code":"forbidden","message":"not allowed"}}\n': "s: forbidden: not allowed",
             '{"error":"bad token"}\n': "s: None: bad token",
             "Error: Unknown command.\n": "s: the control plane answered 'Error: Unknown command.'",
@@ -427,6 +437,8 @@ elif verb == "get":
     if rest[0] not in services:
         sys.exit('sprite-env: bridge request failed status=404 body={{"error":{{"code":"service_not_found"}}}}')
     print(json.dumps({{"service": services[rest[0]]}}))
+elif verb in ("start", "stop"):
+    services[rest[0]]["desired_state"] = "running" if verb == "start" else "stopped"
 elif verb == "create":
     name, flags, argv = rest[0], rest[1:rest.index("--")], rest[rest.index("--") + 1:]
     flags = dict(zip(flags[0::2], flags[1::2]))
@@ -828,6 +840,18 @@ class RemoteSteps(unittest.TestCase):
         self.assertEqual(box(), (0, "service http: restarted\n", ""))
         self.assertEqual(box(), (0, "service http: unchanged\n", ""))
 
+    def test_a_stopped_box_is_started_again(self):
+        self.sprite.commit_box("")
+        args = ["box", "--sprite", "project-blog", "--url", URL, "--project", "blog", "--dir-name", "blog", "--desk",
+                "wss://d", "--tools", "https://t", "--telemetry", "https://o", "--gateway", "https://g", "--doorbell-port",
+                "8080"]
+        self.assertEqual(self.step(*args)[1], "service http: created\n")
+        subprocess.run([str(self.sprite.bin / "sprite-env"), "services", "stop", "http"], env=self.sprite.env, check=True)
+        self.assertIn("check: service http (the box) is stopped, not running\n", self.step("check", "--user", "sprite")[1])
+        self.assertEqual(self.step(*args), (0, "service http: started\n", ""))
+        self.assertEqual(self.step(*args), (0, "service http: unchanged\n", ""))
+        self.assertNotIn("is stopped", self.step("check", "--user", "sprite")[1])
+
     @unittest.skipUnless(shutil.which("node"), "node is not installed")
     def test_the_box_reads_the_configuration_this_step_writes(self):
         self.sprite.commit_box("")
@@ -868,7 +892,7 @@ class RemoteSteps(unittest.TestCase):
             f"{h / '.claude' / 'skills' / 'sprites'} is not one of ours",
             "service http (the box) is missing",
             "service blog-pr-1 is not ours",
-            "service http is public",
+            "service http is not private (exposure public)",
         ]))
         self.assertEqual(err, "remote.py check: 9 problems\n")
         self.sprite.tool("sprite-env", "#!/bin/sh\necho 'permission denied' >&2\nexit 1\n")
