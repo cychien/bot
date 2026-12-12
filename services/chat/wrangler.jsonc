@@ -10,7 +10,8 @@
     { "binding": "GATEWAY", "service": "gateway", "entrypoint": "GatewayRpc" },
     { "binding": "TELEMETRY", "service": "telemetry", "entrypoint": "TelemetryRpc" }
   ],
-  // SPRITES_ORG: the org id in the owner's Sprite URLs, https://<sprite>-<SPRITES_ORG>.sprites.app; set before phase 2
-  "vars": { "TIMEZONE": "Asia/Taipei", "SPRITES_ORG": "" }
+  // SPRITES_ORG: the owner's Sprites organization, as in https://http--<sprite>--default--<SPRITES_ORG>.sprites.app;
+  // it must match services/sprites/sprites.json
+  "vars": { "TIMEZONE": "Asia/Taipei", "SPRITES_ORG": "bot-979" }
   // secrets: TELEGRAM_API_TOKEN, TELEGRAM_WEBHOOK_SECRET, OWNER_TELEGRAM_ID, SPRITES_TOKEN (SPRITES_ORG is a var, not a secret)
 }

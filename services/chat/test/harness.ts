@@ -165,7 +165,7 @@ export class Box {
     if (res.status !== 101 || !res.webSocket) throw new Error(`connect answered ${res.status}`);
     res.webSocket.accept();
     const box = new Box(res.webSocket);
-    if (hello) await box.send({ t: "hello", v: 1, project: "brew-site", sprite: "brew-site", url: "https://brew-site-abc.sprites.app", hot: [], repos: [], ...hello });
+    if (hello) await box.send({ t: "hello", v: 1, project: "brew-site", sprite: "brew-site", url: "https://http--brew-site--default--bot-979.sprites.app", hot: [], repos: [], ...hello });
     return box;
   }
 

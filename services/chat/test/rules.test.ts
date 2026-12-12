@@ -122,13 +122,18 @@ describe("routing and delivery", () => {
     expect(limitedUntil({ kind: "done" }, 1000)).toBeNull();
   });
 
-  it("a doorbell rings only https://<sprite>-<SPRITES_ORG>.sprites.app", () => {
-    expect(doorbellUrl("brew-site", "abc")).toBe("https://brew-site-abc.sprites.app");
-    expect(doorbellUrl("x", "0")).toBe("https://x-0.sprites.app");
+  it("a doorbell rings only https://http--<sprite>--default--<SPRITES_ORG>.sprites.app", () => {
+    expect(doorbellUrl("brew-site", "bot-979")).toBe("https://http--brew-site--default--bot-979.sprites.app");
+    expect(doorbellUrl("x", "0")).toBe("https://http--x--default--0.sprites.app");
+    expect(doorbellUrl("p".repeat(39), "bot-979")).toBe(`https://http--${"p".repeat(39)}--default--bot-979.sprites.app`);
     for (const [sprite, org] of [
       ["brew-site", ""],
       ["brew-site", "ABC"],
-      ["brew-site", "a-b"],
+      ["brew-site", "bot-"],
+      ["brew--site", "bot-979"],
+      ["brew-site", "bot--979"],
+      ["brew-site--default--evil", "bot-979"],
+      ["p".repeat(40), "bot-979"],
       ["brew-site", "abc.attacker.example"],
       ["brew-site", "abc/x"],
       ["", "abc"],
@@ -143,23 +148,24 @@ describe("routing and delivery", () => {
   });
 
   it("a hello's URL counts only when it is exactly the Sprite's origin", () => {
-    const origin = "https://brew-site-abc.sprites.app";
-    for (const url of [origin, `${origin}/`, "https://BREW-SITE-ABC.sprites.app/", `${origin}:443`]) {
+    const origin = "https://http--brew-site--default--bot-979.sprites.app";
+    for (const url of [origin, `${origin}/`, "https://HTTP--BREW-SITE--DEFAULT--BOT-979.sprites.app/", `${origin}:443`]) {
       expect(isOrigin(url, origin), url).toBe(true);
     }
     for (const url of [
       "https://brew-site-xyz.sprites.app",
-      "https://brew-site-abcd.sprites.app",
+      "https://http--brew-site--default--bot-9790.sprites.app",
+      "https://brew--brew-site--default--bot-979.sprites.app",
       "https://attacker.example",
-      "http://brew-site-abc.sprites.app",
-      "wss://brew-site-abc.sprites.app",
-      "https://brew-site-abc.sprites.app.attacker.example",
-      "https://evil.brew-site-abc.sprites.app",
-      "https://brew-site-abc.sprites.app:8443",
-      "https://user:pw@brew-site-abc.sprites.app",
-      "https://brew-site-abc.sprites.app/doorbell",
-      "https://brew-site-abc.sprites.app/?to=x",
-      "https://brew-site-abc.sprites.app/#x",
+      "http://http--brew-site--default--bot-979.sprites.app",
+      "wss://http--brew-site--default--bot-979.sprites.app",
+      "https://http--brew-site--default--bot-979.sprites.app.attacker.example",
+      "https://evil.http--brew-site--default--bot-979.sprites.app",
+      "https://http--brew-site--default--bot-979.sprites.app:8443",
+      "https://user:pw@http--brew-site--default--bot-979.sprites.app",
+      "https://http--brew-site--default--bot-979.sprites.app/doorbell",
+      "https://http--brew-site--default--bot-979.sprites.app/?to=x",
+      "https://http--brew-site--default--bot-979.sprites.app/#x",
       "",
       "not a url",
     ]) {

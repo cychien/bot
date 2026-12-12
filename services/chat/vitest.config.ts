@@ -16,7 +16,7 @@ function worker() {
         TELEGRAM_WEBHOOK_SECRET: "hook-secret",
         OWNER_TELEGRAM_ID: "1001",
         SPRITES_TOKEN: "sprites-token",
-        SPRITES_ORG: "abc",
+        SPRITES_ORG: "bot-979",
       },
       workers: [
         { name: "gateway", modules: true, scriptPath: here("./test/fakes/gateway.js"), compatibilityDate: "2026-11-01" },
@@ -34,7 +34,7 @@ export default defineConfig({
       { plugins: [worker()], test: { name: "phase1", include: ["test/phase1.test.ts"] } },
       {
         plugins: [worker()],
-        resolve: { alias: [{ find: /^\.\.\/\.\.\/phase\.json$/, replacement: here("./test/phase2.json") }] },
+        resolve: { alias: [{ find: /^\.\.\/\.\.\/phase\.json$/, replacement: here("./staging/phase.json") }] },
         test: { name: "phase2", include: ["test/**/*.test.ts"], exclude: ["test/phase1.test.ts"] },
       },
     ],

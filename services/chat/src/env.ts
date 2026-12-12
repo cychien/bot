@@ -18,8 +18,8 @@ export interface Env {
   OWNER_TELEGRAM_ID?: string;
   /** A Fly.io token that may reach the Sprites' private URLs: ringing a doorbell is one authenticated request. */
   SPRITES_TOKEN?: string;
-  /** The owner's Fly organization as it appears in their Sprites' URLs, `https://<sprite>-<SPRITES_ORG>.sprites.app`:
-   * the only host a doorbell rings. Unset, no box is accepted. */
+  /** The owner's Sprites organization, as in `https://http--<sprite>--default--<SPRITES_ORG>.sprites.app`, the only
+   * host a doorbell rings. Unset, no box is accepted. */
   SPRITES_ORG?: string;
   TIMEZONE?: string;
 }

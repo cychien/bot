@@ -32,6 +32,13 @@ Worker whose service binding names a Worker that does not exist yet, so each one
 4. `relay` and `tools`, in either order: each binds the gateway's `GatewayRpc`, and the relay also binds chat's
    `ChatRpc`.
 
+## Staging
+
+`chat-staging` is chat built with the phase switch at 2 and its own Desk, for measuring and developing against a Desk
+without touching the owner's: `npx wrangler deploy -c wrangler.staging.jsonc` from `services/chat`, with its own test
+Telegram bot's secrets set the same way (`-c wrangler.staging.jsonc` on each `secret put`). A Sprite's box talks to it
+when its `~/.agents/box/config.json` names `wss://chat-staging.<workers>/v1/box/connect` as `desk`.
+
 ## The phase switch
 
 `phase.json` is the only place the phase is written: `{ "phase": 1 }` or `{ "phase": 2 }`. The gateway and chat import
@@ -53,12 +60,13 @@ work in both, which chat ignores in phase 1.
 
 1. Set `phase.json` to `{ "phase": 2 }` and commit it.
 2. Set chat's secrets, from `services/chat`: `npx wrangler secret put` for `TELEGRAM_API_TOKEN`,
-   `TELEGRAM_WEBHOOK_SECRET`, `OWNER_TELEGRAM_ID`, and `SPRITES_TOKEN`. Also set `SPRITES_ORG` in
-   `services/chat/wrangler.jsonc` to the org id from a Sprite's URL (`https://<sprite>-<org id>.sprites.app`); unset,
-   chat refuses every box.
+   `TELEGRAM_WEBHOOK_SECRET`, `OWNER_TELEGRAM_ID`, and `SPRITES_TOKEN` (an org token narrowed to `read` and `proxy`).
+   `SPRITES_ORG` in `services/chat/wrangler.jsonc` must name the organization in `services/sprites/sprites.json`;
+   unset, chat refuses every box.
 3. Deploy chat, then the gateway, so the gateway's `NOTICES` binding finds the chat it sends to.
 4. Point the bot at chat: Telegram's `setWebhook` with `https://<chat>/telegram/webhook` and the webhook secret.
-5. Provision each project's Sprite with `services/sprites`.
+5. Run `services/sprites/project.py new` again for each project's Sprite (provisioned before the flip): in phase 2 it
+   adds the Sprite's land runner.
 6. Stop the laptop's land runner, `skit land runner uninstall`, so each pull request's land work goes to its Sprite.
 7. Check: a message in a project's topic gets 👀 and a reply from its Sprite; a paid call's approval arrives as a card in
    that topic and not as a plain message in the bot's chat.

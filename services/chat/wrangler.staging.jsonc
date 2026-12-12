@@ -1,0 +1,19 @@
+{
+  // chat-staging: this code built with the phase switch at 2 (services/phase.json stays as it is), with its own Desk and
+  // its own test Telegram bot and secrets. Deploy with `npx wrangler deploy -c wrangler.staging.jsonc`; a box reaches it
+  // through its config's `desk`.
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "chat-staging",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-11-01",
+  "observability": { "enabled": true },
+  "alias": { "../../phase.json": "./staging/phase.json" },
+  "durable_objects": { "bindings": [{ "name": "DESK", "class_name": "Desk" }] },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Desk"] }],
+  "services": [
+    { "binding": "GATEWAY", "service": "gateway", "entrypoint": "GatewayRpc" },
+    { "binding": "TELEMETRY", "service": "telemetry", "entrypoint": "TelemetryRpc" }
+  ],
+  "vars": { "TIMEZONE": "Asia/Taipei", "SPRITES_ORG": "bot-979" }
+  // secrets: as chat's, from the test bot: TELEGRAM_API_TOKEN, TELEGRAM_WEBHOOK_SECRET, OWNER_TELEGRAM_ID, SPRITES_TOKEN
+}

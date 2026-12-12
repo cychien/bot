@@ -53,7 +53,7 @@ describe("phase 1, as services/phase.json ships", () => {
 
   it("box sockets that outlived the switch back to phase 1 are closed: one on its hello, which does nothing, the rest by the alarm", async () => {
     const fetchSpy = vi.spyOn(globalThis, "fetch");
-    const hello = { t: "hello", v: 1, project: "brew-site", sprite: "brew-site", url: "https://brew-site-abc.sprites.app", hot: [] };
+    const hello = { t: "hello", v: 1, project: "brew-site", sprite: "brew-site", url: "https://http--brew-site--default--bot-979.sprites.app", hot: [] };
     const closed = await runInDurableObject(desk(env), async (instance, state) => {
       const link = (sprite: string) => {
         const [client, server] = Object.values(new WebSocketPair()) as [WebSocket, WebSocket];

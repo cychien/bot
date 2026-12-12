@@ -100,7 +100,7 @@ describe("phase 2 wiring", () => {
     expect(box.closed).toEqual({ code: 1000, reason: "replaced" });
     expect(again.closed).toBeNull();
     expect(await rows("SELECT name, sprite, topic, url FROM projects")).toEqual([
-      { name: "brew-site", sprite: "brew-site", topic, url: "https://brew-site-abc.sprites.app" },
+      { name: "brew-site", sprite: "brew-site", topic, url: "https://http--brew-site--default--bot-979.sprites.app" },
     ]);
   });
 
@@ -116,13 +116,13 @@ describe("phase 2 wiring", () => {
     const stranger = await Box.connect("bot-laptop", { project: "laptop", sprite: "laptop", url: "https://attacker.example" });
     expect(stranger.closed).toEqual({ code: 1008, reason: "that URL is not this Sprite's" });
     await project();
-    const thief = await Box.connect("bot-brew", { url: "https://brew-site-abc.sprites.app.attacker.example" });
+    const thief = await Box.connect("bot-brew", { url: "https://http--brew-site--default--bot-979.sprites.app.attacker.example" });
     expect(thief.closed).toEqual({ code: 1008, reason: "that URL is not this Sprite's" });
     thief.ws.close(1000, "done");
     await tick(0);
     await webhook(message("hi", Number((await rows("SELECT topic FROM projects"))[0]!.topic)));
-    expect(await rows("SELECT name, url FROM projects")).toEqual([{ name: "brew-site", url: "https://brew-site-abc.sprites.app" }]);
-    expect(tg.rings.map((r) => r.url)).toEqual(["https://brew-site-abc.sprites.app/doorbell"]);
+    expect(await rows("SELECT name, url FROM projects")).toEqual([{ name: "brew-site", url: "https://http--brew-site--default--bot-979.sprites.app" }]);
+    expect(tg.rings.map((r) => r.url)).toEqual(["https://http--brew-site--default--bot-979.sprites.app/doorbell"]);
   });
 
   it("a Sprite of the same name in another Fly organization is refused, and the doorbell rings only the owner's", async () => {
@@ -134,7 +134,7 @@ describe("phase 2 wiring", () => {
     box.ws.close(1000, "leaving");
     await tick(0);
     await webhook(message("hi", topic));
-    expect(tg.rings.map((r) => r.url)).toEqual(["https://brew-site-abc.sprites.app/doorbell"]);
+    expect(tg.rings.map((r) => r.url)).toEqual(["https://http--brew-site--default--bot-979.sprites.app/doorbell"]);
   });
 
   it("without SPRITES_ORG every hello is refused, and the log names the missing var", async () => {
@@ -148,7 +148,7 @@ describe("phase 2 wiring", () => {
       expect(String(log.mock.calls[0]![0])).toContain("SPRITES_ORG is not set");
       expect(await rows("SELECT name FROM projects")).toEqual([]);
     } finally {
-      deskEnv.SPRITES_ORG = "abc";
+      deskEnv.SPRITES_ORG = "bot-979";
     }
   });
 
@@ -449,7 +449,7 @@ describe("waking a Sprite", () => {
     expect(t.status).toBe(200);
     const session = String((await rows("SELECT session FROM turns"))[0]!.session);
     expect(tg.rings).toEqual([
-      { url: "https://brew-site-abc.sprites.app/doorbell", auth: "Bearer sprites-token", body: { warm: { id: session, fresh: true } }, at: T0 + 1000 },
+      { url: "https://http--brew-site--default--bot-979.sprites.app/doorbell", auth: "Bearer sprites-token", body: { warm: { id: session, fresh: true } }, at: T0 + 1000 },
     ]);
     expect(methods()).toEqual(["sendChatAction"]);
     await tick(14_999);
@@ -656,7 +656,7 @@ describe("land work", () => {
     await tick(0);
     await desk(env).landWork([SANDBOX]);
     await settle();
-    expect(tg.rings.map((r) => [r.url, r.body])).toEqual([["https://brew-site-abc.sprites.app/doorbell", { warm: null }]]);
+    expect(tg.rings.map((r) => [r.url, r.body])).toEqual([["https://http--brew-site--default--bot-979.sprites.app/doorbell", { warm: null }]]);
     await desk(env).landWork([SANDBOX]);
     await settle();
     expect(tg.rings).toHaveLength(1);

@@ -144,14 +144,16 @@ export function plan(project: Project, repliedTo: Session | null, current: Sessi
   return { kind: "start", session: { id: newId, project: project.name, createdAt: now, lastTurnAt: now, fresh: true } };
 }
 
-/** The Sprite's own URL, `https://<sprite>-<org>.sprites.app`, as the origin the doorbell is rung at, where `org` is
- * the owner's Fly organization's id as it appears in their Sprites' URLs (SPRITES_ORG); null when either is not a
- * hostname label. The doorbell carries the owner's Fly token, so it rings only this, never a URL a box names: a Sprite
- * of the same name in another organization is another host. */
+/** The URL of the Sprite's `http` service, `https://http--<sprite>--default--<org>.sprites.app`, as the origin the
+ * doorbell is rung at, where `org` is the owner's Sprites organization (SPRITES_ORG); null unless both are hostname
+ * labels without `--` (the host's separator) and the host fits one label. The doorbell carries the owner's Sprites
+ * token, so it rings only this, never a URL a box names: a Sprite of the same name in another organization is another
+ * host. */
 export function doorbellUrl(sprite: string, org: string): string | null {
   const label = /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/;
-  if (!label.test(sprite) || !/^[a-z0-9]+$/.test(org)) return null;
-  return `https://${sprite}-${org}.sprites.app`;
+  if (![sprite, org].every((part) => label.test(part) && !part.includes("--"))) return null;
+  const host = `http--${sprite}--default--${org}`;
+  return host.length <= 63 ? `https://${host}.sprites.app` : null;
 }
 
 export function isOrigin(url: string, origin: string): boolean {
