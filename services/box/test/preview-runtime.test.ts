@@ -104,7 +104,7 @@ class World {
   private start(service: string): void {
     const spec = this.state.launch(service as ServiceName) as ServeSpec;
     this.serving.delete(spec.port);
-    if (this.broken.has(spec.head)) this.bootFailed.set(service, spec.head);
+    if (this.broken.has(spec.head) || this.broken.has(`${service}@${spec.head}`)) this.bootFailed.set(service, spec.head);
     else this.serving.set(spec.port, spec.head);
   }
 
@@ -202,6 +202,19 @@ describe("preview up", () => {
     await runtime.up({ repoDir: "/home/sprite/site", source: world.source(B, contract([{ name: "app" }])), pr: 7, only: null });
     assert.deepEqual(Object.keys(world.services), ["site-pr-7"]);
     assert.deepEqual(world.urlSettings.services, { "site-pr-7": { auth: "public" }, "site-pr-7-api": { auth: "sprite" } });
+  });
+
+  test("when one target fails, every target of the call keeps the head it served", async () => {
+    const world = new World();
+    const runtime = world.runtime();
+    const text = contract([{ name: "app" }, { name: "api" }]);
+    await runtime.up({ repoDir: "/home/sprite/site", source: world.source(A, text), pr: 7, only: null });
+    world.broken.add(`site-pr-7-api@${B}`);
+    const answer = await runtime.up({ repoDir: "/home/sprite/site", source: world.source(B, text), pr: 7, only: null });
+    assert.equal("failed" in answer && answer.failed.target, "api");
+    assert.deepEqual([world.serving.get(4100), world.serving.get(4102)], [A, A]);
+    assert.deepEqual(world.state.list().map((h) => [h.service, h.state.head]), [["site-pr-7", A], ["site-pr-7-api", A]]);
+    assert.deepEqual(world.state.launches().map((l) => l.head), [A, A]);
   });
 
   test("a platform call that throws puts the previous head back before it reports", async () => {

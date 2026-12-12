@@ -83,6 +83,11 @@ export function sweepPlan(repo: string, keep: ReadonlySet<number>, have: readonl
   return [...new Set([...fromState, ...orphans])].sort();
 }
 
+interface Booted {
+  answer: UpTarget;
+  started: { previous: ServeSpec | null; port: number } | null;
+}
+
 function failed(stage: FailedStage, target: string | null, summary: string, log: string[] = []): Failed {
   return { failed: { stage, target, summary, log } };
 }
@@ -95,7 +100,7 @@ export class PreviewRuntime {
   }
 
   async up(request: UpRequest): Promise<UpOk | Failed> {
-    const started = this.deps.now();
+    const began = this.deps.now();
     let contract;
     try {
       contract = readApp(request.source);
@@ -117,58 +122,65 @@ export class PreviewRuntime {
     const have = this.deps.state.list().filter((h) => h.state.repo === repo && h.state.pr === request.pr);
     const plan = upPlan(names, have, head);
     const testValues = readTestValues(join(this.deps.testValuesDir, `${repo}.json`));
-    const results = await Promise.all(chosen.map(({ target, service }) => this.bootTarget(request, repo, target, service, testValues)));
-    const failure = results.find((r): r is Failed => "failed" in r);
-    if (failure) return failure;
-    if (request.only === null) for (const service of plan.drop) await this.takeDown(service);
-    const targets = results as UpTarget[];
-    return { head, url: targets[0]!.url, ready_ms: this.deps.now() - started, targets };
+    const releases = chosen.map((c) => c.service).sort().map((service) => this.deps.state.lock(service));
+    try {
+      const settled = await Promise.allSettled(chosen.map(({ target, service }) => this.boot(request.source, target, service, testValues)));
+      const ready = settled.flatMap((s) => (s.status === "fulfilled" && !("failed" in s.value) ? [s.value] : []));
+      const rejected = settled.find((s): s is PromiseRejectedResult => s.status === "rejected");
+      const failure = settled.flatMap((s) => (s.status === "fulfilled" && "failed" in s.value ? [s.value] : []))[0];
+      if (rejected || failure) {
+        for (const r of ready) if (r.started) await this.putBack(r.answer.service as ServiceName, r.started.previous, r.started.port);
+        if (rejected) throw rejected.reason;
+        return failure!;
+      }
+      for (const { answer, started } of ready) {
+        const service = answer.service as ServiceName;
+        if (this.deps.platform.canExpose) await this.deps.platform.expose(service);
+        if (!started) continue;
+        await this.task({ v: SPEC_VERSION, kind: "switch", service, head });
+        this.deps.state.write(service, { repo, pr: request.pr, target: answer.name, head, port: started.port, url: answer.url, booted_at: new Date(this.deps.now()).toISOString() });
+      }
+      if (request.only === null) for (const service of plan.drop) await this.takeDown(service);
+      const targets = ready.map((r) => r.answer);
+      return { head, url: targets[0]!.url, ready_ms: this.deps.now() - began, targets };
+    } finally {
+      for (const release of releases) release();
+    }
   }
 
-  private async bootTarget(request: UpRequest, repo: string, target: Target, service: ServiceName, testValues: ReadonlyMap<string, string>): Promise<UpTarget | Failed> {
+  /** One target healthy on the head, not yet public or switched, so `up` can put every target back when one fails.
+   * `started` is null when the head was already serving. */
+  private async boot(source: TreeSource, target: Target, service: ServiceName, testValues: ReadonlyMap<string, string>): Promise<Booted | Failed> {
     const { state, jail, platform, host } = this.deps;
-    const head = request.source.head;
+    const head = source.head;
     const url = serviceUrl(service, host).href;
     const { env, waiting } = resolveEnvironment(target, testValues);
     const answer = { name: target.name, service, url, waiting, public: platform.canExpose };
-    const release = state.lock(service);
-    try {
-      const was = state.read(service);
-      if (was?.head === head && (await this.healthy(was.port, target.healthPath, head))) {
-        if (platform.canExpose) await platform.expose(service);
-        return answer;
-      }
-      const port = state.port(service);
-      if ((await jail.run({ v: SPEC_VERSION, kind: "has", service, head })).code !== 0) {
-        const exported = await jail.run({ v: SPEC_VERSION, kind: "export", service, head }, this.deps.archive(request.source));
-        if (exported.code !== 0) return failed("export", target.name, `the head's tree did not unpack (exit ${exported.code})`, exported.lines);
-      }
-      if (target.install !== null) {
-        const installed = await jail.run({ v: SPEC_VERSION, kind: "install", service, head, dir: target.dir, command: target.install, env });
-        if (installed.code !== 0) return failed("install", target.name, `\`${target.install}\` exited ${installed.code}`, installed.lines);
-      }
-      const spec: ServeSpec = { v: SPEC_VERSION, kind: "serve", service, port, appPort: port + 1, head, dir: target.dir, origin: url.replace(/\/$/, ""), env, boot: target.boot };
-      const previous = state.writeLaunch(spec);
-      let outcome: "healthy" | Failed;
-      try {
-        const started = await platform.start(service, jail.serviceArgv(service, port), port);
-        if (started === "created" && platform.canExpose) await platform.conceal(service);
-        outcome = await this.waitHealthy(service, port, target.healthPath, head);
-        if (outcome === "healthy" && platform.canExpose) await platform.expose(service);
-      } catch (error) {
-        await this.putBack(service, previous, port);
-        throw error;
-      }
-      if (outcome !== "healthy") {
-        await this.putBack(service, previous, port);
-        return { failed: { ...outcome.failed, target: target.name } };
-      }
-      await this.task({ v: SPEC_VERSION, kind: "switch", service, head });
-      state.write(service, { repo, pr: request.pr, target: target.name, head, port, url, booted_at: new Date(this.deps.now()).toISOString() });
-      return answer;
-    } finally {
-      release();
+    const was = state.read(service);
+    if (was?.head === head && (await this.healthy(was.port, target.healthPath, head))) return { answer, started: null };
+    const port = state.port(service);
+    if ((await jail.run({ v: SPEC_VERSION, kind: "has", service, head })).code !== 0) {
+      const exported = await jail.run({ v: SPEC_VERSION, kind: "export", service, head }, this.deps.archive(source));
+      if (exported.code !== 0) return failed("export", target.name, `the head's tree did not unpack (exit ${exported.code})`, exported.lines);
     }
+    if (target.install !== null) {
+      const installed = await jail.run({ v: SPEC_VERSION, kind: "install", service, head, dir: target.dir, command: target.install, env });
+      if (installed.code !== 0) return failed("install", target.name, `\`${target.install}\` exited ${installed.code}`, installed.lines);
+    }
+    const spec: ServeSpec = { v: SPEC_VERSION, kind: "serve", service, port, appPort: port + 1, head, dir: target.dir, origin: url.replace(/\/$/, ""), env, boot: target.boot };
+    const previous = state.writeLaunch(spec);
+    let outcome: "healthy" | Failed;
+    try {
+      const how = await platform.start(service, jail.serviceArgv(service, port), port);
+      if (how === "created" && platform.canExpose) await platform.conceal(service);
+      outcome = await this.waitHealthy(service, port, target.healthPath, head);
+    } catch (error) {
+      await this.putBack(service, previous, port);
+      throw error;
+    }
+    if (outcome === "healthy") return { answer, started: { previous, port } };
+    await this.putBack(service, previous, port);
+    return { failed: { ...outcome.failed, target: target.name } };
   }
 
   /** The previous head's launch back and started, or a first head's every trace gone. */
