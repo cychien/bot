@@ -9,6 +9,7 @@ usage: remote.py secret NAME < value
        remote.py land --relay URL URL [URL ...]
        remote.py box --sprite NAME --url URL --project NAME --dir-name NAME --desk URL --tools URL --telemetry URL
                      --gateway URL --doorbell-port PORT
+       remote.py preview
        remote.py check --user NAME
 """
 import argparse
@@ -28,11 +29,15 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-SECRETS = ("BOT_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN")
+SECRETS = ("BOT_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN", "SPRITE_TOKEN")
 IMAGE_BACKUP = ".claude.image"
 MANAGED_SETTINGS = pathlib.Path("/etc/claude-code/managed-settings.json")
 PROFILE_LINE = '[ -f "$HOME/.agents/env.sh" ] && . "$HOME/.agents/env.sh"'
 HOLD = {"graceS": 60, "processGraceS": 21600}
+PREVIEW_USER = "preview"
+PREVIEW_ROOT = pathlib.Path("/srv/preview")
+PREVIEW_RUNTIME_MOUNT = pathlib.Path("/run/preview-runtime")
+PREVIEW_SERVICE = re.compile(r"[a-z0-9](?:-?[a-z0-9])*-pr-[1-9][0-9]{0,9}(?:-(?=.{1,16}$)[a-z](?:-?[a-z0-9])*)?")
 GITHUB_URL = re.compile(r"(?:https://github\.com/|git@github\.com:|ssh://git@github\.com/)([\w.-]+)/([\w.-]+?)(?:\.git)?/?")
 
 
@@ -301,6 +306,32 @@ def box(a):
     service("http", [str(wrapper)], a.doorbell_port, reads=reads, revision=commit)
 
 
+def jail_script():
+    return skit_checkout() / "services" / "box" / "src" / "preview" / "jail.sh"
+
+
+def is_preview(name, definition):
+    """Whether a service is one the preview runtime registered: named like a preview and started by the box's own
+    jail launcher, so whatever it serves runs jailed. Only such a service may be public."""
+    argv = (definition.get("process") or {}).get("argv") or []
+    return bool(PREVIEW_SERVICE.fullmatch(name)) and argv[:3] == ["sudo", str(jail_script()), name]
+
+
+def preview():
+    """What the preview runtime needs outside /home/sprite, each step a no-op the second time: the system user `preview`
+    (home PREVIEW_ROOT, no login shell, in no group), PREVIEW_ROOT owned by it, and PREVIEW_RUNTIME_MOUNT, an empty
+    root-owned folder jail.sh binds the runtime onto."""
+    script = jail_script()
+    if not script.is_file():
+        raise Failed(f"{script} is not there: the skit checkout predates previews")
+    if subprocess.run(["id", "-u", PREVIEW_USER], capture_output=True).returncode != 0:
+        run(["sudo", "useradd", "--system", "--user-group", "--home-dir", str(PREVIEW_ROOT), "--no-create-home",
+             "--shell", "/usr/sbin/nologin", PREVIEW_USER])
+    run(["sudo", "install", "-d", "-m", "750", "-o", PREVIEW_USER, "-g", PREVIEW_USER, str(PREVIEW_ROOT)])
+    run(["sudo", "install", "-d", "-m", "755", "-o", "root", "-g", "root", str(PREVIEW_RUNTIME_MOUNT)])
+    private_dir(agents() / "preview")
+
+
 def answers(port, attempts=20):
     """Whether something answers HTTP on the port, tried every half second: a box just restarted takes a moment."""
     for attempt in range(attempts):
@@ -317,7 +348,7 @@ def answers(port, attempts=20):
 
 def check(user):
     """What a live run must show: our Claude configuration only, skit's hooks, the tools MCP server, the box as the only
-    service and private, and the guest API reachable."""
+    private service beside previews, and the guest API reachable."""
     problems = []
     if getpass.getuser() != user:
         problems.append(f"runs as {getpass.getuser()}, the SSH entry logs in as {user}")
@@ -343,9 +374,10 @@ def check(user):
     elif not answers(port := (services["http"].get("endpoint") or {}).get("port")):
         problems.append(f"service http (the box) does not answer on port {port}")
     for service_name, definition in sorted(services.items()):
-        if service_name != "http":
+        jailed = service_name != "http" and is_preview(service_name, definition)
+        if service_name != "http" and not jailed:
             problems.append(f"service {service_name} is not ours")
-        if definition.get("exposure") != "authenticated":
+        if definition.get("exposure") != "authenticated" and not jailed:
             problems.append(f"service {service_name} is not private (exposure {definition.get('exposure')})")
     for problem in problems:
         print(f"check: {problem}")
@@ -370,6 +402,7 @@ def main(argv):
     for flag in ("sprite", "url", "project", "dir-name", "desk", "tools", "telemetry", "gateway"):
         p.add_argument(f"--{flag}", required=True)
     p.add_argument("--doorbell-port", type=int, required=True)
+    steps.add_parser("preview")
     steps.add_parser("check").add_argument("--user", required=True)
     a = parser.parse_args(argv)
     try:
@@ -385,6 +418,8 @@ def main(argv):
             land(a.relay, a.urls)
         elif a.step == "box":
             box(a)
+        elif a.step == "preview":
+            preview()
         else:
             check(a.user)
     except Failed as e:

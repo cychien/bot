@@ -100,10 +100,11 @@ def secret_file(flag, path):
 
 def not_private(sprite):
     """The services whose URL is not shown private: `http` from the Sprite's own setting (missing counts as not
-    private), then every other service's."""
+    private), then every other service's but a preview's, which the guest's `check` proves runs jailed."""
     settings = sprite.get("url_settings") or {}
     found = [] if settings.get("auth") == "sprite" else ["http"]
-    return found + sorted(n for n, s in (settings.get("services") or {}).items() if s.get("auth") != "sprite")
+    return found + sorted(n for n, s in (settings.get("services") or {}).items()
+                          if s.get("auth") != "sprite" and not remote.PREVIEW_SERVICE.fullmatch(n))
 
 
 class Projects:
@@ -140,7 +141,7 @@ class Projects:
             raise Failed(f"{sprite} has URLs not shown private ({', '.join(public)}); make them private first, as in "
                          f"`ssh {self.org}@{sprites2.HOST} sprite update {sprite} --private`")
 
-    def new(self, name, repos, bot_token_file, oauth_token_file, ref="main", workers=WORKERS):
+    def new(self, name, repos, bot_token_file, oauth_token_file, ref="main", workers=WORKERS, sprite_token_file=None):
         sprite = sprite_name(name, self.org)
         for url in repos:
             remote.check_repo_url(url)
@@ -152,6 +153,8 @@ class Projects:
             "BOT_TOKEN": secret_file("--bot-token-file", pathlib.Path(bot_token_file).expanduser()),
             "CLAUDE_CODE_OAUTH_TOKEN": secret_file("--oauth-token-file", pathlib.Path(oauth_token_file).expanduser()),
         }
+        if sprite_token_file:
+            secrets["SPRITE_TOKEN"] = secret_file("--sprite-token-file", pathlib.Path(sprite_token_file).expanduser())
         phase = self.phase()
         urls = endpoints(workers)
 
@@ -177,6 +180,7 @@ class Projects:
                     "--url", sprites2.service_url(sprite, "http", self.org), "--project", name,
                     "--dir-name", folders[0], "--desk", urls["desk"], "--tools", urls["tools"],
                     "--telemetry", urls["telemetry"], "--gateway", urls["gateway"], "--doorbell-port", str(DOORBELL_PORT))
+        self.remote("preparing previews", sprite, "preview")
         self.remote("checking the Sprite", sprite, "check", "--user", SPRITE_USER)
         host = self.write_ssh_entry(name)
         if not self.runner.dry:
@@ -249,6 +253,8 @@ def parser():
     new.add_argument("--bot-token-file", required=True, help="the file holding the Sprite's bot token")
     new.add_argument("--oauth-token-file", required=True, help="the file holding CLAUDE_CODE_OAUTH_TOKEN "
                      "(`claude setup-token`)")
+    new.add_argument("--sprite-token-file", help="the file holding a token limited to this Sprite, with which its "
+                     "previews make themselves public (once; a rerun without it keeps the one written)")
     new.add_argument("--ref", default="main", help="the branch of this repository to install (default main)")
     new.add_argument("--workers", default=WORKERS, help=f"the workers.dev subdomain of the services (default {WORKERS})")
     sub.add_parser("list", help="the project Sprites")
@@ -268,7 +274,7 @@ def main(argv=None, runner=None, **kw):
     try:
         projects = Projects(runner, a.org or sprites2.default_org(), say=say, **kw)
         if a.command == "new":
-            projects.new(a.name, a.repo, a.bot_token_file, a.oauth_token_file, a.ref, a.workers)
+            projects.new(a.name, a.repo, a.bot_token_file, a.oauth_token_file, a.ref, a.workers, a.sprite_token_file)
         elif a.command == "list":
             projects.list()
         elif a.command == "ssh":

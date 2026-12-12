@@ -144,6 +144,7 @@ class Harness(unittest.TestCase):
                   "wss://chat.xyz030206.workers.dev/v1/box/connect", "--tools", "https://tools.xyz030206.workers.dev/mcp",
                   "--telemetry", "https://telemetry.xyz030206.workers.dev/otlp/v1/logs", "--gateway",
                   "https://gateway.xyz030206.workers.dev", "--doorbell-port", "8080"), None),
+            (step("preview"), None),
             (step("check", "--user", "sprite"), None),
         ]
 
@@ -186,7 +187,7 @@ class New(Harness):
         self.assertIn("project-blog: the idle policy applies from its next cold start", self.said)
 
     def test_a_public_url_stops_before_anything_reaches_the_sprite(self):
-        for public, named in (({"http"}, "http"), ({"blog-pr-1", "http"}, "http, blog-pr-1")):
+        for public, named in (({"http"}, "http"), ({"admin", "blog-pr-1", "http"}, "http, admin")):
             plane = ControlPlane(existing={"project-blog"}, public=public)
             code, _, err = self.new(plane)
             self.assertEqual(code, 1)
@@ -223,7 +224,7 @@ class New(Harness):
             code, out, err = self.new(None, "--ref", "feat/assistant", before=["--dry-run"])
         lines = [line for line in self.said if line.startswith("  $ ")]
         self.assertEqual((code, err), (0, ""))
-        self.assertEqual(len(lines), 14)
+        self.assertEqual(len(lines), 15)
         self.assertEqual(lines[1], f"  $ ssh -T -o BatchMode=yes acme@sprites.dev "
                                    f"{shlex.quote(f'sprite create project-blog --input-json {shlex.quote(IDLE_JSON)}')}")
         self.assertEqual(lines[4], f"  $ ssh -T -o BatchMode=yes project-blog--default--acme@sprites.dev "
@@ -244,12 +245,21 @@ class New(Harness):
             self.assertNotIn(value, argv)
             self.assertNotIn(value, out + err)
 
+    def test_a_sprite_token_file_is_written_as_its_secret(self):
+        token = self.base / "sprite.token"
+        token.write_text("SPRITE-SECRET\n")
+        plane = ControlPlane()
+        code, out, err = self.new(plane, "--sprite-token-file", str(token))
+        self.assertEqual((code, err), (0, ""))
+        self.assertIn((step("secret", "SPRITE_TOKEN"), token), plane.calls)
+        self.assertNotIn("SPRITE-SECRET", json.dumps([c[0] for c in plane.calls]) + out)
+
     def test_a_failed_step_stops_the_sequence_and_names_it(self):
         plane = ControlPlane(fail_on=" box ")
         code, _, err = self.new(plane)
         self.assertEqual(code, 1)
         self.assertEqual(err, "project new: installing the box failed (exit 1)\n")
-        self.assertEqual(plane.calls, self.fresh_sequence()[:-1])
+        self.assertEqual(plane.calls, self.fresh_sequence()[:-2])
         self.assertFalse((self.home / ".ssh" / "projects").exists())
 
     def test_a_control_plane_error_is_named_with_its_code(self):
@@ -465,6 +475,23 @@ path.write_text(json.dumps(services))
 """
 
 
+FAKE_SUDO = """#!{python}
+import json, os, pathlib, sys
+state = pathlib.Path(os.environ["FAKE_STATE"])
+with open(state / "sudo.jsonl", "a") as log:
+    log.write(json.dumps(sys.argv[1:]) + "\\n")
+if sys.argv[1] == "useradd":
+    (state / "preview-user").touch()
+"""
+
+FAKE_ID = """#!{python}
+import os, pathlib, sys
+if sys.argv[1:] == ["-u", "preview"]:
+    sys.exit(0 if (pathlib.Path(os.environ["FAKE_STATE"]) / "preview-user").exists() else 1)
+os.execv("/usr/bin/id", ["id", *sys.argv[1:]])
+"""
+
+
 class Sprite(ControlPlane):
     """A Sprite on this machine behind the control plane: an scp upload lands in a map, and a guest command runs the
     uploaded remote.py in a sandbox home with a fake sprite-env; the skills installer is simulated by what skit leaves
@@ -480,6 +507,8 @@ class Sprite(ControlPlane):
         self.tool("sprite-env", FAKE_SPRITE_ENV.format(python=sys.executable))
         self.tool("node", "#!/bin/sh\n")
         self.tool("claude", "#!/bin/sh\n")
+        self.tool("sudo", FAKE_SUDO.format(python=sys.executable))
+        self.tool("id", FAKE_ID.format(python=sys.executable))
         self.env = {"HOME": str(self.home), "USER": "sprite", "LOGNAME": "sprite", "FAKE_STATE": str(self.state),
                     "PATH": os.pathsep.join([str(self.bin), os.path.dirname(sys.executable), "/usr/bin", "/bin"])}
         self.outputs, self.uploads = [], {}
@@ -526,6 +555,9 @@ class Sprite(ControlPlane):
         main = source / "services" / "box" / "src" / "main.ts"
         main.parent.mkdir(parents=True, exist_ok=True)
         main.write_text(code)
+        jail = source / "services" / "box" / "src" / "preview" / "jail.sh"
+        jail.parent.mkdir(parents=True, exist_ok=True)
+        jail.write_text("#!/bin/sh\n")
         git = ["git", "-C", str(source), "-c", "user.name=t", "-c", "user.email=t@t"]
         subprocess.run([*git, "init", "-q"], check=True)
         subprocess.run([*git, "add", "-A"], check=True)
@@ -923,6 +955,36 @@ class RemoteSteps(unittest.TestCase):
             "hold": {"graceS": 60, "processGraceS": 21600, "doorbellPort": 8080},
             "runnerJson": str(self.sprite.home / ".agents" / "land" / "runner.json"),
         })
+
+    def test_preview_makes_its_user_and_folders_once(self):
+        self.sprite.commit_box("")
+        self.assertEqual(self.step("preview"), (0, "", ""))
+        self.assertEqual(self.step("preview"), (0, "", ""))
+        calls = [json.loads(line) for line in (self.sprite.state / "sudo.jsonl").read_text().splitlines()]
+        self.assertEqual([c for c in calls if c[0] == "useradd"], [
+            ["useradd", "--system", "--user-group", "--home-dir", "/srv/preview", "--no-create-home", "--shell",
+             "/usr/sbin/nologin", "preview"]])
+        self.assertIn(["install", "-d", "-m", "750", "-o", "preview", "-g", "preview", "/srv/preview"], calls)
+        self.assertIn(["install", "-d", "-m", "755", "-o", "root", "-g", "root", "/run/preview-runtime"], calls)
+        self.assertEqual((self.sprite.home / ".agents" / "preview").stat().st_mode & 0o777, 0o700)
+
+    def test_preview_needs_a_checkout_with_the_jail(self):
+        code, _, err = self.step("preview")
+        self.assertEqual(code, 1)
+        self.assertIn("jail.sh is not there: the skit checkout predates previews", err)
+
+    def test_check_lets_a_preview_be_public_only_when_the_jail_starts_it(self):
+        self.sprite.commit_box("")
+        jail = str(self.sprite.home / ".agents" / "skit" / "source" / "services" / "box" / "src" / "preview" / "jail.sh")
+        (self.sprite.state / "services.json").write_text(json.dumps({
+            "http": {"endpoint": {"port": 8080, "protocol": "http"}, "process": {"argv": ["box"]}, "exposure": "authenticated"},
+            "blog-pr-1": {"endpoint": {"port": 4100}, "process": {"argv": ["sudo", jail, "blog-pr-1", "4100"]}, "exposure": "public"},
+            "blog-pr-2": {"endpoint": {"port": 4102}, "process": {"argv": ["sudo", jail, "blog-pr-9", "4102"]}, "exposure": "public"},
+            "blog-pr-3-a--b": {"endpoint": {"port": 4104}, "process": {"argv": ["sudo", jail, "blog-pr-3-a--b", "4104"]}, "exposure": "public"}}))
+        _, out, _ = self.step("check", "--user", "sprite")
+        problems = [line for line in out.splitlines() if "blog-pr" in line]
+        self.assertEqual(problems, ["check: service blog-pr-2 is not ours", "check: service blog-pr-2 is not private (exposure public)",
+                                    "check: service blog-pr-3-a--b is not ours", "check: service blog-pr-3-a--b is not private (exposure public)"])
 
     def test_check_names_every_problem(self):
         h = self.sprite.home
