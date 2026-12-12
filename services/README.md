@@ -59,27 +59,34 @@ work in both, which chat ignores in phase 1.
 ### Before the flip
 
 Each step works in phase 1, so the flip itself only switches. Keep this order: a repository still on Fly previews
-needs the gateway's Fly token route until its migration merges.
+needs the gateway's Fly token route until its migration merges, and a repository's policy asks for Sprite previews only
+once setup reruns, after the gateway that takes their reports.
 
-1. For each project, make a token limited to its Sprite into a file only you can read, with the organization's token
-   read from its own file so it never lands in your shell history: `ssh <org>@sprites.dev token attenuate "$(cat
-   <org token file>)" --ttl 31536000 --sprite project-<name>=update > <file>`. Pass only that file to provisioning,
-   never the organization's: `python3 services/sprites/project.py new <name> --repo <url> ... --bot-token-file <file>
-   --oauth-token-file <file> --sprite-token-file <file>`. With it a preview makes itself public; without it every
-   preview stays private, and every screenshot fails with "the page left the preview for https://sprites.dev".
+1. For each project, make a token limited to its Sprite, in the Sprites dashboard or from the control plane with the
+   organization's token read from its own file, so it stays out of your shell history: `(umask 077; ssh
+   <org>@sprites.dev token attenuate "$(cat <org token file>)" --ttl 31536000 --sprite project-<name>=update > <file>)`.
+   Pass only that file to provisioning, never the organization's: `python3 services/sprites/project.py new <name>
+   --repo <url> ... --bot-token-file <file> --oauth-token-file <file> --sprite-token-file <file>`. With it a preview
+   makes itself public; without it every preview stays private, and every screenshot fails with "the page left the
+   preview for https://sprites.dev".
 2. Give the land App `Checks: Read and write` in its GitHub settings, and accept the new permission on every
    installation: land reports `preview/boot` as the App.
-3. Run `skit land setup` in each gated repository, so its workflows carry the land App's id and refresh on its
-   `preview/boot`. On a repository already gated, setup opens a pull request; wait until it merges, and run setup again
-   when it says to.
-4. In each repository still on Fly previews (`.github/workflows/land-preview.yml` on its default branch, which `next`
-   and setup name), run `/make-preview` in its checkout on its project Sprite, until `skit make-preview status` prints
-   nothing and its proof passes, and commit the result on a branch. Land that branch from the laptop's checkout: it
-   deletes a workflow, which only your own git may push, and the Sprite holds no credential of yours. Wait until it
-   merges.
-5. Deploy the gateway from this repository's main (the `/v1/github/preview-boot` route, `SPRITES_ORG` in
+3. In each repository still on Fly previews (`.github/workflows/land-preview.yml` on its default branch, which `next`
+   and setup name):
+   1. Close or merge every pull request that has a Fly preview: the workflow takes its app down only while it is on
+      the default branch.
+   2. Run `/make-preview` in its checkout on its project Sprite, until `skit make-preview status` prints nothing and
+      its proof passes, and commit the result on a branch.
+   3. Bring that branch to the laptop's checkout, `git fetch project-<name>:<repo> <branch>:<branch>` (`<repo>` is the
+      clone in the Sprite's home folder), and land it from there: it deletes a workflow, which only your own git may
+      push, and the Sprite holds no credential of yours. Wait until it merges.
+4. Deploy the gateway from this repository's main (the `/v1/github/preview-boot` route, `SPRITES_ORG` in
    `wrangler.jsonc`, and no Fly token route), then `npx wrangler secret delete FLY_PREVIEW_TOKEN` from
    `services/gateway`. Deploy the relay from main too, so it tells chat about land work.
+5. Run `skit land setup` in each gated repository, so its workflows carry the land App's id and refresh on its
+   `preview/boot`. On a repository already gated, setup opens a pull request; wait until it merges, and run setup again
+   when it says to. From here on, land a pull request that asks for shots from its project Sprite: one landed from the
+   laptop reports `no-sprite`, which stands for its head.
 
 ### Flip to phase 2
 
@@ -108,18 +115,17 @@ control plane shows only a live sample of CPU and memory, not cost.
 
 ### Flip back to phase 1
 
-1. Take every preview down first, since nothing sweeps them in phase 1: on each project Sprite, `skit preview status`,
-   then `skit preview down <repo-dir> <pr>` for each one listed.
-2. Set `phase.json` to `{ "phase": 1 }` and commit it.
-3. Deploy the gateway, then chat. Approvals go to the bot's chat as plain messages again; the webhook, box connect, and the Desk's alarm go quiet.
+1. Set `phase.json` to `{ "phase": 1 }` and commit it.
+2. Deploy the gateway, then chat. Approvals go to the bot's chat as plain messages again; the webhook, box connect, and the Desk's alarm go quiet.
+3. On each project Sprite, `skit land runner sweep`: it takes down the previews of closed pull requests, which nothing
+   sweeps in phase 1 but the box's own start. An open pull request's preview keeps serving.
 4. Install the laptop's land runner again, `skit land runner install --relay <the relay's URL> --repo
    <owner>/<name>=<checkout> ... --apply`, so land work has a taker again.
 5. Optionally, Telegram's `deleteWebhook`, so the bot stops receiving messages it would ignore.
 
 Previews keep working for a pull request landed from its project Sprite (`ssh project-<name>`). One landed from the
 laptop reports `preview/boot` as `no-sprite`: it merges on green when it asks for no preview, and one held for review
-waits for the owner's `land:no-preview`. Nothing takes a closed pull request's preview down in phase 1 but the box's
-own start: take them down by hand, as in step 1.
+waits for the owner's `land:no-preview`. Run step 3 again now and then, for pull requests closed since.
 
 Nothing is deleted: chat's secrets, the Desk's topics and schedules, and the project Sprites stay, and an idle Sprite
 costs only its cold storage. Push each project's work from its Sprite before relying on the laptop's checkout.
