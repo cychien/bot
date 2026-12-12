@@ -323,7 +323,7 @@ const IN_TERMINAL = [
 ];
 
 /** Whether Claude Code refused the session because it is already open in another process on this Sprite (the owner's
- * terminal through `fly sprites console` or SSH). The wording is unmeasured: re-check it on a Sprite (milestone 8). */
+ * terminal through guest SSH). The wording is unmeasured: re-check it on a Sprite (milestone 8). */
 export function inTerminal(text: string): boolean {
   return IN_TERMINAL.some((pattern) => pattern.test(text));
 }

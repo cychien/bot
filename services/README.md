@@ -14,7 +14,7 @@ or a transport that carries words to it. The architecture and its evidence are i
 - `relay/`: the Worker `land-relay`: the `land` skill's GitHub webhooks, stack rebases, and the runner's inbox.
   It tells chat which repositories have land work (`ChatRpc.landWork`), which chat acts on in phase 2 only.
 - `chat/`: the Worker `chat`: the Telegram webhook and the `Desk` Durable Object, one topic per project.
-  It wakes and keeps warm each project's Sprite and carries turns to its box; phase 2 only.
+  It wakes each project's Sprite and carries turns to its box; phase 2 only.
 - `box/`: the Node daemon on each project Sprite: a WebSocket to the Desk, Claude Code processes, the turn journal.
   Phase 2 only; it never runs on the laptop.
 - `sprites/`: the provisioning script for project Sprites and the `project` helper (console, proxy, SSH config).

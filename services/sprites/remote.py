@@ -1,13 +1,12 @@
 #!/usr/bin/env python3
-"""The provisioning steps that run on a project Sprite, each idempotent. project.py uploads this file and runs one step
-per `fly sprites exec`; it needs only the Sprite's own python3.
+"""The provisioning steps that run on a project Sprite, each idempotent. project.py uploads this file with scp and runs
+one step per guest SSH command; it needs only the Sprite's own python3 and sprite-env.
 
 usage: remote.py secret NAME < value
        remote.py claude --tools URL
        remote.py env --gateway URL --telemetry URL
        remote.py repos URL [URL ...]
        remote.py land --relay URL URL [URL ...]
-       remote.py sshd --port PORT < public key
        remote.py box --sprite NAME --url URL --project NAME --dir-name NAME --desk URL --tools URL --telemetry URL
                      --gateway URL --doorbell-port PORT
        remote.py check --user NAME
@@ -27,10 +26,9 @@ import tempfile
 import urllib.parse
 
 SECRETS = ("BOT_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN")
-FLY_BACKUP = ".claude.fly"
+IMAGE_BACKUP = ".claude.image"
 MANAGED_SETTINGS = pathlib.Path("/etc/claude-code/managed-settings.json")
 PROFILE_LINE = '[ -f "$HOME/.agents/env.sh" ] && . "$HOME/.agents/env.sh"'
-KEY_TYPES = ("ssh-", "ecdsa-", "sk-")
 HOLD = {"graceS": 60, "processGraceS": 21600}
 GITHUB_URL = re.compile(r"(?:https://github\.com/|git@github\.com:|ssh://git@github\.com/)([\w.-]+)/([\w.-]+?)(?:\.git)?/?")
 
@@ -137,19 +135,20 @@ def secret(name):
 
 
 def claude(tools):
-    """Move Fly's preinstalled Claude Code configuration aside once, then keep ours: no bypassPermissions, the tools MCP
-    server with the bot token read from the environment. Settings are merged, so skit's hooks survive a rerun."""
+    """Move the image's preinstalled Claude Code configuration aside once, then keep ours: no bypassPermissions, the
+    tools MCP server with the bot token read from the environment. Settings are merged, so skit's hooks survive a
+    rerun."""
     marker = agents() / "sprites" / "claude-replaced"
     config, state_file = home() / ".claude", home() / ".claude.json"
     if not marker.exists():
         if config.exists() or state_file.exists():
-            backup = unique(home() / FLY_BACKUP)
+            backup = unique(home() / IMAGE_BACKUP)
             backup.mkdir()
             if config.exists():
                 shutil.move(str(config), str(backup / ".claude"))
             if state_file.exists():
                 shutil.copy2(state_file, backup / ".claude.json")
-            print(f"claude: Fly's configuration moved to {backup}")
+            print(f"claude: the image's configuration moved to {backup}")
         write(marker, "")
     config.mkdir(exist_ok=True)
     settings = read_json(config / "settings.json")
@@ -238,76 +237,25 @@ def land(relay, urls):
     print(f"land: the box works land for {', '.join(slug for slug, _ in pairs)}")
 
 
-def service(name, cmd, args=(), http_port=None, reads=(), revision=""):
-    """Create a Sprite service, or replace one whose definition differs. An identical one keeps running, restarted when
-    a file in `reads` or the `revision` of the code it runs changed since it last started. Their fingerprint is
-    recorded only once the service started on them, so a restart that failed is done by the next run."""
+def service(name, argv, http_port, reads=(), revision=""):
+    """Register a Sprite service, or replace one whose definition differs (`services create` replaces in place). An
+    identical one keeps running, restarted when a file in `reads` or the `revision` of the code it runs changed since it
+    last started. Their fingerprint is recorded only once the service started on them, so a restart that failed is done
+    by the next run."""
     stamp = agents() / "sprites" / f"{name}.started-with"
     started_with = fingerprint(reads, revision) + "\n"
     got = subprocess.run(["sprite-env", "services", "get", name], capture_output=True, text=True)
-    if got.returncode == 0:
-        have = json.loads(got.stdout)
-        if (have.get("cmd"), have.get("args") or [], have.get("http_port")) == (cmd, list(args), http_port):
-            reload = not stamp.exists() or stamp.read_text() != started_with
-            if reload:
-                run(["sprite-env", "services", "restart", name])
-            write(stamp, started_with, 0o600)
-            print(f"service {name}: {'restarted' if reload else 'unchanged'}")
-            return
-        run(["sprite-env", "services", "delete", name])
-    argv = ["sprite-env", "services", "create", name, "--cmd", cmd]
-    argv += ["--args", ",".join(args)] if args else []
-    argv += ["--http-port", str(http_port)] if http_port else []
-    run([*argv, "--no-stream"])
+    have = json.loads(got.stdout).get("service", {}) if got.returncode == 0 else {}
+    if ((have.get("process") or {}).get("argv"), (have.get("endpoint") or {}).get("port")) == (list(argv), http_port):
+        reload = not stamp.exists() or stamp.read_text() != started_with
+        if reload:
+            run(["sprite-env", "services", "restart", name])
+        write(stamp, started_with, 0o600)
+        print(f"service {name}: {'restarted' if reload else 'unchanged'}")
+        return
+    run(["sprite-env", "services", "create", name, "--http-port", str(http_port), "--restart", "always", "--", *argv])
     write(stamp, started_with, 0o600)
-    print(f"service {name}: created")
-
-
-def sshd_binary():
-    found = shutil.which("sshd")
-    if found:
-        return found
-    root = [] if os.geteuid() == 0 else ["sudo", "-n"]
-    apt = [*root, "env", "DEBIAN_FRONTEND=noninteractive", "apt-get"]
-    run([*apt, "update", "-qq"])
-    run([*apt, "install", "-y", "-qq", "openssh-server"])
-    found = shutil.which("sshd", path=os.pathsep.join([os.environ.get("PATH", ""), "/usr/sbin", "/usr/local/sbin"]))
-    if not found:
-        raise Failed("openssh-server installed no sshd")
-    return found
-
-
-def sshd(port):
-    """An unprivileged sshd on `port`, with its own host key, for this user's public key only: no root needed, and
-    `fly sprites proxy -W :<port>` reaches it."""
-    key = sys.stdin.read().strip()
-    if "\n" in key or not key.startswith(KEY_TYPES):
-        raise Failed("the SSH key file must hold one public key")
-    binary = sshd_binary()
-    folder = private_dir(agents() / "sshd")
-    host_key = folder / "host_ed25519"
-    if not host_key.exists():
-        run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", str(host_key)])
-    authorized = private_dir(home() / ".ssh") / "authorized_keys"
-    present = authorized.read_text() if authorized.exists() else ""
-    if key not in present.splitlines():
-        write(authorized, present + ("" if not present or present.endswith("\n") else "\n") + key + "\n", 0o600)
-    config = folder / "sshd_config"
-    write(config, "\n".join([
-        f"Port {port}",
-        f"HostKey {host_key}",
-        f"PidFile {folder / 'sshd.pid'}",
-        f"AuthorizedKeysFile {authorized}",
-        f"AllowUsers {getpass.getuser()}",
-        "PubkeyAuthentication yes",
-        "PasswordAuthentication no",
-        "KbdInteractiveAuthentication no",
-        "UsePAM no",
-        "PermitRootLogin no",
-        "AllowTcpForwarding yes",
-        "Subsystem sftp internal-sftp",
-    ]) + "\n")
-    service("sshd", binary, ["-D", "-e", "-f", str(config)], reads=[config, host_key])
+    print(f"service {name}: {'replaced' if have.get('process') else 'created'}")
 
 
 def box(a):
@@ -318,6 +266,9 @@ def box(a):
     node = shutil.which("node")
     if not node:
         raise Failed("node is not on PATH")
+    sprite_env = shutil.which("sprite-env")
+    if not sprite_env:
+        raise Failed("sprite-env is not on PATH: this is not a Sprite")
     folder = private_dir(agents() / "box")
     project_dir = home() / a.dir_name
     write_json(folder / "config.json", {
@@ -331,6 +282,7 @@ def box(a):
         "claude": shutil.which("claude") or "claude",
         "modelAuth": {"kind": "subscription"},
         "hold": {**HOLD, "doorbellPort": a.doorbell_port},
+        "spriteEnv": sprite_env,
     })
     wrapper = folder / "run"
     write(wrapper, "\n".join([
@@ -342,11 +294,12 @@ def box(a):
     ]) + "\n", 0o700)
     reads = [folder / "config.json", wrapper, agents() / "env.sh", runner_json(), *(agents() / "secrets" / n for n in SECRETS)]
     commit = run(["git", "-C", str(checkout), "rev-parse", "HEAD"]).strip()
-    service("box", str(wrapper), http_port=a.doorbell_port, reads=reads, revision=commit)
+    service("http", [str(wrapper)], a.doorbell_port, reads=reads, revision=commit)
 
 
 def check(user):
-    """What a live run must show: our Claude configuration only, skit's hooks, the tools MCP server, both services."""
+    """What a live run must show: our Claude configuration only, skit's hooks, the tools MCP server, the box as the only
+    service and private, and the guest API reachable."""
     problems = []
     if getpass.getuser() != user:
         problems.append(f"runs as {getpass.getuser()}, the SSH entry logs in as {user}")
@@ -363,9 +316,17 @@ def check(user):
         target = pathlib.Path(os.path.normpath(entry.parent / os.readlink(entry))) if entry.is_symlink() else entry
         if ours not in target.parents:
             problems.append(f"{entry} is not one of ours")
-    for name in ("sshd", "box"):
-        if subprocess.run(["sprite-env", "services", "get", name], capture_output=True).returncode != 0:
-            problems.append(f"service {name} is missing")
+    listed = subprocess.run(["sprite-env", "services", "list"], capture_output=True, text=True)
+    services = json.loads(listed.stdout).get("services", {}) if listed.returncode == 0 else {}
+    if listed.returncode != 0:
+        problems.append(f"the guest API does not answer: {listed.stderr.strip()}")
+    elif not (services.get("http") or {}).get("process"):
+        problems.append("service http (the box) is missing")
+    for service_name, definition in sorted(services.items()):
+        if service_name != "http":
+            problems.append(f"service {service_name} is not ours")
+        if definition.get("exposure") == "public":
+            problems.append(f"service {service_name} is public")
     for problem in problems:
         print(f"check: {problem}")
     if problems:
@@ -385,7 +346,6 @@ def main(argv):
     p = steps.add_parser("land")
     p.add_argument("--relay", required=True)
     p.add_argument("urls", nargs="+")
-    steps.add_parser("sshd").add_argument("--port", type=int, required=True)
     p = steps.add_parser("box")
     for flag in ("sprite", "url", "project", "dir-name", "desk", "tools", "telemetry", "gateway"):
         p.add_argument(f"--{flag}", required=True)
@@ -403,8 +363,6 @@ def main(argv):
             repos(a.urls)
         elif a.step == "land":
             land(a.relay, a.urls)
-        elif a.step == "sshd":
-            sshd(a.port)
         elif a.step == "box":
             box(a)
         else:

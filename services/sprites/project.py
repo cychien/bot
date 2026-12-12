@@ -1,40 +1,38 @@
 #!/usr/bin/env python3
-"""project: create, reach, and destroy the Fly.io Sprite that holds one project (phase 2 of the assistant).
+"""project: create, reach, and destroy the Sprite that holds one project (phase 2 of the assistant), on Sprites 2.
 
 usage: project.py [--org ORG] [--dry-run] new NAME --repo URL [--repo URL ...] --bot-token-file F --oauth-token-file F
-                                              [--ssh-key F.pub] [--ref REF] [--workers DOMAIN]
+                                              [--ref REF] [--workers DOMAIN]
        project.py [--org ORG] [--dry-run] list
-       project.py [--org ORG] [--dry-run] console NAME
-       project.py [--org ORG] [--dry-run] ssh NAME [--port LOCAL]
+       project.py [--org ORG] [--dry-run] ssh NAME [--port LOCAL[:REMOTE]]
        project.py [--org ORG] [--dry-run] destroy NAME [--yes]
 
-`new` refuses while services/phase.json says phase 1, and is safe to run again: it skips what is already in place.
---dry-run prints every command and runs none. Secrets go from the named files to the Sprite on the command's stdin,
-never through an argument, a log line, or a file outside ~/.agents/secrets on the Sprite.
+`new` runs in either phase and is safe to run again: it skips what is already in place. In phase 1 it leaves the land
+work with the laptop's runner. --dry-run prints every command and runs none. Secrets go from the named files to the
+Sprite on the command's stdin, never through an argument, a log line, or a file outside ~/.agents/secrets on the Sprite.
 """
 import argparse
 import json
 import pathlib
 import re
 import shlex
-import shutil
 import subprocess
 import sys
 
 import remote
+import sprites2
 
 HERE = pathlib.Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
 PHASE_FILE = HERE.parent / "phase.json"
 PREFIX = "project-"
-NAME = re.compile(r"[a-z0-9][a-z0-9-]{0,39}")
+NAME = re.compile(r"[a-z0-9](?:-?[a-z0-9])*")
 REMOTE = "/tmp/sprites-remote.py"
 INSTALLER = "/tmp/bot-install.py"
 SPRITE_USER = "sprite"
-SSHD_PORT = 2222
 DOORBELL_PORT = 8080
+IDLE = {"auto_idle": "suspend", "idle_timeout_ms": 300_000}
 WORKERS = "xyz030206.workers.dev"
-SSH_KEYS = ("id_ed25519.pub", "id_ecdsa.pub", "id_rsa.pub")
 SSH_INCLUDE = "Include projects/*.conf"
 
 
@@ -70,10 +68,13 @@ class DryRun:
         return 0, ""
 
 
-def sprite_name(name):
-    if not NAME.fullmatch(name):
-        raise Failed(f"{name!r}: a project name is lowercase letters, digits, and dashes, at most 40")
-    return PREFIX + name
+def sprite_name(name, org):
+    """The project's Sprite, whose `http` URL must fit one host label."""
+    sprite = PREFIX + name
+    if not NAME.fullmatch(name) or len(f"http--{sprites2.guest_user(sprite, org)}") > sprites2.LABEL_MAX:
+        most = sprites2.LABEL_MAX - len(f"http--{sprites2.guest_user(PREFIX, org)}")
+        raise Failed(f"{name!r}: a project name is lowercase letters, digits, and single dashes, at most {most} in {org}")
+    return sprite
 
 
 def endpoints(workers):
@@ -96,27 +97,21 @@ def secret_file(flag, path):
     return path
 
 
+def public_services(sprite):
+    """The services whose URL is public: `http` from the Sprite's own setting, then every other service's."""
+    settings = sprite.get("url_settings") or {}
+    found = ["http"] if settings.get("auth") == "public" else []
+    return found + sorted(n for n, s in (settings.get("services") or {}).items() if s.get("auth") == "public")
+
+
 class Projects:
-    def __init__(self, runner, org=None, home=None, phase_file=PHASE_FILE, ask=input, say=print, fly="fly"):
-        self.runner, self.org, self.phase_file, self.ask, self.say, self.fly_bin = runner, org, phase_file, ask, say, fly
+    def __init__(self, runner, org, home=None, phase_file=PHASE_FILE, ask=input, say=print):
+        self.runner, self.org, self.phase_file, self.ask, self.say = runner, org, phase_file, ask, say
+        self.sprites = sprites2.Sprites(runner, org)
         self.home = pathlib.Path(home or pathlib.Path.home())
 
-    def fly(self, *words, sprite=None):
-        argv = [self.fly_bin, "sprites", *words]
-        argv += ["-o", self.org] if self.org else []
-        argv += ["-s", sprite] if sprite else []
-        return argv
-
-    def run(self, step, argv, stdin=None, capture=False):
-        code, out = self.runner.run(argv, stdin=stdin, capture=capture)
-        if code != 0:
-            raise Failed(f"{step} failed (exit {code})")
-        return out
-
     def remote(self, step, sprite, *words, stdin=None):
-        argv = self.fly("exec", sprite=sprite) + ["--file", f"{HERE / 'remote.py'}:{REMOTE}"]
-        argv += ["--stdin"] if stdin else ["--no-stdin"]
-        return self.run(step, [*argv, "--", "python3", REMOTE, *words], stdin=stdin)
+        self.sprites.guest(step, sprite, ["python3", REMOTE, *words], stdin=stdin)
 
     def phase(self):
         phase = json.loads(self.phase_file.read_text()).get("phase")
@@ -124,33 +119,27 @@ class Projects:
             raise Failed(f"{self.phase_file}: phase is {phase!r}, not 1 or 2")
         return phase
 
-    def exists(self, sprite):
-        out = self.run("listing Sprites", self.fly("list", "--prefix", PREFIX, "-q"), capture=True)
-        return sprite in out.split()
+    def ensure_sprite(self, sprite):
+        """Create the Sprite unless it exists, suspending after 5 idle minutes, and require every URL of it private."""
+        idle = json.dumps({"config": IDLE}, separators=(",", ":"))
+        found = self.sprites.get(sprite)
+        if found is None:
+            self.sprites.control("creating the Sprite", "sprite", "create", sprite, "--input-json", idle)
+            found = self.sprites.get(sprite)
+        elif any((found.get("config") or {}).get(k) != v for k, v in IDLE.items()):
+            self.sprites.control("setting the idle policy", "sprite", "update", sprite, "--input-json", idle)
+            self.say(f"{sprite}: the idle policy applies from its next cold start")
+        if found is None:
+            if self.runner.dry:
+                return
+            raise Failed(f"{sprite} is not there after its create")
+        public = public_services(found)
+        if public:
+            raise Failed(f"{sprite} has public URLs ({', '.join(public)}); make them private first, as in "
+                         f"`ssh {self.org}@{sprites2.HOST} sprite update {sprite} --private`")
 
-    def url(self, sprite):
-        out = self.run("reading the Sprite's URL", self.fly("url", sprite=sprite), capture=True)
-        found = re.search(r"https://\S+", out)
-        if found:
-            return found.group(0)
-        if self.runner.dry:
-            return f"<the URL of {sprite}>"
-        raise Failed(f"`fly sprites url` printed no URL for {sprite}")
-
-    def ssh_key(self, given):
-        if given:
-            path = pathlib.Path(given).expanduser()
-            if not path.is_file():
-                raise Failed(f"--ssh-key {path}: no such file")
-            return path
-        for name in SSH_KEYS:
-            path = self.home / ".ssh" / name
-            if path.is_file():
-                return path
-        raise Failed(f"no public key in {self.home / '.ssh'}; name one with --ssh-key")
-
-    def new(self, name, repos, bot_token_file, oauth_token_file, ssh_key=None, ref="main", workers=WORKERS):
-        sprite = sprite_name(name)
+    def new(self, name, repos, bot_token_file, oauth_token_file, ref="main", workers=WORKERS):
+        sprite = sprite_name(name, self.org)
         for url in repos:
             remote.check_repo_url(url)
         folders = [remote.repo_name(url) for url in repos]
@@ -161,78 +150,72 @@ class Projects:
             "BOT_TOKEN": secret_file("--bot-token-file", pathlib.Path(bot_token_file).expanduser()),
             "CLAUDE_CODE_OAUTH_TOKEN": secret_file("--oauth-token-file", pathlib.Path(oauth_token_file).expanduser()),
         }
-        key = self.ssh_key(ssh_key)
-        if self.phase() == 1:
-            if not self.runner.dry:
-                raise Failed(f"{self.phase_file} says phase 1, and project Sprites are phase 2: "
-                             "flip the phase first (services/README.md)")
-            self.say("Phase 1: a real run refuses. What it would run in phase 2:")
+        phase = self.phase()
         urls = endpoints(workers)
 
         self.say(f"{sprite}: the Sprite")
-        if not self.exists(sprite):
-            self.run("creating the Sprite", self.fly("create", "--skip-console", sprite))
-        self.run("making the URL private", self.fly("config", "update", "--url-auth", "sprite", sprite=sprite))
-        url = self.url(sprite)
+        self.ensure_sprite(sprite)
+        self.sprites.upload("uploading the provisioning steps", sprite, HERE / "remote.py", REMOTE)
         self.say(f"{sprite}: secrets")
         for secret, path in secrets.items():
             self.remote(f"writing {secret}", sprite, "secret", secret, stdin=path)
         self.say(f"{sprite}: Claude Code configuration, skills, and hooks")
-        self.remote("replacing Fly's Claude Code configuration", sprite, "claude", "--tools", urls["tools"])
-        self.run("installing the skills", self.fly("exec", sprite=sprite) + [
-            "--file", f"{ROOT / 'install.py'}:{INSTALLER}", "--no-stdin", "--",
-            "python3", INSTALLER, "all", "--agent", "claude", "--ref", ref])
+        self.remote("replacing the image's Claude Code configuration", sprite, "claude", "--tools", urls["tools"])
+        self.sprites.upload("uploading the installer", sprite, ROOT / "install.py", INSTALLER)
+        self.sprites.guest("installing the skills", sprite, ["python3", INSTALLER, "all", "--agent", "claude", "--ref", ref])
         self.remote("writing the shell environment", sprite, "env", "--gateway", urls["gateway"], "--telemetry", urls["telemetry"])
         self.say(f"{sprite}: repositories")
         self.remote("cloning the repositories", sprite, "repos", *repos)
-        self.remote("configuring land work", sprite, "land", "--relay", urls["relay"], *repos)
-        self.say(f"{sprite}: services")
-        self.remote("installing sshd", sprite, "sshd", "--port", str(SSHD_PORT), stdin=key)
-        self.remote("installing the box", sprite, "box", "--sprite", sprite, "--url", url, "--project", name,
+        if phase == 2:
+            self.remote("configuring land work", sprite, "land", "--relay", urls["relay"], *repos)
+        else:
+            self.say(f"{sprite}: phase 1, so the laptop's land runner keeps the land work; run `new` again after the flip")
+        self.say(f"{sprite}: the box")
+        self.remote("installing the box", sprite, "box", "--sprite", sprite,
+                    "--url", sprites2.service_url(sprite, "http", self.org), "--project", name,
                     "--dir-name", folders[0], "--desk", urls["desk"], "--tools", urls["tools"],
                     "--telemetry", urls["telemetry"], "--gateway", urls["gateway"], "--doorbell-port", str(DOORBELL_PORT))
         self.remote("checking the Sprite", sprite, "check", "--user", SPRITE_USER)
-        host = self.write_ssh_entry(name, key)
+        host = self.write_ssh_entry(name)
         if not self.runner.dry:
-            self.say(f"{sprite}: ready. `project console {name}` for a shell; VS Code Remote-SSH connects to {host}.")
+            self.say(f"{sprite}: ready. `ssh {host}` for a shell; Claude Desktop's SSH session connects to {host}.")
 
     def list(self):
-        self.run("listing Sprites", self.fly("list", "--prefix", PREFIX))
+        found = self.sprites.control("listing Sprites", "sprite", "list")
+        for sprite in found[-1].get("data", []) if found else []:
+            if sprite.get("name", "").startswith(PREFIX):
+                self.say(f"{sprite['name']}  {sprite.get('status', '')}")
 
-    def console(self, name):
-        self.run("the console", self.fly("console", sprite=sprite_name(name)))
-
-    def ssh(self, name, port=None, ssh_key=None):
-        sprite = sprite_name(name)
+    def ssh(self, name, port=None):
+        sprite = sprite_name(name, self.org)
+        host = self.write_ssh_entry(name)
         if port:
-            self.say(f"Forwarding localhost:{port} to {sprite}'s sshd until interrupted.")
-            self.run("the proxy", self.fly("proxy", f"{port}:{SSHD_PORT}", sprite=sprite))
-            return
-        host = self.write_ssh_entry(name, self.ssh_key(ssh_key))
-        self.run("ssh", ["ssh", host])
+            local, _, there = port.partition(":")
+            self.say(f"Forwarding localhost:{local} to {sprite}'s 127.0.0.1:{there or local} until interrupted.")
+            argv = ["ssh", "-N", "-L", f"{local}:127.0.0.1:{there or local}", host]
+        else:
+            argv = ["ssh", host]
+        code, _ = self.runner.run(argv)
+        if code != 0:
+            raise Failed(f"ssh exited {code}")
 
     def destroy(self, name, yes=False):
-        sprite = sprite_name(name)
+        sprite = sprite_name(name, self.org)
         if not yes and self.ask(f"Destroy {sprite} and everything on it? Type {name} to confirm: ").strip() != name:
             raise Failed("not confirmed; nothing destroyed")
-        self.run("destroying the Sprite", self.fly("destroy", "--yes", sprite=sprite))
+        self.sprites.control("destroying the Sprite", "sprite", "delete", sprite)
         self.remove_ssh_entry(name)
         self.say(f"{sprite}: destroyed")
 
     def ssh_dir(self):
         return self.home / ".ssh" / "projects"
 
-    def write_ssh_entry(self, name, key):
-        """One Host per project in ~/.ssh/projects/, included from ~/.ssh/config, so VS Code Remote-SSH lists it."""
-        sprite = sprite_name(name)
+    def write_ssh_entry(self, name):
+        """One Host per project in ~/.ssh/projects/, included from ~/.ssh/config, so Claude Desktop lists it."""
+        sprite = sprite_name(name, self.org)
         folder = self.ssh_dir()
-        proxy = shlex.join(self.fly("proxy", "-W", f":{SSHD_PORT}", sprite=sprite))
-        lines = [f"Host {sprite}", f"  HostName {sprite}", f"  User {SPRITE_USER}", f"  ProxyCommand {proxy}",
-                 f"  UserKnownHostsFile {folder / (name + '.known_hosts')}", "  StrictHostKeyChecking accept-new",
-                 "  ServerAliveInterval 30"]
-        private = key.with_suffix("") if key.suffix == ".pub" else None
-        if private and private.is_file():
-            lines += [f"  IdentityFile {private}", "  IdentitiesOnly yes"]
+        lines = [f"Host {sprite}", f"  HostName {sprites2.HOST}", f"  User {sprites2.guest_user(sprite, self.org)}",
+                 "  RequestTTY auto", "  ServerAliveInterval 30"]
         if self.runner.dry:
             self.say(f"  write {folder / (name + '.conf')} and include it from {self.home / '.ssh' / 'config'}")
             return sprite
@@ -249,32 +232,28 @@ class Projects:
         if self.runner.dry:
             self.say(f"  remove {self.ssh_dir() / (name + '.conf')}")
             return
-        for suffix in (".conf", ".known_hosts"):
-            (self.ssh_dir() / f"{name}{suffix}").unlink(missing_ok=True)
+        (self.ssh_dir() / f"{name}.conf").unlink(missing_ok=True)
 
 
 def parser():
     p = argparse.ArgumentParser(prog="project", description=__doc__.splitlines()[0])
-    p.add_argument("--org", help="the Fly.io organization; fly's default when omitted")
+    p.add_argument("--org", help="the Sprites organization (default: services/sprites/sprites.json)")
     p.add_argument("--dry-run", action="store_true", help="print every command, run none")
     sub = p.add_subparsers(dest="command", required=True)
-    new = sub.add_parser("new", help="create and provision a project's Sprite (phase 2)")
+    new = sub.add_parser("new", help="create and provision a project's Sprite")
     new.add_argument("name")
     new.add_argument("--repo", action="append", required=True, help="a repository to clone (repeatable); the first is "
                      "where sessions run")
     new.add_argument("--bot-token-file", required=True, help="the file holding the Sprite's bot token")
     new.add_argument("--oauth-token-file", required=True, help="the file holding CLAUDE_CODE_OAUTH_TOKEN "
                      "(`claude setup-token`)")
-    new.add_argument("--ssh-key", help="the public key SSH logs in with; the first of ~/.ssh/id_*.pub when omitted")
     new.add_argument("--ref", default="main", help="the branch of this repository to install (default main)")
     new.add_argument("--workers", default=WORKERS, help=f"the workers.dev subdomain of the services (default {WORKERS})")
     sub.add_parser("list", help="the project Sprites")
-    sub.add_parser("console", help="a shell on a project's Sprite").add_argument("name")
-    ssh = sub.add_parser("ssh", help="SSH into a project's Sprite, writing its entry for VS Code Remote-SSH")
+    ssh = sub.add_parser("ssh", help="a shell on a project's Sprite, writing its SSH entry for Claude Desktop")
     ssh.add_argument("name")
-    ssh.add_argument("--port", type=int, help="instead, forward this local port to the Sprite's sshd, for SSHFS")
-    ssh.add_argument("--ssh-key")
-    destroy = sub.add_parser("destroy", help="destroy a project's Sprite, after confirmation")
+    ssh.add_argument("--port", help="instead, forward LOCAL[:REMOTE] to the Sprite's 127.0.0.1 until interrupted")
+    destroy = sub.add_parser("destroy", help="delete a project's Sprite, after confirmation")
     destroy.add_argument("name")
     destroy.add_argument("--yes", action="store_true", help="skip the confirmation")
     return p
@@ -284,19 +263,17 @@ def main(argv=None, runner=None, **kw):
     a = parser().parse_args(argv)
     say = kw.pop("say", print)
     runner = runner or (DryRun(say) if a.dry_run else Shell())
-    projects = Projects(runner, org=a.org, say=say, fly=kw.pop("fly", None) or shutil.which("fly") or "fly", **kw)
     try:
+        projects = Projects(runner, a.org or sprites2.default_org(), say=say, **kw)
         if a.command == "new":
-            projects.new(a.name, a.repo, a.bot_token_file, a.oauth_token_file, a.ssh_key, a.ref, a.workers)
+            projects.new(a.name, a.repo, a.bot_token_file, a.oauth_token_file, a.ref, a.workers)
         elif a.command == "list":
             projects.list()
-        elif a.command == "console":
-            projects.console(a.name)
         elif a.command == "ssh":
-            projects.ssh(a.name, a.port, a.ssh_key)
+            projects.ssh(a.name, a.port)
         else:
             projects.destroy(a.name, a.yes)
-    except (Failed, remote.Failed) as e:
+    except (Failed, remote.Failed, sprites2.Failed) as e:
         print(f"project {a.command}: {e}", file=sys.stderr)
         return 1
     except (EOFError, KeyboardInterrupt):

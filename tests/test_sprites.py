@@ -1,10 +1,11 @@
-"""sprites: `project` provisions a project's Sprite in a fixed, idempotent sequence, refuses in phase 1, and never lets a
-secret reach an argument, an output, or any file but its own on the Sprite."""
+"""sprites: `project` provisions a project's Sprite on Sprites 2 in a fixed, idempotent sequence, leaves land work with
+the laptop in phase 1, and never lets a secret reach an argument, an output, or any file but its own on the Sprite."""
 import contextlib
 import io
 import json
 import os
 import pathlib
+import shlex
 import shutil
 import stat
 import subprocess
@@ -19,36 +20,72 @@ sys.path.insert(0, str(SPRITES))
 
 import project  # noqa: E402
 import remote  # noqa: E402
+import sprites2  # noqa: E402
 
 BOT = "bot-SECRET-4f1c9e"
 OAUTH = "sk-ant-oat01-SECRET-77aa"
-KEY = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIK0wner owner@laptop"
-URL = "https://project-blog-ab12.sprites.app"
-REMOTE_PY = f"{SPRITES / 'remote.py'}:/tmp/sprites-remote.py"
-INSTALL_PY = f"{ROOT / 'install.py'}:/tmp/bot-install.py"
-EXEC = ["fly", "sprites", "exec", "-o", "acme", "-s", "project-blog"]
+URL = "https://http--project-blog--default--acme.sprites.app"
+SSH = ["ssh", "-T", "-o", "BatchMode=yes"]
+CONTROL = [*SSH, "acme@sprites.dev"]
+GUEST = [*SSH, "project-blog--default--acme@sprites.dev"]
+SCP = ["scp", "-q", "-o", "BatchMode=yes"]
+IDLE_JSON = '{"config":{"auto_idle":"suspend","idle_timeout_ms":300000}}'
+NOT_FOUND = '{"error":{"code":"not_found","details":{"id":"x"},"message":"Resource not found.","request_id":null},"type":"error"}\n'
 
 
-class Fake:
-    """Fly as a script of answers: which Sprites exist, the URL, and which step fails."""
+def control(line):
+    return [*CONTROL, line]
+
+
+def guest(*words):
+    return [*GUEST, shlex.join(words)]
+
+
+def step(*words):
+    return guest("python3", "/tmp/sprites-remote.py", *words)
+
+
+class ControlPlane:
+    """The Sprites 2 control plane as a script of answers: which Sprites exist, with what idle config and public URLs,
+    and which command fails."""
 
     dry = False
 
-    def __init__(self, existing=(), url=f"URL: {URL}\nAuth: sprite\n", fail_on=None):
-        self.existing, self.url, self.fail_on, self.calls = set(existing), url, fail_on, []
+    def __init__(self, existing=(), public=(), config=None, fail_on=None):
+        idle = dict(config or project.IDLE)
+        self.sprites = {name: {"config": dict(idle), "public": set(public)} for name in existing}
+        self.fail_on, self.calls = fail_on, []
+
+    def control(self, words):
+        verb, name = words[1], words[2] if len(words) > 2 else None
+        if verb == "list":
+            return 0, json.dumps({"data": [{"name": n, "status": "suspended"} for n in sorted(self.sprites)]}) + "\n"
+        if verb in ("get", "delete", "update") and name not in self.sprites:
+            return 1, NOT_FOUND
+        if verb == "get":
+            s = self.sprites[name]
+            settings = {"auth": "public" if "http" in s["public"] else "sprite",
+                        "services": {svc: {"auth": "public"} for svc in sorted(s["public"] - {"http"})}}
+            return 0, json.dumps({"data": {"name": name, "status": "running", "config": s["config"],
+                                           "url_settings": settings}}) + "\n"
+        if verb == "create":
+            self.sprites[name] = {"config": json.loads(words[4])["config"], "public": set()}
+            return 0, '{"type":"sprite_status","status":"running"}\n{"type":"vm","status":"running"}\n'
+        if verb == "update":
+            self.sprites[name]["config"].update(json.loads(words[4])["config"])
+        if verb == "delete":
+            del self.sprites[name]
+        return 0, '{"type":"ok"}\n'
 
     def run(self, argv, stdin=None, capture=False):
         self.calls.append((argv, stdin))
-        if self.fail_on and self.fail_on in argv:
+        if self.fail_on and any(self.fail_on in a for a in argv):
             return 1, ""
-        if argv[0] != "fly":
-            return 0, ""
-        if argv[2] == "list" and capture:
-            return 0, "".join(f"{name}\n" for name in sorted(self.existing))
-        if argv[2] == "create":
-            self.existing.add(argv[4])
-        if argv[2] == "url":
-            return 0, self.url
+        if argv[:4] == SSH and "--default--" not in argv[4]:
+            return self.control(shlex.split(argv[5]))
+        return self.guest(argv, stdin)
+
+    def guest(self, argv, stdin):
         return 0, ""
 
 
@@ -59,8 +96,6 @@ class Harness(unittest.TestCase):
         self.base = pathlib.Path(tmp.name).resolve()
         self.home = self.base / "laptop"
         (self.home / ".ssh").mkdir(parents=True)
-        (self.home / ".ssh" / "id_ed25519.pub").write_text(KEY + "\n")
-        (self.home / ".ssh" / "id_ed25519").write_text("private\n")
         self.bot = self.base / "bot-token"
         self.bot.write_text(BOT + "\n")
         self.oauth = self.base / "oauth-token"
@@ -76,7 +111,7 @@ class Harness(unittest.TestCase):
         out, err = io.StringIO(), io.StringIO()
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
             code = project.main(list(argv), runner=runner, home=self.home, phase_file=self.phase_file,
-                                ask=ask or (lambda prompt: self.fail(f"asked {prompt!r}")), say=self.said.append, fly="fly")
+                                ask=ask or (lambda prompt: self.fail(f"asked {prompt!r}")), say=self.said.append)
         return code, out.getvalue() + "\n".join(self.said), err.getvalue()
 
     def new(self, runner, *extra, before=()):
@@ -84,135 +119,144 @@ class Harness(unittest.TestCase):
                          "https://github.com/o/notes", "--bot-token-file", str(self.bot), "--oauth-token-file",
                          str(self.oauth), *extra, runner=runner)
 
-    def fresh_sequence(self):
+    def provisioning(self, land=True):
+        """Every command after the Sprite is in place, in order."""
         return [
-            (["fly", "sprites", "list", "--prefix", "project-", "-q", "-o", "acme"], None),
-            (["fly", "sprites", "create", "--skip-console", "project-blog", "-o", "acme"], None),
-            (["fly", "sprites", "config", "update", "--url-auth", "sprite", "-o", "acme", "-s", "project-blog"], None),
-            (["fly", "sprites", "url", "-o", "acme", "-s", "project-blog"], None),
-            ([*EXEC, "--file", REMOTE_PY, "--stdin", "--", "python3", "/tmp/sprites-remote.py", "secret", "BOT_TOKEN"],
-             self.bot),
-            ([*EXEC, "--file", REMOTE_PY, "--stdin", "--", "python3", "/tmp/sprites-remote.py", "secret",
-              "CLAUDE_CODE_OAUTH_TOKEN"], self.oauth),
-            ([*EXEC, "--file", REMOTE_PY, "--no-stdin", "--", "python3", "/tmp/sprites-remote.py", "claude", "--tools",
-              "https://tools.xyz030206.workers.dev/mcp"], None),
-            ([*EXEC, "--file", INSTALL_PY, "--no-stdin", "--", "python3", "/tmp/bot-install.py", "all", "--agent",
-              "claude", "--ref", "main"], None),
-            ([*EXEC, "--file", REMOTE_PY, "--no-stdin", "--", "python3", "/tmp/sprites-remote.py", "env", "--gateway",
-              "https://gateway.xyz030206.workers.dev", "--telemetry",
-              "https://telemetry.xyz030206.workers.dev/otlp/v1/logs"], None),
-            ([*EXEC, "--file", REMOTE_PY, "--no-stdin", "--", "python3", "/tmp/sprites-remote.py", "repos",
-              "https://github.com/o/blog.git", "https://github.com/o/notes"], None),
-            ([*EXEC, "--file", REMOTE_PY, "--no-stdin", "--", "python3", "/tmp/sprites-remote.py", "land", "--relay",
-              "https://land-relay.xyz030206.workers.dev", "https://github.com/o/blog.git", "https://github.com/o/notes"],
-             None),
-            ([*EXEC, "--file", REMOTE_PY, "--stdin", "--", "python3", "/tmp/sprites-remote.py", "sshd", "--port", "2222"],
-             self.home / ".ssh" / "id_ed25519.pub"),
-            ([*EXEC, "--file", REMOTE_PY, "--no-stdin", "--", "python3", "/tmp/sprites-remote.py", "box", "--sprite",
-              "project-blog", "--url", URL, "--project", "blog", "--dir-name", "blog", "--desk",
-              "wss://chat.xyz030206.workers.dev/v1/box/connect", "--tools", "https://tools.xyz030206.workers.dev/mcp",
-              "--telemetry", "https://telemetry.xyz030206.workers.dev/otlp/v1/logs", "--gateway",
-              "https://gateway.xyz030206.workers.dev", "--doorbell-port", "8080"], None),
-            ([*EXEC, "--file", REMOTE_PY, "--no-stdin", "--", "python3", "/tmp/sprites-remote.py", "check", "--user",
-              "sprite"], None),
+            ([*SCP, str(SPRITES / "remote.py"), "project-blog--default--acme@sprites.dev:/tmp/sprites-remote.py"], None),
+            (step("secret", "BOT_TOKEN"), self.bot),
+            (step("secret", "CLAUDE_CODE_OAUTH_TOKEN"), self.oauth),
+            (step("claude", "--tools", "https://tools.xyz030206.workers.dev/mcp"), None),
+            ([*SCP, str(ROOT / "install.py"), "project-blog--default--acme@sprites.dev:/tmp/bot-install.py"], None),
+            (guest("python3", "/tmp/bot-install.py", "all", "--agent", "claude", "--ref", "main"), None),
+            (step("env", "--gateway", "https://gateway.xyz030206.workers.dev", "--telemetry",
+                  "https://telemetry.xyz030206.workers.dev/otlp/v1/logs"), None),
+            (step("repos", "https://github.com/o/blog.git", "https://github.com/o/notes"), None),
+            *([(step("land", "--relay", "https://land-relay.xyz030206.workers.dev", "https://github.com/o/blog.git",
+                     "https://github.com/o/notes"), None)] if land else []),
+            (step("box", "--sprite", "project-blog", "--url", URL, "--project", "blog", "--dir-name", "blog", "--desk",
+                  "wss://chat.xyz030206.workers.dev/v1/box/connect", "--tools", "https://tools.xyz030206.workers.dev/mcp",
+                  "--telemetry", "https://telemetry.xyz030206.workers.dev/otlp/v1/logs", "--gateway",
+                  "https://gateway.xyz030206.workers.dev", "--doorbell-port", "8080"), None),
+            (step("check", "--user", "sprite"), None),
+        ]
+
+    def fresh_sequence(self, land=True):
+        return [
+            (control("sprite get project-blog"), None),
+            (control(f"sprite create project-blog --input-json '{IDLE_JSON}'"), None),
+            (control("sprite get project-blog"), None),
+            *self.provisioning(land),
         ]
 
 
 class New(Harness):
     def test_a_fresh_project_runs_every_step_in_order(self):
-        fly = Fake()
-        code, out, err = self.new(fly)
+        plane = ControlPlane()
+        code, out, err = self.new(plane)
         self.assertEqual((code, err), (0, ""))
-        self.assertEqual(fly.calls, self.fresh_sequence())
-        self.assertIn("project-blog: ready. `project console blog` for a shell; VS Code Remote-SSH connects to project-blog.", out)
+        self.assertEqual(plane.calls, self.fresh_sequence())
+        self.assertEqual(plane.sprites["project-blog"]["config"], {"auto_idle": "suspend", "idle_timeout_ms": 300000})
+        self.assertIn("project-blog: ready. `ssh project-blog` for a shell; Claude Desktop's SSH session connects to "
+                      "project-blog.", out)
 
-    def test_a_rerun_skips_the_create_and_repeats_the_rest(self):
-        fly = Fake()
-        self.new(fly)
+    def test_a_rerun_reads_the_sprite_once_and_repeats_the_rest(self):
+        plane = ControlPlane()
+        self.new(plane)
         entry = (self.home / ".ssh" / "projects" / "blog.conf").read_text()
-        fly.calls.clear()
-        code, _, _ = self.new(fly)
+        plane.calls.clear()
+        code, _, _ = self.new(plane)
         self.assertEqual(code, 0)
-        self.assertEqual(fly.calls, [c for c in self.fresh_sequence() if c[0][2] != "create"])
+        self.assertEqual(plane.calls, [(control("sprite get project-blog"), None), *self.provisioning()])
         self.assertEqual((self.home / ".ssh" / "projects" / "blog.conf").read_text(), entry)
         self.assertEqual((self.home / ".ssh" / "config").read_text().count("Include projects/*.conf"), 1)
 
-    def test_an_existing_sprite_of_another_project_does_not_count(self):
-        fly = Fake(existing={"project-blogger"})
-        self.new(fly)
-        self.assertIn((["fly", "sprites", "create", "--skip-console", "project-blog", "-o", "acme"], None), fly.calls)
+    def test_an_existing_sprite_with_another_idle_policy_is_updated(self):
+        plane = ControlPlane(existing={"project-blog"}, config={"auto_idle": True, "idle_timeout_ms": 30000})
+        code, _, err = self.new(plane)
+        self.assertEqual((code, err), (0, ""))
+        self.assertEqual(plane.calls[:2], [(control("sprite get project-blog"), None),
+                                           (control(f"sprite update project-blog --input-json '{IDLE_JSON}'"), None)])
+        self.assertIn("project-blog: the idle policy applies from its next cold start", self.said)
 
-    def test_phase_one_refuses_before_any_command(self):
+    def test_a_public_url_stops_before_anything_reaches_the_sprite(self):
+        for public, named in (({"http"}, "http"), ({"blog-pr-1", "http"}, "http, blog-pr-1")):
+            plane = ControlPlane(existing={"project-blog"}, public=public)
+            code, _, err = self.new(plane)
+            self.assertEqual(code, 1)
+            self.assertEqual(err, f"project new: project-blog has public URLs ({named}); make them private first, as in "
+                                  "`ssh acme@sprites.dev sprite update project-blog --private`\n")
+            self.assertEqual(plane.calls, [(control("sprite get project-blog"), None)])
+
+    def test_phase_one_provisions_everything_but_the_land_runner(self):
         self.phase(1)
-        fly = Fake()
-        code, _, err = self.new(fly)
-        self.assertEqual(code, 1)
-        self.assertEqual(fly.calls, [])
-        self.assertEqual(err, f"project new: {self.phase_file} says phase 1, and project Sprites are phase 2: flip the "
-                              "phase first (services/README.md)\n")
-        self.assertFalse((self.home / ".ssh" / "projects").exists())
+        plane = ControlPlane()
+        code, _, err = self.new(plane)
+        self.assertEqual((code, err), (0, ""))
+        self.assertEqual(plane.calls, self.fresh_sequence(land=False))
+        self.assertIn("project-blog: phase 1, so the laptop's land runner keeps the land work; run `new` again after "
+                      "the flip", self.said)
 
-    def test_an_unknown_phase_refuses(self):
+    def test_an_unknown_phase_refuses_before_any_command(self):
         self.phase_file.write_text('{"phase": 3}')
-        fly = Fake()
-        code, _, err = self.new(fly)
-        self.assertEqual((code, fly.calls), (1, []))
+        plane = ControlPlane()
+        code, _, err = self.new(plane)
+        self.assertEqual((code, plane.calls), (1, []))
         self.assertEqual(err, f"project new: {self.phase_file}: phase is 3, not 1 or 2\n")
 
     def test_dry_run_prints_every_command_and_runs_none(self):
-        self.phase(1)
         with mock.patch.object(subprocess, "run", side_effect=AssertionError("ran a command")):
             code, out, err = self.new(None, "--ref", "feat/assistant", before=["--dry-run"])
         lines = [line for line in self.said if line.startswith("  $ ")]
         self.assertEqual((code, err), (0, ""))
-        self.assertEqual(self.said[0], "Phase 1: a real run refuses. What it would run in phase 2:")
         self.assertEqual(len(lines), 14)
-        self.assertEqual(lines[1], "  $ fly sprites create --skip-console project-blog -o acme")
-        self.assertEqual(lines[4], f"  $ fly sprites exec -o acme -s project-blog --file {REMOTE_PY} --stdin -- python3 "
-                                   f"/tmp/sprites-remote.py secret BOT_TOKEN < {self.bot}")
-        self.assertIn("all --agent claude --ref feat/assistant", lines[7])
-        self.assertIn("--url '<the URL of project-blog>'", lines[12])
+        self.assertEqual(lines[1], f"  $ ssh -T -o BatchMode=yes acme@sprites.dev "
+                                   f"{shlex.quote(f'sprite create project-blog --input-json {shlex.quote(IDLE_JSON)}')}")
+        self.assertEqual(lines[4], f"  $ ssh -T -o BatchMode=yes project-blog--default--acme@sprites.dev "
+                                   f"'python3 /tmp/sprites-remote.py secret BOT_TOKEN' < {self.bot}")
+        self.assertIn("all --agent claude --ref feat/assistant", lines[8])
+        self.assertIn(f"--url {URL}", lines[12])
         self.assertEqual(self.said[-1], f"  write {self.home / '.ssh' / 'projects' / 'blog.conf'} and include it from "
                                         f"{self.home / '.ssh' / 'config'}")
         self.assertNotIn(BOT, out)
         self.assertFalse((self.home / ".ssh" / "projects").exists())
 
     def test_no_secret_reaches_an_argument_or_the_output(self):
-        fly = Fake()
-        code, out, err = self.new(fly)
+        plane = ControlPlane()
+        code, out, err = self.new(plane)
         self.assertEqual(code, 0)
-        argv = json.dumps([c[0] for c in fly.calls])
+        argv = json.dumps([c[0] for c in plane.calls])
         for value in (BOT, OAUTH, "SECRET"):
             self.assertNotIn(value, argv)
             self.assertNotIn(value, out + err)
 
     def test_a_failed_step_stops_the_sequence_and_names_it(self):
-        fly = Fake(fail_on="box")
-        code, _, err = self.new(fly)
+        plane = ControlPlane(fail_on=" box ")
+        code, _, err = self.new(plane)
         self.assertEqual(code, 1)
         self.assertEqual(err, "project new: installing the box failed (exit 1)\n")
-        self.assertEqual(len(fly.calls), 13)
-        self.assertIn("box", fly.calls[-1][0])
+        self.assertEqual(plane.calls, self.fresh_sequence()[:-1])
         self.assertFalse((self.home / ".ssh" / "projects").exists())
 
-    def test_no_url_from_fly_stops_before_any_secret(self):
-        fly = Fake(url="Auth: sprite\n")
-        code, _, err = self.new(fly)
-        self.assertEqual(code, 1)
-        self.assertEqual(err, "project new: `fly sprites url` printed no URL for project-blog\n")
-        self.assertEqual(len(fly.calls), 4)
+    def test_a_control_plane_error_is_named_with_its_code(self):
+        plane = ControlPlane()
+        plane.control = lambda words: (0, '{"type":"error","error":{"code":"quota_exceeded","message":"Too many '
+                                          'Sprites.","request_id":"GN4c"}}\n')
+        code, _, err = self.new(plane)
+        self.assertEqual((code, err), (1, "project new: reading project-blog: quota_exceeded: Too many Sprites., request "
+                                          "GN4c\n"))
+        self.assertEqual(len(plane.calls), 1)
 
     def test_bad_input_refuses_before_any_command(self):
         empty = self.base / "empty"
         empty.write_text("")
         cases = {
             ("new", "Blog", "--repo", "r/blog"): "project new: 'Blog': a project name is lowercase letters, digits, and "
-                                                 "dashes, at most 40\n",
-            ("new", "a" * 41, "--repo", "r/blog"): f"project new: '{'a' * 41}': a project name is lowercase letters, "
-                                                   "digits, and dashes, at most 40\n",
+                                                 "single dashes, at most 34 in acme\n",
+            ("new", "a--b", "--repo", "r/blog"): "project new: 'a--b': a project name is lowercase letters, digits, and "
+                                                 "single dashes, at most 34 in acme\n",
+            ("new", "a" * 35, "--repo", "r/blog"): f"project new: '{'a' * 35}': a project name is lowercase letters, "
+                                                   "digits, and single dashes, at most 34 in acme\n",
             ("new", "blog", "--repo", "o/x.git", "--repo", "p/x"): "project new: two repositories would clone into x\n",
-            ("new", "blog", "--repo", "r/blog", "--ssh-key", str(self.base / "none.pub")):
-                f"project new: --ssh-key {self.base / 'none.pub'}: no such file\n",
             ("new", "blog", "--repo", "https://github.com/o/notes", "--repo", "https://owner:ghp_SECRET@github.com/o/blog.git"):
                 "project new: https://github.com/o/blog.git: the URL carries credentials; use one without them (a private "
                 "repository gets its credentials another way)\n",
@@ -221,190 +265,181 @@ class New(Harness):
                 "private repository gets its credentials another way)\n",
         }
         for argv, message in cases.items():
-            fly = Fake()
-            code, _, err = self.main(*argv, "--bot-token-file", str(self.bot), "--oauth-token-file", str(self.oauth),
-                                     runner=fly)
-            self.assertEqual((code, err, fly.calls), (1, message, []), argv)
-        fly = Fake()
+            plane = ControlPlane()
+            code, _, err = self.main("--org", "acme", *argv, "--bot-token-file", str(self.bot), "--oauth-token-file",
+                                     str(self.oauth), runner=plane)
+            self.assertEqual((code, err, plane.calls), (1, message, []), argv)
+        plane = ControlPlane()
+        code, _, err = self.main("new", "a" * 34, "--repo", "r/blog", "--bot-token-file", str(self.bot),
+                                 "--oauth-token-file", str(self.oauth), runner=plane)
+        self.assertEqual(err, f"project new: '{'a' * 34}': a project name is lowercase letters, digits, and single "
+                              "dashes, at most 31 in bot-979\n")
         code, _, err = self.main("new", "blog", "--repo", "r/blog", "--bot-token-file", str(empty), "--oauth-token-file",
-                                 str(self.oauth), runner=fly)
-        self.assertEqual((code, err, fly.calls), (1, f"project new: --bot-token-file {empty}: not a file holding a value\n", []))
+                                 str(self.oauth), runner=plane)
+        self.assertEqual((code, err, plane.calls), (1, f"project new: --bot-token-file {empty}: not a file holding a value\n", []))
         code, _, err = self.main("new", "blog", "--repo", "r/blog", "--bot-token-file", str(self.bot),
-                                 "--oauth-token-file", str(self.base / "missing"), runner=fly)
+                                 "--oauth-token-file", str(self.base / "missing"), runner=plane)
         self.assertEqual((code, err), (1, f"project new: --oauth-token-file {self.base / 'missing'}: no such file\n"))
-        (self.home / ".ssh" / "id_ed25519.pub").unlink()
-        code, _, err = self.main("new", "blog", "--repo", "r/blog", "--bot-token-file", str(self.bot),
-                                 "--oauth-token-file", str(self.oauth), runner=fly)
-        self.assertEqual((code, err, fly.calls), (1, f"project new: no public key in {self.home / '.ssh'}; name one with "
-                                                     "--ssh-key\n", []))
 
 
 class Reach(Harness):
-    def test_list_shows_only_project_sprites(self):
-        fly = Fake()
-        self.assertEqual(self.main("list", runner=fly)[0], 0)
-        self.assertEqual(fly.calls, [(["fly", "sprites", "list", "--prefix", "project-"], None)])
+    def test_list_shows_only_project_sprites_with_their_status(self):
+        plane = ControlPlane(existing={"project-blog", "exp-p1", "project-notes"})
+        self.assertEqual(self.main("--org", "acme", "list", runner=plane)[0], 0)
+        self.assertEqual(plane.calls, [(control("sprite list"), None)])
+        self.assertEqual(self.said, ["project-blog  suspended", "project-notes  suspended"])
 
-    def test_console_opens_the_projects_sprite(self):
-        fly = Fake()
-        self.assertEqual(self.main("--org", "acme", "console", "blog", runner=fly)[0], 0)
-        self.assertEqual(fly.calls, [(["fly", "sprites", "console", "-o", "acme", "-s", "project-blog"], None)])
-
-    def test_ssh_writes_the_vs_code_entry_then_connects(self):
+    def test_ssh_writes_the_entry_then_connects_through_guest_ssh(self):
         config = self.home / ".ssh" / "config"
         config.write_text("Host other\n  User me\n")
-        fly = Fake()
-        self.assertEqual(self.main("--org", "acme", "ssh", "blog", runner=fly)[0], 0)
-        self.assertEqual(fly.calls, [(["ssh", "project-blog"], None)])
+        plane = ControlPlane()
+        self.assertEqual(self.main("--org", "acme", "ssh", "blog", runner=plane)[0], 0)
+        self.assertEqual(plane.calls, [(["ssh", "project-blog"], None)])
         projects = self.home / ".ssh" / "projects"
-        self.assertEqual((projects / "blog.conf").read_text(), "\n".join([
-            "Host project-blog",
-            "  HostName project-blog",
-            "  User sprite",
-            "  ProxyCommand fly sprites proxy -W :2222 -o acme -s project-blog",
-            f"  UserKnownHostsFile {projects / 'blog.known_hosts'}",
-            "  StrictHostKeyChecking accept-new",
-            "  ServerAliveInterval 30",
-            f"  IdentityFile {self.home / '.ssh' / 'id_ed25519'}",
-            "  IdentitiesOnly yes",
-        ]) + "\n")
+        self.assertEqual((projects / "blog.conf").read_text(), "Host project-blog\n  HostName sprites.dev\n"
+                         "  User project-blog--default--acme\n  RequestTTY auto\n  ServerAliveInterval 30\n")
         self.assertEqual(config.read_text(), "Include projects/*.conf\n\nHost other\n  User me\n")
         self.assertEqual(stat.S_IMODE((projects / "blog.conf").stat().st_mode), 0o600)
-        self.main("--org", "acme", "ssh", "blog", runner=fly)
+        self.main("--org", "acme", "ssh", "blog", runner=plane)
         self.assertEqual(config.read_text(), "Include projects/*.conf\n\nHost other\n  User me\n")
 
-    def test_ssh_without_a_private_key_file_leaves_the_identity_to_the_agent(self):
-        (self.home / ".ssh" / "id_ed25519").unlink()
-        self.main("ssh", "blog", runner=Fake())
-        entry = (self.home / ".ssh" / "projects" / "blog.conf").read_text()
-        self.assertIn("  ProxyCommand fly sprites proxy -W :2222 -s project-blog\n", entry)
-        self.assertNotIn("IdentityFile", entry)
-        self.assertEqual((self.home / ".ssh" / "config").read_text(), "Include projects/*.conf\n")
+    def test_the_org_defaults_to_sprites_json(self):
+        self.main("ssh", "blog", runner=ControlPlane())
+        self.assertIn("  User project-blog--default--bot-979\n", (self.home / ".ssh" / "projects" / "blog.conf").read_text())
+        self.assertEqual(json.loads((SPRITES / "sprites.json").read_text()), {"org": "bot-979"})
 
-    def test_ssh_port_forwards_to_sshd_instead(self):
-        fly = Fake()
-        self.assertEqual(self.main("ssh", "blog", "--port", "2201", runner=fly)[0], 0)
-        self.assertEqual(fly.calls, [(["fly", "sprites", "proxy", "2201:2222", "-s", "project-blog"], None)])
-        self.assertFalse((self.home / ".ssh" / "projects").exists())
+    def test_ssh_port_forwards_a_local_port_to_the_sprites_loopback(self):
+        plane = ControlPlane()
+        self.assertEqual(self.main("--org", "acme", "ssh", "blog", "--port", "5173", runner=plane)[0], 0)
+        self.assertEqual(self.main("--org", "acme", "ssh", "blog", "--port", "3001:3000", runner=plane)[0], 0)
+        self.assertEqual(plane.calls, [(["ssh", "-N", "-L", "5173:127.0.0.1:5173", "project-blog"], None),
+                                       (["ssh", "-N", "-L", "3001:127.0.0.1:3000", "project-blog"], None)])
 
     def test_destroy_needs_the_name_typed_back(self):
-        fly = Fake()
-        self.main("ssh", "blog", runner=fly)
-        fly.calls.clear()
+        plane = ControlPlane(existing={"project-blog"})
+        self.main("--org", "acme", "ssh", "blog", runner=plane)
+        plane.calls.clear()
         prompts = []
-        code, _, err = self.main("destroy", "blog", runner=fly, ask=lambda p: prompts.append(p) or "blo")
-        self.assertEqual((code, err, fly.calls), (1, "project destroy: not confirmed; nothing destroyed\n", []))
+        code, _, err = self.main("--org", "acme", "destroy", "blog", runner=plane,
+                                 ask=lambda p: prompts.append(p) or "blo")
+        self.assertEqual((code, err, plane.calls), (1, "project destroy: not confirmed; nothing destroyed\n", []))
         self.assertEqual(prompts, ["Destroy project-blog and everything on it? Type blog to confirm: "])
         self.assertTrue((self.home / ".ssh" / "projects" / "blog.conf").exists())
-        code, _, _ = self.main("--org", "acme", "destroy", "blog", runner=fly, ask=lambda p: "blog\n")
+        code, _, _ = self.main("--org", "acme", "destroy", "blog", runner=plane, ask=lambda p: "blog\n")
         self.assertEqual(code, 0)
-        self.assertEqual(fly.calls, [(["fly", "sprites", "destroy", "--yes", "-o", "acme", "-s", "project-blog"], None)])
+        self.assertEqual(plane.calls, [(control("sprite delete project-blog"), None)])
+        self.assertEqual(plane.sprites, {})
         self.assertEqual(list((self.home / ".ssh" / "projects").iterdir()), [])
 
-    def test_destroy_yes_skips_the_question(self):
-        fly = Fake()
-        self.assertEqual(self.main("destroy", "blog", "--yes", runner=fly)[0], 0)
-        self.assertEqual(fly.calls, [(["fly", "sprites", "destroy", "--yes", "-s", "project-blog"], None)])
-
     def test_destroy_closed_input_destroys_nothing(self):
-        fly = Fake()
+        plane = ControlPlane(existing={"project-blog"})
 
         def closed(prompt):
             raise EOFError
 
-        code, _, err = self.main("destroy", "blog", runner=fly, ask=closed)
-        self.assertEqual((code, err, fly.calls), (1, "project destroy: stopped\n", []))
+        code, _, err = self.main("destroy", "blog", runner=plane, ask=closed)
+        self.assertEqual((code, err, plane.calls), (1, "project destroy: stopped\n", []))
 
     def test_a_failed_destroy_keeps_the_ssh_entry(self):
-        fly = Fake(fail_on="destroy")
-        self.main("ssh", "blog", runner=fly)
-        code, _, err = self.main("destroy", "blog", "--yes", runner=fly)
-        self.assertEqual((code, err), (1, "project destroy: destroying the Sprite failed (exit 1)\n"))
+        plane = ControlPlane()
+        self.main("--org", "acme", "ssh", "blog", runner=plane)
+        code, _, err = self.main("--org", "acme", "destroy", "blog", "--yes", runner=plane)
+        self.assertEqual((code, err), (1, "project destroy: destroying the Sprite: not_found: Resource not found.\n"))
         self.assertTrue((self.home / ".ssh" / "projects" / "blog.conf").exists())
+
+
+class ControlPlaneAnswers(unittest.TestCase):
+    def test_every_line_is_an_event_and_an_error_line_raises_wherever_it_is(self):
+        self.assertEqual(sprites2.events('{"type":"a"}\n\n{"type":"b"}\n', "s"), [{"type": "a"}, {"type": "b"}])
+        failures = {
+            '{"type":"a"}\n{"type":"error","error":{"code":"exec_timeout","message":"timed out","request_id":"GN4c"}}\n':
+                "s: exec_timeout: timed out, request GN4c",
+            '{"type":"error","code":"fork_source_busy","error":"busy"}\n': "s: fork_source_busy: busy",
+            '{"error":{"code":"forbidden","message":"not allowed"}}\n': "s: forbidden: not allowed",
+            '{"error":"bad token"}\n': "s: None: bad token",
+            "Error: Unknown command.\n": "s: the control plane answered 'Error: Unknown command.'",
+        }
+        for text, message in failures.items():
+            with self.assertRaises(sprites2.Failed) as caught:
+                sprites2.events(text, "s")
+            self.assertEqual(str(caught.exception), message, text)
+
+    def test_a_service_url_fits_one_host_label(self):
+        self.assertEqual(sprites2.service_url("project-blog", "http", "bot-979"),
+                         "https://http--project-blog--default--bot-979.sprites.app")
+        self.assertEqual(len(sprites2.service_url("p" * 39, "http", "bot-979")), len("https://.sprites.app") + 63)
+        with self.assertRaises(sprites2.Failed):
+            sprites2.service_url("p" * 40, "http", "bot-979")
+
+    def test_a_nonzero_exit_without_an_error_line_still_fails(self):
+        plane = ControlPlane()
+        plane.control = lambda words: (255, "")
+        with self.assertRaises(sprites2.Failed) as caught:
+            sprites2.Sprites(plane, "acme").control("listing", "sprite", "list")
+        self.assertEqual(str(caught.exception), "listing failed (exit 255)")
 
 
 FAKE_SPRITE_ENV = """#!{python}
 import json, os, pathlib, sys
 state = pathlib.Path(os.environ["FAKE_STATE"])
-services = json.loads((state / "services.json").read_text()) if (state / "services.json").exists() else {{}}
+path = state / "services.json"
+services = json.loads(path.read_text()) if path.exists() else {{
+    "http": {{"desired_state": "running", "endpoint": {{"port": 8080, "protocol": "http"}}, "restart": "always",
+             "exposure": "authenticated"}}}}
 with open(state / "calls.jsonl", "a") as log:
     log.write(json.dumps(sys.argv[1:]) + "\\n")
-_, verb, name, *rest = sys.argv[1:]
+_, verb, *rest = sys.argv[1:]
 if (state / "fail").exists() and verb in (state / "fail").read_text().split():
-    sys.exit(f"500: {{verb}} failed")
-if verb == "get":
-    if name not in services:
-        sys.exit("404: service not found")
-    print(json.dumps(services[name]))
-elif verb == "delete":
-    services.pop(name)
+    sys.exit(f"sprite-env: bridge request failed status=500 body={{verb}} failed")
+if verb == "list":
+    print(json.dumps({{"services": services}}))
+elif verb == "get":
+    if rest[0] not in services:
+        sys.exit('sprite-env: bridge request failed status=404 body={{"error":{{"code":"service_not_found"}}}}')
+    print(json.dumps({{"service": services[rest[0]]}}))
 elif verb == "create":
-    if name in services:
-        sys.exit("409: service exists")
-    flags = dict(zip(rest[0::2], rest[1::2]))
-    services[name] = {{"name": name, "cmd": flags["--cmd"],
-                      "args": flags["--args"].split(",") if "--args" in flags else [],
-                      **({{"http_port": int(flags["--http-port"])}} if "--http-port" in flags else {{}}),
-                      "state": {{"status": "running"}}}}
-(state / "services.json").write_text(json.dumps(services))
-"""
-
-FAKE_APT = """#!/bin/sh
-echo "apt-get $*" >> "$FAKE_STATE/apt.log"
-if [ "$1" = install ]; then printf '#!/bin/sh\\n' > "$FAKE_BIN/sshd"; chmod +x "$FAKE_BIN/sshd"; fi
-"""
-
-FAKE_KEYGEN = """#!/bin/sh
-while [ $# -gt 1 ]; do [ "$1" = -f ] && out="$2"; shift; done
-echo private > "$out"; echo "ssh-ed25519 HOSTKEY" > "$out.pub"
+    name, flags, argv = rest[0], rest[1:rest.index("--")], rest[rest.index("--") + 1:]
+    flags = dict(zip(flags[0::2], flags[1::2]))
+    services[name] = {{"desired_state": "running", "endpoint": {{"port": int(flags["--http-port"]), "protocol": "http"}},
+                      "restart": flags["--restart"], "process": {{"argv": argv}}, "exposure": "authenticated"}}
+    print(json.dumps({{"services": services}}))
+path.write_text(json.dumps(services))
 """
 
 
-class Sprite:
-    """A Sprite on this machine: `fly sprites exec` runs the uploaded remote.py in a sandbox home with fake sprite-env,
-    sshd, apt-get, and ssh-keygen; the skills installer is simulated by what skit leaves behind."""
-
-    dry = False
+class Sprite(ControlPlane):
+    """A Sprite on this machine behind the control plane: an scp upload lands in a map, and a guest command runs the
+    uploaded remote.py in a sandbox home with a fake sprite-env; the skills installer is simulated by what skit leaves
+    behind."""
 
     def __init__(self, base):
+        super().__init__()
         self.home = base / "sprite-home"
         self.bin = base / "sprite-bin"
         self.state = base / "sprite-state"
         for folder in (self.home, self.bin, self.state):
             folder.mkdir()
         self.tool("sprite-env", FAKE_SPRITE_ENV.format(python=sys.executable))
-        self.tool("apt-get", FAKE_APT)
-        self.tool("ssh-keygen", FAKE_KEYGEN)
-        self.tool("sudo", '#!/bin/sh\necho "sudo $*" >> "$FAKE_STATE/apt.log"\nshift\nexec "$@"\n')
         self.tool("node", "#!/bin/sh\n")
         self.tool("claude", "#!/bin/sh\n")
         self.env = {"HOME": str(self.home), "USER": "sprite", "LOGNAME": "sprite", "FAKE_STATE": str(self.state),
-                    "FAKE_BIN": str(self.bin),
                     "PATH": os.pathsep.join([str(self.bin), os.path.dirname(sys.executable), "/usr/bin", "/bin"])}
-        self.outputs, self.calls, self.existing = [], [], set()
+        self.outputs, self.uploads = [], {}
 
     def tool(self, name, text):
         path = self.bin / name
         path.write_text(text)
         path.chmod(0o755)
 
-    def run(self, argv, stdin=None, capture=False):
-        self.calls.append(argv)
-        verb = argv[2]
-        if verb == "list":
-            return 0, "".join(f"{n}\n" for n in self.existing)
-        if verb == "create":
-            self.existing.add(argv[4])
-        if verb == "url":
-            return 0, f"{URL}\n"
-        if verb != "exec":
+    def guest(self, argv, stdin):
+        if argv[0] == "scp":
+            self.uploads[argv[-1].rsplit(":", 1)[1]] = argv[-2]
             return 0, ""
-        uploads = {dest: src for src, dest in (argv[i + 1].rsplit(":", 1) for i, a in enumerate(argv) if a == "--file")}
-        command = argv[argv.index("--") + 1:]
+        command = shlex.split(argv[-1])
         if command[1] == "/tmp/bot-install.py":
             self.skit()
             return 0, ""
-        return self.remote(uploads[command[1]], command[2:], stdin)
+        return self.remote(self.uploads[command[1]], command[2:], stdin)
 
     def remote(self, script, args, stdin=None):
         with open(stdin, "rb") if stdin else open(os.devnull, "rb") as f:
@@ -442,12 +477,12 @@ class Sprite:
         log = self.state / "calls.jsonl"
         return [json.loads(line) for line in log.read_text().splitlines()] if log.exists() else []
 
-    def flys_preinstalled_claude(self):
-        (self.home / ".claude" / "skills" / "fly-sprites").mkdir(parents=True)
-        (self.home / ".claude" / "skills" / "fly-sprites" / "SKILL.md").write_text("fly\n")
+    def images_preinstalled_claude(self):
+        (self.home / ".claude" / "skills" / "sprites").mkdir(parents=True)
+        (self.home / ".claude" / "skills" / "sprites" / "SKILL.md").write_text("sprites\n")
         (self.home / ".claude" / "settings.json").write_text(json.dumps({"permissions": {"defaultMode": "bypassPermissions"}}))
         (self.home / ".claude.json").write_text(json.dumps({"userID": "u1", "bypassPermissionsModeAccepted": True,
-                                                            "mcpServers": {"fly": {"type": "stdio", "command": "fly"}}}))
+                                                            "mcpServers": {"sprites": {"type": "stdio", "command": "sprite"}}}))
 
 
 class OnTheSprite(Harness):
@@ -456,7 +491,7 @@ class OnTheSprite(Harness):
     def setUp(self):
         super().setUp()
         self.sprite = Sprite(self.base)
-        self.sprite.flys_preinstalled_claude()
+        self.sprite.images_preinstalled_claude()
         self.origin = self.base / "blog"
         subprocess.run(["git", "init", "-q", str(self.origin)], check=True)
         subprocess.run(["git", "-C", str(self.origin), "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q",
@@ -464,10 +499,10 @@ class OnTheSprite(Harness):
 
     def provision(self):
         self.said.clear()
-        return self.main("new", "blog", "--repo", str(self.origin), "--bot-token-file", str(self.bot),
+        return self.main("--org", "acme", "new", "blog", "--repo", str(self.origin), "--bot-token-file", str(self.bot),
                          "--oauth-token-file", str(self.oauth), runner=self.sprite)
 
-    def test_a_fresh_sprite_ends_with_our_configuration_and_both_services(self):
+    def test_a_fresh_sprite_ends_with_our_configuration_and_the_box_as_its_http_service(self):
         code, _, err = self.provision()
         self.assertEqual((code, err), (0, ""), self.sprite.outputs)
         h = self.sprite.home
@@ -478,8 +513,8 @@ class OnTheSprite(Harness):
             "mcpServers": {"tools": {"type": "http", "url": "https://tools.xyz030206.workers.dev/mcp",
                                      "headers": {"Authorization": "Bearer ${BOT_TOKEN}"}}},
         })
-        backup = h / ".claude.fly"
-        self.assertTrue((backup / ".claude" / "skills" / "fly-sprites" / "SKILL.md").is_file())
+        backup = h / ".claude.image"
+        self.assertTrue((backup / ".claude" / "skills" / "sprites" / "SKILL.md").is_file())
         self.assertIn("bypassPermissions", (backup / ".claude.json").read_text())
         self.assertEqual(sorted(p.name for p in (h / ".claude" / "skills").iterdir()), ["guard"])
         self.assertTrue((h / "blog" / ".git").is_dir())
@@ -494,19 +529,12 @@ class OnTheSprite(Harness):
             "claude": str(self.sprite.bin / "claude"),
             "modelAuth": {"kind": "subscription"},
             "hold": {"graceS": 60, "processGraceS": 21600, "doorbellPort": 8080},
+            "spriteEnv": str(self.sprite.bin / "sprite-env"),
         })
         creates = [c for c in self.sprite.services_calls() if c[1] == "create"]
-        self.assertEqual(creates, [
-            ["services", "create", "sshd", "--cmd", str(self.sprite.bin / "sshd"), "--args",
-             f"-D,-e,-f,{h / '.agents' / 'sshd' / 'sshd_config'}", "--no-stream"],
-            ["services", "create", "box", "--cmd", str(h / ".agents" / "box" / "run"), "--http-port", "8080", "--no-stream"],
-        ])
-        self.assertEqual((self.sprite.state / "apt.log").read_text(), "".join([
-            "sudo -n env DEBIAN_FRONTEND=noninteractive apt-get update -qq\n",
-            "apt-get update -qq\n",
-            "sudo -n env DEBIAN_FRONTEND=noninteractive apt-get install -y -qq openssh-server\n",
-            "apt-get install -y -qq openssh-server\n",
-        ]))
+        self.assertEqual(creates, [["services", "create", "http", "--http-port", "8080", "--restart", "always", "--",
+                                    str(h / ".agents" / "box" / "run")]])
+        self.assertFalse((h / ".agents" / "land" / "runner.json").exists())
 
     def test_a_rerun_changes_nothing_and_recreates_no_service(self):
         self.provision()
@@ -516,11 +544,10 @@ class OnTheSprite(Harness):
         code, _, err = self.provision()
         self.assertEqual((code, err), (0, ""), self.sprite.outputs)
         self.assertEqual(self.files(), snapshot)
-        again = self.sprite.services_calls()[calls:]
-        self.assertEqual([c[1] for c in again], ["get", "get", "get", "get"])
-        self.assertNotIn("create", [c[2] for c in self.sprite.calls])
-        self.assertFalse((self.sprite.home / ".claude.fly-2").exists())
-        self.assertEqual((self.sprite.home / ".ssh" / "authorized_keys").read_text(), KEY + "\n")
+        self.assertEqual([c[1] for c in self.sprite.services_calls()[calls:]], ["get", "list"])
+        self.assertNotIn("service http: restarted\n", self.sprite.outputs)
+        self.assertNotIn("create", " ".join(c[0][-1] for c in self.sprite.calls))
+        self.assertFalse((self.sprite.home / ".claude.image-2").exists())
         self.assertEqual((self.sprite.home / ".profile").read_text(), remote.PROFILE_LINE + "\n")
 
     def test_secrets_live_only_in_their_own_files(self):
@@ -535,7 +562,7 @@ class OnTheSprite(Harness):
         holders = [p.relative_to(h) for p in h.rglob("*") if p.is_file() and not p.is_symlink()
                    and any(s in p.read_text(errors="replace") for s in (BOT, OAUTH))]
         self.assertEqual(sorted(map(str, holders)), [".agents/secrets/BOT_TOKEN", ".agents/secrets/CLAUDE_CODE_OAUTH_TOKEN"])
-        seen = json.dumps([self.sprite.outputs, self.sprite.calls, self.sprite.services_calls(), self.said])
+        seen = json.dumps([self.sprite.outputs, [c[0] for c in self.sprite.calls], self.sprite.services_calls(), self.said])
         self.assertNotIn(BOT, seen)
         self.assertNotIn(OAUTH, seen)
 
@@ -580,22 +607,22 @@ class RemoteSteps(unittest.TestCase):
         self.assertEqual(self.step("secret", "BOT_TOKEN", stdin_text=f"  {BOT}  \n"), (0, "secret BOT_TOKEN: written\n", ""))
         self.assertEqual((self.sprite.home / ".agents" / "secrets" / "BOT_TOKEN").read_text(), BOT + "\n")
 
-    def test_claude_on_a_sprite_without_flys_configuration(self):
+    def test_claude_on_a_sprite_without_the_images_configuration(self):
         code, out, _ = self.step("claude", "--tools", "https://t/mcp")
         self.assertEqual(code, 0)
         self.assertEqual(out, "claude: settings and the tools MCP server written\n")
-        self.assertFalse((self.sprite.home / ".claude.fly").exists())
+        self.assertFalse((self.sprite.home / ".claude.image").exists())
         self.assertEqual(json.loads((self.sprite.home / ".claude" / "settings.json").read_text()),
                          {"permissions": {"defaultMode": "default"}})
 
     def test_claude_keeps_an_earlier_backup(self):
-        (self.sprite.home / ".claude.fly").mkdir()
-        self.sprite.flys_preinstalled_claude()
+        (self.sprite.home / ".claude.image").mkdir()
+        self.sprite.images_preinstalled_claude()
         code, out, _ = self.step("claude", "--tools", "https://t/mcp")
         self.assertEqual(code, 0)
-        self.assertEqual(out.splitlines()[0], f"claude: Fly's configuration moved to {self.sprite.home / '.claude.fly-2'}")
-        self.assertTrue((self.sprite.home / ".claude.fly-2" / ".claude" / "settings.json").is_file())
-        self.assertEqual(list((self.sprite.home / ".claude.fly").iterdir()), [])
+        self.assertEqual(out.splitlines()[0], f"claude: the image's configuration moved to {self.sprite.home / '.claude.image-2'}")
+        self.assertTrue((self.sprite.home / ".claude.image-2" / ".claude" / "settings.json").is_file())
+        self.assertEqual(list((self.sprite.home / ".claude.image").iterdir()), [])
 
     def test_repos_refuses_a_folder_that_is_not_its_clone(self):
         (self.sprite.home / "blog").mkdir()
@@ -705,23 +732,6 @@ class RemoteSteps(unittest.TestCase):
             "ssh://git@github.com/o/blog", "https://gitlab.com/o/blog", "https://github.com/o", "/srv/blog")],
             ["o/blog", "o/blog", "o/my.site", "o/blog", None, None, None])
 
-    def test_sshd_keeps_other_keys_and_restarts_on_a_changed_config(self):
-        ssh = self.sprite.home / ".ssh"
-        ssh.mkdir()
-        (ssh / "authorized_keys").write_text("ssh-rsa OTHER")
-        self.assertEqual(self.step("sshd", "--port", "2222", stdin_text=KEY + "\n")[0], 0)
-        self.assertEqual((ssh / "authorized_keys").read_text(), f"ssh-rsa OTHER\n{KEY}\n")
-        self.assertEqual(self.step("sshd", "--port", "2223", stdin_text=KEY)[0], 0)
-        self.assertEqual((ssh / "authorized_keys").read_text(), f"ssh-rsa OTHER\n{KEY}\n")
-        self.assertEqual(self.step("sshd", "--port", "2223", stdin_text=KEY)[0], 0)
-        self.assertEqual([c[1] for c in self.sprite.services_calls()], ["get", "create", "get", "restart", "get"])
-        config = (self.sprite.home / ".agents" / "sshd" / "sshd_config").read_text()
-        self.assertTrue(config.startswith("Port 2223\n"))
-        self.assertIn("AllowUsers sprite\n", config)
-        self.assertIn("PasswordAuthentication no\n", config)
-        self.assertEqual(self.step("sshd", "--port", "2223", stdin_text="not a key"),
-                         (1, "", "remote.py sshd: the SSH key file must hold one public key\n"))
-
     def test_box_needs_the_skills_checkout_to_hold_it(self):
         args = ["box", "--sprite", "project-blog", "--url", URL, "--project", "blog", "--dir-name", "blog", "--desk",
                 "wss://d", "--tools", "https://t", "--telemetry", "https://o", "--gateway", "https://g", "--doorbell-port", "8080"]
@@ -741,17 +751,17 @@ class RemoteSteps(unittest.TestCase):
         outputs = [box(), box()]
         self.step("secret", "BOT_TOKEN", stdin_text="rotated\n")
         outputs += [box(), box(desk="wss://other"), box(port="8081")]
-        self.assertEqual([o[1] for o in outputs], ["service box: created\n", "service box: unchanged\n",
-                                                   "service box: restarted\n", "service box: restarted\n",
-                                                   "service box: created\n"])
+        self.assertEqual([o[1] for o in outputs], ["service http: created\n", "service http: unchanged\n",
+                                                   "service http: restarted\n", "service http: restarted\n",
+                                                   "service http: replaced\n"])
         self.assertEqual([c[1] for c in self.sprite.services_calls()],
-                         ["get", "create", "get", "get", "restart", "get", "restart", "get", "delete", "create"])
+                         ["get", "create", "get", "get", "restart", "get", "restart", "get", "create"])
         self.assertEqual(self.step("secret", "BOT_TOKEN", stdin_text="rotated\n")[0], 0)
-        self.assertEqual(box(port="8081")[1], "service box: unchanged\n")
+        self.assertEqual(box(port="8081")[1], "service http: unchanged\n")
         remote_runner_json = self.sprite.home / ".agents" / "land" / "runner.json"
         remote_runner_json.parent.mkdir(parents=True)
         remote_runner_json.write_text('{"relay": "https://r", "repos": {"o/blog": "/b"}}')
-        self.assertEqual(box(port="8081")[1], "service box: restarted\n")
+        self.assertEqual(box(port="8081")[1], "service http: restarted\n")
 
     def test_box_restarts_when_the_skills_checkout_moves_to_a_commit_that_changes_only_its_code(self):
         self.sprite.commit_box("")
@@ -762,12 +772,12 @@ class RemoteSteps(unittest.TestCase):
                              "https://g", "--doorbell-port", "8080")
 
         config = self.sprite.home / ".agents" / "box" / "config.json"
-        self.assertEqual(box(), (0, "service box: created\n", ""))
+        self.assertEqual(box(), (0, "service http: created\n", ""))
         written = config.read_text()
         self.sprite.commit_box("console.log('new box')\n")
-        self.assertEqual(box(), (0, "service box: restarted\n", ""))
+        self.assertEqual(box(), (0, "service http: restarted\n", ""))
         self.assertEqual(config.read_text(), written)
-        self.assertEqual(box(), (0, "service box: unchanged\n", ""))
+        self.assertEqual(box(), (0, "service http: unchanged\n", ""))
         self.assertEqual([c[1] for c in self.sprite.services_calls()], ["get", "create", "get", "restart", "get"])
 
     def test_a_restart_that_failed_is_done_by_the_next_run(self):
@@ -779,18 +789,14 @@ class RemoteSteps(unittest.TestCase):
                              "--desk", "wss://d", "--tools", "https://t", "--telemetry", "https://o", "--gateway",
                              "https://g", "--doorbell-port", "8080")
 
-        def sshd(port):
-            return self.step("sshd", "--port", port, stdin_text=KEY)
-
-        self.assertEqual([box()[0], sshd("2222")[0]], [0, 0])
+        self.assertEqual(box()[0], 0)
         self.step("secret", "BOT_TOKEN", stdin_text="rotated\n")
         fail.write_text("restart")
-        self.assertEqual(box(), (1, "", "remote.py box: sprite-env services restart box exited 1: 500: restart failed\n"))
-        self.assertEqual(sshd("2223"), (1, "", "remote.py sshd: sprite-env services restart sshd exited 1: 500: restart "
-                                                "failed\n"))
+        self.assertEqual(box(), (1, "", "remote.py box: sprite-env services restart http exited 1: sprite-env: bridge "
+                                        "request failed status=500 body=restart failed\n"))
         fail.unlink()
-        self.assertEqual([box(), sshd("2223")], [(0, "service box: restarted\n", ""), (0, "service sshd: restarted\n", "")])
-        self.assertEqual([box(), sshd("2223")], [(0, "service box: unchanged\n", ""), (0, "service sshd: unchanged\n", "")])
+        self.assertEqual(box(), (0, "service http: restarted\n", ""))
+        self.assertEqual(box(), (0, "service http: unchanged\n", ""))
 
     @unittest.skipUnless(shutil.which("node"), "node is not installed")
     def test_the_box_reads_the_configuration_this_step_writes(self):
@@ -816,7 +822,11 @@ class RemoteSteps(unittest.TestCase):
 
     def test_check_names_every_problem(self):
         h = self.sprite.home
-        self.sprite.flys_preinstalled_claude()
+        self.sprite.images_preinstalled_claude()
+        (self.sprite.state / "services.json").write_text(json.dumps({
+            "http": {"endpoint": {"port": 8080, "protocol": "http"}, "exposure": "public"},
+            "blog-pr-1": {"endpoint": {"port": 4000, "protocol": "http"}, "process": {"argv": ["x"]},
+                          "exposure": "authenticated"}}))
         code, out, err = self.step("check", "--user", "root")
         self.assertEqual(code, 1)
         self.assertEqual(out, "".join(f"check: {p}\n" for p in [
@@ -825,11 +835,14 @@ class RemoteSteps(unittest.TestCase):
             f"{h / '.claude.json'} still sets bypassPermissions",
             f"{h / '.claude' / 'settings.json'} registers no hooks",
             "the tools MCP server is missing",
-            f"{h / '.claude' / 'skills' / 'fly-sprites'} is not one of ours",
-            "service sshd is missing",
-            "service box is missing",
+            f"{h / '.claude' / 'skills' / 'sprites'} is not one of ours",
+            "service http (the box) is missing",
+            "service blog-pr-1 is not ours",
+            "service http is public",
         ]))
-        self.assertEqual(err, "remote.py check: 8 problems\n")
+        self.assertEqual(err, "remote.py check: 9 problems\n")
+        self.sprite.tool("sprite-env", "#!/bin/sh\necho 'permission denied' >&2\nexit 1\n")
+        self.assertIn("check: the guest API does not answer: permission denied\n", self.step("check", "--user", "sprite")[1])
 
 
 if __name__ == "__main__":
