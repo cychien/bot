@@ -84,7 +84,7 @@ export class StateDir {
       const reserved = new Map(names(join(this.root, "ports"), "").map((name) => [name as string, Number(readFileSync(join(this.root, "ports", name), "utf8"))]));
       const own = reserved.get(service);
       if (own !== undefined) return own;
-      const taken = new Set(reserved.values());
+      const taken = new Set([...reserved.values(), ...this.launches().map((l) => l.port), ...this.list().map((s) => s.state.port)]);
       for (let port = PORT_FIRST; port <= PORT_LAST; port += 2) {
         if (taken.has(port)) continue;
         mkdirSync(join(this.root, "ports"), { recursive: true, mode: 0o700 });

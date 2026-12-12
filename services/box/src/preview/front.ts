@@ -93,12 +93,13 @@ export class Front {
   }
 
   private async upgrade(req: IncomingMessage, client: Socket, head: Buffer): Promise<void> {
-    if (!(await this.appAccepts())) {
+    this.upgraded.add(client);
+    if (!(await this.appAccepts()) || client.destroyed) {
       client.destroy();
       return;
     }
     const app = connect(this.options.appPort, "127.0.0.1");
-    this.upgraded.add(client).add(app);
+    this.upgraded.add(app);
     const drop = () => {
       client.destroy();
       app.destroy();

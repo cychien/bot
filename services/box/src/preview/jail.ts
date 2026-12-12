@@ -14,6 +14,7 @@ export const TIMED_OUT = 124;
 /** A task's output and exit are the preview's to shape, so none may hold `up` or `down` for good. */
 export const TASK_TIMEOUT_MS: Record<JailTask["kind"], number> = { export: 600_000, install: 1_800_000, switch: 60_000, inspect: 30_000, remove: 300_000, has: 30_000 };
 export const LOG_LINES = 40;
+export const LINE_MAX = 4096;
 /** Where jail.sh binds this folder read-only before it hides /home/sprite: the jailed side's only code. */
 export const RUNTIME_MOUNT = "/run/preview-runtime";
 
@@ -83,7 +84,8 @@ export class Jail {
       let partial = "";
       const take = (chunk: Buffer) => {
         const parts = (partial + chunk.toString("utf8")).split("\n");
-        partial = parts.pop()!;
+        partial = parts.pop()!.slice(-LINE_MAX);
+        for (let i = 0; i < parts.length; i++) parts[i] = parts[i]!.slice(-LINE_MAX);
         lines.push(...parts);
         if (lines.length > LOG_LINES) lines.splice(0, lines.length - LOG_LINES);
       };

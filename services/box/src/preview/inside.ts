@@ -49,6 +49,7 @@ export async function serve(spec: ServeSpec): Promise<number> {
   const log = openSync(join(dir, "boot.log"), "w");
   const status = (failed: BootStatus["failed"]) => writeFileSync(join(dir, "boot.json"), JSON.stringify({ revision: spec.head, failed } satisfies BootStatus));
   status(null);
+  if (String(spec.port) !== process.env.PORT) throw new Error(`${spec.service} is registered on port ${process.env.PORT}, its launch spec says ${spec.port}`);
   const front = new Front({ port: spec.port, appPort: spec.appPort, revision: spec.head });
   await front.listen();
   try {

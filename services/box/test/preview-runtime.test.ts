@@ -29,6 +29,8 @@ class World {
   /** Kept per name, as the platform keeps it after the service's deletion. */
   urlSettings: { auth: string; services: Record<string, { auth: string }> } = { auth: "sprite", services: {} };
   failStart = false;
+  failExport = false;
+  failPut = false;
   switchFails = false;
   testValues = new Map<string, object>();
   trees = new Set<string>();
@@ -84,6 +86,7 @@ class World {
       case "has":
         return { code: this.trees.has(`${task.service}/${task.head}`) ? 0 : 1, lines: [] };
       case "export":
+        if (this.failExport) return { code: 2, lines: ["tar: short read"] };
         this.trees.add(`${task.service}/${task.head}`);
         return { code: 0, lines: [] };
       case "inspect": {
@@ -134,6 +137,7 @@ class World {
     const named = JSON.parse(init.body!).url_settings.services as Record<string, { auth: string }>;
     const missing = Object.keys(named).find((name) => !this.services[name]);
     if (missing) return new Response('{"error":{"code":"service_not_found"}}', { status: 404 });
+    if (this.failPut && Object.values(named).some((n) => n.auth === "public")) return new Response("upstream", { status: 502 });
     this.puts++;
     Object.assign(this.urlSettings.services, named);
     return new Response(JSON.stringify({ name: HOST.sprite, url_settings: this.urlSettings }), { status: 200 });
@@ -215,6 +219,26 @@ describe("preview up", () => {
     assert.deepEqual([world.serving.get(4100), world.serving.get(4102)], [A, A]);
     assert.deepEqual(world.state.list().map((h) => [h.service, h.state.head]), [["site-pr-7", A], ["site-pr-7-api", A]]);
     assert.deepEqual(world.state.launches().map((l) => l.head), [A, A]);
+  });
+
+  test("an expose that fails puts every target back", async () => {
+    const world = new World();
+    const runtime = world.runtime();
+    const text = contract([{ name: "app" }, { name: "api" }]);
+    await runtime.up({ repoDir: "/home/sprite/site", source: world.source(A, text), pr: 7, only: null });
+    world.failPut = true;
+    await assert.rejects(runtime.up({ repoDir: "/home/sprite/site", source: world.source(B, text), pr: 7, only: null }), /502/);
+    assert.deepEqual(world.state.launches().map((l) => l.head), [A, A]);
+    assert.deepEqual([world.serving.get(4100), world.serving.get(4102)], [A, A]);
+  });
+
+  test("a first head whose export fails leaves no port reserved and no tree", async () => {
+    const world = new World();
+    world.failExport = true;
+    const answer = await world.runtime().up({ repoDir: "/home/sprite/site", source: world.source(A, contract([{ name: "app" }])), pr: 7, only: null });
+    assert.equal("failed" in answer && answer.failed.stage, "export");
+    assert.ok(world.tasks.includes("remove site-pr-7"));
+    assert.equal(world.state.port("other-pr-1" as ServiceName), 4100);
   });
 
   test("a platform call that throws puts the previous head back before it reports", async () => {
@@ -299,6 +323,7 @@ describe("preview down and sweep", () => {
     );
     assert.deepEqual(sweepPlan("a-very-long-repository-name", new Set(), [], [jailed("a-very-long-r-pr-4821")], isPreview, HOST), ["a-very-long-r-pr-4821"]);
     assert.deepEqual(sweepPlan("foobar", new Set(), [], [jailed("foo-pr-7"), jailed("foobar-pr-7")], isPreview, HOST), ["foobar-pr-7"]);
+    assert.deepEqual(sweepPlan("foobar-extended", new Set(), [], [jailed("foo-pr-7")], isPreview, HOST), []);
   });
 
   test("upPlan keeps a service already on the head and drops what the contract no longer names", () => {
@@ -318,6 +343,12 @@ describe("preview state and arguments", () => {
     assert.equal(state.port("s-pr-1" as ServiceName), 4100);
     state.remove("s-pr-1" as ServiceName);
     assert.equal(state.port("s-pr-3" as ServiceName), 4100);
+  });
+
+  test("a launch written before ports were reserved still holds its port", () => {
+    const state = new StateDir(mkdtempSync(join(tmpdir(), "ports-")));
+    state.writeLaunch({ v: 1, kind: "serve", service: "old-pr-1", port: 4100, appPort: 4101, head: A, dir: ".", origin: "", env: {}, boot: { prepare: null, seed: null, serve: "x" } } as ServeSpec);
+    assert.equal(state.port("new-pr-1" as ServiceName), 4102);
   });
 
   test("a lock held by a live process waits, and one whose holder died is taken over", () => {

@@ -74,7 +74,10 @@ export function sweepPlan(repo: string, keep: ReadonlySet<number>, have: readonl
   const known = new Set(have.map((h) => h.service as string));
   const claimed = new Set(have.filter((h) => h.state.repo !== repo).map((h) => parseService(h.service)!.key));
   const key = repoKey(repo);
-  const ours = (found: string, pr: number) => found === key || (key.startsWith(found) && `${key}-pr-${pr}-${"t".repeat(16)}--${host.sprite}--default--${host.org}`.length > LABEL_MAX);
+  const tail = `--${host.sprite}--default--${host.org}`.length;
+  // A cut keeps as much of the key as the longest target name allows, and drops at most one trailing dash.
+  const shortestCut = (pr: number) => LABEL_MAX - tail - `-pr-${pr}-`.length - 16 - 1;
+  const ours = (found: string, pr: number) => found === key || (key.startsWith(found) && found.length >= shortestCut(pr) && key.length > found.length);
   const orphans = registered.flatMap((r) => {
     const parsed = parseService(r.name);
     if (!parsed || known.has(r.name) || !isPreview(r.argv) || keep.has(parsed.pr) || claimed.has(parsed.key)) return [];
@@ -133,9 +136,14 @@ export class PreviewRuntime {
         if (rejected) throw rejected.reason;
         return failure!;
       }
+      try {
+        if (this.deps.platform.canExpose) for (const { answer } of ready) await this.deps.platform.expose(answer.service as ServiceName);
+      } catch (error) {
+        for (const r of ready) if (r.started) await this.putBack(r.answer.service as ServiceName, r.started.previous, r.started.port);
+        throw error;
+      }
       for (const { answer, started } of ready) {
         const service = answer.service as ServiceName;
-        if (this.deps.platform.canExpose) await this.deps.platform.expose(service);
         if (!started) continue;
         await this.task({ v: SPEC_VERSION, kind: "switch", service, head });
         this.deps.state.write(service, { repo, pr: request.pr, target: answer.name, head, port: started.port, url: answer.url, booted_at: new Date(this.deps.now()).toISOString() });
@@ -161,11 +169,11 @@ export class PreviewRuntime {
     const port = state.port(service);
     if ((await jail.run({ v: SPEC_VERSION, kind: "has", service, head })).code !== 0) {
       const exported = await jail.run({ v: SPEC_VERSION, kind: "export", service, head }, this.deps.archive(source));
-      if (exported.code !== 0) return failed("export", target.name, `the head's tree did not unpack (exit ${exported.code})`, exported.lines);
+      if (exported.code !== 0) return this.forget(service, failed("export", target.name, `the head's tree did not unpack (exit ${exported.code})`, exported.lines));
     }
     if (target.install !== null) {
       const installed = await jail.run({ v: SPEC_VERSION, kind: "install", service, head, dir: target.dir, command: target.install, env });
-      if (installed.code !== 0) return failed("install", target.name, `\`${target.install}\` exited ${installed.code}`, installed.lines);
+      if (installed.code !== 0) return this.forget(service, failed("install", target.name, `\`${target.install}\` exited ${installed.code}`, installed.lines));
     }
     const spec: ServeSpec = { v: SPEC_VERSION, kind: "serve", service, port, appPort: port + 1, head, dir: target.dir, origin: url.replace(/\/$/, ""), env, boot: target.boot };
     const previous = state.writeLaunch(spec);
@@ -181,6 +189,15 @@ export class PreviewRuntime {
     if (outcome === "healthy") return { answer, started: { previous, port } };
     await this.putBack(service, previous, port);
     return { failed: { ...outcome.failed, target: target.name } };
+  }
+
+  /** A service that never started leaves no files and no port reservation behind; one that ran keeps them. */
+  private async forget(service: ServiceName, failure: Failed): Promise<Failed> {
+    if (this.deps.state.launch(service) === null && this.deps.state.read(service) === null) {
+      await this.task({ v: SPEC_VERSION, kind: "remove", service });
+      this.deps.state.remove(service);
+    }
+    return failure;
   }
 
   /** The previous head's launch back and started, or a first head's every trace gone. */

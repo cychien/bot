@@ -22,7 +22,7 @@ fi
 [ -d "$RUNTIME_MOUNT" ] && [ -x "$NODE_BIN/node" ] || exit 70
 exec 3<"$spec"
 
-exec unshare --mount --propagation private sh -c '
+exec unshare --mount --pid --fork --mount-proc --propagation private sh -c '
   here=$1; port=$2; node_bin=$3; mount_at=$4
   mount -t tmpfs -o size=1m,mode=755 none /.sprite || exit 70
   mount --bind "$here" "$mount_at" && mount -o remount,bind,ro "$mount_at" || exit 70

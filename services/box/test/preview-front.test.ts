@@ -132,4 +132,21 @@ describe("the front proxy", async () => {
     assert.equal(text.match(/x-preview-revision/gi)?.length, 1);
     assert.match(text, new RegExp(`x-preview-revision: ${REVISION}\r\nx-robots-tag: noindex\r\n\r\n$`));
   });
+  test("an upgrade still waiting for the app is dropped when the front closes", async () => {
+    const laterPort = await freePort();
+    const front = new Front({ port: 0, appPort: laterPort, revision: REVISION });
+    const frontPort = await front.listen("127.0.0.1");
+    const socket = connect(frontPort, "127.0.0.1");
+    const received: Buffer[] = [];
+    socket.on("data", (c: Buffer) => received.push(c));
+    socket.write("GET /hmr HTTP/1.1\r\nHost: x\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n");
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    front.close();
+    const late = await app(laterPort);
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    socket.destroy();
+    late.close();
+    late.closeAllConnections();
+    assert.equal(Buffer.concat(received).toString(), "");
+  });
 });
