@@ -122,6 +122,20 @@ class UnknownVersion(Repo):
         self.assertIn(".preview/app.json says version 3; this skill writes version 2: fix it by hand", install.status(self.install))
 
 
+class RepoName(Repo):
+    def test_an_origin_whose_name_is_a_path_step_is_refused(self):
+        for url in ("git@github.com:..", "https://github.com/cychien/..", "https://github.com/cychien/a b"):
+            git(self.root, "remote", "set-url", "origin", url)
+            with self.assertRaises(install.Refused):
+                install.repo_name(self.root)
+        git(self.root, "remote", "set-url", "origin", "git@github.com:cychien/Site.git")
+        self.assertEqual(install.repo_name(self.root), "Site")
+
+    def test_targets_of_an_unknown_shape_name_no_keys(self):
+        self.assertEqual(install.test_keys({"version": 3, "targets": {"frontend": {}}}), ())
+        self.assertEqual(install.test_keys({"targets": ["x", {"environment": ["y"]}]}), ())
+
+
 class Write(Repo):
     def test_it_migrates_a_fly_repository_and_a_second_run_changes_nothing(self):
         self.fly()
@@ -161,9 +175,20 @@ MAPS=
         self.commit()
         with self.assertRaises(install.Refused) as caught:
             install.write(self.install, ())
-        self.assertEqual(str(caught.exception), ".preview/control lies outside the repository through a symbolic link; nothing was changed")
+        self.assertEqual(str(caught.exception), ".preview/control is a symbolic link or lies outside the repository through one; nothing was changed")
         self.assertEqual((outside / "control" / "keep.txt").read_text(), "mine")
         self.assertTrue((self.root / ".github" / "workflows" / "land-preview.yml").exists())
+
+    def test_a_contract_that_is_a_symbolic_link_is_refused_and_its_target_kept(self):
+        outside = pathlib.Path(tempfile.mkdtemp(prefix="outside-")) / "app.json"
+        outside.write_text(json.dumps(V1))
+        (self.root / ".preview").mkdir()
+        (self.root / ".preview" / "app.json").symlink_to(outside)
+        self.commit()
+        with self.assertRaises(install.Refused) as caught:
+            install.write(self.install, ())
+        self.assertEqual(str(caught.exception), ".preview/app.json is a symbolic link or lies outside the repository through one; nothing was changed")
+        self.assertEqual(json.loads(outside.read_text()), V1)
 
     def test_a_bad_key_name_changes_nothing(self):
         self.fly()

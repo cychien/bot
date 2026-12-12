@@ -22,6 +22,7 @@ COMMAND = ("skit", "preview")
 EXIT_FAILED, EXIT_USAGE, EXIT_UNAVAILABLE = 1, 2, 3
 UP_TIMEOUT_S = 20 * 60     # a cold `npm ci` and the runtime's own 180 s wait for health
 SHOOT_TIMEOUT_S = 10 * 60
+PROOF_NUMBER = 900_000_000
 SWEEP_TIMEOUT_S = 5 * 60
 LOCKS = pathlib.Path.home() / ".agents" / "preview" / "locks"
 Stage = Literal["contract", "export", "install", "boot", "health", "browser"]
@@ -180,8 +181,10 @@ class Runtime:
         return answer if isinstance(answer, Unavailable) else None
 
     def sweep(self, repo_dir: str, keep: frozenset[int]) -> Union[tuple[int, ...], Unavailable]:
-        """`skit preview sweep <repo_dir> --keep <n,...>`: the pull requests whose previews it took down."""
-        answer = self._call(("sweep", repo_dir, "--keep", ",".join(str(n) for n in sorted(keep))), SWEEP_TIMEOUT_S)
+        """`skit preview sweep <repo_dir> --keep <n,...>`: the pull requests whose previews it took down. make-preview's
+        proof is always kept: it takes itself down."""
+        kept = keep | {PROOF_NUMBER}
+        answer = self._call(("sweep", repo_dir, "--keep", ",".join(str(n) for n in sorted(kept))), SWEEP_TIMEOUT_S)
         if isinstance(answer, Unavailable):
             return answer
         try:

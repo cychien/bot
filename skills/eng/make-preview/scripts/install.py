@@ -39,11 +39,12 @@ ENV_HEADER = """\
 OLD_KEY = re.compile(r"^PREVIEW_TEST_([A-Z][A-Z0-9_]*)=")
 NEW_KEY = re.compile(r"^([A-Z][A-Z0-9_]*)=")
 KEY = re.compile(r"^[A-Z][A-Z0-9_]{0,63}$")
+REPO_NAME = re.compile(r"[A-Za-z0-9._-]{1,100}")
+WRITTEN = (APP, README, "AGENTS.md", ENV_EXAMPLE, ".gitignore")
 PLACEHOLDER = re.compile(r"<[^<>\n]+>")
 INSTALL_PLACEHOLDER = "<the command that installs dependencies, from the old Dockerfile>"
 SERVE_PLACEHOLDER = "<the command that serves on $PORT, from the old Dockerfile>"
 VITE_CONFIGS = ("vite.config.ts", "vite.config.js", "vite.config.mts", "vite.config.mjs")
-PROVE_NUMBER = 900_000_000
 TEST_VALUES = Path.home() / ".agents" / "preview" / "test-values"
 PROOFS = Path.home() / ".agents" / "preview" / "proofs"
 RULE_START = "<!-- make-preview:rule -->"
@@ -72,6 +73,8 @@ def _land_scripts() -> Path:
 
 sys.path.insert(0, str(_land_scripts()))
 from land_lib import policy, preview_request, preview_runtime  # noqa: E402
+
+PROVE_NUMBER = preview_runtime.PROOF_NUMBER
 
 
 @dataclasses.dataclass(frozen=True)
@@ -103,7 +106,10 @@ def on_default(root: Path, path: str) -> str | None:
 def repo_name(root: Path) -> str:
     """The repository's name as the preview runtime keys its test values: the origin URL's last part."""
     url = git(root, "remote", "get-url", "origin", check=False).stdout.decode().strip() or str(root)
-    return re.sub(r"\.git$", "", url.rstrip("/").rsplit("/", 1)[-1].rsplit(":", 1)[-1])
+    name = re.sub(r"\.git$", "", url.rstrip("/").rsplit("/", 1)[-1].rsplit(":", 1)[-1])
+    if not REPO_NAME.fullmatch(name) or set(name) == {"."}:
+        raise Refused(f"the origin's repository name {name!r} is not one the preview runtime can key")
+    return name
 
 
 def retired_workflows(retired: Path = RETIRED) -> tuple[str, ...]:
@@ -126,8 +132,10 @@ def read_app(root: Path) -> dict | None:
 def test_keys(app: dict | None) -> tuple[str, ...]:
     """Every test key the contract's targets name, in order of first mention."""
     keys: list[str] = []
-    for target in (app or {}).get("targets") or ():
-        for value in ((target or {}).get("environment") or {}).values():
+    targets = (app or {}).get("targets")
+    for target in targets if isinstance(targets, list) else ():
+        environment = target.get("environment") if isinstance(target, dict) else None
+        for value in (environment if isinstance(environment, dict) else {}).values():
             key = value.get("test_key") if isinstance(value, dict) else None
             if isinstance(key, str) and key not in keys:
                 keys.append(key)
@@ -270,9 +278,9 @@ def write(install: Install, extra_keys: tuple[str, ...]) -> tuple[str, ...]:
         if not KEY.fullmatch(key):
             raise Refused(f"--key {key} is not a variable name")
     inside = root.resolve()
-    for path in (*retired_workflows(install.retired), *FLY_FILES, APP, README):
-        if not (root / path).parent.resolve().is_relative_to(inside):
-            raise Refused(f"{path} lies outside the repository through a symbolic link; nothing was changed")
+    for path in (*retired_workflows(install.retired), *FLY_FILES, *WRITTEN):
+        if not (root / path).parent.resolve().is_relative_to(inside) or (path in WRITTEN and (root / path).is_symlink()):
+            raise Refused(f"{path} is a symbolic link or lies outside the repository through one; nothing was changed")
     for path in (*retired_workflows(install.retired), *FLY_FILES):
         target = root / path
         if target.is_symlink():
@@ -341,7 +349,7 @@ def prove(install: Install, shots: list[list[str]], signed_out: bool, runtime=No
         raise Refused("prove needs at least one --shot <path> [<selector>]: the page that shows the app working")
     head = git(install.root, "rev-parse", "HEAD").stdout.decode().strip()
     root = str(install.root)
-    with runtime.hold(f"make-preview:{repo_name(install.root)}", PROVE_NUMBER), \
+    with runtime.hold(f"make-preview:{repo_name(install.root).lower()}", PROVE_NUMBER), \
             tempfile.TemporaryDirectory(prefix="make-preview-") as tmp:
         tree = Path(tmp) / "tree"
         git(install.root, "checkout-index", "--all", f"--prefix={tree}/")

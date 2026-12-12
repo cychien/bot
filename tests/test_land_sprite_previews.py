@@ -537,7 +537,7 @@ class Runtime(unittest.TestCase):
         self.assertEqual(rt.shoot("/s", 5, HEAD, request).named[0].file, pathlib.Path("/x/shot-1.png"))
         self.assertEqual(json.loads(calls[0][1]), {"session": "signed-out", "shots": [{"target": None, "path": "/p", "selector": "#hero"}]})
         rt, calls = self.runtime(stdout=json.dumps({"down": [{"service": "site-pr-7", "pr": 7}, {"service": "site-pr-7-admin", "pr": 7}]}))
-        self.assertEqual((rt.sweep("/s", frozenset({5, 3})), calls[0][0][-1]), ((7,), "3,5"))
+        self.assertEqual((rt.sweep("/s", frozenset({5, 3})), calls[0][0][-1]), ((7,), "3,5,900000000"))
 
     def test_a_failed_preview_an_absent_runtime_and_a_broken_one(self):
         rt, _ = self.runtime(code=1, stdout=json.dumps({"failed": {"stage": "health", "target": "web", "summary": "no answer", "log": ["l"]}}))
