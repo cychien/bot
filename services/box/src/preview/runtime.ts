@@ -323,7 +323,7 @@ export class PreviewRuntime {
         const frame = JSON.parse(line) as ShotFrame;
         if (Number.isInteger(frame.visit) && frame.visit >= 0 && frame.visit < visits.length && !frames.has(frame.visit)) frames.set(frame.visit, frame);
       } catch {
-        // a line that is not a frame is the browser talking; the frames are all that count
+        // not a frame: the browser's own output
       }
     });
     if (result.code !== 0 && frames.size === 0) return failed("browser", null, "the browser could not start", result.lines);

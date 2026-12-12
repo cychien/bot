@@ -428,7 +428,6 @@ export async function installationTokenRoute(request: Request, env: Env, ctx: Ex
   return "error" in result ? json({ error: result.error, message: result.message }, result.status, headers) : json(result, 200, headers);
 }
 
-// --- preview/boot ---------------------------------------------------------------------------------------------------------
 
 export interface BootReport {
   repo: RepoName;
