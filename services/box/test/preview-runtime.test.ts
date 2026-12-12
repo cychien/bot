@@ -443,6 +443,17 @@ describe("preview shoot", () => {
     assert.deepEqual(fs.readFileSync(join(shots, "shot-2.png")), PNG);
   });
 
+  test("keeps only the newest head's images, and taking the preview down removes them", async () => {
+    const world = new World();
+    const { runtime, source } = await booted(world, signedIn);
+    const older = join(world.state.root, "shots", "site-pr-7", "c".repeat(40));
+    fs.mkdirSync(older, { recursive: true });
+    await runtime.shoot("/home/sprite/site", source, 7, { session: "reviewer", shots: [] });
+    assert.deepEqual(fs.readdirSync(join(world.state.root, "shots", "site-pr-7")), [A]);
+    await runtime.down("/home/sprite/site", 7);
+    assert.equal(fs.existsSync(join(world.state.root, "shots", "site-pr-7")), false);
+  });
+
   test("a signed-out request skips the sign-in route, and with no shots the link opens the landing scenario", async () => {
     const world = new World();
     const { runtime, source } = await booted(world, signedIn);

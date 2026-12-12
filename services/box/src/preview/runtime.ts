@@ -328,7 +328,7 @@ export class PreviewRuntime {
     });
     if (result.code !== 0 && frames.size === 0) return failed("browser", null, "the browser could not start", result.lines);
     const dir = join(this.deps.state.root, "shots", names[0]!, head);
-    rmSync(dir, { recursive: true, force: true });
+    rmSync(join(this.deps.state.root, "shots", names[0]!), { recursive: true, force: true });
     mkdirSync(dir, { recursive: true, mode: 0o700 });
     const named: ShotOk[] = [];
     const smoke: ShotOk[] = [];
@@ -381,6 +381,7 @@ export class PreviewRuntime {
       await this.deps.platform.remove(service);
       await this.task({ v: SPEC_VERSION, kind: "remove", service });
       this.deps.state.remove(service);
+      rmSync(join(this.deps.state.root, "shots", service), { recursive: true, force: true });
     } finally {
       release();
     }
