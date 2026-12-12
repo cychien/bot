@@ -58,23 +58,28 @@ work in both, which chat ignores in phase 1.
 
 ### Before the flip
 
-Each step works in phase 1, so the flip itself only switches.
+Each step works in phase 1, so the flip itself only switches. Keep this order: a repository still on Fly previews
+needs the gateway's Fly token route until its migration merges.
 
-1. For each project, make a token limited to its Sprite, `ssh <org>@sprites.dev token attenuate <org token> --ttl
-   31536000 --sprite project-<name>=update`, into a file only you can read, and provision the Sprite with it:
-   `services/sprites/project.py new <name> --repo <url> ... --bot-token-file <file> --oauth-token-file <file>
-   --sprite-token-file <file>`. With it a preview makes itself public; without it every preview stays private, and its
-   screenshots show the Sprites sign-in page instead of the app.
+1. For each project, make a token limited to its Sprite into a file only you can read, with the organization's token
+   read from its own file so it never lands in your shell history: `ssh <org>@sprites.dev token attenuate "$(cat
+   <org token file>)" --ttl 31536000 --sprite project-<name>=update > <file>`. Pass only that file to provisioning,
+   never the organization's: `python3 services/sprites/project.py new <name> --repo <url> ... --bot-token-file <file>
+   --oauth-token-file <file> --sprite-token-file <file>`. With it a preview makes itself public; without it every
+   preview stays private, and every screenshot fails with "the page left the preview for https://sprites.dev".
 2. Give the land App `Checks: Read and write` in its GitHub settings, and accept the new permission on every
    installation: land reports `preview/boot` as the App.
-3. Deploy the gateway from this repository's main (the `/v1/github/preview-boot` route, `SPRITES_ORG` in
+3. Run `skit land setup` in each gated repository, so its workflows carry the land App's id and refresh on its
+   `preview/boot`. On a repository already gated, setup opens a pull request; wait until it merges, and run setup again
+   when it says to.
+4. In each repository still on Fly previews (`.github/workflows/land-preview.yml` on its default branch, which `next`
+   and setup name), run `/make-preview` in its checkout on its project Sprite, until `skit make-preview status` prints
+   nothing and its proof passes, and commit the result on a branch. Land that branch from the laptop's checkout: it
+   deletes a workflow, which only your own git may push, and the Sprite holds no credential of yours. Wait until it
+   merges.
+5. Deploy the gateway from this repository's main (the `/v1/github/preview-boot` route, `SPRITES_ORG` in
    `wrangler.jsonc`, and no Fly token route), then `npx wrangler secret delete FLY_PREVIEW_TOKEN` from
-   `services/gateway`.
-4. Run `skit land setup` in each gated repository, so its workflows carry the land App's id and refresh on its
-   `preview/boot`.
-5. In each repository still on Fly previews (`.github/workflows/land-preview.yml` on its default branch, which `next`
-   and setup name), run `/make-preview` in its checkout on its project Sprite and land the result; `skit make-preview
-   status` prints nothing once it is done.
+   `services/gateway`. Deploy the relay from main too, so it tells chat about land work.
 
 ### Flip to phase 2
 
@@ -85,9 +90,10 @@ Each step works in phase 1, so the flip itself only switches.
    unset, chat refuses every box.
 3. Deploy chat, then the gateway, so the gateway's `NOTICES` binding finds the chat it sends to.
 4. Point the bot at chat: Telegram's `setWebhook` with `https://<chat>/telegram/webhook` and the webhook secret.
-5. Run `services/sprites/project.py new` again for each project's Sprite (provisioned before the flip): in phase 2 it
-   adds the Sprite's land runner.
-6. Stop the laptop's land runner, `skit land runner uninstall`, so each pull request's land work goes to its Sprite.
+5. Stop the laptop's land runner, `skit land runner uninstall`, before any Sprite takes land work: a pull request the
+   laptop takes reports its preview as `no-sprite`, and that report stands for its head.
+6. Run `python3 services/sprites/project.py new` again for each project's Sprite (provisioned before the flip): in phase
+   2 it adds the Sprite's land runner.
 7. Check: a message in a project's topic gets 👀 and a reply from its Sprite; a paid call's approval arrives as a card in
    that topic and not as a plain message in the bot's chat; a red check on an open pull request starts an agent on the
    Sprite that holds its repository, whose start and end appear in the project's topic; `skit land runner status` on
@@ -95,21 +101,25 @@ Each step works in phase 1, so the flip itself only switches.
 
 ### Measure a day
 
-After a day of normal use, read each project Sprite's cost in the Sprites dashboard's billing for the organization: a
-Sprite left idle costs only its storage, and a day of use stays under $0.50 per Sprite. `sprite usage project-<name>`
-on the control plane shows only a live sample of CPU and memory, not cost.
+After a day of normal use, read each project Sprite's cost in the Sprites dashboard's billing for the organization.
+The budget (A17 in `docs/features/phase2-sprites/plan.md`) is that a Sprite left idle costs only its storage and a day
+of use stays under $0.50 per Sprite; a day over it is a finding, not a pass. `sprite usage project-<name>` on the
+control plane shows only a live sample of CPU and memory, not cost.
 
 ### Flip back to phase 1
 
-1. Set `phase.json` to `{ "phase": 1 }` and commit it.
-2. Deploy the gateway, then chat. Approvals go to the bot's chat as plain messages again; the webhook, box connect, and the Desk's alarm go quiet.
-3. Install the laptop's land runner again, `skit land runner install --relay <the relay's URL> --repo
+1. Take every preview down first, since nothing sweeps them in phase 1: on each project Sprite, `skit preview status`,
+   then `skit preview down <repo-dir> <pr>` for each one listed.
+2. Set `phase.json` to `{ "phase": 1 }` and commit it.
+3. Deploy the gateway, then chat. Approvals go to the bot's chat as plain messages again; the webhook, box connect, and the Desk's alarm go quiet.
+4. Install the laptop's land runner again, `skit land runner install --relay <the relay's URL> --repo
    <owner>/<name>=<checkout> ... --apply`, so land work has a taker again.
-4. Optionally, Telegram's `deleteWebhook`, so the bot stops receiving messages it would ignore.
+5. Optionally, Telegram's `deleteWebhook`, so the bot stops receiving messages it would ignore.
 
 Previews keep working for a pull request landed from its project Sprite (`ssh project-<name>`). One landed from the
 laptop reports `preview/boot` as `no-sprite`: it merges on green when it asks for no preview, and one held for review
-waits for the owner's `land:no-preview`.
+waits for the owner's `land:no-preview`. Nothing takes a closed pull request's preview down in phase 1 but the box's
+own start: take them down by hand, as in step 1.
 
 Nothing is deleted: chat's secrets, the Desk's topics and schedules, and the project Sprites stay, and an idle Sprite
 costs only its cold storage. Push each project's work from its Sprite before relying on the laptop's checkout.
