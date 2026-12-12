@@ -229,13 +229,16 @@ def converted(app: dict) -> dict:
 
 
 def env_example(existing: str, keys) -> str:
-    """The header, then one `NAME=` line per key under the comment written above it; an old `PREVIEW_TEST_NAME=` line is
-    carried over as `NAME=`."""
+    """The header, then one `NAME=` line per key under the comment lines right above it; an old `PREVIEW_TEST_NAME=`
+    line is carried over as `NAME=`."""
     comments: dict[str, list[str]] = {}
     pending: list[str] = []
     header = set(ENV_HEADER.splitlines())
     for line in existing.splitlines():
         if line in header:
+            continue
+        if not line.strip():
+            pending = []
             continue
         if line.startswith("#"):
             pending.append(line)
@@ -323,7 +326,9 @@ def prove(install: Install, shots: list[list[str]], signed_out: bool, runtime=No
     """Boots the staged tree as pull request PROVE_NUMBER on this Sprite, photographs `shots` and every scenario, says
     each image's path, and takes the preview down whatever happened. 0 only when it booted and every page held."""
     runtime = runtime or preview_runtime.Runtime()
-    request = preview_request.from_flags(shots, None, signed_out)
+    request = preview_request.from_flags(shots, None, signed_out) if shots else None
+    if request is None:
+        raise Refused("prove needs at least one --shot <path> [<selector>]: the page that shows the app working")
     head = git(install.root, "rev-parse", "HEAD").stdout.decode().strip()
     root = str(install.root)
     with tempfile.TemporaryDirectory(prefix="make-preview-") as tmp:
