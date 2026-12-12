@@ -130,6 +130,26 @@ function modelAuth(value: unknown): ModelAuth {
   throw new ConfigError('modelAuth.kind must be "subscription" or "api-key"');
 }
 
+export interface SpriteIdentity {
+  sprite: string;
+  url: URL;
+  spriteEnv: string | null;
+}
+
+/** Which Sprite this is, for a command that is not the daemon: no BOT_TOKEN is asked for, so the preview runtime never
+ * holds one. */
+export function spriteIdentity(home: string): SpriteIdentity {
+  const path = join(home, "config.json");
+  let raw: unknown;
+  try {
+    raw = JSON.parse(readFileSync(path, "utf8"));
+  } catch (error) {
+    throw new ConfigError(`cannot read ${path}: ${(error as Error).message}`);
+  }
+  const c = fields(raw, "config");
+  return { sprite: name(c.sprite, "sprite"), url: url(c.url, "url", "https:"), spriteEnv: c.spriteEnv === undefined ? null : text(c.spriteEnv, "spriteEnv") };
+}
+
 /** Read and check the configuration, or throw ConfigError naming the field. Paths are made absolute; URLs must be
  * https (or http on 127.0.0.1 for tests), as the land runner's `safe_relay` requires. */
 export function loadConfig(env: NodeJS.ProcessEnv, home: string): BoxConfig {

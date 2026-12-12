@@ -1,0 +1,304 @@
+// The preview runtime's operations. Each is idempotent: it reads what is there (state, registered services, the port's
+// own answer) and moves it to what was asked, so a rerun or a crash halfway ends in the same place.
+import { spawn, spawnSync } from "node:child_process";
+import { existsSync, readFileSync } from "node:fs";
+import { request } from "node:http";
+import { homedir } from "node:os";
+import { basename, dirname, join } from "node:path";
+import type { Readable } from "node:stream";
+import { fileURLToPath } from "node:url";
+import { ContractError, readApp, readTestValues, resolveEnvironment, type Target, type TreeSource } from "./app.ts";
+import { ConfigError, spriteIdentity } from "../config.ts";
+import { Jail, JAIL_FAILED, SPEC_VERSION, type ServeSpec } from "./jail.ts";
+import { hostOf, NameError, parseService, repoKey, serviceNames, serviceUrl, type Host, type ServiceName } from "./names.ts";
+import { Platform, runFile, type Registered } from "./platform.ts";
+import { holdLock, type PreviewState, StateDir } from "./state.ts";
+import type { DownOk, Failed, FailedStage, StatusOk, StatusRow, UpOk, UpTarget } from "./wire.ts";
+
+export const HEALTH_S = 180;
+export const HEALTH_EVERY_MS = 1000;
+export const INSPECT_EVERY_MS = 5000;
+
+/** This machine cannot serve a preview; the message says what is missing. */
+export class Unavailable extends Error {}
+
+export interface UpRequest {
+  repoDir: string;
+  source: TreeSource;
+  pr: number;
+  /** One target of the contract, for a person trying it; land boots them all. */
+  only: string | null;
+}
+
+export interface Probe {
+  status: number;
+  revision: string | null;
+}
+
+export interface Deps {
+  host: Host;
+  state: StateDir;
+  jail: Jail;
+  platform: Platform;
+  testValuesPath: string;
+  /** GET http://127.0.0.1:<port><path>, or null when nothing accepts. */
+  probe: (port: number, path: string) => Promise<Probe | null>;
+  /** The head's tree as a tar stream: `git archive`, or the tree folder for make-preview's proof. */
+  archive: (source: TreeSource) => Readable;
+  now: () => number;
+  sleep: (ms: number) => Promise<void>;
+}
+
+export interface Have {
+  service: ServiceName;
+  state: PreviewState;
+}
+
+/** Which of a pull request's services a head keeps and which it leaves behind (a target renamed or dropped, or a
+ * repository key that a longer target name cut shorter). Pure. */
+export function upPlan(names: readonly ServiceName[], have: readonly Have[], head: string): { boot: ServiceName[]; live: ServiceName[]; drop: ServiceName[] } {
+  const live = names.filter((name) => have.some((h) => h.service === name && h.state.head === head));
+  return {
+    live,
+    boot: names.filter((name) => !live.includes(name)),
+    drop: have.map((h) => h.service).filter((name) => !names.includes(name)),
+  };
+}
+
+/** Every trace of the repository's previews whose pull request is not kept: a service with state, and a registered
+ * preview service with no state whose name carries the repository's key. Pure. */
+export function sweepPlan(repo: string, keep: ReadonlySet<number>, have: readonly Have[], registered: readonly Registered[], isPreview: (argv: readonly string[]) => boolean): ServiceName[] {
+  const fromState = have.filter((h) => h.state.repo === repo && !keep.has(h.state.pr)).map((h) => h.service);
+  const known = new Set(have.map((h) => h.service as string));
+  const claimed = new Set(have.filter((h) => h.state.repo !== repo).map((h) => parseService(h.service)!.key));
+  const key = repoKey(repo);
+  const orphans = registered.flatMap((r) => {
+    const parsed = parseService(r.name);
+    if (!parsed || known.has(r.name) || !isPreview(r.argv) || keep.has(parsed.pr) || claimed.has(parsed.key)) return [];
+    return key.startsWith(parsed.key) ? [parsed.service] : [];
+  });
+  return [...new Set([...fromState, ...orphans])].sort();
+}
+
+function failed(stage: FailedStage, target: string | null, summary: string, log: string[] = []): Failed {
+  return { failed: { stage, target, summary, log } };
+}
+
+export class PreviewRuntime {
+  private readonly deps: Deps;
+
+  constructor(deps: Deps) {
+    this.deps = deps;
+  }
+
+  async up(request: UpRequest): Promise<UpOk | Failed> {
+    const started = this.deps.now();
+    let contract;
+    try {
+      contract = readApp(request.source);
+    } catch (error) {
+      if (error instanceof ContractError) return failed("contract", null, error.message);
+      throw error;
+    }
+    const repo = repoName(request.repoDir);
+    const head = request.source.head;
+    let names: ServiceName[];
+    try {
+      names = serviceNames(repo, request.pr, contract.targets.map((t) => t.name), this.deps.host);
+    } catch (error) {
+      if (error instanceof NameError) return failed("contract", null, error.message);
+      throw error;
+    }
+    const chosen = contract.targets.flatMap((target, i) => (request.only === null || request.only === target.name ? [{ target, service: names[i]! }] : []));
+    if (chosen.length === 0) return failed("contract", request.only, `.preview/app.json declares no target ${request.only}`);
+    const have = this.deps.state.list().filter((h) => h.state.repo === repo && h.state.pr === request.pr);
+    const plan = upPlan(names, have, head);
+    const testValues = readTestValues(this.deps.testValuesPath);
+    const results = await Promise.all(chosen.map(({ target, service }) => this.bootTarget(request, repo, target, service, testValues)));
+    const failure = results.find((r): r is Failed => "failed" in r);
+    if (failure) return failure;
+    if (request.only === null) for (const service of plan.drop) await this.takeDown(service);
+    const targets = results as UpTarget[];
+    return { head, url: targets[0]!.url, ready_ms: this.deps.now() - started, targets };
+  }
+
+  private async bootTarget(request: UpRequest, repo: string, target: Target, service: ServiceName, testValues: ReadonlyMap<string, string>): Promise<UpTarget | Failed> {
+    const { state, jail, platform, host } = this.deps;
+    const head = request.source.head;
+    const url = serviceUrl(service, host).href;
+    const { env, waiting } = resolveEnvironment(target, testValues);
+    const release = state.lock(service);
+    try {
+      const was = state.read(service);
+      const answer = (u: string) => ({ name: target.name, service, url: u, waiting, public: platform.canExpose });
+      if (was?.head === head && (await this.healthy(was.port, target.healthPath, head))) return answer(url);
+      const port = state.port(service);
+      if ((await jail.run({ v: SPEC_VERSION, kind: "has", service, head })).code !== 0) {
+        const exported = await jail.run({ v: SPEC_VERSION, kind: "export", service, head }, this.deps.archive(request.source));
+        if (exported.code !== 0) return failed("export", target.name, `the head's tree did not unpack (exit ${exported.code})`, exported.lines);
+      }
+      if (target.install !== null) {
+        const installed = await jail.run({ v: SPEC_VERSION, kind: "install", service, head, dir: target.dir, command: target.install, env });
+        if (installed.code !== 0) return failed("install", target.name, `\`${target.install}\` exited ${installed.code}`, installed.lines);
+      }
+      const spec: ServeSpec = { v: SPEC_VERSION, kind: "serve", service, port, appPort: port + 1, head, dir: target.dir, origin: url.replace(/\/$/, ""), env, boot: target.boot };
+      const previous = state.writeLaunch(spec);
+      await platform.start(service, jail.serviceArgv(service, port), port);
+      const outcome = await this.waitHealthy(service, port, target.healthPath, head);
+      if (outcome !== "healthy") {
+        if (previous) {
+          state.writeLaunch(previous);
+          await platform.start(service, jail.serviceArgv(service, port), port);
+        } else {
+          await platform.remove(service);
+          state.removeLaunch(service);
+          await jail.run({ v: SPEC_VERSION, kind: "remove", service });
+        }
+        return outcome;
+      }
+      if (platform.canExpose) await platform.expose(service);
+      await jail.run({ v: SPEC_VERSION, kind: "switch", service, head });
+      state.write(service, { repo, pr: request.pr, target: target.name, head, port, url, booted_at: new Date(this.deps.now()).toISOString() });
+      return answer(url);
+    } finally {
+      release();
+    }
+  }
+
+  private async healthy(port: number, path: string, head: string): Promise<boolean> {
+    const answer = await this.deps.probe(port, path);
+    return answer !== null && answer.status === 200 && answer.revision === head;
+  }
+
+  private async waitHealthy(service: ServiceName, port: number, path: string, head: string): Promise<"healthy" | Failed> {
+    const until = this.deps.now() + HEALTH_S * 1000;
+    let inspectAt = this.deps.now() + INSPECT_EVERY_MS;
+    while (this.deps.now() < until) {
+      if (await this.healthy(port, path, head)) return "healthy";
+      if (this.deps.now() >= inspectAt) {
+        inspectAt = this.deps.now() + INSPECT_EVERY_MS;
+        const seen = await this.inspect(service, head);
+        if (seen) return seen;
+      }
+      await this.deps.sleep(HEALTH_EVERY_MS);
+    }
+    return (await this.inspect(service, head)) ?? failed("health", null, `${path} did not answer 200 with revision ${head.slice(0, 12)} within ${HEALTH_S} s`, (await this.deps.jail.run({ v: SPEC_VERSION, kind: "inspect", service })).lines.slice(1));
+  }
+
+  /** A failed boot stage of this head, read from the jail, or null while it may still come up. */
+  private async inspect(service: ServiceName, head: string): Promise<Failed | null> {
+    const seen = await this.deps.jail.run({ v: SPEC_VERSION, kind: "inspect", service });
+    if (seen.code === JAIL_FAILED) return failed("boot", null, "the jail did not start (a mount or the drop to the preview user failed)", seen.lines);
+    let status: { revision?: string; failed?: { stage: string; code: number } | null } | null = null;
+    try {
+      status = JSON.parse(seen.lines[0] ?? "null");
+    } catch {}
+    if (status?.revision === head && status.failed) {
+      return failed("boot", null, `the ${status.failed.stage} stage exited ${status.failed.code}`, seen.lines.slice(1));
+    }
+    return null;
+  }
+
+  async down(repoDir: string, pr: number): Promise<DownOk> {
+    const repo = repoName(repoDir);
+    const services = this.deps.state.list().filter((h) => h.state.repo === repo && h.state.pr === pr).map((h) => h.service);
+    const registered = await this.deps.platform.list();
+    const orphans = sweepPlan(repo, new Set(), [], registered, (argv) => this.deps.jail.isService(argv)).filter((s) => parseService(s)!.pr === pr);
+    const all = [...new Set([...services, ...orphans])].sort();
+    for (const service of all) await this.takeDown(service);
+    return { down: all.map((service) => ({ service, pr })) };
+  }
+
+  async sweep(repoDir: string, keep: ReadonlySet<number>): Promise<DownOk> {
+    const repo = repoName(repoDir);
+    const plan = sweepPlan(repo, keep, this.deps.state.list(), await this.deps.platform.list(), (argv) => this.deps.jail.isService(argv));
+    for (const service of plan) await this.takeDown(service);
+    return { down: plan.map((service) => ({ service, pr: parseService(service)!.pr })) };
+  }
+
+  /** Private first, because the public setting stays with the name; each step is fine when already done. */
+  private async takeDown(service: ServiceName): Promise<void> {
+    const release = this.deps.state.lock(service);
+    try {
+      if (this.deps.platform.canExpose) await this.deps.platform.conceal(service);
+      await this.deps.platform.remove(service);
+      await this.deps.jail.run({ v: SPEC_VERSION, kind: "remove", service });
+      this.deps.state.remove(service);
+    } finally {
+      release();
+    }
+  }
+
+  async status(): Promise<StatusOk> {
+    const registered = await this.deps.platform.list();
+    const rows: StatusRow[] = [];
+    for (const { service, state } of this.deps.state.list()) {
+      const r = registered.find((x) => x.name === service);
+      rows.push({ service, repo: state.repo, pr: state.pr, target: state.target, head: state.head, url: state.url, public: r?.exposure === "public", ready: r !== undefined && (await this.healthy(state.port, "/", state.head)) });
+    }
+    for (const r of registered) {
+      const parsed = parseService(r.name);
+      if (!parsed || !this.deps.jail.isService(r.argv) || rows.some((row) => row.service === r.name)) continue;
+      rows.push({ service: r.name, repo: null, pr: parsed.pr, target: parsed.target, head: null, url: serviceUrl(parsed.service, this.deps.host).href, public: r.exposure === "public", ready: false });
+    }
+    return { sprite: this.deps.host.sprite, previews: rows };
+  }
+}
+
+/** The repository's name, from its origin's URL, or the folder's name for a clone without one. */
+export function repoName(repoDir: string): string {
+  const origin = spawnSync("git", ["-C", repoDir, "remote", "get-url", "origin"], { encoding: "utf8" });
+  const url = origin.status === 0 ? origin.stdout.trim() : repoDir;
+  return basename(url.replace(/\/+$/, "")).replace(/\.git$/, "");
+}
+
+export function probeLocal(port: number, path: string): Promise<Probe | null> {
+  return new Promise((resolve) => {
+    const req = request({ host: "127.0.0.1", port, path, timeout: 2000, agent: false }, (res) => {
+      res.resume();
+      const revision = res.headers["x-preview-revision"];
+      resolve({ status: res.statusCode ?? 0, revision: typeof revision === "string" ? revision : null });
+    });
+    req.on("timeout", () => req.destroy());
+    req.on("error", () => resolve(null));
+    req.end();
+  });
+}
+
+export function archiveOf(source: TreeSource): Readable {
+  const child =
+    source.kind === "commit"
+      ? spawn("git", ["-C", source.repoDir, "archive", "--format=tar", source.head], { stdio: ["ignore", "pipe", "ignore"] })
+      : spawn("tar", ["-c", "-f", "-", "--exclude=./node_modules", "--exclude=./.git", "-C", source.dir, "."], { stdio: ["ignore", "pipe", "ignore"] });
+  return child.stdout!;
+}
+
+/** The runtime of this Sprite, or Unavailable. Reads the box's config for the Sprite's name and `sprite-env`, never
+ * `loadConfig`: that needs BOT_TOKEN, which the runtime never holds. */
+export function connect(agents: string = join(homedir(), ".agents")): PreviewRuntime {
+  let identity;
+  try {
+    identity = spriteIdentity(join(agents, "box"));
+  } catch (error) {
+    if (error instanceof ConfigError) throw new Unavailable(`this machine is not a provisioned Sprite: ${error.message}`);
+    throw error;
+  }
+  if (identity.spriteEnv === null) throw new Unavailable("the box's config names no sprite-env: run project.py new again");
+  if (spawnSync("id", ["-u", "preview"]).status !== 0 || !existsSync("/srv/preview")) {
+    throw new Unavailable("this Sprite has no preview user or /srv/preview: run project.py new again");
+  }
+  const tokenPath = join(agents, "secrets", "SPRITE_TOKEN");
+  const token = existsSync(tokenPath) ? readFileSync(tokenPath, "utf8").trim() || null : null;
+  const state = new StateDir(join(agents, "preview"));
+  return new PreviewRuntime({
+    host: hostOf(identity.url),
+    state,
+    jail: new Jail(join(dirname(fileURLToPath(import.meta.url)), "jail.sh"), state.tasksDir),
+    platform: new Platform({ spriteEnv: identity.spriteEnv, sprite: identity.sprite, token, run: runFile, fetch, lock: () => holdLock(join(state.root, "exposure.lock")) }),
+    testValuesPath: join(agents, "preview", "test-values.json"),
+    probe: probeLocal,
+    archive: archiveOf,
+    now: Date.now,
+    sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+  });
+}

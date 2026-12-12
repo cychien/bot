@@ -1,0 +1,130 @@
+#!/usr/bin/env node
+// The jailed side's one entry: jail.sh execs it as `preview` with the spec on fd 3. It imports only node: modules and its
+// neighbors in this folder, because the jail sees this folder alone.
+import { spawn, spawnSync } from "node:child_process";
+import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync, writeSync } from "node:fs";
+import { join } from "node:path";
+import { Front } from "./front.ts";
+import { SPEC_VERSION, type JailSpec, type JailTask, type ServeSpec } from "./jail.ts";
+import { HEAD, parseService, ROOT } from "./names.ts";
+
+export const SPEC_FD = 3;
+export const STAGES = ["prepare", "seed", "serve"] as const;
+export type Stage = (typeof STAGES)[number];
+export const CACHE = `${ROOT}/.cache`;
+const EXPORTED = ".preview-exported";
+
+/** What `inspect` reads back: the stage the last start failed at, written beside the trees by `serve`. */
+export interface BootStatus {
+  revision: string;
+  failed: { stage: Stage; code: number } | null;
+}
+
+export function appEnv(spec: ServeSpec, base: NodeJS.ProcessEnv): Record<string, string> {
+  return {
+    ...spec.env,
+    PATH: base.PATH ?? "",
+    HOME: base.HOME ?? "",
+    PORT: String(spec.appPort),
+    PREVIEW: "1",
+    PREVIEW_REVISION: spec.head,
+    PREVIEW_ORIGIN: spec.origin,
+  };
+}
+
+export function readSpec(fd: number = SPEC_FD): JailSpec {
+  const spec = JSON.parse(readFileSync(fd, "utf8")) as JailSpec;
+  if (spec.v !== SPEC_VERSION) throw new Error(`spec version ${spec.v}: run \`skit preview up\` again`);
+  if (!parseService(spec.service)) throw new Error(`${spec.service} is not a preview service`);
+  if ("head" in spec && !HEAD.test(spec.head)) throw new Error(`${spec.head} is not a commit id`);
+  return spec;
+}
+
+function serviceDir(spec: { service: string }): string {
+  return join(ROOT, spec.service);
+}
+
+export async function serve(spec: ServeSpec): Promise<number> {
+  const dir = serviceDir(spec);
+  const log = openSync(join(dir, "boot.log"), "w");
+  const status = (failed: BootStatus["failed"]) => writeFileSync(join(dir, "boot.json"), JSON.stringify({ revision: spec.head, failed } satisfies BootStatus));
+  status(null);
+  const cwd = join(dir, spec.head, spec.dir);
+  const env = appEnv(spec, process.env);
+  for (const stage of ["prepare", "seed"] as const) {
+    const command = spec.boot[stage];
+    if (command === null) continue;
+    writeSync(log, `== ${stage}: ${command}\n`);
+    const ran = spawnSync("sh", ["-c", command], { cwd, env, stdio: ["ignore", log, log] });
+    if (ran.status !== 0) {
+      status({ stage, code: ran.status ?? 1 });
+      return ran.status ?? 1;
+    }
+  }
+  writeSync(log, `== serve: ${spec.boot.serve}\n`);
+  const app = spawn("sh", ["-c", spec.boot.serve], { cwd, env, stdio: ["ignore", log, log], detached: true });
+  const front = new Front({ port: spec.port, appPort: spec.appPort, revision: spec.head });
+  const ended = new Promise<number>((resolve) => {
+    app.on("exit", (code, signal) => resolve(code ?? (signal ? 0 : 1)));
+    app.on("error", () => resolve(1));
+  });
+  const stop = () => {
+    try {
+      process.kill(-app.pid!, "SIGTERM");
+    } catch {}
+  };
+  process.on("SIGTERM", stop);
+  process.on("SIGINT", stop);
+  void front.listen();
+  const code = await ended;
+  front.close();
+  if (code !== 0) status({ stage: "serve", code });
+  closeSync(log);
+  return code;
+}
+
+export async function runTask(spec: JailTask): Promise<number> {
+  const dir = serviceDir(spec);
+  switch (spec.kind) {
+    case "has":
+      return existsSync(join(dir, spec.head, EXPORTED)) ? 0 : 1;
+    case "export": {
+      const tree = join(dir, spec.head);
+      rmSync(tree, { recursive: true, force: true });
+      mkdirSync(tree, { recursive: true });
+      const untar = spawnSync("tar", ["-x", "-f", "-", "-C", tree, "--no-same-owner", "--no-same-permissions"], { stdio: ["inherit", "inherit", "inherit"] });
+      if (untar.status !== 0) return untar.status ?? 1;
+      writeFileSync(join(tree, EXPORTED), "");
+      return 0;
+    }
+    case "install": {
+      mkdirSync(CACHE, { recursive: true });
+      const env = { ...spec.env, PATH: process.env.PATH ?? "", HOME: process.env.HOME ?? "", PREVIEW: "1", npm_config_cache: CACHE };
+      return spawnSync("sh", ["-c", spec.command], { cwd: join(dir, spec.head, spec.dir), env, stdio: ["ignore", "inherit", "inherit"] }).status ?? 1;
+    }
+    case "switch": {
+      const next = join(dir, "current.next");
+      rmSync(next, { force: true });
+      symlinkSync(spec.head, next);
+      renameSync(next, join(dir, "current"));
+      for (const entry of readdirSync(dir)) if (HEAD.test(entry) && entry !== spec.head) rmSync(join(dir, entry), { recursive: true, force: true });
+      return 0;
+    }
+    case "inspect": {
+      const read = (name: string) => (existsSync(join(dir, name)) ? readFileSync(join(dir, name), "utf8") : "");
+      process.stdout.write(`${read("boot.json").trim() || "null"}\n`);
+      process.stdout.write(read("boot.log").split("\n").slice(-40).join("\n"));
+      return 0;
+    }
+    case "remove":
+      rmSync(dir, { recursive: true, force: true });
+      return 0;
+  }
+}
+
+async function main(): Promise<number> {
+  const spec = readSpec();
+  return spec.kind === "serve" ? serve(spec) : runTask(spec);
+}
+
+if (import.meta.main) process.exitCode = await main();

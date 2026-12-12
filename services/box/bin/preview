@@ -1,0 +1,3 @@
+#!/bin/sh
+# `skit preview ...`. skit runs this from its source tree, never from an installed skill copy, so the box is beside it.
+exec node "$(dirname "$(realpath "$0")")/../src/main.ts" preview "$@"

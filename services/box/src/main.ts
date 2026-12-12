@@ -3,6 +3,7 @@
 //
 //   node services/box/src/main.ts run          the daemon (what the Sprite service runs)
 //   node services/box/src/main.ts status       config, daemon, journal backlog
+//   node services/box/src/main.ts preview ...  the preview runtime (preview/cli.ts), which `skit preview` runs
 //
 // Configuration: ~/.agents/box/config.json (config.ts). services/sprites writes it and registers the Sprite service.
 import { closeSync, mkdirSync, openSync, readFileSync, rmSync, writeFileSync, writeSync } from "node:fs";
@@ -13,6 +14,7 @@ import { type BoxConfig, loadConfig } from "./config.ts";
 import { DeskLink, Doorbell, holdAction } from "./link.ts";
 import { Journal } from "./journal.ts";
 import { LandDrain } from "./land.ts";
+import { previewMain } from "./preview/cli.ts";
 import { Supervisor } from "./supervisor.ts";
 
 export const TICK_MS = 1000;
@@ -165,11 +167,12 @@ function status(home: string): string {
 async function main(argv: string[]): Promise<number> {
   const home = join(homedir(), ".agents", "box");
   const command = argv[0] ?? "run";
+  if (command === "preview") return previewMain(argv.slice(1), { stdout: process.stdout, stderr: process.stderr });
   try {
     if (command === "run") await run(home);
     else if (command === "status") console.log(status(home));
     else {
-      console.error("usage: box run | status");
+      console.error("usage: box run | status | preview ...");
       return 2;
     }
   } catch (error) {
