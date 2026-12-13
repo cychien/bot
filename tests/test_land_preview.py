@@ -279,6 +279,21 @@ class Upgrade(unittest.TestCase):
         self.assertEqual(held.held, model.RepoConfig.from_text(legacy))
         self.assertEqual(setup.differing(lambda path: legacy if path == ".github/land.json" else None, want)[-1], ".github/land.json")
 
+    def test_setup_stops_requiring_preview_boot_once_the_fly_workflow_is_gone(self):
+        fly_config = json.dumps({"version": 1, "mode": "gated", "design": ["design/**"], "content": [],
+                                 "checks": ["test", "preview/boot"], "reviewers": ["cychien"]})
+        old = setup.desired(CONFIGURED)
+        older = tuple((path, "name: land-policy (older)\n") for path, _ in old.files[:2])
+        want = setup.desired(model.RepoConfig.from_text(fly_config))
+        contexts = lambda held: [c["context"] for rule in held.ruleset["rules"] if rule["type"] == "required_status_checks"
+                                 for c in rule["parameters"]["required_status_checks"]]
+        on_fly = setup.staged(set_up(old, config_text=fly_config, workflows=found().workflows + older
+                                     + ((".github/workflows/land-preview.yml", "name: land-preview\n"),)), want)
+        migrated = setup.staged(set_up(old, config_text=fly_config, workflows=found().workflows + older), want)
+        self.assertEqual((on_fly.held, migrated.held), (model.RepoConfig.from_text(fly_config),) * 2)
+        self.assertEqual(contexts(on_fly), ["test", "preview/boot", "land/policy"])
+        self.assertEqual(contexts(migrated), ["test", "land/policy"])
+
     def test_a_behind_pull_request_whose_only_red_check_never_reported_is_updated_not_fixed(self):
         never = (model.Check("test", model.CheckState.PASSED), model.Check("preview/boot", model.CheckState.FAILED, missing=True),
                  model.Check("land/policy", model.CheckState.PASSED))

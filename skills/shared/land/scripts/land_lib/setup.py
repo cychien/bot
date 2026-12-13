@@ -260,7 +260,9 @@ def staged(found: Found, want: Desired) -> Desired:
     """`want`, with the config and the ruleset's checks held at the default branch's while a setup pull request updates
     the land workflows. The default branch's land-policy workflow judges that pull request with the policy pasted in it,
     which may refuse a config key it predates or read a changed check list differently (an old one waits for preview/boot
-    only while it is listed), so both follow in the next setup run, once the new workflows are on the default branch."""
+    only while it is listed), so both follow in the next setup run, once the new workflows are on the default branch.
+    The held ruleset drops preview/boot once the default branch lost the Fly workflow, the only reporter it pinned, or
+    every pull request, the setup one included, would wait for a check nothing reports."""
     if found.direct_push or model.WORKFLOW_PATH not in dict(found.workflows) or found.config_text is None:
         return want
     try:
@@ -275,7 +277,10 @@ def staged(found: Found, want: Desired) -> Desired:
         # Only keys dropped (the legacy preview ones): every pasted policy accepts that, and no check is added.
         return want
     files = tuple((path, found.config_text if path == model.CONFIG_PATH else text) for path, text in want.files)
-    return dataclasses.replace(want, files=files, held=current, ruleset=ruleset(current))
+    required = current
+    if model.FLY_WORKFLOW_PATH not in dict(found.workflows):
+        required = dataclasses.replace(current, checks=tuple(check for check in current.checks if check != policy.PREVIEW_CHECK))
+    return dataclasses.replace(want, files=files, held=current, ruleset=ruleset(required))
 
 
 def found_text(found: Found, path: str) -> Optional[str]:
