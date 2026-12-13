@@ -10,38 +10,43 @@ SSH). The project `blog` lives on the Sprite `project-blog`.
 
 ```
 python3 services/sprites/project.py new blog --repo <url> [--repo <url> ...] \
-    --bot-token-file <file> --oauth-token-file <file> [--ref main]
+    [--bot-token-file <file>] [--oauth-token-file <file>] [--ref main]
+python3 services/sprites/project.py exists blog
 python3 services/sprites/project.py list
 python3 services/sprites/project.py ssh blog [--port 5173[:5173]]
 python3 services/sprites/project.py destroy blog [--yes]
 ```
 
 `--org` names another organization; `--dry-run` before the command prints every command it would run and runs none.
+`exists` exits 0 when the project's Sprite is there and 3 when it is not; `skit land setup` asks it before it makes a
+gated repository's Sprite with `new`.
 
 ## What `new` does
 
-It runs in either phase, in order, each step safe to run again:
+In order, each step safe to run again:
 
 1. Creates the Sprite unless it exists, suspending after 5 idle minutes (`auto_idle: suspend`, `idle_timeout_ms:
    300000`), and sets that policy on an existing one whose policy differs. It refuses a Sprite with any public URL.
 2. Uploads `remote.py` with `scp`; each step on the Sprite below is one guest SSH command running it.
-3. Writes `BOT_TOKEN` and `CLAUDE_CODE_OAUTH_TOKEN` from the files named into `~/.agents/secrets/` (mode 600). Each
-   value goes over the command's stdin: never an argument, a log line, a template, or another file. A rerun removes
-   the retired `SPRITE_TOKEN`. The Sprite holds no Sprites token: its previews go public through the gateway, which
-   sets them on the Sprite its bot token is named after, so that token's name on `/admin` is `project-<name>`.
+3. Writes `BOT_TOKEN` and `CLAUDE_CODE_OAUTH_TOKEN` into `~/.agents/secrets/` (mode 600). `BOT_TOKEN` comes from
+   `--bot-token-file`, else the Sprite keeps the one it holds, else the gateway issues one to this machine (`POST
+   /v1/sprites/token` under the laptop's own gateway token, never for a name that has one), named `project-<name>`.
+   `CLAUDE_CODE_OAUTH_TOKEN` comes from `--oauth-token-file`, else `~/.agents/secrets/claude-code-oauth.token`, the
+   one token every project shares (`claude setup-token`). Each value goes over the command's stdin: never an
+   argument, a log line, a template, or another file. A rerun removes the retired `SPRITE_TOKEN`. The Sprite holds no
+   Sprites token: its previews go public through the gateway, which sets them on the Sprite its bot token names.
 4. Moves the image's preinstalled Claude Code configuration (its skills and `bypassPermissions`) to `~/.claude.image`,
    once, and writes ours: the default permission mode and the `tools` MCP server with `Authorization: Bearer
    ${BOT_TOKEN}`.
-5. Installs this repository's skills and hook-runtime with `install.py all --agent claude --ref <ref>`. A rerun with
-   another ref moves the skills checkout to it.
+5. Installs this repository's skills and hook-runtime with `install.py all --agent claude --ref <ref>`, then runs
+   `skit update`, so a rerun brings them to the ref's newest commit. A rerun with another ref moves the checkout to it.
 6. Writes `~/.agents/env.sh`, sourced by every shell and by the box: the secrets read from their files, the gateway URL,
    and Claude Code's OpenTelemetry into telemetry.
 7. Clones the repositories into the home folder; the first is where sessions run. A URL with credentials in it is
    refused before anything runs: it would be printed and stored as the clone's origin.
-8. In phase 2 only, writes the land runner's `~/.agents/land/runner.json` (`land.py runner install`) for each GitHub
-   repository whose default branch ran `land setup`, with the land relay's URL, or removes it when none did. The box
-   names those repositories to the Desk, which sends it their land work. In phase 1 the laptop's runner keeps the land
-   work, so a Sprite is provisioned before the flip and `new` runs again after it.
+8. Writes the land runner's `~/.agents/land/runner.json` (`land.py runner install`) for each GitHub repository whose
+   default branch ran `land setup`, with the land relay's URL, or removes it when none did. The box names those
+   repositories to the Desk, which sends it their land work in both phases.
 9. Writes the box's `~/.agents/box/config.json` and registers it as the Sprite's `http` service on port 8080, whose
    private URL `https://http--<sprite>--default--<org>.sprites.app` is the Desk's doorbell. A changed configuration,
    secret, runner.json, or skills commit restarts it. While a turn or a land drain runs, the box holds the Sprite's

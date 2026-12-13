@@ -1,12 +1,17 @@
-import { env, listDurableObjectIds, runDurableObjectAlarm, runInDurableObject } from "cloudflare:test";
+import { env, listDurableObjectIds, runInDurableObject } from "cloudflare:test";
 import { exports } from "cloudflare:workers";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { desk } from "../src/desk";
 import { PHASE } from "../src/phase";
+import { Box, type Fake, fakeWorld, reset, rows, settle, tick } from "./harness";
 
 const update = { update_id: 1, message: { message_id: 5, date: 1, chat: { id: 1001, type: "private" }, from: { id: 1001, is_bot: false }, text: "hi" } };
+const SANDBOX = "cychien/land-sandbox";
 
-afterEach(() => vi.restoreAllMocks());
+afterEach(() => {
+  vi.useRealTimers();
+  vi.restoreAllMocks();
+});
 
 describe("phase 1, as services/phase.json ships", () => {
   it("is phase 1", () => {
@@ -28,52 +33,51 @@ describe("phase 1, as services/phase.json ships", () => {
     expect(await listDurableObjectIds(env.DESK)).toEqual([]);
   });
 
-  it("refuses a box's connection with 403, even under a good token", async () => {
-    const res = await exports.default.fetch(
-      new Request("https://chat.example/v1/box/connect", { headers: { upgrade: "websocket", authorization: "Bearer bot-brew" } }),
-    );
-    expect(res.status).toBe(403);
-  });
+  describe("land work still reaches the Sprite that holds the repository", () => {
+    let tg: Fake;
 
-  it("the Desk refuses a socket, ignores notices, and its alarm sets nothing", async () => {
-    const fetchSpy = vi.spyOn(globalThis, "fetch");
-    const stub = desk(env);
-    const res = await stub.fetch(new Request("https://desk/", { headers: { upgrade: "websocket", "x-sprite": "brew-site" } }));
-    expect(res.status).toBe(403);
-    await stub.notice({ kind: "ticket", ticket: "t_1", machine: "brew-site", session: null, operation: "dataforseo.keywords", priceUsd: 0.05, detail: "", approveUrl: "https://gw/a" });
-    await stub.landWork(["cychien/land-sandbox"]);
-    await runInDurableObject(stub, async (instance, state) => {
-      await instance.alarm();
-      expect(await state.storage.getAlarm()).toBeNull();
-      expect(state.storage.sql.exec("SELECT COUNT(*) AS n FROM cards").one().n).toBe(0);
+    beforeEach(async () => {
+      await reset();
+      tg = fakeWorld();
     });
-    expect(await runDurableObjectAlarm(stub)).toBe(false);
-    expect(fetchSpy).not.toHaveBeenCalled();
-  });
 
-  it("box sockets that outlived the switch back to phase 1 are closed: one on its hello, which does nothing, the rest by the alarm", async () => {
-    const fetchSpy = vi.spyOn(globalThis, "fetch");
-    const hello = { t: "hello", v: 1, project: "brew-site", sprite: "brew-site", url: "https://http--brew-site--default--bot-979.sprites.app", hot: [] };
-    const closed = await runInDurableObject(desk(env), async (instance, state) => {
-      const link = (sprite: string) => {
-        const [client, server] = Object.values(new WebSocketPair()) as [WebSocket, WebSocket];
-        state.acceptWebSocket(server, [sprite]);
-        server.serializeAttachment({ sprite, token: `bot-${sprite}`, checkedAt: Date.now() });
-        client.accept();
-        const close = new Promise<{ code: number; reason: string }>((r) => client.addEventListener("close", (e) => r({ code: e.code, reason: e.reason })));
-        return { server, close };
-      };
-      const talking = link("brew-site");
-      const quiet = link("seo");
-      await instance.webSocketMessage(talking.server, JSON.stringify(hello));
-      expect(state.storage.sql.exec("SELECT COUNT(*) AS n FROM projects").one().n).toBe(0);
-      await instance.alarm();
-      return Promise.all([talking.close, quiet.close]);
+    const lands = (box: Box) => box.received.filter((f) => f.t === "land").length;
+
+    it("a box links, and land work goes to it at once, with no Telegram call and no topic", async () => {
+      const box = await Box.connect("bot-brew", { repos: [SANDBOX] });
+      await tick(0);
+      expect(await rows("SELECT name, topic, repos FROM projects")).toEqual([{ name: "brew-site", topic: null, repos: JSON.stringify([SANDBOX]) }]);
+      await desk(env).landWork([SANDBOX]);
+      await settle();
+      expect(lands(box)).toBe(1);
+      await tick(60_000);
+      expect(tg.calls).toEqual([]);
     });
-    expect(closed).toEqual([
-      { code: 1008, reason: "chat is in phase 1" },
-      { code: 1008, reason: "chat is in phase 1" },
-    ]);
-    expect(fetchSpy).not.toHaveBeenCalled();
+
+    it("an unlinked Sprite's doorbell rings for land work, and its box gets the work on its hello", async () => {
+      const box = await Box.connect("bot-brew", { repos: [SANDBOX] });
+      box.ws.close(1000, "leaving");
+      await tick(0);
+      await desk(env).landWork([SANDBOX]);
+      await settle();
+      expect(tg.rings.map((r) => [r.url, r.auth, r.body])).toEqual([
+        ["https://http--brew-site--default--bot-979.sprites.app/doorbell", "Bearer sprites-token", { warm: null }],
+      ]);
+      const back = await Box.connect("bot-brew", { repos: [SANDBOX] });
+      expect(lands(back)).toBe(1);
+      expect(tg.calls).toEqual([]);
+    });
+
+    it("notices, schedules, and land events stay phase 2's: nothing is stored or painted", async () => {
+      const box = await Box.connect("bot-brew", { repos: [SANDBOX] });
+      await desk(env).notice({ kind: "ticket", ticket: "t_1", machine: "brew-site", session: null, operation: "dataforseo.keywords", priceUsd: 0.05, detail: "", approveUrl: "https://gw/a" });
+      await box.durable({ t: "landed", id: "e-1", pr: "cychien/land-sandbox#12", text: "cychien/land-sandbox#12: CI failed" });
+      await tick(60_000);
+      await runInDurableObject(desk(env), (_, state) => {
+        expect(state.storage.sql.exec("SELECT COUNT(*) AS n FROM cards").one().n).toBe(0);
+        expect(state.storage.sql.exec("SELECT COUNT(*) AS n FROM notes").one().n).toBe(0);
+      });
+      expect(tg.calls).toEqual([]);
+    });
   });
 });

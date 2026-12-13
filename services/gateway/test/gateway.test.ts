@@ -847,6 +847,38 @@ describe("GitHub installation tokens", () => {
 
 });
 
+describe("a project Sprite's bot token", () => {
+  const issue = (body: unknown, bearer = token) =>
+    gateway("/v1/sprites/token", {
+      method: "POST",
+      headers: { authorization: `Bearer ${bearer}`, "content-type": "application/json" },
+      body: JSON.stringify(body),
+    });
+
+  it("is issued once to the owner's machine, and the new token names its Sprite", async () => {
+    const first = await issue({ sprite: "project-brew" });
+    expect(first.status).toBe(201);
+    expect(first.headers.get("cache-control")).toBe("no-store");
+    const issued = (await first.json()) as { sprite: string; token: string };
+    expect(issued.sprite).toBe("project-brew");
+    expect(await book().tokenName(issued.token)).toBe("project-brew");
+    const again = await issue({ sprite: "project-brew" });
+    expect([again.status, ((await again.json()) as { error: string }).error]).toEqual([409, "exists"]);
+    expect(await book().tokenName(issued.token)).toBe("project-brew");
+  });
+
+  it("is never issued to a Sprite's own token, nor for a name that is not a project Sprite", async () => {
+    const sprite = await book().createToken("project-site");
+    const refused = await issue({ sprite: "project-brew" }, sprite);
+    expect([refused.status, ((await refused.json()) as { error: string }).error]).toEqual([403, "forbidden"]);
+    for (const body of [{ sprite: "brew" }, { sprite: "project-Brew" }, { sprite: "project-brew", ttl: 1 }, []]) {
+      expect((await issue(body)).status).toBe(400);
+    }
+    expect((await issue({ sprite: "project-brew" }, "not-a-token")).status).toBe(401);
+    expect((await book().tokens()).map((t) => t.name).filter((n) => n.startsWith("project-"))).toEqual(["project-site"]);
+  });
+});
+
 describe("a preview's URL setting", () => {
   let project: string;
   let puts: { url: string; authorization: string | null; beta: string | null; body: unknown }[];

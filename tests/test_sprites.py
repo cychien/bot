@@ -1,5 +1,6 @@
-"""sprites: `project` provisions a project's Sprite on Sprites 2 in a fixed, idempotent sequence, leaves land work with
-the laptop in phase 1, and never lets a secret reach an argument, an output, or any file but its own on the Sprite."""
+"""sprites: `project` provisions a project's Sprite on Sprites 2 in a fixed, idempotent sequence, with a bot token the
+gateway issues and the Claude Code token every project shares, and never lets a secret reach an argument, an output,
+or any file but its own on the Sprite."""
 import contextlib
 import http.server
 import io
@@ -26,6 +27,7 @@ import sprites2  # noqa: E402
 
 BOT = "bot-SECRET-4f1c9e"
 OAUTH = "sk-ant-oat01-SECRET-77aa"
+ISSUED = "sg_SECRET_issued_9d"
 URL = "https://http--project-blog--default--acme.sprites.app"
 SSH = ["ssh", "-T", "-o", "BatchMode=yes"]
 CONTROL = [*SSH, "acme@sprites.dev"]
@@ -53,10 +55,10 @@ class ControlPlane:
 
     dry = False
 
-    def __init__(self, existing=(), public=(), config=None, fail_on=None):
+    def __init__(self, existing=(), public=(), config=None, fail_on=None, holds_bot_token=False):
         idle = dict(config or project.IDLE)
         self.sprites = {name: {"config": dict(idle), "public": set(public)} for name in existing}
-        self.fail_on, self.calls = fail_on, []
+        self.fail_on, self.calls, self.holds_bot_token = fail_on, [], holds_bot_token
 
     def control(self, words):
         verb, name = words[1], words[2] if len(words) > 2 else None
@@ -88,6 +90,8 @@ class ControlPlane:
         return self.guest(argv, stdin)
 
     def guest(self, argv, stdin):
+        if argv[-1].endswith("has-secret BOT_TOKEN"):
+            return 0, "yes\n" if self.holds_bot_token else "no\n"
         return 0, ""
 
 
@@ -107,17 +111,16 @@ class Harness(unittest.TestCase):
         self.bot.write_text(BOT + "\n")
         self.oauth = self.base / "oauth-token"
         self.oauth.write_text(OAUTH + "\n")
-        self.phase_file = self.base / "phase.json"
-        self.phase(2)
-        self.said = []
+        self.said, self.issued = [], []
 
-    def phase(self, n):
-        self.phase_file.write_text(json.dumps({"phase": n}))
+    def issue(self, sprite):
+        self.issued.append(sprite)
+        return ISSUED
 
     def main(self, *argv, runner=None, ask=None):
         out, err = io.StringIO(), io.StringIO()
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
-            code = project.main(list(argv), runner=runner, home=self.home, phase_file=self.phase_file,
+            code = project.main(list(argv), runner=runner, home=self.home, issue=self.issue,
                                 ask=ask or (lambda prompt: self.fail(f"asked {prompt!r}")), say=self.said.append)
         return code, out.getvalue() + "\n".join(self.said), err.getvalue()
 
@@ -126,20 +129,21 @@ class Harness(unittest.TestCase):
                          "https://github.com/o/notes", "--bot-token-file", str(self.bot), "--oauth-token-file",
                          str(self.oauth), *extra, runner=runner)
 
-    def provisioning(self, land=True):
+    def provisioning(self, secrets=None):
         """Every command after the Sprite is in place, in order."""
         return [
             ([*SCP, str(SPRITES / "remote.py"), "project-blog--default--acme@sprites.dev:/tmp/sprites-remote.py"], None),
-            (step("secret", "BOT_TOKEN"), self.bot),
-            (step("secret", "CLAUDE_CODE_OAUTH_TOKEN"), self.oauth),
+            *(secrets if secrets is not None else [(step("secret", "BOT_TOKEN"), self.bot),
+                                                   (step("secret", "CLAUDE_CODE_OAUTH_TOKEN"), self.oauth)]),
             (step("claude", "--tools", "https://tools.xyz030206.workers.dev/mcp"), None),
             ([*SCP, str(ROOT / "install.py"), "project-blog--default--acme@sprites.dev:/tmp/bot-install.py"], None),
             (guest("python3", "-I", "/tmp/bot-install.py", "all", "--agent", "claude", "--ref", "main"), None),
+            (guest("sh", "-c", project.SKIT_UPDATE), None),
             (step("env", "--gateway", "https://gateway.xyz030206.workers.dev", "--telemetry",
                   "https://telemetry.xyz030206.workers.dev/otlp/v1/logs"), None),
             (step("repos", "https://github.com/o/blog.git", "https://github.com/o/notes"), None),
-            *([(step("land", "--relay", "https://land-relay.xyz030206.workers.dev", "https://github.com/o/blog.git",
-                     "https://github.com/o/notes"), None)] if land else []),
+            (step("land", "--relay", "https://land-relay.xyz030206.workers.dev", "https://github.com/o/blog.git",
+                  "https://github.com/o/notes"), None),
             (step("box", "--sprite", "project-blog", "--url", URL, "--project", "blog", "--dir-name", "blog", "--desk",
                   "wss://chat.xyz030206.workers.dev/v1/box/connect", "--tools", "https://tools.xyz030206.workers.dev/mcp",
                   "--telemetry", "https://telemetry.xyz030206.workers.dev/otlp/v1/logs", "--gateway",
@@ -148,12 +152,12 @@ class Harness(unittest.TestCase):
             (step("check", "--user", "sprite"), None),
         ]
 
-    def fresh_sequence(self, land=True):
+    def fresh_sequence(self, secrets=None):
         return [
             (control("sprite get project-blog"), None),
             (control(f"sprite create project-blog --input-json '{IDLE_JSON}'"), None),
             (control("sprite get project-blog"), None),
-            *self.provisioning(land),
+            *self.provisioning(secrets),
         ]
 
 
@@ -203,34 +207,91 @@ class New(Harness):
                                           "first, as in `ssh acme@sprites.dev sprite update project-blog --private`\n"))
         self.assertEqual(len(plane.calls), 1)
 
-    def test_phase_one_provisions_everything_but_the_land_runner(self):
-        self.phase(1)
-        plane = ControlPlane()
-        code, _, err = self.new(plane)
-        self.assertEqual((code, err), (0, ""))
-        self.assertEqual(plane.calls, self.fresh_sequence(land=False))
-        self.assertIn("project-blog: phase 1, so the laptop's land runner keeps the land work; run `new` again after "
-                      "the flip", self.said)
+    def bare_new(self, runner):
+        return self.main("--org", "acme", "new", "blog", "--repo", "https://github.com/o/blog.git", "--repo",
+                         "https://github.com/o/notes", runner=runner)
 
-    def test_an_unknown_phase_refuses_before_any_command(self):
-        self.phase_file.write_text('{"phase": 3}')
+    def shared_claude_token(self):
+        path = self.home / ".agents" / "secrets" / "claude-code-oauth.token"
+        path.parent.mkdir(parents=True)
+        path.write_text(OAUTH + "\n")
+        return path
+
+    def test_with_no_token_files_the_gateway_issues_the_bot_token_and_every_project_shares_the_claude_token(self):
+        shared = self.shared_claude_token()
         plane = ControlPlane()
-        code, _, err = self.new(plane)
-        self.assertEqual((code, plane.calls), (1, []))
-        self.assertEqual(err, f"project new: {self.phase_file}: phase is 3, not 1 or 2\n")
+        code, out, err = self.bare_new(plane)
+        self.assertEqual((code, err), (0, ""))
+        self.assertEqual(self.issued, ["project-blog"])
+        sent = [(argv, stdin.text if isinstance(stdin, project.Value) else stdin) for argv, stdin in plane.calls]
+        self.assertEqual(sent, self.fresh_sequence([(step("has-secret", "BOT_TOKEN"), None),
+                                                    (step("secret", "BOT_TOKEN"), ISSUED),
+                                                    (step("secret", "CLAUDE_CODE_OAUTH_TOKEN"), shared)]))
+        self.assertIn("project-blog: a bot token from the gateway", self.said)
+        self.assertNotIn(ISSUED, out + err + json.dumps([c[0] for c in plane.calls]) + repr([c[1] for c in plane.calls]))
+
+    def test_a_sprite_that_holds_a_bot_token_keeps_it_and_nothing_is_issued(self):
+        shared = self.shared_claude_token()
+        plane = ControlPlane(holds_bot_token=True)
+        code, _, err = self.bare_new(plane)
+        self.assertEqual((code, err, self.issued), (0, "", []))
+        self.assertEqual(plane.calls, self.fresh_sequence([(step("has-secret", "BOT_TOKEN"), None),
+                                                           (step("secret", "CLAUDE_CODE_OAUTH_TOKEN"), shared)]))
+        self.assertIn("project-blog: keeps its bot token", self.said)
+
+    def test_without_the_shared_claude_token_nothing_runs_and_the_error_says_how_to_make_it(self):
+        plane = ControlPlane()
+        code, _, err = self.bare_new(plane)
+        self.assertEqual((code, plane.calls, self.issued), (1, [], []))
+        self.assertEqual(err, f"project new: no Claude Code token at {self.home / '.agents/secrets/claude-code-oauth.token'}: "
+                              "run `claude setup-token` once and save the token it prints there (mode 600); every "
+                              "project's Sprite shares it\n")
+
+    def test_the_gateway_issues_a_token_only_for_a_sprite_it_has_none_for(self):
+        issue = project.issue_from_gateway(self.home)
+        with self.assertRaisesRegex(project.Failed, "not connected to the gateway"):
+            issue("project-blog")
+        answers = {"project-blog": (201, {"sprite": "project-blog", "token": ISSUED}),
+                   "project-taken": (409, {"error": "exists", "message": "x"})}
+        seen = []
+
+        class Gateway(http.server.BaseHTTPRequestHandler):
+            def do_POST(self):
+                body = json.loads(self.rfile.read(int(self.headers["content-length"])))
+                seen.append((self.path, self.headers["authorization"], body))
+                status, answer = answers[body["sprite"]]
+                self.send_response(status)
+                self.end_headers()
+                self.wfile.write(json.dumps(answer).encode())
+
+            def log_message(self, *args):
+                pass
+
+        server = http.server.HTTPServer(("127.0.0.1", 0), Gateway)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        config = self.home / ".agents" / "gateway" / "config.json"
+        config.parent.mkdir(parents=True)
+        config.write_text(json.dumps({"url": f"http://127.0.0.1:{server.server_port}/", "token": "laptop-token"}))
+        self.assertEqual(issue("project-blog"), ISSUED)
+        with self.assertRaisesRegex(project.Failed, r"project-taken has a bot token on the gateway but the Sprite holds "
+                                                    r"none; revoke project-taken on http://127\.0\.0\.1:\d+/admin"):
+            issue("project-taken")
+        self.assertEqual(seen[0], ("/v1/sprites/token", "Bearer laptop-token", {"sprite": "project-blog"}))
 
     def test_dry_run_prints_every_command_and_runs_none(self):
         with mock.patch.object(subprocess, "run", side_effect=AssertionError("ran a command")):
             code, out, err = self.new(None, "--ref", "feat/assistant", before=["--dry-run"])
         lines = [line for line in self.said if line.startswith("  $ ")]
         self.assertEqual((code, err), (0, ""))
-        self.assertEqual(len(lines), 15)
+        self.assertEqual(len(lines), 16)
         self.assertEqual(lines[1], f"  $ ssh -T -o BatchMode=yes acme@sprites.dev "
                                    f"{shlex.quote(f'sprite create project-blog --input-json {shlex.quote(IDLE_JSON)}')}")
         self.assertEqual(lines[4], f"  $ ssh -T -o BatchMode=yes project-blog--default--acme@sprites.dev "
                                    f"'python3 -I /tmp/sprites-remote.py secret BOT_TOKEN' < {self.bot}")
         self.assertIn("all --agent claude --ref feat/assistant", lines[8])
-        self.assertIn(f"--url {URL}", lines[12])
+        self.assertIn(f"--url {URL}", lines[13])
         self.assertEqual(self.said[-1], f"  write {self.home / '.ssh' / 'projects' / 'blog.conf'} and include it from "
                                         f"{self.home / '.ssh' / 'config'}")
         self.assertNotIn(BOT, out)
@@ -518,6 +579,8 @@ class Sprite(ControlPlane):
             self.uploads[argv[-1].rsplit(":", 1)[1]] = argv[-2]
             return 0, ""
         command = shlex.split(argv[-1])
+        if command == ["sh", "-c", project.SKIT_UPDATE]:
+            return 0, ""
         assert command[:2] == ["python3", "-I"], command
         if command[2] == "/tmp/bot-install.py":
             self.skit()

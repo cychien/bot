@@ -1,6 +1,7 @@
 // A project Sprite's preview URLs go public through here: the switch needs the organization's own token (a token limited
 // to one Sprite cannot change its URL settings), which only the gateway holds.
 import type { Env } from "./env";
+import { ledger } from "./ledger";
 import { recordCall } from "./telemetry";
 import { AGENT_HEADER, SESSION_HEADER, json } from "./util";
 
@@ -33,6 +34,33 @@ export function parseUrlAuth(body: unknown): UrlAuthRequest | string {
   }
   if (auth !== "public" && auth !== "sprite") return 'auth must be "public" or "sprite".';
   return { sprite, service, auth };
+}
+
+/** POST /v1/sprites/token, for a machine `client()` already named: the bot token of a project Sprite that has none,
+ * issued to one of the owner's own machines so provisioning needs no trip to /admin. A Sprite's own token is refused,
+ * so no project can mint another's identity, and an existing name is never reissued, so a live Sprite keeps its token. */
+export async function spriteTokenRoute(request: Request, env: Env, machine: string): Promise<Response> {
+  let body: unknown;
+  try {
+    body = await request.json();
+  } catch {
+    return json({ error: "invalid_json", message: "The body must be a JSON object." }, 400);
+  }
+  const { sprite, ...rest } = (typeof body === "object" && body !== null && !Array.isArray(body) ? body : { sprite: null }) as Record<string, unknown>;
+  if (Object.keys(rest).length) return json({ error: "invalid_params", message: `Unknown fields: ${Object.keys(rest).sort().join(", ")}.` }, 400);
+  if (typeof sprite !== "string" || !PROJECT_SPRITE.test(sprite)) {
+    return json({ error: "invalid_params", message: "sprite must be a project Sprite: project-<name>." }, 400);
+  }
+  if (machine.startsWith("project-")) {
+    return json({ error: "forbidden", message: `${machine} is a project Sprite's token; only the owner's own machines issue Sprite tokens.` }, 403);
+  }
+  const book = ledger(env);
+  if ((await book.tokens()).some((t) => t.name === sprite)) {
+    return json({ error: "exists", message: `${sprite} already has a bot token; revoke it on /admin to issue a new one.` }, 409);
+  }
+  const token = await book.createToken(sprite);
+  console.log(JSON.stringify({ event: "gateway.sprite_token_issued", sprite, by: machine }));
+  return new Response(JSON.stringify({ sprite, token }), { status: 201, headers: { "content-type": "application/json", "cache-control": "no-store" } });
 }
 
 /** POST /v1/sprites/url-auth, for a machine `client()` already named: sets one preview service's URL on the machine's

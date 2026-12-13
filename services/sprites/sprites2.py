@@ -87,6 +87,13 @@ class Sprites:
         if code != 0:
             raise Failed(f"{step} failed (exit {code})")
 
+    def guest_output(self, step, sprite, argv):
+        """What `argv` prints in the Sprite, as its user."""
+        code, out = self.runner.run([*SSH, f"{guest_user(sprite, self.org)}@{HOST}", shlex.join(argv)], capture=True)
+        if code != 0:
+            raise Failed(f"{step} failed (exit {code})")
+        return out
+
     def upload(self, step, sprite, local, remote):
         code, _ = self.runner.run([*SCP, str(local), f"{guest_user(sprite, self.org)}@{HOST}:{remote}"])
         if code != 0:

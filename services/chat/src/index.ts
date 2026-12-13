@@ -4,8 +4,8 @@
 //   POST /telegram/webhook    Telegram -> verify secret, owner only -> Desk.receive -> 200 carrying the 👀 reaction
 //   GET  /v1/box/connect      a project Sprite's box WebSocket, under its bot token -> the Desk
 //
-// Inert in phase 1 (services/phase.json): the webhook answers 200 with an empty body and does nothing, and box connect
-// answers 403.
+// In phase 1 (services/phase.json) the webhook answers 200 with an empty body and does nothing; boxes still connect,
+// for land work.
 import { Desk, desk } from "./desk";
 import type { Env } from "./env";
 import { PHASE } from "./phase";
@@ -32,8 +32,7 @@ async function telegramWebhook(request: Request, env: Env): Promise<Response> {
 }
 
 async function boxConnect(request: Request, env: Env): Promise<Response> {
-  if (PHASE !== 2) return new Response(null, { status: 403 });
-  if (!env.TELEGRAM_API_TOKEN || !env.OWNER_TELEGRAM_ID) return Response.json({ error: "not_configured" }, { status: 503 });
+  if (PHASE === 2 && (!env.TELEGRAM_API_TOKEN || !env.OWNER_TELEGRAM_ID)) return Response.json({ error: "not_configured" }, { status: 503 });
   if (request.headers.get("upgrade")?.toLowerCase() !== "websocket") return new Response(null, { status: 426 });
   const token = /^Bearer\s+(\S+)$/i.exec(request.headers.get("authorization") ?? "")?.[1];
   if (!token) return new Response(null, { status: 401 });

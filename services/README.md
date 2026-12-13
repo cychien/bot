@@ -48,13 +48,27 @@ it when they are built, and the provisioning script reads it, so a change takes 
 | --- | --- | --- |
 | Approval notices (gateway) | a message from the owner's bot in their Telegram chat | the project's topic in Telegram, through the `NOTICES` binding; the phase 1 message and a logged `gateway.notify_misconfigured` if the binding is missing |
 | Telegram webhook (chat) | answers 200 with an empty body, does nothing | takes the owner's messages |
-| Box connect (chat) | 403 | a project Sprite's box dials in |
-| Desk alarm (chat) | does nothing: no doorbell, no keep-warm, no schedule | rings doorbells, keeps Sprites warm, fires schedules |
-| Provisioning (sprites) | creates project Sprites, without their land runner | creates them, with the land runner of each gated repository they hold |
-| Land work (red CI, conflicts, review comments) | the laptop's land runner takes it from the relay's inbox | chat sends it to the box of the Sprite that holds the repository, waking it, and the box's drain posts each agent's start and end in the project's topic |
+| Box connect (chat) | a project Sprite's box dials in, for land work | a project Sprite's box dials in, for turns and land work |
+| Desk alarm (chat) | rings doorbells for land work; no keep-warm, schedule, or topic | rings doorbells, keeps Sprites warm, fires schedules, opens topics |
+| Land work (red CI, conflicts, review comments) | chat sends it to the box of the Sprite that holds the repository, waking it | the same, and the box's drain posts each agent's start and end in the project's topic |
 
-`tools`, `telemetry`, and `relay` do not read it: they serve both phases unchanged, and the relay tells chat about land
-work in both, which chat ignores in phase 1.
+Every Claude Code session runs on its project's Sprite, so land work goes there in both phases; the phase decides only
+whether Telegram is on. `tools`, `telemetry`, and `relay` do not read it.
+
+### Land work on the Sprites
+
+Once, in this order:
+
+1. From `services/chat`: `npx wrangler secret put SPRITES_TOKEN < ~/.agents/secrets/sprites-bot-979-chat.token` (the
+   organization's token narrowed to `read` and `proxy`, for the doorbell), then deploy chat.
+2. Deploy the gateway from `services/gateway`, for `/v1/sprites/token`, which issues a project Sprite's bot token.
+3. Save the Claude Code token every project shares at `~/.agents/secrets/claude-code-oauth.token` (mode 600), from
+   `claude setup-token`.
+4. Stop the laptop's land runner, `skit land runner uninstall`: a pull request the laptop takes reports its preview as
+   `no-sprite`, and that report stands for its head.
+5. Run `skit land setup` in each gated repository, which makes a missing Sprite, and
+   `python3 services/sprites/project.py new <name> --repo <url>` for each Sprite that exists, which adds its land runner
+   and updates its skills.
 
 ### Before the flip
 
@@ -62,9 +76,9 @@ Each step works in phase 1, so the flip itself only switches. Keep this order: a
 the gateway's Fly token route, which the new gateway drops, and a migration's proof photographs its preview through a
 public URL, which only the new gateway can set.
 
-1. Provision each project: `python3 services/sprites/project.py new <name> --repo <url> ... --bot-token-file <file>
-   --oauth-token-file <file>`. The bot token's name on the gateway's `/admin` is the Sprite's, `project-<name>`: the
-   gateway sets a preview's URL public only on the Sprite its caller's token names.
+1. Provision each project: `skit land setup` in a gated repository makes its Sprite, or run
+   `python3 services/sprites/project.py new <name> --repo <url> ...`. The gateway issues the Sprite's bot token, named
+   after it, `project-<name>`: it sets a preview's URL public only on the Sprite its caller's token names.
 2. Give the land App `Checks: Read and write` in its GitHub settings, and accept the new permission on every
    installation: land reports `preview/boot` as the App.
 3. In each repository still on Fly previews (`.github/workflows/land-preview.yml` on its default branch, which `next`
@@ -96,11 +110,7 @@ public URL, which only the new gateway can set.
    unset, chat refuses every box.
 3. Deploy chat, then the gateway, so the gateway's `NOTICES` binding finds the chat it sends to.
 4. Point the bot at chat: Telegram's `setWebhook` with `https://<chat>/telegram/webhook` and the webhook secret.
-5. Stop the laptop's land runner, `skit land runner uninstall`, before any Sprite takes land work: a pull request the
-   laptop takes reports its preview as `no-sprite`, and that report stands for its head.
-6. Run `python3 services/sprites/project.py new` again for each project's Sprite (provisioned before the flip): in phase
-   2 it adds the Sprite's land runner.
-7. Check: a message in a project's topic gets 👀 and a reply from its Sprite; a paid call's approval arrives as a card in
+5. Check: a message in a project's topic gets 👀 and a reply from its Sprite; a paid call's approval arrives as a card in
    that topic and not as a plain message in the bot's chat; a red check on an open pull request starts an agent on the
    Sprite that holds its repository, whose start and end appear in the project's topic; `skit land runner status` on
    the laptop ends `launchd job not running`.

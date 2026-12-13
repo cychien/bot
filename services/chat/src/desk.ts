@@ -11,7 +11,7 @@
 //
 // One object, because one owner sends a few messages an hour and every path above touches the same few rows: a second
 // object would add a hop to every event for no concurrency anyone needs. Box links are hibernatable WebSockets, so an
-// idle month costs no duration. In phase 1 it does nothing: no doorbell, no schedule fires, no cards.
+// idle month costs no duration. In phase 1 it holds only box links and land work: no turns, topics, schedules, or cards.
 import { DurableObject } from "cloudflare:workers";
 import type { Notice } from "../../gateway/src/contract";
 import type { Env } from "./env";
@@ -87,7 +87,6 @@ export const FAILED_GAP_MS = 5000;
 export const GIVE_UP_AFTER = 3;
 export const TOPIC_RETRY_MS = 30_000;
 const DOORBELL_TIMEOUT_MS = 30_000;
-const PHASE_ONE = "chat is in phase 1";
 /** A revoked bot token stops being served within this long. */
 export const TOKEN_RECHECK_MS = 5 * 60_000;
 /** A paint the object did not live to finish is resumed by the alarm after one Telegram call's longest wait. */
@@ -214,7 +213,7 @@ export class Desk extends DurableObject<Env> {
   }
 
   private get ownerChat(): number {
-    return Number(this.env.OWNER_TELEGRAM_ID);
+    return Number(this.env.OWNER_TELEGRAM_ID ?? 0);
   }
 
   /** One owner message. Idempotent on the update id. Persists before answering, so a turn Telegram saw acknowledged
@@ -264,7 +263,7 @@ export class Desk extends DurableObject<Env> {
   async fetch(request: Request): Promise<Response> {
     const sprite = request.headers.get("x-sprite");
     const token = request.headers.get("x-bot-token");
-    if (PHASE !== 2 || !sprite || !token) return new Response(null, { status: 403 });
+    if (!sprite || !token) return new Response(null, { status: 403 });
     if (request.headers.get("upgrade")?.toLowerCase() !== "websocket") return new Response(null, { status: 426 });
     for (const old of this.ctx.getWebSockets(sprite)) hangUp(old, 1000, "replaced");
     const pair = new WebSocketPair();
@@ -281,13 +280,9 @@ export class Desk extends DurableObject<Env> {
     await this.settle();
   }
 
-  /** Whether the box on `ws` is still served: only in phase 2, and only while its bot token names its Sprite, asked of
-   * the gateway again once TOKEN_RECHECK_MS has passed. A socket that is not is closed. */
+  /** Whether the box on `ws` is still served: only while its bot token names its Sprite, asked of the gateway again
+   * once TOKEN_RECHECK_MS has passed. A socket that is not is closed. */
   private serving(ws: WebSocket, now: number): Promise<boolean> | boolean {
-    if (PHASE !== 2) {
-      hangUp(ws, 1008, PHASE_ONE);
-      return false;
-    }
     const a = attachment(ws);
     if (now - a.checkedAt < TOKEN_RECHECK_MS) return true;
     let check = this.rechecks.get(ws);
@@ -331,10 +326,9 @@ export class Desk extends DurableObject<Env> {
     await this.settle();
   }
 
-  /** From the land relay, through ChatRpc (phase 2 only): `repos` have work. Each project holding one has it marked due
+  /** From the land relay, through ChatRpc, in both phases: `repos` have work. Each project holding one has it marked due
    * and delivered: at once to a linked box, else by its doorbell, or on its next hello. Marking twice is harmless. */
   async landWork(repos: string[]): Promise<void> {
-    if (PHASE !== 2) return;
     const now = Date.now();
     const wanted = new Set(repos.map((r) => r.toLowerCase()));
     for (const project of this.projects()) {
@@ -361,13 +355,9 @@ export class Desk extends DurableObject<Env> {
     }
   }
 
-  /** Every due time is derived from rows, so a lost alarm is recovered by the next one set. Phase 1: nothing, and a
-   * box socket left from phase 2 is closed. */
+  /** Every due time is derived from rows, so a lost alarm is recovered by the next one set. Schedules and topics are
+   * phase 2's: phase 1 has no Telegram. */
   async alarm(): Promise<void> {
-    if (PHASE !== 2) {
-      for (const ws of this.ctx.getWebSockets()) hangUp(ws, 1008, PHASE_ONE);
-      return;
-    }
     const now = Date.now();
     await Promise.all(this.links().map((ws) => this.serving(ws, now)));
     const until = this.setting("limited_until");
@@ -397,13 +387,13 @@ export class Desk extends DurableObject<Env> {
         }
       }
     }
-    for (const schedule of this.schedules()) {
+    for (const schedule of PHASE === 2 ? this.schedules() : []) {
       const fire = dueFire(schedule, this.timezone, now);
       if (fire !== null) this.fire(schedule, fire, now);
     }
     this.sql.exec("DELETE FROM updates WHERE at < ?", now - UPDATE_TTL_MS);
     this.sql.exec("DELETE FROM land_events WHERE at < ?", now - LAND_EVENT_TTL_MS);
-    this.ctx.waitUntil(this.openTopics());
+    if (PHASE === 2) this.ctx.waitUntil(this.openTopics());
     await this.settle();
   }
 
@@ -479,7 +469,7 @@ export class Desk extends DurableObject<Env> {
   private landed(sprite: string, ws: WebSocket, frame: Extract<BoxFrame, { t: "landed" }>, now: number): void {
     const project = this.projectOfSprite(sprite);
     const fresh = this.sql.exec("INSERT OR IGNORE INTO land_events (id, at) VALUES (?, ?)", `${sprite}:${frame.id}`, now).rowsWritten > 0;
-    if (project && fresh) {
+    if (project && fresh && PHASE === 2) {
       const html = project.topic === null ? `<b>${escape(project.name)}</b>: ${escape(frame.text)}` : escape(frame.text);
       this.note(project.chat, project.topic ?? 0, html, null, now);
     }
@@ -519,7 +509,7 @@ export class Desk extends DurableObject<Env> {
         now,
         repos,
       );
-      this.ctx.waitUntil(this.openTopics());
+      if (PHASE === 2) this.ctx.waitUntil(this.openTopics());
     }
     this.send(ws, { t: "welcome", limitedUntil: this.limitedUntil(now) });
     if (this.limitedUntil(now) === null) this.deliver(frame.project, ws);
@@ -691,13 +681,14 @@ export class Desk extends DurableObject<Env> {
       if (project.topic !== null || this.creating.has(project.name)) continue;
       this.creating.add(project.name);
       try {
-        const answer = await this.telegram.createTopic(project.chat, project.name);
+        const answer = await this.telegram.createTopic(this.ownerChat, project.name);
         if (!answer.ok) {
           console.log(JSON.stringify({ event: "chat.topic_failed", project: project.name, message: answer.description }));
           continue;
         }
-        this.sql.exec("UPDATE projects SET topic = ? WHERE name = ?", answer.result, project.name);
-        this.note(project.chat, answer.result, `🟢 ${escape(project.name)} is connected. Messages here run on its Sprite.`, null, Date.now());
+        // A project a phase 1 box made has no owner chat yet.
+        this.sql.exec("UPDATE projects SET chat = ?, topic = ? WHERE name = ?", this.ownerChat, answer.result, project.name);
+        this.note(this.ownerChat, answer.result, `🟢 ${escape(project.name)} is connected. Messages here run on its Sprite.`, null, Date.now());
       } finally {
         this.creating.delete(project.name);
       }
@@ -875,9 +866,8 @@ export class Desk extends DurableObject<Env> {
   }
 
   /** The alarm at the next thing due, from the rows: painting, the usage limit, doorbell retries,
-   * schedules, topics to open, and updates to forget. None in phase 1. */
+   * schedules and topics to open (phase 2), and updates to forget. */
   private async reschedule(): Promise<void> {
-    if (PHASE !== 2) return;
     const now = Date.now();
     const due: number[] = [];
     // A running paint reschedules when it ends; until then, only its stall.
@@ -890,9 +880,9 @@ export class Desk extends DurableObject<Env> {
       if (this.socket(project.sprite) === null && this.waiting(project.name) && (Number(row.rings) < DOORBELL_TRIES || row.told !== "unreachable")) {
         due.push((num(row.rang_at) ?? now) + RING_AGAIN_MS);
       }
-      if (project.topic === null) due.push(now + TOPIC_RETRY_MS);
+      if (PHASE === 2 && project.topic === null) due.push(now + TOPIC_RETRY_MS);
     }
-    for (const s of this.schedules()) {
+    for (const s of PHASE === 2 ? this.schedules() : []) {
       const next = nextFire(s.cron, this.timezone, s.lastFiredAt ?? s.createdAt);
       if (Number.isFinite(next)) due.push(next);
     }

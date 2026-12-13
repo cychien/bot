@@ -26,6 +26,9 @@ PR = model.PRRef(SITE, 12)
 RELAY = "https://land-relay.example.workers.dev"
 
 
+REAL_PLAN = land.project_sprite.plan
+
+
 class Home(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -33,6 +36,9 @@ class Home(unittest.TestCase):
         patch = unittest.mock.patch.dict(os.environ, {"LAND_HOME": f"{self.tmp.name}/land", "LAND_RUNNER_HOME": f"{self.tmp.name}/runner"})
         patch.start()
         self.addCleanup(patch.stop)
+        sprite = unittest.mock.patch.object(land.project_sprite, "plan", return_value=(None, None))
+        self.sprite_plan = sprite.start()
+        self.addCleanup(sprite.stop)
 
 
 class JoinedBySetup(Home):
@@ -102,6 +108,62 @@ class SetupOnce(Home):
                 self.assertEqual(land.cmd_setup(args), code, answer)
             self.assertEqual((len(applied), len(asked)), (applies, 1), answer)
             self.assertRegex(asked[0], r"Apply these \d+ changes\? \[y/N\] $")
+
+
+class ProjectSprite(Home):
+    SANDBOX = model.Repo("cychien", "Land_Sandbox")
+
+    def answers(self, code, stderr=""):
+        calls = []
+
+        def run(argv, **kw):
+            calls.append(argv)
+            return subprocess.CompletedProcess(argv, code, "", stderr)
+        return calls, run
+
+    def test_the_plan_creates_a_missing_sprite_named_after_the_repository_and_nothing_for_one_that_is_there(self):
+        script = land.project_sprite.provisioner()
+        self.assertEqual(script, pathlib.Path(__file__).resolve().parents[1] / "services" / "sprites" / "project.py")
+        calls, run = self.answers(3)
+        change, note = REAL_PLAN(self.SANDBOX, run)
+        self.assertEqual((change.what, change.summary, note), ("sprite", "create the project Sprite project-land-sandbox holding "
+                                                               "cychien/Land_Sandbox, with a bot token the gateway issues", None))
+        self.assertEqual(calls, [[sys.executable, str(script), "exists", "land-sandbox"]])
+        self.assertEqual(REAL_PLAN(self.SANDBOX, self.answers(0)[1]), (None, None))
+        self.assertEqual(REAL_PLAN(self.SANDBOX, self.answers(1, "x\nproject exists: reading project-land-sandbox failed (exit 255)\n")[1]),
+                         (None, "could not read whether project-land-sandbox exists (project exists: reading project-land-sandbox "
+                                "failed (exit 255)); run setup again"))
+        calls, run = self.answers(0)
+        self.assertTrue(land.project_sprite.create(self.SANDBOX, run))
+        self.assertEqual(calls, [[sys.executable, str(script), "new", "land-sandbox", "--repo", "https://github.com/cychien/Land_Sandbox.git"]])
+        self.assertFalse(land.project_sprite.create(self.SANDBOX, self.answers(1)[1]))
+
+    def test_setup_lists_the_sprite_last_makes_it_after_the_gate_and_stops_when_it_fails(self):
+        sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+        from test_land import found as found_state
+        change = land.setup.Change("sprite", "create the project Sprite project-land-sandbox holding cychien/land-sandbox")
+        self.sprite_plan.return_value = (change, None)
+        args = types.SimpleNamespace(repo="cychien/land-sandbox", design=None, content=None, check=None, reviewer=None, apply=True)
+        for made, code, said in ((True, land.EXIT_OK, "Applied"), (False, land.EXIT_USAGE, "stopped: the project Sprite is not ready")):
+            order = []
+            with unittest.mock.patch.object(land.setup, "Gh"), unittest.mock.patch.object(land.setup, "read", return_value=found_state()), \
+                    unittest.mock.patch.object(land.setup, "apply", side_effect=lambda gh, f, want, changes, say: order.append(changes[-1])), \
+                    unittest.mock.patch.object(land.project_sprite, "create", side_effect=lambda repo: order.append(repo) or made), \
+                    unittest.mock.patch("sys.stdout", io.StringIO()) as out:
+                self.assertEqual(land.cmd_setup(args), code)
+            self.assertEqual(order, [change, model.Repo("cychien", "land-sandbox")])
+            self.assertIn("  - sprite: create the project Sprite project-land-sandbox holding cychien/land-sandbox", out.getvalue())
+            self.assertIn(said, out.getvalue())
+
+    def test_a_note_says_why_setup_makes_no_sprite(self):
+        sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+        from test_land import found as found_state
+        self.sprite_plan.return_value = (None, "no project Sprite: this skills checkout has no services/sprites/project.py")
+        args = types.SimpleNamespace(repo="cychien/land-sandbox", design=None, content=None, check=None, reviewer=None, apply=False)
+        with unittest.mock.patch.object(land.setup, "Gh"), unittest.mock.patch.object(land.setup, "read", return_value=found_state()), \
+                unittest.mock.patch("sys.stdout", io.StringIO()) as out:
+            land.cmd_setup(args)
+        self.assertIn("  - no project Sprite: this skills checkout has no services/sprites/project.py", out.getvalue())
 
 
 class Config(Home):

@@ -69,6 +69,8 @@ The `telemetry` Worker (`services/telemetry`) owns the D1 `events` table. Every 
 
 `POST /v1/sprites/url-auth` with `{"sprite": "project-<name>", "service": "<repo>-pr-<n>[-<target>]", "auth": "public" | "sprite"}` and a bot token named after that Sprite sets that one preview service's URL on it, and answers `{sprite, service, auth}`, or 404 `service_not_found`. The Sprite is the token's name: a request naming another answers 403 `wrong_sprite` before anything changes, and the service must be a preview's, so a project's machine reaches no other Sprite and no other URL.
 
+`POST /v1/sprites/token` with `{"sprite": "project-<name>"}` and one of the owner's own machine tokens issues that Sprite's bot token and answers 201 `{sprite, token}` (`Cache-Control: no-store`), so `project.py new` needs no trip to `/admin`. A Sprite's own token (a name starting `project-`) is refused with 403, so no project mints another's identity, and a name that already has a token answers 409 `exists`, so a live Sprite keeps its token; revoking it on `/admin` frees the name.
+
 `POST /v1/github/installation-token` with `{"repo": "<owner>/<name>", "access": "read" | "write"}` and a bot token answers `{token, expires_at, bot, repo, access, permissions}`. The token is a GitHub App installation token: it works for that one repository and expires within the hour. The route takes no other field, so a request cannot name permissions or a second repository.
 
 - **Where.** Only a repository the owner installed the App on; anything else answers `404 not_installed`. The App is private, so it installs only on the owner's account, and its installation list is the gateway's allowlist.

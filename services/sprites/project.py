@@ -1,15 +1,17 @@
 #!/usr/bin/env python3
 """project: create, reach, and destroy the Sprite that holds one project (phase 2 of the assistant), on Sprites 2.
 
-usage: project.py [--org ORG] [--dry-run] new NAME --repo URL [--repo URL ...] --bot-token-file F --oauth-token-file F
+usage: project.py [--org ORG] [--dry-run] new NAME --repo URL [--repo URL ...] [--bot-token-file F] [--oauth-token-file F]
                                               [--ref REF] [--workers DOMAIN]
+       project.py [--org ORG] [--dry-run] exists NAME
        project.py [--org ORG] [--dry-run] list
        project.py [--org ORG] [--dry-run] ssh NAME [--port LOCAL[:REMOTE]]
        project.py [--org ORG] [--dry-run] destroy NAME [--yes]
 
-`new` runs in either phase and is safe to run again: it skips what is already in place. In phase 1 it leaves the land
-work with the laptop's runner. --dry-run prints every command and runs none. Secrets go from the named files to the
-Sprite on the command's stdin, never through an argument, a log line, or a file outside ~/.agents/secrets on the Sprite.
+`new` is safe to run again: it skips what is already in place and brings the skills to the newest commit of the ref.
+A Sprite with no bot token gets one the gateway issues to this machine; the Claude Code token is the one every project
+shares. --dry-run prints every command and runs none. Secrets go to the Sprite on the command's stdin, never through an
+argument, a log line, or a file outside ~/.agents/secrets on the Sprite.
 """
 import argparse
 import json
@@ -18,13 +20,17 @@ import re
 import shlex
 import subprocess
 import sys
+import urllib.error
+import urllib.request
 
 import remote
 import sprites2
 
 HERE = pathlib.Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
-PHASE_FILE = HERE.parent / "phase.json"
+CLAUDE_TOKEN = pathlib.Path(".agents") / "secrets" / "claude-code-oauth.token"
+GATEWAY_CONFIG = pathlib.Path(".agents") / "gateway" / "config.json"
+SKIT_UPDATE = 'exec python3 "$HOME/.agents/skit/source/skit/skit.py" update'
 PREFIX = "project-"
 NAME = re.compile(r"[a-z0-9](?:-?[a-z0-9])*")
 REMOTE = "/tmp/sprites-remote.py"
@@ -35,10 +41,21 @@ DOORBELL_PORT = 8080
 IDLE = {"auto_idle": "suspend", "idle_timeout_ms": 300_000}
 WORKERS = "xyz030206.workers.dev"
 SSH_INCLUDE = "Include projects/*.conf"
+ABSENT = 3
 
 
 class Failed(Exception):
     pass
+
+
+class Value:
+    """A secret held in memory on its way to a command's stdin; it never prints."""
+
+    def __init__(self, label, text):
+        self.label, self.text = label, text
+
+    def __repr__(self):
+        return self.label
 
 
 class Shell:
@@ -50,6 +67,8 @@ class Shell:
         stdout = subprocess.PIPE if capture else None
         if stdin is None:
             r = subprocess.run(argv, stdout=stdout, text=True)
+        elif isinstance(stdin, Value):
+            r = subprocess.run(argv, input=stdin.text, stdout=stdout, text=True)
         else:
             with open(stdin, "rb") as f:
                 r = subprocess.run(argv, stdin=f, stdout=stdout, text=True)
@@ -65,7 +84,7 @@ class DryRun:
         self.say = say
 
     def run(self, argv, stdin=None, capture=False):
-        self.say("  $ " + shlex.join(argv) + (f" < {shlex.quote(str(stdin))}" if stdin else ""))
+        self.say("  $ " + shlex.join(argv) + (f" < {stdin!r}" if isinstance(stdin, Value) else f" < {shlex.quote(str(stdin))}" if stdin else ""))
         return 0, ""
 
 
@@ -107,20 +126,52 @@ def not_private(sprite):
                           if s.get("auth") != "sprite" and not remote.PREVIEW_SERVICE.fullmatch(n))
 
 
+def issue_from_gateway(home):
+    """The `issue` of Projects: a project Sprite's bot token from the gateway this machine is connected to."""
+    def issue(sprite):
+        try:
+            saved = json.loads((home / GATEWAY_CONFIG).read_text())
+            url, token = saved["url"].rstrip("/"), saved["token"]
+        except (OSError, ValueError, KeyError, AttributeError):
+            raise Failed(f"this machine is not connected to the gateway ({home / GATEWAY_CONFIG}); connect it with "
+                         "`guard.py gateway connect`, or pass --bot-token-file") from None
+        request = urllib.request.Request(f"{url}/v1/sprites/token", data=json.dumps({"sprite": sprite}).encode(),
+                                         headers={"authorization": f"Bearer {token}", "content-type": "application/json"})
+        try:
+            with urllib.request.urlopen(request, timeout=30) as response:
+                return json.loads(response.read())["token"]
+        except urllib.error.HTTPError as e:
+            answer = json.loads(e.read() or b"{}")
+            if answer.get("error") == "exists":
+                raise Failed(f"{sprite} has a bot token on the gateway but the Sprite holds none; revoke {sprite} on "
+                             f"{url}/admin and run this again") from None
+            raise Failed(f"the gateway did not issue {sprite}'s bot token: {e.code} {answer.get('message', '')}".rstrip()) from None
+        except (urllib.error.URLError, OSError, ValueError, KeyError) as e:
+            raise Failed(f"the gateway did not issue {sprite}'s bot token: {e}") from None
+    return issue
+
+
 class Projects:
-    def __init__(self, runner, org, home=None, phase_file=PHASE_FILE, ask=input, say=print):
-        self.runner, self.org, self.phase_file, self.ask, self.say = runner, org, phase_file, ask, say
+    def __init__(self, runner, org, home=None, issue=None, ask=input, say=print):
+        self.runner, self.org, self.ask, self.say = runner, org, ask, say
         self.sprites = sprites2.Sprites(runner, org)
         self.home = pathlib.Path(home or pathlib.Path.home())
+        self.issue = issue or issue_from_gateway(self.home)
 
     def remote(self, step, sprite, *words, stdin=None):
         self.sprites.guest(step, sprite, ["python3", "-I", REMOTE, *words], stdin=stdin)
 
-    def phase(self):
-        phase = json.loads(self.phase_file.read_text()).get("phase")
-        if phase not in (1, 2):
-            raise Failed(f"{self.phase_file}: phase is {phase!r}, not 1 or 2")
-        return phase
+    def bot_token(self, sprite):
+        """The Sprite's bot token on its way in, or None when the Sprite already holds one."""
+        held = self.sprites.guest_output("reading whether the Sprite holds a bot token", sprite,
+                                         ["python3", "-I", REMOTE, "has-secret", "BOT_TOKEN"])
+        if held.strip() == "yes":
+            self.say(f"{sprite}: keeps its bot token")
+            return None
+        if self.runner.dry:
+            return Value("<the bot token the gateway issues>", "")
+        self.say(f"{sprite}: a bot token from the gateway")
+        return Value("<the bot token the gateway issued>", self.issue(sprite))
 
     def ensure_sprite(self, sprite):
         """Create the Sprite unless it exists, suspending after 5 idle minutes, and require every URL of it private."""
@@ -149,30 +200,33 @@ class Projects:
         twice = sorted({f for f in folders if folders.count(f) > 1})
         if twice:
             raise Failed(f"two repositories would clone into {', '.join(twice)}")
-        secrets = {
-            "BOT_TOKEN": secret_file("--bot-token-file", pathlib.Path(bot_token_file).expanduser()),
-            "CLAUDE_CODE_OAUTH_TOKEN": secret_file("--oauth-token-file", pathlib.Path(oauth_token_file).expanduser()),
-        }
-        phase = self.phase()
+        bot = secret_file("--bot-token-file", pathlib.Path(bot_token_file).expanduser()) if bot_token_file else None
+        if oauth_token_file:
+            oauth = secret_file("--oauth-token-file", pathlib.Path(oauth_token_file).expanduser())
+        elif (self.home / CLAUDE_TOKEN).is_file() and (self.home / CLAUDE_TOKEN).stat().st_size:
+            oauth = self.home / CLAUDE_TOKEN
+        else:
+            raise Failed(f"no Claude Code token at {self.home / CLAUDE_TOKEN}: run `claude setup-token` once and save the "
+                         "token it prints there (mode 600); every project's Sprite shares it")
         urls = endpoints(workers)
 
         self.say(f"{sprite}: the Sprite")
         self.ensure_sprite(sprite)
         self.sprites.upload("uploading the provisioning steps", sprite, HERE / "remote.py", REMOTE)
         self.say(f"{sprite}: secrets")
-        for secret, path in secrets.items():
-            self.remote(f"writing {secret}", sprite, "secret", secret, stdin=path)
+        bot = bot or self.bot_token(sprite)
+        for secret, value in (("BOT_TOKEN", bot), ("CLAUDE_CODE_OAUTH_TOKEN", oauth)):
+            if value is not None:
+                self.remote(f"writing {secret}", sprite, "secret", secret, stdin=value)
         self.say(f"{sprite}: Claude Code configuration, skills, and hooks")
         self.remote("replacing the image's Claude Code configuration", sprite, "claude", "--tools", urls["tools"])
         self.sprites.upload("uploading the installer", sprite, ROOT / "install.py", INSTALLER)
         self.sprites.guest("installing the skills", sprite, ["python3", "-I", INSTALLER, "all", "--agent", "claude", "--ref", ref])
+        self.sprites.guest("updating the skills", sprite, ["sh", "-c", SKIT_UPDATE])
         self.remote("writing the shell environment", sprite, "env", "--gateway", urls["gateway"], "--telemetry", urls["telemetry"])
         self.say(f"{sprite}: repositories")
         self.remote("cloning the repositories", sprite, "repos", *repos)
-        if phase == 2:
-            self.remote("configuring land work", sprite, "land", "--relay", urls["relay"], *repos)
-        else:
-            self.say(f"{sprite}: phase 1, so the laptop's land runner keeps the land work; run `new` again after the flip")
+        self.remote("configuring land work", sprite, "land", "--relay", urls["relay"], *repos)
         self.say(f"{sprite}: the box")
         self.remote("installing the box", sprite, "box", "--sprite", sprite,
                     "--url", sprites2.service_url(sprite, "http", self.org), "--project", name,
@@ -183,6 +237,10 @@ class Projects:
         host = self.write_ssh_entry(name)
         if not self.runner.dry:
             self.say(f"{sprite}: ready. `ssh {host}` for a shell; Claude Desktop's SSH session connects to {host}.")
+
+    def exists(self, name):
+        """Whether the project's Sprite is there: `exists` exits 0 when it is and ABSENT when it is not."""
+        return self.sprites.get(sprite_name(name, self.org)) is not None
 
     def list(self):
         found = self.sprites.control("listing Sprites", "sprite", "list")
@@ -248,12 +306,14 @@ def parser():
     new.add_argument("name")
     new.add_argument("--repo", action="append", required=True, help="a repository to clone (repeatable); the first is "
                      "where sessions run")
-    new.add_argument("--bot-token-file", required=True, help="the file holding the Sprite's bot token")
-    new.add_argument("--oauth-token-file", required=True, help="the file holding CLAUDE_CODE_OAUTH_TOKEN "
+    new.add_argument("--bot-token-file", help="the file holding the Sprite's bot token (default: the Sprite keeps the one "
+                     "it holds, or the gateway issues one)")
+    new.add_argument("--oauth-token-file", help=f"the file holding CLAUDE_CODE_OAUTH_TOKEN (default ~/{CLAUDE_TOKEN}) "
                      "(`claude setup-token`)")
     new.add_argument("--ref", default="main", help="the branch of this repository to install (default main)")
     new.add_argument("--workers", default=WORKERS, help=f"the workers.dev subdomain of the services (default {WORKERS})")
     sub.add_parser("list", help="the project Sprites")
+    sub.add_parser("exists", help="exit 0 when the project's Sprite is there, 3 when it is not").add_argument("name")
     ssh = sub.add_parser("ssh", help="a shell on a project's Sprite, writing its SSH entry for Claude Desktop")
     ssh.add_argument("name")
     ssh.add_argument("--port", help="instead, forward LOCAL[:REMOTE] to the Sprite's 127.0.0.1 until interrupted")
@@ -271,6 +331,8 @@ def main(argv=None, runner=None, **kw):
         projects = Projects(runner, a.org or sprites2.default_org(), say=say, **kw)
         if a.command == "new":
             projects.new(a.name, a.repo, a.bot_token_file, a.oauth_token_file, a.ref, a.workers)
+        elif a.command == "exists":
+            return 0 if projects.exists(a.name) else ABSENT
         elif a.command == "list":
             projects.list()
         elif a.command == "ssh":

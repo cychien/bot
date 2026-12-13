@@ -42,7 +42,7 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from land_lib import preview_request
-from land_lib import by_hand, github, mode, model, paths, policy, previews, setup, siblings, steward, workspace  # noqa: E402
+from land_lib import by_hand, github, mode, model, paths, policy, previews, project_sprite, setup, siblings, steward, workspace  # noqa: E402
 
 EXIT_OK, EXIT_ACT, EXIT_USAGE = 0, 1, 2
 
@@ -187,7 +187,10 @@ def cmd_setup(args: argparse.Namespace) -> int:
         return EXIT_USAGE
     want = setup.staged(found, setup.desired(config, found.app.app_id))
     checked = setup.audit(found, want)
-    changes = setup.diff(found, want)
+    sprite, sprite_note = project_sprite.plan(repo)
+    if sprite_note:
+        checked = dataclasses.replace(checked, notes=checked.notes + (sprite_note,))
+    changes = setup.diff(found, want) + ((sprite,) if sprite else ())
     print(setup.report(found, want, changes, checked))
     app_missing = found.app.installed is False
     if existing is None and not given:
@@ -207,6 +210,11 @@ def cmd_setup(args: argparse.Namespace) -> int:
             setup.apply(gh, found, want, changes, say=lambda line: print(f"  {line}"))
         except setup.SetupError as e:
             print(f"  stopped: {e}\nThe repository is at least as gated as it was; fix the cause and run setup again.")
+            return EXIT_USAGE
+        sys.stdout.flush()
+        if sprite and not project_sprite.create(repo):
+            print(f"  stopped: the project Sprite is not ready; the lines above say why. The gate is in place; run setup "
+                  "again to finish the Sprite.")
             return EXIT_USAGE
         print(f"Applied {len(changes)} change{'s' if len(changes) != 1 else ''}.")
     joined = _join_runner(repo)

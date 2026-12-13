@@ -147,6 +147,13 @@ def secret(name):
     print(f"secret {name}: written")
 
 
+def has_secret(name):
+    if name not in SECRETS:
+        raise Failed(f"unknown secret {name}")
+    path = agents() / "secrets" / name
+    print("yes" if path.is_file() and path.read_text().strip() else "no")
+
+
 def claude(tools):
     """Move the image's preinstalled Claude Code configuration aside once, then keep ours: no bypassPermissions, the
     tools MCP server with the bot token read from the environment. Settings are merged, so skit's hooks survive a
@@ -415,6 +422,7 @@ def main(argv):
     parser = argparse.ArgumentParser(prog="remote.py")
     steps = parser.add_subparsers(dest="step", required=True)
     steps.add_parser("secret").add_argument("name")
+    steps.add_parser("has-secret").add_argument("name")
     steps.add_parser("claude").add_argument("--tools", required=True)
     p = steps.add_parser("env")
     p.add_argument("--gateway", required=True)
@@ -433,6 +441,8 @@ def main(argv):
     try:
         if a.step == "secret":
             secret(a.name)
+        elif a.step == "has-secret":
+            has_secret(a.name)
         elif a.step == "claude":
             claude(a.tools)
         elif a.step == "env":
