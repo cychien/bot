@@ -32,7 +32,7 @@ class World {
   failStart = false;
   failExport = false;
   failPut = false;
-  answeringSprite = HOST.sprite;
+  tokenSprite = HOST.sprite;
   switchFails = false;
   testValues = new Map<string, object>();
   trees = new Set<string>();
@@ -154,14 +154,15 @@ class World {
   private readonly fetch = (async (url: string, init: { method: string; body?: string; headers: Record<string, string> }) => {
     assert.equal(url, "https://gateway.example/v1/sprites/url-auth");
     assert.deepEqual([init.method, init.headers.authorization], ["POST", "Bearer bot-token"]);
-    const asked = JSON.parse(init.body!) as { service: string; auth: string };
+    const asked = JSON.parse(init.body!) as { sprite: string; service: string; auth: string };
+    if (asked.sprite !== this.tokenSprite) return new Response(`{"error":"wrong_sprite","message":"This bot token is ${this.tokenSprite}'s"}`, { status: 403 });
     const named: Record<string, { auth: string }> = { [asked.service]: { auth: asked.auth } };
     const missing = Object.keys(named).find((name) => !this.services[name]);
     if (missing) return new Response('{"error":{"code":"service_not_found"}}', { status: 404 });
     if (this.failPut && Object.values(named).some((n) => n.auth === "public")) return new Response("upstream", { status: 502 });
     this.puts++;
     Object.assign(this.urlSettings.services, named);
-    return new Response(JSON.stringify({ sprite: this.answeringSprite, service: asked.service, auth: asked.auth }), { status: 200 });
+    return new Response(JSON.stringify({ sprite: asked.sprite, service: asked.service, auth: asked.auth }), { status: 200 });
   }) as unknown as typeof fetch;
 }
 
@@ -253,13 +254,14 @@ describe("preview up", () => {
     assert.deepEqual([world.serving.get(4100), world.serving.get(4102)], [A, A]);
   });
 
-  test("a gateway that set another Sprite's service fails the boot and names the bot token to fix", async () => {
+  test("a bot token named after another Sprite fails the boot and leaves nothing public", async () => {
     const world = new World();
-    world.answeringSprite = "project-other";
+    world.tokenSprite = "project-other";
     await assert.rejects(
       world.runtime().up({ repoDir: "/home/sprite/site", source: world.source(A, contract([{ name: "app" }])), pr: 7, only: null }),
-      new RegExp(`set site-pr-7 on project-other.*bot token named ${HOST.sprite}`),
+      /403 .*wrong_sprite/,
     );
+    assert.deepEqual(world.urlSettings.services, {});
   });
 
   test("a first head whose export fails leaves no port reserved and no tree", async () => {

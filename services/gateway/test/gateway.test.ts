@@ -871,11 +871,11 @@ describe("a preview's URL setting", () => {
   afterEach(() => delete (env as { SPRITES_TOKEN?: string }).SPRITES_TOKEN);
 
   it("sets one preview service of the caller's own Sprite with the organization's token", async () => {
-    expect(await outcome(await set({ service: "site-pr-7-admin", auth: "public" }))).toEqual({
+    expect(await outcome(await set({ sprite: "project-site", service: "site-pr-7-admin", auth: "public" }))).toEqual({
       status: 200,
       body: { sprite: "project-site", service: "site-pr-7-admin", auth: "public" },
     });
-    expect(await outcome(await set({ service: "site-pr-7", auth: "sprite" }))).toMatchObject({ status: 200 });
+    expect(await outcome(await set({ sprite: "project-site", service: "site-pr-7", auth: "sprite" }))).toMatchObject({ status: 200 });
     expect(puts).toEqual([
       { url: "PUT https://api.sprites.dev/v1/sprites/project-site", authorization: "Bearer org-token", beta: "2026-12-01", body: { url_settings: { services: { "site-pr-7-admin": { auth: "public" } } } } },
       { url: "PUT https://api.sprites.dev/v1/sprites/project-site", authorization: "Bearer org-token", beta: "2026-12-01", body: { url_settings: { services: { "site-pr-7": { auth: "sprite" } } } } },
@@ -883,37 +883,43 @@ describe("a preview's URL setting", () => {
   });
 
   it("touches no Sprite but the caller's, and no URL but a preview service's", async () => {
-    expect((await outcome(await set({ service: "site-pr-7", auth: "public" }, token))).body.error).toBe("forbidden");
+    expect((await outcome(await set({ sprite: "project-site", service: "site-pr-7", auth: "public" }, token))).body.error).toBe("forbidden");
     for (const body of [
-      { service: "site-pr-7", auth: "public", sprite: "project-other" },
-      { service: "site", auth: "public" },
-      { service: "site-pr-0", auth: "public" },
-      { service: "site-pr-7--project-other", auth: "public" },
-      { service: "Site-pr-7", auth: "public" },
-      { service: `${"a".repeat(60)}-pr-7`, auth: "public" },
-      { service: "site-pr-7", auth: "private" },
-      { auth: "public" },
+      { sprite: "project-site", service: "site-pr-7", auth: "public", name: "x" },
+      { sprite: "site", service: "site-pr-7", auth: "public" },
+      { sprite: "project-site", service: "site", auth: "public" },
+      { sprite: "project-site", service: "site-pr-0", auth: "public" },
+      { sprite: "project-site", service: "site-pr-7--project-other", auth: "public" },
+      { sprite: "project-site", service: "Site-pr-7", auth: "public" },
+      { sprite: "project-site", service: `${"a".repeat(60)}-pr-7`, auth: "public" },
+      { sprite: "project-site", service: "site-pr-7", auth: "private" },
+      { sprite: "project-site", auth: "public" },
+      { service: "site-pr-7", auth: "public" },
       ["site-pr-7"],
     ]) {
       expect((await set(body)).status, JSON.stringify(body)).toBe(400);
     }
-    expect((await set({ service: "site-pr-7", auth: "public" }, "sg_wrong")).status).toBe(401);
+    expect((await set({ sprite: "project-site", service: "site-pr-7", auth: "public" }, "sg_wrong")).status).toBe(401);
+    expect((await outcome(await set({ sprite: "project-other", service: "site-pr-7", auth: "public" })))).toMatchObject({ status: 403, body: { error: "wrong_sprite" } });
     expect(puts).toEqual([]);
   });
 
   it("says a gone service is gone, an upstream refusal is upstream's, and a gateway without the token is unset", async () => {
     sprites = () => new Response('{"error":{"code":"service_not_found"}}', { status: 404 });
-    expect((await outcome(await set({ service: "site-pr-7", auth: "sprite" }))).body.error).toBe("service_not_found");
+    expect((await outcome(await set({ sprite: "project-site", service: "site-pr-7", auth: "sprite" }))).body.error).toBe("service_not_found");
     sprites = () => new Response('{"error":"this token cannot update a sprite\'s provider parameters"}', { status: 403 });
-    expect(await outcome(await set({ service: "site-pr-7", auth: "public" }))).toMatchObject({ status: 502, body: { error: "upstream_error" } });
+    expect(await outcome(await set({ sprite: "project-site", service: "site-pr-7", auth: "public" }))).toMatchObject({ status: 502, body: { error: "upstream_error" } });
     sprites = (_url, init) => new Response(`bad request: ${new Headers(init?.headers).get("authorization")}`, { status: 400 });
-    const echoed = await set({ service: "site-pr-7", auth: "public" });
+    const echoed = await set({ sprite: "project-site", service: "site-pr-7", auth: "public" });
     expect([echoed.status, (await echoed.text()).includes("org-token")]).toEqual([502, false]);
     sprites = () =>
+      new Response(new ReadableStream({ start: (controller) => controller.error(new Error("connection reset")) }), { status: 500 });
+    expect(await outcome(await set({ sprite: "project-site", service: "site-pr-7", auth: "public" }))).toMatchObject({ status: 502, body: { error: "upstream_unreachable" } });
+    sprites = () =>
       new Response(new ReadableStream({ start: (controller) => controller.error(new Error("connection reset")) }), { status: 200 });
-    expect(await outcome(await set({ service: "site-pr-7", auth: "public" }))).toMatchObject({ status: 502, body: { error: "upstream_unreachable" } });
+    expect(await outcome(await set({ sprite: "project-site", service: "site-pr-7", auth: "public" }))).toMatchObject({ status: 200 });
     delete (env as { SPRITES_TOKEN?: string }).SPRITES_TOKEN;
-    expect(await outcome(await set({ service: "site-pr-7", auth: "public" }))).toMatchObject({ status: 503, body: { error: "not_configured" } });
+    expect(await outcome(await set({ sprite: "project-site", service: "site-pr-7", auth: "public" }))).toMatchObject({ status: 503, body: { error: "not_configured" } });
   });
 });
 

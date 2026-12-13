@@ -17,19 +17,22 @@ const LABEL_MAX = 63;
 export type UrlAuth = "public" | "sprite";
 
 export interface UrlAuthRequest {
+  /** The Sprite the caller believes it is: refused unless it is the token's, so a misplaced token changes nothing. */
+  sprite: string;
   service: string;
   auth: UrlAuth;
 }
 
 export function parseUrlAuth(body: unknown): UrlAuthRequest | string {
   if (typeof body !== "object" || body === null || Array.isArray(body)) return "The body must be an object.";
-  const { service, auth, ...rest } = body as Record<string, unknown>;
+  const { sprite, service, auth, ...rest } = body as Record<string, unknown>;
   if (Object.keys(rest).length) return `Unknown fields: ${Object.keys(rest).sort().join(", ")}.`;
+  if (typeof sprite !== "string" || !PROJECT_SPRITE.test(sprite)) return "sprite must be a project Sprite: project-<name>.";
   if (typeof service !== "string" || !PREVIEW_SERVICE.test(service) || service.length > LABEL_MAX) {
     return "service must be a preview service: <repository>-pr-<number>[-<target>].";
   }
   if (auth !== "public" && auth !== "sprite") return 'auth must be "public" or "sprite".';
-  return { service, auth };
+  return { sprite, service, auth };
 }
 
 /** POST /v1/sprites/url-auth, for a machine `client()` already named: sets one preview service's URL on the machine's
@@ -46,6 +49,9 @@ export async function urlAuthRoute(request: Request, env: Env, ctx: ExecutionCon
   if (typeof parsed === "string") return json({ error: "invalid_params", message: parsed }, 400);
   if (!PROJECT_SPRITE.test(machine)) {
     return json({ error: "forbidden", message: `${machine} is not a project Sprite's machine token, so it has no preview URLs.` }, 403);
+  }
+  if (parsed.sprite !== machine) {
+    return json({ error: "wrong_sprite", message: `This bot token is ${machine}'s; ${parsed.sprite} needs a bot token named ${parsed.sprite}.` }, 403);
   }
   if (!env.SPRITES_TOKEN) return json({ error: "not_configured", message: "The gateway has no SPRITES_TOKEN." }, 503);
   const answer = await setUrlAuth(env.SPRITES_TOKEN, machine, parsed);
@@ -78,13 +84,16 @@ async function setUrlAuth(token: string, sprite: string, request: UrlAuthRequest
   } catch (error) {
     return { status: 502, body: { error: "upstream_unreachable", message: `Sprites did not answer: ${String(error)}` } };
   }
+  if (response.ok) {
+    response.body?.cancel().catch(() => {});
+    return { status: 200, body: { sprite, service: request.service, auth: request.auth } };
+  }
   let text: string;
   try {
     text = await response.text();
   } catch (error) {
     return { status: 502, body: { error: "upstream_unreachable", message: `Sprites broke off its answer: ${String(error)}` } };
   }
-  if (response.ok) return { status: 200, body: { sprite, service: request.service, auth: request.auth } };
   if (response.status === 404 && text.includes("service_not_found")) {
     return { status: 404, body: { error: "service_not_found", message: `${sprite} has no service ${request.service}.` } };
   }

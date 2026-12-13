@@ -67,7 +67,7 @@ The `telemetry` Worker (`services/telemetry`) owns the D1 `events` table. Every 
 
 ## GitHub tokens for land
 
-`POST /v1/sprites/url-auth` with `{"service": "<repo>-pr-<n>[-<target>]", "auth": "public" | "sprite"}` and a bot token named after a project Sprite (`project-<name>`) sets that one preview service's URL on that Sprite, and answers `{sprite, service, auth}`, or 404 `service_not_found`. The Sprite is the token's name, never the request's, and the service must be a preview's, so a project's machine reaches no other Sprite and no other URL.
+`POST /v1/sprites/url-auth` with `{"sprite": "project-<name>", "service": "<repo>-pr-<n>[-<target>]", "auth": "public" | "sprite"}` and a bot token named after that Sprite sets that one preview service's URL on it, and answers `{sprite, service, auth}`, or 404 `service_not_found`. The Sprite is the token's name: a request naming another answers 403 `wrong_sprite` before anything changes, and the service must be a preview's, so a project's machine reaches no other Sprite and no other URL.
 
 `POST /v1/github/installation-token` with `{"repo": "<owner>/<name>", "access": "read" | "write"}` and a bot token answers `{token, expires_at, bot, repo, access, permissions}`. The token is a GitHub App installation token: it works for that one repository and expires within the hour. The route takes no other field, so a request cannot name permissions or a second repository.
 

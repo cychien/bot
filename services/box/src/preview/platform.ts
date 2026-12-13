@@ -91,7 +91,7 @@ export class Platform {
     try {
       response = await this.deps.fetch(`${gateway.url}/v1/sprites/url-auth`, {
         method: "POST",
-        body: JSON.stringify({ service, auth }),
+        body: JSON.stringify({ sprite: this.deps.sprite, service, auth }),
         headers: { authorization: `Bearer ${gateway.token}`, "content-type": "application/json", "user-agent": "skit-preview" },
         signal: AbortSignal.timeout(CALL_TIMEOUT_MS),
       });
@@ -99,12 +99,8 @@ export class Platform {
       throw new PlatformError(`setting ${service} ${auth}: the gateway did not answer (${(error as Error).message})`);
     }
     const text = await response.text();
-    if (missingOk && response.status === 404 && text.includes("service_not_found")) return;
-    if (!response.ok) throw new PlatformError(`setting ${service} ${auth}: the gateway answered ${response.status} ${text.slice(0, 200)}`);
-    const set = JSON.parse(text) as { sprite?: unknown };
-    if (set.sprite !== this.deps.sprite) {
-      throw new PlatformError(`the gateway set ${service} on ${String(set.sprite)}, the Sprite this one's BOT_TOKEN is named after: give ${this.deps.sprite} a bot token named ${this.deps.sprite}`);
-    }
+    if (response.ok || (missingOk && response.status === 404 && text.includes("service_not_found"))) return;
+    throw new PlatformError(`setting ${service} ${auth}: the gateway answered ${response.status} ${text.slice(0, 200)}`);
   }
 
   async remove(service: ServiceName): Promise<void> {
