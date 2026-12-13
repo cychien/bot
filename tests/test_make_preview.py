@@ -301,6 +301,20 @@ class Prove(Repo):
 
 
 class Command(Repo):
+    def test_write_names_each_target_dockerfile_and_says_what_it_deleted(self):
+        self.fly()
+        self.put(".preview/website.Dockerfile", "FROM caddy\n")
+        self.put(".preview/website.Caddyfile", ":8080\n")
+        git(self.root, "add", "-A")
+        git(self.root, "commit", "-qm", "targets")
+        self.assertIn(".preview/website.Caddyfile", install.status(self.install)[0])
+        done = subprocess.run([sys.executable, str(SKILL / "bin" / "make-preview"), "--repo", str(self.root), "write"],
+                              capture_output=True, text=True)
+        self.assertEqual(done.stdout.splitlines()[:7], [
+            "deleted .github/workflows/land-preview.yml", "deleted .preview/control", "deleted .preview/Dockerfile",
+            "deleted .preview/Caddyfile", "deleted .preview/website.Caddyfile", "deleted .preview/website.Dockerfile",
+            "wrote .preview/app.json"])
+
     def test_the_command_line_runs_status_from_inside_the_repository(self):
         self.put("src/app.py", "")
         self.commit(gated=False)

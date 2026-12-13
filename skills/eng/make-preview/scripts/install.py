@@ -30,6 +30,7 @@ RETIRED = SKILL / "assets" / "retired-workflows"
 APP = ".preview/app.json"
 README = ".preview/README.md"
 FLY_FILES = (".preview/control", ".preview/Dockerfile", ".preview/Caddyfile")
+FLY_FILE_PATTERNS = (".preview/*.Dockerfile", ".preview/*.Caddyfile")
 ENV_FILE = ".env.preview"
 ENV_EXAMPLE = ".env.preview.example"
 ENV_HEADER = """\
@@ -167,8 +168,14 @@ def stored_values(install: Install) -> dict[str, str]:
     return {k: v for k, v in data.items() if isinstance(v, str)} if isinstance(data, dict) else {}
 
 
+def fly_files(root: Path) -> tuple[str, ...]:
+    """What Fly previews needed: the fixed names, and each target's own Dockerfile and Caddyfile."""
+    named = sorted({str(p.relative_to(root)) for pattern in FLY_FILE_PATTERNS for p in root.glob(pattern)})
+    return (*FLY_FILES, *named)
+
+
 def fly_leftovers(install: Install) -> tuple[str, ...]:
-    present = [path for path in (*retired_workflows(install.retired), *FLY_FILES) if (install.root / path).exists()]
+    present = [path for path in (*retired_workflows(install.retired), *fly_files(install.root)) if (install.root / path).exists()]
     app = read_app(install.root)
     if app is not None and app.get("version") == 1:
         present.append(f"{APP} (version 1)")
@@ -278,10 +285,10 @@ def write(install: Install, extra_keys: tuple[str, ...]) -> tuple[str, ...]:
         if not KEY.fullmatch(key):
             raise Refused(f"--key {key} is not a variable name")
     inside = root.resolve()
-    for path in (*retired_workflows(install.retired), *FLY_FILES, *WRITTEN):
+    for path in (*retired_workflows(install.retired), *fly_files(root), *WRITTEN):
         if not (root / path).parent.resolve().is_relative_to(inside) or (path in WRITTEN and (root / path).is_symlink()):
             raise Refused(f"{path} is a symbolic link or lies outside the repository through one; nothing was changed")
-    for path in (*retired_workflows(install.retired), *FLY_FILES):
+    for path in (*retired_workflows(install.retired), *fly_files(root)):
         target = root / path
         if target.is_symlink():
             target.unlink()
@@ -412,7 +419,7 @@ def run_command(args: argparse.Namespace, install: Install, runtime=None) -> int
         return 0
     if args.command == "write":
         for path in write(install, tuple(args.key)):
-            print(f"wrote {path}")
+            print(f"{'wrote' if (install.root / path).exists() else 'deleted'} {path}")
         return 0
     if args.command == "keys":
         kept, empty = keys(install)
