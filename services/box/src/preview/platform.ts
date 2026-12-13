@@ -1,11 +1,9 @@
-// The Sprite's platform for preview services: `sprite-env` for the guest's own services, and the HTTP API, with the
-// Sprite's own token, for exposure, which the guest API cannot set.
+// The Sprite's platform for preview services: `sprite-env` for the guest's own services, and the gateway for exposure,
+// which neither the guest API nor a token limited to this Sprite can set.
 import { execFile } from "node:child_process";
 import type { ServiceName } from "./names.ts";
 
 export const CALL_TIMEOUT_MS = 30_000;
-export const API = "https://api.sprites.dev";
-export const API_BETA = "2026-12-01";
 
 export type Exposure = "public" | "authenticated";
 
@@ -25,8 +23,8 @@ export interface Ran {
 export interface PlatformDeps {
   spriteEnv: string;
   sprite: string;
-  /** A token limited to this Sprite (SPRITE_TOKEN), or null on a Sprite provisioned before previews could be public. */
-  token: string | null;
+  /** The gateway and this Sprite's bot token (BOT_TOKEN), or null on a Sprite without one: its previews stay private. */
+  gateway: { url: string; token: string } | null;
   run: (file: string, args: string[]) => Promise<Ran>;
   fetch: typeof fetch;
 }
@@ -50,7 +48,7 @@ export class Platform {
   }
 
   get canExpose(): boolean {
-    return this.deps.token !== null;
+    return this.deps.gateway !== null;
   }
 
   async list(): Promise<Registered[]> {
@@ -85,18 +83,24 @@ export class Platform {
     await this.setAuth(service, "sprite", true);
   }
 
-  /** An update changes only the services it names (the Sprites docs), so no read comes first. */
+  /** The gateway sets it on the Sprite its token names, and on no other. */
   private async setAuth(service: ServiceName, auth: "public" | "sprite", missingOk = false): Promise<void> {
-    if (this.deps.token === null) throw new PlatformError("this Sprite has no SPRITE_TOKEN: run project.py new again with --sprite-token-file");
-    const response = await this.deps.fetch(`${API}/v1/sprites/${this.deps.sprite}`, {
-      method: "PUT",
-      body: JSON.stringify({ url_settings: { services: { [service]: { auth } } } }),
-      headers: { authorization: `Bearer ${this.deps.token}`, "content-type": "application/json", "sprites-api-beta": API_BETA, "user-agent": "skit-preview" },
-      signal: AbortSignal.timeout(CALL_TIMEOUT_MS),
-    });
+    const gateway = this.deps.gateway;
+    if (gateway === null) throw new PlatformError("this Sprite has no BOT_TOKEN: run project.py new again");
+    let response: Response;
+    try {
+      response = await this.deps.fetch(`${gateway.url}/v1/sprites/url-auth`, {
+        method: "POST",
+        body: JSON.stringify({ service, auth }),
+        headers: { authorization: `Bearer ${gateway.token}`, "content-type": "application/json", "user-agent": "skit-preview" },
+        signal: AbortSignal.timeout(CALL_TIMEOUT_MS),
+      });
+    } catch (error) {
+      throw new PlatformError(`setting ${service} ${auth}: the gateway did not answer (${(error as Error).message})`);
+    }
     const text = await response.text();
     if (response.ok || (missingOk && response.status === 404 && text.includes("service_not_found"))) return;
-    throw new PlatformError(`setting ${service} ${auth}: ${response.status} ${text.slice(0, 200)}`);
+    throw new PlatformError(`setting ${service} ${auth}: the gateway answered ${response.status} ${text.slice(0, 200)}`);
   }
 
   async remove(service: ServiceName): Promise<void> {

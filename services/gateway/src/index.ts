@@ -7,6 +7,7 @@ import { announce } from "./notices";
 import { OPERATIONS, type Provider, type Task, menu } from "./operations";
 import { PasskeyError, assertionOptions, register, registrationOptions, verifyAssertion } from "./passkey";
 import { adminPage, approvalPage, grantPage, messagePage, tokenCreatedPage } from "./pages";
+import { urlAuthRoute } from "./sprites";
 import { forwardLogs } from "./telemetry";
 import { AGENT_HEADER, SESSION_HEADER, json, sha256, unauthorized } from "./util";
 
@@ -275,6 +276,10 @@ export default {
     if (path === "/v1/github/preview-boot" && request.method === "POST") {
       const machine = await client(request, env);
       return machine instanceof Response ? machine : previewBootRoute(request, env, ctx, machine.name);
+    }
+    if (path === "/v1/sprites/url-auth" && request.method === "POST") {
+      const machine = await client(request, env);
+      return machine instanceof Response ? machine : urlAuthRoute(request, env, ctx, machine.name);
     }
     const op = /^\/v1\/(dataforseo|google)\/([a-z-]+)$/.exec(path);
     if (op) return execute(request, env, ctx, op[1] as Provider, op[2]);

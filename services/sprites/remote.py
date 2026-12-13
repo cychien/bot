@@ -29,7 +29,9 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-SECRETS = ("BOT_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN", "SPRITE_TOKEN")
+SECRETS = ("BOT_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN")
+# A token limited to one Sprite cannot set its URLs public; the gateway does that now.
+RETIRED_SECRETS = ("SPRITE_TOKEN",)
 IMAGE_BACKUP = ".claude.image"
 MANAGED_SETTINGS = pathlib.Path("/etc/claude-code/managed-settings.json")
 PROFILE_LINE = '[ -f "$HOME/.agents/env.sh" ] && . "$HOME/.agents/env.sh"'
@@ -177,6 +179,8 @@ def env(gateway, telemetry):
     """Every shell, and the box, gets the secrets from their files at start: they are never written into a script."""
     secrets = agents() / "secrets"
     lines = ["# Written by services/sprites. Secrets are read from their files, never written here."]
+    for name in RETIRED_SECRETS:
+        (secrets / name).unlink(missing_ok=True)
     lines += [f'export {name}="$(cat {shlex.quote(str(secrets / name))})"' for name in SECRETS]
     lines += [
         f"export BOT_GATEWAY_URL={shlex.quote(gateway)}",

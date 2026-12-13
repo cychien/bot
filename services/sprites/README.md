@@ -10,7 +10,7 @@ SSH). The project `blog` lives on the Sprite `project-blog`.
 
 ```
 python3 services/sprites/project.py new blog --repo <url> [--repo <url> ...] \
-    --bot-token-file <file> --oauth-token-file <file> [--sprite-token-file <file>] [--ref main]
+    --bot-token-file <file> --oauth-token-file <file> [--ref main]
 python3 services/sprites/project.py list
 python3 services/sprites/project.py ssh blog [--port 5173[:5173]]
 python3 services/sprites/project.py destroy blog [--yes]
@@ -26,10 +26,9 @@ It runs in either phase, in order, each step safe to run again:
    300000`), and sets that policy on an existing one whose policy differs. It refuses a Sprite with any public URL.
 2. Uploads `remote.py` with `scp`; each step on the Sprite below is one guest SSH command running it.
 3. Writes `BOT_TOKEN` and `CLAUDE_CODE_OAUTH_TOKEN` from the files named into `~/.agents/secrets/` (mode 600). Each
-   value goes over the command's stdin: never an argument, a log line, a template, or another file. With
-   `--sprite-token-file`, also `SPRITE_TOKEN`: a token limited to this one Sprite, made by the owner (`ssh
-   <org>@sprites.dev token attenuate <org token> --ttl 31536000 --sprite project-<name>=update`, or the dashboard),
-   with which its previews make themselves public. A rerun without the flag keeps the one written; without one, previews stay private.
+   value goes over the command's stdin: never an argument, a log line, a template, or another file. A rerun removes
+   the retired `SPRITE_TOKEN`. The Sprite holds no Sprites token: its previews go public through the gateway, which
+   sets them on the Sprite its bot token is named after, so that token's name on `/admin` is `project-<name>`.
 4. Moves the image's preinstalled Claude Code configuration (its skills and `bypassPermissions`) to `~/.claude.image`,
    once, and writes ours: the default permission mode and the `tools` MCP server with `Authorization: Bearer
    ${BOT_TOKEN}`.

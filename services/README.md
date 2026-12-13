@@ -58,32 +58,31 @@ work in both, which chat ignores in phase 1.
 
 ### Before the flip
 
-Each step works in phase 1, so the flip itself only switches. Keep this order: a repository still on Fly previews
-needs the gateway's Fly token route until its migration merges, and a repository's policy asks for Sprite previews only
-once setup reruns, after the gateway that takes their reports.
+Each step works in phase 1, so the flip itself only switches. Keep this order: a Fly preview comes down only through
+the gateway's Fly token route, which the new gateway drops, and a migration's proof photographs its preview through a
+public URL, which only the new gateway can set.
 
-1. For each project, make a token limited to its Sprite, in the Sprites dashboard or from the control plane with the
-   organization's token read from its own file, so it stays out of your shell history: `(umask 077; ssh
-   <org>@sprites.dev token attenuate "$(cat <org token file>)" --ttl 31536000 --sprite project-<name>=update > <file>)`.
-   Pass only that file to provisioning, never the organization's: `python3 services/sprites/project.py new <name>
-   --repo <url> ... --bot-token-file <file> --oauth-token-file <file> --sprite-token-file <file>`. With it a preview
-   makes itself public; without it every preview stays private, and every screenshot fails with "the page left the
-   preview for https://sprites.dev".
+1. Provision each project: `python3 services/sprites/project.py new <name> --repo <url> ... --bot-token-file <file>
+   --oauth-token-file <file>`. The bot token's name on the gateway's `/admin` is the Sprite's, `project-<name>`: the
+   gateway sets a preview's URL public only on the Sprite its caller's token names.
 2. Give the land App `Checks: Read and write` in its GitHub settings, and accept the new permission on every
    installation: land reports `preview/boot` as the App.
 3. In each repository still on Fly previews (`.github/workflows/land-preview.yml` on its default branch, which `next`
-   and setup name):
-   1. Close or merge every pull request that has a Fly preview: the workflow takes its app down only while it is on
-      the default branch.
-   2. Run `/make-preview` in its checkout on its project Sprite, until `skit make-preview status` prints nothing and
+   and setup name), close or merge every pull request that has a Fly preview: the workflow takes its app down only
+   while the gateway still mints Fly tokens.
+4. From `services/gateway`, give the gateway the Sprites organization's token, which alone may set a Sprite's URLs
+   public (a token limited to one Sprite cannot): `npx wrangler secret put SPRITES_TOKEN < <org token file>`. Deploy it
+   from this repository's main (the `/v1/github/preview-boot` and `/v1/sprites/url-auth` routes, `SPRITES_ORG` in
+   `wrangler.jsonc`, and no Fly token route), then `npx wrangler secret delete FLY_PREVIEW_TOKEN`. Deploy the relay
+   from main too, so it tells chat about land work.
+5. Migrate each repository still on Fly previews:
+   1. Run `/make-preview` in its checkout on its project Sprite, until `skit make-preview status` prints nothing and
       its proof passes, and commit the result on a branch.
-   3. Bring that branch to the laptop's checkout, `git fetch project-<name>:<repo> <branch>:<branch>` (`<repo>` is the
-      clone in the Sprite's home folder), and land it from there: it deletes a workflow, which only your own git may
-      push, and the Sprite holds no credential of yours. Wait until it merges.
-4. Deploy the gateway from this repository's main (the `/v1/github/preview-boot` route, `SPRITES_ORG` in
-   `wrangler.jsonc`, and no Fly token route), then `npx wrangler secret delete FLY_PREVIEW_TOKEN` from
-   `services/gateway`. Deploy the relay from main too, so it tells chat about land work.
-5. Run `skit land setup` in each gated repository, so its workflows carry the land App's id and refresh on its
+   2. Bring that branch to the laptop's checkout, `git fetch project-<name>:<repo> <branch>:<branch>` (`<repo>` is the
+      clone in the Sprite's home folder), and land it from there with `--no-preview`: it deletes a workflow, which only
+      your own git may push, the Sprite holds no credential of yours, and the old workflow can no longer boot a Fly
+      preview. It waits for your review; approve it and wait until it merges.
+6. Run `skit land setup` in each gated repository, so its workflows carry the land App's id and refresh on its
    `preview/boot`. On a repository already gated, setup opens a pull request; wait until it merges, and run setup again
    when it says to. From here on, land a pull request that asks for shots from its project Sprite: one landed from the
    laptop reports `no-sprite`, which stands for its head.

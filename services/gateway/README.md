@@ -44,6 +44,7 @@ Every route refuses until it is configured: client calls need a token, the owner
 | `DATAFORSEO_LOGIN`, `DATAFORSEO_PASSWORD` | DataForSEO's API login and password (dashboard, API Access) |
 | `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `GOOGLE_REFRESH_TOKEN` | The Google OAuth desktop client and the refresh token `seo_data.py connect google` obtains (seo-data's `references/setup.md`) |
 | `GITHUB_APP_ID`, `GITHUB_APP_PRIVATE_KEY` | The land App's id and its private key, the PEM file exactly as GitHub downloads it (`npx wrangler secret put GITHUB_APP_PRIVATE_KEY < app.pem`); a PKCS#8 PEM works too |
+| `SPRITES_TOKEN` | The Sprites organization's own token (`npx wrangler secret put SPRITES_TOKEN < <file>`): `/v1/sprites/url-auth` sets a project Sprite's preview URLs public with it, which no token limited to one Sprite may do |
 | `GOOGLE_ADS_VERSION` | Optional: the Google Ads API version, such as `v26`, when Google sunsets the gateway's default |
 | `TELEGRAM_API_TOKEN` | Your bot's token from @BotFather; phase 1 sends every approval request from it (the same bot chat uses in phase 2) |
 | `OWNER_TELEGRAM_ID` | Your numeric Telegram user id: message the bot once, then read `message.from.id` from `getUpdates` |
@@ -65,6 +66,8 @@ Also set a daily spending limit in DataForSEO's own dashboard. It is the only li
 The `telemetry` Worker (`services/telemetry`) owns the D1 `events` table. Every call the gateway makes, to DataForSEO, Google, or GitHub, is sent there over the `TELEMETRY` binding as one `gateway.call` record, off the call's path: a record telemetry cannot take is logged as `gateway.telemetry_failed` and never fails the call. `POST /otlp/v1/logs` here still takes a machine's OTLP logs under its bot token and forwards them, same body, to telemetry under the machine's name, until every machine sends to telemetry itself.
 
 ## GitHub tokens for land
+
+`POST /v1/sprites/url-auth` with `{"service": "<repo>-pr-<n>[-<target>]", "auth": "public" | "sprite"}` and a bot token named after a project Sprite (`project-<name>`) sets that one preview service's URL on that Sprite, and answers `{sprite, service, auth}`, or 404 `service_not_found`. The Sprite is the token's name, never the request's, and the service must be a preview's, so a project's machine reaches no other Sprite and no other URL.
 
 `POST /v1/github/installation-token` with `{"repo": "<owner>/<name>", "access": "read" | "write"}` and a bot token answers `{token, expires_at, bot, repo, access, permissions}`. The token is a GitHub App installation token: it works for that one repository and expires within the hour. The route takes no other field, so a request cannot name permissions or a second repository.
 

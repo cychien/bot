@@ -47,13 +47,14 @@ class World {
     this.state = new StateDir(mkdtempSync(join(tmpdir(), "preview-state-")));
   }
 
-  runtime(token: string | null = "sprite-token"): PreviewRuntime {
+  runtime(token: string | null = "bot-token"): PreviewRuntime {
     const jail = {
       serviceArgv: (service: string, port: number) => ["sudo", JAIL, service, String(port)],
       isService: (argv: readonly string[]) => argv[0] === "sudo" && argv[1] === JAIL,
       run: async (task: JailTask, _stdin?: unknown, frames?: (line: string) => void): Promise<TaskResult> => this.task(task, frames),
     } as unknown as Jail;
-    const platform = new Platform({ spriteEnv: "sprite-env", sprite: HOST.sprite, token, run: async (_f, args) => this.spriteEnv(args), fetch: this.fetch });
+    const gateway = token === null ? null : { url: "https://gateway.example", token };
+    const platform = new Platform({ spriteEnv: "sprite-env", sprite: HOST.sprite, gateway, run: async (_f, args) => this.spriteEnv(args), fetch: this.fetch });
     const valuesDir = mkdtempSync(join(tmpdir(), "values-"));
     for (const [repo, values] of this.testValues) fs.writeFileSync(join(valuesDir, `${repo}.json`), JSON.stringify(values));
     let clock = 0;
@@ -150,9 +151,10 @@ class World {
   }
 
   private readonly fetch = (async (url: string, init: { method: string; body?: string; headers: Record<string, string> }) => {
-    assert.equal(url, `https://api.sprites.dev/v1/sprites/${HOST.sprite}`);
-    assert.deepEqual([init.method, init.headers.authorization, init.headers["sprites-api-beta"]], ["PUT", "Bearer sprite-token", "2026-12-01"]);
-    const named = JSON.parse(init.body!).url_settings.services as Record<string, { auth: string }>;
+    assert.equal(url, "https://gateway.example/v1/sprites/url-auth");
+    assert.deepEqual([init.method, init.headers.authorization], ["POST", "Bearer bot-token"]);
+    const asked = JSON.parse(init.body!) as { service: string; auth: string };
+    const named: Record<string, { auth: string }> = { [asked.service]: { auth: asked.auth } };
     const missing = Object.keys(named).find((name) => !this.services[name]);
     if (missing) return new Response('{"error":{"code":"service_not_found"}}', { status: 404 });
     if (this.failPut && Object.values(named).some((n) => n.auth === "public")) return new Response("upstream", { status: 502 });
@@ -293,7 +295,7 @@ describe("preview up", () => {
     assert.deepEqual(world.state.launch("site-pr-7" as ServiceName)?.env, { B: "sk_test_site" });
   });
 
-  test("without a Sprite token the preview boots private and nothing calls the API", async () => {
+  test("without a bot token the preview boots private and nothing asks the gateway", async () => {
     const world = new World();
     const answer = await world.runtime(null).up({ repoDir: "/home/sprite/site", source: world.source(A, contract([{ name: "app" }])), pr: 7, only: null });
     assert.equal("targets" in answer && answer.targets[0]!.public, false);

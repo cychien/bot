@@ -20,6 +20,8 @@ export interface Env {
   GITHUB_APP_PRIVATE_KEY?: string;
   /** The Sprites organization whose preview URLs a `ready` preview/boot report may link (`reportBoot`). */
   SPRITES_ORG?: string;
+  /** A token of the whole Sprites organization: only it may set a Sprite's URL settings (`urlAuthRoute`). */
+  SPRITES_TOKEN?: string;
   /** The owner's bot and Telegram user id: phase 1 sends each approval request there. */
   TELEGRAM_API_TOKEN?: string;
   OWNER_TELEGRAM_ID?: string;

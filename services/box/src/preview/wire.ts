@@ -11,7 +11,7 @@ export interface UpTarget {
   url: string;
   /** Test keys with no value on this Sprite: their services ran switched off. */
   waiting: string[];
-  /** False on a Sprite without SPRITE_TOKEN: the URL then asks for the org's sign-in. */
+  /** False on a Sprite without BOT_TOKEN: the URL then asks for the org's sign-in. */
   public: boolean;
 }
 

@@ -1,0 +1,87 @@
+// A project Sprite's preview URLs go public through here: the switch needs the organization's own token (a token limited
+// to one Sprite cannot change its URL settings), which only the gateway holds.
+import type { Env } from "./env";
+import { recordCall } from "./telemetry";
+import { AGENT_HEADER, SESSION_HEADER, json } from "./util";
+
+export const SPRITES_API = "https://api.sprites.dev/v1";
+export const SPRITES_API_BETA = "2026-12-01";
+const CALL_TIMEOUT_MS = 30_000;
+
+/** A project's Sprite, which is also the name of its machine token. */
+const PROJECT_SPRITE = /^project-[a-z0-9](?:-?[a-z0-9])*$/;
+/** `services/box/src/preview/names.ts`: `<repo key>-pr-<n>[-<target>]`. */
+const PREVIEW_SERVICE = /^[a-z0-9](?:-?[a-z0-9])*-pr-[1-9][0-9]{0,9}(?:-(?=.{1,16}$)[a-z](?:-?[a-z0-9])*)?$/;
+const LABEL_MAX = 63;
+
+export type UrlAuth = "public" | "sprite";
+
+export interface UrlAuthRequest {
+  service: string;
+  auth: UrlAuth;
+}
+
+export function parseUrlAuth(body: unknown): UrlAuthRequest | string {
+  if (typeof body !== "object" || body === null || Array.isArray(body)) return "The body must be an object.";
+  const { service, auth, ...rest } = body as Record<string, unknown>;
+  if (Object.keys(rest).length) return `Unknown fields: ${Object.keys(rest).sort().join(", ")}.`;
+  if (typeof service !== "string" || !PREVIEW_SERVICE.test(service) || service.length > LABEL_MAX) {
+    return "service must be a preview service: <repository>-pr-<number>[-<target>].";
+  }
+  if (auth !== "public" && auth !== "sprite") return 'auth must be "public" or "sprite".';
+  return { service, auth };
+}
+
+/** POST /v1/sprites/url-auth, for a machine `client()` already named: sets one preview service's URL on the machine's
+ * own Sprite, and on no other. */
+export async function urlAuthRoute(request: Request, env: Env, ctx: ExecutionContext, machine: string): Promise<Response> {
+  const started = Date.now();
+  let body: unknown;
+  try {
+    body = await request.json();
+  } catch {
+    return json({ error: "invalid_json", message: "The body must be a JSON object." }, 400);
+  }
+  const parsed = parseUrlAuth(body);
+  if (typeof parsed === "string") return json({ error: "invalid_params", message: parsed }, 400);
+  if (!PROJECT_SPRITE.test(machine)) {
+    return json({ error: "forbidden", message: `${machine} is not a project Sprite's machine token, so it has no preview URLs.` }, 403);
+  }
+  if (!env.SPRITES_TOKEN) return json({ error: "not_configured", message: "The gateway has no SPRITES_TOKEN." }, 503);
+  const answer = await setUrlAuth(env.SPRITES_TOKEN, machine, parsed);
+  recordCall(env, ctx, {
+    machine,
+    session: request.headers.get(SESSION_HEADER),
+    agent: request.headers.get(AGENT_HEADER),
+    operation: `url-auth.${parsed.auth}`,
+    provider: "sprites",
+    subject: `${machine}/${parsed.service}`,
+    via: "free",
+    estimateUsd: 0,
+    chargedUsd: null,
+    ok: answer.status === 200,
+    status: answer.status,
+    started,
+  });
+  return json(answer.body, answer.status);
+}
+
+async function setUrlAuth(token: string, sprite: string, request: UrlAuthRequest): Promise<{ status: number; body: unknown }> {
+  let response: Response;
+  try {
+    response = await fetch(`${SPRITES_API}/sprites/${sprite}`, {
+      method: "PUT",
+      body: JSON.stringify({ url_settings: { services: { [request.service]: { auth: request.auth } } } }),
+      headers: { authorization: `Bearer ${token}`, "content-type": "application/json", "sprites-api-beta": SPRITES_API_BETA },
+      signal: AbortSignal.timeout(CALL_TIMEOUT_MS),
+    });
+  } catch (error) {
+    return { status: 502, body: { error: "upstream_unreachable", message: `Sprites did not answer: ${String(error)}` } };
+  }
+  const text = await response.text();
+  if (response.ok) return { status: 200, body: { sprite, service: request.service, auth: request.auth } };
+  if (response.status === 404 && text.includes("service_not_found")) {
+    return { status: 404, body: { error: "service_not_found", message: `${sprite} has no service ${request.service}.` } };
+  }
+  return { status: 502, body: { error: "upstream_error", message: `Sprites answered ${response.status}: ${text.slice(0, 200)}` } };
+}

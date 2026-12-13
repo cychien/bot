@@ -22,6 +22,7 @@ let calls: Call[] = [];
 let upstream: (url: string, body?: string) => Response;
 let google: (url: string, init?: RequestInit) => Response;
 let github: (url: string, init?: RequestInit) => Response;
+let sprites: (url: string, init?: RequestInit) => Response;
 let appKeyPem: string;
 let keyPair: CryptoKeyPair;
 let jwk: JsonWebKey & { kid: string };
@@ -138,6 +139,9 @@ beforeEach(async () => {
   github = (url) => {
     throw new Error(`unmocked GitHub request ${url}`);
   };
+  sprites = (url) => {
+    throw new Error(`unmocked Sprites request ${url}`);
+  };
   (env as { GITHUB_APP_PRIVATE_KEY?: string }).GITHUB_APP_PRIVATE_KEY = appKeyPem;
   vi.spyOn(globalThis, "fetch").mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = input instanceof Request ? input.url : String(input);
@@ -150,6 +154,7 @@ beforeEach(async () => {
     if (/^https:\/\/([a-z0-9]+\.)?googleapis\.com\//.test(url)) return google(url, init);
     if (/google/.test(url)) throw new Error(`unmocked Google request ${url}`);
     if (url.startsWith("https://api.github.com/")) return github(url, init);
+    if (url.startsWith("https://api.sprites.dev/")) return sprites(url, init);
     if (url === "https://token.actions.githubusercontent.com/.well-known/jwks") return new Response(JSON.stringify({ keys: [{ ...jwk, kid: "actions-key" }] }));
     return realFetch(input, init);
   });
@@ -840,6 +845,70 @@ describe("GitHub installation tokens", () => {
     });
   });
 
+});
+
+describe("a preview's URL setting", () => {
+  let project: string;
+  let puts: { url: string; authorization: string | null; beta: string | null; body: unknown }[];
+  const set = (body: unknown, bearer = project) =>
+    gateway("/v1/sprites/url-auth", {
+      method: "POST",
+      headers: { authorization: `Bearer ${bearer}`, "content-type": "application/json" },
+      body: JSON.stringify(body),
+    });
+  const outcome = async (response: Response) => ({ status: response.status, body: (await response.json()) as Record<string, unknown> });
+
+  beforeEach(async () => {
+    (env as { SPRITES_TOKEN?: string }).SPRITES_TOKEN = "org-token";
+    project = await book().createToken("project-site");
+    puts = [];
+    sprites = (url, init) => {
+      const headers = new Headers(init?.headers);
+      puts.push({ url: `${init?.method} ${url}`, authorization: headers.get("authorization"), beta: headers.get("sprites-api-beta"), body: JSON.parse(String(init?.body)) });
+      return new Response(JSON.stringify({ name: "project-site" }));
+    };
+  });
+  afterEach(() => delete (env as { SPRITES_TOKEN?: string }).SPRITES_TOKEN);
+
+  it("sets one preview service of the caller's own Sprite with the organization's token", async () => {
+    expect(await outcome(await set({ service: "site-pr-7-admin", auth: "public" }))).toEqual({
+      status: 200,
+      body: { sprite: "project-site", service: "site-pr-7-admin", auth: "public" },
+    });
+    expect(await outcome(await set({ service: "site-pr-7", auth: "sprite" }))).toMatchObject({ status: 200 });
+    expect(puts).toEqual([
+      { url: "PUT https://api.sprites.dev/v1/sprites/project-site", authorization: "Bearer org-token", beta: "2026-12-01", body: { url_settings: { services: { "site-pr-7-admin": { auth: "public" } } } } },
+      { url: "PUT https://api.sprites.dev/v1/sprites/project-site", authorization: "Bearer org-token", beta: "2026-12-01", body: { url_settings: { services: { "site-pr-7": { auth: "sprite" } } } } },
+    ]);
+  });
+
+  it("touches no Sprite but the caller's, and no URL but a preview service's", async () => {
+    expect((await outcome(await set({ service: "site-pr-7", auth: "public" }, token))).body.error).toBe("forbidden");
+    for (const body of [
+      { service: "site-pr-7", auth: "public", sprite: "project-other" },
+      { service: "site", auth: "public" },
+      { service: "site-pr-0", auth: "public" },
+      { service: "site-pr-7--project-other", auth: "public" },
+      { service: "Site-pr-7", auth: "public" },
+      { service: `${"a".repeat(60)}-pr-7`, auth: "public" },
+      { service: "site-pr-7", auth: "private" },
+      { auth: "public" },
+      ["site-pr-7"],
+    ]) {
+      expect((await set(body)).status, JSON.stringify(body)).toBe(400);
+    }
+    expect((await set({ service: "site-pr-7", auth: "public" }, "sg_wrong")).status).toBe(401);
+    expect(puts).toEqual([]);
+  });
+
+  it("says a gone service is gone, an upstream refusal is upstream's, and a gateway without the token is unset", async () => {
+    sprites = () => new Response('{"error":{"code":"service_not_found"}}', { status: 404 });
+    expect((await outcome(await set({ service: "site-pr-7", auth: "sprite" }))).body.error).toBe("service_not_found");
+    sprites = () => new Response('{"error":"this token cannot update a sprite\'s provider parameters"}', { status: 403 });
+    expect(await outcome(await set({ service: "site-pr-7", auth: "public" }))).toMatchObject({ status: 502, body: { error: "upstream_error" } });
+    delete (env as { SPRITES_TOKEN?: string }).SPRITES_TOKEN;
+    expect(await outcome(await set({ service: "site-pr-7", auth: "public" }))).toMatchObject({ status: 503, body: { error: "not_configured" } });
+  });
 });
 
 describe("telemetry", () => {

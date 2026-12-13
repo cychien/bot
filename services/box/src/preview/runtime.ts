@@ -431,8 +431,8 @@ export function archiveOf(source: TreeSource): Readable {
   return child.stdout!;
 }
 
-/** The runtime of this Sprite, or Unavailable. Reads the box's config for the Sprite's name and `sprite-env`, never
- * `loadConfig`: that needs BOT_TOKEN, which the runtime never holds. */
+/** The runtime of this Sprite, or Unavailable. Reads the box's config for the Sprite's name, its gateway, and `sprite-env`,
+ * and BOT_TOKEN from its file, which the jail never sees. */
 export function connect(agents: string = join(homedir(), ".agents")): PreviewRuntime {
   let identity;
   try {
@@ -445,14 +445,15 @@ export function connect(agents: string = join(homedir(), ".agents")): PreviewRun
   if (spawnSync("id", ["-u", "preview"]).status !== 0 || !existsSync("/srv/preview")) {
     throw new Unavailable("this Sprite has no preview user or /srv/preview: run project.py new again");
   }
-  const tokenPath = join(agents, "secrets", "SPRITE_TOKEN");
+  const tokenPath = join(agents, "secrets", "BOT_TOKEN");
   const token = existsSync(tokenPath) ? readFileSync(tokenPath, "utf8").trim() || null : null;
+  const gateway = token === null ? null : { url: identity.gateway.href.replace(/\/$/, ""), token };
   const state = new StateDir(join(agents, "preview"));
   return new PreviewRuntime({
     host: hostOf(identity.url),
     state,
     jail: new Jail(join(dirname(fileURLToPath(import.meta.url)), "jail.sh"), state.tasksDir),
-    platform: new Platform({ spriteEnv: identity.spriteEnv, sprite: identity.sprite, token, run: runFile, fetch }),
+    platform: new Platform({ spriteEnv: identity.spriteEnv, sprite: identity.sprite, gateway, run: runFile, fetch }),
     testValuesDir: join(agents, "preview", "test-values"),
     probe: probeLocal,
     archive: archiveOf,

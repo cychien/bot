@@ -245,15 +245,6 @@ class New(Harness):
             self.assertNotIn(value, argv)
             self.assertNotIn(value, out + err)
 
-    def test_a_sprite_token_file_is_written_as_its_secret(self):
-        token = self.base / "sprite.token"
-        token.write_text("SPRITE-SECRET\n")
-        plane = ControlPlane()
-        code, out, err = self.new(plane, "--sprite-token-file", str(token))
-        self.assertEqual((code, err), (0, ""))
-        self.assertIn((step("secret", "SPRITE_TOKEN"), token), plane.calls)
-        self.assertNotIn("SPRITE-SECRET", json.dumps([c[0] for c in plane.calls]) + out)
-
     def test_a_failed_step_stops_the_sequence_and_names_it(self):
         plane = ControlPlane(fail_on=" box ")
         code, _, err = self.new(plane)
@@ -669,12 +660,19 @@ class OnTheSprite(Harness):
         self.assertNotIn(BOT, seen)
         self.assertNotIn(OAUTH, seen)
 
+    def test_a_rerun_removes_the_retired_sprite_token(self):
+        self.provision()
+        retired = self.sprite.home / ".agents" / "secrets" / "SPRITE_TOKEN"
+        retired.write_text("SPRITE-SECRET\n")
+        self.provision()
+        self.assertFalse(retired.exists())
+
     def test_a_shell_and_the_box_wrapper_get_the_secrets_from_their_files(self):
         self.provision()
         h = self.sprite.home
         shell = subprocess.run(["sh", "-c", '. "$HOME/.profile"; printf "%s|%s|%s" "$BOT_TOKEN" "$CLAUDE_CODE_OAUTH_TOKEN" '
                                 '"$OTEL_EXPORTER_OTLP_HEADERS"'], env=self.sprite.env, capture_output=True, text=True)
-        self.assertEqual(shell.stdout, f"{BOT}|{OAUTH}|Authorization=Bearer {BOT}")
+        self.assertEqual((shell.stdout, shell.stderr), (f"{BOT}|{OAUTH}|Authorization=Bearer {BOT}", ""))
         node = self.sprite.bin / "node"
         node.write_text('#!/bin/sh\nprintf "%s|%s|%s|%s" "$PWD" "$BOT_TOKEN" "$CLAUDE_CODE_OAUTH_TOKEN" "$*"\n')
         box = subprocess.run([str(h / ".agents" / "box" / "run")], env={"PATH": "/usr/bin:/bin"}, capture_output=True, text=True)
