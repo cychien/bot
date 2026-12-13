@@ -78,10 +78,17 @@ async function setUrlAuth(token: string, sprite: string, request: UrlAuthRequest
   } catch (error) {
     return { status: 502, body: { error: "upstream_unreachable", message: `Sprites did not answer: ${String(error)}` } };
   }
-  const text = await response.text();
+  let text: string;
+  try {
+    text = await response.text();
+  } catch (error) {
+    return { status: 502, body: { error: "upstream_unreachable", message: `Sprites broke off its answer: ${String(error)}` } };
+  }
   if (response.ok) return { status: 200, body: { sprite, service: request.service, auth: request.auth } };
   if (response.status === 404 && text.includes("service_not_found")) {
     return { status: 404, body: { error: "service_not_found", message: `${sprite} has no service ${request.service}.` } };
   }
-  return { status: 502, body: { error: "upstream_error", message: `Sprites answered ${response.status}: ${text.slice(0, 200)}` } };
+  // The body stays here: an upstream answer may echo the request, and the organization's token with it.
+  console.log(JSON.stringify({ "event.name": "gateway.sprites_refused", sprite, status: response.status }));
+  return { status: 502, body: { error: "upstream_error", message: `Sprites answered ${response.status}.` } };
 }

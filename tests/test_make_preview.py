@@ -305,6 +305,7 @@ class Command(Repo):
         self.fly()
         self.put(".preview/website.Dockerfile", "FROM caddy\n")
         self.put(".preview/website.Caddyfile", ":8080\n")
+        self.put(".preview/notes.Dockerfile/kept.md", "a folder, not a Fly file\n")
         git(self.root, "add", "-A")
         git(self.root, "commit", "-qm", "targets")
         self.assertIn(".preview/website.Caddyfile", install.status(self.install)[0])
@@ -314,6 +315,7 @@ class Command(Repo):
             "deleted .github/workflows/land-preview.yml", "deleted .preview/control", "deleted .preview/Dockerfile",
             "deleted .preview/Caddyfile", "deleted .preview/website.Caddyfile", "deleted .preview/website.Dockerfile",
             "wrote .preview/app.json"])
+        self.assertTrue((self.root / ".preview/notes.Dockerfile/kept.md").exists())
 
     def test_the_command_line_runs_status_from_inside_the_repository(self):
         self.put("src/app.py", "")

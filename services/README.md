@@ -79,7 +79,7 @@ public URL, which only the new gateway can set.
    1. Run `/make-preview` in its checkout on its project Sprite, until `skit make-preview status` prints nothing and
       its proof passes, and commit the result on a branch.
    2. Bring that branch to the laptop's checkout, `git fetch project-<name>:<repo> <branch>:<branch>` (`<repo>` is the
-      clone in the Sprite's home folder), and land it from there with `--no-preview`: it deletes a workflow, which only
+      clone in the Sprite's home folder), and land it from there with `--no-preview "the preview setup moves to the project's Sprite"`: it deletes a workflow, which only
       your own git may push, the Sprite holds no credential of yours, and the old workflow can no longer boot a Fly
       preview. It waits for your review; approve it and wait until it merges.
 6. Run `skit land setup` in each gated repository, so its workflows carry the land App's id and refresh on its

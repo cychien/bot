@@ -906,6 +906,12 @@ describe("a preview's URL setting", () => {
     expect((await outcome(await set({ service: "site-pr-7", auth: "sprite" }))).body.error).toBe("service_not_found");
     sprites = () => new Response('{"error":"this token cannot update a sprite\'s provider parameters"}', { status: 403 });
     expect(await outcome(await set({ service: "site-pr-7", auth: "public" }))).toMatchObject({ status: 502, body: { error: "upstream_error" } });
+    sprites = (_url, init) => new Response(`bad request: ${new Headers(init?.headers).get("authorization")}`, { status: 400 });
+    const echoed = await set({ service: "site-pr-7", auth: "public" });
+    expect([echoed.status, (await echoed.text()).includes("org-token")]).toEqual([502, false]);
+    sprites = () =>
+      new Response(new ReadableStream({ start: (controller) => controller.error(new Error("connection reset")) }), { status: 200 });
+    expect(await outcome(await set({ service: "site-pr-7", auth: "public" }))).toMatchObject({ status: 502, body: { error: "upstream_unreachable" } });
     delete (env as { SPRITES_TOKEN?: string }).SPRITES_TOKEN;
     expect(await outcome(await set({ service: "site-pr-7", auth: "public" }))).toMatchObject({ status: 503, body: { error: "not_configured" } });
   });

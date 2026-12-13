@@ -32,6 +32,7 @@ class World {
   failStart = false;
   failExport = false;
   failPut = false;
+  answeringSprite = HOST.sprite;
   switchFails = false;
   testValues = new Map<string, object>();
   trees = new Set<string>();
@@ -160,7 +161,7 @@ class World {
     if (this.failPut && Object.values(named).some((n) => n.auth === "public")) return new Response("upstream", { status: 502 });
     this.puts++;
     Object.assign(this.urlSettings.services, named);
-    return new Response(JSON.stringify({ name: HOST.sprite, url_settings: this.urlSettings }), { status: 200 });
+    return new Response(JSON.stringify({ sprite: this.answeringSprite, service: asked.service, auth: asked.auth }), { status: 200 });
   }) as unknown as typeof fetch;
 }
 
@@ -250,6 +251,15 @@ describe("preview up", () => {
     await assert.rejects(runtime.up({ repoDir: "/home/sprite/site", source: world.source(B, text), pr: 7, only: null }), /502/);
     assert.deepEqual(world.state.launches().map((l) => l.head), [A, A]);
     assert.deepEqual([world.serving.get(4100), world.serving.get(4102)], [A, A]);
+  });
+
+  test("a gateway that set another Sprite's service fails the boot and names the bot token to fix", async () => {
+    const world = new World();
+    world.answeringSprite = "project-other";
+    await assert.rejects(
+      world.runtime().up({ repoDir: "/home/sprite/site", source: world.source(A, contract([{ name: "app" }])), pr: 7, only: null }),
+      new RegExp(`set site-pr-7 on project-other.*bot token named ${HOST.sprite}`),
+    );
   });
 
   test("a first head whose export fails leaves no port reserved and no tree", async () => {

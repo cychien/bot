@@ -179,8 +179,6 @@ def env(gateway, telemetry):
     """Every shell, and the box, gets the secrets from their files at start: they are never written into a script."""
     secrets = agents() / "secrets"
     lines = ["# Written by services/sprites. Secrets are read from their files, never written here."]
-    for name in RETIRED_SECRETS:
-        (secrets / name).unlink(missing_ok=True)
     lines += [f'export {name}="$(cat {shlex.quote(str(secrets / name))})"' for name in SECRETS]
     lines += [
         f"export BOT_GATEWAY_URL={shlex.quote(gateway)}",
@@ -190,6 +188,8 @@ def env(gateway, telemetry):
         f'export PATH="{home() / ".local" / "bin"}:$PATH"',
     ]
     write(agents() / "env.sh", "\n".join(lines) + "\n")
+    for name in RETIRED_SECRETS:
+        (secrets / name).unlink(missing_ok=True)
     profiles = [home() / ".profile", home() / ".bashrc"]
     profiles += [p for p in (home() / ".bash_profile", home() / ".zshrc") if p.exists()]
     for profile in profiles:

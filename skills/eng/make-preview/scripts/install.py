@@ -170,7 +170,8 @@ def stored_values(install: Install) -> dict[str, str]:
 
 def fly_files(root: Path) -> tuple[str, ...]:
     """What Fly previews needed: the fixed names, and each target's own Dockerfile and Caddyfile."""
-    named = sorted({str(p.relative_to(root)) for pattern in FLY_FILE_PATTERNS for p in root.glob(pattern)})
+    named = sorted({str(p.relative_to(root)) for pattern in FLY_FILE_PATTERNS for p in root.glob(pattern)
+                    if p.is_file() or p.is_symlink()})
     return (*FLY_FILES, *named)
 
 
