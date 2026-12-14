@@ -404,7 +404,7 @@ describe("cards that need the owner's OK", () => {
   const TICKET = { kind: "ticket", ticket: "t_1", machine: "brew-site", session: null, operation: "dataforseo.search-volume", priceUsd: 0.09, detail: "2 keywords (a, b)", approveUrl: "https://gw/approve/t_1" } as const;
   const cards = (frames: Record<string, any>[]) => frames.filter((f) => f.t === "event" && f.kind === "message" && f.message.role === "card").map((f) => f.message.card);
 
-  it("opens a paid call's card in the asking bot's chat, decided in the app with a passkey, settled on every device", async () => {
+  it("opens a paid call's card in the asking bot's chat, decided in the app with a tap, settled on every device", async () => {
     await Box.connect();
     const phone = await device();
     const laptop = await signedInDevice("Mac Chrome");
@@ -422,11 +422,10 @@ describe("cards that need the owner's OK", () => {
     });
 
     const post = (path: string, body: unknown) => call(path, { method: "POST", session: "cs_phone", body: JSON.stringify(body) });
-    expect(await (await post("/v1/client/cards/t_1/options", { decision: "approve" })).json()).toEqual({ challengeId: "ch_t_1_approve", options: { rpId: "example.com" } });
-    expect(await (await post("/v1/client/cards/t_1/decide", { challengeId: "ch_t_1_approve", response: { ok: true } })).json()).toEqual({ status: "approved" });
-    expect((await post("/v1/client/cards/t_1/decide", { challengeId: "ch_t_1_approve", response: { ok: false } })).status).toBe(400);
+    expect(await (await post("/v1/client/cards/t_1/decide", { decision: "approve" })).json()).toEqual({ status: "approved" });
+    expect(await (await post("/v1/client/cards/g_9/decide", { decision: "decline" })).json()).toEqual({ status: "denied" });
     expect((await call("/v1/client/cards/t_1/decide", { method: "POST", session: "cs_phone", origin: "https://evil.example", body: "{}" })).status).toBe(403);
-    expect((await call("/v1/client/cards/t_1/options", { method: "POST", body: "{}" })).status).toBe(401);
+    expect((await call("/v1/client/cards/t_1/decide", { method: "POST", body: "{}" })).status).toBe(401);
 
     await desk(env).notice({ kind: "decided", id: "t_1", status: "approved", session: null });
     for (const d of [phone, laptop]) await vi.waitFor(() => expect(cards(d.frames).at(-1)).toMatchObject({ id: "t_1", state: "approved", outcome: "Approved" }));

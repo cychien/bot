@@ -293,7 +293,7 @@ function Card({ card }: { card: CardView }) {
         <div className="card-actions">
           {CHOICES[card.kind].map(([decision, label, style]) => (
             <button key={decision} className={style} disabled={busy !== null} onClick={() => choose(decision)}>
-              {busy === decision ? "Waiting for passkey…" : label}
+              {busy === decision ? "Sending…" : label}
             </button>
           ))}
         </div>

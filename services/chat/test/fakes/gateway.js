@@ -51,15 +51,11 @@ export class GatewayRpc extends WorkerEntrypoint {
     revoked.add(token);
   }
 
-  async decisionOptions(site, id, decision) {
+  async decide(token, id, decision) {
+    botCalls.push(["decide", id, decision, sessions.get(token) ?? null]);
+    if (!sessions.has(token) || revoked.has(token)) return { error: "Sign in again: this device's session ended." };
     if (!/^[tg]_/.test(id)) return { error: `There is no request ${id}.` };
-    return { challengeId: `ch_${id}_${decision}`, options: { rpId: site.rpID } };
-  }
-
-  async decide(site, id, challengeId, response) {
-    botCalls.push(["decide", id, challengeId]);
-    if (response?.ok !== true) return { error: "The passkey did not verify you." };
-    return { status: challengeId.endsWith("_approve") ? "approved" : "denied" };
+    return { status: decision === "approve" ? "approved" : "denied" };
   }
 
   async makeBot(id, job) {

@@ -42,13 +42,9 @@ export async function enroll(code: string): Promise<void> {
   await call("POST", "/v1/client/enroll", { challengeId, response, device: deviceName() });
 }
 
-/** The owner's decision on a card, made with their passkey: the server binds it into the challenge, so the tap approves
- * exactly this decision. */
+/** The owner's decision on a card, made by this signed-in device. */
 export async function decideCard(id: string, decision: string): Promise<void> {
-  const path = `/v1/client/cards/${encodeURIComponent(id)}`;
-  const { challengeId, options } = await call<Ceremony>("POST", `${path}/options`, { decision });
-  const response = await startAuthentication({ optionsJSON: options });
-  await call("POST", `${path}/decide`, { challengeId, response });
+  await call("POST", `/v1/client/cards/${encodeURIComponent(id)}/decide`, { decision });
 }
 
 export function signOut(): Promise<unknown> {

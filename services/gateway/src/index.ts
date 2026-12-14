@@ -79,7 +79,7 @@ async function grants(request: Request, env: Env, ctx: ExecutionContext, path: s
     if (!asked) return unauthorized();
     const { grant, runToken } = asked;
     const approveUrl = `${origin}/approve/grant/${grant.id}`;
-    ctx.waitUntil(announce(env, { kind: "grant", grant: grant.id, machine: machine.name, session, label, capUsd, commands: allowed.length, approveUrl }));
+    if (grant.status === "pending") ctx.waitUntil(announce(env, { kind: "grant", grant: grant.id, machine: machine.name, session, label, capUsd, commands: allowed.length, approveUrl }));
     return json({ grant: grant.id, status: grant.status, run_token: runToken, approve_url: approveUrl }, 201);
   }
   const runToken = request.headers.get(RUN_HEADER);

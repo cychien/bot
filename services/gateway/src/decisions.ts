@@ -1,6 +1,6 @@
-// The owner's decision on a paid call (a ticket) or a run's budget (a grant), from the gateway's approve pages or the
-// chat client's cards. Both run this one path: the decision is bound into the passkey challenge, so an assertion
-// approves exactly what the owner tapped, once, and only while the request still waits.
+// The owner's decision on a paid call (a ticket) or a run's budget (a grant). On the gateway's approve pages the decision
+// is bound into a passkey challenge, so an assertion approves exactly what the owner tapped, once; from the chat
+// client's cards a tap is enough, under the session the device signed in with its passkey.
 import type { Notice } from "./contract";
 import type { Ledger } from "./ledger";
 import { PasskeyError, type Site, assertionOptions, verifyAssertion } from "./passkey";
@@ -52,6 +52,21 @@ export async function decide(book: Book, site: Site, id: string, challengeId: st
     return { kind: "decided", id, status: ticket.status as "approved" | "denied", session: ticket.session };
   }
   const grant = decision === "allow" ? await book.approveGrant(id, `passkey ${passkey}`) : await book.endGrant(id);
+  if (!grant) throw new DecisionError(`There is no grant ${id}.`, 404);
+  return { kind: "decided", id, status: grant.status as "active" | "ended", session: grant.session };
+}
+
+/** The owner's decision from a card in the chat client, by the device whose session sent it. The card shows the
+ * request and its price; the device signed in with the owner's passkey once, so each tap needs no ceremony. */
+export async function decideOnDevice(book: Book, id: string, decision: string, device: string): Promise<Decided> {
+  const kind = await waiting(book, id);
+  if (!(CHOICES[kind] as readonly string[]).includes(decision)) throw new DecisionError(`decision must be ${CHOICES[kind].join(" or ")}.`, 400);
+  const by = `device ${device}`;
+  if (kind === "ticket") {
+    const ticket = await book.decide(id, decision === "approve", by);
+    return { kind: "decided", id, status: ticket.status as "approved" | "denied", session: ticket.session };
+  }
+  const grant = decision === "allow" ? await book.approveGrant(id, by) : await book.endGrant(id);
   if (!grant) throw new DecisionError(`There is no grant ${id}.`, 404);
   return { kind: "decided", id, status: grant.status as "active" | "ended", session: grant.session };
 }

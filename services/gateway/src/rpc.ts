@@ -29,7 +29,7 @@ import type {
 import type { Env } from "./env";
 import { issue } from "./github";
 import { grantRequestProblem, ledger } from "./ledger";
-import { DecisionError, decide, decisionOptions } from "./decisions";
+import { DecisionError, decideOnDevice } from "./decisions";
 import { announce } from "./notices";
 import { described } from "./operations";
 import { PasskeyError, assertionOptions, register, registrationOptions, verifyAssertion } from "./passkey";
@@ -118,13 +118,12 @@ export class GatewayRpc extends WorkerEntrypoint<Env> implements GatewayContract
     if (typeof token === "string" && token) await ledger(this.env).endClientSession(token);
   }
 
-  async decisionOptions(site: ClientSite, id: string, decision: string): Promise<ClientCeremony | ClientRefusal> {
-    return refusing(() => decisionOptions(ledger(this.env), site, String(id), String(decision)));
-  }
-
-  async decide(site: ClientSite, id: string, challengeId: string, response: unknown): Promise<{ status: string } | ClientRefusal> {
+  async decide(token: string, id: string, decision: string): Promise<{ status: string } | ClientRefusal> {
     return refusing(async () => {
-      const decided = await decide(ledger(this.env), site, String(id), String(challengeId), response);
+      const book = ledger(this.env);
+      const session = typeof token === "string" && token.startsWith("cs_") ? await book.clientSession(token) : null;
+      if (!session) return { error: "Sign in again: this device's session ended." };
+      const decided = await decideOnDevice(book, String(id), String(decision), session.device);
       await announce(this.env, decided);
       return { status: decided.status };
     });

@@ -642,7 +642,7 @@ class FakeGateway(http.server.BaseHTTPRequestHandler):
         FakeGateway.requests.append((self.path, self.headers.get("authorization"), self.headers.get("x-bot-run"), body))
         base = f"http://127.0.0.1:{self.server.server_port}"
         if self.path == "/v1/grants":
-            return self.answer(201, {"grant": "g_1", "status": "pending", "run_token": "sr_run", "approve_url": f"{base}/approve/grant/g_1"})
+            return self.answer(201, {"grant": "g_1", "status": FakeGateway.granted, "run_token": "sr_run", "approve_url": f"{base}/approve/grant/g_1"})
         if self.path == "/v1/grants/current/end" and self.headers.get("x-bot-run") == "sr_run":
             return self.answer(200, {"grant": "g_1", "status": "ended", "spent_usd": 1.5})
         return self.answer(404, {"error": "not_found", "message": "no such grant"})
@@ -655,6 +655,7 @@ class SpendingGrant(Harness):
         super().setUp()
         FakeGateway.requests = []
         FakeGateway.current = {"grant": "g_1", "status": "pending", "commands": []}
+        FakeGateway.granted = "pending"
         self.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), FakeGateway)
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
         self.addCleanup(self.server.server_close)
@@ -676,6 +677,13 @@ class SpendingGrant(Harness):
         self.assertEqual(oct((self.grants / "runs" / f"{run}.json").stat().st_mode & 0o777), "0o600")
         self.cli("start", "--run", run, "--session", "claude:s-root", "--done", "ship the export and its docs", "--spend", "1.5", "--spend-basis", "SERPs")
         self.assertEqual(len(FakeGateway.requests), 1)
+
+    def test_a_grant_the_daily_budget_allowed_needs_no_link_and_no_wait(self):
+        FakeGateway.granted = "active"
+        out = self.cli("start", "--session", "claude:s-root", "--done", "ship the export", "--spend", "1.5", "--spend-basis", "SERPs")
+        self.assertIn("Spending: this run may spend up to $1.50 without the user's review, within the daily budget the gateway keeps for runs", out)
+        self.assertNotIn("approve/grant", out)
+        self.assertNotIn("gateway.py decided", out)
 
     def test_the_grant_ends_when_the_run_is_done_stopped_or_turned_off(self):
         for end in ("done", "stop", "prompt"):

@@ -46,7 +46,10 @@ class NotSent extends Error {}
 
 function describe(op: Operation, task: Task): string {
   const parts: string[] = [];
-  if (Array.isArray(task.keywords)) parts.push(`${task.keywords.length} keywords (${(task.keywords as string[]).slice(0, 3).join(", ")}${task.keywords.length > 3 ? ", ..." : ""})`);
+  if (Array.isArray(task.keywords)) {
+    const keywords = task.keywords as string[];
+    parts.push(`${keywords.length} ${keywords.length === 1 ? "keyword" : "keywords"} (${keywords.slice(0, 3).join(", ")}${keywords.length > 3 ? ", ..." : ""})`);
+  }
   for (const key of ["keyword", "target", "limit", "depth", "language_code", "location_code"]) {
     if (key in task) parts.push(`${key} ${String(task[key])}`);
   }

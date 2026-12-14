@@ -81,6 +81,9 @@ export const MAX_COMMANDS = 10;
 /** Whether an active grant pays for `price` now: within its own cap, and within the owner's daily ceiling on all
  * grant-paid spend when one is set. Tickets are outside the ceiling: a passkey approval of one exact call is the owner
  * deciding that call. The ceiling exists for project Sprites, where a grant may run for days with nobody watching. */
+/** Who allowed a grant that needed no review: spending only, held by the daily ceiling. */
+export const AUTO_GRANT = "the daily budget";
+
 export function grantCovers(capUsd: number, spentOnGrant: number, price: number, dailyCeiling: number | null, grantSpentToday: number): boolean {
   return spentOnGrant + price <= capUsd + 1e-9 && (dailyCeiling === null || grantSpentToday + price <= dailyCeiling + 1e-9);
 }
@@ -323,9 +326,12 @@ export class Ledger extends DurableObject<Env> {
     return this.ticket(id)!;
   }
 
+  /** The owner's daily limit on /admin, else the deploy's RUN_DAILY_BUDGET_USD, else none. */
   dailyGrantCeiling(): number | null {
     const row = this.sql.exec<{ value: string }>("SELECT value FROM settings WHERE key = 'daily_grant_ceiling_usd'").toArray()[0];
-    return row ? Number(row.value) : null;
+    if (row) return Number(row.value);
+    const budget = this.env.RUN_DAILY_BUDGET_USD?.trim() ? Number(this.env.RUN_DAILY_BUDGET_USD) : NaN;
+    return Number.isFinite(budget) && budget >= 0 ? budget : null;
   }
 
   /** Set on /admin by the owner (Access), never over a machine token. null removes the ceiling. */
@@ -379,8 +385,12 @@ export class Ledger extends DurableObject<Env> {
     if (!this.holds(credential, token)) return null;
     const runToken = randomToken("sr_", 32);
     const id = randomToken("g_", 9);
+    const now = Date.now();
+    // Spending alone runs unreviewed within the daily ceiling; a command only the owner may allow always waits for them.
+    const auto = commands.length === 0 && this.dailyGrantCeiling() !== null;
     this.sql.exec(
-      "INSERT INTO grants (id, run, label, token, token_hash, cap_usd, basis, commands, status, created_at, session) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?)",
+      "INSERT INTO grants (id, run, label, token, token_hash, cap_usd, basis, commands, status, created_at, approved_at, approved_by, session) " +
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
       id,
       run.slice(0, 120),
       label.slice(0, 300),
@@ -389,7 +399,10 @@ export class Ledger extends DurableObject<Env> {
       capUsd,
       basis.slice(0, 500),
       JSON.stringify(commands),
-      Date.now(),
+      auto ? "active" : "pending",
+      now,
+      auto ? now : null,
+      auto ? AUTO_GRANT : null,
       session,
     );
     return { grant: this.grant(id)!, runToken };

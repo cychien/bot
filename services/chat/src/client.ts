@@ -138,13 +138,9 @@ export async function clientRoute(request: Request, env: Env, path: string): Pro
     const messages = await desk(env).history(decodeURIComponent(history[1]!), Number.isSafeInteger(before) && before > 0 ? before : null, Number.isSafeInteger(limit) ? limit : 50);
     return json({ messages });
   }
-  const card = /^\/v1\/client\/cards\/([tg]_[A-Za-z0-9_-]+)\/(options|decide)$/.exec(path);
+  const card = /^\/v1\/client\/cards\/([tg]_[A-Za-z0-9_-]+)\/decide$/.exec(path);
   if (card && method === "POST") {
-    const b = await body(request);
-    const answer =
-      card[2] === "options"
-        ? await env.GATEWAY.decisionOptions(site, card[1]!, String(b.decision ?? ""))
-        : await env.GATEWAY.decide(site, card[1]!, String(b.challengeId ?? ""), b.response);
+    const answer = await env.GATEWAY.decide(token, card[1]!, String((await body(request)).decision ?? ""));
     return "error" in answer ? json(answer, 400) : json(answer);
   }
   if (path === "/v1/client/push" && method === "GET") return json({ key: env.VAPID_PUBLIC_KEY ?? null });

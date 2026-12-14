@@ -28,6 +28,9 @@ def request(run, agent, session, label, spend, allow=()):
     gateway.save_grant(run.id, grant, [(agent, session)])
     with run.update() as d:
         d["grant"] = grant["grant"]
+    if grant.get("status") == "active":
+        return (f"Spending: this run may spend up to {_usd(spend[0])} without the user's review, within the daily budget "
+                "the gateway keeps for runs; make its paid calls as the work needs them.")
     asks = " and ".join(filter(None, [spend and f"to spend up to {_usd(spend[0])}", allow and f"to run {len(allow)} command(s) only the user may allow"]))
     return (f"Spending: this run asks {asks}. Show the user this link now, while they are here; a push "
             f"went to their phone too: {grant['approve_url']}. Then run the sentinel skill's `sentinel.py "

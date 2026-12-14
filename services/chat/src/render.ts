@@ -14,7 +14,7 @@ export function clock(at: number, timezone: string): string {
     .replace(",", "");
 }
 
-/** An approval as a card: what is asked, for how much, and by whom. Only the owner's passkey on the gateway decides it. */
+/** An approval as a card: what is asked, for how much, and by whom. The gateway decides it, on the owner's tap. */
 export function clientCard(notice: Extract<Notice, { kind: "ticket" | "grant" }>): CardView {
   if (notice.kind === "ticket") {
     const detail = [`${notice.operation} · ${dollars(notice.priceUsd)}`, cut(notice.detail, 600), `from ${notice.machine}`].filter(Boolean).join("\n");

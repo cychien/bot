@@ -1484,6 +1484,24 @@ describe("the daily grant ceiling", () => {
     expect(grantCovers(1, 0, 0.09, 0, 0)).toBe(false);
   });
 
+  it("lets a run spend without review within the daily budget, and keeps a run that asks for commands waiting for the owner", async () => {
+    told = [];
+    expect((await requestGrant(token)).body.status).toBe("pending");
+    (env as { RUN_DAILY_BUDGET_USD?: string }).RUN_DAILY_BUDGET_USD = "5";
+    try {
+      const spending = await requestGrant(token, { run: "r-auto" });
+      expect([spending.status, spending.body.status]).toEqual([201, "active"]);
+      expect(await book().grant(spending.body.grant)).toMatchObject({ status: "active", approved_by: "the daily budget" });
+      expect(await (await asOwner("/admin")).text()).toContain("Runs may spend at most $5.00 a day in all");
+      const deploy = await requestGrant(token, { run: "r-deploy", commands: ["npx wrangler deploy"] });
+      expect(deploy.body.status).toBe("pending");
+      await Promise.resolve();
+      expect(told.filter((n) => n.kind === "grant").map((n) => (n as { grant: string }).grant)).not.toContain(spending.body.grant);
+    } finally {
+      delete (env as { RUN_DAILY_BUDGET_USD?: string }).RUN_DAILY_BUDGET_USD;
+    }
+  });
+
   it("is off until the owner sets it on /admin, then holds grant calls past it while approved tickets still run", async () => {
     vi.useFakeTimers({ toFake: ["Date"] });
     vi.setSystemTime(Date.UTC(2093, 11, 7, 4, 0));
@@ -1496,7 +1514,7 @@ describe("the daily grant ceiling", () => {
     expect((await setCeiling("0.18")).status).toBe(303);
     expect(await (await asOwner("/admin")).text()).toContain("Runs may spend at most $0.18 a day in all");
     const { body } = await requestGrant(token, { cap_usd: 1 });
-    await allow(body.grant, owner);
+    expect(body.status).toBe("active");
     upstream = () => ok(0.09);
     const run = (n: number) => call("search-volume", { ...VOLUME, keywords: [`k${n}`] }, token, body.run_token);
 
@@ -1571,6 +1589,16 @@ describe("notices", () => {
     expect(await book().grant(grant)).toMatchObject({ session: "s-5" });
     await vi.waitFor(() => expect(requests()).toHaveLength(2));
   });
+
+  it("say what a call asks for in words, one keyword or several", async () => {
+    await call("search-volume", { ...VOLUME, keywords: ["開課平台"] }, token);
+    await call("search-volume", VOLUME, token);
+    await vi.waitFor(() => expect(requests()).toHaveLength(2));
+    expect(requests().map((n) => (n as { detail: string }).detail)).toEqual([
+      "DataForSEO search-volume: 1 keyword (開課平台), language_code zh_TW, location_code 2158",
+      "DataForSEO search-volume: 2 keywords (線上課程平台, 開課平台), language_code zh_TW, location_code 2158",
+    ]);
+  });
 });
 
 describe("retired routes", () => {
@@ -1609,25 +1637,17 @@ describe("the chat client's sign-in", () => {
     expect(((await book().passkeys("gw.example.com")) as { name: string }[]).map((k) => k.name)).toEqual(["MacBook"]);
   });
 
-  it("decides a waiting ticket or grant from a card with one passkey tap, bound to the decision tapped, once", async () => {
+  it("decides a waiting ticket or grant from a card with a tap, by a device signed in to the client, once", async () => {
     const phone = await SoftAuthenticator.create();
-    await enroll(phone, await clientCode(owner));
+    const { session } = (await enroll(phone, await clientCode(owner))) as { session: string };
     const { ticket } = (await (await call("search-volume", VOLUME, token)).json()) as { ticket: string };
-    const tap = async (id: string, decision: string, device = phone) => {
-      const ceremony = await rpc().decisionOptions(SITE, id, decision);
-      if ("error" in ceremony) return ceremony;
-      return rpc().decide(SITE, id, ceremony.challengeId, await device.assert(ceremony.options as never, SITE.origin));
-    };
-    expect(await rpc().decisionOptions(SITE, ticket, "allow")).toEqual({ error: "decision must be approve or deny." });
-    expect(await tap(ticket, "approve", owner)).toEqual({ error: "That passkey is not registered with this gateway." });
+    expect(await rpc().decide(session, ticket, "allow")).toEqual({ error: "decision must be approve or deny." });
+    expect(await rpc().decide("cs_forged", ticket, "approve")).toEqual({ error: "Sign in again: this device's session ended." });
     expect((await book().ticket(ticket))!.status).toBe("pending");
 
-    const ceremony = await rpc().decisionOptions(SITE, ticket, "approve");
-    if ("error" in ceremony) throw new Error(ceremony.error);
-    const response = await phone.assert(ceremony.options as never, SITE.origin);
-    expect(await rpc().decide(SITE, ticket, ceremony.challengeId, response)).toEqual({ status: "approved" });
-    expect(await book().ticket(ticket)).toMatchObject({ status: "approved", decided_by: "passkey client" });
-    expect(await rpc().decide(SITE, ticket, ceremony.challengeId, response)).toEqual({ error: "This request is approved, not waiting for a decision." });
+    expect(await rpc().decide(session, ticket, "approve")).toEqual({ status: "approved" });
+    expect(await book().ticket(ticket)).toMatchObject({ status: "approved", decided_by: "device iPhone" });
+    expect(await rpc().decide(session, ticket, "deny")).toEqual({ error: "This request is approved, not waiting for a decision." });
 
     const requested = await gateway("/v1/grants", {
       method: "POST",
@@ -1635,8 +1655,13 @@ describe("the chat client's sign-in", () => {
       body: JSON.stringify({ run: "r-9", cap_usd: 0.5, basis: "b" }),
     });
     const { grant } = (await requested.json()) as { grant: string };
-    expect(await tap(grant, "decline")).toEqual({ status: "ended" });
-    expect(await tap("t_nope", "approve")).toEqual({ error: "There is no request t_nope." });
+    expect(await rpc().decide(session, grant, "decline")).toEqual({ status: "ended" });
+    expect(await rpc().decide(session, "t_nope", "approve")).toEqual({ error: "There is no request t_nope." });
+
+    const { ticket: next } = (await (await call("search-volume", { ...VOLUME, keywords: ["other"] }, token)).json()) as { ticket: string };
+    await rpc().clientSignOut(session);
+    expect(await rpc().decide(session, next, "approve")).toEqual({ error: "Sign in again: this device's session ended." });
+    expect((await book().ticket(next))!.status).toBe("pending");
   });
 
   it("signs in only with a user-verified passkey of the client's own RP ID, and a session ends when signed out or revoked", async () => {
