@@ -9,8 +9,8 @@ export const SPRITES_API = "https://api.sprites.dev/v1";
 export const SPRITES_API_BETA = "2026-12-01";
 const CALL_TIMEOUT_MS = 30_000;
 
-/** A project's Sprite, which is also the name of its machine token. */
-const PROJECT_SPRITE = /^project-[a-z0-9](?:-?[a-z0-9])*$/;
+/** A project's or a bot's Sprite, which is also the name of its machine token. */
+const PROJECT_SPRITE = /^(?:project|bot)-[a-z0-9](?:-?[a-z0-9])*$/;
 /** `services/box/src/preview/names.ts`: `<repo key>-pr-<n>[-<target>]`. */
 const PREVIEW_SERVICE = /^[a-z0-9](?:-?[a-z0-9])*-pr-[1-9][0-9]{0,9}(?:-(?=.{1,16}$)[a-z](?:-?[a-z0-9])*)?$/;
 const LABEL_MAX = 63;
@@ -28,7 +28,7 @@ export function parseUrlAuth(body: unknown): UrlAuthRequest | string {
   if (typeof body !== "object" || body === null || Array.isArray(body)) return "The body must be an object.";
   const { sprite, service, auth, ...rest } = body as Record<string, unknown>;
   if (Object.keys(rest).length) return `Unknown fields: ${Object.keys(rest).sort().join(", ")}.`;
-  if (typeof sprite !== "string" || !PROJECT_SPRITE.test(sprite)) return "sprite must be a project Sprite: project-<name>.";
+  if (typeof sprite !== "string" || !PROJECT_SPRITE.test(sprite)) return "sprite must be a project's or a bot's Sprite: project-<name> or bot-<id>.";
   if (typeof service !== "string" || !PREVIEW_SERVICE.test(service) || service.length > LABEL_MAX) {
     return "service must be a preview service: <repository>-pr-<number>[-<target>].";
   }
@@ -49,10 +49,10 @@ export async function spriteTokenRoute(request: Request, env: Env, machine: stri
   const { sprite, ...rest } = (typeof body === "object" && body !== null && !Array.isArray(body) ? body : { sprite: null }) as Record<string, unknown>;
   if (Object.keys(rest).length) return json({ error: "invalid_params", message: `Unknown fields: ${Object.keys(rest).sort().join(", ")}.` }, 400);
   if (typeof sprite !== "string" || !PROJECT_SPRITE.test(sprite)) {
-    return json({ error: "invalid_params", message: "sprite must be a project Sprite: project-<name>." }, 400);
+    return json({ error: "invalid_params", message: "sprite must be a project's or a bot's Sprite: project-<name> or bot-<id>." }, 400);
   }
-  if (machine.startsWith("project-")) {
-    return json({ error: "forbidden", message: `${machine} is a project Sprite's token; only the owner's own machines issue Sprite tokens.` }, 403);
+  if (PROJECT_SPRITE.test(machine)) {
+    return json({ error: "forbidden", message: `${machine} is a Sprite's token; only the owner's own machines issue Sprite tokens.` }, 403);
   }
   const book = ledger(env);
   if ((await book.tokens()).some((t) => t.name === sprite)) {

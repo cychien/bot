@@ -23,7 +23,7 @@ import { parseBoxFrame, parseDeskFrame } from "../src/wire";
 const TPE = "Asia/Taipei";
 const T0 = Date.UTC(2026, 11, 7, 1, 0);
 
-const project: Project = { name: "brew-site", chat: 1001, topic: 70, sprite: "brew-site", current: null, lastActivityAt: null };
+const project: Project = { name: "brew-site", chat: 1001, topic: 70, sprite: "brew-site", current: null, lastActivityAt: null, label: null, job: null, state: null };
 const session = (id: string, projectName = "brew-site"): Session => ({ id, project: projectName, createdAt: 0, lastTurnAt: 0, fresh: false });
 const turn = (id: string, s: string, state: Turn["state"], queuedAt: number): Turn => ({
   id,

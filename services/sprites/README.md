@@ -71,3 +71,23 @@ entry.
 
 `tests/test_sprites.py` runs each subcommand against a fake control plane, and `new` end to end against a Sprite
 simulated on this machine, where the uploaded `remote.py` really runs with a fake `sprite-env`.
+
+## The bot template
+
+Bots made in the chat client each get a Sprite `bot-<id>`, forked from the checkpoint of `bot-template`:
+
+```
+python3 services/sprites/template.py build [--ref main] [--dry-run]
+```
+
+`build` runs the steps of `new` that every bot shares, with no secret and no repository: our Claude Code
+configuration, the skills and hooks, the shell environment, a kept copy of `remote.py` at
+`~/.agents/sprites/remote.py`, and the box registered as the `http` service in `~/work`, then stopped. A bot's box
+updates its skills at most once a day when it starts. It checks the result, checkpoints the Sprite as the next `t<N>`,
+and prints it: set the gateway's `BOT_TEMPLATE` var to it and deploy the gateway. Anything every bot should have goes
+into the template; the next build carries it, and bots already forked keep theirs.
+
+The gateway makes a bot (`services/gateway/src/bots.ts`) over the Sprites HTTP API with the organization's token: it
+issues the bot's token, forks the template, writes `BOT_TOKEN`, `CLAUDE_CODE_OAUTH_TOKEN` (its own secret, shared by
+every bot), and `~/work/CLAUDE.md` with what the bot is for, then runs `remote.py bot`, which names the bot in the
+box's config and starts the box. Deleting a bot revokes its token and deletes its Sprite.

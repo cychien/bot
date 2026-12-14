@@ -1,15 +1,18 @@
 // The client's WebSocket protocol, JSON both ways. The PWA (web/) imports these types, so a frame changed here fails
 // the other side's typecheck.
-import type { TurnState } from "./model";
+import type { BotState, TurnState } from "./model";
 import type { Outcome, Step } from "./wire";
 
-export type { Outcome, Step, TurnState };
+export type { BotState, Outcome, Step, TurnState };
 
 export interface BotView {
   id: string;
   name: string;
   /** Its box holds a link to the Desk now; otherwise a message rings its doorbell first. */
   online: boolean;
+  state: BotState;
+  /** What the owner made it for; null for a project registered outside the client, which the client cannot delete. */
+  job: string | null;
 }
 
 export type Role = "owner" | "bot" | "divider" | "note";
@@ -39,13 +42,17 @@ export interface TurnView {
 export type EventBody =
   | { kind: "message"; message: MessageView }
   | { kind: "turn"; turn: TurnView }
-  | { kind: "bot"; bot: BotView };
+  | { kind: "bot"; bot: BotView }
+  | { kind: "gone"; id: string };
 
 export type ClientFrame =
   | { t: "hello"; since: number | null }
   | { t: "send"; bot: string; clientId: string; text: string }
   | { t: "stop"; bot: string }
-  | { t: "fresh"; bot: string };
+  | { t: "fresh"; bot: string }
+  | { t: "make"; clientId: string; name: string; job: string }
+  | { t: "retry"; bot: string }
+  | { t: "delete"; bot: string };
 
 export type ServerFrame =
   /** Everything a device needs to draw: the bots, each bot's latest messages, and turns still running. */
@@ -56,6 +63,8 @@ export type ServerFrame =
   | { t: "ready"; seq: number }
   /** The owner's message is stored; the device swaps its pending copy for `message`. */
   | { t: "sent"; clientId: string; message: MessageView }
+  /** The bot a `make` asked for is being set up; the device opens its chat. */
+  | { t: "made"; clientId: string; bot: BotView }
   /** Not durable. A device that missed one gets the next, or the turn's finished message. */
   | { t: "step"; turn: string; bot: string; steps: Step[] }
   | { t: "delta"; turn: string; bot: string; text: string }
@@ -63,6 +72,8 @@ export type ServerFrame =
   | { t: "refused"; clientId: string | null; reason: string };
 
 export const MESSAGE_LIMIT = 16_000;
+export const BOT_NAME_LIMIT = 40;
+export const BOT_JOB_LIMIT = 4_000;
 /** How many of a bot's messages a snapshot carries; older ones load on scroll. */
 export const SNAPSHOT_MESSAGES = 50;
 
@@ -92,6 +103,16 @@ export function parseClientFrame(data: string): ClientFrame | null {
       return bot ? { t: "stop", bot } : null;
     case "fresh":
       return bot ? { t: "fresh", bot } : null;
+    case "make": {
+      const clientId = text(frame.clientId, 64);
+      const name = text(frame.name, BOT_NAME_LIMIT);
+      const job = text(frame.job, BOT_JOB_LIMIT);
+      return clientId && name !== null && job !== null ? { t: "make", clientId, name, job } : null;
+    }
+    case "retry":
+      return bot ? { t: "retry", bot } : null;
+    case "delete":
+      return bot ? { t: "delete", bot } : null;
     default:
       return null;
   }

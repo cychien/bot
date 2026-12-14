@@ -105,7 +105,12 @@ export async function tick(ms: number): Promise<void> {
 }
 
 /** The fake gateway's spec controls. */
-export function gateway(): { revoke(token: string): Promise<void>; restore(): Promise<void> } {
+export function gateway(): {
+  revoke(token: string): Promise<void>;
+  restore(): Promise<void>;
+  refuseBots(keys: string[]): Promise<void>;
+  bots(): Promise<(string | null)[][]>;
+} {
   return env.GATEWAY as unknown as ReturnType<typeof gateway>;
 }
 

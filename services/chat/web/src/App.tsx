@@ -1,8 +1,9 @@
 import { useEffect, useReducer, useRef, useState } from "react";
-import type { MessageView } from "../../src/clientwire";
+import type { BotView, MessageView, ServerFrame } from "../../src/clientwire";
 import { ApiError, enroll, explain, me, signIn, signOut } from "./api";
 import { clear, load, save } from "./cache";
 import { Chat } from "./Chat";
+import { NewBot } from "./NewBot";
 import { Link, type LinkState } from "./socket";
 import { EMPTY, liveTurn, reduce } from "./store";
 
@@ -94,6 +95,8 @@ function Home({ onSignedOut }: { onSignedOut: () => void }) {
   const [loaded, setLoaded] = useState(false);
   const [link, setLink] = useState<LinkState>("connecting");
   const [selected, setSelected] = useState<string | null>(() => botInPath());
+  const [making, setMaking] = useState(() => location.pathname === "/new");
+  const waiting = useRef(new Map<string, (frame: ServerFrame) => void>());
   const linkRef = useRef<Link | null>(null);
   const seq = useRef<number | null>(null);
   seq.current = state.seq;
@@ -112,7 +115,10 @@ function Home({ onSignedOut }: { onSignedOut: () => void }) {
   useEffect(() => {
     if (!loaded) return;
     const l = new Link(
-      (frame) => dispatch({ kind: "frame", frame }),
+      (frame) => {
+        dispatch({ kind: "frame", frame });
+        if ((frame.t === "made" || frame.t === "refused") && frame.clientId) waiting.current.get(frame.clientId)?.(frame);
+      },
       (s) => (s === "signed-out" ? onSignedOut() : setLink(s)),
       () => seq.current,
     );
@@ -122,14 +128,41 @@ function Home({ onSignedOut }: { onSignedOut: () => void }) {
   }, [loaded, onSignedOut]);
 
   useEffect(() => {
-    const onPop = () => setSelected(botInPath());
+    const onPop = () => {
+      setSelected(botInPath());
+      setMaking(location.pathname === "/new");
+    };
     window.addEventListener("popstate", onPop);
     return () => window.removeEventListener("popstate", onPop);
   }, []);
 
-  function open(bot: string | null) {
-    history.pushState(null, "", bot ? `/bots/${encodeURIComponent(bot)}` : "/");
+  function open(bot: string | null, replace = false) {
+    history[replace ? "replaceState" : "pushState"](null, "", bot ? `/bots/${encodeURIComponent(bot)}` : "/");
     setSelected(bot);
+    setMaking(false);
+  }
+
+  function startMaking() {
+    history.pushState(null, "", "/new");
+    setSelected(null);
+    setMaking(true);
+  }
+
+  function make(name: string, job: string): Promise<string | null> {
+    const clientId = crypto.randomUUID();
+    return new Promise((resolve) => {
+      waiting.current.set(clientId, (frame) => {
+        waiting.current.delete(clientId);
+        if (frame.t === "made") {
+          open(frame.bot.id, true);
+          resolve(null);
+        } else if (frame.t === "refused") resolve(frame.reason);
+      });
+      if (!linkRef.current?.send({ t: "make", clientId, name, job })) {
+        waiting.current.delete(clientId);
+        resolve("Offline: the bot was not created.");
+      }
+    });
   }
 
   function send(bot: string, text: string, clientId: string = crypto.randomUUID()) {
@@ -155,8 +188,12 @@ function Home({ onSignedOut }: { onSignedOut: () => void }) {
 
   const bot = state.bots.find((b) => b.id === selected) ?? null;
 
+  useEffect(() => {
+    if (selected !== null && state.seq !== null && !state.bots.some((b) => b.id === selected)) open(null, true);
+  }, [selected, state.bots, state.seq]);
+
   return (
-    <div className={`home${bot ? " has-chat" : ""}`}>
+    <div className={`home${bot || making ? " has-chat" : ""}`}>
       <aside className="sidebar">
         <header className="sidebar-head">
           <h1>Bots</h1>
@@ -164,6 +201,12 @@ function Home({ onSignedOut }: { onSignedOut: () => void }) {
             Sign out
           </button>
         </header>
+        <button className={`new-bot-link${making ? " selected" : ""}`} onClick={startMaking}>
+          <span className="avatar plus" aria-hidden="true">
+            +
+          </span>
+          New bot
+        </button>
         {link === "offline" && <p className="banner">Offline. Showing what was loaded.</p>}
         <InstallHint />
         <nav aria-label="Bots">
@@ -184,7 +227,7 @@ function Home({ onSignedOut }: { onSignedOut: () => void }) {
                       </span>
                       <span className="bot-text">
                         <span className="bot-name">{b.name}</span>
-                        <span className="bot-last">{working ? "Working…" : preview(last)}</span>
+                        <span className="bot-last">{lastLine(b, working, last)}</span>
                       </span>
                     </button>
                   </li>
@@ -194,8 +237,10 @@ function Home({ onSignedOut }: { onSignedOut: () => void }) {
           )}
         </nav>
       </aside>
-      <main className={`pane${bot ? "" : " empty"}`}>
-        {bot ? (
+      <main className={`pane${bot || making ? "" : " empty"}`}>
+        {making ? (
+          <NewBot offline={link !== "open"} onBack={() => open(null)} onMake={make} />
+        ) : bot ? (
           <Chat
             key={bot.id}
             bot={bot}
@@ -206,7 +251,9 @@ function Home({ onSignedOut }: { onSignedOut: () => void }) {
             complete={state.complete[bot.id] ?? false}
             onBack={() => open(null)}
             onSend={(text) => send(bot.id, text)}
-            onRetry={(p) => send(p.bot, p.text, p.clientId)}
+            onResend={(p) => send(p.bot, p.text, p.clientId)}
+            onRetry={() => linkRef.current?.send({ t: "retry", bot: bot.id })}
+            onDelete={() => linkRef.current?.send({ t: "delete", bot: bot.id })}
             onStop={() => linkRef.current?.send({ t: "stop", bot: bot.id })}
             onFresh={() => linkRef.current?.send({ t: "fresh", bot: bot.id })}
             onOlder={() => older(bot.id)}
@@ -222,6 +269,13 @@ function Home({ onSignedOut }: { onSignedOut: () => void }) {
 function botInPath(): string | null {
   const m = /^\/bots\/([^/]+)/.exec(location.pathname);
   return m ? decodeURIComponent(m[1]!) : null;
+}
+
+function lastLine(bot: BotView, working: boolean, last: MessageView | undefined): string {
+  if (bot.state === "making") return "Setting up…";
+  if (bot.state === "failed") return "Setup failed";
+  if (bot.state === "deleting") return "Deleting…";
+  return working ? "Working…" : preview(last);
 }
 
 function preview(message: MessageView | undefined): string {

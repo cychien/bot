@@ -14,9 +14,11 @@ interface Props {
   complete: boolean;
   onBack: () => void;
   onSend: (text: string) => void;
-  onRetry: (pending: Pending) => void;
+  onResend: (pending: Pending) => void;
   onStop: () => void;
   onFresh: () => void;
+  onRetry: () => void;
+  onDelete: () => void;
   onOlder: () => Promise<void>;
 }
 
@@ -28,7 +30,25 @@ export function Chat(props: Props) {
   const [loadingOlder, setLoadingOlder] = useState(false);
 
   const busy = live !== null;
-  const status = !busy ? (bot.online ? "Online" : "Asleep") : live.turn.state === "started" ? "Working…" : bot.online ? "Starting…" : "Waking…";
+  const [menu, setMenu] = useState(false);
+  const confirm = useRef<HTMLDialogElement>(null);
+  const status =
+    bot.state === "making"
+      ? "Setting up its computer…"
+      : bot.state === "failed"
+        ? "Setup failed"
+        : bot.state === "deleting"
+          ? "Deleting…"
+          : !busy
+            ? bot.online
+              ? "Online"
+              : "Asleep"
+            : live.turn.state === "started"
+              ? "Working…"
+              : bot.online
+                ? "Starting…"
+                : "Waking…";
+  const working = busy || bot.state === "making" || bot.state === "deleting";
 
   useLayoutEffect(() => {
     const el = scroller.current;
@@ -65,12 +85,37 @@ export function Chat(props: Props) {
         </span>
         <div className="chat-title">
           <h2>{bot.name}</h2>
-          <p className={`status${busy ? " busy" : ""}`}>{status}</p>
+          <p className={`status${working ? " busy" : bot.state === "failed" ? " warn" : ""}`}>{status}</p>
         </div>
-        <button className="quiet" onClick={props.onFresh} disabled={busy}>
-          New conversation
-        </button>
+        <div className="menu-anchor">
+          <button className="quiet more" aria-label="More" aria-haspopup="menu" aria-expanded={menu} onClick={() => setMenu(!menu)}>
+            ⋯
+          </button>
+          {menu && (
+            <div className="menu" role="menu" onClick={() => setMenu(false)}>
+              <button role="menuitem" onClick={props.onFresh} disabled={busy || bot.state !== "ready"}>
+                New conversation
+              </button>
+              {bot.job !== null && (
+                <button role="menuitem" className="danger" onClick={() => confirm.current?.showModal()} disabled={bot.state === "deleting"}>
+                  Delete bot
+                </button>
+              )}
+            </div>
+          )}
+        </div>
       </header>
+      {menu && <div className="menu-scrim" onClick={() => setMenu(false)} />}
+      <dialog ref={confirm} className="confirm" aria-labelledby="confirm-title">
+        <h3 id="confirm-title">Delete {bot.name}?</h3>
+        <p>Its computer, its files, and this chat are deleted. This cannot be undone.</p>
+        <form method="dialog" className="confirm-actions">
+          <button className="quiet">Cancel</button>
+          <button className="primary danger" onClick={props.onDelete}>
+            Delete
+          </button>
+        </form>
+      </dialog>
       <div
         className="messages"
         ref={scroller}
@@ -93,7 +138,7 @@ export function Chat(props: Props) {
               {p.failed ? (
                 <>
                   {p.failed}{" "}
-                  <button className="link inline" onClick={() => props.onRetry(p)}>
+                  <button className="link inline" onClick={() => props.onResend(p)}>
                     Retry
                   </button>
                 </>
@@ -105,7 +150,15 @@ export function Chat(props: Props) {
         ))}
         {live && <LiveTurn live={live} />}
       </div>
-      <Composer offline={link !== "open"} busy={busy} onSend={props.onSend} onStop={props.onStop} />
+      {bot.state === "failed" && (
+        <div className="banner setup-failed">
+          <span>Its computer could not be set up.</span>
+          <button className="quiet" onClick={props.onRetry}>
+            Try again
+          </button>
+        </div>
+      )}
+      <Composer offline={link !== "open" || bot.state === "deleting"} busy={busy} onSend={props.onSend} onStop={props.onStop} />
     </section>
   );
 }

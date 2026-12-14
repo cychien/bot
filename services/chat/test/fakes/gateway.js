@@ -2,7 +2,10 @@
 // day of spending.
 import { WorkerEntrypoint } from "cloudflare:workers";
 
-const TOKENS = { "bot-brew": "brew-site", "bot-seo": "seo", "bot-laptop": "laptop" };
+const TOKENS = { "bot-brew": "brew-site", "bot-seo": "seo", "bot-laptop": "laptop", "bot-garden-token": "bot-garden" };
+// Bot ids whose make or delete the fake refuses, and every call it took.
+const refuse = new Set();
+const botCalls = [];
 const revoked = new Set();
 const sessions = new Map([["cs_phone", "iPhone Safari"]]);
 
@@ -48,7 +51,28 @@ export class GatewayRpc extends WorkerEntrypoint {
     revoked.add(token);
   }
 
+  async makeBot(id, job) {
+    botCalls.push(["make", id, job]);
+    return refuse.has(`make:${id}`) ? { error: "forking the template: quota_exceeded" } : { ok: true };
+  }
+
+  async deleteBot(id) {
+    botCalls.push(["delete", id]);
+    return refuse.has(`delete:${id}`) ? { error: "deleting the Sprite: Sprites answered 500" } : { ok: true };
+  }
+
+  async refuseBots(keys) {
+    refuse.clear();
+    for (const key of keys) refuse.add(key);
+  }
+
+  async bots() {
+    return botCalls;
+  }
+
   async restore() {
+    refuse.clear();
+    botCalls.length = 0;
     revoked.clear();
     sessions.clear();
     sessions.set("cs_phone", "iPhone Safari");

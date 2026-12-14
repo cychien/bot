@@ -2,7 +2,7 @@
 // A browser that is not signed in gets nothing but 401s.
 import { exports } from "cloudflare:workers";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { Box, type Fake, fakeWorld, now, reset, rows, tick } from "./harness";
+import { Box, type Fake, fakeWorld, gateway, now, reset, rows, tick } from "./harness";
 
 const APP = "https://app.example.com";
 
@@ -278,3 +278,80 @@ async function signedInDevice(name: string) {
   const cookie = /__Host-session=([^;]+)/.exec(res.headers.get("set-cookie") ?? "")![1]!;
   return device(cookie);
 }
+
+describe("bots of their own", () => {
+  const GARDEN = { project: "garden", sprite: "bot-garden", url: "https://http--bot-garden--default--bot-979.sprites.app" };
+  const views = (frames: Record<string, any>[]) => frames.filter((f) => f.t === "event" && f.kind === "bot").map((f) => [f.bot.id, f.bot.state, f.bot.online]);
+  const notes = async (bot: string) => (await rows(`SELECT text FROM chat_messages WHERE bot = '${bot}' AND role = 'note' ORDER BY id`)).map((r) => r.text);
+
+  it("makes a bot: listed as making at once, its Sprite asked of the gateway, and ready when its box says hello", async () => {
+    const phone = await device();
+    await phone.send({ t: "make", clientId: "k1", name: "Garden Site!", job: "Keep the garden site fresh." });
+    await vi.waitFor(() => expect(phone.frames.some((f) => f.t === "made")).toBe(true));
+    expect(phone.frames.find((f) => f.t === "made")).toEqual({ t: "made", clientId: "k1", bot: { id: "garden-site", name: "Garden Site!", online: false, state: "making", job: "Keep the garden site fresh." } });
+    expect(await gateway().bots()).toEqual([["make", "garden-site", "Keep the garden site fresh."]]);
+    await phone.send({ t: "make", clientId: "k1", name: "Garden Site!", job: "Keep the garden site fresh." });
+    expect(await gateway().bots()).toHaveLength(1);
+
+    await phone.send({ t: "make", clientId: "k2", name: "garden", job: "" });
+    const box = await Box.connect("bot-garden-token", GARDEN);
+    await vi.waitFor(() => expect(views(phone.frames).at(-1)).toEqual(["garden", "ready", true]));
+    expect(box.received[0]).toMatchObject({ t: "welcome" });
+    expect(await notes("garden")).toEqual(["garden is ready."]);
+    await tick(60_000);
+    expect(tg.calls.map((c) => c.method)).not.toContain("createForumTopic");
+  });
+
+  it("holds a message to a bot being made until its box says hello, ringing no doorbell", async () => {
+    const phone = await device();
+    await phone.send({ t: "make", clientId: "k1", name: "garden", job: "" });
+    await phone.send({ t: "send", bot: "garden", clientId: "m1", text: "hello garden" });
+    for (let i = 0; i < 5; i++) await tick(15_000);
+    expect(tg.rings).toEqual([]);
+    expect(await notes("garden")).toEqual([]);
+    const box = await Box.connect("bot-garden-token", GARDEN);
+    expect(box.turns().map((t) => t.text)).toEqual(["hello garden"]);
+  });
+
+  it("says why a make failed, and a retry makes it", async () => {
+    await gateway().refuseBots(["make:garden"]);
+    const phone = await device();
+    await phone.send({ t: "make", clientId: "k1", name: "garden", job: "" });
+    await vi.waitFor(() => expect(views(phone.frames).at(-1)).toEqual(["garden", "failed", false]));
+    expect(await notes("garden")).toEqual(["Could not set up garden: forking the template: quota_exceeded"]);
+    await gateway().refuseBots([]);
+    await phone.send({ t: "retry", bot: "garden" });
+    await vi.waitFor(() => expect(views(phone.frames).at(-1)).toEqual(["garden", "making", false]));
+    expect(await gateway().bots()).toEqual([["make", "garden", ""], ["make", "garden", ""]]);
+  });
+
+  it("deletes a bot: its Sprite through the gateway, its link, chat, and history, and every device hears it is gone", async () => {
+    const phone = await device();
+    await phone.send({ t: "make", clientId: "k1", name: "garden", job: "" });
+    const box = await Box.connect("bot-garden-token", GARDEN);
+    await phone.send({ t: "send", bot: "garden", clientId: "m1", text: "hi" });
+    await phone.send({ t: "delete", bot: "garden" });
+    await vi.waitFor(() => expect(phone.events().at(-1)).toMatchObject({ kind: "gone", id: "garden" }));
+    expect(await gateway().bots()).toEqual([["make", "garden", ""], ["delete", "garden"]]);
+    await vi.waitFor(() => expect(box.closed).toMatchObject({ code: 1000 }));
+    for (const table of ["projects", "sessions", "turns", "chat_messages"]) expect(await rows(`SELECT * FROM ${table}`), table).toEqual([]);
+    expect((await rows("SELECT body FROM events")).map((r) => JSON.parse(String(r.body)).kind)).toEqual(["gone"]);
+    const fresh = await device("cs_phone", null);
+    expect(fresh.frames[0]).toMatchObject({ t: "snapshot", bots: [], messages: [] });
+  });
+
+  it("keeps a bot whose delete failed, and never deletes a project registered outside the client", async () => {
+    const box = await Box.connect();
+    const phone = await device();
+    await phone.send({ t: "make", clientId: "k1", name: "garden", job: "" });
+    await gateway().refuseBots(["delete:garden"]);
+    await phone.send({ t: "delete", bot: "garden" });
+    await vi.waitFor(() => expect(views(phone.frames).map((v) => v[1])).toContain("deleting"));
+    await vi.waitFor(() => expect(views(phone.frames).at(-1)).toEqual(["garden", "making", false]));
+    expect(await notes("garden")).toEqual(["Could not delete garden: deleting the Sprite: Sprites answered 500"]);
+    await phone.send({ t: "delete", bot: "brew-site" });
+    expect((await gateway().bots()).filter((c) => c[1] === "brew-site")).toEqual([]);
+    expect((await rows("SELECT name FROM projects ORDER BY name")).map((r) => r.name)).toEqual(["brew-site", "garden"]);
+    void box;
+  });
+});

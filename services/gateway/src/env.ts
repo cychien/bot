@@ -22,6 +22,12 @@ export interface Env {
   SPRITES_ORG?: string;
   /** A token of the whole Sprites organization: only it may set a Sprite's URL settings (`urlAuthRoute`). */
   SPRITES_TOKEN?: string;
+  /** The Sprites API's base URL; unset in production. A local run points it at a fake. */
+  SPRITES_API?: string;
+  /** The checkpoint of `bot-template` a new bot forks from, as `services/sprites/template.py build` prints it. */
+  BOT_TEMPLATE?: string;
+  /** The Claude Code token every bot's Sprite gets, so rotating it needs no new template. */
+  CLAUDE_CODE_OAUTH_TOKEN?: string;
   /** The owner's bot and Telegram user id: phase 1 sends each approval request there. */
   TELEGRAM_API_TOKEN?: string;
   OWNER_TELEGRAM_ID?: string;

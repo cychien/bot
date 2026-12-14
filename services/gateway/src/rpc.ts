@@ -3,8 +3,10 @@
 // "gateway", entrypoint: "GatewayRpc" }]`), which only the account's owner can deploy. It holds no logic of
 // its own: each method is the function a public route already runs.
 import { WorkerEntrypoint } from "cloudflare:workers";
+import { deleteBot, makeBot } from "./bots";
 import { origin, runCall } from "./call";
 import type {
+  BotAnswer,
   Access,
   ClientCeremony,
   ClientDevice,
@@ -113,6 +115,14 @@ export class GatewayRpc extends WorkerEntrypoint<Env> implements GatewayContract
 
   async clientSignOut(token: string): Promise<void> {
     if (typeof token === "string" && token) await ledger(this.env).endClientSession(token);
+  }
+
+  async makeBot(id: string, job: string): Promise<BotAnswer> {
+    return makeBot(this.env, String(id), String(job ?? ""));
+  }
+
+  async deleteBot(id: string): Promise<BotAnswer> {
+    return deleteBot(this.env, String(id));
   }
 }
 

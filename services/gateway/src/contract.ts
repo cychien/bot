@@ -166,6 +166,9 @@ export type ClientRefusal = { error: string };
 /** A signed-in client device. `session` is the token the device keeps in its cookie; the gateway keeps its hash. */
 export type ClientSignedIn = { session: string };
 
+/** A bot's Sprite made or deleted, or why not, in words for the owner. */
+export type BotAnswer = { ok: true } | { error: string };
+
 export interface ClientDevice {
   id: string;
   device: string;
@@ -204,4 +207,9 @@ export interface GatewayContract {
   /** The device a session token signs in, or null when it ended, was revoked, or never was. */
   clientSession(token: string): Promise<ClientDevice | null>;
   clientSignOut(token: string): Promise<void>;
+  /** Forks the template into the Sprite `bot-<id>`, with its own bot token and `job` as its CLAUDE.md, and starts its
+   * box, whose hello tells chat the bot is ready. Safe to call again after a failure. */
+  makeBot(id: string, job: string): Promise<BotAnswer>;
+  /** Revokes the bot's token and deletes its Sprite; a Sprite already gone counts as deleted. */
+  deleteBot(id: string): Promise<BotAnswer>;
 }

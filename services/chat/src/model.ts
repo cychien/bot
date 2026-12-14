@@ -16,6 +16,31 @@ export interface Project {
   /** The session the project's next prompt continues; null after `/new`. */
   current: SessionId | null;
   lastActivityAt: number | null;
+  /** The name the owner gave a bot made in the client; null for a project a box registered. */
+  label: string | null;
+  /** What a bot made in the client is for, as its CLAUDE.md says; null for a project a box registered. */
+  job: string | null;
+  /** A bot made in the client moves from making to ready on its box's first hello; null for any other project. */
+  state: BotState | null;
+}
+
+export type BotState = "making" | "ready" | "failed" | "deleting";
+
+/** A slug of the name the owner gave a bot, which names its Sprite `bot-<id>`: free in `taken`, at most 24 characters. */
+export function botId(name: string, taken: (id: string) => boolean): string | null {
+  const stem =
+    name
+      .toLowerCase()
+      .normalize("NFKD")
+      .replace(/[^a-z0-9]+/g, "-")
+      .replace(/^-+/, "")
+      .slice(0, 20)
+      .replace(/-+$/, "") || "bot";
+  for (let n = 1; n < 100; n++) {
+    const id = n === 1 ? stem : `${stem}-${n}`;
+    if (!taken(id)) return id;
+  }
+  return null;
 }
 
 /** One Telegram message from the owner, already checked to be the owner's (telegram.ts). */

@@ -22,6 +22,7 @@ SPRITES = ROOT / "services" / "sprites"
 sys.path.insert(0, str(SPRITES))
 
 import project  # noqa: E402
+import template  # noqa: E402
 import remote  # noqa: E402
 import sprites2  # noqa: E402
 
@@ -93,6 +94,22 @@ class ControlPlane:
         if argv[-1].endswith("has-secret BOT_TOKEN"):
             return 0, "yes\n" if self.holds_bot_token else "no\n"
         return 0, ""
+
+
+class TemplatePlane(ControlPlane):
+    """The control plane with the template's checkpoints."""
+
+    def __init__(self, checkpoints=(), **kw):
+        super().__init__(**kw)
+        self.checkpoints = list(checkpoints)
+
+    def control(self, words):
+        if words[0] == "checkpoint" and words[1] == "list":
+            return 0, json.dumps({"checkpoints": [{"id": c} for c in self.checkpoints], "id": words[2], "type": "checkpoints"}) + "\n"
+        if words[0] == "checkpoint":
+            self.checkpoints.append(words[2])
+            return 0, '{"type":"checkpoint","id":"%s"}\n' % words[2]
+        return super().control(words)
 
 
 class QuietHandler(http.server.BaseHTTPRequestHandler):
@@ -749,6 +766,61 @@ class OnTheSprite(Harness):
                 if p.is_file() and ".git" not in p.relative_to(h).parts}
 
 
+class Template(Harness):
+    TGUEST = [*SSH, "bot-template--default--acme@sprites.dev"]
+
+    def tstep(self, *words):
+        return [*self.TGUEST, shlex.join(["python3", "-I", "/tmp/sprites-remote.py", *words])]
+
+    def build(self, plane, *extra):
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = template.main(["--org", "acme", *extra, "build"], runner=plane, home=self.home, say=self.said.append)
+        return code, "\n".join(self.said), err.getvalue()
+
+    def test_a_fresh_build_holds_no_secret_parks_the_box_and_checkpoints_the_next_number(self):
+        plane = TemplatePlane(checkpoints=["t1", "t2", "before-upgrade"])
+        code, out, err = self.build(plane)
+        self.assertEqual((code, err), (0, ""))
+        urls = project.endpoints(project.WORKERS)
+        self.assertEqual(plane.calls, [
+            (control("sprite get bot-template"), None),
+            (control(f"sprite create bot-template --input-json '{IDLE_JSON}'"), None),
+            (control("sprite get bot-template"), None),
+            ([*SCP, str(SPRITES / "remote.py"), "bot-template--default--acme@sprites.dev:/tmp/sprites-remote.py"], None),
+            (self.tstep("keep"), None),
+            (self.tstep("claude", "--tools", urls["tools"]), None),
+            ([*SCP, str(ROOT / "install.py"), "bot-template--default--acme@sprites.dev:/tmp/bot-install.py"], None),
+            ([*self.TGUEST, shlex.join(["python3", "-I", "/tmp/bot-install.py", "all", "--agent", "claude", "--ref", "main"])], None),
+            ([*self.TGUEST, shlex.join(["sh", "-c", project.SKIT_UPDATE])], None),
+            (self.tstep("env", "--gateway", urls["gateway"], "--telemetry", urls["telemetry"]), None),
+            (self.tstep("box", "--sprite", "bot-template", "--url", "https://http--bot-template--default--acme.sprites.app",
+                        "--project", "template", "--dir-name", "work", "--desk", urls["desk"], "--tools", urls["tools"],
+                        "--telemetry", urls["telemetry"], "--gateway", urls["gateway"], "--doorbell-port", "8080",
+                        "--daily-skills-update"), None),
+            (self.tstep("park"), None),
+            (self.tstep("preview"), None),
+            (self.tstep("check", "--user", "sprite", "--parked"), None),
+            (control("checkpoint list bot-template"), None),
+            (control("checkpoint bot-template t3"), None),
+        ])
+        self.assertFalse(any("secret" in shlex.join(argv) for argv, _ in plane.calls))
+        self.assertIn("bot-template: checkpoint t3. Set the gateway's BOT_TEMPLATE var to t3", out)
+
+    def test_a_failed_step_checkpoints_nothing(self):
+        plane = TemplatePlane(fail_on="check")
+        code, _, err = self.build(plane)
+        self.assertEqual(code, 1)
+        self.assertIn("checking the Sprite failed", err)
+        self.assertEqual(plane.checkpoints, [])
+
+    def test_dry_run_runs_nothing(self):
+        code, out, _ = self.build(project.DryRun(self.said.append), "--dry-run")
+        self.assertEqual(code, 0)
+        self.assertIn("$ ssh -T -o BatchMode=yes acme@sprites.dev 'checkpoint bot-template t1'", out)
+        self.assertNotIn("Set the gateway's", out)
+
+
 class Idle(unittest.TestCase):
     def test_the_box_hangs_up_before_the_sprite_suspends(self):
         self.assertLess(remote.HOLD["graceS"] * 1000, project.IDLE["idle_timeout_ms"])
@@ -910,6 +982,50 @@ class RemoteSteps(unittest.TestCase):
             "https://github.com/o/blog.git", "https://github.com/o/blog/", "git@github.com:o/my.site.git",
             "ssh://git@github.com/o/blog", "https://gitlab.com/o/blog", "https://github.com/o", "/srv/blog")],
             ["o/blog", "o/blog", "o/my.site", "o/blog", None, None, None])
+
+    def bot_config(self):
+        config = self.sprite.home / ".agents" / "box" / "config.json"
+        config.parent.mkdir(parents=True)
+        config.write_text(json.dumps({"sprite": "bot-template", "url": "https://http--bot-template--default--acme.sprites.app",
+                                      "project": {"name": "template", "dir": str(self.sprite.home / "work")},
+                                      "desk": "wss://d", "hold": {"graceS": 60}}))
+        return config
+
+    def test_bot_names_the_fork_in_the_box_config_and_starts_its_box(self):
+        config = self.bot_config()
+        args = ["bot", "--sprite", "bot-garden", "--url", "https://http--bot-garden--default--acme.sprites.app", "--project", "garden"]
+        self.assertEqual(self.step(*args), (0, "bot: garden on bot-garden, the box started\n", ""))
+        self.assertEqual(json.loads(config.read_text()), {
+            "sprite": "bot-garden", "url": "https://http--bot-garden--default--acme.sprites.app",
+            "project": {"name": "garden", "dir": str(self.sprite.home / "work")}, "desk": "wss://d", "hold": {"graceS": 60}})
+        self.assertTrue((self.sprite.home / "work").is_dir())
+        self.assertEqual([c[1:] for c in self.sprite.services_calls()], [["stop", "http"], ["start", "http"]])
+        self.assertEqual(self.step(*args)[0], 0)
+
+    def test_bot_refuses_a_sprite_that_was_not_forked_from_the_template(self):
+        code, _, err = self.step("bot", "--sprite", "bot-garden", "--url", "https://u", "--project", "garden")
+        self.assertEqual(code, 1)
+        self.assertIn("this Sprite was not forked from the bot template", err)
+        self.assertEqual(self.sprite.services_calls(), [])
+
+    def test_keep_copies_the_steps_where_the_gateway_runs_them_and_park_stops_the_box(self):
+        self.assertEqual(self.step("keep")[0], 0)
+        self.assertEqual((self.sprite.home / ".agents" / "sprites" / "remote.py").read_text(), (SPRITES / "remote.py").read_text())
+        self.assertEqual(self.step("park"), (0, "park: the box is stopped\n", ""))
+        self.assertEqual([c[1:] for c in self.sprite.services_calls()], [["stop", "http"]])
+
+    def test_a_bots_box_updates_its_skills_at_most_once_a_day_in_the_background(self):
+        self.sprite.commit_box("")
+        port = str(self.listening())
+        self.assertEqual(self.step("box", "--sprite", "bot-template", "--url", URL, "--project", "template", "--dir-name",
+                                   "work", "--desk", "wss://d", "--tools", "https://t", "--telemetry", "https://o",
+                                   "--gateway", "https://g", "--doorbell-port", port, "--daily-skills-update")[0], 0)
+        wrapper = (self.sprite.home / ".agents" / "box" / "run").read_text()
+        stamp = self.sprite.home / ".agents" / "sprites" / "skills-updated"
+        self.assertIn(f"[ -n \"$(find {stamp} -mmin -1440 2>/dev/null)\" ] || (python3 ", wrapper)
+        self.assertIn(f"update >/dev/null 2>&1 && touch {stamp}) &\n", wrapper)
+        self.assertTrue(stamp.is_file())
+        self.assertTrue((self.sprite.home / "work").is_dir())
 
     def test_box_needs_the_skills_checkout_to_hold_it(self):
         args = ["box", "--sprite", "project-blog", "--url", URL, "--project", "blog", "--dir-name", "blog", "--desk",

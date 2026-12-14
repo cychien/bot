@@ -876,6 +876,8 @@ describe("a project Sprite's bot token", () => {
     }
     expect((await issue({ sprite: "project-brew" }, "not-a-token")).status).toBe(401);
     expect((await book().tokens()).map((t) => t.name).filter((n) => n.startsWith("project-"))).toEqual(["project-site"]);
+    const bot = await book().createToken("bot-garden");
+    expect((await issue({ sprite: "project-brew" }, bot)).status).toBe(403);
   });
 });
 
@@ -1664,5 +1666,100 @@ describe("the chat client's sign-in", () => {
     const step = await ownerJson("/admin/client-code/options", {});
     const forged = await ownerJson("/admin/client-code", { challengeId: step.body.challengeId, response: await (await SoftAuthenticator.create()).assert(step.body.options, ORIGIN) });
     expect(forged).toEqual({ status: 400, body: { message: "That passkey is not registered with this gateway." } });
+  });
+});
+
+describe("a bot's own Sprite", () => {
+  const rpc = () => (exports as unknown as { GatewayRpc: GatewayContract }).GatewayRpc;
+  const SETTINGS = { SPRITES_TOKEN: "org-token", SPRITES_ORG: "bot-979", BOT_TEMPLATE: "t3", CLAUDE_CODE_OAUTH_TOKEN: "sk-ant-oat-shared" };
+  let seen: { call: string; body: string | undefined }[];
+  let present: Set<string>;
+  let execExit: number;
+  let forkError: string | null;
+
+  beforeEach(() => {
+    Object.assign(env, SETTINGS);
+    seen = [];
+    present = new Set();
+    execExit = 0;
+    forkError = null;
+    sprites = (url, init) => {
+      const path = url.replace("https://api.sprites.dev/v1", "");
+      const method = init?.method ?? "GET";
+      expect(new Headers(init?.headers).get("authorization")).toBe("Bearer org-token");
+      seen.push({ call: `${method} ${path}`, body: typeof init?.body === "string" ? init.body : undefined });
+      const name = /^\/sprites\/([^/?]+)/.exec(path)![1]!;
+      if (method === "GET") return present.has(name) ? Response.json({ name }) : Response.json({ error: "not_found" }, { status: 404 });
+      if (path.endsWith("/fork")) {
+        if (forkError) return new Response(`{"type":"info"}\n{"type":"error","error":{"code":"${forkError}","message":"no"}}\n`);
+        present.add(JSON.parse(String(init!.body)).new_sprite_name);
+        return new Response('{"type":"info","data":"forking"}\n{"type":"fork","sprite":{"name":"x"}}\n');
+      }
+      if (path.includes("/fs/write")) return Response.json({ path: "x", size: 1, mode: 384 });
+      if (path.endsWith("/exec")) return new Response(JSON.stringify({ type: "exec", exit_status: execExit, stdout: "", stderr: execExit ? "box: no config" : "" }) + "\n");
+      if (method === "DELETE") return present.delete(name) ? new Response('{"type":"deleted"}\n') : Response.json({ error: "not_found" }, { status: 404 });
+      throw new Error(`unexpected ${method} ${path}`);
+    };
+  });
+  afterEach(() => {
+    for (const key of Object.keys(SETTINGS)) delete (env as unknown as Record<string, unknown>)[key];
+  });
+
+  it("forks the template, writes the bot's token, the shared Claude Code token, and its job, then starts its box", async () => {
+    expect(await rpc().makeBot("garden", "Keep the garden site's copy fresh.")).toEqual({ ok: true });
+    const tokenWrite = seen.find((c) => c.call.includes("BOT_TOKEN"))!;
+    expect(await book().tokenName(tokenWrite.body!)).toBe("bot-garden");
+    expect(seen.map((c) => c.call)).toEqual([
+      "GET /sprites/bot-garden",
+      "POST /sprites/bot-template/fork",
+      "PUT /sprites/bot-garden/fs/write?path=%2Fhome%2Fsprite%2F.agents%2Fsecrets%2FBOT_TOKEN&mode=0600",
+      "PUT /sprites/bot-garden/fs/write?path=%2Fhome%2Fsprite%2F.agents%2Fsecrets%2FCLAUDE_CODE_OAUTH_TOKEN&mode=0600",
+      "PUT /sprites/bot-garden/fs/write?path=%2Fhome%2Fsprite%2Fwork%2FCLAUDE.md&mode=0644",
+      "POST /sprites/bot-garden/exec",
+    ]);
+    expect(JSON.parse(seen[1]!.body!)).toEqual({ id: "t3", new_sprite_name: "bot-garden", url_settings: { auth: "sprite" } });
+    expect(seen[3]!.body).toBe("sk-ant-oat-shared");
+    expect(seen[4]!.body).toBe("# garden\n\nKeep the garden site's copy fresh.\n");
+    expect(JSON.parse(seen[5]!.body!)).toEqual({
+      argv: ["python3", "-I", "/home/sprite/.agents/sprites/remote.py", "bot", "--sprite", "bot-garden", "--url", "https://http--bot-garden--default--bot-979.sprites.app", "--project", "garden"],
+      timeout_ms: 120000,
+      stream: false,
+    });
+  });
+
+  it("says why a make failed, and a retry skips the fork and issues a new token in place of the old", async () => {
+    execExit = 1;
+    expect(await rpc().makeBot("garden", "job")).toEqual({ error: "starting its box: exit 1: box: no config" });
+    const first = seen.find((c) => c.call.includes("BOT_TOKEN"))!.body!;
+    execExit = 0;
+    seen = [];
+    expect(await rpc().makeBot("garden", "job")).toEqual({ ok: true });
+    expect(seen.map((c) => c.call.split("?")[0])).not.toContain("POST /sprites/bot-template/fork");
+    const second = seen.find((c) => c.call.includes("BOT_TOKEN"))!.body!;
+    expect(await book().tokenName(first)).toBeNull();
+    expect(await book().tokenName(second)).toBe("bot-garden");
+    forkError = "quota_exceeded";
+    expect(await rpc().makeBot("orchard", "job")).toEqual({ error: "forking the template: quota_exceeded: no" });
+  });
+
+  it("refuses a bad id or a gateway that is not set up, and touches no Sprite", async () => {
+    for (const id of ["", "Garden", "-garden", "garden-", "gar--den", "a".repeat(25), "../x"]) {
+      expect(await rpc().makeBot(id, "job"), id).toEqual({ error: "A bot's id is 1-24 lowercase letters, digits, and single dashes." });
+    }
+    delete (env as { BOT_TEMPLATE?: string }).BOT_TEMPLATE;
+    delete (env as { CLAUDE_CODE_OAUTH_TOKEN?: string }).CLAUDE_CODE_OAUTH_TOKEN;
+    expect(await rpc().makeBot("garden", "job")).toEqual({ error: "The gateway has no BOT_TEMPLATE, CLAUDE_CODE_OAUTH_TOKEN." });
+    expect(seen).toEqual([]);
+  });
+
+  it("deletes the bot's token, then its Sprite, and a Sprite already gone counts as deleted", async () => {
+    expect(await rpc().makeBot("garden", "job")).toEqual({ ok: true });
+    const tokenOf = seen.find((c) => c.call.includes("BOT_TOKEN"))!.body!;
+    seen = [];
+    expect(await rpc().deleteBot("garden")).toEqual({ ok: true });
+    expect(await book().tokenName(tokenOf)).toBeNull();
+    expect(seen.map((c) => c.call)).toEqual(["DELETE /sprites/bot-garden"]);
+    expect(await rpc().deleteBot("garden")).toEqual({ ok: true });
+    expect(await rpc().deleteBot("Garden")).toEqual({ error: "A bot's id is 1-24 lowercase letters, digits, and single dashes." });
   });
 });

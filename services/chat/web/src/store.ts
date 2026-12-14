@@ -52,6 +52,18 @@ function withTurn(state: State, turn: TurnView): State {
   return { ...state, live };
 }
 
+function withBot(state: State, bot: BotView): State {
+  const bots = state.bots.some((b) => b.id === bot.id) ? state.bots.map((b) => (b.id === bot.id ? bot : b)) : [...state.bots, bot];
+  return { ...state, bots };
+}
+
+function without(state: State, id: string): State {
+  const { [id]: _messages, ...messages } = state.messages;
+  const { [id]: _complete, ...complete } = state.complete;
+  const live = Object.fromEntries(Object.entries(state.live).filter(([, l]) => l.turn.bot !== id));
+  return { ...state, bots: state.bots.filter((b) => b.id !== id), messages, complete, live, pending: state.pending.filter((p) => p.bot !== id) };
+}
+
 export function reduce(state: State, action: Action): State {
   switch (action.kind) {
     case "restore":
@@ -83,9 +95,11 @@ function frame(state: State, f: ServerFrame): State {
       const next = { ...state, seq: Math.max(state.seq ?? 0, f.seq) };
       if (f.kind === "message") return withMessage(next, f.message);
       if (f.kind === "turn") return withTurn(next, f.turn);
-      const bots = next.bots.some((b) => b.id === f.bot.id) ? next.bots.map((b) => (b.id === f.bot.id ? f.bot : b)) : [...next.bots, f.bot];
-      return { ...next, bots };
+      if (f.kind === "gone") return without(next, f.id);
+      return withBot(next, f.bot);
     }
+    case "made":
+      return withBot(state, f.bot);
     case "ready":
       return { ...state, seq: f.seq };
     case "sent":

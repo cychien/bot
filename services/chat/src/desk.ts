@@ -17,6 +17,7 @@ import type { Notice } from "../../gateway/src/contract";
 import { type BotView, type EventBody, type MessageView, type Role, SNAPSHOT_MESSAGES, type ServerFrame, type TurnView, parseClientFrame } from "./clientwire";
 import type { Env } from "./env";
 import {
+  type BotState,
   type Command,
   DOORBELL_TRIES,
   type Inbound,
@@ -28,6 +29,7 @@ import {
   type Turn,
   type TurnState,
   advance,
+  botId,
   busy,
   doorbellUrl,
   isOrigin,
@@ -141,6 +143,10 @@ const SCHEMA = [
 const ADDED_COLUMNS = [
   ["projects", "repos", "TEXT NOT NULL DEFAULT '[]'"],
   ["projects", "land_due", "INTEGER"],
+  ["projects", "label", "TEXT"],
+  ["projects", "job", "TEXT"],
+  ["projects", "state", "TEXT"],
+  ["projects", "made_by", "TEXT"],
 ] as const;
 
 /** How long a land event id is remembered, to show a frame resent after a reconnect once. */
@@ -316,6 +322,15 @@ export class Desk extends DurableObject<Env> {
       case "fresh":
         this.clientFresh(frame.bot, now);
         break;
+      case "make":
+        await this.clientMake(ws, frame.clientId, frame.name, frame.job, now);
+        break;
+      case "retry":
+        await this.clientRetry(frame.bot);
+        break;
+      case "delete":
+        await this.clientDelete(frame.bot);
+        break;
     }
     await this.settle();
   }
@@ -432,9 +447,79 @@ export class Desk extends DurableObject<Env> {
   /** The bot's view after its link changed; `closing` is a socket on its way out, which no longer counts. */
   private botChanged(name: string, closing: WebSocket | null = null): void {
     const project = this.project(name);
-    if (!project) return;
-    const online = this.links(project.sprite).some((ws) => ws !== closing);
-    this.event(name, { kind: "bot", bot: { id: name, name, online } }, Date.now());
+    if (project) this.event(name, { kind: "bot", bot: botView(project, this.links(project.sprite).some((ws) => ws !== closing)) }, Date.now());
+  }
+
+  /** A new bot with its own Sprite: listed at once as making, then set up by the gateway; its box's hello makes it
+   * ready. Idempotent on the device's client id, so a resent `make` makes one bot. */
+  private async clientMake(ws: WebSocket, clientId: string, name: string, job: string, now: number): Promise<void> {
+    const label = name.trim();
+    if (!label) return send(ws, { t: "refused", clientId, reason: "A bot needs a name." });
+    const known = this.sql.exec("SELECT * FROM projects WHERE made_by = ?", clientId).toArray()[0];
+    if (known) return send(ws, { t: "made", clientId, bot: botView(toProject(known), false) });
+    const id = botId(label, (id) => this.sql.exec("SELECT 1 FROM projects WHERE name = ? OR sprite = ?", id, `bot-${id}`).toArray().length > 0);
+    if (id === null) return send(ws, { t: "refused", clientId, reason: "Too many bots have that name; pick another." });
+    const sprite = `bot-${id}`;
+    this.sql.exec(
+      `INSERT INTO projects (name, sprite, chat, topic, url, created_at, repos, label, job, state, made_by)
+         VALUES (?, ?, ?, NULL, ?, ?, '[]', ?, ?, 'making', ?)`,
+      id,
+      sprite,
+      this.ownerChat,
+      doorbellUrl(sprite, this.env.SPRITES_ORG ?? "") ?? "",
+      now,
+      label,
+      job.trim(),
+      clientId,
+    );
+    send(ws, { t: "made", clientId, bot: botView(this.project(id)!, false) });
+    this.botChanged(id);
+    await this.provision(id);
+  }
+
+  private async clientRetry(bot: string): Promise<void> {
+    const project = this.project(bot);
+    if (project?.state !== "failed") return;
+    this.sql.exec("UPDATE projects SET state = 'making' WHERE name = ?", bot);
+    this.botChanged(bot);
+    await this.provision(bot);
+  }
+
+  /** The gateway forks the bot's Sprite; a failure leaves the bot failed, with why in its chat, for a retry. */
+  private async provision(bot: string): Promise<void> {
+    const project = this.project(bot)!;
+    const answer = await this.env.GATEWAY.makeBot(project.sprite.slice("bot-".length), project.job ?? "").catch(
+      (error: unknown) => ({ error: `The gateway did not answer: ${String(error)}` }),
+    );
+    if (!("error" in answer)) return;
+    const failed = this.sql.exec("UPDATE projects SET state = 'failed' WHERE name = ? AND state = 'making' RETURNING name", bot).toArray().length > 0;
+    if (!failed) return;
+    this.post(bot, null, "note", `Could not set up ${project.label ?? bot}: ${answer.error}`, null, null, null, Date.now());
+    this.botChanged(bot);
+  }
+
+  /** Deletes a bot made in the client: its Sprite and token through the gateway, then everything the Desk holds of it. */
+  private async clientDelete(bot: string): Promise<void> {
+    const project = this.project(bot);
+    if (!project || project.job === null || project.state === "deleting") return;
+    this.sql.exec("UPDATE projects SET state = 'deleting' WHERE name = ?", bot);
+    this.botChanged(bot);
+    const answer = await this.env.GATEWAY.deleteBot(project.sprite.slice("bot-".length)).catch(
+      (error: unknown) => ({ error: `The gateway did not answer: ${String(error)}` }),
+    );
+    if ("error" in answer) {
+      this.sql.exec("UPDATE projects SET state = ? WHERE name = ?", project.state, bot);
+      this.post(bot, null, "note", `Could not delete ${project.label ?? bot}: ${answer.error}`, null, null, null, Date.now());
+      this.botChanged(bot);
+      return;
+    }
+    for (const ws of this.links(project.sprite)) hangUp(ws, 1000, "deleted");
+    this.sql.exec("DELETE FROM messages WHERE session IN (SELECT id FROM sessions WHERE project = ?)", bot);
+    for (const table of ["turns", "sessions", "schedules"]) this.sql.exec(`DELETE FROM ${table} WHERE project = ?`, bot);
+    this.sql.exec("DELETE FROM chat_messages WHERE bot = ?", bot);
+    this.sql.exec("DELETE FROM events WHERE bot = ?", bot);
+    this.sql.exec("DELETE FROM projects WHERE name = ?", bot);
+    this.event(bot, { kind: "gone", id: bot }, Date.now());
   }
 
   /** A durable change, appended to the log every device catches up from, and sent to every device linked now. */
@@ -448,7 +533,7 @@ export class Desk extends DurableObject<Env> {
   }
 
   private botViews(): BotView[] {
-    return this.projects().map((p) => ({ id: p.name, name: p.name, online: this.socket(p.sprite) !== null }));
+    return this.projects().map((p) => botView(p, this.socket(p.sprite) !== null));
   }
 
   /** Whether a client socket's session is still live, asked of the gateway again once TOKEN_RECHECK_MS has passed. */
@@ -577,7 +662,7 @@ export class Desk extends DurableObject<Env> {
     }
     for (const project of this.projects()) {
       const row = this.projectRow(project.name)!;
-      if (this.socket(project.sprite) === null && this.waiting(project.name)) {
+      if (this.socket(project.sprite) === null && this.waiting(project.name) && reachable(project)) {
         const rangAt = num(row.rang_at);
         if (rangAt === null || now - rangAt >= RING_AGAIN_MS) {
           if (Number(row.rings) < DOORBELL_TRIES) {
@@ -622,7 +707,7 @@ export class Desk extends DurableObject<Env> {
       this.send(socket!, { t: "turn", turn: next.id, session: { id: session.id, fresh: session.fresh }, text: next.text });
       this.setState(next.id, "sent");
     } else if (r.kind === "ring") {
-      if (!r.ringAgain) return;
+      if (!r.ringAgain || !reachable(project)) return;
       this.sql.exec("UPDATE projects SET rang_at = ?, rings = rings + 1 WHERE name = ?", now, project.name);
       this.ctx.waitUntil(this.ring(project, { id: session.id, fresh: session.fresh }));
       if (project.topic !== null) this.ctx.waitUntil(this.telegram.typing(project.chat, project.topic));
@@ -717,6 +802,10 @@ export class Desk extends DurableObject<Env> {
     const repos = JSON.stringify(frame.repos);
     if (byName) {
       this.sql.exec("UPDATE projects SET url = ?, repos = ?, rings = 0, rang_at = NULL, told = NULL WHERE name = ?", url, repos, frame.project);
+      if (byName.state === "making" || byName.state === "failed") {
+        this.sql.exec("UPDATE projects SET state = 'ready' WHERE name = ?", frame.project);
+        this.post(frame.project, null, "note", `${byName.label ?? frame.project} is ready.`, null, null, null, now);
+      }
     } else {
       this.sql.exec(
         "INSERT INTO projects (name, sprite, chat, topic, url, created_at, repos) VALUES (?, ?, ?, NULL, ?, ?, ?)",
@@ -897,7 +986,7 @@ export class Desk extends DurableObject<Env> {
    * and a first line in it. A failure is retried by the alarm. */
   private async openTopics(): Promise<void> {
     for (const project of this.projects()) {
-      if (project.topic !== null || this.creating.has(project.name)) continue;
+      if (project.topic !== null || project.job !== null || this.creating.has(project.name)) continue;
       this.creating.add(project.name);
       try {
         const answer = await this.telegram.createTopic(this.ownerChat, project.name);
@@ -1100,10 +1189,10 @@ export class Desk extends DurableObject<Env> {
     if (until !== null) due.push(Number(until));
     for (const project of this.projects()) {
       const row = this.projectRow(project.name)!;
-      if (this.socket(project.sprite) === null && this.waiting(project.name) && (Number(row.rings) < DOORBELL_TRIES || row.told !== "unreachable")) {
+      if (this.socket(project.sprite) === null && this.waiting(project.name) && reachable(project) && (Number(row.rings) < DOORBELL_TRIES || row.told !== "unreachable")) {
         due.push((num(row.rang_at) ?? now) + RING_AGAIN_MS);
       }
-      if (PHASE === 2 && project.topic === null) due.push(now + TOPIC_RETRY_MS);
+      if (PHASE === 2 && project.topic === null && project.job === null) due.push(now + TOPIC_RETRY_MS);
     }
     for (const s of PHASE === 2 ? this.schedules() : []) {
       const next = nextFire(s.cron, this.timezone, s.lastFiredAt ?? s.createdAt);
@@ -1260,6 +1349,9 @@ function toProject(r: Row): Project {
     sprite: String(r.sprite),
     current: r.current === null ? null : String(r.current),
     lastActivityAt: num(r.last_activity_at),
+    label: r.label === null || r.label === undefined ? null : String(r.label),
+    job: r.job === null || r.job === undefined ? null : String(r.job),
+    state: r.state === null || r.state === undefined ? null : (String(r.state) as BotState),
   };
 }
 
@@ -1341,6 +1433,10 @@ export function decisionPrompt(notice: Extract<Notice, { kind: "decided" }>): st
   return `[bot] The owner ${VERBS[notice.status]} ${notice.id} with their passkey. If a tools execution waits on it, call resume with its execution id; otherwise carry on.`;
 }
 
+function botView(project: Project, online: boolean): BotView {
+  return { id: project.name, name: project.label ?? project.name, online, state: project.state ?? "ready", job: project.job };
+}
+
 function toMessageView(r: Row): MessageView {
   return {
     id: Number(r.id),
@@ -1356,4 +1452,9 @@ function toMessageView(r: Row): MessageView {
 
 function turnView(turn: Turn): TurnView {
   return { id: turn.id, bot: turn.project, state: turn.state, steps: [...turn.steps] };
+}
+
+/** A bot still being made or deleted has no box to wake: its messages wait for the hello that makes it ready. */
+function reachable(project: Project): boolean {
+  return project.state === null || project.state === "ready";
 }

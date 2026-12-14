@@ -82,6 +82,15 @@ def agents():
     return home() / ".agents"
 
 
+def kept():
+    """Where a Sprite keeps these steps; the gateway runs `bot` from here (services/gateway/src/bots.ts)."""
+    return agents() / "sprites" / "remote.py"
+
+
+def skills_updated():
+    return agents() / "sprites" / "skills-updated"
+
+
 def private_dir(path):
     path.mkdir(parents=True, exist_ok=True)
     path.chmod(0o700)
@@ -297,6 +306,7 @@ def box(a):
         raise Failed("sprite-env is not on PATH: this is not a Sprite")
     folder = private_dir(agents() / "box")
     project_dir = home() / a.dir_name
+    project_dir.mkdir(exist_ok=True)
     write_json(folder / "config.json", {
         "sprite": a.sprite,
         "url": a.url,
@@ -311,13 +321,20 @@ def box(a):
         "spriteEnv": sprite_env,
     })
     wrapper = folder / "run"
+    stamp = shlex.quote(str(skills_updated()))
+    daily = [f'[ -n "$(find {stamp} -mmin -1440 2>/dev/null)" ] || '
+             f'(python3 {shlex.quote(str(skit_checkout() / "skit" / "skit.py"))} update >/dev/null 2>&1 && touch {stamp}) &'
+             ] if a.daily_skills_update else []
     write(wrapper, "\n".join([
         "#!/bin/sh",
         f"export HOME={shlex.quote(str(home()))}",
         f". {shlex.quote(str(agents() / 'env.sh'))}",
+        *daily,
         f"cd {shlex.quote(str(project_dir))}",
         f"exec {shlex.quote(node)} {shlex.quote(str(main))} run",
     ]) + "\n", 0o700)
+    if a.daily_skills_update:
+        write(skills_updated(), "")
     reads = [folder / "config.json", wrapper, agents() / "env.sh", runner_json(), *(agents() / "secrets" / n for n in SECRETS)]
     commit = run(["git", "-C", str(checkout), "rev-parse", "HEAD"]).strip()
     service("http", [str(wrapper)], a.doorbell_port, reads=reads, revision=commit)
@@ -381,7 +398,37 @@ def answers(port, attempts=20):
     return False
 
 
-def check(user):
+def keep():
+    """A copy of these steps the Sprite keeps, so the gateway can run `bot` on a fork with nothing uploaded."""
+    write(kept(), pathlib.Path(__file__).read_text())
+    print(f"keep: {kept()}")
+
+
+def park():
+    """The template's box has no bot token, so it stays stopped until a fork's `bot` step starts it."""
+    run(["sprite-env", "services", "stop", "http"])
+    print("park: the box is stopped")
+
+
+def bot(a):
+    """Make a fork of the template this bot: its box's config names the bot's Sprite, URL, and id, and the box starts.
+    The gateway wrote the secrets and ~/work/CLAUDE.md before this runs."""
+    config_file = agents() / "box" / "config.json"
+    config = read_json(config_file)
+    if not config:
+        raise Failed(f"{config_file} is missing: this Sprite was not forked from the bot template")
+    work = home() / "work"
+    work.mkdir(exist_ok=True)
+    config.update({"sprite": a.sprite, "url": a.url, "project": {"name": a.project, "dir": str(work)}})
+    write_json(config_file, config)
+    stopped = subprocess.run(["sprite-env", "services", "stop", "http"], capture_output=True, text=True)
+    if stopped.returncode != 0 and "not running" not in stopped.stderr + stopped.stdout:
+        raise Failed(f"stopping the box: {stopped.stderr.strip() or stopped.stdout.strip()}")
+    run(["sprite-env", "services", "start", "http"])
+    print(f"bot: {a.project} on {a.sprite}, the box started")
+
+
+def check(user, parked=False):
     """What a live run must show: our Claude configuration only, skit's hooks, the tools MCP server, the box as the only
     private service beside previews, and the guest API reachable."""
     problems = []
@@ -406,7 +453,7 @@ def check(user):
         problems.append(f"the guest API does not answer: {listed.stderr.strip()}")
     elif not (services.get("http") or {}).get("process"):
         problems.append("service http (the box) is missing")
-    elif not answers(port := (services["http"].get("endpoint") or {}).get("port")):
+    elif not parked and not answers(port := (services["http"].get("endpoint") or {}).get("port")):
         problems.append(f"service http (the box) does not answer on port {port}")
     for service_name, definition in sorted(services.items()):
         jailed = service_name != "http" and is_preview(service_name, definition)
@@ -438,8 +485,16 @@ def main(argv):
     for flag in ("sprite", "url", "project", "dir-name", "desk", "tools", "telemetry", "gateway"):
         p.add_argument(f"--{flag}", required=True)
     p.add_argument("--doorbell-port", type=int, required=True)
+    p.add_argument("--daily-skills-update", action="store_true")
     steps.add_parser("preview")
-    steps.add_parser("check").add_argument("--user", required=True)
+    steps.add_parser("keep")
+    steps.add_parser("park")
+    p = steps.add_parser("bot")
+    for flag in ("sprite", "url", "project"):
+        p.add_argument(f"--{flag}", required=True)
+    p = steps.add_parser("check")
+    p.add_argument("--user", required=True)
+    p.add_argument("--parked", action="store_true")
     a = parser.parse_args(argv)
     try:
         if a.step == "secret":
@@ -458,8 +513,14 @@ def main(argv):
             box(a)
         elif a.step == "preview":
             preview()
+        elif a.step == "keep":
+            keep()
+        elif a.step == "park":
+            park()
+        elif a.step == "bot":
+            bot(a)
         else:
-            check(a.user)
+            check(a.user, a.parked)
     except Failed as e:
         print(f"remote.py {a.step}: {e}", file=sys.stderr)
         return 1
