@@ -12,6 +12,8 @@
   "alias": { "../../phase.json": "./staging/phase.json" },
   "durable_objects": { "bindings": [{ "name": "DESK", "class_name": "Desk" }] },
   "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Desk"] }],
+  // The owner's attachments. Its lifecycle rule (att/ after 30 days) is set once on the bucket, as the README says.
+  "r2_buckets": [{ "binding": "FILES", "bucket_name": "chat-staging-files" }],
   "services": [
     { "binding": "GATEWAY", "service": "gateway", "entrypoint": "GatewayRpc" },
     { "binding": "TELEMETRY", "service": "telemetry", "entrypoint": "TelemetryRpc" }

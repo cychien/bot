@@ -18,6 +18,7 @@ import {
   said,
 } from "../src/model";
 import { type Schedule, cronProblem, dueFire, fireTurnId, nextFire, startOfDay, wall, zoned } from "../src/schedule";
+import { attachmentProblem } from "../src/clientwire";
 import { parseBoxFrame, parseDeskFrame } from "../src/wire";
 
 const TPE = "Asia/Taipei";
@@ -225,10 +226,25 @@ describe("schedules", () => {
   });
 });
 
+const KEY = "att/brew-site/0b7d2c1e-6a49-4c8e-9a51-3f0e8d6b2a10/a b.png";
+
+describe("attachment limits, checked before any upload", () => {
+  const MB = 1024 * 1024;
+  const files = (n: number, size = 1) => Array.from({ length: n }, (_, i) => ({ name: `f${i}.txt`, size }));
+  it("lets through exactly 25 MB and ten files, and says why for a byte more or an eleventh file", () => {
+    expect(attachmentProblem([{ name: "a.mov", size: 25 * MB }])).toBeNull();
+    expect(attachmentProblem([{ name: "a.mov", size: 25 * MB + 1 }])).toBe("a.mov is over 25 MB.");
+    expect(attachmentProblem(files(10))).toBeNull();
+    expect(attachmentProblem(files(11))).toBe("A message holds at most 10 files.");
+    expect(attachmentProblem([])).toBeNull();
+  });
+});
+
 describe("wire", () => {
   it("the Desk's frames parse to themselves; anything else is null", () => {
     const frames = [
       { t: "turn", turn: "tg:1:2", session: { id: "s", fresh: true }, text: "hi" },
+      { t: "turn", turn: "c:1", session: { id: "s", fresh: false }, text: "", attachments: [{ key: KEY, name: "a b.png", mime: "image/png", size: 3 }] },
       { t: "stop", session: "s" },
       { t: "ack", seq: 3 },
       { t: "welcome", limitedUntil: null },
@@ -237,6 +253,18 @@ describe("wire", () => {
       { t: "land-stop" },
     ];
     for (const f of frames) expect(parseDeskFrame(JSON.stringify(f))).toEqual(f);
+    const turn = (attachments: unknown) => JSON.stringify({ t: "turn", turn: "c:1", session: { id: "s", fresh: true }, text: "x", attachments });
+    const ref = { key: KEY, name: "a.png", mime: "image/png", size: 3 };
+    for (const bad of [
+      turn(null),
+      turn([{ ...ref, key: "att/brew-site/x/a.png" }]),
+      turn([{ ...ref, key: "other/brew-site/0b7d2c1e-6a49-4c8e-9a51-3f0e8d6b2a10/a.png" }]),
+      turn([{ ...ref, size: 25 * 1024 * 1024 + 1 }]),
+      turn([{ ...ref, name: "" }]),
+      turn(Array.from({ length: 11 }, () => ref)),
+    ]) {
+      expect(parseDeskFrame(bad), bad).toBeNull();
+    }
     for (const bad of ["", "nope", "[]", '{"t":"turn","turn":"","session":{"id":"s","fresh":true},"text":"x"}', '{"t":"ack","seq":-1}', '{"t":"ack","seq":1.5}', '{"t":"stop"}', '{"t":"other"}']) {
       expect(parseDeskFrame(bad)).toBeNull();
     }

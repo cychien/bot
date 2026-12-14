@@ -118,6 +118,8 @@ export async function reset(): Promise<void> {
   vi.useFakeTimers({ toFake: ["Date"] });
   setNow(T0);
   await gateway().restore();
+  const files = await env.FILES!.list();
+  if (files.objects.length) await env.FILES!.delete(files.objects.map((o) => o.key));
   const stub = desk(env);
   await runInDurableObject(stub, async (_, state) => {
     for (const ws of state.getWebSockets()) ws.close(1000, "reset");

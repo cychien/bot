@@ -26,6 +26,8 @@ export interface Env {
   APP_ORIGIN?: string;
   /** The RP ID of the client's passkeys; unset, APP_ORIGIN's host. On the owner's domain, the domain itself. */
   RP_ID?: string;
+  /** The owner's attachments, under `att/<bot>/<uuid>/<name>`; a lifecycle rule deletes them after 30 days. */
+  FILES?: R2Bucket;
   /** The PWA's built files (web/dist). */
   ASSETS?: Fetcher;
 }

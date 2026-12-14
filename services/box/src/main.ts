@@ -21,7 +21,8 @@ async function readStdin(): Promise<string> {
   for await (const chunk of process.stdin) chunks.push(chunk as Buffer);
   return Buffer.concat(chunks).toString("utf8");
 }
-import { Supervisor } from "./supervisor.ts";
+import { Supervisor, type TurnFrame } from "./supervisor.ts";
+import { turnContent } from "./attachments.ts";
 
 export const TICK_MS = 1000;
 /** A tick this late means the Sprite was paused: whatever backoff was running is stale. */
@@ -48,9 +49,15 @@ export async function start(config: BoxConfig, env: NodeJS.ProcessEnv = process.
   const land = new LandDrain(config.land, (frame) => link.emit(frame), env);
   land.sweep();
   const awake = new AwakeLease(config.spriteEnv);
+  // Turns reach the supervisor in the order the Desk sent them, each after its attachments are on disk.
+  let intake = Promise.resolve();
+  const take = async (frame: TurnFrame) => {
+    if (!frame.attachments?.length || journal.turn(frame.turn) !== null) return supervisor.turn(frame);
+    supervisor.turn({ ...frame, content: await turnContent(config, frame.text, frame.attachments) });
+  };
   const link: DeskLink = new DeskLink(config, journal, () => supervisor.sessions(), {
     frame: (frame) => {
-      if (frame.t === "turn") supervisor.turn(frame);
+      if (frame.t === "turn") intake = intake.then(() => take(frame)).catch((error) => console.error(`box: turn ${frame.turn}:`, error));
       else if (frame.t === "stop") supervisor.stop(frame.session);
       else if (frame.t === "land") land.run();
       else if (frame.t === "land-stop") land.stop();

@@ -1,9 +1,10 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import Markdown from "react-markdown";
 import remarkGfm from "remark-gfm";
-import type { BotView, MessageView, Outcome, Step } from "../../src/clientwire";
+import { type AttachmentRef, type BotView, type MessageView, type Outcome, type Step, attachmentProblem } from "../../src/clientwire";
 import type { LinkState } from "./socket";
 import type { Live, Pending } from "./store";
+import { type Upload, attachmentUrl, fileSize, newUpload, uploadFile } from "./uploads";
 
 interface Props {
   bot: BotView;
@@ -13,7 +14,7 @@ interface Props {
   link: LinkState;
   complete: boolean;
   onBack: () => void;
-  onSend: (text: string) => void;
+  onSend: (text: string, attachments: AttachmentRef[]) => void;
   onResend: (pending: Pending) => void;
   onStop: () => void;
   onFresh: () => void;
@@ -58,6 +59,17 @@ export function Chat(props: Props) {
   useEffect(() => {
     stuck.current = true;
   }, [bot.id]);
+
+  useEffect(() => {
+    const el = scroller.current;
+    if (!el) return;
+    // An image that finishes loading grows the chat without a scroll event; load does not bubble, so listen in capture.
+    const keepBottom = () => {
+      if (stuck.current) el.scrollTop = el.scrollHeight;
+    };
+    el.addEventListener("load", keepBottom, true);
+    return () => el.removeEventListener("load", keepBottom, true);
+  }, []);
 
   useEffect(() => {
     const el = top.current;
@@ -133,7 +145,8 @@ export function Chat(props: Props) {
         ))}
         {pending.map((p) => (
           <div key={p.clientId} className="row owner">
-            <div className={`bubble owner${p.failed ? " failed" : " sending"}`}>{p.text}</div>
+            <Attachments items={p.attachments} />
+            {p.text && <div className={`bubble owner${p.failed ? " failed" : " sending"}`}>{p.text}</div>}
             <p className="meta">
               {p.failed ? (
                 <>
@@ -158,7 +171,7 @@ export function Chat(props: Props) {
           </button>
         </div>
       )}
-      <Composer offline={link !== "open" || bot.state === "deleting"} busy={busy} onSend={props.onSend} onStop={props.onStop} />
+      <Composer bot={bot.id} offline={link !== "open" || bot.state === "deleting"} busy={busy} onSend={props.onSend} onStop={props.onStop} />
     </section>
   );
 }
@@ -169,7 +182,8 @@ function Message({ message }: { message: MessageView }) {
   if (message.role === "owner")
     return (
       <div className="row owner">
-        <div className="bubble owner">{message.text}</div>
+        <Attachments items={message.attachments} />
+        {message.text && <div className="bubble owner">{message.text}</div>}
       </div>
     );
   const note = outcomeNote(message.outcome);
@@ -237,10 +251,45 @@ function LiveTurn({ live }: { live: Live }) {
   );
 }
 
-function Composer({ offline, busy, onSend, onStop }: { offline: boolean; busy: boolean; onSend: (text: string) => void; onStop: () => void }) {
+function Attachments({ items }: { items: AttachmentRef[] | undefined }) {
+  if (!items?.length) return null;
+  return (
+    <div className="attachments">
+      {items.map((a) =>
+        /^image\/(png|jpeg|gif|webp)$/.test(a.mime) ? (
+          <a key={a.key} className="thumb" href={attachmentUrl(a.key)} target="_blank" rel="noreferrer">
+            <img src={attachmentUrl(a.key)} alt={a.name} loading="lazy" />
+          </a>
+        ) : (
+          <a key={a.key} className="file" href={attachmentUrl(a.key)} download={a.name}>
+            <FileIcon />
+            <span className="file-name">{a.name}</span>
+            <span className="file-size">{fileSize(a.size)}</span>
+          </a>
+        ),
+      )}
+    </div>
+  );
+}
+
+function FileIcon() {
+  return (
+    <svg className="file-icon" viewBox="0 0 24 24" width="20" height="20" aria-hidden="true">
+      <path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z M14 3v5h5" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinejoin="round" />
+    </svg>
+  );
+}
+
+function Composer(props: { bot: string; offline: boolean; busy: boolean; onSend: (text: string, attachments: AttachmentRef[]) => void; onStop: () => void }) {
+  const { offline, busy } = props;
   const [text, setText] = useState("");
+  const [uploads, setUploads] = useState<Upload[]>([]);
+  const [problem, setProblem] = useState<string | null>(null);
   const area = useRef<HTMLTextAreaElement>(null);
+  const picker = useRef<HTMLInputElement>(null);
   const touch = typeof window !== "undefined" && window.matchMedia("(pointer: coarse)").matches;
+  const uploading = uploads.some((u) => u.ref === null && u.error === null);
+  const ready = !offline && !uploading && uploads.every((u) => u.ref) && (text.trim() !== "" || uploads.length > 0);
 
   useLayoutEffect(() => {
     const el = area.current;
@@ -249,11 +298,38 @@ function Composer({ offline, busy, onSend, onStop }: { offline: boolean; busy: b
     el.style.height = `${Math.min(el.scrollHeight, 200)}px`;
   }, [text]);
 
+  useEffect(() => () => uploads.forEach((u) => u.preview && URL.revokeObjectURL(u.preview)), []);
+
+  function patch(id: string, change: Partial<Upload>) {
+    setUploads((all) => all.map((u) => (u.id === id ? { ...u, ...change } : u)));
+  }
+
+  function add(files: File[]) {
+    if (files.length === 0) return;
+    const why = attachmentProblem([...uploads.map((u) => u.file), ...files]);
+    setProblem(why);
+    if (why) return;
+    const added = files.map(newUpload);
+    setUploads((all) => [...all, ...added]);
+    for (const u of added) {
+      uploadFile(props.bot, u.file, (progress) => patch(u.id, { progress }))
+        .then((ref) => patch(u.id, { ref, progress: 1 }))
+        .catch((error: Error) => patch(u.id, { error: error.message }));
+    }
+  }
+
+  function remove(u: Upload) {
+    if (u.preview) URL.revokeObjectURL(u.preview);
+    setUploads((all) => all.filter((x) => x.id !== u.id));
+    setProblem(null);
+  }
+
   function submit() {
-    const body = text.trim();
-    if (!body || offline) return;
-    onSend(body);
+    if (!ready) return;
+    props.onSend(text.trim(), uploads.map((u) => u.ref!));
     setText("");
+    setUploads([]);
+    setProblem(null);
   }
 
   return (
@@ -264,29 +340,78 @@ function Composer({ offline, busy, onSend, onStop }: { offline: boolean; busy: b
         submit();
       }}
     >
-      <textarea
-        ref={area}
-        rows={1}
-        value={text}
-        disabled={offline}
-        placeholder={offline ? "Offline. Reconnecting…" : "Message"}
-        aria-label="Message"
-        onChange={(e) => setText(e.target.value)}
-        onKeyDown={(e) => {
-          if (e.key === "Enter" && !e.shiftKey && !touch && !e.nativeEvent.isComposing) {
-            e.preventDefault();
-            submit();
-          }
-        }}
-      />
-      {busy && (
-        <button type="button" className="stop" onClick={onStop} aria-label="Stop">
-          ■
-        </button>
+      {(uploads.length > 0 || problem) && (
+        <div className="tray">
+          {problem && <p className="tray-problem">{problem}</p>}
+          {uploads.map((u) => (
+            <div key={u.id} className={`chip${u.error ? " failed" : ""}`} title={u.error ?? u.file.name}>
+              {u.preview ? <img src={u.preview} alt="" /> : <FileIcon />}
+              <span className="chip-text">
+                <span className="file-name">{u.file.name}</span>
+                <span className="file-size">{u.error ? "Not uploaded" : u.ref ? fileSize(u.file.size) : `${Math.round(u.progress * 100)}%`}</span>
+              </span>
+              {!u.ref && !u.error && <span className="chip-progress" style={{ width: `${u.progress * 100}%` }} />}
+              <button type="button" className="chip-remove" aria-label={`Remove ${u.file.name}`} onClick={() => remove(u)}>
+                ×
+              </button>
+            </div>
+          ))}
+        </div>
       )}
-      <button className="send" disabled={offline || !text.trim()} aria-label="Send">
-        ↑
-      </button>
+      <div className="composer-row">
+        <input
+          ref={picker}
+          type="file"
+          multiple
+          hidden
+          onChange={(e) => {
+            add([...(e.target.files ?? [])]);
+            e.target.value = "";
+          }}
+        />
+        <button type="button" className="attach" aria-label="Attach files" disabled={offline} onClick={() => picker.current?.click()}>
+          <svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true">
+            <path
+              d="M20.5 11.5 12.4 19.6a5 5 0 0 1-7.1-7.1l8.5-8.5a3.3 3.3 0 0 1 4.7 4.7l-8.5 8.5a1.7 1.7 0 0 1-2.4-2.4l7.8-7.8"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="1.7"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            />
+          </svg>
+        </button>
+        <textarea
+          ref={area}
+          rows={1}
+          value={text}
+          disabled={offline}
+          placeholder={offline ? "Offline. Reconnecting…" : "Message"}
+          aria-label="Message"
+          onChange={(e) => setText(e.target.value)}
+          onPaste={(e) => {
+            const files = [...e.clipboardData.files];
+            if (files.length) {
+              e.preventDefault();
+              add(files);
+            }
+          }}
+          onKeyDown={(e) => {
+            if (e.key === "Enter" && !e.shiftKey && !touch && !e.nativeEvent.isComposing) {
+              e.preventDefault();
+              submit();
+            }
+          }}
+        />
+        {busy && (
+          <button type="button" className="stop" onClick={props.onStop} aria-label="Stop">
+            ■
+          </button>
+        )}
+        <button className="send" disabled={!ready} aria-label="Send">
+          ↑
+        </button>
+      </div>
     </form>
   );
 }

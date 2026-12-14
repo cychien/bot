@@ -60,7 +60,7 @@ import {
 } from "./render";
 import { type Schedule, cronProblem, dueFire, fireTurnId, nextFire, startOfDay } from "./schedule";
 import { type Answer, type Button, TELEGRAM_TIMEOUT_MS, Telegram } from "./telegram";
-import { type BoxFrame, type DeskFrame, type Outcome, type TurnFrame, type SessionId, type SessionRef, type Step, type TurnUsage, WIRE_VERSION, parseBoxFrame } from "./wire";
+import { type AttachmentRef, type BoxFrame, type DeskFrame, type Outcome, type TurnFrame, type SessionId, type SessionRef, type Step, type TurnUsage, WIRE_VERSION, parseBoxFrame } from "./wire";
 
 /** The webhook's acknowledgement, which the Worker turns into the 200 that carries a reaction. */
 export interface Ack {
@@ -147,6 +147,8 @@ const ADDED_COLUMNS = [
   ["projects", "job", "TEXT"],
   ["projects", "state", "TEXT"],
   ["projects", "made_by", "TEXT"],
+  ["chat_messages", "attachments", "TEXT"],
+  ["turns", "attachments", "TEXT"],
 ] as const;
 
 /** How long a land event id is remembered, to show a frame resent after a reconnect once. */
@@ -314,7 +316,7 @@ export class Desk extends DurableObject<Env> {
       case "hello":
         return this.catchUp(ws, frame.since);
       case "send":
-        this.clientSend(ws, frame.bot, frame.clientId, frame.text, now);
+        this.clientSend(ws, frame.bot, frame.clientId, frame.text, frame.attachments, now);
         break;
       case "stop":
         this.clientStop(frame.bot);
@@ -375,12 +377,15 @@ export class Desk extends DurableObject<Env> {
 
   /** The owner's message from a device, as `receive` takes one from Telegram: idempotent on its client id, stored before
    * the device hears `sent`, then dispatched. */
-  private clientSend(ws: WebSocket, bot: string, clientId: string, text: string, now: number): void {
+  private clientSend(ws: WebSocket, bot: string, clientId: string, text: string, attachments: AttachmentRef[], now: number): void {
     const known = this.sql.exec("SELECT * FROM chat_messages WHERE client_id = ?", clientId).toArray()[0];
     if (known) return send(ws, { t: "sent", clientId, message: toMessageView(known) });
     const project = this.project(bot);
     if (!project) return send(ws, { t: "refused", clientId, reason: `There is no bot named ${bot}.` });
-    if (!text.trim()) return send(ws, { t: "refused", clientId, reason: "The message is empty." });
+    if (!text.trim() && attachments.length === 0) return send(ws, { t: "refused", clientId, reason: "The message is empty." });
+    if (attachments.some((a) => !a.key.startsWith(`att/${project.name}/`))) {
+      return send(ws, { t: "refused", clientId, reason: "An attachment belongs to another bot." });
+    }
     const current = project.current === null ? null : this.session(project.current);
     const p = plan(project, null, current, crypto.randomUUID(), now);
     if (p.kind === "start") this.insertSession(p.session);
@@ -395,9 +400,10 @@ export class Desk extends DurableObject<Env> {
     );
     this.sql.exec("UPDATE sessions SET last_turn_at = ? WHERE id = ?", now, p.session.id);
     const turn = `c:${clientId}`;
-    const message = this.post(project.name, p.session.id, "owner", text, turn, null, clientId, now);
+    const message = this.post({ bot: project.name, session: p.session.id, role: "owner", text, turn, clientId, attachments }, now);
     send(ws, { t: "sent", clientId, message });
     this.insertTurn({ id: turn, session: p.session.id, project: project.name, text, message: null }, now, null);
+    if (attachments.length) this.sql.exec("UPDATE turns SET attachments = ? WHERE id = ?", JSON.stringify(attachments), turn);
     this.turnChanged(turn);
     this.dispatch(p.session.id, now);
   }
@@ -416,27 +422,53 @@ export class Desk extends DurableObject<Env> {
     const project = this.project(bot);
     if (!project || project.current === null) return;
     this.sql.exec("UPDATE projects SET current = NULL WHERE name = ?", project.name);
-    this.post(project.name, null, "divider", "", null, null, null, now);
+    this.post({ bot: project.name, role: "divider" }, now);
   }
 
   /** One line of a bot's chat, stored and announced to every device. */
-  private post(bot: string, session: string | null, role: Role, text: string, turn: string | null, outcome: Outcome | null, clientId: string | null, now: number): MessageView {
+  private post(m: Post, now: number): MessageView {
+    const message: Omit<MessageView, "id"> = {
+      bot: m.bot,
+      role: m.role,
+      text: m.text ?? "",
+      turn: m.turn ?? null,
+      outcome: m.outcome ?? null,
+      clientId: m.clientId ?? null,
+      attachments: m.attachments ?? [],
+      at: now,
+    };
     const id = this.sql
       .exec(
-        "INSERT INTO chat_messages (bot, session, role, text, turn, outcome, client_id, at) VALUES (?, ?, ?, ?, ?, ?, ?, ?) RETURNING id",
-        bot,
-        session,
-        role,
-        text,
-        turn,
-        outcome === null ? null : JSON.stringify(outcome),
-        clientId,
+        "INSERT INTO chat_messages (bot, session, role, text, turn, outcome, client_id, attachments, at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id",
+        message.bot,
+        m.session ?? null,
+        message.role,
+        message.text,
+        message.turn,
+        message.outcome === null ? null : JSON.stringify(message.outcome),
+        message.clientId,
+        JSON.stringify(message.attachments),
         now,
       )
       .one().id;
-    const message: MessageView = { id: Number(id), bot, role, text, turn, outcome, clientId, at: now };
-    this.event(bot, { kind: "message", message }, now);
-    return message;
+    const view = { id: Number(id), ...message };
+    this.event(m.bot, { kind: "message", message: view }, now);
+    return view;
+  }
+
+  private turnFrame(turn: string, session: Session, text: string): DeskFrame {
+    const row = this.sql.exec("SELECT attachments FROM turns WHERE id = ?", turn).toArray()[0];
+    const attachments = row?.attachments ? json<AttachmentRef[]>(row.attachments) : [];
+    return { t: "turn", turn, session: { id: session.id, fresh: session.fresh }, text, ...(attachments.length ? { attachments } : {}) };
+  }
+
+  /** The bot a project Sprite's box speaks for, so the chat Worker serves it only that bot's attachments. */
+  botOfSprite(sprite: string): string | null {
+    return this.projectOfSprite(sprite)?.name ?? null;
+  }
+
+  hasBot(bot: string): boolean {
+    return this.project(bot) !== null;
   }
 
   private turnChanged(id: string): void {
@@ -494,7 +526,7 @@ export class Desk extends DurableObject<Env> {
     if (!("error" in answer)) return;
     const failed = this.sql.exec("UPDATE projects SET state = 'failed' WHERE name = ? AND state = 'making' RETURNING name", bot).toArray().length > 0;
     if (!failed) return;
-    this.post(bot, null, "note", `Could not set up ${project.label ?? bot}: ${answer.error}`, null, null, null, Date.now());
+    this.post({ bot, role: "note", text: `Could not set up ${project.label ?? bot}: ${answer.error}` }, Date.now());
     this.botChanged(bot);
   }
 
@@ -509,7 +541,7 @@ export class Desk extends DurableObject<Env> {
     );
     if ("error" in answer) {
       this.sql.exec("UPDATE projects SET state = ? WHERE name = ?", project.state, bot);
-      this.post(bot, null, "note", `Could not delete ${project.label ?? bot}: ${answer.error}`, null, null, null, Date.now());
+      this.post({ bot, role: "note", text: `Could not delete ${project.label ?? bot}: ${answer.error}` }, Date.now());
       this.botChanged(bot);
       return;
     }
@@ -671,7 +703,7 @@ export class Desk extends DurableObject<Env> {
             this.ctx.waitUntil(this.ring(project, oldest ? this.sessionRef(String(oldest.session)) : null));
           } else if (row.told !== "unreachable") {
             this.sql.exec("UPDATE projects SET told = 'unreachable' WHERE name = ?", project.name);
-            this.post(project.name, null, "note", `Could not reach ${project.name}. Its message waits; send another to try again.`, null, null, null, now);
+            this.post({ bot: project.name, role: "note", text: `Could not reach ${project.name}. Its message waits; send another to try again.` }, now);
             if (project.topic !== null) this.note(project.chat, project.topic, waitingLine(project, "unreachable", null, this.timezone), null, now);
           }
         }
@@ -704,7 +736,7 @@ export class Desk extends DurableObject<Env> {
     const row = this.projectRow(project.name)!;
     const r = reach(socket !== null, num(row.rang_at), this.limitedUntil(now), now);
     if (r.kind === "send") {
-      this.send(socket!, { t: "turn", turn: next.id, session: { id: session.id, fresh: session.fresh }, text: next.text });
+      this.send(socket!, this.turnFrame(next.id, session, next.text));
       this.setState(next.id, "sent");
     } else if (r.kind === "ring") {
       if (!r.ringAgain || !reachable(project)) return;
@@ -761,7 +793,7 @@ export class Desk extends DurableObject<Env> {
     this.sql.exec("UPDATE sessions SET fresh = 0 WHERE id = ?", turn.session);
     this.turnChanged(turn.id);
     if (next.state !== "finished") return;
-    this.post(turn.project, turn.session, "bot", next.reply ?? "", turn.id, next.outcome, null, now);
+    this.post({ bot: turn.project, session: turn.session, role: "bot", text: next.reply ?? "", turn: turn.id, outcome: next.outcome }, now);
     this.sql.exec("UPDATE projects SET last_activity_at = ? WHERE name = ?", now, turn.project);
     const until = limitedUntil(next.outcome!, frame.t === "finished" ? Math.min(frame.at, now) : now);
     if (until !== null) this.sql.exec("INSERT OR REPLACE INTO settings (key, value) VALUES ('limited_until', ?)", String(until));
@@ -804,7 +836,7 @@ export class Desk extends DurableObject<Env> {
       this.sql.exec("UPDATE projects SET url = ?, repos = ?, rings = 0, rang_at = NULL, told = NULL WHERE name = ?", url, repos, frame.project);
       if (byName.state === "making" || byName.state === "failed") {
         this.sql.exec("UPDATE projects SET state = 'ready' WHERE name = ?", frame.project);
-        this.post(frame.project, null, "note", `${byName.label ?? frame.project} is ready.`, null, null, null, now);
+        this.post({ bot: frame.project, role: "note", text: `${byName.label ?? frame.project} is ready.` }, now);
       }
     } else {
       this.sql.exec(
@@ -830,7 +862,7 @@ export class Desk extends DurableObject<Env> {
     const open = this.sql.exec("SELECT * FROM turns WHERE project = ? AND state != 'finished' ORDER BY queued_at, rowid", project).toArray().map(toTurn);
     for (const t of resendOnHello(open)) {
       const session = this.session(t.session)!;
-      this.send(ws, { t: "turn", turn: t.id, session: { id: session.id, fresh: session.fresh }, text: t.text });
+      this.send(ws, this.turnFrame(t.id, session, t.text));
       this.setState(t.id, "sent");
     }
   }
@@ -1255,8 +1287,8 @@ export class Desk extends DurableObject<Env> {
       JSON.stringify(shown),
     );
     if (added.rowsWritten === 0) return;
-    if (t.id.startsWith("tg:")) this.post(t.project, t.session, "owner", t.text, t.id, null, null, now);
-    if (t.id.startsWith("cron:")) this.post(t.project, t.session, "note", `Scheduled: ${t.text}`, t.id, null, null, now);
+    if (t.id.startsWith("tg:")) this.post({ bot: t.project, session: t.session, role: "owner", text: t.text, turn: t.id }, now);
+    if (t.id.startsWith("cron:")) this.post({ bot: t.project, session: t.session, role: "note", text: `Scheduled: ${t.text}`, turn: t.id }, now);
   }
 
   private setState(turn: string, state: TurnState): void {
@@ -1433,6 +1465,18 @@ export function decisionPrompt(notice: Extract<Notice, { kind: "decided" }>): st
   return `[bot] The owner ${VERBS[notice.status]} ${notice.id} with their passkey. If a tools execution waits on it, call resume with its execution id; otherwise carry on.`;
 }
 
+/** One line of a bot's chat, before it is stored. */
+interface Post {
+  bot: string;
+  role: Role;
+  text?: string;
+  session?: string | null;
+  turn?: string | null;
+  outcome?: Outcome | null;
+  clientId?: string | null;
+  attachments?: AttachmentRef[];
+}
+
 function botView(project: Project, online: boolean): BotView {
   return { id: project.name, name: project.label ?? project.name, online, state: project.state ?? "ready", job: project.job };
 }
@@ -1446,6 +1490,7 @@ function toMessageView(r: Row): MessageView {
     turn: r.turn === null ? null : String(r.turn),
     outcome: r.outcome === null ? null : json<Outcome>(r.outcome),
     clientId: r.client_id === null ? null : String(r.client_id),
+    attachments: r.attachments === null || r.attachments === undefined ? [] : json<AttachmentRef[]>(r.attachments),
     at: Number(r.at),
   };
 }

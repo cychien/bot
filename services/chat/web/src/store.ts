@@ -1,10 +1,11 @@
-import type { BotView, MessageView, ServerFrame, Step, TurnView } from "../../src/clientwire";
+import type { AttachmentRef, BotView, MessageView, ServerFrame, Step, TurnView } from "../../src/clientwire";
 
 /** A message this device sent that the Desk has not confirmed yet. */
 export interface Pending {
   clientId: string;
   bot: string;
   text: string;
+  attachments: AttachmentRef[];
   at: number;
   failed: string | null;
 }

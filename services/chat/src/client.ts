@@ -3,6 +3,7 @@
 import type { ClientSite } from "../../gateway/src/contract";
 import { desk } from "./desk";
 import type { Env } from "./env";
+import { ATTACHMENT_MAX_BYTES, type AttachmentRef } from "./wire";
 
 export const SESSION_COOKIE = "__Host-session";
 const SESSION_DAYS = 30;
@@ -56,6 +57,46 @@ function signedIn(answer: { session: string } | { error: string }): Response {
   return json({ ok: true }, 200, { "set-cookie": sessionCookie(answer.session) });
 }
 
+/** Streams one attachment into the bucket and answers its ref. Limits are checked from Content-Length before a byte is
+ * stored, so the client's own check is a courtesy, not the guard. */
+async function upload(request: Request, env: Env): Promise<Response> {
+  const params = new URL(request.url).searchParams;
+  const bot = params.get("bot") ?? "";
+  const name = (params.get("name") ?? "").replace(/[/\\\u0000-\u001f]/g, "_").slice(0, 120);
+  const size = Number(request.headers.get("content-length"));
+  if (!name) return json({ error: "The file has no name." }, 400);
+  if (!Number.isSafeInteger(size) || size < 0) return json({ error: "The upload has no length." }, 411);
+  if (size > ATTACHMENT_MAX_BYTES) return json({ error: `${name} is over 25 MB.` }, 413);
+  if (!env.FILES) return json({ error: "Attachments are not set up." }, 503);
+  if (!request.body || !(await desk(env).hasBot(bot))) return json({ error: `There is no bot named ${bot}.` }, 404);
+  const mime = (request.headers.get("content-type") ?? "").split(";")[0]!.trim() || "application/octet-stream";
+  const key = `att/${bot}/${crypto.randomUUID()}/${name}`;
+  const stored = await env.FILES.put(key, request.body.pipeThrough(new FixedLengthStream(size)), { httpMetadata: { contentType: mime } });
+  const ref: AttachmentRef = { key, name, mime, size: stored?.size ?? size };
+  return json(ref);
+}
+
+const INLINE = new Set(["image/png", "image/jpeg", "image/gif", "image/webp"]);
+
+/** An attachment for the owner's devices. Only a plain image shows inline; anything else downloads, sandboxed, so a
+ * file the owner attached never runs as the app's own page. */
+async function attachment(env: Env, key: string): Promise<Response> {
+  const object = key.startsWith("att/") ? await env.FILES?.get(key) : null;
+  if (!object) return json({ error: "not_found" }, 404);
+  const type = object.httpMetadata?.contentType ?? "";
+  const name = key.slice(key.lastIndexOf("/") + 1);
+  return new Response(object.body, {
+    headers: {
+      "content-type": INLINE.has(type) ? type : "application/octet-stream",
+      "content-disposition": `${INLINE.has(type) ? "inline" : "attachment"}; filename*=UTF-8''${encodeURIComponent(name)}`,
+      "content-length": String(object.size),
+      "cache-control": "private, max-age=31536000, immutable",
+      "x-content-type-options": "nosniff",
+      "content-security-policy": "sandbox; default-src 'none'",
+    },
+  });
+}
+
 export async function clientRoute(request: Request, env: Env, path: string): Promise<Response> {
   const site = clientSite(env);
   if (!site) return json({ error: "the client is not configured" }, 503);
@@ -96,6 +137,8 @@ export async function clientRoute(request: Request, env: Env, path: string): Pro
     const messages = await desk(env).history(decodeURIComponent(history[1]!), Number.isSafeInteger(before) && before > 0 ? before : null, Number.isSafeInteger(limit) ? limit : 50);
     return json({ messages });
   }
+  if (path === "/v1/client/uploads" && method === "PUT") return upload(request, env);
+  if (path.startsWith("/v1/client/attachments/") && method === "GET") return attachment(env, decodeURIComponent(path.slice("/v1/client/attachments/".length)));
   if (path === "/v1/client/connect" && method === "GET") {
     if (request.headers.get("upgrade")?.toLowerCase() !== "websocket") return new Response(null, { status: 426 });
     if (!fromClient(request, site)) return json({ error: "not from the client's page" }, 403);

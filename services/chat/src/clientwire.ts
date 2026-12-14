@@ -1,9 +1,17 @@
 // The client's WebSocket protocol, JSON both ways. The PWA (web/) imports these types, so a frame changed here fails
 // the other side's typecheck.
 import type { BotState, TurnState } from "./model";
-import type { Outcome, Step } from "./wire";
+import { ATTACHMENTS_PER_MESSAGE, ATTACHMENT_MAX_BYTES, type AttachmentRef, type Outcome, type Step, attachmentRefs } from "./wire";
 
-export type { BotState, Outcome, Step, TurnState };
+export type { AttachmentRef, BotState, Outcome, Step, TurnState };
+export { ATTACHMENTS_PER_MESSAGE, ATTACHMENT_MAX_BYTES };
+
+/** Why these files cannot go with one message, said before any is uploaded, or null when they can. */
+export function attachmentProblem(files: { name: string; size: number }[]): string | null {
+  if (files.length > ATTACHMENTS_PER_MESSAGE) return `A message holds at most ${ATTACHMENTS_PER_MESSAGE} files.`;
+  const big = files.find((f) => f.size > ATTACHMENT_MAX_BYTES);
+  return big ? `${big.name} is over 25 MB.` : null;
+}
 
 export interface BotView {
   id: string;
@@ -28,6 +36,7 @@ export interface MessageView {
   outcome: Outcome | null;
   /** The owner's own id for a message they sent, so the sending device matches it to its pending copy. */
   clientId: string | null;
+  attachments: AttachmentRef[];
   at: number;
 }
 
@@ -47,7 +56,7 @@ export type EventBody =
 
 export type ClientFrame =
   | { t: "hello"; since: number | null }
-  | { t: "send"; bot: string; clientId: string; text: string }
+  | { t: "send"; bot: string; clientId: string; text: string; attachments: AttachmentRef[] }
   | { t: "stop"; bot: string }
   | { t: "fresh"; bot: string }
   | { t: "make"; clientId: string; name: string; job: string }
@@ -97,7 +106,8 @@ export function parseClientFrame(data: string): ClientFrame | null {
     case "send": {
       const clientId = text(frame.clientId, 64);
       const body = text(frame.text, MESSAGE_LIMIT);
-      return bot && clientId && body !== null ? { t: "send", bot, clientId, text: body } : null;
+      const attachments = frame.attachments === undefined ? [] : attachmentRefs(frame.attachments);
+      return bot && clientId && body !== null && attachments ? { t: "send", bot, clientId, text: body, attachments } : null;
     }
     case "stop":
       return bot ? { t: "stop", bot } : null;

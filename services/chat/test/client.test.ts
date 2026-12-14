@@ -1,6 +1,6 @@
 // The owner's chat client through the Worker: sign-in through the gateway, the session cookie, and the client socket.
 // A browser that is not signed in gets nothing but 401s.
-import { exports } from "cloudflare:workers";
+import { env, exports } from "cloudflare:workers";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Box, type Fake, fakeWorld, gateway, now, reset, rows, tick } from "./harness";
 
@@ -22,7 +22,7 @@ function call(path: string, init: RequestInit & { session?: string; origin?: str
   const headers = new Headers(init.headers);
   if (init.session) headers.set("cookie", `__Host-session=${init.session}`);
   if (init.origin !== null) headers.set("origin", init.origin ?? APP);
-  if (init.body !== undefined) headers.set("content-type", "application/json");
+  if (init.body !== undefined && !headers.has("content-type")) headers.set("content-type", "application/json");
   return exports.default.fetch(new Request(`${APP}${path}`, { ...init, headers }));
 }
 
@@ -145,7 +145,7 @@ describe("chatting with a bot", () => {
     expect(sent).toMatchObject({ clientId: "m1", message: { bot: "brew-site", role: "owner", text: "Make the hero blue", turn: "c:m1", clientId: "m1" } });
     await vi.waitFor(() => expect(mac.events().some((e) => e.kind === "message")).toBe(true));
     expect(mac.events().find((e) => e.kind === "message")!.message).toEqual(sent.message);
-    expect(box.turns()).toEqual([{ t: "turn", turn: "c:m1", session: { id: expect.any(String), fresh: true }, text: "Make the hero blue" }]);
+    await vi.waitFor(() => expect(box.turns()).toEqual([{ t: "turn", turn: "c:m1", session: { id: expect.any(String), fresh: true }, text: "Make the hero blue" }]));
 
     await box.durable({ t: "accepted", turn: "c:m1" });
     await box.durable({ t: "started", turn: "c:m1", session: box.turns()[0]!.session.id, at: now() });
@@ -177,7 +177,7 @@ describe("chatting with a bot", () => {
     await phone.send({ t: "send", bot: "brew-site", clientId: "m1", text: "hi" });
     await vi.waitFor(() => expect(phone.frames.filter((f) => f.t === "sent")).toHaveLength(2));
     expect(await rows("SELECT role, text FROM chat_messages")).toEqual([{ role: "owner", text: "hi" }]);
-    expect(box.turns()).toHaveLength(1);
+    await vi.waitFor(() => expect(box.turns()).toHaveLength(1));
     await phone.send({ t: "send", bot: "nobody", clientId: "m2", text: "hi" });
     await vi.waitFor(() => expect(phone.frames.at(-1)).toEqual({ t: "refused", clientId: "m2", reason: "There is no bot named nobody." }));
   });
@@ -187,11 +187,12 @@ describe("chatting with a bot", () => {
     await tick(0);
     const phone = await device();
     await phone.send({ t: "send", bot: "brew-site", clientId: "m1", text: "long job" });
+    await vi.waitFor(() => expect(box.turns()).toHaveLength(1));
     const first = box.turns()[0]!;
     await box.durable({ t: "accepted", turn: "c:m1" });
     await box.durable({ t: "started", turn: "c:m1", session: first.session.id, at: now() });
     await phone.send({ t: "stop", bot: "brew-site" });
-    expect(box.received.filter((f) => f.t === "stop")).toEqual([{ t: "stop", session: first.session.id }]);
+    await vi.waitFor(() => expect(box.received.filter((f) => f.t === "stop")).toEqual([{ t: "stop", session: first.session.id }]));
     await box.durable({ t: "finished", turn: "c:m1", outcome: { kind: "stopped" }, reply: "", usage: null, at: now() });
     await phone.send({ t: "fresh", bot: "brew-site" });
     await phone.send({ t: "send", bot: "brew-site", clientId: "m2", text: "start over" });
@@ -214,6 +215,7 @@ describe("chatting with a bot", () => {
     await vi.waitFor(() => expect(phone.events().length).toBeGreaterThan(0));
     const seen = phone.events().at(-1)!.seq as number;
     phone.close();
+    await vi.waitFor(() => expect(box.turns()).toHaveLength(1));
     await box.durable({ t: "accepted", turn: "c:m1" });
     await box.durable({ t: "started", turn: "c:m1", session: box.turns()[0]!.session.id, at: now() });
     await box.send({ t: "progress", turn: "c:m1", steps: [{ kind: "text", text: "Thinking" }] });
@@ -310,7 +312,8 @@ describe("bots of their own", () => {
     expect(tg.rings).toEqual([]);
     expect(await notes("garden")).toEqual([]);
     const box = await Box.connect("bot-garden-token", GARDEN);
-    expect(box.turns().map((t) => t.text)).toEqual(["hello garden"]);
+    await vi.waitFor(() => expect(box.turns().map((t) => t.text)).toEqual(["hello garden"]));
+    expect("attachments" in box.turns()[0]!).toBe(false);
   });
 
   it("says why a make failed, and a retry makes it", async () => {
@@ -353,5 +356,85 @@ describe("bots of their own", () => {
     expect((await gateway().bots()).filter((c) => c[1] === "brew-site")).toEqual([]);
     expect((await rows("SELECT name FROM projects ORDER BY name")).map((r) => r.name)).toEqual(["brew-site", "garden"]);
     void box;
+  });
+});
+
+describe("attachments", () => {
+  const upload = (bot: string, name: string, body: BodyInit, type = "image/png", session = "cs_phone") =>
+    call(`/v1/client/uploads?bot=${bot}&name=${encodeURIComponent(name)}`, { method: "PUT", session, body, headers: { "content-type": type } });
+  const box = (key: string, token = "bot-brew") =>
+    exports.default.fetch(new Request(`${APP}/v1/box/attachments/${encodeURIComponent(key)}`, { headers: token ? { authorization: `Bearer ${token}` } : {} }));
+
+  it("stores an upload under the bot's own folder and answers its ref", async () => {
+    await Box.connect();
+    const res = await upload("brew-site", "menu photo.png", new Uint8Array([1, 2, 3, 4]));
+    expect(res.status).toBe(200);
+    const ref = await res.json<{ key: string; name: string; mime: string; size: number }>();
+    expect(ref).toMatchObject({ name: "menu photo.png", mime: "image/png", size: 4 });
+    expect(ref.key).toMatch(/^att\/brew-site\/[0-9a-f-]{36}\/menu photo\.png$/);
+    const stored = await env.FILES!.get(ref.key);
+    expect(new Uint8Array(await stored!.arrayBuffer())).toEqual(new Uint8Array([1, 2, 3, 4]));
+    expect(stored!.httpMetadata?.contentType).toBe("image/png");
+  });
+
+  it("refuses an upload over 25 MB, to a bot that does not exist, without a session, or from another page", async () => {
+    await Box.connect();
+    expect((await upload("brew-site", "big.mov", new Uint8Array(25 * 1024 * 1024 + 1), "video/quicktime")).status).toBe(413);
+    const edge = await upload("brew-site", "edge.mov", new Uint8Array(25 * 1024 * 1024), "video/quicktime");
+    expect(await edge.json()).toMatchObject({ name: "edge.mov", size: 25 * 1024 * 1024 });
+    await env.FILES!.delete((await env.FILES!.list()).objects.map((o) => o.key));
+    expect(await (await upload("nobody", "a.png", new Uint8Array([1]))).json()).toEqual({ error: "There is no bot named nobody." });
+    expect((await upload("brew-site", "a.png", new Uint8Array([1]), "image/png", "")).status).toBe(401);
+    expect((await call("/v1/client/uploads?bot=brew-site&name=a.png", { method: "PUT", session: "cs_phone", origin: "https://evil.example", body: new Uint8Array([1]) })).status).toBe(403);
+    expect((await env.FILES!.list()).objects).toEqual([]);
+  });
+
+  it("sends the attachments with the message to every device and in the turn the box runs", async () => {
+    const brew = await Box.connect();
+    const phone = await device();
+    const laptop = await signedInDevice("MacBook Chrome");
+    const ref = await (await upload("brew-site", "shot.png", new Uint8Array([7, 7]))).json<Record<string, unknown>>();
+    await phone.send({ t: "send", bot: "brew-site", clientId: "m1", text: "", attachments: [ref] });
+    await vi.waitFor(() => expect(brew.turns()).toHaveLength(1));
+    expect(brew.turns()[0]).toMatchObject({ text: "", attachments: [ref] });
+    await vi.waitFor(() => expect(laptop.frames).toContainEqual(expect.objectContaining({ t: "event", kind: "message", message: expect.objectContaining({ role: "owner", clientId: "m1", attachments: [ref] }) })));
+    const history = await (await call("/v1/client/bots/brew-site/messages", { session: "cs_phone" })).json<{ messages: { attachments: unknown[] }[] }>();
+    expect(history.messages.at(-1)!.attachments).toEqual([ref]);
+  });
+
+  it("refuses a message that carries another bot's attachment", async () => {
+    await Box.connect();
+    const phone = await device();
+    const key = "att/seo/0b7d2c1e-6a49-4c8e-9a51-3f0e8d6b2a10/x.png";
+    await phone.send({ t: "send", bot: "brew-site", clientId: "m1", text: "look", attachments: [{ key, name: "x.png", mime: "image/png", size: 1 }] });
+    await vi.waitFor(() => expect(phone.frames.at(-1)).toEqual({ t: "refused", clientId: "m1", reason: "An attachment belongs to another bot." }));
+    expect(await rows("SELECT * FROM chat_messages")).toEqual([]);
+  });
+
+  it("serves the owner's devices an image inline and any other file as a sandboxed download, only when signed in", async () => {
+    await Box.connect();
+    const image = await (await upload("brew-site", "shot.png", new Uint8Array([1, 2]))).json<{ key: string }>();
+    const page = await (await upload("brew-site", "evil page.html", "<script>alert(1)</script>", "text/html")).json<{ key: string }>();
+    const get = (key: string, session = "cs_phone") => call(`/v1/client/attachments/${encodeURIComponent(key)}`, { session });
+    const shown = await get(image.key);
+    expect([shown.status, shown.headers.get("content-type"), shown.headers.get("content-disposition")]).toEqual([200, "image/png", "inline; filename*=UTF-8''shot.png"]);
+    const saved = await get(page.key);
+    expect([saved.headers.get("content-type"), saved.headers.get("content-disposition"), saved.headers.get("content-security-policy")]).toEqual([
+      "application/octet-stream",
+      "attachment; filename*=UTF-8''evil%20page.html",
+      "sandbox; default-src 'none'",
+    ]);
+    expect((await get(image.key, "")).status).toBe(401);
+    expect((await get("att/brew-site/00000000-0000-4000-8000-000000000000/x.png")).status).toBe(404);
+  });
+
+  it("serves a box only its own bot's attachments, under its bot token", async () => {
+    await Box.connect();
+    const ref = await (await upload("brew-site", "notes.txt", "milk", "text/plain")).json<{ key: string }>();
+    const own = await box(ref.key);
+    expect([own.status, own.headers.get("content-type"), await own.text()]).toEqual([200, "text/plain", "milk"]);
+    expect((await box(ref.key, "bot-seo")).status).toBe(403);
+    expect((await box(ref.key, "")).status).toBe(401);
+    expect((await box("att/brew-site/00000000-0000-4000-8000-000000000000/gone.txt")).status).toBe(404);
   });
 });

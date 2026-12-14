@@ -5,6 +5,7 @@ import { type ChildProcess, spawn } from "node:child_process";
 import { createInterface } from "node:readline";
 import type { DeskFrame, Outcome, SessionId, SessionRef, TurnId } from "../../chat/src/wire.ts";
 import { type Emit, FRESH_READING, LIMIT, type Reading, inTerminal, limitResetsAt, parseLine, spawnSpec, translate, userLine } from "./claude.ts";
+import type { UserBlock } from "./attachments.ts";
 import type { BoxConfig } from "./config.ts";
 import type { Journal } from "./journal.ts";
 
@@ -14,7 +15,8 @@ export interface Outbound {
   emit(frame: Emit): void;
 }
 
-type TurnFrame = Extract<DeskFrame, { t: "turn" }>;
+/** A turn from the Desk, with its attachments already turned into content blocks when it had any. */
+export type TurnFrame = Extract<DeskFrame, { t: "turn" }> & { content?: UserBlock[] };
 
 /** One session's live process. `inflight` is the turn its stdin last got; the next `result` on stdout belongs to it. */
 export interface Hot {
@@ -171,7 +173,7 @@ export class Supervisor {
     hot.inflight = frame.turn;
     hot.reading = { ...hot.reading, turn: frame.turn, started: false };
     hot.lastActivity = now;
-    hot.child.stdin?.write(userLine(frame.text));
+    hot.child.stdin?.write(userLine(frame.content ?? frame.text));
   }
 
   /** Spawn per spawnSpec in its own process group (`detached: true`, never unref'd: the runner's start_new_session),

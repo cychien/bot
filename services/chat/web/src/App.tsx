@@ -1,5 +1,5 @@
 import { useEffect, useReducer, useRef, useState } from "react";
-import type { BotView, MessageView, ServerFrame } from "../../src/clientwire";
+import type { AttachmentRef, BotView, MessageView, ServerFrame } from "../../src/clientwire";
 import { ApiError, enroll, explain, me, signIn, signOut } from "./api";
 import { clear, load, save } from "./cache";
 import { Chat } from "./Chat";
@@ -165,9 +165,9 @@ function Home({ onSignedOut }: { onSignedOut: () => void }) {
     });
   }
 
-  function send(bot: string, text: string, clientId: string = crypto.randomUUID()) {
-    dispatch({ kind: "pending", pending: { clientId, bot, text, at: Date.now(), failed: null } });
-    if (!linkRef.current?.send({ t: "send", bot, clientId, text })) {
+  function send(bot: string, text: string, attachments: AttachmentRef[], clientId: string = crypto.randomUUID()) {
+    dispatch({ kind: "pending", pending: { clientId, bot, text, attachments, at: Date.now(), failed: null } });
+    if (!linkRef.current?.send({ t: "send", bot, clientId, text, attachments })) {
       dispatch({ kind: "frame", frame: { t: "refused", clientId, reason: "Not sent: offline." } });
     }
   }
@@ -250,8 +250,8 @@ function Home({ onSignedOut }: { onSignedOut: () => void }) {
             link={link}
             complete={state.complete[bot.id] ?? false}
             onBack={() => open(null)}
-            onSend={(text) => send(bot.id, text)}
-            onResend={(p) => send(p.bot, p.text, p.clientId)}
+            onSend={(text, attachments) => send(bot.id, text, attachments)}
+            onResend={(p) => send(p.bot, p.text, p.attachments ?? [], p.clientId)}
             onRetry={() => linkRef.current?.send({ t: "retry", bot: bot.id })}
             onDelete={() => linkRef.current?.send({ t: "delete", bot: bot.id })}
             onStop={() => linkRef.current?.send({ t: "stop", bot: bot.id })}
@@ -281,7 +281,9 @@ function lastLine(bot: BotView, working: boolean, last: MessageView | undefined)
 function preview(message: MessageView | undefined): string {
   if (!message) return "";
   if (message.role === "divider") return "New conversation";
-  const text = message.text.replace(/[#*_`>]/g, "").replace(/\s+/g, " ").trim();
+  const words = message.text.replace(/[#*_`>]/g, "").replace(/\s+/g, " ").trim();
+  const files = message.attachments?.length ?? 0;
+  const text = words || (files === 1 ? (message.attachments[0]!.mime.startsWith("image/") ? "Photo" : message.attachments[0]!.name) : files > 1 ? `${files} files` : "");
   return message.role === "owner" ? `You: ${text}` : text;
 }
 

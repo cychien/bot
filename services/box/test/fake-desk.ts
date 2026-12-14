@@ -2,21 +2,33 @@
 // frame it receives, acks durable ones (unless told not to), and lets a spec send frames, drop the link, and wait for
 // what it expects.
 import { once } from "node:events";
+import { type Server, createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { WebSocketServer, type WebSocket } from "ws";
 import { type BoxFrame, type DeskFrame, parseBoxFrame } from "../../chat/src/wire.ts";
 
 export class FakeDesk {
   readonly frames: BoxFrame[] = [];
+  /** Attachments it serves at /v1/box/attachments/<key> under the bot token, as the chat Worker does. */
+  readonly files = new Map<string, Buffer>();
   connections = 0;
   ack = true;
   onHello: (desk: FakeDesk) => void = () => {};
   private readonly server: WebSocketServer;
+  private readonly http: Server;
   private socket: WebSocket | null = null;
   private waiters: (() => void)[] = [];
 
-  private constructor(server: WebSocketServer, token: string) {
+  private constructor(http: Server, server: WebSocketServer, token: string) {
+    this.http = http;
     this.server = server;
+    http.on("request", (request, response) => {
+      const key = decodeURIComponent((request.url ?? "").replace(/^\/v1\/box\/attachments\//, ""));
+      const file = this.files.get(key);
+      if (request.headers.authorization !== `Bearer ${token}`) response.writeHead(401).end();
+      else if (!file) response.writeHead(404).end();
+      else response.writeHead(200).end(file);
+    });
     server.on("connection", (socket, request) => {
       if (request.headers.authorization !== `Bearer ${token}`) {
         socket.close(4401, "unauthorized");
@@ -45,13 +57,15 @@ export class FakeDesk {
   }
 
   static async start(token: string): Promise<FakeDesk> {
-    const server = new WebSocketServer({ host: "127.0.0.1", port: 0, path: "/v1/box/connect" });
-    await once(server, "listening");
-    return new FakeDesk(server, token);
+    const http = createServer();
+    const server = new WebSocketServer({ server: http, path: "/v1/box/connect" });
+    http.listen(0, "127.0.0.1");
+    await once(http, "listening");
+    return new FakeDesk(http, server, token);
   }
 
   get url(): string {
-    return `ws://127.0.0.1:${(this.server.address() as AddressInfo).port}/v1/box/connect`;
+    return `ws://127.0.0.1:${(this.http.address() as AddressInfo).port}/v1/box/connect`;
   }
 
   get connected(): boolean {
@@ -99,6 +113,7 @@ export class FakeDesk {
   async close(): Promise<void> {
     for (const client of this.server.clients) client.terminate();
     this.server.close();
-    await once(this.server, "close").catch(() => undefined);
+    this.http.closeAllConnections();
+    await new Promise((resolve) => this.http.close(resolve));
   }
 }

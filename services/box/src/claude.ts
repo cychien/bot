@@ -8,6 +8,7 @@
 // Agent SDK: same process, same settings and hooks (hook-runtime's rule sets apply to these sessions as to any other),
 // one dependency fewer.
 import { basename } from "node:path";
+import type { UserBlock } from "./attachments.ts";
 import type { BoxFrame, Outcome, SessionRef, Step, TurnId, TurnUsage } from "../../chat/src/wire.ts";
 import type { BoxConfig, ModelAuth } from "./config.ts";
 
@@ -118,8 +119,9 @@ export function telemetryEnv(config: BoxConfig): Record<string, string> {
 }
 
 /** One owner message as a stream-json input line. */
-export function userLine(text: string): string {
-  return JSON.stringify({ type: "user", message: { role: "user", content: [{ type: "text", text }] } }) + "\n";
+export function userLine(content: string | UserBlock[]): string {
+  const blocks = typeof content === "string" ? [{ type: "text", text: content }] : content;
+  return JSON.stringify({ type: "user", message: { role: "user", content: blocks } }) + "\n";
 }
 
 /** The subset of Claude Code's stream-json output the box reads. Everything else is skipped. */

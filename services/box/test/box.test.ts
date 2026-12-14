@@ -119,6 +119,37 @@ describe("box against a fake Desk", () => {
     ]);
   });
 
+  test("a turn's attachments are saved in the project's attachments folder, an image inlined, every file named by path, in the order turns came", async () => {
+    const png = Buffer.from("89504e470d0a1a0a0000000d49484452", "hex");
+    desk.files.set("att/brew-site/0b7d2c1e-6a49-4c8e-9a51-3f0e8d6b2a10/shot.png", png);
+    desk.files.set("att/brew-site/5f3a9e7c-1d2b-4e6f-8a90-b1c2d3e4f5a6/notes.txt", Buffer.from("milk, flour"));
+    await boot();
+    await desk.until("hello", () => desk.connected && desk.frames.length > 0);
+    desk.send({
+      t: "turn",
+      turn: "c:a",
+      session: { id: S1, fresh: true },
+      text: "what is this",
+      attachments: [
+        { key: "att/brew-site/0b7d2c1e-6a49-4c8e-9a51-3f0e8d6b2a10/shot.png", name: "shot.png", mime: "image/png", size: png.length },
+        { key: "att/brew-site/5f3a9e7c-1d2b-4e6f-8a90-b1c2d3e4f5a6/notes.txt", name: "notes.txt", mime: "text/plain", size: 11 },
+        { key: "att/brew-site/00000000-0000-4000-8000-000000000000/gone.pdf", name: "gone.pdf", mime: "application/pdf", size: 9 },
+      ],
+    });
+    desk.send({ t: "turn", turn: "c:b", session: { id: S1, fresh: true }, text: "and then" });
+    await desk.until("both finished", () => desk.finished("c:b") !== undefined);
+    const dir = join(root, "project", "attachments");
+    assert.equal(
+      desk.finished("c:a")!.reply,
+      `echo: [image/png 16 bytes] what is this\n\nThe owner attached 3 files:\n` +
+        `- ${dir}/0b7d2c1e-6a49-4c8e-9a51-3f0e8d6b2a10/shot.png (image/png, 16 bytes)\n` +
+        `- ${dir}/5f3a9e7c-1d2b-4e6f-8a90-b1c2d3e4f5a6/notes.txt (text/plain, 11 bytes)\n` +
+        `- gone.pdf: could not be downloaded (the chat answered 404) (turn 1 of this process, 1 in session)`,
+    );
+    assert.equal(desk.finished("c:b")!.reply, "echo: and then (turn 2 of this process, 2 in session)");
+    assert.equal(readFileSync(join(dir, "5f3a9e7c-1d2b-4e6f-8a90-b1c2d3e4f5a6", "notes.txt"), "utf8"), "milk, flour");
+  });
+
   test("a streaming reply reaches the Desk as the whole text so far, at most one frame per turn every 100 ms, never after it finished", async () => {
     await boot();
     await desk.until("hello", () => desk.connected && desk.frames.length > 0);

@@ -8,6 +8,8 @@
   "assets": { "directory": "./web/dist", "binding": "ASSETS", "not_found_handling": "single-page-application", "run_worker_first": ["/v1/*"] },
   "durable_objects": { "bindings": [{ "name": "DESK", "class_name": "Desk" }] },
   "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Desk"] }],
+  // The owner's attachments. Its lifecycle rule (att/ after 30 days) is set once on the bucket, as the README says.
+  "r2_buckets": [{ "binding": "FILES", "bucket_name": "chat-files" }],
   "services": [
     { "binding": "GATEWAY", "service": "gateway", "entrypoint": "GatewayRpc" },
     { "binding": "TELEMETRY", "service": "telemetry", "entrypoint": "TelemetryRpc" }

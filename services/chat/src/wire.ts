@@ -29,9 +29,22 @@ export interface SessionRef {
   fresh: boolean;
 }
 
+/** A file the owner attached, kept in the chat Worker's bucket under `att/<bot>/`, which the box downloads with its own
+ * bot token before it runs the turn. */
+export interface AttachmentRef {
+  key: string;
+  name: string;
+  mime: string;
+  size: number;
+}
+
+export const ATTACHMENT_MAX_BYTES = 25 * 1024 * 1024;
+export const ATTACHMENTS_PER_MESSAGE = 10;
+
 export type DeskFrame =
-  /** One owner message for one session. The box injects turns of a session one at a time, in the order received. */
-  | { t: "turn"; turn: TurnId; session: SessionRef; text: string }
+  /** One owner message for one session. The box injects turns of a session one at a time, in the order received.
+   * `attachments` is absent when there are none, so a box that predates them reads every other turn as before. */
+  | { t: "turn"; turn: TurnId; session: SessionRef; text: string; attachments?: AttachmentRef[] }
   /** Stop the session's running turn now (the owner's /stop): its process is ended; the transcript stays resumable. */
   | { t: "stop"; session: SessionId }
   /** Durable frames up to `seq` arrived; the box may forget them. */
@@ -125,6 +138,22 @@ function record(data: string): Fields | null {
   }
 }
 
+/** Every ref well formed and at most ATTACHMENTS_PER_MESSAGE of them, or null. */
+export function attachmentRefs(value: unknown): AttachmentRef[] | null {
+  if (!Array.isArray(value) || value.length > ATTACHMENTS_PER_MESSAGE) return null;
+  const refs: AttachmentRef[] = [];
+  for (const item of value) {
+    const a = object(item);
+    if (!a) return null;
+    const { key, name, mime, size } = a;
+    if (typeof key !== "string" || !/^att\/[a-z0-9-]+\/[0-9a-f-]{36}\/[^/]{1,120}$/.test(key)) return null;
+    if (typeof name !== "string" || name.length === 0 || name.length > 120 || typeof mime !== "string" || mime.length > 100) return null;
+    if (!count(size) || size > ATTACHMENT_MAX_BYTES) return null;
+    refs.push({ key, name, mime, size });
+  }
+  return refs;
+}
+
 function id(value: unknown): value is string {
   return typeof value === "string" && value.length > 0 && value.length <= ID_LIMIT;
 }
@@ -188,7 +217,10 @@ export function parseDeskFrame(data: string): DeskFrame | null {
   switch (f?.t) {
     case "turn": {
       const session = sessionRef(f.session);
-      return id(f.turn) && session && typeof f.text === "string" ? { t: "turn", turn: f.turn, session, text: f.text } : null;
+      if (!id(f.turn) || !session || typeof f.text !== "string") return null;
+      if (f.attachments === undefined) return { t: "turn", turn: f.turn, session, text: f.text };
+      const attachments = attachmentRefs(f.attachments);
+      return attachments ? { t: "turn", turn: f.turn, session, text: f.text, attachments } : null;
     }
     case "stop":
       return id(f.session) ? { t: "stop", session: f.session } : null;

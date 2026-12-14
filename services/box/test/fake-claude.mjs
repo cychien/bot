@@ -66,7 +66,9 @@ function serve() {
 }
 
 async function answer(message) {
-  const text = message.message.content[0].text;
+  const blocks = message.message.content;
+  const images = blocks.filter((b) => b.type === "image").map((b) => `[${b.source.media_type} ${Buffer.from(b.source.data, "base64").length} bytes]`);
+  const text = [...images, ...blocks.filter((b) => b.type === "text").map((b) => b.text)].join(" ");
   appendFileSync(transcript, JSON.stringify({ text }) + "\n");
   turns += 1;
   const replay = JSON.stringify({ type: "user", message: message.message, isReplay: true, session_id: session }) + "\n";
