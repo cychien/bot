@@ -174,3 +174,18 @@ code, pre { font-family: ui-monospace, "SF Mono", Menlo, monospace; }
   .back { display: block; }
   .chat-head .avatar { display: none; }
 }
+
+.card { align-self: stretch; max-width: min(520px, 100%); margin: 2px auto; padding: 14px 16px; border: 1px solid var(--line); border-left: 4px solid var(--accent); border-radius: 14px; background: var(--panel); display: flex; flex-direction: column; gap: 8px; }
+.card.settled { border-left-color: var(--line); }
+.card h3 { margin: 0; font-size: 1rem; }
+.card-detail { margin: 0; white-space: pre-wrap; color: var(--muted); font-size: 0.9rem; overflow-wrap: anywhere; }
+.card-links { margin: 0; display: flex; gap: 16px; }
+.card-links a { color: var(--accent); font-weight: 500; }
+.card-actions { display: flex; gap: 8px; }
+.card-actions .primary, .card-actions .quiet { padding: 9px 16px; border-radius: 10px; }
+.card-actions .quiet { border: 1px solid var(--line); color: var(--fg); }
+.card-actions button:disabled { opacity: 0.6; }
+.card-problem { margin: 0; color: var(--danger); font-size: 0.85rem; }
+.card-outcome { margin: 0; font-size: 0.85rem; font-weight: 600; color: var(--muted); }
+.card-outcome.approved { color: var(--accent); }
+.card-outcome.declined { color: var(--danger); }

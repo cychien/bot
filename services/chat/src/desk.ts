@@ -14,7 +14,7 @@
 // idle month costs no duration. In phase 1 it holds only box links and land work: no turns, topics, schedules, or cards.
 import { DurableObject } from "cloudflare:workers";
 import type { Notice } from "../../gateway/src/contract";
-import { type BotView, type EventBody, type MessageView, type Role, SNAPSHOT_MESSAGES, type ServerFrame, type TurnView, parseClientFrame } from "./clientwire";
+import { type BotView, type CardView, type EventBody, type MessageView, type Role, SNAPSHOT_MESSAGES, type ServerFrame, type TurnView, parseClientFrame } from "./clientwire";
 import type { Env } from "./env";
 import {
   type BotState,
@@ -57,7 +57,9 @@ import {
   usageReport,
   view,
   waitingLine,
+  clientCard,
 } from "./render";
+import type { LandReview } from "../../relay/src/env";
 import { type Schedule, cronProblem, dueFire, fireTurnId, nextFire, startOfDay } from "./schedule";
 import { type Answer, type Button, TELEGRAM_TIMEOUT_MS, Telegram } from "./telegram";
 import { type AttachmentRef, type BoxFrame, type DeskFrame, type Outcome, type TurnFrame, type SessionId, type SessionRef, type Step, type TurnUsage, WIRE_VERSION, parseBoxFrame } from "./wire";
@@ -149,6 +151,8 @@ const ADDED_COLUMNS = [
   ["projects", "made_by", "TEXT"],
   ["chat_messages", "attachments", "TEXT"],
   ["turns", "attachments", "TEXT"],
+  ["chat_messages", "card", "TEXT"],
+  ["chat_messages", "card_id", "TEXT"],
 ] as const;
 
 /** How long a land event id is remembered, to show a frame resent after a reconnect once. */
@@ -435,11 +439,12 @@ export class Desk extends DurableObject<Env> {
       outcome: m.outcome ?? null,
       clientId: m.clientId ?? null,
       attachments: m.attachments ?? [],
+      card: m.card ?? null,
       at: now,
     };
     const id = this.sql
       .exec(
-        "INSERT INTO chat_messages (bot, session, role, text, turn, outcome, client_id, attachments, at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id",
+        "INSERT INTO chat_messages (bot, session, role, text, turn, outcome, client_id, attachments, card, card_id, at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id",
         message.bot,
         m.session ?? null,
         message.role,
@@ -448,6 +453,8 @@ export class Desk extends DurableObject<Env> {
         message.outcome === null ? null : JSON.stringify(message.outcome),
         message.clientId,
         JSON.stringify(message.attachments),
+        message.card === null ? null : JSON.stringify(message.card),
+        message.card?.id ?? null,
         now,
       )
       .one().id;
@@ -962,6 +969,7 @@ export class Desk extends DurableObject<Env> {
     const session = notice.session ? this.session(notice.session) : null;
     const project = session ? this.project(session.project) : this.projectOfSprite(notice.machine);
     const { html, button } = approvalCard(notice);
+    if (project) this.post({ bot: project.name, session: session?.id ?? null, role: "card", card: clientCard(notice) }, now);
     this.sql.exec(
       "INSERT INTO cards (id, chat, topic, session, original, html, button, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
       id,
@@ -975,6 +983,45 @@ export class Desk extends DurableObject<Env> {
     );
   }
 
+  /** The card's message shows how it ended, on every device. */
+  private settleCard(id: string, state: CardView["state"], outcome: string, now: number): void {
+    const row = this.sql.exec("SELECT * FROM chat_messages WHERE card_id = ?", id).toArray()[0];
+    if (!row) return;
+    const card: CardView = { ...json<CardView>(row.card), state, outcome };
+    this.sql.exec("UPDATE chat_messages SET card = ? WHERE id = ?", JSON.stringify(card), row.id);
+    this.event(String(row.bot), { kind: "message", message: toMessageView({ ...row, card: JSON.stringify(card) }) }, now);
+  }
+
+  /** From the land relay: a pull request of a repository a bot's box holds is held for the owner's review, or that
+   * review is over. A held one opens a card in that bot's chat once; merged, closed, or parked closes it. */
+  async landReview(reviews: LandReview[]): Promise<void> {
+    const now = Date.now();
+    for (const r of reviews) {
+      const id = `review:${r.repo.toLowerCase()}#${r.number}`;
+      if (r.state !== "held") {
+        this.settleCard(id, "closed", { merged: "Merged", closed: "Closed", parked: "Parked: it needs you" }[r.state], now);
+        continue;
+      }
+      const links = [...(r.preview ? [{ label: "Preview", url: r.preview }] : []), { label: "Pull request", url: r.url }];
+      const shown = this.sql.exec("SELECT * FROM chat_messages WHERE card_id = ?", id).toArray()[0];
+      if (shown) {
+        const card = json<CardView>(shown.card);
+        if (card.state !== "open" || JSON.stringify(card.links) === JSON.stringify(links)) continue;
+        const updated = JSON.stringify({ ...card, links });
+        this.sql.exec("UPDATE chat_messages SET card = ? WHERE id = ?", updated, shown.id);
+        this.event(String(shown.bot), { kind: "message", message: toMessageView({ ...shown, card: updated }) }, now);
+        continue;
+      }
+      const project = this.sql
+        .exec("SELECT * FROM projects")
+        .toArray()
+        .find((p) => json<string[]>(p.repos).includes(r.repo.toLowerCase()));
+      if (!project) continue;
+      const card: CardView = { id, kind: "review", title: `Review ${r.repo}#${r.number}`, detail: r.title, state: "open", outcome: null, links };
+      this.post({ bot: String(project.name), role: "card", card }, now);
+    }
+  }
+
   /** A decision: the card shows it, its button goes, and a session that asked and then went idle gets a turn saying
    * so. Why a turn: a session that asked for approval and ended its turn would otherwise wait for the owner to say "go
    * on"; the decision itself is that message. A session still working (blocked in tools' resume) is left alone: it
@@ -983,6 +1030,8 @@ export class Desk extends DurableObject<Env> {
     const row = this.sql.exec("SELECT * FROM cards WHERE id = ?", notice.id).toArray()[0];
     if (!row) return;
     this.sql.exec("UPDATE cards SET html = ?, button = NULL, settled = 0 WHERE id = ?", decidedCard(notice, String(row.original)), notice.id);
+    const [state, outcome] = DECIDED_CARD[notice.status];
+    this.settleCard(notice.id, state, outcome, now);
     const session = row.session === null ? null : this.session(String(row.session));
     if (!session || notice.status === "ended" || busy(this.turnsOf(session.id))) return;
     const id = `notice:${notice.id}`;
@@ -1475,11 +1524,19 @@ interface Post {
   outcome?: Outcome | null;
   clientId?: string | null;
   attachments?: AttachmentRef[];
+  card?: CardView;
 }
 
 function botView(project: Project, online: boolean): BotView {
   return { id: project.name, name: project.label ?? project.name, online, state: project.state ?? "ready", job: project.job };
 }
+
+const DECIDED_CARD: Record<Extract<Notice, { kind: "decided" }>["status"], [CardView["state"], string]> = {
+  approved: ["approved", "Approved"],
+  active: ["approved", "Allowed"],
+  denied: ["declined", "Denied"],
+  ended: ["declined", "Ended"],
+};
 
 function toMessageView(r: Row): MessageView {
   return {
@@ -1491,6 +1548,7 @@ function toMessageView(r: Row): MessageView {
     outcome: r.outcome === null ? null : json<Outcome>(r.outcome),
     clientId: r.client_id === null ? null : String(r.client_id),
     attachments: r.attachments === null || r.attachments === undefined ? [] : json<AttachmentRef[]>(r.attachments),
+    card: r.card === null || r.card === undefined ? null : json<CardView>(r.card),
     at: Number(r.at),
   };
 }

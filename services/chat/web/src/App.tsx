@@ -281,6 +281,7 @@ function lastLine(bot: BotView, working: boolean, last: MessageView | undefined)
 function preview(message: MessageView | undefined): string {
   if (!message) return "";
   if (message.role === "divider") return "New conversation";
+  if (message.role === "card") return message.card ? `${message.card.title}${message.card.outcome ? ` ${message.card.outcome}` : ""}` : "";
   const words = message.text.replace(/[#*_`>]/g, "").replace(/\s+/g, " ").trim();
   const files = message.attachments?.length ?? 0;
   const text = words || (files === 1 ? (message.attachments[0]!.mime.startsWith("image/") ? "Photo" : message.attachments[0]!.name) : files > 1 ? `${files} files` : "");

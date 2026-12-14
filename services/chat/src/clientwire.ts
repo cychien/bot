@@ -23,7 +23,19 @@ export interface BotView {
   job: string | null;
 }
 
-export type Role = "owner" | "bot" | "divider" | "note";
+export type Role = "owner" | "bot" | "divider" | "note" | "card";
+
+/** Something waiting on the owner in a bot's chat: a paid call (`ticket`) or a run's budget (`grant`) to decide with a
+ * passkey, or a pull request held for review. `outcome` says how it ended once `state` is no longer open. */
+export interface CardView {
+  id: string;
+  kind: "ticket" | "grant" | "review";
+  title: string;
+  detail: string;
+  state: "open" | "approved" | "declined" | "closed";
+  outcome: string | null;
+  links: { label: string; url: string }[];
+}
 
 /** One line of a bot's chat. `turn` ties an owner message to the turn it started and a bot message to the turn it ends. */
 export interface MessageView {
@@ -37,6 +49,7 @@ export interface MessageView {
   /** The owner's own id for a message they sent, so the sending device matches it to its pending copy. */
   clientId: string | null;
   attachments: AttachmentRef[];
+  card: CardView | null;
   at: number;
 }
 

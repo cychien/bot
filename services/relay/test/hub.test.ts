@@ -2,7 +2,7 @@ import { env, runInDurableObject } from "cloudflare:test";
 import { exports } from "cloudflare:workers";
 import { describe, expect, it, vi } from "vitest";
 import type { Read } from "../src/github";
-import { type Mark, RETRY_MS, agentWork, touches } from "../src/hub";
+import { type Mark, RETRY_MS, agentWork, reviewDelta, touches } from "../src/hub";
 
 const H = (c: string) => c.repeat(40);
 const read: Read = {
@@ -18,6 +18,7 @@ const read: Read = {
   base: "main",
   heads: [H("a"), H("b"), H("c")],
   branches: ["land/86", "main", "land/87", "land/88"],
+  reviews: [],
 };
 const mark = (touch: Mark["touch"], reasons: Mark["reasons"] = []): Mark => ({ touch, reasons, firstAt: 1, lastAt: 2, version: 1 });
 
@@ -103,5 +104,33 @@ describe("the webhook route", () => {
     const again = { id: "d-replay", repo: { owner: "refused", name: "hub-test" }, touch: { kind: "base" as const, branch: "main" } };
     expect(await hub.deliver(again, Date.now())).toBe("marked");
     expect(await hub.deliver(again, Date.now())).toBe("duplicate");
+  });
+});
+
+describe("what chat hears about reviews", () => {
+  const REPO = { owner: "Cychien", name: "Brew-Site" };
+  const read = (layers: { number: number; block: Read["landing"]["layers"][number]["block"] }[], reviews: Read["reviews"]): Read => ({
+    landing: { stacked: false, reviewers: ["cychien"], layers: layers.map((l) => ({ ...l, head: "h", pending: false, behind: false, armed: false, asked: [] })) },
+    base: "main",
+    heads: [],
+    branches: [],
+    reviews,
+  });
+  const URL = (n: number) => `https://github.com/Cychien/Brew-Site/pull/${n}`;
+
+  it("says a new review once, again only when its preview appears, and parks or asks GitHub about the ones that left", () => {
+    const landings = [read([{ number: 1, block: "held" }, { number: 2, block: "held" }, { number: 3, block: "parked" }, { number: 4, block: null }], [
+      { number: 1, title: "One", preview: null },
+      { number: 2, title: "Two", preview: "https://p2.example" },
+      { number: 3, title: "Three", preview: null },
+    ])];
+    const told = new Map<number, string | null>([[1, null], [2, null], [3, null], [4, null], [9, null]]);
+    const delta = reviewDelta(REPO, told, landings);
+    expect(delta.reviews).toEqual([
+      { repo: "cychien/brew-site", number: 2, title: "Two", url: URL(2), preview: "https://p2.example", state: "held" },
+      { repo: "cychien/brew-site", number: 3, title: "", url: URL(3), preview: null, state: "parked" },
+    ]);
+    expect(delta.left).toEqual([9]);
+    expect(reviewDelta(REPO, new Map(), landings).reviews.map((r) => [r.number, r.state])).toEqual([[1, "held"], [2, "held"]]);
   });
 });

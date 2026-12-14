@@ -2,7 +2,7 @@
 // binding (both phases). Only the account owner can deploy those bindings, as with the gateway's own `GatewayRpc`.
 import { WorkerEntrypoint } from "cloudflare:workers";
 import type { Notice, NoticeSink } from "../../gateway/src/contract";
-import type { LandWorkSink } from "../../relay/src/env";
+import type { LandReview, LandWorkSink } from "../../relay/src/env";
 import type { Env } from "./env";
 import { desk } from "./desk";
 import { PHASE } from "./phase";
@@ -15,5 +15,10 @@ export class ChatRpc extends WorkerEntrypoint<Env> implements NoticeSink, LandWo
 
   async landWork(repos: string[]): Promise<void> {
     await desk(this.env).landWork(repos);
+  }
+
+  async landReview(reviews: LandReview[]): Promise<void> {
+    if (PHASE !== 2) return;
+    await desk(this.env).landReview(reviews);
   }
 }

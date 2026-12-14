@@ -5,6 +5,7 @@ import { installationTokenRoute, previewBootRoute } from "./github";
 import { Ledger, type Passkey, ceilingProblem, grantRequestProblem, ledger, tokenNameProblem } from "./ledger";
 import { announce } from "./notices";
 import { OPERATIONS, type Provider, type Task, menu } from "./operations";
+import { DecisionError, decide, decisionKind, decisionOptions } from "./decisions";
 import { PasskeyError, assertionOptions, gatewaySite, register, registrationOptions, verifyAssertion } from "./passkey";
 import { adminPage, approvalPage, grantPage, messagePage, tokenCreatedPage } from "./pages";
 import { spriteTokenRoute, urlAuthRoute } from "./sprites";
@@ -112,61 +113,36 @@ async function jsonBody(request: Request): Promise<Record<string, unknown>> {
   }
 }
 
-const DECISIONS = { ticket: ["approve", "deny"], grant: ["allow", "decline"] } as const;
-
-async function decision(request: Request, kind: keyof typeof DECISIONS): Promise<string | null> {
-  const wanted = String((await jsonBody(request)).decision ?? "");
-  return (DECISIONS[kind] as readonly string[]).includes(wanted) ? wanted : null;
-}
+const DECISION_FIELD = async (request: Request) => String((await jsonBody(request)).decision ?? "");
 
 // Approval pages sit outside Cloudflare Access: every decision needs the owner's passkey, which is the real authority.
 async function approval(request: Request, env: Env, ctx: ExecutionContext, path: string): Promise<Response> {
   if (request.method === "POST" && !sameOrigin(request)) return json({ message: "This must be sent from the gateway's own page." }, 403);
   const book = ledger(env);
-  const hasPasskey = async () => ((await book.passkeys(gatewaySite(request, env.RP_ID).rpID)) as Passkey[]).length > 0;
-  try {
-    const ticketStep = /^\/approve\/(t_[A-Za-z0-9_-]+)(?:\/(options|verify))?$/.exec(path);
-    if (ticketStep) {
-      const [, id, step] = ticketStep;
-      const found = await book.ticket(id);
-      if (!found) return messagePage("No such request", `There is no request ${id}.`, 404);
-      if (!step && request.method === "GET") return approvalPage(found, await hasPasskey());
-      if (request.method !== "POST" || !step) return json({ message: "Not found." }, 404);
-      if (found.status !== "pending") return json({ message: `This request is ${found.status}, not waiting for a decision.` }, 409);
-      if (step === "options") {
-        const chosen = await decision(request, "ticket");
-        if (!chosen) return json({ message: "decision must be approve or deny." }, 400);
-        return json(await assertionOptions(book, gatewaySite(request, env.RP_ID), "ticket", id, { decision: chosen }));
-      }
-      const body = await jsonBody(request);
-      const { data, passkey } = await verifyAssertion(book, gatewaySite(request, env.RP_ID), String(body.challengeId), "ticket", id, body.response as never);
-      const decided = await book.decide(id, (data as { decision: string }).decision === "approve", `passkey ${passkey}`);
-      ctx.waitUntil(announce(env, { kind: "decided", id, status: decided.status as "approved" | "denied", session: decided.session }));
-      return json({ next: `/approve/${id}` });
-    }
-    const grantStep = /^\/approve\/grant\/(g_[A-Za-z0-9_-]+)(?:\/(options|verify))?$/.exec(path);
-    if (grantStep) {
-      const [, id, step] = grantStep;
-      const found = await book.grant(id);
-      if (!found) return messagePage("No such grant", `There is no grant ${id}.`, 404);
-      if (!step && request.method === "GET") return grantPage(found, await hasPasskey(), menu());
-      if (request.method !== "POST" || !step) return json({ message: "Not found." }, 404);
-      if (found.status !== "pending") return json({ message: `This grant is ${found.status}, not waiting to be allowed.` }, 409);
-      if (step === "options") {
-        const chosen = await decision(request, "grant");
-        if (!chosen) return json({ message: "decision must be allow or decline." }, 400);
-        return json(await assertionOptions(book, gatewaySite(request, env.RP_ID), "grant", id, { decision: chosen }));
-      }
-      const body = await jsonBody(request);
-      const { data, passkey } = await verifyAssertion(book, gatewaySite(request, env.RP_ID), String(body.challengeId), "grant", id, body.response as never);
-      const decided = (data as { decision: string }).decision === "allow" ? await book.approveGrant(id, `passkey ${passkey}`) : await book.endGrant(id);
-      if (decided) ctx.waitUntil(announce(env, { kind: "decided", id, status: decided.status as "active" | "ended", session: decided.session }));
-      return json({ next: `/approve/grant/${id}` });
-    }
-  } catch (error) {
-    return json({ message: error instanceof Error ? error.message : String(error) }, 400);
+  const site = gatewaySite(request, env.RP_ID);
+  const hasPasskey = async () => ((await book.passkeys(site.rpID)) as Passkey[]).length > 0;
+  const step = /^\/approve\/(?:grant\/)?([tg]_[A-Za-z0-9_-]+)(?:\/(options|verify))?$/.exec(path);
+  const id = step?.[1] ?? "";
+  const page = path.startsWith("/approve/grant/") ? decisionKind(id) === "grant" : decisionKind(id) === "ticket";
+  if (!step || !page) return messagePage("Not found", `Nothing at ${path}.`, 404);
+  const back = decisionKind(id) === "grant" ? `/approve/grant/${id}` : `/approve/${id}`;
+  if (!step[2] && request.method === "GET") {
+    const ticket = decisionKind(id) === "ticket" ? await book.ticket(id) : null;
+    const grant = decisionKind(id) === "grant" ? await book.grant(id) : null;
+    if (ticket) return approvalPage(ticket, await hasPasskey());
+    if (grant) return grantPage(grant, await hasPasskey(), menu());
+    return messagePage(decisionKind(id) === "grant" ? "No such grant" : "No such request", `There is no ${decisionKind(id) === "grant" ? "grant" : "request"} ${id}.`, 404);
   }
-  return messagePage("Not found", `Nothing at ${path}.`, 404);
+  if (request.method !== "POST" || !step[2]) return json({ message: "Not found." }, 404);
+  try {
+    if (step[2] === "options") return json(await decisionOptions(book, site, id, await DECISION_FIELD(request)));
+    const body = await jsonBody(request);
+    const decided = await decide(book, site, id, String(body.challengeId), body.response);
+    ctx.waitUntil(announce(env, decided));
+    return json({ next: back });
+  } catch (error) {
+    return json({ message: error instanceof Error ? error.message : String(error) }, error instanceof DecisionError ? error.status : 400);
+  }
 }
 
 async function owner(request: Request, env: Env, ctx: ExecutionContext, path: string): Promise<Response> {

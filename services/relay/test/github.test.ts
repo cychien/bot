@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { GitHub, REVIEW_WANTED, Unavailable, checks, config, landingsOf } from "../src/github";
+import { GitHub, REVIEW_WANTED, Unavailable, checks, config, landingsOf, reviewOf } from "../src/github";
 
 const BOT = "cychien-land[bot]";
 const H = (c: string) => c.repeat(40);
@@ -164,6 +164,22 @@ describe("open bot pull requests as landings", () => {
     const asked = (submittedAt: string) => landingsOf(repo([pr(70, { ...approval(submittedAt), ...waiting })]), BOT, new Map()).landings[0].landing.layers[0].asked;
     expect(asked("2026-12-14T07:48:21Z")).toEqual(["cychien"]);
     expect(asked("2026-12-14T07:42:00Z")).toEqual([]);
+  });
+
+  it("reads a pull request whose verdict waits for the owner's review as a review, with the preview link once it booted", () => {
+    const waiting = (...extra: unknown[]) => pr(73, {
+      title: "Make the hero blue",
+      headRefOid: H("3"),
+      head: { nodes: [{ commit: { checkSuites: { nodes: [suite()] }, statusCheckRollup: { contexts: { nodes: [
+        run("test", "COMPLETED", "SUCCESS"), { ...policy("FAILURE"), annotations: { nodes: [{ title: REVIEW_WANTED, message: H("3") }] } }, ...extra] } } } }] },
+    });
+    expect(reviewOf(waiting())).toEqual({ number: 73, title: "Make the hero blue", preview: null });
+    const boot = (conclusion: string, detailsUrl: string) => ({ ...run("preview/boot", "COMPLETED", conclusion), detailsUrl });
+    expect(reviewOf(waiting(boot("SUCCESS", "https://pr-73.preview.example/")))).toMatchObject({ preview: "https://pr-73.preview.example/" });
+    expect(reviewOf(waiting(boot("FAILURE", "https://pr-73.preview.example/")))).toMatchObject({ preview: null });
+    expect(reviewOf(waiting(boot("SUCCESS", "javascript:alert(1)")))).toMatchObject({ preview: null });
+    expect(reviewOf(pr(74))).toBeNull();
+    expect(landingsOf(repo([waiting(), pr(74)]), BOT, new Map()).landings.map((r) => r.reviews.map((v) => v.number))).toEqual([[73], []]);
   });
 
   it("is not gated without a gated config on the default branch", () => {

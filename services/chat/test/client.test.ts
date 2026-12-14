@@ -2,6 +2,7 @@
 // A browser that is not signed in gets nothing but 401s.
 import { env, exports } from "cloudflare:workers";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { desk } from "../src/desk";
 import { Box, type Fake, fakeWorld, gateway, now, reset, rows, tick } from "./harness";
 
 const APP = "https://app.example.com";
@@ -436,5 +437,66 @@ describe("attachments", () => {
     expect((await box(ref.key, "bot-seo")).status).toBe(403);
     expect((await box(ref.key, "")).status).toBe(401);
     expect((await box("att/brew-site/00000000-0000-4000-8000-000000000000/gone.txt")).status).toBe(404);
+  });
+});
+
+describe("cards that need the owner's OK", () => {
+  const TICKET = { kind: "ticket", ticket: "t_1", machine: "brew-site", session: null, operation: "dataforseo.search-volume", priceUsd: 0.09, detail: "2 keywords (a, b)", approveUrl: "https://gw/approve/t_1" } as const;
+  const cards = (frames: Record<string, any>[]) => frames.filter((f) => f.t === "event" && f.kind === "message" && f.message.role === "card").map((f) => f.message.card);
+
+  it("opens a paid call's card in the asking bot's chat, decided in the app with a passkey, settled on every device", async () => {
+    await Box.connect();
+    const phone = await device();
+    const laptop = await signedInDevice("Mac Chrome");
+    await desk(env).notice(TICKET);
+    await desk(env).notice(TICKET);
+    await vi.waitFor(() => expect(cards(laptop.frames)).toHaveLength(1));
+    expect(cards(laptop.frames)[0]).toEqual({
+      id: "t_1",
+      kind: "ticket",
+      title: "Approve a paid call?",
+      detail: "dataforseo.search-volume · $0.09\n2 keywords (a, b)\nfrom brew-site",
+      state: "open",
+      outcome: null,
+      links: [],
+    });
+
+    const post = (path: string, body: unknown) => call(path, { method: "POST", session: "cs_phone", body: JSON.stringify(body) });
+    expect(await (await post("/v1/client/cards/t_1/options", { decision: "approve" })).json()).toEqual({ challengeId: "ch_t_1_approve", options: { rpId: "example.com" } });
+    expect(await (await post("/v1/client/cards/t_1/decide", { challengeId: "ch_t_1_approve", response: { ok: true } })).json()).toEqual({ status: "approved" });
+    expect((await post("/v1/client/cards/t_1/decide", { challengeId: "ch_t_1_approve", response: { ok: false } })).status).toBe(400);
+    expect((await call("/v1/client/cards/t_1/decide", { method: "POST", session: "cs_phone", origin: "https://evil.example", body: "{}" })).status).toBe(403);
+    expect((await call("/v1/client/cards/t_1/options", { method: "POST", body: "{}" })).status).toBe(401);
+
+    await desk(env).notice({ kind: "decided", id: "t_1", status: "approved", session: null });
+    for (const d of [phone, laptop]) await vi.waitFor(() => expect(cards(d.frames).at(-1)).toMatchObject({ id: "t_1", state: "approved", outcome: "Approved" }));
+    const history = await (await call("/v1/client/bots/brew-site/messages", { session: "cs_phone" })).json<{ messages: { role: string; card: unknown }[] }>();
+    expect(history.messages.filter((m) => m.role === "card").map((m) => m.card)).toEqual([expect.objectContaining({ id: "t_1", state: "approved" })]);
+  });
+
+  it("opens a review card in the bot whose box holds the repository, with its preview, and closes it when it merges", async () => {
+    await Box.connect(undefined, { repos: ["cychien/brew-site"] });
+    const phone = await device();
+    const held = { repo: "cychien/brew-site", number: 12, title: "Make the hero blue", url: "https://github.com/cychien/brew-site/pull/12", preview: "https://pr-12.preview.example", state: "held" } as const;
+    await desk(env).landReview([held, held, { ...held, repo: "someone/else", number: 3 }]);
+    await vi.waitFor(() => expect(cards(phone.frames)).toHaveLength(1));
+    expect(cards(phone.frames)[0]).toEqual({
+      id: "review:cychien/brew-site#12",
+      kind: "review",
+      title: "Review cychien/brew-site#12",
+      detail: "Make the hero blue",
+      state: "open",
+      outcome: null,
+      links: [
+        { label: "Preview", url: "https://pr-12.preview.example" },
+        { label: "Pull request", url: "https://github.com/cychien/brew-site/pull/12" },
+      ],
+    });
+    await desk(env).landReview([{ ...held, preview: "https://pr-12b.preview.example" }]);
+    await vi.waitFor(() => expect(cards(phone.frames).at(-1)!.links[0]).toEqual({ label: "Preview", url: "https://pr-12b.preview.example" }));
+    await desk(env).landReview([{ ...held, state: "merged" }]);
+    await vi.waitFor(() => expect(cards(phone.frames).at(-1)).toMatchObject({ state: "closed", outcome: "Merged" }));
+    await desk(env).landReview([held]);
+    expect(await rows("SELECT card_id FROM chat_messages WHERE role = 'card'")).toEqual([{ card_id: "review:cychien/brew-site#12" }]);
   });
 });

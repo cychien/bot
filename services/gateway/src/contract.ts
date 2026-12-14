@@ -207,6 +207,11 @@ export interface GatewayContract {
   /** The device a session token signs in, or null when it ended, was revoked, or never was. */
   clientSession(token: string): Promise<ClientDevice | null>;
   clientSignOut(token: string): Promise<void>;
+  /** The passkey ceremony for the owner's decision on a waiting ticket (`approve`/`deny`) or grant (`allow`/`decline`),
+   * from a card in the client. */
+  decisionOptions(site: ClientSite, id: string, decision: string): Promise<ClientCeremony | ClientRefusal>;
+  /** The owner's decision, verified as the approve pages verify it; its `decided` notice closes the card everywhere. */
+  decide(site: ClientSite, id: string, challengeId: string, response: unknown): Promise<{ status: string } | ClientRefusal>;
   /** Forks the template into the Sprite `bot-<id>`, with its own bot token and `job` as its CLAUDE.md, and starts its
    * box, whose hello tells chat the bot is ready. Safe to call again after a failure. */
   makeBot(id: string, job: string): Promise<BotAnswer>;

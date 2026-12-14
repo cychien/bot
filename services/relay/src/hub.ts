@@ -14,7 +14,7 @@
 // Storage holds marks and caches only. Losing all of it costs one sweep.
 import { DurableObject } from "cloudflare:workers";
 import { drive } from "./drive";
-import type { Env, RepoName } from "./env";
+import type { Env, LandReview, RepoName } from "./env";
 import { GitHub, type Read } from "./github";
 import type { Delivery, Reason, Touch } from "./webhook";
 
@@ -77,6 +77,29 @@ export function agentWork(read: Read, marks: readonly Mark[], offered: ReadonlyM
 
 type Row = Record<string, string | number | null>;
 
+/** What chat should hear about reviews after a read, given what it was told (`told`: number -> preview link):
+ *   a review it was not told of, or whose preview link appeared   -> held
+ *   one it was told of whose pull request is parked               -> parked
+ *   one it was told of that left the open list                    -> in `left`, for the caller to ask GitHub how it ended
+ * One approved and waiting to merge says nothing: its card stays open until the merge. Pure. */
+export function reviewDelta(repo: RepoName, told: ReadonlyMap<number, string | null>, landings: readonly Read[]) {
+  const slugged = `${repo.owner}/${repo.name}`.toLowerCase();
+  const url = (n: number) => `https://github.com/${repo.owner}/${repo.name}/pull/${n}`;
+  const closing = (number: number): Omit<LandReview, "state"> => ({ repo: slugged, number, title: "", url: url(number), preview: null });
+  const open = new Map(landings.flatMap((r) => r.landing.layers.map((l) => [l.number, l] as const)));
+  const reviews: LandReview[] = landings
+    .flatMap((l) => l.reviews)
+    .filter((r) => open.get(r.number)?.block !== "parked" && (!told.has(r.number) || told.get(r.number) !== r.preview))
+    .map((r) => ({ repo: slugged, number: r.number, title: r.title, url: url(r.number), preview: r.preview, state: "held" as const }));
+  const left: number[] = [];
+  for (const number of told.keys()) {
+    const layer = open.get(number);
+    if (!layer) left.push(number);
+    else if (layer.block === "parked") reviews.push({ ...closing(number), state: "parked" });
+  }
+  return { reviews, left, closing };
+}
+
 export class RepoHub extends DurableObject<Env> {
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -87,6 +110,7 @@ export class RepoHub extends DurableObject<Env> {
     sql.exec("CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)");
     sql.exec("CREATE TABLE IF NOT EXISTS rewritten (branch TEXT PRIMARY KEY, at INTEGER NOT NULL)");
     sql.exec("CREATE TABLE IF NOT EXISTS gate (branch TEXT PRIMARY KEY, at INTEGER NOT NULL)");
+    sql.exec("CREATE TABLE IF NOT EXISTS reviewing (number INTEGER PRIMARY KEY, preview TEXT)");
   }
 
   private meta(key: string): string | null {
@@ -208,6 +232,7 @@ export class RepoHub extends DurableObject<Env> {
         if (work.digest) this.ctx.storage.sql.exec("INSERT INTO offered (number, digest) VALUES (?, ?) ON CONFLICT(number) DO UPDATE SET digest = excluded.digest", number, work.digest);
       }
     }
+    await this.tellReviews(github, repo, state.landings);
     for (const mark of marks) {
       this.ctx.storage.sql.exec("DELETE FROM mark WHERE key = ? AND version = ?", mark.key, mark.version);
     }
@@ -222,6 +247,31 @@ export class RepoHub extends DurableObject<Env> {
     if (remaining) await this.ctx.storage.setAlarm(Date.now());
     else if (state.landings.length) await this.ctx.storage.setAlarm(nextSweep);
     else await this.ctx.storage.deleteAlarm();
+  }
+
+  /** Tell chat which pull requests now wait for the owner's review, and which stopped waiting because they merged,
+   * closed, or parked; `reviewing` is what chat was last told, so each is said once, and again only when its preview
+   * link appears. A pull request approved but not yet merged stays reported until it leaves the open list. A failed
+   * delivery changes nothing here, so the next alarm says it again. */
+  private async tellReviews(github: GitHub, repo: RepoName, landings: readonly Read[]): Promise<void> {
+    if (!this.env.CHAT) return;
+    const told = new Map(this.ctx.storage.sql.exec<Row>("SELECT number, preview FROM reviewing").toArray().map((r) => [Number(r.number), r.preview === null ? null : String(r.preview)]));
+    const delta = reviewDelta(repo, told, landings);
+    for (const number of delta.left) {
+      const ended = await github.ended(number);
+      if (ended !== "open") delta.reviews.push({ ...delta.closing(number), state: ended });
+    }
+    if (!delta.reviews.length) return;
+    try {
+      await this.env.CHAT.landReview(delta.reviews);
+    } catch (e) {
+      console.log(JSON.stringify({ "event.name": "relay.land_review_failed", repo: `${repo.owner}/${repo.name}`, message: e instanceof Error ? e.message : String(e) }));
+      return;
+    }
+    for (const r of delta.reviews) {
+      if (r.state === "held") this.ctx.storage.sql.exec("INSERT INTO reviewing (number, preview) VALUES (?, ?) ON CONFLICT(number) DO UPDATE SET preview = excluded.preview", r.number, r.preview);
+      else this.ctx.storage.sql.exec("DELETE FROM reviewing WHERE number = ?", r.number);
+    }
   }
 
   /** When each branch was last force-pushed, from the deliveries: kept while an open landing still names the branch. */

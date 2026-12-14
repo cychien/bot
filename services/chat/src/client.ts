@@ -137,6 +137,15 @@ export async function clientRoute(request: Request, env: Env, path: string): Pro
     const messages = await desk(env).history(decodeURIComponent(history[1]!), Number.isSafeInteger(before) && before > 0 ? before : null, Number.isSafeInteger(limit) ? limit : 50);
     return json({ messages });
   }
+  const card = /^\/v1\/client\/cards\/([tg]_[A-Za-z0-9_-]+)\/(options|decide)$/.exec(path);
+  if (card && method === "POST") {
+    const b = await body(request);
+    const answer =
+      card[2] === "options"
+        ? await env.GATEWAY.decisionOptions(site, card[1]!, String(b.decision ?? ""))
+        : await env.GATEWAY.decide(site, card[1]!, String(b.challengeId ?? ""), b.response);
+    return "error" in answer ? json(answer, 400) : json(answer);
+  }
   if (path === "/v1/client/uploads" && method === "PUT") return upload(request, env);
   if (path.startsWith("/v1/client/attachments/") && method === "GET") return attachment(env, decodeURIComponent(path.slice("/v1/client/attachments/".length)));
   if (path === "/v1/client/connect" && method === "GET") {

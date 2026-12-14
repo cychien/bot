@@ -16,6 +16,19 @@ export interface Env {
 /** What the inbox tells chat. `repos` is lowercase `owner/name`, each once; calling again with the same repos is harmless. */
 export interface LandWorkSink {
   landWork(repos: string[]): Promise<void>;
+  /** Pull requests that became held for the owner's review, or stopped being held, as the relay's read saw them. */
+  landReview(reviews: LandReview[]): Promise<void>;
+}
+
+/** `held`: land/policy waits for the owner's review of this head; the others end that wait. `preview` is the preview
+ * link `preview/boot` reported, when it reported one. */
+export interface LandReview {
+  repo: string;
+  number: number;
+  title: string;
+  url: string;
+  preview: string | null;
+  state: "held" | "merged" | "closed" | "parked";
 }
 
 export interface RepoName {

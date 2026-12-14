@@ -17,13 +17,16 @@ export class GatewayRpc extends WorkerEntrypoint {
 export default { fetch: () => new Response(null, { status: 404 }) };
 `;
 
-// chat's ChatRpc as the inbox sees it: it records every landWork call, and `told()` reads them back.
+// chat's ChatRpc as the relay sees it: it records every landWork and landReview call, and `told()` reads them back.
 const CHAT = `
 import { WorkerEntrypoint } from "cloudflare:workers";
 const calls = [];
 export class ChatRpc extends WorkerEntrypoint {
   async landWork(repos) {
     calls.push(repos);
+  }
+  async landReview(reviews) {
+    calls.push(reviews);
   }
   async told() {
     return calls.splice(0);

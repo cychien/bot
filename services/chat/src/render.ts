@@ -2,6 +2,7 @@
 // send is tested as a string.
 import type { GrantView, Notice, Spending } from "../../gateway/src/contract";
 import type { UsageSummary } from "../../telemetry/src/contract";
+import type { CardView } from "./clientwire";
 import type { Project, Session, Shown, Turn } from "./model";
 import type { Schedule } from "./schedule";
 import { TEXT_LIMIT, cut } from "./wire";
@@ -267,6 +268,16 @@ export function approvalCard(notice: Extract<Notice, { kind: "ticket" | "grant" 
     html: `💳 <b>Allow a run budget?</b>\n${escape(notice.label)} · ${asks}\nfrom ${escape(notice.machine)}`,
     button: { text: "Allow with passkey", url: notice.approveUrl },
   };
+}
+
+/** The same approval as a card in the client: what is asked, for how much, and by whom. */
+export function clientCard(notice: Extract<Notice, { kind: "ticket" | "grant" }>): CardView {
+  if (notice.kind === "ticket") {
+    const detail = [`${notice.operation} · ${dollars(notice.priceUsd)}`, cut(notice.detail, 600), `from ${notice.machine}`].filter(Boolean).join("\n");
+    return { id: notice.ticket, kind: "ticket", title: "Approve a paid call?", detail, state: "open", outcome: null, links: [] };
+  }
+  const asks = [notice.capUsd > 0 ? `up to ${dollars(notice.capUsd)}` : "", notice.commands ? `${notice.commands} command${notice.commands === 1 ? "" : "s"}` : ""].filter(Boolean).join(" and ");
+  return { id: notice.grant, kind: "grant", title: "Allow a run budget?", detail: `${notice.label} · ${asks}\nfrom ${notice.machine}`, state: "open", outcome: null, links: [] };
 }
 
 const DECIDED: Record<Extract<Notice, { kind: "decided" }>["status"], string> = {

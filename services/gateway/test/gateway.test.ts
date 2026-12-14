@@ -1624,6 +1624,36 @@ describe("the chat client's sign-in", () => {
     expect(((await book().passkeys("gw.example.com")) as { name: string }[]).map((k) => k.name)).toEqual(["MacBook"]);
   });
 
+  it("decides a waiting ticket or grant from a card with one passkey tap, bound to the decision tapped, once", async () => {
+    const phone = await SoftAuthenticator.create();
+    await enroll(phone, await clientCode(owner));
+    const { ticket } = (await (await call("search-volume", VOLUME, token)).json()) as { ticket: string };
+    const tap = async (id: string, decision: string, device = phone) => {
+      const ceremony = await rpc().decisionOptions(SITE, id, decision);
+      if ("error" in ceremony) return ceremony;
+      return rpc().decide(SITE, id, ceremony.challengeId, await device.assert(ceremony.options as never, SITE.origin));
+    };
+    expect(await rpc().decisionOptions(SITE, ticket, "allow")).toEqual({ error: "decision must be approve or deny." });
+    expect(await tap(ticket, "approve", owner)).toEqual({ error: "That passkey is not registered with this gateway." });
+    expect((await book().ticket(ticket))!.status).toBe("pending");
+
+    const ceremony = await rpc().decisionOptions(SITE, ticket, "approve");
+    if ("error" in ceremony) throw new Error(ceremony.error);
+    const response = await phone.assert(ceremony.options as never, SITE.origin);
+    expect(await rpc().decide(SITE, ticket, ceremony.challengeId, response)).toEqual({ status: "approved" });
+    expect(await book().ticket(ticket)).toMatchObject({ status: "approved", decided_by: "passkey client" });
+    expect(await rpc().decide(SITE, ticket, ceremony.challengeId, response)).toEqual({ error: "This request is approved, not waiting for a decision." });
+
+    const requested = await gateway("/v1/grants", {
+      method: "POST",
+      headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+      body: JSON.stringify({ run: "r-9", cap_usd: 0.5, basis: "b" }),
+    });
+    const { grant } = (await requested.json()) as { grant: string };
+    expect(await tap(grant, "decline")).toEqual({ status: "ended" });
+    expect(await tap("t_nope", "approve")).toEqual({ error: "There is no request t_nope." });
+  });
+
   it("signs in only with a user-verified passkey of the client's own RP ID, and a session ends when signed out or revoked", async () => {
     const phone = await SoftAuthenticator.create();
     await enroll(phone, await clientCode(owner));

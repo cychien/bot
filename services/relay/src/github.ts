@@ -40,6 +40,15 @@ export interface Read {
   heads: readonly string[];
   /** Every branch of the landing, heads and bases, for matching a `base` touch. */
   branches: readonly string[];
+  /** Its pull requests whose land/policy verdict waits for the owner's review of their head. */
+  reviews: readonly Review[];
+}
+
+export interface Review {
+  number: number;
+  title: string;
+  /** The link `preview/boot` reported on the head, once its preview answered. */
+  preview: string | null;
 }
 
 export interface RepoState {
@@ -70,7 +79,7 @@ query($owner: String!, $name: String!, $after: String) {
     defaultBranchRef { name }
     config: object(expression: "HEAD:.github/land.json") { ... on Blob { text } }
     pullRequests(states: OPEN, first: 20, after: $after) { pageInfo { hasNextPage endCursor } nodes {
-      id number body headRefOid headRefName baseRefName isCrossRepository
+      id number title body headRefOid headRefName baseRefName isCrossRepository
       author { login __typename }
       mergeable
       autoMergeRequest { enabledAt }
@@ -81,7 +90,7 @@ query($owner: String!, $name: String!, $after: String) {
         checkSuites(first: 50) { nodes { status app { slug } workflowRun { event } } }
         statusCheckRollup { contexts(first: 100) { nodes {
           __typename
-          ... on CheckRun { name status conclusion startedAt checkSuite { app { slug } workflowRun { event } }
+          ... on CheckRun { name status conclusion startedAt detailsUrl checkSuite { app { slug } workflowRun { event } }
             annotations(first: 5) { nodes { title message } } }
           ... on StatusContext { context state }
         } } }
@@ -213,6 +222,18 @@ export function layerOf(pr: Json, required: readonly string[], bot: string, behi
   };
 }
 
+const PREVIEW_CHECK = "preview/boot";
+
+/** The pull request as a review the owner is waiting on, or null when its verdict does not wait for one. */
+export function reviewOf(pr: Json): Review | null {
+  const head = String(pr.headRefOid);
+  const commit = nodes(pr.head)[0]?.commit ?? {};
+  if (!wantsReview(commit, head)) return null;
+  const boot = nodes(commit.statusCheckRollup?.contexts).find((n) => n.__typename === "CheckRun" && n.name === PREVIEW_CHECK && n.conclusion === "SUCCESS");
+  const url = String(boot?.detailsUrl ?? "");
+  return { number: Number(pr.number), title: String(pr.title ?? ""), preview: url.startsWith("https://") ? url : null };
+}
+
 /** A pull request the land bot opened in this repository: authored by the App's bot (not a user who took its name). */
 function isMine(pr: Json, bot: string): boolean {
   return pr.author?.__typename === "Bot" && (pr.author?.login === bot.replace(/\[bot\]$/, "") || pr.author?.login === bot) && !pr.isCrossRepository;
@@ -243,6 +264,7 @@ export function landingsOf(repo: Json, bot: string, behind: ReadonlyMap<number, 
       base: stacked ? String(prs[0].stack.baseRefName) : String(prs[0].baseRefName),
       heads: layers.map((l) => l.head),
       branches: [...new Set(ordered.flatMap((pr) => [String(pr.headRefName), String(pr.baseRefName)]))],
+      reviews: ordered.map(reviewOf).filter((r): r is Review => r !== null),
     };
   });
   return { gated: conf.gated, defaultBranch, landings };
@@ -273,6 +295,13 @@ export class GitHub {
     const entry = { token: minted.token, bot: minted.bot };
     if (access === "read") this.tokens.set(access, entry);
     return entry;
+  }
+
+  /** How a pull request that left the open list ended. */
+  async ended(number: number): Promise<"merged" | "closed" | "open"> {
+    const { status, data } = await this.request("read", "GET", `/repos/${this.repo.owner}/${this.repo.name}/pulls/${number}`);
+    if (status !== 200) throw new Error(`pulls/${number}: ${status}`);
+    return data.merged ? "merged" : data.state === "closed" ? "closed" : "open";
   }
 
   private async request(access: "read" | "write" | { token: string }, method: string, path: string, body?: unknown): Promise<{ status: number; data: Json }> {

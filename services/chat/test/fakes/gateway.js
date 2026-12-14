@@ -51,6 +51,17 @@ export class GatewayRpc extends WorkerEntrypoint {
     revoked.add(token);
   }
 
+  async decisionOptions(site, id, decision) {
+    if (!/^[tg]_/.test(id)) return { error: `There is no request ${id}.` };
+    return { challengeId: `ch_${id}_${decision}`, options: { rpId: site.rpID } };
+  }
+
+  async decide(site, id, challengeId, response) {
+    botCalls.push(["decide", id, challengeId]);
+    if (response?.ok !== true) return { error: "The passkey did not verify you." };
+    return { status: challengeId.endsWith("_approve") ? "approved" : "denied" };
+  }
+
   async makeBot(id, job) {
     botCalls.push(["make", id, job]);
     return refuse.has(`make:${id}`) ? { error: "forking the template: quota_exceeded" } : { ok: true };

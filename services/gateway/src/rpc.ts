@@ -29,6 +29,7 @@ import type {
 import type { Env } from "./env";
 import { issue } from "./github";
 import { grantRequestProblem, ledger } from "./ledger";
+import { DecisionError, decide, decisionOptions } from "./decisions";
 import { announce } from "./notices";
 import { described } from "./operations";
 import { PasskeyError, assertionOptions, register, registrationOptions, verifyAssertion } from "./passkey";
@@ -117,6 +118,18 @@ export class GatewayRpc extends WorkerEntrypoint<Env> implements GatewayContract
     if (typeof token === "string" && token) await ledger(this.env).endClientSession(token);
   }
 
+  async decisionOptions(site: ClientSite, id: string, decision: string): Promise<ClientCeremony | ClientRefusal> {
+    return refusing(() => decisionOptions(ledger(this.env), site, String(id), String(decision)));
+  }
+
+  async decide(site: ClientSite, id: string, challengeId: string, response: unknown): Promise<{ status: string } | ClientRefusal> {
+    return refusing(async () => {
+      const decided = await decide(ledger(this.env), site, String(id), String(challengeId), response);
+      await announce(this.env, decided);
+      return { status: decided.status };
+    });
+  }
+
   async makeBot(id: string, job: string): Promise<BotAnswer> {
     return makeBot(this.env, String(id), String(job ?? ""));
   }
@@ -131,7 +144,7 @@ async function refusing<T>(run: () => Promise<T>): Promise<T | ClientRefusal> {
   try {
     return await run();
   } catch (error) {
-    if (error instanceof PasskeyError) return { error: error.message };
+    if (error instanceof PasskeyError || error instanceof DecisionError) return { error: error.message };
     throw error;
   }
 }

@@ -1,7 +1,8 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import Markdown from "react-markdown";
 import remarkGfm from "remark-gfm";
-import { type AttachmentRef, type BotView, type MessageView, type Outcome, type Step, attachmentProblem } from "../../src/clientwire";
+import { type AttachmentRef, type BotView, type CardView, type MessageView, type Outcome, type Step, attachmentProblem } from "../../src/clientwire";
+import { decideCard, explain } from "./api";
 import type { LinkState } from "./socket";
 import type { Live, Pending } from "./store";
 import { type Upload, attachmentUrl, fileSize, newUpload, uploadFile } from "./uploads";
@@ -179,6 +180,7 @@ export function Chat(props: Props) {
 function Message({ message }: { message: MessageView }) {
   if (message.role === "divider") return <p className="divider">New conversation</p>;
   if (message.role === "note") return <p className="note">{message.text}</p>;
+  if (message.role === "card" && message.card) return <Card card={message.card} />;
   if (message.role === "owner")
     return (
       <div className="row owner">
@@ -248,6 +250,57 @@ function LiveTurn({ live }: { live: Live }) {
         )}
       </div>
     </div>
+  );
+}
+
+const CHOICES: Record<CardView["kind"], [string, string, string][]> = {
+  ticket: [["approve", "Approve", "primary"], ["deny", "Deny", "quiet"]],
+  grant: [["allow", "Allow", "primary"], ["decline", "Decline", "quiet"]],
+  review: [],
+};
+
+function Card({ card }: { card: CardView }) {
+  const [busy, setBusy] = useState<string | null>(null);
+  const [problem, setProblem] = useState<string | null>(null);
+  const open = card.state === "open";
+
+  async function choose(decision: string) {
+    setBusy(decision);
+    setProblem(null);
+    try {
+      await decideCard(card.id, decision);
+    } catch (error) {
+      setProblem(explain(error));
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  return (
+    <article className={`card ${card.kind}${open ? "" : " settled"}`} aria-label={card.title}>
+      <h3>{card.title}</h3>
+      <p className="card-detail">{card.detail}</p>
+      {card.links.length > 0 && (
+        <p className="card-links">
+          {card.links.map((l) => (
+            <a key={l.url} href={l.url} target="_blank" rel="noreferrer">
+              {l.label}
+            </a>
+          ))}
+        </p>
+      )}
+      {open && CHOICES[card.kind].length > 0 && (
+        <div className="card-actions">
+          {CHOICES[card.kind].map(([decision, label, style]) => (
+            <button key={decision} className={style} disabled={busy !== null} onClick={() => choose(decision)}>
+              {busy === decision ? "Waiting for passkey…" : label}
+            </button>
+          ))}
+        </div>
+      )}
+      {problem && <p className="card-problem">{problem}</p>}
+      {card.outcome && <p className={`card-outcome ${card.state}`}>{card.outcome}</p>}
+    </article>
   );
 }
 
