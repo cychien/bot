@@ -144,6 +144,18 @@ describe("open bot pull requests as landings", () => {
     expect(asked(red([{ title: REVIEW_WANTED, message: head }], "SUCCESS"))).toEqual(["cychien"]);
   });
 
+  it("reads a held layer whose verdict started before its base's gate changed as regate", () => {
+    const head = H("0");
+    const verdict = (startedAt: string) => ({ head: { nodes: [{ commit: { checkSuites: { nodes: [suite()] }, statusCheckRollup: { contexts: { nodes: [
+      run("test", "COMPLETED", "SUCCESS"), { ...policy("FAILURE"), startedAt }] } } } }] } });
+    const block = (startedAt: string, gates: Map<string, number>) =>
+      landingsOf(repo([pr(70, { headRefOid: head, ...verdict(startedAt) })]), BOT, new Map(), new Map(), gates).landings[0].landing.layers[0].block;
+    const changed = new Map([["main", Date.parse("2026-12-14T08:21:59Z")]]);
+    expect(block("2026-12-14T07:49:19Z", changed)).toBe("regate");
+    expect(block("2026-12-14T08:22:30Z", changed)).toBe("held");
+    expect(block("2026-12-14T07:49:19Z", new Map())).toBe("held");
+  });
+
   it("counts an approval given after the verdict that waits for one started, which that run never saw", () => {
     const head = H("0");
     const approval = (submittedAt: string) => ({ latestOpinionatedReviews: { nodes: [{ author: { login: "cychien" }, state: "APPROVED", submittedAt, commit: { oid: head } }] } });

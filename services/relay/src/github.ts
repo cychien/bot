@@ -170,7 +170,7 @@ export function verdictStartedAt(commit: Json): number {
 /** One open bot pull request as a Layer. `behind` comes from the second read; `rewrittenAt` is when its base branch was
  * last force-pushed, if the relay saw that. A verdict run that started in the push's second may have read the base
  * before the push, so only one from the next second on counts. */
-export function layerOf(pr: Json, required: readonly string[], bot: string, behind: boolean, rewrittenAt?: number): Layer {
+export function layerOf(pr: Json, required: readonly string[], bot: string, behind: boolean, rewrittenAt?: number, gateAt?: number): Layer {
   const head = String(pr.headRefOid);
   const commit = nodes(pr.head)[0]?.commit ?? {};
   const states = checks(commit, required);
@@ -180,6 +180,7 @@ export function layerOf(pr: Json, required: readonly string[], bot: string, behi
   const notReady = NOT_READY.test(String(pr.body ?? "")) || labels.has(DO_NOT_MERGE);
   const held = states.get(CHECK_NAME) === "failed" || threads.some((author) => author === bot) || notReady;
   const stale = rewrittenAt !== undefined && verdictStartedAt(commit) < rewrittenAt + 1000;
+  const regate = gateAt !== undefined && states.get(CHECK_NAME) === "failed" && verdictStartedAt(commit) < gateAt + 1000;
   const block: Block | null = labels.has(PARKED)
     ? "parked"
     : pr.mergeable === "CONFLICTING"
@@ -190,9 +191,11 @@ export function layerOf(pr: Json, required: readonly string[], bot: string, behi
           ? "answer"
           : stale
             ? "stale"
-            : held
-              ? "held"
-              : null;
+            : regate
+              ? "regate"
+              : held
+                ? "held"
+                : null;
   const requested = nodes(pr.reviewRequests).map((r) => r.requestedReviewer?.login).filter((l): l is string => !!l);
   const waits = wantsReview(commit, head);
   const verdictAt = verdictStartedAt(commit);
@@ -217,7 +220,8 @@ function isMine(pr: Json, bot: string): boolean {
 
 /** The repository's open bot pull requests grouped into landings, stacks bottom to top. A stack with any layer the bot
  * did not open is left out whole: GitHub's stack writes would act on that layer too. Pure. */
-export function landingsOf(repo: Json, bot: string, behind: ReadonlyMap<number, boolean>, rewritten: ReadonlyMap<string, number> = new Map()): RepoState {
+export function landingsOf(repo: Json, bot: string, behind: ReadonlyMap<number, boolean>, rewritten: ReadonlyMap<string, number> = new Map(),
+  gates: ReadonlyMap<string, number> = new Map()): RepoState {
   const conf = config(repo.config?.text);
   const defaultBranch = String(repo.defaultBranchRef?.name ?? "");
   const reviewers = conf.reviewers.length ? conf.reviewers : [String(repo.owner?.login ?? "")].filter(Boolean);
@@ -232,7 +236,8 @@ export function landingsOf(repo: Json, bot: string, behind: ReadonlyMap<number, 
   const landings: Read[] = whole.map((prs) => {
     const stacked = !!prs[0].stack;
     const ordered = stacked ? [...prs].sort((a, b) => Number(a.stackEntry?.position ?? 0) - Number(b.stackEntry?.position ?? 0)) : prs;
-    const layers = ordered.map((pr) => layerOf(pr, conf.checks, bot, behind.get(Number(pr.number)) ?? false, rewritten.get(String(pr.baseRefName))));
+    const layers = ordered.map((pr) => layerOf(pr, conf.checks, bot, behind.get(Number(pr.number)) ?? false, rewritten.get(String(pr.baseRefName)),
+      gates.get(String(pr.baseRefName))));
     return {
       landing: { stacked, layers, reviewers },
       base: stacked ? String(prs[0].stack.baseRefName) : String(prs[0].baseRefName),
@@ -320,7 +325,7 @@ export class GitHub {
   /** Everything the relay knows about the repository: one GraphQL request with a read token, then one aliased request
    * for how far each open bot pull request is behind its direct base (`Ref.compare`). `rewritten` is when each branch was
    * last force-pushed, as the hub recorded it. */
-  async read(rewritten: ReadonlyMap<string, number> = new Map()): Promise<RepoState> {
+  async read(rewritten: ReadonlyMap<string, number> = new Map(), gates: ReadonlyMap<string, number> = new Map()): Promise<RepoState> {
     const { bot } = await this.token("read");
     const repo = await this.readRepository();
     const login = bot.replace(/\[bot\]$/, "");
@@ -334,7 +339,7 @@ export class GitHub {
       if (answer.errors.length || !answer.data.repository) throw new Unavailable(`GitHub could not compare ${slug(this.repo)}'s branches: ${answer.errors.join("; ")}`);
       for (const pr of mine) behind.set(Number(pr.number), Number(answer.data.repository[`p${pr.number}`]?.compare?.behindBy ?? 0) > 0);
     }
-    return landingsOf(repo, bot, behind, rewritten);
+    return landingsOf(repo, bot, behind, rewritten, gates);
   }
 
   private node(number: number): string {

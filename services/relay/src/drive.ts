@@ -8,8 +8,10 @@
 // check's result; what needs an agent is `land.py next`'s, and the relay only tells the inbox what happened.
 
 /** Why a layer cannot merge until someone acts or a verdict reports; the first that holds, in this order. "stale": its
- * base was force-pushed, which changed its diff under the same head, and no land/policy run started after that push. */
-export type Block = "closed" | "parked" | "conflict" | "red" | "answer" | "stale" | "held";
+ * base was force-pushed, which changed its diff under the same head, and no land/policy run started after that push.
+ * "regate": held by a verdict whose run started before the base's land-policy.yml last changed; a rerun replays the
+ * workflow it ran, so only a new head is judged by the new gate. */
+export type Block = "closed" | "parked" | "conflict" | "red" | "answer" | "stale" | "regate" | "held";
 
 /** One open pull request, reduced to what the rule reads. */
 export interface Layer {
@@ -72,7 +74,7 @@ function asks(landing: Landing): Action[] {
  * again reaches it.
  *
  * Unstacked (one layer):
- *   behind, no block, armed           -> [update-branch]              a held pull request is left for its approval
+ *   behind, no block or regate, armed -> [update-branch]              a held pull request is left for its approval
  *   else                              -> asks
  * Stacked:
  *   top   = frontier(layers)
@@ -90,7 +92,9 @@ export function drive(landing: Landing): Action[] {
   const { layers } = landing;
   if (!landing.stacked) {
     const only = layers[0];
-    if (only && only.behind && only.block === null && only.armed) return [{ action: "update-branch", number: only.number, head: only.head }];
+    if (only && only.behind && (only.block === null || only.block === "regate") && only.armed) {
+      return [{ action: "update-branch", number: only.number, head: only.head }];
+    }
     return asks(landing);
   }
   const top = frontier(layers);

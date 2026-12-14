@@ -831,5 +831,53 @@
         "number": 12
       }
     ]
+  },
+  {
+    "name": "an unstacked PR held by a verdict from before the default branch's gate changed is updated, so the new gate judges a new head",
+    "landing": {
+      "stacked": false,
+      "reviewers": [
+        "cychien"
+      ],
+      "layers": [
+        {
+          "number": 12,
+          "head": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "block": "regate",
+          "pending": false,
+          "behind": true,
+          "armed": true,
+          "asked": []
+        }
+      ]
+    },
+    "actions": [
+      {
+        "action": "update-branch",
+        "number": 12,
+        "head": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      }
+    ]
+  },
+  {
+    "name": "a PR whose verdict predates a gate change, and that is not behind, waits with no review asked",
+    "landing": {
+      "stacked": false,
+      "reviewers": [
+        "cychien"
+      ],
+      "layers": [
+        {
+          "number": 12,
+          "head": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "block": "regate",
+          "pending": false,
+          "behind": false,
+          "armed": true,
+          "asked": []
+        }
+      ]
+    },
+    "actions": []
   }
 ]

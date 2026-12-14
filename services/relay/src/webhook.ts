@@ -9,8 +9,9 @@ export type Reason = "ci" | "conflict" | "review" | "comment" | "restack" | "swe
 /** What a delivery says to read again. */
 export type Touch =
   /** A branch moved: every landing whose base it is may be behind. `rewrittenAt` (ms, GitHub's push time to the second)
-   * when the push rewrote it: the pull requests on it changed under heads that did not move. */
-  | { kind: "base"; branch: string; rewrittenAt?: number }
+   * when the push rewrote it: the pull requests on it changed under heads that did not move. `gateAt`, the same time,
+   * when the push changed the default branch's land-policy.yml: verdicts from before it ran the old gate. */
+  | { kind: "base"; branch: string; rewrittenAt?: number; gateAt?: number }
   /** Something happened on this pull request. */
   | { kind: "pull"; number: number; reason: Reason | null }
   /** A check finished on this commit: the open pull requests whose head it is. */
@@ -39,6 +40,13 @@ type Json = Record<string, any>;
 const isBot = (user: Json | undefined): boolean => user?.type === "Bot" || String(user?.login ?? "").endsWith("[bot]");
 const FAILED = new Set(["failure", "timed_out", "cancelled", "action_required", "startup_failure"]);
 
+export const GATE_PATH = ".github/workflows/land-policy.yml";
+
+function changesGate(commits: unknown): boolean {
+  return Array.isArray(commits) && commits.some((c) =>
+    ["added", "modified", "removed"].some((k) => Array.isArray(c?.[k]) && c[k].includes(GATE_PATH)));
+}
+
 function repoOf(payload: Json): RepoName | null {
   const full = payload.repository?.full_name;
   if (typeof full !== "string" || !/^[^/\s]+\/[^/\s]+$/.test(full)) return null;
@@ -50,7 +58,9 @@ function repoOf(payload: Json): RepoName | null {
  * push to a tag, an event of a pull request from a fork).
  *
  *   push                         ref refs/heads/<b>                       -> base <b>; forced, not a deletion -> with
- *                                                                            rewrittenAt = repository.pushed_at
+ *                                                                            rewrittenAt = repository.pushed_at; on the
+ *                                                                            default branch, changing GATE_PATH -> with
+ *                                                                            gateAt = repository.pushed_at
  *   pull_request                 any action                         -> pull <n>
  *   pull_request_review          submitted, changes_requested or a body   -> pull <n>, "review"
  *                                submitted approved, dismissed            -> pull <n>
@@ -82,9 +92,15 @@ export function parse(event: string, id: string, body: string): Delivery | null 
       if (!ref.startsWith("refs/heads/")) return null;
       const branch = ref.slice("refs/heads/".length);
       const pushedAt = Number(payload.repository?.pushed_at);
-      return payload.forced && !payload.deleted && Number.isFinite(pushedAt) && pushedAt > 0
-        ? { id, repo, touch: { kind: "base", branch, rewrittenAt: pushedAt * 1000 } }
-        : { id, repo, touch: { kind: "base", branch } };
+      const at = Number.isFinite(pushedAt) && pushedAt > 0 ? pushedAt * 1000 : null;
+      const gate = at !== null && !payload.deleted && branch === payload.repository?.default_branch && changesGate(payload.commits);
+      return {
+        id, repo, touch: {
+          kind: "base", branch,
+          ...(payload.forced && !payload.deleted && at !== null ? { rewrittenAt: at } : {}),
+          ...(gate ? { gateAt: at } : {}),
+        },
+      };
     }
     case "pull_request":
       return pull(payload.pull_request, null);

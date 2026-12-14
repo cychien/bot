@@ -86,6 +86,7 @@ export class RepoHub extends DurableObject<Env> {
     sql.exec("CREATE TABLE IF NOT EXISTS offered (number INTEGER PRIMARY KEY, digest TEXT NOT NULL)");
     sql.exec("CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)");
     sql.exec("CREATE TABLE IF NOT EXISTS rewritten (branch TEXT PRIMARY KEY, at INTEGER NOT NULL)");
+    sql.exec("CREATE TABLE IF NOT EXISTS gate (branch TEXT PRIMARY KEY, at INTEGER NOT NULL)");
   }
 
   private meta(key: string): string | null {
@@ -108,6 +109,9 @@ export class RepoHub extends DurableObject<Env> {
     const t = delivery.touch;
     if (t.kind === "base" && t.rewrittenAt) {
       sql.exec("INSERT INTO rewritten (branch, at) VALUES (?, ?) ON CONFLICT(branch) DO UPDATE SET at = MAX(rewritten.at, excluded.at)", t.branch, t.rewrittenAt);
+    }
+    if (t.kind === "base" && t.gateAt) {
+      sql.exec("INSERT INTO gate (branch, at) VALUES (?, ?) ON CONFLICT(branch) DO UPDATE SET at = MAX(gate.at, excluded.at)", t.branch, t.gateAt);
     }
     this.mark(t, at);
     await this.ctx.storage.setAlarm(at);
@@ -138,7 +142,7 @@ export class RepoHub extends DurableObject<Env> {
    *
    *   marks = every row of mark; sweep = now >= sweep_at
    *   no marks and not sweep        -> set the alarm to sweep_at; return
-   *   state = new GitHub(env, repo).read(rewritten), when each branch was last force-pushed
+   *   state = new GitHub(env, repo).read(rewritten, gates), when each branch was last force-pushed and its gate changed
    *     any failure                 -> log; set the alarm to now + RETRY_MS; return, the marks kept
    *   not state.gated               -> drop the marks, set no alarm; return
    *   for each landing of state.landings that sweep covers or a mark touches:
@@ -170,7 +174,7 @@ export class RepoHub extends DurableObject<Env> {
     const github = new GitHub(this.env, repo);
     let state;
     try {
-      state = await github.read(this.rewritten());
+      state = await github.read(this.rewritten(), this.gates());
     } catch (e) {
       console.log(JSON.stringify({ "event.name": "relay.unavailable", repo: `${repo.owner}/${repo.name}`, message: e instanceof Error ? e.message : String(e) }));
       await this.ctx.storage.setAlarm(now + RETRY_MS);
@@ -221,6 +225,10 @@ export class RepoHub extends DurableObject<Env> {
   }
 
   /** When each branch was last force-pushed, from the deliveries: kept while an open landing still names the branch. */
+  private gates(): Map<string, number> {
+    return new Map(this.ctx.storage.sql.exec<Row>("SELECT branch, at FROM gate").toArray().map((r) => [String(r.branch), Number(r.at)]));
+  }
+
   private rewritten(): Map<string, number> {
     return new Map(this.ctx.storage.sql.exec<Row>("SELECT branch, at FROM rewritten").toArray().map((r) => [String(r.branch), Number(r.at)]));
   }

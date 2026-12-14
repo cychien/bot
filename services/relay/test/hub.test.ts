@@ -86,6 +86,16 @@ describe("the webhook route", () => {
     expect(rows).toEqual([{ branch: "land/86", at: 2000 }, { branch: "land/87", at: 3000 }]);
   });
 
+  it("keeps when each branch's gate last changed", async () => {
+    const hub = env.REPO_HUB.get(env.REPO_HUB.idFromName("refused/gate-test"));
+    const repo = { owner: "refused", name: "gate-test" };
+    await hub.deliver({ id: "g-1", repo, touch: { kind: "base", branch: "main", gateAt: 2000 } }, Date.now());
+    await hub.deliver({ id: "g-2", repo, touch: { kind: "base", branch: "main", gateAt: 1000 } }, Date.now());
+    await hub.deliver({ id: "g-3", repo, touch: { kind: "base", branch: "main" } }, Date.now());
+    const rows = await runInDurableObject(hub, (_, state) => state.storage.sql.exec("SELECT branch, at FROM gate").toArray());
+    expect(rows).toEqual([{ branch: "main", at: 2000 }]);
+  });
+
   it("accepts a signed delivery at once, and a replay of its id changes nothing", async () => {
     expect((await signed("push", "d-1", push)).status).toBe(202);
     expect(await (await signed("ping", "d-2", { zen: "x", repository: { full_name: "refused/hub-test" } })).json()).toEqual({ ignored: true });
