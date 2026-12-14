@@ -3,9 +3,11 @@ import type { AttachmentRef, BotView, MessageView, ServerFrame } from "../../src
 import { ApiError, enroll, explain, me, signIn, signOut } from "./api";
 import { clear, load, save } from "./cache";
 import { Chat } from "./Chat";
+import { takeOpenIntent } from "./intent";
 import { NewBot } from "./NewBot";
 import { Link, type LinkState } from "./socket";
 import { EMPTY, liveTurn, reduce } from "./store";
+
 
 type Auth = "checking" | "signed-out" | "signed-in";
 
@@ -197,15 +199,27 @@ function Home({ onSignedOut }: { onSignedOut: () => void }) {
   }, [selected, link]);
 
   useEffect(() => {
-    const onMessage = (e: MessageEvent) => {
-      const url = (e.data as { open?: unknown } | null)?.open;
-      if (typeof url !== "string" || !url.startsWith("/bots/")) return;
-      history.pushState(null, "", url);
+    const go = (url: string) => {
+      if (location.pathname !== url) history.pushState(null, "", url);
       setSelected(botInPath());
       setMaking(false);
     };
+    const onMessage = (e: MessageEvent) => {
+      const url = (e.data as { open?: unknown } | null)?.open;
+      if (typeof url !== "string" || !url.startsWith("/bots/")) return;
+      void takeOpenIntent();
+      go(url);
+    };
+    const onVisible = () => {
+      if (document.visibilityState === "visible") void takeOpenIntent().then((url) => url && go(url));
+    };
+    onVisible();
     navigator.serviceWorker?.addEventListener("message", onMessage);
-    return () => navigator.serviceWorker?.removeEventListener("message", onMessage);
+    document.addEventListener("visibilitychange", onVisible);
+    return () => {
+      navigator.serviceWorker?.removeEventListener("message", onMessage);
+      document.removeEventListener("visibilitychange", onVisible);
+    };
   }, []);
 
   useEffect(() => {

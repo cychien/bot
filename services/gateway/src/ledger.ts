@@ -134,6 +134,7 @@ export class Ledger extends DurableObject<Env> {
         challenge TEXT NOT NULL, created_at INTEGER NOT NULL);
       CREATE INDEX IF NOT EXISTS charges_day ON charges (day);
       CREATE INDEX IF NOT EXISTS tickets_request ON tickets (request_hash, status);
+      CREATE INDEX IF NOT EXISTS tickets_machine_request ON tickets (token, request_hash, status);
     `);
     if (!this.sql.exec<{ name: string }>("PRAGMA table_info(passkeys)").toArray().some((c) => c.name === "rp_id")) {
       // Every passkey before RP IDs were kept was registered on the gateway's own pages.
@@ -201,9 +202,10 @@ export class Ledger extends DurableObject<Env> {
 
   /** The one decision for one call. A call whose credential is no longer a live token of its machine is refused. A
    * call that names a ticket (`redeem`) runs only by that ticket. Otherwise a free call
-   * runs; an unbound caller (HTTP) uses an approved unbound ticket for the same request; an active grant pays within
-   * its cap and the daily ceiling; a denied request stays denied; else the owner is asked, on an unbound caller's open
-   * ticket for the same request or a new one, bound when the caller is. */
+   * runs; an unbound caller (HTTP) uses its machine's approved unbound ticket for the same request; an active grant pays
+   * within its cap and the daily ceiling; a request the owner denied the machine stays denied; else the owner is asked,
+   * on the machine's open unbound ticket for the same request or a new one, bound when the caller is. Tickets never
+   * cross machines: each machine's card goes to its own bot's chat. */
   async begin(request: Begin): Promise<Decision> {
     const now = Date.now();
     this.expireStale(now);
@@ -214,8 +216,9 @@ export class Ledger extends DurableObject<Env> {
       ? undefined
       : this.sql
           .exec<{ id: string }>(
-            "SELECT id FROM tickets WHERE request_hash = ? AND status = 'approved' AND bound = 0 ORDER BY created_at LIMIT 1",
+            "SELECT id FROM tickets WHERE request_hash = ? AND token = ? AND status = 'approved' AND bound = 0 ORDER BY created_at LIMIT 1",
             request.requestHash,
+            request.token,
           )
           .toArray()[0];
     if (approved) {
@@ -234,9 +237,10 @@ export class Ledger extends DurableObject<Env> {
     }
     const open = this.sql
       .exec<{ id: string; status: string; decided_by: string | null }>(
-        "SELECT id, status, decided_by FROM tickets WHERE request_hash = ? AND expires_at >= ? " +
+        "SELECT id, status, decided_by FROM tickets WHERE request_hash = ? AND token = ? AND expires_at >= ? " +
           "AND (status = 'denied' OR (status = 'pending' AND bound = 0 AND ? = 0)) ORDER BY created_at DESC LIMIT 1",
         request.requestHash,
+        request.token,
         now,
         request.bound ? 1 : 0,
       )

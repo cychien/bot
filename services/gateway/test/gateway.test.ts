@@ -1307,6 +1307,22 @@ describe("calls over RPC", () => {
     expect(upstreamCalls()).toHaveLength(1);
   });
 
+  it("ask each machine for its own approval of the same request, so its bot's chat gets the card and only it can run it", async () => {
+    const sprite = await book().createToken("project-site");
+    const laptopAsked = (await (await call("search-volume", VOLUME, token)).json()) as { ticket: string };
+    const spriteAsked = (await (await call("search-volume", VOLUME, sprite)).json()) as { ticket: string };
+    expect(spriteAsked.ticket).not.toBe(laptopAsked.ticket);
+    await vi.waitFor(() => expect(requests().map((n) => (n as { machine: string }).machine)).toEqual(["laptop", "project-site"]));
+    const status = async (id: string, bearer: string) => (await gateway(`/v1/tickets/${id}`, { headers: { authorization: `Bearer ${bearer}` } })).json();
+    expect(await status(spriteAsked.ticket, sprite)).toEqual({ id: spriteAsked.ticket, status: "pending" });
+
+    await approve(laptopAsked.ticket, owner);
+    expect((await call("search-volume", VOLUME, sprite)).status).toBe(402);
+    await decideTicket(spriteAsked.ticket, "deny", owner);
+    expect((await call("search-volume", VOLUME, token)).status).toBe(200);
+    expect(upstreamCalls()).toHaveLength(1);
+  });
+
   it("refuse every call and grant ask once the machine's bot token is revoked, whatever the bound Worker cached", async () => {
     const grant = await rpc().requestGrant({ run: "r-5", label: "research", capUsd: 1, basis: "search volume" }, laptop, "tools");
     await allow(grant.grant, owner);

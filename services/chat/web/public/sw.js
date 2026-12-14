@@ -1,5 +1,6 @@
 // The app shell works offline: pages and built assets come from the cache when the network is gone. The API never does.
 const SHELL = "shell-v2";
+const INTENT = "intent";
 
 self.addEventListener("install", (event) => {
   event.waitUntil(caches.open(SHELL).then((cache) => cache.addAll(["/", "/manifest.webmanifest", "/icon-192.png"])));
@@ -7,7 +8,7 @@ self.addEventListener("install", (event) => {
 });
 
 self.addEventListener("activate", (event) => {
-  event.waitUntil(caches.keys().then((keys) => Promise.all(keys.filter((k) => k !== SHELL).map((k) => caches.delete(k)))).then(() => self.clients.claim()));
+  event.waitUntil(caches.keys().then((keys) => Promise.all(keys.filter((k) => k !== SHELL && k !== INTENT).map((k) => caches.delete(k)))).then(() => self.clients.claim()));
 });
 
 self.addEventListener("fetch", (event) => {
@@ -36,15 +37,21 @@ self.addEventListener("push", (event) => {
   event.waitUntil(self.registration.showNotification(message.title, { body: message.body, tag: message.bot, data: { url: message.url }, icon: "/icon-192.png", badge: "/icon-192.png" }));
 });
 
+// The chat to open is kept for the app first (src/intent.ts), because iOS may drop the message to a suspended app or
+// start it at "/".
 self.addEventListener("notificationclick", (event) => {
   event.notification.close();
   const url = event.notification.data?.url || "/";
   event.waitUntil(
-    self.clients.matchAll({ type: "window", includeUncontrolled: true }).then((windows) => {
-      const open = windows.find((w) => new URL(w.url).origin === location.origin);
-      if (!open) return self.clients.openWindow(url);
-      open.postMessage({ open: url });
-      return open.focus();
-    }),
+    caches
+      .open(INTENT)
+      .then((cache) => cache.put("/open", new Response(JSON.stringify({ url, at: Date.now() }))))
+      .then(() => self.clients.matchAll({ type: "window", includeUncontrolled: true }))
+      .then((windows) => {
+        const open = windows.find((w) => new URL(w.url).origin === location.origin);
+        if (!open) return self.clients.openWindow(url);
+        open.postMessage({ open: url });
+        return open.focus().catch(() => undefined);
+      }),
   );
 });

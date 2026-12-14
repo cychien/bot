@@ -1023,7 +1023,7 @@ const VERBS: Record<Extract<Notice, { kind: "decided" }>["status"], string> = {
 
 /** The text of the turn a decision adds to an idle session. It reports; Claude Code decides what follows. */
 export function decisionPrompt(notice: Extract<Notice, { kind: "decided" }>): string {
-  return `[bot] The owner ${VERBS[notice.status]} ${notice.id} with their passkey. If a tools execution waits on it, call resume with its execution id; otherwise carry on.`;
+  return `[bot] The owner ${VERBS[notice.status]} ${notice.id}. If a tools execution waits on it, call resume with its execution id; otherwise carry on.`;
 }
 
 /** One line of a bot's chat, before it is stored. */
