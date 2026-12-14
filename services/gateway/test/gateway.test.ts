@@ -1710,7 +1710,6 @@ describe("a bot's own Sprite", () => {
         present.add(JSON.parse(String(init!.body)).new_sprite_name);
         return new Response('{"type":"info","data":"forking"}\n{"type":"fork","sprite":{"name":"x"}}\n');
       }
-      if (path.includes("/fs/write")) return Response.json({ path: "x", size: 1, mode: 384 });
       if (path.endsWith("/exec")) return new Response(JSON.stringify({ type: "exec", exit_status: execExit, stdout: "", stderr: execExit ? "box: no config" : "" }) + "\n");
       if (method === "DELETE") return present.delete(name) ? new Response('{"type":"deleted"}\n') : Response.json({ error: "not_found" }, { status: 404 });
       throw new Error(`unexpected ${method} ${path}`);
@@ -1720,23 +1719,15 @@ describe("a bot's own Sprite", () => {
     for (const key of Object.keys(SETTINGS)) delete (env as unknown as Record<string, unknown>)[key];
   });
 
-  it("forks the template, writes the bot's token, the shared Claude Code token, and its job, then starts its box", async () => {
+  it("forks the template, then starts its box with the bot's token, the shared Claude Code token, and its job", async () => {
     expect(await rpc().makeBot("garden", "Keep the garden site's copy fresh.")).toEqual({ ok: true });
-    const tokenWrite = seen.find((c) => c.call.includes("BOT_TOKEN"))!;
-    expect(await book().tokenName(tokenWrite.body!)).toBe("bot-garden");
-    expect(seen.map((c) => c.call)).toEqual([
-      "GET /sprites/bot-garden",
-      "POST /sprites/bot-template/fork",
-      "PUT /sprites/bot-garden/fs/write?path=%2Fhome%2Fsprite%2F.agents%2Fsecrets%2FBOT_TOKEN&mode=0600",
-      "PUT /sprites/bot-garden/fs/write?path=%2Fhome%2Fsprite%2F.agents%2Fsecrets%2FCLAUDE_CODE_OAUTH_TOKEN&mode=0600",
-      "PUT /sprites/bot-garden/fs/write?path=%2Fhome%2Fsprite%2Fwork%2FCLAUDE.md&mode=0644",
-      "POST /sprites/bot-garden/exec",
-    ]);
+    expect(seen.map((c) => c.call)).toEqual(["GET /sprites/bot-garden", "POST /sprites/bot-template/fork", "POST /sprites/bot-garden/exec"]);
     expect(JSON.parse(seen[1]!.body!)).toEqual({ id: "t3", new_sprite_name: "bot-garden", url_settings: { auth: "sprite" } });
-    expect(seen[3]!.body).toBe("sk-ant-oat-shared");
-    expect(seen[4]!.body).toBe("# garden\n\nKeep the garden site's copy fresh.\n");
-    expect(JSON.parse(seen[5]!.body!)).toEqual({
+    const exec = JSON.parse(seen[2]!.body!);
+    expect(await book().tokenName(exec.env.BOT_TOKEN)).toBe("bot-garden");
+    expect(exec).toEqual({
       argv: ["python3", "-I", "/home/sprite/.agents/sprites/remote.py", "bot", "--sprite", "bot-garden", "--url", "https://http--bot-garden--default--bot-979.sprites.app", "--project", "garden"],
+      env: { BOT_TOKEN: exec.env.BOT_TOKEN, CLAUDE_CODE_OAUTH_TOKEN: "sk-ant-oat-shared", BOT_JOB: "Keep the garden site's copy fresh." },
       timeout_ms: 120000,
       stream: false,
     });
@@ -1745,12 +1736,13 @@ describe("a bot's own Sprite", () => {
   it("says why a make failed, and a retry skips the fork and issues a new token in place of the old", async () => {
     execExit = 1;
     expect(await rpc().makeBot("garden", "job")).toEqual({ error: "starting its box: exit 1: box: no config" });
-    const first = seen.find((c) => c.call.includes("BOT_TOKEN"))!.body!;
+    const tokenOf = () => JSON.parse(seen.find((c) => c.call.endsWith("/exec"))!.body!).env.BOT_TOKEN as string;
+    const first = tokenOf();
     execExit = 0;
     seen = [];
     expect(await rpc().makeBot("garden", "job")).toEqual({ ok: true });
     expect(seen.map((c) => c.call.split("?")[0])).not.toContain("POST /sprites/bot-template/fork");
-    const second = seen.find((c) => c.call.includes("BOT_TOKEN"))!.body!;
+    const second = tokenOf();
     expect(await book().tokenName(first)).toBeNull();
     expect(await book().tokenName(second)).toBe("bot-garden");
     forkError = "quota_exceeded";
@@ -1769,7 +1761,7 @@ describe("a bot's own Sprite", () => {
 
   it("deletes the bot's token, then its Sprite, and a Sprite already gone counts as deleted", async () => {
     expect(await rpc().makeBot("garden", "job")).toEqual({ ok: true });
-    const tokenOf = seen.find((c) => c.call.includes("BOT_TOKEN"))!.body!;
+    const tokenOf = JSON.parse(seen.find((c) => c.call.endsWith("/exec"))!.body!).env.BOT_TOKEN as string;
     seen = [];
     expect(await rpc().deleteBot("garden")).toEqual({ ok: true });
     expect(await book().tokenName(tokenOf)).toBeNull();

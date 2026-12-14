@@ -410,15 +410,27 @@ def park():
     print("park: the box is stopped")
 
 
+# What the gateway hands a fork of the template in this step's environment, so they are written as the Sprite's own
+# user: the Sprites file API writes as root, which the box could not read.
+BOT_SECRETS = ("BOT_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN")
+
+
 def bot(a):
-    """Make a fork of the template this bot: its box's config names the bot's Sprite, URL, and id, and the box starts.
-    The gateway wrote the secrets and ~/work/CLAUDE.md before this runs."""
+    """Make a fork of the template this bot: its secrets and job from the environment, its box's config naming the
+    bot's Sprite, URL, and id, and the box started."""
     config_file = agents() / "box" / "config.json"
     config = read_json(config_file)
     if not config:
         raise Failed(f"{config_file} is missing: this Sprite was not forked from the bot template")
+    values = {name: os.environ.get(name, "").strip() for name in BOT_SECRETS}
+    unset = [name for name, value in values.items() if not value or "\n" in value]
+    if unset:
+        raise Failed(f"{', '.join(unset)} must be one line in this step's environment")
+    for name, value in values.items():
+        write(private_dir(agents() / "secrets") / name, value + "\n", 0o600)
     work = home() / "work"
     work.mkdir(exist_ok=True)
+    write(work / "CLAUDE.md", f"# {a.project}\n\n{os.environ.get('BOT_JOB', '').strip()}\n")
     config.update({"sprite": a.sprite, "url": a.url, "project": {"name": a.project, "dir": str(work)}})
     write_json(config_file, config)
     stopped = subprocess.run(["sprite-env", "services", "stop", "http"], capture_output=True, text=True)

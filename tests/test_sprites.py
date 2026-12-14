@@ -843,8 +843,8 @@ class RemoteSteps(unittest.TestCase):
         self.servers = {**getattr(self, "servers", {}), server.server_address[1]: server}
         return server.server_address[1]
 
-    def step(self, *args, stdin_text=None):
-        r = subprocess.run([sys.executable, str(SPRITES / "remote.py"), *args], input=stdin_text, env=self.sprite.env,
+    def step(self, *args, stdin_text=None, env=None):
+        r = subprocess.run([sys.executable, str(SPRITES / "remote.py"), *args], input=stdin_text, env={**self.sprite.env, **(env or {})},
                            cwd=self.sprite.home, capture_output=True, text=True)
         return r.returncode, r.stdout, r.stderr
 
@@ -994,13 +994,26 @@ class RemoteSteps(unittest.TestCase):
     def test_bot_names_the_fork_in_the_box_config_and_starts_its_box(self):
         config = self.bot_config()
         args = ["bot", "--sprite", "bot-garden", "--url", "https://http--bot-garden--default--acme.sprites.app", "--project", "garden"]
-        self.assertEqual(self.step(*args), (0, "bot: garden on bot-garden, the box started\n", ""))
+        given = {"BOT_TOKEN": "bot-t", "CLAUDE_CODE_OAUTH_TOKEN": "sk-ant-oat", "BOT_JOB": " Keep the garden fresh.\n"}
+        self.assertEqual(self.step(*args, env=given), (0, "bot: garden on bot-garden, the box started\n", ""))
+        secrets = self.sprite.home / ".agents" / "secrets"
+        self.assertEqual(oct(secrets.stat().st_mode & 0o777), "0o700")
+        self.assertEqual({f.name: (f.read_text(), oct(f.stat().st_mode & 0o777)) for f in secrets.iterdir()},
+                         {"BOT_TOKEN": ("bot-t\n", "0o600"), "CLAUDE_CODE_OAUTH_TOKEN": ("sk-ant-oat\n", "0o600")})
+        self.assertEqual((self.sprite.home / "work" / "CLAUDE.md").read_text(), "# garden\n\nKeep the garden fresh.\n")
         self.assertEqual(json.loads(config.read_text()), {
             "sprite": "bot-garden", "url": "https://http--bot-garden--default--acme.sprites.app",
             "project": {"name": "garden", "dir": str(self.sprite.home / "work")}, "desk": "wss://d", "hold": {"graceS": 60}})
         self.assertTrue((self.sprite.home / "work").is_dir())
         self.assertEqual([c[1:] for c in self.sprite.services_calls()], [["stop", "http"], ["start", "http"]])
-        self.assertEqual(self.step(*args)[0], 0)
+        self.assertEqual(self.step(*args, env=given)[0], 0)
+
+    def test_bot_refuses_a_fork_without_its_secrets_and_starts_nothing(self):
+        self.bot_config()
+        code, _, err = self.step("bot", "--sprite", "bot-garden", "--url", "https://u", "--project", "garden",
+                                 env={"BOT_TOKEN": "bot-t"})
+        self.assertEqual((code, err), (1, "remote.py bot: CLAUDE_CODE_OAUTH_TOKEN must be one line in this step's environment\n"))
+        self.assertEqual(self.sprite.services_calls(), [])
 
     def test_bot_refuses_a_sprite_that_was_not_forked_from_the_template(self):
         code, _, err = self.step("bot", "--sprite", "bot-garden", "--url", "https://u", "--project", "garden")

@@ -1,5 +1,6 @@
 // A bot's own Sprite, made and deleted over the Sprites HTTP API with the organization's token: forked from the
-// template's checkpoint (services/sprites/template.py), given its secrets and its name, and deleted with its token.
+// template's checkpoint (services/sprites/template.py), handed its secrets and its job as its box starts, and deleted
+// with its token.
 import type { BotAnswer } from "./contract";
 import type { Env } from "./env";
 import { ledger } from "./ledger";
@@ -10,7 +11,6 @@ import { SPRITES_API, SPRITES_API_BETA } from "./sprites";
 export const BOT_ID = /^[a-z0-9](?:-?[a-z0-9]){0,23}$/;
 export const TEMPLATE_SPRITE = "bot-template";
 const HOME = "/home/sprite";
-const SECRETS = `${HOME}/.agents/secrets`;
 const REMOTE = `${HOME}/.agents/sprites/remote.py`;
 const STEP_TIMEOUT_MS = 120_000;
 
@@ -95,22 +95,19 @@ export async function makeBot(env: Env, id: string, job: string): Promise<BotAns
       await found.body?.cancel();
     }
 
-    const write = async (path: string, text: string, mode: string) => {
-      const answer = await sprites(env, `writing ${path}`, "PUT", `/sprites/${sprite}/fs/write?path=${encodeURIComponent(path)}&mode=${mode}`, text, "application/octet-stream");
-      if (!answer.ok) throw new Refused(`writing ${path}: Sprites answered ${answer.status}`);
-      await answer.body?.cancel();
-    };
-    await write(`${SECRETS}/BOT_TOKEN`, token, "0600");
-    await write(`${SECRETS}/CLAUDE_CODE_OAUTH_TOKEN`, env.CLAUDE_CODE_OAUTH_TOKEN!, "0600");
-    await write(`${HOME}/work/CLAUDE.md`, `# ${id}\n\n${job.trim()}\n`, "0644");
-
     const url = `https://http--${sprite}--default--${env.SPRITES_ORG}.sprites.app`;
     const exec = await sprites(
       env,
       "starting its box",
       "POST",
       `/sprites/${sprite}/exec`,
-      JSON.stringify({ argv: ["python3", "-I", REMOTE, "bot", "--sprite", sprite, "--url", url, "--project", id], timeout_ms: STEP_TIMEOUT_MS, stream: false }),
+      JSON.stringify({
+        argv: ["python3", "-I", REMOTE, "bot", "--sprite", sprite, "--url", url, "--project", id],
+        // The step writes these as the Sprite's own user; the Sprites file API would write them as root.
+        env: { BOT_TOKEN: token, CLAUDE_CODE_OAUTH_TOKEN: env.CLAUDE_CODE_OAUTH_TOKEN!, BOT_JOB: job },
+        timeout_ms: STEP_TIMEOUT_MS,
+        stream: false,
+      }),
     );
     const done = (await events(exec, "starting its box")).find((e) => e.type === "exec");
     if (!done || done.exit_status !== 0) {
