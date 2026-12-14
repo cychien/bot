@@ -13,7 +13,7 @@
   "routes": [{ "pattern": "gateway.hirebucky.com", "custom_domain": true }],
   // BOT_TEMPLATE is the bot template's checkpoint new bots fork from (services/sprites/template.py build prints it).
   // RUN_DAILY_BUDGET_USD is what autonomous runs may spend a day in all without review, unless /admin sets a limit.
-  "vars": { "GATEWAY_ORIGIN": "https://gateway.hirebucky.com", "RP_ID": "hirebucky.com", "SPRITES_ORG": "bot-979", "BOT_TEMPLATE": "t2", "RUN_DAILY_BUDGET_USD": "5" },
+  "vars": { "GATEWAY_ORIGIN": "https://gateway.hirebucky.com", "RP_ID": "hirebucky.com", "SPRITES_ORG": "bot-979", "BOT_TEMPLATE": "t3", "RUN_DAILY_BUDGET_USD": "5" },
   // TELEMETRY takes every call's `gateway.call` row and the forwarded OTLP logs. NOTICES is chat's notice sink: every
   // approval request and decision becomes a card in the asking bot's chat.
   "services": [
