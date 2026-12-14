@@ -42,6 +42,7 @@ code, pre { font-family: ui-monospace, "SF Mono", Menlo, monospace; }
 .error { color: var(--danger); margin: 12px 0 0; }
 .banner { margin: 8px 12px; padding: 8px 12px; border-radius: 10px; background: var(--hover); color: var(--muted); font-size: 0.9rem; }
 .hint { display: flex; gap: 8px; align-items: center; justify-content: space-between; }
+.quiet.strong { color: var(--accent); font-weight: 600; }
 .splash { height: 100%; }
 
 .signin { min-height: 100%; display: grid; place-items: center; padding: max(24px, env(safe-area-inset-top)) 20px max(24px, env(safe-area-inset-bottom)); }

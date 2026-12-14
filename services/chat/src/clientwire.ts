@@ -69,6 +69,9 @@ export type EventBody =
 
 export type ClientFrame =
   | { t: "hello"; since: number | null }
+  /** The bot this device shows while it is in front of the owner, or null when it shows none or is hidden: a bot a
+   * device focuses gets no push. */
+  | { t: "focus"; bot: string | null }
   | { t: "send"; bot: string; clientId: string; text: string; attachments: AttachmentRef[] }
   | { t: "stop"; bot: string }
   | { t: "fresh"; bot: string }
@@ -116,6 +119,8 @@ export function parseClientFrame(data: string): ClientFrame | null {
   switch (frame.t) {
     case "hello":
       return { t: "hello", since: typeof frame.since === "number" && Number.isSafeInteger(frame.since) ? frame.since : null };
+    case "focus":
+      return frame.bot === null ? { t: "focus", bot: null } : typeof frame.bot === "string" && frame.bot.length <= 64 ? { t: "focus", bot: frame.bot } : null;
     case "send": {
       const clientId = text(frame.clientId, 64);
       const body = text(frame.text, MESSAGE_LIMIT);

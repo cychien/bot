@@ -19,6 +19,8 @@ export interface TgCall {
 export interface Fake {
   calls: TgCall[];
   rings: { url: string; auth: string | null; body: unknown; at: number }[];
+  /** Web Push requests, their bodies still encrypted. */
+  pushes: { endpoint: string; headers: Headers; body: Uint8Array }[];
   /** Answer the next calls of `method` with these failures first. */
   fail(method: string, ...answers: { status: number; description: string; retry_after?: number }[]): void;
   /** Hold the next call of `method` unanswered until the returned release is called. */
@@ -30,11 +32,16 @@ let nextTopic = 70;
 
 export function fakeWorld(): Fake {
   const calls: TgCall[] = [];
+  const pushes: Fake["pushes"] = [];
   const rings: Fake["rings"] = [];
   const failures = new Map<string, { status: number; description: string; retry_after?: number }[]>();
   const hangs = new Map<string, Promise<void>>();
   vi.spyOn(globalThis, "fetch").mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input instanceof Request ? input.url : input);
+    if (url.startsWith("https://push.example/")) {
+      pushes.push({ endpoint: url, headers: new Headers(init?.headers), body: new Uint8Array(init!.body as ArrayBuffer) });
+      return new Response(null, { status: url.includes("/gone/") ? 410 : 201 });
+    }
     const body = init?.body ? JSON.parse(String(init.body)) : null;
     const tg = /^https:\/\/api\.telegram\.org\/bottg-token\/(\w+)$/.exec(url);
     if (tg) {
@@ -65,6 +72,7 @@ export function fakeWorld(): Fake {
   return {
     calls,
     rings,
+    pushes,
     fail(method, ...answers) {
       failures.set(method, [...(failures.get(method) ?? []), ...answers]);
     },

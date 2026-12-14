@@ -4,6 +4,7 @@ import { env, exports } from "cloudflare:workers";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { desk } from "../src/desk";
 import { Box, type Fake, fakeWorld, gateway, now, reset, rows, tick } from "./harness";
+import { subscriber } from "./push";
 
 const APP = "https://app.example.com";
 
@@ -498,5 +499,72 @@ describe("cards that need the owner's OK", () => {
     await vi.waitFor(() => expect(cards(phone.frames).at(-1)).toMatchObject({ state: "closed", outcome: "Merged" }));
     await desk(env).landReview([held]);
     expect(await rows("SELECT card_id FROM chat_messages WHERE role = 'card'")).toEqual([{ card_id: "review:cychien/brew-site#12" }]);
+  });
+});
+
+describe("push", () => {
+  const subscribe = (sub: { endpoint: string; p256dh: string; auth: string }) =>
+    call("/v1/client/push", { method: "POST", session: "cs_phone", body: JSON.stringify({ subscription: { endpoint: sub.endpoint, keys: { p256dh: sub.p256dh, auth: sub.auth } } }) });
+  /** Say which bot this device shows, then wait for a hello's answer, which the Desk sends after it took the focus. */
+  async function focus(d: Awaited<ReturnType<typeof device>>, bot: string | null) {
+    const before = d.frames.length;
+    await d.send({ t: "focus", bot });
+    await d.send({ t: "hello", since: Math.max(0, ...d.events().map((e) => e.seq as number)) });
+    await vi.waitFor(() => expect(d.frames.length).toBeGreaterThan(before));
+  }
+  async function finishTurn(box: Box, n: number) {
+    await vi.waitFor(() => expect(box.turns()).toHaveLength(n));
+    const t = box.turns()[n - 1]!;
+    await box.durable({ t: "accepted", turn: t.turn });
+    await box.durable({ t: "started", turn: t.turn, session: t.session.id, at: now() });
+    await box.durable({ t: "finished", turn: t.turn, outcome: { kind: "done" }, reply: `**Done** with turn ${n}: the hero is blue now.`, usage: null, at: now() });
+  }
+
+  it("keeps a device's subscription and gives the page the public key", async () => {
+    const { sub } = await subscriber("https://push.example/phone");
+    expect(await (await call("/v1/client/push", { session: "cs_phone" })).json()).toEqual({ key: env.VAPID_PUBLIC_KEY });
+    expect((await subscribe(sub)).status).toBe(200);
+    expect((await subscribe({ ...sub, endpoint: "http://push.example/plain" })).status).toBe(400);
+    expect(await rows("SELECT endpoint, device FROM push_subs")).toEqual([{ endpoint: "https://push.example/phone", device: "iPhone Safari" }]);
+    expect((await call("/v1/client/push", { method: "POST", body: "{}" })).status).toBe(401);
+  });
+
+  it("pushes a finished turn to every subscription unless a device shows that bot, and forgets a subscription that is gone", async () => {
+    const phoneSub = await subscriber("https://push.example/phone");
+    const goneSub = await subscriber("https://push.example/gone/old-mac");
+    await subscribe(phoneSub.sub);
+    await subscribe(goneSub.sub);
+    const box = await Box.connect();
+    const phone = await device();
+
+    await focus(phone, "brew-site");
+    await phone.send({ t: "send", bot: "brew-site", clientId: "m1", text: "make it blue" });
+    await finishTurn(box, 1);
+    await tick(0);
+    expect(tg.pushes).toEqual([]);
+
+    await focus(phone, null);
+    await phone.send({ t: "send", bot: "brew-site", clientId: "m2", text: "and again" });
+    await finishTurn(box, 2);
+    await vi.waitFor(() => expect(tg.pushes).toHaveLength(2));
+    const toPhone = tg.pushes.find((p) => p.endpoint === phoneSub.sub.endpoint)!;
+    expect(JSON.parse(await phoneSub.read(toPhone.body))).toEqual({ bot: "brew-site", title: "brew-site", body: "Done with turn 2: the hero is blue now.", url: "/bots/brew-site" });
+    expect([toPhone.headers.get("content-encoding"), toPhone.headers.get("ttl"), toPhone.headers.get("urgency")]).toEqual(["aes128gcm", "3600", "high"]);
+    expect(toPhone.headers.get("authorization")).toMatch(new RegExp(`^vapid t=[\\w-]+\\.[\\w-]+\\.[\\w-]+, k=${env.VAPID_PUBLIC_KEY}$`));
+    await vi.waitFor(async () => expect(await rows("SELECT endpoint FROM push_subs")).toEqual([{ endpoint: "https://push.example/phone" }]));
+  });
+
+  it("pushes a card that needs the owner's OK, and a pull request that merged", async () => {
+    const { sub, read } = await subscriber("https://push.example/phone");
+    await subscribe(sub);
+    await Box.connect(undefined, { repos: ["cychien/brew-site"] });
+    await desk(env).notice({ kind: "ticket", ticket: "t_1", machine: "brew-site", session: null, operation: "dataforseo.search-volume", priceUsd: 0.09, detail: "", approveUrl: "https://gw/approve/t_1" });
+    const held = { repo: "cychien/brew-site", number: 12, title: "Make the hero blue", url: "https://github.com/cychien/brew-site/pull/12", preview: null, state: "held" } as const;
+    await desk(env).landReview([held]);
+    await desk(env).landReview([{ ...held, state: "merged" }]);
+    await desk(env).landReview([{ ...held, state: "merged" }]);
+    await vi.waitFor(() => expect(tg.pushes).toHaveLength(3));
+    const bodies = await Promise.all(tg.pushes.map(async (p) => JSON.parse(await read(p.body)).body));
+    expect(bodies).toEqual(["Needs your OK: dataforseo.search-volume · $0.09", "Review cychien/brew-site#12: Make the hero blue", "cychien/brew-site#12 merged"]);
   });
 });

@@ -28,6 +28,9 @@ export interface Env {
   RP_ID?: string;
   /** The owner's attachments, under `att/<bot>/<uuid>/<name>`; a lifecycle rule deletes them after 30 days. */
   FILES?: R2Bucket;
+  /** The app server's VAPID key pair for Web Push (see webpush.ts); without both, nothing is pushed. */
+  VAPID_PUBLIC_KEY?: string;
+  VAPID_PRIVATE_KEY?: string;
   /** The PWA's built files (web/dist). */
   ASSETS?: Fetcher;
 }

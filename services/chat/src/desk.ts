@@ -60,9 +60,10 @@ import {
   clientCard,
 } from "./render";
 import type { LandReview } from "../../relay/src/env";
+import { type PushSubscription, type Vapid, sendPush } from "./webpush";
 import { type Schedule, cronProblem, dueFire, fireTurnId, nextFire, startOfDay } from "./schedule";
 import { type Answer, type Button, TELEGRAM_TIMEOUT_MS, Telegram } from "./telegram";
-import { type AttachmentRef, type BoxFrame, type DeskFrame, type Outcome, type TurnFrame, type SessionId, type SessionRef, type Step, type TurnUsage, WIRE_VERSION, parseBoxFrame } from "./wire";
+import { type AttachmentRef, type BoxFrame, type DeskFrame, type Outcome, type TurnFrame, type SessionId, type SessionRef, type Step, type TurnUsage, WIRE_VERSION, cut, parseBoxFrame } from "./wire";
 
 /** The webhook's acknowledgement, which the Worker turns into the 200 that carries a reaction. */
 export interface Ack {
@@ -84,6 +85,7 @@ interface ClientAttachment {
   client: true;
   token: string;
   checkedAt: number;
+  focus?: string | null;
 }
 
 const CLIENT_TAG = "client";
@@ -135,6 +137,7 @@ const SCHEMA = [
   `CREATE TABLE IF NOT EXISTS budget (chat INTEGER PRIMARY KEY, next_at INTEGER NOT NULL)`,
   `CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)`,
   `CREATE TABLE IF NOT EXISTS land_events (id TEXT PRIMARY KEY, at INTEGER NOT NULL)`,
+  `CREATE TABLE IF NOT EXISTS push_subs (endpoint TEXT PRIMARY KEY, p256dh TEXT NOT NULL, auth TEXT NOT NULL, device TEXT NOT NULL, at INTEGER NOT NULL)`,
   `CREATE TABLE IF NOT EXISTS chat_messages (id INTEGER PRIMARY KEY AUTOINCREMENT, bot TEXT NOT NULL, session TEXT, role TEXT NOT NULL,
      text TEXT NOT NULL, turn TEXT, outcome TEXT, client_id TEXT UNIQUE, at INTEGER NOT NULL)`,
   `CREATE INDEX IF NOT EXISTS chat_messages_bot ON chat_messages (bot, id)`,
@@ -319,6 +322,9 @@ export class Desk extends DurableObject<Env> {
     switch (frame.t) {
       case "hello":
         return this.catchUp(ws, frame.since);
+      case "focus":
+        ws.serializeAttachment({ ...(ws.deserializeAttachment() as ClientAttachment), focus: frame.bot } satisfies ClientAttachment);
+        return;
       case "send":
         this.clientSend(ws, frame.bot, frame.clientId, frame.text, frame.attachments, now);
         break;
@@ -801,6 +807,7 @@ export class Desk extends DurableObject<Env> {
     this.turnChanged(turn.id);
     if (next.state !== "finished") return;
     this.post({ bot: turn.project, session: turn.session, role: "bot", text: next.reply ?? "", turn: turn.id, outcome: next.outcome }, now);
+    this.notify(turn.project, finishedLine(next.reply ?? "", next.outcome!));
     this.sql.exec("UPDATE projects SET last_activity_at = ? WHERE name = ?", now, turn.project);
     const until = limitedUntil(next.outcome!, frame.t === "finished" ? Math.min(frame.at, now) : now);
     if (until !== null) this.sql.exec("INSERT OR REPLACE INTO settings (key, value) VALUES ('limited_until', ?)", String(until));
@@ -969,7 +976,11 @@ export class Desk extends DurableObject<Env> {
     const session = notice.session ? this.session(notice.session) : null;
     const project = session ? this.project(session.project) : this.projectOfSprite(notice.machine);
     const { html, button } = approvalCard(notice);
-    if (project) this.post({ bot: project.name, session: session?.id ?? null, role: "card", card: clientCard(notice) }, now);
+    if (project) {
+      const card = clientCard(notice);
+      this.post({ bot: project.name, session: session?.id ?? null, role: "card", card }, now);
+      this.notify(project.name, `Needs your OK: ${card.detail.split("\n")[0]}`);
+    }
     this.sql.exec(
       "INSERT INTO cards (id, chat, topic, session, original, html, button, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
       id,
@@ -984,12 +995,55 @@ export class Desk extends DurableObject<Env> {
   }
 
   /** The card's message shows how it ended, on every device. */
-  private settleCard(id: string, state: CardView["state"], outcome: string, now: number): void {
+  private settleCard(id: string, state: CardView["state"], outcome: string, now: number): string | null {
     const row = this.sql.exec("SELECT * FROM chat_messages WHERE card_id = ?", id).toArray()[0];
-    if (!row) return;
+    if (!row || json<CardView>(row.card).state !== "open") return null;
     const card: CardView = { ...json<CardView>(row.card), state, outcome };
     this.sql.exec("UPDATE chat_messages SET card = ? WHERE id = ?", JSON.stringify(card), row.id);
     this.event(String(row.bot), { kind: "message", message: toMessageView({ ...row, card: JSON.stringify(card) }) }, now);
+    return String(row.bot);
+  }
+
+  /** A device's push subscription, kept until its push service says it is gone. */
+  subscribe(sub: PushSubscription, device: string): void {
+    this.sql.exec(
+      "INSERT INTO push_subs (endpoint, p256dh, auth, device, at) VALUES (?, ?, ?, ?, ?) ON CONFLICT(endpoint) DO UPDATE SET p256dh = excluded.p256dh, auth = excluded.auth, device = excluded.device",
+      sub.endpoint,
+      sub.p256dh,
+      sub.auth,
+      device,
+      Date.now(),
+    );
+  }
+
+  unsubscribe(endpoint: string): void {
+    this.sql.exec("DELETE FROM push_subs WHERE endpoint = ?", endpoint);
+  }
+
+  /** Push `line` about `bot` to every subscribed device, unless a device has that bot in front of the owner now. */
+  private notify(bot: string, line: string): void {
+    const vapid = this.vapid();
+    if (!vapid) return;
+    const watching = this.ctx.getWebSockets(CLIENT_TAG).some((ws) => (ws.deserializeAttachment() as ClientAttachment).focus === bot);
+    if (watching) return;
+    const project = this.project(bot);
+    const message = { bot, title: project?.label ?? bot, body: cut(line.replace(/\s+/g, " ").trim(), 160), url: `/bots/${encodeURIComponent(bot)}` };
+    for (const r of this.sql.exec("SELECT * FROM push_subs").toArray()) {
+      const sub = { endpoint: String(r.endpoint), p256dh: String(r.p256dh), auth: String(r.auth) };
+      this.ctx.waitUntil(
+        sendPush(sub, message, vapid)
+          .then((status) => {
+            if (status === 404 || status === 410) this.unsubscribe(sub.endpoint);
+            else if (status >= 300) console.log(JSON.stringify({ "event.name": "chat.push_refused", status, device: r.device }));
+          })
+          .catch((error: Error) => console.log(JSON.stringify({ "event.name": "chat.push_failed", message: error.message }))),
+      );
+    }
+  }
+
+  private vapid(): Vapid | null {
+    const { VAPID_PUBLIC_KEY: publicKey, VAPID_PRIVATE_KEY: privateKey, APP_ORIGIN: subject } = this.env;
+    return publicKey && privateKey && subject ? { publicKey, privateKey, subject } : null;
   }
 
   /** From the land relay: a pull request of a repository a bot's box holds is held for the owner's review, or that
@@ -999,7 +1053,8 @@ export class Desk extends DurableObject<Env> {
     for (const r of reviews) {
       const id = `review:${r.repo.toLowerCase()}#${r.number}`;
       if (r.state !== "held") {
-        this.settleCard(id, "closed", { merged: "Merged", closed: "Closed", parked: "Parked: it needs you" }[r.state], now);
+        const bot = this.settleCard(id, "closed", { merged: "Merged", closed: "Closed", parked: "Parked: it needs you" }[r.state], now);
+        if (bot && r.state !== "closed") this.notify(bot, `${r.repo}#${r.number} ${r.state === "merged" ? "merged" : "is parked and needs you"}`);
         continue;
       }
       const links = [...(r.preview ? [{ label: "Preview", url: r.preview }] : []), { label: "Pull request", url: r.url }];
@@ -1019,6 +1074,7 @@ export class Desk extends DurableObject<Env> {
       if (!project) continue;
       const card: CardView = { id, kind: "review", title: `Review ${r.repo}#${r.number}`, detail: r.title, state: "open", outcome: null, links };
       this.post({ bot: String(project.name), role: "card", card }, now);
+      this.notify(String(project.name), `Review ${r.repo}#${r.number}: ${r.title}`);
     }
   }
 
@@ -1529,6 +1585,13 @@ interface Post {
 
 function botView(project: Project, online: boolean): BotView {
   return { id: project.name, name: project.label ?? project.name, online, state: project.state ?? "ready", job: project.job };
+}
+
+/** A finished turn's push line: the start of its reply, or what stopped it. */
+function finishedLine(reply: string, outcome: Outcome): string {
+  const words = reply.replace(/[#*_`>]/g, "").trim();
+  if (outcome.kind === "done") return words || "Done.";
+  return words || { stopped: "Stopped.", interrupted: "Interrupted.", error: "Stopped with an error.", limited: "Paused: the usage limit was reached.", "in-terminal": "That session is open in a terminal." }[outcome.kind as string] || "Finished.";
 }
 
 const DECIDED_CARD: Record<Extract<Notice, { kind: "decided" }>["status"], [CardView["state"], string]> = {

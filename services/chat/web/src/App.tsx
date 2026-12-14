@@ -188,6 +188,26 @@ function Home({ onSignedOut }: { onSignedOut: () => void }) {
 
   const bot = state.bots.find((b) => b.id === selected) ?? null;
 
+  // The Desk pushes nothing about the bot a device has in front of the owner.
+  useEffect(() => {
+    const tell = () => linkRef.current?.send({ t: "focus", bot: document.visibilityState === "visible" ? selected : null });
+    if (link === "open") tell();
+    document.addEventListener("visibilitychange", tell);
+    return () => document.removeEventListener("visibilitychange", tell);
+  }, [selected, link]);
+
+  useEffect(() => {
+    const onMessage = (e: MessageEvent) => {
+      const url = (e.data as { open?: unknown } | null)?.open;
+      if (typeof url !== "string" || !url.startsWith("/bots/")) return;
+      history.pushState(null, "", url);
+      setSelected(botInPath());
+      setMaking(false);
+    };
+    navigator.serviceWorker?.addEventListener("message", onMessage);
+    return () => navigator.serviceWorker?.removeEventListener("message", onMessage);
+  }, []);
+
   useEffect(() => {
     if (selected !== null && state.seq !== null && !state.bots.some((b) => b.id === selected)) open(null, true);
   }, [selected, state.bots, state.seq]);
@@ -209,6 +229,7 @@ function Home({ onSignedOut }: { onSignedOut: () => void }) {
         </button>
         {link === "offline" && <p className="banner">Offline. Showing what was loaded.</p>}
         <InstallHint />
+        <Notifications />
         <nav aria-label="Bots">
           {!loaded || (state.seq === null && state.bots.length === 0) ? (
             <p className="muted pad">Loading…</p>
@@ -286,6 +307,55 @@ function preview(message: MessageView | undefined): string {
   const files = message.attachments?.length ?? 0;
   const text = words || (files === 1 ? (message.attachments[0]!.mime.startsWith("image/") ? "Photo" : message.attachments[0]!.name) : files > 1 ? `${files} files` : "");
   return message.role === "owner" ? `You: ${text}` : text;
+}
+
+/** A button the owner taps to get notified on this device: browsers, and iOS above all, ask only from a tap. Once
+ * allowed, the subscription is sent again at each start, so a renewed one reaches the Desk. */
+function Notifications() {
+  const supported = "serviceWorker" in navigator && "PushManager" in window && "Notification" in window;
+  const ios = /iPhone|iPad/.test(navigator.userAgent);
+  const standalone = window.matchMedia("(display-mode: standalone)").matches || (navigator as { standalone?: boolean }).standalone === true;
+  const [permission, setPermission] = useState(() => (supported ? Notification.permission : "denied"));
+  const [problem, setProblem] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (permission === "granted") subscribe().catch(() => {});
+  }, [permission]);
+
+  if (!supported || (ios && !standalone) || permission === "granted") return null;
+  if (permission === "denied") return null;
+  return (
+    <div className="banner hint">
+      <span>{problem ?? "Get notified when a bot finishes or needs your OK."}</span>
+      <button
+        className="quiet strong"
+        onClick={async () => {
+          try {
+            const answer = await Notification.requestPermission();
+            setPermission(answer);
+            if (answer !== "granted") setProblem("Notifications are off for this app.");
+          } catch (error) {
+            setProblem(error instanceof Error ? error.message : String(error));
+          }
+        }}
+      >
+        Turn on
+      </button>
+    </div>
+  );
+}
+
+async function subscribe(): Promise<void> {
+  const { key } = (await (await fetch("/v1/client/push", { credentials: "same-origin" })).json()) as { key: string | null };
+  if (!key) return;
+  const registration = await navigator.serviceWorker.ready;
+  const subscription = (await registration.pushManager.getSubscription()) ?? (await registration.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: key }));
+  await fetch("/v1/client/push", {
+    method: "POST",
+    credentials: "same-origin",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ subscription: subscription.toJSON() }),
+  });
 }
 
 /** On an iPhone the app must be on the Home Screen before it can notify. */

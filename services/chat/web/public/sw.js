@@ -1,5 +1,5 @@
 // The app shell works offline: pages and built assets come from the cache when the network is gone. The API never does.
-const SHELL = "shell-v1";
+const SHELL = "shell-v2";
 
 self.addEventListener("install", (event) => {
   event.waitUntil(caches.open(SHELL).then((cache) => cache.addAll(["/", "/manifest.webmanifest", "/icon-192.png"])));
@@ -27,3 +27,24 @@ function keep(request, response) {
   }
   return response;
 }
+
+// A push from the Desk names a bot and a line; the notification opens that bot's chat. A newer push about the same bot
+// replaces the one still showing.
+self.addEventListener("push", (event) => {
+  const message = event.data ? event.data.json() : null;
+  if (!message) return;
+  event.waitUntil(self.registration.showNotification(message.title, { body: message.body, tag: message.bot, data: { url: message.url }, icon: "/icon-192.png", badge: "/icon-192.png" }));
+});
+
+self.addEventListener("notificationclick", (event) => {
+  event.notification.close();
+  const url = event.notification.data?.url || "/";
+  event.waitUntil(
+    self.clients.matchAll({ type: "window", includeUncontrolled: true }).then((windows) => {
+      const open = windows.find((w) => new URL(w.url).origin === location.origin);
+      if (!open) return self.clients.openWindow(url);
+      open.postMessage({ open: url });
+      return open.focus();
+    }),
+  );
+});

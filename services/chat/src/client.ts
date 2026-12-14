@@ -4,6 +4,7 @@ import type { ClientSite } from "../../gateway/src/contract";
 import { desk } from "./desk";
 import type { Env } from "./env";
 import { ATTACHMENT_MAX_BYTES, type AttachmentRef } from "./wire";
+import { pushSubscription } from "./webpush";
 
 export const SESSION_COOKIE = "__Host-session";
 const SESSION_DAYS = 30;
@@ -145,6 +146,17 @@ export async function clientRoute(request: Request, env: Env, path: string): Pro
         ? await env.GATEWAY.decisionOptions(site, card[1]!, String(b.decision ?? ""))
         : await env.GATEWAY.decide(site, card[1]!, String(b.challengeId ?? ""), b.response);
     return "error" in answer ? json(answer, 400) : json(answer);
+  }
+  if (path === "/v1/client/push" && method === "GET") return json({ key: env.VAPID_PUBLIC_KEY ?? null });
+  if (path === "/v1/client/push" && method === "POST") {
+    const sub = pushSubscription((await body(request)).subscription);
+    if (!sub) return json({ error: "That is not a push subscription." }, 400);
+    await desk(env).subscribe(sub, session.device);
+    return json({ ok: true });
+  }
+  if (path === "/v1/client/push" && method === "DELETE") {
+    await desk(env).unsubscribe(String((await body(request)).endpoint ?? ""));
+    return json({ ok: true });
   }
   if (path === "/v1/client/uploads" && method === "PUT") return upload(request, env);
   if (path.startsWith("/v1/client/attachments/") && method === "GET") return attachment(env, decodeURIComponent(path.slice("/v1/client/attachments/".length)));

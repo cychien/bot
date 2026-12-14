@@ -19,6 +19,9 @@ function worker() {
         SPRITES_ORG: "bot-979",
         APP_ORIGIN: "https://app.example.com",
         RP_ID: "example.com",
+        // A key pair made for the specs alone.
+        VAPID_PUBLIC_KEY: "BErPnDphQZLtJKz5Jynd0OaUzWCBFJodbU77GQxj7ZT-t87eVikl-_94hpz0d1bWEaq3bI4tz14_iijizMv2hQw",
+        VAPID_PRIVATE_KEY: "4_5F7xJi2_iqjgEhB-3xMrE9Q341_U3F17fnNEiMsKE",
       },
       workers: [
         { name: "gateway", modules: true, scriptPath: here("./test/fakes/gateway.js"), compatibilityDate: "2026-11-01" },
