@@ -242,11 +242,11 @@ describe("per-call approval", () => {
     const ticket = (await held.json()) as { ticket: string; approve_url: string; price_usd: number; message: string };
     expect(ticket.price_usd).toBeCloseTo(0.09);
     expect(ticket.approve_url).toBe(`${ORIGIN}/approve/${ticket.ticket}`);
-    expect(ticket.message).toBe(`Needs the user's approval. Approve this one call ($0.09) with the user's passkey at ${ORIGIN}/approve/${ticket.ticket}; then rerun the same request.`);
+    expect(ticket.message).toBe(`Needs the user's approval. The user approves this one call ($0.09) on its card in their chat app, or at ${ORIGIN}/approve/${ticket.ticket}; then rerun the same request.`);
     await vi.waitFor(() => expect(requests()).toHaveLength(1));
     expect(requests()[0]).toMatchObject({ kind: "ticket", ticket: ticket.ticket, approveUrl: ticket.approve_url });
     expect(((await (await call("search-volume", VOLUME, token)).json()) as { ticket: string }).ticket).toBe(ticket.ticket);
-    expect(requests()).toHaveLength(1);
+    await vi.waitFor(() => expect(requests().map((n) => (n as { ticket: string }).ticket)).toEqual([ticket.ticket, ticket.ticket]));
 
     const page = await (await gateway(`/approve/${ticket.ticket}`)).text();
     expect(page).toContain("Approve $0.09 with passkey");
@@ -1248,7 +1248,7 @@ describe("calls over RPC", () => {
   it("hold a paid call on a bound ticket that only its redeem uses, once", async () => {
     const first = held(await rpc().call("search-volume", VOLUME, laptop, "tools", null));
     expect(first).toMatchObject({ operation: "search-volume", approveUrl: `${GATEWAY}/approve/${first.ticket}`, grant: null });
-    expect(first.message).toBe(`Needs the user's approval. Approve this one call ($0.09) with the user's passkey at ${GATEWAY}/approve/${first.ticket}.`);
+    expect(first.message).toBe(`Needs the user's approval. The user approves this one call ($0.09) on its card in their chat app, or at ${GATEWAY}/approve/${first.ticket}.`);
     expect(first.priceUsd).toBeCloseTo(0.09);
     await vi.waitFor(() => expect(requests()).toHaveLength(1));
     expect(await book().ticket(first.ticket)).toMatchObject({ status: "pending", session: "s-9", token: "laptop" });
@@ -1357,7 +1357,7 @@ describe("calls over RPC", () => {
     const heir = { ...laptop, credential: await sha256(reissued), runToken: grant.runToken };
     const asked = held(await rpc().call("search-volume", VOLUME, heir, "tools", null));
     expect(asked.grant).toEqual({ id: grant.grant, status: "ended", capUsd: 1, spentUsd: 0 });
-    expect(asked.message).toBe(`This run's spending grant has ended. Approve this one call ($0.09) with the user's passkey at ${GATEWAY}/approve/${asked.ticket}.`);
+    expect(asked.message).toBe(`This run's spending grant has ended. The user approves this one call ($0.09) on its card in their chat app, or at ${GATEWAY}/approve/${asked.ticket}.`);
     expect(await rpc().call("search-volume", { ...VOLUME, keywords: ["bound"] }, heir, "tools", bound)).toEqual({
       kind: "refused",
       error: "ticket_mismatch",
@@ -1591,11 +1591,13 @@ describe("notices", () => {
     expect(logged()).toEqual([{ "event.name": "gateway.notify_failed", error: "Error: chat is down" }]);
   });
 
-  it("are sent once per approval request, and the session a request was asked for is kept for its decision", async () => {
+  it("are sent each time a machine asks for a request still waiting, and the session a request was asked for is kept for its decision", async () => {
     const { ticket } = (await (await call("search-volume", VOLUME, token, undefined, "POST", "dataforseo")).json()) as { ticket: string };
     await call("search-volume", VOLUME, token);
+    await vi.waitFor(() => expect(requests().map((n) => (n as { ticket: string }).ticket)).toEqual([ticket, ticket]));
     await approve(ticket, owner);
-    await vi.waitFor(() => expect(requests()).toHaveLength(1));
+    expect((await call("search-volume", VOLUME, token)).status).toBe(200);
+    expect(requests()).toHaveLength(2);
     const requested = await gateway("/v1/grants", {
       method: "POST",
       headers: { authorization: `Bearer ${token}`, "content-type": "application/json", "x-bot-session": "s-5" },
@@ -1603,7 +1605,7 @@ describe("notices", () => {
     });
     const { grant } = (await requested.json()) as { grant: string };
     expect(await book().grant(grant)).toMatchObject({ session: "s-5" });
-    await vi.waitFor(() => expect(requests()).toHaveLength(2));
+    await vi.waitFor(() => expect(requests()).toHaveLength(3));
   });
 
   it("say what a call asks for in words, one keyword or several", async () => {

@@ -1,6 +1,7 @@
 // Telling the owner. Every approval request the ledger opens, and every decision on one, goes to chat (`NOTICES`), which
-// shows it as a card in the chat of the bot that asked and settles the card on the decision. One approval is never
-// announced twice. A card carries no authority: the gateway decides, on a tap from a device signed in to the client.
+// shows it as a card in the chat of the bot that asked and settles the card on the decision. A machine asking again for a
+// request still waiting announces it again, so its card comes back below the bot's latest words. A card carries no
+// authority: the gateway decides, on a tap from a device signed in to the client.
 import type { Notice } from "./contract";
 import type { Env } from "./env";
 

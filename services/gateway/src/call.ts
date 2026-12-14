@@ -58,7 +58,7 @@ function describe(op: Operation, task: Task): string {
 
 // A bound caller redeems its ticket by id: sending the same request again would only open another ticket.
 function heldMessage(price: number, ticketUrl: string, grant: GrantStatus | null, ceiling: number | null, approveOrigin: string, bound: boolean): string {
-  const one = `Approve this one call (${usd(price)}) with the user's passkey at ${ticketUrl}${bound ? "" : "; then rerun the same request"}.`;
+  const one = `The user approves this one call (${usd(price)}) on its card in their chat app, or at ${ticketUrl}${bound ? "" : "; then rerun the same request"}.`;
   if (!grant) return `Needs the user's approval. ${one}`;
   if (ceiling !== null) return `Runs have reached the ${usd(ceiling)} the user allows them to spend in a day. ${one}`;
   if (grant.status === "pending") {
@@ -168,7 +168,7 @@ export async function runCall(
   }
   if (decision.kind === "approval") {
     const approveUrl = `${approveOrigin}/approve/${decision.ticket}`;
-    if (decision.created) {
+    if (decision.asked) {
       const notice = { kind: "ticket", ticket: decision.ticket, machine: onBehalf.machine, session: onBehalf.session, operation, priceUsd: price, detail: `${label} ${detail}`, approveUrl } as const;
       ctx.waitUntil(announce(env, notice));
     }

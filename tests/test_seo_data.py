@@ -1,6 +1,8 @@
 import json
 import os
 import pathlib
+import re
+import shlex
 import subprocess
 import sys
 import unittest
@@ -147,12 +149,22 @@ class Gateway(SeoTestCase):
         out = self.data("labs-ideas", "--seed", "咖啡豆", code=1)
         self.assertIn(f"gateway: Needs the user's approval. Approve this one call ($0.10) with the user's passkey at {GATEWAY_URL}/approve/t_abc", out)
         self.assertIn("end your turn, and rerun once it wakes you with exit 0", out)
-        self.assertIn("until --exit 0 --exit 3 --every 5s --confirm 1 -- python3 ", out)
+        self.assertIn("until --exit 0 --exit 3 --every 5s --confirm 1 -- python3 -I ", out)
         self.assertIn("gateway.py decided t_abc", out)
         self.apis.gateway_grant = {"id": "g_1", "status": "pending", "cap_usd": 1.0, "spent_usd": 0}
         out = self.data("labs-ideas", "--seed", "咖啡豆", code=1)
         self.assertIn("This run's spending grant is waiting for the user", out)
         self.assertIn("gateway.py decided g_1", out)
+
+    def test_the_wait_command_it_prints_runs_beside_the_skills_own_http_module(self):
+        self.apis.gateway_holds = True
+        out = self.data("labs-ideas", "--seed", "咖啡豆", code=1)
+        argv = shlex.split(re.search(r"-- (python3 .*? decided t_abc)", out).group(1))
+        self.assertTrue((pathlib.Path(argv[-3]).parent / "http.py").exists())
+        env = {**os.environ, "BOT_GATEWAY_URL": "http://127.0.0.1:9", "BOT_TOKEN": "sg_x"}
+        ran = subprocess.run([sys.executable, *argv[1:]], capture_output=True, text=True, env=env, timeout=30)
+        self.assertNotIn("Traceback", ran.stderr)
+        self.assertEqual((ran.returncode, ran.stdout.split(" did not answer:")[0]), (2, "gateway: the gateway at http://127.0.0.1:9"))
 
     def posts(self):
         return [url for method, url, *_ in self.apis.calls if method == "POST"]

@@ -721,10 +721,13 @@ export class Desk extends DurableObject<Env> {
   }
 
   /** An approval to give: a card in the chat of the bot whose session or Sprite asked. One from a machine that is no
-   * bot's gets none: its approve link is in the answer its caller got. Idempotent on the ticket or grant id. */
+   * bot's gets none: its approve link is in the answer its caller got. Asked again while still open, the card moves
+   * below the bot's latest words; once decided, it stays where it is. */
   private card(notice: Extract<Notice, { kind: "ticket" | "grant" }>, now: number): void {
     const id = notice.kind === "ticket" ? notice.ticket : notice.grant;
-    if (this.sql.exec("SELECT 1 FROM chat_messages WHERE card_id = ?", id).toArray().length) return;
+    const shown = this.sql.exec("SELECT card FROM chat_messages WHERE card_id = ?", id).toArray()[0];
+    if (shown && json<CardView>(shown.card).state !== "open") return;
+    if (shown) this.sql.exec("DELETE FROM chat_messages WHERE card_id = ?", id);
     const session = notice.session ? this.session(notice.session) : null;
     const project = session ? this.project(session.project) : this.projectOfSprite(notice.machine);
     if (!project) return;

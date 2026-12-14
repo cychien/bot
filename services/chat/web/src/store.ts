@@ -41,7 +41,9 @@ function merge(list: MessageView[], add: MessageView[]): MessageView[] {
 }
 
 function withMessage(state: State, message: MessageView): State {
-  const messages = { ...state.messages, [message.bot]: merge(state.messages[message.bot] ?? [], [message]) };
+  const card = message.card?.id;
+  const kept = (state.messages[message.bot] ?? []).filter((m) => !card || m.card?.id !== card || m.id === message.id);
+  const messages = { ...state.messages, [message.bot]: merge(kept, [message]) };
   const pending = message.clientId ? state.pending.filter((p) => p.clientId !== message.clientId) : state.pending;
   return { ...state, messages, pending };
 }

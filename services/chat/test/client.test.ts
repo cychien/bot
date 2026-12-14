@@ -409,7 +409,6 @@ describe("cards that need the owner's OK", () => {
     const phone = await device();
     const laptop = await signedInDevice("Mac Chrome");
     await desk(env).notice(TICKET);
-    await desk(env).notice(TICKET);
     await vi.waitFor(() => expect(cards(laptop.frames)).toHaveLength(1));
     expect(cards(laptop.frames)[0]).toEqual({
       id: "t_1",
@@ -429,6 +428,7 @@ describe("cards that need the owner's OK", () => {
 
     await desk(env).notice({ kind: "decided", id: "t_1", status: "approved", session: null });
     for (const d of [phone, laptop]) await vi.waitFor(() => expect(cards(d.frames).at(-1)).toMatchObject({ id: "t_1", state: "approved", outcome: "Approved" }));
+    await desk(env).notice(TICKET);
     const history = await (await call("/v1/client/bots/brew-site/messages", { session: "cs_phone" })).json<{ messages: { role: string; card: unknown }[] }>();
     expect(history.messages.filter((m) => m.role === "card").map((m) => m.card)).toEqual([expect.objectContaining({ id: "t_1", state: "approved" })]);
   });
@@ -510,6 +510,23 @@ describe("push", () => {
     expect([toPhone.headers.get("content-encoding"), toPhone.headers.get("ttl"), toPhone.headers.get("urgency")]).toEqual(["aes128gcm", "3600", "high"]);
     expect(toPhone.headers.get("authorization")).toMatch(new RegExp(`^vapid t=[\\w-]+\\.[\\w-]+\\.[\\w-]+, k=${env.VAPID_PUBLIC_KEY}$`));
     await vi.waitFor(async () => expect(await rows("SELECT endpoint FROM push_subs")).toEqual([{ endpoint: "https://push.example/phone" }]));
+  });
+
+  it("moves a card still waiting below the bot's latest words when the bot asks for it again, and pushes it again", async () => {
+    const ticket = { kind: "ticket", ticket: "t_1", machine: "brew-site", session: null, operation: "dataforseo.search-volume", priceUsd: 0.09, detail: "2 keywords (a, b)", approveUrl: "https://gw/approve/t_1" } as const;
+    const { sub } = await subscriber("https://push.example/phone");
+    await subscribe(sub);
+    const box = await Box.connect();
+    const laptop = await signedInDevice("Mac Chrome");
+    await desk(env).notice(ticket);
+    await laptop.send({ t: "send", bot: "brew-site", clientId: "m1", text: "how much was it?" });
+    await finishTurn(box, 1);
+    await desk(env).notice(ticket);
+    await vi.waitFor(() => expect(laptop.frames.filter((f) => f.t === "event" && f.kind === "message" && f.message.role === "card").map((f) => f.message.card).map((c) => c.id)).toEqual(["t_1", "t_1"]));
+    await vi.waitFor(() => expect(world.pushes.filter((p) => p.endpoint === sub.endpoint)).toHaveLength(3));
+    const history = await (await call("/v1/client/bots/brew-site/messages", { session: "cs_phone" })).json<{ messages: { id: number; role: string; card: { id: string } | null }[] }>();
+    expect(history.messages.filter((m) => m.role === "card").map((m) => m.card!.id)).toEqual(["t_1"]);
+    expect(history.messages.at(-1)).toMatchObject({ role: "card", card: { id: "t_1", state: "open" } });
   });
 
   it("pushes a card that needs the owner's OK, and a pull request that merged", async () => {

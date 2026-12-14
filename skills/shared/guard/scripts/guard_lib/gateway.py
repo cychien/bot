@@ -213,7 +213,7 @@ def decided(id):
 def wait_command(id, ask_after=None):
     """The sentinel arguments that wake an agent once the owner answers `id`, so the owner never has to tell it."""
     options = f" --ask-after {ask_after}" if ask_after else ""
-    return f"until --exit 0 --exit 3 --every 5s --confirm 1{options} -- python3 {pathlib.Path(__file__).resolve()} decided {id}"
+    return f"until --exit 0 --exit 3 --every 5s --confirm 1{options} -- python3 -I {pathlib.Path(__file__).resolve()} decided {id}"
 
 
 def main(argv):

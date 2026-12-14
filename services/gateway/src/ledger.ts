@@ -27,8 +27,9 @@ export interface Begin {
 export type Decision =
   | { kind: "unauthorized" }
   | { kind: "execute"; charge: string; via: "grant" | "ticket" | "free"; ticket?: string; grant?: string }
-  /** `ceiling` is the owner's daily limit on grant spending when it, and not the grant's own cap, held the call. */
-  | { kind: "approval"; ticket: string; created: boolean; usd: number; grant: GrantStatus | null; ceiling: number | null }
+  /** `ceiling` is the owner's daily limit on grant spending when it, and not the grant's own cap, held the call. `asked`:
+   * the machine asked for the request, anew or again, so the owner is told; a redeem that finds it waiting is not. */
+  | { kind: "approval"; ticket: string; asked: boolean; usd: number; grant: GrantStatus | null; ceiling: number | null }
   | { kind: "denied"; ticket: string; by: string | null }
   | { kind: "mismatch"; reason: string };
 
@@ -247,7 +248,7 @@ export class Ledger extends DurableObject<Env> {
       .toArray()[0];
     if (open?.status === "denied") return { kind: "denied", ticket: open.id, by: open.decided_by };
     const held = { usd: request.usd, grant, ceiling: ceilingHeld ? ceiling : null };
-    if (open) return { kind: "approval", ticket: open.id, created: false, ...held };
+    if (open) return { kind: "approval", ticket: open.id, asked: true, ...held };
     const id = randomToken("t_", 9);
     this.sql.exec(
       "INSERT INTO tickets (id, request_hash, token, operation, usd, detail, status, created_at, expires_at, session, bound) VALUES (?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?)",
@@ -262,7 +263,7 @@ export class Ledger extends DurableObject<Env> {
       request.session,
       request.bound ? 1 : 0,
     );
-    return { kind: "approval", ticket: id, created: true, ...held };
+    return { kind: "approval", ticket: id, asked: true, ...held };
   }
 
   /** Exactly the named ticket: issued to this machine for this request, and approved. Never a grant, never another. */
@@ -280,7 +281,7 @@ export class Ledger extends DurableObject<Env> {
       return { kind: "execute", charge: this.reserve(request, now, "ticket", found.id), via: "ticket", ticket: found.id };
     }
     if (found.status === "denied") return { kind: "denied", ticket: found.id, by: found.decided_by };
-    if (found.status === "pending") return { kind: "approval", ticket: found.id, created: false, usd: request.usd, grant: null, ceiling: null };
+    if (found.status === "pending") return { kind: "approval", ticket: found.id, asked: false, usd: request.usd, grant: null, ceiling: null };
     return { kind: "mismatch", reason: `ticket ${found.id} is ${found.status}` };
   }
 
