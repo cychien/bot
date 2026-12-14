@@ -139,7 +139,8 @@ def cmd_status(args: argparse.Namespace) -> int:
 
 def app_status(repo: model.Repo) -> setup.AppStatus:
     try:
-        return setup.AppStatus(True, github.Bot(repo).login)
+        bot = github.Bot(repo)
+        return setup.AppStatus(True, bot.login, bot.app_id())
     except github.NotGated as e:
         return setup.AppStatus(False, str(e))
     except (github.GitHubError, siblings.MissingSkill) as e:

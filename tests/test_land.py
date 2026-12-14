@@ -750,7 +750,7 @@ def found(**changes):
         paths=("README.md", "design/theme.css", "src/app.txt", ".github/workflows/ci.yml"), config_text=None,
         workflows=((".github/workflows/ci.yml", "name: ci\non:\n  pull_request:\n  push:\n    branches: [main]\njobs:\n  test:\n    runs-on: x\n"),),
         settings=setup.SETTINGS, actions=(("default_workflow_permissions", "write"), ("can_approve_pull_request_reviews", False)),
-        ruleset=None, direct_push=True, setup_pr=None, labels=(), app=setup.AppStatus(True, "cychien-land[bot]"),
+        ruleset=None, direct_push=True, setup_pr=None, labels=(), app=setup.AppStatus(True, "cychien-land[bot]", 424242),
         event_policy={**setup.EVENT_POLICY, "id": 4, "source_type": "Repository"})
     return dataclasses.replace(base, **changes)
 
@@ -1662,6 +1662,21 @@ class ReviewWanted(unittest.TestCase):
         self.assertEqual(planned(held).actions, (model.RequestReview(("cychien",)),))
         trusted = snap(files=("design/a.css",), checks=(red[0], model.Check("land/policy", model.CheckState.FAILED)), reviews=moved)
         self.assertEqual(planned(trusted).actions, ())
+
+    def test_an_approval_given_after_the_waiting_verdicts_run_started_is_not_asked_again(self):
+        waiting = (model.Check("test", model.CheckState.PASSED),
+                   model.Check("land/policy", model.CheckState.FAILED, wants_review=True, at="2026-12-14T07:43:00Z"))
+        approved = lambda at: snap(files=("design/a.css",), checks=waiting, reviews=(model.Review("cychien", "APPROVED", H, at),))
+        self.assertEqual(planned(approved("2026-12-14T07:48:21Z")).actions, ())
+        self.assertEqual(planned(approved("2026-12-14T07:42:00Z")).actions, (model.RequestReview(("cychien",)),))
+        self.assertEqual(planned(approved(None)).actions, (model.RequestReview(("cychien",)),))
+
+    def test_the_snapshot_carries_when_the_verdict_run_started_and_when_each_review_was_given(self):
+        node = pr_node()
+        node["latestOpinionatedReviews"] = {"nodes": [{"id": "PRR_1", "author": {"login": "cychien"}, "state": "APPROVED",
+                                                       "submittedAt": "2026-12-14T07:48:21Z", "commit": {"oid": H}}]}
+        s = github.parse_snapshot(SITE, node, ("test",), "cychien-land[bot]")
+        self.assertEqual(s.reviews, (model.Review("cychien", "APPROVED", H, "2026-12-14T07:48:21Z"),))
 
     def test_the_relay_and_the_policy_name_the_same_annotation(self):
         ts = (ROOT / "services" / "relay" / "src" / "github.ts").read_text()
@@ -4093,6 +4108,19 @@ class Cheap(unittest.TestCase):
             mode.bind("claude", "s", REF, model.PRClass.PENDING)
             self.assertEqual(hooks.handle(Event(kind="stop", **session))[0], "block")
 
+
+
+class AppId(unittest.TestCase):
+    def test_the_bot_reads_its_apps_id_with_its_own_token_and_setup_refuses_without_it(self):
+        send, calls = fake_send([(200, {"id": 6004520, "slug": "cychien-land"})])
+        bot = github.Bot(SITE, gateway=minted("ghs_r"), send=send)
+        bot._login = "cychien-land[bot]"
+        self.assertEqual(bot.app_id(), 6004520)
+        self.assertEqual(calls[0][:2], ("GET", "https://api.github.com/apps/cychien-land"))
+        unknown = found(app=setup.AppStatus(True, "cychien-land[bot]"))
+        self.assertIn("could not learn the id of the App cychien-land[bot] pushes as, which land/policy needs to trust its "
+                      "preview/boot; run setup again", setup.audit(unknown, setup.desired(CONFIGURED)).refusals)
+        self.assertNotIn("could not learn", " ".join(setup.audit(found(), setup.desired(CONFIGURED, 424242)).refusals))
 
 
 class LogAndReactions(unittest.TestCase):

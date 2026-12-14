@@ -184,6 +184,7 @@ class Check:
     missing: bool = False         # required, and no run reported it
     wants_review: bool = False    # land/policy only: its verdict waits for a reviewer's approval of this head
     external_id: Optional[str] = None  # preview/boot from the land App only: policy.boot_id, which names what it answered
+    at: Optional[str] = None      # when a check run started, ISO 8601 as GitHub reports it
 
 
 @dataclasses.dataclass(frozen=True)
@@ -217,6 +218,7 @@ class Review:
     author: str
     state: Literal["APPROVED", "CHANGES_REQUESTED", "COMMENTED", "DISMISSED"]
     commit: Optional[str]
+    at: Optional[str] = None  # when it was submitted, ISO 8601 as GitHub reports it
 
 
 FixCause = Literal["ci", "conflict", "review"]

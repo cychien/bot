@@ -87,7 +87,7 @@ query($owner: String!, $name: String!, $after: String) {
         } } }
       } } }
       reviewThreads(first: 100) { nodes { isResolved comments(last: 1) { nodes { author { login } } } } }
-      latestOpinionatedReviews(first: 50) { nodes { author { login } state commit { oid } } }
+      latestOpinionatedReviews(first: 50) { nodes { author { login } state submittedAt commit { oid } } }
       reviewRequests(first: 20) { nodes { requestedReviewer { ... on User { login } } } }
     } }
   }
@@ -152,7 +152,8 @@ export function checks(commit: Json, required: readonly string[]): Map<string, C
 }
 
 /** Whether a failed land/policy run on `head` says its verdict waits for a review. GitHub moves an approval to the new
- * head when it rebases a stacked layer, so an approval listed on the head is not proof the verdict counts it. */
+ * head when it rebases a stacked layer, so an approval listed on the head is not proof the verdict counts it, unless it
+ * was given after that run started. */
 export function wantsReview(commit: Json, head: string): boolean {
   return nodes(commit.statusCheckRollup?.contexts).some((n) => n.__typename === "CheckRun" && n.name === CHECK_NAME &&
     n.checkSuite?.workflowRun?.event === "pull_request_target" && stateOf(n) === "failed" &&
@@ -193,8 +194,11 @@ export function layerOf(pr: Json, required: readonly string[], bot: string, behi
               ? "held"
               : null;
   const requested = nodes(pr.reviewRequests).map((r) => r.requestedReviewer?.login).filter((l): l is string => !!l);
-  const approved = wantsReview(commit, head) ? [] :
-    nodes(pr.latestOpinionatedReviews).filter((r) => r.state === "APPROVED" && r.commit?.oid === head).map((r) => String(r.author?.login));
+  const waits = wantsReview(commit, head);
+  const verdictAt = verdictStartedAt(commit);
+  const approved = nodes(pr.latestOpinionatedReviews)
+    .filter((r) => r.state === "APPROVED" && r.commit?.oid === head && (!waits || (Date.parse(String(r.submittedAt ?? "")) || 0) > verdictAt))
+    .map((r) => String(r.author?.login));
   return {
     number: Number(pr.number),
     head,

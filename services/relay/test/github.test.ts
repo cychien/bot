@@ -144,6 +144,16 @@ describe("open bot pull requests as landings", () => {
     expect(asked(red([{ title: REVIEW_WANTED, message: head }], "SUCCESS"))).toEqual(["cychien"]);
   });
 
+  it("counts an approval given after the verdict that waits for one started, which that run never saw", () => {
+    const head = H("0");
+    const approval = (submittedAt: string) => ({ latestOpinionatedReviews: { nodes: [{ author: { login: "cychien" }, state: "APPROVED", submittedAt, commit: { oid: head } }] } });
+    const waiting = { head: { nodes: [{ commit: { checkSuites: { nodes: [suite()] }, statusCheckRollup: { contexts: { nodes: [
+      run("test", "COMPLETED", "SUCCESS"), { ...policy("FAILURE"), startedAt: "2026-12-14T07:43:00Z", annotations: { nodes: [{ title: REVIEW_WANTED, message: head }] } }] } } } }] } };
+    const asked = (submittedAt: string) => landingsOf(repo([pr(70, { ...approval(submittedAt), ...waiting })]), BOT, new Map()).landings[0].landing.layers[0].asked;
+    expect(asked("2026-12-14T07:48:21Z")).toEqual(["cychien"]);
+    expect(asked("2026-12-14T07:42:00Z")).toEqual([]);
+  });
+
   it("is not gated without a gated config on the default branch", () => {
     expect(landingsOf(repo([pr(72)], null), BOT, new Map()).gated).toBe(false);
   });

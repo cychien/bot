@@ -489,11 +489,16 @@ def audit(found: Found, want: Desired) -> Audit:
 
     Refused: a workflow setup cannot read; a workflow on pull requests whose token can write checks or statuses, since it
     could report a green `land/policy`; a required check whose workflow skips some pull requests, since a skipped
-    required check stays pending and blocks the pull request forever; `land/policy` listed as a check of its own.
+    required check stays pending and blocks the pull request forever; `land/policy` listed as a check of its own; an
+    installed App whose id setup could not learn, since the workflows would then trust no `preview/boot` and no approval
+    of a previewed pull request would ever pass.
     Noted: workflows whose token goes from write to read; workflows that may push to the default branch; a required
     check no workflow here reports; the retired Fly preview workflow still on the default branch."""
     parsed, broken = _parsed(found)
     refusals = [f"cannot read {problem}; setup checks every workflow before it trusts land/policy" for problem in broken]
+    if found.app.installed and found.app.app_id is None:
+        refusals.append(f"could not learn the id of the App {found.app.detail} pushes as, which land/policy needs to trust its "
+                        "preview/boot; run setup again")
     notes = []
     if want.held is not None:
         notes.append(f"{model.CONFIG_PATH} changes when you run this same setup line again, once the pull request with the new "

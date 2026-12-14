@@ -225,7 +225,7 @@ def _report(name: str, found: list[dict], head: Optional[str] = None) -> model.C
     wants = name == model.CHECK_NAME and state is model.CheckState.FAILED and bool(head) and any(
         a.get("title") == policy.REVIEW_WANTED and (a.get("message") or "").strip() == head for a in nodes(node.get("annotations")))
     external = node.get("externalId") if name == policy.PREVIEW_CHECK and policy.parse_boot_id(node.get("externalId")) else None
-    return model.Check(name, state, url, job, wants_review=wants, external_id=external)
+    return model.Check(name, state, url, job, wants_review=wants, external_id=external, at=node.get("startedAt"))
 
 
 def parse_checks(commit: dict, required: Optional[tuple[str, ...]], land_app: Optional[str] = None) -> tuple[model.Check, ...]:
@@ -343,7 +343,7 @@ def parse_snapshot(repo: model.Repo, pr: dict, required: Optional[tuple[str, ...
                                     last_id=last["id"], awaits="user" if author == me else "agent", last_author=author,
                                     excerpt=_excerpt(last.get("body"))))
     latest = {plain((r.get("author") or {}).get("login")): r for r in nodes(pr["latestOpinionatedReviews"])}
-    reviews = tuple(model.Review(author, r["state"], (r.get("commit") or {}).get("oid")) for author, r in latest.items())
+    reviews = tuple(model.Review(author, r["state"], (r.get("commit") or {}).get("oid"), r.get("submittedAt")) for author, r in latest.items())
     feedback = []
     comment_nodes = issue_comments if issue_comments is not None else nodes(pr["comments"])
     for node in comment_nodes:
@@ -408,13 +408,13 @@ query($owner: String!, $name: String!, $number: Int!) {
         checkSuites(first: 50) { nodes { status app { slug } workflowRun { event } } }
         statusCheckRollup { contexts(first: 100) { nodes {
           __typename
-          ... on CheckRun { name status conclusion databaseId detailsUrl externalId checkSuite { app { slug } workflowRun { event } }
+          ... on CheckRun { name status conclusion startedAt databaseId detailsUrl externalId checkSuite { app { slug } workflowRun { event } }
             annotations(first: 10) { nodes { title message } } }
           ... on StatusContext { context state targetUrl }
         } } }
       } } }
       reviewThreads(first: 100) { nodes { id isResolved path line comments(last: 1) { nodes { id author { login __typename } body } } } }
-      latestOpinionatedReviews(first: 50) { nodes { id author { login } state commit { oid } } }
+      latestOpinionatedReviews(first: 50) { nodes { id author { login } state submittedAt commit { oid } } }
       reviews(last: 50) { nodes { id author { login __typename } state body submittedAt } }
       reviewRequests(first: 20) { nodes { requestedReviewer { ... on User { login } } } }
       comments(last: 100) { totalCount nodes { id databaseId author { login __typename } body createdAt } }
@@ -551,6 +551,12 @@ class Bot:
     def rest(self, access: Access, method: str, path: str, body: object = None, ok: tuple[int, ...] = ()) -> tuple[int, object]:
         status, parsed, _ = self._request(access, method, f"repos/{self.repo.slug}/{path}", body, ok=ok)
         return status, parsed
+
+    def app_id(self) -> Optional[int]:
+        """The land App's id. Its own installation token reads it: `apps/<slug>` answers 404 to a person for a private App."""
+        _, app, _ = self._request("read", "GET", f"apps/{urllib.parse.quote(plain(self.login))}")
+        found = app.get("id") if isinstance(app, dict) else None
+        return found if isinstance(found, int) and found > 0 else None
 
     def default_branch(self) -> str:
         """The repository's default branch as GitHub names it now, with a read token."""

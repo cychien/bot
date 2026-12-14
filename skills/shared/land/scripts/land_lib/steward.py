@@ -393,8 +393,8 @@ def plan(local: workspace.Local, snap: Optional[model.Snapshot], seen: Optional[
         actions.append(model.UpdateBranch(snap.head))
     elif cls is model.PRClass.HELD:
         verdict = _check(snap, model.CHECK_NAME)
-        approving = set() if verdict and verdict.wants_review else \
-            {r.author for r in snap.reviews if r.state == "APPROVED" and r.commit == snap.head}
+        approving = {r.author for r in snap.reviews if r.state == "APPROVED" and r.commit == snap.head
+                     and not (verdict and verdict.wants_review and not _newer(r.at, verdict.at))}
         wanted = tuple(r for r in reviewers if github.plain(r) not in snap.review_requested and github.plain(r) not in approving)
         if wanted and request.request_reviews:
             actions.append(model.RequestReview(wanted))
@@ -556,6 +556,11 @@ class Result:
     did: list[str]
     snap: Optional[model.Snapshot] = None
     seen: Optional[model.Assessment] = None
+
+
+def _newer(review_at: Optional[str], verdict_at: Optional[str]) -> bool:
+    """An approval given after the run that wrote a verdict waiting for one started: that run never saw it."""
+    return bool(review_at and verdict_at) and review_at > verdict_at
 
 
 def _comments(snap: model.Snapshot, ids: tuple[str, ...]) -> tuple[str, ...]:
