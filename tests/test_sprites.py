@@ -105,7 +105,7 @@ class TemplatePlane(ControlPlane):
 
     def control(self, words):
         if words[0] == "checkpoint" and words[1] == "list":
-            return 0, json.dumps({"checkpoints": [{"id": c} for c in self.checkpoints], "id": words[2], "type": "checkpoints"}) + "\n"
+            return 0, json.dumps({"checkpoints": [{"id": f"cp:vol:{c}", "local_id": c, "name": f"cp:vol:{c}"} for c in self.checkpoints], "id": words[2], "type": "checkpoints"}) + "\n"
         if words[0] == "checkpoint":
             self.checkpoints.append(words[2])
             return 0, '{"type":"checkpoint","id":"%s"}\n' % words[2]

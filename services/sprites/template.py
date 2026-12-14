@@ -58,7 +58,7 @@ class Template:
     def next_checkpoint(self):
         found = self.sprites.control("listing the template's checkpoints", "checkpoint", "list", SPRITE)
         listed = (found[-1].get("checkpoints") or []) if found else []
-        numbers = [int(m.group(1)) for c in listed if (m := CHECKPOINT.fullmatch(str(c.get("id", ""))))]
+        numbers = [int(m.group(1)) for c in listed if (m := CHECKPOINT.fullmatch(str(c.get("local_id") or c.get("id", "")).rsplit(":", 1)[-1]))]
         return f"t{max(numbers, default=0) + 1}"
 
 
