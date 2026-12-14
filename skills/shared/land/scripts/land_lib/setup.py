@@ -203,6 +203,15 @@ def land_app_of(workflow_text: Optional[str]) -> Optional[int]:
     return int(found.group(1)) or None if found else None
 
 
+GATE_VERSION_LINE = re.compile(r"^\s*GATE_VERSION = (\d+)\s*$", re.M)
+
+
+def gate_version(text: Optional[str]) -> int:
+    """The land gate version a workflow's pasted policy names; 0 for one from before versions."""
+    found = GATE_VERSION_LINE.search(text or "")
+    return int(found.group(1)) if found else 0
+
+
 def render_workflow(path: str = model.WORKFLOW_PATH, app_id: Optional[int] = None) -> str:
     """The workflow at `path` (the verdict or the refresh) from its asset, with the whole text of `policy.py` pasted in at
     its marker, indented for the heredoc, and `app_id` at APP_MARKER: the land App's id (`gh api apps/<slug>` of the
@@ -496,6 +505,11 @@ def audit(found: Found, want: Desired) -> Audit:
     check no workflow here reports; the retired Fly preview workflow still on the default branch."""
     parsed, broken = _parsed(found)
     refusals = [f"cannot read {problem}; setup checks every workflow before it trusts land/policy" for problem in broken]
+    theirs = dict(found.workflows)
+    for path in model.WORKFLOW_PATHS:
+        if gate_version(theirs.get(path)) > policy.GATE_VERSION:
+            refusals.append(f"{path} on {found.default_branch} is land gate v{gate_version(theirs.get(path))}, newer than this land's "
+                            f"v{policy.GATE_VERSION}; update the skills (`skit update`) and run setup again")
     if found.app.installed and found.app.app_id is None:
         refusals.append(f"could not learn the id of the App {found.app.detail} pushes as, which land/policy needs to trust its "
                         "preview/boot; run setup again")

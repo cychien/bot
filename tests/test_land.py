@@ -6,6 +6,7 @@ import copy
 import io
 import dataclasses
 import datetime
+import hashlib
 import json
 import os
 import pathlib
@@ -4108,6 +4109,28 @@ class Cheap(unittest.TestCase):
             mode.bind("claude", "s", REF, model.PRClass.PENDING)
             self.assertEqual(hooks.handle(Event(kind="stop", **session))[0], "block")
 
+
+
+class GateVersion(unittest.TestCase):
+    LAND = ROOT / "skills" / "shared" / "land"
+
+    def test_the_gate_version_moves_with_every_change_to_the_gate(self):
+        parts = [(self.LAND / p).read_bytes() for p in ("scripts/land_lib/policy.py", "assets/land-policy.yml", "assets/land-refresh.yml")]
+        lock = json.loads((self.LAND / "assets" / "gate.lock").read_text())
+        self.assertEqual(lock["version"], policy.GATE_VERSION)
+        self.assertEqual(hashlib.sha256(b"\0".join(parts)).hexdigest(), lock["sha256"],
+                         "the gate changed: raise policy.GATE_VERSION, then write its new version and sha256 to assets/gate.lock")
+
+    def test_setup_refuses_to_replace_a_newer_gate_and_reads_an_unversioned_one_as_v0(self):
+        rendered = setup.render_workflow(model.WORKFLOW_PATH, 424242)
+        self.assertEqual(setup.gate_version(rendered), policy.GATE_VERSION)
+        self.assertEqual(setup.gate_version("name: land-policy\n"), 0)
+        newer = rendered.replace(f"GATE_VERSION = {policy.GATE_VERSION}\n", f"GATE_VERSION = {policy.GATE_VERSION + 1}\n")
+        refusals = setup.audit(found(workflows=((model.WORKFLOW_PATH, newer),)), setup.desired(CONFIGURED, 424242)).refusals
+        self.assertIn(f"{model.WORKFLOW_PATH} on main is land gate v{policy.GATE_VERSION + 1}, newer than this land's "
+                      f"v{policy.GATE_VERSION}; update the skills (`skit update`) and run setup again", refusals)
+        self.assertNotIn("newer than this land", " ".join(setup.audit(found(workflows=((model.WORKFLOW_PATH, rendered),)),
+                                                                        setup.desired(CONFIGURED, 424242)).refusals))
 
 
 class AppId(unittest.TestCase):
