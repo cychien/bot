@@ -1189,6 +1189,26 @@ describe("the owner's pages", () => {
     expect((await registerPasskey(await SoftAuthenticator.create(), "intruder")).body.authorize).toBe(true);
   });
 
+  it("says a first passkey on a new RP ID waits for a PASSKEY_RESET, naming where the passkeys are, then takes one", async () => {
+    expect((await registerPasskey(await SoftAuthenticator.create(), "MacBook")).status).toBe(200);
+    const rpID = (env as { RP_ID?: string }).RP_ID;
+    (env as { RP_ID?: string }).RP_ID = "example.com";
+    try {
+      expect(await ownerJson("/admin/passkeys/options", { name: "mac" })).toEqual({
+        status: 409,
+        body: { message: "Your passkeys belong to gw.example.com, not example.com, so none can authorize one here. Deploy the gateway with a new PASSKEY_RESET to register a first one again." },
+      });
+      const ctx = createExecutionContext();
+      const admin = new Request(`${ORIGIN}/admin`, { headers: { "cf-access-jwt-assertion": await accessJwt() } });
+      expect((await worker.fetch(admin, { ...env, PASSKEY_RESET: "2026-12-14" } as GatewayEnv, ctx)).status).toBe(200);
+      await waitOnExecutionContext(ctx);
+      const first = await ownerJson("/admin/passkeys/options", { name: "mac" });
+      expect([first.status, first.body.options.rp.id]).toEqual([200, "example.com"]);
+    } finally {
+      (env as { RP_ID?: string }).RP_ID = rpID;
+    }
+  });
+
   it("refuse a decision posted from another origin", async () => {
     const { ticket } = (await (await call("search-volume", VOLUME, token)).json()) as { ticket: string };
     const crossSite = await gateway(`/approve/${ticket}/options`, { method: "POST", body: JSON.stringify({ decision: "deny" }), headers: { "content-type": "application/json" } });

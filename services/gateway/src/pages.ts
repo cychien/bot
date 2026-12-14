@@ -29,7 +29,13 @@ details { margin-top: 24px; } summary { cursor: pointer; color: var(--muted); } 
 const WEBAUTHN = `
 const b2a = (b) => btoa(String.fromCharCode(...new Uint8Array(b))).replace(/\\+/g, "-").replace(/\\//g, "_").replace(/=+$/, "");
 const a2b = (s) => Uint8Array.from(atob(s.replace(/-/g, "+").replace(/_/g, "/") + "===".slice((s.length + 3) % 4)), (c) => c.charCodeAt(0));
-const say = (text) => { document.getElementById("status").textContent = text; };
+const say = (text, near) => {
+  const status = document.getElementById("status");
+  const row = near && near.closest(".actions, form");
+  if (row) row.after(status);
+  status.textContent = text;
+  if (text) status.scrollIntoView({ block: "nearest" });
+};
 async function post(url, body) {
   const r = await fetch(url, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
   const data = await r.json().catch(() => ({}));
@@ -55,9 +61,9 @@ async function create(options) {
   return credentialJSON(await navigator.credentials.create({ publicKey: options }));
 }
 async function run(button, work) {
-  button.disabled = true; say("");
+  button.disabled = true; say("", button);
   try { const done = await work(); location.href = done.next || location.href; }
-  catch (err) { say(err.name === "NotAllowedError" ? "The passkey prompt was cancelled, or this browser cannot use passkeys. If this page opened inside another app, open it in Safari or Chrome." : err.message); button.disabled = false; }
+  catch (err) { say(err.name === "NotAllowedError" ? "The passkey prompt was cancelled, or this browser cannot use passkeys. If this page opened inside another app, open it in Safari or Chrome." : err.message, button); button.disabled = false; }
 }
 `;
 
@@ -260,12 +266,12 @@ export function adminPage(data: AdminData): Response {
        return post("/admin/passkeys/register", { challengeId: step.challengeId, response: await create(step.options) });
      }));
      document.getElementById("clientcode").addEventListener("click", async (ev) => {
-       const button = ev.currentTarget; button.disabled = true; say("");
+       const button = ev.currentTarget; button.disabled = true; say("", button);
        try {
          const step = await post("/admin/client-code/options", {});
          const { code } = await post("/admin/client-code", { challengeId: step.challengeId, response: await assert(step.options) });
          document.getElementById("clientcodeout").textContent = "Code: " + code + " (five minutes, one use)";
-       } catch (err) { say(err.message); }
+       } catch (err) { say(err.message, button); }
        button.disabled = false;
      });`,
   );

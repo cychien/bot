@@ -435,6 +435,11 @@ export class Ledger extends DurableObject<Env> {
       .map((g) => this.withSpent(g)!);
   }
 
+  /** The RP IDs that hold a passkey, so the admin page can say why none here can authorize another. */
+  passkeyRPIDs(): string[] {
+    return this.sql.exec<{ rp_id: string }>("SELECT DISTINCT rp_id FROM passkeys ORDER BY rp_id").toArray().map((r) => r.rp_id);
+  }
+
   passkeys(rpID: string): Passkey[] {
     return this.sql
       .exec<Passkey>("SELECT id, public_key, counter, transports, name, rp_id, created_at FROM passkeys WHERE rp_id = ? ORDER BY created_at", rpID)

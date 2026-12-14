@@ -164,7 +164,11 @@ async function owner(request: Request, env: Env, ctx: ExecutionContext, path: st
       const name = String((await jsonBody(request)).name ?? "passkey");
       if (await hasPasskey()) return json({ authorize: true, ...(await assertionOptions(book, gatewaySite(request, env.RP_ID), "authorize-register", "owner", { name })) });
       if (await book.bootstrapped()) {
-        return json({ message: "Every passkey was removed; deploy the gateway with a new PASSKEY_RESET to register a first one again." }, 409);
+        const elsewhere = (await book.passkeyRPIDs()) as string[];
+        const why = elsewhere.length
+          ? `Your passkeys belong to ${elsewhere.join(", ")}, not ${gatewaySite(request, env.RP_ID).rpID}, so none can authorize one here`
+          : "Every passkey was removed";
+        return json({ message: `${why}. Deploy the gateway with a new PASSKEY_RESET to register a first one again.` }, 409);
       }
       return json(await registrationOptions(book, gatewaySite(request, env.RP_ID), email, name));
     }

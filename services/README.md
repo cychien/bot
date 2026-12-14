@@ -60,8 +60,9 @@ The client and the gateway live on the owner's domain, and Telegram is gone. In 
    `npx wrangler secret put`.
 4. Deploy in the order above. Then, in Zero Trust, move the Access application's two destinations (`admin` and
    `approve`) to `gateway.hirebucky.com`.
-5. Open `https://gateway.hirebucky.com/admin` and register a passkey: its RP ID is `hirebucky.com`, so the passkeys of
-   the old `workers.dev` pages are not offered. Make an enroll code there and enroll each device at
+5. Deploy the gateway once more with `--var PASSKEY_RESET:<today>`, then open `https://gateway.hirebucky.com/admin` and
+   register a passkey: its RP ID is `hirebucky.com`, so the old `workers.dev` passkeys cannot authorize a new one, and
+   the reset forgets them so a first one registers on the Access sign-in alone. Make an enroll code there and enroll each device at
    `https://app.hirebucky.com`.
 6. Build the bot template, `python3 services/sprites/template.py build`, set the checkpoint it prints as the gateway's
    `BOT_TEMPLATE` var, and deploy the gateway again.
