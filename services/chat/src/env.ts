@@ -22,4 +22,10 @@ export interface Env {
    * host a doorbell rings. Unset, no box is accepted. */
   SPRITES_ORG?: string;
   TIMEZONE?: string;
+  /** The client's origin (`https://app.<domain>`). Unset, every client route answers 503. */
+  APP_ORIGIN?: string;
+  /** The RP ID of the client's passkeys; unset, APP_ORIGIN's host. On the owner's domain, the domain itself. */
+  RP_ID?: string;
+  /** The PWA's built files (web/dist). */
+  ASSETS?: Fetcher;
 }

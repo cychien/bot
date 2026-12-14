@@ -147,6 +147,30 @@ export interface NoticeSink {
   notice(notice: Notice): Promise<void>;
 }
 
+/** Where the owner's chat client runs: its origin and the RP ID its passkeys are scoped to. The bound chat Worker names
+ * it from its own config. */
+export interface ClientSite {
+  origin: string;
+  rpID: string;
+}
+
+/** A WebAuthn ceremony the client's page runs: `options` go to `navigator.credentials`, the answer comes back with
+ * `challengeId`. */
+export interface ClientCeremony {
+  challengeId: string;
+  options: unknown;
+}
+
+export type ClientRefusal = { error: string };
+
+/** A signed-in client device. `session` is the token the device keeps in its cookie; the gateway keeps its hash. */
+export type ClientSignedIn = { session: string };
+
+export interface ClientDevice {
+  id: string;
+  device: string;
+}
+
 export interface GatewayContract {
   /** One installation token for one repository, decided exactly as `POST /v1/github/installation-token` decides it:
    * the same request check, the same two permission sets, the same gate check on every write. */
@@ -171,4 +195,13 @@ export interface GatewayContract {
   requestGrant(ask: GrantAsk, onBehalf: OnBehalf, caller: RpcCaller): Promise<GrantAnswer>;
   /** What the ledger charged over a range, for the owner's `/usage` in chat beside telemetry's usage. */
   spending(range: SpendRange): Promise<Spending>;
+  /** The client's first passkey on its RP ID: allowed only with a one-use code the owner made on the admin page. */
+  clientEnrollOptions(site: ClientSite, code: string): Promise<ClientCeremony | ClientRefusal>;
+  clientEnroll(site: ClientSite, challengeId: string, response: unknown, device: string): Promise<ClientSignedIn | ClientRefusal>;
+  /** Sign-in: one user-verified assertion from a passkey registered on the client's RP ID. */
+  clientSignInOptions(site: ClientSite): Promise<ClientCeremony | ClientRefusal>;
+  clientSignIn(site: ClientSite, challengeId: string, response: unknown, device: string): Promise<ClientSignedIn | ClientRefusal>;
+  /** The device a session token signs in, or null when it ended, was revoked, or never was. */
+  clientSession(token: string): Promise<ClientDevice | null>;
+  clientSignOut(token: string): Promise<void>;
 }

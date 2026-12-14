@@ -3,9 +3,12 @@
 //
 //   POST /telegram/webhook    Telegram -> verify secret, owner only -> Desk.receive -> 200 carrying the 👀 reaction
 //   GET  /v1/box/connect      a project Sprite's box WebSocket, under its bot token -> the Desk
+//   /v1/client/*              the owner's chat client: passkey sign-in, its session cookie, its WebSocket (client.ts)
+//   anything else             the client's static files (web/dist)
 //
 // In phase 1 (services/phase.json) the webhook answers 200 with an empty body and does nothing; boxes still connect,
 // for land work.
+import { clientRoute } from "./client";
 import { Desk, desk } from "./desk";
 import type { Env } from "./env";
 import { PHASE } from "./phase";
@@ -52,6 +55,8 @@ export default {
     const path = new URL(request.url).pathname;
     if (path === "/telegram/webhook" && request.method === "POST") return telegramWebhook(request, env);
     if (path === "/v1/box/connect" && request.method === "GET") return boxConnect(request, env);
-    return Response.json({ error: "not_found" }, { status: 404 });
+    if (path.startsWith("/v1/client/")) return clientRoute(request, env, path);
+    if (path.startsWith("/v1/") || !env.ASSETS) return Response.json({ error: "not_found" }, { status: 404 });
+    return env.ASSETS.fetch(request);
   },
 } satisfies ExportedHandler<Env>;

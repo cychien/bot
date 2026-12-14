@@ -5,6 +5,7 @@ import { dayIn, randomToken, sha256 } from "./util";
 const TICKET_TTL_MS = 24 * 3600_000;
 const RESERVATION_TTL_MS = 15 * 60_000;
 const CHALLENGE_TTL_MS = 5 * 60_000;
+export const CLIENT_SESSION_IDLE_MS = 30 * 24 * 3600_000;
 
 export interface Begin {
   token: string;
@@ -65,7 +66,9 @@ export type GrantStatus = Grant & { spent_usd: number };
 
 type GrantRow = Omit<Grant, "commands"> & { commands: string };
 
-export type Passkey = { id: string; public_key: string; counter: number; transports: string; name: string; created_at: number };
+export type Passkey = { id: string; public_key: string; counter: number; transports: string; name: string; rp_id: string; created_at: number };
+
+export type ClientSession = { id: string; device: string; created_at: number; last_used_at: number };
 
 export type Challenge = { id: string; purpose: string; subject: string; data: string; challenge: string; created_at: number };
 
@@ -122,11 +125,18 @@ export class Ledger extends DurableObject<Env> {
         approved_by TEXT, ended_at INTEGER);
       CREATE TABLE IF NOT EXISTS passkeys (id TEXT PRIMARY KEY, public_key TEXT NOT NULL, counter INTEGER NOT NULL,
         transports TEXT NOT NULL, name TEXT NOT NULL, created_at INTEGER NOT NULL);
+      CREATE TABLE IF NOT EXISTS client_sessions (hash TEXT PRIMARY KEY, id TEXT NOT NULL UNIQUE, device TEXT NOT NULL,
+        created_at INTEGER NOT NULL, last_used_at INTEGER NOT NULL, revoked_at INTEGER);
       CREATE TABLE IF NOT EXISTS challenges (id TEXT PRIMARY KEY, purpose TEXT NOT NULL, subject TEXT NOT NULL, data TEXT NOT NULL,
         challenge TEXT NOT NULL, created_at INTEGER NOT NULL);
       CREATE INDEX IF NOT EXISTS charges_day ON charges (day);
       CREATE INDEX IF NOT EXISTS tickets_request ON tickets (request_hash, status);
     `);
+    if (!this.sql.exec<{ name: string }>("PRAGMA table_info(passkeys)").toArray().some((c) => c.name === "rp_id")) {
+      // Every passkey before RP IDs were kept was registered on the gateway's own pages.
+      this.sql.exec("ALTER TABLE passkeys ADD COLUMN rp_id TEXT NOT NULL DEFAULT ''");
+      this.sql.exec("UPDATE passkeys SET rp_id = ?", env.GATEWAY_ORIGIN ? new URL(env.GATEWAY_ORIGIN).hostname : "");
+    }
     const columns = this.sql.exec<{ name: string }>("PRAGMA table_info(charges)").toArray().map((c) => c.name);
     if (!columns.includes("grant_id")) this.sql.exec("ALTER TABLE charges ADD COLUMN grant_id TEXT");
     const grantColumns = this.sql.exec<{ name: string }>("PRAGMA table_info(grants)").toArray().map((c) => c.name);
@@ -425,18 +435,21 @@ export class Ledger extends DurableObject<Env> {
       .map((g) => this.withSpent(g)!);
   }
 
-  passkeys(): Passkey[] {
-    return this.sql.exec<Passkey>("SELECT id, public_key, counter, transports, name, created_at FROM passkeys ORDER BY created_at").toArray();
+  passkeys(rpID: string): Passkey[] {
+    return this.sql
+      .exec<Passkey>("SELECT id, public_key, counter, transports, name, rp_id, created_at FROM passkeys WHERE rp_id = ? ORDER BY created_at", rpID)
+      .toArray();
   }
 
   addPasskey(key: Omit<Passkey, "created_at">): void {
     this.sql.exec(
-      "INSERT INTO passkeys (id, public_key, counter, transports, name, created_at) VALUES (?, ?, ?, ?, ?, ?)",
+      "INSERT INTO passkeys (id, public_key, counter, transports, name, rp_id, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
       key.id,
       key.public_key,
       key.counter,
       key.transports,
       key.name,
+      key.rp_id,
       Date.now(),
     );
     this.sql.exec("INSERT INTO settings (key, value) VALUES ('passkey_bootstrapped', '1') ON CONFLICT (key) DO NOTHING");
@@ -481,6 +494,58 @@ export class Ledger extends DurableObject<Env> {
       .toArray()[0];
     this.sql.exec("DELETE FROM challenges WHERE id = ?", id);
     return found ?? null;
+  }
+
+  /** A one-use code, good for CHALLENGE_TTL_MS, that lets the client register its first passkey on its own RP ID. */
+  createEnrollCode(): string {
+    const alphabet = "ABCDEFGHJKMNPQRSTVWXYZ23456789";
+    const code = [...crypto.getRandomValues(new Uint8Array(8))].map((b) => alphabet[b % alphabet.length]).join("");
+    this.sql.exec("INSERT INTO challenges (id, purpose, subject, data, challenge, created_at) VALUES (?, 'enroll-code', 'owner', '{}', '', ?)", code, Date.now());
+    return code;
+  }
+
+  takeEnrollCode(code: string): boolean {
+    return this.takeChallenge(code.trim().toUpperCase(), "enroll-code", "owner") !== null;
+  }
+
+  /** A signed-in client device. Only the token's hash is kept; the token itself lives in the device's cookie. */
+  async createClientSession(device: string): Promise<string> {
+    const token = randomToken("cs_", 32);
+    const now = Date.now();
+    this.sql.exec(
+      "INSERT INTO client_sessions (hash, id, device, created_at, last_used_at) VALUES (?, ?, ?, ?, ?)",
+      await sha256(token),
+      randomToken("s_", 8),
+      device.slice(0, 64) || "device",
+      now,
+      now,
+    );
+    return token;
+  }
+
+  /** The live session this token holds, or null. Unused for CLIENT_SESSION_IDLE_MS, a session ends. */
+  async clientSession(token: string): Promise<ClientSession | null> {
+    const now = Date.now();
+    const found = this.sql
+      .exec<ClientSession>("SELECT id, device, created_at, last_used_at FROM client_sessions WHERE hash = ? AND revoked_at IS NULL", await sha256(token))
+      .toArray()[0];
+    if (!found || now - found.last_used_at > CLIENT_SESSION_IDLE_MS) return null;
+    if (now - found.last_used_at > 60_000) this.sql.exec("UPDATE client_sessions SET last_used_at = ? WHERE id = ?", now, found.id);
+    return found;
+  }
+
+  async endClientSession(token: string): Promise<void> {
+    this.sql.exec("UPDATE client_sessions SET revoked_at = ? WHERE hash = ? AND revoked_at IS NULL", Date.now(), await sha256(token));
+  }
+
+  clientSessions(): ClientSession[] {
+    return this.sql
+      .exec<ClientSession>("SELECT id, device, created_at, last_used_at FROM client_sessions WHERE revoked_at IS NULL AND last_used_at > ? ORDER BY last_used_at DESC", Date.now() - CLIENT_SESSION_IDLE_MS)
+      .toArray();
+  }
+
+  revokeClientSession(id: string): void {
+    this.sql.exec("UPDATE client_sessions SET revoked_at = ? WHERE id = ? AND revoked_at IS NULL", Date.now(), id);
   }
 
   async createToken(name: string): Promise<string> {

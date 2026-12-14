@@ -14,6 +14,7 @@
 // idle month costs no duration. In phase 1 it holds only box links and land work: no turns, topics, schedules, or cards.
 import { DurableObject } from "cloudflare:workers";
 import type { Notice } from "../../gateway/src/contract";
+import { type BotView, type ServerFrame, parseClientFrame } from "./clientwire";
 import type { Env } from "./env";
 import {
   type Command,
@@ -73,6 +74,15 @@ interface Attachment {
   token: string;
   checkedAt: number;
 }
+
+/** A signed-in client device's socket: its session token, checked with the gateway as a box's bot token is. */
+interface ClientAttachment {
+  client: true;
+  token: string;
+  checkedAt: number;
+}
+
+const CLIENT_TAG = "client";
 
 /** The one owner today; the Desk's name carries it, so a second owner gets a separate Desk with no data to move. */
 export const OWNER = "owner";
@@ -261,6 +271,8 @@ export class Desk extends DurableObject<Env> {
    * of the owner's Sprites may connect: its first hello makes it a project. An older socket of the same Sprite is
    * closed (1000, "replaced"): one link per Sprite. */
   async fetch(request: Request): Promise<Response> {
+    const client = request.headers.get("x-client-session");
+    if (client) return this.clientSocket(request, client);
     const sprite = request.headers.get("x-sprite");
     const token = request.headers.get("x-bot-token");
     if (!sprite || !token) return new Response(null, { status: 403 });
@@ -272,7 +284,50 @@ export class Desk extends DurableObject<Env> {
     return new Response(null, { status: 101, webSocket: pair[0] });
   }
 
+  /** A client device's socket, after the Worker found its session live. Every device of the owner holds one. */
+  private clientSocket(request: Request, token: string): Response {
+    if (request.headers.get("upgrade")?.toLowerCase() !== "websocket") return new Response(null, { status: 426 });
+    const pair = new WebSocketPair();
+    this.ctx.acceptWebSocket(pair[1], [CLIENT_TAG]);
+    pair[1].serializeAttachment({ client: true, token, checkedAt: Date.now() } satisfies ClientAttachment);
+    return new Response(null, { status: 101, webSocket: pair[0] });
+  }
+
+  private async clientMessage(ws: WebSocket, data: string | ArrayBuffer): Promise<void> {
+    if (!(await this.clientServed(ws, Date.now())) || typeof data !== "string") return;
+    const frame = parseClientFrame(data);
+    if (!frame) return;
+    if (frame.t === "hello") send(ws, { t: "snapshot", seq: 0, bots: this.botViews() });
+  }
+
+  private botViews(): BotView[] {
+    return this.sql
+      .exec<{ name: string }>("SELECT name FROM projects ORDER BY name")
+      .toArray()
+      .map((r) => ({ id: String(r.name), name: String(r.name) }));
+  }
+
+  /** Whether a client socket's session is still live, asked of the gateway again once TOKEN_RECHECK_MS has passed. */
+  private async clientServed(ws: WebSocket, now: number): Promise<boolean> {
+    const a = ws.deserializeAttachment() as ClientAttachment;
+    if (now - a.checkedAt < TOKEN_RECHECK_MS) return true;
+    let live: boolean;
+    try {
+      live = (await this.env.GATEWAY.clientSession(a.token)) !== null;
+    } catch {
+      hangUp(ws, 1011, "cannot check the session");
+      return false;
+    }
+    if (!live) {
+      hangUp(ws, 1008, "signed out");
+      return false;
+    }
+    ws.serializeAttachment({ ...a, checkedAt: now } satisfies ClientAttachment);
+    return true;
+  }
+
   async webSocketMessage(ws: WebSocket, data: string | ArrayBuffer): Promise<void> {
+    if ((ws.deserializeAttachment() as Partial<ClientAttachment>).client) return this.clientMessage(ws, data);
     if (!(await this.serving(ws, Date.now())) || typeof data !== "string") return;
     const frame = parseBoxFrame(data);
     if (!frame) return;
@@ -1084,6 +1139,14 @@ export function desk(env: Env): DurableObjectStub<Desk> {
 
 export function attachment(ws: WebSocket): Attachment {
   return ws.deserializeAttachment() as Attachment;
+}
+
+function send(ws: WebSocket, frame: ServerFrame): void {
+  try {
+    ws.send(JSON.stringify(frame));
+  } catch {
+    // the device went away; it says hello again when it comes back
+  }
 }
 
 function hangUp(ws: WebSocket, code: number, reason: string): void {

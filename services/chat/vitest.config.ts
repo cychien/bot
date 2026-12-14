@@ -17,6 +17,8 @@ function worker() {
         OWNER_TELEGRAM_ID: "1001",
         SPRITES_TOKEN: "sprites-token",
         SPRITES_ORG: "bot-979",
+        APP_ORIGIN: "https://app.example.com",
+        RP_ID: "example.com",
       },
       workers: [
         { name: "gateway", modules: true, scriptPath: here("./test/fakes/gateway.js"), compatibilityDate: "2026-11-01" },

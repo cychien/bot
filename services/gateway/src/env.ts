@@ -31,6 +31,9 @@ export interface Env {
   TIMEZONE?: string;
   DATAFORSEO_BASE?: string;
   TELEGRAM_API_BASE?: string;
+  /** The RP ID of the gateway's own passkey pages; unset, the page's host. On the owner's domain it is the domain itself,
+   * so the client at app.<domain> and these pages share one passkey. */
+  RP_ID?: string;
   /** A new value forgets every passkey on the next /admin visit (`wrangler deploy --var PASSKEY_RESET:<date>`). */
   PASSKEY_RESET?: string;
 }

@@ -5,7 +5,7 @@ import { installationTokenRoute, previewBootRoute } from "./github";
 import { Ledger, type Passkey, ceilingProblem, grantRequestProblem, ledger, tokenNameProblem } from "./ledger";
 import { announce } from "./notices";
 import { OPERATIONS, type Provider, type Task, menu } from "./operations";
-import { PasskeyError, assertionOptions, register, registrationOptions, verifyAssertion } from "./passkey";
+import { PasskeyError, assertionOptions, gatewaySite, register, registrationOptions, verifyAssertion } from "./passkey";
 import { adminPage, approvalPage, grantPage, messagePage, tokenCreatedPage } from "./pages";
 import { spriteTokenRoute, urlAuthRoute } from "./sprites";
 import { forwardLogs } from "./telemetry";
@@ -123,7 +123,7 @@ async function decision(request: Request, kind: keyof typeof DECISIONS): Promise
 async function approval(request: Request, env: Env, ctx: ExecutionContext, path: string): Promise<Response> {
   if (request.method === "POST" && !sameOrigin(request)) return json({ message: "This must be sent from the gateway's own page." }, 403);
   const book = ledger(env);
-  const hasPasskey = async () => ((await book.passkeys()) as Passkey[]).length > 0;
+  const hasPasskey = async () => ((await book.passkeys(gatewaySite(request, env.RP_ID).rpID)) as Passkey[]).length > 0;
   try {
     const ticketStep = /^\/approve\/(t_[A-Za-z0-9_-]+)(?:\/(options|verify))?$/.exec(path);
     if (ticketStep) {
@@ -136,10 +136,10 @@ async function approval(request: Request, env: Env, ctx: ExecutionContext, path:
       if (step === "options") {
         const chosen = await decision(request, "ticket");
         if (!chosen) return json({ message: "decision must be approve or deny." }, 400);
-        return json(await assertionOptions(book, request, "ticket", id, { decision: chosen }));
+        return json(await assertionOptions(book, gatewaySite(request, env.RP_ID), "ticket", id, { decision: chosen }));
       }
       const body = await jsonBody(request);
-      const { data, passkey } = await verifyAssertion(book, request, String(body.challengeId), "ticket", id, body.response as never);
+      const { data, passkey } = await verifyAssertion(book, gatewaySite(request, env.RP_ID), String(body.challengeId), "ticket", id, body.response as never);
       const decided = await book.decide(id, (data as { decision: string }).decision === "approve", `passkey ${passkey}`);
       ctx.waitUntil(announce(env, { kind: "decided", id, status: decided.status as "approved" | "denied", session: decided.session }));
       return json({ next: `/approve/${id}` });
@@ -155,10 +155,10 @@ async function approval(request: Request, env: Env, ctx: ExecutionContext, path:
       if (step === "options") {
         const chosen = await decision(request, "grant");
         if (!chosen) return json({ message: "decision must be allow or decline." }, 400);
-        return json(await assertionOptions(book, request, "grant", id, { decision: chosen }));
+        return json(await assertionOptions(book, gatewaySite(request, env.RP_ID), "grant", id, { decision: chosen }));
       }
       const body = await jsonBody(request);
-      const { data, passkey } = await verifyAssertion(book, request, String(body.challengeId), "grant", id, body.response as never);
+      const { data, passkey } = await verifyAssertion(book, gatewaySite(request, env.RP_ID), String(body.challengeId), "grant", id, body.response as never);
       const decided = (data as { decision: string }).decision === "allow" ? await book.approveGrant(id, `passkey ${passkey}`) : await book.endGrant(id);
       if (decided) ctx.waitUntil(announce(env, { kind: "decided", id, status: decided.status as "active" | "ended", session: decided.session }));
       return json({ next: `/approve/grant/${id}` });
@@ -182,24 +182,24 @@ async function owner(request: Request, env: Env, ctx: ExecutionContext, path: st
   if (env.PASSKEY_RESET && (await book.resetPasskeys(env.PASSKEY_RESET))) {
     console.log(JSON.stringify({ "event.name": "gateway.passkeys_reset", mark: env.PASSKEY_RESET, by: email }));
   }
-  const hasPasskey = async () => ((await book.passkeys()) as Passkey[]).length > 0;
+  const hasPasskey = async () => ((await book.passkeys(gatewaySite(request, env.RP_ID).rpID)) as Passkey[]).length > 0;
   try {
     if (path === "/admin/passkeys/options" && request.method === "POST") {
       const name = String((await jsonBody(request)).name ?? "passkey");
-      if (await hasPasskey()) return json({ authorize: true, ...(await assertionOptions(book, request, "authorize-register", "owner", { name })) });
+      if (await hasPasskey()) return json({ authorize: true, ...(await assertionOptions(book, gatewaySite(request, env.RP_ID), "authorize-register", "owner", { name })) });
       if (await book.bootstrapped()) {
         return json({ message: "Every passkey was removed; deploy the gateway with a new PASSKEY_RESET to register a first one again." }, 409);
       }
-      return json(await registrationOptions(book, request, email, name));
+      return json(await registrationOptions(book, gatewaySite(request, env.RP_ID), email, name));
     }
     if (path === "/admin/passkeys/authorize" && request.method === "POST") {
       const body = await jsonBody(request);
-      const { data } = await verifyAssertion(book, request, String(body.challengeId), "authorize-register", "owner", body.response as never);
-      return json(await registrationOptions(book, request, email, String((data as { name?: string }).name ?? "passkey")));
+      const { data } = await verifyAssertion(book, gatewaySite(request, env.RP_ID), String(body.challengeId), "authorize-register", "owner", body.response as never);
+      return json(await registrationOptions(book, gatewaySite(request, env.RP_ID), email, String((data as { name?: string }).name ?? "passkey")));
     }
     if (path === "/admin/passkeys/register" && request.method === "POST") {
       const body = await jsonBody(request);
-      await register(book, request, String(body.challengeId), body.response as never);
+      await register(book, gatewaySite(request, env.RP_ID), String(body.challengeId), body.response as never);
       return json({ next: "/admin" });
     }
     if (path === "/admin" && request.method === "GET") {
@@ -209,11 +209,25 @@ async function owner(request: Request, env: Env, ctx: ExecutionContext, path: st
         tokens: await book.tokens(),
         tickets: await book.tickets(),
         grants: await book.grants(),
-        passkeys: await book.passkeys(),
+        passkeys: await book.passkeys(gatewaySite(request, env.RP_ID).rpID),
         bootstrapped: await book.bootstrapped(),
         audit: await book.audit(),
         ceiling: await book.dailyGrantCeiling(),
+        clientDevices: await book.clientSessions(),
       });
+    }
+    if (path === "/admin/client-code/options" && request.method === "POST") {
+      return json(await assertionOptions(book, gatewaySite(request, env.RP_ID), "authorize-enroll", "owner"));
+    }
+    if (path === "/admin/client-code" && request.method === "POST") {
+      const body = await jsonBody(request);
+      await verifyAssertion(book, gatewaySite(request, env.RP_ID), String(body.challengeId), "authorize-enroll", "owner", body.response as never);
+      return json({ code: await book.createEnrollCode() });
+    }
+    const signOut = /^\/admin\/client-sessions\/(s_[A-Za-z0-9_-]+)\/revoke$/.exec(path);
+    if (signOut && request.method === "POST") {
+      await book.revokeClientSession(signOut[1]);
+      return Response.redirect(new URL("/admin", request.url).toString(), 303);
     }
     const endGrant = /^\/admin\/grants\/(g_[A-Za-z0-9_-]+)\/end$/.exec(path);
     if (endGrant && request.method === "POST") {

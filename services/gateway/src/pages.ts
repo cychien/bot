@@ -1,4 +1,4 @@
-import type { GrantStatus, Passkey, Ticket } from "./ledger";
+import type { ClientSession, GrantStatus, Passkey, Ticket } from "./ledger";
 import type { menu } from "./operations";
 import { escapeHtml as e, grantAsks, usd } from "./util";
 
@@ -169,6 +169,7 @@ interface AdminData {
   bootstrapped: boolean;
   audit: Record<string, unknown>[];
   ceiling: number | null;
+  clientDevices: ClientSession[];
 }
 
 function table(head: string[], rows: string[][], empty: string): string {
@@ -225,6 +226,16 @@ export function adminPage(data: AdminData): Response {
     ]),
     "Nothing charged yet.",
   );
+  const devices = table(
+    ["Device", "Signed in", "Last used", ""],
+    data.clientDevices.map((d) => [
+      e(d.device),
+      when(d.created_at),
+      when(d.last_used_at),
+      `<form method="post" action="/admin/client-sessions/${encodeURIComponent(d.id)}/revoke"><button class="danger">Sign out</button></form>`,
+    ]),
+    "No device is signed in to the chat client.",
+  );
   return page(
     "Bot gateway",
     `<h1>Bot gateway</h1><p class="muted">Signed in as ${e(data.email)}. Today (${e(data.status.day)}): ${usd(data.status.spent_usd)} spent.</p>
@@ -232,6 +243,9 @@ export function adminPage(data: AdminData): Response {
      <h2>Passkeys</h2>${passkeys}
      <div class="actions"><input id="keyname" placeholder="name, e.g. MacBook Touch ID" value="${data.passkeys.length ? "" : "this device"}">
        <button class="primary" id="register">Register a passkey</button></div><p class="muted">${registerNote}</p>
+     <h2>Chat client</h2>${devices}
+     <div class="actions"><button id="clientcode">Make a code for a new device</button></div>
+     <p class="muted" id="clientcodeout">A device whose browser has no passkey for the client yet signs in once with this code, good for five minutes. It asks for your passkey first.</p>
      <h2>Autonomous grants</h2>${grants}
      <p>${data.ceiling === null ? "No daily limit: each run is held only by the amount you allowed it." : `Runs may spend at most ${usd(data.ceiling)} a day in all; past that, each call asks you again.`}</p>
      <form method="post" action="/admin/ceiling" class="inline"><input name="usd" inputmode="decimal" placeholder="dollars a day, empty for none" value="${data.ceiling === null ? "" : data.ceiling}"><button>Set the daily limit</button></form>
@@ -244,6 +258,15 @@ export function adminPage(data: AdminData): Response {
        let step = await post("/admin/passkeys/options", { name });
        if (step.authorize) step = await post("/admin/passkeys/authorize", { challengeId: step.challengeId, response: await assert(step.options), name });
        return post("/admin/passkeys/register", { challengeId: step.challengeId, response: await create(step.options) });
-     }));`,
+     }));
+     document.getElementById("clientcode").addEventListener("click", async (ev) => {
+       const button = ev.currentTarget; button.disabled = true; say("");
+       try {
+         const step = await post("/admin/client-code/options", {});
+         const { code } = await post("/admin/client-code", { challengeId: step.challengeId, response: await assert(step.options) });
+         document.getElementById("clientcodeout").textContent = "Code: " + code + " (five minutes, one use)";
+       } catch (err) { say(err.message); }
+       button.disabled = false;
+     });`,
   );
 }

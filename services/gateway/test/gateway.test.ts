@@ -1155,7 +1155,7 @@ describe("the owner's pages", () => {
     expect((await registerPasskey(intruder, "intruder", intruder)).status).toBe(400);
     const phone = await SoftAuthenticator.create();
     expect((await registerPasskey(phone, "iPhone", owner)).status).toBe(200);
-    expect(((await book().passkeys()) as { name: string }[]).map((k) => k.name)).toEqual(["MacBook", "iPhone"]);
+    expect(((await book().passkeys("gw.example.com")) as { name: string }[]).map((k) => k.name)).toEqual(["MacBook", "iPhone"]);
   });
 
   it("forget every passkey once per PASSKEY_RESET a deploy sets, so a first one registers again on the owner's sign-in", async () => {
@@ -1169,10 +1169,10 @@ describe("the owner's pages", () => {
     const newHost = await SoftAuthenticator.create();
     expect((await registerPasskey(newHost, "iPhone")).body.authorize).toBe(true);
     expect(await adminWith("2026-12-07")).toBe(200);
-    expect(await book().passkeys()).toEqual([]);
+    expect(await book().passkeys("gw.example.com")).toEqual([]);
     expect((await registerPasskey(newHost, "iPhone")).status).toBe(200);
     expect(await adminWith("2026-12-07")).toBe(200);
-    expect(((await book().passkeys()) as { name: string }[]).map((k) => k.name)).toEqual(["iPhone"]);
+    expect(((await book().passkeys("gw.example.com")) as { name: string }[]).map((k) => k.name)).toEqual(["iPhone"]);
     expect((await registerPasskey(await SoftAuthenticator.create(), "intruder")).body.authorize).toBe(true);
   });
 
@@ -1589,5 +1589,80 @@ describe("notices", () => {
 describe("retired routes", () => {
   it("answers the Fly preview token route as unknown", async () => {
     expect((await gateway("/v1/fly/preview-token", { method: "POST" })).status).toBe(404);
+  });
+});
+
+describe("the chat client's sign-in", () => {
+  const rpc = () => (exports as unknown as { GatewayRpc: GatewayContract }).GatewayRpc;
+  const SITE = { origin: "https://app.example.com", rpID: "example.com" };
+
+  async function clientCode(owner: SoftAuthenticator): Promise<string> {
+    const step = await ownerJson("/admin/client-code/options", {});
+    const made = await ownerJson("/admin/client-code", { challengeId: step.body.challengeId, response: await owner.assert(step.body.options, ORIGIN) });
+    expect(made.body).toEqual({ code: expect.any(String) });
+    return made.body.code as string;
+  }
+
+  async function enroll(device: SoftAuthenticator, code: string) {
+    const options = await rpc().clientEnrollOptions(SITE, code);
+    if ("error" in options) return options;
+    return rpc().clientEnroll(SITE, options.challengeId, await device.register(options.options as never, SITE.origin), "iPhone");
+  }
+
+  it("lets a new device register on the client's RP ID only with a fresh code the owner made with their passkey", async () => {
+    expect(await rpc().clientEnrollOptions(SITE, "WRONGCODE")).toEqual({ error: "That code is wrong or expired. Make a new one on the gateway's admin page." });
+    const code = await clientCode(owner);
+    expect(code).toMatch(/^[A-Z2-9]{8}$/);
+    const phone = await SoftAuthenticator.create();
+    const signed = await enroll(phone, code.toLowerCase());
+    expect(signed).toEqual({ session: expect.stringMatching(/^cs_/) });
+    expect(await rpc().clientSession((signed as { session: string }).session)).toEqual({ id: expect.stringMatching(/^s_/), device: "iPhone" });
+    expect(await enroll(await SoftAuthenticator.create(), code)).toEqual({ error: "That code is wrong or expired. Make a new one on the gateway's admin page." });
+    expect(((await book().passkeys("example.com")) as { name: string }[]).map((k) => k.name)).toEqual(["client"]);
+    expect(((await book().passkeys("gw.example.com")) as { name: string }[]).map((k) => k.name)).toEqual(["MacBook"]);
+  });
+
+  it("signs in only with a user-verified passkey of the client's own RP ID, and a session ends when signed out or revoked", async () => {
+    const phone = await SoftAuthenticator.create();
+    await enroll(phone, await clientCode(owner));
+
+    const stranger = await rpc().clientSignInOptions(SITE);
+    if ("error" in stranger) throw new Error(stranger.error);
+    expect(await rpc().clientSignIn(SITE, stranger.challengeId, await owner.assert(stranger.options as never, SITE.origin), "laptop")).toEqual({
+      error: "That passkey is not registered with this gateway.",
+    });
+    const wrongOrigin = await rpc().clientSignInOptions(SITE);
+    if ("error" in wrongOrigin) throw new Error(wrongOrigin.error);
+    const elsewhere = await rpc().clientSignIn(SITE, wrongOrigin.challengeId, await phone.assert(wrongOrigin.options as never, "https://evil.example.net"), "laptop");
+    expect("error" in elsewhere).toBe(true);
+
+    const options = await rpc().clientSignInOptions(SITE);
+    if ("error" in options) throw new Error(options.error);
+    const signed = await rpc().clientSignIn(SITE, options.challengeId, await phone.assert(options.options as never, SITE.origin), "laptop");
+    if (!("session" in signed)) throw new Error(signed.error);
+    expect(await rpc().clientSession(signed.session)).toMatchObject({ device: "laptop" });
+    expect(await rpc().clientSession("cs_made-up")).toBeNull();
+    expect(await rpc().clientSession("sg_not-a-session")).toBeNull();
+
+    await rpc().clientSignOut(signed.session);
+    expect(await rpc().clientSession(signed.session)).toBeNull();
+
+    const again = await rpc().clientSignInOptions(SITE);
+    if ("error" in again) throw new Error(again.error);
+    const second = await rpc().clientSignIn(SITE, again.challengeId, await phone.assert(again.options as never, SITE.origin), "iPad");
+    if (!("session" in second)) throw new Error(second.error);
+    const listed = (await book().clientSessions()) as { id: string; device: string }[];
+    expect(listed.map((d) => d.device)).toEqual(["iPad", "iPhone"]);
+    const page = await (await asOwner("/admin")).text();
+    expect(page).toContain("iPad");
+    const ipad = listed.find((d) => d.device === "iPad")!;
+    expect((await asOwner(`/admin/client-sessions/${ipad.id}/revoke`, form({}))).status).toBe(303);
+    expect(await rpc().clientSession(second.session)).toBeNull();
+  });
+
+  it("asks for the owner's gateway passkey before making a code", async () => {
+    const step = await ownerJson("/admin/client-code/options", {});
+    const forged = await ownerJson("/admin/client-code", { challengeId: step.body.challengeId, response: await (await SoftAuthenticator.create()).assert(step.body.options, ORIGIN) });
+    expect(forged).toEqual({ status: 400, body: { message: "That passkey is not registered with this gateway." } });
   });
 });

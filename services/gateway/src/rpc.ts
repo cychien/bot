@@ -6,6 +6,11 @@ import { WorkerEntrypoint } from "cloudflare:workers";
 import { origin, runCall } from "./call";
 import type {
   Access,
+  ClientCeremony,
+  ClientDevice,
+  ClientRefusal,
+  ClientSignedIn,
+  ClientSite,
   CallOutcome,
   Decided,
   GatewayContract,
@@ -24,6 +29,7 @@ import { issue } from "./github";
 import { grantRequestProblem, ledger } from "./ledger";
 import { announce } from "./notices";
 import { described } from "./operations";
+import { PasskeyError, assertionOptions, register, registrationOptions, verifyAssertion } from "./passkey";
 import { spending } from "./spending";
 
 export class GatewayRpc extends WorkerEntrypoint<Env> implements GatewayContract {
@@ -71,5 +77,51 @@ export class GatewayRpc extends WorkerEntrypoint<Env> implements GatewayContract
 
   async spending(range: SpendRange): Promise<Spending> {
     return spending(this.env, range);
+  }
+
+  async clientEnrollOptions(site: ClientSite, code: string): Promise<ClientCeremony | ClientRefusal> {
+    const book = ledger(this.env);
+    if (typeof code !== "string" || !(await book.takeEnrollCode(code))) return { error: "That code is wrong or expired. Make a new one on the gateway's admin page." };
+    return refusing(() => registrationOptions(book, site, "owner", "client", "client-register"));
+  }
+
+  async clientEnroll(site: ClientSite, challengeId: string, response: unknown, device: string): Promise<ClientSignedIn | ClientRefusal> {
+    const book = ledger(this.env);
+    return refusing(async () => {
+      await register(book, site, String(challengeId), response as never, "client-register");
+      return { session: await book.createClientSession(String(device)) };
+    });
+  }
+
+  async clientSignInOptions(site: ClientSite): Promise<ClientCeremony | ClientRefusal> {
+    return refusing(() => assertionOptions(ledger(this.env), site, "client-sign-in", site.origin));
+  }
+
+  async clientSignIn(site: ClientSite, challengeId: string, response: unknown, device: string): Promise<ClientSignedIn | ClientRefusal> {
+    const book = ledger(this.env);
+    return refusing(async () => {
+      await verifyAssertion(book, site, String(challengeId), "client-sign-in", site.origin, response as never);
+      return { session: await book.createClientSession(String(device)) };
+    });
+  }
+
+  async clientSession(token: string): Promise<ClientDevice | null> {
+    if (typeof token !== "string" || !token.startsWith("cs_")) return null;
+    const found = await ledger(this.env).clientSession(token);
+    return found && { id: found.id, device: found.device };
+  }
+
+  async clientSignOut(token: string): Promise<void> {
+    if (typeof token === "string" && token) await ledger(this.env).endClientSession(token);
+  }
+}
+
+/** A ceremony that fails for a reason the owner can act on answers it; anything else is the gateway's own failure. */
+async function refusing<T>(run: () => Promise<T>): Promise<T | ClientRefusal> {
+  try {
+    return await run();
+  } catch (error) {
+    if (error instanceof PasskeyError) return { error: error.message };
+    throw error;
   }
 }
