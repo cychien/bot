@@ -16,6 +16,8 @@
   // SPRITES_ORG: the owner's Sprites organization, as in https://http--<sprite>--default--<SPRITES_ORG>.sprites.app;
   // it must match services/sprites/sprites.json
   // The client lives on the owner's domain; its passkeys' RP ID is the domain itself, shared with the gateway's pages.
+  // Routes turn workers.dev off unless it is named: boxes provisioned before the move still dial it.
+  "workers_dev": true,
   "routes": [{ "pattern": "app.hirebucky.com", "custom_domain": true }],
   "vars": {
     "TIMEZONE": "Asia/Taipei",
