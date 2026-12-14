@@ -664,7 +664,7 @@ class OnTheSprite(Harness):
         self.assertEqual((code, err), (0, ""), self.sprite.outputs)
         h = self.sprite.home
         self.assertEqual(self.sprite.outputs[-1], "check: ok\n")
-        self.assertEqual(json.loads((h / ".claude" / "settings.json").read_text())["permissions"], {"defaultMode": "default"})
+        self.assertEqual(json.loads((h / ".claude" / "settings.json").read_text())["permissions"], {"defaultMode": "auto"})
         self.assertEqual(json.loads((h / ".claude.json").read_text()), {
             "userID": "u1",
             "mcpServers": {"tools": {"type": "http", "url": "https://tools.xyz030206.workers.dev/mcp",
@@ -791,7 +791,7 @@ class RemoteSteps(unittest.TestCase):
         self.assertEqual(out, "claude: settings and the tools MCP server written\n")
         self.assertFalse((self.sprite.home / ".claude.image").exists())
         self.assertEqual(json.loads((self.sprite.home / ".claude" / "settings.json").read_text()),
-                         {"permissions": {"defaultMode": "default"}})
+                         {"permissions": {"defaultMode": "auto"}})
 
     def test_claude_keeps_an_earlier_backup(self):
         (self.sprite.home / ".claude.image").mkdir()

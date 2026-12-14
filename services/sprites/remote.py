@@ -155,8 +155,9 @@ def has_secret(name):
 
 
 def claude(tools):
-    """Move the image's preinstalled Claude Code configuration aside once, then keep ours: no bypassPermissions, the
-    tools MCP server with the bot token read from the environment. Settings are merged, so skit's hooks survive a
+    """Move the image's preinstalled Claude Code configuration aside once, then keep ours: auto mode, never
+    bypassPermissions, since every session here runs headless with nobody to answer a prompt, and the tools MCP server
+    with the bot token read from the environment. Settings are merged, so skit's hooks survive a
     rerun."""
     marker = agents() / "sprites" / "claude-replaced"
     config, state_file = home() / ".claude", home() / ".claude.json"
@@ -173,7 +174,7 @@ def claude(tools):
     config.mkdir(exist_ok=True)
     settings = read_json(config / "settings.json")
     settings.pop("permissionMode", None)
-    settings.setdefault("permissions", {})["defaultMode"] = "default"
+    settings.setdefault("permissions", {})["defaultMode"] = "auto"
     write_json(config / "settings.json", settings)
     state = read_json(state_file)
     state.pop("bypassPermissionsModeAccepted", None)
