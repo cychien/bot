@@ -1753,6 +1753,17 @@ class Snapshot(unittest.TestCase):
         for body in ("plain comment", '<!-- land:journal v1 {"kind": "other"} -->', "<!-- land:journal v1 {nope -->"):
             self.assertIsNone(github.journal_entry(body))
 
+    def test_a_quoted_html_comment_stays_inside_the_journal_mark_and_shows_as_typed(self):
+        quoted = "[IC_1] cychien: change `<!-- a -->` to `<!-- b -->` & cc @octocat #12 *now*"
+        entry = model.Round(dataclasses.replace(RECEIPT, cause="review", failed=(quoted,)), R1)
+        text = github.journal_text(entry)
+        self.assertEqual(text.count("-->"), 1)
+        self.assertTrue(text.endswith(" -->"))
+        self.assertIn("change `\\u003c!-- a --\\u003e` to `\\u003c!-- b --\\u003e` \\u0026 cc", text)
+        self.assertEqual(github.journal_entry(text), entry)
+        self.assertEqual(github.literal(quoted + "\n  next line"),
+                         "\\[IC\\_1\\] cychien: change \\`\\<\\!-- a --\\>\\` to \\`\\<\\!-- b --\\>\\` \\& cc \\@octocat \\#12 \\*now\\* next line")
+
 
 def fake_send(answers):
     calls = []

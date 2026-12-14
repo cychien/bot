@@ -599,7 +599,7 @@ def apply(action: model.Action, bot: Optional[github.Bot], local: workspace.Loca
         head = local.head
         top = workspace.out(local.root, "log", "-1", "--format=%B", "HEAD")
         if not receipts.is_receipt_for(top, r.prior, r.round) and not any(p.receipt and p.receipt.prior == r.prior for p in snap.receipts):
-            bot.journal(snap, model.Round(r, head), f"Fix round {r.round} of {model.MAX_FIX_ROUNDS} ({r.cause}: {', '.join(r.failed)[:300]}), "
+            bot.journal(snap, model.Round(r, head), f"Fix round {r.round} of {model.MAX_FIX_ROUNDS} ({r.cause}: {github.literal(', '.join(r.failed)[:300])}), "
                                                     f"pushed as {head[:12]}.")
         rewritten = snap.stack is not None and not workspace.is_ancestor(local.root, snap.head, head)
         push(bot, local, action.branch, head, lease=snap.head if rewritten else None)

@@ -46,6 +46,7 @@ REUSE_MARGIN_S = 5 * 60
 REFUSED = ("not_gated", "not_installed")
 JOURNAL_MARK = "<!-- land:journal v1 "
 MARK_END = " -->"
+MARKDOWN_ACTIVE = re.compile(r"([\\`*_\[\]<>#!|~&@])")
 EXCERPT_CHARS = 400
 LOG_TAIL_CHARS = 4000
 ACTIONS_APP = "github-actions"
@@ -130,7 +131,16 @@ def journal_text(entry: model.JournalEntry) -> str:
         data = {"kind": "round", "head": entry.head, "receipt": receipts.data(entry.receipt)}
     else:
         data = {"kind": "parked", "head": entry.head}
-    return f"{JOURNAL_MARK}{json.dumps(data, sort_keys=True, ensure_ascii=False)}{MARK_END}"
+    # A quoted `-->` would end the comment early and spill the rest onto the page.
+    encoded = json.dumps(data, sort_keys=True, ensure_ascii=False)
+    for char in "&<>":
+        encoded = encoded.replace(char, f"\\u{ord(char):04x}")
+    return f"{JOURNAL_MARK}{encoded}{MARK_END}"
+
+
+def literal(text: str) -> str:
+    """Text someone else wrote, shown as typed on one line: none of its markup, HTML, mentions, or references act."""
+    return MARKDOWN_ACTIVE.sub(r"\\\1", " ".join(text.split()))
 
 
 def journal_entry(body: str) -> Optional[model.JournalEntry]:
@@ -999,14 +1009,14 @@ def hands_for(config: model.RepoConfig) -> type:
 
 def park_text(snap: model.Snapshot, action: model.Park) -> str:
     lines = [f"Parked: {model.MAX_FIX_ROUNDS} fix rounds did not get this pull request through, so land stops here and pushes "
-             "nothing more.", "", f"Still failing on {snap.head[:12]}: {'; '.join(action.failed) or 'unknown'}", ""]
+             "nothing more.", "", f"Still failing on {snap.head[:12]}: {literal('; '.join(action.failed)) or 'unknown'}", ""]
     for pushed in action.rounds:
         r = pushed.receipt
         if r is None:
             lines.append(f"- {pushed.commit[:12]}: a receipt that does not parse, counted as a round")
             continue
-        tried = "; ".join(r.tried) or "no commit subjects"
-        lines.append(f"- Round {r.round} ({r.cause}, answering {r.prior[:12]}): {'; '.join(r.failed) or 'unknown'}. Tried: {tried}")
+        tried = literal("; ".join(r.tried)) or "no commit subjects"
+        lines.append(f"- Round {r.round} ({r.cause}, answering {r.prior[:12]}): {literal('; '.join(r.failed)) or 'unknown'}. Tried: {tried}")
     lines += ["", f"Auto-merge is off. To hand it back to land, remove the `{model.LABEL_PARKED}` label and run "
                   f"`land.py next {snap.ref.text}`; or take it over by hand."]
     return "\n".join(lines)
