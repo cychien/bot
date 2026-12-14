@@ -114,9 +114,23 @@ describe("box against a fake Desk", () => {
     assert.deepEqual(finished.outcome, { kind: "done" });
     assert.equal(finished.reply, "echo: hi (turn 1 of this process, 1 in session)");
     assert.deepEqual(finished.usage, { apiEquivalentUsd: 0.0125, inputTokens: 100, outputTokens: 20, cacheReadTokens: 0, cacheCreationTokens: 0, durationMs: 42 });
-    assert.deepEqual(starts()[0]!.args.slice(0, 10), [
-      "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--replay-user-messages", "--session-id", S1, "--mcp-config",
+    assert.deepEqual(starts()[0]!.args.slice(0, 11), [
+      "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--replay-user-messages", "--include-partial-messages", "--session-id", S1, "--mcp-config",
     ]);
+  });
+
+  test("a streaming reply reaches the Desk as the whole text so far, at most one frame per turn every 100 ms, never after it finished", async () => {
+    await boot();
+    await desk.until("hello", () => desk.connected && desk.frames.length > 0);
+    desk.send({ t: "turn", turn: "c:1", session: { id: S1, fresh: true }, text: "stream:20" });
+    await desk.until("finished", () => desk.finished("c:1") !== undefined);
+    await new Promise((r) => setTimeout(r, 250));
+    const frames = desk.of("c:1");
+    const drafts = frames.filter((f) => f.t === "delta").map((f) => (f as { text: string }).text);
+    const all = Array.from({ length: 20 }, (_, i) => `${i + 1} `).join("");
+    assert.ok(drafts.length >= 3 && drafts.length <= 9, `${drafts.length} delta frames for 20 chunks over 600 ms`);
+    assert.ok(drafts.every((d, i) => all.startsWith(d) && (i === 0 || d.length > drafts[i - 1]!.length)), drafts.join(" | "));
+    assert.equal(frames.findIndex((f) => f.t === "finished"), frames.length - 1);
   });
 
   test("the Sprite is kept awake while a turn runs and let go once it finishes", async () => {
@@ -198,7 +212,7 @@ describe("box against a fake Desk", () => {
     desk.send({ t: "turn", turn: "tg:1:21", session: { id: S1, fresh: false }, text: "two" });
     await desk.until("second", () => desk.finished("tg:1:21") !== undefined);
     assert.equal(reply("tg:1:21"), "echo: two (turn 1 of this process, 2 in session)");
-    assert.deepEqual(starts().map((s) => s.args[7]), ["--session-id", "--resume"]);
+    assert.deepEqual(starts().map((s) => s.args[8]), ["--session-id", "--resume"]);
   });
 
   test("after a restart the session resumes from its transcript with --resume", async () => {
@@ -212,7 +226,7 @@ describe("box against a fake Desk", () => {
     desk.send({ t: "turn", turn: "tg:1:7", session: { id: S1, fresh: false }, text: "after" });
     await desk.until("resumed", () => desk.finished("tg:1:7") !== undefined);
     assert.equal(reply("tg:1:7"), "echo: after (turn 1 of this process, 2 in session)");
-    assert.deepEqual(starts().map((s) => s.args.slice(7, 9)), [["--session-id", S1], ["--resume", S1]]);
+    assert.deepEqual(starts().map((s) => s.args.slice(8, 10)), [["--session-id", S1], ["--resume", S1]]);
   });
 
   test("a turn cut off by a crash is reported interrupted at the next start and never run again", async () => {

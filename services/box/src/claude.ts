@@ -33,6 +33,7 @@ export function spawnSpec(config: BoxConfig, session: SessionRef, resume: boolea
       "stream-json",
       "--verbose",
       "--replay-user-messages",
+      "--include-partial-messages",
       resume ? "--resume" : "--session-id",
       session.id,
       "--mcp-config",
@@ -127,6 +128,9 @@ export type StreamMessage =
   /** With --replay-user-messages, the owner's message echoed back: Claude Code took the turn. */
   | { type: "user"; isReplay: true }
   | { type: "assistant"; content: readonly ContentBlock[] }
+  /** With --include-partial-messages: a new assistant message starts, or its text grows by `text`. */
+  | { type: "partial"; start: true }
+  | { type: "partial"; start: false; text: string }
   | {
       type: "result";
       isError: boolean;
@@ -173,6 +177,13 @@ export function parseLine(line: string): StreamMessage | null {
     }
     return { type: "assistant", content: blocks };
   }
+  if (m.type === "stream_event") {
+    const event = object(m.event);
+    if (event?.type === "message_start") return { type: "partial", start: true };
+    const delta = object(event?.delta);
+    if (event?.type === "content_block_delta" && delta?.type === "text_delta" && typeof delta.text === "string") return { type: "partial", start: false, text: delta.text };
+    return null;
+  }
   if (m.type === "result") {
     const usage = object(m.usage) ?? {};
     return {
@@ -199,15 +210,18 @@ export interface Reading {
   turn: TurnId | null;
   started: boolean;
   totals: { usd: number; input: number; output: number; cacheRead: number; cacheCreation: number } | null;
+  /** The current assistant message's text so far, from partial messages. */
+  draft: string;
 }
 
-export const FRESH_READING: Reading = { turn: null, started: false, totals: null };
+export const FRESH_READING: Reading = { turn: null, started: false, totals: null, draft: "" };
 
 /** A turn's frame before the journal numbers it: everything the box says about a turn. */
 export type Emit =
   | Omit<Extract<BoxFrame, { t: "accepted" }>, "seq">
   | Omit<Extract<BoxFrame, { t: "started" }>, "seq">
   | Extract<BoxFrame, { t: "progress" }>
+  | Extract<BoxFrame, { t: "delta" }>
   | Omit<Extract<BoxFrame, { t: "finished" }>, "seq">;
 
 /** Text this short may be Claude Code's own refusal rather than a reply that happens to mention a limit. */
@@ -233,6 +247,11 @@ export function translate(message: StreamMessage, reading: Reading, session: str
   switch (message.type) {
     case "system":
       return { emits: [], reading };
+    case "partial": {
+      if (turn === null) return { emits: [], reading };
+      const draft = message.start ? "" : reading.draft + message.text;
+      return { emits: message.start ? [] : [{ t: "delta", turn, text: draft }], reading: { ...reading, draft } };
+    }
     case "user":
       if (turn === null || reading.started) return { emits: [], reading };
       return { emits: [{ t: "started", turn, session, at: now }], reading: { ...reading, started: true } };
@@ -253,7 +272,7 @@ export function translate(message: StreamMessage, reading: Reading, session: str
         cacheRead: message.usage.cacheReadTokens,
         cacheCreation: message.usage.cacheCreationTokens,
       };
-      const next: Reading = { turn: null, started: false, totals: after };
+      const next: Reading = { turn: null, started: false, totals: after, draft: "" };
       if (turn === null) return { emits: [], reading: next };
       const outcome = resultOutcome(message.result, message.isError, message.subtype, now);
       const usage = turnUsage(reading.totals, after, message.durationMs);

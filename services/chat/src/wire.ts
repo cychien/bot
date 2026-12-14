@@ -81,6 +81,8 @@ export type BoxFrame =
   | { t: "started"; seq: number; turn: TurnId; session: SessionId; at: number }
   /** Not durable: lost on a dropped link, superseded by the next one. */
   | { t: "progress"; turn: TurnId; steps: Step[] }
+  /** Not durable: the reply being written, the whole of the current assistant message so far, at most every 100 ms. */
+  | { t: "delta"; turn: TurnId; text: string }
   | { t: "finished"; seq: number; turn: TurnId; outcome: Outcome; reply: string; usage: TurnUsage | null; at: number }
   /** The box closes the link on purpose (its hold policy), so the Desk rings the doorbell next time instead of waiting. */
   | { t: "leaving" }
@@ -225,6 +227,8 @@ export function parseBoxFrame(data: string): BoxFrame | null {
       const steps = f.steps.slice(-STEPS_LIMIT).map(step);
       return steps.every((s) => s !== null) ? { t: "progress", turn: f.turn, steps: steps as Step[] } : null;
     }
+    case "delta":
+      return id(f.turn) && typeof f.text === "string" ? { t: "delta", turn: f.turn, text: cut(f.text, REPLY_LIMIT) } : null;
     case "finished": {
       const o = outcome(f.outcome);
       const u = usage(f.usage);

@@ -117,7 +117,7 @@ export async function reset(): Promise<void> {
   await runInDurableObject(stub, async (_, state) => {
     for (const ws of state.getWebSockets()) ws.close(1000, "reset");
     await state.storage.deleteAlarm();
-    for (const t of ["updates", "projects", "sessions", "turns", "messages", "cards", "notes", "schedules", "budget", "settings", "land_events"]) {
+    for (const t of ["updates", "projects", "sessions", "turns", "messages", "cards", "notes", "schedules", "budget", "settings", "land_events", "chat_messages", "events"]) {
       state.storage.sql.exec(`DELETE FROM ${t}`);
     }
   });

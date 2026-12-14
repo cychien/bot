@@ -55,11 +55,11 @@ describe("spawning", () => {
     const fresh = spawnSpec(config, { id: S, fresh: true }, false, {});
     assert.deepEqual(fresh.argv, [
       "/usr/local/bin/claude", "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
-      "--replay-user-messages", "--session-id", S, "--mcp-config",
+      "--replay-user-messages", "--include-partial-messages", "--session-id", S, "--mcp-config",
       `{"mcpServers":{"tools":{"type":"http","url":"https://tools.example.workers.dev/mcp","headers":{"Authorization":"Bearer \${BOT_TOKEN}","X-Session":"${S}"}}}}`,
     ]);
     assert.equal(fresh.cwd, "/home/sprite/brew-site");
-    assert.deepEqual(spawnSpec(config, { id: S, fresh: false }, true, {}).argv.slice(8, 10), ["--resume", S]);
+    assert.deepEqual(spawnSpec(config, { id: S, fresh: false }, true, {}).argv.slice(9, 11), ["--resume", S]);
   });
 
   test("telemetry goes to the telemetry service under the bot token, logs only", () => {
@@ -180,7 +180,7 @@ describe("reading stream-json", () => {
   });
 
   test("a turn reads as started once, progress per assistant message, then finished with its own usage", () => {
-    let reading: Reading = { turn: "t1", started: false, totals: { usd: 0.1, input: 100, output: 10, cacheRead: 0, cacheCreation: 0 } };
+    let reading: Reading = { turn: "t1", started: false, totals: { usd: 0.1, input: 100, output: 10, cacheRead: 0, cacheCreation: 0 }, draft: "" };
     const replay = translate({ type: "user", isReplay: true }, reading, S, 1000);
     assert.deepEqual(replay.emits, [{ t: "started", turn: "t1", session: S, at: 1000 }]);
     reading = replay.reading;
@@ -208,15 +208,42 @@ describe("reading stream-json", () => {
         at: 1003,
       },
     ]);
-    assert.deepEqual(result.reading, { turn: null, started: false, totals: { usd: 0.25, input: 160, output: 30, cacheRead: 7, cacheCreation: 0 } });
+    assert.deepEqual(result.reading, { turn: null, started: false, totals: { usd: 0.25, input: 160, output: 30, cacheRead: 7, cacheCreation: 0 }, draft: "" });
+  });
+
+  test("partial messages stream the current assistant message's text, starting over with each message", () => {
+    let reading: Reading = { turn: "t1", started: true, totals: null, draft: "" };
+    const lines = [
+      '{"type":"stream_event","event":{"type":"message_start","message":{}}}',
+      '{"type":"stream_event","event":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"Hel"}}}',
+      '{"type":"stream_event","event":{"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":"{"}}}',
+      '{"type":"stream_event","event":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"lo"}}}',
+      '{"type":"stream_event","event":{"type":"message_start","message":{}}}',
+      '{"type":"stream_event","event":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"Done."}}}',
+    ];
+    const emitted = [];
+    for (const line of lines) {
+      const message = parseLine(line);
+      if (!message) continue;
+      const step = translate(message, reading, S, 1);
+      emitted.push(...step.emits);
+      reading = step.reading;
+    }
+    assert.deepEqual(emitted, [
+      { t: "delta", turn: "t1", text: "Hel" },
+      { t: "delta", turn: "t1", text: "Hello" },
+      { t: "delta", turn: "t1", text: "Done." },
+    ]);
+    const idle: Reading = { turn: null, started: false, totals: null, draft: "" };
+    assert.deepEqual(translate({ type: "partial", start: false, text: "x" }, idle, S, 1).emits, []);
   });
 
   test("output with no turn in flight only moves the totals", () => {
-    const idle: Reading = { turn: null, started: false, totals: null };
+    const idle: Reading = { turn: null, started: false, totals: null, draft: "" };
     assert.deepEqual(translate({ type: "user", isReplay: true }, idle, S, 1).emits, []);
     assert.deepEqual(translate({ type: "assistant", content: [{ type: "text", text: "x" }] }, idle, S, 1).emits, []);
     const r = translate({ type: "result", isError: false, subtype: "success", result: "", totalCostUsd: 1, usage: { inputTokens: 1, outputTokens: 1, cacheReadTokens: 1, cacheCreationTokens: 1 }, durationMs: 1 }, idle, S, 1);
-    assert.deepEqual(r, { emits: [], reading: { turn: null, started: false, totals: { usd: 1, input: 1, output: 1, cacheRead: 1, cacheCreation: 1 } } });
+    assert.deepEqual(r, { emits: [], reading: { turn: null, started: false, totals: { usd: 1, input: 1, output: 1, cacheRead: 1, cacheCreation: 1 }, draft: "" } });
   });
 
   test("usage is the difference between cumulative totals; the first result and a counter that went down count whole", () => {
@@ -276,8 +303,8 @@ describe("outcomes", () => {
   });
 
   test("a process that ends mid-turn: stopped, refused, limited, never started, or interrupted", () => {
-    const started = { ending: null, reading: { turn: "t", started: true, totals: null } } as const;
-    const unstarted = { ending: null, reading: { turn: "t", started: false, totals: null } } as const;
+    const started = { ending: null, reading: { turn: "t", started: true, totals: null, draft: "" } } as const;
+    const unstarted = { ending: null, reading: { turn: "t", started: false, totals: null, draft: "" } } as const;
     assert.deepEqual(exitOutcome({ ...started, ending: "stop" }, null, "SIGTERM", "", NOW), { kind: "stopped" });
     assert.deepEqual(exitOutcome(unstarted, 1, null, "Session x is already in use by another process\n", NOW), { kind: "in-terminal" });
     assert.deepEqual(exitOutcome(started, 1, null, "usage limit reached|1796570000", NOW), { kind: "limited", until: 1796570000_000 });

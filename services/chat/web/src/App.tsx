@@ -1,7 +1,10 @@
-import { useEffect, useRef, useState } from "react";
-import type { BotView, ServerFrame } from "../../src/clientwire";
+import { useEffect, useReducer, useRef, useState } from "react";
+import type { MessageView } from "../../src/clientwire";
 import { ApiError, enroll, explain, me, signIn, signOut } from "./api";
+import { clear, load, save } from "./cache";
+import { Chat } from "./Chat";
 import { Link, type LinkState } from "./socket";
+import { EMPTY, liveTurn, reduce } from "./store";
 
 type Auth = "checking" | "signed-out" | "signed-in";
 
@@ -87,31 +90,73 @@ function SignIn({ onSignedIn }: { onSignedIn: () => void }) {
 }
 
 function Home({ onSignedOut }: { onSignedOut: () => void }) {
-  const [bots, setBots] = useState<BotView[] | null>(() => cached());
+  const [state, dispatch] = useReducer(reduce, EMPTY);
+  const [loaded, setLoaded] = useState(false);
   const [link, setLink] = useState<LinkState>("connecting");
+  const [selected, setSelected] = useState<string | null>(() => botInPath());
   const linkRef = useRef<Link | null>(null);
+  const seq = useRef<number | null>(null);
+  seq.current = state.seq;
 
   useEffect(() => {
-    const onFrame = (frame: ServerFrame) => {
-      if (frame.t === "snapshot") {
-        setBots(frame.bots);
-        localStorage.setItem("bots", JSON.stringify(frame.bots));
-      }
-    };
-    const l = new Link(onFrame, (state) => (state === "signed-out" ? onSignedOut() : setLink(state)), () => null);
+    load().then((cached) => {
+      if (cached) dispatch({ kind: "restore", state: cached });
+      setLoaded(true);
+    });
+  }, []);
+
+  useEffect(() => {
+    if (loaded) save(state);
+  }, [state, loaded]);
+
+  useEffect(() => {
+    if (!loaded) return;
+    const l = new Link(
+      (frame) => dispatch({ kind: "frame", frame }),
+      (s) => (s === "signed-out" ? onSignedOut() : setLink(s)),
+      () => seq.current,
+    );
     linkRef.current = l;
     l.start();
     return () => l.stop();
-  }, [onSignedOut]);
+  }, [loaded, onSignedOut]);
+
+  useEffect(() => {
+    const onPop = () => setSelected(botInPath());
+    window.addEventListener("popstate", onPop);
+    return () => window.removeEventListener("popstate", onPop);
+  }, []);
+
+  function open(bot: string | null) {
+    history.pushState(null, "", bot ? `/bots/${encodeURIComponent(bot)}` : "/");
+    setSelected(bot);
+  }
+
+  function send(bot: string, text: string, clientId: string = crypto.randomUUID()) {
+    dispatch({ kind: "pending", pending: { clientId, bot, text, at: Date.now(), failed: null } });
+    if (!linkRef.current?.send({ t: "send", bot, clientId, text })) {
+      dispatch({ kind: "frame", frame: { t: "refused", clientId, reason: "Not sent: offline." } });
+    }
+  }
+
+  async function older(bot: string) {
+    const first = state.messages[bot]?.[0];
+    const res = await fetch(`/v1/client/bots/${encodeURIComponent(bot)}/messages?limit=50${first ? `&before=${first.id}` : ""}`, { credentials: "same-origin" });
+    if (!res.ok) return;
+    const { messages } = (await res.json()) as { messages: MessageView[] };
+    dispatch({ kind: "older", bot, messages, complete: messages.length < 50 });
+  }
 
   async function leave() {
     await signOut().catch(() => undefined);
-    localStorage.removeItem("bots");
+    await clear();
     onSignedOut();
   }
 
+  const bot = state.bots.find((b) => b.id === selected) ?? null;
+
   return (
-    <div className="home">
+    <div className={`home${bot ? " has-chat" : ""}`}>
       <aside className="sidebar">
         <header className="sidebar-head">
           <h1>Bots</h1>
@@ -122,39 +167,68 @@ function Home({ onSignedOut }: { onSignedOut: () => void }) {
         {link === "offline" && <p className="banner">Offline. Showing what was loaded.</p>}
         <InstallHint />
         <nav aria-label="Bots">
-          {bots === null ? (
+          {!loaded || (state.seq === null && state.bots.length === 0) ? (
             <p className="muted pad">Loading…</p>
-          ) : bots.length === 0 ? (
+          ) : state.bots.length === 0 ? (
             <p className="muted pad">No bots yet.</p>
           ) : (
             <ul className="bots">
-              {bots.map((bot) => (
-                <li key={bot.id}>
-                  <button className="bot">
-                    <span className="avatar" aria-hidden="true">
-                      {bot.name.slice(0, 1).toUpperCase()}
-                    </span>
-                    <span className="bot-name">{bot.name}</span>
-                  </button>
-                </li>
-              ))}
+              {state.bots.map((b) => {
+                const last = state.messages[b.id]?.at(-1);
+                const working = liveTurn(state, b.id) !== null;
+                return (
+                  <li key={b.id}>
+                    <button className={`bot-link${b.id === selected ? " selected" : ""}`} onClick={() => open(b.id)} aria-current={b.id === selected ? "page" : undefined}>
+                      <span className="avatar" aria-hidden="true">
+                        {b.name.slice(0, 1).toUpperCase()}
+                      </span>
+                      <span className="bot-text">
+                        <span className="bot-name">{b.name}</span>
+                        <span className="bot-last">{working ? "Working…" : preview(last)}</span>
+                      </span>
+                    </button>
+                  </li>
+                );
+              })}
             </ul>
           )}
         </nav>
       </aside>
-      <main className="pane empty">
-        <p className="muted">Choose a bot to chat with.</p>
+      <main className={`pane${bot ? "" : " empty"}`}>
+        {bot ? (
+          <Chat
+            key={bot.id}
+            bot={bot}
+            messages={state.messages[bot.id] ?? []}
+            pending={state.pending.filter((p) => p.bot === bot.id)}
+            live={liveTurn(state, bot.id)}
+            link={link}
+            complete={state.complete[bot.id] ?? false}
+            onBack={() => open(null)}
+            onSend={(text) => send(bot.id, text)}
+            onRetry={(p) => send(p.bot, p.text, p.clientId)}
+            onStop={() => linkRef.current?.send({ t: "stop", bot: bot.id })}
+            onFresh={() => linkRef.current?.send({ t: "fresh", bot: bot.id })}
+            onOlder={() => older(bot.id)}
+          />
+        ) : (
+          <p className="muted">Choose a bot to chat with.</p>
+        )}
       </main>
     </div>
   );
 }
 
-function cached(): BotView[] | null {
-  try {
-    return JSON.parse(localStorage.getItem("bots") ?? "null") as BotView[] | null;
-  } catch {
-    return null;
-  }
+function botInPath(): string | null {
+  const m = /^\/bots\/([^/]+)/.exec(location.pathname);
+  return m ? decodeURIComponent(m[1]!) : null;
+}
+
+function preview(message: MessageView | undefined): string {
+  if (!message) return "";
+  if (message.role === "divider") return "New conversation";
+  const text = message.text.replace(/[#*_`>]/g, "").replace(/\s+/g, " ").trim();
+  return message.role === "owner" ? `You: ${text}` : text;
 }
 
 /** On an iPhone the app must be on the Home Screen before it can notify. */

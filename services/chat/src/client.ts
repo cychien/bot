@@ -88,6 +88,14 @@ export async function clientRoute(request: Request, env: Env, path: string): Pro
     return json({ ok: true }, 200, { "set-cookie": CLEARED });
   }
   if (path === "/v1/client/me" && method === "GET") return json({ device: session.device });
+  const history = /^\/v1\/client\/bots\/([^/]+)\/messages$/.exec(path);
+  if (history && method === "GET") {
+    const params = new URL(request.url).searchParams;
+    const before = Number(params.get("before"));
+    const limit = Number(params.get("limit") ?? 50);
+    const messages = await desk(env).history(decodeURIComponent(history[1]!), Number.isSafeInteger(before) && before > 0 ? before : null, Number.isSafeInteger(limit) ? limit : 50);
+    return json({ messages });
+  }
   if (path === "/v1/client/connect" && method === "GET") {
     if (request.headers.get("upgrade")?.toLowerCase() !== "websocket") return new Response(null, { status: 426 });
     if (!fromClient(request, site)) return json({ error: "not from the client's page" }, 403);

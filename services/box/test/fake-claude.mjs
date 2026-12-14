@@ -5,7 +5,7 @@
 // owner's terminal holding it. Every start is logged to FAKE_CLAUDE_LOG with its argv and the credentials it saw.
 //
 // Messages: "slow:<ms>" waits before answering, "die" exits mid-turn, "limit" answers with the usage-limit error,
-// "tool" uses a tool first; anything else is echoed.
+// "tool" uses a tool first, "stream:<n>" streams its reply as n partial chunks 30 ms apart; anything else is echoed.
 import { appendFileSync, existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
@@ -77,6 +77,13 @@ async function answer(message) {
   if (text === "tool") {
     out({ type: "assistant", message: { content: [{ type: "tool_use", id: "t1", name: "Bash", input: { command: "git status\ngit log" } }] } });
     out({ type: "user", message: { role: "user", content: [{ type: "tool_result", tool_use_id: "t1", content: "clean" }] } });
+  }
+  if (text.startsWith("stream:")) {
+    out({ type: "stream_event", event: { type: "message_start", message: {} } });
+    for (let i = 1; i <= Number(text.slice(7)); i++) {
+      out({ type: "stream_event", event: { type: "content_block_delta", index: 0, delta: { type: "text_delta", text: `${i} ` } } });
+      await new Promise((r) => setTimeout(r, 30));
+    }
   }
   out({ type: "assistant", message: { content: [{ type: "text", text: `echo: ${text}` }] } });
   result(`echo: ${text} (turn ${turns} of this process, ${prior + turns} in session)`);

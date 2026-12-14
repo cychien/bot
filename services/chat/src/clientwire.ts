@@ -1,14 +1,74 @@
 // The client's WebSocket protocol, JSON both ways. The PWA (web/) imports these types, so a frame changed here fails
 // the other side's typecheck.
+import type { TurnState } from "./model";
+import type { Outcome, Step } from "./wire";
+
+export type { Outcome, Step, TurnState };
 
 export interface BotView {
   id: string;
   name: string;
+  /** Its box holds a link to the Desk now; otherwise a message rings its doorbell first. */
+  online: boolean;
 }
 
-export type ClientFrame = { t: "hello"; since: number | null };
+export type Role = "owner" | "bot" | "divider" | "note";
 
-export type ServerFrame = { t: "snapshot"; seq: number; bots: BotView[] };
+/** One line of a bot's chat. `turn` ties an owner message to the turn it started and a bot message to the turn it ends. */
+export interface MessageView {
+  id: number;
+  bot: string;
+  role: Role;
+  text: string;
+  turn: string | null;
+  /** A bot message's outcome; null for every other role. */
+  outcome: Outcome | null;
+  /** The owner's own id for a message they sent, so the sending device matches it to its pending copy. */
+  clientId: string | null;
+  at: number;
+}
+
+/** A turn that has not finished, as a device joining mid-turn needs it. */
+export interface TurnView {
+  id: string;
+  bot: string;
+  state: TurnState;
+  steps: Step[];
+}
+
+export type EventBody =
+  | { kind: "message"; message: MessageView }
+  | { kind: "turn"; turn: TurnView }
+  | { kind: "bot"; bot: BotView };
+
+export type ClientFrame =
+  | { t: "hello"; since: number | null }
+  | { t: "send"; bot: string; clientId: string; text: string }
+  | { t: "stop"; bot: string }
+  | { t: "fresh"; bot: string };
+
+export type ServerFrame =
+  /** Everything a device needs to draw: the bots, each bot's latest messages, and turns still running. */
+  | { t: "snapshot"; seq: number; bots: BotView[]; messages: MessageView[]; turns: TurnView[] }
+  /** One durable change, in order. A device keeps the last `seq` and says it in its next hello. */
+  | ({ t: "event"; seq: number } & EventBody)
+  /** The hello's catch-up is done: every event up to `seq` was sent. */
+  | { t: "ready"; seq: number }
+  /** The owner's message is stored; the device swaps its pending copy for `message`. */
+  | { t: "sent"; clientId: string; message: MessageView }
+  /** Not durable. A device that missed one gets the next, or the turn's finished message. */
+  | { t: "step"; turn: string; bot: string; steps: Step[] }
+  | { t: "delta"; turn: string; bot: string; text: string }
+  /** The Desk could not take this frame (an unknown bot, an empty message). */
+  | { t: "refused"; clientId: string | null; reason: string };
+
+export const MESSAGE_LIMIT = 16_000;
+/** How many of a bot's messages a snapshot carries; older ones load on scroll. */
+export const SNAPSHOT_MESSAGES = 50;
+
+function text(value: unknown, max: number): string | null {
+  return typeof value === "string" && value.length <= max ? value : null;
+}
 
 export function parseClientFrame(data: string): ClientFrame | null {
   let f: unknown;
@@ -19,6 +79,20 @@ export function parseClientFrame(data: string): ClientFrame | null {
   }
   if (!f || typeof f !== "object") return null;
   const frame = f as Record<string, unknown>;
-  if (frame.t === "hello") return { t: "hello", since: typeof frame.since === "number" ? frame.since : null };
-  return null;
+  const bot = text(frame.bot, 64);
+  switch (frame.t) {
+    case "hello":
+      return { t: "hello", since: typeof frame.since === "number" && Number.isSafeInteger(frame.since) ? frame.since : null };
+    case "send": {
+      const clientId = text(frame.clientId, 64);
+      const body = text(frame.text, MESSAGE_LIMIT);
+      return bot && clientId && body !== null ? { t: "send", bot, clientId, text: body } : null;
+    }
+    case "stop":
+      return bot ? { t: "stop", bot } : null;
+    case "fresh":
+      return bot ? { t: "fresh", bot } : null;
+    default:
+      return null;
+  }
 }

@@ -120,9 +120,29 @@ export class DeskLink implements Outbound {
       if (this.open) this.send(frame);
       return;
     }
+    if (frame.t === "delta") {
+      this.draft(frame);
+      return;
+    }
+    if (frame.t === "finished") this.drafts.delete(frame.turn);
     const durable = { ...frame, seq: this.journal.nextSeq() } as Extract<BoxFrame, { seq: number }>;
     this.journal.record({ k: "frame", frame: durable });
     if (this.open) this.send(durable);
+  }
+
+  private drafts = new Map<string, Extract<Emit, { t: "delta" }>>();
+  private draftTimer: ReturnType<typeof setTimeout> | null = null;
+
+  /** Drafts are coalesced: each turn's latest goes out at most every DRAFT_MS, and none is kept for a closed link. */
+  private draft(frame: Extract<Emit, { t: "delta" }>): void {
+    if (!this.open) return;
+    this.drafts.set(frame.turn, frame);
+    this.draftTimer ??= setTimeout(() => {
+      this.draftTimer = null;
+      const due = [...this.drafts.values()];
+      this.drafts.clear();
+      if (this.open) for (const d of due) this.send(d);
+    }, DRAFT_MS);
   }
 
   private receive(data: string): void {
@@ -138,6 +158,7 @@ export class DeskLink implements Outbound {
 }
 
 export const PING_MS = 30_000;
+export const DRAFT_MS = 100;
 export const SILENT_MS = 75_000;
 export const BACKOFF_FIRST_MS = 500;
 export const BACKOFF_MAX_MS = 30_000;
