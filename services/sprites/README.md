@@ -36,9 +36,9 @@ In order, each step safe to run again:
    argument, a log line, a template, or another file. A rerun removes the retired `SPRITE_TOKEN`. The Sprite holds no
    Sprites token: its previews go public through the gateway, which sets them on the Sprite its bot token names.
 4. Moves the image's preinstalled Claude Code configuration (its skills and `bypassPermissions`) to `~/.claude.image`,
-   once, and writes ours: auto mode (every session here runs headless, with nobody to answer a permission prompt) and
-   the `tools` MCP server with `Authorization: Bearer
-   ${BOT_TOKEN}`.
+   once, and writes ours: `bypassPermissions`, as the image itself sets it (every session here runs headless, with
+   nobody to answer a permission prompt; skit's hooks still hold every rule), and the `tools` MCP server with
+   `Authorization: Bearer ${BOT_TOKEN}`.
 5. Installs this repository's skills and hook-runtime with `install.py all --agent claude --ref <ref>`, then runs
    `skit update`, so a rerun brings them to the ref's newest commit. A rerun with another ref moves the checkout to it.
 6. Writes `~/.agents/env.sh`, sourced by every shell and by the box: the secrets read from their files, the gateway URL,
@@ -54,7 +54,7 @@ In order, each step safe to run again:
    keep-awake lease, since only inbound traffic keeps a Sprite awake.
 10. Prepares previews (`skit preview`): the system user `preview`, `/srv/preview` owned by it, and the empty
     root-owned `/run/preview-runtime` the jail binds the runtime onto.
-11. Checks the result: no `bypassPermissions` left, skit's hooks and only our skills, the MCP server, the box as the only
+11. Checks the result: `bypassPermissions` as the mode, skit's hooks and only our skills, the MCP server, the box as the only
     private service beside previews the jail starts, and the guest API answering.
 
 Then it writes the SSH entry below.

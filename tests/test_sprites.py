@@ -664,9 +664,10 @@ class OnTheSprite(Harness):
         self.assertEqual((code, err), (0, ""), self.sprite.outputs)
         h = self.sprite.home
         self.assertEqual(self.sprite.outputs[-1], "check: ok\n")
-        self.assertEqual(json.loads((h / ".claude" / "settings.json").read_text())["permissions"], {"defaultMode": "auto"})
+        self.assertEqual(json.loads((h / ".claude" / "settings.json").read_text())["permissions"], {"defaultMode": "bypassPermissions"})
         self.assertEqual(json.loads((h / ".claude.json").read_text()), {
             "userID": "u1",
+            "bypassPermissionsModeAccepted": True,
             "mcpServers": {"tools": {"type": "http", "url": "https://tools.xyz030206.workers.dev/mcp",
                                      "headers": {"Authorization": "Bearer ${BOT_TOKEN}"}}},
         })
@@ -791,7 +792,7 @@ class RemoteSteps(unittest.TestCase):
         self.assertEqual(out, "claude: settings and the tools MCP server written\n")
         self.assertFalse((self.sprite.home / ".claude.image").exists())
         self.assertEqual(json.loads((self.sprite.home / ".claude" / "settings.json").read_text()),
-                         {"permissions": {"defaultMode": "auto"}})
+                         {"permissions": {"defaultMode": "bypassPermissions"}})
 
     def test_claude_keeps_an_earlier_backup(self):
         (self.sprite.home / ".claude.image").mkdir()
@@ -1076,8 +1077,6 @@ class RemoteSteps(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertEqual(out, "".join(f"check: {p}\n" for p in [
             "runs as sprite, the SSH entry logs in as root",
-            f"{h / '.claude' / 'settings.json'} still sets bypassPermissions",
-            f"{h / '.claude.json'} still sets bypassPermissions",
             f"{h / '.claude' / 'settings.json'} registers no hooks",
             "the tools MCP server is missing",
             f"{h / '.claude' / 'skills' / 'sprites'} is not one of ours",
@@ -1085,7 +1084,7 @@ class RemoteSteps(unittest.TestCase):
             "service blog-pr-1 is not ours",
             "service http is not private (exposure public)",
         ]))
-        self.assertEqual(err, "remote.py check: 9 problems\n")
+        self.assertEqual(err, "remote.py check: 7 problems\n")
         self.sprite.tool("sprite-env", "#!/bin/sh\necho 'permission denied' >&2\nexit 1\n")
         self.assertIn("check: the guest API does not answer: permission denied\n", self.step("check", "--user", "sprite")[1])
 

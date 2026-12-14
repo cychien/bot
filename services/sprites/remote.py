@@ -33,7 +33,6 @@ SECRETS = ("BOT_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN")
 # A token limited to one Sprite cannot set its URLs public; the gateway does that now.
 RETIRED_SECRETS = ("SPRITE_TOKEN",)
 IMAGE_BACKUP = ".claude.image"
-MANAGED_SETTINGS = pathlib.Path("/etc/claude-code/managed-settings.json")
 PROFILE_LINE = '[ -f "$HOME/.agents/env.sh" ] && . "$HOME/.agents/env.sh"'
 HOLD = {"graceS": 60, "processGraceS": 21600}
 PREVIEW_USER = "preview"
@@ -147,6 +146,9 @@ def secret(name):
     print(f"secret {name}: written")
 
 
+# What the Sprites image itself sets: every session here is headless, so no prompt could be answered.
+PERMISSION_MODE = "bypassPermissions"
+
 def has_secret(name):
     if name not in SECRETS:
         raise Failed(f"unknown secret {name}")
@@ -155,9 +157,9 @@ def has_secret(name):
 
 
 def claude(tools):
-    """Move the image's preinstalled Claude Code configuration aside once, then keep ours: auto mode, never
-    bypassPermissions, since every session here runs headless with nobody to answer a prompt, and the tools MCP server
-    with the bot token read from the environment. Settings are merged, so skit's hooks survive a
+    """Move the image's preinstalled Claude Code configuration aside once, then keep ours: bypassPermissions, as the
+    Sprites image sets it, since every session here runs headless with nobody to answer a prompt (skit's hooks still
+    hold every rule), and the tools MCP server with the bot token read from the environment. Settings are merged, so skit's hooks survive a
     rerun."""
     marker = agents() / "sprites" / "claude-replaced"
     config, state_file = home() / ".claude", home() / ".claude.json"
@@ -174,10 +176,10 @@ def claude(tools):
     config.mkdir(exist_ok=True)
     settings = read_json(config / "settings.json")
     settings.pop("permissionMode", None)
-    settings.setdefault("permissions", {})["defaultMode"] = "auto"
+    settings.setdefault("permissions", {})["defaultMode"] = PERMISSION_MODE
     write_json(config / "settings.json", settings)
     state = read_json(state_file)
-    state.pop("bypassPermissionsModeAccepted", None)
+    state["bypassPermissionsModeAccepted"] = True
     state["mcpServers"] = {"tools": {"type": "http", "url": tools, "headers": {"Authorization": "Bearer ${BOT_TOKEN}"}}}
     write_json(state_file, state, 0o600)
     print("claude: settings and the tools MCP server written")
@@ -386,9 +388,9 @@ def check(user):
     if getpass.getuser() != user:
         problems.append(f"runs as {getpass.getuser()}, the SSH entry logs in as {user}")
     settings_file = home() / ".claude" / "settings.json"
-    for path in (settings_file, home() / ".claude.json", MANAGED_SETTINGS):
-        if path.exists() and "bypassPermissions" in path.read_text():
-            problems.append(f"{path} still sets bypassPermissions")
+    mode = read_json(settings_file).get("permissions", {}).get("defaultMode")
+    if mode != PERMISSION_MODE:
+        problems.append(f"{settings_file} sets the permission mode {mode}, not {PERMISSION_MODE}")
     if not read_json(settings_file).get("hooks"):
         problems.append(f"{settings_file} registers no hooks")
     if "tools" not in read_json(home() / ".claude.json").get("mcpServers", {}):
