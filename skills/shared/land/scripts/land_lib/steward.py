@@ -366,11 +366,15 @@ def plan(local: workspace.Local, snap: Optional[model.Snapshot], seen: Optional[
             receipt = model.FixReceipt(round=seen.rounds_used + 1, cause=model.CAUSE[cls], prior=snap.head, failed=seen.failed,
                                        tried=tuple(u.subject for u in fix_commits)[-MAX_TRIED:] or (f"rebased onto {snap.base}",),
                                        answers=tuple(a for a in seen.answers if a[0] not in replied))
-            return model.Plan((*actions, model.PushFix(snap.branch, receipt), *([model.Reply(request.replies)] if request.replies else [])))
+            fixed = _comments(snap, tuple(i for i, _ in receipt.answers))
+            return model.Plan((*actions, model.PushFix(snap.branch, receipt), *([model.React(fixed, "THUMBS_UP", "EYES")] if fixed else []),
+                               *([model.Reply(request.replies)] if request.replies else [])))
         if cls is model.PRClass.REVIEW and request.replies:
             return model.Plan((*actions, model.Reply(request.replies)))
         n = seen.rounds_used + 1
-        return model.Plan(tuple(actions), model.Fix(n, model.CAUSE[cls], seen.failed, fix_how(snap, seen)))
+        taken = _comments(snap, tuple(i for i, _ in seen.answers))
+        return model.Plan((*actions, *([model.React(taken, "EYES")] if taken else [])),
+                          model.Fix(n, model.CAUSE[cls], seen.failed, fix_how(snap, seen)))
     if request.replies:
         actions.append(model.Reply(request.replies))
     if fix_commits or rebased:
@@ -554,6 +558,12 @@ class Result:
     seen: Optional[model.Assessment] = None
 
 
+def _comments(snap: model.Snapshot, ids: tuple[str, ...]) -> tuple[str, ...]:
+    """The people's PR-level comments among `ids`; a thread answers in its own replies instead."""
+    feedback = {f.id for f in snap.feedback}
+    return tuple(i for i in ids if i in feedback)
+
+
 def _quote(text: str) -> str:
     return "\n".join("> " + line for line in text.strip().split("\n"))
 
@@ -644,6 +654,9 @@ def apply(action: model.Action, bot: Optional[github.Bot], local: workspace.Loca
     if isinstance(action, model.UpdateBranch):
         bot.update_branch(n, action.expected_head)
         return f"merged {snap.base} into {snap.branch} on GitHub (a branch update, not a fix round)", None
+    if isinstance(action, model.React):
+        bot.react(action.ids, action.add, action.remove)
+        return f"reacted {action.add.lower()} on {len(action.ids)} comment(s)", None
     if isinstance(action, model.ResolveAnswered):
         bot.resolve_threads(action.threads, action.fixed_in)
         return f"resolved {len(action.threads)} thread(s) fixed in {action.fixed_in[:12]}", None
@@ -660,7 +673,7 @@ def apply(action: model.Action, bot: Optional[github.Bot], local: workspace.Loca
     if isinstance(action, model.ApplyWaiver):
         label, what = model.WAIVER_LABELS[action.waives], WAIVED[action.waives]
         bot.label(n, add=(label,))
-        bot.journal(snap, model.BypassRecorded(action.phrase, action.waives), f"The owner waived {what} of this pull request: {_quote(action.phrase)}")
+        bot.journal(snap, model.BypassRecorded(action.phrase, action.waives), f"The owner waived {what} of this pull request: {github.literal(action.phrase)}")
         return f"labelled {label}, as the user said", None
     if isinstance(action, model.RequestReview):
         bot.request_review(n, action.reviewers)

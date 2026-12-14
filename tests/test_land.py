@@ -4094,5 +4094,72 @@ class Cheap(unittest.TestCase):
             self.assertEqual(hooks.handle(Event(kind="stop", **session))[0], "block")
 
 
+
+class LogAndReactions(unittest.TestCase):
+    """Rounds and waivers share one log comment edited in place; people's PR comments get the bot's reactions."""
+
+    ROUND_1 = model.Round(dataclasses.replace(RECEIPT, cause="review", failed=("[IC_1] cychien: rename it",)), R1)
+    ROUND_2 = model.Round(dataclasses.replace(RECEIPT, round=2, prior=R1), R2)
+
+    def bot(self, answers):
+        send, calls = fake_send(answers)
+        return github.Bot(SITE, gateway=minted(*(f"ghs_{i}" for i in range(8))), send=send), calls
+
+    def test_the_first_record_opens_the_log_and_the_next_edits_it_keeping_both(self):
+        bot, calls = self.bot([(201, {})])
+        self.assertTrue(bot.journal(snap(), self.ROUND_1, "Fix round 1 of 2 (review: rename it), pushed as 333333333333."))
+        posted = calls[0][2]["body"]
+        self.assertEqual((calls[0][0], calls[0][1]), ("POST", "https://api.github.com/repos/cychien/site/issues/12/comments"))
+        self.assertEqual(posted.split("\n")[1:], [github.LOG_TITLE, "", "- Fix round 1 of 2 (review: rename it), pushed as 333333333333."])
+        self.assertEqual(github.journal_entries(posted), (self.ROUND_1,))
+
+        bot, calls = self.bot([(200, {"body": posted}), (200, {})])
+        logged = snap(journal=(self.ROUND_1,), journal_log=901)
+        self.assertTrue(bot.journal(logged, self.ROUND_2, "Fix round 2 of 2 (ci: test),\npushed as 444444444444."))
+        self.assertEqual([(m, u) for m, u, _, _ in calls], [("GET", "https://api.github.com/repos/cychien/site/issues/comments/901"),
+                                                           ("PATCH", "https://api.github.com/repos/cychien/site/issues/comments/901")])
+        edited = calls[1][2]["body"]
+        self.assertEqual(edited.split("\n")[1:], [github.LOG_TITLE, "", "- Fix round 1 of 2 (review: rename it), pushed as 333333333333.",
+                                                  "- Fix round 2 of 2 (ci: test), pushed as 444444444444."])
+        self.assertEqual(github.journal_entries(edited), (self.ROUND_1, self.ROUND_2))
+
+    def test_an_entry_the_log_already_holds_is_not_written_again(self):
+        bot, calls = self.bot([(200, {"body": github.log_text((self.ROUND_1,), ("one",))})])
+        self.assertFalse(bot.journal(snap(journal_log=901), self.ROUND_1, "one"))
+        self.assertEqual([m for m, _, _, _ in calls], ["GET"])
+
+    def test_a_reply_in_words_and_a_parking_stay_comments_of_their_own(self):
+        bot, calls = self.bot([(201, {}), (201, {})])
+        bot.journal(snap(journal_log=901), model.Replied(("IC_1",)), "> why?\n\nbecause")
+        bot.journal(snap(journal_log=901), model.Parked(H), "Parked: ...")
+        self.assertEqual([(m, u.rsplit("/", 2)[-2:]) for m, u, _, _ in calls], [("POST", ["12", "comments"])] * 2)
+        self.assertEqual(calls[0][2]["body"], github.journal_text(model.Replied(("IC_1",))) + "\n> why?\n\nbecause")
+
+    def test_the_snapshot_reads_the_log_and_older_single_entry_comments_and_knows_the_logs_id(self):
+        def comment(body, author="cychien-land[bot]", kind="Bot", db=None):
+            return {"id": "IC_x", "databaseId": db, "author": {"login": author, "__typename": kind}, "body": body, "createdAt": "2026-12-01T09:00:00Z"}
+        bypass = model.BypassRecorded("這次不用給我 review")
+        comments = [comment(github.journal_text(bypass) + "\nwaived"), comment(github.log_text((self.ROUND_1,), ("one",)), db=901),
+                    comment(github.log_text((self.ROUND_2,), ("two",)), author="mallory", kind="User", db=902)]
+        s = github.parse_snapshot(SITE, pr_node(), ("test",), "cychien-land[bot]", issue_comments=comments)
+        self.assertEqual((s.journal, s.journal_log), ((bypass, self.ROUND_1), 901))
+
+    def test_a_review_round_marks_the_peoples_comments_it_takes_up_then_thumbs_them_up_once_the_fix_is_pushed(self):
+        fb = model.Feedback("IC_1", "cychien", "2026-12-01T10:00:00Z", "rename the file")
+        thread = model.Thread("PRRT_1", "src/app.py", 4, False, "PRRC_2", "agent", "cychien", "use a set here")
+        s = snap(feedback=(fb,), threads=(thread,))
+        self.assertEqual(planned(s).actions, (model.React(("IC_1",), "EYES"),))
+        pushed = planned(s, t=dataclasses.replace(ON_BRANCH, unpushed=(FIX,)))
+        self.assertEqual(pushed.actions[1:], (model.React(("IC_1",), "THUMBS_UP", "EYES"),))
+        self.assertEqual(planned(snap(threads=(thread,))).actions, ())
+
+    def test_reactions_are_added_then_the_old_one_taken_off(self):
+        bot, calls = self.bot([(200, {"data": {}})] * 2)
+        bot.react(("IC_1",), "THUMBS_UP", "EYES")
+        self.assertEqual([(c[2]["variables"], "removeReaction" in c[2]["query"]) for c in calls],
+                         [({"id": "IC_1", "content": "THUMBS_UP"}, False), ({"id": "IC_1", "content": "EYES"}, True)])
+        github.UserHands.react(bot, ("IC_1",), "EYES")
+
+
 if __name__ == "__main__":
     unittest.main()

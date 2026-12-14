@@ -45,6 +45,8 @@ USER_PUSH_TIMEOUT_S = 15 * 60
 REUSE_MARGIN_S = 5 * 60
 REFUSED = ("not_gated", "not_installed")
 JOURNAL_MARK = "<!-- land:journal v1 "
+LOG_MARK = "<!-- land:journal v2 "
+LOG_TITLE = "**Land's log for this pull request**"
 MARK_END = " -->"
 MARKDOWN_ACTIVE = re.compile(r"([\\`*_\[\]<>#!|~&@])")
 EXCERPT_CHARS = 400
@@ -122,20 +124,36 @@ def plain(login: Optional[str]) -> str:
 # --- wire formats: pure ----------------------------------------------------------------------------------------------
 
 
-def journal_text(entry: model.JournalEntry) -> str:
+def _entry_data(entry: model.JournalEntry) -> dict:
     if isinstance(entry, model.BypassRecorded):
-        data = {"kind": "bypass", "phrase": entry.phrase, "waives": entry.waives}
-    elif isinstance(entry, model.Replied):
-        data = {"kind": "replied", "to": list(entry.to)}
-    elif isinstance(entry, model.Round):
-        data = {"kind": "round", "head": entry.head, "receipt": receipts.data(entry.receipt)}
-    else:
-        data = {"kind": "parked", "head": entry.head}
+        return {"kind": "bypass", "phrase": entry.phrase, "waives": entry.waives}
+    if isinstance(entry, model.Replied):
+        return {"kind": "replied", "to": list(entry.to)}
+    if isinstance(entry, model.Round):
+        return {"kind": "round", "head": entry.head, "receipt": receipts.data(entry.receipt)}
+    return {"kind": "parked", "head": entry.head}
+
+
+def _hidden(data) -> str:
     # A quoted `-->` would end the comment early and spill the rest onto the page.
     encoded = json.dumps(data, sort_keys=True, ensure_ascii=False)
     for char in "&<>":
         encoded = encoded.replace(char, f"\\u{ord(char):04x}")
-    return f"{JOURNAL_MARK}{encoded}{MARK_END}"
+    return encoded
+
+
+def journal_text(entry: model.JournalEntry) -> str:
+    return f"{JOURNAL_MARK}{_hidden(_entry_data(entry))}{MARK_END}"
+
+
+def log_text(entries: tuple[model.JournalEntry, ...], lines: tuple[str, ...]) -> str:
+    """The one comment that holds a PR's records: every entry in its mark, and a line for people per entry."""
+    return "\n".join((f"{LOG_MARK}{_hidden([_entry_data(e) for e in entries])}{MARK_END}", LOG_TITLE, "",
+                      *(f"- {' '.join(line.split())}" for line in lines)))
+
+
+def log_lines(body: str) -> tuple[str, ...]:
+    return tuple(line[2:] for line in (body or "").split("\n")[1:] if line.startswith("- "))
 
 
 def literal(text: str) -> str:
@@ -148,9 +166,25 @@ def journal_entry(body: str) -> Optional[model.JournalEntry]:
     if not (first.startswith(JOURNAL_MARK) and first.endswith(MARK_END)):
         return None
     try:
-        data = json.loads(first[len(JOURNAL_MARK):-len(MARK_END)])
+        return _entry(json.loads(first[len(JOURNAL_MARK):-len(MARK_END)]))
     except ValueError:
         return None
+
+
+def journal_entries(body: str) -> tuple[model.JournalEntry, ...]:
+    """The entries a comment of the bot's holds: one for a v1 mark, every one for the log's v2 mark."""
+    first = (body or "").split("\n", 1)[0].strip()
+    if not (first.startswith(LOG_MARK) and first.endswith(MARK_END)):
+        entry = journal_entry(body)
+        return (entry,) if entry else ()
+    try:
+        data = json.loads(first[len(LOG_MARK):-len(MARK_END)])
+    except ValueError:
+        return ()
+    return tuple(e for item in (data if isinstance(data, list) else []) if (e := _entry(item)))
+
+
+def _entry(data) -> Optional[model.JournalEntry]:
     kind = data.get("kind") if isinstance(data, dict) else None
     if kind == "bypass" and isinstance(data.get("phrase"), str):
         return model.BypassRecorded(data["phrase"], "preview" if data.get("waives") == "preview" else "review")
@@ -325,8 +359,9 @@ def parse_snapshot(repo: model.Repo, pr: dict, required: Optional[tuple[str, ...
         if asks or (node["state"] in ("COMMENTED", "CHANGES_REQUESTED") and (node.get("body") or "").strip()):
             feedback.append(model.Feedback(node["id"], login, node.get("submittedAt") or "",
                                            _excerpt(node.get("body")) or "(changes requested, no comment)"))
-    journal = tuple(entry for node in comment_nodes
-                    if identity(node.get("author")) == me and (entry := journal_entry(node.get("body")))) + kept
+    mine = [node for node in comment_nodes if identity(node.get("author")) == me]
+    journal = tuple(entry for node in mine for entry in journal_entries(node.get("body"))) + kept
+    log = next((node.get("databaseId") for node in mine if (node.get("body") or "").startswith(LOG_MARK)), None)
     state = {"OPEN": model.PRState.OPEN, "MERGED": model.PRState.MERGED}.get(pr["state"], model.PRState.CLOSED)
     subjects = frozenset((c.get("message") or "").split("\n", 1)[0] for c in commits)
     oids = frozenset(c["oid"] for c in commits if c.get("oid"))
@@ -340,7 +375,7 @@ def parse_snapshot(repo: model.Repo, pr: dict, required: Optional[tuple[str, ...
         feedback=tuple(sorted(feedback, key=lambda f: f.at)), reviews=reviews,
         review_requested=frozenset(plain((n.get("requestedReviewer") or {}).get("login")) for n in nodes(pr["reviewRequests"])
                                    if (n.get("requestedReviewer") or {}).get("login")),
-        journal=journal, merged_at=pr.get("mergedAt"), stack=stack_of(pr),
+        journal=journal, merged_at=pr.get("mergedAt"), stack=stack_of(pr), journal_log=log,
         subjects=subjects, oids=oids)
 
 
@@ -382,7 +417,7 @@ query($owner: String!, $name: String!, $number: Int!) {
       latestOpinionatedReviews(first: 50) { nodes { id author { login } state commit { oid } } }
       reviews(last: 50) { nodes { id author { login __typename } state body submittedAt } }
       reviewRequests(first: 20) { nodes { requestedReviewer { ... on User { login } } } }
-      comments(last: 100) { totalCount nodes { id author { login __typename } body createdAt } }
+      comments(last: 100) { totalCount nodes { id databaseId author { login __typename } body createdAt } }
       stack { number baseRefName entries(first: 50) { nodes { position pullRequest { number headRefName headRefOid state author { login __typename } } } } }
       stackEntry { position }
     }
@@ -398,6 +433,9 @@ DISARM = "mutation($id: ID!) { disablePullRequestAutoMerge(input: {pullRequestId
 THREAD_REPLY = ("mutation($id: ID!, $body: String!) { addPullRequestReviewThreadReply(input: {pullRequestReviewThreadId: $id, "
                 "body: $body}) { clientMutationId } }")
 RESOLVE = "mutation($id: ID!) { resolveReviewThread(input: {threadId: $id}) { clientMutationId } }"
+ADD_REACTION = "mutation($id: ID!, $content: ReactionContent!) { addReaction(input: {subjectId: $id, content: $content}) { clientMutationId } }"
+REMOVE_REACTION = ("mutation($id: ID!, $content: ReactionContent!) { removeReaction(input: {subjectId: $id, content: $content}) "
+                   "{ clientMutationId } }")
 
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -569,7 +607,7 @@ class Bot:
         found, page = [], 1
         while True:
             _, batch = self.rest("read", "GET", f"issues/{number}/comments?per_page=100&page={page}")
-            found += [{"id": c["node_id"], "author": {"login": (c.get("user") or {}).get("login"),
+            found += [{"id": c["node_id"], "databaseId": c["id"], "author": {"login": (c.get("user") or {}).get("login"),
                                                       "__typename": "Bot" if (c.get("user") or {}).get("type") == "Bot" else "User"},
                        "body": c.get("body") or "", "createdAt": c.get("created_at") or ""} for c in batch]
             if len(batch) < 100:
@@ -780,12 +818,32 @@ class Bot:
         self.rest("write", "PUT", f"pulls/{number}/update-branch", {"expected_head_sha": expected_head}, ok=(422,))
 
     def journal(self, snap: model.Snapshot, entry: model.JournalEntry, text: str) -> bool:
-        """Comment JOURNAL_MARK + json + MARK_END and then `text` for people. Skipped, returning False, when the snapshot's
-        journal already holds an equal entry, so a retried `next` writes each entry once."""
+        """Record `entry` with `text` for people. A round or a waiver joins the PR's one log comment, edited in place so
+        the conversation does not fill up; a reply or a parking, which its reader must be told of, is its own comment.
+        Skipped, returning False, when the journal already holds an equal entry, so a retried `next` writes it once."""
         if entry in snap.journal:
             return False
-        self.rest("write", "POST", f"issues/{snap.ref.number}/comments", {"body": f"{journal_text(entry)}\n{text}"})
+        number = snap.ref.number
+        if not isinstance(entry, (model.Round, model.BypassRecorded)):
+            self.rest("write", "POST", f"issues/{number}/comments", {"body": f"{journal_text(entry)}\n{text}"})
+            return True
+        if snap.journal_log is None:
+            self.rest("write", "POST", f"issues/{number}/comments", {"body": log_text((entry,), (text,))})
+            return True
+        _, current = self.rest("read", "GET", f"issues/comments/{snap.journal_log}")
+        entries = journal_entries(current.get("body") or "")
+        if entry in entries:
+            return False
+        self.rest("write", "PATCH", f"issues/comments/{snap.journal_log}",
+                  {"body": log_text((*entries, entry), (*log_lines(current.get("body") or ""), text))})
         return True
+
+    def react(self, ids: tuple[str, ...], add: str, remove: Optional[str] = None) -> None:
+        """Mark people's comments with the bot's reaction: GitHub keeps one of each per account, so it is safe to repeat."""
+        for subject in ids:
+            self.graphql("write", ADD_REACTION, {"id": subject, "content": add})
+            if remove:
+                self.graphql("write", REMOVE_REACTION, {"id": subject, "content": remove})
 
     def resolve_threads(self, threads: tuple[str, ...], fixed_in: str) -> None:
         """Resolve first, then say where: a crash between the two leaves a resolved thread without its note, never an
@@ -968,6 +1026,9 @@ class UserHands(Bot):
 
     def link_stack(self, below: int, above: int) -> Optional[str]:
         raise GitHubError(f"{self.repo.slug} merges by hand: land stacks none of its pull requests")
+
+    def react(self, ids: tuple[str, ...], add: str, remove: Optional[str] = None) -> None:
+        return None
 
     def journal(self, snap: model.Snapshot, entry: model.JournalEntry, text: str) -> bool:
         """An answer in words is posted as the comment a person writes, `text` alone; every entry is kept on this

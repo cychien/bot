@@ -50,7 +50,8 @@ You never do these by hand, and `next` does each one whenever the pull request n
 - **The preview request.** `next` writes your `--shot` or `--no-preview` into the description before it pushes, and every later push reuses it until you pass new flags. `land/policy` reads it: shots hold the pull request for the owner's approval of a ready preview of its exact head; no preview lets it merge on green. `next` does the rest on the project's Sprite: for `--shot` it boots the head, photographs your pages, posts the link and the images in a `## Preview` comment, and reports `preview/boot` as the land App; the preview is taken down when the pull request closes. For `--no-preview` it posts the reason and passes `preview/boot`. A red `preview/boot` is a fix round like any red check. When the red comes from `.preview/` falling behind the app (a variable, service, or migration an earlier pull request added without updating `.preview/`), fix `.preview/` in this pull request, or, when the fix is more than this change should carry, tell the user to run `/make-preview`. For a change to sign-in itself, add `--preview-signed-out` to photograph the pages signed out.
 - **The review request** to the user, for a held or parked pull request.
 - **The branch update** when the default branch moved, which is not a fix round. A pull request held for the user is updated only once they approved it.
-- **The fix-round count**, kept in journal comments on the pull request, so it survives the session, a crash, and a takeover.
+- **The fix-round count**, kept in one log comment on the pull request that `next` edits in place, with a line for people per round and waiver, so it survives the session, a crash, and a takeover without filling the conversation. An answer in words and a parking are comments of their own, because their reader must be told.
+- **The reactions** on people's pull request comments: 👀 once a fix round takes one up, 👍 once the pushed fix answers it. GitHub has no replies to those comments, so this marks which are handled; a comment on a line of code gets its reply in its thread and is resolved instead.
 
 ## The session's landing
 
@@ -79,7 +80,7 @@ Each entry is an `owner/name` glob, optionally with the logins to ask for review
 - **Nothing ever merges it.** `next` never arms auto-merge and never asks GitHub to merge.
 - **It still tends the pull request.** It waits on CI, and it fixes red checks, conflicts, and colleagues' comments for at most two rounds, then parks.
 - **Every check the head reports counts.** A green pull request waits for a person, with its watch running, so the turn may end.
-- **The pull request carries only what a person would write.** There is no journal comment and no label. Rounds and parking are kept in `~/.agents/land/by-hand/`, and a person's own push to a parked pull request unparks it.
+- **The pull request carries only what a person would write.** There is no journal comment, no reaction, and no label. Rounds and parking are kept in `~/.agents/land/by-hand/`, and a person's own push to a parked pull request unparks it.
 
 `setup` and `runner install` refuse a listed repository; setup on an unlisted one turns it gated. A list that does not parse stops `next` instead of being read as empty.
 

@@ -353,6 +353,7 @@ class Snapshot:
     def landed(self, pushed: "PushedReceipt") -> bool:
         return landed(pushed, self.oids, self.subjects) > 0
     stack: Optional[Stack] = None          # the native stack this PR is a layer of; None for an unstacked PR
+    journal_log: Optional[int] = None      # the REST id of the bot's log comment, which rounds and waivers join
 
 
 # --- what the loop concludes from a snapshot ----------------------------------------------------------------------------
@@ -499,6 +500,16 @@ class PushFix:
 
 
 @dataclasses.dataclass(frozen=True)
+class React:
+    """Put the bot's reaction on people's PR comments, taking `remove` off: EYES once a fix round takes them up,
+    THUMBS_UP once a pushed fix answers them. Safe to repeat."""
+
+    ids: tuple[str, ...]
+    add: str
+    remove: Optional[str] = None
+
+
+@dataclasses.dataclass(frozen=True)
 class ResolveAnswered:
     """Reply "Fixed in <commit>" on each thread a pushed receipt answers and resolve it. Not a round; safe to repeat."""
 
@@ -559,7 +570,7 @@ class FastForward:
     push: bool
 
 
-Action = Union[MoveToBranch, Checkout, Sync, Push, PushFix, OpenPR, LinkStack, SyncRewritten, RestackLocal, EditPR, Arm, UpdateBranch, ResolveAnswered,
+Action = Union[MoveToBranch, Checkout, Sync, Push, PushFix, OpenPR, LinkStack, SyncRewritten, RestackLocal, EditPR, Arm, UpdateBranch, React, ResolveAnswered,
                Reply, ApplyWaiver, RequestReview, Preview, Park, FastForward]
 
 
