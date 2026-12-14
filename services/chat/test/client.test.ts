@@ -3,39 +3,20 @@
 import { env, exports } from "cloudflare:workers";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { desk } from "../src/desk";
-import { Box, type Fake, fakeWorld, gateway, now, reset, rows, tick } from "./harness";
+import { APP, Box, type Device, type World, call, device, fakeWorld, gateway, now, reset, rows, socket, tick } from "./harness";
 import { subscriber } from "./push";
 
-const APP = "https://app.example.com";
-
-let tg: Fake;
+let world: World;
 
 beforeEach(async () => {
   await reset();
-  tg = fakeWorld();
+  world = fakeWorld();
 });
 
 afterEach(() => {
   vi.restoreAllMocks();
   vi.useRealTimers();
 });
-
-function call(path: string, init: RequestInit & { session?: string; origin?: string | null } = {}) {
-  const headers = new Headers(init.headers);
-  if (init.session) headers.set("cookie", `__Host-session=${init.session}`);
-  if (init.origin !== null) headers.set("origin", init.origin ?? APP);
-  if (init.body !== undefined && !headers.has("content-type")) headers.set("content-type", "application/json");
-  return exports.default.fetch(new Request(`${APP}${path}`, { ...init, headers }));
-}
-
-async function socket(session: string) {
-  const res = await call("/v1/client/connect", { session, headers: { upgrade: "websocket" } });
-  if (res.status !== 101 || !res.webSocket) return { status: res.status, frames: [] as unknown[], ws: null };
-  res.webSocket.accept();
-  const frames: unknown[] = [];
-  res.webSocket.addEventListener("message", (e) => frames.push(JSON.parse(String(e.data))));
-  return { status: 101, frames, ws: res.webSocket };
-}
 
 describe("a browser that is not signed in", () => {
   it("is refused by every client route and the socket, whatever cookie it makes up", async () => {
@@ -116,23 +97,6 @@ describe("the client's files", () => {
   });
 });
 
-/** A signed-in device's socket that keeps every frame and says hello. */
-async function device(session = "cs_phone", since: number | null = null) {
-  const d = await socket(session);
-  if (!d.ws) throw new Error(`socket answered ${d.status}`);
-  d.ws.send(JSON.stringify({ t: "hello", since }));
-  await vi.waitFor(() => expect(d.frames.length).toBeGreaterThan(0));
-  return {
-    frames: d.frames as Record<string, any>[],
-    send: async (frame: unknown) => {
-      d.ws!.send(JSON.stringify(frame));
-      await tick(0);
-    },
-    close: () => d.ws!.close(1000, "bye"),
-    events: () => (d.frames as Record<string, any>[]).filter((f) => f.t === "event"),
-  };
-}
-
 const MIN = 60_000;
 
 describe("chatting with a bot", () => {
@@ -166,9 +130,6 @@ describe("chatting with a bot", () => {
       ]));
       expect(d.events().filter((e) => e.kind === "turn").map((e) => e.turn.state)).toEqual(["queued", "sent", "accepted", "started", "finished"]);
     }
-    await tick(5000);
-    expect(tg.calls.map((c) => c.method)).toEqual(["createForumTopic", "sendMessage"]);
-    expect(tg.calls[1]!.params.text).toBe("🟢 brew-site is connected. Messages here run on its Sprite.");
   });
 
   it("takes a message once however often a device resends it, and refuses one for a bot that does not exist", async () => {
@@ -268,7 +229,7 @@ describe("chatting with a bot", () => {
     const phone = await device();
     await phone.send({ t: "send", bot: "brew-site", clientId: "m1", text: "hi" });
     for (let waited = 0; waited < MIN; waited += 15_000) await tick(15_000);
-    expect(tg.rings).toHaveLength(3);
+    expect(world.rings).toHaveLength(3);
     await vi.waitFor(() => expect(phone.events().filter((e) => e.kind === "message").map((e) => [e.message.role, e.message.text])).toEqual([
       ["owner", "hi"],
       ["note", "Could not reach brew-site. Its message waits; send another to try again."],
@@ -302,8 +263,6 @@ describe("bots of their own", () => {
     await vi.waitFor(() => expect(views(phone.frames).at(-1)).toEqual(["garden", "ready", true]));
     expect(box.received[0]).toMatchObject({ t: "welcome" });
     expect(await notes("garden")).toEqual(["garden is ready."]);
-    await tick(60_000);
-    expect(tg.calls.map((c) => c.method)).not.toContain("createForumTopic");
   });
 
   it("holds a message to a bot being made until its box says hello, ringing no doorbell", async () => {
@@ -311,7 +270,7 @@ describe("bots of their own", () => {
     await phone.send({ t: "make", clientId: "k1", name: "garden", job: "" });
     await phone.send({ t: "send", bot: "garden", clientId: "m1", text: "hello garden" });
     for (let i = 0; i < 5; i++) await tick(15_000);
-    expect(tg.rings).toEqual([]);
+    expect(world.rings).toEqual([]);
     expect(await notes("garden")).toEqual([]);
     const box = await Box.connect("bot-garden-token", GARDEN);
     await vi.waitFor(() => expect(box.turns().map((t) => t.text)).toEqual(["hello garden"]));
@@ -506,7 +465,7 @@ describe("push", () => {
   const subscribe = (sub: { endpoint: string; p256dh: string; auth: string }) =>
     call("/v1/client/push", { method: "POST", session: "cs_phone", body: JSON.stringify({ subscription: { endpoint: sub.endpoint, keys: { p256dh: sub.p256dh, auth: sub.auth } } }) });
   /** Say which bot this device shows, then wait for a hello's answer, which the Desk sends after it took the focus. */
-  async function focus(d: Awaited<ReturnType<typeof device>>, bot: string | null) {
+  async function focus(d: Device, bot: string | null) {
     const before = d.frames.length;
     await d.send({ t: "focus", bot });
     await d.send({ t: "hello", since: Math.max(0, ...d.events().map((e) => e.seq as number)) });
@@ -541,13 +500,13 @@ describe("push", () => {
     await phone.send({ t: "send", bot: "brew-site", clientId: "m1", text: "make it blue" });
     await finishTurn(box, 1);
     await tick(0);
-    expect(tg.pushes).toEqual([]);
+    expect(world.pushes).toEqual([]);
 
     await focus(phone, null);
     await phone.send({ t: "send", bot: "brew-site", clientId: "m2", text: "and again" });
     await finishTurn(box, 2);
-    await vi.waitFor(() => expect(tg.pushes).toHaveLength(2));
-    const toPhone = tg.pushes.find((p) => p.endpoint === phoneSub.sub.endpoint)!;
+    await vi.waitFor(() => expect(world.pushes).toHaveLength(2));
+    const toPhone = world.pushes.find((p) => p.endpoint === phoneSub.sub.endpoint)!;
     expect(JSON.parse(await phoneSub.read(toPhone.body))).toEqual({ bot: "brew-site", title: "brew-site", body: "Done with turn 2: the hero is blue now.", url: "/bots/brew-site" });
     expect([toPhone.headers.get("content-encoding"), toPhone.headers.get("ttl"), toPhone.headers.get("urgency")]).toEqual(["aes128gcm", "3600", "high"]);
     expect(toPhone.headers.get("authorization")).toMatch(new RegExp(`^vapid t=[\\w-]+\\.[\\w-]+\\.[\\w-]+, k=${env.VAPID_PUBLIC_KEY}$`));
@@ -563,8 +522,8 @@ describe("push", () => {
     await desk(env).landReview([held]);
     await desk(env).landReview([{ ...held, state: "merged" }]);
     await desk(env).landReview([{ ...held, state: "merged" }]);
-    await vi.waitFor(() => expect(tg.pushes).toHaveLength(3));
-    const bodies = await Promise.all(tg.pushes.map(async (p) => JSON.parse(await read(p.body)).body));
+    await vi.waitFor(() => expect(world.pushes).toHaveLength(3));
+    const bodies = await Promise.all(world.pushes.map(async (p) => JSON.parse(await read(p.body)).body));
     expect(bodies).toEqual(["Needs your OK: dataforseo.search-volume · $0.09", "Review cychien/brew-site#12: Make the hero blue", "cychien/brew-site#12 merged"]);
   });
 });

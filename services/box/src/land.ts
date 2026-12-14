@@ -48,7 +48,7 @@ export function landEvent(line: string): (Landed & { kind: string }) | null {
 export class LandDrain {
   private child: ChildProcess | null = null;
   private again = false;
-  /** Pull requests an agent started on and has not ended: what the owner's /stop stops. */
+  /** Pull requests an agent started on and has not ended: what the owner's Stop stops. */
   private readonly working = new Set<string>();
   private quietSince: number;
   private readonly spec: LandSpec;
@@ -106,7 +106,7 @@ export class LandDrain {
     child.on("exit", () => this.ended(child));
   }
 
-  /** The owner's /stop: the runner's own stop for every pull request an agent works on now. */
+  /** The owner's Stop: the runner's own stop for every pull request an agent works on now. */
   stop(): void {
     for (const pr of this.working) {
       const stopper = this.spawner(this.spec.command[0]!, [...this.spec.command.slice(1), "runner", "stop", pr], { env: this.env, stdio: "ignore" });

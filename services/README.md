@@ -5,20 +5,23 @@ or a transport that carries words to it. The architecture and its evidence are i
 
 ## What each one is
 
-- `gateway/`: the Cloudflare Worker `gateway`: third-party credentials, the operation menu and prices, the Ledger.
-  It approves spending with the owner's passkey, issues bot tokens, mints GitHub tokens, and sends approval notices.
+- `gateway/`: the Cloudflare Worker `gateway`, at `gateway.hirebucky.com`: third-party credentials, the operation menu
+  and prices, the Ledger. It approves spending with the owner's passkey, issues bot tokens, mints GitHub tokens, makes
+  and deletes bots' Sprites, and tells chat of every approval request.
 - `telemetry/`: the Worker `telemetry`: the D1 `events` table, fed by Claude Code's OTel and `gateway.call` rows.
   It answers usage queries (`TelemetryRpc.usage`) and decides nothing.
 - `tools/`: the Worker `tools`: a Code Mode MCP server, one `ToolSession` Durable Object per caller.
   It authenticates bot tokens only and runs every third-party call through the gateway; it holds no secret.
 - `relay/`: the Worker `land-relay`: the `land` skill's GitHub webhooks, stack rebases, and the runner's inbox.
-  It tells chat which repositories have land work (`ChatRpc.landWork`), which chat acts on in phase 2 only.
-- `chat/`: the Worker `chat`: the Telegram webhook, the `Desk` Durable Object (one topic per project), and the owner's chat client (the PWA in `chat/web`, its passkey sign-in through the gateway, and its WebSocket to the Desk; on only where `APP_ORIGIN` is set).
-  It wakes each project's Sprite and carries turns to its box; phase 2 only.
-- `box/`: the Node daemon on each project Sprite: a WebSocket to the Desk, Claude Code processes, the turn journal.
-  Phase 2 only; it never runs on the laptop.
-- `sprites/`: the provisioning script for project Sprites and the `project` helper (list, SSH, destroy).
-  It provisions in both phases, and adds each Sprite's land runner only in phase 2.
+  It tells chat which repositories have land work (`ChatRpc.landWork`) and which pull requests wait for the owner's
+  review (`ChatRpc.landReview`).
+- `chat/`: the Worker `chat`, at `app.hirebucky.com`: the owner's chat client (the PWA in `chat/web`, its passkey
+  sign-in through the gateway, push), and the `Desk` Durable Object behind it, which wakes each bot's Sprite and
+  carries turns to its box.
+- `box/`: the Node daemon on each bot's Sprite: a WebSocket to the Desk, Claude Code processes, the turn journal.
+  It never runs on the laptop.
+- `sprites/`: the bot template's build, the provisioning script for a project's Sprite, and the `project` helper
+  (list, SSH, destroy).
 
 ## Deploy order
 
@@ -27,35 +30,52 @@ Worker whose service binding names a Worker that does not exist yet, so each one
 `gateway` already runs, which lets telemetry and chat go before it.
 
 1. `telemetry`: it binds the gateway, and the gateway records calls through it.
-2. `chat`, in both phases (it is inert in phase 1): it binds the gateway and telemetry.
+2. `chat`: it binds the gateway.
 3. `gateway`: it binds telemetry and chat (`NOTICES`).
 4. `relay` and `tools`, in either order: each binds the gateway's `GatewayRpc`, and the relay also binds chat's
    `ChatRpc`.
 
 ## Staging
 
-`chat-staging` is chat built with the phase switch at 2 and its own Desk, for measuring and developing against a Desk
-without touching the owner's: `npx wrangler deploy -c wrangler.staging.jsonc` from `services/chat`, with its own test
-Telegram bot's secrets set the same way (`-c wrangler.staging.jsonc` on each `secret put`). A Sprite's box talks to it
-when its `~/.agents/box/config.json` names `wss://chat-staging.<workers>/v1/box/connect` as `desk`.
+`chat-staging` is chat with its own Desk, files, and `workers.dev` origin, for measuring and developing against a Desk
+without touching the owner's: `npx wrangler deploy -c wrangler.staging.jsonc` from `services/chat`, with its secrets set
+the same way (`-c wrangler.staging.jsonc` on each `secret put`). A Sprite's box talks to it when its
+`~/.agents/box/config.json` names `wss://chat-staging.<workers>/v1/box/connect` as `desk`.
 
-## The phase switch
+Running chat and the gateway together under `wrangler dev`, give the gateway a copy of its config without `routes`:
+dev serves the first custom domain it finds as the request's host and origin, so the client's origin check refuses
+every sign-in from `localhost`.
 
-`phase.json` is the only place the phase is written: `{ "phase": 1 }` or `{ "phase": 2 }`. The gateway and chat import
-it when they are built, and the provisioning script reads it, so a change takes effect on the next deploy.
+## Moving to hirebucky.com (once)
 
-| | Phase 1 (the default) | Phase 2 |
-| --- | --- | --- |
-| Approval notices (gateway) | a message from the owner's bot in their Telegram chat | the project's topic in Telegram, through the `NOTICES` binding; the phase 1 message and a logged `gateway.notify_misconfigured` if the binding is missing |
-| Telegram webhook (chat) | answers 200 with an empty body, does nothing | takes the owner's messages |
-| Box connect (chat) | a project Sprite's box dials in, for land work | a project Sprite's box dials in, for turns and land work |
-| Desk alarm (chat) | rings doorbells for land work; no keep-warm, schedule, or topic | rings doorbells, keeps Sprites warm, fires schedules, opens topics |
-| Land work (red CI, conflicts, review comments) | chat sends it to the box of the Sprite that holds the repository, waking it | the same, and the box's drain posts each agent's start and end in the project's topic |
+The client and the gateway live on the owner's domain, and Telegram is gone. In this order:
 
-Every Claude Code session runs on its project's Sprite, so land work goes there in both phases; the phase decides only
-whether Telegram is on. `tools`, `telemetry`, and `relay` do not read it.
+1. Add `hirebucky.com` to the Cloudflare account as a zone. Deploying makes the custom domains `app.hirebucky.com`
+   (chat) and `gateway.hirebucky.com` (gateway) from each `wrangler.jsonc`'s `routes`.
+2. From `services/chat`: create the buckets, `npx wrangler r2 bucket create chat-files` (and `chat-staging-files`),
+   each with a lifecycle rule that deletes `att/` after 30 days. Make a key pair with
+   `node scripts/vapid-keys.mjs` and set both lines it prints with `npx wrangler secret put VAPID_PUBLIC_KEY` and
+   `VAPID_PRIVATE_KEY`; set `SPRITES_TOKEN` (the organization's token narrowed to `read` and `proxy`).
+3. From `services/gateway`: set `CLAUDE_CODE_OAUTH_TOKEN` (from `~/.agents/secrets/claude-code-oauth.token`) with
+   `npx wrangler secret put`.
+4. Deploy in the order above. Then, in Zero Trust, move the Access application's two destinations (`admin` and
+   `approve`) to `gateway.hirebucky.com`.
+5. Open `https://gateway.hirebucky.com/admin` and register a passkey: its RP ID is `hirebucky.com`, so the passkeys of
+   the old `workers.dev` pages are not offered. Make an enroll code there and enroll each device at
+   `https://app.hirebucky.com`.
+6. Build the bot template, `python3 services/sprites/template.py build`, set the checkpoint it prints as the gateway's
+   `BOT_TEMPLATE` var, and deploy the gateway again.
+7. On each machine, `python3 <guard>/scripts/guard.py gateway connect --url https://gateway.hirebucky.com --token
+   <token>`. The `workers.dev` name still takes API calls, and every approve link already points at the domain.
+8. Retire Telegram: call the Bot API's `deleteWebhook`, then delete its secrets,
+   `npx wrangler secret delete TELEGRAM_API_TOKEN`, `TELEGRAM_WEBHOOK_SECRET`, and `OWNER_TELEGRAM_ID` from chat (and
+   chat-staging), and `TELEGRAM_API_TOKEN` and `OWNER_TELEGRAM_ID` from the gateway.
+9. Delete the old project Sprites, `python3 services/sprites/project.py destroy <name>` for each `list` shows, once
+   their work is pushed.
+10. Check: `npx wrangler secret list` for chat and the gateway names no Telegram secret; a message to a bot in the
+    client gets its reply; a paid call from a bot's Sprite opens a card there and the phone is notified.
 
-### Land work on the Sprites
+## Land work on the Sprites
 
 Once, in this order:
 
@@ -70,11 +90,10 @@ Once, in this order:
    `python3 services/sprites/project.py new <name> --repo <url>` for each Sprite that exists, which adds its land runner
    and updates its skills.
 
-### Before the flip
+## Previews on the Sprites (once)
 
-Each step works in phase 1, so the flip itself only switches. Keep this order: a Fly preview comes down only through
-the gateway's Fly token route, which the new gateway drops, and a migration's proof photographs its preview through a
-public URL, which only the new gateway can set.
+Keep this order: a Fly preview comes down only through the gateway's Fly token route, which the new gateway drops, and
+a migration's proof photographs its preview through a public URL, which only the new gateway can set.
 
 1. Provision each project: `skit land setup` in a gated repository makes its Sprite, or run
    `python3 services/sprites/project.py new <name> --repo <url> ...`. The gateway issues the Sprite's bot token, named
@@ -101,40 +120,9 @@ public URL, which only the new gateway can set.
    when it says to. From here on, land a pull request that asks for shots from its project Sprite: one landed from the
    laptop reports `no-sprite`, which stands for its head.
 
-### Flip to phase 2
-
-1. Set `phase.json` to `{ "phase": 2 }` and commit it.
-2. Set chat's secrets, from `services/chat`: `npx wrangler secret put` for `TELEGRAM_API_TOKEN`,
-   `TELEGRAM_WEBHOOK_SECRET`, `OWNER_TELEGRAM_ID`, and `SPRITES_TOKEN` (an org token narrowed to `read` and `proxy`).
-   `SPRITES_ORG` in `services/chat/wrangler.jsonc` must name the organization in `services/sprites/sprites.json`;
-   unset, chat refuses every box.
-3. Deploy chat, then the gateway, so the gateway's `NOTICES` binding finds the chat it sends to.
-4. Point the bot at chat: Telegram's `setWebhook` with `https://<chat>/telegram/webhook` and the webhook secret.
-5. Check: a message in a project's topic gets 👀 and a reply from its Sprite; a paid call's approval arrives as a card in
-   that topic and not as a plain message in the bot's chat; a red check on an open pull request starts an agent on the
-   Sprite that holds its repository, whose start and end appear in the project's topic; `skit land runner status` on
-   the laptop ends `launchd job not running`.
-
-### Measure a day
+## Measure a day
 
 After a day of normal use, read each project Sprite's cost in the Sprites dashboard's billing for the organization.
 The budget (A17 in `docs/features/phase2-sprites/plan.md`) is that a Sprite left idle costs only its storage and a day
 of use stays under $0.50 per Sprite; a day over it is a finding, not a pass. `sprite usage project-<name>` on the
 control plane shows only a live sample of CPU and memory, not cost.
-
-### Flip back to phase 1
-
-1. Set `phase.json` to `{ "phase": 1 }` and commit it.
-2. Deploy the gateway, then chat. Approvals go to the bot's chat as plain messages again; the webhook, box connect, and the Desk's alarm go quiet.
-3. On each project Sprite, `skit land runner sweep`: it takes down the previews of closed pull requests, which nothing
-   sweeps in phase 1 but the box's own start. An open pull request's preview keeps serving.
-4. Install the laptop's land runner again, `skit land runner install --relay <the relay's URL> --repo
-   <owner>/<name>=<checkout> ... --apply`, so land work has a taker again.
-5. Optionally, Telegram's `deleteWebhook`, so the bot stops receiving messages it would ignore.
-
-Previews keep working for a pull request landed from its project Sprite (`ssh project-<name>`). One landed from the
-laptop reports `preview/boot` as `no-sprite`: it merges on green when it asks for no preview, and one held for review
-waits for the owner's `land:no-preview`. Run step 3 again now and then, for pull requests closed since.
-
-Nothing is deleted: chat's secrets, the Desk's topics and schedules, and the project Sprites stay, and an idle Sprite
-costs only its cold storage. Push each project's work from its Sprite before relying on the laptop's checkout.

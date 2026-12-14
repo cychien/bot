@@ -1,5 +1,4 @@
-// The Desk's pure rules: what the owner said, where a turn goes, how it advances, when Sprites are rung, when schedules
-// fire, and the frames on the wire. Every expected value is written out by hand.
+// The Desk's pure rules: where a turn goes, how it advances, when Sprites are rung, and the frames on the wire. Every expected value is written out by hand.
 import { describe, expect, it } from "vitest";
 import {
   type Project,
@@ -11,27 +10,23 @@ import {
   isOrigin,
   keepSteps,
   limitedUntil,
-  NOTHING_SHOWN,
   plan,
   reach,
   resendOnHello,
-  said,
 } from "../src/model";
-import { type Schedule, cronProblem, dueFire, fireTurnId, nextFire, startOfDay, wall, zoned } from "../src/schedule";
 import { attachmentProblem } from "../src/clientwire";
 import { parseBoxFrame, parseDeskFrame } from "../src/wire";
 
 const TPE = "Asia/Taipei";
 const T0 = Date.UTC(2026, 11, 7, 1, 0);
 
-const project: Project = { name: "brew-site", chat: 1001, topic: 70, sprite: "brew-site", current: null, lastActivityAt: null, label: null, job: null, state: null };
+const project: Project = { name: "brew-site", sprite: "brew-site", current: null, lastActivityAt: null, label: null, job: null, state: null };
 const session = (id: string, projectName = "brew-site"): Session => ({ id, project: projectName, createdAt: 0, lastTurnAt: 0, fresh: false });
 const turn = (id: string, s: string, state: Turn["state"], queuedAt: number): Turn => ({
   id,
   session: s,
   project: "brew-site",
   text: id,
-  message: null,
   state,
   outcome: null,
   reply: null,
@@ -39,41 +34,15 @@ const turn = (id: string, s: string, state: Turn["state"], queuedAt: number): Tu
   queuedAt,
   startedAt: null,
   finishedAt: null,
-  shown: NOTHING_SHOWN,
   steps: [],
 });
 
-describe("said", () => {
-  it("takes the bot's commands, with or without @bot, and passes everything else through verbatim", () => {
-    expect(said("/new")).toEqual({ kind: "command", command: { kind: "new" } });
-    expect(said("/stop@justincy_bot")).toEqual({ kind: "command", command: { kind: "stop" } });
-    expect(said(" /status ")).toEqual({ kind: "command", command: { kind: "status" } });
-    expect(said("/usage")).toEqual({ kind: "command", command: { kind: "usage" } });
-    expect(said("/project")).toEqual({ kind: "command", command: { kind: "project", command: { kind: "list" } } });
-    expect(said("/project list")).toEqual({ kind: "command", command: { kind: "project", command: { kind: "list" } } });
-    expect(said("/project new x").kind === "command" && said("/project new x")).toMatchObject({ command: { kind: "help" } });
-    expect(said("/cron list")).toEqual({ kind: "command", command: { kind: "cron", command: { kind: "list" } } });
-    expect(said("/cron rm ab12")).toEqual({ kind: "command", command: { kind: "cron", command: { kind: "remove", id: "ab12" } } });
-    expect(said("/cron add 0 9 * * 1-5 check  the\nsearch console")).toEqual({
-      kind: "command",
-      command: { kind: "cron", command: { kind: "add", cron: "0 9 * * 1-5", text: "check  the\nsearch console" } },
-    });
-    expect(said("/cron add 0 9 * * *")).toMatchObject({ command: { kind: "help" } });
-    expect(said("/cron")).toMatchObject({ command: { kind: "help" } });
-    expect(said("/auto fix the build")).toEqual({ kind: "prompt", text: "/auto fix the build" });
-    expect(said("/newer")).toEqual({ kind: "prompt", text: "/newer" });
-    expect(said("please /stop that")).toEqual({ kind: "prompt", text: "please /stop that" });
-  });
-});
-
 describe("routing and delivery", () => {
-  it("a reply picks its session, else the current one continues, else a new one starts", () => {
-    const a = session("a");
+  it("the current session continues, else a new one starts", () => {
     const c = session("c");
-    expect(plan(project, a, c, "n", 5)).toEqual({ kind: "continue", session: a });
-    expect(plan(project, session("x", "other"), c, "n", 5)).toEqual({ kind: "continue", session: c });
-    expect(plan(project, null, c, "n", 5)).toEqual({ kind: "continue", session: c });
-    expect(plan(project, null, null, "n", 5)).toEqual({ kind: "start", session: { id: "n", project: "brew-site", createdAt: 5, lastTurnAt: 5, fresh: true } });
+    expect(plan(project, c, "n", 5)).toEqual({ kind: "continue", session: c });
+    expect(plan(project, session("x", "other"), "n", 5)).toEqual({ kind: "start", session: { id: "n", project: "brew-site", createdAt: 5, lastTurnAt: 5, fresh: true } });
+    expect(plan(project, null, "n", 5)).toEqual({ kind: "start", session: { id: "n", project: "brew-site", createdAt: 5, lastTurnAt: 5, fresh: true } });
   });
 
   it("reach: the limit first, then the link, then the doorbell no more than every 15 s", () => {
@@ -177,52 +146,6 @@ describe("routing and delivery", () => {
   it("keeps the newest five steps", () => {
     const step = (n: number) => ({ kind: "tool" as const, name: `T${n}`, summary: "" });
     expect(keepSteps([1, 2, 3, 4].map(step), [5, 6].map(step)).map((s) => s.kind === "tool" && s.name)).toEqual(["T2", "T3", "T4", "T5", "T6"]);
-  });
-});
-
-describe("schedules", () => {
-  it("parses cron's forms and names what is wrong", () => {
-    expect(cronProblem("0 9 * jan mon")).toBeNull();
-    expect(cronProblem("*/15 0-6,22 1 * 7")).toBeNull();
-    expect(cronProblem("* * *")).toBe("a cron has 5 fields (minute hour day month weekday); this has 3");
-    expect(cronProblem("61 * * * *")).toBe("minute: 61 is outside 0-59");
-    expect(cronProblem("*/0 * * * *")).toBe('minute: step "0" must be a positive number');
-    expect(cronProblem("5-1 * * * *")).toBe("minute: range 5-1 runs backwards");
-    expect(cronProblem("x * * * *")).toBe('minute: "x" is not a number');
-    expect(cronProblem("0 24 * * *")).toBe("hour: 24 is outside 0-23");
-  });
-
-  it("the next fire is strictly after, in the Desk's zone", () => {
-    expect(nextFire("0 9 * * *", TPE, T0)).toBe(Date.UTC(2026, 11, 8, 1, 0));
-    expect(nextFire("0 9 * * *", TPE, T0 - 1)).toBe(T0);
-    expect(nextFire("*/15 * * * *", "UTC", Date.UTC(2026, 11, 7, 10, 7))).toBe(Date.UTC(2026, 11, 7, 10, 15));
-    expect(nextFire("30 8 * * 1-5", TPE, Date.UTC(2026, 11, 12, 1, 0))).toBe(Date.UTC(2026, 11, 14, 0, 30));
-    expect(nextFire("0 0 * * 7", "UTC", T0)).toBe(Date.UTC(2026, 11, 13, 0, 0));
-    expect(nextFire("0 0 13 * 5", "UTC", T0)).toBe(Date.UTC(2026, 11, 11, 0, 0));
-    expect(nextFire("0 0 * dec *", "UTC", Date.UTC(2026, 11, 31, 23, 59))).toBe(Date.UTC(2027, 11, 1, 0, 0));
-    expect(nextFire("0 0 30 2 *", "UTC", T0)).toBe(Infinity);
-  });
-
-  it("the due fire is the latest since the last one, so missed fires collapse into one run", () => {
-    const daily: Schedule = { id: "s1", cron: "0 9 * * *", text: "report", project: "brew-site", lastFiredAt: null, createdAt: T0 };
-    expect(dueFire(daily, TPE, Date.UTC(2026, 11, 8, 0, 59))).toBeNull();
-    expect(dueFire(daily, TPE, Date.UTC(2026, 11, 8, 1, 0))).toBe(Date.UTC(2026, 11, 8, 1, 0));
-    const fired = { ...daily, lastFiredAt: Date.UTC(2026, 11, 8, 1, 0) };
-    expect(dueFire(fired, TPE, Date.UTC(2026, 11, 8, 5, 0))).toBeNull();
-    expect(dueFire(fired, TPE, Date.UTC(2026, 11, 11, 3, 0))).toBe(Date.UTC(2026, 11, 11, 1, 0));
-    const monthly: Schedule = { ...daily, cron: "0 0 1 * *", createdAt: Date.UTC(2026, 0, 1, 0, 0) };
-    expect(dueFire(monthly, "UTC", T0)).toBe(Date.UTC(2026, 11, 1, 0, 0));
-    const everyMinute: Schedule = { ...daily, cron: "* * * * *", createdAt: Date.UTC(2026, 0, 1) };
-    expect(dueFire(everyMinute, "UTC", T0 + 30_000)).toBe(T0);
-    expect(fireTurnId(daily, 42)).toBe("cron:s1:42");
-  });
-
-  it("zones: wall clock, midnight, and a wall time back to an instant", () => {
-    expect(wall(T0, TPE)).toEqual({ year: 2026, month: 12, day: 7, hour: 9, minute: 0, weekday: 1 });
-    expect(startOfDay(T0, TPE)).toBe(Date.UTC(2026, 11, 6, 16, 0));
-    expect(startOfDay(Date.UTC(2026, 11, 6, 15, 59), TPE)).toBe(Date.UTC(2026, 11, 5, 16, 0));
-    expect(zoned("America/New_York", 2026, 7, 1, 12, 0)).toBe(Date.UTC(2026, 6, 1, 16, 0));
-    expect(zoned("America/New_York", 2026, 1, 1, 12, 0)).toBe(Date.UTC(2026, 0, 1, 17, 0));
   });
 });
 

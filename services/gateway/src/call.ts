@@ -32,12 +32,13 @@ export interface Ran {
   raw: Raw | null;
 }
 
-/** Where approve links point: the origin the HTTP caller reached, else the gateway's own (`GATEWAY_ORIGIN`), which RPC
- * calls need because they have no Request. The passkeys' rpID is that hostname, so it is configuration, not a guess. */
+/** Where approve links point: the gateway's own origin (`GATEWAY_ORIGIN`), the one host the passkeys' RP ID covers, even
+ * for a caller that reached the gateway at another host (its workers.dev name); else, unconfigured, the host it reached.
+ * RPC calls have no Request, so they need GATEWAY_ORIGIN. */
 export function origin(env: Env, request: Request | null): string {
+  if (env.GATEWAY_ORIGIN) return env.GATEWAY_ORIGIN;
   if (request) return new URL(request.url).origin;
-  if (!env.GATEWAY_ORIGIN) throw new Error("not_configured: set GATEWAY_ORIGIN to the gateway's own origin");
-  return env.GATEWAY_ORIGIN;
+  throw new Error("not_configured: set GATEWAY_ORIGIN to the gateway's own origin");
 }
 
 /** Thrown when the provider's request was never sent, so nothing can have run. */

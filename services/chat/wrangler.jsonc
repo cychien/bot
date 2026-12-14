@@ -11,12 +11,17 @@
   // The owner's attachments. Its lifecycle rule (att/ after 30 days) is set once on the bucket, as the README says.
   "r2_buckets": [{ "binding": "FILES", "bucket_name": "chat-files" }],
   "services": [
-    { "binding": "GATEWAY", "service": "gateway", "entrypoint": "GatewayRpc" },
-    { "binding": "TELEMETRY", "service": "telemetry", "entrypoint": "TelemetryRpc" }
+    { "binding": "GATEWAY", "service": "gateway", "entrypoint": "GatewayRpc" }
   ],
   // SPRITES_ORG: the owner's Sprites organization, as in https://http--<sprite>--default--<SPRITES_ORG>.sprites.app;
   // it must match services/sprites/sprites.json
-  "vars": { "TIMEZONE": "Asia/Taipei", "SPRITES_ORG": "bot-979" }
-  // secrets: TELEGRAM_API_TOKEN, TELEGRAM_WEBHOOK_SECRET, OWNER_TELEGRAM_ID, SPRITES_TOKEN, VAPID_PRIVATE_KEY (SPRITES_ORG
-  // and VAPID_PUBLIC_KEY are vars, not secrets)
+  // The client lives on the owner's domain; its passkeys' RP ID is the domain itself, shared with the gateway's pages.
+  "routes": [{ "pattern": "app.hirebucky.com", "custom_domain": true }],
+  "vars": {
+    "TIMEZONE": "Asia/Taipei",
+    "SPRITES_ORG": "bot-979",
+    "APP_ORIGIN": "https://app.hirebucky.com",
+    "RP_ID": "hirebucky.com"
+  }
+  // secrets: SPRITES_TOKEN, and VAPID_PUBLIC_KEY with VAPID_PRIVATE_KEY from scripts/vapid-keys.mjs
 }

@@ -69,7 +69,7 @@ def parser():
     steps = p.add_subparsers(dest="command", required=True)
     build = steps.add_parser("build", help="build the template and checkpoint it")
     build.add_argument("--ref", default="main", help="the skills ref the template installs")
-    build.add_argument("--workers", default=project.WORKERS, help="the workers.dev domain of chat, tools, and telemetry")
+    build.add_argument("--workers", default=project.WORKERS, help="the workers.dev domain of tools and telemetry")
     return p
 
 

@@ -6,7 +6,7 @@ export interface Env {
   LEDGER: DurableObjectNamespace<Ledger>;
   /** telemetry's `TelemetryRpc`: the one writer of `events`, sent every call's row and the forwarded OTLP logs. */
   TELEMETRY: TelemetryContract;
-  /** chat's `ChatRpc`: in phase 2, every approval notice goes there instead of the owner's Telegram chat. */
+  /** chat's `ChatRpc`: every approval notice goes there, as a card in the asking bot's chat. */
   NOTICES?: NoticeSink;
   /** The gateway's own origin, for approve links built without a Request (RPC calls). Its hostname is the passkeys' rpID. */
   GATEWAY_ORIGIN?: string;
@@ -28,15 +28,11 @@ export interface Env {
   BOT_TEMPLATE?: string;
   /** The Claude Code token every bot's Sprite gets, so rotating it needs no new template. */
   CLAUDE_CODE_OAUTH_TOKEN?: string;
-  /** The owner's bot and Telegram user id: phase 1 sends each approval request there. */
-  TELEGRAM_API_TOKEN?: string;
-  OWNER_TELEGRAM_ID?: string;
   ACCESS_TEAM_DOMAIN?: string;
   ACCESS_AUD?: string;
   ADMIN_EMAILS?: string;
   TIMEZONE?: string;
   DATAFORSEO_BASE?: string;
-  TELEGRAM_API_BASE?: string;
   /** The RP ID of the gateway's own passkey pages; unset, the page's host. On the owner's domain it is the domain itself,
    * so the client at app.<domain> and these pages share one passkey. */
   RP_ID?: string;

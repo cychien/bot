@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""project: create, reach, and destroy the Sprite that holds one project (phase 2 of the assistant), on Sprites 2.
+"""project: create, reach, and destroy the Sprite that holds one project, on Sprites 2.
 
 usage: project.py [--org ORG] [--dry-run] new NAME --repo URL [--repo URL ...] [--bot-token-file F] [--oauth-token-file F]
                                               [--ref REF] [--workers DOMAIN]
@@ -40,6 +40,8 @@ DOORBELL_PORT = 8080
 # Longer than the box's hold grace (remote.HOLD), so its link hangs up before the Sprite suspends with it open.
 IDLE = {"auto_idle": "suspend", "idle_timeout_ms": 300_000}
 WORKERS = "xyz030206.workers.dev"
+# The owner's domain: the client's Desk and the gateway live there; tools, telemetry, and the relay keep workers.dev.
+DOMAIN = "hirebucky.com"
 SSH_INCLUDE = "Include projects/*.conf"
 ABSENT = 3
 
@@ -99,10 +101,10 @@ def sprite_name(name, org):
 
 def endpoints(workers):
     return {
-        "desk": f"wss://chat.{workers}/v1/box/connect",
+        "desk": f"wss://app.{DOMAIN}/v1/box/connect",
         "tools": f"https://tools.{workers}/mcp",
         "telemetry": f"https://telemetry.{workers}/otlp/v1/logs",
-        "gateway": f"https://gateway.{workers}",
+        "gateway": f"https://gateway.{DOMAIN}",
         "relay": f"https://land-relay.{workers}",
     }
 
@@ -311,7 +313,7 @@ def parser():
     new.add_argument("--oauth-token-file", help=f"the file holding CLAUDE_CODE_OAUTH_TOKEN (default ~/{CLAUDE_TOKEN}) "
                      "(`claude setup-token`)")
     new.add_argument("--ref", default="main", help="the branch of this repository to install (default main)")
-    new.add_argument("--workers", default=WORKERS, help=f"the workers.dev subdomain of the services (default {WORKERS})")
+    new.add_argument("--workers", default=WORKERS, help=f"the workers.dev subdomain of tools, telemetry, and the relay (default {WORKERS})")
     sub.add_parser("list", help="the project Sprites")
     sub.add_parser("exists", help="exit 0 when the project's Sprite is there, 3 when it is not").add_argument("name")
     ssh = sub.add_parser("ssh", help="a shell on a project's Sprite, writing its SSH entry for Claude Desktop")

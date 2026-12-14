@@ -3,12 +3,11 @@ import { exports } from "cloudflare:workers";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { httpAnswer } from "../src/call";
 import { FORBIDDEN, PERMISSIONS, isSpritePreview, pkcs8 } from "../src/github";
-import phase from "../../phase.json";
 import type { CallRecord } from "../../telemetry/src/contract";
 import type { CallOutcome, GatewayContract, Notice, OnBehalf } from "../src/contract";
 import type { Env as GatewayEnv } from "../src/env";
 import { grantCovers } from "../src/ledger";
-import { PHASE, announce } from "../src/notices";
+import { announce } from "../src/notices";
 import { canonical, sha256 } from "../src/util";
 import worker from "../src/index";
 import { SoftAuthenticator } from "./authenticator";
@@ -19,6 +18,8 @@ const VOLUME = { location_code: 2158, language_code: "zh_TW", keywords: ["線上
 
 type Call = { url: string; init?: RequestInit; body?: string };
 let calls: Call[] = [];
+/** Every notice the gateway sent chat. */
+let told: Notice[] = [];
 let upstream: (url: string, body?: string) => Response;
 let google: (url: string, init?: RequestInit) => Response;
 let github: (url: string, init?: RequestInit) => Response;
@@ -143,13 +144,13 @@ beforeEach(async () => {
     throw new Error(`unmocked Sprites request ${url}`);
   };
   (env as { GITHUB_APP_PRIVATE_KEY?: string }).GITHUB_APP_PRIVATE_KEY = appKeyPem;
+  told = [];
+  (env as { NOTICES?: unknown }).NOTICES = { notice: async (n: Notice) => void told.push(n) };
   vi.spyOn(globalThis, "fetch").mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = input instanceof Request ? input.url : String(input);
     const body = typeof init?.body === "string" ? init.body : undefined;
     calls.push({ url, init, body });
     if (url === `https://${TEAM}/cdn-cgi/access/certs`) return new Response(JSON.stringify({ keys: [jwk] }));
-    if (url.startsWith("https://api.telegram.org/botrevoked/")) return new Response('{"ok":false,"error_code":401,"description":"Unauthorized"}', { status: 401 });
-    if (url.startsWith("https://api.telegram.org/")) return new Response('{"ok":true,"result":{"message_id":1}}');
     if (url.startsWith("https://api.dataforseo.com/v3/")) return upstream(url, body);
     if (/^https:\/\/([a-z0-9]+\.)?googleapis\.com\//.test(url)) return google(url, init);
     if (/google/.test(url)) throw new Error(`unmocked Google request ${url}`);
@@ -171,11 +172,8 @@ afterEach(async () => {
 });
 
 const upstreamCalls = () => calls.filter((c) => c.url.startsWith("https://api.dataforseo.com/"));
-const pushes = () => calls.filter((c) => c.url.startsWith("https://api.telegram.org/"));
-const ownerMessageOf = (push: { body?: string } | undefined) => {
-  const message = JSON.parse(push?.body ?? "null") as { text: string; reply_markup: { inline_keyboard: { url: string }[][] } } | null;
-  return message && { title: message.text.split("\n")[0], text: message.text.split("\n").slice(1).join("\n"), url: message.reply_markup.inline_keyboard[0][0].url };
-};
+/** The approval requests the gateway told chat of, in order; decisions are left out. */
+const requests = () => told.filter((n): n is Exclude<Notice, { kind: "decided" }> => n.kind !== "decided");
 
 describe("machine tokens", () => {
   it("refuses a request without a valid token and lists the menu with one", async () => {
@@ -225,6 +223,19 @@ describe("the menu", () => {
 });
 
 describe("per-call approval", () => {
+  it("points a held call's approve link at the gateway's own origin, even for a caller that reached another host", async () => {
+    const held = await exports.default.fetch(
+      new Request("https://gateway.someone.workers.dev/v1/dataforseo/search-volume", {
+        method: "POST",
+        headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+        body: JSON.stringify(VOLUME),
+      }),
+    );
+    const { ticket, approve_url } = (await held.json()) as { ticket: string; approve_url: string };
+    expect(approve_url).toBe(`${ORIGIN}/approve/${ticket}`);
+    await vi.waitFor(() => expect(requests()).toMatchObject([{ kind: "ticket", ticket, approveUrl: `${ORIGIN}/approve/${ticket}` }]));
+  });
+
   it("holds every paid call until the owner approves it with a passkey, then runs it once with the request the gateway builds", async () => {
     const held = await call("search-volume", VOLUME, token);
     expect(held.status).toBe(402);
@@ -232,10 +243,10 @@ describe("per-call approval", () => {
     expect(ticket.price_usd).toBeCloseTo(0.09);
     expect(ticket.approve_url).toBe(`${ORIGIN}/approve/${ticket.ticket}`);
     expect(ticket.message).toBe(`Needs the user's approval. Approve this one call ($0.09) with the user's passkey at ${ORIGIN}/approve/${ticket.ticket}; then rerun the same request.`);
-    await vi.waitFor(() => expect(pushes()).toHaveLength(1));
-    expect(ownerMessageOf(pushes()[0])?.url).toBe(ticket.approve_url);
+    await vi.waitFor(() => expect(requests()).toHaveLength(1));
+    expect(requests()[0]).toMatchObject({ kind: "ticket", ticket: ticket.ticket, approveUrl: ticket.approve_url });
     expect(((await (await call("search-volume", VOLUME, token)).json()) as { ticket: string }).ticket).toBe(ticket.ticket);
-    expect(pushes()).toHaveLength(1);
+    expect(requests()).toHaveLength(1);
 
     const page = await (await gateway(`/approve/${ticket.ticket}`)).text();
     expect(page).toContain("Approve $0.09 with passkey");
@@ -291,7 +302,7 @@ describe("per-call approval", () => {
     const again = await call("search-volume", VOLUME, token);
     expect(again.status).toBe(403);
     expect(((await again.json()) as { error: string }).error).toBe("denied");
-    expect(pushes()).toHaveLength(1);
+    expect(requests()).toHaveLength(1);
     expect(upstreamCalls()).toHaveLength(0);
   });
 
@@ -1032,7 +1043,7 @@ describe("autonomous grants", () => {
     expect(requested.status).toBe(201);
     expect(requested.body.status).toBe("pending");
     expect(requested.body.approve_url).toBe(`${ORIGIN}/approve/grant/${requested.body.grant}`);
-    await vi.waitFor(() => expect(pushes()).toHaveLength(1));
+    await vi.waitFor(() => expect(requests()).toHaveLength(1));
     const run = requested.body.run_token;
 
     const pending = await call("search-volume", VOLUME, token, run);
@@ -1068,7 +1079,7 @@ describe("autonomous grants", () => {
 
   it("ask the owner to allow exactly the cap the run asked for, with what it counts and the prices", async () => {
     const requested = await requestGrant(token, { cap_usd: 0.62, basis: "40 keyword-ideas calls and 20 SERPs" });
-    await vi.waitFor(() => expect(ownerMessageOf(pushes().at(-1))?.title).toBe("Allow a run to spend up to $0.62"));
+    await vi.waitFor(() => expect(requests().at(-1)).toMatchObject({ kind: "grant", capUsd: 0.62, commands: 0 }));
     const page = await (await gateway(`/approve/grant/${requested.body.grant}`)).text();
     expect(page).toContain("This run asks to spend up to $0.62 without asking you.");
     expect(page).toContain("Allow with passkey");
@@ -1103,7 +1114,7 @@ describe("autonomous grants", () => {
   it("allow a run to run the exact commands the owner read, with or without spending", async () => {
     const deploy = "npx wrangler deploy --env production";
     const { body } = await requestGrant(token, { cap_usd: 0, basis: "", commands: [deploy] });
-    await vi.waitFor(() => expect(ownerMessageOf(pushes().at(-1))?.title).toBe("Allow a run to run 1 command"));
+    await vi.waitFor(() => expect(requests().at(-1)).toMatchObject({ kind: "grant", capUsd: 0, commands: 1 }));
     const page = await (await gateway(`/approve/grant/${body.grant}`)).text();
     expect(page).toContain(`<code>${deploy}</code>`);
     expect(page).not.toContain('class="price"');
@@ -1115,7 +1126,7 @@ describe("autonomous grants", () => {
     expect((await call("search-volume", VOLUME, token, body.run_token)).status).toBe(402);
 
     const both = await requestGrant(token, { commands: ["git push origin main"] });
-    await vi.waitFor(() => expect(ownerMessageOf(pushes().at(-1))?.title).toBe("Allow a run to spend up to $0.10 and run 1 command"));
+    await vi.waitFor(() => expect(requests().at(-1)).toMatchObject({ kind: "grant", capUsd: 0.1, commands: 1 }));
     expect(both.status).toBe(201);
     for (const bad of [{ cap_usd: 0, commands: [] }, { commands: "git push" }, { commands: [""] }, { commands: Array(11).fill("x") }]) {
       expect((await requestGrant(token, bad)).status, JSON.stringify(bad)).toBe(400);
@@ -1192,7 +1203,7 @@ describe("calls over RPC", () => {
   beforeEach(async () => {
     laptop = { machine: "laptop", credential: await sha256(token), session: "s-9", agent: "claude", runToken: null };
   });
-  const GATEWAY = "https://gateway.xyz030206.workers.dev";
+  const GATEWAY = ORIGIN;
   const held = (outcome: CallOutcome) => {
     expect(outcome.kind).toBe("held");
     return outcome as Extract<CallOutcome, { kind: "held" }>;
@@ -1219,7 +1230,7 @@ describe("calls over RPC", () => {
     expect(first).toMatchObject({ operation: "search-volume", approveUrl: `${GATEWAY}/approve/${first.ticket}`, grant: null });
     expect(first.message).toBe(`Needs the user's approval. Approve this one call ($0.09) with the user's passkey at ${GATEWAY}/approve/${first.ticket}.`);
     expect(first.priceUsd).toBeCloseTo(0.09);
-    await vi.waitFor(() => expect(pushes()).toHaveLength(1));
+    await vi.waitFor(() => expect(requests()).toHaveLength(1));
     expect(await book().ticket(first.ticket)).toMatchObject({ status: "pending", session: "s-9", token: "laptop" });
     await approve(first.ticket, owner);
 
@@ -1259,7 +1270,7 @@ describe("calls over RPC", () => {
     await decideTicket(ticket, "deny", owner);
     expect(await rpc().call("search-volume", VOLUME, laptop, "tools", ticket)).toMatchObject({ kind: "denied", ticket });
     expect(upstreamCalls()).toHaveLength(0);
-    expect(pushes()).toHaveLength(2);
+    expect(requests()).toHaveLength(2);
   });
 
   it("never take an approval an HTTP caller waits on, and keep a request the owner denied denied on every path", async () => {
@@ -1289,7 +1300,7 @@ describe("calls over RPC", () => {
     const asked = await rpc().requestGrant({ run: "r-6", label: "more", capUsd: 1, basis: "b" }, laptop, "tools").then(() => null, (e: Error) => e.message);
     expect(asked).toBe("unauthorized: the bot token this grant was asked with is revoked");
     expect(upstreamCalls()).toHaveLength(1);
-    expect(pushes()).toHaveLength(1);
+    expect(requests()).toHaveLength(1);
   });
 
   it("end a revoked machine's grants and expire its open tickets, so a token reissued under its name inherits no approval", async () => {
@@ -1394,8 +1405,8 @@ describe("calls over RPC", () => {
 
     const asked = await rpc().requestGrant({ run: "r-3", label: "", capUsd: 0.1, basis: "two keyword sets" }, laptop, "tools");
     expect(asked).toEqual({ grant: expect.stringMatching(/^g_/), runToken: expect.stringMatching(/^sr_/), status: "pending", approveUrl: `${GATEWAY}/approve/grant/${asked.grant}` });
-    await vi.waitFor(() => expect(pushes()).toHaveLength(1));
-    expect([ownerMessageOf(pushes()[0])?.title, ownerMessageOf(pushes()[0])?.text]).toEqual(["Allow a run to spend up to $0.10", "laptop: r-3"]);
+    await vi.waitFor(() => expect(requests()).toHaveLength(1));
+    expect(requests()[0]).toMatchObject({ kind: "grant", capUsd: 0.1, commands: 0, machine: "laptop", label: "r-3" });
     expect(await book().grant(asked.grant)).toMatchObject({ session: "s-9", label: "r-3" });
     const refused = await rpc().requestGrant({ run: "r-4", label: "x", capUsd: -1, basis: "b" }, laptop, "tools").then(() => null, (e: Error) => e.message);
     expect(refused).toBe("invalid_params: cap_usd must be the most the run asks to spend, in dollars, 0 or more");
@@ -1506,77 +1517,31 @@ describe("notices", () => {
     vi.spyOn(console, "log").mockImplementation((line: unknown) => void logged.push(String(line)));
     return () => logged.map((line) => JSON.parse(line));
   };
-  const at = (notices: Notices) => ({ TELEGRAM_API_TOKEN: "bot-token", OWNER_TELEGRAM_ID: "777", NOTICES: notices }) as unknown as GatewayEnv;
-  type Notices = ReturnType<typeof sink> | undefined;
+  const at = (notices: ReturnType<typeof sink> | undefined) => ({ NOTICES: notices }) as unknown as GatewayEnv;
 
-  it("are built for the phase services/phase.json names", () => {
-    expect(PHASE).toBe(phase.phase);
-  });
-
-  it("go to the owner's Telegram chat alone in phase 1, even with chat bound, and a decision is sent nowhere", async () => {
+  it("go to chat, approval requests and decisions alike", async () => {
     const chat = sink();
-    for (const notice of [ticketNotice, grantNotice, decided]) await announce(at(chat), notice, 1);
-    expect(chat.got).toEqual([]);
-    expect(pushes().map((p) => [p.url, JSON.parse(p.body!)])).toEqual([
-      [
-        "https://api.telegram.org/botbot-token/sendMessage",
-        {
-          chat_id: 777,
-          text: "Approve spending\n$0.09 for DataForSEO search-volume: 2 keywords (a, b)",
-          reply_markup: { inline_keyboard: [[{ text: "Open", url: "https://gw.example.com/approve/t_1" }]] },
-        },
-      ],
-      [
-        "https://api.telegram.org/botbot-token/sendMessage",
-        {
-          chat_id: 777,
-          text: "Allow a run to spend up to $0.50 and run 1 command\nlaptop: research",
-          reply_markup: { inline_keyboard: [[{ text: "Open", url: "https://gw.example.com/approve/grant/g_1" }]] },
-        },
-      ],
-    ]);
-  });
-
-  it("send nothing in phase 1 until both the bot token and the owner's id are set", async () => {
-    await announce({ TELEGRAM_API_TOKEN: "bot-token" } as unknown as GatewayEnv, ticketNotice, 1);
-    await announce({ OWNER_TELEGRAM_ID: "777" } as unknown as GatewayEnv, ticketNotice, 1);
-    expect(pushes()).toEqual([]);
-  });
-
-  it("go to chat alone in phase 2", async () => {
-    const chat = sink();
-    for (const notice of [ticketNotice, grantNotice, decided]) await announce(at(chat), notice, 2);
+    for (const notice of [ticketNotice, grantNotice, decided]) await announce(at(chat), notice);
     expect(chat.got).toEqual([ticketNotice, grantNotice, decided]);
-    expect(pushes()).toEqual([]);
   });
 
-  it("fall back to the owner's Telegram chat in phase 2 when chat is not bound, and say the gateway is misconfigured", async () => {
+  it("go nowhere when chat is not bound, and say the gateway is misconfigured", async () => {
     const logged = logs();
-    await announce(at(undefined), ticketNotice, 2);
-    expect(pushes()).toHaveLength(1);
-    expect(logged()).toEqual([{ "event.name": "gateway.notify_misconfigured", phase: 2, missing: "NOTICES" }]);
-  });
-
-  it("log Telegram's own reason when it refuses a message", async () => {
-    const logged = logs();
-    await announce({ TELEGRAM_API_TOKEN: "revoked", OWNER_TELEGRAM_ID: "777" } as unknown as GatewayEnv, ticketNotice, 1);
-    expect(logged()).toEqual([
-      { "event.name": "gateway.notify_failed", channel: "telegram", status: 401, reason: '{"ok":false,"error_code":401,"description":"Unauthorized"}' },
-    ]);
+    await announce(at(undefined), ticketNotice);
+    expect(logged()).toEqual([{ "event.name": "gateway.notify_misconfigured", missing: "NOTICES" }]);
   });
 
   it("never throw: a notice chat cannot take is logged", async () => {
     const logged = logs();
-    await expect(announce(at(sink(true)), ticketNotice, 2)).resolves.toBeUndefined();
-    expect(logged()).toEqual([{ "event.name": "gateway.notify_failed", channel: "chat", error: "Error: chat is down" }]);
-    expect(pushes()).toEqual([]);
+    await expect(announce(at(sink(true)), ticketNotice)).resolves.toBeUndefined();
+    expect(logged()).toEqual([{ "event.name": "gateway.notify_failed", error: "Error: chat is down" }]);
   });
 
-  it("are pushed once per approval request, and the session a request was asked for is kept for its decision", async () => {
+  it("are sent once per approval request, and the session a request was asked for is kept for its decision", async () => {
     const { ticket } = (await (await call("search-volume", VOLUME, token, undefined, "POST", "dataforseo")).json()) as { ticket: string };
     await call("search-volume", VOLUME, token);
     await approve(ticket, owner);
-    await vi.waitFor(() => expect(pushes()).toHaveLength(1));
+    await vi.waitFor(() => expect(requests()).toHaveLength(1));
     const requested = await gateway("/v1/grants", {
       method: "POST",
       headers: { authorization: `Bearer ${token}`, "content-type": "application/json", "x-bot-session": "s-5" },
@@ -1584,7 +1549,7 @@ describe("notices", () => {
     });
     const { grant } = (await requested.json()) as { grant: string };
     expect(await book().grant(grant)).toMatchObject({ session: "s-5" });
-    await vi.waitFor(() => expect(pushes()).toHaveLength(2));
+    await vi.waitFor(() => expect(requests()).toHaveLength(2));
   });
 });
 

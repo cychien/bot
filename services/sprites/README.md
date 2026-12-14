@@ -1,6 +1,6 @@
 # Project Sprites
 
-One Sprite per project and one per schedule (phase 2), in the Sprites 2 organization named in `sprites.json`
+One Sprite per bot, in the Sprites 2 organization named in `sprites.json`
 (`bot-979`). Each holds the project's repositories and runs its Claude Code sessions through `services/box`. It
 suspends after 5 idle minutes with its processes kept, and chat's Desk wakes it through its private `http` URL.
 
@@ -47,7 +47,7 @@ In order, each step safe to run again:
    refused before anything runs: it would be printed and stored as the clone's origin.
 8. Writes the land runner's `~/.agents/land/runner.json` (`land.py runner install`) for each GitHub repository whose
    default branch ran `land setup`, with the land relay's URL, or removes it when none did. The box names those
-   repositories to the Desk, which sends it their land work in both phases.
+   repositories to the Desk, which sends it their land work.
 9. Writes the box's `~/.agents/box/config.json` and registers it as the Sprite's `http` service on port 8080, whose
    private URL `https://http--<sprite>--default--<org>.sprites.app` is the Desk's doorbell. A changed configuration,
    secret, runner.json, or skills commit restarts it. While a turn or a land drain runs, the box holds the Sprite's

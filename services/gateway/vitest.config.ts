@@ -35,7 +35,9 @@ export default defineConfig({
       miniflare: {
         // Every var the specs rely on, so a local .dev.vars (wrangler dev) cannot change what they see.
         bindings: {
-          GATEWAY_ORIGIN: "https://gateway.xyz030206.workers.dev",
+          GATEWAY_ORIGIN: "https://gw.example.com",
+          // Unset, as on the workers.dev staging host: the pages' RP ID is their host, apart from the client's.
+          RP_ID: "",
           DATAFORSEO_BASE: "",
           DATAFORSEO_LOGIN: "login",
           DATAFORSEO_PASSWORD: "password",
@@ -43,8 +45,6 @@ export default defineConfig({
           GOOGLE_CLIENT_SECRET: "client-secret",
           GOOGLE_REFRESH_TOKEN: "refresh-1",
           GITHUB_APP_ID: "424242",
-          TELEGRAM_API_TOKEN: "bot-token",
-          OWNER_TELEGRAM_ID: "777",
           ACCESS_TEAM_DOMAIN: "team.cloudflareaccess.com",
           ACCESS_AUD: "aud-tag",
           ADMIN_EMAILS: "owner@example.com",

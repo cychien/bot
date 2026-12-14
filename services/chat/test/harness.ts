@@ -1,87 +1,36 @@
-// The Desk's world in phase 2, faked at its edges: Telegram's Bot API and the Sprites' doorbells behind a spy on fetch,
-// a box as a WebSocket the spec holds, and the clock under the spec's hand.
+// The Desk's world, faked at its edges: the Sprites' doorbells and the push services behind a spy on fetch, a box and
+// the owner's devices as WebSockets the spec holds, and the clock under the spec's hand.
 import { env, runDurableObjectAlarm, runInDurableObject } from "cloudflare:test";
 import { exports } from "cloudflare:workers";
 import { vi } from "vitest";
 import { desk } from "../src/desk";
 import { type BoxFrame, type DeskFrame, parseDeskFrame } from "../src/wire";
 
-export const OWNER = 1001;
 // 09:00 in Asia/Taipei, years ahead: workerd fires an alarm that is already due by the real clock on its own.
 export const T0 = Date.UTC(2093, 11, 7, 1, 0);
 
-export interface TgCall {
-  method: string;
-  params: Record<string, unknown>;
-  at: number;
-}
-
-export interface Fake {
-  calls: TgCall[];
+export interface World {
   rings: { url: string; auth: string | null; body: unknown; at: number }[];
   /** Web Push requests, their bodies still encrypted. */
   pushes: { endpoint: string; headers: Headers; body: Uint8Array }[];
-  /** Answer the next calls of `method` with these failures first. */
-  fail(method: string, ...answers: { status: number; description: string; retry_after?: number }[]): void;
-  /** Hold the next call of `method` unanswered until the returned release is called. */
-  hang(method: string): () => void;
 }
 
-let nextMessage = 500;
-let nextTopic = 70;
-
-export function fakeWorld(): Fake {
-  const calls: TgCall[] = [];
-  const pushes: Fake["pushes"] = [];
-  const rings: Fake["rings"] = [];
-  const failures = new Map<string, { status: number; description: string; retry_after?: number }[]>();
-  const hangs = new Map<string, Promise<void>>();
+export function fakeWorld(): World {
+  const pushes: World["pushes"] = [];
+  const rings: World["rings"] = [];
   vi.spyOn(globalThis, "fetch").mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input instanceof Request ? input.url : input);
     if (url.startsWith("https://push.example/")) {
       pushes.push({ endpoint: url, headers: new Headers(init?.headers), body: new Uint8Array(init!.body as ArrayBuffer) });
       return new Response(null, { status: url.includes("/gone/") ? 410 : 201 });
     }
-    const body = init?.body ? JSON.parse(String(init.body)) : null;
-    const tg = /^https:\/\/api\.telegram\.org\/bottg-token\/(\w+)$/.exec(url);
-    if (tg) {
-      const method = tg[1]!;
-      const hung = hangs.get(method);
-      if (hung) {
-        hangs.delete(method);
-        await hung;
-      }
-      const failure = failures.get(method)?.shift();
-      if (failure) {
-        return Response.json(
-          { ok: false, error_code: failure.status, description: failure.description, ...(failure.retry_after ? { parameters: { retry_after: failure.retry_after } } : {}) },
-          { status: failure.status },
-        );
-      }
-      calls.push({ method, params: body, at: Date.now() });
-      if (method === "sendMessage") return Response.json({ ok: true, result: { message_id: nextMessage++ } });
-      if (method === "createForumTopic") return Response.json({ ok: true, result: { message_thread_id: nextTopic++, name: body.name } });
-      return Response.json({ ok: true, result: true });
-    }
     if (url.endsWith("/doorbell")) {
-      rings.push({ url, auth: new Headers(init?.headers).get("authorization"), body, at: Date.now() });
+      rings.push({ url, auth: new Headers(init?.headers).get("authorization"), body: init?.body ? JSON.parse(String(init.body)) : null, at: Date.now() });
       return new Response(null, { status: 202 });
     }
     throw new Error(`unexpected fetch ${url}`);
   });
-  return {
-    calls,
-    rings,
-    pushes,
-    fail(method, ...answers) {
-      failures.set(method, [...(failures.get(method) ?? []), ...answers]);
-    },
-    hang(method) {
-      let release = () => {};
-      hangs.set(method, new Promise((resolve) => (release = resolve)));
-      return () => release();
-    },
-  };
+  return { rings, pushes };
 }
 
 let clock = T0;
@@ -132,32 +81,54 @@ export async function reset(): Promise<void> {
   await runInDurableObject(stub, async (_, state) => {
     for (const ws of state.getWebSockets()) ws.close(1000, "reset");
     await state.storage.deleteAlarm();
-    for (const t of ["updates", "projects", "sessions", "turns", "messages", "cards", "notes", "schedules", "budget", "settings", "land_events", "chat_messages", "events"]) {
+    for (const t of ["projects", "sessions", "turns", "settings", "land_events", "push_subs", "chat_messages", "events"]) {
       state.storage.sql.exec(`DELETE FROM ${t}`);
     }
   });
 }
 
-let updateId = 9000;
+export const APP = "https://app.example.com";
 
-export function message(text: string, topic: number, extra: Record<string, unknown> = {}) {
-  const update = updateId++;
-  return {
-    update_id: update,
-    message: { message_id: update + 1, date: Math.floor(clock / 1000), chat: { id: OWNER, type: "private" }, from: { id: OWNER, is_bot: false }, text, message_thread_id: topic, ...extra },
-  };
+/** A request to the Worker as the client's page makes it: from its own origin, with the session cookie when given. */
+export function call(path: string, init: RequestInit & { session?: string; origin?: string | null } = {}) {
+  const headers = new Headers(init.headers);
+  if (init.session) headers.set("cookie", `__Host-session=${init.session}`);
+  if (init.origin !== null) headers.set("origin", init.origin ?? APP);
+  if (init.body !== undefined && !headers.has("content-type")) headers.set("content-type", "application/json");
+  return exports.default.fetch(new Request(`${APP}${path}`, { ...init, headers }));
 }
 
-export async function webhook(body: unknown, secret = "hook-secret"): Promise<Response> {
-  const res = await exports.default.fetch(
-    new Request("https://chat.example/telegram/webhook", {
-      method: "POST",
-      headers: { "x-telegram-bot-api-secret-token": secret, "content-type": "application/json" },
-      body: JSON.stringify(body),
-    }),
-  );
-  await settle();
-  return res;
+export async function socket(session: string) {
+  const res = await call("/v1/client/connect", { session, headers: { upgrade: "websocket" } });
+  if (res.status !== 101 || !res.webSocket) return { status: res.status, frames: [] as unknown[], ws: null };
+  res.webSocket.accept();
+  const frames: unknown[] = [];
+  res.webSocket.addEventListener("message", (e) => frames.push(JSON.parse(String(e.data))));
+  return { status: 101, frames, ws: res.webSocket };
+}
+
+export type Device = Awaited<ReturnType<typeof device>>;
+
+/** A signed-in device's socket that keeps every frame and says hello. */
+export async function device(session = "cs_phone", since: number | null = null) {
+  const d = await socket(session);
+  if (!d.ws) throw new Error(`socket answered ${d.status}`);
+  d.ws.send(JSON.stringify({ t: "hello", since }));
+  await vi.waitFor(() => {
+    if (d.frames.length === 0) throw new Error("no snapshot yet");
+  });
+  return {
+    frames: d.frames as Record<string, any>[],
+    send: async (frame: unknown) => {
+      d.ws!.send(JSON.stringify(frame));
+      await tick(0);
+    },
+    close: () => d.ws!.close(1000, "bye"),
+    events: () => (d.frames as Record<string, any>[]).filter((f) => f.t === "event"),
+    /** The bot's chat lines this device was told of, in order. */
+    lines: (bot: string) =>
+      (d.frames as Record<string, any>[]).filter((f) => f.t === "event" && f.kind === "message" && f.message.bot === bot).map((f) => [f.message.role, f.message.text]),
+  };
 }
 
 export class Box {

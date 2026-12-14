@@ -3,10 +3,10 @@
 //
 //   { "sprite": "brew-site", "url": "https://http--brew-site--default--bot-979.sprites.app",
 //     "project": { "name": "brew-site", "dir": "/home/sprite/brew-site" },
-//     "desk": "wss://chat.<account>.workers.dev/v1/box/connect",
+//     "desk": "wss://app.<domain>/v1/box/connect",
 //     "tools": "https://tools.<account>.workers.dev/mcp",
 //     "telemetry": "https://telemetry.<account>.workers.dev/otlp/v1/logs",
-//     "gateway": "https://gateway.<account>.workers.dev",
+//     "gateway": "https://gateway.<domain>",
 //     "claude": "claude",                                       (optional)
 //     "modelAuth": { "kind": "subscription" },                  (optional)
 //     "spriteEnv": "/.sprite/bin/sprite-env",                   (optional; no keep-awake lease without it)
@@ -44,9 +44,9 @@ export interface BoxConfig {
   sprite: string;
   /** The URL of the Sprite's `http` service (this box's doorbell), reported in hello so the Desk can ring it. */
   url: URL;
-  /** The project this Sprite holds (its topic is named after it), and the folder its sessions run in. */
+  /** The bot this Sprite runs (its id in the client), and the folder its sessions run in. */
   project: { name: string; dir: string };
-  /** wss://chat.<account>.workers.dev/v1/box/connect */
+  /** wss://app.<domain>/v1/box/connect */
   desk: URL;
   /** https://tools.<account>.workers.dev/mcp */
   tools: URL;

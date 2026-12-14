@@ -7,8 +7,8 @@ export interface Env {
   INBOX: DurableObjectNamespace<Inbox>;
   /** The gateway's `GatewayRpc` entrypoint: the only way the relay gets a GitHub token or checks a machine's. */
   GATEWAY: GatewayContract;
-  /** chat's `ChatRpc` entrypoint: told which repositories have land work, so phase 2's Desk wakes the Sprite that
-   * holds them. Unbound, the inbox still serves the laptop's runner. */
+  /** chat's `ChatRpc` entrypoint: told which repositories have land work, so the Desk wakes the Sprite that holds
+   * them, and which pull requests wait for the owner's review. Unbound, the inbox still serves the laptop's runner. */
   CHAT?: LandWorkSink;
   GITHUB_WEBHOOK_SECRET?: string;
 }

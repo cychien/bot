@@ -80,7 +80,7 @@ export class Supervisor {
    *   hot process idle      -> inject; busy -> wait behind its turn
    *   no process            -> spawn (resume iff journal.hasSession), inject
    * A session open in another process here (the owner's terminal) makes Claude Code refuse it: the turn finishes
-   * `in-terminal` and the owner reads that in the topic. */
+   * `in-terminal` and the owner reads that in the bot's chat. */
   turn(frame: TurnFrame): void {
     if (this.journal.turn(frame.turn) !== null) return;
     const hot = this.hot.get(frame.session.id);
@@ -109,7 +109,7 @@ export class Supervisor {
     this.start(session, resume);
   }
 
-  /** The owner's /stop: SIGTERM the session's process group, SIGKILL after END_GRACE_MS (the runner's _end). Its
+  /** The owner's Stop: SIGTERM the session's process group, SIGKILL after END_GRACE_MS (the runner's _end). Its
    * in-flight turn finishes as `stopped`; the transcript stays for the next resume. */
   stop(session: SessionId): void {
     const hot = this.hot.get(session);

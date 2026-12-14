@@ -156,15 +156,15 @@ class Harness(unittest.TestCase):
             ([*SCP, str(ROOT / "install.py"), "project-blog--default--acme@sprites.dev:/tmp/bot-install.py"], None),
             (guest("python3", "-I", "/tmp/bot-install.py", "all", "--agent", "claude", "--ref", "main"), None),
             (guest("sh", "-c", project.SKIT_UPDATE), None),
-            (step("env", "--gateway", "https://gateway.xyz030206.workers.dev", "--telemetry",
+            (step("env", "--gateway", "https://gateway.hirebucky.com", "--telemetry",
                   "https://telemetry.xyz030206.workers.dev/otlp/v1/logs"), None),
             (step("repos", "https://github.com/o/blog.git", "https://github.com/o/notes"), None),
             (step("land", "--relay", "https://land-relay.xyz030206.workers.dev", "https://github.com/o/blog.git",
                   "https://github.com/o/notes"), None),
             (step("box", "--sprite", "project-blog", "--url", URL, "--project", "blog", "--dir-name", "blog", "--desk",
-                  "wss://chat.xyz030206.workers.dev/v1/box/connect", "--tools", "https://tools.xyz030206.workers.dev/mcp",
+                  "wss://app.hirebucky.com/v1/box/connect", "--tools", "https://tools.xyz030206.workers.dev/mcp",
                   "--telemetry", "https://telemetry.xyz030206.workers.dev/otlp/v1/logs", "--gateway",
-                  "https://gateway.xyz030206.workers.dev", "--doorbell-port", "8080"), None),
+                  "https://gateway.hirebucky.com", "--doorbell-port", "8080"), None),
             (step("preview"), None),
             (step("check", "--user", "sprite"), None),
         ]
@@ -697,10 +697,10 @@ class OnTheSprite(Harness):
             "sprite": "project-blog",
             "url": URL,
             "project": {"name": "blog", "dir": str(h / "blog")},
-            "desk": "wss://chat.xyz030206.workers.dev/v1/box/connect",
+            "desk": "wss://app.hirebucky.com/v1/box/connect",
             "tools": "https://tools.xyz030206.workers.dev/mcp",
             "telemetry": "https://telemetry.xyz030206.workers.dev/otlp/v1/logs",
-            "gateway": "https://gateway.xyz030206.workers.dev",
+            "gateway": "https://gateway.hirebucky.com",
             "claude": str(self.sprite.bin / "claude"),
             "modelAuth": {"kind": "subscription"},
             "hold": {"graceS": 60, "processGraceS": 21600, "doorbellPort": self.port},
@@ -1121,9 +1121,9 @@ class RemoteSteps(unittest.TestCase):
     def test_the_box_reads_the_configuration_this_step_writes(self):
         self.sprite.commit_box("")
         code, _, err = self.step("box", "--sprite", "project-blog", "--url", URL, "--project", "blog", "--dir-name",
-                                 "blog", "--desk", "wss://chat.a.workers.dev/v1/box/connect", "--tools",
+                                 "blog", "--desk", "wss://app.hirebucky.com/v1/box/connect", "--tools",
                                  "https://tools.a.workers.dev/mcp", "--telemetry", "https://telemetry.a.workers.dev/otlp/v1/logs",
-                                 "--gateway", "https://gateway.a.workers.dev", "--doorbell-port", "8080")
+                                 "--gateway", "https://gateway.hirebucky.com", "--doorbell-port", "8080")
         self.assertEqual((code, err), (0, ""))
         reader = ("import { loadConfig } from %s;"
                   "const c = loadConfig({ BOT_TOKEN: 'b' }, process.argv[1]);"
@@ -1134,7 +1134,7 @@ class RemoteSteps(unittest.TestCase):
         self.assertEqual(r.stderr, "")
         self.assertEqual(json.loads(r.stdout), {
             "sprite": "project-blog", "url": URL + "/", "project": {"name": "blog", "dir": str(self.sprite.home / "blog")},
-            "desk": "wss://chat.a.workers.dev/v1/box/connect", "modelAuth": {"kind": "subscription"},
+            "desk": "wss://app.hirebucky.com/v1/box/connect", "modelAuth": {"kind": "subscription"},
             "hold": {"graceS": 60, "processGraceS": 21600, "doorbellPort": 8080},
             "runnerJson": str(self.sprite.home / ".agents" / "land" / "runner.json"),
         })

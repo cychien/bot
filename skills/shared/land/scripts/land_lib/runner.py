@@ -410,14 +410,14 @@ def _tries_lock():
 
 
 def headline(instruction: str) -> str:
-    """The line of `next`'s instruction that says what the agent is asked to do, for the owner's topic."""
+    """The line of `next`'s instruction that says what the agent is asked to do, for the owner's chat."""
     lines = [line.strip() for line in instruction.splitlines() if line.strip()]
     asked = next((line for line in lines if line.startswith(("Fix round", "Commit needed"))), lines[-1] if lines else "a fix")
     return asked if len(asked) <= 300 else asked[:299] + "…"
 
 
 def print_event(event: dict) -> None:
-    """One owner-visible event as a JSON line on stdout, which the box carries to the project's topic. A box that
+    """One owner-visible event as a JSON line on stdout, which the box carries to the bot's chat. A box that
     already exited loses it, as it would lose any frame it had not journaled."""
     try:
         print(json.dumps({"land": event}), flush=True)

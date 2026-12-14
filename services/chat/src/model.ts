@@ -1,19 +1,15 @@
-// The Desk's domain: projects and their Sprites, the Claude Code sessions in each project's topic, the turns sent to
+// The Desk's domain: bots (projects) and their Sprites, the Claude Code sessions in each bot's chat, the turns sent to
 // boxes, and the rules that move them. Every rule is a pure function here, so routing and delivery are tested without a
 // Durable Object; desk.ts only loads rows, calls these, and stores what they return.
 import type { Outcome, TurnFrame, SessionId, Step, TurnId, TurnUsage } from "./wire";
 
-/** One project: one topic in the owner's private chat with the bot, and one Sprite that holds the project's
- * repositories and runs its Claude Code sessions. The Desk learns of a project when its Sprite's box first says hello
- * (services/sprites provisions the Sprite; the Desk never creates one), and opens its topic then. `sprite` is also the
- * name of the bot token its box connects with, and names its doorbell (doorbellUrl). `topic` is null until its topic is
- * created. */
+/** One bot: one chat in the client, and one Sprite that holds its repositories and runs its Claude Code sessions. A
+ * bot made in the client is a row from the start; a Sprite services/sprites provisioned becomes one on its box's first
+ * hello. `sprite` is also the name of the bot token its box connects with, and names its doorbell (doorbellUrl). */
 export interface Project {
   name: string;
-  chat: number;
-  topic: number | null;
   sprite: string;
-  /** The session the project's next prompt continues; null after `/new`. */
+  /** The session the bot's next message continues; null after a new conversation. */
   current: SessionId | null;
   lastActivityAt: number | null;
   /** The name the owner gave a bot made in the client; null for a project a box registered. */
@@ -43,43 +39,6 @@ export function botId(name: string, taken: (id: string) => boolean): string | nu
   return null;
 }
 
-/** One Telegram message from the owner, already checked to be the owner's (telegram.ts). */
-export interface Inbound {
-  update: number;
-  chat: number;
-  /** The forum topic (`message_thread_id`), 0 outside topics. */
-  topic: number;
-  message: number;
-  text: string;
-  /** The bot message this one replies to, if any: replying to an older session's message resumes that session. */
-  replyTo: number | null;
-  at: number;
-}
-
-export type Command =
-  | { kind: "new" }
-  | { kind: "stop" }
-  | { kind: "status" }
-  | { kind: "usage" }
-  | { kind: "cron"; command: ScheduleCommand }
-  | { kind: "project"; command: ProjectCommand }
-  /** A bot command used wrongly: the reply says how to use it. */
-  | { kind: "help"; text: string };
-
-/** `/cron add <5-field cron> <prompt>` in a project's topic, `/cron list`, `/cron rm <id>`. A schedule is the owner's
- * standing prompt for that project; what the run does is Claude Code's, as for any message. */
-export type ScheduleCommand =
-  | { kind: "add"; cron: string; text: string }
-  | { kind: "list" }
-  | { kind: "remove"; id: string };
-
-/** `/project list` shows each project with its Sprite's state. Projects are made by services/sprites, not here. */
-export type ProjectCommand = { kind: "list" };
-
-/** What the owner said: a command for the bot, or a prompt for Claude Code. Only the bot's own commands are taken;
- * any other text, including Claude Code's slash commands (`/auto ...`), goes to Claude Code verbatim. */
-export type Said = { kind: "prompt"; text: string } | { kind: "command"; command: Command };
-
 /** A Claude Code session. It lives on its project's Sprite for life: its transcript is on that disk, and `--resume`
  * reads it there. Its running state is not stored: it is derived from its turns. */
 export interface Session {
@@ -102,8 +61,6 @@ export interface Turn {
   session: SessionId;
   project: string;
   text: string;
-  /** The owner's message this turn answers, which carries its reaction; null for a schedule's run or a decision. */
-  message: number | null;
   state: TurnState;
   outcome: Outcome | null;
   reply: string | null;
@@ -111,60 +68,15 @@ export interface Turn {
   queuedAt: number;
   startedAt: number | null;
   finishedAt: number | null;
-  /** What the chat shows of this turn now: the Telegram message ids the Desk has posted and the text each holds. The
-   * Desk never composes a message imperatively; it derives `view(turn)` and makes the calls `paintSteps` lists. */
-  shown: Shown;
-  /** The last few steps, newest last, for the status message and the draft. */
+  /** The last few steps, newest last, shown while the turn runs. */
   steps: readonly Step[];
 }
 
-/** One posted message per page, in order: index 0 is the status message, the reply pages follow. `draft` is the text
- * last streamed with sendMessageDraft. */
-export interface Shown {
-  reaction: string | null;
-  pages: readonly { message: number; html: string }[];
-  draft: string | null;
-}
-
-export const NOTHING_SHOWN: Shown = { reaction: null, pages: [], draft: null };
-
-/** The bot's own commands. Telegram adds `@<bot>` to a command picked from its menu in a group-like chat. */
-const COMMAND = /^\/(new|stop|status|usage|cron|project)(?:@\w+)?(?:\s+([\s\S]*))?$/;
-
-export const CRON_USAGE = "Use /cron add <minute> <hour> <day> <month> <weekday> <prompt>, /cron list, or /cron rm <id>.";
-export const PROJECT_USAGE =
-  "Projects are made by services/sprites (project new <name>); a project's topic appears here when its Sprite first connects. /project list shows them.";
-
-/** Parse the owner's text. `/new`, `/stop`, `/status`, `/usage`, `/cron ...`, `/project ...` (with or without
- * `@<bot>`); everything else is a prompt. */
-export function said(text: string): Said {
-  const m = COMMAND.exec(text.trim());
-  if (!m) return { kind: "prompt", text };
-  const name = m[1]!;
-  const rest = (m[2] ?? "").trim();
-  const command = (c: Command): Said => ({ kind: "command", command: c });
-  if (name === "new" || name === "stop" || name === "status" || name === "usage") return command({ kind: name });
-  if (name === "project") return command(rest === "" || rest === "list" ? { kind: "project", command: { kind: "list" } } : { kind: "help", text: PROJECT_USAGE });
-  const words = rest.split(/\s+/).filter(Boolean);
-  if (words[0] === "list" && words.length === 1) return command({ kind: "cron", command: { kind: "list" } });
-  if (words[0] === "rm" && words.length === 2) return command({ kind: "cron", command: { kind: "remove", id: words[1]! } });
-  if (words[0] === "add" && words.length >= 7) {
-    const fields = rest.split(/\s+/);
-    const prompt = rest.replace(/^add\s+(?:\S+\s+){5}/, "");
-    return command({ kind: "cron", command: { kind: "add", cron: fields.slice(1, 6).join(" "), text: prompt } });
-  }
-  return command({ kind: "help", text: CRON_USAGE });
-}
-
-/** Which session a prompt goes to:
- *  - a reply to a bot message that belongs to a session of this project -> that session (the owner picked it)
- *  - else the project's current session -> continue it
- *  - else -> a new session on the project's Sprite, which becomes current.
- * `/new` clears `current` before this runs, so the next prompt starts fresh. */
+/** Which session a message goes to: the bot's current session, continued; else a new session on its Sprite, which
+ * becomes current. A new conversation clears `current` before this runs, so the next message starts fresh. */
 export type Plan = { kind: "continue"; session: Session } | { kind: "start"; session: Session };
 
-export function plan(project: Project, repliedTo: Session | null, current: Session | null, newId: SessionId, now: number): Plan {
-  if (repliedTo && repliedTo.project === project.name) return { kind: "continue", session: repliedTo };
+export function plan(project: Project, current: Session | null, newId: SessionId, now: number): Plan {
   if (current && current.project === project.name) return { kind: "continue", session: current };
   return { kind: "start", session: { id: newId, project: project.name, createdAt: now, lastTurnAt: now, fresh: true } };
 }

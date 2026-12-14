@@ -9,17 +9,16 @@
 
 export const WIRE_VERSION = 1;
 
-/** Telegram's message limit, applied to every step a frame carries. */
+/** The longest text one step a frame carries may hold. */
 export const TEXT_LIMIT = 4096;
-/** A reply is split into pages by the Desk; this bounds how many. */
+/** The longest reply a turn may carry. */
 export const REPLY_LIMIT = 16 * TEXT_LIMIT;
 
 /** A Claude Code session id: the UUID the Desk chose when the session started, passed to `--session-id`. */
 export type SessionId = string;
 
-/** A turn id, stable across Telegram's webhook retries: `tg:<chat>:<update_id>`, `cron:<schedule>:<fireAt>` for a
- * schedule's run, or `notice:<ticket or grant id>` for a turn the Desk adds when an approval is decided while the
- * session sits idle. */
+/** A turn id, stable across a device's resends: `c:<client id>` for the owner's message, or `notice:<ticket or grant
+ * id>` for a turn the Desk adds when an approval is decided while the session sits idle. */
 export type TurnId = string;
 
 /** Where a turn runs on the box's one project. `fresh` starts the session (`--session-id`); otherwise it resumes
@@ -45,15 +44,15 @@ export type DeskFrame =
   /** One owner message for one session. The box injects turns of a session one at a time, in the order received.
    * `attachments` is absent when there are none, so a box that predates them reads every other turn as before. */
   | { t: "turn"; turn: TurnId; session: SessionRef; text: string; attachments?: AttachmentRef[] }
-  /** Stop the session's running turn now (the owner's /stop): its process is ended; the transcript stays resumable. */
+  /** Stop the session's running turn now (the owner's Stop): its process is ended; the transcript stays resumable. */
   | { t: "stop"; session: SessionId }
   /** Durable frames up to `seq` arrived; the box may forget them. */
   | { t: "ack"; seq: number }
   /** The answer to `hello`: the Desk's view of the plan's usage limit, so a box does not start turns into it. */
   | { t: "welcome"; limitedUntil: number | null }
-  /** The land relay has work for a repository this box holds: run the land runner's drain (phase 2). */
+  /** The land relay has work for a repository this box holds: run the land runner's drain. */
   | { t: "land" }
-  /** The owner's /stop: end every land agent the drain runs, as `land.py runner stop` does. */
+  /** The owner's Stop: end every land agent the drain runs, as `land.py runner stop` does. */
   | { t: "land-stop" };
 
 /** One step of visible progress. A text step is Claude Code's latest text block (the Desk streams it as the draft); a
@@ -63,7 +62,7 @@ export type Step = { kind: "text"; text: string } | { kind: "tool"; name: string
 export type Outcome =
   | { kind: "done" }
   | { kind: "error"; message: string }
-  /** Ended by the owner's /stop. */
+  /** Ended by the owner's Stop. */
   | { kind: "stopped" }
   /** The box restarted or the process died mid-turn. Not retried by anyone: the turn may have had effects. */
   | { kind: "interrupted" }
@@ -85,7 +84,7 @@ export interface TurnUsage {
 }
 
 export type BoxFrame =
-  /** First frame on every connection. `project` is the project this Sprite holds (its topic is named after it),
+  /** First frame on every connection. `project` is the bot this Sprite runs (its id in the client),
    * `sprite` the Sprite this box runs on, and `url` its own HTTP URL, refused unless it is the doorbell the Desk
    * derives; `hot` lists sessions with a live process (a turn to them starts without a spawn). */
   | { t: "hello"; v: number; project: string; sprite: string; url: string; hot: SessionId[]; repos: RepoSlug[] }
@@ -99,7 +98,7 @@ export type BoxFrame =
   | { t: "finished"; seq: number; turn: TurnId; outcome: Outcome; reply: string; usage: TurnUsage | null; at: number }
   /** The box closes the link on purpose (its hold policy), so the Desk rings the doorbell next time instead of waiting. */
   | { t: "leaving" }
-  /** One owner-visible event of the land runner's drain, for the project's topic. `id` is the event's own, so a frame
+  /** One owner-visible event of the land runner's drain, a note in the bot's chat. `id` is the event's own, so a frame
    * sent again after a reconnect is shown once. */
   | { t: "landed"; seq: number; id: string; pr: string; text: string };
 
@@ -237,7 +236,7 @@ export function parseDeskFrame(data: string): DeskFrame | null {
   }
 }
 
-/** Parse a frame a box sent, or null. Steps are cut to the Telegram message limit here, once. */
+/** Parse a frame a box sent, or null. Steps are cut to TEXT_LIMIT here, once. */
 export function parseBoxFrame(data: string): BoxFrame | null {
   const f = record(data);
   switch (f?.t) {

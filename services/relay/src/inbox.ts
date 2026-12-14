@@ -202,7 +202,7 @@ export class Inbox extends DurableObject<Env> {
   }
 
   /** Set the alarm for the next item to become available, and with `tell`, name the repositories that have work now
-   * to chat (phase 2's Desk wakes the Sprite that holds them). Telling twice is harmless: the Desk only marks work due. */
+   * to chat (the Desk wakes the Sprite that holds them). Telling twice is harmless: the Desk only marks work due. */
   private async settle(tell: boolean): Promise<void> {
     const now = Date.now();
     const items = this.items();

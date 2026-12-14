@@ -1,7 +1,7 @@
 {
-  // chat-staging: this code built with the phase switch at 2 (services/phase.json stays as it is), with its own Desk and
-  // its own test Telegram bot and secrets. Deploy with `npx wrangler deploy -c wrangler.staging.jsonc`; a box reaches it
-  // through its config's `desk`.
+  // chat-staging: this code with its own Desk, files, and workers.dev origin, for developing against a Desk without
+  // touching the owner's. Deploy with `npx wrangler deploy -c wrangler.staging.jsonc`; a box reaches it through its
+  // config's `desk`.
   "$schema": "node_modules/wrangler/config-schema.json",
   "name": "chat-staging",
   "main": "src/index.ts",
@@ -9,16 +9,13 @@
   "observability": { "enabled": true },
   // The client's PWA; /v1/* always reaches the Worker first.
   "assets": { "directory": "./web/dist", "binding": "ASSETS", "not_found_handling": "single-page-application", "run_worker_first": ["/v1/*"] },
-  "alias": { "../../phase.json": "./staging/phase.json" },
   "durable_objects": { "bindings": [{ "name": "DESK", "class_name": "Desk" }] },
   "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Desk"] }],
   // The owner's attachments. Its lifecycle rule (att/ after 30 days) is set once on the bucket, as the README says.
   "r2_buckets": [{ "binding": "FILES", "bucket_name": "chat-staging-files" }],
   "services": [
-    { "binding": "GATEWAY", "service": "gateway", "entrypoint": "GatewayRpc" },
-    { "binding": "TELEMETRY", "service": "telemetry", "entrypoint": "TelemetryRpc" }
+    { "binding": "GATEWAY", "service": "gateway", "entrypoint": "GatewayRpc" }
   ],
   "vars": { "TIMEZONE": "Asia/Taipei", "SPRITES_ORG": "bot-979", "APP_ORIGIN": "https://chat-staging.xyz030206.workers.dev" }
-  // secrets: as chat's, from the test bot: TELEGRAM_API_TOKEN, TELEGRAM_WEBHOOK_SECRET, OWNER_TELEGRAM_ID, SPRITES_TOKEN,
-  // VAPID_PRIVATE_KEY (with VAPID_PUBLIC_KEY as a var)
+  // secrets: as chat's, SPRITES_TOKEN, VAPID_PUBLIC_KEY, and VAPID_PRIVATE_KEY
 }

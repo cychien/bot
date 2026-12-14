@@ -134,14 +134,14 @@ export interface Spending {
 }
 
 /** What the gateway tells the owner: an approval to give, and a decision made. Every approval request comes from the
- * ledger, whichever path asked (a skill script over HTTP, tools over RPC), so this is the one place notices start. In
- * phase 2 they go to chat, where `session` routes the card to the project's topic; in phase 1 to the owner's Telegram chat. */
+ * ledger, whichever path asked (a skill script over HTTP, tools over RPC), so this is the one place notices start. They go
+ * to chat, where `session` (or the asking machine) picks the bot whose chat shows the card. */
 export type Notice =
   | { kind: "ticket"; ticket: string; machine: string; session: string | null; operation: string; priceUsd: number; detail: string; approveUrl: string }
   | { kind: "grant"; grant: string; machine: string; session: string | null; label: string; capUsd: number; commands: number; approveUrl: string }
   | { kind: "decided"; id: string; status: "approved" | "denied" | "active" | "ended"; session: string | null };
 
-/** Implemented by chat's `ChatRpc`, bound as `NOTICES` and used only in phase 2. A notice that fails to deliver never
+/** Implemented by chat's `ChatRpc`, bound as `NOTICES`. A notice that fails to deliver never
  * fails the gateway's own work. */
 export interface NoticeSink {
   notice(notice: Notice): Promise<void>;
