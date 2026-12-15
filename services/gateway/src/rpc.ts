@@ -183,8 +183,8 @@ export class GatewayRpc extends WorkerEntrypoint<Env> implements GatewayContract
     return makeBot(this.env, String(id), String(job ?? ""));
   }
 
-  async deleteBot(id: string): Promise<BotAnswer> {
-    return deleteBot(this.env, String(id));
+  async deleteBot(sprite: string): Promise<BotAnswer> {
+    return deleteBot(this.env, String(sprite));
   }
 }
 

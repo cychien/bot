@@ -253,6 +253,7 @@ export interface GatewayContract {
   /** Forks the template into the Sprite `bot-<id>`, with its own bot token and `job` as its CLAUDE.md, and starts its
    * box, whose hello tells chat the bot is ready. Safe to call again after a failure. */
   makeBot(id: string, job: string): Promise<BotAnswer>;
-  /** Revokes the bot's token and deletes its Sprite; a Sprite already gone counts as deleted. */
-  deleteBot(id: string): Promise<BotAnswer>;
+  /** Revokes the token of the bot on `sprite` (`bot-<id>` or `project-<id>`) and deletes the Sprite; a Sprite already
+   * gone counts as deleted. */
+  deleteBot(sprite: string): Promise<BotAnswer>;
 }

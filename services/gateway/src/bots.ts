@@ -123,10 +123,12 @@ export async function makeBot(env: Env, id: string, job: string): Promise<BotAns
 }
 
 /** The token goes first, so nothing the Sprite still runs can act once its delete is under way. */
-export async function deleteBot(env: Env, id: string): Promise<BotAnswer> {
-  if (!BOT_ID.test(id)) return { error: "A bot's id is 1-24 lowercase letters, digits, and single dashes." };
+/** A bot's Sprite: one the client made (`bot-<id>`), or a repository's project Sprite (`project-<id>`). */
+const BOT_SPRITE = new RegExp(`^(?:bot|project)-${BOT_ID.source.slice(1, -1)}$`);
+
+export async function deleteBot(env: Env, sprite: string): Promise<BotAnswer> {
+  if (!BOT_SPRITE.test(sprite)) return { error: "A bot's Sprite is bot-<id> or project-<id>." };
   if (!env.SPRITES_TOKEN) return { error: "The gateway has no SPRITES_TOKEN." };
-  const sprite = botSprite(id);
   await ledger(env).revokeToken(sprite);
   try {
     const answer = await sprites(env, "deleting the Sprite", "DELETE", `/sprites/${sprite}`);

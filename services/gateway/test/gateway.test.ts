@@ -2031,10 +2031,20 @@ describe("a bot's own Sprite", () => {
     expect(await rpc().makeBot("garden", "job")).toEqual({ ok: true });
     const tokenOf = JSON.parse(seen.find((c) => c.call.endsWith("/exec"))!.body!).env.BOT_TOKEN as string;
     seen = [];
-    expect(await rpc().deleteBot("garden")).toEqual({ ok: true });
+    expect(await rpc().deleteBot("bot-garden")).toEqual({ ok: true });
     expect(await book().tokenName(tokenOf)).toBeNull();
     expect(seen.map((c) => c.call)).toEqual(["DELETE /sprites/bot-garden"]);
-    expect(await rpc().deleteBot("garden")).toEqual({ ok: true });
-    expect(await rpc().deleteBot("Garden")).toEqual({ error: "A bot's id is 1-24 lowercase letters, digits, and single dashes." });
+    expect(await rpc().deleteBot("bot-garden")).toEqual({ ok: true });
+  });
+
+  it("deletes a repository's project Sprite too, and nothing that is not a bot's Sprite", async () => {
+    const token = await book().createToken("project-blog");
+    seen = [];
+    expect(await rpc().deleteBot("project-blog")).toEqual({ ok: true });
+    expect(await book().tokenName(token)).toBeNull();
+    for (const sprite of ["garden", "bot-Garden", "gateway", "project-", "bot-gar--den", "sprite-blog", "project-blog/x"]) {
+      expect(await rpc().deleteBot(sprite), sprite).toEqual({ error: "A bot's Sprite is bot-<id> or project-<id>." });
+    }
+    expect(seen.map((c) => c.call)).toEqual(["DELETE /sprites/project-blog"]);
   });
 });
