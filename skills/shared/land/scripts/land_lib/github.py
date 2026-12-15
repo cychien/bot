@@ -815,6 +815,17 @@ class Bot:
             raise GitHubError(f"GitHub accepted the merge of pull request {number} at {expected_head[:12]} but reports it not merged")
         return "merged"
 
+    def merge(self, number: int, expected_head: str) -> Optional[str]:
+        """`mergePullRequest(SQUASH, expectedHeadOid)` for a pull request whose auto-merge is armed but has not fired; None
+        once merged, else why not, which the caller reports rather than raises: the armed request still stands."""
+        try:
+            merged = self.graphql("write", MERGE, {"id": self._node(number), "head": expected_head})["mergePullRequest"]["pullRequest"]["merged"]
+        except GitHubError as e:
+            if isinstance(e, NotGated):
+                raise
+            return str(e)
+        return None if merged else "GitHub reports it not merged"
+
     def disarm(self, number: int) -> None:
         try:
             self.graphql("write", DISARM, {"id": self._node(number)})

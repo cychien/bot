@@ -1334,70 +1334,15 @@ class Guard(unittest.TestCase):
                         "while true; do (echo tick; grep -c PASS rerun.out); [ -f stop ] && break; sleep 5; done"):
             self.assertIsNone(self.denial(command), command)
 
-    def start_silence(self):
-        """A real silence sentinel of session s1 under this test process, with its record in place."""
-        dog = subprocess.Popen([sys.executable, str(SENTINEL), "silence", "--session", "claude:s1", "--interval", "0.2", "--initial", "60"],
-                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=self.env)
-        self.addCleanup(reap, dog)
-        record = pathlib.Path(self.env["SENTINEL_HOME"]) / "sessions" / "claude-s1" / "silence.pid"
-        deadline = time.monotonic() + 10
-        while not record.exists() and time.monotonic() < deadline:
-            time.sleep(0.05)
-        return dog, record
-
     def sentinel_shell(self, *args):
         return {"id": "bw", "type": "shell", "status": "running", "description": "sentinel",
-                "command": f"python3 {SENTINEL} {' '.join(args) or 'silence --session claude:s1'}"}
+                "command": f"python3 {SENTINEL} {' '.join(args) or 'until --exit 0 --exit 1 -- gh pr checks 12'}"}
 
-    def test_the_lead_cannot_end_its_turn_on_background_work_no_silence_sentinel_watches(self):
-        work = [{"id": "b1", "type": "shell", "status": "running", "description": "rerun", "command": "python3 verify.py rerun"}]
-        self.assertIsNone(self.stop("Waiting."))
-        self.assertIsNone(self.stop("Waiting.", background_tasks=[]))
-        self.assertIsNone(self.stop("Waiting.", background_tasks=[{"id": "m1", "type": "MCP task", "status": "running"}]))
-        blocked = self.stop("Waiting.", background_tasks=work)
-        self.assertEqual(blocked["decision"], "block")
-        self.assertIn("Background work is in flight (python3 verify.py rerun) and no silence sentinel watches it", blocked["reason"])
-        self.assertIn(f"python3 {SENTINEL} silence --session claude:s1\n", blocked["reason"])
-        self.assertIsNone(self.stop("Waiting.", background_tasks=[*work, self.sentinel_shell()]))
-        self.assertIsNone(self.hook("SubagentStop", {"agent_id": "a1", "last_assistant_message": "done", "background_tasks": work}))
-        dog, record = self.start_silence()
-        self.assertRegex(json.loads(record.read_text())["token"], r"^[0-9a-f]{32}$")
+    def test_background_work_alone_never_holds_the_leads_turn(self):
+        work = [{"id": "b1", "type": "shell", "status": "running", "description": "rerun", "command": "python3 verify.py rerun"},
+                {"id": "b2", "type": "subagent", "status": "running", "description": "verifier"}]
         self.assertIsNone(self.stop("Waiting.", background_tasks=work))
-        r = subprocess.run([sys.executable, str(SENTINEL), "stop", "--session", "claude:s1"], capture_output=True, text=True, env=self.env)
-        self.assertEqual(r.stdout, f"Stopped silence (pid {dog.pid}).\n")
-        self.assertEqual(dog.wait(10), 0)
-        self.assertFalse(record.exists())
-        self.assertEqual(self.stop("Waiting.", background_tasks=work)["decision"], "block")
-
-    def test_a_sentinel_waiting_on_ci_wakes_the_lead_itself_and_needs_no_silence_sentinel(self):
-        ci = self.sentinel_shell("until --exit 0 --exit 1 -- gh pr checks 12")
-        self.assertIsNone(self.stop("Waiting for CI.", background_tasks=[ci]))
-        work = [{"id": "b1", "type": "shell", "status": "running", "command": "npm run dev"}]
-        self.assertEqual(self.stop("Waiting.", background_tasks=[ci, *work])["decision"], "block")
-
-    def test_the_watchdog_rule_lets_a_stuck_lead_go_after_three_blocks_until_the_next_prompt(self):
-        work = [{"id": "b1", "type": "subagent", "status": "running", "description": "verifier"}]
-        for _ in range(3):
-            self.assertEqual(self.stop("Waiting.", background_tasks=work)["decision"], "block")
-        self.assertIsNone(self.stop("Waiting.", background_tasks=work))
-        self.hook("UserPromptSubmit", {"prompt": "go on"})
-        self.assertEqual(self.stop("Waiting.", background_tasks=work)["decision"], "block")
-
-    def test_a_session_where_no_silence_sentinel_can_run_is_not_held_and_a_headless_one_stops_one_left_alone(self):
-        unavailable = pathlib.Path(self.env["SENTINEL_HOME"]) / "sessions" / "claude-s1" / "silence.unavailable"
-        unavailable.parent.mkdir(parents=True)
-        unavailable.write_text(json.dumps({"at": 1, "why": "no agent"}))
-        self.assertIsNone(self.stop("Waiting.", background_tasks=[{"id": "b1", "type": "shell", "command": "sleep 300"}]))
-        unavailable.unlink()
-        dog, _ = self.start_silence()
-        self.assertIsNone(self.stop("Done.", background_tasks=[self.sentinel_shell()]))
-        self.assertIsNone(dog.poll(), "an interactive session keeps its silence sentinel between turns")
-        ci = self.sentinel_shell("until -- gh pr checks 12")
-        with mock.patch.dict(self.env, GUARD_HEADLESS="1"):
-            self.assertIsNone(self.stop("Done.", background_tasks=[self.sentinel_shell(), {"id": "b1", "type": "shell", "command": "sleep 9"}]))
-            self.assertIsNone(dog.poll(), "a silence sentinel beside other work keeps watching it")
-            self.assertIsNone(self.stop("Done.", background_tasks=[self.sentinel_shell(), ci]))
-        self.assertEqual(dog.wait(10), 0, "a non-interactive session would wait forever on a silence sentinel with nothing to watch")
+        self.assertIsNone(self.stop("Waiting for CI.", background_tasks=[self.sentinel_shell(), *work]))
 
     def test_a_delegates_work_left_after_its_hand_back_holds_the_leads_turn_until_it_stops(self):
         watched = [self.sentinel_shell()]

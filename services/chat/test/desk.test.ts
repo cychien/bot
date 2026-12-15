@@ -532,7 +532,7 @@ describe("land work", () => {
     expect(notes()).toEqual(["cychien/land-sandbox#12: CI failed; an agent is fixing it <attempt 1 of 2>."]);
   });
 
-  it("a merge a waiting session landed is a note in its tab and one turn for it; a busy or unknown session gets the note alone", async () => {
+  it("a merge a session landed is a note in its tab and one turn for it, queued behind a running turn; an unknown session gets the note alone", async () => {
     const box = await project([SANDBOX]);
     const t = await ask(box, "land it");
     await box.durable({ t: "finished", turn: t.turn, outcome: { kind: "done" }, reply: "Waiting on CI.", usage: null, at: now() });
@@ -545,6 +545,8 @@ describe("land work", () => {
     await box.durable({ ...merged, id: "merged:again" });
     await box.durable({ ...merged, id: "merged:nobody", session: "nobody" });
     expect(box.turns().slice(1)).toEqual([resumed]);
+    await box.durable({ t: "finished", turn: resumed.turn, outcome: { kind: "done" }, reply: "On it.", usage: null, at: now() });
+    expect(box.turns().slice(2)).toEqual([{ ...resumed, turn: "landed:brew-site:merged:again" }]);
     expect(notes()).toEqual([text, text, text]);
     const tab = (await rows("SELECT tab FROM sessions WHERE id = ?", t.session))[0]!.tab;
     expect(await rows("SELECT tab FROM chat_messages WHERE role = 'note' ORDER BY rowid")).toEqual([{ tab }, { tab }, { tab: mainTab("brew-site") }]);

@@ -1273,6 +1273,9 @@ def thread(id="PRRT_1", last="PRRC_1", awaits="agent", resolved=False):
                         "use a set here")
 
 
+ASKED = steward.Request(merge_asked=True)  # this call already asked GitHub to merge a ready PR
+
+
 def planned(s, l=None, t=ON_BRANCH, request=None, m=None, earlier=None, below=None):
     return steward.plan(l or local(), s, steward.classify(s, SITE_CONFIG) if s else None, request or steward.Request(),
                         m or model.Mode(), t, earlier, below)
@@ -1413,11 +1416,17 @@ class Plan(unittest.TestCase):
         self.assertEqual(planned(s), model.Plan((model.ResolveAnswered(("PRRT_1",), R1),)))
 
 
+    def test_a_ready_pull_request_whose_auto_merge_has_not_fired_is_merged_once_per_call(self):
+        self.assertEqual(planned(snap()).actions, (model.MergeReady(H),))
+        self.assertIsInstance(planned(snap(), request=ASKED).instruction, model.Wait)
+        self.assertIsInstance(planned(snap(body="## Not ready to merge\n\n- T1 fails\n\n## Scope\n\nx")).instruction, model.Wait)
+        self.assertIsInstance(planned(snap(checks=checks(test="pending"))).instruction, model.Wait)
+
     def test_a_recorded_bypass_adds_the_label_and_no_bypass_never_does(self):
         bound = model.Mode(bypass=model.Bypass("這次不用給我 review", "t", REF))
         self.assertEqual(planned(snap(), m=bound), model.Plan((model.ApplyWaiver("這次不用給我 review"),)))
-        self.assertIsInstance(planned(snap(labels=frozenset({"land:no-review"})), m=bound).instruction, model.Wait)
-        self.assertIsInstance(planned(snap()).instruction, model.Wait)
+        self.assertIsInstance(planned(snap(labels=frozenset({"land:no-review"})), m=bound, request=ASKED).instruction, model.Wait)
+        self.assertIsInstance(planned(snap(), request=ASKED).instruction, model.Wait)
 
     def test_a_waiver_on_a_red_pull_request_is_applied_before_the_fix_is_asked(self):
         bound = model.Mode(bypass=model.Bypass("/no-review", "t", REF))
@@ -1438,11 +1447,11 @@ class Plan(unittest.TestCase):
         self.assertEqual(planned(snap(), m=bound), model.Plan((model.ApplyWaiver("/no-preview", "preview"),)))
         self.assertEqual(planned(snap(labels=frozenset({"land:no-review"})), m=bound),
                          model.Plan((model.ApplyWaiver("/no-preview", "preview"),)))
-        self.assertIsInstance(planned(snap(labels=frozenset({"land:no-preview"})), m=bound).instruction, model.Wait)
+        self.assertIsInstance(planned(snap(labels=frozenset({"land:no-preview"})), m=bound, request=ASKED).instruction, model.Wait)
 
     def test_a_bypass_bound_to_another_pull_request_or_to_none_never_adds_the_label(self):
         for pr in (model.PRRef(SITE, 13), None):
-            self.assertIsInstance(planned(snap(), m=model.Mode(bypass=model.Bypass("skip review", "t", pr))).instruction, model.Wait)
+            self.assertIsInstance(planned(snap(), m=model.Mode(bypass=model.Bypass("skip review", "t", pr)), request=ASKED).instruction, model.Wait)
 
     def test_a_held_pull_request_requests_the_owner_once_and_then_lets_the_turn_end(self):
         held = checks(verdict="failed")
@@ -1450,7 +1459,7 @@ class Plan(unittest.TestCase):
         s = snap(checks=held, review_requested=frozenset({"cychien"}))
         fp = steward.fingerprint(s, steward.classify(s, SITE_CONFIG))
         self.assertEqual(planned(s), model.Plan((), model.Wait(watch_line(12, True, fp), fp, "it waits for cychien's review", True)))
-        self.assertIsInstance(planned(snap(checks=held, reviews=(model.Review("cychien", "APPROVED", H),))).instruction, model.Wait)
+        self.assertIsInstance(planned(snap(checks=held, reviews=(model.Review("cychien", "APPROVED", H),)), request=ASKED).instruction, model.Wait)
 
     def test_planning_a_settled_pull_request_gives_no_action_and_the_watch_line(self):
         s = snap(checks=checks(test="pending"))
@@ -2794,6 +2803,25 @@ class CleanGitHub(FakeGitHub):
         return snap(head=self.head, branch=self.branch, armed=False, state=model.PRState.MERGED if merged else model.PRState.OPEN)
 
 
+class ReadyGitHub(FakeGitHub):
+    """A bot over one fake pull request whose checks all passed once armed, and whose auto-merge does not fire: GitHub
+    merges it only when asked, or refuses when `refusal` says why."""
+
+    def __init__(self, repo, refusal=None):
+        super().__init__(repo)
+        self.refusal, self.merged = refusal, False
+
+    def merge(self, number, head):
+        self.calls.append(("merge", number, head))
+        self.merged = self.refusal is None
+        return self.refusal
+
+    def snapshot(self, number, required):
+        opened = {"title": self.title, "body": self.body} if getattr(self, "body", None) is not None else {}
+        return snap(head=self.head, branch=self.branch, armed=self.armed, state=model.PRState.MERGED if self.merged else model.PRState.OPEN,
+                    **opened)
+
+
 class StackGitHub:
     """A bot over the PRs this test opens: #12 on feat-x, then the layer above it."""
 
@@ -2825,6 +2853,10 @@ class StackGitHub:
         self.prs[number] = {"branch": branch, "head": self.pushed[1], "base": base, "armed": False, "title": title, "body": body,
                             "commits": [self.pushed[1]]}
         return github.Opened(model.PRRef(self.repo, number), True)
+
+    def merge(self, number, head):
+        self.calls.append(("merge", number, head))
+        return "GitHub's auto-merge merges it"
 
     def arm(self, number, head, merge_if_clean):
         self.calls.append(("arm", number))
@@ -3017,6 +3049,31 @@ class Advance(GitRepos):
         self.assertEqual(rendered[:2], ["https://github.com/cychien/site/pull/12 is pending (0 of 2 fix rounds used).",
                                         "Waiting: required checks are still running. Start this in the background, exactly as printed:"])
         self.assertEqual(rendered[2:], [f"  {result.plan.instruction.sentinel}", "When it exits, run next again."])
+        (self.tmp / "box").mkdir()
+        (self.tmp / "box" / "config.json").write_text("{}")
+        (self.tmp / "land").mkdir(exist_ok=True)
+        (self.tmp / "land" / "runner.json").write_text(json.dumps({"relay": "https://relay.example", "repos": {"cychien/site": "/w"}}))
+        self.assertEqual(steward.render(again).split("\n")[1:], [
+            "Waiting: required checks are still running. The land relay watches it on this Sprite, so end the turn: its merge "
+            "resumes this session, and a red check, a conflict, or a comment goes to the runner's agent."])
+
+    def test_a_ready_pull_request_whose_auto_merge_does_not_fire_is_asked_to_merge_once(self):
+        self.git(self.work, "switch", "--quiet", "-c", "feat-x")
+        head = self.commit("src/app.py", "x\n", "feat(app): add x")
+        request = steward.Request(title="feat(app): add x", body="## Scope\n\nx\n")
+        fake = ReadyGitHub(SITE)
+        result = steward.advance(str(self.work), request, ("claude", "s1"), make_bot=lambda repo: fake)
+        self.assertEqual([c for c in fake.calls if c[0] == "merge"], [("merge", 12, head)])
+        self.assertIn(f"merged {head[:12]} (squash): every check had passed and GitHub's auto-merge had not fired", result.did)
+        self.assertEqual(result.plan.instruction.outcome, model.Outcome.MERGED)
+        self.git(self.work, "switch", "--quiet", "-c", "feat-y")
+        head = self.commit("src/app.py", "y\n", "feat(app): add y")
+        refused = ReadyGitHub(SITE, refusal="Base branch was modified")
+        result = steward.advance(str(self.work), steward.Request(title="feat(app): add y", body="## Scope\n\ny\n"), ("claude", "s2"),
+                                 make_bot=lambda repo: refused)
+        self.assertEqual([c for c in refused.calls if c[0] == "merge"], [("merge", 12, head)], "asked once in a call")
+        self.assertIn(f"GitHub did not merge {head[:12]} yet (Base branch was modified); its auto-merge stays armed", result.did)
+        self.assertIsInstance(result.plan.instruction, model.Wait)
 
     def test_the_next_phase_built_on_the_sessions_landing_opens_as_the_layer_above_and_never_edits_it(self):
         self.git(self.work, "switch", "--quiet", "-c", "feat-x")
@@ -3831,6 +3888,24 @@ class Rules(HookHarness):
         self.assertEqual(self.stop()["decision"], "block")
         self.finish(model.Outcome.MERGED)
         self.assertIsNone(self.stop())
+
+    def test_on_a_bot_sprite_whose_runner_takes_the_repository_the_relay_watches_instead_of_a_sentinel(self):
+        self.say("ship it")
+        self.bind(12, model.PRClass.PENDING)
+        self.land_home.mkdir(parents=True, exist_ok=True)
+        (self.land_home / "runner.json").write_text(json.dumps({"relay": "https://relay.example", "repos": {"Cychien/Site": "/w/site"}}))
+        self.assertEqual(self.stop()["decision"], "block", "a laptop runner resumes no session, so it is no watch")
+        box = self.base / "box" / "config.json"
+        box.parent.mkdir(parents=True)
+        box.write_text("{}")
+        self.assertIsNone(self.stop())
+        self.bind(12, model.PRClass.CI_RED)
+        self.assertEqual(self.stop()["reason"], f"Land mode is on and {REF.url} is ci-red. Run `{CLI} next` and do what it prints.",
+                         "the session that has the context fixes its own pull request")
+        self.bind(12, model.PRClass.PENDING)
+        (self.land_home / "runner.json").write_text(json.dumps({"relay": "https://relay.example", "repos": {"cychien/other": "/w/o"}}))
+        self.hook("PreToolUse", {"tool_name": "Read", "tool_input": {"file_path": "/x"}})
+        self.assertEqual(self.stop()["decision"], "block")
 
     def test_three_idle_stops_release_the_turn(self):
         self.say("ship it")

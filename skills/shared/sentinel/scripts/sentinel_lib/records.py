@@ -16,7 +16,6 @@ import uuid
 
 from . import procs
 
-SILENCE = "silence"
 SCRIPT = "sentinel.py"
 SESSION_ENV = {"claude": "CLAUDE_CODE_SESSION_ID", "codex": "CODEX_THREAD_ID", "gemini": "GEMINI_SESSION_ID"}
 
@@ -138,8 +137,6 @@ def claim(session, label, agent_pid, token, details):
             return current
         _write(_path(session, label), {"pid": os.getpid(), "token": token, "session": session, "label": label, "agent": agent_pid,
                                        "since": time.time(), **details})
-        if label == SILENCE:
-            (folder(session) / "silence.unavailable").unlink(missing_ok=True)
     return None
 
 
@@ -159,27 +156,3 @@ def stop(session, label):
         return None
     return current["pid"]
 
-
-def mark_unavailable(session, why):
-    _write(folder(session) / "silence.unavailable", {"at": time.time(), "why": why})
-
-
-def unavailable(session):
-    """Why the silence sentinel could not watch this session, or None."""
-    found = _read(folder(session) / "silence.unavailable")
-    return found.get("why") if found else None
-
-
-def acknowledged(session):
-    """The processes the lead acknowledged as intentionally idle in this session."""
-    return (_read(folder(session) / "acks.json") or {}).get("acks", [])
-
-
-def ack(session, pid, rows):
-    process = rows.get(pid)
-    if not process:
-        raise LookupError(pid)
-    with lock(session):
-        kept = [a for a in acknowledged(session) if a["pid"] in rows and a["pid"] != pid]
-        _write(folder(session) / "acks.json", {"acks": [*kept, {"pid": pid, "started": process.started, "command": process.command}]})
-    return process
