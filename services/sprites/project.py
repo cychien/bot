@@ -14,6 +14,7 @@ shares. --dry-run prints every command and runs none. Secrets go to the Sprite o
 argument, a log line, or a file outside ~/.agents/secrets on the Sprite.
 """
 import argparse
+import configparser
 import json
 import pathlib
 import re
@@ -160,6 +161,16 @@ class Projects:
         self.home = pathlib.Path(home or pathlib.Path.home())
         self.issue = issue or issue_from_gateway(self.home)
 
+    def owner_identity(self):
+        """The owner's git name and email from their own ~/.gitconfig, so the project Sprite's commits are theirs."""
+        parser = configparser.ConfigParser(strict=False, interpolation=None)
+        try:
+            parser.read(self.home / ".gitconfig")
+        except configparser.Error:
+            return []
+        name, email = (parser.get("user", key, fallback="").strip().strip('"') for key in ("name", "email"))
+        return ["--git-name", name, "--git-email", email] if name and email else []
+
     def remote(self, step, sprite, *words, stdin=None):
         self.sprites.guest(step, sprite, ["python3", "-I", REMOTE, *words], stdin=stdin)
 
@@ -221,7 +232,7 @@ class Projects:
             if value is not None:
                 self.remote(f"writing {secret}", sprite, "secret", secret, stdin=value)
         self.say(f"{sprite}: Claude Code configuration, skills, and hooks")
-        self.remote("replacing the image's Claude Code configuration", sprite, "claude", "--tools", urls["tools"])
+        self.remote("replacing the image's Claude Code configuration", sprite, "claude", "--tools", urls["tools"], *self.owner_identity())
         self.sprites.upload("uploading the installer", sprite, ROOT / "install.py", INSTALLER)
         self.sprites.guest("installing the skills", sprite, ["python3", "-I", INSTALLER, "all", "--agent", "claude", "--ref", ref])
         self.sprites.guest("updating the skills", sprite, ["sh", "-c", SKIT_UPDATE])

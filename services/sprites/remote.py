@@ -165,7 +165,28 @@ def has_secret(name):
     print("yes" if path.is_file() and path.read_text().strip() else "no")
 
 
-def claude(tools):
+# Claude Code adds its own co-author line to every commit and pull request unless told not to, which the owner's
+# AGENTS.md forbids; its reminder to add one would otherwise contradict that file in every session.
+NO_ATTRIBUTION = {"commit": "", "pr": ""}
+
+
+def commit_as(name, email):
+    """Commits made here are the owner's: the bot only lands them."""
+    if name and email:
+        run(["git", "config", "--global", "user.name", name])
+        run(["git", "config", "--global", "user.email", email])
+        print(f"git: commits as {name} <{email}>")
+
+
+def no_attribution():
+    path = home() / ".claude" / "settings.json"
+    settings = read_json(path)
+    if settings.get("attribution") != NO_ATTRIBUTION:
+        settings["attribution"] = NO_ATTRIBUTION
+        write_json(path, settings)
+
+
+def claude(tools, git_name=None, git_email=None):
     """Move the image's preinstalled Claude Code configuration aside once, then keep ours: bypassPermissions, as the
     Sprites image sets it, since every session here runs headless with nobody to answer a prompt (skit's hooks still
     hold every rule), and the tools MCP server with the bot token read from the environment. Settings are merged, so skit's hooks survive a
@@ -186,7 +207,9 @@ def claude(tools):
     settings = read_json(config / "settings.json")
     settings.pop("permissionMode", None)
     settings.setdefault("permissions", {})["defaultMode"] = PERMISSION_MODE
+    settings["attribution"] = NO_ATTRIBUTION
     write_json(config / "settings.json", settings)
+    commit_as(git_name, git_email)
     state = read_json(state_file)
     state["bypassPermissionsModeAccepted"] = True
     state["mcpServers"] = {"tools": {"type": "http", "url": tools, "headers": {"Authorization": "Bearer ${BOT_TOKEN}"}}}
@@ -451,6 +474,8 @@ def bot(a):
     write(work / "CLAUDE.md", f"# {a.project}\n\n{os.environ.get('BOT_JOB', '').strip()}\n")
     config.update({"sprite": a.sprite, "url": a.url, "project": {"name": a.project, "dir": str(work)}})
     write_json(config_file, config)
+    no_attribution()
+    commit_as(os.environ.get("BOT_GIT_NAME", "").strip(), os.environ.get("BOT_GIT_EMAIL", "").strip())
     update_skills()
     stopped = subprocess.run(["sprite-env", "services", "stop", "http"], capture_output=True, text=True)
     if stopped.returncode != 0 and "not running" not in stopped.stderr + stopped.stdout:
@@ -469,6 +494,8 @@ def check(user, parked=False):
     mode = read_json(settings_file).get("permissions", {}).get("defaultMode")
     if mode != PERMISSION_MODE:
         problems.append(f"{settings_file} sets the permission mode {mode}, not {PERMISSION_MODE}")
+    if read_json(settings_file).get("attribution") != NO_ATTRIBUTION:
+        problems.append(f"{settings_file} lets Claude Code add its co-author line to commits")
     if not read_json(settings_file).get("hooks"):
         problems.append(f"{settings_file} registers no hooks")
     if "tools" not in read_json(home() / ".claude.json").get("mcpServers", {}):
@@ -504,7 +531,10 @@ def main(argv):
     steps = parser.add_subparsers(dest="step", required=True)
     steps.add_parser("secret").add_argument("name")
     steps.add_parser("has-secret").add_argument("name")
-    steps.add_parser("claude").add_argument("--tools", required=True)
+    p = steps.add_parser("claude")
+    p.add_argument("--tools", required=True)
+    p.add_argument("--git-name")
+    p.add_argument("--git-email")
     p = steps.add_parser("env")
     p.add_argument("--gateway", required=True)
     p.add_argument("--telemetry", required=True)
@@ -533,7 +563,7 @@ def main(argv):
         elif a.step == "has-secret":
             has_secret(a.name)
         elif a.step == "claude":
-            claude(a.tools)
+            claude(a.tools, a.git_name, a.git_email)
         elif a.step == "env":
             env(a.gateway, a.telemetry)
         elif a.step == "repos":

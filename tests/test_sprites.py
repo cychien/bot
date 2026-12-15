@@ -472,6 +472,17 @@ class Terminal(Harness):
         self.assertLess(lines.index("project-blog: the box"), lines.index("on the Sprite: box"))
 
 
+class OwnerIdentity(unittest.TestCase):
+    def test_a_project_sprite_commits_as_the_owner_named_in_their_own_gitconfig(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            projects = project.Projects(None, "acme", home=tmp, issue=lambda *a: None)
+            self.assertEqual(projects.owner_identity(), [])
+            (pathlib.Path(tmp) / ".gitconfig").write_text('[user]\n\tname = "cy chien"\n\temail = c@example.com\n[core]\n\teditor = vi\n')
+            self.assertEqual(projects.owner_identity(), ["--git-name", "cy chien", "--git-email", "c@example.com"])
+            (pathlib.Path(tmp) / ".gitconfig").write_text("[user]\n\tname = cy\n")
+            self.assertEqual(projects.owner_identity(), [], "a name without an email names no one")
+
+
 class ControlPlaneAnswers(unittest.TestCase):
     def test_every_line_is_an_event_and_an_error_line_raises_wherever_it_is(self):
         self.assertEqual(sprites2.events('{"type":"a"}\n\n{"type":"b"}\n', "s"), [{"type": "a"}, {"type": "b"}])
@@ -864,7 +875,25 @@ class RemoteSteps(unittest.TestCase):
         self.assertEqual(out, "claude: settings and the tools MCP server written\n")
         self.assertFalse((self.sprite.home / ".claude.image").exists())
         self.assertEqual(json.loads((self.sprite.home / ".claude" / "settings.json").read_text()),
-                         {"permissions": {"defaultMode": "bypassPermissions"}})
+                         {"permissions": {"defaultMode": "bypassPermissions"}, "attribution": {"commit": "", "pr": ""}})
+
+    def test_claude_and_bot_turn_off_the_co_author_line_and_commit_as_the_owner(self):
+        code, out, _ = self.step("claude", "--tools", "https://t/mcp", "--git-name", "cychien", "--git-email", "c@example.com")
+        self.assertEqual(code, 0)
+        self.assertIn("git: commits as cychien <c@example.com>", out.splitlines())
+        gitconfig = (self.sprite.home / ".gitconfig").read_text()
+        self.assertIn("name = cychien", gitconfig)
+        self.assertIn("email = c@example.com", gitconfig)
+        settings = self.sprite.home / ".claude" / "settings.json"
+        settings.write_text(json.dumps({"hooks": {"Stop": []}}))
+        self.bot_config()
+        self.fake_skit(0)
+        given = {"BOT_TOKEN": "bot-t", "CLAUDE_CODE_OAUTH_TOKEN": "sk-ant-oat", "BOT_GIT_NAME": "owner", "BOT_GIT_EMAIL": "o@example.com"}
+        code, out, _ = self.step("bot", "--sprite", "bot-garden", "--url", "https://u", "--project", "garden", env=given)
+        self.assertEqual(code, 0)
+        self.assertIn("git: commits as owner <o@example.com>", out.splitlines())
+        self.assertEqual(json.loads(settings.read_text()), {"hooks": {"Stop": []}, "attribution": {"commit": "", "pr": ""}})
+        self.assertIn("name = owner", (self.sprite.home / ".gitconfig").read_text())
 
     def test_claude_keeps_an_earlier_backup(self):
         (self.sprite.home / ".claude.image").mkdir()
@@ -1232,6 +1261,7 @@ class RemoteSteps(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertEqual(out, "".join(f"check: {p}\n" for p in [
             "runs as sprite, the SSH entry logs in as root",
+            f"{h / '.claude' / 'settings.json'} lets Claude Code add its co-author line to commits",
             f"{h / '.claude' / 'settings.json'} registers no hooks",
             "the tools MCP server is missing",
             f"{h / '.claude' / 'skills' / 'sprites'} is not one of ours",
@@ -1239,7 +1269,7 @@ class RemoteSteps(unittest.TestCase):
             "service blog-pr-1 is not ours",
             "service http is not private (exposure public)",
         ]))
-        self.assertEqual(err, "remote.py check: 7 problems\n")
+        self.assertEqual(err, "remote.py check: 8 problems\n")
         self.sprite.tool("sprite-env", "#!/bin/sh\necho 'permission denied' >&2\nexit 1\n")
         self.assertIn("check: the guest API does not answer: permission denied\n", self.step("check", "--user", "sprite")[1])
 

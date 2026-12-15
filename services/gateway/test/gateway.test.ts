@@ -1987,7 +1987,7 @@ describe("a bot's own Sprite", () => {
     for (const key of Object.keys(SETTINGS)) delete (env as unknown as Record<string, unknown>)[key];
   });
 
-  it("forks the template, then starts its box with the bot's token, the shared Claude Code token, and its job", async () => {
+  it("forks the template, then starts its box with the bot's token, the shared Claude Code token, its job, and the owner's git name", async () => {
     expect(await rpc().makeBot("garden", "Keep the garden site's copy fresh.")).toEqual({ ok: true });
     expect(seen.map((c) => c.call)).toEqual(["GET /sprites/bot-garden", "POST /sprites/bot-template/fork", "POST /sprites/bot-garden/exec"]);
     expect(JSON.parse(seen[1]!.body!)).toEqual({ id: "t3", new_sprite_name: "bot-garden", url_settings: { auth: "sprite" } });
@@ -1995,7 +1995,7 @@ describe("a bot's own Sprite", () => {
     expect(await book().tokenName(exec.env.BOT_TOKEN)).toBe("bot-garden");
     expect(exec).toEqual({
       argv: ["python3", "-I", "/home/sprite/.agents/sprites/remote.py", "bot", "--sprite", "bot-garden", "--url", "https://http--bot-garden--default--bot-979.sprites.app", "--project", "garden"],
-      env: { BOT_TOKEN: exec.env.BOT_TOKEN, CLAUDE_CODE_OAUTH_TOKEN: "sk-ant-oat-shared", BOT_JOB: "Keep the garden site's copy fresh." },
+      env: { BOT_TOKEN: exec.env.BOT_TOKEN, CLAUDE_CODE_OAUTH_TOKEN: "sk-ant-oat-shared", BOT_JOB: "Keep the garden site's copy fresh.", BOT_GIT_NAME: "owner", BOT_GIT_EMAIL: "owner@example.com" },
       timeout_ms: 120000,
       stream: false,
     });

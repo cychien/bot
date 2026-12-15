@@ -104,7 +104,12 @@ export async function makeBot(env: Env, id: string, job: string): Promise<BotAns
       JSON.stringify({
         argv: ["python3", "-I", REMOTE, "bot", "--sprite", sprite, "--url", url, "--project", id],
         // The step writes these as the Sprite's own user; the Sprites file API would write them as root.
-        env: { BOT_TOKEN: token, CLAUDE_CODE_OAUTH_TOKEN: env.CLAUDE_CODE_OAUTH_TOKEN!, BOT_JOB: job },
+        env: {
+          BOT_TOKEN: token,
+          CLAUDE_CODE_OAUTH_TOKEN: env.CLAUDE_CODE_OAUTH_TOKEN!,
+          BOT_JOB: job,
+          ...(env.OWNER_GIT_NAME && env.OWNER_GIT_EMAIL ? { BOT_GIT_NAME: env.OWNER_GIT_NAME, BOT_GIT_EMAIL: env.OWNER_GIT_EMAIL } : {}),
+        },
         timeout_ms: STEP_TIMEOUT_MS,
         stream: false,
       }),
