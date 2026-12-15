@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { Commands, describe, skillDescription } from "../src/commands.ts";
+import { Commands, describe, installedSkills, skillDescription } from "../src/commands.ts";
 
 function skills(): { home: string; project: string } {
   const root = mkdtempSync(join(tmpdir(), "commands-"));
@@ -39,14 +39,37 @@ test("skills are offered with their description and Claude Code's own useful one
   ]);
 });
 
+test("the skills on disk are each folder with a SKILL.md, less one the owner may not type", () => {
+  const { home, project } = skills();
+  mkdirSync(join(home, "no-skill-md"));
+  mkdirSync(join(home, "hidden"));
+  writeFileSync(join(home, "hidden", "SKILL.md"), "---\nname: hidden\nuser-invocable: false\n---\n");
+  mkdirSync(join(home, "manual"));
+  writeFileSync(join(home, "manual", "SKILL.md"), "---\nname: manual\ndisable-model-invocation: true\n---\n");
+  assert.deepEqual(installedSkills([home, project, join(home, "missing")]).sort(), ["deploy", "manual", "plain", "quoted", "seo-data"]);
+});
+
 test("the list goes out when it changes and again on every link open", () => {
   const { home } = skills();
   const sent: string[][] = [];
-  const commands = new Commands([home], (list) => sent.push(list.map((c) => c.name)));
+  const commands = new Commands([], [home], (list) => sent.push(list.map((c) => c.name)));
   commands.opened();
   commands.report(["seo-data"], ["seo-data"]);
   commands.report(["seo-data"], ["seo-data"]);
   commands.opened();
   commands.report(["seo-data", "compact"], ["seo-data"]);
   assert.deepEqual(sent, [["seo-data"], ["seo-data"], ["compact", "seo-data"]]);
+});
+
+test("a skill installed after its process started is offered at once, from disk", () => {
+  const root = mkdtempSync(join(tmpdir(), "commands-"));
+  const sent: string[][] = [];
+  const commands = new Commands([root], [root], (list) => sent.push(list.map((c) => c.name)));
+  commands.rescan();
+  commands.report(["compact", "land"], ["land"]);
+  mkdirSync(join(root, "land-setup"));
+  writeFileSync(join(root, "land-setup", "SKILL.md"), "---\nname: land-setup\ndescription: Make a repository landable.\n---\n");
+  commands.rescan();
+  commands.report(["compact", "land"], ["land"]);
+  assert.deepEqual(sent, [["compact", "land"], ["compact", "land", "land-setup"]]);
 });

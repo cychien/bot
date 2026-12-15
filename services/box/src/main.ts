@@ -16,7 +16,7 @@ import { type BoxConfig, loadConfig } from "./config.ts";
 import { DeskLink, Doorbell, holdAction } from "./link.ts";
 import { Journal } from "./journal.ts";
 import { LandDrain } from "./land.ts";
-import { LibrarySync } from "./library.ts";
+import { LibrarySync, LibraryWatch } from "./library.ts";
 import { previewMain } from "./preview/cli.ts";
 
 async function readStdin(): Promise<string> {
@@ -50,10 +50,8 @@ export async function start(config: BoxConfig, env: NodeJS.ProcessEnv = process.
   const journal = Journal.open(join(config.home, "journal.jsonl"));
   let rangAt: number | null = Date.now();
   const home = env.HOME ?? homedir();
-  const commands = new Commands(
-    [join(home, ".claude", "skills"), join(config.project.dir, ".claude", "skills"), join(home, ".agents", "skills")],
-    (list) => link.sendOffer({ t: "commands", commands: list }),
-  );
+  const loaded = [join(home, ".claude", "skills"), join(config.project.dir, ".claude", "skills")];
+  const commands = new Commands(loaded, [...loaded, join(home, ".agents", "skills")], (list) => link.sendOffer({ t: "commands", commands: list }));
   let models: ModelOption[] | null = null;
   const supervisor: Supervisor = new Supervisor(
     config,
@@ -71,7 +69,11 @@ export async function start(config: BoxConfig, env: NodeJS.ProcessEnv = process.
     env,
   );
   const land = new LandDrain(config.land, (frame) => link.emit(frame), env);
-  const library = new LibrarySync(config.skit, (frame) => link.sendOffer(frame), () => supervisor.refresh(), env);
+  const watch = new LibraryWatch(join(env.SKIT_HOME ?? join(home, ".agents", "skit"), "state.json"), () => {
+    supervisor.refresh();
+    commands.rescan();
+  });
+  const library = new LibrarySync(config.skit, (frame) => link.sendOffer(frame), () => watch.check(), env);
   land.sweep();
   const awake = new AwakeLease(config.spriteEnv);
   // Turns reach the supervisor in the order the Desk sent them, each after its attachments are on disk.
@@ -137,6 +139,7 @@ export async function start(config: BoxConfig, env: NodeJS.ProcessEnv = process.
     port,
     async stop() {
       clearInterval(timer);
+      watch.close();
       const drained = land.shutdown();
       link.hangUp();
       doorbell.close();

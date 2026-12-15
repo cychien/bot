@@ -1,6 +1,6 @@
 // The slash commands the owner can type in the bot's chat, as Claude Code's init names them, with each skill's
 // description from its SKILL.md. Sent to the Desk when they change and on every link open.
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { COMMAND_DESCRIPTION_LIMIT, type Command, cut } from "../../chat/src/wire.ts";
 
@@ -17,45 +17,79 @@ const OWN: Record<string, string> = {
   recap: "Recap this session",
 };
 
+function frontMatter(path: string): string | null {
+  try {
+    return /^---\n([\s\S]*?)\n---/.exec(readFileSync(path, "utf8"))?.[1] ?? "";
+  } catch {
+    return null;
+  }
+}
+
 /** A skill's description, from the first SKILL.md of `dirs` that has one. */
 export function skillDescription(name: string, dirs: readonly string[]): string {
   for (const dir of dirs) {
-    let text: string;
-    try {
-      text = readFileSync(join(dir, name, "SKILL.md"), "utf8");
-    } catch {
-      continue;
-    }
-    const front = /^---\n([\s\S]*?)\n---/.exec(text)?.[1] ?? "";
-    const line = /^description:\s*(.*)$/m.exec(front)?.[1]?.trim();
+    const front = frontMatter(join(dir, name, "SKILL.md"));
+    const line = front === null ? undefined : /^description:\s*(.*)$/m.exec(front)?.[1]?.trim();
     if (line) return cut(line.replace(/^(["'])(.*)\1$/, "$2"), COMMAND_DESCRIPTION_LIMIT);
   }
   return "";
 }
 
-/** The commands as the client offers them: the skills, described from `dirs`, and Claude Code's own worth offering, sorted
- * by name. */
+/** The skills on disk in `dirs` that the owner may type: each folder with a SKILL.md, less those marked
+ * `user-invocable: false`. */
+export function installedSkills(dirs: readonly string[]): string[] {
+  const names = new Set<string>();
+  for (const dir of dirs) {
+    let entries: string[];
+    try {
+      entries = readdirSync(dir);
+    } catch {
+      continue;
+    }
+    for (const name of entries) {
+      const front = frontMatter(join(dir, name, "SKILL.md"));
+      if (front !== null && !/^user-invocable:\s*false\s*$/m.test(front)) names.add(name);
+    }
+  }
+  return [...names];
+}
+
+/** The commands as the client offers them: the skills, described from `dirs`, and those of Claude Code's own `commands`
+ * worth offering, sorted by name. */
 export function describe(commands: readonly string[], skills: readonly string[], dirs: readonly string[]): Command[] {
   const skill = new Set(skills);
-  return [...new Set(commands)]
-    .filter((name) => skill.has(name) || name in OWN)
+  const own = commands.filter((name) => !skill.has(name) && name in OWN);
+  return [...new Set([...skill, ...own])]
     .map((name) => ({ name, description: skill.has(name) ? skillDescription(name, dirs) : OWN[name]! }))
     .sort((a, b) => a.name.localeCompare(b.name));
 }
 
-/** The last list, sent again on every link open and whenever a process says a different one. */
+/** The last list, sent again on every link open and whenever it changes: when a process names its commands, or when the
+ * skills on disk change, which a process started earlier does not see. */
 export class Commands {
   private list: Command[] | null = null;
+  private reported: { commands: readonly string[]; skills: readonly string[] } | null = null;
   private readonly send: (commands: Command[]) => void;
+  private readonly loaded: readonly string[];
   private readonly dirs: readonly string[];
 
-  constructor(dirs: readonly string[], send: (commands: Command[]) => void) {
+  /** `loaded`: the folders Claude Code loads skills from; `dirs`: those and any others to read descriptions from. */
+  constructor(loaded: readonly string[], dirs: readonly string[], send: (commands: Command[]) => void) {
+    this.loaded = loaded;
     this.dirs = dirs;
     this.send = send;
   }
 
   report(commands: readonly string[], skills: readonly string[]): void {
-    const list = describe(commands, skills, this.dirs);
+    this.reported = { commands, skills: skills.filter((name) => commands.includes(name)) };
+    this.rescan();
+  }
+
+  /** The skills on disk may have changed: offer what a process started now would load. */
+  rescan(): void {
+    if (this.reported === null) return;
+    const skills = [...new Set([...this.reported.skills, ...installedSkills(this.loaded)])];
+    const list = describe(this.reported.commands, skills, this.dirs);
     if (this.list !== null && JSON.stringify(list) === JSON.stringify(this.list)) return;
     this.list = list;
     this.send(list);

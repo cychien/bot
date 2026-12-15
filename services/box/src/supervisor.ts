@@ -277,7 +277,7 @@ export class Supervisor {
         this.out.models?.(message.models);
       }
       if (message.type === "models" || message.type === "control") return;
-      if (message.type === "system") this.out.commands?.(message.commands, message.skills);
+      if (message.type === "system" && !hot.stale) this.out.commands?.(message.commands, message.skills);
       const { emits, reading } = translate(message, hot.reading, hot.session, this.now());
       hot.reading = reading;
       for (const emit of emits) {

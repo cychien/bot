@@ -158,6 +158,29 @@ describe("box against a fake Desk", () => {
     assert.deepEqual(runs, [["update", "--at-least", A], ["update", "--at-least", A], ["update", "--at-least", B]]);
   });
 
+  test("a skit update the box did not run still retires the processes that read the old skills and offers the new ones", async () => {
+    await boot();
+    await desk.until("hello", () => desk.connected && desk.frames.length > 0);
+    desk.send({ t: "turn", turn: "o:1", session: { id: S1, fresh: true }, text: "one" });
+    await desk.until("the first turn", () => desk.finished("o:1") !== undefined);
+    mkdirSync(join(root, ".claude", "skills", "land-setup"), { recursive: true });
+    writeFileSync(join(root, ".claude", "skills", "land-setup", "SKILL.md"), "---\nname: land-setup\ndescription: Make a repository landable.\n---\n");
+    mkdirSync(join(root, ".agents", "skit"), { recursive: true });
+    writeFileSync(join(root, ".agents", "skit", "state.json"), JSON.stringify({ commit: "d".repeat(40) }));
+    await desk.until("the new list", () => desk.frames.some((f) => f.t === "commands" && f.commands.some((c) => c.name === "land-setup")), 10_000);
+    desk.send({ t: "turn", turn: "o:2", session: { id: S1, fresh: false }, text: "two" });
+    await desk.until("the second turn", () => desk.finished("o:2") !== undefined);
+    assert.equal(starts().length, 2);
+    assert.deepEqual(desk.frames.filter((f) => f.t === "commands").at(-1), {
+      t: "commands",
+      commands: [
+        { name: "compact", description: "Summarize the conversation so far to free up context" },
+        { name: "land-setup", description: "Make a repository landable." },
+        { name: "seo-data", description: "" },
+      ],
+    });
+  });
+
   test("a process busy when the library changes finishes its turn, then retires, so its next turn reads the new skills", async () => {
     await boot();
     await desk.until("hello", () => desk.connected && desk.frames.length > 0);
