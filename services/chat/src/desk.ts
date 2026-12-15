@@ -1029,8 +1029,9 @@ export class Desk extends DurableObject<Env> {
   }
 
   /** One land runner event: a note in the bot's chat, once per event id however often the frame comes. One naming a
-   * session of this bot is a merge that session landed and waits on: the note shows in its tab, and an idle session gets
-   * it as a turn, as a decision does (`decided`), so it carries on without the owner. */
+   * session of this bot is a merge that session landed and waits on: the note shows in its tab, and it is a turn for that
+   * session, queued behind a turn it runs now, because a merge that lands while the session finishes its reply would
+   * otherwise resume nothing. */
   private landed(sprite: string, ws: WebSocket, frame: Extract<BoxFrame, { t: "landed" }>, now: number): void {
     const project = this.projectOfSprite(sprite);
     const fresh = this.sql.exec("INSERT OR IGNORE INTO land_events (id, at) VALUES (?, ?)", `${sprite}:${frame.id}`, now).rowsWritten > 0;
@@ -1038,7 +1039,7 @@ export class Desk extends DurableObject<Env> {
     const waiting = project && session?.project === project.name ? session : null;
     if (project && fresh) {
       this.post({ bot: project.name, role: "note", text: frame.text, session: waiting?.id ?? null }, now);
-      if (waiting && !busy(this.turnsOf(waiting.id))) {
+      if (waiting) {
         this.insertTurn({ id: `landed:${sprite}:${frame.id}`, session: waiting.id, project: waiting.project, text: `[bot] ${frame.text}` }, now);
         this.dispatch(waiting.id, now);
       }
