@@ -164,9 +164,68 @@ def unlink_agents(agent_names, names):
                 (folder / name).unlink()
 
 
+INSTRUCTIONS = pathlib.Path("global") / "AGENTS.md"
+
+
+def instructions():
+    return agents.home() / ".agents" / "AGENTS.md"
+
+
+def claude_md():
+    return agents.home() / ".claude" / "CLAUDE.md"
+
+
+def file_hash(path):
+    return hashlib.sha256(path.read_bytes()).hexdigest()[:16]
+
+
+def place_instructions(data, root, force, report):
+    """Copy the source's global AGENTS.md to ~/.agents/AGENTS.md and link Claude Code's CLAUDE.md to it, the one file
+    Claude Code reads. A CLAUDE.md skit did not make is left alone, so a machine's own instructions win."""
+    src, dest, link = pathlib.Path(root) / INSTRUCTIONS, instructions(), claude_md()
+    record = data.get("instructions")
+    if not src.is_file():
+        if record:
+            if same_place(link, dest) and link.is_symlink():
+                link.unlink()
+            if dest.is_file():
+                dest.unlink()
+            report.removed.append("AGENTS.md")
+            data["instructions"] = None
+        return
+    fresh = file_hash(src)
+    if dest.is_file() and record is None and file_hash(dest) != fresh and not force:
+        report.conflicts.append(f"conflict: {dest} exists and skit did not install it; move it away, or rerun with --force")
+        return
+    if record and dest.is_file() and file_hash(dest) != record["hash"] and file_hash(dest) != fresh and not force:
+        report.kept.append(f"kept {dest}: it was edited after install and changed in the source too; rerun with --force")
+        return
+    if force and dest.is_file() and file_hash(dest) not in (fresh, (record or {}).get("hash")):
+        report.notes.append(f"backed up {dest} to {backup(dest)}")
+    if not dest.is_file() or file_hash(dest) != fresh:
+        _replace(dest, lambda fresh_path: shutil.copyfile(src, fresh_path))
+        (report.updated if record else report.added).append("AGENTS.md")
+    data["instructions"] = {"hash": fresh}
+    if "claude" not in data["agents"] or same_place(link, dest):
+        return
+    if exists(link):
+        report.notes.append(f"left {link} alone: skit did not put it there, so Claude Code reads it instead of {dest}")
+        return
+    _replace(link, lambda fresh_path: fresh_path.symlink_to(dest))
+
+
+def remove_instructions(data):
+    if same_place(claude_md(), instructions()) and claude_md().is_symlink():
+        claude_md().unlink()
+    if data.get("instructions") and instructions().is_file():
+        instructions().unlink()
+    data["instructions"] = None
+
+
 def apply(data, catalog, wanted, force=False):
-    """Make the installed skills exactly `wanted`, updating `data` in place with what was done."""
+    """Make the installed skills exactly `wanted` and the global AGENTS.md current, updating `data` in place."""
     report = Report()
+    place_instructions(data, catalog.root, force, report)
     link = data["source"]["kind"] == "path" and data["source"].get("link")
     for name in sorted(set(data["skills"]) - wanted):
         if remove_skill(name, data["skills"][name], force, report):

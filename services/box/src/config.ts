@@ -66,6 +66,14 @@ export interface BoxConfig {
   home: string;
   /** The land CLI of the skills checkout this box runs from, so the box and the runner are one commit. */
   land: LandSpec;
+  /** skit's command line, which brings the library this Sprite installed up to a saved commit. */
+  skit: string[];
+}
+
+/** The skit of the checkout this box runs from; BOX_SKIT names another for a local run. */
+export function skitCommand(env: NodeJS.ProcessEnv): string[] {
+  if (env.BOX_SKIT?.trim()) return [env.BOX_SKIT.trim()];
+  return ["python3", fileURLToPath(new URL("../../../skit/skit.py", import.meta.url))];
 }
 
 export function landSpec(env: NodeJS.ProcessEnv, home: string): LandSpec {
@@ -185,5 +193,6 @@ export function loadConfig(env: NodeJS.ProcessEnv, home: string): BoxConfig {
     },
     home: resolve(home),
     land: landSpec(env, resolve(home)),
+    skit: skitCommand(env),
   };
 }

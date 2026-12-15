@@ -429,6 +429,51 @@ describe("tabs", () => {
   });
 });
 
+describe("the library", () => {
+  const B = "b".repeat(40);
+  const C = "c".repeat(40);
+  const change = { base: B, writes: [{ path: "global/AGENTS.md", text: "# rules v2\n" }], deletes: [] };
+  const save = (challengeId = "ch_save", body: Record<string, unknown> = {}) =>
+    call("/v1/client/library/save", { method: "POST", session: "cs_phone", body: JSON.stringify({ challengeId, response: { ok: true }, change, ...body }) });
+
+  it("lists, reads, and saves through the gateway for a signed-in device only, from the client's page", async () => {
+    expect((await call("/v1/client/library")).status).toBe(401);
+    const listed = await call("/v1/client/library", { session: "cs_phone" });
+    expect(await listed.json()).toEqual({ commit: B, repo: "cychien/bot", files: [{ path: "global/AGENTS.md", sha: "a".repeat(40), size: 8 }], sync: { commit: null, bots: [] } });
+    const file = await call(`/v1/client/library/file?path=global/AGENTS.md&sha=${"a".repeat(40)}`, { session: "cs_phone" });
+    expect(await file.json()).toEqual({ path: "global/AGENTS.md", sha: "a".repeat(40), text: "# rules\n" });
+    expect((await call("/v1/client/library/save", { method: "POST", session: "cs_phone", origin: "https://evil.example.net", body: "{}" })).status).toBe(403);
+    expect(await (await call("/v1/client/library/save/options", { method: "POST", session: "cs_phone", body: JSON.stringify({ change }) })).json()).toMatchObject({ challengeId: "ch_save" });
+    const refused = await save("ch_save", { response: { ok: false } });
+    expect(refused.status).toBe(400);
+    const stale = await save("ch_save", { change: { ...change, base: "d".repeat(40) } });
+    expect(stale.status).toBe(409);
+    expect(await stale.json()).toEqual({ error: "global/AGENTS.md changed since you opened it. Reload it, then make your edit again.", conflict: true });
+  });
+
+  it("a save reaches every linked box at once and a sleeping one at its hello, and each bot shows synced once its box says so", async () => {
+    const box = await Box.connect();
+    await tick(0);
+    const phone = await device();
+    const saved = await save();
+    expect(await saved.json()).toEqual({ commit: C, sync: { commit: C, bots: [{ bot: "brew-site", name: "brew-site", state: "pending", detail: null }] } });
+    await vi.waitFor(() => expect(box.received.filter((f) => f.t === "library")).toEqual([{ t: "library", commit: C }]));
+    await box.send({ t: "library", commit: C, ok: false, detail: "skit: git fetch failed" });
+    const syncs = () => phone.frames.filter((f) => f.t === "library").map((f) => (f as { sync: { bots: unknown[] } }).sync.bots);
+    await vi.waitFor(() => expect(syncs().at(-1)).toEqual([{ bot: "brew-site", name: "brew-site", state: "failed", detail: "skit: git fetch failed" }]));
+    await box.send({ t: "library", commit: "e".repeat(40), ok: true, detail: null });
+    await box.send({ t: "library", commit: C, ok: true, detail: null });
+    await vi.waitFor(() => expect(syncs().at(-1)).toEqual([{ bot: "brew-site", name: "brew-site", state: "synced", detail: null }]));
+    expect(syncs()).toHaveLength(3);
+
+    const seo = await Box.connect("bot-seo", { project: "seo", sprite: "seo", url: "https://http--seo--default--bot-979.sprites.app" });
+    await vi.waitFor(() => expect(seo.received.filter((f) => f.t === "library")).toEqual([{ t: "library", commit: C }]));
+    expect(await (await call("/v1/client/library", { session: "cs_phone" })).json()).toMatchObject({
+      sync: { commit: C, bots: [{ bot: "brew-site", state: "synced" }, { bot: "seo", state: "pending" }] },
+    });
+  });
+});
+
 describe("models", () => {
   const EFFORTS = ["low", "medium", "high", "xhigh", "max"];
   const MODELS = [

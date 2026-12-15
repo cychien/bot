@@ -18,6 +18,11 @@ export interface Env {
   GOOGLE_ADS_VERSION?: string;
   GITHUB_APP_ID?: string;
   GITHUB_APP_PRIVATE_KEY?: string;
+  /** GitHub's API base; unset in production. A local run points it at a fake. */
+  GITHUB_API?: string;
+  /** The repository whose global AGENTS.md and skills the client's library edits, as owner/name, and its branch. */
+  LIBRARY_REPO?: string;
+  LIBRARY_BRANCH?: string;
   /** The Sprites organization whose preview URLs a `ready` preview/boot report may link (`reportBoot`). */
   SPRITES_ORG?: string;
   /** A token of the whole Sprites organization: only it may set a Sprite's URL settings (`urlAuthRoute`). */

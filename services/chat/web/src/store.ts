@@ -1,4 +1,4 @@
-import { type AttachmentRef, type BotView, type Command, type MessageView, type ModelOption, type ProcessStep, type ServerFrame, type TabView, type TurnView, fold } from "../../src/clientwire";
+import { type AttachmentRef, type BotView, type Command, type LibrarySync, type MessageView, type ModelOption, type ProcessStep, type ServerFrame, type TabView, type TurnView, fold } from "../../src/clientwire";
 
 /** A message this device sent that the Desk has not confirmed yet. */
 export interface Pending {
@@ -34,9 +34,11 @@ export interface State {
   models: Record<string, ModelOption[]>;
   /** The newest message id this device showed in each tab; a later one from the bot is unread. */
   seen: Record<string, number>;
+  /** Which bots hold the library the owner saved last, as the Desk last said. */
+  library: LibrarySync | null;
 }
 
-export const EMPTY: State = { seq: null, bots: [], tabs: [], messages: {}, live: {}, pending: [], complete: {}, commands: {}, models: {}, seen: {} };
+export const EMPTY: State = { seq: null, bots: [], tabs: [], messages: {}, live: {}, pending: [], complete: {}, commands: {}, models: {}, seen: {}, library: null };
 
 export type Action =
   | { kind: "frame"; frame: ServerFrame }
@@ -102,6 +104,7 @@ export function reduce(state: State, action: Action): State {
       return {
         ...action.state,
         models: action.state.models ?? {},
+        library: null,
         bots: action.state.bots.map((b) => ({ ...b, model: b.model ?? null, efforts: b.efforts ?? {} })),
         tabs: action.state.tabs.map((t) => ({ ...t, model: t.model ?? null, effort: t.effort ?? null })),
         live: {},
@@ -162,6 +165,8 @@ function frame(state: State, f: ServerFrame): State {
       const live = state.live[f.turn];
       return live ? { ...state, live: { ...state.live, [f.turn]: { ...live, draft: f.text } } } : state;
     }
+    case "library":
+      return { ...state, library: f.sync };
     case "refused":
       return { ...state, pending: state.pending.map((p) => (p.clientId === f.clientId ? { ...p, failed: f.reason } : p)) };
   }

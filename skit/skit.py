@@ -110,6 +110,9 @@ def cmd_install(args):
 
 def cmd_update(args):
     data = require_installed()
+    if args.at_least and source.contains(data["source"], args.at_least):
+        print(f"already at {args.at_least[:7]} or later")
+        return
     before = data["commit"]
     source.pull(data["source"])
     catalog = Catalog(source.root(data["source"]))
@@ -126,6 +129,8 @@ def cmd_update(args):
         print("everything is up to date")
     register_hooks(data, quiet=True)
     finish(report)
+    if args.at_least and not source.contains(data["source"], args.at_least):
+        sys.exit(f"skit: {source.describe(data['source'])} has no commit {args.at_least[:7]} yet")
 
 
 def cmd_remove(args):
@@ -188,6 +193,7 @@ def cmd_uninstall(args):
     if hooks.RUNTIME in data["skills"] and hooks.runtime() and data["agents"]:
         hooks.uninstall(data["agents"])
     report = place.apply(data, Catalog(source.root(data["source"])), set(), args.force)
+    place.remove_instructions(data)
     show(report)
     if data["skills"]:
         state.save(data)
@@ -229,7 +235,9 @@ def main():
     p.add_argument("--no-hooks", dest="hooks", action="store_false", default=None, help="do not register agent hooks")
     p.add_argument("--hooks", dest="hooks", action="store_true", help="register agent hooks again after --no-hooks")
     p.add_argument("--force", action="store_true", help="back up and replace what skit did not install or the user edited")
-    sub.add_parser("update", help="fetch the source and apply its changes").add_argument("--force", action="store_true")
+    update = sub.add_parser("update", help="fetch the source and apply its changes")
+    update.add_argument("--force", action="store_true")
+    update.add_argument("--at-least", metavar="COMMIT", help="skip the fetch when the checkout already holds COMMIT; fail when it still does not")
     sub.add_parser("remove", help="remove bundles or skills selected by name").add_argument("targets", nargs="+", metavar="TARGET")
     sub.add_parser("list", help="show what is installed").add_argument("--available", action="store_true", help="also list every bundle")
     sub.add_parser("doctor", help="check that everything is installed as recorded")

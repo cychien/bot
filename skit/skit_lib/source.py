@@ -1,5 +1,6 @@
 """Where skills come from: a git repository skit keeps a checkout of, or a local folder (a working tree under development)."""
 import os
+import re
 import pathlib
 import shutil
 import subprocess
@@ -81,3 +82,11 @@ def commit(source):
         return None
     r = subprocess.run(["git", "rev-parse", "HEAD"], cwd=folder, capture_output=True, text=True)
     return r.stdout.strip() if r.returncode == 0 else None
+
+
+def contains(source, commit):
+    """Whether the source's checkout already holds `commit`, at its head or before it."""
+    folder = root(source)
+    if not re.fullmatch(r"[0-9a-f]{7,40}", commit or "") or not (folder / ".git").exists():
+        return False
+    return subprocess.run(["git", "merge-base", "--is-ancestor", commit, "HEAD"], cwd=folder, capture_output=True).returncode == 0

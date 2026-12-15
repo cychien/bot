@@ -16,6 +16,7 @@ import { type BoxConfig, loadConfig } from "./config.ts";
 import { DeskLink, Doorbell, holdAction } from "./link.ts";
 import { Journal } from "./journal.ts";
 import { LandDrain } from "./land.ts";
+import { LibrarySync } from "./library.ts";
 import { previewMain } from "./preview/cli.ts";
 
 async function readStdin(): Promise<string> {
@@ -70,6 +71,7 @@ export async function start(config: BoxConfig, env: NodeJS.ProcessEnv = process.
     env,
   );
   const land = new LandDrain(config.land, (frame) => link.emit(frame), env);
+  const library = new LibrarySync(config.skit, (frame) => link.sendOffer(frame), () => supervisor.refresh(), env);
   land.sweep();
   const awake = new AwakeLease(config.spriteEnv);
   // Turns reach the supervisor in the order the Desk sent them, each after its attachments are on disk.
@@ -84,6 +86,7 @@ export async function start(config: BoxConfig, env: NodeJS.ProcessEnv = process.
       else if (frame.t === "stop") supervisor.stop(frame.session);
       else if (frame.t === "land") land.run();
       else if (frame.t === "land-stop") land.stop();
+      else if (frame.t === "library") library.sync(frame.commit);
     },
     opened: () => {
       commands.opened();
@@ -107,7 +110,7 @@ export async function start(config: BoxConfig, env: NodeJS.ProcessEnv = process.
     lastTick = now;
     supervisor.reap();
     link.keepalive();
-    const busy = supervisor.busy() || land.busy();
+    const busy = supervisor.busy() || land.busy() || library.busy();
     awake.update(busy);
     const action = holdAction(
       config.hold,

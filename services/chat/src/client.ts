@@ -98,6 +98,33 @@ async function attachment(env: Env, key: string): Promise<Response> {
   });
 }
 
+const refused = (answer: { error: string; conflict?: true }) => json(answer, answer.conflict ? 409 : 400);
+
+/** The owner's library: read through the gateway, saved with a passkey the gateway checks, then fanned out to every bot
+ * by the Desk. */
+async function library(request: Request, env: Env, site: ClientSite, token: string, path: string): Promise<Response> {
+  const method = request.method;
+  if (path === "/v1/client/library" && method === "GET") {
+    const tree = await env.GATEWAY.libraryTree(token);
+    return "error" in tree ? refused(tree) : json({ ...tree, sync: await desk(env).librarySync() });
+  }
+  if (path === "/v1/client/library/file" && method === "GET") {
+    const params = new URL(request.url).searchParams;
+    const file = await env.GATEWAY.libraryFile(token, params.get("path") ?? "", params.get("sha") ?? "");
+    return "error" in file ? refused(file) : json(file, 200, { "cache-control": "private, max-age=31536000, immutable" });
+  }
+  if (path === "/v1/client/library/save/options" && method === "POST") {
+    const answer = await env.GATEWAY.librarySaveOptions(site, token, (await body(request)).change);
+    return "error" in answer ? refused(answer) : json(answer);
+  }
+  if (path === "/v1/client/library/save" && method === "POST") {
+    const b = await body(request);
+    const saved = await env.GATEWAY.librarySave(site, token, String(b.challengeId ?? ""), b.response, b.change);
+    return "error" in saved ? refused(saved) : json({ commit: saved.commit, sync: await desk(env).librarySaved(saved.commit) });
+  }
+  return json({ error: "not_found" }, 404);
+}
+
 export async function clientRoute(request: Request, env: Env, path: string): Promise<Response> {
   const site = clientSite(env);
   if (!site) return json({ error: "the client is not configured" }, 503);
@@ -130,6 +157,7 @@ export async function clientRoute(request: Request, env: Env, path: string): Pro
     return json({ ok: true }, 200, { "set-cookie": CLEARED });
   }
   if (path === "/v1/client/me" && method === "GET") return json({ device: session.device });
+  if (path.startsWith("/v1/client/library")) return library(request, env, site, token, path);
   const history = /^\/v1\/client\/bots\/([^/]+)\/messages$/.exec(path);
   if (history && method === "GET") {
     const params = new URL(request.url).searchParams;

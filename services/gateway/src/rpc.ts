@@ -18,6 +18,10 @@ import type {
   GatewayContract,
   GrantAnswer,
   GrantAsk,
+  LibraryFile,
+  LibraryRefusal,
+  LibrarySaved,
+  LibraryTree,
   MenuEntry,
   Minted,
   OnBehalf,
@@ -28,6 +32,7 @@ import type {
 } from "./contract";
 import type { Env } from "./env";
 import { issue } from "./github";
+import { SAVE_PURPOSE, changeDigest, commitChange, libraryFile, libraryTree, parseChange } from "./library";
 import { grantRequestProblem, ledger } from "./ledger";
 import { DecisionError, decideOnDevice } from "./decisions";
 import { announce } from "./notices";
@@ -129,6 +134,41 @@ export class GatewayRpc extends WorkerEntrypoint<Env> implements GatewayContract
     });
   }
 
+  async libraryTree(token: string): Promise<LibraryTree | LibraryRefusal> {
+    if (!(await this.device(token))) return SIGNED_OUT;
+    return libraryTree(this.env);
+  }
+
+  async libraryFile(token: string, path: string, sha: string): Promise<LibraryFile | LibraryRefusal> {
+    if (!(await this.device(token))) return SIGNED_OUT;
+    return libraryFile(this.env, String(path), String(sha));
+  }
+
+  async librarySaveOptions(site: ClientSite, token: string, change: unknown): Promise<ClientCeremony | LibraryRefusal> {
+    if (!(await this.device(token))) return SIGNED_OUT;
+    const parsed = parseChange(change);
+    if (typeof parsed === "string") return { error: parsed };
+    return refusing(async () => assertionOptions(ledger(this.env), site, SAVE_PURPOSE, "library", { digest: await changeDigest(parsed) }));
+  }
+
+  async librarySave(site: ClientSite, token: string, challengeId: string, response: unknown, change: unknown): Promise<LibrarySaved | LibraryRefusal> {
+    const device = await this.device(token);
+    if (!device) return SIGNED_OUT;
+    const parsed = parseChange(change);
+    if (typeof parsed === "string") return { error: parsed };
+    const verified = await refusing(() => verifyAssertion(ledger(this.env), site, String(challengeId), SAVE_PURPOSE, "library", response as never));
+    if ("error" in verified) return verified;
+    if ((verified.data as { digest?: unknown }).digest !== (await changeDigest(parsed))) return { error: "The passkey approved a different change; save again." };
+    const saved = await commitChange(this.env, parsed, device);
+    console.log(JSON.stringify({ "event.name": "gateway.library_saved", "gateway.device": device, "gateway.ok": !("error" in saved), "github.commit": "commit" in saved ? saved.commit : null }));
+    return saved;
+  }
+
+  private async device(token: string): Promise<string | null> {
+    if (typeof token !== "string" || !token.startsWith("cs_")) return null;
+    return (await ledger(this.env).clientSession(token))?.device ?? null;
+  }
+
   async makeBot(id: string, job: string): Promise<BotAnswer> {
     return makeBot(this.env, String(id), String(job ?? ""));
   }
@@ -137,6 +177,8 @@ export class GatewayRpc extends WorkerEntrypoint<Env> implements GatewayContract
     return deleteBot(this.env, String(id));
   }
 }
+
+const SIGNED_OUT: LibraryRefusal = { error: "Sign in again: this device's session ended." };
 
 /** A ceremony that fails for a reason the owner can act on answers it; anything else is the gateway's own failure. */
 async function refusing<T>(run: () => Promise<T>): Promise<T | ClientRefusal> {

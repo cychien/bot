@@ -61,7 +61,10 @@ export type DeskFrame =
   /** The land relay has work for a repository this box holds: run the land runner's drain. */
   | { t: "land" }
   /** The owner's Stop: end every land agent the drain runs, as `land.py runner stop` does. */
-  | { t: "land-stop" };
+  | { t: "land-stop" }
+  /** The owner saved the library (the global AGENTS.md and the skills) at `commit`: bring this Sprite up to it. Sent on
+   * every save and every link open, so a Sprite asleep for the save catches up when it wakes. */
+  | { t: "library"; commit: string };
 
 /** One step of visible progress. A text step is Claude Code's latest text block (the Desk streams it as the draft); a
  * tool step is a name and a short summary, never file contents. */
@@ -121,6 +124,8 @@ export type BoxFrame =
   /** Not durable: the models Claude Code on this Sprite offers, as its `/model` lists them, sent once known and on every
    * link open. */
   | { t: "models"; models: ModelOption[] }
+  /** Not durable: whether this Sprite holds the library at `commit` now; `detail` says why not. */
+  | { t: "library"; commit: string; ok: boolean; detail: string | null }
   /** The bot asks the owner something mid-turn (its `ask_user` tool): a card with the options to tap, and a push. */
   | { t: "ask"; seq: number; turn: TurnId; question: string; options: string[]; multi: boolean }
   /** The bot needs the owner and goes on working (its `notify_user` tool): a note in its chat, and a push. */
@@ -313,6 +318,12 @@ function usage(value: unknown): TurnUsage | null | undefined {
 }
 
 /** Parse a frame the Desk sent, or null for anything that is not one. The box trusts nothing it did not parse here. */
+export const LIBRARY_DETAIL_LIMIT = 600;
+
+export function commitId(value: unknown): value is string {
+  return typeof value === "string" && /^[0-9a-f]{40}$/.test(value);
+}
+
 export function parseDeskFrame(data: string): DeskFrame | null {
   const f = record(data);
   switch (f?.t) {
@@ -334,6 +345,8 @@ export function parseDeskFrame(data: string): DeskFrame | null {
       return { t: "land" };
     case "land-stop":
       return { t: "land-stop" };
+    case "library":
+      return commitId(f.commit) ? { t: "library", commit: f.commit } : null;
     default:
       return null;
   }
@@ -379,6 +392,9 @@ export function parseBoxFrame(data: string): BoxFrame | null {
       const list = models(f.models);
       return list ? { t: "models", models: list } : null;
     }
+    case "library":
+      if (!commitId(f.commit) || typeof f.ok !== "boolean" || !(f.detail === null || typeof f.detail === "string")) return null;
+      return { t: "library", commit: f.commit, ok: f.ok, detail: f.detail === null ? null : cut(f.detail, LIBRARY_DETAIL_LIMIT) };
     case "ask": {
       if (!count(f.seq) || !id(f.turn) || typeof f.question !== "string" || f.question.trim() === "" || typeof f.multi !== "boolean") return null;
       if (!Array.isArray(f.options) || f.options.length > OPTIONS_LIMIT || !f.options.every((o) => typeof o === "string" && o.trim() !== "")) return null;

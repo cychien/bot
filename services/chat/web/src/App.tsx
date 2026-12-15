@@ -4,6 +4,7 @@ import { ApiError, enroll, explain, me, signIn, signOut } from "./api";
 import { clear, load, save } from "./cache";
 import { Chat } from "./Chat";
 import { takeOpenIntent } from "./intent";
+import { Library } from "./Library";
 import { NewBot } from "./NewBot";
 import { Link, type LinkState } from "./socket";
 import { EMPTY, type State, closedTabs, liveTurn, mainTabOf, markOf, openTabs, reduce, runningCount } from "./store";
@@ -101,6 +102,7 @@ function Home({ onSignedOut }: { onSignedOut: () => void }) {
   const selected = place?.bot ?? null;
   const lastTab = useRef(new Map<string, string>());
   const [making, setMaking] = useState(() => location.pathname === "/new");
+  const [reading, setReading] = useState(() => location.pathname.startsWith("/library"));
   const waiting = useRef(new Map<string, (frame: ServerFrame) => void>());
   const linkRef = useRef<Link | null>(null);
   const seq = useRef<number | null>(null);
@@ -136,6 +138,7 @@ function Home({ onSignedOut }: { onSignedOut: () => void }) {
     const onPop = () => {
       setPlace(placeInPath());
       setMaking(location.pathname === "/new");
+      setReading(location.pathname.startsWith("/library"));
     };
     window.addEventListener("popstate", onPop);
     return () => window.removeEventListener("popstate", onPop);
@@ -147,12 +150,21 @@ function Home({ onSignedOut }: { onSignedOut: () => void }) {
     history[replace ? "replaceState" : "pushState"](null, "", pathOf(next));
     setPlace(next);
     setMaking(false);
+    setReading(false);
   }
 
   function startMaking() {
     history.pushState(null, "", "/new");
     setPlace(null);
     setMaking(true);
+    setReading(false);
+  }
+
+  function openLibrary() {
+    if (!location.pathname.startsWith("/library")) history.pushState(null, "", "/library");
+    setPlace(null);
+    setMaking(false);
+    setReading(true);
   }
 
   function tabFrame(frame: Extract<Parameters<Link["send"]>[0], { t: "tab" }>): boolean {
@@ -288,7 +300,7 @@ function Home({ onSignedOut }: { onSignedOut: () => void }) {
   }, [selected, place, tabId, state.bots, state.tabs, state.seq]);
 
   return (
-    <div className={`home${bot || making ? " has-chat" : ""}`}>
+    <div className={`home${bot || making || reading ? " has-chat" : ""}`}>
       <aside className="sidebar">
         <header className="sidebar-head">
           <h1>Bots</h1>
@@ -301,6 +313,15 @@ function Home({ onSignedOut }: { onSignedOut: () => void }) {
             +
           </span>
           New bot
+        </button>
+        <button className={`new-bot-link${reading ? " selected" : ""}`} onClick={openLibrary}>
+          <span className="avatar plus" aria-hidden="true">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+              <path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20V3H6.5A2.5 2.5 0 0 0 4 5.5z" />
+              <path d="M4 19.5A2.5 2.5 0 0 0 6.5 22H20v-5" />
+            </svg>
+          </span>
+          Skills & instructions
         </button>
         {link === "offline" && <p className="banner">Offline. Showing what was loaded.</p>}
         <InstallHint />
@@ -333,8 +354,10 @@ function Home({ onSignedOut }: { onSignedOut: () => void }) {
           )}
         </nav>
       </aside>
-      <main className={`pane${bot || making ? "" : " empty"}`}>
-        {making ? (
+      <main className={`pane${bot || making || reading ? "" : " empty"}`}>
+        {reading ? (
+          <Library sync={state.library} onSync={(sync) => dispatch({ kind: "frame", frame: { t: "library", sync } })} onBack={() => open(null)} />
+        ) : making ? (
           <NewBot offline={link !== "open"} onBack={() => open(null)} onMake={make} />
         ) : bot && tab ? (
           <Chat

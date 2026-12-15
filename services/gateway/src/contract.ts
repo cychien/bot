@@ -163,6 +163,35 @@ export interface ClientCeremony {
 
 export type ClientRefusal = { error: string };
 
+/** A file of the owner's library: the global AGENTS.md or a file inside a skill, at one commit. */
+export interface LibraryEntry {
+  path: string;
+  sha: string;
+  size: number;
+}
+export interface LibraryTree {
+  commit: string;
+  repo: string;
+  files: LibraryEntry[];
+}
+/** A file's text, or null for one that is not UTF-8. */
+export interface LibraryFile {
+  path: string;
+  sha: string;
+  text: string | null;
+}
+/** One save: files written whole and files deleted, on top of the commit the edit started from. */
+export interface LibraryChange {
+  base: string;
+  writes: { path: string; text: string }[];
+  deletes: string[];
+}
+export interface LibrarySaved {
+  commit: string;
+}
+/** `conflict` says a file changed since the edit started, so the client reloads it instead of retrying. */
+export type LibraryRefusal = { error: string; conflict?: true };
+
 /** A signed-in client device. `session` is the token the device keeps in its cookie; the gateway keeps its hash. */
 export type ClientSignedIn = { session: string };
 
@@ -210,6 +239,12 @@ export interface GatewayContract {
   /** The owner's decision on a waiting ticket (`approve`/`deny`) or grant (`allow`/`decline`) from a card, by the device
    * whose live session `token` is; its `decided` notice closes the card everywhere. */
   decide(token: string, id: string, decision: string): Promise<{ status: string } | ClientRefusal>;
+  /** The owner's library at its branch's head, and one file's text, for a device whose live session `token` is. */
+  libraryTree(token: string): Promise<LibraryTree | LibraryRefusal>;
+  libraryFile(token: string, path: string, sha: string): Promise<LibraryFile | LibraryRefusal>;
+  /** A save takes a user-verified passkey assertion whose challenge is bound to the change's digest, then commits it. */
+  librarySaveOptions(site: ClientSite, token: string, change: unknown): Promise<ClientCeremony | LibraryRefusal>;
+  librarySave(site: ClientSite, token: string, challengeId: string, response: unknown, change: unknown): Promise<LibrarySaved | LibraryRefusal>;
   /** Forks the template into the Sprite `bot-<id>`, with its own bot token and `job` as its CLAUDE.md, and starts its
    * box, whose hello tells chat the bot is ready. Safe to call again after a failure. */
   makeBot(id: string, job: string): Promise<BotAnswer>;

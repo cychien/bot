@@ -4,6 +4,7 @@ import type { BotState, TurnState } from "./model";
 import { ATTACHMENTS_PER_MESSAGE, ATTACHMENT_MAX_BYTES, type AttachmentRef, type Command, type ModelOption, type Outcome, type Step, attachmentRefs, effortValue, modelValue } from "./wire";
 
 export type { AttachmentRef, BotState, Command, ModelOption, Outcome, Step, TurnState };
+export type { LibraryChange, LibraryEntry, LibraryFile, LibraryTree } from "../../gateway/src/contract";
 export { ATTACHMENTS_PER_MESSAGE, ATTACHMENT_MAX_BYTES };
 
 /** Why these files cannot go with one message, said before any is uploaded, or null when they can. */
@@ -209,8 +210,16 @@ export type ServerFrame =
    * that missed one gets the turn's process with its finished message. */
   | { t: "step"; turn: string; bot: string; tab: string; steps: Step[] }
   | { t: "delta"; turn: string; bot: string; tab: string; text: string }
+  /** Not durable: which bots hold the library at its last saved commit, on every change. */
+  | { t: "library"; sync: LibrarySync }
   /** The Desk could not take this frame (an unknown bot, an empty message). */
   | { t: "refused"; clientId: string | null; reason: string };
+
+/** Whether each bot holds the library the owner saved last: `pending` until its box reports, `failed` with skit's words. */
+export interface LibrarySync {
+  commit: string | null;
+  bots: { bot: string; name: string; state: "synced" | "pending" | "failed"; detail: string | null }[];
+}
 
 export const MESSAGE_LIMIT = 16_000;
 export const BOT_NAME_LIMIT = 40;

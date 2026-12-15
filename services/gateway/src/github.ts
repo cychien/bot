@@ -26,6 +26,8 @@ export const PERMISSIONS: Record<Access, Readonly<Record<string, Level>>> = {
 /** The one token with a check write, minted per report and never cached or returned: `reportBoot` writes `preview/boot`
  * with it and drops it. The ruleset takes every CI check from any app, so a check write handed out could forge them all. */
 export const BOOT_PERMISSIONS: Readonly<Record<string, Level>> = { metadata: "read", checks: "write", pull_requests: "read" };
+/** The library's one write: a contents write to LIBRARY_REPO, minted per save inside the gateway and never handed out. */
+export const LIBRARY_PERMISSIONS: Readonly<Record<string, Level>> = { metadata: "read", contents: "write" };
 export const BOOT_CHECK = "preview/boot";
 export const BOOT_OUTCOMES = ["ready", "failed", "no-sprite", "not-requested", "waived", "docs"] as const;
 export type BootOutcome = (typeof BOOT_OUTCOMES)[number];
@@ -57,7 +59,7 @@ const slugs = new Map<string, string>();
 /** A cached token, bound to the repository id GitHub minted it for: a slug can move to another repository by a rename. */
 type Held = Minted & { expires: number; repoId: number };
 
-class GitHubFailure extends Error {
+export class GitHubFailure extends Error {
   constructor(
     readonly status: number | null,
     message: string,
@@ -122,9 +124,16 @@ export async function appJwt(env: Env, now: number): Promise<string> {
   return `${signing}.${base64url(new Uint8Array(signature))}`;
 }
 
-async function github(path: string, bearer: string, init: { method?: string; body?: unknown } = {}): Promise<Response> {
+let api = GITHUB_API;
+
+/** Where GitHub's API answers: GITHUB_API unless the env names a fake for a local run. */
+export function aim(env: Env): void {
+  api = env.GITHUB_API || GITHUB_API;
+}
+
+export async function github(path: string, bearer: string, init: { method?: string; body?: unknown } = {}): Promise<Response> {
   try {
-    return await fetch(`${GITHUB_API}${path}`, {
+    return await fetch(`${api}${path}`, {
       method: init.method ?? "GET",
       headers: {
         accept: "application/vnd.github+json",
@@ -142,7 +151,7 @@ async function github(path: string, bearer: string, init: { method?: string; bod
 
 /** The JSON of a successful answer. A failed one becomes a GitHubFailure naming GitHub's status and its error message,
  * never the body: on success the body may hold a token. */
-async function expect<T>(response: Response, what: string): Promise<T> {
+export async function expect<T>(response: Response, what: string): Promise<T> {
   if (response.ok) return (await response.json()) as T;
   const answer = (await response.json().catch(() => ({}))) as { message?: unknown };
   const message = typeof answer.message === "string" ? `: ${answer.message.slice(0, 200)}` : "";
@@ -151,7 +160,7 @@ async function expect<T>(response: Response, what: string): Promise<T> {
 
 /** The installation that covers `repo`, or null when the owner did not install the App there: the App's installations are
  * the allowlist, and the gateway keeps no list of its own. */
-async function installation(repo: RepoName, jwt: string): Promise<{ id: number; bot: string } | null> {
+export async function installation(repo: RepoName, jwt: string): Promise<{ id: number; bot: string } | null> {
   const response = await github(`/repos/${repo.owner}/${repo.name}/installation`, jwt);
   if (response.status === 404) return null;
   const found = await expect<{ id: number; app_slug: string }>(response, "installation lookup");
@@ -172,15 +181,15 @@ const rank = (level: string | undefined) => (level === "write" ? 2 : level === "
 
 /** A token for exactly one repository: by name for a read, by the id the gate verified for a write, so a slug that moves
  * to another repository between the gate check and the mint cannot get a write token for the unchecked one. */
-async function mint(
+export async function mint(
   installationId: number,
   repo: RepoName,
-  access: Access | "boot",
+  access: Access | "boot" | "library",
   jwt: string,
   verifiedId?: number,
 ): Promise<{ token: string; expires_at: string; repoId: number }> {
   const target = verifiedId === undefined ? { repositories: [repo.name] } : { repository_ids: [verifiedId] };
-  const asked = access === "boot" ? BOOT_PERMISSIONS : PERMISSIONS[access];
+  const asked = access === "boot" ? BOOT_PERMISSIONS : access === "library" ? LIBRARY_PERMISSIONS : PERMISSIONS[access];
   const response = await github(`/app/installations/${installationId}/access_tokens`, jwt, {
     method: "POST",
     body: { ...target, permissions: asked },
@@ -283,6 +292,7 @@ export async function gate(repo: RepoName, readToken: string): Promise<{ repoId:
  * GitHub calls; cached: three; cached read: none. A cached token GitHub no longer accepts for the slug (revoked, or the
  * slug renamed onto another repository) is dropped and the request retried once. */
 export async function installationToken(env: Env, request: TokenRequest, now: number): Promise<Minted | Refusal> {
+  aim(env);
   if (!env.GITHUB_APP_ID || !env.GITHUB_APP_PRIVATE_KEY) {
     return { status: 503, error: "not_configured", message: "The gateway has no GitHub App; set GITHUB_APP_ID and GITHUB_APP_PRIVATE_KEY." };
   }

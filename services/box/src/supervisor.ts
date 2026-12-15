@@ -53,6 +53,8 @@ export interface Hot {
   unrecorded: boolean;
   /** Why the box is ending it, so its exit is not mistaken for a crash. */
   ending: "stop" | "reap" | "shutdown" | null;
+  /** Started before the skills or the global AGENTS.md changed, which Claude Code reads only at start: it ends once idle. */
+  stale: boolean;
   /** The last lines of output that were not stream-json, and stderr: where Claude Code says why it refused. */
   tail: string;
 }
@@ -180,6 +182,16 @@ export class Supervisor {
     }
   }
 
+  /** The library changed on disk: end every idle process now and each busy one once its turns are done, so each session
+   * resumes on a process that reads the new skills and AGENTS.md. */
+  refresh(): void {
+    for (const hot of this.hot.values()) {
+      if (hot.ending !== null) continue;
+      if (hot.inflight === null && hot.waiting.length === 0) this.retire(hot);
+      else hot.stale = true;
+    }
+  }
+
   /** Before a process starts at HOT_LIMIT, end the least recently active idle one; its session resumes on its next
    * turn. A busy process is never ended for this, so the limit may be passed while every process works. */
   private makeRoom(): void {
@@ -243,6 +255,7 @@ export class Supervisor {
       lastActivity: this.now(),
       unrecorded: !resume,
       ending: null,
+      stale: false,
       tail: "",
     };
     this.hot.set(session.id, hot);
@@ -295,6 +308,7 @@ export class Supervisor {
     hot.inflight = null;
     const next = hot.waiting.shift();
     if (next && hot.ending === null) this.inject(hot, next);
+    else if (!next && hot.stale && hot.ending === null) this.retire(hot);
   }
 
   private onExit(hot: Hot, code: number | null, signal: NodeJS.Signals | null, tail: string): void {

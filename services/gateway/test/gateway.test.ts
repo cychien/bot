@@ -11,6 +11,7 @@ import { announce } from "../src/notices";
 import { canonical, sha256 } from "../src/util";
 import worker from "../src/index";
 import { SoftAuthenticator } from "./authenticator";
+import { FakeHub } from "./fakehub";
 
 const ORIGIN = "https://gw.example.com";
 const TEAM = "team.cloudflareaccess.com";
@@ -1724,6 +1725,111 @@ describe("the chat client's sign-in", () => {
     const step = await ownerJson("/admin/client-code/options", {});
     const forged = await ownerJson("/admin/client-code", { challengeId: step.body.challengeId, response: await (await SoftAuthenticator.create()).assert(step.body.options, ORIGIN) });
     expect(forged).toEqual({ status: 400, body: { message: "That passkey is not registered with this gateway." } });
+  });
+});
+
+describe("the owner's library", () => {
+  const rpc = () => (exports as unknown as { GatewayRpc: GatewayContract }).GatewayRpc;
+  const SITE = { origin: "https://app.example.com", rpID: "example.com" };
+  const SEED = {
+    "global/AGENTS.md": "# rules\n",
+    "skills/eng/verify/SKILL.md": "verify v1\n",
+    "skills/eng/verify/scripts/run.sh": "echo hi\n",
+    "skills/seo/brief/SKILL.md": "brief v1\n",
+    "services/box/src/main.ts": "code\n",
+    ".github/workflows/ci.yml": "on: push\n",
+  };
+  let hub: FakeHub;
+  let phone: SoftAuthenticator;
+  let session: string;
+
+  beforeEach(async () => {
+    hub = new FakeHub("cychien/bot", SEED);
+    github = (url, init) => hub.respond(url, init);
+    const step = await ownerJson("/admin/client-code/options", {});
+    const made = await ownerJson("/admin/client-code", { challengeId: step.body.challengeId, response: await owner.assert(step.body.options, ORIGIN) });
+    phone = await SoftAuthenticator.create();
+    const options = await rpc().clientEnrollOptions(SITE, made.body.code as string);
+    if ("error" in options) throw new Error(options.error);
+    const signed = await rpc().clientEnroll(SITE, options.challengeId, await phone.register(options.options as never, SITE.origin), "iPhone");
+    if (!("session" in signed)) throw new Error(signed.error);
+    session = signed.session;
+  });
+
+  async function save(change: unknown, signer = phone, approved: unknown = change) {
+    const options = await rpc().librarySaveOptions(SITE, session, approved);
+    if ("error" in options) return options;
+    return rpc().librarySave(SITE, session, options.challengeId, await signer.assert(options.options as never, SITE.origin), change);
+  }
+
+  it("lists only the AGENTS.md and skill files at the branch's head, and reads one, for a signed-in device", async () => {
+    const tree = await rpc().libraryTree(session);
+    if ("error" in tree) throw new Error(tree.error);
+    expect(tree.commit).toBe(hub.head());
+    expect(tree.repo).toBe("cychien/bot");
+    expect(tree.files.map((f) => f.path).sort()).toEqual(["global/AGENTS.md", "skills/eng/verify/SKILL.md", "skills/eng/verify/scripts/run.sh", "skills/seo/brief/SKILL.md"]);
+    const agents = tree.files.find((f) => f.path === "global/AGENTS.md")!;
+    expect(await rpc().libraryFile(session, agents.path, agents.sha)).toEqual({ path: "global/AGENTS.md", sha: agents.sha, text: "# rules\n" });
+    expect(await rpc().libraryFile(session, "services/box/src/main.ts", agents.sha)).toEqual({ error: "That is not a library file." });
+    expect(await rpc().libraryTree("cs_forged")).toEqual({ error: "Sign in again: this device's session ended." });
+    expect(hub.minted.every((p) => p.contents === "read")).toBe(true);
+  });
+
+  it("commits a save only with a passkey assertion bound to that exact change, with a contents-write token minted for it", async () => {
+    const change = { base: hub.head(), writes: [{ path: "skills/eng/verify/scripts/run.sh", text: "echo bye\n" }], deletes: [] };
+    expect(await save({ ...change, writes: [{ path: "skills/eng/verify/scripts/run.sh", text: "rm -rf ~\n" }] }, phone, change)).toEqual({
+      error: "The passkey approved a different change; save again.",
+    });
+    expect(await save(change, await SoftAuthenticator.create())).toEqual({ error: "That passkey is not registered with this gateway." });
+    expect(hub.writes).toEqual([]);
+
+    const saved = await save(change);
+    expect(saved).toEqual({ commit: hub.head() });
+    expect(hub.files()["skills/eng/verify/scripts/run.sh"]).toBe("echo bye\n");
+    expect(hub.mode("skills/eng/verify/scripts/run.sh")).toBe("100755");
+    expect(hub.commits.get(hub.head())!.message).toBe("library: edit eng/verify\n\nSaved from the chat client on iPhone.");
+    expect(hub.minted.filter((p) => p.contents === "write")).toEqual([{ metadata: "read", contents: "write" }]);
+    expect(new Set(hub.writes.map((w) => w.bearer))).toEqual(new Set(["ghs_write_" + (hub.minted.findIndex((p) => p.contents === "write") + 1)]));
+
+    const options = await rpc().librarySaveOptions(SITE, session, change);
+    if ("error" in options) throw new Error(options.error);
+    const assertion = await phone.assert(options.options as never, SITE.origin);
+    await rpc().librarySave(SITE, session, options.challengeId, assertion, { ...change, base: hub.head() });
+    expect(await rpc().librarySave(SITE, session, options.challengeId, assertion, change)).toEqual({
+      error: "This approval expired or was already used; reload the page and try again.",
+    });
+  });
+
+  it("adds and deletes skills, and refuses paths outside the library or deleting the AGENTS.md", async () => {
+    const added = await save({ base: hub.head(), writes: [{ path: "skills/eng/new-one/SKILL.md", text: "new\n" }], deletes: ["skills/seo/brief/SKILL.md"] });
+    expect(added).toEqual({ commit: hub.head() });
+    expect(hub.commits.get(hub.head())!.message.split("\n")[0]).toBe("library: add eng/new-one, delete seo/brief");
+    expect(Object.keys(hub.files()).sort()).toEqual([".github/workflows/ci.yml", "global/AGENTS.md", "services/box/src/main.ts", "skills/eng/new-one/SKILL.md", "skills/eng/verify/SKILL.md", "skills/eng/verify/scripts/run.sh"]);
+    for (const path of [".github/workflows/ci.yml", "services/box/src/main.ts", "skills/eng/SKILL.md", "skills/eng/x/../../../a", "skills/eng/x/__pycache__/a.pyc", "skills/eng/x/.git/config"]) {
+      expect(await rpc().librarySaveOptions(SITE, session, { base: hub.head(), writes: [{ path, text: "x" }], deletes: [] })).toEqual({
+        error: `${path} is not a library file: only global/AGENTS.md and files inside skills/<bundle>/<skill>/.`,
+      });
+    }
+    expect(await rpc().librarySaveOptions(SITE, session, { base: hub.head(), writes: [], deletes: ["global/AGENTS.md"] })).toEqual({
+      error: "The global AGENTS.md can be emptied but not deleted.",
+    });
+  });
+
+  it("saves on top of a branch that moved when the files it touches did not change, and refuses one that changed them", async () => {
+    const base = hub.head();
+    hub.push({ "services/box/src/main.ts": "newer code\n" });
+    expect(await save({ base, writes: [{ path: "global/AGENTS.md", text: "# rules v2\n" }], deletes: [] })).toEqual({ commit: hub.head() });
+    expect(hub.files()).toMatchObject({ "global/AGENTS.md": "# rules v2\n", "services/box/src/main.ts": "newer code\n" });
+
+    const stale = hub.head();
+    hub.push({ "skills/seo/brief/SKILL.md": "brief from the laptop\n" });
+    const before = hub.head();
+    expect(await save({ base: stale, writes: [{ path: "skills/seo/brief/SKILL.md", text: "brief from the phone\n" }], deletes: [] })).toEqual({
+      error: "skills/seo/brief/SKILL.md changed since you opened it. Reload it, then make your edit again.",
+      conflict: true,
+    });
+    expect(hub.head()).toBe(before);
+    expect(hub.files()["skills/seo/brief/SKILL.md"]).toBe("brief from the laptop\n");
   });
 });
 

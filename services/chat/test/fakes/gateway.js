@@ -7,6 +7,7 @@ const TOKENS = { "bot-brew": "brew-site", "bot-seo": "seo", "bot-laptop": "lapto
 const refuse = new Set();
 const botCalls = [];
 const revoked = new Set();
+let LIBRARY_HEAD = "b".repeat(40);
 const sessions = new Map([["cs_phone", "iPhone Safari"]]);
 
 export class GatewayRpc extends WorkerEntrypoint {
@@ -58,6 +59,30 @@ export class GatewayRpc extends WorkerEntrypoint {
     return { status: decision === "approve" ? "approved" : "denied" };
   }
 
+  async libraryTree(token) {
+    if (!sessions.has(token)) return { error: "Sign in again: this device's session ended." };
+    return { commit: LIBRARY_HEAD, repo: "cychien/bot", files: [{ path: "global/AGENTS.md", sha: "a".repeat(40), size: 8 }] };
+  }
+
+  async libraryFile(token, path, sha) {
+    if (!sessions.has(token)) return { error: "Sign in again: this device's session ended." };
+    return { path, sha, text: "# rules\n" };
+  }
+
+  async librarySaveOptions(site, token, change) {
+    if (!sessions.has(token)) return { error: "Sign in again: this device's session ended." };
+    return { challengeId: "ch_save", options: { rpId: site.rpID, change } };
+  }
+
+  async librarySave(site, token, challengeId, response, change) {
+    botCalls.push(["librarySave", challengeId, change?.base ?? null]);
+    if (!sessions.has(token)) return { error: "Sign in again: this device's session ended." };
+    if (challengeId !== "ch_save" || response?.ok !== true) return { error: "The passkey did not verify you." };
+    if (change?.base !== LIBRARY_HEAD) return { error: "global/AGENTS.md changed since you opened it. Reload it, then make your edit again.", conflict: true };
+    LIBRARY_HEAD = "c".repeat(40);
+    return { commit: LIBRARY_HEAD };
+  }
+
   async makeBot(id, job) {
     botCalls.push(["make", id, job]);
     return refuse.has(`make:${id}`) ? { error: "forking the template: quota_exceeded" } : { ok: true };
@@ -78,6 +103,7 @@ export class GatewayRpc extends WorkerEntrypoint {
   }
 
   async restore() {
+    LIBRARY_HEAD = "b".repeat(40);
     refuse.clear();
     botCalls.length = 0;
     revoked.clear();

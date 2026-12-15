@@ -1,5 +1,5 @@
 import { startAuthentication, startRegistration } from "@simplewebauthn/browser";
-import type { TranscriptStep } from "../../src/clientwire";
+import type { LibraryChange, LibraryFile, LibrarySync, LibraryTree, TranscriptStep } from "../../src/clientwire";
 
 export class ApiError extends Error {
   constructor(
@@ -50,6 +50,21 @@ export async function decideCard(id: string, decision: string): Promise<void> {
 
 export function signOut(): Promise<unknown> {
   return call("DELETE", "/v1/client/session");
+}
+
+export function libraryTree(): Promise<LibraryTree & { sync: LibrarySync }> {
+  return call("GET", "/v1/client/library");
+}
+
+export function libraryFile(path: string, sha: string): Promise<LibraryFile> {
+  return call("GET", `/v1/client/library/file?path=${encodeURIComponent(path)}&sha=${sha}`);
+}
+
+/** A save: the gateway binds a passkey challenge to this exact change, this device's passkey approves it, then it commits. */
+export async function saveLibrary(change: LibraryChange): Promise<{ commit: string; sync: LibrarySync }> {
+  const { challengeId, options } = await call<Ceremony>("POST", "/v1/client/library/save/options", { change });
+  const response = await startAuthentication({ optionsJSON: options });
+  return call("POST", "/v1/client/library/save", { challengeId, response, change });
 }
 
 export function me(): Promise<{ device: string }> {

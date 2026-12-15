@@ -16,6 +16,7 @@ import { FakeDesk } from "./fake-desk.ts";
 const TOKEN = "bot-token-1";
 const FAKE = new URL("./fake-claude.mjs", import.meta.url).pathname;
 const FAKE_LAND = new URL("./fake-land.mjs", import.meta.url).pathname;
+const FAKE_SKIT = new URL("./fake-skit.mjs", import.meta.url).pathname;
 const S1 = "11111111-1111-4111-8111-111111111111";
 const S2 = "22222222-2222-4222-8222-222222222222";
 
@@ -44,6 +45,7 @@ function config(graceS = 120, processGraceS = 3600): BoxConfig {
     spriteEnv: null,
     home: join(root, "box"),
     land: { command: [process.execPath, FAKE_LAND], runnerJson: join(root, "land", "runner.json") },
+    skit: [process.execPath, FAKE_SKIT],
   };
 }
 
@@ -56,6 +58,9 @@ function env(extra: Record<string, string> = {}): NodeJS.ProcessEnv {
     FAKE_LAND_LOG: join(root, "land.jsonl"),
     FAKE_LAND_EVENTS: join(root, "land-events.jsonl"),
     FAKE_LAND_HOLD: join(root, "land-hold"),
+    FAKE_SKIT_LOG: join(root, "skit.jsonl"),
+    FAKE_SKIT_HELD: join(root, "skit-held"),
+    FAKE_SKIT_FAIL: join(root, "skit-fail"),
     CLAUDE_CODE_OAUTH_TOKEN: "oauth-1",
     ...extra,
   };
@@ -117,6 +122,54 @@ describe("box against a fake Desk", () => {
     assert.deepEqual(starts()[0]!.args.slice(0, 11), [
       "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--replay-user-messages", "--include-partial-messages", "--session-id", S1, "--mcp-config",
     ]);
+  });
+
+  test("a library frame brings the Sprite up to the saved commit through skit, retires processes that read the old skills, and reports to the Desk", async () => {
+    const A = "a".repeat(40);
+    const B = "b".repeat(40);
+    await boot();
+    await desk.until("hello", () => desk.connected && desk.frames.length > 0);
+    desk.send({ t: "turn", turn: "l:1", session: { id: S1, fresh: true }, text: "one" });
+    await desk.until("the first turn", () => desk.finished("l:1") !== undefined);
+    desk.send({ t: "library", commit: A });
+    await desk.until("the report", () => desk.frames.some((f) => f.t === "library"));
+    assert.deepEqual(desk.frames.filter((f) => f.t === "library"), [{ t: "library", commit: A, ok: true, detail: null }]);
+    desk.send({ t: "turn", turn: "l:2", session: { id: S1, fresh: false }, text: "two" });
+    await desk.until("the second turn", () => desk.finished("l:2") !== undefined);
+    assert.equal(starts().length, 2);
+    assert.ok(starts()[1]!.args.includes("--resume"));
+
+    desk.send({ t: "library", commit: A });
+    await desk.until("the second report", () => desk.frames.filter((f) => f.t === "library").length === 2);
+    desk.send({ t: "turn", turn: "l:3", session: { id: S1, fresh: false }, text: "three" });
+    await desk.until("the third turn", () => desk.finished("l:3") !== undefined);
+    assert.equal(starts().length, 2);
+
+    writeFileSync(join(root, "skit-fail"), "");
+    desk.send({ t: "library", commit: B });
+    await desk.until("the failure", () => desk.frames.filter((f) => f.t === "library").length === 3);
+    assert.deepEqual(desk.frames.filter((f) => f.t === "library").at(-1), {
+      t: "library",
+      commit: B,
+      ok: false,
+      detail: "skit: git fetch origin main failed:\nfatal: unable to access the repository",
+    });
+    const runs = readFileSync(join(root, "skit.jsonl"), "utf8").trim().split("\n").map((l) => JSON.parse(l));
+    assert.deepEqual(runs, [["update", "--at-least", A], ["update", "--at-least", A], ["update", "--at-least", B]]);
+  });
+
+  test("a process busy when the library changes finishes its turn, then retires, so its next turn reads the new skills", async () => {
+    await boot();
+    await desk.until("hello", () => desk.connected && desk.frames.length > 0);
+    desk.send({ t: "turn", turn: "b:1", session: { id: S1, fresh: true }, text: "slow:600" });
+    await desk.until("the turn to start", () => desk.frames.some((f) => f.t === "started"));
+    desk.send({ t: "library", commit: "c".repeat(40) });
+    await desk.until("the report", () => desk.frames.some((f) => f.t === "library"));
+    await desk.until("the slow turn", () => desk.finished("b:1") !== undefined);
+    assert.equal(desk.finished("b:1")!.outcome.kind, "done");
+    desk.send({ t: "turn", turn: "b:2", session: { id: S1, fresh: false }, text: "after" });
+    await desk.until("the next turn", () => desk.finished("b:2") !== undefined);
+    assert.equal(starts().length, 2);
   });
 
   test("a session starts on the model the Desk chose, a live process switches before the next turn, and Claude Code's models reach the Desk once", async () => {

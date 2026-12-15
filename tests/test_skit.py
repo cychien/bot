@@ -155,6 +155,48 @@ class Install(Harness):
         self.assertIn(f"source: file://{self.repo} at main, commit {main_commit[:7]}", self.skit("list"))
 
 
+class Instructions(Harness):
+    def agents_md(self, text):
+        (self.repo / "global").mkdir(exist_ok=True)
+        (self.repo / "global" / "AGENTS.md").write_text(text)
+
+    def test_the_global_agents_md_is_installed_linked_for_claude_and_follows_the_source(self):
+        self.agents_md("rule one\n")
+        self.commit()
+        self.assertEqual(self.bootstrap("seo").returncode, 0)
+        placed = self.home / ".agents" / "AGENTS.md"
+        link = self.home / ".claude" / "CLAUDE.md"
+        self.assertEqual(placed.read_text(), "rule one\n")
+        self.assertTrue(link.is_symlink())
+        self.assertEqual(os.path.realpath(link), str(placed))
+        self.agents_md("rule two\n")
+        self.commit()
+        self.assertIn("updated 1: AGENTS.md", self.skit("update"))
+        self.assertEqual(link.read_text(), "rule two\n")
+        (self.repo / "global" / "AGENTS.md").unlink()
+        self.commit()
+        self.assertIn("removed 1: AGENTS.md", self.skit("update"))
+        self.assertFalse(placed.exists() or link.is_symlink())
+
+    def test_a_claude_md_skit_did_not_make_is_left_alone(self):
+        self.agents_md("shared rules\n")
+        self.commit()
+        (self.home / ".claude" / "CLAUDE.md").write_text("this machine's own")
+        r = self.bootstrap("seo")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("CLAUDE.md alone", r.stdout)
+        self.assertEqual((self.home / ".claude" / "CLAUDE.md").read_text(), "this machine's own")
+        self.assertEqual((self.home / ".agents" / "AGENTS.md").read_text(), "shared rules\n")
+
+    def test_uninstall_removes_the_agents_md_and_its_link(self):
+        self.agents_md("rules\n")
+        self.commit()
+        self.bootstrap("seo")
+        self.skit("uninstall")
+        self.assertFalse((self.home / ".agents" / "AGENTS.md").exists())
+        self.assertFalse((self.home / ".claude" / "CLAUDE.md").is_symlink())
+
+
 class Update(Harness):
     def setUp(self):
         super().setUp()
@@ -188,6 +230,16 @@ class Update(Harness):
         self.assertEqual((self.store("seo-a") / "SKILL.md").read_text(), "my version")
         self.assertIn("backed up the edited seo-a", self.skit("update", "--force"))
         self.assertIn("upstream change", (self.store("seo-a") / "SKILL.md").read_text())
+
+    def test_update_at_least_a_commit_skips_the_fetch_when_held_and_fails_when_the_source_lacks_it(self):
+        held = subprocess.run(["git", "rev-parse", "HEAD"], cwd=self.repo, capture_output=True, text=True).stdout.strip()
+        self.assertIn(f"already at {held[:7]} or later", self.skit("update", "--at-least", held))
+        self.skill("seo", "seo-a", "saved from the phone")
+        self.commit()
+        saved = subprocess.run(["git", "rev-parse", "HEAD"], cwd=self.repo, capture_output=True, text=True).stdout.strip()
+        self.assertIn("updated 1: seo-a", self.skit("update", "--at-least", saved))
+        self.assertIn("saved from the phone", (self.store("seo-a") / "SKILL.md").read_text())
+        self.assertIn("has no commit 0000000 yet", self.skit("update", "--at-least", "0" * 40, ok=False))
 
     def test_update_repairs_hooks_another_tool_removed(self):
         (self.home / ".claude" / "settings.json").write_text("{}")

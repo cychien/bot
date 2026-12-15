@@ -15,7 +15,7 @@
 // idle month costs no duration.
 import { DurableObject } from "cloudflare:workers";
 import type { Notice } from "../../gateway/src/contract";
-import { type BotView, type CardView, type ClientFrame, DEFAULT_MODEL, type EventBody, type TabView, tabTitle, type MessageView, type Process, type Role, SNAPSHOT_MESSAGES, type ServerFrame, type TranscriptStep, type TurnView, fold, light, parseClientFrame, transcript } from "./clientwire";
+import { type BotView, type CardView, type ClientFrame, DEFAULT_MODEL, type EventBody, type LibrarySync, type TabView, tabTitle, type MessageView, type Process, type Role, SNAPSHOT_MESSAGES, type ServerFrame, type TranscriptStep, type TurnView, fold, light, parseClientFrame, transcript } from "./clientwire";
 import type { Env } from "./env";
 import {
   type BotState,
@@ -109,6 +109,8 @@ const ADDED_COLUMNS = [
   ["projects", "job", "TEXT"],
   ["projects", "state", "TEXT"],
   ["projects", "made_by", "TEXT"],
+  ["projects", "library", "TEXT"],
+  ["projects", "library_detail", "TEXT"],
   ["chat_messages", "attachments", "TEXT"],
   ["chat_messages", "tab", "TEXT"],
   ["sessions", "tab", "TEXT"],
@@ -883,6 +885,7 @@ export class Desk extends DurableObject<Env> {
     if (frame.t === "landed") return this.landed(sprite, ws, frame, now);
     if (frame.t === "commands") return this.commandsOf(sprite, frame.commands, now);
     if (frame.t === "models") return this.modelsOf(sprite, frame.models, now);
+    if (frame.t === "library") return this.libraryOf(sprite, frame);
     if (frame.t === "ask" || frame.t === "notify") {
       this.needsOwner(sprite, frame, now);
       return this.send(ws, { t: "ack", seq: frame.seq });
@@ -1031,6 +1034,8 @@ export class Desk extends DurableObject<Env> {
       this.tabChanged(mainTab(frame.project));
     }
     this.send(ws, { t: "welcome", limitedUntil: this.limitedUntil(now) });
+    const library = this.libraryCommit();
+    if (library) this.send(ws, { t: "library", commit: library });
     this.botChanged(frame.project);
     if (this.limitedUntil(now) === null) this.deliver(frame.project, ws);
   }
@@ -1074,6 +1079,46 @@ export class Desk extends DurableObject<Env> {
   }
 
   /** A device's push subscription, kept until its push service says it is gone. */
+  /** The owner saved the library at `commit`: every bot is pending until its box says it holds it. Linked boxes hear now;
+   * the rest on their next hello. */
+  librarySaved(commit: string): LibrarySync {
+    this.sql.exec("INSERT OR REPLACE INTO settings (key, value) VALUES ('library_commit', ?)", commit);
+    for (const project of this.projects()) {
+      const ws = this.socket(project.sprite);
+      if (ws) this.send(ws, { t: "library", commit });
+    }
+    const sync = this.librarySync();
+    this.toClients({ t: "library", sync });
+    return sync;
+  }
+
+  librarySync(): LibrarySync {
+    const commit = this.libraryCommit();
+    const rows = this.sql.exec("SELECT name, label, state, library, library_detail FROM projects ORDER BY created_at, name").toArray();
+    const bots = rows
+      .filter((r) => r.state !== "deleting" && r.state !== "making" && r.state !== "failed")
+      .map((r) => {
+        const state: LibrarySync["bots"][number]["state"] =
+          commit === null || r.library === commit ? "synced" : r.library_detail !== null && r.library_detail !== undefined ? "failed" : "pending";
+        return { bot: String(r.name), name: String(r.label ?? r.name), state, detail: state === "failed" ? String(r.library_detail) : null };
+      });
+    return { commit, bots };
+  }
+
+  private libraryCommit(): string | null {
+    const row = this.sql.exec("SELECT value FROM settings WHERE key = 'library_commit'").toArray()[0];
+    return row ? String(row.value) : null;
+  }
+
+  /** A box's word on the library: kept only for the commit saved last, since an older one is already superseded. */
+  private libraryOf(sprite: string, frame: Extract<BoxFrame, { t: "library" }>): void {
+    const project = this.projectOfSprite(sprite);
+    if (!project || frame.commit !== this.libraryCommit()) return;
+    if (frame.ok) this.sql.exec("UPDATE projects SET library = ?, library_detail = NULL WHERE name = ?", frame.commit, project.name);
+    else this.sql.exec("UPDATE projects SET library_detail = ? WHERE name = ?", frame.detail ?? "skit update failed", project.name);
+    this.toClients({ t: "library", sync: this.librarySync() });
+  }
+
   subscribe(sub: PushSubscription, device: string): void {
     this.sql.exec(
       "INSERT INTO push_subs (endpoint, p256dh, auth, device, at) VALUES (?, ?, ?, ?, ?) ON CONFLICT(endpoint) DO UPDATE SET p256dh = excluded.p256dh, auth = excluded.auth, device = excluded.device",
