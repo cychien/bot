@@ -156,8 +156,7 @@ def checkout_of(name: str, path: str) -> str:
 def add_repo(repo: model.Repo, path: str, relay: Optional[str] = None) -> Optional[str]:
     """Map `repo` to its checkout in an installed runner's runner.json; the line saying so, or None when no runner is
     installed or it maps `repo` already. The runner reads the map again for each item, so no restart is needed. With
-    `relay`, the one runner.json a bot's Sprite has is made when it has none yet: the owner's `/land-setup` is the act
-    that installs it, and the box tells the Desk of the repository as soon as the file changes."""
+    `relay` (a bot's Sprite), the owner's `/land-setup` is what installs the runner."""
     try:
         config = load()
     except FileNotFoundError:
@@ -509,8 +508,7 @@ class Runner:
                 self.slots.give_back(key)
 
     def _merged(self, item: Item) -> None:
-        """A merged pull request needs no agent. Each chat session that landed it and ended its turn to wait is told, so
-        the bot's chat resumes it; the event id is the same for every handout, so the chat tells a session once."""
+        """The event id is the same for every handout of the item, so the Desk resumes a session once."""
         for session in mode.waiting_on("claude", item.pr):
             self.event({"id": f"merged:{item.pr.text}:{session}", "kind": "merged", "pr": item.pr.text, "session": session,
                         "text": MERGED.format(pr=item.pr.text, url=item.pr.url)})

@@ -100,8 +100,6 @@ export function reviewDelta(repo: RepoName, told: ReadonlyMap<number, string | n
   return { reviews, left, closing };
 }
 
-/** The pull requests open at the last read (`known`) that no landing holds now, for the caller to ask GitHub how each
- * ended. Pure. */
 export function departed(known: Iterable<number>, landings: readonly Read[]): number[] {
   const open = new Set(landings.flatMap((r) => r.landing.layers.map((l) => l.number)));
   return [...known].filter((number) => !open.has(number));
@@ -285,9 +283,7 @@ export class RepoHub extends DurableObject<Env> {
     }
   }
 
-  /** Offer the inbox each pull request that left the open landings because it merged, so a runner can tell the session
-   * that landed it. `landing` holds the numbers open at the last read; one GitHub cannot answer for stays for the next
-   * alarm, and one that closed unmerged is dropped. */
+  /** A pull request GitHub cannot answer for stays in `landing`, so the next alarm asks again. */
   private async offerMerged(github: GitHub, repo: RepoName, landings: readonly Read[], now: number): Promise<void> {
     const sql = this.ctx.storage.sql;
     const known = sql.exec<Row>("SELECT number FROM landing").toArray().map((r) => Number(r.number));

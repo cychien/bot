@@ -76,7 +76,6 @@ export interface SetupMinted {
   bot: string;
   repo: string;
   permissions: Readonly<Record<string, Level>>;
-  /** The land relay's URL, or null when the gateway names none. */
   relay: string | null;
 }
 
