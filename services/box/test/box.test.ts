@@ -533,6 +533,14 @@ describe("land work", () => {
     assert.deepEqual((desk.frames[0] as { repos: string[] }).repos, ["cychien/blog", "cychien/site"]);
   });
 
+  test("a runner.json written while the box runs reaches the Desk in a new link's hello, with no restart", async () => {
+    await boot();
+    await desk.until("hello", () => desk.connected && desk.frames.length > 0);
+    writeFileSync(join(root, "land", "runner.json"), JSON.stringify({ relay: "https://r", repos: { "cychien/bot": "/b" } }));
+    await desk.until("a second hello", () => desk.frames.filter((f) => f.t === "hello").length === 2, 10_000);
+    assert.deepEqual(desk.frames.filter((f) => f.t === "hello").map((f) => (f as { repos: string[] }).repos), [[], ["cychien/bot"]]);
+  });
+
   test("the box's start sweeps closed pull requests' previews once runner.json maps repositories, and not before", async () => {
     const first = await boot();
     await desk.until("hello", () => desk.frames.length > 0);

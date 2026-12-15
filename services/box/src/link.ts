@@ -97,6 +97,17 @@ export class DeskLink implements Outbound {
     }
   }
 
+  /** The repositories runner.json maps changed: a link that is up or dialing is replaced at once, so the Desk reads the
+   * new list in its hello and routes their land work here. With no link, the next dial's hello carries it anyway. */
+  redial(): void {
+    if (this.socket === null) return;
+    const socket = this.socket;
+    this.socket = null;
+    socket.close(1000, "repositories changed");
+    this.resetBackoff();
+    this.dial();
+  }
+
   /** Dial at once on the next chance: the doorbell rang, or the Sprite just woke, so the last failure is old news. */
   resetBackoff(): void {
     this.attempt = 0;
