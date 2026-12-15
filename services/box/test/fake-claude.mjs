@@ -5,7 +5,9 @@
 // owner's terminal holding it. Every start is logged to FAKE_CLAUDE_LOG with its argv and the credentials it saw.
 //
 // Messages: "slow:<ms>" waits before answering, "die" exits mid-turn, "limit" answers with the usage-limit error,
-// "tool" uses a tool first, "stream:<n>" streams its reply as n partial chunks 30 ms apart, "ask:<question>" asks the
+// "tool" uses a tool first, "bg:<ms>" and "bgsentinel:<ms>" start a background shell (a sentinel's, for the second) that
+// runs <ms>, then start a turn of their own when it ends, with the task events a real claude 2.1.286 printed,
+// "stream:<n>" streams its reply as n partial chunks 30 ms apart, "ask:<question>" asks the
 // owner through the box's `chat` MCP server, "model?" says the model and effort it runs with; anything else is echoed.
 // Control requests are answered as Claude Code does: `initialize` with its models, `set_model` and
 // `apply_flag_settings` by switching what "model?" says.
@@ -107,6 +109,19 @@ async function answer(message) {
     const reply = await res.json();
     out({ type: "assistant", message: { content: [{ type: "tool_use", id: "t2", name: "mcp__chat__ask_user", input: call.params.arguments }] } });
     out({ type: "user", message: { role: "user", content: [{ type: "tool_result", tool_use_id: "t2", content: reply.result.content[0].text }] } });
+  }
+  if (text.startsWith("bg:") || text.startsWith("bgsentinel:")) {
+    const command = text.startsWith("bg:") ? "npm test" : "python3 /a/sentinel/scripts/sentinel.py until -- gh pr checks 3";
+    out({ type: "assistant", message: { content: [{ type: "tool_use", id: "tb1", name: "Bash", input: { command, run_in_background: true } }] } });
+    out({ type: "system", subtype: "background_tasks_changed", tasks: [{ task_id: "b1", task_type: "local_bash", description: "the job" }] });
+    out({ type: "system", subtype: "task_started", task_id: "b1", tool_use_id: "tb1", description: "the job", is_backgrounded: true, task_type: "local_bash" });
+    setTimeout(() => {
+      out({ type: "system", subtype: "background_tasks_changed", tasks: [] });
+      out({ type: "system", subtype: "task_notification", task_id: "b1", status: "completed" });
+      out({ type: "system", subtype: "init", cwd: process.cwd(), tools: [] });
+      out({ type: "assistant", message: { content: [{ type: "text", text: "the job ended" }] } });
+      setTimeout(() => out({ type: "result", subtype: "success", is_error: false, result: "the job ended", origin: { kind: "task-notification" } }), 200);
+    }, Number(text.split(":")[1]));
   }
   if (text.startsWith("stream:")) {
     out({ type: "stream_event", event: { type: "message_start", message: {} } });

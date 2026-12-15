@@ -1174,7 +1174,7 @@ class RemoteSteps(unittest.TestCase):
         self.assertEqual(json.loads(r.stdout), {
             "sprite": "project-blog", "url": URL + "/", "project": {"name": "blog", "dir": str(self.sprite.home / "blog")},
             "desk": "wss://app.hirebucky.com/v1/box/connect", "modelAuth": {"kind": "subscription"},
-            "hold": {"graceS": 60, "processGraceS": 21600, "doorbellPort": 8080},
+            "hold": {"graceS": 60, "processGraceS": 21600, "doorbellPort": 8080, "stuckS": 1800},
             "runnerJson": str(self.sprite.home / ".agents" / "land" / "runner.json"),
         })
 

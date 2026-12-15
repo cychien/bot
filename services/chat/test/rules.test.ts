@@ -308,6 +308,9 @@ describe("wire", () => {
     for (const repos of [["blog"], ["a/b/c"], [3], "cychien/blog", Array.from({ length: 51 }, (_, i) => `o/r${i}`)]) {
       expect(parseBoxFrame(JSON.stringify({ ...hello, repos }))).toBeNull();
     }
+    const own = { t: "started", seq: 3, turn: "own:1", session: "s-1", at: 5, own: true };
+    expect(parseBoxFrame(JSON.stringify(own))).toEqual(own);
+    expect(parseBoxFrame(JSON.stringify({ ...own, own: "yes" }))).toEqual({ t: "started", seq: 3, turn: "own:1", session: "s-1", at: 5 });
     const landed = { t: "landed", seq: 4, id: "e1", pr: "cychien/blog#12", text: "PR #12: fixed and pushed." };
     expect(parseBoxFrame(JSON.stringify(landed))).toEqual(landed);
     expect((parseBoxFrame(JSON.stringify({ ...landed, text: "y".repeat(5000) })) as { text: string }).text).toHaveLength(4096);

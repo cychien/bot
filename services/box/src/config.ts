@@ -35,9 +35,11 @@ export interface Hold {
   graceS: number;
   processGraceS: number;
   doorbellPort: number;
+  /** How long a background task may go without progress before it no longer keeps the Sprite awake. */
+  stuckS: number;
 }
 
-export const DEFAULT_HOLD: Hold = { graceS: 60, processGraceS: 3600, doorbellPort: 8080 };
+export const DEFAULT_HOLD: Hold = { graceS: 60, processGraceS: 3600, doorbellPort: 8080, stuckS: 1800 };
 
 export interface BoxConfig {
   /** This Sprite's name: the project's Sprite in the Desk, and the name of the bot token in BOT_TOKEN. */
@@ -190,6 +192,7 @@ export function loadConfig(env: NodeJS.ProcessEnv, home: string): BoxConfig {
       graceS: seconds(hold.graceS, "hold.graceS", DEFAULT_HOLD.graceS),
       processGraceS: seconds(hold.processGraceS, "hold.processGraceS", DEFAULT_HOLD.processGraceS),
       doorbellPort: seconds(hold.doorbellPort, "hold.doorbellPort", DEFAULT_HOLD.doorbellPort),
+      stuckS: seconds(hold.stuckS, "hold.stuckS", DEFAULT_HOLD.stuckS),
     },
     home: resolve(home),
     land: landSpec(env, resolve(home)),

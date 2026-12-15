@@ -1,9 +1,10 @@
 // The journal, the hold policy, the doorbell's body, the configuration, and the Sprite service, each on its own.
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, test } from "node:test";
+import { Background, CPU_EVERY_MS, CPU_FLOOR_TICKS, treeTicks } from "../src/background.ts";
 import { ConfigError, loadConfig } from "../src/config.ts";
 import { type Entry, Journal, KEPT_TURNS } from "../src/journal.ts";
 import { landEvent, landRepos } from "../src/land.ts";
@@ -126,7 +127,7 @@ describe("journal", () => {
 });
 
 describe("hold policy", () => {
-  const hold = { graceS: 60, processGraceS: 3600, doorbellPort: 8080 };
+  const hold = { graceS: 60, processGraceS: 3600, doorbellPort: 8080, stuckS: 1800 };
   const idle = { open: true, busy: false, unacked: 0, lastActivity: 0, rangAt: null, hungUpAt: null };
 
   test("an open, idle link hangs up exactly graceS after the last activity or ring, not a millisecond before", () => {
@@ -191,7 +192,7 @@ describe("configuration", () => {
     assert.equal(c.project.dir, join(home, "brew-site"));
     assert.equal(c.claude, "claude");
     assert.deepEqual(c.modelAuth, { kind: "subscription" });
-    assert.deepEqual(c.hold, { graceS: 60, processGraceS: 3600, doorbellPort: 8080 });
+    assert.deepEqual(c.hold, { graceS: 60, processGraceS: 3600, doorbellPort: 8080, stuckS: 1800 });
     assert.equal(c.botToken, "bot-1");
     assert.equal(c.desk.href, "wss://chat.example.workers.dev/v1/box/connect");
     assert.equal(c.spriteEnv, null);
@@ -210,7 +211,7 @@ describe("configuration", () => {
   test("an api key and a partial hold are read as given", () => {
     const { config } = load({ ...good, modelAuth: { kind: "api-key", keyEnv: "CRON_KEY", baseUrl: null }, hold: { graceS: 30 } });
     assert.deepEqual(config().modelAuth, { kind: "api-key", keyEnv: "CRON_KEY", baseUrl: null });
-    assert.deepEqual(config().hold, { graceS: 30, processGraceS: 3600, doorbellPort: 8080 });
+    assert.deepEqual(config().hold, { graceS: 30, processGraceS: 3600, doorbellPort: 8080, stuckS: 1800 });
   });
 
   test("each problem names its field", () => {
@@ -264,5 +265,57 @@ describe("land", () => {
     assert.equal(landRepos(file).length, 50);
     writeFileSync(file, JSON.stringify({ repos: many(51) }));
     assert.deepEqual(landRepos(file), []);
+  });
+});
+
+describe("background tasks", () => {
+  const bash = (id: string, command: string) => ({ type: "assistant" as const, content: [{ type: "tool_use" as const, id, name: "Bash", input: { command } }], subagent: false });
+
+  test("only a running task that is not a sentinel holds the Sprite, and only while something made progress in stuckMs", () => {
+    let now = 1_000_000;
+    let ticks = 10;
+    const b = new Background(() => now);
+    const cpu = () => ticks;
+    assert.equal(b.holds(1, 60_000, cpu), false);
+    b.see(bash("t1", "python3 ~/.agents/skills/sentinel/scripts/sentinel.py until -- gh pr checks 3"));
+    b.see({ type: "tasks", tasks: ["b1"] });
+    b.see({ type: "task", id: "b1", toolUseId: "t1" });
+    assert.equal(b.holds(1, 60_000, cpu), false, "a sentinel only waits");
+    b.see(bash("t2", "npm test"));
+    b.see({ type: "tasks", tasks: ["b1", "b2"] });
+    b.see({ type: "task", id: "b2", toolUseId: "t2" });
+    assert.equal(b.holds(1, 60_000, cpu), true);
+    now += 59_999;
+    assert.equal(b.holds(1, 60_000, cpu), true, "the CPU read here is the first, so it is no progress yet");
+    now += CPU_EVERY_MS;
+    assert.equal(b.holds(1, 60_000, cpu), false, "no output and no CPU for stuckMs");
+    ticks += CPU_FLOOR_TICKS - 1;
+    now += CPU_EVERY_MS;
+    assert.equal(b.holds(1, 60_000, cpu), false, "an idle server's timers are no progress");
+    ticks += CPU_FLOOR_TICKS;
+    now += CPU_EVERY_MS;
+    assert.equal(b.holds(1, 60_000, cpu), true, "its processes worked");
+    assert.equal(b.working(), true);
+    b.see({ type: "tasks", tasks: ["b1"] });
+    assert.equal(b.working(), false);
+    assert.equal(b.holds(1, 60_000, cpu), false);
+  });
+
+  test("a process tree's CPU ticks count every descendant but a sentinel's, and not Claude Code's own, from /proc", () => {
+    const proc = dir();
+    const add = (pid: number, parent: number, ticks: number, command: string) => {
+      mkdirSync(join(proc, String(pid)));
+      writeFileSync(join(proc, String(pid), "stat"), `${pid} (a (b) c) S ${parent} 0 0 0 0 0 0 0 0 0 ${ticks} 1 0 0`);
+      writeFileSync(join(proc, String(pid), "cmdline"), command.replaceAll(" ", "\0"));
+    };
+    add(10, 1, 100, "claude -p");
+    add(11, 10, 20, "/bin/zsh -c npm test");
+    add(12, 11, 300, "node jest");
+    add(13, 10, 5, "/bin/zsh -c python3 sentinel.py until");
+    add(14, 13, 7, "python3 sentinel.py until -- gh pr checks 3");
+    add(15, 1, 999, "something else");
+    assert.equal(treeTicks(10, proc), 21 + 301, "Claude Code's own ticks and a sentinel's shell are left out");
+    assert.equal(treeTicks(99, proc), null);
+    assert.equal(treeTicks(10, join(proc, "missing")), null);
   });
 });

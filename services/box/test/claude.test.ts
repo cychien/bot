@@ -34,7 +34,7 @@ const config: BoxConfig = {
   botToken: "bot-1",
   claude: "/usr/local/bin/claude",
   modelAuth: { kind: "subscription" },
-  hold: { graceS: 60, processGraceS: 3600, doorbellPort: 8080 },
+  hold: { graceS: 60, processGraceS: 3600, doorbellPort: 8080, stuckS: 1800 },
   spriteEnv: null,
   home: "/home/sprite/.agents/box",
   land: { command: ["python3", "/home/sprite/.agents/skit/source/skills/shared/land/scripts/land.py"], runnerJson: "/home/sprite/.agents/land/runner.json" },
@@ -221,8 +221,15 @@ describe("reading stream-json", () => {
     assert.equal(parseLine("[1,2]"), null);
     assert.deepEqual(
       parseLine('{"type":"assistant","message":{"content":[{"type":"text","text":"hi"},{"type":"thinking"},{"type":"tool_use","id":"tu1","name":"Bash","input":{"command":"ls"}}]}}'),
-      { type: "assistant", content: [{ type: "text", text: "hi" }, { type: "tool_use", id: "tu1", name: "Bash", input: { command: "ls" } }] },
+      { type: "assistant", content: [{ type: "text", text: "hi" }, { type: "tool_use", id: "tu1", name: "Bash", input: { command: "ls" } }], subagent: false },
     );
+    assert.equal((parseLine('{"type":"assistant","parent_tool_use_id":"tu9","message":{"content":[]}}') as { subagent: boolean }).subagent, true);
+    // The lifecycle a real claude 2.1.286 printed for a background shell and a background subagent.
+    assert.deepEqual(parseLine('{"type":"system","subtype":"background_tasks_changed","tasks":[{"task_id":"b1","task_type":"local_bash","description":"sleep 12"},{"task_id":"a1","task_type":"local_agent"}]}'), { type: "tasks", tasks: ["b1", "a1"] });
+    assert.deepEqual(parseLine('{"type":"system","subtype":"background_tasks_changed","tasks":[]}'), { type: "tasks", tasks: [] });
+    assert.deepEqual(parseLine('{"type":"system","subtype":"task_started","task_id":"b1","tool_use_id":"tu1","description":"sleep 12","is_backgrounded":true,"task_type":"local_bash"}'), { type: "task", id: "b1", toolUseId: "tu1" });
+    assert.equal(parseLine('{"type":"system","subtype":"task_started","task_id":"b2","owned_by_subagent":true,"tool_use_id":"tu2","is_backgrounded":false,"task_type":"local_bash"}'), null);
+    assert.deepEqual(parseLine('{"type":"system","subtype":"task_progress","task_id":"a1","usage":{"total_tokens":11006}}'), { type: "task_progress" });
     assert.deepEqual(
       parseLine(
         '{"type":"result","subtype":"success","is_error":false,"duration_ms":1200,"result":"done","total_cost_usd":0.05,' +
@@ -236,8 +243,10 @@ describe("reading stream-json", () => {
         totalCostUsd: 0.05,
         usage: { inputTokens: 10, outputTokens: 5, cacheReadTokens: 300, cacheCreationTokens: 40 },
         durationMs: 1200,
+        own: false,
       },
     );
+    assert.equal((parseLine('{"type":"result","subtype":"success","origin":{"kind":"task-notification","producer":"session-task"}}') as { own: boolean }).own, true);
   });
 
   test("a turn reads as started once, progress per assistant message, then finished with its own usage", () => {
@@ -254,6 +263,7 @@ describe("reading stream-json", () => {
           { type: "text", text: "  " },
           { type: "tool_use", id: "tu1", name: "Edit", input: { file_path: "/a/plan.md", old_string: "a\nb", new_string: "c" } },
         ],
+        subagent: false,
       },
       reading,
       S,
@@ -265,7 +275,7 @@ describe("reading stream-json", () => {
     const output = translate({ type: "results", results: [{ id: "tu1", text: "x".repeat(2500), failed: false }] }, reading, S, 1002);
     assert.deepEqual(output.emits, [{ t: "progress", turn: "t1", steps: [{ kind: "result", id: "tu1", text: "x".repeat(1999) + "…", failed: false }] }]);
     const result = translate(
-      { type: "result", isError: false, subtype: "success", result: "All set.", totalCostUsd: 0.25, usage: { inputTokens: 160, outputTokens: 30, cacheReadTokens: 7, cacheCreationTokens: 0 }, durationMs: 900 },
+      { type: "result", isError: false, subtype: "success", result: "All set.", totalCostUsd: 0.25, usage: { inputTokens: 160, outputTokens: 30, cacheReadTokens: 7, cacheCreationTokens: 0 }, durationMs: 900, own: false },
       reading,
       S,
       1003,
@@ -313,8 +323,8 @@ describe("reading stream-json", () => {
   test("output with no turn in flight only moves the totals", () => {
     const idle: Reading = { turn: null, started: false, totals: null, draft: "" };
     assert.deepEqual(translate({ type: "user", isReplay: true }, idle, S, 1).emits, []);
-    assert.deepEqual(translate({ type: "assistant", content: [{ type: "text", text: "x" }] }, idle, S, 1).emits, []);
-    const r = translate({ type: "result", isError: false, subtype: "success", result: "", totalCostUsd: 1, usage: { inputTokens: 1, outputTokens: 1, cacheReadTokens: 1, cacheCreationTokens: 1 }, durationMs: 1 }, idle, S, 1);
+    assert.deepEqual(translate({ type: "assistant", content: [{ type: "text", text: "x" }], subagent: false }, idle, S, 1).emits, []);
+    const r = translate({ type: "result", isError: false, subtype: "success", result: "", totalCostUsd: 1, usage: { inputTokens: 1, outputTokens: 1, cacheReadTokens: 1, cacheCreationTokens: 1 }, durationMs: 1, own: false }, idle, S, 1);
     assert.deepEqual(r, { emits: [], reading: { turn: null, started: false, totals: { usd: 1, input: 1, output: 1, cacheRead: 1, cacheCreation: 1 }, draft: "" } });
   });
 
