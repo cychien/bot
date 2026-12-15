@@ -135,7 +135,13 @@ export async function clientRoute(request: Request, env: Env, path: string): Pro
     const params = new URL(request.url).searchParams;
     const before = Number(params.get("before"));
     const limit = Number(params.get("limit") ?? 50);
-    const messages = await desk(env).history(decodeURIComponent(history[1]!), Number.isSafeInteger(before) && before > 0 ? before : null, Number.isSafeInteger(limit) ? limit : 50);
+    const tab = params.get("tab");
+    const messages = await desk(env).history(
+      decodeURIComponent(history[1]!),
+      tab,
+      Number.isSafeInteger(before) && before > 0 ? before : null,
+      Number.isSafeInteger(limit) ? limit : 50,
+    );
     return json({ messages });
   }
   const turn = /^\/v1\/client\/turns\/([^/]+)\/transcript$/.exec(path);

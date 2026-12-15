@@ -102,6 +102,7 @@ function frame(state: State, f: ServerFrame): State {
       if (f.kind === "turn") return withTurn(next, f.turn);
       if (f.kind === "gone") return without(next, f.id);
       if (f.kind === "commands") return { ...next, commands: { ...next.commands, [f.bot]: f.commands } };
+      if (f.kind === "tab") return next;
       return withBot(next, f.bot);
     }
     case "made":

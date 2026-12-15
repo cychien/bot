@@ -149,6 +149,28 @@ describe("boxes", () => {
     expect(again.closed).toBeNull();
   });
 
+  it("a bot from before tabs keeps its whole chat in its main tab, and its next message continues the conversation it had", async () => {
+    const box = await project();
+    const t = await ask(box, "hi");
+    await box.durable({ t: "accepted", turn: t.turn });
+    await box.durable({ t: "finished", turn: t.turn, outcome: { kind: "done" }, reply: "hello", usage: null, at: now() });
+    await runInDurableObject(desk(env), (_, state) => {
+      const sql = state.storage.sql;
+      sql.exec("UPDATE sessions SET tab = NULL");
+      sql.exec("UPDATE chat_messages SET tab = NULL");
+      sql.exec("DELETE FROM tabs");
+      sql.exec("UPDATE projects SET current = ?", t.session);
+      new Desk(state, env as unknown as Env);
+      expect(sql.exec("SELECT id, bot, title, current, main, closed_at FROM tabs").toArray()).toEqual([
+        { id: "main:brew-site", bot: "brew-site", title: "Main", current: t.session, main: 1, closed_at: null },
+      ]);
+      expect(sql.exec("SELECT DISTINCT tab FROM chat_messages").toArray()).toEqual([{ tab: "main:brew-site" }]);
+      expect(sql.exec("SELECT DISTINCT tab FROM sessions").toArray()).toEqual([{ tab: "main:brew-site" }]);
+    });
+    const next = await ask(box, "again");
+    expect(next.session).toBe(t.session);
+  });
+
   it("an object made while Telegram ran loses its tables and columns once, keeping its bots, sessions, and turns", async () => {
     const box = await project();
     const t = await ask(box, "hi");
@@ -162,7 +184,22 @@ describe("boxes", () => {
       new Desk(state, env as unknown as Env);
       new Desk(state, env as unknown as Env);
       const tables = sql.exec("SELECT name FROM sqlite_master WHERE type IN ('table', 'index') AND name NOT LIKE 'sqlite_%' AND name NOT LIKE '_cf_%' ORDER BY name").toArray().map((r) => r.name);
-      expect(tables).toEqual(["chat_messages", "chat_messages_bot", "events", "land_events", "projects", "push_subs", "sessions", "settings", "turns", "turns_session"]);
+      expect(tables).toEqual([
+        "chat_messages",
+        "chat_messages_bot",
+        "chat_messages_tab",
+        "events",
+        "land_events",
+        "projects",
+        "push_subs",
+        "sessions",
+        "sessions_tab",
+        "settings",
+        "tabs",
+        "tabs_bot",
+        "turns",
+        "turns_session",
+      ]);
       const columns = (table: string) => sql.exec(`SELECT name FROM pragma_table_info('${table}')`).toArray().map((r) => r.name);
       expect(columns("projects")).not.toContain("chat");
       expect(columns("projects")).not.toContain("topic");

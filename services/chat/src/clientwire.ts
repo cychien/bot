@@ -23,6 +23,34 @@ export interface BotView {
   job: string | null;
 }
 
+/** One line of work in a bot's chat: its own Claude Code conversation, running beside the bot's other tabs. Every bot
+ * has a `main` tab, which holds what belongs to no conversation and cannot be closed. */
+export interface TabView {
+  id: string;
+  bot: string;
+  /** Empty until the tab's first message names it. */
+  title: string;
+  main: boolean;
+  /** When the owner closed it; null while it is open. */
+  closedAt: number | null;
+  /** A turn of it is on its way to the bot or running. */
+  running: boolean;
+  /** A turn of it waits: for one of the bot's RUNNING_TABS slots, or for its Sprite. */
+  queued: boolean;
+  lastActivityAt: number;
+}
+
+export const TAB_TITLE_LIMIT = 60;
+/** The characters of a tab's first message that name it. */
+export const TAB_TITLE_FROM_MESSAGE = 40;
+const TAB_ID = /^[A-Za-z0-9:_-]{1,80}$/;
+
+/** A tab's name from its first message: the start of its first line. */
+export function tabTitle(text: string): string {
+  const line = text.trim().split("\n")[0]!.replace(/\s+/g, " ");
+  return line.length <= TAB_TITLE_FROM_MESSAGE ? line : `${line.slice(0, TAB_TITLE_FROM_MESSAGE - 1).trimEnd()}…`;
+}
+
 export type Role = "owner" | "bot" | "divider" | "note" | "card";
 
 /** Something waiting on the owner in a bot's chat: a paid call (`ticket`) or a run's budget (`grant`) to decide, a pull
@@ -100,6 +128,7 @@ export function light(step: Step): Step {
 export interface MessageView {
   id: number;
   bot: string;
+  tab: string;
   role: Role;
   text: string;
   turn: string | null;
@@ -118,6 +147,7 @@ export interface MessageView {
 export interface TurnView {
   id: string;
   bot: string;
+  tab: string;
   state: TurnState;
   steps: ProcessStep[];
 }
@@ -126,25 +156,32 @@ export type EventBody =
   | { kind: "message"; message: MessageView }
   | { kind: "turn"; turn: TurnView }
   | { kind: "bot"; bot: BotView }
+  /** A tab opened, was renamed, closed, reopened, or started or stopped running. */
+  | { kind: "tab"; tab: TabView }
   /** The slash commands the owner can type to a bot. */
   | { kind: "commands"; bot: string; commands: Command[] }
   | { kind: "gone"; id: string };
 
 export type ClientFrame =
   | { t: "hello"; since: number | null }
-  /** The bot this device shows while it is in front of the owner, or null when it shows none or is hidden: a bot a
-   * device focuses gets no push. */
-  | { t: "focus"; bot: string | null }
-  | { t: "send"; bot: string; clientId: string; text: string; attachments: AttachmentRef[] }
-  | { t: "stop"; bot: string }
-  | { t: "fresh"; bot: string }
+  /** The tab this device shows while it is in front of the owner, or null when it shows none or is hidden: a tab a
+   * device focuses gets no push. `tab` null means the bot's main tab, as an older page says it. */
+  | { t: "focus"; bot: string | null; tab: string | null }
+  /** `tab` null means the bot's main tab, as an older page sends it. */
+  | { t: "send"; bot: string; tab: string | null; clientId: string; text: string; attachments: AttachmentRef[] }
+  | { t: "stop"; bot: string; tab: string | null }
+  | { t: "fresh"; bot: string; tab: string | null }
+  /** The device names a new tab's id itself, so it can show the tab at once and a resent `open` makes one tab. */
+  | { t: "tab"; op: "open"; bot: string; tab: string }
+  | { t: "tab"; op: "rename"; bot: string; tab: string; title: string }
+  | { t: "tab"; op: "close" | "reopen"; bot: string; tab: string }
   | { t: "make"; clientId: string; name: string; job: string }
   | { t: "retry"; bot: string }
   | { t: "delete"; bot: string };
 
 export type ServerFrame =
   /** Everything a device needs to draw: the bots, each bot's latest messages, and turns still running. */
-  | { t: "snapshot"; seq: number; bots: BotView[]; messages: MessageView[]; turns: TurnView[]; commands: Record<string, Command[]> }
+  | { t: "snapshot"; seq: number; bots: BotView[]; tabs: TabView[]; messages: MessageView[]; turns: TurnView[]; commands: Record<string, Command[]> }
   /** One durable change, in order. A device keeps the last `seq` and says it in its next hello. */
   | ({ t: "event"; seq: number } & EventBody)
   /** The hello's catch-up is done: every event up to `seq` was sent. */
@@ -155,8 +192,8 @@ export type ServerFrame =
   | { t: "made"; clientId: string; bot: BotView }
   /** Not durable: the steps a running turn took since the last, `light`, which a device folds into its process. A device
    * that missed one gets the turn's process with its finished message. */
-  | { t: "step"; turn: string; bot: string; steps: Step[] }
-  | { t: "delta"; turn: string; bot: string; text: string }
+  | { t: "step"; turn: string; bot: string; tab: string; steps: Step[] }
+  | { t: "delta"; turn: string; bot: string; tab: string; text: string }
   /** The Desk could not take this frame (an unknown bot, an empty message). */
   | { t: "refused"; clientId: string | null; reason: string };
 
@@ -180,21 +217,29 @@ export function parseClientFrame(data: string): ClientFrame | null {
   if (!f || typeof f !== "object") return null;
   const frame = f as Record<string, unknown>;
   const bot = text(frame.bot, 64);
+  const tab = frame.tab === undefined || frame.tab === null ? null : typeof frame.tab === "string" && TAB_ID.test(frame.tab) ? frame.tab : undefined;
+  if (tab === undefined) return null;
   switch (frame.t) {
     case "hello":
       return { t: "hello", since: typeof frame.since === "number" && Number.isSafeInteger(frame.since) ? frame.since : null };
     case "focus":
-      return frame.bot === null ? { t: "focus", bot: null } : typeof frame.bot === "string" && frame.bot.length <= 64 ? { t: "focus", bot: frame.bot } : null;
+      return frame.bot === null ? { t: "focus", bot: null, tab: null } : typeof frame.bot === "string" && frame.bot.length <= 64 ? { t: "focus", bot: frame.bot, tab } : null;
     case "send": {
       const clientId = text(frame.clientId, 64);
       const body = text(frame.text, MESSAGE_LIMIT);
       const attachments = frame.attachments === undefined ? [] : attachmentRefs(frame.attachments);
-      return bot && clientId && body !== null && attachments ? { t: "send", bot, clientId, text: body, attachments } : null;
+      return bot && clientId && body !== null && attachments ? { t: "send", bot, tab, clientId, text: body, attachments } : null;
     }
     case "stop":
-      return bot ? { t: "stop", bot } : null;
+      return bot ? { t: "stop", bot, tab } : null;
     case "fresh":
-      return bot ? { t: "fresh", bot } : null;
+      return bot ? { t: "fresh", bot, tab } : null;
+    case "tab": {
+      if (!bot || tab === null) return null;
+      if (frame.op === "open" || frame.op === "close" || frame.op === "reopen") return { t: "tab", op: frame.op, bot, tab };
+      const title = frame.op === "rename" ? text(frame.title, TAB_TITLE_LIMIT) : null;
+      return title !== null && title.trim() !== "" ? { t: "tab", op: "rename", bot, tab, title: title.trim() } : null;
+    }
     case "make": {
       const clientId = text(frame.clientId, 64);
       const name = text(frame.name, BOT_NAME_LIMIT);

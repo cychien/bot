@@ -10,8 +10,6 @@ import type { Outcome, TurnFrame, SessionId, Step, TurnId, TurnUsage } from "./w
 export interface Project {
   name: string;
   sprite: string;
-  /** The session the bot's next message continues; null after a new conversation. */
-  current: SessionId | null;
   lastActivityAt: number | null;
   /** The name the owner gave a bot made in the client; null for a project a box registered. */
   label: string | null;
@@ -45,6 +43,8 @@ export function botId(name: string, taken: (id: string) => boolean): string | nu
 export interface Session {
   id: SessionId;
   project: string;
+  /** The tab whose conversation it is. */
+  tab: TabId;
   createdAt: number;
   lastTurnAt: number;
   /** True until a box accepted a turn of it: the box starts it with `--session-id`, afterwards always `--resume`. */
@@ -73,13 +73,44 @@ export interface Turn {
   steps: readonly Step[];
 }
 
-/** Which session a message goes to: the bot's current session, continued; else a new session on its Sprite, which
- * becomes current. A new conversation clears `current` before this runs, so the next message starts fresh. */
+export type TabId = string;
+
+/** A line of work in a bot's chat: a sequence of sessions, the last its `current`, each new conversation in it starting
+ * another. */
+export interface Tab {
+  id: TabId;
+  bot: string;
+  title: string;
+  main: boolean;
+  /** The session the tab's next message continues; null before its first message. */
+  current: SessionId | null;
+  createdAt: number;
+  lastActivityAt: number;
+  closedAt: number | null;
+}
+
+/** Turns of this many of a bot's sessions run at once; another session's turn waits queued until one finishes. Each is a
+ * Claude Code process on the bot's Sprite. */
+export const RUNNING_TABS = 4;
+
+/** The id of a bot's main tab, which every bot has from its first row. */
+export function mainTab(bot: string): TabId {
+  return `main:${bot}`;
+}
+
+/** Which session a message goes to: the tab's current session, continued; else a new session on its Sprite, which
+ * becomes the tab's current. */
 export type Plan = { kind: "continue"; session: Session } | { kind: "start"; session: Session };
 
-export function plan(project: Project, current: Session | null, newId: SessionId, now: number): Plan {
-  if (current && current.project === project.name) return { kind: "continue", session: current };
-  return { kind: "start", session: { id: newId, project: project.name, createdAt: now, lastTurnAt: now, fresh: true } };
+export function plan(tab: Tab, current: Session | null, newId: SessionId, now: number): Plan {
+  if (current && current.tab === tab.id) return { kind: "continue", session: current };
+  return { kind: "start", session: { id: newId, project: tab.bot, tab: tab.id, createdAt: now, lastTurnAt: now, fresh: true } };
+}
+
+/** Whether a turn of another session may start now: fewer than RUNNING_TABS of the bot's other sessions have one on its
+ * way or running. */
+export function hasSlot(runningSessions: readonly SessionId[], session: SessionId): boolean {
+  return runningSessions.filter((s) => s !== session).length < RUNNING_TABS;
 }
 
 /** The URL of the Sprite's `http` service, `https://http--<sprite>--default--<org>.sprites.app`, as the origin the

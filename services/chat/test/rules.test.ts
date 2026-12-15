@@ -2,11 +2,14 @@
 import { describe, expect, it } from "vitest";
 import {
   type Project,
+  RUNNING_TABS,
   type Session,
+  type Tab,
   type Turn,
   advance,
   busy,
   doorbellUrl,
+  hasSlot,
   isOrigin,
   keepSteps,
   limitedUntil,
@@ -15,7 +18,7 @@ import {
   reach,
   resendOnHello,
 } from "../src/model";
-import { attachmentProblem, transcript } from "../src/clientwire";
+import { attachmentProblem, tabTitle, transcript } from "../src/clientwire";
 import { type Step, parseBoxFrame, parseDeskFrame } from "../src/wire";
 import { leadingCommand, suggest } from "../web/src/commands";
 import { parts, phrase, running } from "../web/src/toolGroups";
@@ -23,8 +26,9 @@ import { parts, phrase, running } from "../web/src/toolGroups";
 const TPE = "Asia/Taipei";
 const T0 = Date.UTC(2026, 11, 7, 1, 0);
 
-const project: Project = { name: "brew-site", sprite: "brew-site", current: null, lastActivityAt: null, label: null, job: null, state: null };
-const session = (id: string, projectName = "brew-site"): Session => ({ id, project: projectName, createdAt: 0, lastTurnAt: 0, fresh: false });
+const project: Project = { name: "brew-site", sprite: "brew-site", lastActivityAt: null, label: null, job: null, state: null };
+const tab: Tab = { id: "t1", bot: "brew-site", title: "", main: false, current: null, createdAt: 0, lastActivityAt: 0, closedAt: null };
+const session = (id: string, tabId = "t1"): Session => ({ id, project: "brew-site", tab: tabId, createdAt: 0, lastTurnAt: 0, fresh: false });
 const turn = (id: string, s: string, state: Turn["state"], queuedAt: number): Turn => ({
   id,
   session: s,
@@ -41,11 +45,26 @@ const turn = (id: string, s: string, state: Turn["state"], queuedAt: number): Tu
 });
 
 describe("routing and delivery", () => {
-  it("the current session continues, else a new one starts", () => {
+  it("the tab's current session continues, else a new one starts in that tab", () => {
     const c = session("c");
-    expect(plan(project, c, "n", 5)).toEqual({ kind: "continue", session: c });
-    expect(plan(project, session("x", "other"), "n", 5)).toEqual({ kind: "start", session: { id: "n", project: "brew-site", createdAt: 5, lastTurnAt: 5, fresh: true } });
-    expect(plan(project, null, "n", 5)).toEqual({ kind: "start", session: { id: "n", project: "brew-site", createdAt: 5, lastTurnAt: 5, fresh: true } });
+    expect(plan(tab, c, "n", 5)).toEqual({ kind: "continue", session: c });
+    expect(plan(tab, session("x", "t2"), "n", 5)).toEqual({ kind: "start", session: { id: "n", project: "brew-site", tab: "t1", createdAt: 5, lastTurnAt: 5, fresh: true } });
+    expect(plan(tab, null, "n", 5)).toEqual({ kind: "start", session: { id: "n", project: "brew-site", tab: "t1", createdAt: 5, lastTurnAt: 5, fresh: true } });
+  });
+
+  it("a turn of another session starts only while fewer than 4 of the bot's sessions run", () => {
+    expect(RUNNING_TABS).toBe(4);
+    expect(hasSlot([], "e")).toBe(true);
+    expect(hasSlot(["a", "b", "c"], "e")).toBe(true);
+    expect(hasSlot(["a", "b", "c", "d"], "e")).toBe(false);
+    expect(hasSlot(["a", "b", "c", "e"], "e")).toBe(true);
+  });
+
+  it("a tab is named by the start of its first message's first line", () => {
+    expect(tabTitle("  fix the   login page\nmore details")).toBe("fix the login page");
+    expect(tabTitle("a".repeat(40))).toBe("a".repeat(40));
+    expect(tabTitle("write the release notes for the new pricing page today")).toBe("write the release notes for the new pri…");
+    expect(tabTitle("")).toBe("");
   });
 
   it("reach: the limit first, then the link, then the doorbell no more than every 15 s", () => {

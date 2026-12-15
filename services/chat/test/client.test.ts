@@ -6,6 +6,8 @@ import { desk } from "../src/desk";
 import { APP, Box, type Device, type World, call, device, fakeWorld, gateway, now, reset, rows, socket, tick } from "./harness";
 import { subscriber } from "./push";
 
+const json = (text: string): unknown => JSON.parse(text);
+
 let world: World;
 
 beforeEach(async () => {
@@ -120,7 +122,7 @@ describe("chatting with a bot", () => {
     await box.send({ t: "delta", turn: "c:m1", text: "Making it blue." } as never);
     for (const d of [phone, mac]) {
       await vi.waitFor(() => expect(d.frames.filter((f) => f.t === "delta").map((f) => f.text)).toEqual(["Making it", "Making it blue."]));
-      expect(d.frames.filter((f) => f.t === "step")).toEqual([{ t: "step", turn: "c:m1", bot: "brew-site", steps: [{ kind: "tool", name: "Edit", summary: "hero.css" }] }]);
+      expect(d.frames.filter((f) => f.t === "step")).toEqual([{ t: "step", turn: "c:m1", bot: "brew-site", tab: "main:brew-site", steps: [{ kind: "tool", name: "Edit", summary: "hero.css" }] }]);
     }
     await box.durable({ t: "finished", turn: "c:m1", outcome: { kind: "done" }, reply: "The hero is blue now.", usage: null, at: now() });
     for (const d of [phone, mac]) {
@@ -161,6 +163,7 @@ describe("chatting with a bot", () => {
       {
         id: "c:m1",
         bot: "brew-site",
+        tab: "main:brew-site",
         state: "started",
         steps: [
           { kind: "text", text: "Running the tests." },
@@ -322,6 +325,109 @@ async function signedInDevice(name: string) {
   const cookie = /__Host-session=([^;]+)/.exec(res.headers.get("set-cookie") ?? "")![1]!;
   return device(cookie);
 }
+
+describe("tabs", () => {
+  const tabEvents = (d: Device) => d.frames.filter((f) => f.t === "event" && f.kind === "tab").map((f) => (f as { tab: Record<string, unknown> }).tab);
+  const lastTab = (d: Device, id: string) => tabEvents(d).filter((t) => t.id === id).at(-1);
+  async function start(box: Box, n: number) {
+    await vi.waitFor(() => expect(box.turns()).toHaveLength(n));
+    const t = box.turns()[n - 1]!;
+    await box.durable({ t: "accepted", turn: t.turn });
+    await box.durable({ t: "started", turn: t.turn, session: t.session.id, at: now() });
+    return t;
+  }
+  const finish = (box: Box, turn: string) => box.durable({ t: "finished", turn, outcome: { kind: "done" }, reply: `done ${turn}`, usage: null, at: now() });
+
+  it("runs a tab beside the main tab, each its own conversation, named by its first message, with its own history", async () => {
+    const box = await Box.connect();
+    await tick(0);
+    const phone = await device();
+    await phone.send({ t: "send", bot: "brew-site", tab: null, clientId: "m1", text: "make the hero blue" });
+    const main = await start(box, 1);
+    await phone.send({ t: "tab", op: "open", bot: "brew-site", tab: "tab-a" });
+    await vi.waitFor(() => expect(lastTab(phone, "tab-a")).toMatchObject({ id: "tab-a", bot: "brew-site", title: "", main: false, closedAt: null, running: false, queued: false }));
+    await phone.send({ t: "send", bot: "brew-site", tab: "tab-a", clientId: "m2", text: "fix the login page\nit loops on Safari" });
+    const side = await start(box, 2);
+    expect(side.session.id).not.toBe(main.session.id);
+    expect(side.session.fresh).toBe(true);
+    await vi.waitFor(() => expect(lastTab(phone, "tab-a")).toMatchObject({ title: "fix the login page", running: true }));
+
+    await finish(box, main.turn);
+    await finish(box, side.turn);
+    await phone.send({ t: "fresh", bot: "brew-site", tab: "tab-a" });
+    await phone.send({ t: "send", bot: "brew-site", tab: null, clientId: "m3", text: "and the footer" });
+    await phone.send({ t: "send", bot: "brew-site", tab: "tab-a", clientId: "m4", text: "start the login over" });
+    await vi.waitFor(() => expect(box.turns()).toHaveLength(4));
+    const [third, fourth] = [box.turns()[2]!, box.turns()[3]!].sort((a, b) => a.turn.localeCompare(b.turn));
+    expect(third!.session.id).toBe(main.session.id);
+    expect(fourth!.session.id).not.toBe(side.session.id);
+    expect(fourth!.session.fresh).toBe(true);
+
+    const page = async (tab: string) =>
+      ((await (await call(`/v1/client/bots/brew-site/messages?tab=${tab}`, { session: "cs_phone" })).json()) as { messages: { role: string; text: string }[] }).messages.map((m) => `${m.role}:${m.text}`);
+    expect(await page("tab-a")).toEqual(["owner:fix the login page\nit loops on Safari", "bot:done c:m2", "divider:", "owner:start the login over"]);
+    expect(await page("main:brew-site")).toEqual(["owner:make the hero blue", "bot:done c:m1", "owner:and the footer"]);
+    const later = await signedInDevice("Mac Chrome");
+    expect(later.frames[0]!.tabs.map((t: { id: string; title: string; main: boolean }) => [t.id, t.title, t.main])).toEqual([
+      ["main:brew-site", "Main", true],
+      ["tab-a", "fix the login page", false],
+    ]);
+    expect(later.frames[0]!.messages.map((m: { tab: string }) => m.tab)).toEqual(["main:brew-site", "tab-a", "main:brew-site", "tab-a", "tab-a", "main:brew-site", "tab-a"]);
+  });
+
+  it("runs at most 4 tabs at once: a fifth tab's message waits until one of them finishes", async () => {
+    const box = await Box.connect();
+    await tick(0);
+    const phone = await device();
+    await phone.send({ t: "send", bot: "brew-site", tab: null, clientId: "m0", text: "main work" });
+    const first = await start(box, 1);
+    for (let i = 1; i <= 4; i++) {
+      await phone.send({ t: "tab", op: "open", bot: "brew-site", tab: `t${i}` });
+      await phone.send({ t: "send", bot: "brew-site", tab: `t${i}`, clientId: `m${i}`, text: `work ${i}` });
+      if (i < 4) await start(box, i + 1);
+    }
+    await vi.waitFor(() => expect(lastTab(phone, "t4")).toMatchObject({ running: false, queued: true }));
+    await tick(0);
+    expect(box.turns().map((t) => t.text)).toEqual(["main work", "work 1", "work 2", "work 3"]);
+    await finish(box, first.turn);
+    await vi.waitFor(() => expect(box.turns()).toHaveLength(5));
+    expect(box.turns()[4]!.text).toBe("work 4");
+    await vi.waitFor(() => expect(lastTab(phone, "t4")).toMatchObject({ running: true, queued: false }));
+  });
+
+  it("closes a tab: its running turn stops, its waiting one is dropped, a message to it is refused, and it reopens; the main tab never closes", async () => {
+    const box = await Box.connect();
+    await tick(0);
+    const phone = await device();
+    await phone.send({ t: "tab", op: "open", bot: "brew-site", tab: "tab-a" });
+    await phone.send({ t: "send", bot: "brew-site", tab: "tab-a", clientId: "m1", text: "long job" });
+    const t = await start(box, 1);
+    await phone.send({ t: "send", bot: "brew-site", tab: "tab-a", clientId: "m2", text: "then this" });
+    await phone.send({ t: "tab", op: "close", bot: "brew-site", tab: "tab-a" });
+    await vi.waitFor(() => expect(box.received.filter((f) => f.t === "stop")).toEqual([{ t: "stop", session: t.session.id }]));
+    await vi.waitFor(() => expect(lastTab(phone, "tab-a")).toMatchObject({ closedAt: expect.any(Number), queued: false }));
+    expect(await rows("SELECT text, state, outcome FROM turns ORDER BY queued_at")).toEqual([
+      { text: "long job", state: "started", outcome: null },
+      { text: "then this", state: "finished", outcome: '{"kind":"stopped"}' },
+    ]);
+    await phone.send({ t: "send", bot: "brew-site", tab: "tab-a", clientId: "m3", text: "hello?" });
+    await vi.waitFor(() => expect(phone.frames.at(-1)).toEqual({ t: "refused", clientId: "m3", reason: "That tab is closed; reopen it to write in it." }));
+    await phone.send({ t: "send", bot: "brew-site", tab: "elsewhere", clientId: "m4", text: "hello?" });
+    await vi.waitFor(() => expect(phone.frames.at(-1)).toEqual({ t: "refused", clientId: "m4", reason: "That tab is not this bot's." }));
+
+    await phone.send({ t: "tab", op: "rename", bot: "brew-site", tab: "tab-a", title: "  Login  " });
+    await phone.send({ t: "tab", op: "reopen", bot: "brew-site", tab: "tab-a" });
+    await vi.waitFor(() => expect(lastTab(phone, "tab-a")).toMatchObject({ title: "Login", closedAt: null }));
+    await phone.send({ t: "tab", op: "close", bot: "brew-site", tab: "main:brew-site" });
+    await phone.send({ t: "tab", op: "open", bot: "brew-site", tab: "main:other" });
+    await phone.send({ t: "hello", since: 0 });
+    await tick(0);
+    expect(await rows("SELECT id, closed_at FROM tabs ORDER BY created_at, id")).toEqual([
+      { id: "main:brew-site", closed_at: null },
+      { id: "tab-a", closed_at: null },
+    ]);
+  });
+});
 
 describe("bots of their own", () => {
   const GARDEN = { project: "garden", sprite: "bot-garden", url: "https://http--bot-garden--default--bot-979.sprites.app" };
@@ -543,9 +649,9 @@ describe("push", () => {
   const subscribe = (sub: { endpoint: string; p256dh: string; auth: string }) =>
     call("/v1/client/push", { method: "POST", session: "cs_phone", body: JSON.stringify({ subscription: { endpoint: sub.endpoint, keys: { p256dh: sub.p256dh, auth: sub.auth } } }) });
   /** Say which bot this device shows, then wait for a hello's answer, which the Desk sends after it took the focus. */
-  async function focus(d: Device, bot: string | null) {
+  async function focus(d: Device, bot: string | null, tab: string | null = null) {
     const before = d.frames.length;
-    await d.send({ t: "focus", bot });
+    await d.send({ t: "focus", bot, tab });
     await d.send({ t: "hello", since: Math.max(0, ...d.events().map((e) => e.seq as number)) });
     await vi.waitFor(() => expect(d.frames.length).toBeGreaterThan(before));
   }
@@ -652,6 +758,41 @@ describe("push", () => {
     await vi.waitFor(() => expect(cards().at(-1)).toMatchObject({ id: `q:${t.turn}:${seq}`, state: "closed", outcome: "Answered" }));
     await vi.waitFor(() => expect(box.turns()).toHaveLength(2));
     expect(box.turns()[1]!.text).toBe("Taiwan");
+  });
+
+  it("pushes about a tab by its name and opens it, unless a device shows that very tab, and only an answer in that tab answers its question", async () => {
+    const { sub, read } = await subscriber("https://push.example/phone");
+    await subscribe(sub);
+    const box = await Box.connect();
+    const phone = await device();
+    await phone.send({ t: "tab", op: "open", bot: "brew-site", tab: "tab-a" });
+    await focus(phone, "brew-site", "tab-a");
+    await phone.send({ t: "send", bot: "brew-site", tab: "tab-a", clientId: "m1", text: "fix the login page" });
+    await finishTurn(box, 1);
+    await tick(0);
+    expect(world.pushes).toEqual([]);
+
+    await focus(phone, "brew-site");
+    await phone.send({ t: "send", bot: "brew-site", tab: "tab-a", clientId: "m2", text: "which browser?" });
+    await vi.waitFor(() => expect(box.turns()).toHaveLength(2));
+    const t = box.turns()[1]!;
+    await box.durable({ t: "accepted", turn: t.turn });
+    await box.durable({ t: "started", turn: t.turn, session: t.session.id, at: now() });
+    await box.durable({ t: "ask", turn: t.turn, question: "Safari or Chrome?", options: ["Safari", "Chrome"], multi: false });
+    await vi.waitFor(() => expect(world.pushes).toHaveLength(1));
+    expect(JSON.parse(await read(world.pushes[0]!.body))).toEqual({
+      bot: "brew-site",
+      title: "brew-site · fix the login page",
+      body: "Asks: Safari or Chrome?",
+      url: "/bots/brew-site/tabs/tab-a",
+    });
+    await box.durable({ t: "finished", turn: t.turn, outcome: { kind: "done" }, reply: "Asked.", usage: null, at: now() });
+    const card = async () => json(String((await rows("SELECT card FROM chat_messages WHERE card_id IS NOT NULL"))[0]!.card)) as { state: string; outcome: string | null };
+    await phone.send({ t: "send", bot: "brew-site", tab: null, clientId: "m3", text: "unrelated, in main" });
+    await vi.waitFor(() => expect(box.turns()).toHaveLength(3));
+    expect(await card()).toMatchObject({ state: "open" });
+    await phone.send({ t: "send", bot: "brew-site", tab: "tab-a", clientId: "m4", text: "Safari" });
+    await vi.waitFor(async () => expect(await card()).toMatchObject({ state: "closed", outcome: "Answered" }));
   });
 
   it("refuses a question for a turn of another bot", async () => {

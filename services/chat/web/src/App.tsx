@@ -170,7 +170,7 @@ function Home({ onSignedOut }: { onSignedOut: () => void }) {
 
   function send(bot: string, text: string, attachments: AttachmentRef[], clientId: string = crypto.randomUUID()) {
     dispatch({ kind: "pending", pending: { clientId, bot, text, attachments, at: Date.now(), failed: null } });
-    if (!linkRef.current?.send({ t: "send", bot, clientId, text, attachments })) {
+    if (!linkRef.current?.send({ t: "send", bot, tab: null, clientId, text, attachments })) {
       dispatch({ kind: "frame", frame: { t: "refused", clientId, reason: "Not sent: offline." } });
     }
   }
@@ -193,7 +193,7 @@ function Home({ onSignedOut }: { onSignedOut: () => void }) {
 
   // The Desk pushes nothing about the bot a device has in front of the owner.
   useEffect(() => {
-    const tell = () => linkRef.current?.send({ t: "focus", bot: document.visibilityState === "visible" ? selected : null });
+    const tell = () => linkRef.current?.send({ t: "focus", bot: document.visibilityState === "visible" ? selected : null, tab: null });
     if (link === "open") tell();
     document.addEventListener("visibilitychange", tell);
     return () => document.removeEventListener("visibilitychange", tell);
@@ -291,8 +291,8 @@ function Home({ onSignedOut }: { onSignedOut: () => void }) {
             onResend={(p) => send(p.bot, p.text, p.attachments ?? [], p.clientId)}
             onRetry={() => linkRef.current?.send({ t: "retry", bot: bot.id })}
             onDelete={() => linkRef.current?.send({ t: "delete", bot: bot.id })}
-            onStop={() => linkRef.current?.send({ t: "stop", bot: bot.id })}
-            onFresh={() => linkRef.current?.send({ t: "fresh", bot: bot.id })}
+            onStop={() => linkRef.current?.send({ t: "stop", bot: bot.id, tab: null })}
+            onFresh={() => linkRef.current?.send({ t: "fresh", bot: bot.id, tab: null })}
             onOlder={() => older(bot.id)}
           />
         ) : (
