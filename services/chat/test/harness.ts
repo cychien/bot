@@ -3,7 +3,7 @@
 import { env, runDurableObjectAlarm, runInDurableObject } from "cloudflare:test";
 import { exports } from "cloudflare:workers";
 import { vi } from "vitest";
-import { desk } from "../src/desk";
+import { type Desk, desk } from "../src/desk";
 import { type BoxFrame, type DeskFrame, parseDeskFrame } from "../src/wire";
 
 // 09:00 in Asia/Taipei, years ahead: workerd fires an alarm that is already due by the real clock on its own.
@@ -45,13 +45,78 @@ export function setNow(at: number): void {
   vi.setSystemTime(at);
 }
 
+// The keepalive the Desk's runtime answers itself, after every frame the Desk sent on that socket before it.
+const PING = "ping";
+const PONG = "pong";
+
+/** The spec's own sockets, and what the Desk has yet to do for them: frames they sent it that it has not finished, and
+ * the work it left running past a frame. Made afresh by each reset, so a frame of the spec before cannot count here. */
+const ours = new Set<WebSocket>();
+let ledger = { sent: 0, handled: 0, busy: new Set<Promise<unknown>>() };
+
+/** Count every frame the spec's sockets send, and hold every frame the Desk takes and every waitUntil it starts. */
+function watch(instance: Desk, state: DurableObjectState): void {
+  const book = (ledger = { sent: 0, handled: 0, busy: new Set<Promise<unknown>>() });
+  const hold = (work: Promise<unknown>) => {
+    book.busy.add(work);
+    void work.catch(() => {}).finally(() => book.busy.delete(work));
+  };
+  const onMessage = instance.webSocketMessage.bind(instance);
+  vi.spyOn(instance, "webSocketMessage").mockImplementation(async (ws, data) => {
+    const work = onMessage(ws, data);
+    hold(work);
+    try {
+      await work;
+    } finally {
+      book.handled++;
+    }
+  });
+  const waitUntil = state.waitUntil.bind(state);
+  vi.spyOn(state, "waitUntil").mockImplementation((work) => {
+    hold(work);
+    waitUntil(work);
+  });
+  const send = WebSocket.prototype.send;
+  vi.spyOn(WebSocket.prototype, "send").mockImplementation(function (this: WebSocket, data) {
+    send.call(this, data);
+    if (ours.has(this) && data !== PING) book.sent++;
+  });
+}
+
+function drained(ws: WebSocket): Promise<void> {
+  if (ws.readyState !== WebSocket.OPEN) return Promise.resolve();
+  return new Promise((done) => {
+    const finish = () => {
+      ws.removeEventListener("message", onPong);
+      ws.removeEventListener("close", finish);
+      done();
+    };
+    const onPong = (e: MessageEvent) => {
+      if (e.data === PONG) finish();
+    };
+    ws.addEventListener("message", onPong);
+    ws.addEventListener("close", finish);
+    ws.send(PING);
+  });
+}
+
+/** Wait until the Desk has handled every frame the spec sent, finished the work those left running, and every frame it
+ * sent back has reached the spec's sockets. */
 export async function settle(): Promise<void> {
-  for (let i = 0; i < 20; i++) await new Promise((r) => setTimeout(r, 0));
-  await new Promise((r) => setTimeout(r, 5));
+  const book = ledger;
+  await vi.waitFor(
+    () => {
+      if (book.handled < book.sent) throw new Error(`the Desk has handled ${book.handled} of ${book.sent} frames`);
+    },
+    { timeout: 10_000, interval: 1 },
+  );
+  while (book.busy.size) await Promise.allSettled([...book.busy]);
+  await Promise.all([...ours].map(drained));
 }
 
 /** Move the clock and run the Desk's alarm if one is due by then, as often as it keeps coming due. */
 export async function tick(ms: number): Promise<void> {
+  await settle();
   setNow(clock + ms);
   for (let i = 0; i < 50; i++) {
     const due = await runInDurableObject(desk(env), (_, state) => state.storage.getAlarm());
@@ -81,14 +146,16 @@ export function fallSilent(sprite = "brew-site"): void {
 }
 
 export async function reset(): Promise<void> {
-  vi.useFakeTimers({ toFake: ["Date"] });
+  // Date alone, frozen: with fake timers on, every vi.waitFor would move it by each interval it waits.
   setNow(T0);
   await gateway().restore();
   const files = await env.FILES!.list();
   if (files.objects.length) await env.FILES!.delete(files.objects.map((o) => o.key));
   quietSince.clear();
   const stub = desk(env);
-  await runInDurableObject(stub, async (_, state) => {
+  ours.clear();
+  await runInDurableObject(stub, async (instance: Desk, state) => {
+    watch(instance, state);
     // The runtime stamps a keepalive with the real clock; here a box pings on the spec's clock until it falls silent.
     vi.spyOn(state, "getWebSocketAutoResponseTimestamp").mockImplementation((ws) => new Date(quietSince.get(state.getTags(ws)[0] ?? "") ?? clock));
     for (const ws of state.getWebSockets()) ws.close(1000, "reset");
@@ -114,8 +181,11 @@ export async function socket(session: string) {
   const res = await call("/v1/client/connect", { session, headers: { upgrade: "websocket" } });
   if (res.status !== 101 || !res.webSocket) return { status: res.status, frames: [] as unknown[], ws: null };
   res.webSocket.accept();
+  ours.add(res.webSocket);
   const frames: unknown[] = [];
-  res.webSocket.addEventListener("message", (e) => frames.push(JSON.parse(String(e.data))));
+  res.webSocket.addEventListener("message", (e) => {
+    if (e.data !== PONG) frames.push(JSON.parse(String(e.data)));
+  });
   return { status: 101, frames, ws: res.webSocket };
 }
 
@@ -162,6 +232,7 @@ export class Box {
     const res = await exports.default.fetch(new Request("https://chat.example/v1/box/connect", { headers: { upgrade: "websocket", authorization: `Bearer ${token}` } }));
     if (res.status !== 101 || !res.webSocket) throw new Error(`connect answered ${res.status}`);
     res.webSocket.accept();
+    ours.add(res.webSocket);
     const box = new Box(res.webSocket);
     if (hello) await box.send({ t: "hello", v: 1, project: "brew-site", sprite: "brew-site", url: "https://http--brew-site--default--bot-979.sprites.app", hot: [], repos: [], ...hello });
     return box;
