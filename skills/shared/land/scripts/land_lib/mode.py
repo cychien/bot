@@ -259,8 +259,7 @@ def finish(agent: str, session: str, outcome: model.Outcome, pr: Optional[model.
 
 
 def waiting_on(agent: str, pr: model.PRRef) -> list[str]:
-    """The sessions of `agent` whose landing of `pr` has no outcome yet, oldest first: the ones its merge should wake.
-    A session the runner started is left out, because no person reads it."""
+    """A session the runner started is left out: no person reads it."""
     prefix = path(agent, "").name.removesuffix(".json")
     markers = sorted((home() / "sessions").glob(f"{prefix}*.json"), key=lambda f: f.stat().st_mtime)
     sessions = []

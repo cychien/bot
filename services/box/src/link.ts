@@ -97,8 +97,7 @@ export class DeskLink implements Outbound {
     }
   }
 
-  /** The repositories runner.json maps changed: a link that is up or dialing is replaced at once, so the Desk reads the
-   * new list in its hello and routes their land work here. With no link, the next dial's hello carries it anyway. */
+  /** The Desk learns a Sprite's repositories only from its hello. */
   redial(): void {
     if (this.socket === null) return;
     const socket = this.socket;

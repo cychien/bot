@@ -35,7 +35,7 @@ def _ask(path: str, body: dict, gateway: Optional[types.ModuleType]) -> dict:
 @dataclasses.dataclass(frozen=True)
 class Granted:
     token: str
-    relay: Optional[str]  # the land relay's URL, for this Sprite's runner; None when the gateway names none
+    relay: Optional[str]
 
 
 def token(repo: model.Repo, gateway: Optional[types.ModuleType] = None) -> Granted:
