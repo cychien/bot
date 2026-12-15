@@ -514,6 +514,10 @@ class Bot:
         self._login = bot
         return token
 
+    def read_token(self) -> str:
+        """A read token for this repository, for git's credential helper."""
+        return self._token("read")
+
     @property
     def login(self) -> str:
         """The bot's login, `<app slug>[bot]`, from the mint answer."""

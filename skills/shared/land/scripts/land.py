@@ -42,7 +42,7 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from land_lib import preview_request
-from land_lib import by_hand, github, mode, model, paths, policy, previews, project_sprite, setup, siblings, steward, workspace  # noqa: E402
+from land_lib import app_setup, by_hand, github, mode, model, paths, policy, previews, project_sprite, setup, siblings, steward, workspace  # noqa: E402
 
 EXIT_OK, EXIT_ACT, EXIT_USAGE = 0, 1, 2
 
@@ -147,6 +147,33 @@ def app_status(repo: model.Repo) -> setup.AppStatus:
         return setup.AppStatus(None, str(e))
 
 
+def checkout_of(repo: model.Repo) -> bool:
+    """Whether the working directory is a checkout of `repo`."""
+    try:
+        return repo_of(os.getcwd()).slug.lower() == repo.slug.lower()
+    except ValueError:
+        return False
+
+
+def cmd_credential(args: argparse.Namespace) -> int:
+    """git's credential helper protocol for https://github.com: a read token from the gateway for the repository git
+    names, so a bot's Sprite clones and fetches any repository the App is installed on. It pushes nothing: land pushes
+    with its own token."""
+    if args.operation != "get":
+        return EXIT_OK
+    fields = dict(line.split("=", 1) for line in sys.stdin.read().splitlines() if "=" in line)
+    if fields.get("protocol") != "https" or fields.get("host") != "github.com" or not fields.get("path"):
+        return EXIT_OK
+    try:
+        repo = model.Repo.parse(fields.get("path", "").strip("/").removesuffix(".git"))
+        token = github.Bot(repo).read_token()
+    except (ValueError, github.GitHubError, siblings.MissingSkill) as e:
+        print(f"land credential: {e}", file=sys.stderr)
+        return EXIT_OK
+    print(f"username=x-access-token\npassword={token}")
+    return EXIT_OK
+
+
 def cmd_setup(args: argparse.Namespace) -> int:
     try:
         repo = model.Repo.parse(args.repo) if args.repo else repo_of(os.getcwd())
@@ -163,6 +190,26 @@ def cmd_setup(args: argparse.Namespace) -> int:
               f"merges them; it gets no gate. Take it off that list first to gate it.")
         return EXIT_USAGE
     gh = setup.Gh()
+    if args.as_app:
+        try:
+            setup_token = app_setup.token(repo)
+        except app_setup.AppSetupError as e:
+            print(f"setup: {e}")
+            return EXIT_USAGE
+        gh = setup.Gh(app_setup.gh_runner(setup_token))
+        if args.apply:
+            try:
+                if args.deploy:
+                    stored = app_setup.deploy_secrets(repo, args.deploy)
+                    print(f"stored {', '.join(stored)} as {repo.slug}'s secrets, from the gateway")
+                if checkout_of(repo):
+                    default = setup.read(gh, repo, app_status).default_branch
+                    pushed = app_setup.publish(os.getcwd(), default, setup_token)
+                    if pushed:
+                        print(f"pushed this checkout's {pushed[:12]} to {default}, before the gate")
+            except (app_setup.AppSetupError, setup.SetupError) as e:
+                print(f"setup: {e}")
+                return EXIT_USAGE
     try:
         found = setup.read(gh, repo, app_status)
     except setup.SetupError as e:
@@ -188,7 +235,7 @@ def cmd_setup(args: argparse.Namespace) -> int:
         return EXIT_USAGE
     want = setup.staged(found, setup.desired(config, found.app.app_id))
     checked = setup.audit(found, want)
-    sprite, sprite_note = project_sprite.plan(repo)
+    sprite, sprite_note = (None, None) if args.as_app else project_sprite.plan(repo)
     if sprite_note:
         checked = dataclasses.replace(checked, notes=checked.notes + (sprite_note,))
     changes = setup.diff(found, want) + ((sprite,) if sprite else ())
@@ -290,7 +337,15 @@ def parser() -> argparse.ArgumentParser:
     s.add_argument("--content", action="append", metavar="GLOB", help="a published-content path that waits for the owner's review")
     s.add_argument("--check", action="append", metavar="NAME", help="a CI check every pull request must pass")
     s.add_argument("--reviewer", action="append", metavar="LOGIN", help="a login whose approval releases a held pull request")
+    s.add_argument("--as-app", action="store_true",
+                   help="on a bot's Sprite: run as the land App with the setup token the owner's /land-setup allows")
+    s.add_argument("--deploy", choices=app_setup.PROVIDERS,
+                   help="with --as-app --apply: have the gateway store this provider's deploy credentials as repository secrets")
     s.set_defaults(func=cmd_setup)
+
+    s = sub.add_parser("credential", allow_abbrev=False, help="git's credential helper for https://github.com, through the gateway")
+    s.add_argument("operation", help="get, store, or erase, as git passes it")
+    s.set_defaults(func=cmd_credential)
 
     s = sub.add_parser("runner", allow_abbrev=False, help="the local runner that takes the land relay's inbox (the owner's to install)")
     s.add_argument("verb", choices=("install", "run", "drain", "sweep", "status", "stop", "uninstall"))

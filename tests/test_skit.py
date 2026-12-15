@@ -197,6 +197,30 @@ class Instructions(Harness):
         self.assertFalse((self.home / ".claude" / "CLAUDE.md").is_symlink())
 
 
+class GitCredentials(Harness):
+    def config(self, key):
+        return subprocess.run(["git", "config", "--global", "--get", key], capture_output=True, text=True, env=self.env).stdout.strip()
+
+    def setUp(self):
+        super().setUp()
+        self.skill("shared", "land")
+        self.commit()
+
+    def test_a_machine_with_no_credential_helper_reads_github_through_the_gateway_until_uninstall(self):
+        self.assertEqual(self.bootstrap("seo").returncode, 0)
+        land = self.home / ".agents" / "skills" / "land" / "scripts" / "land.py"
+        self.assertEqual(self.config("credential.https://github.com.helper"), f"!python3 {land} credential")
+        self.assertEqual(self.config("credential.https://github.com.useHttpPath"), "true")
+        self.skit("uninstall")
+        self.assertEqual(self.config("credential.https://github.com.helper"), "")
+
+    def test_a_persons_own_credential_helper_is_left_alone(self):
+        subprocess.run(["git", "config", "--global", "credential.helper", "osxkeychain"], env=self.env, check=True)
+        self.assertEqual(self.bootstrap("seo").returncode, 0)
+        self.assertEqual(self.config("credential.https://github.com.helper"), "")
+        self.assertEqual(self.config("credential.helper"), "osxkeychain")
+
+
 class Update(Harness):
     def setUp(self):
         super().setUp()

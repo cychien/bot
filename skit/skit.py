@@ -19,7 +19,7 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from skit_lib import agents, doctor, hooks, place, run, source, state  # noqa: E402
+from skit_lib import agents, doctor, gitcreds, hooks, place, run, source, state  # noqa: E402
 from skit_lib.catalog import ALWAYS, Catalog  # noqa: E402
 
 
@@ -32,6 +32,12 @@ def show(report):
 def finish(report):
     if not report.ok:
         sys.exit(1)
+
+
+def register_git_credentials(data):
+    note = gitcreds.ensure(data)
+    if note:
+        print(note)
 
 
 def register_hooks(data, quiet):
@@ -105,6 +111,7 @@ def cmd_install(args):
     print(f"skills in {agents.store()} for {', '.join(data['agents']) or 'no agent yet'}")
     show(report)
     register_hooks(data, quiet=False)
+    register_git_credentials(data)
     finish(report)
 
 
@@ -128,6 +135,7 @@ def cmd_update(args):
     if not report.lines():
         print("everything is up to date")
     register_hooks(data, quiet=True)
+    register_git_credentials(data)
     finish(report)
     if args.at_least and not source.contains(data["source"], args.at_least):
         sys.exit(f"skit: {source.describe(data['source'])} has no commit {args.at_least[:7]} yet")
@@ -194,6 +202,7 @@ def cmd_uninstall(args):
         hooks.uninstall(data["agents"])
     report = place.apply(data, Catalog(source.root(data["source"])), set(), args.force)
     place.remove_instructions(data)
+    gitcreds.remove()
     show(report)
     if data["skills"]:
         state.save(data)
