@@ -73,3 +73,20 @@ test("a skill installed after its process started is offered at once, from disk"
   commands.report(["compact", "land"], ["land"]);
   assert.deepEqual(sent, [["compact", "land"], ["compact", "land", "land-setup"]]);
 });
+
+test("a new box offers what a process last named, with the skills on disk now, before any process runs", () => {
+  const root = mkdtempSync(join(tmpdir(), "commands-"));
+  const saved = join(root, "commands.json");
+  new Commands([root], [root], () => {}, saved).report(["compact", "land"], ["land"]);
+  mkdirSync(join(root, "land-setup"));
+  writeFileSync(join(root, "land-setup", "SKILL.md"), "---\nname: land-setup\n---\n");
+  const sent: string[][] = [];
+  const restarted = new Commands([root], [root], (list) => sent.push(list.map((c) => c.name)), saved);
+  restarted.rescan();
+  restarted.opened();
+  assert.deepEqual(sent, [["compact", "land", "land-setup"], ["compact", "land", "land-setup"]]);
+  writeFileSync(saved, "not json");
+  const unread = new Commands([root], [root], (list) => sent.push(list.map((c) => c.name)), saved);
+  unread.rescan();
+  assert.equal(sent.length, 2);
+});

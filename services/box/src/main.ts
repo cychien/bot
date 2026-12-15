@@ -51,7 +51,12 @@ export async function start(config: BoxConfig, env: NodeJS.ProcessEnv = process.
   let rangAt: number | null = Date.now();
   const home = env.HOME ?? homedir();
   const loaded = [join(home, ".claude", "skills"), join(config.project.dir, ".claude", "skills")];
-  const commands = new Commands(loaded, [...loaded, join(home, ".agents", "skills")], (list) => link.sendOffer({ t: "commands", commands: list }));
+  const commands = new Commands(
+    loaded,
+    [...loaded, join(home, ".agents", "skills")],
+    (list) => link.sendOffer({ t: "commands", commands: list }),
+    join(config.home, "commands.json"),
+  );
   let models: ModelOption[] | null = null;
   const supervisor: Supervisor = new Supervisor(
     config,
@@ -96,6 +101,7 @@ export async function start(config: BoxConfig, env: NodeJS.ProcessEnv = process.
     },
   });
   supervisor.recover();
+  commands.rescan();
   const doorbell = new Doorbell(config.hold.doorbellPort, (warm) => {
     rangAt = Date.now();
     link.resetBackoff();

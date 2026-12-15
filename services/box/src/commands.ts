@@ -1,6 +1,6 @@
 // The slash commands the owner can type in the bot's chat, as Claude Code's init names them, with each skill's
 // description from its SKILL.md. Sent to the Desk when they change and on every link open.
-import { readdirSync, readFileSync } from "node:fs";
+import { readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { COMMAND_DESCRIPTION_LIMIT, type Command, cut } from "../../chat/src/wire.ts";
 
@@ -64,24 +64,31 @@ export function describe(commands: readonly string[], skills: readonly string[],
     .sort((a, b) => a.name.localeCompare(b.name));
 }
 
+type Reported = { commands: readonly string[]; skills: readonly string[] };
+
 /** The last list, sent again on every link open and whenever it changes: when a process names its commands, or when the
- * skills on disk change, which a process started earlier does not see. */
+ * skills on disk change, which a process started earlier does not see. What a process last named is kept in `saved`, so
+ * a box that just started offers the list before any process runs. */
 export class Commands {
   private list: Command[] | null = null;
-  private reported: { commands: readonly string[]; skills: readonly string[] } | null = null;
+  private reported: Reported | null;
   private readonly send: (commands: Command[]) => void;
   private readonly loaded: readonly string[];
   private readonly dirs: readonly string[];
+  private readonly saved: string | null;
 
   /** `loaded`: the folders Claude Code loads skills from; `dirs`: those and any others to read descriptions from. */
-  constructor(loaded: readonly string[], dirs: readonly string[], send: (commands: Command[]) => void) {
+  constructor(loaded: readonly string[], dirs: readonly string[], send: (commands: Command[]) => void, saved: string | null = null) {
     this.loaded = loaded;
     this.dirs = dirs;
     this.send = send;
+    this.saved = saved;
+    this.reported = saved === null ? null : readReported(saved);
   }
 
   report(commands: readonly string[], skills: readonly string[]): void {
     this.reported = { commands, skills: skills.filter((name) => commands.includes(name)) };
+    if (this.saved !== null) writeFileSync(this.saved, JSON.stringify(this.reported) + "\n");
     this.rescan();
   }
 
@@ -97,5 +104,15 @@ export class Commands {
 
   opened(): void {
     if (this.list !== null) this.send(this.list);
+  }
+}
+
+function readReported(path: string): Reported | null {
+  try {
+    const value = JSON.parse(readFileSync(path, "utf8")) as Partial<Reported>;
+    const strings = (list: unknown) => Array.isArray(list) && list.every((item) => typeof item === "string");
+    return strings(value.commands) && strings(value.skills) ? { commands: value.commands!, skills: value.skills! } : null;
+  } catch {
+    return null;
   }
 }
