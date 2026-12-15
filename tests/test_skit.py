@@ -265,6 +265,20 @@ class Update(Harness):
         self.assertIn("saved from the phone", (self.store("seo-a") / "SKILL.md").read_text())
         self.assertIn("has no commit 0000000 yet", self.skit("update", "--at-least", "0" * 40, ok=False))
 
+    def test_update_places_with_the_skit_it_pulled(self):
+        with open(self.repo / "skit" / "skit_lib" / "place.py", "a") as f:
+            f.write("\n_apply = apply\n\n\ndef apply(*args, **kwargs):\n    print('placed by the new skit')\n    return _apply(*args, **kwargs)\n")
+        self.commit()
+        before = self.git_head(1)
+        pulled = self.git_head(0)
+        out = self.skit("update", "--at-least", pulled)
+        self.assertIn("placed by the new skit", out)
+        self.assertEqual(out.count(f"source: {before[:7]} -> {pulled[:7]}"), 1, out)
+        self.assertNotIn("already at", out)
+
+    def git_head(self, back):
+        return subprocess.run(["git", "rev-parse", f"HEAD~{back}"], cwd=self.repo, capture_output=True, text=True).stdout.strip()
+
     def test_update_repairs_hooks_another_tool_removed(self):
         (self.home / ".claude" / "settings.json").write_text("{}")
         self.assertIn("hooks: claude: no PreToolUse hook", self.skit("doctor", ok=False))

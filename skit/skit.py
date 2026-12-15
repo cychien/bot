@@ -14,6 +14,7 @@ A TARGET is a bundle (a category folder such as `seo`), a skill name, or `all`. 
 """
 import argparse
 import os
+import pathlib
 import shutil
 import sys
 
@@ -117,11 +118,15 @@ def cmd_install(args):
 
 def cmd_update(args):
     data = require_installed()
-    if args.at_least and source.contains(data["source"], args.at_least):
+    resumed = os.environ.pop(UPDATED_FROM, None)
+    if resumed is None and args.at_least and source.contains(data["source"], args.at_least):
         print(f"already at {args.at_least[:7]} or later")
         return
-    before = data["commit"]
+    before = data["commit"] if resumed is None else resumed or None
     source.pull(data["source"])
+    if resumed is None and source.commit(data["source"]) != data["commit"] and runs_from(source.root(data["source"])):
+        os.environ[UPDATED_FROM] = data["commit"] or ""
+        os.execv(sys.executable, [sys.executable, os.path.abspath(__file__), *sys.argv[1:]])
     catalog = Catalog(source.root(data["source"]))
     data["commit"] = source.commit(data["source"])
     report = place.apply(data, catalog, catalog.resolve(data["selections"]), args.force)
@@ -139,6 +144,14 @@ def cmd_update(args):
     finish(report)
     if args.at_least and not source.contains(data["source"], args.at_least):
         sys.exit(f"skit: {source.describe(data['source'])} has no commit {args.at_least[:7]} yet")
+
+
+UPDATED_FROM = "SKIT_UPDATED_FROM"
+
+
+def runs_from(folder):
+    """Whether this skit is the copy in `folder`, so a pull that moved it must re-run the new code before placing."""
+    return pathlib.Path(__file__).resolve().is_relative_to(pathlib.Path(folder).resolve())
 
 
 def cmd_remove(args):
