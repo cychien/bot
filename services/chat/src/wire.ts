@@ -108,6 +108,9 @@ export type BoxFrame =
    * `sprite` the Sprite this box runs on, and `url` its own HTTP URL, refused unless it is the doorbell the Desk
    * derives; `hot` lists sessions with a live process (a turn to them starts without a spawn). */
   | { t: "hello"; v: number; project: string; sprite: string; url: string; hot: SessionId[]; repos: RepoSlug[] }
+  /** A turn Claude Code started itself in `session`, when a background task it ran ended: the Desk makes the turn, and
+   * its accepted, started, progress, and finished frames follow as for any other. */
+  | { t: "own"; seq: number; turn: TurnId; session: SessionId; at: number }
   | { t: "accepted"; seq: number; turn: TurnId }
   /** Claude Code took the turn: it echoed the message back (`--replay-user-messages`). The owner's "it started" signal. */
   | { t: "started"; seq: number; turn: TurnId; session: SessionId; at: number }
@@ -364,6 +367,8 @@ export function parseBoxFrame(data: string): BoxFrame | null {
       if (!slugs) return null;
       return { t: "hello", v: f.v, project: f.project, sprite: f.sprite, url: f.url, hot: f.hot as string[], repos: slugs };
     }
+    case "own":
+      return count(f.seq) && id(f.turn) && id(f.session) && finite(f.at) ? { t: "own", seq: f.seq, turn: f.turn, session: f.session, at: f.at } : null;
     case "accepted":
       return count(f.seq) && id(f.turn) ? { t: "accepted", seq: f.seq, turn: f.turn } : null;
     case "started":

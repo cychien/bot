@@ -47,6 +47,9 @@ import type { LandReview } from "../../relay/src/env";
 import { type PushSubscription, type Vapid, sendPush } from "./webpush";
 import { type AttachmentRef, type BoxFrame, type Command, type DeskFrame, type ModelChoice, type ModelOption, type Outcome, type TurnFrame, type SessionId, type SessionRef, type Step, type TurnUsage, WIRE_VERSION, cut, parseBoxFrame } from "./wire";
 
+/** What an own turn says it answers: Claude Code took it up when a background task it ran ended. */
+const OWN_TURN_TEXT = "(a background task ended)";
+
 /** What a hibernated socket remembers: the Sprite (and so the project) on the other end, the bot token it connected
  * with, when it connected, and when the gateway last said that token still names that Sprite. */
 interface Attachment {
@@ -925,6 +928,7 @@ export class Desk extends DurableObject<Env> {
       this.needsOwner(sprite, frame, now);
       return this.send(ws, { t: "ack", seq: frame.seq });
     }
+    if (frame.t === "own") return this.own(sprite, ws, frame, now);
     const project = this.projectOfSprite(sprite);
     const turn = this.turn(frame.turn);
     if (frame.t === "progress") {
@@ -1026,6 +1030,19 @@ export class Desk extends DurableObject<Env> {
     if (this.projectRow(project.name)!.models === value) return;
     this.sql.exec("UPDATE projects SET models = ? WHERE name = ?", value, project.name);
     this.event(project.name, { kind: "models", bot: project.name, models }, now);
+  }
+
+  /** A turn Claude Code started itself in a session of this bot: the Desk makes it as sent, so the box's accepted,
+   * started, progress, and finished frames show it like any other turn, and its reply reaches the owner. */
+  private own(sprite: string, ws: WebSocket, frame: Extract<BoxFrame, { t: "own" }>, now: number): void {
+    const project = this.projectOfSprite(sprite);
+    const session = this.session(frame.session);
+    if (project && session?.project === project.name && !this.turn(frame.turn)) {
+      this.sql.exec("INSERT INTO turns (id, session, project, text, state, queued_at, steps) VALUES (?, ?, ?, ?, 'sent', ?, '[]')",
+        frame.turn, session.id, project.name, OWN_TURN_TEXT, now);
+      this.turnChanged(frame.turn);
+    }
+    this.send(ws, { t: "ack", seq: frame.seq });
   }
 
   /** One land runner event: a note in the bot's chat, once per event id however often the frame comes. One naming a

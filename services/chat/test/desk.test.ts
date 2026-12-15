@@ -505,6 +505,24 @@ describe("land work", () => {
     expect(lands(box)).toBe(1);
   });
 
+  it("a turn Claude Code started itself becomes a turn of the session it ran in, and its reply reaches the owner", async () => {
+    const box = await project();
+    const t = await ask(box, "start the build in the background");
+    await box.durable({ t: "finished", turn: t.turn, outcome: { kind: "done" }, reply: "Started it.", usage: null, at: now() });
+    const own = "own:9f4b1c2e-0000-4000-8000-000000000001";
+    const seq = await box.durable({ t: "own", turn: own, session: t.session, at: now() });
+    await box.durable({ t: "accepted", turn: own });
+    await box.durable({ t: "started", turn: own, session: t.session, at: now() });
+    await box.durable({ t: "finished", turn: own, outcome: { kind: "done" }, reply: "The build passed.", usage: null, at: now() });
+    expect(box.acks()).toContain(seq);
+    expect(await rows("SELECT session, state, reply FROM turns WHERE id = ?", own)).toEqual([{ session: t.session, state: "finished", reply: "The build passed." }]);
+    expect(phone.lines("brew-site").at(-1)).toEqual(["bot", "The build passed."]);
+    expect(box.turns().map((x) => x.turn)).not.toContain(own);
+    const stranger = await box.durable({ t: "own", turn: "own:x", session: "nobody", at: now() });
+    expect(box.acks()).toContain(stranger);
+    expect(await rows("SELECT id FROM turns WHERE id = 'own:x'")).toEqual([]);
+  });
+
   it("each land event is a note in the bot's chat, once however often its frame is sent, and is acked each time", async () => {
     const box = await project([SANDBOX]);
     const event = { t: "landed", id: "e-1", pr: "cychien/land-sandbox#12", text: "cychien/land-sandbox#12: CI failed; an agent is fixing it <attempt 1 of 2>." };

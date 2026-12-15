@@ -6,6 +6,7 @@ import { randomUUID } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, test } from "node:test";
+import type { BoxFrame } from "../../chat/src/wire.ts";
 import type { BoxConfig } from "../src/config.ts";
 import { Journal } from "../src/journal.ts";
 import { DeskLink } from "../src/link.ts";
@@ -106,6 +107,20 @@ describe("box against a fake Desk", () => {
     await boot();
     await desk.until("hello", () => desk.frames.length > 0);
     assert.deepEqual(desk.frames[0], { t: "hello", v: 1, project: "brew-site", sprite: "brew-site", url: "http://127.0.0.1:9/", hot: [], repos: [] });
+  });
+
+  test("a turn Claude Code starts itself when a background task ends reaches the Desk as a turn of its own, with its reply", async () => {
+    await boot();
+    await desk.until("hello", () => desk.connected && desk.frames.length > 0);
+    desk.send({ t: "turn", turn: "tg:1:9", session: { id: S1, fresh: true }, text: "bg:200" });
+    await desk.until("its own turn", () => desk.frames.some((f) => f.t === "own"));
+    const own = desk.frames.find((f) => f.t === "own") as Extract<BoxFrame, { t: "own" }>;
+    assert.equal(own.session, S1);
+    assert.match(own.turn, /^own:[0-9a-f-]{36}$/);
+    await desk.until("its reply", () => desk.finished(own.turn) !== undefined);
+    assert.deepEqual(desk.of(own.turn).map((f) => f.t), ["own", "accepted", "started", "progress", "finished"]);
+    assert.equal(desk.finished(own.turn)!.reply, "the job ended");
+    assert.ok(desk.finished("tg:1:9")!.seq < own.seq, "the turn that started the job ended before the job did");
   });
 
   test("a turn runs once: accepted, started, progress, finished with the reply and the turn's usage", async () => {

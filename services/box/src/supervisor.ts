@@ -2,6 +2,7 @@
 // It decides nothing about the work. It starts, feeds, reads, and ends processes, and reports each turn's life to the
 // Desk as durable frames through the journal.
 import { type ChildProcess, spawn } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import { createInterface } from "node:readline";
 import type { DeskFrame, ModelChoice, ModelOption, Outcome, SessionId, SessionRef, TurnId } from "../../chat/src/wire.ts";
 import type { OwnerChannel } from "./owner.ts";
@@ -54,8 +55,9 @@ export interface Hot {
   unrecorded: boolean;
   /** Its background tasks, from Claude Code's own reports. */
   background: Background;
-  /** A turn Claude Code started itself, when a background task ended: busy until its result, like a Desk turn. */
-  own: boolean;
+  /** Claude Code said it started (its first system init): every later init with no turn in flight opens one it started
+   * itself. */
+  initialized: boolean;
   /** Why the box is ending it, so its exit is not mistaken for a crash. */
   ending: "stop" | "reap" | "shutdown" | null;
   /** Started before the skills or the global AGENTS.md changed, which Claude Code reads only at start: it ends once idle. */
@@ -169,7 +171,7 @@ export class Supervisor {
    * task still makes progress. */
   busy(): boolean {
     const stuckMs = this.config.hold.stuckS * 1000;
-    return [...this.hot.values()].some((h) => h.inflight !== null || h.waiting.length > 0 || h.own || h.background.holds(h.child.pid, stuckMs));
+    return [...this.hot.values()].some((h) => h.inflight !== null || h.waiting.length > 0 || h.background.holds(h.child.pid, stuckMs));
   }
 
   /** The newest activity on any process (a line read, a turn injected), or when the last process ended, for the hold
@@ -183,7 +185,7 @@ export class Supervisor {
   reap(): void {
     const now = this.now();
     for (const hot of this.hot.values()) {
-      if (hot.ending !== null || hot.inflight !== null || hot.waiting.length > 0 || hot.own || hot.background.working()) continue;
+      if (hot.ending !== null || hot.inflight !== null || hot.waiting.length > 0 || hot.background.working()) continue;
       if (now - hot.lastActivity < this.config.hold.processGraceS * 1000) continue;
       this.retire(hot);
     }
@@ -246,6 +248,23 @@ export class Supervisor {
     hot.choice = choice;
   }
 
+  /** A turn Claude Code started itself, when a background task it ran ended: the Desk makes it from the `own` frame, and
+   * it runs as any turn does, holding the Sprite awake and the Desk's next turn back until its result. */
+  private own(hot: Hot): void {
+    const turn = `own:${randomUUID()}`;
+    const now = this.now();
+    if (hot.unrecorded) {
+      this.journal.record({ k: "session", session: hot.session, at: now });
+      hot.unrecorded = false;
+    }
+    this.journal.record({ k: "accepted", turn, session: hot.session, at: now });
+    this.out.emit({ t: "own", turn, session: hot.session, at: now });
+    this.out.emit({ t: "accepted", turn });
+    this.out.emit({ t: "started", turn, session: hot.session, at: now });
+    hot.inflight = turn;
+    hot.reading = { ...hot.reading, turn, started: true };
+  }
+
   /** Spawn per spawnSpec in its own process group (`detached: true`, never unref'd: the runner's start_new_session),
    * read stdout line by line through parseLine and translate, and on exit finish an in-flight turn. */
   private start(session: SessionRef, resume: boolean, choice: ModelChoice = NO_CHOICE): Hot {
@@ -262,7 +281,7 @@ export class Supervisor {
       lastActivity: this.now(),
       unrecorded: !resume,
       background: new Background(this.now),
-      own: false,
+      initialized: false,
       ending: null,
       stale: false,
       tail: "",
@@ -287,8 +306,8 @@ export class Supervisor {
         this.out.models?.(message.models);
       }
       if (message.type === "models" || message.type === "control") return;
-      if (message.type === "result") hot.own = false;
-      else if (message.type === "assistant" && !message.subagent && hot.inflight === null) hot.own = true;
+      if (hot.inflight === null && hot.ending === null && ((message.type === "system" && hot.initialized) || (message.type === "assistant" && !message.subagent))) this.own(hot);
+      if (message.type === "system") hot.initialized = true;
       if (message.type === "system" && !hot.stale) this.out.commands?.(message.commands, message.skills);
       const { emits, reading } = translate(message, hot.reading, hot.session, this.now());
       hot.reading = reading;
