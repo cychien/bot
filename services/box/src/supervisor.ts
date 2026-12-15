@@ -21,6 +21,7 @@ import {
   userLine,
 } from "./claude.ts";
 import type { UserBlock } from "./attachments.ts";
+import { Background } from "./background.ts";
 import type { BoxConfig } from "./config.ts";
 import type { Journal } from "./journal.ts";
 
@@ -51,6 +52,10 @@ export interface Hot {
   /** Started with --session-id and not yet given a turn: the journal learns of the session at its first turn, so a
    * warmed process that dies unused is started fresh again rather than resumed from a transcript that never existed. */
   unrecorded: boolean;
+  /** Its background tasks, from Claude Code's own reports. */
+  background: Background;
+  /** A turn Claude Code started itself, when a background task ended: busy until its result, like a Desk turn. */
+  own: boolean;
   /** Why the box is ending it, so its exit is not mistaken for a crash. */
   ending: "stop" | "reap" | "shutdown" | null;
   /** Started before the skills or the global AGENTS.md changed, which Claude Code reads only at start: it ends once idle. */
@@ -160,9 +165,11 @@ export class Supervisor {
     return [...this.hot.keys()];
   }
 
-  /** Whether any turn is in flight. */
+  /** Whether the Sprite must stay awake: a turn is in flight, the Desk's or one Claude Code started itself, or a background
+   * task still makes progress. */
   busy(): boolean {
-    return [...this.hot.values()].some((h) => h.inflight !== null || h.waiting.length > 0);
+    const stuckMs = this.config.hold.stuckS * 1000;
+    return [...this.hot.values()].some((h) => h.inflight !== null || h.waiting.length > 0 || h.own || h.background.holds(h.child.pid, stuckMs));
   }
 
   /** The newest activity on any process (a line read, a turn injected), or when the last process ended, for the hold
@@ -176,7 +183,7 @@ export class Supervisor {
   reap(): void {
     const now = this.now();
     for (const hot of this.hot.values()) {
-      if (hot.ending !== null || hot.inflight !== null || hot.waiting.length > 0) continue;
+      if (hot.ending !== null || hot.inflight !== null || hot.waiting.length > 0 || hot.own || hot.background.working()) continue;
       if (now - hot.lastActivity < this.config.hold.processGraceS * 1000) continue;
       this.retire(hot);
     }
@@ -254,6 +261,8 @@ export class Supervisor {
       choice,
       lastActivity: this.now(),
       unrecorded: !resume,
+      background: new Background(this.now),
+      own: false,
       ending: null,
       stale: false,
       tail: "",
@@ -268,6 +277,7 @@ export class Supervisor {
     createInterface({ input: child.stdout! }).on("line", (line) => {
       hot.lastActivity = this.now();
       const message = parseLine(line);
+      hot.background.see(message);
       if (!message) {
         if (line.trim() !== "") keep(line + "\n");
         return;
@@ -277,6 +287,8 @@ export class Supervisor {
         this.out.models?.(message.models);
       }
       if (message.type === "models" || message.type === "control") return;
+      if (message.type === "result") hot.own = false;
+      else if (message.type === "assistant" && !message.subagent && hot.inflight === null) hot.own = true;
       if (message.type === "system" && !hot.stale) this.out.commands?.(message.commands, message.skills);
       const { emits, reading } = translate(message, hot.reading, hot.session, this.now());
       hot.reading = reading;
