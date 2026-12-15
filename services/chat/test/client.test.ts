@@ -395,7 +395,7 @@ describe("tabs", () => {
     await vi.waitFor(() => expect(lastTab(phone, "t4")).toMatchObject({ running: true, queued: false }));
   });
 
-  it("closes a tab: its running turn stops, its waiting one is dropped, a message to it is refused, and it reopens; the main tab never closes", async () => {
+  it("closes a tab: its running turn stops, its waiting one is dropped, a message to it is refused, and it reopens", async () => {
     const box = await Box.connect();
     await tick(0);
     const phone = await device();
@@ -418,7 +418,6 @@ describe("tabs", () => {
     await phone.send({ t: "tab", op: "rename", bot: "brew-site", tab: "tab-a", title: "  Login  " });
     await phone.send({ t: "tab", op: "reopen", bot: "brew-site", tab: "tab-a" });
     await vi.waitFor(() => expect(lastTab(phone, "tab-a")).toMatchObject({ title: "Login", closedAt: null }));
-    await phone.send({ t: "tab", op: "close", bot: "brew-site", tab: "main:brew-site" });
     await phone.send({ t: "tab", op: "open", bot: "brew-site", tab: "main:other" });
     await phone.send({ t: "hello", since: 0 });
     await tick(0);
@@ -426,6 +425,26 @@ describe("tabs", () => {
       { id: "main:brew-site", closed_at: null },
       { id: "tab-a", closed_at: null },
     ]);
+  });
+
+  it("closes any tab, Main too, but never a bot's last open one, and a note from the bot itself reopens Main", async () => {
+    const box = await Box.connect();
+    await tick(0);
+    const phone = await device();
+    await phone.send({ t: "tab", op: "open", bot: "brew-site", tab: "tab-a" });
+    await phone.send({ t: "tab", op: "close", bot: "brew-site", tab: "main:brew-site" });
+    await vi.waitFor(() => expect(lastTab(phone, "main:brew-site")).toMatchObject({ closedAt: expect.any(Number) }));
+    await phone.send({ t: "tab", op: "close", bot: "brew-site", tab: "tab-a" });
+    await phone.send({ t: "send", bot: "brew-site", tab: "tab-a", clientId: "m1", text: "still here?" });
+    await vi.waitFor(() => expect(box.turns().map((t) => t.text)).toEqual(["still here?"]));
+    expect(await rows("SELECT id, closed_at IS NULL AS open FROM tabs ORDER BY created_at, id")).toEqual([
+      { id: "main:brew-site", open: 0 },
+      { id: "tab-a", open: 1 },
+    ]);
+
+    await box.durable({ t: "landed", id: "e-1", pr: "cychien/brew#3", text: "cychien/brew#3 merged." });
+    await vi.waitFor(() => expect(lastTab(phone, "main:brew-site")).toMatchObject({ closedAt: null }));
+    expect(await rows("SELECT tab, text FROM chat_messages WHERE role = 'note'")).toEqual([{ tab: "main:brew-site", text: "cychien/brew#3 merged." }]);
   });
 });
 
@@ -622,7 +641,7 @@ describe("bots of their own", () => {
     await phone.send({ t: "send", bot: "garden", clientId: "m1", text: "hi" });
     await phone.send({ t: "delete", bot: "garden" });
     await vi.waitFor(() => expect(phone.events().at(-1)).toMatchObject({ kind: "gone", id: "garden" }));
-    expect(await gateway().bots()).toEqual([["make", "garden", ""], ["delete", "garden"]]);
+    expect(await gateway().bots()).toEqual([["make", "garden", ""], ["delete", "bot-garden"]]);
     await vi.waitFor(() => expect(box.closed).toMatchObject({ code: 1000 }));
     for (const table of ["projects", "sessions", "turns", "chat_messages"]) expect(await rows(`SELECT * FROM ${table}`), table).toEqual([]);
     expect((await rows("SELECT body FROM events")).map((r) => JSON.parse(String(r.body)).kind)).toEqual(["gone"]);
@@ -630,19 +649,26 @@ describe("bots of their own", () => {
     expect(fresh.frames[0]).toMatchObject({ t: "snapshot", bots: [], messages: [] });
   });
 
-  it("keeps a bot whose delete failed, and never deletes a project registered outside the client", async () => {
-    const box = await Box.connect();
+  it("keeps a bot whose delete failed", async () => {
     const phone = await device();
     await phone.send({ t: "make", clientId: "k1", name: "garden", job: "" });
-    await gateway().refuseBots(["delete:garden"]);
+    await gateway().refuseBots(["delete:bot-garden"]);
     await phone.send({ t: "delete", bot: "garden" });
     await vi.waitFor(() => expect(views(phone.frames).map((v) => v[1])).toContain("deleting"));
     await vi.waitFor(() => expect(views(phone.frames).at(-1)).toEqual(["garden", "making", false]));
     expect(await notes("garden")).toEqual(["Could not delete garden: deleting the Sprite: Sprites answered 500"]);
+    expect((await rows("SELECT name FROM projects ORDER BY name")).map((r) => r.name)).toEqual(["garden"]);
+  });
+
+  it("deletes a bot registered outside the client too, by its own Sprite", async () => {
+    const box = await Box.connect();
+    await tick(0);
+    const phone = await device();
     await phone.send({ t: "delete", bot: "brew-site" });
-    expect((await gateway().bots()).filter((c) => c[1] === "brew-site")).toEqual([]);
-    expect((await rows("SELECT name FROM projects ORDER BY name")).map((r) => r.name)).toEqual(["brew-site", "garden"]);
-    void box;
+    await vi.waitFor(() => expect(phone.events().at(-1)).toMatchObject({ kind: "gone", id: "brew-site" }));
+    expect(await gateway().bots()).toEqual([["delete", "brew-site"]]);
+    await vi.waitFor(() => expect(box.closed).toMatchObject({ code: 1000 }));
+    expect(await rows("SELECT name FROM projects")).toEqual([]);
   });
 });
 

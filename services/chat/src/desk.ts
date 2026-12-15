@@ -401,7 +401,7 @@ export class Desk extends DurableObject<Env> {
   }
 
   /** A tab opened, renamed, closed, or reopened. Opening is idempotent on the id the device chose. Closing stops the tab's
-   * running turn, which ends its process, and drops its waiting ones; the main tab never closes. */
+   * running turn, which ends its process, and drops its waiting ones; a bot's last open tab never closes. */
   private clientTab(frame: Extract<ClientFrame, { t: "tab" }>, now: number): void {
     const project = this.project(frame.bot);
     if (!project) return;
@@ -422,7 +422,8 @@ export class Desk extends DurableObject<Env> {
       this.sql.exec("UPDATE tabs SET title = ? WHERE id = ?", frame.title, tab.id);
       return this.tabChanged(tab.id);
     }
-    if (tab.main || (frame.op === "close") === (tab.closedAt !== null)) return;
+    if ((frame.op === "close") === (tab.closedAt !== null)) return;
+    if (frame.op === "close" && this.openTabCount(project.name) <= 1) return;
     if (frame.op === "reopen") {
       this.sql.exec("UPDATE tabs SET closed_at = NULL WHERE id = ?", tab.id);
       return this.tabChanged(tab.id);
@@ -483,7 +484,12 @@ export class Desk extends DurableObject<Env> {
     this.ctx.waitUntil(this.ring(project, session));
   }
 
-  /** One line of a bot's chat, stored and announced to every device. */
+  private openTabCount(bot: string): number {
+    return Number(this.sql.exec("SELECT COUNT(*) AS n FROM tabs WHERE bot = ? AND closed_at IS NULL", bot).one().n);
+  }
+
+  /** One line of a bot's chat, stored and announced to every device. A line from the bot itself, outside any turn, goes
+   * to its main tab, and reopens that tab when the owner closed it, so it is never posted where nobody looks. */
   private post(m: Post, now: number): MessageView {
     const message: Omit<MessageView, "id"> = {
       bot: m.bot,
@@ -518,6 +524,11 @@ export class Desk extends DurableObject<Env> {
       .one().id;
     const view = { id: Number(id), ...message };
     this.event(m.bot, { kind: "message", message: view }, now);
+    const home = this.tab(message.tab);
+    if (home?.main && home.closedAt !== null && !m.session && !m.turn) {
+      this.sql.exec("UPDATE tabs SET closed_at = NULL WHERE id = ?", home.id);
+      this.tabChanged(home.id);
+    }
     return view;
   }
 
@@ -688,10 +699,10 @@ export class Desk extends DurableObject<Env> {
 
   private async clientDelete(bot: string): Promise<void> {
     const project = this.project(bot);
-    if (!project || project.job === null || project.state === "deleting") return;
+    if (!project || project.state === "deleting") return;
     this.sql.exec("UPDATE projects SET state = 'deleting' WHERE name = ?", bot);
     this.botChanged(bot);
-    const answer = await this.env.GATEWAY.deleteBot(project.sprite.slice("bot-".length)).catch(
+    const answer = await this.env.GATEWAY.deleteBot(project.sprite).catch(
       (error: unknown) => ({ error: `The gateway did not answer: ${String(error)}` }),
     );
     if ("error" in answer) {

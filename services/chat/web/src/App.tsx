@@ -144,7 +144,7 @@ function Home({ onSignedOut }: { onSignedOut: () => void }) {
     return () => window.removeEventListener("popstate", onPop);
   }, []);
 
-  /** Show a bot's tab: the one named, else the one last shown on this device, else its Main tab. */
+  /** Show a bot's tab: the one named, else the one last shown on this device, else its first open tab. */
   function open(bot: string | null, replace = false, tab: string | null = bot ? (lastTab.current.get(bot) ?? null) : null) {
     const next = bot ? { bot, tab: tab === mainTabOf(bot) ? null : tab } : null;
     history[replace ? "replaceState" : "pushState"](null, "", pathOf(next));
@@ -246,8 +246,8 @@ function Home({ onSignedOut }: { onSignedOut: () => void }) {
   }
 
   const bot = state.bots.find((b) => b.id === selected) ?? null;
-  const tabs = bot ? withMain(openTabs(state, bot.id), bot) : [];
-  const tab = bot ? (tabs.find((t) => t.id === (place?.tab ?? mainTabOf(bot.id))) ?? null) : null;
+  const tabs = bot ? withMain(openTabs(state, bot.id), state, bot) : [];
+  const tab = bot ? (place?.tab ? (tabs.find((t) => t.id === place.tab) ?? null) : (tabs[0] ?? null)) : null;
   const tabId = tab?.id ?? null;
 
   useEffect(() => {
@@ -416,8 +416,8 @@ function pathOf(place: Place | null): string {
 }
 
 /** A bot's open tabs, with its Main tab drawn before the Desk has told this device of it. */
-function withMain(tabs: TabView[], bot: BotView): TabView[] {
-  if (tabs.some((t) => t.main)) return tabs;
+function withMain(tabs: TabView[], state: State, bot: BotView): TabView[] {
+  if (state.tabs.some((t) => t.bot === bot.id && t.main)) return tabs;
   return [{ id: mainTabOf(bot.id), bot: bot.id, title: "Main", main: true, closedAt: null, running: false, queued: false, lastActivityAt: 0, ...defaultChoice(bot) }, ...tabs];
 }
 

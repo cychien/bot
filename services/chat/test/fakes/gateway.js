@@ -100,9 +100,9 @@ export class GatewayRpc extends WorkerEntrypoint {
     return refuse.has(`make:${id}`) ? { error: "forking the template: quota_exceeded" } : { ok: true };
   }
 
-  async deleteBot(id) {
-    botCalls.push(["delete", id]);
-    return refuse.has(`delete:${id}`) ? { error: "deleting the Sprite: Sprites answered 500" } : { ok: true };
+  async deleteBot(sprite) {
+    botCalls.push(["delete", sprite]);
+    return refuse.has(`delete:${sprite}`) ? { error: "deleting the Sprite: Sprites answered 500" } : { ok: true };
   }
 
   async refuseBots(keys) {

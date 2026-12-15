@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import Markdown from "react-markdown";
 import remarkGfm from "remark-gfm";
-import { type AttachmentRef, type BotView, type CardView, type Command, type MessageView, type ModelOption, type Outcome, type TabView, BOT_NAME_LIMIT, TAB_TITLE_LIMIT, attachmentProblem } from "../../src/clientwire";
+import { type AttachmentRef, type BotView, type CardView, type Command, type MessageView, type ModelOption, type Outcome, type ProcessStep, type TabView, BOT_NAME_LIMIT, TAB_TITLE_LIMIT, attachmentProblem } from "../../src/clientwire";
 import { leadingCommand, suggest } from "./commands";
 import { ModelPicker } from "./ModelPicker";
 import { effortLabel, modelCommand, modelName } from "./models";
@@ -170,7 +170,7 @@ export function Chat(props: Props) {
                   Rename tab
                 </button>
               )}
-              {!tab.main && (
+              {props.tabs.length > 1 && (
                 <button role="menuitem" onClick={props.onClose} disabled={link !== "open"}>
                   Close tab
                 </button>
@@ -190,11 +190,9 @@ export function Chat(props: Props) {
               >
                 Rename bot
               </button>
-              {bot.job !== null && (
-                <button role="menuitem" className="danger" onClick={() => confirm.current?.showModal()} disabled={bot.state === "deleting"}>
-                  Delete bot
-                </button>
-              )}
+              <button role="menuitem" className="danger" onClick={() => confirm.current?.showModal()} disabled={bot.state === "deleting"}>
+                Delete bot
+              </button>
             </div>
           )}
         </div>
@@ -312,7 +310,7 @@ export function Chat(props: Props) {
           {!props.complete && messages.length > 0 && <span className="muted">{loadingOlder ? "Loading…" : ""}</span>}
         </div>
         {messages.length === 0 && pending.length === 0 && !busy && (
-          <p className="muted center">{tab.main ? `Say hello to ${bot.name}.` : `A new line of work for ${bot.name}, beside its other tabs.`}</p>
+          <p className="muted center">{tab.main ? `Say hello to ${bot.name}.` : `A new line of work for ${bot.name}.`}</p>
         )}
         {messages.map((m) => (
           <Message key={m.id} message={m} onAnswer={(text) => props.onSend(text, [])} />
@@ -426,24 +424,26 @@ function outcomeNote(outcome: Outcome | null): string | null {
   }
 }
 
+/** A running turn: what it said and did so far, the text streaming in last, all as narration. Only its final reply,
+ * once the turn ends, takes a bubble, because until then no text is known to be the reply. */
 function LiveTurn({ live }: { live: Live }) {
-  const steps = live.draft && live.steps.at(-1)?.kind === "text" ? live.steps.slice(0, -1) : live.steps;
+  const steps = withDraft(live.steps, live.draft);
   return (
     <div className="row bot" aria-live="polite">
       {steps.length > 0 && <Process turn={live.turn.id} process={{ steps, omitted: 0 }} live />}
-      <div className="bubble bot">
-        {live.draft ? (
-          <Markdown remarkPlugins={[remarkGfm]}>{live.draft}</Markdown>
-        ) : (
-          <span className="typing" aria-label="Working">
-            <i />
-            <i />
-            <i />
-          </span>
-        )}
-      </div>
+      <span className="typing" aria-label="Working">
+        <i />
+        <i />
+        <i />
+      </span>
     </div>
   );
+}
+
+function withDraft(steps: ProcessStep[], draft: string): ProcessStep[] {
+  if (!draft) return steps;
+  const settled = steps.at(-1)?.kind === "text" ? steps.slice(0, -1) : steps;
+  return [...settled, { kind: "text", text: draft }];
 }
 
 const CHOICES: Record<CardView["kind"], [string, string, string][]> = {
