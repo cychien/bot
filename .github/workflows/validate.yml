@@ -2,7 +2,11 @@ name: validate
 
 on:
   push:
+    branches: [main]
   pull_request:
+
+permissions:
+  contents: read
 
 jobs:
   skills:
@@ -78,3 +82,5 @@ jobs:
       - run: npm ci
       - run: npm run typecheck
       - run: npm test
+      - if: matrix.service == 'chat'
+        run: npm run build
