@@ -6,6 +6,7 @@ credentials as its secrets. Setup then runs exactly as it does with the owner's 
 """
 from __future__ import annotations
 
+import dataclasses
 import os
 import subprocess
 import types
@@ -31,12 +32,18 @@ def _ask(path: str, body: dict, gateway: Optional[types.ModuleType]) -> dict:
     return answer if isinstance(answer, dict) else {}
 
 
-def token(repo: model.Repo, gateway: Optional[types.ModuleType] = None) -> str:
+@dataclasses.dataclass(frozen=True)
+class Granted:
+    token: str
+    relay: Optional[str]  # the land relay's URL, for this Sprite's runner; None when the gateway names none
+
+
+def token(repo: model.Repo, gateway: Optional[types.ModuleType] = None) -> Granted:
     answer = _ask(SETUP_PATH, {"repo": repo.slug}, gateway)
-    found = answer.get("token")
+    found, relay = answer.get("token"), answer.get("relay")
     if not isinstance(found, str) or not found:
         raise AppSetupError("the gateway's setup answer has no token")
-    return found
+    return Granted(found, relay if isinstance(relay, str) and relay else None)
 
 
 def deploy_secrets(repo: model.Repo, provider: str, gateway: Optional[types.ModuleType] = None) -> list[str]:

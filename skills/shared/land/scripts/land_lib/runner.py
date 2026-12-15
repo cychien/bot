@@ -153,13 +153,17 @@ def checkout_of(name: str, path: str) -> str:
     return str(where)
 
 
-def add_repo(repo: model.Repo, path: str) -> Optional[str]:
+def add_repo(repo: model.Repo, path: str, relay: Optional[str] = None) -> Optional[str]:
     """Map `repo` to its checkout in an installed runner's runner.json; the line saying so, or None when no runner is
-    installed or it maps `repo` already. The runner reads the map again for each item, so no restart is needed."""
+    installed or it maps `repo` already. The runner reads the map again for each item, so no restart is needed. With
+    `relay`, the one runner.json a bot's Sprite has is made when it has none yet: the owner's `/land-setup` is the act
+    that installs it, and the box tells the Desk of the repository as soon as the file changes."""
     try:
         config = load()
     except FileNotFoundError:
-        return None
+        if relay is None:
+            return None
+        config = Config(relay.rstrip("/"), {})
     if repo.slug in config.repos:
         return None
     save(dataclasses.replace(config, repos={**config.repos, repo.slug: checkout_of(repo.slug, path)}))

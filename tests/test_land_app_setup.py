@@ -50,7 +50,9 @@ class Gateway(unittest.TestCase):
     def test_the_setup_token_and_deploy_secrets_come_from_the_gateway_and_its_refusal_reads_as_is(self):
         gateway = fake_gateway({app_setup.SETUP_PATH: {"token": "ghs_setup", "bot": "cychien-land[bot]"},
                                 app_setup.SECRETS_PATH: {"set": ["CLOUDFLARE_API_TOKEN", "CLOUDFLARE_ACCOUNT_ID"]}})
-        self.assertEqual(app_setup.token(REPO, gateway), "ghs_setup")
+        self.assertEqual(app_setup.token(REPO, gateway), app_setup.Granted("ghs_setup", None))
+        relayed = fake_gateway({app_setup.SETUP_PATH: {"token": "ghs_setup", "relay": "https://land-relay.example.workers.dev"}})
+        self.assertEqual(app_setup.token(REPO, relayed), app_setup.Granted("ghs_setup", "https://land-relay.example.workers.dev"))
         self.assertEqual(app_setup.deploy_secrets(REPO, "cloudflare", gateway), ["CLOUDFLARE_API_TOKEN", "CLOUDFLARE_ACCOUNT_ID"])
         self.assertEqual(gateway.asked, [("POST", "/v1/github/setup-token", {"repo": "cychien/foo"}),
                                          ("POST", "/v1/github/deploy-secrets", {"repo": "cychien/foo", "provider": "cloudflare"})])

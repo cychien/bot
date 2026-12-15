@@ -41,7 +41,8 @@ way the `land` skill lands it: a pull request, its CI, and auto-merge on green.
    `LAND setup --repo <owner>/<name> --as-app --apply --check <job> [--check <job> ...] [--deploy cloudflare]`, with one
    `--check` per CI job as GitHub names it (`<job name>`, or `<job name> (<matrix value>)` for a matrix), and
    `--deploy cloudflare` when step 4 wrote a deploy. It stores the deploy secrets first, pushes your commit as a
-   fast-forward, then puts the gate on: the ruleset, squash-only auto-merge, the labels, and `land/policy`. When it
+   fast-forward, then puts the gate on: the ruleset, squash-only auto-merge, the labels, and `land/policy`. Last, it adds
+   the repository to this Sprite's land runner, so the Desk sends it the repository's land work. When it
    refuses, fix what it names and run it again within the hour; past the hour, ask the owner to type the command again.
    A repository that is gated already is refused: a change to its gate is a pull request the owner reviews.
 7. **Watch the first run.** Read the runs your push started with a read token from the gateway:

@@ -65,6 +65,15 @@ class JoinedBySetup(Home):
             runner.clone(started, tallyo, 0)
         self.assertEqual(seen[0], (str(where.resolve()), "remote", "get-url", "origin"))
 
+    def test_a_bot_sprite_with_no_runner_yet_gets_one_from_the_relay_the_gateway_named(self):
+        tallyo, where = model.Repo("cychien", "tallyo"), self.checkout()
+        with unittest.mock.patch("os.getcwd", return_value=str(where)):
+            self.assertIsNone(land._join_runner(tallyo))
+            self.assertFalse(runner.config_path().exists())
+            self.assertEqual(land._join_runner(tallyo, "https://land-relay.example.workers.dev/"),
+                             f"runner: lands cychien/tallyo from {runner.config_path()} now, cloning {where.resolve()}")
+        self.assertEqual((runner.load().relay, runner.load().repos), ("https://land-relay.example.workers.dev", {"cychien/tallyo": str(where.resolve())}))
+
     def test_a_worktree_is_named_and_left_out(self):
         where = self.checkout()
         subprocess.run(["git", "-C", str(where), "commit", "-q", "--allow-empty", "-m", "x"], check=True,
