@@ -1,0 +1,54 @@
+name: deploy
+
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deploy
+  cancel-in-progress: false
+
+jobs:
+  workers:
+    runs-on: ubuntu-latest
+    env:
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+      - name: Deploy each Worker this push changed, the gateway first because the others bind it
+        env:
+          BEFORE: ${{ github.event.before }}
+        run: |
+          set -euo pipefail
+          if [ -z "$CLOUDFLARE_API_TOKEN" ]; then
+            echo "No deploy credentials in this repository's secrets yet: /land-setup stores them."
+            exit 0
+          fi
+          if git cat-file -e "$BEFORE^{commit}" 2>/dev/null; then
+            changed=$(git diff --name-only "$BEFORE" HEAD)
+          else
+            changed=$(git ls-files services)
+          fi
+          for service in gateway telemetry tools relay chat; do
+            if ! grep -q "^services/$service/" <<<"$changed"; then
+              echo "$service: unchanged"
+              continue
+            fi
+            echo "::group::$service"
+            cd "services/$service"
+            npm ci
+            if [ "$service" = telemetry ]; then npx wrangler d1 migrations apply telemetry --remote; fi
+            if [ "$service" = chat ]; then npm run build; fi
+            npx wrangler deploy
+            cd - >/dev/null
+            echo "::endgroup::"
+          done
