@@ -71,6 +71,7 @@ class Request:
     request_reviews: bool = True                # False once a review request failed in this call: asked again next call
     restack: bool = False                       # `--restack`: GitHub's rebase of this stacked layer hit a conflict (the relay's inbox)
     unlinked: Optional[str] = None              # why GitHub would not stack this PR on the one below, once it said so in this call
+    merge_asked: bool = False                   # True once this call asked GitHub to merge a ready PR: asked again next call
 
 
 # --- pure ----------------------------------------------------------------------------------------------------------------
@@ -284,6 +285,8 @@ def plan(local: workspace.Local, snap: Optional[model.Snapshot], seen: Optional[
       BEHIND                                      -> + UpdateBranch(expected_head=head)
       HELD, a reviewer neither requested nor approving this head
                                                   -> + RequestReview
+      READY, nothing left to do, unstacked, gated, not marked not ready, not asked in this call
+                                                  -> [MergeReady]: GitHub's auto-merge does not always fire
       PENDING / HELD / READY, nothing left to do  -> Wait(sentinel_line, turn_may_end = HELD)
     """
     config = local.config
@@ -400,6 +403,9 @@ def plan(local: workspace.Local, snap: Optional[model.Snapshot], seen: Optional[
             actions.append(model.RequestReview(wanted))
     if actions:
         return model.Plan(tuple(actions))
+    if (cls is model.PRClass.READY and snap.stack is None and config.mode is model.RepoMode.GATED and not request.merge_asked
+            and not policy.marked_not_ready(snap.body, snap.labels)):
+        return model.Plan((model.MergeReady(snap.head),))
     held = cls is model.PRClass.HELD
     baseline = fingerprint(snap, seen)
     why = {model.PRClass.PENDING: "required checks are still running",
@@ -656,6 +662,11 @@ def apply(action: model.Action, bot: Optional[github.Bot], local: workspace.Loca
         if bot.arm(n, action.expected_head, action.merge_if_clean) == "merged":
             return f"merged {action.expected_head[:12]} (squash): GitHub could merge it right now, so it would not arm auto-merge", None
         return f"armed squash auto-merge for {action.expected_head[:12]}", None
+    if isinstance(action, model.MergeReady):
+        refused = bot.merge(n, action.expected_head)
+        if refused:
+            return f"GitHub did not merge {action.expected_head[:12]} yet ({refused}); its auto-merge stays armed", None
+        return f"merged {action.expected_head[:12]} (squash): every check had passed and GitHub's auto-merge had not fired", None
     if isinstance(action, model.UpdateBranch):
         bot.update_branch(n, action.expected_head)
         return f"merged {snap.base} into {snap.branch} on GitHub (a branch update, not a fix round)", None
@@ -936,6 +947,8 @@ def advance(cwd: str, request: Request, caller: Optional[tuple[str, str]], make_
                     expect = (lambda old: lambda s: s.head != old)(action.expected_head)
                 if isinstance(action, model.Arm):
                     expect = lambda s: s.armed
+                if isinstance(action, model.MergeReady):
+                    request = dataclasses.replace(request, merge_asked=True)
             if p.instruction is not None:
                 break
             local = workspace.read_local(cwd, fetch_default=False)
