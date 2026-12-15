@@ -4,7 +4,6 @@ import io
 import json
 import os
 import pathlib
-import re
 import shlex
 import signal
 import subprocess
@@ -48,31 +47,24 @@ time.sleep(600)
 """
 
 
-class Silence(unittest.TestCase):
-    """The silence sentinel on real processes: a fake agent (a process that is not a shell) runs each job in a shell of its
-    own, with its output in a file, the way an agent harness runs background jobs, then starts the sentinel the same way."""
+class Harness:
+    """A fake agent (a process that is not a shell) that runs each job in a shell of its own, with its output in a file, the
+    way an agent harness runs background jobs, then starts each sentinel the same way."""
 
-    SESSION = "claude:w1"
-
-    @classmethod
-    def scenario(cls, tmp, jobs, watch=None, ack=(), initial=1.5):
+    @staticmethod
+    def scenario(tmp, jobs, watch):
         d = pathlib.Path(tmp)
         env = {**os.environ, "SENTINEL_HOME": str(d / "sentinel")}
         env.pop("CLAUDE_CODE_SESSION_ID", None)
-        command = f"{shlex.quote(sys.executable)} {shlex.quote(str(SENTINEL))} silence --session {cls.SESSION} --interval 0.2 --initial {initial}"
         (d / "agent.py").write_text(FAKE_AGENT)
-        spec = {"dir": str(d), "jobs": jobs, "watch": watch or [command]}
+        spec = {"dir": str(d), "jobs": jobs, "watch": watch}
         agent = subprocess.Popen([sys.executable, str(d / "agent.py"), json.dumps(spec)], env=env, start_new_session=True,
                                  stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         pids = {}
         try:
             pids = json.loads(wait_for(d / "jobs.json"))
-            for name in ack:
-                r = subprocess.run([sys.executable, str(SENTINEL), "ack", str(pids[name]), "--session", cls.SESSION],
-                                   capture_output=True, text=True, env=env)
-                assert r.returncode == 0, r.stdout + r.stderr
         except BaseException:
-            cls.end(agent, pids)
+            Harness.end(agent, pids)
             raise
         (d / "go").touch()
         return agent, pids, env
@@ -84,122 +76,17 @@ class Silence(unittest.TestCase):
                 os.killpg(pid, signal.SIGKILL)
         agent.wait()
 
-    @classmethod
-    def setUpClass(cls):
-        cls.tmp = tempfile.TemporaryDirectory()
-        jobs = {"silent": "sleep 30", "printer": "while :; do echo tick $(date +%s); sleep 0.2; done",
-                "busy": f"{shlex.quote(sys.executable)} -c 'while True: pass'",
-                "children": "i=0; while :; do i=$((i+1)); sleep 0.4$i; done", "idle": "sleep 31"}
-        started = time.monotonic()
-        agent, cls.pids, _ = cls.scenario(cls.tmp.name, jobs, ack=["idle"], initial=2.5)
-        try:
-            cls.exit = json.loads(wait_for(pathlib.Path(cls.tmp.name) / "exit.json"))
-            cls.elapsed = time.monotonic() - started
-            cls.report = (pathlib.Path(cls.tmp.name) / "watch0.out").read_text()
-        finally:
-            cls.end(agent, cls.pids)
-
-    @classmethod
-    def tearDownClass(cls):
-        cls.tmp.cleanup()
-
-    def reported(self):
-        return {int(m) for m in re.findall(r"^pid (\d+) silent", self.report, re.M)}
-
-    def test_a_silent_sleep_job_is_reported_and_the_sentinel_exits_zero(self):
-        self.assertEqual(self.exit, 0, self.report)
-        self.assertIn(self.pids["silent"], self.reported(), self.report)
-        self.assertRegex(self.report, rf"(?m)^pid {self.pids['silent']} silent \d\.\ds \(asks after 2\.5s; no progress since the watchdog "
-                                      rf"started\): sleep 30; last output: \(none\) \[.*silent\.out\]$")
-        self.assertIn(f"acknowledge one meant to idle with `python3 {SENTINEL} ack <pid> --session {self.SESSION}`", self.report)
-        self.assertLess(self.elapsed, 15)
-
-    def test_a_job_that_prints_steadily_is_not_reported(self):
-        self.assertNotIn(self.pids["printer"], self.reported(), self.report)
-
-    def test_a_silent_job_that_keeps_the_cpu_busy_is_not_reported(self):
-        self.assertNotIn(self.pids["busy"], self.reported(), self.report)
-
-    def test_a_job_whose_children_change_is_not_reported(self):
-        self.assertNotIn(self.pids["children"], self.reported(), self.report)
-
-    def test_an_acknowledged_process_is_not_reported(self):
-        self.assertNotIn(self.pids["idle"], self.reported(), self.report)
-        self.assertEqual(self.reported(), {self.pids["silent"]}, self.report)
-
-    def test_a_second_silence_sentinel_of_the_session_refuses_to_start(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            first = f"{shlex.quote(sys.executable)} {shlex.quote(str(SENTINEL))} silence --session {self.SESSION} --interval 0.2 --initial 60"
-            agent, pids, _ = self.scenario(tmp, {"silent": "sleep 30"}, watch=[first, first])
-            try:
-                self.assertEqual(json.loads(wait_for(pathlib.Path(tmp) / "exit.json")), 3)
-                self.assertRegex((pathlib.Path(tmp) / "watch1.out").read_text(),
-                                 r"^sentinel silence: one already watches this session \(pid \d+\); nothing to start\.\n$")
-                first_dog = json.loads((pathlib.Path(tmp) / "sentinel" / "sessions" / "claude-w1" / "silence.pid").read_text())["pid"]
-                self.assertTrue(proc_alive(first_dog))
-            finally:
-                self.end(agent, pids)
-
-    def test_the_sentinel_exits_when_its_agent_process_exits(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            agent, pids, _ = self.scenario(tmp, {"printer": "while :; do echo tick; sleep 0.2; done"}, initial=60)
-            record = pathlib.Path(tmp) / "sentinel" / "sessions" / "claude-w1" / "silence.pid"
-            try:
-                dog = json.loads(wait_for(record))["pid"]
-                self.assertTrue(proc_alive(dog))
-                os.kill(agent.pid, signal.SIGKILL)
-                agent.wait()
-                deadline = time.monotonic() + 10
-                while proc_alive(dog) and time.monotonic() < deadline:
-                    time.sleep(0.05)
-                self.assertFalse(proc_alive(dog))
-                self.assertFalse(record.exists())
-            finally:
-                self.end(agent, pids)
-
-    def test_the_threshold_grows_for_a_job_with_long_natural_gaps_and_never_drops_below_the_initial_value(self):
-        from sentinel_lib import procs, silence
-        root = procs.Process(10, 1, 0.0, 0.0, "sh -c job")
-
-        def job_with(beats):
-            job, cpu = silence.Job(root, 0.0), 0.0
-            for t in range(0, 200, 5):
-                cpu += 1.0 if t in beats else 0.001
-                job.observe({10: root._replace(cpu=cpu)}, [10], {}, float(t), silence.CPU_FLOOR)
-            return job
-        steady, slow = job_with(set(range(0, 200, 10))), job_with({0, 40, 80, 120})
-        self.assertEqual((steady.events, steady.longest), (19, 10.0))
-        self.assertEqual(steady.threshold(30, 3, 3), 30)
-        self.assertEqual((slow.events, slow.longest), (3, 40.0))
-        self.assertEqual(slow.threshold(30, 3, 3), 120)
-        self.assertEqual(slow.threshold(30, 3, 4), 30, "too few events yet: the initial value")
-        self.assertEqual(job_with(set()).events, 0, "CPU under the floor is no progress")
-
-    def test_with_no_agent_process_above_it_the_sentinel_says_so_and_watches_nothing(self):
-        from sentinel_lib import procs, records, silence
-        rows = {pid: procs.Process(pid, parent, 0.0, 0.0, command) for pid, parent, command in
-                ((1, 0, "/sbin/launchd"), (5, 1, "-zsh"), (6, 5, "bash -c x"), (7, 6, "python3 sentinel.py silence"))}
-        self.assertEqual(procs.find_agent(rows, me=7), (None, None))
-        rows[5] = rows[5]._replace(command="node agent.js")
-        self.assertEqual(procs.find_agent(rows, me=7), (rows[5], 6))
-        with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ, SENTINEL_HOME=tmp), \
-                mock.patch.object(procs, "table", return_value={**rows, 5: rows[5]._replace(command="-zsh")}), \
-                mock.patch.object(os, "getpid", return_value=7), contextlib.redirect_stdout(io.StringIO()) as out:
-            self.assertEqual(silence.run("claude:w2", "t-me"), silence.NO_AGENT)
-            self.assertIn("found no agent process above this one", out.getvalue())
-            self.assertIn("no agent process", records.unavailable("claude:w2"))
-
 
 class Identity(unittest.TestCase):
     """A sentinel with a faked process table: what it does when ps fails, and whom its record names."""
 
     def setUp(self):
-        from sentinel_lib import procs, records, silence
-        self.procs, self.records, self.silence = procs, records, silence
+        from sentinel_lib import change, procs, records
+        self.change, self.procs, self.records = change, procs, records
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.enterContext(mock.patch.dict(os.environ, SENTINEL_HOME=tmp.name))
-        self.record = records.folder("claude:w3") / "silence.pid"
+        self.record = records.folder("claude:w3") / "ci.pid"
 
     def ps(self, *rows):
         """A ps run that lists rows of (pid, ppid, seconds since start, command), this process included."""
@@ -207,13 +94,13 @@ class Identity(unittest.TestCase):
         return subprocess.CompletedProcess(["ps"], 0, out, "")
 
     def tree(self, other):
-        """An agent (100) with a shell (200) running this process as the silence sentinel, beside other."""
+        """An agent (100) with a shell (200) running this process as a sentinel, beside other."""
         return self.ps((100, 1, 600, "/usr/local/bin/agent"), (200, 100, 300, "-zsh"),
-                       (os.getpid(), 200, 1, "python3 sentinel.py silence --session claude:w3"), other)
+                       (os.getpid(), 200, 1, "python3 sentinel.py until --label ci --session claude:w3 -- true"), other)
 
     def write(self, **fields):
         self.record.parent.mkdir(parents=True, exist_ok=True)
-        self.record.write_text(json.dumps({"pid": 300, "session": "claude:w3", "label": "silence", "agent": 100, "since": 0, **fields}))
+        self.record.write_text(json.dumps({"pid": 300, "session": "claude:w3", "label": "ci", "agent": 100, "since": 0, **fields}))
 
     def test_a_failed_ps_is_unknown_never_no_processes(self):
         for failure in (FileNotFoundError("ps"), subprocess.CompletedProcess(["ps"], 1, "", "ps: sysctl failed")):
@@ -223,25 +110,15 @@ class Identity(unittest.TestCase):
     def test_a_ps_failure_during_the_claim_never_takes_over_a_live_sentinels_record(self):
         self.write(token="t-other")
         before = self.record.read_text()
-        other = (300, 200, 50, "python3 sentinel.py silence --session claude:w3 --token t-other")
+        other = (300, 200, 50, "python3 sentinel.py until --label ci --session claude:w3 --token t-other -- true")
         with mock.patch.object(self.procs.subprocess, "run", side_effect=[self.tree(other), FileNotFoundError("ps")]), \
                 contextlib.redirect_stdout(io.StringIO()) as out:
-            self.assertEqual(self.silence.run("claude:w3", "t-me", interval=0), self.silence.UNSEEN)
-        self.assertIn("cannot tell whether another silence sentinel of this session runs; nothing started", out.getvalue())
+            self.assertEqual(self.change.run("claude:w3", "t-me", ["true"], self.change.UNTIL, label="ci"), self.change.NO_AGENT)
+        self.assertIn("cannot tell whether this sentinel already runs; nothing started", out.getvalue())
         self.assertEqual(self.record.read_text(), before)
 
-    def test_a_sentinel_that_cannot_see_processes_exits_with_an_error_instead_of_staying_forever(self):
-        other = (400, 1, 5, "sleep 5")
-        failures = [FileNotFoundError("ps")] * self.silence.UNSEEN_SAMPLES
-        with mock.patch.object(self.procs.subprocess, "run", side_effect=[self.tree(other), self.tree(other), *failures]), \
-                mock.patch.object(self.silence.time, "sleep"), contextlib.redirect_stdout(io.StringIO()) as out:
-            self.assertEqual(self.silence.run("claude:w3", "t-me", interval=0), self.silence.UNSEEN)
-        self.assertIn(f"cannot list processes: {self.silence.UNSEEN_SAMPLES} samples in a row failed", out.getvalue())
-        self.assertIn("cannot list processes", self.records.unavailable("claude:w3"))
-        self.assertFalse(self.record.exists())
-
     def test_a_record_is_trusted_and_signaled_only_for_the_sentinel_whose_command_line_carries_its_token(self):
-        now, mine = time.time(), "python3 sentinel.py silence --session claude:w3 --token t-mine"
+        now, mine = time.time(), "python3 sentinel.py until --session claude:w3 --token t-mine -- true"
 
         def table(command):
             return mock.patch.object(self.procs, "table", return_value={300: self.procs.Process(300, 200, now - 50, 0.0, command)})
@@ -253,7 +130,7 @@ class Identity(unittest.TestCase):
         def no_pidfd():
             return mock.patch.object(self.procs.os, "pidfd_open", side_effect=OSError(38, "Function not implemented"), create=True)
         cases = {"a pid reused within seconds by another session's watchdog":
-                 (dict(started=now - 50, token="t-mine"), "python3 sentinel.py silence --session claude:other --token t-other"),
+                 (dict(started=now - 50, token="t-mine"), "python3 sentinel.py until --session claude:other --token t-other -- true"),
                  "the same pid and start with another token": (dict(started=now - 50, token="t-mine"), mine.replace("t-mine", "t-old")),
                  "a token that is only a prefix of the live one": (dict(started=now - 50, token="t-mi"), mine),
                  "a record of another session": (dict(started=now - 50, token="t-mine", session="claude:other"), mine),
@@ -261,29 +138,29 @@ class Identity(unittest.TestCase):
         for case, (fields, command) in cases.items():
             self.write(**fields)
             with table(command), ps(command), no_pidfd(), mock.patch.object(self.records.os, "kill") as kill:
-                self.assertIsNone(self.records.alive("claude:w3", "silence"), case)
-                self.assertIsNone(self.records.stop("claude:w3", "silence"), case)
+                self.assertIsNone(self.records.alive("claude:w3", "ci"), case)
+                self.assertIsNone(self.records.stop("claude:w3", "ci"), case)
                 kill.assert_not_called()
         self.write(started=now - 50, token="t-mine")
         for case, then in {"the pid changed hands between the check and the signal": "sleep 60",
                            "the sentinel ended between the check and the signal": None}.items():
             with table(mine), ps(then), no_pidfd(), mock.patch.object(self.records.os, "kill") as kill:
-                self.assertIsNone(self.records.stop("claude:w3", "silence"), case)
+                self.assertIsNone(self.records.stop("claude:w3", "ci"), case)
                 kill.assert_not_called()
         with table(mine), ps(mine), no_pidfd(), mock.patch.object(self.records.os, "kill") as kill:
-            self.assertEqual(self.records.alive("claude:w3", "silence")["pid"], 300)
-            self.assertEqual(self.records.stop("claude:w3", "silence"), 300)
+            self.assertEqual(self.records.alive("claude:w3", "ci")["pid"], 300)
+            self.assertEqual(self.records.stop("claude:w3", "ci"), 300)
             kill.assert_called_once_with(300, signal.SIGTERM)
         for failing in (mock.patch.object(self.procs, "table", side_effect=self.procs.Unseen("ps failed")),
                         mock.patch.object(self.procs.subprocess, "run", side_effect=FileNotFoundError("ps"))):
             with table(mine), failing, no_pidfd(), mock.patch.object(self.records.os, "kill") as kill, self.assertRaises(self.procs.Unseen):
-                self.records.stop("claude:w3", "silence")
+                self.records.stop("claude:w3", "ci")
             kill.assert_not_called()
 
     def test_where_pidfds_exist_the_signal_goes_through_one_opened_before_the_command_line_is_read(self):
         calls = mock.Mock()
         calls.pidfd_open.side_effect = lambda _: os.open(os.devnull, os.O_RDONLY)
-        calls.command.return_value = "python3 sentinel.py silence --token t-mine"
+        calls.command.return_value = "python3 sentinel.py until --token t-mine"
         with mock.patch.object(self.procs.os, "pidfd_open", calls.pidfd_open, create=True), \
                 mock.patch.object(self.procs.signal, "pidfd_send_signal", calls.send, create=True), \
                 mock.patch.object(self.procs, "command", calls.command), mock.patch.object(self.procs.os, "kill", calls.kill):
@@ -318,10 +195,10 @@ class Conditions(unittest.TestCase):
 class Waits(unittest.TestCase):
     """change and until on real processes, started by a fake agent the way an agent starts a background job."""
 
-    def run_sentinel(self, tmp, args, jobs=None, initial=60):
+    def run_sentinel(self, tmp, args, jobs=None):
         sentinel = f"{shlex.quote(sys.executable)} {shlex.quote(str(SENTINEL))} {args}"
-        agent, pids, _ = Silence.scenario(tmp, jobs or {"idle": "sleep 30"}, watch=[sentinel], initial=initial)
-        self.addCleanup(Silence.end, agent, pids)
+        agent, pids, _ = Harness.scenario(tmp, jobs or {"idle": "sleep 30"}, watch=[sentinel])
+        self.addCleanup(Harness.end, agent, pids)
         code = json.loads(wait_for(pathlib.Path(tmp) / "exit.json"))
         return code, (pathlib.Path(tmp) / "watch0.out").read_text(), agent, pids
 
@@ -360,13 +237,15 @@ class Waits(unittest.TestCase):
             self.assertEqual(code, 1, out)
             self.assertIn("cannot run `no-such-command-here`", out)
 
-    def test_a_sentinel_ends_with_its_agent(self):
+    def test_a_sentinel_is_listed_while_it_runs_and_ends_with_its_agent(self):
         with tempfile.TemporaryDirectory() as tmp:
             sentinel = f"{shlex.quote(sys.executable)} {shlex.quote(str(SENTINEL))} change --every 0.2 --label ci --session claude:c5 -- echo same"
-            agent, pids, _ = Silence.scenario(tmp, {"idle": "sleep 30"}, watch=[sentinel])
-            self.addCleanup(Silence.end, agent, pids)
+            agent, pids, env = Harness.scenario(tmp, {"idle": "sleep 30"}, watch=[sentinel])
+            self.addCleanup(Harness.end, agent, pids)
             record = pathlib.Path(tmp) / "sentinel" / "sessions" / "claude-c5" / "ci.pid"
             pid = json.loads(wait_for(record))["pid"]
+            listed = subprocess.run([sys.executable, str(SENTINEL), "list", "--session", "claude:c5"], capture_output=True, text=True, env=env)
+            self.assertRegex(listed.stdout, rf"^ci  pid {pid}  change: echo same$")
             os.kill(agent.pid, signal.SIGKILL)
             agent.wait()
             deadline = time.monotonic() + 10
@@ -374,19 +253,6 @@ class Waits(unittest.TestCase):
                 time.sleep(0.05)
             self.assertFalse(proc_alive(pid))
             self.assertFalse(record.exists())
-
-    def test_the_silence_sentinel_never_asks_about_a_sentinel_that_waits_on_purpose(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            waiting = f"{shlex.quote(sys.executable)} {shlex.quote(str(SENTINEL))} change --every 5 --session claude:c6 -- echo same"
-            silence = f"{shlex.quote(sys.executable)} {shlex.quote(str(SENTINEL))} silence --session claude:c6 --interval 0.2 --initial 1.5"
-            agent, pids, _ = Silence.scenario(tmp, {"ci": waiting, "silent": "sleep 30"}, watch=[silence])
-            self.addCleanup(Silence.end, agent, pids)
-            self.assertEqual(json.loads(wait_for(pathlib.Path(tmp) / "exit.json")), 0)
-            out = (pathlib.Path(tmp) / "watch0.out").read_text()
-            self.assertEqual({int(m) for m in re.findall(r"^pid (\d+) silent", out, re.M)}, {pids["silent"]}, out)
-            listed = subprocess.run([sys.executable, str(SENTINEL), "list", "--session", "claude:c6"], capture_output=True, text=True,
-                                    env={**os.environ, "SENTINEL_HOME": str(pathlib.Path(tmp) / "sentinel")}).stdout
-            self.assertRegex(listed, r"cmd-[0-9a-f]{8}  pid \d+  change: echo same")
 
 
 def wait_for(path, wait=60):

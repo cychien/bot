@@ -82,12 +82,6 @@ CODE = re.compile(r"```.*?```|`[^`\n]*`", re.S)
 QUESTION_END = re.compile(r"[?？]\s*\**\s*$")
 IDLE_LIMIT = 3
 HEADLESS = re.compile(r"(^|/)claude\b.*\s(-p|--print)\b|(^|/)codex\s+exec\b")
-LOCAL_WORK = {"shell", "subagent", "monitor", "workflow"}
-UNWATCHED = ("Background work is in flight ({work}) and no silence sentinel watches it, so a job that hangs without a sound "
-             "would never reach you. Start it as a background job of your own (Claude Code: Bash with run_in_background), then "
-             "end the turn:\n   {command}\nIt costs nothing while every job progresses, and it exits with a report when one goes "
-             "silent; time only ever asks you, it never stops a job. To wait on something outside this machine, such as CI, "
-             "run the sentinel skill's `change` or `until` instead of a polling loop.")
 HANDED_BACK = ("These delegates handed back, but their work still runs, holding the machine and hiding which job causes a later "
                "problem:\n{work}\nStop each with your agent's task-stop tool (Claude Code: TaskStop with the id), then end the turn.")
 
@@ -257,7 +251,7 @@ def on_prompt(event):
     if not path and not state.exists(event.agent, event.session):
         return PASS
     with state.update(event.agent, event.session) as data:
-        data["todo_undecided"], data["todo_decided"], data["watch_blocks"] = None, [], 0
+        data["todo_undecided"], data["todo_decided"] = None, []
         state.reopen_waiting(data)
         if path and m.group(1) not in data["skills"]:
             data["skills"].append(m.group(1))
@@ -688,7 +682,7 @@ def on_stop(event):
         problems.append("Your reply uses an em dash. Rewrite it without one; a period or comma usually reads best.")
     known = state.exists(event.agent, event.session)
     data = state.load(event.agent, event.session) if known else state.fresh()
-    background = list(filter(None, [handed_back_work(event, data), unwatched_work(event, data)]))
+    background = list(filter(None, [handed_back_work(event, data)]))
     if known:
         sources = {i["source"]: i["source_path"] for i in data["todo"] if i["source"] and i["source_path"]}
         needs_reply = [name for name, path in sources.items() if "../reply/SKILL.md" in (skills.read(path) or "")]
@@ -714,37 +708,6 @@ def handed_back_work(event, data):
     work = "\n".join(f"   {task['id']}: {task.get('type', 'task')} {' '.join(str(task.get('command') or task.get('description') or '').split())[:120]}"
                      + (f", of delegate {owner}" if owner != task["id"] else "") for task, owner in left)
     return HANDED_BACK.format(work=work)
-
-
-def unwatched_work(event, data):
-    """Why the lead's turn cannot end: local background work is in flight and no silence sentinel of the session watches
-    it. A sentinel job wakes the lead on its own, so it needs no watching. Where the stop payload lists no in-flight work,
-    or the sentinel skill is not installed, nothing is asked; in a non-interactive session a silence sentinel left with
-    nothing to watch is stopped instead, because the session would wait on it forever."""
-    local = [t for t in event.background_tasks or [] if isinstance(t, dict) and t.get("type") in LOCAL_WORK]
-    if not local or not sentinel.modules() or sentinel.unavailable(event.agent, event.session):
-        return None
-    procs, _ = sentinel.modules()
-    watched = [t for t in local if not sentinel.runs_sentinel(t.get("command"))]
-    if not watched:
-        if headless() and any(sentinel.runs_sentinel(t.get("command"), "silence") for t in local):
-            sentinel.stop_silence(event.agent, event.session)
-        return None
-    try:
-        if any(sentinel.runs_sentinel(t.get("command"), "silence") for t in local) or sentinel.silence_alive(event.agent, event.session):
-            if data.get("watch_blocks"):
-                with state.update(event.agent, event.session) as d:
-                    d["watch_blocks"] = 0
-            return None
-    except procs.Unseen:
-        return None
-    with state.update(event.agent, event.session) as d:
-        d["watch_blocks"] = blocks = d.get("watch_blocks", 0) + 1
-    if blocks > IDLE_LIMIT:
-        return None
-    names = ", ".join(" ".join(str(t.get("command") or t.get("description") or t.get("id")).split())[:60] for t in watched[:3])
-    more = f" and {len(watched) - 3} more" if len(watched) > 3 else ""
-    return UNWATCHED.format(work=names + more, command=sentinel.silence_command(event.agent, event.session))
 
 
 def on_subagent_stop(event):
