@@ -3017,6 +3017,13 @@ class Advance(GitRepos):
         self.assertEqual(rendered[:2], ["https://github.com/cychien/site/pull/12 is pending (0 of 2 fix rounds used).",
                                         "Waiting: required checks are still running. Start this in the background, exactly as printed:"])
         self.assertEqual(rendered[2:], [f"  {result.plan.instruction.sentinel}", "When it exits, run next again."])
+        (self.tmp / "box").mkdir()
+        (self.tmp / "box" / "config.json").write_text("{}")
+        (self.tmp / "land").mkdir(exist_ok=True)
+        (self.tmp / "land" / "runner.json").write_text(json.dumps({"relay": "https://relay.example", "repos": {"cychien/site": "/w"}}))
+        self.assertEqual(steward.render(again).split("\n")[1:], [
+            "Waiting: required checks are still running. The land relay watches it on this Sprite, so end the turn: its merge "
+            "resumes this session, and a red check, a conflict, or a comment goes to the runner's agent."])
 
     def test_the_next_phase_built_on_the_sessions_landing_opens_as_the_layer_above_and_never_edits_it(self):
         self.git(self.work, "switch", "--quiet", "-c", "feat-x")
@@ -3831,6 +3838,24 @@ class Rules(HookHarness):
         self.assertEqual(self.stop()["decision"], "block")
         self.finish(model.Outcome.MERGED)
         self.assertIsNone(self.stop())
+
+    def test_on_a_bot_sprite_whose_runner_takes_the_repository_the_relay_watches_instead_of_a_sentinel(self):
+        self.say("ship it")
+        self.bind(12, model.PRClass.PENDING)
+        self.land_home.mkdir(parents=True, exist_ok=True)
+        (self.land_home / "runner.json").write_text(json.dumps({"relay": "https://relay.example", "repos": {"Cychien/Site": "/w/site"}}))
+        self.assertEqual(self.stop()["decision"], "block", "a laptop runner resumes no session, so it is no watch")
+        box = self.base / "box" / "config.json"
+        box.parent.mkdir(parents=True)
+        box.write_text("{}")
+        self.assertIsNone(self.stop())
+        self.bind(12, model.PRClass.CI_RED)
+        self.assertEqual(self.stop()["reason"], f"Land mode is on and {REF.url} is ci-red. Run `{CLI} next` and do what it prints.",
+                         "the session that has the context fixes its own pull request")
+        self.bind(12, model.PRClass.PENDING)
+        (self.land_home / "runner.json").write_text(json.dumps({"relay": "https://relay.example", "repos": {"cychien/other": "/w/o"}}))
+        self.hook("PreToolUse", {"tool_name": "Read", "tool_input": {"file_path": "/x"}})
+        self.assertEqual(self.stop()["decision"], "block")
 
     def test_three_idle_stops_release_the_turn(self):
         self.say("ship it")

@@ -29,7 +29,7 @@ import time
 from typing import Optional
 
 from . import preview_request as evidence
-from . import by_hand, github, mode, model, policy, preview_runtime, previews, receipts, setup, siblings, workspace
+from . import by_hand, github, mode, model, paths, policy, preview_runtime, previews, receipts, setup, siblings, workspace
 
 MAX_TRIED = 20         # commit subjects a round records: a journal comment stays far below GitHub's 65536 characters
 MAX_PASSES = 6         # snapshot-plan-apply rounds in one `next`; a plan that never settles is a bug, not a wait
@@ -1062,7 +1062,10 @@ def render(result: Result, streamed: bool = False) -> str:
     snap, seen, i = result.snap, result.seen, result.plan.instruction
     if snap is not None and seen is not None and not isinstance(i, model.Done):
         lines.append(f"{snap.ref.url} is {seen.cls.value} ({seen.rounds_used} of {model.MAX_FIX_ROUNDS} fix rounds used).")
-    if isinstance(i, model.Wait):
+    if isinstance(i, model.Wait) and snap is not None and paths.relay_watches(snap.ref.repo.slug):
+        lines.append(f"Waiting: {i.why}. The land relay watches it on this Sprite, so end the turn: its merge resumes this "
+                     "session, and a red check, a conflict, or a comment goes to the runner's agent.")
+    elif isinstance(i, model.Wait):
         lines += [f"Waiting: {i.why}. Start this in the background, exactly as printed:", f"  {i.sentinel}"]
         lines.append("The turn may end now: the watch wakes you for a comment, an approval, or the merge, and the pull request "
                      "stays open on GitHub meanwhile." if i.turn_may_end else "When it exits, run next again.")
