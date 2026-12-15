@@ -429,6 +429,24 @@ describe("tabs", () => {
   });
 });
 
+describe("renaming a bot", () => {
+  it("shows the new name on every device and in a new snapshot, keeps its id, and ignores a blank or a bot that is not there", async () => {
+    await Box.connect();
+    await tick(0);
+    const phone = await device("cs_phone");
+    const laptop = await signedInDevice("Mac Chrome");
+    await phone.send({ t: "rename", bot: "brew-site", name: "   " });
+    await phone.send({ t: "rename", bot: "nobody", name: "Ghost" });
+    await phone.send({ t: "rename", bot: "brew-site", name: "  Engineer  " });
+    const names = (frames: Record<string, any>[]) => frames.filter((f) => f.t === "event" && f.kind === "bot").map((f) => [f.bot.id, f.bot.name]);
+    await vi.waitFor(() => expect(names(laptop.frames)).toEqual([["brew-site", "Engineer"]]));
+    expect(names(phone.frames)).toEqual([["brew-site", "Engineer"]]);
+    const later = await signedInDevice("iPad Safari");
+    expect(later.frames).toMatchObject([{ t: "snapshot", bots: [{ id: "brew-site", name: "Engineer" }] }]);
+    expect(await rows("SELECT name, label FROM projects")).toEqual([{ name: "brew-site", label: "Engineer" }]);
+  });
+});
+
 describe("setting a repository up from the client", () => {
   it("vouches for the owner's /land-setup to the gateway for that bot's Sprite, and still hands the bot the turn", async () => {
     const box = await Box.connect();

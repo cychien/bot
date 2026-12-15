@@ -243,6 +243,9 @@ export class Desk extends DurableObject<Env> {
       case "retry":
         await this.clientRetry(frame.bot);
         break;
+      case "rename":
+        this.clientRename(frame.bot, frame.name);
+        break;
       case "delete":
         await this.clientDelete(frame.bot);
         break;
@@ -675,6 +678,14 @@ export class Desk extends DurableObject<Env> {
   }
 
   /** Deletes a bot made in the client: its Sprite and token through the gateway, then everything the Desk holds of it. */
+  /** The name the client shows; the bot's id, its Sprite, and its chat stay as they are. */
+  private clientRename(bot: string, name: string): void {
+    const project = this.project(bot);
+    if (!project || project.state === "deleting" || name === (project.label ?? project.name)) return;
+    this.sql.exec("UPDATE projects SET label = ? WHERE name = ?", name, bot);
+    this.botChanged(bot);
+  }
+
   private async clientDelete(bot: string): Promise<void> {
     const project = this.project(bot);
     if (!project || project.job === null || project.state === "deleting") return;

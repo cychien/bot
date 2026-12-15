@@ -193,6 +193,7 @@ export type ClientFrame =
   | { t: "model"; bot: string; tab: string | null; model: string; effort: string | null }
   | { t: "make"; clientId: string; name: string; job: string }
   | { t: "retry"; bot: string }
+  | { t: "rename"; bot: string; name: string }
   | { t: "delete"; bot: string };
 
 export type ServerFrame =
@@ -274,6 +275,10 @@ export function parseClientFrame(data: string): ClientFrame | null {
     }
     case "retry":
       return bot ? { t: "retry", bot } : null;
+    case "rename": {
+      const name = text(frame.name, BOT_NAME_LIMIT)?.trim();
+      return bot && name ? { t: "rename", bot, name } : null;
+    }
     case "delete":
       return bot ? { t: "delete", bot } : null;
     default:

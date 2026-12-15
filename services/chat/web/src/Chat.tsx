@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import Markdown from "react-markdown";
 import remarkGfm from "remark-gfm";
-import { type AttachmentRef, type BotView, type CardView, type Command, type MessageView, type ModelOption, type Outcome, type TabView, TAB_TITLE_LIMIT, attachmentProblem } from "../../src/clientwire";
+import { type AttachmentRef, type BotView, type CardView, type Command, type MessageView, type ModelOption, type Outcome, type TabView, BOT_NAME_LIMIT, TAB_TITLE_LIMIT, attachmentProblem } from "../../src/clientwire";
 import { leadingCommand, suggest } from "./commands";
 import { ModelPicker } from "./ModelPicker";
 import { effortLabel, modelCommand, modelName } from "./models";
@@ -42,6 +42,7 @@ interface Props {
   onStop: () => void;
   onFresh: () => void;
   onRetry: () => void;
+  onRenameBot: (name: string) => void;
   onDelete: () => void;
   onOlder: () => Promise<void>;
 }
@@ -58,7 +59,9 @@ export function Chat(props: Props) {
   const confirm = useRef<HTMLDialogElement>(null);
   const renaming = useRef<HTMLDialogElement>(null);
   const reopening = useRef<HTMLDialogElement>(null);
+  const naming = useRef<HTMLDialogElement>(null);
   const [title, setTitle] = useState("");
+  const [name, setName] = useState("");
   const [picking, setPicking] = useState(false);
   const status =
     bot.state === "making"
@@ -177,6 +180,16 @@ export function Chat(props: Props) {
                   Closed tabs
                 </button>
               )}
+              <button
+                role="menuitem"
+                onClick={() => {
+                  setName(bot.name);
+                  naming.current?.showModal();
+                }}
+                disabled={link !== "open" || bot.state === "deleting"}
+              >
+                Rename bot
+              </button>
               {bot.job !== null && (
                 <button role="menuitem" className="danger" onClick={() => confirm.current?.showModal()} disabled={bot.state === "deleting"}>
                   Delete bot
@@ -227,6 +240,25 @@ export function Chat(props: Props) {
               Cancel
             </button>
             <button className="primary" disabled={!title.trim()}>
+              Rename
+            </button>
+          </div>
+        </form>
+      </dialog>
+      <dialog ref={naming} className="confirm" aria-labelledby="name-title">
+        <form
+          method="dialog"
+          onSubmit={() => {
+            if (name.trim() && name.trim() !== bot.name) props.onRenameBot(name.trim());
+          }}
+        >
+          <h3 id="name-title">Rename bot</h3>
+          <input className="field" value={name} maxLength={BOT_NAME_LIMIT} onChange={(e) => setName(e.target.value)} aria-label="Bot name" autoFocus />
+          <div className="confirm-actions">
+            <button type="button" className="quiet" onClick={() => naming.current?.close()}>
+              Cancel
+            </button>
+            <button className="primary" disabled={!name.trim()}>
               Rename
             </button>
           </div>

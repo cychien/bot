@@ -384,6 +384,7 @@ function Home({ onSignedOut }: { onSignedOut: () => void }) {
             onSend={(text, attachments) => send(bot.id, tab.id, text, attachments)}
             onResend={(p) => send(p.bot, p.tab ?? mainTabOf(p.bot), p.text, p.attachments ?? [], p.clientId)}
             onRetry={() => linkRef.current?.send({ t: "retry", bot: bot.id })}
+            onRenameBot={(name) => linkRef.current?.send({ t: "rename", bot: bot.id, name })}
             onDelete={() => linkRef.current?.send({ t: "delete", bot: bot.id })}
             onStop={() => linkRef.current?.send({ t: "stop", bot: bot.id, tab: tab.id })}
             onFresh={() => linkRef.current?.send({ t: "fresh", bot: bot.id, tab: tab.id })}
