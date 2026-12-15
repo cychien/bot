@@ -145,7 +145,7 @@ export function Chat(props: Props) {
         </div>
         {messages.length === 0 && pending.length === 0 && !busy && <p className="muted center">Say hello to {bot.name}.</p>}
         {messages.map((m) => (
-          <Message key={m.id} message={m} />
+          <Message key={m.id} message={m} onAnswer={(text) => props.onSend(text, [])} />
         ))}
         {pending.map((p) => (
           <div key={p.clientId} className="row owner">
@@ -180,10 +180,10 @@ export function Chat(props: Props) {
   );
 }
 
-function Message({ message }: { message: MessageView }) {
+function Message({ message, onAnswer }: { message: MessageView; onAnswer: (text: string) => void }) {
   if (message.role === "divider") return <p className="divider">New conversation</p>;
   if (message.role === "note") return <p className="note">{message.text}</p>;
-  if (message.role === "card" && message.card) return <Card card={message.card} />;
+  if (message.role === "card" && message.card) return message.card.kind === "question" ? <Question card={message.card} onAnswer={onAnswer} /> : <Card card={message.card} />;
   if (message.role === "owner")
     return (
       <div className="row owner">
@@ -259,7 +259,43 @@ const CHOICES: Record<CardView["kind"], [string, string, string][]> = {
   ticket: [["approve", "Approve", "primary"], ["deny", "Deny", "quiet"]],
   grant: [["allow", "Allow", "primary"], ["decline", "Decline", "quiet"]],
   review: [],
+  question: [],
 };
+
+/** The bot's question: tap an option to answer with it, pick several and send them, or type an answer instead. */
+function Question({ card, onAnswer }: { card: CardView; onAnswer: (text: string) => void }) {
+  const [picked, setPicked] = useState<string[]>([]);
+  const open = card.state === "open";
+  const options = card.options ?? [];
+  return (
+    <article className={`card question${open ? "" : " settled"}`} aria-label="Question">
+      <p className="card-detail">{card.detail}</p>
+      {open && options.length > 0 && (
+        <div className="card-options">
+          {options.map((o) =>
+            card.multi ? (
+              <label key={o} className={`option${picked.includes(o) ? " picked" : ""}`}>
+                <input type="checkbox" checked={picked.includes(o)} onChange={() => setPicked(picked.includes(o) ? picked.filter((x) => x !== o) : [...picked, o])} />
+                {o}
+              </label>
+            ) : (
+              <button key={o} className="option" onClick={() => onAnswer(o)}>
+                {o}
+              </button>
+            ),
+          )}
+          {card.multi && (
+            <button className="primary" disabled={picked.length === 0} onClick={() => onAnswer(picked.join(", "))}>
+              Send
+            </button>
+          )}
+        </div>
+      )}
+      {open && <p className="card-hint muted">{options.length ? "Or type your own answer." : "Type your answer below."}</p>}
+      {card.outcome && <p className={`card-outcome ${card.state}`}>{card.outcome}</p>}
+    </article>
+  );
+}
 
 function Card({ card }: { card: CardView }) {
   const [busy, setBusy] = useState<string | null>(null);

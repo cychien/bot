@@ -215,3 +215,11 @@ code, pre { font-family: ui-monospace, "SF Mono", Menlo, monospace; }
 .command-name { font-weight: 600; }
 .command-description { font-size: 0.8rem; color: var(--muted); display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
 .bubble.owner .command { font-weight: 700; }
+.card-options { display: flex; flex-direction: column; gap: 6px; }
+.card-options .option { display: flex; align-items: center; gap: 8px; width: 100%; padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--bg); text-align: left; }
+.card-options .option:hover { border-color: var(--accent); }
+.card-options .option.picked { border-color: var(--accent); background: var(--hover); }
+.card-options .option input { accent-color: var(--accent); margin: 0; }
+.card-options .primary { align-self: flex-end; padding: 8px 16px; }
+.card-hint { margin: 0; font-size: 0.8rem; }
+.card.question .card-detail { color: var(--fg); font-size: 0.95rem; }

@@ -11,6 +11,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { AwakeLease } from "./awake.ts";
 import { Commands } from "./commands.ts";
+import { OwnerTools } from "./owner.ts";
 import { type BoxConfig, loadConfig } from "./config.ts";
 import { DeskLink, Doorbell, holdAction } from "./link.ts";
 import { Journal } from "./journal.ts";
@@ -46,8 +47,9 @@ export async function start(config: BoxConfig, env: NodeJS.ProcessEnv = process.
   mkdirSync(config.home, { recursive: true });
   const journal = Journal.open(join(config.home, "journal.jsonl"));
   let rangAt: number | null = Date.now();
+  const home = env.HOME ?? homedir();
   const commands = new Commands(
-    [join(homedir(), ".claude", "skills"), join(config.project.dir, ".claude", "skills"), join(homedir(), ".agents", "skills")],
+    [join(home, ".claude", "skills"), join(config.project.dir, ".claude", "skills"), join(home, ".agents", "skills")],
     (list) => link.sendCommands(list),
   );
   const supervisor: Supervisor = new Supervisor(
@@ -84,6 +86,8 @@ export async function start(config: BoxConfig, env: NodeJS.ProcessEnv = process.
     if (warm) supervisor.warm(warm);
   });
   const port = await doorbell.listen();
+  const owner = new OwnerTools((session) => supervisor.inflight(session), (frame) => link.emit(frame));
+  supervisor.offer(await owner.listen());
   let lastTick = Date.now();
   const tick = () => {
     const now = Date.now();
@@ -121,6 +125,7 @@ export async function start(config: BoxConfig, env: NodeJS.ProcessEnv = process.
       const drained = land.shutdown();
       link.hangUp();
       doorbell.close();
+      owner.close();
       await Promise.all([supervisor.shutdown(), drained]);
       journal.compact();
       journal.close();

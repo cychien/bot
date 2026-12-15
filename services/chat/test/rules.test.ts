@@ -195,6 +195,7 @@ describe("a process as the client reads it", () => {
     );
     expect(phrase([tool("Skill", "seo-data"), tool("tools.run"), tool("tools.run"), tool("WebSearch")])).toBe("Used seo-data · Used tools.run 2 times · Searched the web");
     expect(phrase([tool("Write"), tool("Task"), tool("TodoWrite")])).toBe("Wrote 1 file · Ran 1 agent · Updated the task list");
+    expect(phrase([tool("chat.ask_user"), tool("chat.notify_user"), tool("chat.notify_user")])).toBe("Asked you a question · Notified you 2 times");
   });
 
   it("names the call still running, and only while it has no result", () => {

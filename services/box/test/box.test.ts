@@ -342,9 +342,23 @@ describe("box against a fake Desk", () => {
       CLAUDE_CODE_ENABLE_TELEMETRY: "1",
       OTEL_EXPORTER_OTLP_LOGS_ENDPOINT: "http://127.0.0.1:9/otlp/v1/logs",
     });
-    assert.deepEqual(JSON.parse(started.args[started.args.indexOf("--mcp-config") + 1]!), {
-      mcpServers: { tools: { type: "http", url: "http://127.0.0.1:9/mcp", headers: { Authorization: "Bearer ${BOT_TOKEN}", "X-Session": S1 } } },
-    });
+    const servers = JSON.parse(started.args[started.args.indexOf("--mcp-config") + 1]!).mcpServers;
+    assert.deepEqual(servers.tools, { type: "http", url: "http://127.0.0.1:9/mcp", headers: { Authorization: "Bearer ${BOT_TOKEN}", "X-Session": S1 } });
+    assert.match(servers.chat.url, new RegExp(`^http://127\\.0\\.0\\.1:\\d+/mcp/${S1}$`));
+    assert.deepEqual(servers.chat.headers, { Authorization: "Bearer ${BOX_CHAT_SECRET}" });
+  });
+
+  test("the bot asks the owner mid-turn through the box's chat server, and its slash commands reach the Desk", async () => {
+    mkdirSync(join(root, ".agents", "skills", "seo-data"), { recursive: true });
+    writeFileSync(join(root, ".agents", "skills", "seo-data", "SKILL.md"), "---\nname: seo-data\ndescription: Search data for SEO.\n---\n");
+    await boot(config());
+    await desk.until("hello", () => desk.connected && desk.frames.length > 0);
+    desk.send({ t: "turn", turn: "tg:1:16", session: { id: S1, fresh: true }, text: "ask:Ship it now?" });
+    await desk.until("finished", () => desk.finished("tg:1:16") !== undefined);
+    const asked = desk.frames.filter((f) => f.t === "ask");
+    assert.deepEqual(asked.map(({ seq: _seq, ...f }) => f), [{ t: "ask", turn: "tg:1:16", question: "Ship it now?", options: ["Yes", "No"], multi: false }]);
+    const commands = desk.frames.filter((f) => f.t === "commands");
+    assert.deepEqual(commands, [{ t: "commands", commands: [{ name: "compact", description: "Summarize the conversation so far to free up context" }, { name: "seo-data", description: "Search data for SEO." }] }]);
   });
 
   test("the doorbell answers 202, dials, and warms the hinted session so its turn needs no spawn", async () => {

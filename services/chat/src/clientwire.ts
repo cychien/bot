@@ -25,11 +25,14 @@ export interface BotView {
 
 export type Role = "owner" | "bot" | "divider" | "note" | "card";
 
-/** Something waiting on the owner in a bot's chat: a paid call (`ticket`) or a run's budget (`grant`) to decide with a
- * passkey, or a pull request held for review. `outcome` says how it ended once `state` is no longer open. */
+/** Something waiting on the owner in a bot's chat: a paid call (`ticket`) or a run's budget (`grant`) to decide, a pull
+ * request held for review, or the bot's question with its `options` (any number of them when `multi`), answered by the
+ * owner's next message. `outcome` says how it ended once `state` is no longer open. */
 export interface CardView {
   id: string;
-  kind: "ticket" | "grant" | "review";
+  kind: "ticket" | "grant" | "review" | "question";
+  options?: string[];
+  multi?: boolean;
   title: string;
   detail: string;
   state: "open" | "approved" | "declined" | "closed";

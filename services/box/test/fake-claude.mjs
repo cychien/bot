@@ -5,7 +5,8 @@
 // owner's terminal holding it. Every start is logged to FAKE_CLAUDE_LOG with its argv and the credentials it saw.
 //
 // Messages: "slow:<ms>" waits before answering, "die" exits mid-turn, "limit" answers with the usage-limit error,
-// "tool" uses a tool first, "stream:<n>" streams its reply as n partial chunks 30 ms apart; anything else is echoed.
+// "tool" uses a tool first, "stream:<n>" streams its reply as n partial chunks 30 ms apart, "ask:<question>" asks the
+// owner through the box's `chat` MCP server; anything else is echoed.
 import { appendFileSync, existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
@@ -57,7 +58,7 @@ function result(text, isError = false) {
 }
 
 function serve() {
-  out({ type: "system", subtype: "init", cwd: process.cwd(), tools: ["Bash"], model: "fake" });
+  out({ type: "system", subtype: "init", cwd: process.cwd(), tools: ["Bash"], model: "fake", slash_commands: ["compact", "doctor", "seo-data"], terminal_slash_commands: ["doctor"], skills: ["seo-data"] });
   let queue = Promise.resolve();
   createInterface({ input: process.stdin }).on("line", (line) => {
     queue = queue.then(() => answer(JSON.parse(line)));
@@ -79,6 +80,15 @@ async function answer(message) {
   if (text === "tool") {
     out({ type: "assistant", message: { content: [{ type: "tool_use", id: "t1", name: "Bash", input: { command: "git status\ngit log" } }] } });
     out({ type: "user", message: { role: "user", content: [{ type: "tool_result", tool_use_id: "t1", content: "clean" }] } });
+  }
+  if (text.startsWith("ask:")) {
+    const chat = JSON.parse(flag("--mcp-config")).mcpServers.chat;
+    const authorization = chat.headers.Authorization.replace("${BOX_CHAT_SECRET}", process.env.BOX_CHAT_SECRET ?? "");
+    const call = { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "ask_user", arguments: { question: text.slice(4), options: ["Yes", "No"] } } };
+    const res = await fetch(chat.url, { method: "POST", headers: { "content-type": "application/json", authorization }, body: JSON.stringify(call) });
+    const reply = await res.json();
+    out({ type: "assistant", message: { content: [{ type: "tool_use", id: "t2", name: "mcp__chat__ask_user", input: call.params.arguments }] } });
+    out({ type: "user", message: { role: "user", content: [{ type: "tool_result", tool_use_id: "t2", content: reply.result.content[0].text }] } });
   }
   if (text.startsWith("stream:")) {
     out({ type: "stream_event", event: { type: "message_start", message: {} } });

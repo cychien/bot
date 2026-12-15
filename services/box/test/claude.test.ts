@@ -61,6 +61,15 @@ describe("spawning", () => {
     ]);
     assert.equal(fresh.cwd, "/home/sprite/brew-site");
     assert.deepEqual(spawnSpec(config, { id: S, fresh: false }, true, {}).argv.slice(9, 11), ["--resume", S]);
+    const offered = spawnSpec(config, { id: S, fresh: true }, false, {}, { url: "http://127.0.0.1:4100", secret: "s3cret" });
+    assert.deepEqual(JSON.parse(offered.argv[offered.argv.indexOf("--mcp-config") + 1]!).mcpServers.chat, {
+      type: "http",
+      url: `http://127.0.0.1:4100/mcp/${S}`,
+      headers: { Authorization: "Bearer ${BOX_CHAT_SECRET}" },
+    });
+    assert.equal(offered.env.BOX_CHAT_SECRET, "s3cret");
+    assert.equal(offered.argv.join(" ").includes("s3cret"), false);
+    assert.equal(JSON.parse(fresh.argv[fresh.argv.indexOf("--mcp-config") + 1]!).mcpServers.chat, undefined);
   });
 
   test("telemetry goes to the telemetry service under the bot token, logs only", () => {

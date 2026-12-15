@@ -11,6 +11,7 @@ import { basename } from "node:path";
 import type { UserBlock } from "./attachments.ts";
 import { type BoxFrame, DETAIL_LIMIT, type Outcome, type SessionRef, type Step, type TurnId, type TurnUsage, cut } from "../../chat/src/wire.ts";
 import type { BoxConfig, ModelAuth } from "./config.ts";
+import { type OwnerChannel, SECRET_ENV } from "./owner.ts";
 
 export interface SpawnSpec {
   argv: string[];
@@ -23,7 +24,7 @@ export interface SpawnSpec {
  *
  * No --model, --permission-mode, or --max-turns: the Sprite's ~/.claude/settings.json, written at provisioning in place
  * of Fly's, decides those. No AUTORUN_BOUNDARY_PID: that marks a session as an experiment in telemetry. */
-export function spawnSpec(config: BoxConfig, session: SessionRef, resume: boolean, base: NodeJS.ProcessEnv): SpawnSpec {
+export function spawnSpec(config: BoxConfig, session: SessionRef, resume: boolean, base: NodeJS.ProcessEnv, owner: OwnerChannel | null = null): SpawnSpec {
   return {
     argv: [
       config.claude,
@@ -38,20 +39,21 @@ export function spawnSpec(config: BoxConfig, session: SessionRef, resume: boolea
       resume ? "--resume" : "--session-id",
       session.id,
       "--mcp-config",
-      mcpConfig(config, session.id),
+      mcpConfig(config, session.id, owner),
     ],
-    env: childEnv(base, config.modelAuth, config),
+    env: { ...childEnv(base, config.modelAuth, config), ...(owner ? { [SECRET_ENV]: owner.secret } : {}) },
     cwd: config.project.dir,
   };
 }
 
 /** tools as this session's MCP server: the bot token, read from the environment by Claude Code's own `${VAR}`
  * expansion so it is not written into the argument list, and this session's id, so tools finds the session's
- * executions again after a resume. */
-export function mcpConfig(config: BoxConfig, session: string): string {
+ * executions again after a resume. And the box's own `chat` server, the same way, when it runs. */
+export function mcpConfig(config: BoxConfig, session: string, owner: OwnerChannel | null = null): string {
   return JSON.stringify({
     mcpServers: {
       tools: { type: "http", url: config.tools.href, headers: { Authorization: "Bearer ${BOT_TOKEN}", "X-Session": session } },
+      ...(owner ? { chat: { type: "http", url: `${owner.url}/mcp/${session}`, headers: { Authorization: `Bearer \${${SECRET_ENV}}` } } } : {}),
     },
   });
 }
@@ -240,7 +242,9 @@ export type Emit =
   | Omit<Extract<BoxFrame, { t: "started" }>, "seq">
   | Extract<BoxFrame, { t: "progress" }>
   | Extract<BoxFrame, { t: "delta" }>
-  | Omit<Extract<BoxFrame, { t: "finished" }>, "seq">;
+  | Omit<Extract<BoxFrame, { t: "finished" }>, "seq">
+  | Omit<Extract<BoxFrame, { t: "ask" }>, "seq">
+  | Omit<Extract<BoxFrame, { t: "notify" }>, "seq">;
 
 /** Text this short may be Claude Code's own refusal rather than a reply that happens to mention a limit. */
 const NOTICE_LENGTH = 500;

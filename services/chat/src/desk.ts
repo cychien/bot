@@ -297,6 +297,7 @@ export class Desk extends DurableObject<Env> {
     );
     this.sql.exec("UPDATE sessions SET last_turn_at = ? WHERE id = ?", now, p.session.id);
     const turn = `c:${clientId}`;
+    this.answered(project.name, now);
     const message = this.post({ bot: project.name, session: p.session.id, role: "owner", text, turn, clientId, attachments }, now);
     send(ws, { t: "sent", clientId, message });
     this.insertTurn({ id: turn, session: p.session.id, project: project.name, text }, now);
@@ -673,6 +674,10 @@ export class Desk extends DurableObject<Env> {
     }
     if (frame.t === "landed") return this.landed(sprite, ws, frame, now);
     if (frame.t === "commands") return this.commandsOf(sprite, frame.commands, now);
+    if (frame.t === "ask" || frame.t === "notify") {
+      this.needsOwner(sprite, frame, now);
+      return this.send(ws, { t: "ack", seq: frame.seq });
+    }
     const project = this.projectOfSprite(sprite);
     const turn = this.turn(frame.turn);
     if (frame.t === "progress") {
@@ -714,6 +719,42 @@ export class Desk extends DurableObject<Env> {
     this.sql.exec("UPDATE projects SET last_activity_at = ? WHERE name = ?", now, turn.project);
     const until = limitedUntil(next.outcome!, frame.t === "finished" ? Math.min(frame.at, now) : now);
     if (until !== null) this.sql.exec("INSERT OR REPLACE INTO settings (key, value) VALUES ('limited_until', ?)", String(until));
+  }
+
+  /** The bot needs the owner: its question as a card to answer, or a note, and a push either way. Once per frame, however
+   * often a reconnecting box sends it. */
+  private needsOwner(sprite: string, frame: Extract<BoxFrame, { t: "ask" | "notify" }>, now: number): void {
+    const project = this.projectOfSprite(sprite);
+    const turn = this.turn(frame.turn);
+    if (!project || !turn || turn.project !== project.name) return;
+    const key = `${sprite}:${frame.t}:${frame.turn}:${frame.seq}`;
+    if (this.sql.exec("INSERT OR IGNORE INTO land_events (id, at) VALUES (?, ?)", key, now).rowsWritten === 0) return;
+    if (frame.t === "notify") {
+      this.post({ bot: project.name, session: turn.session, role: "note", text: frame.text }, now);
+      this.notify(project.name, frame.text);
+      return;
+    }
+    const card: CardView = {
+      id: `q:${frame.turn}:${frame.seq}`,
+      kind: "question",
+      title: "Question",
+      detail: frame.question,
+      state: "open",
+      outcome: null,
+      links: [],
+      options: frame.options,
+      multi: frame.multi,
+    };
+    this.post({ bot: project.name, session: turn.session, role: "card", card }, now);
+    this.notify(project.name, `Asks: ${frame.question.split("\n")[0]}`);
+  }
+
+  /** The owner's message answers every question the bot left open. */
+  private answered(bot: string, now: number): void {
+    const open = this.sql
+      .exec("SELECT card_id FROM chat_messages WHERE bot = ? AND card_id LIKE 'q:%' AND json_extract(card, '$.state') = 'open'", bot)
+      .toArray();
+    for (const r of open) this.settleCard(String(r.card_id), "closed", "Answered", now);
   }
 
   /** The slash commands on `sprite`'s bot, told to every device when they change. */

@@ -4,6 +4,7 @@
 import { type ChildProcess, spawn } from "node:child_process";
 import { createInterface } from "node:readline";
 import type { DeskFrame, Outcome, SessionId, SessionRef, TurnId } from "../../chat/src/wire.ts";
+import type { OwnerChannel } from "./owner.ts";
 import { type Emit, FRESH_READING, LIMIT, type Reading, inTerminal, limitResetsAt, parseLine, spawnSpec, translate, userLine } from "./claude.ts";
 import type { UserBlock } from "./attachments.ts";
 import type { BoxConfig } from "./config.ts";
@@ -51,6 +52,7 @@ export class Supervisor {
   private readonly now: () => number;
   private readonly env: NodeJS.ProcessEnv;
   private quietSince: number;
+  private owner: OwnerChannel | null = null;
 
   constructor(
     config: BoxConfig,
@@ -120,6 +122,16 @@ export class Supervisor {
     this.end(hot, "SIGTERM");
   }
 
+  /** The box's `chat` MCP server, offered to every process started from now on. */
+  offer(owner: OwnerChannel): void {
+    this.owner = owner;
+  }
+
+  /** The turn `session`'s process is on, or null. */
+  inflight(session: SessionId): TurnId | null {
+    return this.hot.get(session)?.inflight ?? null;
+  }
+
   /** Sessions with a live process, for hello. */
   sessions(): SessionId[] {
     return [...this.hot.keys()];
@@ -181,7 +193,7 @@ export class Supervisor {
   /** Spawn per spawnSpec in its own process group (`detached: true`, never unref'd: the runner's start_new_session),
    * read stdout line by line through parseLine and translate, and on exit finish an in-flight turn. */
   private start(session: SessionRef, resume: boolean): Hot {
-    const spec = spawnSpec(this.config, session, resume, this.env);
+    const spec = spawnSpec(this.config, session, resume, this.env, this.owner);
     const child = this.spawner(spec.argv[0]!, spec.argv.slice(1), { cwd: spec.cwd, env: spec.env, detached: true, stdio: ["pipe", "pipe", "pipe"] });
     const hot: Hot = {
       session: session.id,

@@ -621,4 +621,47 @@ describe("push", () => {
     const bodies = await Promise.all(world.pushes.map(async (p) => JSON.parse(await read(p.body)).body));
     expect(bodies).toEqual(["Needs your OK: dataforseo.search-volume · $0.09", "Review cychien/brew-site#12: Make the hero blue", "cychien/brew-site#12 merged"]);
   });
+
+  it("puts the bot's question in its chat as a card with options and pushes it, and the owner's next message answers it", async () => {
+    const { sub, read } = await subscriber("https://push.example/phone");
+    await subscribe(sub);
+    const box = await Box.connect();
+    const phone = await device();
+    await phone.send({ t: "send", bot: "brew-site", clientId: "m1", text: "set up the keyword research" });
+    await vi.waitFor(() => expect(box.turns()).toHaveLength(1));
+    const t = box.turns()[0]!;
+    await box.durable({ t: "accepted", turn: t.turn });
+    await box.durable({ t: "started", turn: t.turn, session: t.session.id, at: now() });
+    const ask = { t: "ask" as const, turn: t.turn, question: "Which market should I research?\nThe site sells in both.", options: ["Taiwan", "Japan"], multi: false };
+    const seq = await box.durable(ask);
+    await box.send({ ...ask, seq });
+    await box.durable({ t: "notify", turn: t.turn, text: "PR #12 is ready for your review." });
+    await vi.waitFor(() => expect(world.pushes).toHaveLength(2));
+    expect(await Promise.all(world.pushes.map(async (p) => JSON.parse(await read(p.body)).body))).toEqual([
+      "Asks: Which market should I research?",
+      "PR #12 is ready for your review.",
+    ]);
+    const cards = () => phone.frames.filter((f) => f.t === "event" && f.kind === "message" && f.message.role === "card").map((f) => f.message.card);
+    expect(cards()).toEqual([
+      { id: `q:${t.turn}:${seq}`, kind: "question", title: "Question", detail: "Which market should I research?\nThe site sells in both.", state: "open", outcome: null, links: [], options: ["Taiwan", "Japan"], multi: false },
+    ]);
+    expect(phone.frames.some((f) => f.t === "event" && f.kind === "message" && f.message.role === "note" && f.message.text === "PR #12 is ready for your review.")).toBe(true);
+
+    await box.durable({ t: "finished", turn: t.turn, outcome: { kind: "done" }, reply: "Asked which market.", usage: null, at: now() });
+    await phone.send({ t: "send", bot: "brew-site", clientId: "m2", text: "Taiwan" });
+    await vi.waitFor(() => expect(cards().at(-1)).toMatchObject({ id: `q:${t.turn}:${seq}`, state: "closed", outcome: "Answered" }));
+    await vi.waitFor(() => expect(box.turns()).toHaveLength(2));
+    expect(box.turns()[1]!.text).toBe("Taiwan");
+  });
+
+  it("refuses a question for a turn of another bot", async () => {
+    await Box.connect();
+    const other = await Box.connect("bot-garden-token", { project: "garden", sprite: "bot-garden", url: "https://http--bot-garden--default--bot-979.sprites.app" });
+    const phone = await device();
+    await phone.send({ t: "send", bot: "brew-site", clientId: "m1", text: "hi" });
+    await tick(0);
+    const [turn] = await rows("SELECT id FROM turns");
+    await other.durable({ t: "ask", turn: String(turn!.id), question: "Mine?", options: [], multi: false });
+    expect(await rows("SELECT id FROM chat_messages WHERE role = 'card'")).toEqual([]);
+  });
 });

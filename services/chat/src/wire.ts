@@ -110,6 +110,10 @@ export type BoxFrame =
   /** Not durable: the slash commands Claude Code offers on this Sprite, its skills with their descriptions, sent when
    * they change and on every link open. */
   | { t: "commands"; commands: Command[] }
+  /** The bot asks the owner something mid-turn (its `ask_user` tool): a card with the options to tap, and a push. */
+  | { t: "ask"; seq: number; turn: TurnId; question: string; options: string[]; multi: boolean }
+  /** The bot needs the owner and goes on working (its `notify_user` tool): a note in its chat, and a push. */
+  | { t: "notify"; seq: number; turn: TurnId; text: string }
   /** One owner-visible event of the land runner's drain, a note in the bot's chat. `id` is the event's own, so a frame
    * sent again after a reconnect is shown once. */
   | { t: "landed"; seq: number; id: string; pr: string; text: string };
@@ -150,7 +154,11 @@ function repos(value: unknown): RepoSlug[] | null {
 }
 
 export type DurableBoxFrame = Extract<BoxFrame, { seq: number }>;
-export type TurnFrame = Extract<DurableBoxFrame, { turn: TurnId }>;
+export type TurnFrame = Extract<DurableBoxFrame, { t: "accepted" | "started" | "finished" }>;
+
+export const QUESTION_LIMIT = 2000;
+export const OPTIONS_LIMIT = 8;
+export const OPTION_LIMIT = 200;
 
 const ID_LIMIT = 200;
 const STEPS_LIMIT = 40;
@@ -315,6 +323,15 @@ export function parseBoxFrame(data: string): BoxFrame | null {
       const list = commands(f.commands);
       return list ? { t: "commands", commands: list } : null;
     }
+    case "ask": {
+      if (!count(f.seq) || !id(f.turn) || typeof f.question !== "string" || f.question.trim() === "" || typeof f.multi !== "boolean") return null;
+      if (!Array.isArray(f.options) || f.options.length > OPTIONS_LIMIT || !f.options.every((o) => typeof o === "string" && o.trim() !== "")) return null;
+      const options = (f.options as string[]).map((o) => cut(o, OPTION_LIMIT));
+      return { t: "ask", seq: f.seq, turn: f.turn, question: cut(f.question, QUESTION_LIMIT), options, multi: f.multi };
+    }
+    case "notify":
+      if (!count(f.seq) || !id(f.turn) || typeof f.text !== "string" || f.text.trim() === "") return null;
+      return { t: "notify", seq: f.seq, turn: f.turn, text: cut(f.text, QUESTION_LIMIT) };
     case "landed":
       if (!count(f.seq) || !id(f.id) || typeof f.pr !== "string" || !PR.test(f.pr) || typeof f.text !== "string" || f.text === "") return null;
       return { t: "landed", seq: f.seq, id: f.id, pr: f.pr, text: cut(f.text, TEXT_LIMIT) };

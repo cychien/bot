@@ -65,6 +65,10 @@ function say(key: string, n: number): string {
     case "TaskCreate":
     case "TaskUpdate":
       return "Updated the task list";
+    case "chat.ask_user":
+      return n === 1 ? "Asked you a question" : `Asked you ${n} questions`;
+    case "chat.notify_user":
+      return n === 1 ? "Notified you" : `Notified you ${n} times`;
     default:
       return n === 1 ? `Used ${key}` : `Used ${key} ${n} times`;
   }
