@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, test } from "node:test";
-import { Background, CPU_EVERY_MS, treeTicks } from "../src/background.ts";
+import { Background, CPU_EVERY_MS, CPU_FLOOR_TICKS, treeTicks } from "../src/background.ts";
 import { ConfigError, loadConfig } from "../src/config.ts";
 import { type Entry, Journal, KEPT_TURNS } from "../src/journal.ts";
 import { landEvent, landRepos } from "../src/land.ts";
@@ -289,16 +289,19 @@ describe("background tasks", () => {
     assert.equal(b.holds(1, 60_000, cpu), true, "the CPU read here is the first, so it is no progress yet");
     now += CPU_EVERY_MS;
     assert.equal(b.holds(1, 60_000, cpu), false, "no output and no CPU for stuckMs");
-    ticks += 1;
+    ticks += CPU_FLOOR_TICKS - 1;
     now += CPU_EVERY_MS;
-    assert.equal(b.holds(1, 60_000, cpu), true, "its process tree used CPU");
+    assert.equal(b.holds(1, 60_000, cpu), false, "an idle server's timers are no progress");
+    ticks += CPU_FLOOR_TICKS;
+    now += CPU_EVERY_MS;
+    assert.equal(b.holds(1, 60_000, cpu), true, "its processes worked");
     assert.equal(b.working(), true);
     b.see({ type: "tasks", tasks: ["b1"] });
     assert.equal(b.working(), false);
     assert.equal(b.holds(1, 60_000, cpu), false);
   });
 
-  test("a process tree's CPU ticks count every descendant but a sentinel's, from /proc", () => {
+  test("a process tree's CPU ticks count every descendant but a sentinel's, and not Claude Code's own, from /proc", () => {
     const proc = dir();
     const add = (pid: number, parent: number, ticks: number, command: string) => {
       mkdirSync(join(proc, String(pid)));
@@ -311,7 +314,7 @@ describe("background tasks", () => {
     add(13, 10, 5, "/bin/zsh -c python3 sentinel.py until");
     add(14, 13, 7, "python3 sentinel.py until -- gh pr checks 3");
     add(15, 1, 999, "something else");
-    assert.equal(treeTicks(10, proc), 101 + 21 + 301, "the shell that runs a sentinel is its own");
+    assert.equal(treeTicks(10, proc), 21 + 301, "Claude Code's own ticks and a sentinel's shell are left out");
     assert.equal(treeTicks(99, proc), null);
     assert.equal(treeTicks(10, join(proc, "missing")), null);
   });

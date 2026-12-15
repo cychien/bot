@@ -7,8 +7,12 @@ import type { StreamMessage } from "./claude.ts";
 
 const SENTINEL = /sentinel\.py/;
 export const CPU_EVERY_MS = 30_000;
+/** 2% of one core over CPU_EVERY_MS at Linux's 100 ticks a second: a build or a test run uses far more, and an idle
+ * server's timers far less, so only real work counts as progress. */
+export const CPU_FLOOR_TICKS = 60;
 
-/** CPU ticks the process tree under `root` used, leaving out sentinels; null where /proc cannot be read. */
+/** CPU ticks the processes under `root` used, leaving out `root` itself (Claude Code keeps busy with its own timers and
+ * connections even while nothing runs) and sentinels; null where /proc cannot be read. */
 export function treeTicks(root: number, proc = "/proc"): number | null {
   const rows = new Map<number, { parent: number; ticks: number; command: string }>();
   let names: string[];
@@ -38,7 +42,7 @@ export function treeTicks(root: number, proc = "/proc"): number | null {
     ticks += row.ticks;
     for (const child of children.get(pid) ?? []) walk(child);
   };
-  walk(root);
+  for (const child of children.get(root) ?? []) walk(child);
   return ticks;
 }
 
@@ -78,14 +82,14 @@ export class Background {
   }
 
   /** Whether the Sprite stays awake for this process: a task that is not a sentinel runs and something made progress in
-   * the last `stuckMs`, its output or the CPU its process tree used, read at most every CPU_EVERY_MS. */
+   * the last `stuckMs`, its output or at least CPU_FLOOR_TICKS of CPU its processes used, read at most every CPU_EVERY_MS. */
   holds(root: number | undefined, stuckMs: number, ticks: (root: number) => number | null = treeTicks): boolean {
     if (!this.working()) return false;
     const now = this.now();
     if (root !== undefined && now - this.sampledAt >= CPU_EVERY_MS) {
       this.sampledAt = now;
       const used = ticks(root);
-      if (used !== null && this.ticks !== null && used > this.ticks) this.progressAt = now;
+      if (used !== null && this.ticks !== null && used - this.ticks >= CPU_FLOOR_TICKS) this.progressAt = now;
       this.ticks = used;
     }
     return now - this.progressAt < stuckMs;
