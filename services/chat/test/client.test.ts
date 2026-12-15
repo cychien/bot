@@ -406,7 +406,7 @@ describe("tabs", () => {
     await phone.send({ t: "tab", op: "close", bot: "brew-site", tab: "tab-a" });
     await vi.waitFor(() => expect(box.received.filter((f) => f.t === "stop")).toEqual([{ t: "stop", session: t.session.id }]));
     await vi.waitFor(() => expect(lastTab(phone, "tab-a")).toMatchObject({ closedAt: expect.any(Number), queued: false }));
-    expect(await rows("SELECT text, state, outcome FROM turns ORDER BY queued_at")).toEqual([
+    expect(await rows("SELECT text, state, outcome FROM turns ORDER BY queued_at, rowid")).toEqual([
       { text: "long job", state: "started", outcome: null },
       { text: "then this", state: "finished", outcome: '{"kind":"stopped"}' },
     ]);

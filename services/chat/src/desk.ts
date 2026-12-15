@@ -270,7 +270,7 @@ export class Desk extends DurableObject<Env> {
       .toArray()
       .map(toMessageView);
     const turns = this.sql
-      .exec("SELECT turns.*, sessions.tab FROM turns JOIN sessions ON sessions.id = turns.session WHERE turns.state != 'finished' ORDER BY queued_at")
+      .exec("SELECT turns.*, sessions.tab FROM turns JOIN sessions ON sessions.id = turns.session WHERE turns.state != 'finished' ORDER BY turns.queued_at, turns.rowid")
       .toArray()
       .map((r) => turnView(toTurn(r), String(r.tab)));
     const tabs = this.sql.exec("SELECT * FROM tabs ORDER BY created_at, id").toArray().map((r) => this.tabView(toTab(r)));
