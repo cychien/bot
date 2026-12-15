@@ -4,19 +4,17 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { COMMAND_DESCRIPTION_LIMIT, type Command, cut } from "../../chat/src/wire.ts";
 
-/** Claude Code's own commands that do something in a chat, in its words. Others are offered with no description. */
+/** Claude Code's own commands worth offering in a chat, in its words. The rest (a heap dump, a terminal color, `/clear`,
+ * which the chat's New conversation does) are left out, though typing one still runs it. */
 const OWN: Record<string, string> = {
   compact: "Summarize the conversation so far to free up context",
-  clear: "Start over with an empty context",
   context: "Show what fills the context",
-  usage: "Show the plan's usage",
+  usage: "Show this session's cost and usage",
   model: "Show or switch the model",
   effort: "Show or set the reasoning effort",
   init: "Write a CLAUDE.md that describes this repository",
   "security-review": "Review the pending changes for security issues",
   recap: "Recap this session",
-  mcp: "Show the MCP servers",
-  agents: "Show the subagents",
 };
 
 /** A skill's description, from the first SKILL.md of `dirs` that has one. */
@@ -35,11 +33,13 @@ export function skillDescription(name: string, dirs: readonly string[]): string 
   return "";
 }
 
-/** The commands as the client offers them, skills described from `dirs`, sorted by name. */
+/** The commands as the client offers them: the skills, described from `dirs`, and Claude Code's own worth offering, sorted
+ * by name. */
 export function describe(commands: readonly string[], skills: readonly string[], dirs: readonly string[]): Command[] {
   const skill = new Set(skills);
   return [...new Set(commands)]
-    .map((name) => ({ name, description: skill.has(name) ? skillDescription(name, dirs) : (OWN[name] ?? "") }))
+    .filter((name) => skill.has(name) || name in OWN)
+    .map((name) => ({ name, description: skill.has(name) ? skillDescription(name, dirs) : OWN[name]! }))
     .sort((a, b) => a.name.localeCompare(b.name));
 }
 

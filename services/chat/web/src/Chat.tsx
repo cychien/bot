@@ -469,10 +469,10 @@ function Composer(props: {
       {offering && (
         <ul className="commands" role="listbox" aria-label="Commands">
           {offered.map((c, i) => (
-            <li key={c.name} role="option" aria-selected={i === active}>
+            <li key={c.name} role="option" aria-selected={!touch && i === active}>
               <button
                 type="button"
-                className={i === active ? "active" : ""}
+                className={!touch && i === active ? "active" : ""}
                 onMouseDown={(e) => e.preventDefault()}
                 onClick={() => pick(c)}
                 ref={(el) => {

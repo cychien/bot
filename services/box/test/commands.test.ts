@@ -29,12 +29,12 @@ test("a skill is described from the first SKILL.md that has a description", () =
   assert.equal(skillDescription("missing", [home]), "");
 });
 
-test("commands are offered sorted, skills with their description and Claude Code's own in its words", () => {
+test("skills are offered with their description and Claude Code's own useful ones in its words, sorted, the rest left out", () => {
   const { home, project } = skills();
-  assert.deepEqual(describe(["seo-data", "compact", "deploy", "heapdump", "seo-data"], ["seo-data", "deploy"], [home, project]), [
+  assert.deepEqual(describe(["seo-data", "compact", "deploy", "heapdump", "clear", "color", "seo-data", "nameless"], ["seo-data", "deploy", "nameless"], [home, project]), [
     { name: "compact", description: "Summarize the conversation so far to free up context" },
     { name: "deploy", description: "Ships this repository." },
-    { name: "heapdump", description: "" },
+    { name: "nameless", description: "" },
     { name: "seo-data", description: "The shared data layer of the SEO skills." },
   ]);
 });
