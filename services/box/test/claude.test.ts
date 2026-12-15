@@ -2,8 +2,10 @@ import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 import {
   AuthError,
+  INITIALIZE_LINE,
   type Reading,
   childEnv,
+  choiceLines,
   inTerminal,
   limitResetsAt,
   parseLine,
@@ -70,6 +72,24 @@ describe("spawning", () => {
     assert.equal(offered.env.BOX_CHAT_SECRET, "s3cret");
     assert.equal(offered.argv.join(" ").includes("s3cret"), false);
     assert.equal(JSON.parse(fresh.argv[fresh.argv.indexOf("--mcp-config") + 1]!).mcpServers.chat, undefined);
+  });
+
+  test("the owner's model and effort start the process; Claude Code's default is left alone", () => {
+    assert.deepEqual(spawnSpec(config, { id: S, fresh: true }, false, {}, null, { model: "opus", effort: "high" }).argv.slice(-4), ["--model", "opus", "--effort", "high"]);
+    assert.deepEqual(spawnSpec(config, { id: S, fresh: true }, false, {}, null, { model: "haiku", effort: null }).argv.slice(-2), ["--model", "haiku"]);
+    assert.equal(spawnSpec(config, { id: S, fresh: true }, false, {}, null, { model: null, effort: null }).argv.includes("--model"), false);
+  });
+
+  test("a live process switches model and effort with the control requests /model sends, and only what changed", () => {
+    const requests = (lines: string) => lines.split("\n").filter(Boolean).map((l) => JSON.parse(l).request);
+    assert.deepEqual(requests(choiceLines({ model: null, effort: null }, { model: "opus", effort: "low" })), [
+      { subtype: "set_model", model: "opus" },
+      { subtype: "apply_flag_settings", settings: { effortLevel: "low" } },
+    ]);
+    assert.deepEqual(requests(choiceLines({ model: "opus", effort: "low" }, { model: null, effort: "low" })), [{ subtype: "set_model" }]);
+    assert.deepEqual(requests(choiceLines({ model: "opus", effort: "low" }, { model: "opus", effort: null })), [{ subtype: "apply_flag_settings", settings: { effortLevel: null } }]);
+    assert.equal(choiceLines({ model: "opus", effort: "low" }, { model: "opus", effort: "low" }), "");
+    assert.deepEqual(requests(INITIALIZE_LINE), [{ subtype: "initialize" }]);
   });
 
   test("telemetry goes to the telemetry service under the bot token, logs only", () => {
@@ -177,6 +197,25 @@ describe("reading stream-json", () => {
       { type: "results", results: [{ id: "tu1", text: "3 passed", failed: false }, { id: "tu2", text: "no such file\n[image]", failed: true }] },
     );
     assert.equal(parseLine('{"type":"stream_event","event":{"type":"content_block_delta"}}'), null);
+    assert.deepEqual(
+      parseLine(
+        JSON.stringify({
+          type: "control_response",
+          response: {
+            subtype: "success",
+            request_id: "r",
+            response: {
+              models: [
+                { value: "opus", displayName: "Opus", description: "Opus 5.5", supportsEffort: true, supportedEffortLevels: ["low", "max", "Ultra!"] },
+                { value: "haiku", displayName: "Haiku", description: "Haiku 4.5", supportedEffortLevels: ["low"] },
+              ],
+            },
+          },
+        }),
+      ),
+      { type: "models", models: [{ value: "opus", name: "Opus", description: "Opus 5.5", efforts: ["low", "max"] }, { value: "haiku", name: "Haiku", description: "Haiku 4.5", efforts: [] }] },
+    );
+    assert.deepEqual(parseLine('{"type":"control_response","response":{"subtype":"success","request_id":"r"}}'), { type: "control" });
     assert.equal(parseLine("not json"), null);
     assert.equal(parseLine("[1,2]"), null);
     assert.deepEqual(

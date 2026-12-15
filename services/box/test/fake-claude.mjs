@@ -6,7 +6,9 @@
 //
 // Messages: "slow:<ms>" waits before answering, "die" exits mid-turn, "limit" answers with the usage-limit error,
 // "tool" uses a tool first, "stream:<n>" streams its reply as n partial chunks 30 ms apart, "ask:<question>" asks the
-// owner through the box's `chat` MCP server; anything else is echoed.
+// owner through the box's `chat` MCP server, "model?" says the model and effort it runs with; anything else is echoed.
+// Control requests are answered as Claude Code does: `initialize` with its models, `set_model` and
+// `apply_flag_settings` by switching what "model?" says.
 import { appendFileSync, existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
@@ -39,6 +41,13 @@ const fail = (words) => process.stderr.write(words, () => process.exit(1));
 const out = (message) => process.stdout.write(JSON.stringify({ ...message, session_id: session }) + "\n");
 const prior = existsSync(transcript) ? readFileSync(transcript, "utf8").split("\n").filter(Boolean).length : 0;
 let turns = 0;
+let model = flag("--model") ?? "default";
+let effort = flag("--effort") ?? "auto";
+const MODELS = [
+  { value: "default", resolvedModel: "claude-sonnet-5-5", displayName: "Default (recommended)", description: "Sonnet 5.5 · Efficient for routine tasks", supportsEffort: true, supportedEffortLevels: ["low", "medium", "high", "xhigh", "max"] },
+  { value: "opus", resolvedModel: "claude-opus-5-5", displayName: "Opus", description: "Opus 5.5 · Best for everyday, complex tasks", supportsEffort: true, supportedEffortLevels: ["low", "medium", "high", "xhigh", "max"] },
+  { value: "haiku", resolvedModel: "claude-haiku-4-5-20251001", displayName: "Haiku", description: "Haiku 4.5 · Fastest for quick answers" },
+];
 const totals = { cost: 0, input: 0, output: 0 };
 
 
@@ -66,10 +75,19 @@ function serve() {
   process.stdin.on("end", () => queue.then(() => process.exit(0)));
 }
 
+function control({ request_id, request }) {
+  if (request.subtype === "set_model") model = request.model ?? "default";
+  if (request.subtype === "apply_flag_settings") effort = request.settings.effortLevel ?? "auto";
+  const response = request.subtype === "initialize" ? { response: { commands: [], models: MODELS } } : {};
+  process.stdout.write(JSON.stringify({ type: "control_response", response: { subtype: "success", request_id, ...response } }) + "\n");
+}
+
 async function answer(message) {
+  if (message.type === "control_request") return control(message);
   const blocks = message.message.content;
   const images = blocks.filter((b) => b.type === "image").map((b) => `[${b.source.media_type} ${Buffer.from(b.source.data, "base64").length} bytes]`);
-  const text = [...images, ...blocks.filter((b) => b.type === "text").map((b) => b.text)].join(" ");
+  const typed = [...images, ...blocks.filter((b) => b.type === "text").map((b) => b.text)].join(" ");
+  const text = typed === "model?" ? `${model}/${effort}` : typed;
   appendFileSync(transcript, JSON.stringify({ text }) + "\n");
   turns += 1;
   const replay = JSON.stringify({ type: "user", message: message.message, isReplay: true, session_id: session }) + "\n";

@@ -25,6 +25,7 @@ async function readStdin(): Promise<string> {
 }
 import { Supervisor, type TurnFrame } from "./supervisor.ts";
 import { turnContent } from "./attachments.ts";
+import type { ModelOption } from "../../chat/src/wire.ts";
 
 export const TICK_MS = 1000;
 /** A tick this late means the Sprite was paused: whatever backoff was running is stale. */
@@ -50,12 +51,20 @@ export async function start(config: BoxConfig, env: NodeJS.ProcessEnv = process.
   const home = env.HOME ?? homedir();
   const commands = new Commands(
     [join(home, ".claude", "skills"), join(config.project.dir, ".claude", "skills"), join(home, ".agents", "skills")],
-    (list) => link.sendCommands(list),
+    (list) => link.sendOffer({ t: "commands", commands: list }),
   );
+  let models: ModelOption[] | null = null;
   const supervisor: Supervisor = new Supervisor(
     config,
     journal,
-    { emit: (frame) => link.emit(frame), commands: (names, skills) => commands.report(names, skills) },
+    {
+      emit: (frame) => link.emit(frame),
+      commands: (names, skills) => commands.report(names, skills),
+      models: (list) => {
+        models = list;
+        link.sendOffer({ t: "models", models: list });
+      },
+    },
     undefined,
     undefined,
     env,
@@ -76,7 +85,10 @@ export async function start(config: BoxConfig, env: NodeJS.ProcessEnv = process.
       else if (frame.t === "land") land.run();
       else if (frame.t === "land-stop") land.stop();
     },
-    opened: () => commands.opened(),
+    opened: () => {
+      commands.opened();
+      if (models) link.sendOffer({ t: "models", models });
+    },
   });
   supervisor.recover();
   const doorbell = new Doorbell(config.hold.doorbellPort, (warm) => {

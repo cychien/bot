@@ -37,13 +37,21 @@ export interface AttachmentRef {
   size: number;
 }
 
+/** The model and reasoning effort a session runs with, as `--model`/`--effort` and Claude Code's `set_model` take them.
+ * Null leaves it to Claude Code's default. */
+export interface ModelChoice {
+  model: string | null;
+  effort: string | null;
+}
+
 export const ATTACHMENT_MAX_BYTES = 25 * 1024 * 1024;
 export const ATTACHMENTS_PER_MESSAGE = 10;
 
 export type DeskFrame =
   /** One owner message for one session. The box injects turns of a session one at a time, in the order received.
-   * `attachments` is absent when there are none, so a box that predates them reads every other turn as before. */
-  | { t: "turn"; turn: TurnId; session: SessionRef; text: string; attachments?: AttachmentRef[] }
+   * `attachments` is absent when there are none, so a box that predates them reads every other turn as before. `choice`
+   * is the model the session runs the turn with: the box switches a live process to it before the turn. */
+  | { t: "turn"; turn: TurnId; session: SessionRef; text: string; attachments?: AttachmentRef[]; choice?: ModelChoice }
   /** Stop the session's running turn now (the owner's Stop): its process is ended; the transcript stays resumable. */
   | { t: "stop"; session: SessionId }
   /** Durable frames up to `seq` arrived; the box may forget them. */
@@ -110,6 +118,9 @@ export type BoxFrame =
   /** Not durable: the slash commands Claude Code offers on this Sprite, its skills with their descriptions, sent when
    * they change and on every link open. */
   | { t: "commands"; commands: Command[] }
+  /** Not durable: the models Claude Code on this Sprite offers, as its `/model` lists them, sent once known and on every
+   * link open. */
+  | { t: "models"; models: ModelOption[] }
   /** The bot asks the owner something mid-turn (its `ask_user` tool): a card with the options to tap, and a push. */
   | { t: "ask"; seq: number; turn: TurnId; question: string; options: string[]; multi: boolean }
   /** The bot needs the owner and goes on working (its `notify_user` tool): a note in its chat, and a push. */
@@ -137,6 +148,46 @@ function commands(value: unknown): Command[] | null {
     const c = object(item);
     if (!c || typeof c.name !== "string" || !COMMAND_NAME.test(c.name) || typeof c.description !== "string") return null;
     out.push({ name: c.name, description: cut(c.description, COMMAND_DESCRIPTION_LIMIT) });
+  }
+  return out;
+}
+
+/** A model the owner can pick, as Claude Code's `/model` lists it. `value` is what `--model` takes ("default", "opus",
+ * a full model id); `efforts` are the reasoning efforts it takes, none when it takes no effort setting. */
+export interface ModelOption {
+  value: string;
+  name: string;
+  description: string;
+  efforts: string[];
+}
+
+export const MODELS_LIMIT = 40;
+const MODEL_TEXT_LIMIT = 200;
+const MODEL_VALUE = /^[A-Za-z0-9][A-Za-z0-9.:_\[\]-]{0,79}$/;
+const EFFORT = /^[a-z]{1,20}$/;
+
+export function modelValue(value: unknown): value is string {
+  return typeof value === "string" && MODEL_VALUE.test(value);
+}
+
+export function effortValue(value: unknown): value is string {
+  return typeof value === "string" && EFFORT.test(value);
+}
+
+export function modelChoice(value: unknown): ModelChoice | null {
+  const v = object(value);
+  if (!v || !(v.model === null || modelValue(v.model)) || !(v.effort === null || effortValue(v.effort))) return null;
+  return { model: v.model, effort: v.effort };
+}
+
+export function models(value: unknown): ModelOption[] | null {
+  if (!Array.isArray(value) || value.length > MODELS_LIMIT) return null;
+  const out: ModelOption[] = [];
+  for (const item of value) {
+    const m = object(item);
+    if (!m || !modelValue(m.value) || typeof m.name !== "string" || typeof m.description !== "string") return null;
+    if (!Array.isArray(m.efforts) || m.efforts.length > 10 || !m.efforts.every(effortValue)) return null;
+    out.push({ value: m.value, name: cut(m.name, MODEL_TEXT_LIMIT), description: cut(m.description, MODEL_TEXT_LIMIT), efforts: m.efforts as string[] });
   }
   return out;
 }
@@ -268,9 +319,10 @@ export function parseDeskFrame(data: string): DeskFrame | null {
     case "turn": {
       const session = sessionRef(f.session);
       if (!id(f.turn) || !session || typeof f.text !== "string") return null;
-      if (f.attachments === undefined) return { t: "turn", turn: f.turn, session, text: f.text };
-      const attachments = attachmentRefs(f.attachments);
-      return attachments ? { t: "turn", turn: f.turn, session, text: f.text, attachments } : null;
+      const attachments = f.attachments === undefined ? [] : attachmentRefs(f.attachments);
+      const choice = f.choice === undefined ? undefined : modelChoice(f.choice);
+      if (!attachments || choice === null) return null;
+      return { t: "turn", turn: f.turn, session, text: f.text, ...(attachments.length ? { attachments } : {}), ...(choice ? { choice } : {}) };
     }
     case "stop":
       return id(f.session) ? { t: "stop", session: f.session } : null;
@@ -322,6 +374,10 @@ export function parseBoxFrame(data: string): BoxFrame | null {
     case "commands": {
       const list = commands(f.commands);
       return list ? { t: "commands", commands: list } : null;
+    }
+    case "models": {
+      const list = models(f.models);
+      return list ? { t: "models", models: list } : null;
     }
     case "ask": {
       if (!count(f.seq) || !id(f.turn) || typeof f.question !== "string" || f.question.trim() === "" || typeof f.multi !== "boolean") return null;

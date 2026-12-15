@@ -26,7 +26,7 @@ import { parts, phrase, running } from "../web/src/toolGroups";
 const TPE = "Asia/Taipei";
 const T0 = Date.UTC(2026, 11, 7, 1, 0);
 
-const project: Project = { name: "brew-site", sprite: "brew-site", lastActivityAt: null, label: null, job: null, state: null };
+const project: Project = { name: "brew-site", sprite: "brew-site", lastActivityAt: null, label: null, job: null, state: null, model: null, efforts: {} };
 const tab: Tab = { id: "t1", bot: "brew-site", title: "", main: false, current: null, createdAt: 0, lastActivityAt: 0, closedAt: null };
 const session = (id: string, tabId = "t1"): Session => ({ id, project: "brew-site", tab: tabId, createdAt: 0, lastTurnAt: 0, fresh: false });
 const turn = (id: string, s: string, state: Turn["state"], queuedAt: number): Turn => ({

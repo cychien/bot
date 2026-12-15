@@ -15,7 +15,7 @@
 // idle month costs no duration.
 import { DurableObject } from "cloudflare:workers";
 import type { Notice } from "../../gateway/src/contract";
-import { type BotView, type CardView, type ClientFrame, type EventBody, type TabView, tabTitle, type MessageView, type Process, type Role, SNAPSHOT_MESSAGES, type ServerFrame, type TranscriptStep, type TurnView, fold, light, parseClientFrame, transcript } from "./clientwire";
+import { type BotView, type CardView, type ClientFrame, DEFAULT_MODEL, type EventBody, type TabView, tabTitle, type MessageView, type Process, type Role, SNAPSHOT_MESSAGES, type ServerFrame, type TranscriptStep, type TurnView, fold, light, parseClientFrame, transcript } from "./clientwire";
 import type { Env } from "./env";
 import {
   type BotState,
@@ -44,7 +44,7 @@ import {
 import { clientCard, limitedLine } from "./render";
 import type { LandReview } from "../../relay/src/env";
 import { type PushSubscription, type Vapid, sendPush } from "./webpush";
-import { type AttachmentRef, type BoxFrame, type Command, type DeskFrame, type Outcome, type TurnFrame, type SessionId, type SessionRef, type Step, type TurnUsage, WIRE_VERSION, cut, parseBoxFrame } from "./wire";
+import { type AttachmentRef, type BoxFrame, type Command, type DeskFrame, type ModelChoice, type ModelOption, type Outcome, type TurnFrame, type SessionId, type SessionRef, type Step, type TurnUsage, WIRE_VERSION, cut, parseBoxFrame } from "./wire";
 
 /** What a hibernated socket remembers: the Sprite (and so the project) on the other end, the bot token it connected
  * with, when it connected, and when the gateway last said that token still names that Sprite. */
@@ -117,6 +117,11 @@ const ADDED_COLUMNS = [
   ["chat_messages", "card_id", "TEXT"],
   ["chat_messages", "process", "TEXT"],
   ["projects", "commands", "TEXT"],
+  ["projects", "models", "TEXT"],
+  ["projects", "model", "TEXT"],
+  ["projects", "efforts", "TEXT NOT NULL DEFAULT '{}'"],
+  ["sessions", "model", "TEXT"],
+  ["sessions", "effort", "TEXT"],
 ] as const;
 
 /** What Telegram left in an object made before it retired: its tables, and the columns it needed. */
@@ -227,6 +232,9 @@ export class Desk extends DurableObject<Env> {
       case "tab":
         this.clientTab(frame, now);
         break;
+      case "model":
+        this.clientModel(frame.bot, frame.tab ?? mainTab(frame.bot), frame.model, frame.effort);
+        break;
       case "make":
         await this.clientMake(ws, frame.clientId, frame.name, frame.job, now);
         break;
@@ -270,7 +278,13 @@ export class Desk extends DurableObject<Env> {
         .toArray()
         .map((r) => [String(r.name), json<Command[]>(r.commands)]),
     );
-    send(ws, { t: "snapshot", seq: last, bots: this.botViews(), tabs, messages, turns, commands });
+    const models = Object.fromEntries(
+      this.sql
+        .exec("SELECT name, models FROM projects WHERE models IS NOT NULL")
+        .toArray()
+        .map((r) => [String(r.name), json<ModelOption[]>(r.models)]),
+    );
+    send(ws, { t: "snapshot", seq: last, bots: this.botViews(), tabs, messages, turns, commands, models });
   }
 
   private lastSeq(): number {
@@ -354,16 +368,18 @@ export class Desk extends DurableObject<Env> {
   }
 
   /** A new conversation in a tab: a fresh session becomes its current at once, after a divider every device draws, and
-   * its process starts while the owner types. Pressed again before a message, it changes nothing. */
+   * its process starts while the owner types. It keeps the tab's model, as `/clear` does. Pressed again before a
+   * message, it changes nothing. */
   private clientFresh(bot: string, tabId: TabId, now: number): void {
     const project = this.project(bot);
     const tab = this.tab(tabId);
     if (!project || !tab || tab.bot !== project.name || tab.closedAt !== null) return;
     if (tab.current === null || this.turnsOf(tab.current).length === 0) return;
     const session: Session = { id: crypto.randomUUID(), project: project.name, tab: tab.id, createdAt: now, lastTurnAt: now, fresh: true };
-    this.insertSession(session);
+    this.insertSession(session, this.choiceOf(tab.current));
     this.sql.exec("UPDATE tabs SET current = ? WHERE id = ?", session.id, tab.id);
     this.post({ bot: project.name, tab: tab.id, role: "divider" }, now);
+    this.tabChanged(tab.id);
     if (reachable(project)) this.warm(project, { id: session.id, fresh: true }, now);
   }
 
@@ -408,6 +424,28 @@ export class Desk extends DurableObject<Env> {
     for (const r of dropped) this.turnChanged(String(r.id));
     this.sql.exec("UPDATE tabs SET closed_at = ? WHERE id = ?", now, tab.id);
     this.tabChanged(tab.id);
+  }
+
+  /** The owner picked a model in a tab, as `/model` does: the tab's conversation runs its next turn with it, and it
+   * becomes the bot's default, which every new tab starts on. A model or effort Claude Code on the bot's Sprite does not
+   * offer is ignored. */
+  private clientModel(bot: string, tabId: TabId, model: string, effort: string | null): void {
+    const project = this.project(bot);
+    const tab = this.tab(tabId);
+    if (!project || !tab || tab.bot !== project.name || tab.closedAt !== null) return;
+    const offered = this.projectRow(project.name)!.models;
+    if (offered !== null) {
+      const option = json<ModelOption[]>(offered).find((m) => m.value === model);
+      if (!option || (effort !== null && !option.efforts.includes(effort))) return;
+    }
+    const efforts = { ...project.efforts };
+    if (effort === null) delete efforts[model];
+    else efforts[model] = effort;
+    this.sql.exec("UPDATE projects SET model = ?, efforts = ? WHERE name = ?", model, JSON.stringify(efforts), project.name);
+    if (tab.current !== null) this.sql.exec("UPDATE sessions SET model = ?, effort = ? WHERE id = ?", model, effort, tab.current);
+    this.botChanged(project.name);
+    const shown = this.sql.exec("SELECT id FROM tabs WHERE bot = ? AND closed_at IS NULL AND (id = ? OR current IS NULL)", project.name, tab.id).toArray();
+    for (const r of shown) this.tabChanged(String(r.id));
   }
 
   /** The owner opened a tab: wake the bot's Sprite and start the tab's current session's process while they type, so
@@ -469,7 +507,7 @@ export class Desk extends DurableObject<Env> {
   private turnFrame(turn: string, session: Session, text: string): DeskFrame {
     const row = this.sql.exec("SELECT attachments FROM turns WHERE id = ?", turn).toArray()[0];
     const attachments = row?.attachments ? json<AttachmentRef[]>(row.attachments) : [];
-    return { t: "turn", turn, session: { id: session.id, fresh: session.fresh }, text, ...(attachments.length ? { attachments } : {}) };
+    return { t: "turn", turn, session: { id: session.id, fresh: session.fresh }, text, ...(attachments.length ? { attachments } : {}), choice: this.choiceOf(session.id) };
   }
 
   /** The bot a project Sprite's box speaks for, so the chat Worker serves it only that bot's attachments. */
@@ -494,6 +532,19 @@ export class Desk extends DurableObject<Env> {
     if (tab) this.event(tab.bot, { kind: "tab", tab: this.tabView(tab) }, Date.now());
   }
 
+  /** The model and effort a session runs with. */
+  private choiceOf(session: SessionId): ModelChoice {
+    const r = this.sql.exec("SELECT model, effort FROM sessions WHERE id = ?", session).toArray()[0];
+    return { model: r?.model == null ? null : String(r.model), effort: r?.effort == null ? null : String(r.effort) };
+  }
+
+  /** What a new tab of the bot starts on: its default model, with the effort last picked for it. */
+  private defaultChoice(bot: string): ModelChoice {
+    const project = this.project(bot);
+    const model = project?.model ?? null;
+    return { model, effort: project?.efforts[model ?? DEFAULT_MODEL] ?? null };
+  }
+
   private tabView(tab: Tab): TabView {
     const states = this.sql
       .exec("SELECT DISTINCT turns.state FROM turns JOIN sessions ON sessions.id = turns.session WHERE sessions.tab = ? AND turns.state != 'finished'", tab.id)
@@ -508,6 +559,7 @@ export class Desk extends DurableObject<Env> {
       running: states.some((s) => s !== "queued"),
       queued: states.includes("queued"),
       lastActivityAt: tab.lastActivityAt,
+      ...(tab.current === null ? this.defaultChoice(tab.bot) : this.choiceOf(tab.current)),
     };
   }
 
@@ -830,6 +882,7 @@ export class Desk extends DurableObject<Env> {
     }
     if (frame.t === "landed") return this.landed(sprite, ws, frame, now);
     if (frame.t === "commands") return this.commandsOf(sprite, frame.commands, now);
+    if (frame.t === "models") return this.modelsOf(sprite, frame.models, now);
     if (frame.t === "ask" || frame.t === "notify") {
       this.needsOwner(sprite, frame, now);
       return this.send(ws, { t: "ack", seq: frame.seq });
@@ -925,6 +978,16 @@ export class Desk extends DurableObject<Env> {
     if (this.projectRow(project.name)!.commands === value) return;
     this.sql.exec("UPDATE projects SET commands = ? WHERE name = ?", value, project.name);
     this.event(project.name, { kind: "commands", bot: project.name, commands }, now);
+  }
+
+  /** The models Claude Code on `sprite`'s bot offers, told to every device when they change. */
+  private modelsOf(sprite: string, models: ModelOption[], now: number): void {
+    const project = this.projectOfSprite(sprite);
+    if (!project) return;
+    const value = JSON.stringify(models);
+    if (this.projectRow(project.name)!.models === value) return;
+    this.sql.exec("UPDATE projects SET models = ? WHERE name = ?", value, project.name);
+    this.event(project.name, { kind: "models", bot: project.name, models }, now);
   }
 
   /** One land runner event: a note in the bot's chat, once per event id however often the frame comes. */
@@ -1202,15 +1265,18 @@ export class Desk extends DurableObject<Env> {
     return row ? toTab(row) : null;
   }
 
-  private insertSession(s: Session): void {
+  /** A session of a new tab starts on the bot's default model. */
+  private insertSession(s: Session, choice: ModelChoice = this.defaultChoice(s.project)): void {
     this.sql.exec(
-      "INSERT INTO sessions (id, project, tab, created_at, last_turn_at, fresh) VALUES (?, ?, ?, ?, ?, ?)",
+      "INSERT INTO sessions (id, project, tab, created_at, last_turn_at, fresh, model, effort) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
       s.id,
       s.project,
       s.tab,
       s.createdAt,
       s.lastTurnAt,
       s.fresh ? 1 : 0,
+      choice.model,
+      choice.effort,
     );
   }
 
@@ -1288,6 +1354,8 @@ function toProject(r: Row): Project {
     label: r.label === null || r.label === undefined ? null : String(r.label),
     job: r.job === null || r.job === undefined ? null : String(r.job),
     state: r.state === null || r.state === undefined ? null : (String(r.state) as BotState),
+    model: r.model == null ? null : String(r.model),
+    efforts: r.efforts == null ? {} : json<Record<string, string>>(r.efforts),
   };
 }
 
@@ -1380,7 +1448,7 @@ interface Post {
 }
 
 function botView(project: Project, online: boolean): BotView {
-  return { id: project.name, name: project.label ?? project.name, online, state: project.state ?? "ready", job: project.job };
+  return { id: project.name, name: project.label ?? project.name, online, state: project.state ?? "ready", job: project.job, model: project.model, efforts: project.efforts };
 }
 
 /** A finished turn's push line: the start of its reply, or what stopped it. */

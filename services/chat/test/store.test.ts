@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import type { MessageView, TabView } from "../src/clientwire";
 import { EMPTY, type State, closedTabs, markOf, openTabs, reduce, runningCount } from "../web/src/store";
 
-const tab = (id: string, extra: Partial<TabView> = {}): TabView => ({ id, bot: "brew", title: id, main: false, closedAt: null, running: false, queued: false, lastActivityAt: 0, ...extra });
+const tab = (id: string, extra: Partial<TabView> = {}): TabView => ({ id, bot: "brew", title: id, main: false, closedAt: null, running: false, queued: false, lastActivityAt: 0, model: null, effort: null, ...extra });
 const message = (id: number, tabId: string, extra: Partial<MessageView> = {}): MessageView => ({
   id,
   bot: "brew",
@@ -20,7 +20,7 @@ const message = (id: number, tabId: string, extra: Partial<MessageView> = {}): M
   ...extra,
 });
 const snapshot = (tabs: TabView[], messages: MessageView[]): State =>
-  reduce(EMPTY, { kind: "frame", frame: { t: "snapshot", seq: 1, bots: [{ id: "brew", name: "brew", online: true, state: "ready", job: null }], tabs, messages, turns: [], commands: {} } });
+  reduce(EMPTY, { kind: "frame", frame: { t: "snapshot", seq: 1, bots: [{ id: "brew", name: "brew", online: true, state: "ready", job: null, model: null, efforts: {} }], tabs, messages, turns: [], commands: {}, models: {} } });
 
 describe("tabs in the client", () => {
   it("keeps each tab's messages apart, and lists open tabs Main first and closed ones last closed first", () => {

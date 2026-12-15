@@ -254,7 +254,7 @@ describe("turns", () => {
     box.ws.close(1000, "gone");
     await tick(0);
     const next = await Box.connect();
-    expect(next.turns()).toEqual([{ t: "turn", turn: t.turn, session: { id: t.session, fresh: true }, text: "hi" }]);
+    expect(next.turns()).toEqual([{ t: "turn", turn: t.turn, session: { id: t.session, fresh: true }, text: "hi" , choice: { model: null, effort: null } }]);
     await next.durable({ t: "accepted", turn: t.turn });
     const third = await Box.connect();
     expect(third.turns()).toEqual([]);
@@ -289,7 +289,7 @@ describe("turns", () => {
       { id: b.turn, state: "finished" },
     ]);
     await tick(until - now());
-    expect(next.turns()).toEqual([{ t: "turn", turn: a.turn, session: { id: a.session, fresh: true }, text: "one" }]);
+    expect(next.turns()).toEqual([{ t: "turn", turn: a.turn, session: { id: a.session, fresh: true }, text: "one" , choice: { model: null, effort: null } }]);
   });
 
   it("the usage limit: the next messages wait, the chat is told once, and they run when it lifts", async () => {
@@ -373,7 +373,7 @@ describe("waking a Sprite", () => {
     expect(world.rings).toHaveLength(2);
     expect(notes()).toEqual([]);
     const back = await Box.connect();
-    expect(back.turns()).toEqual([{ t: "turn", turn: next.turn, session: { id: t.session, fresh: false }, text: "again" }]);
+    expect(back.turns()).toEqual([{ t: "turn", turn: next.turn, session: { id: t.session, fresh: false }, text: "again" , choice: { model: null, effort: null } }]);
   });
 
   it("a new conversation's fresh session is started at once, and pressing it again before a message changes nothing", async () => {
@@ -409,7 +409,7 @@ describe("waking a Sprite", () => {
     expect(world.rings).toHaveLength(3);
     expect(notes()).toEqual(["Could not reach brew-site. Its message waits; send another to try again."]);
     const back = await Box.connect();
-    expect(back.turns()).toEqual([{ t: "turn", turn: t.turn, session: { id: t.session, fresh: true }, text: "hi" }]);
+    expect(back.turns()).toEqual([{ t: "turn", turn: t.turn, session: { id: t.session, fresh: true }, text: "hi" , choice: { model: null, effort: null } }]);
   });
 
   it("rings no doorbell once nothing waits: the Sprite's own idle policy suspends it", async () => {
@@ -441,6 +441,7 @@ describe("approvals", () => {
       turn: "notice:t_1",
       session: { id: t.session, fresh: false },
       text: decisionPrompt({ kind: "decided", id: "t_1", status: "approved", session: t.session }),
+      choice: { model: null, effort: null },
     });
   });
 

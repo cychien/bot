@@ -17,6 +17,10 @@ export interface Project {
   job: string | null;
   /** A bot made in the client moves from making to ready on its box's first hello; null for any other project. */
   state: BotState | null;
+  /** The model a new tab starts on, as the owner last picked it; null for Claude Code's default. */
+  model: string | null;
+  /** The effort the owner last picked for each model, by model value. */
+  efforts: Record<string, string>;
 }
 
 export type BotState = "making" | "ready" | "failed" | "deleting";

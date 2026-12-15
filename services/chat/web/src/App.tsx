@@ -1,5 +1,5 @@
 import { useEffect, useReducer, useRef, useState } from "react";
-import type { AttachmentRef, BotView, MessageView, ServerFrame, TabView } from "../../src/clientwire";
+import { type AttachmentRef, type BotView, DEFAULT_MODEL, type MessageView, type ServerFrame, type TabView } from "../../src/clientwire";
 import { ApiError, enroll, explain, me, signIn, signOut } from "./api";
 import { clear, load, save } from "./cache";
 import { Chat } from "./Chat";
@@ -163,7 +163,7 @@ function Home({ onSignedOut }: { onSignedOut: () => void }) {
     const id = crypto.randomUUID();
     if (!tabFrame({ t: "tab", op: "open", bot, tab: id })) return;
     const now = Date.now();
-    dispatch({ kind: "tab", tab: { id, bot, title: "", main: false, closedAt: null, running: false, queued: false, lastActivityAt: now } });
+    dispatch({ kind: "tab", tab: { id, bot, title: "", main: false, closedAt: null, running: false, queued: false, lastActivityAt: now, ...defaultChoice(state.bots.find((b) => b.id === bot)) } });
     open(bot, false, id);
   }
 
@@ -175,6 +175,15 @@ function Home({ onSignedOut }: { onSignedOut: () => void }) {
     dispatch({ kind: "tab", tab: { ...tab, closedAt: Date.now() } });
     lastTab.current.delete(tab.bot);
     open(tab.bot, true, next?.id ?? null);
+  }
+
+  function pickModel(bot: BotView, tab: TabView, model: string, effort: string | null) {
+    if (!linkRef.current?.send({ t: "model", bot: bot.id, tab: tab.id, model, effort })) return;
+    const efforts = { ...bot.efforts };
+    if (effort === null) delete efforts[model];
+    else efforts[model] = effort;
+    dispatch({ kind: "bot", bot: { ...bot, model, efforts } });
+    dispatch({ kind: "tab", tab: { ...tab, model, effort } });
   }
 
   function reopenTab(tab: TabView) {
@@ -225,7 +234,7 @@ function Home({ onSignedOut }: { onSignedOut: () => void }) {
   }
 
   const bot = state.bots.find((b) => b.id === selected) ?? null;
-  const tabs = bot ? withMain(openTabs(state, bot.id), bot.id) : [];
+  const tabs = bot ? withMain(openTabs(state, bot.id), bot) : [];
   const tab = bot ? (tabs.find((t) => t.id === (place?.tab ?? mainTabOf(bot.id))) ?? null) : null;
   const tabId = tab?.id ?? null;
 
@@ -336,6 +345,7 @@ function Home({ onSignedOut }: { onSignedOut: () => void }) {
             closed={closedTabs(state, bot.id)}
             running={runningCount(state, bot.id)}
             commands={state.commands[bot.id] ?? []}
+            models={state.models[bot.id] ?? []}
             messages={state.messages[tab.id] ?? []}
             pending={state.pending.filter((p) => (p.tab ?? mainTabOf(p.bot)) === tab.id)}
             live={liveTurn(state, tab.id)}
@@ -347,6 +357,7 @@ function Home({ onSignedOut }: { onSignedOut: () => void }) {
             onRename={(title) => tabFrame({ t: "tab", op: "rename", bot: bot.id, tab: tab.id, title })}
             onClose={() => closeTab(tab)}
             onReopen={reopenTab}
+            onModel={(model, effort) => pickModel(bot, tab, model, effort)}
             onSend={(text, attachments) => send(bot.id, tab.id, text, attachments)}
             onResend={(p) => send(p.bot, p.tab ?? mainTabOf(p.bot), p.text, p.attachments ?? [], p.clientId)}
             onRetry={() => linkRef.current?.send({ t: "retry", bot: bot.id })}
@@ -381,9 +392,15 @@ function pathOf(place: Place | null): string {
 }
 
 /** A bot's open tabs, with its Main tab drawn before the Desk has told this device of it. */
-function withMain(tabs: TabView[], bot: string): TabView[] {
+function withMain(tabs: TabView[], bot: BotView): TabView[] {
   if (tabs.some((t) => t.main)) return tabs;
-  return [{ id: mainTabOf(bot), bot, title: "Main", main: true, closedAt: null, running: false, queued: false, lastActivityAt: 0 }, ...tabs];
+  return [{ id: mainTabOf(bot.id), bot: bot.id, title: "Main", main: true, closedAt: null, running: false, queued: false, lastActivityAt: 0, ...defaultChoice(bot) }, ...tabs];
+}
+
+/** What a tab with no conversation yet runs on: the bot's default model, with the effort last picked for it. */
+function defaultChoice(bot: BotView | undefined): Pick<TabView, "model" | "effort"> {
+  const model = bot?.model ?? null;
+  return { model, effort: bot?.efforts[model ?? DEFAULT_MODEL] ?? null };
 }
 
 /** The newest message in any of a bot's open tabs. */

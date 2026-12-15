@@ -1,9 +1,9 @@
 // The client's WebSocket protocol, JSON both ways. The PWA (web/) imports these types, so a frame changed here fails
 // the other side's typecheck.
 import type { BotState, TurnState } from "./model";
-import { ATTACHMENTS_PER_MESSAGE, ATTACHMENT_MAX_BYTES, type AttachmentRef, type Command, type Outcome, type Step, attachmentRefs } from "./wire";
+import { ATTACHMENTS_PER_MESSAGE, ATTACHMENT_MAX_BYTES, type AttachmentRef, type Command, type ModelOption, type Outcome, type Step, attachmentRefs, effortValue, modelValue } from "./wire";
 
-export type { AttachmentRef, BotState, Command, Outcome, Step, TurnState };
+export type { AttachmentRef, BotState, Command, ModelOption, Outcome, Step, TurnState };
 export { ATTACHMENTS_PER_MESSAGE, ATTACHMENT_MAX_BYTES };
 
 /** Why these files cannot go with one message, said before any is uploaded, or null when they can. */
@@ -21,6 +21,10 @@ export interface BotView {
   state: BotState;
   /** What the owner made it for; null for a project registered outside the client, which the client cannot delete. */
   job: string | null;
+  /** The model a new tab starts on, as the owner last picked it: null for Claude Code's default. */
+  model: string | null;
+  /** The effort the owner last picked for each model, by model value ("default" for Claude Code's default model). */
+  efforts: Record<string, string>;
 }
 
 /** One line of work in a bot's chat: its own Claude Code conversation, running beside the bot's other tabs. Every bot
@@ -38,7 +42,13 @@ export interface TabView {
   /** A turn of it waits: for one of the bot's RUNNING_TABS slots, or for its Sprite. */
   queued: boolean;
   lastActivityAt: number;
+  /** The model and effort its conversation runs with; null for Claude Code's default. */
+  model: string | null;
+  effort: string | null;
 }
+
+/** The model value Claude Code's own default goes by in its list. */
+export const DEFAULT_MODEL = "default";
 
 export const TAB_TITLE_LIMIT = 60;
 /** The characters of a tab's first message that name it. */
@@ -160,6 +170,8 @@ export type EventBody =
   | { kind: "tab"; tab: TabView }
   /** The slash commands the owner can type to a bot. */
   | { kind: "commands"; bot: string; commands: Command[] }
+  /** The models the owner can pick for a bot, as Claude Code's `/model` lists them on its Sprite. */
+  | { kind: "models"; bot: string; models: ModelOption[] }
   | { kind: "gone"; id: string };
 
 export type ClientFrame =
@@ -175,13 +187,16 @@ export type ClientFrame =
   | { t: "tab"; op: "open"; bot: string; tab: string }
   | { t: "tab"; op: "rename"; bot: string; tab: string; title: string }
   | { t: "tab"; op: "close" | "reopen"; bot: string; tab: string }
+  /** The owner picked a model and effort in a tab, as `/model` does: its conversation runs its next turn with them, and
+   * every new tab of the bot starts on them. */
+  | { t: "model"; bot: string; tab: string | null; model: string; effort: string | null }
   | { t: "make"; clientId: string; name: string; job: string }
   | { t: "retry"; bot: string }
   | { t: "delete"; bot: string };
 
 export type ServerFrame =
   /** Everything a device needs to draw: the bots, each bot's latest messages, and turns still running. */
-  | { t: "snapshot"; seq: number; bots: BotView[]; tabs: TabView[]; messages: MessageView[]; turns: TurnView[]; commands: Record<string, Command[]> }
+  | { t: "snapshot"; seq: number; bots: BotView[]; tabs: TabView[]; messages: MessageView[]; turns: TurnView[]; commands: Record<string, Command[]>; models: Record<string, ModelOption[]> }
   /** One durable change, in order. A device keeps the last `seq` and says it in its next hello. */
   | ({ t: "event"; seq: number } & EventBody)
   /** The hello's catch-up is done: every event up to `seq` was sent. */
@@ -240,6 +255,8 @@ export function parseClientFrame(data: string): ClientFrame | null {
       const title = frame.op === "rename" ? text(frame.title, TAB_TITLE_LIMIT) : null;
       return title !== null && title.trim() !== "" ? { t: "tab", op: "rename", bot, tab, title: title.trim() } : null;
     }
+    case "model":
+      return bot && modelValue(frame.model) && (frame.effort === null || effortValue(frame.effort)) ? { t: "model", bot, tab, model: frame.model, effort: frame.effort } : null;
     case "make": {
       const clientId = text(frame.clientId, 64);
       const name = text(frame.name, BOT_NAME_LIMIT);

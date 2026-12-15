@@ -1,0 +1,50 @@
+import { DEFAULT_MODEL, type ModelOption } from "../../src/clientwire";
+
+/** The listed option a tab's model is, or undefined when Claude Code on the bot's Sprite does not list it. */
+export function optionOf(models: readonly ModelOption[], model: string | null): ModelOption | undefined {
+  return models.find((m) => m.value === (model ?? DEFAULT_MODEL));
+}
+
+const EFFORT_LABELS: Record<string, string> = { low: "Low", medium: "Medium", high: "High", xhigh: "Extra high", max: "Max" };
+
+export function effortLabel(effort: string): string {
+  return EFFORT_LABELS[effort] ?? effort.charAt(0).toUpperCase() + effort.slice(1);
+}
+
+/** The model's own name ("Opus 5.5", the start of Claude Code's description of it), so the default reads as the model it
+ * is. */
+export function modelName(models: readonly ModelOption[], model: string | null): string {
+  const option = optionOf(models, model);
+  if (!option) return model ?? "Default model";
+  return option.description.split(" · ")[0]!.trim() || option.name;
+}
+
+/** The effort a model starts on when picked: the one last picked for it, while it still takes it. */
+export function rememberedEffort(option: ModelOption, efforts: Record<string, string>): string | null {
+  const effort = efforts[option.value];
+  return effort !== undefined && option.efforts.includes(effort) ? effort : null;
+}
+
+export type ModelCommand = { kind: "pick" } | { kind: "use"; model: string; effort: string | null };
+
+/** What `/model` or `/effort` typed as a message asks for, as Claude Code reads them: a model or effort it names, or
+ * the picker for anything else. Null for any other message. */
+export function modelCommand(
+  text: string,
+  models: readonly ModelOption[],
+  current: { model: string | null; effort: string | null },
+  efforts: Record<string, string>,
+): ModelCommand | null {
+  const typed = /^\/(model|effort)(?:\s+(\S+))?$/i.exec(text.trim());
+  if (!typed) return null;
+  const arg = typed[2]?.toLowerCase();
+  if (arg === undefined) return { kind: "pick" };
+  if (typed[1]!.toLowerCase() === "model") {
+    const option = models.find((m) => m.value.toLowerCase() === arg || m.name.toLowerCase() === arg);
+    return option ? { kind: "use", model: option.value, effort: rememberedEffort(option, efforts) } : { kind: "pick" };
+  }
+  const option = optionOf(models, current.model);
+  if (!option) return { kind: "pick" };
+  if (arg === "auto") return { kind: "use", model: option.value, effort: null };
+  return option.efforts.includes(arg) ? { kind: "use", model: option.value, effort: arg } : { kind: "pick" };
+}

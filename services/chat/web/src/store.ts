@@ -1,4 +1,4 @@
-import { type AttachmentRef, type BotView, type Command, type MessageView, type ProcessStep, type ServerFrame, type TabView, type TurnView, fold } from "../../src/clientwire";
+import { type AttachmentRef, type BotView, type Command, type MessageView, type ModelOption, type ProcessStep, type ServerFrame, type TabView, type TurnView, fold } from "../../src/clientwire";
 
 /** A message this device sent that the Desk has not confirmed yet. */
 export interface Pending {
@@ -30,11 +30,13 @@ export interface State {
   complete: Record<string, boolean>;
   /** Each bot's slash commands, as its Sprite last said them. */
   commands: Record<string, Command[]>;
+  /** The models the owner can pick for each bot, as Claude Code on its Sprite last listed them. */
+  models: Record<string, ModelOption[]>;
   /** The newest message id this device showed in each tab; a later one from the bot is unread. */
   seen: Record<string, number>;
 }
 
-export const EMPTY: State = { seq: null, bots: [], tabs: [], messages: {}, live: {}, pending: [], complete: {}, commands: {}, seen: {} };
+export const EMPTY: State = { seq: null, bots: [], tabs: [], messages: {}, live: {}, pending: [], complete: {}, commands: {}, models: {}, seen: {} };
 
 export type Action =
   | { kind: "frame"; frame: ServerFrame }
@@ -42,6 +44,7 @@ export type Action =
   | { kind: "older"; tab: string; messages: MessageView[]; complete: boolean }
   | { kind: "seen"; tab: string }
   | { kind: "tab"; tab: TabView }
+  | { kind: "bot"; bot: BotView }
   | { kind: "restore"; state: State };
 
 function merge(list: MessageView[], add: MessageView[]): MessageView[] {
@@ -96,7 +99,14 @@ export function reduce(state: State, action: Action): State {
     case "restore":
       // A state saved before tabs keys its messages by bot: the snapshot replaces it.
       if (!Array.isArray(action.state.tabs)) return state;
-      return { ...action.state, live: {}, pending: action.state.pending.map((p) => ({ ...p, failed: p.failed ?? "Not sent: the app closed first." })) };
+      return {
+        ...action.state,
+        models: action.state.models ?? {},
+        bots: action.state.bots.map((b) => ({ ...b, model: b.model ?? null, efforts: b.efforts ?? {} })),
+        tabs: action.state.tabs.map((t) => ({ ...t, model: t.model ?? null, effort: t.effort ?? null })),
+        live: {},
+        pending: action.state.pending.map((p) => ({ ...p, failed: p.failed ?? "Not sent: the app closed first." })),
+      };
     case "pending":
       return { ...state, pending: [...state.pending.filter((p) => p.clientId !== action.pending.clientId), action.pending] };
     case "older":
@@ -107,6 +117,8 @@ export function reduce(state: State, action: Action): State {
       };
     case "tab":
       return withTab(state, action.tab);
+    case "bot":
+      return withBot(state, action.bot);
     case "seen": {
       const last = state.messages[action.tab]?.at(-1)?.id ?? 0;
       return last > (state.seen[action.tab] ?? 0) ? { ...state, seen: { ...state.seen, [action.tab]: last } } : state;
@@ -121,7 +133,7 @@ function frame(state: State, f: ServerFrame): State {
     case "snapshot": {
       const messages: Record<string, MessageView[]> = {};
       for (const m of f.messages) (messages[m.tab] ??= []).push(m);
-      let next: State = { ...state, seq: f.seq, bots: f.bots, tabs: f.tabs, messages, live: {}, complete: {}, commands: f.commands ?? {} };
+      let next: State = { ...state, seq: f.seq, bots: f.bots, tabs: f.tabs, messages, live: {}, complete: {}, commands: f.commands ?? {}, models: f.models ?? {} };
       for (const t of f.turns) next = withTurn(next, t);
       const known = new Set(f.messages.map((m) => m.clientId));
       return { ...next, pending: state.pending.filter((p) => !known.has(p.clientId)) };
@@ -132,6 +144,7 @@ function frame(state: State, f: ServerFrame): State {
       if (f.kind === "turn") return withTurn(next, f.turn);
       if (f.kind === "gone") return without(next, f.id);
       if (f.kind === "commands") return { ...next, commands: { ...next.commands, [f.bot]: f.commands } };
+      if (f.kind === "models") return { ...next, models: { ...next.models, [f.bot]: f.models } };
       if (f.kind === "tab") return withTab(next, f.tab);
       return withBot(next, f.bot);
     }

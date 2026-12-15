@@ -3,9 +3,23 @@
 // Desk as durable frames through the journal.
 import { type ChildProcess, spawn } from "node:child_process";
 import { createInterface } from "node:readline";
-import type { DeskFrame, Outcome, SessionId, SessionRef, TurnId } from "../../chat/src/wire.ts";
+import type { DeskFrame, ModelChoice, ModelOption, Outcome, SessionId, SessionRef, TurnId } from "../../chat/src/wire.ts";
 import type { OwnerChannel } from "./owner.ts";
-import { type Emit, FRESH_READING, LIMIT, type Reading, inTerminal, limitResetsAt, parseLine, spawnSpec, translate, userLine } from "./claude.ts";
+import {
+  type Emit,
+  FRESH_READING,
+  INITIALIZE_LINE,
+  LIMIT,
+  NO_CHOICE,
+  type Reading,
+  choiceLines,
+  inTerminal,
+  limitResetsAt,
+  parseLine,
+  spawnSpec,
+  translate,
+  userLine,
+} from "./claude.ts";
 import type { UserBlock } from "./attachments.ts";
 import type { BoxConfig } from "./config.ts";
 import type { Journal } from "./journal.ts";
@@ -16,6 +30,8 @@ export interface Outbound {
   emit(frame: Emit): void;
   /** A process said which slash commands and skills it offers. */
   commands?(commands: string[], skills: string[]): void;
+  /** A process said which models it offers. */
+  models?(models: ModelOption[]): void;
 }
 
 /** A turn from the Desk, with its attachments already turned into content blocks when it had any. */
@@ -29,6 +45,8 @@ export interface Hot {
   /** Turns that arrived while one was in flight, injected in order as each finishes. */
   waiting: TurnFrame[];
   reading: Reading;
+  /** The model and effort the process runs with now. */
+  choice: ModelChoice;
   lastActivity: number;
   /** Started with --session-id and not yet given a turn: the journal learns of the session at its first turn, so a
    * warmed process that dies unused is started fresh again rather than resumed from a transcript that never existed. */
@@ -55,6 +73,7 @@ export class Supervisor {
   private readonly env: NodeJS.ProcessEnv;
   private quietSince: number;
   private owner: OwnerChannel | null = null;
+  private modelsKnown = false;
 
   constructor(
     config: BoxConfig,
@@ -103,7 +122,7 @@ export class Supervisor {
       this.finish(frame.turn, { kind: "error", message: `Session ${frame.session.id} is not on this Sprite.` }, "");
       return;
     }
-    this.inject(this.start(frame.session, resume), frame);
+    this.inject(this.start(frame.session, resume, frame.choice), frame);
   }
 
   /** The doorbell's hint: start the session's process now, with no turn, so the turn that follows over the link is
@@ -203,14 +222,16 @@ export class Supervisor {
     hot.inflight = frame.turn;
     hot.reading = { ...hot.reading, turn: frame.turn, started: false };
     hot.lastActivity = now;
-    hot.child.stdin?.write(userLine(frame.content ?? frame.text));
+    const choice = frame.choice ?? hot.choice;
+    hot.child.stdin?.write(choiceLines(hot.choice, choice) + userLine(frame.content ?? frame.text));
+    hot.choice = choice;
   }
 
   /** Spawn per spawnSpec in its own process group (`detached: true`, never unref'd: the runner's start_new_session),
    * read stdout line by line through parseLine and translate, and on exit finish an in-flight turn. */
-  private start(session: SessionRef, resume: boolean): Hot {
+  private start(session: SessionRef, resume: boolean, choice: ModelChoice = NO_CHOICE): Hot {
     this.makeRoom();
-    const spec = spawnSpec(this.config, session, resume, this.env, this.owner);
+    const spec = spawnSpec(this.config, session, resume, this.env, this.owner, choice);
     const child = this.spawner(spec.argv[0]!, spec.argv.slice(1), { cwd: spec.cwd, env: spec.env, detached: true, stdio: ["pipe", "pipe", "pipe"] });
     const hot: Hot = {
       session: session.id,
@@ -218,6 +239,7 @@ export class Supervisor {
       inflight: null,
       waiting: [],
       reading: FRESH_READING,
+      choice,
       lastActivity: this.now(),
       unrecorded: !resume,
       ending: null,
@@ -228,6 +250,7 @@ export class Supervisor {
       hot.tail = (hot.tail + text).slice(-TAIL_LIMIT);
     };
     child.stdin?.on("error", () => {});
+    if (!this.modelsKnown && this.out.models) child.stdin?.write(INITIALIZE_LINE);
     child.stderr?.setEncoding("utf8").on("data", keep);
     createInterface({ input: child.stdout! }).on("line", (line) => {
       hot.lastActivity = this.now();
@@ -236,6 +259,11 @@ export class Supervisor {
         if (line.trim() !== "") keep(line + "\n");
         return;
       }
+      if (message.type === "models" && !this.modelsKnown) {
+        this.modelsKnown = true;
+        this.out.models?.(message.models);
+      }
+      if (message.type === "models" || message.type === "control") return;
       if (message.type === "system") this.out.commands?.(message.commands, message.skills);
       const { emits, reading } = translate(message, hot.reading, hot.session, this.now());
       hot.reading = reading;

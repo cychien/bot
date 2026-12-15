@@ -1,8 +1,10 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import Markdown from "react-markdown";
 import remarkGfm from "remark-gfm";
-import { type AttachmentRef, type BotView, type CardView, type Command, type MessageView, type Outcome, type TabView, TAB_TITLE_LIMIT, attachmentProblem } from "../../src/clientwire";
+import { type AttachmentRef, type BotView, type CardView, type Command, type MessageView, type ModelOption, type Outcome, type TabView, TAB_TITLE_LIMIT, attachmentProblem } from "../../src/clientwire";
 import { leadingCommand, suggest } from "./commands";
+import { ModelPicker } from "./ModelPicker";
+import { effortLabel, modelCommand, modelName } from "./models";
 import { decideCard, explain } from "./api";
 import type { LinkState } from "./socket";
 import { Process } from "./Process";
@@ -21,6 +23,8 @@ interface Props {
   /** How many of the bot's tabs run now. */
   running: number;
   commands: Command[];
+  /** The models Claude Code on the bot's Sprite offers; empty until it said. */
+  models: ModelOption[];
   messages: MessageView[];
   pending: Pending[];
   live: Live | null;
@@ -32,6 +36,7 @@ interface Props {
   onRename: (title: string) => void;
   onClose: () => void;
   onReopen: (tab: TabView) => void;
+  onModel: (model: string, effort: string | null) => void;
   onSend: (text: string, attachments: AttachmentRef[]) => void;
   onResend: (pending: Pending) => void;
   onStop: () => void;
@@ -54,6 +59,7 @@ export function Chat(props: Props) {
   const renaming = useRef<HTMLDialogElement>(null);
   const reopening = useRef<HTMLDialogElement>(null);
   const [title, setTitle] = useState("");
+  const [picking, setPicking] = useState(false);
   const status =
     bot.state === "making"
       ? "Setting up its computer…"
@@ -73,6 +79,15 @@ export function Chat(props: Props) {
                 ? "Starting…"
                 : "Waking…";
   const working = busy || bot.state === "making" || bot.state === "deleting";
+
+  /** `/model` and `/effort` act here, as in Claude Code, so the Desk knows the model the tab runs on. */
+  function command(text: string): boolean {
+    const asked = modelCommand(text, props.models, tab, bot.efforts);
+    if (asked === null) return false;
+    if (asked.kind === "pick") setPicking(true);
+    else props.onModel(asked.model, asked.effort);
+    return true;
+  }
 
   useLayoutEffect(() => {
     const el = scroller.current;
@@ -119,6 +134,13 @@ export function Chat(props: Props) {
           <h2>{bot.name}</h2>
           <p className={`status${working ? " busy" : bot.state === "failed" ? " warn" : ""}`}>{status}</p>
         </div>
+        <button className="quiet model-pick" aria-label={`Model: ${modelName(props.models, tab.model)}${tab.effort ? `, ${effortLabel(tab.effort)} effort` : ""}`} onClick={() => setPicking(true)} disabled={link !== "open"}>
+          <span className="model-pick-name">{modelName(props.models, tab.model)}</span>
+          {tab.effort && <span className="model-pick-effort">{effortLabel(tab.effort)}</span>}
+          <svg viewBox="0 0 12 12" width="10" height="10" aria-hidden="true">
+            <path d="M2.5 4.5 6 8l3.5-3.5" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
+          </svg>
+        </button>
         <button className="quiet icon" aria-label="New tab" title="New tab" onClick={props.onNewTab} disabled={link !== "open" || bot.state === "deleting"}>
           <svg viewBox="0 0 20 20" width="20" height="20" aria-hidden="true">
             <rect x="2.75" y="4.75" width="14.5" height="11.5" rx="2.25" fill="none" stroke="currentColor" strokeWidth="1.5" />
@@ -182,6 +204,15 @@ export function Chat(props: Props) {
         </nav>
       )}
       {menu && <div className="menu-scrim" onClick={() => setMenu(false)} />}
+      <ModelPicker
+        open={picking}
+        models={props.models}
+        model={tab.model}
+        effort={tab.effort}
+        efforts={bot.efforts}
+        onPick={props.onModel}
+        onClose={() => setPicking(false)}
+      />
       <dialog ref={renaming} className="confirm" aria-labelledby="rename-title">
         <form
           method="dialog"
@@ -282,7 +313,7 @@ export function Chat(props: Props) {
           </button>
         </div>
       )}
-      <Composer bot={bot.id} draft={tab.id} commands={props.commands} offline={link !== "open" || bot.state === "deleting"} busy={busy} onSend={props.onSend} onStop={props.onStop} />
+      <Composer bot={bot.id} draft={tab.id} commands={props.commands} onCommand={command} offline={link !== "open" || bot.state === "deleting"} busy={busy} onSend={props.onSend} onStop={props.onStop} />
     </section>
   );
 }
@@ -507,6 +538,8 @@ function Composer(props: {
   /** The tab whose draft this is. */
   draft: string;
   commands: Command[];
+  /** Acts on a message the chat handles itself, and says whether it did. */
+  onCommand: (text: string) => boolean;
   offline: boolean;
   busy: boolean;
   onSend: (text: string, attachments: AttachmentRef[]) => void;
@@ -572,6 +605,10 @@ function Composer(props: {
 
   function submit() {
     if (!ready) return;
+    if (uploads.length === 0 && props.onCommand(text.trim())) {
+      setText("");
+      return;
+    }
     props.onSend(text.trim(), uploads.map((u) => u.ref!));
     setText("");
     setUploads([]);
@@ -673,9 +710,11 @@ function Composer(props: {
                 setActive((active + move + offered.length) % offered.length);
                 return;
               }
-              if (e.key === "Tab" || (e.key === "Enter" && !e.shiftKey)) {
+              const chosen = offered[Math.min(active, offered.length - 1)]!;
+              const complete = text === `/${chosen.name}`;
+              if (e.key === "Tab" || (e.key === "Enter" && !e.shiftKey && !complete)) {
                 e.preventDefault();
-                pick(offered[Math.min(active, offered.length - 1)]!);
+                pick(chosen);
                 return;
               }
               if (e.key === "Escape") {

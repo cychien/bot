@@ -119,6 +119,40 @@ describe("box against a fake Desk", () => {
     ]);
   });
 
+  test("a session starts on the model the Desk chose, a live process switches before the next turn, and Claude Code's models reach the Desk once", async () => {
+    await boot();
+    await desk.until("hello", () => desk.connected && desk.frames.length > 0);
+    desk.send({ t: "turn", turn: "c:1", session: { id: S1, fresh: true }, text: "model?", choice: { model: "opus", effort: "high" } });
+    desk.send({ t: "turn", turn: "c:2", session: { id: S1, fresh: true }, text: "model?", choice: { model: "opus", effort: "low" } });
+    desk.send({ t: "turn", turn: "c:3", session: { id: S1, fresh: true }, text: "model?", choice: { model: null, effort: null } });
+    desk.send({ t: "turn", turn: "c:4", session: { id: S1, fresh: true }, text: "model?" });
+    await desk.until("all finished", () => desk.finished("c:4") !== undefined);
+    assert.deepEqual(
+      ["c:1", "c:2", "c:3", "c:4"].map((t) => desk.finished(t)!.reply),
+      [
+        "echo: opus/high (turn 1 of this process, 1 in session)",
+        "echo: opus/low (turn 2 of this process, 2 in session)",
+        "echo: default/auto (turn 3 of this process, 3 in session)",
+        "echo: default/auto (turn 4 of this process, 4 in session)",
+      ],
+    );
+    assert.equal(starts().length, 1);
+    assert.deepEqual(starts()[0]!.args.slice(-4), ["--model", "opus", "--effort", "high"]);
+    assert.deepEqual(
+      desk.frames.filter((f) => f.t === "models"),
+      [
+        {
+          t: "models",
+          models: [
+            { value: "default", name: "Default (recommended)", description: "Sonnet 5.5 · Efficient for routine tasks", efforts: ["low", "medium", "high", "xhigh", "max"] },
+            { value: "opus", name: "Opus", description: "Opus 5.5 · Best for everyday, complex tasks", efforts: ["low", "medium", "high", "xhigh", "max"] },
+            { value: "haiku", name: "Haiku", description: "Haiku 4.5 · Fastest for quick answers", efforts: [] },
+          ],
+        },
+      ],
+    );
+  });
+
   test("a turn's attachments are saved in the project's attachments folder, an image inlined, every file named by path, in the order turns came", async () => {
     const png = Buffer.from("89504e470d0a1a0a0000000d49484452", "hex");
     desk.files.set("att/brew-site/0b7d2c1e-6a49-4c8e-9a51-3f0e8d6b2a10/shot.png", png);

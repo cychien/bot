@@ -244,3 +244,23 @@ code, pre { font-family: ui-monospace, "SF Mono", Menlo, monospace; }
 .card-options .primary { align-self: flex-end; padding: 8px 16px; }
 .card-hint { margin: 0; font-size: 0.8rem; }
 .card.question .card-detail { color: var(--fg); font-size: 0.95rem; }
+.model-pick { flex: none; display: inline-flex; align-items: center; gap: 6px; max-width: 44vw; padding: 6px 10px; border: 1px solid var(--line); border-radius: 999px; color: var(--fg); font-size: 0.85rem; white-space: nowrap; }
+.model-pick:hover:not(:disabled) { background: var(--hover); }
+.model-pick-name { overflow: hidden; text-overflow: ellipsis; font-weight: 500; }
+.model-pick-effort { color: var(--muted); }
+.model-pick svg { flex: none; color: var(--muted); }
+.model-picker { width: min(420px, calc(100vw - 32px)); }
+.model-options { display: grid; gap: 2px; margin: 6px 0 16px; }
+.model-option { display: flex; align-items: center; gap: 12px; width: 100%; padding: 9px 10px; border: 0; border-radius: 10px; background: none; text-align: left; }
+.model-option:hover, .model-option[aria-checked="true"] { background: var(--hover); }
+.model-text { flex: 1; min-width: 0; display: grid; gap: 1px; }
+.model-name { font-weight: 600; }
+.model-description { font-size: 0.8rem; color: var(--muted); }
+.model-check { flex: none; width: 1em; color: var(--accent); font-weight: 700; }
+.efforts { margin: 0 0 14px; }
+.efforts-title { display: block; margin-bottom: 8px; font-size: 0.8rem; font-weight: 600; color: var(--muted); }
+.effort-options { display: flex; flex-wrap: wrap; gap: 6px; }
+.effort-option { padding: 6px 12px; border: 1px solid var(--line); border-radius: 999px; background: none; font-size: 0.875rem; }
+.effort-option:hover { background: var(--hover); }
+.effort-option[aria-checked="true"] { background: var(--accent); border-color: var(--accent); color: var(--accent-fg); }
+.confirm .model-note { margin: 0 0 16px; font-size: 0.8rem; }

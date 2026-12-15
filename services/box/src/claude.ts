@@ -9,7 +9,7 @@
 // one dependency fewer.
 import { basename } from "node:path";
 import type { UserBlock } from "./attachments.ts";
-import { type BoxFrame, DETAIL_LIMIT, type Outcome, type SessionRef, type Step, type TurnId, type TurnUsage, cut } from "../../chat/src/wire.ts";
+import { type BoxFrame, DETAIL_LIMIT, type ModelChoice, type ModelOption, type Outcome, effortValue, models, type SessionRef, type Step, type TurnId, type TurnUsage, cut } from "../../chat/src/wire.ts";
 import type { BoxConfig, ModelAuth } from "./config.ts";
 import { type OwnerChannel, SECRET_ENV } from "./owner.ts";
 
@@ -22,9 +22,16 @@ export interface SpawnSpec {
 /** The process for `session`, in the project's folder: started fresh (`--session-id`) or resumed (`--resume`), per
  * the box's own journal.
  *
- * No --model, --permission-mode, or --max-turns: the Sprite's ~/.claude/settings.json, written at provisioning in place
- * of Fly's, decides those. No AUTORUN_BOUNDARY_PID: that marks a session as an experiment in telemetry. */
-export function spawnSpec(config: BoxConfig, session: SessionRef, resume: boolean, base: NodeJS.ProcessEnv, owner: OwnerChannel | null = null): SpawnSpec {
+ * `--model` and `--effort` only as the owner chose them; otherwise, and for --permission-mode and --max-turns, the
+ * Sprite's ~/.claude/settings.json decides. No AUTORUN_BOUNDARY_PID: that marks a session as an experiment in telemetry. */
+export function spawnSpec(
+  config: BoxConfig,
+  session: SessionRef,
+  resume: boolean,
+  base: NodeJS.ProcessEnv,
+  owner: OwnerChannel | null = null,
+  choice: ModelChoice = NO_CHOICE,
+): SpawnSpec {
   return {
     argv: [
       config.claude,
@@ -40,6 +47,8 @@ export function spawnSpec(config: BoxConfig, session: SessionRef, resume: boolea
       session.id,
       "--mcp-config",
       mcpConfig(config, session.id, owner),
+      ...(choice.model === null ? [] : ["--model", choice.model]),
+      ...(choice.effort === null ? [] : ["--effort", choice.effort]),
     ],
     env: { ...childEnv(base, config.modelAuth, config), ...(owner ? { [SECRET_ENV]: owner.secret } : {}) },
     cwd: config.project.dir,
@@ -126,11 +135,33 @@ export function userLine(content: string | UserBlock[]): string {
   return JSON.stringify({ type: "user", message: { role: "user", content: blocks } }) + "\n";
 }
 
+export const NO_CHOICE: ModelChoice = { model: null, effort: null };
+
+function controlLine(request: Record<string, unknown>): string {
+  return JSON.stringify({ type: "control_request", request_id: crypto.randomUUID(), request }) + "\n";
+}
+
+/** Asks Claude Code what it offers, its models among them: answered by a `control_response` that parseLine reads. */
+export const INITIALIZE_LINE = controlLine({ subtype: "initialize" });
+
+/** What moves a live process from `from` to `to`, as `/model` does mid-session; empty when nothing changes. Claude Code
+ * applies each before it reads the next line, so the turn written after them runs with `to`. */
+export function choiceLines(from: ModelChoice, to: ModelChoice): string {
+  return (
+    (from.model === to.model ? "" : controlLine(to.model === null ? { subtype: "set_model" } : { subtype: "set_model", model: to.model })) +
+    (from.effort === to.effort ? "" : controlLine({ subtype: "apply_flag_settings", settings: { effortLevel: to.effort } }))
+  );
+}
+
 /** The subset of Claude Code's stream-json output the box reads. Everything else is skipped. */
 export type StreamMessage =
   /** `commands` are the slash commands the owner can type here (Claude Code's own, terminal-only ones left out), and
    * `skills` the ones of them that are skills. */
   | { type: "system"; subtype: "init"; session_id: string; commands: string[]; skills: string[] }
+  /** The answer to INITIALIZE_LINE: the models `/model` offers. */
+  | { type: "models"; models: ModelOption[] }
+  /** Any other answer to a control request the box wrote. */
+  | { type: "control" }
   /** With --replay-user-messages, the owner's message echoed back: Claude Code took the turn. */
   | { type: "user"; isReplay: true }
   /** Tool calls' outputs, which Claude Code hands the model as a user message. */
@@ -175,6 +206,11 @@ export function parseLine(line: string): StreamMessage | null {
     const terminal = new Set(names(m.terminal_slash_commands));
     const commands = names(m.slash_commands).filter((c) => !terminal.has(c) && !c.startsWith("_"));
     return { type: "system", subtype: "init", session_id: m.session_id, commands, skills: names(m.skills) };
+  }
+  if (m.type === "control_response") {
+    const list = object(object(m.response)?.response)?.models;
+    const offered = Array.isArray(list) ? models(list.map(modelOption)) : null;
+    return offered ? { type: "models", models: offered } : { type: "control" };
   }
   if (m.type === "user") {
     if (m.isReplay === true) return { type: "user", isReplay: true };
@@ -269,6 +305,8 @@ export function translate(message: StreamMessage, reading: Reading, session: str
   const turn = reading.turn;
   switch (message.type) {
     case "system":
+    case "models":
+    case "control":
       return { emits: [], reading };
     case "partial": {
       if (turn === null) return { emits: [], reading };
@@ -466,4 +504,12 @@ export function limitResetsAt(text: string, now: number): number | null {
     if (at > now) return at;
   }
   return null;
+}
+
+/** One entry of Claude Code's model list, in the wire's shape. */
+function modelOption(raw: unknown): unknown {
+  const m = object(raw);
+  if (!m) return null;
+  const efforts = m.supportsEffort === true && Array.isArray(m.supportedEffortLevels) ? m.supportedEffortLevels.filter(effortValue) : [];
+  return { value: m.value, name: m.displayName, description: typeof m.description === "string" ? m.description : "", efforts };
 }

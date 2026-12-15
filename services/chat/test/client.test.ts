@@ -113,7 +113,7 @@ describe("chatting with a bot", () => {
     expect(sent).toMatchObject({ clientId: "m1", message: { bot: "brew-site", role: "owner", text: "Make the hero blue", turn: "c:m1", clientId: "m1" } });
     await vi.waitFor(() => expect(mac.events().some((e) => e.kind === "message")).toBe(true));
     expect(mac.events().find((e) => e.kind === "message")!.message).toEqual(sent.message);
-    await vi.waitFor(() => expect(box.turns()).toEqual([{ t: "turn", turn: "c:m1", session: { id: expect.any(String), fresh: true }, text: "Make the hero blue" }]));
+    await vi.waitFor(() => expect(box.turns()).toEqual([{ t: "turn", turn: "c:m1", session: { id: expect.any(String), fresh: true }, text: "Make the hero blue", choice: { model: null, effort: null } }]));
 
     await box.durable({ t: "accepted", turn: "c:m1" });
     await box.durable({ t: "started", turn: "c:m1", session: box.turns()[0]!.session.id, at: now() });
@@ -429,6 +429,72 @@ describe("tabs", () => {
   });
 });
 
+describe("models", () => {
+  const EFFORTS = ["low", "medium", "high", "xhigh", "max"];
+  const MODELS = [
+    { value: "default", name: "Default (recommended)", description: "Sonnet 5.5 · Efficient for routine tasks", efforts: EFFORTS },
+    { value: "opus", name: "Opus", description: "Opus 5.5 · Best for everyday, complex tasks", efforts: EFFORTS },
+    { value: "haiku", name: "Haiku", description: "Haiku 4.5 · Fastest for quick answers", efforts: [] },
+  ];
+  const lastOf = (d: Device, kind: "tab" | "bot", id: string) =>
+    d.frames.filter((f) => f.t === "event" && f.kind === kind && f[kind].id === id).map((f) => f[kind] as Record<string, unknown>).at(-1);
+  async function run(box: Box, n: number) {
+    await vi.waitFor(() => expect(box.turns()).toHaveLength(n));
+    const t = box.turns()[n - 1]!;
+    await box.durable({ t: "accepted", turn: t.turn });
+    await box.durable({ t: "started", turn: t.turn, session: t.session.id, at: now() });
+    await box.durable({ t: "finished", turn: t.turn, outcome: { kind: "done" }, reply: "ok", usage: null, at: now() });
+    return t;
+  }
+
+  it("a model picked in a tab runs its next turn and becomes the bot's default for new tabs; a tab keeps its own, across its new conversations", async () => {
+    const box = await Box.connect();
+    await tick(0);
+    const phone = await device();
+    await box.send({ t: "models", models: MODELS });
+    await box.send({ t: "models", models: MODELS });
+    await vi.waitFor(() => expect(phone.events().filter((e) => e.kind === "models")).toMatchObject([{ kind: "models", bot: "brew-site", models: MODELS }]));
+    await phone.send({ t: "send", bot: "brew-site", tab: null, clientId: "m1", text: "hi" });
+    expect((await run(box, 1)).choice).toEqual({ model: null, effort: null });
+
+    await phone.send({ t: "model", bot: "brew-site", tab: null, model: "opus", effort: "high" });
+    await vi.waitFor(() => expect(lastOf(phone, "tab", "main:brew-site")).toMatchObject({ model: "opus", effort: "high" }));
+    expect(lastOf(phone, "bot", "brew-site")).toMatchObject({ model: "opus", efforts: { opus: "high" } });
+    await phone.send({ t: "send", bot: "brew-site", tab: null, clientId: "m2", text: "again" });
+    const second = await run(box, 2);
+    expect(second.choice).toEqual({ model: "opus", effort: "high" });
+
+    await phone.send({ t: "tab", op: "open", bot: "brew-site", tab: "tab-a" });
+    await vi.waitFor(() => expect(lastOf(phone, "tab", "tab-a")).toMatchObject({ model: "opus", effort: "high" }));
+    await phone.send({ t: "model", bot: "brew-site", tab: "tab-a", model: "haiku", effort: null });
+    await vi.waitFor(() => expect(lastOf(phone, "tab", "tab-a")).toMatchObject({ model: "haiku", effort: null }));
+    await phone.send({ t: "send", bot: "brew-site", tab: "tab-a", clientId: "m3", text: "quick one" });
+    expect((await run(box, 3)).choice).toEqual({ model: "haiku", effort: null });
+    expect(lastOf(phone, "tab", "main:brew-site")).toMatchObject({ model: "opus", effort: "high" });
+    await phone.send({ t: "send", bot: "brew-site", tab: null, clientId: "m4", text: "main again" });
+    const fourth = await run(box, 4);
+    expect([fourth.session.id, fourth.choice]).toEqual([second.session.id, { model: "opus", effort: "high" }]);
+
+    await phone.send({ t: "model", bot: "brew-site", tab: "tab-a", model: "gpt-5", effort: null });
+    await phone.send({ t: "model", bot: "brew-site", tab: "tab-a", model: "haiku", effort: "max" });
+    await phone.send({ t: "fresh", bot: "brew-site", tab: null });
+    await phone.send({ t: "send", bot: "brew-site", tab: null, clientId: "m5", text: "a new conversation" });
+    const fifth = await run(box, 5);
+    expect(fifth.session.fresh).toBe(true);
+    expect(fifth.choice).toEqual({ model: "opus", effort: "high" });
+    await phone.send({ t: "tab", op: "open", bot: "brew-site", tab: "tab-b" });
+
+    const later = await signedInDevice("Mac Chrome");
+    expect(later.frames[0]!.models).toEqual({ "brew-site": MODELS });
+    expect(later.frames[0]!.bots[0]).toMatchObject({ model: "haiku", efforts: { opus: "high" } });
+    expect(later.frames[0]!.tabs.map((t: { id: string; model: string | null; effort: string | null }) => [t.id, t.model, t.effort])).toEqual([
+      ["main:brew-site", "opus", "high"],
+      ["tab-a", "haiku", null],
+      ["tab-b", "haiku", null],
+    ]);
+  });
+});
+
 describe("bots of their own", () => {
   const GARDEN = { project: "garden", sprite: "bot-garden", url: "https://http--bot-garden--default--bot-979.sprites.app" };
   const views = (frames: Record<string, any>[]) => frames.filter((f) => f.t === "event" && f.kind === "bot").map((f) => [f.bot.id, f.bot.state, f.bot.online]);
@@ -438,7 +504,7 @@ describe("bots of their own", () => {
     const phone = await device();
     await phone.send({ t: "make", clientId: "k1", name: "Garden Site!", job: "Keep the garden site fresh." });
     await vi.waitFor(() => expect(phone.frames.some((f) => f.t === "made")).toBe(true));
-    expect(phone.frames.find((f) => f.t === "made")).toEqual({ t: "made", clientId: "k1", bot: { id: "garden-site", name: "Garden Site!", online: false, state: "making", job: "Keep the garden site fresh." } });
+    expect(phone.frames.find((f) => f.t === "made")).toEqual({ t: "made", clientId: "k1", bot: { id: "garden-site", name: "Garden Site!", online: false, state: "making", job: "Keep the garden site fresh.", model: null, efforts: {} } });
     expect(await gateway().bots()).toEqual([["make", "garden-site", "Keep the garden site fresh."]]);
     await phone.send({ t: "make", clientId: "k1", name: "Garden Site!", job: "Keep the garden site fresh." });
     expect(await gateway().bots()).toHaveLength(1);
