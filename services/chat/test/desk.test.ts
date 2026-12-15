@@ -5,6 +5,7 @@ import { exports } from "cloudflare:workers";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Desk, decisionPrompt, desk } from "../src/desk";
 import type { Env } from "../src/env";
+import { mainTab } from "../src/model";
 import { Box, type Device, T0, type World, device, fakeWorld, fallSilent, gateway, now, reset, rows, setNow, settle, tick } from "./harness";
 
 let world: World;
@@ -512,6 +513,24 @@ describe("land work", () => {
     await tick(1000);
     expect(box.acks()).toEqual(expect.arrayContaining([first, again]));
     expect(notes()).toEqual(["cychien/land-sandbox#12: CI failed; an agent is fixing it <attempt 1 of 2>."]);
+  });
+
+  it("a merge a waiting session landed is a note in its tab and one turn for it; a busy or unknown session gets the note alone", async () => {
+    const box = await project([SANDBOX]);
+    const t = await ask(box, "land it");
+    await box.durable({ t: "finished", turn: t.turn, outcome: { kind: "done" }, reply: "Waiting on CI.", usage: null, at: now() });
+    const text = `${SANDBOX}#12 merged: https://github.com/${SANDBOX}/pull/12. Carry on with what waited on it.`;
+    const merged = { t: "landed", id: `merged:${SANDBOX}#12:${t.session}`, pr: `${SANDBOX}#12`, session: t.session, text };
+    await box.durable(merged);
+    await box.durable(merged);
+    const resumed = { t: "turn", turn: `landed:brew-site:${merged.id}`, session: { id: t.session, fresh: false }, text: `[bot] ${text}`, choice: { model: null, effort: null } };
+    expect(box.turns().slice(1)).toEqual([resumed]);
+    await box.durable({ ...merged, id: "merged:again" });
+    await box.durable({ ...merged, id: "merged:nobody", session: "nobody" });
+    expect(box.turns().slice(1)).toEqual([resumed]);
+    expect(notes()).toEqual([text, text, text]);
+    const tab = (await rows("SELECT tab FROM sessions WHERE id = ?", t.session))[0]!.tab;
+    expect(await rows("SELECT tab FROM chat_messages WHERE role = 'note' ORDER BY rowid")).toEqual([{ tab }, { tab }, { tab: mainTab("brew-site") }]);
   });
 
   it("an object made before land work gets its new columns once, keeping its bots", async () => {

@@ -6,7 +6,8 @@
 //   device -> WebSocket -> clientMessage  persist the owner's message, answer `sent`, dispatch
 //   box -> WebSocket -> webSocketMessage  apply durable frames (monotonic), stream progress, post the reply
 //   gateway -> ChatRpc -> notice()        approval cards; a decision wakes an idle session with a turn
-//   relay -> ChatRpc -> landWork()        land work for a repository: the box that holds it runs the land runner's drain
+//   relay -> ChatRpc -> landWork()        land work for a repository: the box that holds it runs the land runner's drain,
+//                                         whose merge of a waiting session's pull request resumes that session
 //   relay -> ChatRpc -> landReview()      review cards for pull requests held for the owner
 //   alarm()                               doorbell retries, the usage limit, token rechecks
 //
@@ -1027,11 +1028,21 @@ export class Desk extends DurableObject<Env> {
     this.event(project.name, { kind: "models", bot: project.name, models }, now);
   }
 
-  /** One land runner event: a note in the bot's chat, once per event id however often the frame comes. */
+  /** One land runner event: a note in the bot's chat, once per event id however often the frame comes. One naming a
+   * session of this bot is a merge that session landed and waits on: the note shows in its tab, and an idle session gets
+   * it as a turn, as a decision does (`decided`), so it carries on without the owner. */
   private landed(sprite: string, ws: WebSocket, frame: Extract<BoxFrame, { t: "landed" }>, now: number): void {
     const project = this.projectOfSprite(sprite);
     const fresh = this.sql.exec("INSERT OR IGNORE INTO land_events (id, at) VALUES (?, ?)", `${sprite}:${frame.id}`, now).rowsWritten > 0;
-    if (project && fresh) this.post({ bot: project.name, role: "note", text: frame.text }, now);
+    const session = frame.session === undefined ? null : this.session(frame.session);
+    const waiting = project && session?.project === project.name ? session : null;
+    if (project && fresh) {
+      this.post({ bot: project.name, role: "note", text: frame.text, session: waiting?.id ?? null }, now);
+      if (waiting && !busy(this.turnsOf(waiting.id))) {
+        this.insertTurn({ id: `landed:${sprite}:${frame.id}`, session: waiting.id, project: waiting.project, text: `[bot] ${frame.text}` }, now);
+        this.dispatch(waiting.id, now);
+      }
+    }
     this.send(ws, { t: "ack", seq: frame.seq });
   }
 

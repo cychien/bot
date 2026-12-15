@@ -131,8 +131,9 @@ export type BoxFrame =
   /** The bot needs the owner and goes on working (its `notify_user` tool): a note in its chat, and a push. */
   | { t: "notify"; seq: number; turn: TurnId; text: string }
   /** One owner-visible event of the land runner's drain, a note in the bot's chat. `id` is the event's own, so a frame
-   * sent again after a reconnect is shown once. */
-  | { t: "landed"; seq: number; id: string; pr: string; text: string };
+   * sent again after a reconnect is shown once. `session`: the pull request merged, and this session landed it and
+   * waits, so the note is also a turn for it. */
+  | { t: "landed"; seq: number; id: string; pr: string; text: string; session?: SessionId };
 
 export type RepoSlug = string;
 
@@ -406,7 +407,8 @@ export function parseBoxFrame(data: string): BoxFrame | null {
       return { t: "notify", seq: f.seq, turn: f.turn, text: cut(f.text, QUESTION_LIMIT) };
     case "landed":
       if (!count(f.seq) || !id(f.id) || typeof f.pr !== "string" || !PR.test(f.pr) || typeof f.text !== "string" || f.text === "") return null;
-      return { t: "landed", seq: f.seq, id: f.id, pr: f.pr, text: cut(f.text, TEXT_LIMIT) };
+      if (f.session !== undefined && !id(f.session)) return null;
+      return { t: "landed", seq: f.seq, id: f.id, pr: f.pr, text: cut(f.text, TEXT_LIMIT), ...(f.session === undefined ? {} : { session: f.session }) };
     default:
       return null;
   }

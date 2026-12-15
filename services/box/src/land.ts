@@ -42,7 +42,8 @@ export function landEvent(line: string): (Landed & { kind: string }) | null {
   const e = (parsed as { land?: Record<string, unknown> } | null)?.land;
   if (!e || typeof e.id !== "string" || e.id === "" || typeof e.kind !== "string" || typeof e.pr !== "string" || !PR.test(e.pr)) return null;
   if (typeof e.text !== "string" || e.text === "") return null;
-  return { t: "landed", id: e.id, pr: e.pr, text: e.text, kind: e.kind };
+  if (e.session !== undefined && (typeof e.session !== "string" || e.session === "")) return null;
+  return { t: "landed", id: e.id, pr: e.pr, text: e.text, kind: e.kind, ...(e.session === undefined ? {} : { session: e.session }) };
 }
 
 export class LandDrain {
