@@ -75,6 +75,8 @@ function asks(landing: Landing): Action[] {
  *
  * Unstacked (one layer):
  *   behind, no block or regate, armed -> [update-branch]              a held pull request is left for its approval
+ *   armed, no block, none pending     -> [merge-frontier]             GitHub's auto-merge does not always fire on
+ *                                                                     the last check, and nobody else may be watching
  *   else                              -> asks
  * Stacked:
  *   top   = frontier(layers)
@@ -84,6 +86,7 @@ function asks(landing: Landing): Action[] {
  *   asks  = request-review (reviewers not in layer.asked) for each layer with block "held" and not pending
  *   owner = the highest armed layer, or null
  *   top is null                       -> asks, + [disarm owner] when there is one: nothing under it can merge
+ *   owner == top, none up to top pending -> asks + [merge-frontier top], as for an unstacked pull request
  *   owner == top                      -> asks
  *   every layer up to top not pending -> asks + [merge-frontier top, disarm: owner]
  *   else                              -> asks + [arm-frontier top, disarm: owner when owner > top]
@@ -95,6 +98,7 @@ export function drive(landing: Landing): Action[] {
     if (only && only.behind && (only.block === null || only.block === "regate") && only.armed) {
       return [{ action: "update-branch", number: only.number, head: only.head }];
     }
+    if (only && only.armed && only.block === null && !only.pending) return [{ action: "merge-frontier", layer: at(only), disarm: null }];
     return asks(landing);
   }
   const top = frontier(layers);
@@ -111,9 +115,10 @@ export function drive(landing: Landing): Action[] {
     if (layer.armed) owner = i;
   });
   if (top === null) return owner === null ? asked : [...asked, { action: "disarm", number: layers[owner].number }];
-  if (owner === top) return asked;
+  const ready = layers.slice(0, top + 1).every((layer) => !layer.pending);
+  if (owner === top) return ready ? [...asked, { action: "merge-frontier", layer: at(layers[top]), disarm: null }] : asked;
   const disarm = owner === null ? null : layers[owner].number;
-  if (layers.slice(0, top + 1).every((layer) => !layer.pending)) {
+  if (ready) {
     return [...asked, { action: "merge-frontier", layer: at(layers[top]), disarm }];
   }
   return [...asked, { action: "arm-frontier", layer: at(layers[top]), disarm: owner !== null && owner > top ? disarm : null }];
