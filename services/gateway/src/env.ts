@@ -36,6 +36,9 @@ export interface Env {
   SPRITES_API?: string;
   /** The checkpoint of `bot-template` a new bot forks from, as `services/sprites/template.py build` prints it. */
   BOT_TEMPLATE?: string;
+  /** The owner's git name and email: a bot's commits are the owner's, and the bot only lands them. */
+  OWNER_GIT_NAME?: string;
+  OWNER_GIT_EMAIL?: string;
   /** The Claude Code token every bot's Sprite gets, so rotating it needs no new template. */
   CLAUDE_CODE_OAUTH_TOKEN?: string;
   ACCESS_TEAM_DOMAIN?: string;
