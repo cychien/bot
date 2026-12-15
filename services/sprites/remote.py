@@ -413,6 +413,24 @@ def park():
 # What the gateway hands a fork of the template in this step's environment, so they are written as the Sprite's own
 # user: the Sprites file API writes as root, which the box could not read.
 BOT_SECRETS = ("BOT_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN")
+SKILLS_UPDATE_TIMEOUT_S = 90  # inside the gateway's 120 s step
+
+
+def update_skills():
+    """Bring a fork's skills and box from the template's commit to the newest, before its box starts. A failure leaves
+    the template's and is not fatal: the box's daily update tries again."""
+    try:
+        updated = subprocess.run(["python3", str(skit_checkout() / "skit" / "skit.py"), "update"], capture_output=True,
+                                 text=True, timeout=SKILLS_UPDATE_TIMEOUT_S)
+        why = None if updated.returncode == 0 else (updated.stderr.strip() or updated.stdout.strip() or "skit update failed")
+    except subprocess.TimeoutExpired:
+        why = f"skit update ran past {SKILLS_UPDATE_TIMEOUT_S}s"
+    if why is None:
+        skills_updated().parent.mkdir(parents=True, exist_ok=True)
+        skills_updated().touch()
+        return
+    skills_updated().unlink(missing_ok=True)
+    print(f"bot: the skills stay at the template's until the box updates them: {why.splitlines()[-1]}", file=sys.stderr)
 
 
 def bot(a):
@@ -433,6 +451,7 @@ def bot(a):
     write(work / "CLAUDE.md", f"# {a.project}\n\n{os.environ.get('BOT_JOB', '').strip()}\n")
     config.update({"sprite": a.sprite, "url": a.url, "project": {"name": a.project, "dir": str(work)}})
     write_json(config_file, config)
+    update_skills()
     stopped = subprocess.run(["sprite-env", "services", "stop", "http"], capture_output=True, text=True)
     if stopped.returncode != 0 and "not running" not in stopped.stderr + stopped.stdout:
         raise Failed(f"stopping the box: {stopped.stderr.strip() or stopped.stdout.strip()}")

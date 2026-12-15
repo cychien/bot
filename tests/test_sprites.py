@@ -991,8 +991,34 @@ class RemoteSteps(unittest.TestCase):
                                       "desk": "wss://d", "hold": {"graceS": 60}}))
         return config
 
+    def fake_skit(self, code):
+        """A skit whose `update` records itself and exits with `code`."""
+        skit = self.sprite.home / ".agents" / "skit" / "source" / "skit" / "skit.py"
+        skit.parent.mkdir(parents=True, exist_ok=True)
+        log = self.sprite.home / "skit-calls"
+        skit.write_text(f"import sys\nopen({str(log)!r}, 'a').write(' '.join(sys.argv[1:]) + '\\n')\n"
+                        f"print('fetch failed', file=sys.stderr)\nsys.exit({code})\n")
+        return log
+
+    def test_bot_brings_the_forks_skills_to_the_newest_before_its_box_starts(self):
+        self.bot_config()
+        calls = self.fake_skit(0)
+        stamp = self.sprite.home / ".agents" / "sprites" / "skills-updated"
+        args = ["bot", "--sprite", "bot-garden", "--url", "https://u", "--project", "garden"]
+        given = {"BOT_TOKEN": "bot-t", "CLAUDE_CODE_OAUTH_TOKEN": "sk-ant-oat"}
+        self.assertEqual(self.step(*args, env=given), (0, "bot: garden on bot-garden, the box started\n", ""))
+        self.assertEqual(calls.read_text(), "update\n")
+        self.assertTrue(stamp.is_file())
+
+        self.fake_skit(1)
+        self.assertEqual(self.step(*args, env=given), (0, "bot: garden on bot-garden, the box started\n",
+                                                       "bot: the skills stay at the template's until the box updates them: fetch failed\n"))
+        self.assertFalse(stamp.exists())
+        self.assertEqual([c[1:] for c in self.sprite.services_calls()], [["stop", "http"], ["start", "http"]] * 2)
+
     def test_bot_names_the_fork_in_the_box_config_and_starts_its_box(self):
         config = self.bot_config()
+        self.fake_skit(0)
         args = ["bot", "--sprite", "bot-garden", "--url", "https://http--bot-garden--default--acme.sprites.app", "--project", "garden"]
         given = {"BOT_TOKEN": "bot-t", "CLAUDE_CODE_OAUTH_TOKEN": "sk-ant-oat", "BOT_JOB": " Keep the garden fresh.\n"}
         self.assertEqual(self.step(*args, env=given), (0, "bot: garden on bot-garden, the box started\n", ""))
