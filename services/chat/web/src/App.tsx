@@ -1,12 +1,12 @@
 import { useEffect, useReducer, useRef, useState } from "react";
-import type { AttachmentRef, BotView, MessageView, ServerFrame } from "../../src/clientwire";
+import type { AttachmentRef, BotView, MessageView, ServerFrame, TabView } from "../../src/clientwire";
 import { ApiError, enroll, explain, me, signIn, signOut } from "./api";
 import { clear, load, save } from "./cache";
 import { Chat } from "./Chat";
 import { takeOpenIntent } from "./intent";
 import { NewBot } from "./NewBot";
 import { Link, type LinkState } from "./socket";
-import { EMPTY, liveTurn, reduce } from "./store";
+import { EMPTY, type State, closedTabs, liveTurn, mainTabOf, markOf, openTabs, reduce, runningCount } from "./store";
 
 
 type Auth = "checking" | "signed-out" | "signed-in";
@@ -97,7 +97,9 @@ function Home({ onSignedOut }: { onSignedOut: () => void }) {
   const [state, dispatch] = useReducer(reduce, EMPTY);
   const [loaded, setLoaded] = useState(false);
   const [link, setLink] = useState<LinkState>("connecting");
-  const [selected, setSelected] = useState<string | null>(() => botInPath());
+  const [place, setPlace] = useState<Place | null>(() => placeInPath());
+  const selected = place?.bot ?? null;
+  const lastTab = useRef(new Map<string, string>());
   const [making, setMaking] = useState(() => location.pathname === "/new");
   const waiting = useRef(new Map<string, (frame: ServerFrame) => void>());
   const linkRef = useRef<Link | null>(null);
@@ -132,23 +134,54 @@ function Home({ onSignedOut }: { onSignedOut: () => void }) {
 
   useEffect(() => {
     const onPop = () => {
-      setSelected(botInPath());
+      setPlace(placeInPath());
       setMaking(location.pathname === "/new");
     };
     window.addEventListener("popstate", onPop);
     return () => window.removeEventListener("popstate", onPop);
   }, []);
 
-  function open(bot: string | null, replace = false) {
-    history[replace ? "replaceState" : "pushState"](null, "", bot ? `/bots/${encodeURIComponent(bot)}` : "/");
-    setSelected(bot);
+  /** Show a bot's tab: the one named, else the one last shown on this device, else its Main tab. */
+  function open(bot: string | null, replace = false, tab: string | null = bot ? (lastTab.current.get(bot) ?? null) : null) {
+    const next = bot ? { bot, tab: tab === mainTabOf(bot) ? null : tab } : null;
+    history[replace ? "replaceState" : "pushState"](null, "", pathOf(next));
+    setPlace(next);
     setMaking(false);
   }
 
   function startMaking() {
     history.pushState(null, "", "/new");
-    setSelected(null);
+    setPlace(null);
     setMaking(true);
+  }
+
+  function tabFrame(frame: Extract<Parameters<Link["send"]>[0], { t: "tab" }>): boolean {
+    return linkRef.current?.send(frame) ?? false;
+  }
+
+  function newTab(bot: string) {
+    const id = crypto.randomUUID();
+    if (!tabFrame({ t: "tab", op: "open", bot, tab: id })) return;
+    const now = Date.now();
+    dispatch({ kind: "tab", tab: { id, bot, title: "", main: false, closedAt: null, running: false, queued: false, lastActivityAt: now } });
+    open(bot, false, id);
+  }
+
+  function closeTab(tab: TabView) {
+    if (!tabFrame({ t: "tab", op: "close", bot: tab.bot, tab: tab.id })) return;
+    const shown = openTabs(state, tab.bot);
+    const at = shown.findIndex((t) => t.id === tab.id);
+    const next = shown[at + 1] ?? shown[at - 1] ?? null;
+    dispatch({ kind: "tab", tab: { ...tab, closedAt: Date.now() } });
+    lastTab.current.delete(tab.bot);
+    open(tab.bot, true, next?.id ?? null);
+  }
+
+  function reopenTab(tab: TabView) {
+    if (!tabFrame({ t: "tab", op: "reopen", bot: tab.bot, tab: tab.id })) return;
+    dispatch({ kind: "tab", tab: { ...tab, closedAt: null } });
+    open(tab.bot, false, tab.id);
+    if (!state.messages[tab.id]) void older(tab.bot, tab.id);
   }
 
   function make(name: string, job: string): Promise<string | null> {
@@ -168,19 +201,21 @@ function Home({ onSignedOut }: { onSignedOut: () => void }) {
     });
   }
 
-  function send(bot: string, text: string, attachments: AttachmentRef[], clientId: string = crypto.randomUUID()) {
-    dispatch({ kind: "pending", pending: { clientId, bot, text, attachments, at: Date.now(), failed: null } });
-    if (!linkRef.current?.send({ t: "send", bot, tab: null, clientId, text, attachments })) {
+  function send(bot: string, tab: string, text: string, attachments: AttachmentRef[], clientId: string = crypto.randomUUID()) {
+    dispatch({ kind: "pending", pending: { clientId, bot, tab, text, attachments, at: Date.now(), failed: null } });
+    if (!linkRef.current?.send({ t: "send", bot, tab, clientId, text, attachments })) {
       dispatch({ kind: "frame", frame: { t: "refused", clientId, reason: "Not sent: offline." } });
     }
   }
 
-  async function older(bot: string) {
-    const first = state.messages[bot]?.[0];
-    const res = await fetch(`/v1/client/bots/${encodeURIComponent(bot)}/messages?limit=50${first ? `&before=${first.id}` : ""}`, { credentials: "same-origin" });
+  async function older(bot: string, tab: string) {
+    const first = state.messages[tab]?.[0];
+    const res = await fetch(`/v1/client/bots/${encodeURIComponent(bot)}/messages?tab=${encodeURIComponent(tab)}&limit=50${first ? `&before=${first.id}` : ""}`, {
+      credentials: "same-origin",
+    });
     if (!res.ok) return;
     const { messages } = (await res.json()) as { messages: MessageView[] };
-    dispatch({ kind: "older", bot, messages, complete: messages.length < 50 });
+    dispatch({ kind: "older", tab, messages, complete: messages.length < 50 });
   }
 
   async function leave() {
@@ -190,19 +225,33 @@ function Home({ onSignedOut }: { onSignedOut: () => void }) {
   }
 
   const bot = state.bots.find((b) => b.id === selected) ?? null;
+  const tabs = bot ? withMain(openTabs(state, bot.id), bot.id) : [];
+  const tab = bot ? (tabs.find((t) => t.id === (place?.tab ?? mainTabOf(bot.id))) ?? null) : null;
+  const tabId = tab?.id ?? null;
 
-  // The Desk pushes nothing about the bot a device has in front of the owner.
   useEffect(() => {
-    const tell = () => linkRef.current?.send({ t: "focus", bot: document.visibilityState === "visible" ? selected : null, tab: null });
+    if (bot && tabId) lastTab.current.set(bot.id, tabId);
+  }, [bot, tabId]);
+
+  useEffect(() => {
+    if (tabId && document.visibilityState === "visible") dispatch({ kind: "seen", tab: tabId });
+  }, [tabId, state.messages]);
+
+  // The Desk pushes nothing about the tab a device has in front of the owner.
+  useEffect(() => {
+    const tell = () => {
+      const visible = document.visibilityState === "visible" && selected !== null;
+      linkRef.current?.send({ t: "focus", bot: visible ? selected : null, tab: visible ? tabId : null });
+    };
     if (link === "open") tell();
     document.addEventListener("visibilitychange", tell);
     return () => document.removeEventListener("visibilitychange", tell);
-  }, [selected, link]);
+  }, [selected, tabId, link]);
 
   useEffect(() => {
     const go = (url: string) => {
       if (location.pathname !== url) history.pushState(null, "", url);
-      setSelected(botInPath());
+      setPlace(placeInPath());
       setMaking(false);
     };
     const onMessage = (e: MessageEvent) => {
@@ -224,8 +273,10 @@ function Home({ onSignedOut }: { onSignedOut: () => void }) {
   }, []);
 
   useEffect(() => {
-    if (selected !== null && state.seq !== null && !state.bots.some((b) => b.id === selected)) open(null, true);
-  }, [selected, state.bots, state.seq]);
+    if (selected === null || state.seq === null) return;
+    if (!state.bots.some((b) => b.id === selected)) open(null, true);
+    else if (place?.tab && tabId === null && state.tabs.some((t) => t.id === mainTabOf(selected))) open(selected, true, null);
+  }, [selected, place, tabId, state.bots, state.tabs, state.seq]);
 
   return (
     <div className={`home${bot || making ? " has-chat" : ""}`}>
@@ -253,8 +304,8 @@ function Home({ onSignedOut }: { onSignedOut: () => void }) {
           ) : (
             <ul className="bots">
               {state.bots.map((b) => {
-                const last = state.messages[b.id]?.at(-1);
-                const working = liveTurn(state, b.id) !== null;
+                const last = latest(state, b.id);
+                const working = runningCount(state, b.id) || openTabs(state, b.id).some((t) => liveTurn(state, t.id) !== null);
                 return (
                   <li key={b.id}>
                     <button className={`bot-link${b.id === selected ? " selected" : ""}`} onClick={() => open(b.id)} aria-current={b.id === selected ? "page" : undefined}>
@@ -276,24 +327,33 @@ function Home({ onSignedOut }: { onSignedOut: () => void }) {
       <main className={`pane${bot || making ? "" : " empty"}`}>
         {making ? (
           <NewBot offline={link !== "open"} onBack={() => open(null)} onMake={make} />
-        ) : bot ? (
+        ) : bot && tab ? (
           <Chat
-            key={bot.id}
+            key={tab.id}
             bot={bot}
+            tab={tab}
+            tabs={tabs.map((t) => ({ tab: t, mark: t.id === tab.id ? null : markOf(state, t) }))}
+            closed={closedTabs(state, bot.id)}
+            running={runningCount(state, bot.id)}
             commands={state.commands[bot.id] ?? []}
-            messages={state.messages[bot.id] ?? []}
-            pending={state.pending.filter((p) => p.bot === bot.id)}
-            live={liveTurn(state, bot.id)}
+            messages={state.messages[tab.id] ?? []}
+            pending={state.pending.filter((p) => (p.tab ?? mainTabOf(p.bot)) === tab.id)}
+            live={liveTurn(state, tab.id)}
             link={link}
-            complete={state.complete[bot.id] ?? false}
+            complete={state.complete[tab.id] ?? false}
             onBack={() => open(null)}
-            onSend={(text, attachments) => send(bot.id, text, attachments)}
-            onResend={(p) => send(p.bot, p.text, p.attachments ?? [], p.clientId)}
+            onTab={(id) => open(bot.id, false, id)}
+            onNewTab={() => newTab(bot.id)}
+            onRename={(title) => tabFrame({ t: "tab", op: "rename", bot: bot.id, tab: tab.id, title })}
+            onClose={() => closeTab(tab)}
+            onReopen={reopenTab}
+            onSend={(text, attachments) => send(bot.id, tab.id, text, attachments)}
+            onResend={(p) => send(p.bot, p.tab ?? mainTabOf(p.bot), p.text, p.attachments ?? [], p.clientId)}
             onRetry={() => linkRef.current?.send({ t: "retry", bot: bot.id })}
             onDelete={() => linkRef.current?.send({ t: "delete", bot: bot.id })}
-            onStop={() => linkRef.current?.send({ t: "stop", bot: bot.id, tab: null })}
-            onFresh={() => linkRef.current?.send({ t: "fresh", bot: bot.id, tab: null })}
-            onOlder={() => older(bot.id)}
+            onStop={() => linkRef.current?.send({ t: "stop", bot: bot.id, tab: tab.id })}
+            onFresh={() => linkRef.current?.send({ t: "fresh", bot: bot.id, tab: tab.id })}
+            onOlder={() => older(bot.id, tab.id)}
           />
         ) : (
           <p className="muted">Choose a bot to chat with.</p>
@@ -303,15 +363,42 @@ function Home({ onSignedOut }: { onSignedOut: () => void }) {
   );
 }
 
-function botInPath(): string | null {
-  const m = /^\/bots\/([^/]+)/.exec(location.pathname);
-  return m ? decodeURIComponent(m[1]!) : null;
+/** Where the app is: a bot, and one of its tabs (null for its Main tab). */
+interface Place {
+  bot: string;
+  tab: string | null;
 }
 
-function lastLine(bot: BotView, working: boolean, last: MessageView | undefined): string {
+function placeInPath(): Place | null {
+  const m = /^\/bots\/([^/]+)(?:\/tabs\/([^/]+))?/.exec(location.pathname);
+  return m ? { bot: decodeURIComponent(m[1]!), tab: m[2] ? decodeURIComponent(m[2]) : null } : null;
+}
+
+function pathOf(place: Place | null): string {
+  if (!place) return "/";
+  const bot = `/bots/${encodeURIComponent(place.bot)}`;
+  return place.tab ? `${bot}/tabs/${encodeURIComponent(place.tab)}` : bot;
+}
+
+/** A bot's open tabs, with its Main tab drawn before the Desk has told this device of it. */
+function withMain(tabs: TabView[], bot: string): TabView[] {
+  if (tabs.some((t) => t.main)) return tabs;
+  return [{ id: mainTabOf(bot), bot, title: "Main", main: true, closedAt: null, running: false, queued: false, lastActivityAt: 0 }, ...tabs];
+}
+
+/** The newest message in any of a bot's open tabs. */
+function latest(state: State, bot: string): MessageView | undefined {
+  return openTabs(state, bot)
+    .map((t) => state.messages[t.id]?.at(-1))
+    .filter((m): m is MessageView => m !== undefined)
+    .sort((a, b) => b.id - a.id)[0];
+}
+
+function lastLine(bot: BotView, working: number | boolean, last: MessageView | undefined): string {
   if (bot.state === "making") return "Setting up…";
   if (bot.state === "failed") return "Setup failed";
   if (bot.state === "deleting") return "Deleting…";
+  if (typeof working === "number" && working > 1) return `${working} tabs working…`;
   return working ? "Working…" : preview(last);
 }
 

@@ -582,6 +582,7 @@ export class Desk extends DurableObject<Env> {
     );
     this.ensureMain(id, null, now);
     send(ws, { t: "made", clientId, bot: botView(this.project(id)!, false) });
+    this.tabChanged(mainTab(id));
     this.botChanged(id);
     await this.provision(id);
   }
@@ -964,6 +965,7 @@ export class Desk extends DurableObject<Env> {
     } else {
       this.sql.exec("INSERT INTO projects (name, sprite, url, created_at, repos) VALUES (?, ?, ?, ?, ?)", frame.project, sprite, url, now, repos);
       this.ensureMain(frame.project, null, now);
+      this.tabChanged(mainTab(frame.project));
     }
     this.send(ws, { t: "welcome", limitedUntil: this.limitedUntil(now) });
     this.botChanged(frame.project);

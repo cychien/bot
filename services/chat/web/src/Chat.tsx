@@ -1,16 +1,25 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import Markdown from "react-markdown";
 import remarkGfm from "remark-gfm";
-import { type AttachmentRef, type BotView, type CardView, type Command, type MessageView, type Outcome, attachmentProblem } from "../../src/clientwire";
+import { type AttachmentRef, type BotView, type CardView, type Command, type MessageView, type Outcome, type TabView, TAB_TITLE_LIMIT, attachmentProblem } from "../../src/clientwire";
 import { leadingCommand, suggest } from "./commands";
 import { decideCard, explain } from "./api";
 import type { LinkState } from "./socket";
 import { Process } from "./Process";
-import type { Live, Pending } from "./store";
+import type { Live, Mark, Pending } from "./store";
 import { type Upload, attachmentUrl, fileSize, newUpload, uploadFile } from "./uploads";
+
+/** Turns of this many of a bot's tabs run at once; the Desk holds the rest. */
+const RUNNING_TABS = 4;
 
 interface Props {
   bot: BotView;
+  tab: TabView;
+  /** The bot's open tabs, each with what its mark in the tab bar says. */
+  tabs: { tab: TabView; mark: Mark }[];
+  closed: TabView[];
+  /** How many of the bot's tabs run now. */
+  running: number;
   commands: Command[];
   messages: MessageView[];
   pending: Pending[];
@@ -18,6 +27,11 @@ interface Props {
   link: LinkState;
   complete: boolean;
   onBack: () => void;
+  onTab: (id: string) => void;
+  onNewTab: () => void;
+  onRename: (title: string) => void;
+  onClose: () => void;
+  onReopen: (tab: TabView) => void;
   onSend: (text: string, attachments: AttachmentRef[]) => void;
   onResend: (pending: Pending) => void;
   onStop: () => void;
@@ -28,7 +42,7 @@ interface Props {
 }
 
 export function Chat(props: Props) {
-  const { bot, messages, pending, live, link } = props;
+  const { bot, tab, messages, pending, live, link } = props;
   const scroller = useRef<HTMLDivElement>(null);
   const top = useRef<HTMLDivElement>(null);
   const stuck = useRef(true);
@@ -37,6 +51,9 @@ export function Chat(props: Props) {
   const busy = live !== null;
   const [menu, setMenu] = useState(false);
   const confirm = useRef<HTMLDialogElement>(null);
+  const renaming = useRef<HTMLDialogElement>(null);
+  const reopening = useRef<HTMLDialogElement>(null);
+  const [title, setTitle] = useState("");
   const status =
     bot.state === "making"
       ? "Setting up its computer…"
@@ -50,7 +67,9 @@ export function Chat(props: Props) {
               : "Asleep"
             : live.turn.state === "started"
               ? "Working…"
-              : bot.online
+              : live.turn.state === "queued" && props.running >= RUNNING_TABS
+                ? `Waiting: ${props.running} tabs are running`
+                : bot.online
                 ? "Starting…"
                 : "Waking…";
   const working = busy || bot.state === "making" || bot.state === "deleting";
@@ -60,9 +79,6 @@ export function Chat(props: Props) {
     if (el && stuck.current) el.scrollTop = el.scrollHeight;
   });
 
-  useEffect(() => {
-    stuck.current = true;
-  }, [bot.id]);
 
   useEffect(() => {
     const el = scroller.current;
@@ -103,6 +119,12 @@ export function Chat(props: Props) {
           <h2>{bot.name}</h2>
           <p className={`status${working ? " busy" : bot.state === "failed" ? " warn" : ""}`}>{status}</p>
         </div>
+        <button className="quiet icon" aria-label="New tab" title="New tab" onClick={props.onNewTab} disabled={link !== "open" || bot.state === "deleting"}>
+          <svg viewBox="0 0 20 20" width="20" height="20" aria-hidden="true">
+            <rect x="2.75" y="4.75" width="14.5" height="11.5" rx="2.25" fill="none" stroke="currentColor" strokeWidth="1.5" />
+            <path d="M10 7.75v5.5M7.25 10.5h5.5" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
+          </svg>
+        </button>
         <div className="menu-anchor">
           <button className="quiet more" aria-label="More" aria-haspopup="menu" aria-expanded={menu} onClick={() => setMenu(!menu)}>
             ⋯
@@ -112,6 +134,27 @@ export function Chat(props: Props) {
               <button role="menuitem" onClick={props.onFresh} disabled={busy || bot.state !== "ready"}>
                 New conversation
               </button>
+              {!tab.main && (
+                <button
+                  role="menuitem"
+                  onClick={() => {
+                    setTitle(tab.title);
+                    renaming.current?.showModal();
+                  }}
+                >
+                  Rename tab
+                </button>
+              )}
+              {!tab.main && (
+                <button role="menuitem" onClick={props.onClose} disabled={link !== "open"}>
+                  Close tab
+                </button>
+              )}
+              {props.closed.length > 0 && (
+                <button role="menuitem" onClick={() => reopening.current?.showModal()}>
+                  Closed tabs
+                </button>
+              )}
               {bot.job !== null && (
                 <button role="menuitem" className="danger" onClick={() => confirm.current?.showModal()} disabled={bot.state === "deleting"}>
                   Delete bot
@@ -121,7 +164,69 @@ export function Chat(props: Props) {
           )}
         </div>
       </header>
+      {props.tabs.length > 1 && (
+        <nav className="tab-bar" role="tablist" aria-label="Tabs">
+          {props.tabs.map(({ tab: t, mark }) => (
+            <button
+              key={t.id}
+              role="tab"
+              aria-selected={t.id === tab.id}
+              className={`tab${t.id === tab.id ? " selected" : ""}`}
+              onClick={() => t.id !== tab.id && props.onTab(t.id)}
+              title={tabName(t)}
+            >
+              <span className="tab-name">{tabName(t)}</span>
+              {mark && <span className={`tab-mark ${mark}`} aria-label={MARK_LABEL[mark]} />}
+            </button>
+          ))}
+        </nav>
+      )}
       {menu && <div className="menu-scrim" onClick={() => setMenu(false)} />}
+      <dialog ref={renaming} className="confirm" aria-labelledby="rename-title">
+        <form
+          method="dialog"
+          onSubmit={() => {
+            if (title.trim()) props.onRename(title.trim());
+          }}
+        >
+          <h3 id="rename-title">Rename tab</h3>
+          <input className="field" value={title} maxLength={TAB_TITLE_LIMIT} onChange={(e) => setTitle(e.target.value)} aria-label="Tab name" autoFocus />
+          <div className="confirm-actions">
+            <button type="button" className="quiet" onClick={() => renaming.current?.close()}>
+              Cancel
+            </button>
+            <button className="primary" disabled={!title.trim()}>
+              Rename
+            </button>
+          </div>
+        </form>
+      </dialog>
+      <dialog ref={reopening} className="confirm closed-tabs" aria-labelledby="closed-title">
+        <h3 id="closed-title">Closed tabs</h3>
+        <ul>
+          {props.closed.map((t) => (
+            <li key={t.id}>
+              <span className="closed-text">
+                <span className="closed-name">{tabName(t)}</span>
+                <span className="closed-at muted">Closed {ago(t.closedAt!)}</span>
+              </span>
+              <button
+                className="quiet strong"
+                onClick={() => {
+                  reopening.current?.close();
+                  props.onReopen(t);
+                }}
+                disabled={link !== "open"}
+              >
+                Reopen
+              </button>
+            </li>
+          ))}
+        </ul>
+        <form method="dialog" className="confirm-actions">
+          <button className="quiet">Done</button>
+        </form>
+      </dialog>
       <dialog ref={confirm} className="confirm" aria-labelledby="confirm-title">
         <h3 id="confirm-title">Delete {bot.name}?</h3>
         <p>Its computer, its files, and this chat are deleted. This cannot be undone.</p>
@@ -143,7 +248,9 @@ export function Chat(props: Props) {
         <div ref={top} className="older">
           {!props.complete && messages.length > 0 && <span className="muted">{loadingOlder ? "Loading…" : ""}</span>}
         </div>
-        {messages.length === 0 && pending.length === 0 && !busy && <p className="muted center">Say hello to {bot.name}.</p>}
+        {messages.length === 0 && pending.length === 0 && !busy && (
+          <p className="muted center">{tab.main ? `Say hello to ${bot.name}.` : `A new line of work for ${bot.name}, beside its other tabs.`}</p>
+        )}
         {messages.map((m) => (
           <Message key={m.id} message={m} onAnswer={(text) => props.onSend(text, [])} />
         ))}
@@ -175,9 +282,30 @@ export function Chat(props: Props) {
           </button>
         </div>
       )}
-      <Composer bot={bot.id} commands={props.commands} offline={link !== "open" || bot.state === "deleting"} busy={busy} onSend={props.onSend} onStop={props.onStop} />
+      <Composer bot={bot.id} draft={tab.id} commands={props.commands} offline={link !== "open" || bot.state === "deleting"} busy={busy} onSend={props.onSend} onStop={props.onStop} />
     </section>
   );
+}
+
+const MARK_LABEL: Record<NonNullable<Mark>, string> = {
+  question: "Asks you something",
+  running: "Working",
+  queued: "Waiting to run",
+  unread: "New reply",
+};
+
+/** How long ago `at` was, as a person says it. */
+function ago(at: number): string {
+  const minutes = Math.round((Date.now() - at) / 60_000);
+  if (minutes < 1) return "just now";
+  if (minutes < 60) return `${minutes} min ago`;
+  const hours = Math.round(minutes / 60);
+  if (hours < 24) return `${hours} h ago`;
+  return new Date(at).toLocaleDateString([], { month: "short", day: "numeric" });
+}
+
+function tabName(tab: TabView): string {
+  return tab.main ? "Main" : tab.title || "New tab";
 }
 
 function Message({ message, onAnswer }: { message: MessageView; onAnswer: (text: string) => void }) {
@@ -371,8 +499,13 @@ function FileIcon() {
   );
 }
 
+/** What the owner typed in each tab and has not sent, kept while the app runs. */
+const drafts = new Map<string, string>();
+
 function Composer(props: {
   bot: string;
+  /** The tab whose draft this is. */
+  draft: string;
   commands: Command[];
   offline: boolean;
   busy: boolean;
@@ -380,7 +513,7 @@ function Composer(props: {
   onStop: () => void;
 }) {
   const { offline, busy } = props;
-  const [text, setText] = useState("");
+  const [text, setText] = useState(() => drafts.get(props.draft) ?? "");
   const [active, setActive] = useState(0);
   const [dismissed, setDismissed] = useState<string | null>(null);
   const offered = dismissed === text ? null : suggest(props.commands, text);
@@ -401,6 +534,11 @@ function Composer(props: {
   }, [text]);
 
   useEffect(() => () => uploads.forEach((u) => u.preview && URL.revokeObjectURL(u.preview)), []);
+
+  useEffect(() => {
+    if (text) drafts.set(props.draft, text);
+    else drafts.delete(props.draft);
+  }, [props.draft, text]);
 
   function patch(id: string, change: Partial<Upload>) {
     setUploads((all) => all.map((u) => (u.id === id ? { ...u, ...change } : u)));

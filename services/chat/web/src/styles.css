@@ -177,6 +177,27 @@ code, pre { font-family: ui-monospace, "SF Mono", Menlo, monospace; }
 .confirm p { margin: 0 0 18px; color: var(--muted); line-height: 1.45; }
 .confirm-actions { display: flex; justify-content: flex-end; gap: 8px; }
 .confirm-actions .primary { padding: 10px 16px; }
+.confirm .field { width: 100%; margin: 4px 0 18px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--bg); }
+.confirm .field:focus { outline: 2px solid var(--accent); outline-offset: -1px; border-color: transparent; }
+.closed-tabs { width: min(400px, calc(100vw - 32px)); }
+.closed-tabs ul { list-style: none; margin: 4px 0 14px; padding: 0; max-height: 50vh; overflow-y: auto; }
+.closed-tabs li { display: flex; align-items: center; gap: 12px; padding: 6px 0; border-top: 1px solid var(--line); }
+.closed-tabs li:first-child { border-top: 0; }
+.closed-text { flex: 1; min-width: 0; display: grid; }
+.closed-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.closed-at { font-size: 0.8rem; }
+.icon { display: grid; place-items: center; padding: 6px; }
+.tab-bar { display: flex; gap: 4px; padding: 6px 12px; border-bottom: 1px solid var(--line); background: var(--panel); overflow-x: auto; scrollbar-width: none; }
+.tab-bar::-webkit-scrollbar { display: none; }
+.tab { flex: none; max-width: 200px; display: flex; align-items: center; gap: 6px; padding: 5px 12px; border: 0; border-radius: 999px; background: none; color: var(--muted); font-size: 0.875rem; }
+.tab:hover { background: var(--hover); color: var(--fg); }
+.tab.selected { background: var(--hover); color: var(--fg); font-weight: 500; }
+.tab-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tab-mark { flex: none; width: 7px; height: 7px; border-radius: 50%; }
+.tab-mark.unread { background: var(--accent); }
+.tab-mark.running { background: var(--accent); animation: blink 1.2s infinite ease-in-out; }
+.tab-mark.queued { border: 1.5px solid var(--muted); }
+.tab-mark.question { width: 8px; height: 8px; background: var(--danger); }
 .setup-failed { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin: 0; border-radius: 0; }
 .new-bot { height: 100%; display: flex; flex-direction: column; }
 .new-bot-form { display: grid; gap: 16px; padding: 20px 16px; max-width: 560px; width: 100%; margin: 0 auto; overflow-y: auto; }

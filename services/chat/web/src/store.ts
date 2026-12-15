@@ -1,9 +1,10 @@
-import { type AttachmentRef, type BotView, type Command, type MessageView, type ProcessStep, type ServerFrame, type TurnView, fold } from "../../src/clientwire";
+import { type AttachmentRef, type BotView, type Command, type MessageView, type ProcessStep, type ServerFrame, type TabView, type TurnView, fold } from "../../src/clientwire";
 
 /** A message this device sent that the Desk has not confirmed yet. */
 export interface Pending {
   clientId: string;
   bot: string;
+  tab: string;
   text: string;
   attachments: AttachmentRef[];
   at: number;
@@ -19,21 +20,28 @@ export interface Live {
 export interface State {
   seq: number | null;
   bots: BotView[];
+  /** Every bot's tabs, closed ones included, in the order they opened. */
+  tabs: TabView[];
+  /** Each tab's loaded messages, by tab id. */
   messages: Record<string, MessageView[]>;
   live: Record<string, Live>;
   pending: Pending[];
-  /** Bots whose oldest message is loaded, so scrolling up asks for nothing more. */
+  /** Tabs whose oldest message is loaded, so scrolling up asks for nothing more. */
   complete: Record<string, boolean>;
   /** Each bot's slash commands, as its Sprite last said them. */
   commands: Record<string, Command[]>;
+  /** The newest message id this device showed in each tab; a later one from the bot is unread. */
+  seen: Record<string, number>;
 }
 
-export const EMPTY: State = { seq: null, bots: [], messages: {}, live: {}, pending: [], complete: {}, commands: {} };
+export const EMPTY: State = { seq: null, bots: [], tabs: [], messages: {}, live: {}, pending: [], complete: {}, commands: {}, seen: {} };
 
 export type Action =
   | { kind: "frame"; frame: ServerFrame }
   | { kind: "pending"; pending: Pending }
-  | { kind: "older"; bot: string; messages: MessageView[]; complete: boolean }
+  | { kind: "older"; tab: string; messages: MessageView[]; complete: boolean }
+  | { kind: "seen"; tab: string }
+  | { kind: "tab"; tab: TabView }
   | { kind: "restore"; state: State };
 
 function merge(list: MessageView[], add: MessageView[]): MessageView[] {
@@ -44,8 +52,8 @@ function merge(list: MessageView[], add: MessageView[]): MessageView[] {
 
 function withMessage(state: State, message: MessageView): State {
   const card = message.card?.id;
-  const kept = (state.messages[message.bot] ?? []).filter((m) => !card || m.card?.id !== card || m.id === message.id);
-  const messages = { ...state.messages, [message.bot]: merge(kept, [message]) };
+  const kept = (state.messages[message.tab] ?? []).filter((m) => !card || m.card?.id !== card || m.id === message.id);
+  const messages = { ...state.messages, [message.tab]: merge(kept, [message]) };
   const pending = message.clientId ? state.pending.filter((p) => p.clientId !== message.clientId) : state.pending;
   return { ...state, messages, pending };
 }
@@ -62,25 +70,47 @@ function withBot(state: State, bot: BotView): State {
   return { ...state, bots };
 }
 
+function withTab(state: State, tab: TabView): State {
+  const tabs = state.tabs.some((t) => t.id === tab.id) ? state.tabs.map((t) => (t.id === tab.id ? tab : t)) : [...state.tabs, tab];
+  return { ...state, tabs };
+}
+
 function without(state: State, id: string): State {
-  const { [id]: _messages, ...messages } = state.messages;
-  const { [id]: _complete, ...complete } = state.complete;
+  const gone = new Set(state.tabs.filter((t) => t.bot === id).map((t) => t.id));
+  const keep = <T,>(record: Record<string, T>) => Object.fromEntries(Object.entries(record).filter(([tab]) => !gone.has(tab)));
   const live = Object.fromEntries(Object.entries(state.live).filter(([, l]) => l.turn.bot !== id));
-  return { ...state, bots: state.bots.filter((b) => b.id !== id), messages, complete, live, pending: state.pending.filter((p) => p.bot !== id) };
+  return {
+    ...state,
+    bots: state.bots.filter((b) => b.id !== id),
+    tabs: state.tabs.filter((t) => t.bot !== id),
+    messages: keep(state.messages),
+    complete: keep(state.complete),
+    seen: keep(state.seen),
+    live,
+    pending: state.pending.filter((p) => p.bot !== id),
+  };
 }
 
 export function reduce(state: State, action: Action): State {
   switch (action.kind) {
     case "restore":
-      return { ...action.state, commands: action.state.commands ?? {}, live: {}, pending: action.state.pending.map((p) => ({ ...p, failed: p.failed ?? "Not sent: the app closed first." })) };
+      // A state saved before tabs keys its messages by bot: the snapshot replaces it.
+      if (!Array.isArray(action.state.tabs)) return state;
+      return { ...action.state, live: {}, pending: action.state.pending.map((p) => ({ ...p, failed: p.failed ?? "Not sent: the app closed first." })) };
     case "pending":
       return { ...state, pending: [...state.pending.filter((p) => p.clientId !== action.pending.clientId), action.pending] };
     case "older":
       return {
         ...state,
-        messages: { ...state.messages, [action.bot]: merge(state.messages[action.bot] ?? [], action.messages) },
-        complete: { ...state.complete, [action.bot]: action.complete },
+        messages: { ...state.messages, [action.tab]: merge(state.messages[action.tab] ?? [], action.messages) },
+        complete: { ...state.complete, [action.tab]: action.complete },
       };
+    case "tab":
+      return withTab(state, action.tab);
+    case "seen": {
+      const last = state.messages[action.tab]?.at(-1)?.id ?? 0;
+      return last > (state.seen[action.tab] ?? 0) ? { ...state, seen: { ...state.seen, [action.tab]: last } } : state;
+    }
     case "frame":
       return frame(state, action.frame);
   }
@@ -90,8 +120,8 @@ function frame(state: State, f: ServerFrame): State {
   switch (f.t) {
     case "snapshot": {
       const messages: Record<string, MessageView[]> = {};
-      for (const m of f.messages) (messages[m.bot] ??= []).push(m);
-      let next: State = { ...state, seq: f.seq, bots: f.bots, messages, live: {}, complete: {}, commands: f.commands ?? {} };
+      for (const m of f.messages) (messages[m.tab] ??= []).push(m);
+      let next: State = { ...state, seq: f.seq, bots: f.bots, tabs: f.tabs, messages, live: {}, complete: {}, commands: f.commands ?? {} };
       for (const t of f.turns) next = withTurn(next, t);
       const known = new Set(f.messages.map((m) => m.clientId));
       return { ...next, pending: state.pending.filter((p) => !known.has(p.clientId)) };
@@ -102,7 +132,7 @@ function frame(state: State, f: ServerFrame): State {
       if (f.kind === "turn") return withTurn(next, f.turn);
       if (f.kind === "gone") return without(next, f.id);
       if (f.kind === "commands") return { ...next, commands: { ...next.commands, [f.bot]: f.commands } };
-      if (f.kind === "tab") return next;
+      if (f.kind === "tab") return withTab(next, f.tab);
       return withBot(next, f.bot);
     }
     case "made":
@@ -124,7 +154,39 @@ function frame(state: State, f: ServerFrame): State {
   }
 }
 
-/** The bot's turn that is running or waiting, newest first. */
-export function liveTurn(state: State, bot: string): Live | null {
-  return Object.values(state.live).filter((l) => l.turn.bot === bot).sort((a, b) => (a.turn.id < b.turn.id ? 1 : -1))[0] ?? null;
+/** The tab's turn that is running or waiting, newest first. */
+export function liveTurn(state: State, tab: string): Live | null {
+  return Object.values(state.live).filter((l) => l.turn.tab === tab).sort((a, b) => (a.turn.id < b.turn.id ? 1 : -1))[0] ?? null;
+}
+
+export function mainTabOf(bot: string): string {
+  return `main:${bot}`;
+}
+
+/** A bot's open tabs, Main first, then in the order they opened. */
+export function openTabs(state: State, bot: string): TabView[] {
+  return state.tabs.filter((t) => t.bot === bot && t.closedAt === null).sort((a, b) => Number(b.main) - Number(a.main));
+}
+
+/** A bot's closed tabs, the last closed first. */
+export function closedTabs(state: State, bot: string): TabView[] {
+  return state.tabs.filter((t) => t.bot === bot && t.closedAt !== null).sort((a, b) => b.closedAt! - a.closedAt!);
+}
+
+/** What a tab's mark in the tab bar says: the bot asks something, it works, it waits for a slot, or it said something
+ * the owner has not seen. */
+export type Mark = "question" | "running" | "queued" | "unread" | null;
+
+export function markOf(state: State, tab: TabView): Mark {
+  const messages = state.messages[tab.id] ?? [];
+  if (messages.some((m) => m.card?.kind === "question" && m.card.state === "open")) return "question";
+  if (tab.running) return "running";
+  if (tab.queued) return "queued";
+  const last = messages.filter((m) => m.role !== "owner").at(-1);
+  return last && last.id > (state.seen[tab.id] ?? 0) ? "unread" : null;
+}
+
+/** How many of a bot's tabs run now. */
+export function runningCount(state: State, bot: string): number {
+  return state.tabs.filter((t) => t.bot === bot && t.running).length;
 }
