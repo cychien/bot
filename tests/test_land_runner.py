@@ -82,7 +82,7 @@ class SetupOnce(Home):
         sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
         from test_land import found as found_state
         applied = []
-        args = types.SimpleNamespace(repo="cychien/land-sandbox", design=None, content=None, check=None, reviewer=None)
+        args = types.SimpleNamespace(repo="cychien/land-sandbox", design=None, content=None, check=None, reviewer=None, as_app=False, deploy=None)
         with unittest.mock.patch.object(land.setup, "Gh"), unittest.mock.patch.object(land.setup, "read", return_value=found_state()), \
                 unittest.mock.patch.object(land.setup, "apply", side_effect=lambda gh, f, want, changes, say: applied.append(want.config)), \
                 unittest.mock.patch("sys.stdout", io.StringIO()) as out:
@@ -97,7 +97,7 @@ class SetupOnce(Home):
     def test_at_a_terminal_it_asks_and_applies_only_on_yes(self):
         sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
         from test_land import found as found_state
-        args = types.SimpleNamespace(repo="cychien/land-sandbox", design=None, content=None, check=None, reviewer=None, apply=False)
+        args = types.SimpleNamespace(repo="cychien/land-sandbox", design=None, content=None, check=None, reviewer=None, as_app=False, deploy=None, apply=False)
         for answer, applies, code in (("y", 1, land.EXIT_OK), ("YES", 1, land.EXIT_OK), ("", 0, land.EXIT_ACT), ("n", 0, land.EXIT_ACT)):
             applied, asked = [], []
             with unittest.mock.patch.object(land.setup, "Gh"), unittest.mock.patch.object(land.setup, "read", return_value=found_state()), \
@@ -143,7 +143,7 @@ class ProjectSprite(Home):
         from test_land import found as found_state
         change = land.setup.Change("sprite", "create the project Sprite project-land-sandbox holding cychien/land-sandbox")
         self.sprite_plan.return_value = (change, None)
-        args = types.SimpleNamespace(repo="cychien/land-sandbox", design=None, content=None, check=None, reviewer=None, apply=True)
+        args = types.SimpleNamespace(repo="cychien/land-sandbox", design=None, content=None, check=None, reviewer=None, as_app=False, deploy=None, apply=True)
         for made, code, said in ((True, land.EXIT_OK, "Applied"), (False, land.EXIT_USAGE, "stopped: the project Sprite is not ready")):
             order = []
             with unittest.mock.patch.object(land.setup, "Gh"), unittest.mock.patch.object(land.setup, "read", return_value=found_state()), \
@@ -159,7 +159,7 @@ class ProjectSprite(Home):
         sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
         from test_land import found as found_state
         self.sprite_plan.return_value = (None, "no project Sprite: this skills checkout has no services/sprites/project.py")
-        args = types.SimpleNamespace(repo="cychien/land-sandbox", design=None, content=None, check=None, reviewer=None, apply=False)
+        args = types.SimpleNamespace(repo="cychien/land-sandbox", design=None, content=None, check=None, reviewer=None, as_app=False, deploy=None, apply=False)
         with unittest.mock.patch.object(land.setup, "Gh"), unittest.mock.patch.object(land.setup, "read", return_value=found_state()), \
                 unittest.mock.patch("sys.stdout", io.StringIO()) as out:
             land.cmd_setup(args)
