@@ -1,4 +1,5 @@
 import { startAuthentication, startRegistration } from "@simplewebauthn/browser";
+import type { TranscriptStep } from "../../src/clientwire";
 
 export class ApiError extends Error {
   constructor(
@@ -59,4 +60,9 @@ export function me(): Promise<{ device: string }> {
 export function explain(error: unknown): string {
   if (error instanceof Error && error.name === "NotAllowedError") return "The passkey prompt was closed. Try again when you're ready.";
   return error instanceof Error ? error.message : String(error);
+}
+
+/** A turn's whole transcript: every step with its tool call's input and output. */
+export async function transcriptOf(turn: string): Promise<TranscriptStep[]> {
+  return (await call<{ steps: TranscriptStep[] }>("GET", `/v1/client/turns/${encodeURIComponent(turn)}/transcript`)).steps;
 }

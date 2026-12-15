@@ -15,7 +15,7 @@
 // idle month costs no duration.
 import { DurableObject } from "cloudflare:workers";
 import type { Notice } from "../../gateway/src/contract";
-import { type BotView, type CardView, type EventBody, type MessageView, type Role, SNAPSHOT_MESSAGES, type ServerFrame, type TurnView, parseClientFrame } from "./clientwire";
+import { type BotView, type CardView, type EventBody, type MessageView, type Process, type Role, SNAPSHOT_MESSAGES, type ServerFrame, type TranscriptStep, type TurnView, fold, light, parseClientFrame, transcript } from "./clientwire";
 import type { Env } from "./env";
 import {
   type BotState,
@@ -31,6 +31,7 @@ import {
   doorbellUrl,
   isOrigin,
   keepSteps,
+  processOf,
   limitedUntil,
   plan,
   reach,
@@ -71,6 +72,8 @@ export const BOX_SILENT_MS = 90_000;
 export const TOKEN_RECHECK_MS = 5 * 60_000;
 /** How long a device may stay away and still catch up event by event instead of from a snapshot. */
 export const EVENT_TTL_MS = 30 * 24 * 3600_000;
+/** How long a finished turn's transcript, its tool calls' inputs and outputs, stays readable. */
+export const TRANSCRIPT_TTL_MS = 30 * 24 * 3600_000;
 
 const SCHEMA = [
   `CREATE TABLE IF NOT EXISTS projects (name TEXT PRIMARY KEY, sprite TEXT NOT NULL UNIQUE, url TEXT NOT NULL, current TEXT, last_activity_at INTEGER, rang_at INTEGER, rings INTEGER NOT NULL DEFAULT 0,
@@ -102,6 +105,7 @@ const ADDED_COLUMNS = [
   ["turns", "attachments", "TEXT"],
   ["chat_messages", "card", "TEXT"],
   ["chat_messages", "card_id", "TEXT"],
+  ["chat_messages", "process", "TEXT"],
 ] as const;
 
 /** What Telegram left in an object made before it retired: its tables, and the columns it needed. */
@@ -246,6 +250,12 @@ export class Desk extends DurableObject<Env> {
     return num(this.sql.exec("SELECT MAX(seq) AS seq FROM events").toArray()[0]?.seq) ?? 0;
   }
 
+  /** A turn's transcript, every step with its tool call's input and output; null for a turn this Desk does not have. */
+  transcript(turn: string): TranscriptStep[] | null {
+    const row = this.turn(turn);
+    return row ? transcript(row.steps) : null;
+  }
+
   /** A bot's messages before `before` (a message id), newest last, for a device scrolling up. */
   history(bot: string, before: number | null, limit: number): MessageView[] {
     return this.sql
@@ -338,11 +348,12 @@ export class Desk extends DurableObject<Env> {
       clientId: m.clientId ?? null,
       attachments: m.attachments ?? [],
       card: m.card ?? null,
+      process: m.process ?? null,
       at: now,
     };
     const id = this.sql
       .exec(
-        "INSERT INTO chat_messages (bot, session, role, text, turn, outcome, client_id, attachments, card, card_id, at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id",
+        "INSERT INTO chat_messages (bot, session, role, text, turn, outcome, client_id, attachments, card, card_id, process, at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id",
         message.bot,
         m.session ?? null,
         message.role,
@@ -353,6 +364,7 @@ export class Desk extends DurableObject<Env> {
         JSON.stringify(message.attachments),
         message.card === null ? null : JSON.stringify(message.card),
         message.card?.id ?? null,
+        message.process === null ? null : JSON.stringify(message.process),
         now,
       )
       .one().id;
@@ -612,6 +624,7 @@ export class Desk extends DurableObject<Env> {
     }
     this.sql.exec("DELETE FROM land_events WHERE at < ?", now - LAND_EVENT_TTL_MS);
     this.sql.exec("DELETE FROM events WHERE at < ?", now - EVENT_TTL_MS);
+    this.sql.exec("UPDATE turns SET steps = '[]' WHERE finished_at < ? AND steps != '[]'", now - TRANSCRIPT_TTL_MS);
     await this.reschedule();
   }
 
@@ -658,7 +671,7 @@ export class Desk extends DurableObject<Env> {
       if (project && turn && turn.project === project.name && turn.state === "started") {
         const steps = keepSteps(turn.steps, frame.steps);
         this.sql.exec("UPDATE turns SET steps = ? WHERE id = ?", JSON.stringify(steps), turn.id);
-        this.toClients({ t: "step", turn: turn.id, bot: project.name, steps: [...steps] });
+        this.toClients({ t: "step", turn: turn.id, bot: project.name, steps: frame.steps.map(light) });
       }
       return;
     }
@@ -687,7 +700,8 @@ export class Desk extends DurableObject<Env> {
     this.sql.exec("UPDATE sessions SET fresh = 0 WHERE id = ?", turn.session);
     this.turnChanged(turn.id);
     if (next.state !== "finished") return;
-    this.post({ bot: turn.project, session: turn.session, role: "bot", text: next.reply ?? "", turn: turn.id, outcome: next.outcome }, now);
+    const process = processOf(turn.steps, next.reply ?? "");
+    this.post({ bot: turn.project, session: turn.session, role: "bot", text: next.reply ?? "", turn: turn.id, outcome: next.outcome, process }, now);
     this.notify(turn.project, finishedLine(next.reply ?? "", next.outcome!));
     this.sql.exec("UPDATE projects SET last_activity_at = ? WHERE name = ?", now, turn.project);
     const until = limitedUntil(next.outcome!, frame.t === "finished" ? Math.min(frame.at, now) : now);
@@ -1098,6 +1112,7 @@ interface Post {
   clientId?: string | null;
   attachments?: AttachmentRef[];
   card?: CardView;
+  process?: Process | null;
 }
 
 function botView(project: Project, online: boolean): BotView {
@@ -1129,12 +1144,13 @@ function toMessageView(r: Row): MessageView {
     clientId: r.client_id === null ? null : String(r.client_id),
     attachments: r.attachments === null || r.attachments === undefined ? [] : json<AttachmentRef[]>(r.attachments),
     card: r.card === null || r.card === undefined ? null : json<CardView>(r.card),
+    process: r.process === null || r.process === undefined ? null : json<Process>(r.process),
     at: Number(r.at),
   };
 }
 
 function turnView(turn: Turn): TurnView {
-  return { id: turn.id, bot: turn.project, state: turn.state, steps: [...turn.steps] };
+  return { id: turn.id, bot: turn.project, state: turn.state, steps: fold([], turn.steps) };
 }
 
 /** A bot still being made or deleted has no box to wake: its messages wait for the hello that makes it ready. */

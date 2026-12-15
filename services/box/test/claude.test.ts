@@ -9,6 +9,7 @@ import {
   parseLine,
   resultOutcome,
   spawnSpec,
+  detail,
   summary,
   telemetryEnv,
   translate,
@@ -155,12 +156,19 @@ describe("reading stream-json", () => {
     assert.deepEqual(parseLine('{"type":"system","subtype":"init","session_id":"s","tools":[]}'), { type: "system", subtype: "init", session_id: "s" });
     assert.deepEqual(parseLine('{"type":"user","message":{},"isReplay":true}'), { type: "user", isReplay: true });
     assert.equal(parseLine('{"type":"user","message":{"content":[{"type":"tool_result"}]}}'), null);
+    assert.deepEqual(
+      parseLine(
+        '{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"tu1","content":"3 passed"},' +
+          '{"type":"tool_result","tool_use_id":"tu2","is_error":true,"content":[{"type":"text","text":"no such file"},{"type":"image","source":{}}]}]}}',
+      ),
+      { type: "results", results: [{ id: "tu1", text: "3 passed", failed: false }, { id: "tu2", text: "no such file\n[image]", failed: true }] },
+    );
     assert.equal(parseLine('{"type":"stream_event","event":{"type":"content_block_delta"}}'), null);
     assert.equal(parseLine("not json"), null);
     assert.equal(parseLine("[1,2]"), null);
     assert.deepEqual(
-      parseLine('{"type":"assistant","message":{"content":[{"type":"text","text":"hi"},{"type":"thinking"},{"type":"tool_use","name":"Bash","input":{"command":"ls"}}]}}'),
-      { type: "assistant", content: [{ type: "text", text: "hi" }, { type: "tool_use", name: "Bash", input: { command: "ls" } }] },
+      parseLine('{"type":"assistant","message":{"content":[{"type":"text","text":"hi"},{"type":"thinking"},{"type":"tool_use","id":"tu1","name":"Bash","input":{"command":"ls"}}]}}'),
+      { type: "assistant", content: [{ type: "text", text: "hi" }, { type: "tool_use", id: "tu1", name: "Bash", input: { command: "ls" } }] },
     );
     assert.deepEqual(
       parseLine(
@@ -186,12 +194,23 @@ describe("reading stream-json", () => {
     reading = replay.reading;
     assert.deepEqual(translate({ type: "user", isReplay: true }, reading, S, 1001).emits, []);
     const assistant = translate(
-      { type: "assistant", content: [{ type: "text", text: "Looking." }, { type: "text", text: "  " }, { type: "tool_use", name: "Edit", input: { file_path: "/a/plan.md" } }] },
+      {
+        type: "assistant",
+        content: [
+          { type: "text", text: "Looking." },
+          { type: "text", text: "  " },
+          { type: "tool_use", id: "tu1", name: "Edit", input: { file_path: "/a/plan.md", old_string: "a\nb", new_string: "c" } },
+        ],
+      },
       reading,
       S,
       1002,
     );
-    assert.deepEqual(assistant.emits, [{ t: "progress", turn: "t1", steps: [{ kind: "text", text: "Looking." }, { kind: "tool", name: "Edit", summary: "plan.md" }] }]);
+    assert.deepEqual(assistant.emits, [
+      { t: "progress", turn: "t1", steps: [{ kind: "text", text: "Looking." }, { kind: "tool", name: "Edit", summary: "plan.md", id: "tu1", detail: "/a/plan.md\n\n- a\n- b\n+ c" }] },
+    ]);
+    const output = translate({ type: "results", results: [{ id: "tu1", text: "x".repeat(2500), failed: false }] }, reading, S, 1002);
+    assert.deepEqual(output.emits, [{ t: "progress", turn: "t1", steps: [{ kind: "result", id: "tu1", text: "x".repeat(1999) + "…", failed: false }] }]);
     const result = translate(
       { type: "result", isError: false, subtype: "success", result: "All set.", totalCostUsd: 0.25, usage: { inputTokens: 160, outputTokens: 30, cacheReadTokens: 7, cacheCreationTokens: 0 }, durationMs: 900 },
       reading,
@@ -261,6 +280,13 @@ describe("reading stream-json", () => {
 
   test("a tool call reads as a few words, never its contents", () => {
     assert.deepEqual(summary("Bash", { command: "git status\nrm -rf /" }), { kind: "tool", name: "Bash", summary: "git status" });
+    assert.equal(detail("Bash", { command: "git status\nrm -rf /" }), "git status\nrm -rf /");
+    assert.equal(detail("Write", { file_path: "/repo/a.ts", content: "const a = 1;" }), "/repo/a.ts\n\nconst a = 1;");
+    assert.equal(detail("Grep", { pattern: "TODO", path: "src" }), "TODO  src");
+    assert.equal(detail("Skill", { skill: "seo-data", args: "connect" }), "seo-data connect");
+    assert.deepEqual(summary("Skill", { skill: "seo-data", args: "connect" }), { kind: "tool", name: "Skill", summary: "seo-data" });
+    assert.equal(detail("mcp__tools__run", { code: "async () => 1" }), "async () => 1");
+    assert.equal(detail("TaskStop", { task_id: "b1" }), '{\n  "task_id": "b1"\n}');
     assert.deepEqual(summary("Bash", { command: "x".repeat(80) }), { kind: "tool", name: "Bash", summary: "x".repeat(59) + "…" });
     assert.deepEqual(summary("Write", { file_path: "/repo/src/a.ts", content: "secret" }), { kind: "tool", name: "Write", summary: "a.ts" });
     assert.deepEqual(summary("Grep", { pattern: "TODO" }), { kind: "tool", name: "Grep", summary: "TODO" });

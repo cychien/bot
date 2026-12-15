@@ -1,4 +1,4 @@
-import type { AttachmentRef, BotView, MessageView, ServerFrame, Step, TurnView } from "../../src/clientwire";
+import { type AttachmentRef, type BotView, type MessageView, type ProcessStep, type ServerFrame, type TurnView, fold } from "../../src/clientwire";
 
 /** A message this device sent that the Desk has not confirmed yet. */
 export interface Pending {
@@ -12,7 +12,7 @@ export interface Pending {
 
 export interface Live {
   turn: TurnView;
-  steps: Step[];
+  steps: ProcessStep[];
   draft: string;
 }
 
@@ -109,7 +109,7 @@ function frame(state: State, f: ServerFrame): State {
       return withMessage(state, f.message);
     case "step": {
       const live = state.live[f.turn];
-      return live ? { ...state, live: { ...state.live, [f.turn]: { ...live, steps: f.steps } } } : state;
+      return live ? { ...state, live: { ...state.live, [f.turn]: { ...live, steps: fold(live.steps, f.steps) } } } : state;
     }
     case "delta": {
       const live = state.live[f.turn];

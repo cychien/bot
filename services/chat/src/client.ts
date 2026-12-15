@@ -138,6 +138,11 @@ export async function clientRoute(request: Request, env: Env, path: string): Pro
     const messages = await desk(env).history(decodeURIComponent(history[1]!), Number.isSafeInteger(before) && before > 0 ? before : null, Number.isSafeInteger(limit) ? limit : 50);
     return json({ messages });
   }
+  const turn = /^\/v1\/client\/turns\/([^/]+)\/transcript$/.exec(path);
+  if (turn && method === "GET") {
+    const steps = await desk(env).transcript(decodeURIComponent(turn[1]!));
+    return steps === null ? json({ error: "not_found" }, 404) : json({ steps });
+  }
   const card = /^\/v1\/client\/cards\/([tg]_[A-Za-z0-9_-]+)\/decide$/.exec(path);
   if (card && method === "POST") {
     const answer = await env.GATEWAY.decide(token, card[1]!, String((await body(request)).decision ?? ""));

@@ -11,11 +11,13 @@ import {
   keepSteps,
   limitedUntil,
   plan,
+  processOf,
   reach,
   resendOnHello,
 } from "../src/model";
-import { attachmentProblem } from "../src/clientwire";
-import { parseBoxFrame, parseDeskFrame } from "../src/wire";
+import { attachmentProblem, transcript } from "../src/clientwire";
+import { type Step, parseBoxFrame, parseDeskFrame } from "../src/wire";
+import { parts, phrase, running } from "../web/src/toolGroups";
 
 const TPE = "Asia/Taipei";
 const T0 = Date.UTC(2026, 11, 7, 1, 0);
@@ -143,9 +145,60 @@ describe("routing and delivery", () => {
     }
   });
 
-  it("keeps the newest five steps", () => {
+  it("keeps a turn's newest 300 steps", () => {
     const step = (n: number) => ({ kind: "tool" as const, name: `T${n}`, summary: "" });
-    expect(keepSteps([1, 2, 3, 4].map(step), [5, 6].map(step)).map((s) => s.kind === "tool" && s.name)).toEqual(["T2", "T3", "T4", "T5", "T6"]);
+    const kept = keepSteps(Array.from({ length: 299 }, (_, i) => step(i)), [299, 300].map(step));
+    expect(kept).toHaveLength(300);
+    expect([kept[0], kept.at(-1)].map((s) => s!.kind === "tool" && s!.name)).toEqual(["T1", "T300"]);
+  });
+
+  it("folds each result into its tool call, and drops the closing words the reply shows", () => {
+    const steps: Step[] = [
+      { kind: "text", text: "Checking the build." },
+      { kind: "tool", id: "t1", name: "Bash", summary: "npm test", detail: "npm test" },
+      { kind: "tool", id: "t2", name: "Read", summary: "a.ts", detail: "/w/a.ts" },
+      { kind: "result", id: "t2", text: "1 const a = 1", failed: false },
+      { kind: "result", id: "t1", text: "1 failed", failed: true },
+      { kind: "text", text: "All done.\n" },
+    ];
+    expect(processOf(steps, "All done.")).toEqual({
+      steps: [
+        { kind: "text", text: "Checking the build." },
+        { kind: "tool", id: "t1", name: "Bash", summary: "npm test", failed: true },
+        { kind: "tool", id: "t2", name: "Read", summary: "a.ts", failed: false },
+      ],
+      omitted: 0,
+    });
+    expect(transcript(steps)[1]).toEqual({ kind: "tool", id: "t1", name: "Bash", summary: "npm test", failed: true, detail: "npm test", output: "1 failed" });
+    expect(processOf([{ kind: "text", text: "ok" }], "ok")).toBeNull();
+    const many = processOf(Array.from({ length: 130 }, (_, i) => ({ kind: "tool" as const, name: `T${i}`, summary: "" })), "done");
+    expect([many!.omitted, many!.steps.length, many!.steps[0]]).toEqual([30, 100, { kind: "tool", id: null, name: "T30", summary: "", failed: null }]);
+  });
+});
+
+describe("a process as the client reads it", () => {
+  const tool = (name: string, summary = "", failed: boolean | null = false) => ({ kind: "tool" as const, id: null, name, summary, failed });
+
+  it("groups each run of tool calls between the bot's words", () => {
+    expect(parts([{ kind: "text", text: "a" }, tool("Bash"), tool("Read"), { kind: "text", text: "b" }, tool("Edit")])).toEqual([
+      { kind: "text", text: "a" },
+      { kind: "tools", tools: [tool("Bash"), tool("Read")] },
+      { kind: "text", text: "b" },
+      { kind: "tools", tools: [tool("Edit")] },
+    ]);
+  });
+
+  it("says what a group did the way Claude Code does", () => {
+    expect(phrase([tool("Bash"), tool("Bash"), tool("Read"), tool("Edit"), tool("MultiEdit"), tool("Grep"), tool("Glob")])).toBe(
+      "Ran 2 shell commands · Read 1 file · Edited 2 files · Searched for 2 patterns",
+    );
+    expect(phrase([tool("Skill", "seo-data"), tool("tools.run"), tool("tools.run"), tool("WebSearch")])).toBe("Used seo-data · Used tools.run 2 times · Searched the web");
+    expect(phrase([tool("Write"), tool("Task"), tool("TodoWrite")])).toBe("Wrote 1 file · Ran 1 agent · Updated the task list");
+  });
+
+  it("names the call still running, and only while it has no result", () => {
+    expect(running([tool("Bash", "ls"), tool("Read", "a.ts", null)])).toEqual(tool("Read", "a.ts", null));
+    expect(running([tool("Read", "a.ts", null), tool("Bash", "ls")])).toBeNull();
   });
 });
 

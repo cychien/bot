@@ -37,6 +37,62 @@ export interface CardView {
   links: { label: string; url: string }[];
 }
 
+/** A turn's process as a device draws it: the bot's words between tool calls, and each tool call with whether it
+ * failed (null while it runs). Inputs and outputs load on demand, from the turn's transcript. */
+export type ProcessStep = { kind: "text"; text: string } | { kind: "tool"; id: string | null; name: string; summary: string; failed: boolean | null };
+
+/** A finished turn's process: its last PROCESS_SHOWN steps, and how many came before them. */
+export interface Process {
+  steps: ProcessStep[];
+  omitted: number;
+}
+
+export const PROCESS_SHOWN = 100;
+
+/** A step of a turn's transcript: a process step with the tool call's input and output. */
+export type TranscriptStep =
+  | { kind: "text"; text: string }
+  | { kind: "tool"; id: string | null; name: string; summary: string; failed: boolean | null; detail: string | null; output: string | null };
+
+/** `steps` as the box sent them, folded into a transcript: each result joins its tool call. */
+export function transcript(steps: readonly Step[]): TranscriptStep[] {
+  const out: TranscriptStep[] = [];
+  const tools = new Map<string, Extract<TranscriptStep, { kind: "tool" }>>();
+  for (const s of steps) {
+    if (s.kind === "text") out.push({ kind: "text", text: s.text });
+    else if (s.kind === "tool") {
+      const tool = { kind: "tool" as const, id: s.id ?? null, name: s.name, summary: s.summary, failed: null, detail: s.detail ?? null, output: null };
+      if (s.id) tools.set(s.id, tool);
+      out.push(tool);
+    } else {
+      const tool = tools.get(s.id);
+      if (tool) Object.assign(tool, { failed: s.failed, output: s.text });
+    }
+  }
+  return out;
+}
+
+/** `process` with `arrived` folded in, inputs and outputs left out. */
+export function fold(process: readonly ProcessStep[], arrived: readonly Step[]): ProcessStep[] {
+  const out = [...process];
+  for (const s of arrived) {
+    if (s.kind === "text") out.push({ kind: "text", text: s.text });
+    else if (s.kind === "tool") out.push({ kind: "tool", id: s.id ?? null, name: s.name, summary: s.summary, failed: null });
+    else {
+      const at = out.findLastIndex((p) => p.kind === "tool" && p.id === s.id);
+      if (at >= 0) out[at] = { ...(out[at] as Extract<ProcessStep, { kind: "tool" }>), failed: s.failed };
+    }
+  }
+  return out;
+}
+
+/** A step as a device is sent it live: no tool input, no output text. */
+export function light(step: Step): Step {
+  if (step.kind === "tool") return { kind: "tool", name: step.name, summary: step.summary, ...(step.id === undefined ? {} : { id: step.id }) };
+  if (step.kind === "result") return { ...step, text: "" };
+  return step;
+}
+
 /** One line of a bot's chat. `turn` ties an owner message to the turn it started and a bot message to the turn it ends. */
 export interface MessageView {
   id: number;
@@ -50,6 +106,8 @@ export interface MessageView {
   clientId: string | null;
   attachments: AttachmentRef[];
   card: CardView | null;
+  /** How a bot message's turn got to its reply; null for every other role, and for turns from before transcripts. */
+  process: Process | null;
   at: number;
 }
 
@@ -58,7 +116,7 @@ export interface TurnView {
   id: string;
   bot: string;
   state: TurnState;
-  steps: Step[];
+  steps: ProcessStep[];
 }
 
 export type EventBody =
@@ -90,7 +148,8 @@ export type ServerFrame =
   | { t: "sent"; clientId: string; message: MessageView }
   /** The bot a `make` asked for is being set up; the device opens its chat. */
   | { t: "made"; clientId: string; bot: BotView }
-  /** Not durable. A device that missed one gets the next, or the turn's finished message. */
+  /** Not durable: the steps a running turn took since the last, `light`, which a device folds into its process. A device
+   * that missed one gets the turn's process with its finished message. */
   | { t: "step"; turn: string; bot: string; steps: Step[] }
   | { t: "delta"; turn: string; bot: string; text: string }
   /** The Desk could not take this frame (an unknown bot, an empty message). */

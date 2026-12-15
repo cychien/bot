@@ -132,6 +132,67 @@ describe("chatting with a bot", () => {
     }
   });
 
+  it("shows how a turn got to its reply, as it runs and after, and opens each tool call's input and output on demand", async () => {
+    const box = await Box.connect();
+    await tick(0);
+    const phone = await device("cs_phone");
+    await phone.send({ t: "send", bot: "brew-site", clientId: "m1", text: "Fix the build" });
+    await vi.waitFor(() => expect(box.turns()).toHaveLength(1));
+    await box.durable({ t: "accepted", turn: "c:m1" });
+    await box.durable({ t: "started", turn: "c:m1", session: box.turns()[0]!.session.id, at: now() });
+    await box.send({
+      t: "progress",
+      turn: "c:m1",
+      steps: [
+        { kind: "text", text: "Running the tests." },
+        { kind: "tool", id: "tu1", name: "Bash", summary: "npm test", detail: "npm test -- --run" },
+      ],
+    });
+    await box.send({ t: "progress", turn: "c:m1", steps: [{ kind: "result", id: "tu1", text: "1 failed: hero.test.ts", failed: true }] });
+    await box.send({ t: "progress", turn: "c:m1", steps: [{ kind: "tool", id: "tu2", name: "Edit", summary: "hero.css", detail: "/w/hero.css\n\n- red\n+ blue" }] });
+    await vi.waitFor(() => expect(phone.frames.filter((f) => f.t === "step")).toHaveLength(3));
+    expect(phone.frames.filter((f) => f.t === "step").map((f) => f.steps)).toEqual([
+      [{ kind: "text", text: "Running the tests." }, { kind: "tool", id: "tu1", name: "Bash", summary: "npm test" }],
+      [{ kind: "result", id: "tu1", text: "", failed: true }],
+      [{ kind: "tool", id: "tu2", name: "Edit", summary: "hero.css" }],
+    ]);
+    const joining = await signedInDevice("Mac Chrome");
+    expect(joining.frames[0]!.turns).toEqual([
+      {
+        id: "c:m1",
+        bot: "brew-site",
+        state: "started",
+        steps: [
+          { kind: "text", text: "Running the tests." },
+          { kind: "tool", id: "tu1", name: "Bash", summary: "npm test", failed: true },
+          { kind: "tool", id: "tu2", name: "Edit", summary: "hero.css", failed: null },
+        ],
+      },
+    ]);
+    await box.send({ t: "progress", turn: "c:m1", steps: [{ kind: "result", id: "tu2", text: "ok", failed: false }, { kind: "text", text: "Fixed: the hero is blue." }] });
+    await box.durable({ t: "finished", turn: "c:m1", outcome: { kind: "done" }, reply: "Fixed: the hero is blue.", usage: null, at: now() });
+    await vi.waitFor(() => expect(phone.events().some((e) => e.kind === "message" && e.message.role === "bot")).toBe(true));
+    expect(phone.events().find((e) => e.kind === "message" && e.message.role === "bot")!.message.process).toEqual({
+      steps: [
+        { kind: "text", text: "Running the tests." },
+        { kind: "tool", id: "tu1", name: "Bash", summary: "npm test", failed: true },
+        { kind: "tool", id: "tu2", name: "Edit", summary: "hero.css", failed: false },
+      ],
+      omitted: 0,
+    });
+    const answer = await call("/v1/client/turns/c%3Am1/transcript", { session: "cs_phone" });
+    expect(await answer.json()).toEqual({
+      steps: [
+        { kind: "text", text: "Running the tests." },
+        { kind: "tool", id: "tu1", name: "Bash", summary: "npm test", failed: true, detail: "npm test -- --run", output: "1 failed: hero.test.ts" },
+        { kind: "tool", id: "tu2", name: "Edit", summary: "hero.css", failed: false, detail: "/w/hero.css\n\n- red\n+ blue", output: "ok" },
+        { kind: "text", text: "Fixed: the hero is blue." },
+      ],
+    });
+    expect((await call("/v1/client/turns/c%3Am1/transcript")).status).toBe(401);
+    expect((await call("/v1/client/turns/nope/transcript", { session: "cs_phone" })).status).toBe(404);
+  });
+
   it("takes a message once however often a device resends it, and refuses one for a bot that does not exist", async () => {
     const box = await Box.connect();
     await tick(0);

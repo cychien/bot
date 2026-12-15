@@ -1,9 +1,10 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import Markdown from "react-markdown";
 import remarkGfm from "remark-gfm";
-import { type AttachmentRef, type BotView, type CardView, type MessageView, type Outcome, type Step, attachmentProblem } from "../../src/clientwire";
+import { type AttachmentRef, type BotView, type CardView, type MessageView, type Outcome, attachmentProblem } from "../../src/clientwire";
 import { decideCard, explain } from "./api";
 import type { LinkState } from "./socket";
+import { Process } from "./Process";
 import type { Live, Pending } from "./store";
 import { type Upload, attachmentUrl, fileSize, newUpload, uploadFile } from "./uploads";
 
@@ -191,6 +192,7 @@ function Message({ message }: { message: MessageView }) {
   const note = outcomeNote(message.outcome);
   return (
     <div className="row bot">
+      {message.process && message.turn && <Process turn={message.turn} process={message.process} />}
       {message.text && (
         <div className="bubble bot">
           <Markdown remarkPlugins={[remarkGfm]}>{message.text}</Markdown>
@@ -220,24 +222,10 @@ function outcomeNote(outcome: Outcome | null): string | null {
 }
 
 function LiveTurn({ live }: { live: Live }) {
-  const tools = live.steps.filter((s): s is Extract<Step, { kind: "tool" }> => s.kind === "tool");
+  const steps = live.draft && live.steps.at(-1)?.kind === "text" ? live.steps.slice(0, -1) : live.steps;
   return (
     <div className="row bot" aria-live="polite">
-      {tools.length > 0 && (
-        <details className="steps">
-          <summary>
-            {tools.at(-1)!.name} {tools.at(-1)!.summary}
-            <span className="muted"> · {tools.length} {tools.length === 1 ? "step" : "steps"}</span>
-          </summary>
-          <ol>
-            {tools.map((s, i) => (
-              <li key={i}>
-                <strong>{s.name}</strong> {s.summary}
-              </li>
-            ))}
-          </ol>
-        </details>
-      )}
+      {steps.length > 0 && <Process turn={live.turn.id} process={{ steps, omitted: 0 }} live />}
       <div className="bubble bot">
         {live.draft ? (
           <Markdown remarkPlugins={[remarkGfm]}>{live.draft}</Markdown>

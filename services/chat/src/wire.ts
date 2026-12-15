@@ -57,7 +57,16 @@ export type DeskFrame =
 
 /** One step of visible progress. A text step is Claude Code's latest text block (the Desk streams it as the draft); a
  * tool step is a name and a short summary, never file contents. */
-export type Step = { kind: "text"; text: string } | { kind: "tool"; name: string; summary: string };
+/** One step of a turn, as the box saw it in Claude Code's stream: the bot's words, a tool call (`id` ties it to its
+ * result; `detail` is its input as the owner reads it), or a tool call's output. Boxes from before transcripts send
+ * tools with neither `id` nor `detail`, and no results. */
+export type Step =
+  | { kind: "text"; text: string }
+  | { kind: "tool"; name: string; summary: string; id?: string; detail?: string }
+  | { kind: "result"; id: string; text: string; failed: boolean };
+
+/** The most of a tool call's input or output a step carries. */
+export const DETAIL_LIMIT = 2000;
 
 export type Outcome =
   | { kind: "done" }
@@ -120,7 +129,7 @@ export type DurableBoxFrame = Extract<BoxFrame, { seq: number }>;
 export type TurnFrame = Extract<DurableBoxFrame, { turn: TurnId }>;
 
 const ID_LIMIT = 200;
-const STEPS_LIMIT = 20;
+const STEPS_LIMIT = 40;
 const SUMMARY_LIMIT = 200;
 
 type Fields = Record<string, unknown>;
@@ -178,7 +187,17 @@ function step(value: unknown): Step | null {
   const v = object(value);
   if (v?.kind === "text" && typeof v.text === "string") return { kind: "text", text: cut(v.text, TEXT_LIMIT) };
   if (v?.kind === "tool" && typeof v.name === "string" && typeof v.summary === "string") {
-    return { kind: "tool", name: cut(v.name, SUMMARY_LIMIT), summary: cut(v.summary, SUMMARY_LIMIT) };
+    if ((v.id !== undefined && !id(v.id)) || (v.detail !== undefined && typeof v.detail !== "string")) return null;
+    return {
+      kind: "tool",
+      name: cut(v.name, SUMMARY_LIMIT),
+      summary: cut(v.summary, SUMMARY_LIMIT),
+      ...(v.id === undefined ? {} : { id: v.id }),
+      ...(v.detail === undefined ? {} : { detail: cut(v.detail, DETAIL_LIMIT) }),
+    };
+  }
+  if (v?.kind === "result" && id(v.id) && typeof v.text === "string" && typeof v.failed === "boolean") {
+    return { kind: "result", id: v.id, text: cut(v.text, DETAIL_LIMIT), failed: v.failed };
   }
   return null;
 }

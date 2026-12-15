@@ -1,6 +1,7 @@
 // The Desk's domain: bots (projects) and their Sprites, the Claude Code sessions in each bot's chat, the turns sent to
 // boxes, and the rules that move them. Every rule is a pure function here, so routing and delivery are tested without a
 // Durable Object; desk.ts only loads rows, calls these, and stores what they return.
+import { PROCESS_SHOWN, type Process, fold } from "./clientwire";
 import type { Outcome, TurnFrame, SessionId, Step, TurnId, TurnUsage } from "./wire";
 
 /** One bot: one chat in the client, and one Sprite that holds its repositories and runs its Claude Code sessions. A
@@ -163,9 +164,19 @@ export function limitedUntil(outcome: Outcome, now: number): number | null {
   return outcome.until !== null && outcome.until > now ? outcome.until : now + LIMIT_FALLBACK_MS;
 }
 
-/** The steps kept for a running turn: the newest STEPS_KEPT of what it had and what arrived. */
-export const STEPS_KEPT = 5;
+/** The steps a turn's transcript keeps: the newest STEPS_KEPT of what it had and what arrived. */
+export const STEPS_KEPT = 300;
 
 export function keepSteps(had: readonly Step[], arrived: readonly Step[]): Step[] {
   return [...had, ...arrived].slice(-STEPS_KEPT);
+}
+
+/** How a finished turn got to `reply`: its process without the closing words the reply already shows, its last
+ * PROCESS_SHOWN steps; null when the turn took no step but the reply. */
+export function processOf(steps: readonly Step[], reply: string): Process | null {
+  const all = fold([], steps);
+  const last = all.at(-1);
+  if (last?.kind === "text" && last.text.trim() === reply.trim()) all.pop();
+  if (all.length === 0) return null;
+  return { steps: all.slice(-PROCESS_SHOWN), omitted: Math.max(0, all.length - PROCESS_SHOWN) };
 }

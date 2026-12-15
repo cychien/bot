@@ -9,7 +9,7 @@
 // one dependency fewer.
 import { basename } from "node:path";
 import type { UserBlock } from "./attachments.ts";
-import type { BoxFrame, Outcome, SessionRef, Step, TurnId, TurnUsage } from "../../chat/src/wire.ts";
+import { type BoxFrame, DETAIL_LIMIT, type Outcome, type SessionRef, type Step, type TurnId, type TurnUsage, cut } from "../../chat/src/wire.ts";
 import type { BoxConfig, ModelAuth } from "./config.ts";
 
 export interface SpawnSpec {
@@ -129,6 +129,8 @@ export type StreamMessage =
   | { type: "system"; subtype: "init"; session_id: string }
   /** With --replay-user-messages, the owner's message echoed back: Claude Code took the turn. */
   | { type: "user"; isReplay: true }
+  /** Tool calls' outputs, which Claude Code hands the model as a user message. */
+  | { type: "results"; results: { id: string; text: string; failed: boolean }[] }
   | { type: "assistant"; content: readonly ContentBlock[] }
   /** With --include-partial-messages: a new assistant message starts, or its text grows by `text`. */
   | { type: "partial"; start: true }
@@ -143,7 +145,7 @@ export type StreamMessage =
       durationMs: number;
     };
 
-export type ContentBlock = { type: "text"; text: string } | { type: "tool_use"; name: string; input: unknown };
+export type ContentBlock = { type: "text"; text: string } | { type: "tool_use"; id: string | null; name: string; input: unknown };
 
 type Fields = Record<string, unknown>;
 
@@ -167,7 +169,16 @@ export function parseLine(line: string): StreamMessage | null {
   if (m.type === "system" && m.subtype === "init" && typeof m.session_id === "string") {
     return { type: "system", subtype: "init", session_id: m.session_id };
   }
-  if (m.type === "user") return m.isReplay === true ? { type: "user", isReplay: true } : null;
+  if (m.type === "user") {
+    if (m.isReplay === true) return { type: "user", isReplay: true };
+    const content = object(m.message)?.content;
+    if (!Array.isArray(content)) return null;
+    const results = content.flatMap((raw) => {
+      const b = object(raw);
+      return b?.type === "tool_result" && typeof b.tool_use_id === "string" ? [{ id: b.tool_use_id, text: resultText(b.content), failed: b.is_error === true }] : [];
+    });
+    return results.length ? { type: "results", results } : null;
+  }
   if (m.type === "assistant") {
     const content = object(m.message)?.content;
     if (!Array.isArray(content)) return null;
@@ -175,7 +186,7 @@ export function parseLine(line: string): StreamMessage | null {
     for (const raw of content) {
       const b = object(raw);
       if (b?.type === "text" && typeof b.text === "string") blocks.push({ type: "text", text: b.text });
-      if (b?.type === "tool_use" && typeof b.name === "string") blocks.push({ type: "tool_use", name: b.name, input: b.input });
+      if (b?.type === "tool_use" && typeof b.name === "string") blocks.push({ type: "tool_use", id: typeof b.id === "string" ? b.id : null, name: b.name, input: b.input });
     }
     return { type: "assistant", content: blocks };
   }
@@ -241,7 +252,8 @@ export function resultOutcome(text: string, isError: boolean, subtype: string, n
 
 /** The frames one message yields, and the reading after it:
  *   user replay (first of the turn)  -> started
- *   assistant                        -> progress (text blocks, and tool_use as { name, summary(input) })
+ *   assistant                        -> progress (text blocks, and tool_use as { id, name, summary, detail })
+ *   tool results                     -> progress ({ result } per tool call)
  *   result                           -> finished { resultOutcome, reply: result, usage: turnUsage(before, after) };
  *                                       turn cleared */
 export function translate(message: StreamMessage, reading: Reading, session: string, now: number): { emits: Emit[]; reading: Reading } {
@@ -254,6 +266,9 @@ export function translate(message: StreamMessage, reading: Reading, session: str
       const draft = message.start ? "" : reading.draft + message.text;
       return { emits: message.start ? [] : [{ t: "delta", turn, text: draft }], reading: { ...reading, draft } };
     }
+    case "results":
+      if (turn === null) return { emits: [], reading };
+      return { emits: [{ t: "progress", turn, steps: message.results.map((r) => ({ kind: "result", id: r.id, text: cut(r.text, DETAIL_LIMIT), failed: r.failed })) }], reading };
     case "user":
       if (turn === null || reading.started) return { emits: [], reading };
       return { emits: [{ t: "started", turn, session, at: now }], reading: { ...reading, started: true } };
@@ -262,7 +277,7 @@ export function translate(message: StreamMessage, reading: Reading, session: str
       const steps: Step[] = [];
       for (const block of message.content) {
         if (block.type === "text" && block.text.trim() !== "") steps.push({ kind: "text", text: block.text });
-        if (block.type === "tool_use") steps.push(summary(block.name, block.input));
+        if (block.type === "tool_use") steps.push(toolStep(block));
       }
       return { emits: steps.length ? [{ t: "progress", turn, steps }] : [], reading };
     }
@@ -295,6 +310,59 @@ function field(input: unknown, key: string): string | null {
   return typeof v === "string" && v.trim() !== "" ? v : null;
 }
 
+/** A tool call as one step: its few words, and its input as the owner reads it, cut to DETAIL_LIMIT. */
+function toolStep(block: Extract<ContentBlock, { type: "tool_use" }>): Step {
+  const step = summary(block.name, block.input);
+  if (step.kind !== "tool") return step;
+  return { ...step, ...(block.id ? { id: block.id } : {}), detail: cut(detail(block.name, block.input), DETAIL_LIMIT) };
+}
+
+/** A tool call's input the way Claude Code shows it: the command, the file and what changes in it, the query, or the
+ * code; any other tool's input as JSON. */
+export function detail(name: string, input: unknown): string {
+  const path = field(input, "file_path") ?? field(input, "notebook_path");
+  const lines = (prefix: string, text: string | null) => (text ?? "").split("\n").map((l) => prefix + l).join("\n");
+  switch (name) {
+    case "Bash":
+      return field(input, "command") ?? "";
+    case "Write":
+      return `${path}\n\n${field(input, "content") ?? ""}`;
+    case "Edit":
+      return `${path}\n\n${lines("- ", field(input, "old_string"))}\n${lines("+ ", field(input, "new_string"))}`;
+    case "Read":
+      return path ?? "";
+    case "Grep":
+    case "Glob":
+      return [field(input, "pattern"), field(input, "path"), field(input, "glob")].filter(Boolean).join("  ");
+    case "WebFetch":
+      return [field(input, "url"), field(input, "prompt")].filter(Boolean).join("\n\n");
+    case "WebSearch":
+      return field(input, "query") ?? "";
+    case "Task":
+    case "Agent":
+      return [field(input, "description"), field(input, "prompt")].filter(Boolean).join("\n\n");
+    case "Skill":
+      return [field(input, "skill"), field(input, "args")].filter(Boolean).join(" ");
+  }
+  const code = field(input, "code");
+  if (code) return code;
+  return input === undefined ? "" : JSON.stringify(input, null, 2);
+}
+
+/** A tool result's text: its text blocks, an image as `[image]`. */
+function resultText(content: unknown): string {
+  if (typeof content === "string") return content;
+  if (!Array.isArray(content)) return "";
+  return content
+    .map((raw) => {
+      const b = object(raw);
+      if (b?.type === "text" && typeof b.text === "string") return b.text;
+      return b?.type === "image" ? "[image]" : "";
+    })
+    .filter(Boolean)
+    .join("\n");
+}
+
 /** A tool call in a few words, never its arguments' contents: `Edit plan.md`, `Bash git status`, `tools.run`. */
 export function summary(name: string, input: unknown): Step {
   const mcp = /^mcp__(.+?)__(.+)$/.exec(name);
@@ -313,7 +381,7 @@ export function summary(name: string, input: unknown): Step {
       return { kind: "tool", name, summary: "" };
     }
   }
-  const words = field(input, "description") ?? field(input, "query");
+  const words = (name === "Skill" ? field(input, "skill") : null) ?? field(input, "description") ?? field(input, "query");
   return { kind: "tool", name, summary: words ? short(words) : "" };
 }
 

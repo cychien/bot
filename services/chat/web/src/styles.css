@@ -102,9 +102,28 @@ code, pre { font-family: ui-monospace, "SF Mono", Menlo, monospace; }
 .divider { align-self: stretch; display: flex; align-items: center; gap: 12px; color: var(--muted); font-size: 0.8rem; margin: 8px 0; }
 .divider::before, .divider::after { content: ""; flex: 1; border-top: 1px solid var(--line); }
 .note { align-self: center; text-align: center; color: var(--muted); font-size: 0.85rem; margin: 4px 0; max-width: 90%; }
-.steps { margin: 0 0 6px 4px; font-size: 0.85rem; color: var(--muted); }
-.steps summary { cursor: pointer; }
-.steps ol { margin: 6px 0 0; padding-left: 20px; }
+.process { display: flex; flex-direction: column; gap: 4px; margin: 0 0 6px 2px; max-width: 100%; font-size: 0.9rem; }
+.process-more { align-self: flex-start; padding: 2px 0; font-size: 0.85rem; }
+.process-text { color: var(--fg); overflow-wrap: anywhere; }
+.process-text > :first-child { margin-top: 0; }
+.process-text > :last-child { margin-bottom: 0; }
+.process-text p { margin: 0.35em 0; }
+.tools { color: var(--muted); }
+.tools > summary { list-style: none; cursor: pointer; display: flex; align-items: baseline; gap: 8px; padding: 2px 0; }
+.tools > summary::-webkit-details-marker { display: none; }
+.tools > summary::after { content: "›"; transition: transform 0.15s; }
+.tools[open] > summary::after { transform: rotate(90deg); }
+.tools .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--muted); flex: none; transform: translateY(-1px); }
+.tools .dot.busy { background: var(--accent); animation: blink 1.2s infinite ease-in-out; }
+.tools .dot.warn { background: var(--danger); }
+.tools ol { list-style: none; margin: 4px 0 4px 3px; padding: 0 0 0 12px; border-left: 1px solid var(--line); display: flex; flex-direction: column; gap: 8px; }
+.tool-line { margin: 0; overflow-wrap: anywhere; }
+.tool-line strong { color: var(--fg); font-weight: 600; }
+.tool-in, .tool-out { margin: 4px 0 0; padding: 8px 10px; border-radius: 8px; background: var(--hover); font-size: 0.78rem; line-height: 1.45; white-space: pre-wrap; overflow-wrap: anywhere; max-height: 16em; overflow-y: auto; }
+.tool-out { color: var(--muted); }
+.tool-out.failed { color: var(--danger); }
+.tool-note { margin: 4px 0 0 15px; font-size: 0.8rem; }
+.warn { color: var(--danger); }
 .typing { display: inline-flex; gap: 4px; padding: 4px 0; }
 .typing i { width: 7px; height: 7px; border-radius: 50%; background: var(--muted); animation: blink 1.2s infinite ease-in-out; }
 .typing i:nth-child(2) { animation-delay: 0.2s; }
