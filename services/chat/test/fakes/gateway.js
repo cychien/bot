@@ -10,6 +10,8 @@ const revoked = new Set();
 let LIBRARY_HEAD = "b".repeat(40);
 const sessions = new Map([["cs_phone", "iPhone Safari"]]);
 
+const setupPermits = [];
+
 export class GatewayRpc extends WorkerEntrypoint {
   async machineToken(token) {
     return revoked.has(token) ? null : (TOKENS[token] ?? null);
@@ -83,6 +85,16 @@ export class GatewayRpc extends WorkerEntrypoint {
     return { commit: LIBRARY_HEAD };
   }
 
+  async permitSetup(machine, text) {
+    setupPermits.push([machine, text]);
+    const repo = /^\/land-setup\s+([\w.-]+\/[\w.-]+)\s*$/.exec(text.trim())?.[1];
+    return repo ? { repo } : null;
+  }
+
+  async permits() {
+    return setupPermits;
+  }
+
   async makeBot(id, job) {
     botCalls.push(["make", id, job]);
     return refuse.has(`make:${id}`) ? { error: "forking the template: quota_exceeded" } : { ok: true };
@@ -106,6 +118,7 @@ export class GatewayRpc extends WorkerEntrypoint {
     LIBRARY_HEAD = "b".repeat(40);
     refuse.clear();
     botCalls.length = 0;
+    setupPermits.length = 0;
     revoked.clear();
     sessions.clear();
     sessions.set("cs_phone", "iPhone Safari");

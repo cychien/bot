@@ -67,6 +67,7 @@ export function gateway(): {
   restore(): Promise<void>;
   refuseBots(keys: string[]): Promise<void>;
   bots(): Promise<(string | null)[][]>;
+  permits(): Promise<[string, string][]>;
 } {
   return env.GATEWAY as unknown as ReturnType<typeof gateway>;
 }

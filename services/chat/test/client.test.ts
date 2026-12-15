@@ -429,6 +429,18 @@ describe("tabs", () => {
   });
 });
 
+describe("setting a repository up from the client", () => {
+  it("vouches for the owner's /land-setup to the gateway for that bot's Sprite, and still hands the bot the turn", async () => {
+    const box = await Box.connect();
+    await tick(0);
+    const phone = await device("cs_phone");
+    await phone.send({ t: "send", bot: "brew-site", clientId: "m1", text: "/land-setup cychien/foo" });
+    await phone.send({ t: "send", bot: "brew-site", clientId: "m2", text: "Then set up cychien/bar too" });
+    await vi.waitFor(() => expect(box.turns().map((t) => t.text)).toEqual(["/land-setup cychien/foo"]));
+    await vi.waitFor(async () => expect(await gateway().permits()).toEqual([["brew-site", "/land-setup cychien/foo"]]));
+  });
+});
+
 describe("the library", () => {
   const B = "b".repeat(40);
   const C = "c".repeat(40);

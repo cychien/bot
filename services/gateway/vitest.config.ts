@@ -47,6 +47,8 @@ export default defineConfig({
           GOOGLE_CLIENT_SECRET: "client-secret",
           GOOGLE_REFRESH_TOKEN: "refresh-1",
           GITHUB_APP_ID: "424242",
+          CLOUDFLARE_DEPLOY_TOKEN: "cf-deploy-token",
+          CLOUDFLARE_ACCOUNT_ID: "cf-account",
           ACCESS_TEAM_DOMAIN: "team.cloudflareaccess.com",
           ACCESS_AUD: "aud-tag",
           ADMIN_EMAILS: "owner@example.com",

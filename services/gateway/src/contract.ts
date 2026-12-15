@@ -18,8 +18,9 @@ export interface Minted {
 
 export type Refusal =
   | { status: 400; error: "invalid_params"; message: string }
+  | { status: 403; error: "not_permitted"; message: string }
   | { status: 404; error: "not_installed"; message: string }
-  | { status: 409; error: "not_gated" | "stale_head" | "closed"; message: string }
+  | { status: 409; error: "not_gated" | "already_gated" | "stale_head" | "closed"; message: string }
   | { status: 502; error: "upstream_unreachable" | "upstream_error"; message: string }
   | { status: 503; error: "not_configured"; message: string };
 
@@ -245,6 +246,10 @@ export interface GatewayContract {
   /** A save takes a user-verified passkey assertion whose challenge is bound to the change's digest, then commits it. */
   librarySaveOptions(site: ClientSite, token: string, change: unknown): Promise<ClientCeremony | LibraryRefusal>;
   librarySave(site: ClientSite, token: string, challengeId: string, response: unknown, change: unknown): Promise<LibrarySaved | LibraryRefusal>;
+  /** The owner's message `text` to the bot on Sprite `machine`: when it is `/land-setup <owner>/<name>`, that bot may set
+   * the repository up for the next hour (`setup.ts`), and the repository is answered; otherwise null. Only the Desk calls
+   * this, because only it sees what the owner typed. */
+  permitSetup(machine: string, text: string): Promise<{ repo: string } | null>;
   /** Forks the template into the Sprite `bot-<id>`, with its own bot token and `job` as its CLAUDE.md, and starts its
    * box, whose hello tells chat the bot is ready. Safe to call again after a failure. */
   makeBot(id: string, job: string): Promise<BotAnswer>;

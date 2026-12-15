@@ -1,3 +1,4 @@
+import { deploySecretsRoute, setupTokenRoute } from "./setup";
 import { AccessError, adminEmail, sameOrigin } from "./access";
 import { httpAnswer, origin, runCall } from "./call";
 import type { Env } from "./env";
@@ -266,6 +267,14 @@ export default {
     if (path === "/v1/github/installation-token" && request.method === "POST") {
       const machine = await client(request, env);
       return machine instanceof Response ? machine : installationTokenRoute(request, env, ctx, machine.name);
+    }
+    if (path === "/v1/github/setup-token" && request.method === "POST") {
+      const machine = await client(request, env);
+      return machine instanceof Response ? machine : setupTokenRoute(request, env, ctx, machine.name);
+    }
+    if (path === "/v1/github/deploy-secrets" && request.method === "POST") {
+      const machine = await client(request, env);
+      return machine instanceof Response ? machine : deploySecretsRoute(request, env, ctx, machine.name);
     }
     if (path === "/v1/github/preview-boot" && request.method === "POST") {
       const machine = await client(request, env);

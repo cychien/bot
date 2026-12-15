@@ -28,6 +28,20 @@ export const PERMISSIONS: Record<Access, Readonly<Record<string, Level>>> = {
 export const BOOT_PERMISSIONS: Readonly<Record<string, Level>> = { metadata: "read", checks: "write", pull_requests: "read" };
 /** The library's one write: a contents write to LIBRARY_REPO, minted per save inside the gateway and never handed out. */
 export const LIBRARY_PERMISSIONS: Readonly<Record<string, Level>> = { metadata: "read", contents: "write" };
+/** The one token that can put a gate on a repository: repository settings, the ruleset, labels, and the gate's workflows.
+ * Minted only for a repository not gated yet, and only after the owner typed `/land-setup` for it in the chat client
+ * (`setup.ts`), so it can make a repository stricter once but never loosen a gate that stands. */
+export const SETUP_PERMISSIONS: Readonly<Record<string, Level>> = {
+  metadata: "read",
+  contents: "write",
+  workflows: "write",
+  administration: "write",
+  issues: "write",
+  pull_requests: "write",
+  actions: "read",
+};
+/** Repository secrets, minted inside the gateway to store the deploy credentials it holds and never handed out. */
+export const SECRETS_PERMISSIONS: Readonly<Record<string, Level>> = { metadata: "read", secrets: "write" };
 export const BOOT_CHECK = "preview/boot";
 export const BOOT_OUTCOMES = ["ready", "failed", "no-sprite", "not-requested", "waived", "docs"] as const;
 export type BootOutcome = (typeof BOOT_OUTCOMES)[number];
@@ -184,12 +198,21 @@ const rank = (level: string | undefined) => (level === "write" ? 2 : level === "
 export async function mint(
   installationId: number,
   repo: RepoName,
-  access: Access | "boot" | "library",
+  access: Access | "boot" | "library" | "setup" | "secrets",
   jwt: string,
   verifiedId?: number,
 ): Promise<{ token: string; expires_at: string; repoId: number }> {
   const target = verifiedId === undefined ? { repositories: [repo.name] } : { repository_ids: [verifiedId] };
-  const asked = access === "boot" ? BOOT_PERMISSIONS : access === "library" ? LIBRARY_PERMISSIONS : PERMISSIONS[access];
+  const asked =
+    access === "boot"
+      ? BOOT_PERMISSIONS
+      : access === "library"
+        ? LIBRARY_PERMISSIONS
+        : access === "setup"
+          ? SETUP_PERMISSIONS
+          : access === "secrets"
+            ? SECRETS_PERMISSIONS
+            : PERMISSIONS[access];
   const response = await github(`/app/installations/${installationId}/access_tokens`, jwt, {
     method: "POST",
     body: { ...target, permissions: asked },

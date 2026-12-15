@@ -38,6 +38,7 @@ import { DecisionError, decideOnDevice } from "./decisions";
 import { announce } from "./notices";
 import { described } from "./operations";
 import { PasskeyError, assertionOptions, register, registrationOptions, verifyAssertion } from "./passkey";
+import { setupCommand } from "./setup";
 import { spending } from "./spending";
 
 export class GatewayRpc extends WorkerEntrypoint<Env> implements GatewayContract {
@@ -167,6 +168,15 @@ export class GatewayRpc extends WorkerEntrypoint<Env> implements GatewayContract
   private async device(token: string): Promise<string | null> {
     if (typeof token !== "string" || !token.startsWith("cs_")) return null;
     return (await ledger(this.env).clientSession(token))?.device ?? null;
+  }
+
+  async permitSetup(machine: string, text: string): Promise<{ repo: string } | null> {
+    const repo = typeof text === "string" ? setupCommand(text) : null;
+    if (!repo || typeof machine !== "string" || !machine) return null;
+    const slug = `${repo.owner}/${repo.name}`;
+    await ledger(this.env).permitSetup(machine, slug, Date.now());
+    console.log(JSON.stringify({ "event.name": "gateway.setup_permitted", "gateway.token": machine, "github.repository": slug }));
+    return { repo: slug };
   }
 
   async makeBot(id: string, job: string): Promise<BotAnswer> {

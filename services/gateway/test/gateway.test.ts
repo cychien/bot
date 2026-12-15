@@ -2,7 +2,7 @@ import { createExecutionContext, env, reset, runInDurableObject, waitOnExecution
 import { exports } from "cloudflare:workers";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { httpAnswer } from "../src/call";
-import { FORBIDDEN, PERMISSIONS, isSpritePreview, pkcs8 } from "../src/github";
+import { FORBIDDEN, PERMISSIONS, SETUP_PERMISSIONS, isSpritePreview, pkcs8 } from "../src/github";
 import type { CallRecord } from "../../telemetry/src/contract";
 import type { CallOutcome, GatewayContract, Notice, OnBehalf } from "../src/contract";
 import type { Env as GatewayEnv } from "../src/env";
@@ -12,6 +12,8 @@ import { canonical, sha256 } from "../src/util";
 import worker from "../src/index";
 import { SoftAuthenticator } from "./authenticator";
 import { FakeHub } from "./fakehub";
+import nacl from "tweetnacl";
+import { blake2b } from "@noble/hashes/blake2.js";
 
 const ORIGIN = "https://gw.example.com";
 const TEAM = "team.cloudflareaccess.com";
@@ -857,6 +859,123 @@ describe("GitHub installation tokens", () => {
     });
   });
 
+});
+
+describe("setting a repository up from a bot's Sprite", () => {
+  // `/land-setup <repo>` typed in the chat client reaches the gateway as the Desk's `permitSetup`; only then may that
+  // bot's machine take a setup token while the repository has no gate, and have the gateway store its deploy secrets.
+  const rpc = () => (exports as unknown as { GatewayRpc: GatewayContract }).GatewayRpc;
+  const repoKey = nacl.box.keyPair();
+  let gatedRepos: Set<string>;
+  let asked: Record<string, string>[];
+  let secrets: Map<string, { encrypted_value: string; key_id: string }>;
+  const post = (path: string, body: unknown, bearer = token) =>
+    gateway(path, { method: "POST", headers: { authorization: `Bearer ${bearer}`, "content-type": "application/json" }, body: JSON.stringify(body) });
+  const answer = async (response: Response) => ({ status: response.status, body: (await response.json()) as Record<string, any> });
+  const rules = (repo: string) =>
+    gatedRepos.has(repo)
+      ? [
+          { type: "deletion", ruleset_id: 1 },
+          { type: "non_fast_forward", ruleset_id: 1 },
+          { type: "pull_request", ruleset_id: 1, parameters: { allowed_merge_methods: ["squash"], required_review_thread_resolution: true } },
+          {
+            type: "required_status_checks",
+            ruleset_id: 1,
+            parameters: { strict_required_status_checks_policy: true, required_status_checks: [{ context: "land/policy", integration_id: 15368 }] },
+          },
+        ]
+      : [];
+
+  beforeEach(() => {
+    gatedRepos = new Set();
+    asked = [];
+    secrets = new Map();
+    github = (url, init) => {
+      const path = url.slice("https://api.github.com".length);
+      let m: RegExpExecArray | null;
+      if (path === "/app") return new Response(JSON.stringify({ slug: "cychien-land" }));
+      if (/^\/repos\/cychien\/[^/]+\/installation$/.test(path)) return new Response(JSON.stringify({ id: 7, app_slug: "cychien-land" }));
+      if (path === "/app/installations/7/access_tokens" && init?.method === "POST") {
+        const body = JSON.parse(String(init.body)) as { permissions: Record<string, string> };
+        asked.push(body.permissions);
+        return new Response(
+          JSON.stringify({ token: `ghs_${asked.length}`, expires_at: new Date(Date.now() + 3600_000).toISOString(), permissions: body.permissions, repositories: [{ id: 77 }] }),
+          { status: 201 },
+        );
+      }
+      if ((m = /^\/repos\/(cychien\/[^/]+)$/.exec(path))) return new Response(JSON.stringify({ id: 77, default_branch: "main" }));
+      if ((m = /^\/repos\/(cychien\/[^/]+)\/rules\/branches\/main\?per_page=100$/.exec(path))) return new Response(JSON.stringify(rules(m[1])));
+      if ((m = /^\/repos\/(cychien\/[^/]+)\/rulesets\/1$/.exec(path))) {
+        return new Response(
+          JSON.stringify({
+            id: 1,
+            name: "land",
+            enforcement: "active",
+            conditions: { ref_name: { include: ["~DEFAULT_BRANCH"], exclude: [] } },
+            rules: rules(m[1]).map(({ type, parameters }) => ({ type, parameters })),
+            current_user_can_bypass: "never",
+          }),
+        );
+      }
+      if (/^\/repos\/cychien\/[^/]+\/actions\/secrets\/public-key$/.test(path)) {
+        return new Response(JSON.stringify({ key_id: "k1", key: btoa(String.fromCharCode(...repoKey.publicKey)) }));
+      }
+      if ((m = /^\/repos\/cychien\/[^/]+\/actions\/secrets\/([A-Z_]+)$/.exec(path)) && init?.method === "PUT") {
+        secrets.set(m[1], JSON.parse(String(init.body)));
+        return new Response(null, { status: 201 });
+      }
+      throw new Error(`unmocked GitHub request ${path}`);
+    };
+  });
+
+  const open = (sealed: string) => {
+    const bytes = Uint8Array.from(atob(sealed), (c) => c.charCodeAt(0));
+    const ephemeral = bytes.slice(0, 32);
+    const nonce = blake2b(new Uint8Array([...ephemeral, ...repoKey.publicKey]), { dkLen: 24 });
+    const plain = nacl.box.open(bytes.slice(32), nonce, ephemeral, repoKey.secretKey);
+    return plain && new TextDecoder().decode(plain);
+  };
+
+  it("reads only the owner's /land-setup command, and lets only that bot set up that repository", async () => {
+    expect(await rpc().permitSetup("laptop", "please /land-setup cychien/site")).toBeNull();
+    expect(await rpc().permitSetup("laptop", "/land-setup not a repo")).toBeNull();
+    const refused = await answer(await post("/v1/github/setup-token", { repo: "cychien/site" }));
+    expect(refused).toEqual({ status: 403, body: { error: "not_permitted", message: expect.stringContaining("/land-setup cychien/site") } });
+
+    expect(await rpc().permitSetup("bot-other", "/land-setup cychien/site")).toEqual({ repo: "cychien/site" });
+    expect((await post("/v1/github/setup-token", { repo: "cychien/site" })).status).toBe(403);
+    expect(await rpc().permitSetup("laptop", "  /land-setup Cychien/Site  ")).toEqual({ repo: "Cychien/Site" });
+    expect((await post("/v1/github/setup-token", { repo: "cychien/other" })).status).toBe(403);
+    expect(asked).toEqual([]);
+  });
+
+  it("mints the setup token for a permitted repository with no gate, and refuses one whose gate stands", async () => {
+    await rpc().permitSetup("laptop", "/land-setup cychien/site");
+    const minted = await answer(await post("/v1/github/setup-token", { repo: "cychien/site" }));
+    expect(minted.status).toBe(200);
+    expect(minted.body).toMatchObject({ bot: "cychien-land[bot]", repo: "cychien/site", permissions: SETUP_PERMISSIONS });
+    expect(asked.at(-1)).toEqual(SETUP_PERMISSIONS);
+
+    gatedRepos.add("cychien/site");
+    expect(await answer(await post("/v1/github/setup-token", { repo: "cychien/site" }))).toEqual({
+      status: 409,
+      body: { error: "already_gated", message: expect.stringContaining("pull request the owner reviews") },
+    });
+    expect(asked.filter((p) => p.administration)).toHaveLength(1);
+  });
+
+  it("stores the deploy credentials as sealed repository secrets the bot never sees", async () => {
+    expect((await post("/v1/github/deploy-secrets", { repo: "cychien/site", provider: "cloudflare" })).status).toBe(403);
+    await rpc().permitSetup("laptop", "/land-setup cychien/site");
+    expect((await post("/v1/github/deploy-secrets", { repo: "cychien/site", provider: "vercel" })).status).toBe(400);
+    const stored = await answer(await post("/v1/github/deploy-secrets", { repo: "cychien/site", provider: "cloudflare" }));
+    expect(stored).toEqual({ status: 200, body: { set: ["CLOUDFLARE_API_TOKEN", "CLOUDFLARE_ACCOUNT_ID"] } });
+    expect(JSON.stringify(stored.body)).not.toContain("cf-deploy-token");
+    expect(open(secrets.get("CLOUDFLARE_API_TOKEN")!.encrypted_value)).toBe("cf-deploy-token");
+    expect(open(secrets.get("CLOUDFLARE_ACCOUNT_ID")!.encrypted_value)).toBe("cf-account");
+    expect(secrets.get("CLOUDFLARE_API_TOKEN")!.key_id).toBe("k1");
+    expect(asked.at(-1)).toEqual({ metadata: "read", secrets: "write" });
+  });
 });
 
 describe("a project Sprite's bot token", () => {

@@ -5,6 +5,8 @@ import { dayIn, randomToken, sha256 } from "./util";
 const TICKET_TTL_MS = 24 * 3600_000;
 const RESERVATION_TTL_MS = 15 * 60_000;
 const CHALLENGE_TTL_MS = 5 * 60_000;
+/** How long the owner's `/land-setup` lets that bot set the repository up: room to write and try CI before setup runs. */
+export const SETUP_PERMIT_TTL_MS = 60 * 60_000;
 export const CLIENT_SESSION_IDLE_MS = 30 * 24 * 3600_000;
 
 export interface Begin {
@@ -133,6 +135,8 @@ export class Ledger extends DurableObject<Env> {
         created_at INTEGER NOT NULL, last_used_at INTEGER NOT NULL, revoked_at INTEGER);
       CREATE TABLE IF NOT EXISTS challenges (id TEXT PRIMARY KEY, purpose TEXT NOT NULL, subject TEXT NOT NULL, data TEXT NOT NULL,
         challenge TEXT NOT NULL, created_at INTEGER NOT NULL);
+      CREATE TABLE IF NOT EXISTS setup_permits (machine TEXT NOT NULL, repo TEXT NOT NULL, created_at INTEGER NOT NULL,
+        PRIMARY KEY (machine, repo));
       CREATE INDEX IF NOT EXISTS charges_day ON charges (day);
       CREATE INDEX IF NOT EXISTS tickets_request ON tickets (request_hash, status);
       CREATE INDEX IF NOT EXISTS tickets_machine_request ON tickets (token, request_hash, status);
@@ -517,6 +521,18 @@ export class Ledger extends DurableObject<Env> {
       .toArray()[0];
     this.sql.exec("DELETE FROM challenges WHERE id = ?", id);
     return found ?? null;
+  }
+
+  /** The owner typed `/land-setup <repo>` to the bot on `machine`: it may set that repository up for SETUP_PERMIT_TTL_MS. */
+  permitSetup(machine: string, repo: string, now: number): void {
+    this.sql.exec("DELETE FROM setup_permits WHERE created_at < ?", now - SETUP_PERMIT_TTL_MS);
+    this.sql.exec("INSERT OR REPLACE INTO setup_permits (machine, repo, created_at) VALUES (?, ?, ?)", machine, repo.toLowerCase(), now);
+  }
+
+  setupPermitted(machine: string, repo: string, now: number): boolean {
+    return this.sql
+      .exec("SELECT 1 FROM setup_permits WHERE machine = ? AND repo = ? AND created_at >= ?", machine, repo.toLowerCase(), now - SETUP_PERMIT_TTL_MS)
+      .toArray().length > 0;
   }
 
   /** A one-use code, good for CHALLENGE_TTL_MS, that lets the client register its first passkey on its own RP ID. */

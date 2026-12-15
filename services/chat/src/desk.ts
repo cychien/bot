@@ -317,6 +317,17 @@ export class Desk extends DurableObject<Env> {
 
   /** The owner's message from a device: idempotent on its client id, stored before the device hears `sent`, then
    * dispatched. */
+  /** Only the Desk sees what the owner typed, so it vouches for `/land-setup <repo>` to the gateway, which then lets this
+   * bot's Sprite put land's gate on that repository. The agent needs minutes before it asks, so the RPC runs alongside. */
+  private permitSetup(sprite: string, text: string): void {
+    this.ctx.waitUntil(
+      this.env.GATEWAY.permitSetup(sprite, text).then(
+        (permitted) => console.log(JSON.stringify({ event: "desk.setup_permit", sprite, repo: permitted?.repo ?? null })),
+        (error: unknown) => console.error(JSON.stringify({ event: "desk.setup_permit_failed", sprite, error: String(error) })),
+      ),
+    );
+  }
+
   private clientSend(ws: WebSocket, bot: string, tabId: TabId, clientId: string, text: string, attachments: AttachmentRef[], now: number): void {
     const known = this.sql.exec("SELECT * FROM chat_messages WHERE client_id = ?", clientId).toArray()[0];
     if (known) return send(ws, { t: "sent", clientId, message: toMessageView(known) });
@@ -349,6 +360,7 @@ export class Desk extends DurableObject<Env> {
     );
     this.sql.exec("UPDATE sessions SET last_turn_at = ? WHERE id = ?", now, p.session.id);
     const turn = `c:${clientId}`;
+    if (text.trimStart().startsWith("/land-setup")) this.permitSetup(project.sprite, text);
     this.answered(tab.id, now);
     const message = this.post({ bot: project.name, session: p.session.id, role: "owner", text, turn, clientId, attachments }, now);
     send(ws, { t: "sent", clientId, message });
