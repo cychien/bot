@@ -2,6 +2,7 @@
 every agent, so this module must cost nothing to import."""
 from __future__ import annotations
 
+import json
 import os
 import pathlib
 import re
@@ -18,6 +19,18 @@ def marker(agent: str, session: str) -> pathlib.Path:
 
 def config() -> pathlib.Path:
     return home() / "config.json"
+
+
+def relay_watches(repo: str) -> bool:
+    """On a bot's Sprite whose runner takes `repo` (`owner/name`), the land relay watches its pull requests: a merge
+    resumes the session that landed it, and a fix goes to the runner's agent, so the session needs no sentinel."""
+    if not (home().parent / "box" / "config.json").exists():
+        return False
+    try:
+        repos = json.loads((home() / "runner.json").read_text()).get("repos")
+    except (OSError, ValueError, AttributeError):
+        return False
+    return isinstance(repos, dict) and repo.lower() in {r.lower() for r in repos}
 
 
 def spellings(path: pathlib.Path) -> tuple[str, ...]:

@@ -27,6 +27,57 @@
     ]
   },
   {
+    "name": "a green armed unstacked PR is merged, since GitHub's auto-merge does not always fire on the last check",
+    "landing": {
+      "stacked": false,
+      "reviewers": [
+        "cychien"
+      ],
+      "layers": [
+        {
+          "number": 12,
+          "head": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "block": null,
+          "pending": false,
+          "behind": false,
+          "armed": true,
+          "asked": []
+        }
+      ]
+    },
+    "actions": [
+      {
+        "action": "merge-frontier",
+        "layer": {
+          "number": 12,
+          "head": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        },
+        "disarm": null
+      }
+    ]
+  },
+  {
+    "name": "an armed unstacked PR whose checks still run waits for them",
+    "landing": {
+      "stacked": false,
+      "reviewers": [
+        "cychien"
+      ],
+      "layers": [
+        {
+          "number": 12,
+          "head": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "block": null,
+          "pending": true,
+          "behind": false,
+          "armed": true,
+          "asked": []
+        }
+      ]
+    },
+    "actions": []
+  },
+  {
     "name": "a held unstacked PR that fell behind waits for its approval, and its reviewer is asked",
     "landing": {
       "stacked": false,
@@ -331,7 +382,7 @@
     ]
   },
   {
-    "name": "the layers above a conflicting behind layer wait",
+    "name": "the layers above a conflicting behind layer wait, and the ready bottom layer that owns the request is merged",
     "landing": {
       "stacked": true,
       "reviewers": [
@@ -367,7 +418,16 @@
         }
       ]
     },
-    "actions": []
+    "actions": [
+      {
+        "action": "merge-frontier",
+        "layer": {
+          "number": 86,
+          "head": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        },
+        "disarm": null
+      }
+    ]
   },
   {
     "name": "partial landing: the request goes on the highest layer under the first held one (research, stack B)",

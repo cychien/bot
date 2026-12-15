@@ -262,7 +262,7 @@ def on_stop(event) -> tuple[str, Optional[str]]:
     m = mode.load(agent, session)
     if not (mode.in_flight(m) and m.pr) or event.waiting_on_background or event.hold or m.cls is model.PRClass.HELD:
         return PASS
-    if siblings.sentinel_alive(agent, session, m.pr):
+    if (m.cls in model.WAITS and paths.relay_watches(m.pr.repo.slug)) or siblings.sentinel_alive(agent, session, m.pr):
         return PASS
     if mode.note_block(agent, session) >= IDLE_LIMIT:
         return "note", (f"land: {m.pr.url} is still in flight and nothing watches it; the turn ends after {IDLE_LIMIT} stops with "
