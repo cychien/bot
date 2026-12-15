@@ -71,14 +71,25 @@ export function gateway(): {
   return env.GATEWAY as unknown as ReturnType<typeof gateway>;
 }
 
+/** Sprites whose box stopped pinging, and since when: a suspended Sprite whose socket stays open. */
+const quietSince = new Map<string, number>();
+
+/** The Sprite suspends with its link still open: its pings stop, and nothing closes the socket. */
+export function fallSilent(sprite = "brew-site"): void {
+  quietSince.set(sprite, clock);
+}
+
 export async function reset(): Promise<void> {
   vi.useFakeTimers({ toFake: ["Date"] });
   setNow(T0);
   await gateway().restore();
   const files = await env.FILES!.list();
   if (files.objects.length) await env.FILES!.delete(files.objects.map((o) => o.key));
+  quietSince.clear();
   const stub = desk(env);
   await runInDurableObject(stub, async (_, state) => {
+    // The runtime stamps a keepalive with the real clock; here a box pings on the spec's clock until it falls silent.
+    vi.spyOn(state, "getWebSocketAutoResponseTimestamp").mockImplementation((ws) => new Date(quietSince.get(state.getTags(ws)[0] ?? "") ?? clock));
     for (const ws of state.getWebSockets()) ws.close(1000, "reset");
     await state.storage.deleteAlarm();
     for (const t of ["projects", "sessions", "turns", "settings", "land_events", "push_subs", "chat_messages", "events"]) {

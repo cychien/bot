@@ -5,7 +5,7 @@ import { exports } from "cloudflare:workers";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Desk, decisionPrompt, desk } from "../src/desk";
 import type { Env } from "../src/env";
-import { Box, type Device, T0, type World, device, fakeWorld, gateway, now, reset, rows, setNow, settle, tick } from "./harness";
+import { Box, type Device, T0, type World, device, fakeWorld, fallSilent, gateway, now, reset, rows, setNow, settle, tick } from "./harness";
 
 let world: World;
 let phone: Device;
@@ -281,6 +281,79 @@ describe("turns", () => {
 });
 
 describe("waking a Sprite", () => {
+  it("drops a link silent past 90 s, as a Sprite suspended mid-turn leaves it, and rings for the turn its box held", async () => {
+    const box = await project();
+    const t = await ask(box, "hi");
+    await box.durable({ t: "accepted", turn: t.turn });
+    fallSilent();
+    await tick(89_999);
+    expect(box.closed).toBeNull();
+    expect(world.rings).toEqual([]);
+    await tick(1);
+    expect(box.closed).toEqual({ code: 4000, reason: "silent" });
+    expect(phone.events().filter((e) => e.kind === "bot").at(-1)!.bot).toMatchObject({ id: "brew-site", online: false });
+    expect(world.rings.map((r) => [r.at - T0, r.body])).toEqual([[90_000, { warm: null }]]);
+    const back = await Box.connect();
+    await back.durable({ t: "finished", turn: t.turn, outcome: { kind: "done" }, reply: "hello", usage: null, at: now() });
+    expect(phone.lines("brew-site").at(-1)).toEqual(["bot", "hello"]);
+    await tick(15_000);
+    expect(world.rings).toHaveLength(1);
+  });
+
+  it("sends a message past a silent link to the doorbell instead, and a box that keeps pinging keeps its turn", async () => {
+    const box = await project();
+    const a = await ask(box, "one");
+    await tick(10 * MIN);
+    expect(box.closed).toBeNull();
+    await box.durable({ t: "finished", turn: a.turn, outcome: { kind: "done" }, reply: "ok", usage: null, at: now() });
+    fallSilent();
+    await tick(90_000);
+    const b = await ask(box, "two");
+    expect(box.turns().map((t) => t.turn)).toEqual([a.turn]);
+    expect(world.rings.map((r) => r.body)).toEqual([{ warm: { id: b.session, fresh: false } }]);
+  });
+
+  it("opening a bot's chat wakes its Sprite and warms its session, at most every 15 s, and not while linked", async () => {
+    const box = await project();
+    const t = await ask(box, "hi");
+    await box.durable({ t: "finished", turn: t.turn, outcome: { kind: "done" }, reply: "ok", usage: null, at: now() });
+    await phone.send({ t: "focus", bot: "brew-site" });
+    expect(world.rings).toEqual([]);
+    box.ws.close(1000, "leaving");
+    await tick(1000);
+    await phone.send({ t: "focus", bot: "brew-site" });
+    await phone.send({ t: "focus", bot: null });
+    await tick(14_999);
+    await phone.send({ t: "focus", bot: "brew-site" });
+    await tick(1);
+    await phone.send({ t: "focus", bot: "brew-site" });
+    expect(world.rings.map((r) => [r.at - T0, r.body])).toEqual([
+      [1000, { warm: { id: t.session, fresh: false } }],
+      [16_000, { warm: { id: t.session, fresh: false } }],
+    ]);
+    await tick(3000);
+    const next = await ask(box, "again");
+    expect(world.rings).toHaveLength(2);
+    expect(notes()).toEqual([]);
+    const back = await Box.connect();
+    expect(back.turns()).toEqual([{ t: "turn", turn: next.turn, session: { id: t.session, fresh: false }, text: "again" }]);
+  });
+
+  it("a new conversation's fresh session is started at once, and pressing it again before a message changes nothing", async () => {
+    const box = await project();
+    const a = await ask(box, "one");
+    await box.durable({ t: "finished", turn: a.turn, outcome: { kind: "done" }, reply: "ok", usage: null, at: now() });
+    await phone.send({ t: "fresh", bot: "brew-site" });
+    await phone.send({ t: "fresh", bot: "brew-site" });
+    expect(world.rings).toHaveLength(1);
+    const warmed = (world.rings[0]!.body as { warm: { id: string; fresh: boolean } }).warm;
+    expect(warmed).toEqual({ id: expect.any(String), fresh: true });
+    expect(warmed.id).not.toBe(a.session);
+    expect(phone.lines("brew-site").filter(([role]) => role === "divider")).toHaveLength(1);
+    const b = await ask(box, "two");
+    expect(box.turns().at(-1)).toMatchObject({ turn: b.turn, session: warmed });
+  });
+
   it("rings the doorbell with the session to warm, retries every 15 s three times, then says so once", async () => {
     const box = await project();
     box.ws.close(1000, "leaving");

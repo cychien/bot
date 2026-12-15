@@ -42,11 +42,12 @@ import { type PushSubscription, type Vapid, sendPush } from "./webpush";
 import { type AttachmentRef, type BoxFrame, type DeskFrame, type Outcome, type TurnFrame, type SessionId, type SessionRef, type Step, type TurnUsage, WIRE_VERSION, cut, parseBoxFrame } from "./wire";
 
 /** What a hibernated socket remembers: the Sprite (and so the project) on the other end, the bot token it connected
- * with, and when the gateway last said that token still names that Sprite. */
+ * with, when it connected, and when the gateway last said that token still names that Sprite. */
 interface Attachment {
   sprite: string;
   token: string;
   checkedAt: number;
+  at?: number;
 }
 
 /** A signed-in client device's socket: its session token, checked with the gateway as a box's bot token is. */
@@ -63,6 +64,9 @@ const CLIENT_TAG = "client";
 export const OWNER = "owner";
 
 const DOORBELL_TIMEOUT_MS = 30_000;
+/** A box pings every 30 s and drops a link it heard nothing on for 75 s; a link silent this long is a suspended or dead
+ * Sprite whose socket never closed, so the Desk drops it too and rings the doorbell for the turns it held. */
+export const BOX_SILENT_MS = 90_000;
 /** A revoked bot token stops being served within this long. */
 export const TOKEN_RECHECK_MS = 5 * 60_000;
 /** How long a device may stay away and still catch up event by event instead of from a snapshot. */
@@ -164,7 +168,8 @@ export class Desk extends DurableObject<Env> {
     for (const old of this.ctx.getWebSockets(sprite)) hangUp(old, 1000, "replaced");
     const pair = new WebSocketPair();
     this.ctx.acceptWebSocket(pair[1], [sprite]);
-    pair[1].serializeAttachment({ sprite, token, checkedAt: Date.now() } satisfies Attachment);
+    const now = Date.now();
+    pair[1].serializeAttachment({ sprite, token, checkedAt: now, at: now } satisfies Attachment);
     return new Response(null, { status: 101, webSocket: pair[0] });
   }
 
@@ -182,12 +187,14 @@ export class Desk extends DurableObject<Env> {
     const frame = parseClientFrame(data);
     if (!frame) return;
     const now = Date.now();
+    this.dropSilent(now);
     switch (frame.t) {
       case "hello":
         return this.catchUp(ws, frame.since);
       case "focus":
         ws.serializeAttachment({ ...(ws.deserializeAttachment() as ClientAttachment), focus: frame.bot } satisfies ClientAttachment);
-        return;
+        if (frame.bot !== null) this.prewake(frame.bot, now);
+        break;
       case "send":
         this.clientSend(ws, frame.bot, frame.clientId, frame.text, frame.attachments, now);
         break;
@@ -291,12 +298,33 @@ export class Desk extends DurableObject<Env> {
     if (running) this.send(socket, { t: "stop", session: running.session });
   }
 
-  /** A new conversation: the next message starts a fresh session, after a divider every device draws. */
+  /** A new conversation: a fresh session becomes current at once, after a divider every device draws, and its process
+   * starts while the owner types. Pressed again before a message, it changes nothing. */
   private clientFresh(bot: string, now: number): void {
     const project = this.project(bot);
-    if (!project || project.current === null) return;
-    this.sql.exec("UPDATE projects SET current = NULL WHERE name = ?", project.name);
+    if (!project || project.current === null || this.turnsOf(project.current).length === 0) return;
+    const session: Session = { id: crypto.randomUUID(), project: project.name, createdAt: now, lastTurnAt: now, fresh: true };
+    this.insertSession(session);
+    this.sql.exec("UPDATE projects SET current = ? WHERE name = ?", session.id, project.name);
     this.post({ bot: project.name, role: "divider" }, now);
+    if (reachable(project)) this.warm(project, { id: session.id, fresh: true }, now);
+  }
+
+  /** The owner opened the bot's chat: wake its Sprite and start its current session's process while they type, so
+   * their message finds both ready. At most once per RING_AGAIN_MS, and never counted as a doorbell try. */
+  private prewake(bot: string, now: number): void {
+    const project = this.project(bot);
+    if (!project || !reachable(project) || this.socket(project.sprite) !== null || this.limitedUntil(now) !== null) return;
+    const rangAt = num(this.projectRow(project.name)!.rang_at);
+    if (rangAt !== null && now - rangAt < RING_AGAIN_MS) return;
+    this.warm(project, project.current === null ? null : this.sessionRef(project.current), now);
+  }
+
+  /** Ring the doorbell to start `session`'s process ahead of its first turn. A ring that wakes the Sprite paces the
+   * doorbell's retries; one to a linked box only warms. */
+  private warm(project: Project, session: SessionRef | null, now: number): void {
+    if (this.socket(project.sprite) === null) this.sql.exec("UPDATE projects SET rang_at = ? WHERE name = ?", now, project.name);
+    this.ctx.waitUntil(this.ring(project, session));
   }
 
   /** One line of a bot's chat, stored and announced to every device. */
@@ -552,6 +580,7 @@ export class Desk extends DurableObject<Env> {
 
   /** Every due time is derived from rows, so a lost alarm is recovered by the next one set. */
   async alarm(): Promise<void> {
+    this.dropSilent(Date.now());
     const now = Date.now();
     await Promise.all(this.links().map((ws) => ((ws.deserializeAttachment() as Partial<ClientAttachment>).client ? this.clientServed(ws, now) : this.serving(ws, now))));
     const until = this.setting("limited_until");
@@ -873,6 +902,10 @@ export class Desk extends DurableObject<Env> {
       }
     }
     for (const ws of this.links()) due.push(attachment(ws).checkedAt + TOKEN_RECHECK_MS);
+    for (const project of this.projects()) {
+      const socket = this.socket(project.sprite);
+      if (socket && this.inFlight(project.name)) due.push(this.heard(socket) + BOX_SILENT_MS);
+    }
     if (due.length === 0) await this.ctx.storage.deleteAlarm();
     else await this.ctx.storage.setAlarm(Math.max(now, Math.min(...due)));
   }
@@ -887,10 +920,34 @@ export class Desk extends DurableObject<Env> {
     return until !== null && Number(until) > now ? Number(until) : null;
   }
 
-  /** Whether the project has work its box must be woken for: a queued turn, or land work due. */
+  /** Whether the project has work its box must be woken for: a turn not finished, or land work due. A turn the box
+   * already took comes back finished from its journal on the next hello. */
   private waiting(project: string): boolean {
     if (num(this.projectRow(project)?.land_due ?? null) !== null) return true;
-    return this.sql.exec("SELECT 1 FROM turns WHERE project = ? AND state = 'queued' LIMIT 1", project).toArray().length > 0;
+    return this.sql.exec("SELECT 1 FROM turns WHERE project = ? AND state != 'finished' LIMIT 1", project).toArray().length > 0;
+  }
+
+  /** Whether the project's box holds a turn the owner waits on. */
+  private inFlight(project: string): boolean {
+    return this.sql.exec("SELECT 1 FROM turns WHERE project = ? AND state IN ('sent', 'accepted', 'started') LIMIT 1", project).toArray().length > 0;
+  }
+
+  /** When the box was last heard: its keepalive pings are answered without waking the Desk, which only notes the time. */
+  private heard(ws: WebSocket): number {
+    const a = attachment(ws);
+    return Math.max(a.at ?? a.checkedAt, this.ctx.getWebSocketAutoResponseTimestamp(ws)?.getTime() ?? 0);
+  }
+
+  /** Drop every box link silent past BOX_SILENT_MS: every device sees the bot offline, and its waiting turns ring. */
+  private dropSilent(now: number): void {
+    for (const ws of this.links()) {
+      const a = ws.deserializeAttachment() as Partial<Attachment & ClientAttachment>;
+      if (a.client || !a.sprite || now - this.heard(ws) < BOX_SILENT_MS) continue;
+      console.log(JSON.stringify({ event: "chat.box_silent", sprite: a.sprite, silentMs: now - this.heard(ws) }));
+      hangUp(ws, 4000, "silent");
+      const project = this.projectOfSprite(a.sprite);
+      if (project) this.botChanged(project.name, ws);
+    }
   }
 
   private insertSession(s: Session): void {
@@ -946,7 +1003,8 @@ export class Desk extends DurableObject<Env> {
   /** The Sprite's open link. A socket the Desk closed stays listed until its close handshake ends, which a dead peer
    * never finishes. */
   private socket(sprite: string): WebSocket | null {
-    return this.links(sprite)[0] ?? null;
+    const now = Date.now();
+    return this.links(sprite).find((ws) => now - this.heard(ws) < BOX_SILENT_MS) ?? null;
   }
 
   private links(sprite?: string): WebSocket[] {
