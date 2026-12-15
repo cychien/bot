@@ -1,4 +1,16 @@
 {
   "version": 1,
-  "mode": "local-merge"
+  "mode": "gated",
+  "design": [],
+  "content": [],
+  "checks": [
+    "skills",
+    "gateway",
+    "telemetry",
+    "relay",
+    "services (tools)",
+    "services (chat)",
+    "services (box)"
+  ],
+  "reviewers": []
 }
