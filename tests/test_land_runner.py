@@ -312,6 +312,19 @@ class Work(Home):
         self.assertEqual(calls[1], (PR, False, ("claude", session)))
         self.assertEqual(r.inbox.done, [("ack", 12)])
 
+    def test_a_merged_item_tells_each_chat_session_still_landing_it_and_starts_no_agent(self):
+        mode.bind("claude", "waiting", PR, model.PRClass.PENDING)
+        mode.bind("claude", "finished", PR, model.PRClass.PENDING)
+        mode.finish("claude", "finished", model.Outcome.MERGED, PR)
+        mode.bind("claude", "other", model.PRRef(SITE, 13), model.PRClass.PENDING)
+        mode.start_runner("claude", "fixer", PR, (PR,))
+        events = []
+        r, calls, spawned = self.runner([], events=events)
+        r.work(self.item(("ci", "merged")))
+        self.assertEqual(events, [{"id": "merged:cychien/site#12:waiting", "kind": "merged", "pr": "cychien/site#12", "session": "waiting",
+                                   "text": "cychien/site#12 merged: https://github.com/cychien/site/pull/12. Carry on with what waited on it."}])
+        self.assertEqual((r.inbox.done, calls, spawned), ([("ack", 12)], [], []))
+
     def test_still_asked_after_the_agent_or_a_usage_limit_hands_the_item_back_for_later(self):
         r, _, _ = self.runner([plan(FIX), plan(FIX)])
         with unittest.mock.patch.object(runner, "clone", return_value="/clones/site-0"):

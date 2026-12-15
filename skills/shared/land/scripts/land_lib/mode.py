@@ -258,6 +258,20 @@ def finish(agent: str, session: str, outcome: model.Outcome, pr: Optional[model.
         return True
 
 
+def waiting_on(agent: str, pr: model.PRRef) -> list[str]:
+    """The sessions of `agent` whose landing of `pr` has no outcome yet, oldest first: the ones its merge should wake.
+    A session the runner started is left out, because no person reads it."""
+    prefix = path(agent, "").name.removesuffix(".json")
+    markers = sorted((home() / "sessions").glob(f"{prefix}*.json"), key=lambda f: f.stat().st_mtime)
+    sessions = []
+    for marker in markers:
+        session = marker.name[len(prefix):-len(".json")]
+        m = load(agent, session)
+        if m.pr is not None and m.pr.text.lower() == pr.text.lower() and m.outcome is None and m.origin != RUNNER:
+            sessions.append(session)
+    return sessions
+
+
 def landed_since(agent: str, session: str, since: float) -> bool:
     """Whether this session's landing began or ended at or after `since`: a PR bound then, or an outcome other than
     `/land off` recorded then. An autonomous run's check, so a marker an earlier run left proves nothing."""

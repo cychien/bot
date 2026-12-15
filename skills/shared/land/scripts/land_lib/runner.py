@@ -51,6 +51,7 @@ LIMIT = re.compile(r"you(?:'|\u2019)ve (?:hit|reached) your [^\n]{0,40}?limit|yo
 BACKOFF_MAX_S = 30
 DRAIN_POLL_S = 5     # how often a drain with work in flight looks for more
 AGENT = ("claude", "-p", "--session-id", "{session}", "{prompt}")
+MERGED = "{pr} merged: {url}. Carry on with what waited on it."
 LAND_SCRIPT = pathlib.Path(__file__).resolve().parent.parent / "land.py"
 PROMPT = """/auto Land {url}. `land.py next` stopped on this:
 
@@ -479,6 +480,9 @@ class Runner:
         Any failure hands the item back for a later try; nothing is left leased for the lease's whole length."""
         key = None
         try:
+            if "merged" in item.reasons:
+                self._merged(item)
+                return
             key, scope = self.key(item.pr)
             slot = self.slots.take(key)
             if slot is None:
@@ -499,6 +503,14 @@ class Runner:
                 self._interrupted(item, "its run ended early")
             if key is not None:
                 self.slots.give_back(key)
+
+    def _merged(self, item: Item) -> None:
+        """A merged pull request needs no agent. Each chat session that landed it and ended its turn to wait is told, so
+        the bot's chat resumes it; the event id is the same for every handout, so the chat tells a session once."""
+        for session in mode.waiting_on("claude", item.pr):
+            self.event({"id": f"merged:{item.pr.text}:{session}", "kind": "merged", "pr": item.pr.text, "session": session,
+                        "text": MERGED.format(pr=item.pr.text, url=item.pr.url)})
+        self.inbox.ack(item)
 
     def _next(self, where: str, item: Item, caller: Optional[tuple[str, str]], restack: bool) -> tuple[Optional[str], Optional[Ask]]:
         """(the instruction for an agent, its ask), or (None, None) when `next` asks no agent. A stacked layer the

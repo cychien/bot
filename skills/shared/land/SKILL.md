@@ -99,7 +99,7 @@ It installs a LaunchAgent that long-polls the inbox while the machine is awake, 
 
 When two agents in a row leave what `next` asks unchanged, the runner leaves that pull request to the owner until GitHub shows something new on it: a push, a new failure, or a comment. A usage limit is not such an agent: the item waits 30 minutes and is tried again.
 
-A runner takes only the repositories in its runner.json. `runner drain` works what the inbox holds for them now and exits. On a bot's Sprite there is no LaunchAgent: provisioning writes runner.json, and the box runs `runner drain --events` whenever the Desk sends it land work, posting each agent's start and end as a note in the bot's chat, where its Stop button stops them.
+A runner takes only the repositories in its runner.json. `runner drain` works what the inbox holds for them now and exits. On a bot's Sprite there is no LaunchAgent: provisioning writes runner.json, and the box runs `runner drain --events` whenever the Desk sends it land work, posting each agent's start and end as a note in the bot's chat, where its Stop button stops them. When a pull request merges, the drain also tells each chat session still landing it, and the Desk gives an idle one a turn that says so, so a session that ended its turn to wait carries on even after its Sprite slept.
 
 `runner status` reads it, `runner stop <pr>` ends that stack's agent (or, within the hour, keeps the next one from starting), and `runner uninstall` removes it. Installing, running, stopping, and removing the runner are the owner's acts: an autonomous run never does them.
 
