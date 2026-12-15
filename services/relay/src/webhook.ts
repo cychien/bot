@@ -4,7 +4,7 @@ import type { RepoName } from "./env";
 
 /** What happened on a pull request that an agent may have to answer. The inbox item carries it for the runner's log;
  * `land.py next` decides what, if anything, it means. */
-export type Reason = "ci" | "conflict" | "review" | "comment" | "restack" | "sweep";
+export type Reason = "ci" | "conflict" | "review" | "comment" | "restack" | "sweep" | "merged";
 
 /** What a delivery says to read again. */
 export type Touch =

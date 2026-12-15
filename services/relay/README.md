@@ -1,6 +1,6 @@
 # Land relay
 
-A Cloudflare Worker that receives the GitHub App's webhooks and does, in real time, the part of landing that needs no agent: it keeps a stack rebased, keeps the owner asked for review, and keeps the one merge request on the frontier. What needs an agent (a red check, a conflict GitHub cannot rebase, a review comment) it puts in an inbox, which a land runner reads: the owner's laptop in phase 1, the project's Sprite in phase 2.
+A Cloudflare Worker that receives the GitHub App's webhooks and does, in real time, the part of landing that needs no agent: it keeps a stack rebased, keeps the owner asked for review, and keeps the one merge request on the frontier. What needs an agent (a red check, a conflict GitHub cannot rebase, a review comment, and a merge the session that landed it may wait on) it puts in an inbox, which a land runner reads: the owner's laptop in phase 1, the project's Sprite in phase 2.
 
 It holds one secret, the webhook secret. GitHub tokens and the check of a machine's token are the gateway's, asked over a service binding (`GATEWAY`, the gateway's `GatewayRpc` entrypoint). Whenever a repository has inbox work a runner could take now, it tells chat over another (`CHAT`, chat's `ChatRpc`), whose Desk wakes the Sprite holding that repository in phase 2.
 

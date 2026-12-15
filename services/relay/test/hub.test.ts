@@ -2,7 +2,7 @@ import { env, runInDurableObject } from "cloudflare:test";
 import { exports } from "cloudflare:workers";
 import { describe, expect, it, vi } from "vitest";
 import type { Read } from "../src/github";
-import { type Mark, RETRY_MS, agentWork, reviewDelta, touches } from "../src/hub";
+import { type Mark, RETRY_MS, agentWork, departed, reviewDelta, touches } from "../src/hub";
 
 const H = (c: string) => c.repeat(40);
 const read: Read = {
@@ -132,5 +132,13 @@ describe("what chat hears about reviews", () => {
     ]);
     expect(delta.left).toEqual([9]);
     expect(reviewDelta(REPO, new Map(), landings).reviews.map((r) => [r.number, r.state])).toEqual([[1, "held"], [2, "held"]]);
+  });
+});
+
+describe("which pull requests the hub asks GitHub about after a read", () => {
+  it("names each one open at the last read that no landing holds now", () => {
+    expect(departed([85, 86, 87, 90], [read])).toEqual([85, 90]);
+    expect(departed([86], [])).toEqual([86]);
+    expect(departed([], [read])).toEqual([]);
   });
 });

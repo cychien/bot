@@ -240,7 +240,8 @@ describe("land", () => {
     const line = (land: unknown) => JSON.stringify({ land });
     const good = { id: "e1", kind: "started", pr: "cychien/site#12", text: "cychien/site#12: started" };
     assert.deepEqual(landEvent(line(good)), { t: "landed", ...good });
-    for (const bad of [{ id: "" }, { kind: 3 }, { pr: "site#12" }, { pr: "a/b#1 x" }, { text: "" }]) {
+    assert.deepEqual(landEvent(line({ ...good, kind: "merged", session: "s-1" })), { t: "landed", ...good, kind: "merged", session: "s-1" });
+    for (const bad of [{ id: "" }, { kind: 3 }, { pr: "site#12" }, { pr: "a/b#1 x" }, { text: "" }, { session: "" }, { session: 7 }]) {
       assert.equal(landEvent(line({ ...good, ...bad })), null);
     }
     assert.equal(landEvent("a line that is not an event"), null);

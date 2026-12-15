@@ -311,7 +311,8 @@ describe("wire", () => {
     const landed = { t: "landed", seq: 4, id: "e1", pr: "cychien/blog#12", text: "PR #12: fixed and pushed." };
     expect(parseBoxFrame(JSON.stringify(landed))).toEqual(landed);
     expect((parseBoxFrame(JSON.stringify({ ...landed, text: "y".repeat(5000) })) as { text: string }).text).toHaveLength(4096);
-    for (const bad of [{ pr: "blog#12" }, { pr: "a/b#0" }, { pr: "a/b#1; rm -rf /" }, { text: "" }, { id: "" }, { seq: -1 }]) {
+    expect(parseBoxFrame(JSON.stringify({ ...landed, session: "s-1" }))).toEqual({ ...landed, session: "s-1" });
+    for (const bad of [{ pr: "blog#12" }, { pr: "a/b#0" }, { pr: "a/b#1; rm -rf /" }, { text: "" }, { id: "" }, { seq: -1 }, { session: "" }, { session: 7 }]) {
       expect(parseBoxFrame(JSON.stringify({ ...landed, ...bad }))).toBeNull();
     }
     const long = "x".repeat(5000);
