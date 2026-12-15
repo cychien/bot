@@ -1,6 +1,6 @@
-import { applyD1Migrations, env, reset } from "cloudflare:test";
+import { applyD1Migrations, env } from "cloudflare:test";
 import { exports } from "cloudflare:workers";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { CallRecord, TelemetryContract, UsageSummary } from "../src/contract";
 
 const ORIGIN = "https://telemetry.example.com";
@@ -23,13 +23,13 @@ const send = (body: unknown, init: RequestInit = {}) =>
   );
 const rows = async () => (await env.EVENTS.prepare("SELECT * FROM events ORDER BY ts, id").all<Record<string, any>>()).results;
 
-beforeEach(async () => {
+beforeAll(async () => {
   await applyD1Migrations(env.EVENTS, env.TEST_MIGRATIONS);
 });
 
 afterEach(async () => {
   vi.restoreAllMocks();
-  await reset();
+  await env.EVENTS.exec("DELETE FROM events");
 });
 
 describe("OTLP logs", () => {
