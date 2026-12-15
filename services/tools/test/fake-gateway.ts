@@ -202,7 +202,9 @@ function ledger(env: FakeEnv): DurableObjectStub<FakeLedger> {
   return env.FAKE.get(env.FAKE.idFromName("fake"));
 }
 
-export class GatewayRpc extends WorkerEntrypoint<FakeEnv> implements GatewayContract {
+type ToolsGateway = Pick<GatewayContract, "installationToken" | "machineToken" | "operations" | "call" | "decision" | "requestGrant" | "spending">;
+
+export class GatewayRpc extends WorkerEntrypoint<FakeEnv> implements ToolsGateway {
   async installationToken(_repo: string, _access: Access, _caller: RpcCaller): Promise<Minted | Refusal> {
     return { status: 503, error: "not_configured", message: "The fake gateway mints no GitHub tokens." };
   }
@@ -240,7 +242,7 @@ export class GatewayRpc extends WorkerEntrypoint<FakeEnv> implements GatewayCont
   }
 
   /** Stands in for the owner's passkey: approved, denied, or expired; `active` for a grant. */
-  async decide(id: string, status: Decided["status"]): Promise<boolean> {
+  async settle(id: string, status: Decided["status"]): Promise<boolean> {
     return ledger(this.env).decide(id, status);
   }
 

@@ -9,7 +9,7 @@ import type { FakeState } from "./fake-gateway";
 interface FakeControls {
   reset(): Promise<void>;
   snapshot(): Promise<FakeState>;
-  decide(id: string, status: Decided["status"]): Promise<boolean>;
+  settle(id: string, status: Decided["status"]): Promise<boolean>;
   revoke(machine: string): Promise<void>;
   issue(token: string, machine: string): Promise<void>;
 }
@@ -140,7 +140,7 @@ describe("auth", () => {
 
   it("spends nothing once the machine's bot token is revoked, though caller() still admits it from its cache", async () => {
     await tool("budget", { cap_usd: 5, basis: "keyword research" });
-    await fake.decide("g_1", "active");
+    await fake.settle("g_1", "active");
     expect((await tool("run", { code: "async () => (await dataforseo.serp({ keyword: 'a' })).n" })).out).toMatchObject({ status: "completed", result: 1 });
     await fake.revoke("laptop");
 
@@ -211,7 +211,7 @@ describe("run", () => {
     const still = await tool("resume", { execution: paused.out.execution, wait_s: 0 }, { session });
     expect(still.out).toMatchObject(PAUSED_ON("t_1", "keyword-ideas", 0.01));
 
-    await fake.decide("t_1", "approved");
+    await fake.settle("t_1", "approved");
     const finished = await tool("resume", { execution: paused.out.execution, wait_s: 0 }, { session });
     expect(finished.out).toEqual({ status: "completed", execution: paused.out.execution, result: { a: 1, g: 1, k: 1 }, logs: [] });
     const state = await fake.snapshot();
@@ -232,7 +232,7 @@ describe("run", () => {
   it("runs an approved call once when two resumes race", async () => {
     const session = newSession();
     const paused = await tool("run", { code: "async () => (await dataforseo.serp({ keyword: 'k' })).n", wait_s: 0 }, { session });
-    await fake.decide("t_1", "approved");
+    await fake.settle("t_1", "approved");
     const [one, two] = await Promise.all([
       tool("resume", { execution: paused.out.execution, wait_s: 5 }, { session }),
       tool("resume", { execution: paused.out.execution, wait_s: 5 }, { session }),
@@ -246,14 +246,14 @@ describe("run", () => {
     const session = newSession();
     const running = tool("run", { code: "async () => (await dataforseo.serp({ keyword: 'k' })).task", wait_s: 10 }, { session });
     await new Promise((resolve) => setTimeout(resolve, 300));
-    await fake.decide("t_1", "approved");
+    await fake.settle("t_1", "approved");
     expect((await running).out).toMatchObject({ status: "completed", result: { keyword: "k" } });
   });
 
   it("ends the run as denied when the owner denies, and a repeat of the request fails inside the sandbox", async () => {
     const session = newSession();
     const paused = await tool("run", { code: "async () => await dataforseo.keywordIdeas({ keywords: ['x'] })", wait_s: 0 }, { session });
-    await fake.decide("t_1", "denied");
+    await fake.settle("t_1", "denied");
     const denied = await tool("resume", { execution: paused.out.execution, wait_s: 0 }, { session });
     expect(denied.isError).toBe(true);
     expect(denied.out).toEqual({
@@ -278,7 +278,7 @@ describe("run", () => {
   it("ends the run when the ticket expires before the owner decides", async () => {
     const session = newSession();
     const paused = await tool("run", { code: "async () => await dataforseo.serp({ keyword: 'late' })", wait_s: 0 }, { session });
-    await fake.decide("t_1", "expired");
+    await fake.settle("t_1", "expired");
     expect((await tool("resume", { execution: paused.out.execution, wait_s: 0 }, { session })).out).toMatchObject({
       status: "denied",
       ticket: "t_1",
@@ -296,7 +296,7 @@ describe("run", () => {
     }`;
     const paused = await tool("run", { code, wait_s: 0 }, { session });
     expect(paused.out).toMatchObject(PAUSED_ON("t_1", "keyword-ideas", 0.01));
-    await fake.decide("t_1", "approved");
+    await fake.settle("t_1", "approved");
     const finished = await tool("resume", { execution: paused.out.execution, wait_s: 0 }, { session });
     expect(finished.out).toMatchObject({ status: "completed", result: { note: "The provider may have run search-intent; do not repeat it unchecked.", k: 1 } });
     expect((await fake.snapshot()).ran).toEqual({ "search-intent": 1, "keyword-ideas": 1 });
@@ -314,10 +314,10 @@ describe("run", () => {
     }`;
     const first = await tool("run", { code, wait_s: 0 }, { session });
     expect(first.out).toMatchObject(PAUSED_ON("t_1", "keyword-ideas", 0.01));
-    await fake.decide("t_1", "approved");
+    await fake.settle("t_1", "approved");
     const second = await tool("resume", { execution: first.out.execution, wait_s: 0 }, { session });
     expect(second.out).toMatchObject({ execution: first.out.execution, ...PAUSED_ON("t_2", "serp", 0.002) });
-    await fake.decide("t_2", "approved");
+    await fake.settle("t_2", "approved");
     const done = await tool("resume", { execution: first.out.execution, wait_s: 0 }, { session });
     expect(done.out).toMatchObject({ status: "completed", result: [{ keywords: ["a"] }, { keyword: "b" }, 1] });
     const state = await fake.snapshot();
@@ -391,7 +391,7 @@ describe("run", () => {
     expect(await sweeps()).toBe(1);
     await runInDurableObject(stub, (agent: ToolSession) => agent.sweepPaused());
     expect(await sweeps()).toBe(1);
-    await fake.decide("t_1", "denied");
+    await fake.settle("t_1", "denied");
     await tool("resume", { execution: paused.out.execution, wait_s: 0 }, { session });
     await runInDurableObject(stub, (agent: ToolSession) => agent.sweepPaused());
     expect(await sweeps()).toBe(0);
@@ -412,7 +412,7 @@ describe("budget", () => {
     const before = await tool("run", { code: "async () => (await dataforseo.serp({ keyword: 'a' })).n", wait_s: 0 }, { session });
     expect(before.out).toMatchObject(PAUSED_ON("t_1", "serp", 0.002));
 
-    await fake.decide("g_1", "active");
+    await fake.settle("g_1", "active");
     const covered = await tool("run", { code: "async () => (await dataforseo.serp({ keyword: 'b' })).n", wait_s: 0 }, { session });
     expect(covered.out).toMatchObject({ status: "completed", result: 1 });
     const state = await fake.snapshot();
