@@ -47,6 +47,7 @@ export default defineConfig({
           GOOGLE_CLIENT_SECRET: "client-secret",
           GOOGLE_REFRESH_TOKEN: "refresh-1",
           GITHUB_APP_ID: "424242",
+          LAND_RELAY_URL: "https://land-relay.example.workers.dev",
           CLOUDFLARE_DEPLOY_TOKEN: "cf-deploy-token",
           CLOUDFLARE_ACCOUNT_ID: "cf-account",
           ACCESS_TEAM_DOMAIN: "team.cloudflareaccess.com",
