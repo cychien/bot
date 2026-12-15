@@ -12,7 +12,8 @@ import { EMPTY, liveTurn, reduce } from "./store";
 type Auth = "checking" | "signed-out" | "signed-in";
 
 export function App() {
-  const [auth, setAuth] = useState<Auth>("checking");
+  // A device that was signed in opens straight to its last chats and connects at once; the check only signs it out.
+  const [auth, setAuth] = useState<Auth>(() => (localStorage.getItem("signed-in") ? "signed-in" : "checking"));
 
   useEffect(() => {
     me().then(
