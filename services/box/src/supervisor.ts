@@ -248,8 +248,8 @@ export class Supervisor {
     hot.choice = choice;
   }
 
-  /** A turn Claude Code started itself, when a background task it ran ended: the Desk makes it from the `own` frame, and
-   * it runs as any turn does, holding the Sprite awake and the Desk's next turn back until its result. */
+  /** A turn Claude Code started itself, when a background task it ran ended: the Desk makes it from its started frame,
+   * and it runs as any turn does, holding the Sprite awake and the Desk's next turn back until its result. */
   private own(hot: Hot): void {
     const turn = `own:${randomUUID()}`;
     const now = this.now();
@@ -258,9 +258,7 @@ export class Supervisor {
       hot.unrecorded = false;
     }
     this.journal.record({ k: "accepted", turn, session: hot.session, at: now });
-    this.out.emit({ t: "own", turn, session: hot.session, at: now });
-    this.out.emit({ t: "accepted", turn });
-    this.out.emit({ t: "started", turn, session: hot.session, at: now });
+    this.out.emit({ t: "started", turn, session: hot.session, at: now, own: true });
     hot.inflight = turn;
     hot.reading = { ...hot.reading, turn, started: true };
   }

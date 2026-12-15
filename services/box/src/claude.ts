@@ -291,7 +291,6 @@ export const FRESH_READING: Reading = { turn: null, started: false, totals: null
 
 /** A turn's frame before the journal numbers it: everything the box says about a turn. */
 export type Emit =
-  | Omit<Extract<BoxFrame, { t: "own" }>, "seq">
   | Omit<Extract<BoxFrame, { t: "accepted" }>, "seq">
   | Omit<Extract<BoxFrame, { t: "started" }>, "seq">
   | Extract<BoxFrame, { t: "progress" }>

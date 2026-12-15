@@ -113,12 +113,13 @@ describe("box against a fake Desk", () => {
     await boot();
     await desk.until("hello", () => desk.connected && desk.frames.length > 0);
     desk.send({ t: "turn", turn: "tg:1:9", session: { id: S1, fresh: true }, text: "bg:200" });
-    await desk.until("its own turn", () => desk.frames.some((f) => f.t === "own"));
-    const own = desk.frames.find((f) => f.t === "own") as Extract<BoxFrame, { t: "own" }>;
+    const isOwn = (f: BoxFrame): f is Extract<BoxFrame, { t: "started" }> => f.t === "started" && f.own === true;
+    await desk.until("its own turn", () => desk.frames.some(isOwn));
+    const own = desk.frames.find(isOwn)!;
     assert.equal(own.session, S1);
     assert.match(own.turn, /^own:[0-9a-f-]{36}$/);
     await desk.until("its reply", () => desk.finished(own.turn) !== undefined);
-    assert.deepEqual(desk.of(own.turn).map((f) => f.t), ["own", "accepted", "started", "progress", "finished"]);
+    assert.deepEqual(desk.of(own.turn).map((f) => f.t), ["started", "progress", "finished"]);
     assert.equal(desk.finished(own.turn)!.reply, "the job ended");
     assert.ok(desk.finished("tg:1:9")!.seq < own.seq, "the turn that started the job ended before the job did");
   });

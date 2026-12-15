@@ -928,8 +928,8 @@ export class Desk extends DurableObject<Env> {
       this.needsOwner(sprite, frame, now);
       return this.send(ws, { t: "ack", seq: frame.seq });
     }
-    if (frame.t === "own") return this.own(sprite, ws, frame, now);
     const project = this.projectOfSprite(sprite);
+    if (frame.t === "started" && frame.own) this.own(project, frame, now);
     const turn = this.turn(frame.turn);
     if (frame.t === "progress") {
       if (project && turn && turn.project === project.name && turn.state === "started") {
@@ -1032,17 +1032,13 @@ export class Desk extends DurableObject<Env> {
     this.event(project.name, { kind: "models", bot: project.name, models }, now);
   }
 
-  /** A turn Claude Code started itself in a session of this bot: the Desk makes it as sent, so the box's accepted,
-   * started, progress, and finished frames show it like any other turn, and its reply reaches the owner. */
-  private own(sprite: string, ws: WebSocket, frame: Extract<BoxFrame, { t: "own" }>, now: number): void {
-    const project = this.projectOfSprite(sprite);
+  /** A turn Claude Code started itself in a session of this bot, made as accepted the first time its started frame
+   * comes, so that frame starts it and its progress and finished frames show it like any other turn. */
+  private own(project: Project | null, frame: Extract<BoxFrame, { t: "started" }>, now: number): void {
     const session = this.session(frame.session);
-    if (project && session?.project === project.name && !this.turn(frame.turn)) {
-      this.sql.exec("INSERT INTO turns (id, session, project, text, state, queued_at, steps) VALUES (?, ?, ?, ?, 'sent', ?, '[]')",
-        frame.turn, session.id, project.name, OWN_TURN_TEXT, now);
-      this.turnChanged(frame.turn);
-    }
-    this.send(ws, { t: "ack", seq: frame.seq });
+    if (!project || session?.project !== project.name || this.turn(frame.turn)) return;
+    this.sql.exec("INSERT INTO turns (id, session, project, text, state, queued_at, steps) VALUES (?, ?, ?, ?, 'accepted', ?, '[]')",
+      frame.turn, session.id, project.name, OWN_TURN_TEXT, now);
   }
 
   /** One land runner event: a note in the bot's chat, once per event id however often the frame comes. One naming a
