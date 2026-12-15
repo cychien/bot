@@ -953,7 +953,7 @@ describe("setting a repository up from a bot's Sprite", () => {
     await rpc().permitSetup("laptop", "/land-setup cychien/site");
     const minted = await answer(await post("/v1/github/setup-token", { repo: "cychien/site" }));
     expect(minted.status).toBe(200);
-    expect(minted.body).toMatchObject({ bot: "cychien-land[bot]", repo: "cychien/site", permissions: SETUP_PERMISSIONS });
+    expect(minted.body).toMatchObject({ bot: "cychien-land[bot]", repo: "cychien/site", permissions: SETUP_PERMISSIONS, relay: "https://land-relay.example.workers.dev" });
     expect(asked.at(-1)).toEqual(SETUP_PERMISSIONS);
 
     gatedRepos.add("cychien/site");

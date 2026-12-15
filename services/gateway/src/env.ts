@@ -26,6 +26,8 @@ export interface Env {
   /** The repository whose global AGENTS.md and skills the client's library edits, as owner/name, and its branch. */
   LIBRARY_REPO?: string;
   LIBRARY_BRANCH?: string;
+  /** The land relay's URL, told to a bot with its setup token, so the repository it sets up joins its Sprite's runner. */
+  LAND_RELAY_URL?: string;
   /** The Sprites organization whose preview URLs a `ready` preview/boot report may link (`reportBoot`). */
   SPRITES_ORG?: string;
   /** A token of the whole Sprites organization: only it may set a Sprite's URL settings (`urlAuthRoute`). */

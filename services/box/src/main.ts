@@ -79,6 +79,7 @@ export async function start(config: BoxConfig, env: NodeJS.ProcessEnv = process.
     commands.rescan();
   });
   const library = new LibrarySync(config.skit, (frame) => link.sendOffer(frame), () => watch.check(), env);
+  const runners = new LibraryWatch(config.land.runnerJson, () => link.redial());
   land.sweep();
   const awake = new AwakeLease(config.spriteEnv);
   // Turns reach the supervisor in the order the Desk sent them, each after its attachments are on disk.
@@ -146,6 +147,7 @@ export async function start(config: BoxConfig, env: NodeJS.ProcessEnv = process.
     async stop() {
       clearInterval(timer);
       watch.close();
+      runners.close();
       const drained = land.shutdown();
       link.hangUp();
       doorbell.close();

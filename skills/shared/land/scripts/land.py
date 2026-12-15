@@ -189,13 +189,14 @@ def cmd_setup(args: argparse.Namespace) -> int:
         print(f"setup: {repo.slug} is on {by_hand.KEY} in {paths.config()}, so land opens its pull requests as you and never "
               f"merges them; it gets no gate. Take it off that list first to gate it.")
         return EXIT_USAGE
-    gh = setup.Gh()
+    gh, relay = setup.Gh(), None
     if args.as_app:
         try:
-            setup_token = app_setup.token(repo)
+            granted = app_setup.token(repo)
         except app_setup.AppSetupError as e:
             print(f"setup: {e}")
             return EXIT_USAGE
+        setup_token, relay = granted.token, granted.relay
         gh = setup.Gh(app_setup.gh_runner(setup_token))
         if args.apply:
             try:
@@ -265,7 +266,7 @@ def cmd_setup(args: argparse.Namespace) -> int:
                   "again to finish the Sprite.")
             return EXIT_USAGE
         print(f"Applied {len(changes)} change{'s' if len(changes) != 1 else ''}.")
-    joined = _join_runner(repo)
+    joined = _join_runner(repo, relay)
     if joined:
         print(joined)
     return EXIT_ACT if app_missing else EXIT_OK
@@ -282,14 +283,15 @@ def _confirmed(count: int) -> bool:
     return answer.strip().lower() in ("y", "yes")
 
 
-def _join_runner(repo: model.Repo) -> str | None:
-    """Add a repository set up from its own main checkout to an installed runner; why not, when it cannot."""
+def _join_runner(repo: model.Repo, relay: str | None = None) -> str | None:
+    """Add a repository set up from its own main checkout to an installed runner, or with `relay` (a bot's Sprite) to
+    the runner it then makes; why not, when it cannot."""
     from land_lib import runner
     try:
         root = workspace.out(os.getcwd(), "rev-parse", "--show-toplevel")
         if workspace.repo_of_url(workspace.out(root, "remote", "get-url", "origin")) != repo:
             return None
-        return runner.add_repo(repo, root)
+        return runner.add_repo(repo, root, relay)
     except workspace.WorkspaceError:
         return None
     except (OSError, ValueError) as e:

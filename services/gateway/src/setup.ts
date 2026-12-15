@@ -76,6 +76,8 @@ export interface SetupMinted {
   bot: string;
   repo: string;
   permissions: Readonly<Record<string, Level>>;
+  /** The land relay's URL, or null when the gateway names none. */
+  relay: string | null;
 }
 
 /** The setup token, or why not: the owner's permit, the App installed, and no gate standing. */
@@ -95,7 +97,7 @@ export async function setupToken(env: Env, machine: string, repo: RepoName, now:
   const found = await installation(repo, jwt);
   if (!found) return { status: 404, error: "not_installed", message: `The land App is not installed on ${slugOf(repo)}.` };
   const token = await mint(found.id, repo, "setup", jwt, checked.repoId);
-  return { token: token.token, expires_at: token.expires_at, bot: found.bot, repo: slugOf(repo), permissions: SETUP_PERMISSIONS };
+  return { token: token.token, expires_at: token.expires_at, bot: found.bot, repo: slugOf(repo), permissions: SETUP_PERMISSIONS, relay: env.LAND_RELAY_URL || null };
 }
 
 /** Stores `provider`'s deploy credentials as `repo`'s Actions secrets; the names it set, or why not. */
