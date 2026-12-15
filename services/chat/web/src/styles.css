@@ -209,3 +209,9 @@ code, pre { font-family: ui-monospace, "SF Mono", Menlo, monospace; }
 .card-outcome { margin: 0; font-size: 0.85rem; font-weight: 600; color: var(--muted); }
 .card-outcome.approved { color: var(--accent); }
 .card-outcome.declined { color: var(--danger); }
+.commands { list-style: none; margin: 0; padding: 4px; max-height: min(320px, 40vh); overflow-y: auto; border: 1px solid var(--line); border-radius: 12px; background: var(--panel); box-shadow: 0 6px 24px rgb(0 0 0 / 0.08); }
+.commands button { display: flex; flex-direction: column; align-items: flex-start; gap: 1px; width: 100%; padding: 7px 10px; border: 0; border-radius: 8px; background: none; text-align: left; }
+.commands button.active, .commands button:hover { background: var(--hover); }
+.command-name { font-weight: 600; }
+.command-description { font-size: 0.8rem; color: var(--muted); display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.bubble.owner .command { font-weight: 700; }

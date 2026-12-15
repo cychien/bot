@@ -107,11 +107,35 @@ export type BoxFrame =
   | { t: "finished"; seq: number; turn: TurnId; outcome: Outcome; reply: string; usage: TurnUsage | null; at: number }
   /** The box closes the link on purpose (its hold policy), so the Desk rings the doorbell next time instead of waiting. */
   | { t: "leaving" }
+  /** Not durable: the slash commands Claude Code offers on this Sprite, its skills with their descriptions, sent when
+   * they change and on every link open. */
+  | { t: "commands"; commands: Command[] }
   /** One owner-visible event of the land runner's drain, a note in the bot's chat. `id` is the event's own, so a frame
    * sent again after a reconnect is shown once. */
   | { t: "landed"; seq: number; id: string; pr: string; text: string };
 
 export type RepoSlug = string;
+
+/** A slash command the owner can type, `/name`: a skill, or one of Claude Code's own. */
+export interface Command {
+  name: string;
+  description: string;
+}
+
+export const COMMANDS_LIMIT = 300;
+export const COMMAND_DESCRIPTION_LIMIT = 300;
+const COMMAND_NAME = /^[A-Za-z0-9][A-Za-z0-9:._-]{0,79}$/;
+
+function commands(value: unknown): Command[] | null {
+  if (!Array.isArray(value) || value.length > COMMANDS_LIMIT) return null;
+  const out: Command[] = [];
+  for (const item of value) {
+    const c = object(item);
+    if (!c || typeof c.name !== "string" || !COMMAND_NAME.test(c.name) || typeof c.description !== "string") return null;
+    out.push({ name: c.name, description: cut(c.description, COMMAND_DESCRIPTION_LIMIT) });
+  }
+  return out;
+}
 
 export const REPOS_LIMIT = 50;
 const REPO = /^[a-z0-9_.-]+\/[a-z0-9_.-]+$/;
@@ -287,6 +311,10 @@ export function parseBoxFrame(data: string): BoxFrame | null {
     }
     case "leaving":
       return { t: "leaving" };
+    case "commands": {
+      const list = commands(f.commands);
+      return list ? { t: "commands", commands: list } : null;
+    }
     case "landed":
       if (!count(f.seq) || !id(f.id) || typeof f.pr !== "string" || !PR.test(f.pr) || typeof f.text !== "string" || f.text === "") return null;
       return { t: "landed", seq: f.seq, id: f.id, pr: f.pr, text: cut(f.text, TEXT_LIMIT) };

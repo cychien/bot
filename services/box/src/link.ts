@@ -3,7 +3,7 @@
 // the link like every other. A keep-warm ring from the Desk is the same request with no session.
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
-import { type BoxFrame, type DeskFrame, type SessionRef, WIRE_VERSION, parseDeskFrame } from "../../chat/src/wire.ts";
+import { type BoxFrame, type Command, type DeskFrame, type SessionRef, WIRE_VERSION, parseDeskFrame } from "../../chat/src/wire.ts";
 import type { Emit } from "./claude.ts";
 import type { BoxConfig, Hold } from "./config.ts";
 import type { Journal } from "./journal.ts";
@@ -150,6 +150,11 @@ export class DeskLink implements Outbound {
     if (!frame) return;
     if (frame.t === "ack") this.journal.record({ k: "acked", seq: frame.seq });
     else this.handlers.frame(frame);
+  }
+
+  /** The bot's slash commands, if the link is open: not durable, the next open sends them again. */
+  sendCommands(commands: Command[]): void {
+    if (this.open) this.send({ t: "commands", commands });
   }
 
   private send(frame: BoxFrame): void {

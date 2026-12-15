@@ -1,4 +1,4 @@
-import { type AttachmentRef, type BotView, type MessageView, type ProcessStep, type ServerFrame, type TurnView, fold } from "../../src/clientwire";
+import { type AttachmentRef, type BotView, type Command, type MessageView, type ProcessStep, type ServerFrame, type TurnView, fold } from "../../src/clientwire";
 
 /** A message this device sent that the Desk has not confirmed yet. */
 export interface Pending {
@@ -24,9 +24,11 @@ export interface State {
   pending: Pending[];
   /** Bots whose oldest message is loaded, so scrolling up asks for nothing more. */
   complete: Record<string, boolean>;
+  /** Each bot's slash commands, as its Sprite last said them. */
+  commands: Record<string, Command[]>;
 }
 
-export const EMPTY: State = { seq: null, bots: [], messages: {}, live: {}, pending: [], complete: {} };
+export const EMPTY: State = { seq: null, bots: [], messages: {}, live: {}, pending: [], complete: {}, commands: {} };
 
 export type Action =
   | { kind: "frame"; frame: ServerFrame }
@@ -70,7 +72,7 @@ function without(state: State, id: string): State {
 export function reduce(state: State, action: Action): State {
   switch (action.kind) {
     case "restore":
-      return { ...action.state, live: {}, pending: action.state.pending.map((p) => ({ ...p, failed: p.failed ?? "Not sent: the app closed first." })) };
+      return { ...action.state, commands: action.state.commands ?? {}, live: {}, pending: action.state.pending.map((p) => ({ ...p, failed: p.failed ?? "Not sent: the app closed first." })) };
     case "pending":
       return { ...state, pending: [...state.pending.filter((p) => p.clientId !== action.pending.clientId), action.pending] };
     case "older":
@@ -89,7 +91,7 @@ function frame(state: State, f: ServerFrame): State {
     case "snapshot": {
       const messages: Record<string, MessageView[]> = {};
       for (const m of f.messages) (messages[m.bot] ??= []).push(m);
-      let next: State = { ...state, seq: f.seq, bots: f.bots, messages, live: {}, complete: {} };
+      let next: State = { ...state, seq: f.seq, bots: f.bots, messages, live: {}, complete: {}, commands: f.commands ?? {} };
       for (const t of f.turns) next = withTurn(next, t);
       const known = new Set(f.messages.map((m) => m.clientId));
       return { ...next, pending: state.pending.filter((p) => !known.has(p.clientId)) };
@@ -99,6 +101,7 @@ function frame(state: State, f: ServerFrame): State {
       if (f.kind === "message") return withMessage(next, f.message);
       if (f.kind === "turn") return withTurn(next, f.turn);
       if (f.kind === "gone") return without(next, f.id);
+      if (f.kind === "commands") return { ...next, commands: { ...next.commands, [f.bot]: f.commands } };
       return withBot(next, f.bot);
     }
     case "made":

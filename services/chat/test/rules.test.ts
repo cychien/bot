@@ -17,6 +17,7 @@ import {
 } from "../src/model";
 import { attachmentProblem, transcript } from "../src/clientwire";
 import { type Step, parseBoxFrame, parseDeskFrame } from "../src/wire";
+import { leadingCommand, suggest } from "../web/src/commands";
 import { parts, phrase, running } from "../web/src/toolGroups";
 
 const TPE = "Asia/Taipei";
@@ -199,6 +200,37 @@ describe("a process as the client reads it", () => {
   it("names the call still running, and only while it has no result", () => {
     expect(running([tool("Bash", "ls"), tool("Read", "a.ts", null)])).toEqual(tool("Read", "a.ts", null));
     expect(running([tool("Read", "a.ts", null), tool("Bash", "ls")])).toBeNull();
+  });
+});
+
+describe("slash commands in the composer", () => {
+  const list = [
+    { name: "seo-data", description: "The shared data layer of the SEO skills." },
+    { name: "keyword-research", description: "Find keywords a site should target." },
+    { name: "compact", description: "Summarize the conversation so far" },
+    { name: "seo-page", description: "Produce one SEO page" },
+  ];
+
+  it("offers names that start with what was typed, then names and descriptions that hold it", () => {
+    expect(suggest(list, "/")!.map((c) => c.name)).toEqual(["compact", "keyword-research", "seo-data", "seo-page"]);
+    expect(suggest(list, "/seo")!.map((c) => c.name)).toEqual(["seo-data", "seo-page"]);
+    expect(suggest(list, "/site")!.map((c) => c.name)).toEqual(["keyword-research"]);
+    expect(suggest(list, "/ar")!.map((c) => c.name)).toEqual(["keyword-research", "compact", "seo-data"]);
+    expect(suggest(list, "/k")!.map((c) => c.name)).toEqual(["keyword-research"]);
+    expect(suggest(list, "/data")!.map((c) => c.name)).toEqual(["seo-data"]);
+  });
+
+  it("offers nothing once the name is followed by words, or when the message is not a command", () => {
+    expect(suggest(list, "/seo-data connect")).toBeNull();
+    expect(suggest(list, "use /seo")).toBeNull();
+    expect(suggest(list, "")).toBeNull();
+  });
+
+  it("draws the command a sent message starts with apart from its words", () => {
+    expect(leadingCommand("/seo-data connect DataForSEO")).toEqual({ command: "/seo-data", rest: " connect DataForSEO" });
+    expect(leadingCommand("/compact")).toEqual({ command: "/compact", rest: "" });
+    expect(leadingCommand("a/b")).toBeNull();
+    expect(leadingCommand("/ hi")).toBeNull();
   });
 });
 

@@ -40,7 +40,7 @@ import {
 import { clientCard, limitedLine } from "./render";
 import type { LandReview } from "../../relay/src/env";
 import { type PushSubscription, type Vapid, sendPush } from "./webpush";
-import { type AttachmentRef, type BoxFrame, type DeskFrame, type Outcome, type TurnFrame, type SessionId, type SessionRef, type Step, type TurnUsage, WIRE_VERSION, cut, parseBoxFrame } from "./wire";
+import { type AttachmentRef, type BoxFrame, type Command, type DeskFrame, type Outcome, type TurnFrame, type SessionId, type SessionRef, type Step, type TurnUsage, WIRE_VERSION, cut, parseBoxFrame } from "./wire";
 
 /** What a hibernated socket remembers: the Sprite (and so the project) on the other end, the bot token it connected
  * with, when it connected, and when the gateway last said that token still names that Sprite. */
@@ -106,6 +106,7 @@ const ADDED_COLUMNS = [
   ["chat_messages", "card", "TEXT"],
   ["chat_messages", "card_id", "TEXT"],
   ["chat_messages", "process", "TEXT"],
+  ["projects", "commands", "TEXT"],
 ] as const;
 
 /** What Telegram left in an object made before it retired: its tables, and the columns it needed. */
@@ -243,7 +244,13 @@ export class Desk extends DurableObject<Env> {
       .exec("SELECT * FROM turns WHERE state != 'finished' ORDER BY queued_at")
       .toArray()
       .map((r) => turnView(toTurn(r)));
-    send(ws, { t: "snapshot", seq: last, bots: this.botViews(), messages, turns });
+    const commands = Object.fromEntries(
+      this.sql
+        .exec("SELECT name, commands FROM projects WHERE commands IS NOT NULL")
+        .toArray()
+        .map((r) => [String(r.name), json<Command[]>(r.commands)]),
+    );
+    send(ws, { t: "snapshot", seq: last, bots: this.botViews(), messages, turns, commands });
   }
 
   private lastSeq(): number {
@@ -665,6 +672,7 @@ export class Desk extends DurableObject<Env> {
       return;
     }
     if (frame.t === "landed") return this.landed(sprite, ws, frame, now);
+    if (frame.t === "commands") return this.commandsOf(sprite, frame.commands, now);
     const project = this.projectOfSprite(sprite);
     const turn = this.turn(frame.turn);
     if (frame.t === "progress") {
@@ -706,6 +714,16 @@ export class Desk extends DurableObject<Env> {
     this.sql.exec("UPDATE projects SET last_activity_at = ? WHERE name = ?", now, turn.project);
     const until = limitedUntil(next.outcome!, frame.t === "finished" ? Math.min(frame.at, now) : now);
     if (until !== null) this.sql.exec("INSERT OR REPLACE INTO settings (key, value) VALUES ('limited_until', ?)", String(until));
+  }
+
+  /** The slash commands on `sprite`'s bot, told to every device when they change. */
+  private commandsOf(sprite: string, commands: Command[], now: number): void {
+    const project = this.projectOfSprite(sprite);
+    if (!project) return;
+    const value = JSON.stringify(commands);
+    if (this.projectRow(project.name)!.commands === value) return;
+    this.sql.exec("UPDATE projects SET commands = ? WHERE name = ?", value, project.name);
+    this.event(project.name, { kind: "commands", bot: project.name, commands }, now);
   }
 
   /** One land runner event: a note in the bot's chat, once per event id however often the frame comes. */

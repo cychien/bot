@@ -193,6 +193,24 @@ describe("chatting with a bot", () => {
     expect((await call("/v1/client/turns/nope/transcript", { session: "cs_phone" })).status).toBe(404);
   });
 
+  it("tells every device the bot's slash commands when its Sprite says new ones, and a device that joins later gets them", async () => {
+    const box = await Box.connect();
+    await tick(0);
+    const phone = await device("cs_phone");
+    const list = [
+      { name: "compact", description: "Summarize the conversation so far to free up context" },
+      { name: "seo-data", description: "The shared data layer of the SEO skills." },
+    ];
+    await box.send({ t: "commands", commands: list });
+    await box.send({ t: "commands", commands: list });
+    await vi.waitFor(() => expect(phone.events().filter((e) => e.kind === "commands")).toHaveLength(1));
+    expect(phone.events().find((e) => e.kind === "commands")).toMatchObject({ kind: "commands", bot: "brew-site", commands: list });
+    await box.send({ t: "commands", commands: [{ name: "bad name", description: "" }] } as never);
+    const later = await signedInDevice("Mac Chrome");
+    expect(later.frames[0]!.commands).toEqual({ "brew-site": list });
+    expect(phone.events().filter((e) => e.kind === "commands")).toHaveLength(1);
+  });
+
   it("takes a message once however often a device resends it, and refuses one for a bot that does not exist", async () => {
     const box = await Box.connect();
     await tick(0);

@@ -1,7 +1,8 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import Markdown from "react-markdown";
 import remarkGfm from "remark-gfm";
-import { type AttachmentRef, type BotView, type CardView, type MessageView, type Outcome, attachmentProblem } from "../../src/clientwire";
+import { type AttachmentRef, type BotView, type CardView, type Command, type MessageView, type Outcome, attachmentProblem } from "../../src/clientwire";
+import { leadingCommand, suggest } from "./commands";
 import { decideCard, explain } from "./api";
 import type { LinkState } from "./socket";
 import { Process } from "./Process";
@@ -10,6 +11,7 @@ import { type Upload, attachmentUrl, fileSize, newUpload, uploadFile } from "./u
 
 interface Props {
   bot: BotView;
+  commands: Command[];
   messages: MessageView[];
   pending: Pending[];
   live: Live | null;
@@ -173,7 +175,7 @@ export function Chat(props: Props) {
           </button>
         </div>
       )}
-      <Composer bot={bot.id} offline={link !== "open" || bot.state === "deleting"} busy={busy} onSend={props.onSend} onStop={props.onStop} />
+      <Composer bot={bot.id} commands={props.commands} offline={link !== "open" || bot.state === "deleting"} busy={busy} onSend={props.onSend} onStop={props.onStop} />
     </section>
   );
 }
@@ -186,7 +188,7 @@ function Message({ message }: { message: MessageView }) {
     return (
       <div className="row owner">
         <Attachments items={message.attachments} />
-        {message.text && <div className="bubble owner">{message.text}</div>}
+        {message.text && <div className="bubble owner">{<OwnerText text={message.text} />}</div>}
       </div>
     );
   const note = outcomeNote(message.outcome);
@@ -200,6 +202,18 @@ function Message({ message }: { message: MessageView }) {
       )}
       {note && <p className={`meta${message.outcome?.kind === "done" ? "" : " warn"}`}>{note}</p>}
     </div>
+  );
+}
+
+function OwnerText({ text }: { text: string }) {
+  const c = leadingCommand(text);
+  return c ? (
+    <>
+      <span className="command">{c.command}</span>
+      {c.rest}
+    </>
+  ) : (
+    <>{text}</>
   );
 }
 
@@ -321,9 +335,20 @@ function FileIcon() {
   );
 }
 
-function Composer(props: { bot: string; offline: boolean; busy: boolean; onSend: (text: string, attachments: AttachmentRef[]) => void; onStop: () => void }) {
+function Composer(props: {
+  bot: string;
+  commands: Command[];
+  offline: boolean;
+  busy: boolean;
+  onSend: (text: string, attachments: AttachmentRef[]) => void;
+  onStop: () => void;
+}) {
   const { offline, busy } = props;
   const [text, setText] = useState("");
+  const [active, setActive] = useState(0);
+  const [dismissed, setDismissed] = useState<string | null>(null);
+  const offered = dismissed === text ? null : suggest(props.commands, text);
+  const offering = offered !== null && offered.length > 0;
   const [uploads, setUploads] = useState<Upload[]>([]);
   const [problem, setProblem] = useState<string | null>(null);
   const area = useRef<HTMLTextAreaElement>(null);
@@ -365,6 +390,12 @@ function Composer(props: { bot: string; offline: boolean; busy: boolean; onSend:
     setProblem(null);
   }
 
+  function pick(command: Command) {
+    setText(`/${command.name} `);
+    setActive(0);
+    area.current?.focus();
+  }
+
   function submit() {
     if (!ready) return;
     props.onSend(text.trim(), uploads.map((u) => u.ref!));
@@ -399,6 +430,26 @@ function Composer(props: { bot: string; offline: boolean; busy: boolean; onSend:
           ))}
         </div>
       )}
+      {offering && (
+        <ul className="commands" role="listbox" aria-label="Commands">
+          {offered.map((c, i) => (
+            <li key={c.name} role="option" aria-selected={i === active}>
+              <button
+                type="button"
+                className={i === active ? "active" : ""}
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => pick(c)}
+                ref={(el) => {
+                  if (i === active) el?.scrollIntoView({ block: "nearest" });
+                }}
+              >
+                <span className="command-name">/{c.name}</span>
+                {c.description && <span className="command-description">{c.description}</span>}
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
       <div className="composer-row">
         <input
           ref={picker}
@@ -429,7 +480,10 @@ function Composer(props: { bot: string; offline: boolean; busy: boolean; onSend:
           disabled={offline}
           placeholder={offline ? "Offline. Reconnecting…" : "Message"}
           aria-label="Message"
-          onChange={(e) => setText(e.target.value)}
+          onChange={(e) => {
+            setText(e.target.value);
+            setActive(0);
+          }}
           onPaste={(e) => {
             const files = [...e.clipboardData.files];
             if (files.length) {
@@ -438,6 +492,24 @@ function Composer(props: { bot: string; offline: boolean; busy: boolean; onSend:
             }
           }}
           onKeyDown={(e) => {
+            if (offering && !e.nativeEvent.isComposing) {
+              const move = e.key === "ArrowDown" ? 1 : e.key === "ArrowUp" ? -1 : 0;
+              if (move) {
+                e.preventDefault();
+                setActive((active + move + offered.length) % offered.length);
+                return;
+              }
+              if (e.key === "Tab" || (e.key === "Enter" && !e.shiftKey)) {
+                e.preventDefault();
+                pick(offered[Math.min(active, offered.length - 1)]!);
+                return;
+              }
+              if (e.key === "Escape") {
+                e.preventDefault();
+                setDismissed(text);
+                return;
+              }
+            }
             if (e.key === "Enter" && !e.shiftKey && !touch && !e.nativeEvent.isComposing) {
               e.preventDefault();
               submit();

@@ -153,7 +153,11 @@ describe("spawning", () => {
 
 describe("reading stream-json", () => {
   test("the shapes a real claude prints are narrowed; tool results, partial events, and noise are skipped", () => {
-    assert.deepEqual(parseLine('{"type":"system","subtype":"init","session_id":"s","tools":[]}'), { type: "system", subtype: "init", session_id: "s" });
+    assert.deepEqual(parseLine('{"type":"system","subtype":"init","session_id":"s","tools":[]}'), { type: "system", subtype: "init", session_id: "s", commands: [], skills: [] });
+    assert.deepEqual(
+      parseLine('{"type":"system","subtype":"init","session_id":"s","slash_commands":["seo-data","compact","doctor","__remote"],"terminal_slash_commands":["doctor"],"skills":["seo-data"]}'),
+      { type: "system", subtype: "init", session_id: "s", commands: ["seo-data", "compact"], skills: ["seo-data"] },
+    );
     assert.deepEqual(parseLine('{"type":"user","message":{},"isReplay":true}'), { type: "user", isReplay: true });
     assert.equal(parseLine('{"type":"user","message":{"content":[{"type":"tool_result"}]}}'), null);
     assert.deepEqual(

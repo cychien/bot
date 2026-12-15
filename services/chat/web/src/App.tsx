@@ -280,6 +280,7 @@ function Home({ onSignedOut }: { onSignedOut: () => void }) {
           <Chat
             key={bot.id}
             bot={bot}
+            commands={state.commands[bot.id] ?? []}
             messages={state.messages[bot.id] ?? []}
             pending={state.pending.filter((p) => p.bot === bot.id)}
             live={liveTurn(state, bot.id)}

@@ -13,6 +13,8 @@ import type { Journal } from "./journal.ts";
  * in the journal by its `finished` frame alone. */
 export interface Outbound {
   emit(frame: Emit): void;
+  /** A process said which slash commands and skills it offers. */
+  commands?(commands: string[], skills: string[]): void;
 }
 
 /** A turn from the Desk, with its attachments already turned into content blocks when it had any. */
@@ -205,6 +207,7 @@ export class Supervisor {
         if (line.trim() !== "") keep(line + "\n");
         return;
       }
+      if (message.type === "system") this.out.commands?.(message.commands, message.skills);
       const { emits, reading } = translate(message, hot.reading, hot.session, this.now());
       hot.reading = reading;
       for (const emit of emits) {

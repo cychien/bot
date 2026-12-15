@@ -126,7 +126,9 @@ export function userLine(content: string | UserBlock[]): string {
 
 /** The subset of Claude Code's stream-json output the box reads. Everything else is skipped. */
 export type StreamMessage =
-  | { type: "system"; subtype: "init"; session_id: string }
+  /** `commands` are the slash commands the owner can type here (Claude Code's own, terminal-only ones left out), and
+   * `skills` the ones of them that are skills. */
+  | { type: "system"; subtype: "init"; session_id: string; commands: string[]; skills: string[] }
   /** With --replay-user-messages, the owner's message echoed back: Claude Code took the turn. */
   | { type: "user"; isReplay: true }
   /** Tool calls' outputs, which Claude Code hands the model as a user message. */
@@ -167,7 +169,10 @@ export function parseLine(line: string): StreamMessage | null {
   }
   if (!m) return null;
   if (m.type === "system" && m.subtype === "init" && typeof m.session_id === "string") {
-    return { type: "system", subtype: "init", session_id: m.session_id };
+    const names = (v: unknown) => (Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : []);
+    const terminal = new Set(names(m.terminal_slash_commands));
+    const commands = names(m.slash_commands).filter((c) => !terminal.has(c) && !c.startsWith("_"));
+    return { type: "system", subtype: "init", session_id: m.session_id, commands, skills: names(m.skills) };
   }
   if (m.type === "user") {
     if (m.isReplay === true) return { type: "user", isReplay: true };

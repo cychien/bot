@@ -10,6 +10,7 @@ import { closeSync, mkdirSync, openSync, readFileSync, rmSync, writeFileSync, wr
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { AwakeLease } from "./awake.ts";
+import { Commands } from "./commands.ts";
 import { type BoxConfig, loadConfig } from "./config.ts";
 import { DeskLink, Doorbell, holdAction } from "./link.ts";
 import { Journal } from "./journal.ts";
@@ -45,7 +46,18 @@ export async function start(config: BoxConfig, env: NodeJS.ProcessEnv = process.
   mkdirSync(config.home, { recursive: true });
   const journal = Journal.open(join(config.home, "journal.jsonl"));
   let rangAt: number | null = Date.now();
-  const supervisor: Supervisor = new Supervisor(config, journal, { emit: (frame) => link.emit(frame) }, undefined, undefined, env);
+  const commands = new Commands(
+    [join(homedir(), ".claude", "skills"), join(config.project.dir, ".claude", "skills"), join(homedir(), ".agents", "skills")],
+    (list) => link.sendCommands(list),
+  );
+  const supervisor: Supervisor = new Supervisor(
+    config,
+    journal,
+    { emit: (frame) => link.emit(frame), commands: (names, skills) => commands.report(names, skills) },
+    undefined,
+    undefined,
+    env,
+  );
   const land = new LandDrain(config.land, (frame) => link.emit(frame), env);
   land.sweep();
   const awake = new AwakeLease(config.spriteEnv);
@@ -62,7 +74,7 @@ export async function start(config: BoxConfig, env: NodeJS.ProcessEnv = process.
       else if (frame.t === "land") land.run();
       else if (frame.t === "land-stop") land.stop();
     },
-    opened: () => {},
+    opened: () => commands.opened(),
   });
   supervisor.recover();
   const doorbell = new Doorbell(config.hold.doorbellPort, (warm) => {

@@ -1,9 +1,9 @@
 // The client's WebSocket protocol, JSON both ways. The PWA (web/) imports these types, so a frame changed here fails
 // the other side's typecheck.
 import type { BotState, TurnState } from "./model";
-import { ATTACHMENTS_PER_MESSAGE, ATTACHMENT_MAX_BYTES, type AttachmentRef, type Outcome, type Step, attachmentRefs } from "./wire";
+import { ATTACHMENTS_PER_MESSAGE, ATTACHMENT_MAX_BYTES, type AttachmentRef, type Command, type Outcome, type Step, attachmentRefs } from "./wire";
 
-export type { AttachmentRef, BotState, Outcome, Step, TurnState };
+export type { AttachmentRef, BotState, Command, Outcome, Step, TurnState };
 export { ATTACHMENTS_PER_MESSAGE, ATTACHMENT_MAX_BYTES };
 
 /** Why these files cannot go with one message, said before any is uploaded, or null when they can. */
@@ -123,6 +123,8 @@ export type EventBody =
   | { kind: "message"; message: MessageView }
   | { kind: "turn"; turn: TurnView }
   | { kind: "bot"; bot: BotView }
+  /** The slash commands the owner can type to a bot. */
+  | { kind: "commands"; bot: string; commands: Command[] }
   | { kind: "gone"; id: string };
 
 export type ClientFrame =
@@ -139,7 +141,7 @@ export type ClientFrame =
 
 export type ServerFrame =
   /** Everything a device needs to draw: the bots, each bot's latest messages, and turns still running. */
-  | { t: "snapshot"; seq: number; bots: BotView[]; messages: MessageView[]; turns: TurnView[] }
+  | { t: "snapshot"; seq: number; bots: BotView[]; messages: MessageView[]; turns: TurnView[]; commands: Record<string, Command[]> }
   /** One durable change, in order. A device keeps the last `seq` and says it in its next hello. */
   | ({ t: "event"; seq: number } & EventBody)
   /** The hello's catch-up is done: every event up to `seq` was sent. */
