@@ -47,6 +47,9 @@ import type { LandReview } from "../../relay/src/env";
 import { type PushSubscription, type Vapid, sendPush } from "./webpush";
 import { type AttachmentRef, type BoxFrame, type Command, type DeskFrame, type ModelChoice, type ModelOption, type Outcome, type TurnFrame, type SessionId, type SessionRef, type Step, type TurnUsage, WIRE_VERSION, cut, parseBoxFrame } from "./wire";
 
+/** What an own turn says it answers: Claude Code took it up when a background task it ran ended. */
+const OWN_TURN_TEXT = "(a background task ended)";
+
 /** What a hibernated socket remembers: the Sprite (and so the project) on the other end, the bot token it connected
  * with, when it connected, and when the gateway last said that token still names that Sprite. */
 interface Attachment {
@@ -926,6 +929,7 @@ export class Desk extends DurableObject<Env> {
       return this.send(ws, { t: "ack", seq: frame.seq });
     }
     const project = this.projectOfSprite(sprite);
+    if (frame.t === "started" && frame.own) this.own(project, frame, now);
     const turn = this.turn(frame.turn);
     if (frame.t === "progress") {
       if (project && turn && turn.project === project.name && turn.state === "started") {
@@ -1028,9 +1032,19 @@ export class Desk extends DurableObject<Env> {
     this.event(project.name, { kind: "models", bot: project.name, models }, now);
   }
 
+  /** A turn Claude Code started itself in a session of this bot, made as accepted the first time its started frame
+   * comes, so that frame starts it and its progress and finished frames show it like any other turn. */
+  private own(project: Project | null, frame: Extract<BoxFrame, { t: "started" }>, now: number): void {
+    const session = this.session(frame.session);
+    if (!project || session?.project !== project.name || this.turn(frame.turn)) return;
+    this.sql.exec("INSERT INTO turns (id, session, project, text, state, queued_at, steps) VALUES (?, ?, ?, ?, 'accepted', ?, '[]')",
+      frame.turn, session.id, project.name, OWN_TURN_TEXT, now);
+  }
+
   /** One land runner event: a note in the bot's chat, once per event id however often the frame comes. One naming a
-   * session of this bot is a merge that session landed and waits on: the note shows in its tab, and an idle session gets
-   * it as a turn, as a decision does (`decided`), so it carries on without the owner. */
+   * session of this bot is a merge that session landed and waits on: the note shows in its tab, and it is a turn for that
+   * session, queued behind a turn it runs now, because a merge that lands while the session finishes its reply would
+   * otherwise resume nothing. */
   private landed(sprite: string, ws: WebSocket, frame: Extract<BoxFrame, { t: "landed" }>, now: number): void {
     const project = this.projectOfSprite(sprite);
     const fresh = this.sql.exec("INSERT OR IGNORE INTO land_events (id, at) VALUES (?, ?)", `${sprite}:${frame.id}`, now).rowsWritten > 0;
@@ -1038,7 +1052,7 @@ export class Desk extends DurableObject<Env> {
     const waiting = project && session?.project === project.name ? session : null;
     if (project && fresh) {
       this.post({ bot: project.name, role: "note", text: frame.text, session: waiting?.id ?? null }, now);
-      if (waiting && !busy(this.turnsOf(waiting.id))) {
+      if (waiting) {
         this.insertTurn({ id: `landed:${sprite}:${frame.id}`, session: waiting.id, project: waiting.project, text: `[bot] ${frame.text}` }, now);
         this.dispatch(waiting.id, now);
       }

@@ -45,7 +45,7 @@ Agent skills that work in Claude Code, Codex, Cursor, Gemini CLI, GitHub Copilot
 
 **[shared](./skills/shared/)** - what every skill builds on: the rules it runs under, enforced by hooks rather than prompts so an agent cannot skip them, running work on several models, which model fills each role, the principles skills design by, and how every skill writes for the user
 
-- [guard](./skills/shared/guard/) - an agent works a skill's steps in order and cannot skip or close one without its proof or check script, every paid call (and every action only the user may approve, such as publishing) waits for the user's own approval through the spend gate, a silence sentinel over background work, usage-limit fallback, no em dash, and the PR rules
+- [guard](./skills/shared/guard/) - an agent works a skill's steps in order and cannot skip or close one without its proof or check script, every paid call (and every action only the user may approve, such as publishing) waits for the user's own approval through the spend gate, usage-limit fallback, no em dash, and the PR rules
 - [sentinel](./skills/shared/sentinel/) - wait in the background without spending tokens and wake the agent when it must act: a local job gone silent, CI finishing, a command's result changing
 - [hook-runtime](./skills/shared/hook-runtime/) - the one hook registration per agent that runs every installed skill's hook rules, with install, check, and uninstall
 - [autorun](./skills/shared/autorun/) - autonomous mode: an agent keeps working until the task is verifiably done and never waits for the user; a stronger model decides its questions, irreversible actions are left for the user, and the final report lists both, for when the user is away

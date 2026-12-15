@@ -166,7 +166,14 @@ export type StreamMessage =
   | { type: "user"; isReplay: true }
   /** Tool calls' outputs, which Claude Code hands the model as a user message. */
   | { type: "results"; results: { id: string; text: string; failed: boolean }[] }
-  | { type: "assistant"; content: readonly ContentBlock[] }
+  /** `subagent`: a background subagent's message, which streams while the lead may be idle. */
+  | { type: "assistant"; content: readonly ContentBlock[]; subagent: boolean }
+  /** The background tasks the lead started that still run, all of them each time the set changes. */
+  | { type: "tasks"; tasks: string[] }
+  /** One of the lead's background tasks started: `toolUseId` names the tool call that started it. */
+  | { type: "task"; id: string; toolUseId: string | null }
+  /** A background subagent reported progress. */
+  | { type: "task_progress" }
   /** With --include-partial-messages: a new assistant message starts, or its text grows by `text`. */
   | { type: "partial"; start: true }
   | { type: "partial"; start: false; text: string }
@@ -178,6 +185,8 @@ export type StreamMessage =
       totalCostUsd: number;
       usage: { inputTokens: number; outputTokens: number; cacheReadTokens: number; cacheCreationTokens: number };
       durationMs: number;
+      /** The end of a turn Claude Code started itself, when a background task ended. */
+      own: boolean;
     };
 
 export type ContentBlock = { type: "text"; text: string } | { type: "tool_use"; id: string | null; name: string; input: unknown };
@@ -207,6 +216,13 @@ export function parseLine(line: string): StreamMessage | null {
     const commands = names(m.slash_commands).filter((c) => !terminal.has(c) && !c.startsWith("_"));
     return { type: "system", subtype: "init", session_id: m.session_id, commands, skills: names(m.skills) };
   }
+  if (m.type === "system" && m.subtype === "background_tasks_changed" && Array.isArray(m.tasks)) {
+    return { type: "tasks", tasks: m.tasks.flatMap((t) => (typeof object(t)?.task_id === "string" ? [object(t)!.task_id as string] : [])) };
+  }
+  if (m.type === "system" && m.subtype === "task_started" && typeof m.task_id === "string" && m.is_backgrounded === true && m.owned_by_subagent !== true) {
+    return { type: "task", id: m.task_id, toolUseId: typeof m.tool_use_id === "string" ? m.tool_use_id : null };
+  }
+  if (m.type === "system" && m.subtype === "task_progress") return { type: "task_progress" };
   if (m.type === "control_response") {
     const list = object(object(m.response)?.response)?.models;
     const offered = Array.isArray(list) ? models(list.map(modelOption)) : null;
@@ -231,7 +247,7 @@ export function parseLine(line: string): StreamMessage | null {
       if (b?.type === "text" && typeof b.text === "string") blocks.push({ type: "text", text: b.text });
       if (b?.type === "tool_use" && typeof b.name === "string") blocks.push({ type: "tool_use", id: typeof b.id === "string" ? b.id : null, name: b.name, input: b.input });
     }
-    return { type: "assistant", content: blocks };
+    return { type: "assistant", content: blocks, subagent: typeof m.parent_tool_use_id === "string" };
   }
   if (m.type === "stream_event") {
     const event = object(m.event);
@@ -255,6 +271,7 @@ export function parseLine(line: string): StreamMessage | null {
         cacheCreationTokens: number(usage.cache_creation_input_tokens),
       },
       durationMs: number(m.duration_ms),
+      own: object(m.origin)?.kind === "task-notification",
     };
   }
   return null;
@@ -307,6 +324,9 @@ export function translate(message: StreamMessage, reading: Reading, session: str
     case "system":
     case "models":
     case "control":
+    case "tasks":
+    case "task":
+    case "task_progress":
       return { emits: [], reading };
     case "partial": {
       if (turn === null) return { emits: [], reading };

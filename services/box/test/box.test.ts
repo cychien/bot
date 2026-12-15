@@ -6,6 +6,7 @@ import { randomUUID } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, test } from "node:test";
+import type { BoxFrame } from "../../chat/src/wire.ts";
 import type { BoxConfig } from "../src/config.ts";
 import { Journal } from "../src/journal.ts";
 import { DeskLink } from "../src/link.ts";
@@ -41,7 +42,7 @@ function config(graceS = 120, processGraceS = 3600): BoxConfig {
     botToken: TOKEN,
     claude: FAKE,
     modelAuth: { kind: "subscription" },
-    hold: { graceS, processGraceS, doorbellPort: 0 },
+    hold: { graceS, processGraceS, doorbellPort: 0, stuckS: 1800 },
     spriteEnv: null,
     home: join(root, "box"),
     land: { command: [process.execPath, FAKE_LAND], runnerJson: join(root, "land", "runner.json") },
@@ -106,6 +107,21 @@ describe("box against a fake Desk", () => {
     await boot();
     await desk.until("hello", () => desk.frames.length > 0);
     assert.deepEqual(desk.frames[0], { t: "hello", v: 1, project: "brew-site", sprite: "brew-site", url: "http://127.0.0.1:9/", hot: [], repos: [] });
+  });
+
+  test("a turn Claude Code starts itself when a background task ends reaches the Desk as a turn of its own, with its reply", async () => {
+    await boot();
+    await desk.until("hello", () => desk.connected && desk.frames.length > 0);
+    desk.send({ t: "turn", turn: "tg:1:9", session: { id: S1, fresh: true }, text: "bg:200" });
+    const isOwn = (f: BoxFrame): f is Extract<BoxFrame, { t: "started" }> => f.t === "started" && f.own === true;
+    await desk.until("its own turn", () => desk.frames.some(isOwn));
+    const own = desk.frames.find(isOwn)!;
+    assert.equal(own.session, S1);
+    assert.match(own.turn, /^own:[0-9a-f-]{36}$/);
+    await desk.until("its reply", () => desk.finished(own.turn) !== undefined);
+    assert.deepEqual(desk.of(own.turn).map((f) => f.t), ["started", "progress", "finished"]);
+    assert.equal(desk.finished(own.turn)!.reply, "the job ended");
+    assert.ok(desk.finished("tg:1:9")!.seq < own.seq, "the turn that started the job ended before the job did");
   });
 
   test("a turn runs once: accepted, started, progress, finished with the reply and the turn's usage", async () => {
@@ -615,6 +631,48 @@ describe("land work as the box stops", () => {
     journal.close();
     assert.deepEqual(unacked.filter((f) => f.t === "landed").map((f) => (f as { id: string }).id), ["halted"]);
     rmSync(join(root, "land-hold"));
+  });
+});
+
+describe("keeping the Sprite awake", () => {
+  /** The busy states the supervisor goes through for one turn, read until they match `expected` and hold for 800 ms, longer than any background job here runs; with when each began. */
+  async function watch(text: string, expected: boolean[], hold: Partial<BoxConfig["hold"]> = {}) {
+    const c = { ...config(), hold: { ...config().hold, ...hold } };
+    const journal = Journal.open(join(c.home, "journal.jsonl"));
+    const supervisor = new Supervisor(c, journal, new DeskLink(c, journal, () => [], { frame() {}, opened() {} }), undefined, undefined, env());
+    supervisor.turn({ t: "turn", turn: "bg:1", session: { id: S1, fresh: true }, text });
+    const seen: boolean[] = [];
+    const at: number[] = [];
+    const started = Date.now();
+    const deadline = started + 10_000;
+    let matchedAt: number | null = null;
+    while (Date.now() < deadline) {
+      const busy = supervisor.busy();
+      if (seen.at(-1) !== busy) {
+        seen.push(busy);
+        at.push(Date.now() - started);
+      }
+      matchedAt = JSON.stringify(seen) === JSON.stringify(expected) ? (matchedAt ?? Date.now()) : null;
+      if (matchedAt !== null && Date.now() - matchedAt >= 800) break;
+      await new Promise((r) => setTimeout(r, 10));
+    }
+    await supervisor.shutdown();
+    journal.close();
+    assert.deepEqual(seen, expected);
+    return at;
+  }
+
+  test("a background shell holds the Sprite until it ends, then the turn Claude Code starts itself holds it until its result", async () => {
+    await watch("bg:300", [true, false]);
+  });
+
+  test("a sentinel only waits, so the Sprite may sleep while it runs, and the turn its end starts holds it again", async () => {
+    await watch("bgsentinel:300", [true, false, true, false]);
+  });
+
+  test("a background shell with no progress for hold.stuckS lets the Sprite sleep", async () => {
+    const at = await watch("bg:1600", [true, false, true, false], { stuckS: 1 });
+    assert.ok(at[1]! >= 1000, `it held the Sprite through its last second of progress, not ${at[1]} ms`);
   });
 });
 

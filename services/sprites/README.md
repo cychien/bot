@@ -50,8 +50,10 @@ In order, each step safe to run again:
    repositories to the Desk, which sends it their land work.
 9. Writes the box's `~/.agents/box/config.json` and registers it as the Sprite's `http` service on port 8080, whose
    private URL `https://http--<sprite>--default--<org>.sprites.app` is the Desk's doorbell. A changed configuration,
-   secret, runner.json, or skills commit restarts it. While a turn or a land drain runs, the box holds the Sprite's
-   keep-awake lease, since only inbound traffic keeps a Sprite awake.
+   secret, runner.json, or skills commit restarts it. While a turn runs (the Desk's, or one Claude Code starts when a
+   background task ends), a land drain runs, or a background subagent or shell that is not a sentinel made progress in
+   the last `hold.stuckS` (30 minutes), the box holds the Sprite's keep-awake lease, since only inbound traffic keeps a
+   Sprite awake.
 10. Prepares previews (`skit preview`): the system user `preview`, `/srv/preview` owned by it, and the empty
     root-owned `/run/preview-runtime` the jail binds the runtime onto.
 11. Checks the result: `bypassPermissions` as the mode, skit's hooks and only our skills, the MCP server, the box as the only

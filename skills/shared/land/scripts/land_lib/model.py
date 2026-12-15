@@ -572,7 +572,15 @@ class FastForward:
     push: bool
 
 
-Action = Union[MoveToBranch, Checkout, Sync, Push, PushFix, OpenPR, LinkStack, SyncRewritten, RestackLocal, EditPR, Arm, UpdateBranch, React, ResolveAnswered,
+@dataclasses.dataclass(frozen=True)
+class MergeReady:
+    """Every check passed on an armed pull request and GitHub's auto-merge has not merged it, which happens: ask GitHub to
+    merge `expected_head` once in this call, which the ruleset decides exactly as auto-merge would have."""
+
+    expected_head: str
+
+
+Action = Union[MoveToBranch, Checkout, Sync, Push, PushFix, OpenPR, LinkStack, SyncRewritten, RestackLocal, EditPR, Arm, MergeReady, UpdateBranch, React, ResolveAnswered,
                Reply, ApplyWaiver, RequestReview, Preview, Park, FastForward]
 
 
