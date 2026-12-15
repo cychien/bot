@@ -100,6 +100,13 @@ export function reviewDelta(repo: RepoName, told: ReadonlyMap<number, string | n
   return { reviews, left, closing };
 }
 
+/** The pull requests open at the last read (`known`) that no landing holds now, for the caller to ask GitHub how each
+ * ended. Pure. */
+export function departed(known: Iterable<number>, landings: readonly Read[]): number[] {
+  const open = new Set(landings.flatMap((r) => r.landing.layers.map((l) => l.number)));
+  return [...known].filter((number) => !open.has(number));
+}
+
 export class RepoHub extends DurableObject<Env> {
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -111,6 +118,7 @@ export class RepoHub extends DurableObject<Env> {
     sql.exec("CREATE TABLE IF NOT EXISTS rewritten (branch TEXT PRIMARY KEY, at INTEGER NOT NULL)");
     sql.exec("CREATE TABLE IF NOT EXISTS gate (branch TEXT PRIMARY KEY, at INTEGER NOT NULL)");
     sql.exec("CREATE TABLE IF NOT EXISTS reviewing (number INTEGER PRIMARY KEY, preview TEXT)");
+    sql.exec("CREATE TABLE IF NOT EXISTS landing (number INTEGER PRIMARY KEY)");
   }
 
   private meta(key: string): string | null {
@@ -177,6 +185,8 @@ export class RepoHub extends DurableObject<Env> {
    *       later                     -> log; go on
    *     for each [number, reasons] of agentWork(landing, marks, offered):
    *       inbox.offer(repo, number, reason, now) for each; store the digest
+   *   for each pull request open at the last read and in no landing now that GitHub says merged:
+   *     inbox.offer(repo, number, "merged", now)
    *   delete the marks read at the start whose version did not move meanwhile; prune seen older than SEEN_MS, and
    *   rewritten rows whose branch no landing names
    *   sweep_at = now + SWEEP_MS when sweep ran
@@ -233,6 +243,7 @@ export class RepoHub extends DurableObject<Env> {
       }
     }
     await this.tellReviews(github, repo, state.landings);
+    await this.offerMerged(github, repo, state.landings, now);
     for (const mark of marks) {
       this.ctx.storage.sql.exec("DELETE FROM mark WHERE key = ? AND version = ?", mark.key, mark.version);
     }
@@ -272,6 +283,25 @@ export class RepoHub extends DurableObject<Env> {
       if (r.state === "held") this.ctx.storage.sql.exec("INSERT INTO reviewing (number, preview) VALUES (?, ?) ON CONFLICT(number) DO UPDATE SET preview = excluded.preview", r.number, r.preview);
       else this.ctx.storage.sql.exec("DELETE FROM reviewing WHERE number = ?", r.number);
     }
+  }
+
+  /** Offer the inbox each pull request that left the open landings because it merged, so a runner can tell the session
+   * that landed it. `landing` holds the numbers open at the last read; one GitHub cannot answer for stays for the next
+   * alarm, and one that closed unmerged is dropped. */
+  private async offerMerged(github: GitHub, repo: RepoName, landings: readonly Read[], now: number): Promise<void> {
+    const sql = this.ctx.storage.sql;
+    const known = sql.exec<Row>("SELECT number FROM landing").toArray().map((r) => Number(r.number));
+    const inbox = this.env.INBOX.get(this.env.INBOX.idFromName("inbox"));
+    for (const number of departed(known, landings)) {
+      try {
+        if ((await github.ended(number)) === "merged") await inbox.offer(repo, number, "merged", now);
+      } catch (e) {
+        console.log(JSON.stringify({ "event.name": "relay.merge_check_failed", repo: `${repo.owner}/${repo.name}`, number, message: e instanceof Error ? e.message : String(e) }));
+        continue;
+      }
+      sql.exec("DELETE FROM landing WHERE number = ?", number);
+    }
+    for (const read of landings) for (const layer of read.landing.layers) sql.exec("INSERT OR IGNORE INTO landing (number) VALUES (?)", layer.number);
   }
 
   /** When each branch was last force-pushed, from the deliveries: kept while an open landing still names the branch. */
