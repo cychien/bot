@@ -246,6 +246,33 @@ describe("box against a fake Desk", () => {
     assert.deepEqual(starts().map((s) => s.args[8]), ["--session-id", "--resume"]);
   });
 
+  test("past 6 live processes the least recently active idle one ends, never a busy one, and its session resumes later", async () => {
+    const sid = (n: number) => `${String(n).repeat(8)}-${String(n).repeat(4)}-4${String(n).repeat(3)}-8${String(n).repeat(3)}-${String(n).repeat(12)}`;
+    await boot();
+    await desk.until("hello", () => desk.connected && desk.frames.length > 0);
+    desk.send({ t: "turn", turn: "t:1", session: { id: sid(1), fresh: true }, text: "slow:20000" });
+    await desk.until("busy", () => desk.of("t:1").some((f) => f.t === "started"));
+    for (let n = 2; n <= 6; n++) {
+      desk.send({ t: "turn", turn: `t:${n}`, session: { id: sid(n), fresh: true }, text: `tab ${n}` });
+      await desk.until(`tab ${n}`, () => desk.finished(`t:${n}`) !== undefined);
+    }
+    desk.send({ t: "turn", turn: "t:7", session: { id: sid(7), fresh: true }, text: "tab 7" });
+    await desk.until("tab 7", () => desk.finished("t:7") !== undefined);
+    const hot = async () => {
+      const hellos = desk.frames.filter((f) => f.t === "hello").length;
+      desk.drop();
+      await desk.until("hello again", () => desk.frames.filter((f) => f.t === "hello").length === hellos + 1);
+      const hello = desk.frames.filter((f) => f.t === "hello").at(-1)!;
+      return hello.t === "hello" ? [...hello.hot].sort() : [];
+    };
+    assert.deepEqual(await hot(), [1, 3, 4, 5, 6, 7].map(sid));
+    assert.equal(desk.finished("t:1"), undefined);
+    desk.send({ t: "turn", turn: "t:8", session: { id: sid(2), fresh: false }, text: "back" });
+    await desk.until("resumed", () => desk.finished("t:8") !== undefined);
+    assert.equal(reply("t:8"), "echo: back (turn 1 of this process, 2 in session)");
+    assert.deepEqual(await hot(), [1, 2, 4, 5, 6, 7].map(sid));
+  });
+
   test("after a restart the session resumes from its transcript with --resume", async () => {
     const first = await boot();
     await desk.until("hello", () => desk.connected && desk.frames.length > 0);

@@ -40,6 +40,8 @@ export interface Hot {
 }
 
 export const END_GRACE_MS = 10_000;
+/** At most this many Claude Code processes live at once: a bot's tabs each keep one, and each takes about 250 MB. */
+export const HOT_LIMIT = 6;
 const TAIL_LIMIT = 4000;
 
 export class Supervisor {
@@ -155,10 +157,24 @@ export class Supervisor {
     for (const hot of this.hot.values()) {
       if (hot.ending !== null || hot.inflight !== null || hot.waiting.length > 0) continue;
       if (now - hot.lastActivity < this.config.hold.processGraceS * 1000) continue;
-      hot.ending = "reap";
-      hot.child.stdin?.end();
-      this.killLater(hot);
+      this.retire(hot);
     }
+  }
+
+  /** Before a process starts at HOT_LIMIT, end the least recently active idle one; its session resumes on its next
+   * turn. A busy process is never ended for this, so the limit may be passed while every process works. */
+  private makeRoom(): void {
+    const live = [...this.hot.values()].filter((h) => h.ending === null);
+    if (live.length < HOT_LIMIT) return;
+    const idle = live.filter((h) => h.inflight === null && h.waiting.length === 0).sort((a, b) => a.lastActivity - b.lastActivity)[0];
+    if (idle) this.retire(idle);
+  }
+
+  /** Close stdin, which ends a stream-json session cleanly; process-group kill after END_GRACE_MS if it lingers. */
+  private retire(hot: Hot): void {
+    hot.ending = "reap";
+    hot.child.stdin?.end();
+    this.killLater(hot);
   }
 
   /** End every process (daemon shutdown). In-flight turns finish as interrupted. */
@@ -193,6 +209,7 @@ export class Supervisor {
   /** Spawn per spawnSpec in its own process group (`detached: true`, never unref'd: the runner's start_new_session),
    * read stdout line by line through parseLine and translate, and on exit finish an in-flight turn. */
   private start(session: SessionRef, resume: boolean): Hot {
+    this.makeRoom();
     const spec = spawnSpec(this.config, session, resume, this.env, this.owner);
     const child = this.spawner(spec.argv[0]!, spec.argv.slice(1), { cwd: spec.cwd, env: spec.env, detached: true, stdio: ["pipe", "pipe", "pipe"] });
     const hot: Hot = {
