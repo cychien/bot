@@ -59,8 +59,8 @@ function writeAtomic(path: string, text: string): void {
   renameSync(`${path}.tmp`, path);
 }
 
-/** Write `bundle` over what the previous one wrote. A skill folder this box did not write (the library's) is left alone
- * and named in the result, so the owner learns why their skill of the same name does not show. */
+/** Write `bundle` over what the previous one wrote. A skill folder this box did not write (the library's) is left alone,
+ * and named in the result when it differs, so the owner learns why their skill of the same name does not show. */
 export function applyBundle(paths: SyncPaths, bundle: BotBundle): string | null {
   const before = readManifest(paths.manifest);
   const owned = new Set(before.skills);
@@ -69,7 +69,7 @@ export function applyBundle(paths: SyncPaths, bundle: BotBundle): string | null 
   for (const skill of bundle.skills) {
     const dir = join(paths.skills, skill.name);
     if (existsSync(dir) && !owned.has(skill.name)) {
-      skipped.push(skill.name);
+      if (!holds(dir, skill.files)) skipped.push(skill.name);
       continue;
     }
     rmSync(dir, { recursive: true, force: true });
@@ -81,6 +81,16 @@ export function applyBundle(paths: SyncPaths, bundle: BotBundle): string | null 
   writeAtomic(paths.rules, `${instructions}\n`);
   writeAtomic(paths.manifest, JSON.stringify({ rev: bundle.rev, skills: written, abilities: before.abilities } satisfies Manifest));
   return skipped.length ? `Skipped skills the library already installs: ${skipped.join(", ")}.` : null;
+}
+
+function holds(dir: string, files: readonly { path: string; text: string }[]): boolean {
+  return files.every((file) => {
+    try {
+      return readFileSync(join(dir, file.path), "utf8") === file.text;
+    } catch {
+      return false;
+    }
+  });
 }
 
 /** Brings this machine to the revision the Desk names: one pull at a time, the newest revision asked for next. */

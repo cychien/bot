@@ -9,8 +9,8 @@ usage: remote.py secret NAME < value
        remote.py land --relay URL URL [URL ...]
        remote.py box --sprite NAME --url URL --project NAME --dir-name NAME --desk URL --tools URL --telemetry URL
                      --gateway URL --doorbell-port PORT
-       remote.py preview
-       remote.py check --user NAME
+       remote.py preview [--remove]
+       remote.py check --user NAME [--parked] [--plain]
 """
 import argparse
 import getpass
@@ -387,6 +387,10 @@ def jail_script():
     return skit_checkout() / "services" / "box" / "src" / "preview" / "jail.sh"
 
 
+def services_list():
+    return json.loads(run(["sprite-env", "services", "list"])).get("services", {})
+
+
 def is_preview(name, definition):
     """Whether a service is one the preview runtime registered: named like a preview and started by the box's own
     jail launcher on the port the platform sends its URL to, so whatever that URL reaches runs jailed. Only such a
@@ -396,10 +400,23 @@ def is_preview(name, definition):
     return bool(PREVIEW_SERVICE.fullmatch(name)) and argv == ["sudo", str(jail_script()), name, str(port)]
 
 
-def preview():
+def preview(remove=False):
     """What the preview runtime needs outside /home/sprite, each step a no-op the second time: the system user `preview`
     (home PREVIEW_ROOT, no login shell, in no group), PREVIEW_ROOT owned by it, and PREVIEW_RUNTIME_MOUNT, an empty
-    root-owned folder jail.sh binds the runtime onto."""
+    root-owned folder jail.sh binds the runtime onto. The Coding ability runs it, and with `remove` takes all of it away
+    again; a machine that is not a Sprite has no previews, so there it does nothing."""
+    if not shutil.which("sprite-env"):
+        print("previews: not a Sprite, so there is nothing to prepare")
+        return
+    if remove:
+        for name, definition in sorted(services_list().items()):
+            if is_preview(name, definition):
+                run(["sprite-env", "services", "delete", name])
+        if subprocess.run(["id", "-u", PREVIEW_USER], capture_output=True).returncode == 0:
+            run(["sudo", "userdel", PREVIEW_USER])
+        run(["sudo", "rm", "-rf", str(PREVIEW_ROOT), str(PREVIEW_RUNTIME_MOUNT), str(PREVIEW_TOOLS)])
+        shutil.rmtree(agents() / "preview", ignore_errors=True)
+        return
     script = jail_script()
     if not script.is_file():
         raise Failed(f"{script} is not there: the skit checkout predates previews")
@@ -530,9 +547,9 @@ def gateway():
     print("gateway: Claude Code reaches its model through the gateway; no Claude token is on this Sprite")
 
 
-def check(user, parked=False):
-    """What a live run must show: our Claude configuration only, skit's hooks, the tools MCP server, the box as the only
-    private service beside previews, and the guest API reachable."""
+def check(user, parked=False, plain=False):
+    """What a live run must show: our Claude configuration only, skit's hooks (none on a plain machine), the tools MCP
+    server, the box as the only private service beside previews, and the guest API reachable."""
     problems = []
     if getpass.getuser() != user:
         problems.append(f"runs as {getpass.getuser()}, the SSH entry logs in as {user}")
@@ -542,7 +559,10 @@ def check(user, parked=False):
         problems.append(f"{settings_file} sets the permission mode {mode}, not {PERMISSION_MODE}")
     if read_json(settings_file).get("attribution") != NO_ATTRIBUTION:
         problems.append(f"{settings_file} lets Claude Code add its co-author line to commits")
-    if not read_json(settings_file).get("hooks"):
+    hooked = bool(read_json(settings_file).get("hooks"))
+    if plain and hooked:
+        problems.append(f"{settings_file} registers hooks on a plain machine")
+    elif not plain and not hooked:
         problems.append(f"{settings_file} registers no hooks")
     env_sh = agents() / "env.sh"
     exported = env_sh.read_text(errors="replace") if env_sh.exists() else ""
@@ -598,7 +618,7 @@ def main(argv):
         p.add_argument(f"--{flag}", required=True)
     p.add_argument("--doorbell-port", type=int, required=True)
     p.add_argument("--daily-skills-update", action="store_true")
-    steps.add_parser("preview")
+    steps.add_parser("preview").add_argument("--remove", action="store_true")
     steps.add_parser("keep")
     steps.add_parser("park")
     steps.add_parser("gateway")
@@ -608,6 +628,7 @@ def main(argv):
     p = steps.add_parser("check")
     p.add_argument("--user", required=True)
     p.add_argument("--parked", action="store_true")
+    p.add_argument("--plain", action="store_true", help="a new bot's machine: no hooks until an ability brings them")
     a = parser.parse_args(argv)
     try:
         if a.step == "secret":
@@ -625,7 +646,7 @@ def main(argv):
         elif a.step == "box":
             box(a)
         elif a.step == "preview":
-            preview()
+            preview(a.remove)
         elif a.step == "keep":
             keep()
         elif a.step == "park":
@@ -635,7 +656,7 @@ def main(argv):
         elif a.step == "bot":
             bot(a)
         else:
-            check(a.user, a.parked)
+            check(a.user, a.parked, a.plain)
     except Failed as e:
         print(f"remote.py {a.step}: {e}", file=sys.stderr)
         return 1

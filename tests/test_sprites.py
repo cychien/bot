@@ -525,6 +525,8 @@ elif verb == "create":
     services[name] = {{"desired_state": "running", "endpoint": {{"port": int(flags["--http-port"]), "protocol": "http"}},
                       "restart": flags["--restart"], "process": {{"argv": argv}}, "exposure": "authenticated"}}
     print(json.dumps({{"services": services}}))
+elif verb == "delete":
+    services.pop(rest[0])
 path.write_text(json.dumps(services))
 """
 
@@ -536,6 +538,8 @@ with open(state / "sudo.jsonl", "a") as log:
     log.write(json.dumps(sys.argv[1:]) + "\\n")
 if sys.argv[1] == "useradd":
     (state / "preview-user").touch()
+if sys.argv[1] == "userdel":
+    (state / "preview-user").unlink()
 if sys.argv[1] == "touch" and "/.playwright-" in sys.argv[2]:
     (state / "browser-tools").touch()
 if sys.argv[1] == "test":
@@ -779,7 +783,7 @@ class Template(Harness):
             (self.tstep("keep"), None),
             (self.tstep("claude", "--tools", urls["tools"]), None),
             ([*SCP, str(ROOT / "install.py"), "bot-template--default--acme@sprites.dev:/tmp/bot-install.py"], None),
-            ([*self.TGUEST, shlex.join(["python3", "-I", "/tmp/bot-install.py", "all", "--agent", "claude", "--ref", "main"])], None),
+            ([*self.TGUEST, shlex.join(["python3", "-I", "/tmp/bot-install.py", "--agent", "claude", "--no-instructions", "--ref", "main"])], None),
             ([*self.TGUEST, shlex.join(["sh", "-c", project.SKIT_UPDATE])], None),
             (self.tstep("env", "--gateway", urls["gateway"], "--telemetry", urls["telemetry"]), None),
             (self.tstep("box", "--sprite", "bot-template", "--url", "https://http--bot-template--default--acme.sprites.app",
@@ -787,8 +791,7 @@ class Template(Harness):
                         "--telemetry", urls["telemetry"], "--gateway", urls["gateway"], "--doorbell-port", "8080",
                         "--daily-skills-update"), None),
             (self.tstep("park"), None),
-            (self.tstep("preview"), None),
-            (self.tstep("check", "--user", "sprite", "--parked"), None),
+            (self.tstep("check", "--user", "sprite", "--parked", "--plain"), None),
             (control("checkpoint list bot-template"), None),
             (control("checkpoint bot-template t3"), None),
         ])
@@ -1245,6 +1248,33 @@ class RemoteSteps(unittest.TestCase):
             ["touch", f"{tools}/.playwright-1.66.0"],
         ])
         self.assertEqual([c for c in calls if c[0] == "test"], [["test", "-e", f"{tools}/.playwright-1.66.0"]] * 2)
+
+    def test_preview_removed_takes_its_previews_user_and_folders_away_and_off_a_sprite_does_nothing(self):
+        self.sprite.commit_box("")
+        self.assertEqual(self.step("preview")[0], 0)
+        jail = str(self.sprite.home / ".agents" / "skit" / "source" / "services" / "box" / "src" / "preview" / "jail.sh")
+        services = json.loads((self.sprite.state / "services.json").read_text()) if (self.sprite.state / "services.json").exists() else {
+            "http": {"endpoint": {"port": 8080}, "process": {"argv": ["box"]}, "exposure": "authenticated"}}
+        services["blog-pr-1"] = {"endpoint": {"port": 4100}, "process": {"argv": ["sudo", jail, "blog-pr-1", "4100"]}, "exposure": "public"}
+        (self.sprite.state / "services.json").write_text(json.dumps(services))
+        (self.sprite.state / "sudo.jsonl").unlink()
+        self.assertEqual(self.step("preview", "--remove"), (0, "", ""))
+        self.assertEqual(self.step("preview", "--remove"), (0, "", ""))
+        self.assertEqual(sorted(json.loads((self.sprite.state / "services.json").read_text())), ["http"])
+        calls = [json.loads(line) for line in (self.sprite.state / "sudo.jsonl").read_text().splitlines()]
+        gone = ["rm", "-rf", "/srv/preview", "/run/preview-runtime", "/opt/preview/tools"]
+        self.assertEqual(calls, [["userdel", "preview"], gone, gone])
+        self.assertFalse((self.sprite.home / ".agents" / "preview").exists())
+        (self.sprite.bin / "sprite-env").unlink()
+        self.assertEqual(self.step("preview"), (0, "previews: not a Sprite, so there is nothing to prepare\n", ""))
+
+    def test_check_of_a_plain_machine_wants_no_hooks(self):
+        settings = self.sprite.home / ".claude" / "settings.json"
+        settings.parent.mkdir(parents=True, exist_ok=True)
+        settings.write_text(json.dumps({"hooks": {"Stop": []}}))
+        self.assertIn(f"check: {settings} registers hooks on a plain machine\n", self.step("check", "--user", "sprite", "--plain")[1])
+        settings.write_text(json.dumps({}))
+        self.assertNotIn("hooks", self.step("check", "--user", "sprite", "--plain")[1])
 
     def test_preview_needs_a_checkout_with_the_jail(self):
         code, _, err = self.step("preview")

@@ -17,7 +17,8 @@ def path():
 
 
 def empty():
-    return {"version": VERSION, "source": None, "commit": None, "selections": [], "agents": [], "hooks": True, "skills": {}, "instructions": None}
+    return {"version": VERSION, "source": None, "commit": None, "selections": [], "agents": [], "hooks": True, "skills": {}, "instructions": None,
+            "instructions_on": True}
 
 
 def load():

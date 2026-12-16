@@ -2,6 +2,7 @@
 // with its shared bundle and registers the hooks they bring, then their setup commands. An ability that goes runs its
 // setup's removal and drops only the skit targets this box selected for it, so one the owner or the template selected
 // stays; once none is left on a machine where the box brought skit, skit goes too, its hooks and shared bundle with it.
+// skit never places the library's global instructions here: a bot's come from its settings.
 import { spawn } from "node:child_process";
 import { readFileSync } from "node:fs";
 import type { AbilityInstall } from "../../chat/src/abilities.ts";
@@ -37,12 +38,13 @@ export interface AbilityHost {
 
 const OUTPUT_LIMIT = 400;
 
-function skitState(path: string): { source: boolean; selections: string[] } {
+function skitState(path: string): { source: boolean; selections: string[]; instructions: boolean } {
   try {
-    const data = JSON.parse(readFileSync(path, "utf8")) as { source?: unknown; selections?: unknown };
-    return { source: Boolean(data.source), selections: Array.isArray(data.selections) ? data.selections.filter((s): s is string => typeof s === "string") : [] };
+    const data = JSON.parse(readFileSync(path, "utf8")) as { source?: unknown; selections?: unknown; instructions_on?: unknown };
+    const selections = Array.isArray(data.selections) ? data.selections.filter((s): s is string => typeof s === "string") : [];
+    return { source: Boolean(data.source), selections, instructions: data.instructions_on !== false };
   } catch {
-    return { source: false, selections: [] };
+    return { source: false, selections: [], instructions: false };
   }
 }
 
@@ -66,7 +68,8 @@ export async function applyAbilities(host: AbilityHost, before: AbilityRecord, w
   const want = unique(wanted.flatMap((a) => a.skills));
   const skit = skitState(host.skitState);
   let ours = before.skit && skit.source;
-  if (ours && want.length === 0 && skit.selections.every((t) => before.targets.includes(t))) {
+  const uninstalled = ours && want.length === 0 && skit.selections.every((t) => before.targets.includes(t));
+  if (uninstalled) {
     await must([...host.skit, "uninstall"]);
     ours = false;
   } else {
@@ -74,8 +77,8 @@ export async function applyAbilities(host: AbilityHost, before: AbilityRecord, w
     if (drop.length) await must([...host.skit, "remove", ...drop]);
   }
   const add = want.filter((t) => !skit.selections.includes(t));
-  if (add.length) {
-    await must([...host.skit, "install", ...add, ...(skit.source ? [] : ["--source", host.checkout])]);
+  if (add.length || (skit.source && skit.instructions && !uninstalled)) {
+    await must([...host.skit, "install", ...add, "--no-instructions", ...(skit.source ? [] : ["--source", host.checkout])]);
     ours ||= !skit.source;
   }
   const record = (): AbilityRecord => ({ abilities, targets: unique([...before.targets.filter((t) => want.includes(t)), ...add]), skit: ours });

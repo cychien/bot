@@ -25,7 +25,8 @@ function machine(fail: Record<string, { code: number; output: string }> = {}) {
       return fail[argv.join(" ")] ?? { code: 0, output: "" };
     },
   };
-  const skit = (selections: string[], source = true) => writeFileSync(state, JSON.stringify({ source: source ? { kind: "git" } : null, selections }));
+  const skit = (selections: string[], source = true, instructions = false) =>
+    writeFileSync(state, JSON.stringify({ source: source ? { kind: "git" } : null, selections, instructions_on: instructions }));
   return { host, calls, saved, save: (r: AbilityRecord) => saved.push(r), skit };
 }
 
@@ -33,7 +34,7 @@ describe("applyAbilities", () => {
   test("selects an ability's targets from the checkout when skit has no source, runs its setup, and undoes both when it goes", async () => {
     const m = machine();
     const installed = await applyAbilities(m.host, NO_ABILITIES, [CODING], m.save);
-    assert.deepEqual(m.calls, [["skit", "install", "eng", "--source", "/repo"], ["make", "install"]]);
+    assert.deepEqual(m.calls, [["skit", "install", "eng", "--no-instructions", "--source", "/repo"], ["make", "install"]]);
     assert.deepEqual(installed, { abilities: [{ id: "coding", version: "1", remove: [["make", "remove"]] }], targets: ["eng"], skit: true });
 
     m.skit(["eng"]);
@@ -56,13 +57,26 @@ describe("applyAbilities", () => {
     const m = machine();
     m.skit(["all", "eng"]);
     const installed = await applyAbilities(m.host, NO_ABILITIES, [{ ...CODING, skills: ["eng", "seo"] }], m.save);
-    assert.deepEqual(m.calls, [["skit", "install", "seo"], ["make", "install"]]);
+    assert.deepEqual(m.calls, [["skit", "install", "seo", "--no-instructions"], ["make", "install"]]);
     assert.deepEqual([installed.targets, installed.skit], [["seo"], false]);
 
     m.skit(["all", "eng", "seo"]);
     m.calls.length = 0;
     await applyAbilities(m.host, installed, [], m.save);
     assert.deepEqual(m.calls, [["make", "remove"], ["skit", "remove", "seo"]]);
+  });
+
+  test("turns off the library's global instructions once on a machine whose skit still places them, and removes no target", async () => {
+    const m = machine();
+    m.skit(["all", "eng"], true, true);
+    const installed = await applyAbilities(m.host, NO_ABILITIES, [CODING], m.save);
+    assert.deepEqual(m.calls, [["skit", "install", "--no-instructions"], ["make", "install"]]);
+    assert.deepEqual([installed.targets, installed.skit], [[], false]);
+
+    m.skit(["all", "eng"]);
+    m.calls.length = 0;
+    await applyAbilities(m.host, installed, [CODING], m.save);
+    assert.deepEqual(m.calls, []);
   });
 
   test("runs a new version's setup again without its removal", async () => {

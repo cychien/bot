@@ -9,7 +9,15 @@ import { parseChange, type Settings } from "../src/config";
 import { Desk, desk } from "../src/desk";
 import { Box, call, fakeWorld, reset, tick } from "./harness";
 
-const CODING_INSTALL = { id: "coding", version: "1", skills: ["eng"], setup: [] };
+const CODING_INSTALL = {
+  id: "coding",
+  version: "2",
+  skills: ["eng"],
+  setup: [
+    { id: "previews", install: ["python3", "services/sprites/remote.py", "preview"], remove: ["python3", "services/sprites/remote.py", "preview", "--remove"] },
+    { id: "gh", install: ["python3", "abilities/coding/gh.py", "install"], remove: ["python3", "abilities/coding/gh.py", "uninstall"] },
+  ],
+};
 
 beforeEach(async () => {
   await reset();
@@ -75,7 +83,7 @@ describe("the catalog", () => {
     expect(parseChange("*", install)).toBe("Only instructions and skills can be shared.");
     expect(parseChange("*", { op: "remove", kind: "ability", key: "coding" })).toBe("Abilities belong to one bot.");
     expect(parseChange("brew-site", { ...install, item: { ...install.item, key: "design" } })).toBe("There is no ability named design.");
-    expect(parseChange("brew-site", install)).toEqual({ op: "put", item: { kind: "ability", key: "coding", body: { version: "1" } } });
+    expect(parseChange("brew-site", install)).toEqual({ op: "put", item: { kind: "ability", key: "coding", body: { version: "2" } } });
   });
 });
 
@@ -90,7 +98,7 @@ describe("installing an ability", () => {
         name: "Coding",
         summary: "Works in the repositories you give it: plans, builds, tests, and opens pull requests that land on their own.",
         installed: null,
-        latest: "1",
+        latest: "2",
         blocked: "Coding needs GitHub. Add it to this bot first.",
         ui: catalog().get("coding")!.ui,
       },
@@ -101,7 +109,7 @@ describe("installing an ability", () => {
     const added = await change(install);
     expect(added.status).toBe(200);
     expect(added.body.rev).toBeGreaterThan(start.rev);
-    expect(added.body.abilities!.map((a) => [a.id, a.installed, a.blocked])).toEqual([["coding", "1", null]]);
+    expect(added.body.abilities!.map((a) => [a.id, a.installed, a.blocked])).toEqual([["coding", "2", null]]);
     expect(added.body.history[0]).toMatchObject({ kind: "ability", key: "coding", added: true, author: "user" });
     const bundle = await pulled();
     expect(bundle.abilities).toEqual([CODING_INSTALL]);
@@ -112,7 +120,7 @@ describe("installing an ability", () => {
     expect(await pulled()).toMatchObject({ instructions: "", abilities: [] });
 
     const undone = await change({ op: "undo", id: removed.body.history[0]!.id });
-    expect(undone.body.abilities!.map((a) => a.installed)).toEqual(["1"]);
+    expect(undone.body.abilities!.map((a) => a.installed)).toEqual(["2"]);
     expect((await pulled()).abilities).toEqual([CODING_INSTALL]);
   });
 
@@ -132,6 +140,32 @@ describe("installing an ability", () => {
   });
 });
 
+describe("a release that changes an ability", () => {
+  it("moves each bot that has it to the new version once, so its box pulls a new revision and applies it", async () => {
+    await Box.connect("bot-brew", { caps: ["config"] });
+    await tick(0);
+    await giveGitHub();
+    await change(install);
+    const rows = () => runInDurableObject(desk(env), (_, state) => state.storage.sql.exec("SELECT version, body, author FROM config_versions WHERE kind = 'ability' ORDER BY id").toArray());
+    await runInDurableObject(desk(env), (_, state) => {
+      state.storage.sql.exec("UPDATE config_versions SET body = '{\"version\":\"1\"}' WHERE kind = 'ability'");
+      state.storage.sql.exec("INSERT INTO settings (key, value) VALUES ('library_given', '1')");
+    });
+    const before = (await pulled() as unknown as { rev: number }).rev;
+
+    await runInDurableObject(desk(env), (_, state) => void new Desk(state, env));
+    await runInDurableObject(desk(env), (_, state) => void new Desk(state, env));
+    expect(await rows()).toEqual([
+      { version: 1, body: '{"version":"1"}', author: "user" },
+      { version: 2, body: '{"version":"2"}', author: "bucky" },
+    ]);
+    expect((await pulled() as unknown as { rev: number }).rev).toBe(before + 1);
+    const { id, at, ...entry } = (await info()).history[0]!;
+    expect(entry).toEqual({ kind: "ability", key: "coding", version: 2, removed: false, undoes: null, author: "bucky", fixed: true });
+    expect(await change({ op: "undo", id })).toMatchObject({ status: 400, body: { error: "Coding runs its newest version. Remove it to take it off." } });
+  });
+});
+
 describe("bots made before abilities", () => {
   it("each get Coding once, with no connector check, so land work keeps reaching them", async () => {
     await Box.connect("bot-brew", { caps: ["config"] });
@@ -142,11 +176,11 @@ describe("bots made before abilities", () => {
       expect(state.storage.sql.exec("SELECT 1 FROM settings WHERE key = 'coding_given'").toArray()).toEqual([]);
       new Desk(state, env);
     });
-    expect(await given()).toEqual([{ key: "coding", body: '{"version":"1"}', author: "bucky" }]);
+    expect(await given()).toEqual([{ key: "coding", body: '{"version":"2"}', author: "bucky" }]);
     expect((await pulled()).abilities).toEqual([CODING_INSTALL]);
 
     await change({ op: "remove", kind: "ability", key: "coding" });
     await runInDurableObject(desk(env), (_, state) => void new Desk(state, env));
-    expect((await given()).map((r) => r.body)).toEqual(['{"version":"1"}', null]);
+    expect((await given()).map((r) => r.body)).toEqual(['{"version":"2"}', null]);
   });
 });

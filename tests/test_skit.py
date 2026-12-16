@@ -178,6 +178,21 @@ class Instructions(Harness):
         self.assertIn("removed 1: AGENTS.md", self.skit("update"))
         self.assertFalse(placed.exists() or link.is_symlink())
 
+    def test_no_instructions_keeps_the_global_agents_md_off_until_instructions_turns_it_back_on(self):
+        self.agents_md("rule one\n")
+        self.commit()
+        placed, link = self.home / ".agents" / "AGENTS.md", self.home / ".claude" / "CLAUDE.md"
+        self.assertEqual(self.bootstrap("seo").returncode, 0)
+        self.assertTrue(link.is_symlink())
+        self.skit("install", "eng", "--no-instructions")
+        self.assertFalse(placed.exists() or link.is_symlink())
+        self.assertIn("global instructions off", self.skit("list"))
+        self.skit("update")
+        self.skit("install", "eng")
+        self.assertFalse(link.is_symlink())
+        self.skit("install", "--instructions")
+        self.assertEqual(link.read_text(), "rule one\n")
+
     def test_a_claude_md_skit_did_not_make_is_left_alone(self):
         self.agents_md("shared rules\n")
         self.commit()
@@ -195,6 +210,36 @@ class Instructions(Harness):
         self.skit("uninstall")
         self.assertFalse((self.home / ".agents" / "AGENTS.md").exists())
         self.assertFalse((self.home / ".claude" / "CLAUDE.md").is_symlink())
+
+
+class NothingSelected(Harness):
+    def test_a_bare_install_keeps_the_source_current_and_places_nothing_until_something_is_selected_or_after_it_goes(self):
+        (self.repo / "global").mkdir()
+        (self.repo / "global" / "AGENTS.md").write_text("rule\n")
+        self.commit()
+        claude_md, settings = self.home / ".claude" / "CLAUDE.md", self.home / ".claude" / "settings.json"
+        placed = lambda: sorted(p.name for p in self.store().iterdir()) if self.store().is_dir() else []
+
+        self.assertEqual(self.bootstrap("--agent", "claude").returncode, 0)
+        self.assertEqual((placed(), claude_md.exists(), settings.exists()), ([], False, False))
+        self.skill("seo", "seo-c")
+        self.commit()
+        self.skit("update")
+        checkout = self.home / ".agents" / "skit" / "source"
+        self.assertTrue((checkout / "skills" / "seo" / "seo-c").is_dir())
+        self.assertEqual(placed(), [])
+
+        self.skit("install", "eng")
+        self.assertEqual(placed(), ["base", "eng-a", "hook-runtime"])
+        self.assertTrue(claude_md.is_symlink())
+        self.assertIn("hook_runtime_dispatch.py claude PreToolUse", settings.read_text())
+
+        self.skit("remove", "eng")
+        self.assertEqual((placed(), claude_md.exists()), ([], False))
+        self.assertNotIn("hook_runtime_dispatch", settings.read_text())
+        listed = self.skit("list")
+        self.assertIn(f"source: file://{self.repo} at main", listed)
+        self.assertIn("selected: nothing", listed)
 
 
 class GitCredentials(Harness):
@@ -316,7 +361,7 @@ class RemoveAndUninstall(Harness):
         self.assertEqual(self.bootstrap("seo", "eng").returncode, 0)
 
     def test_remove_takes_only_what_was_selected_by_name(self):
-        self.assertIn("always installed", self.skit("remove", "shared", ok=False))
+        self.assertIn("comes with any selection", self.skit("remove", "shared", ok=False))
         self.assertIn("seo-a comes with the seo bundle", self.skit("remove", "seo-a", ok=False))
         self.assertIn("removed 2: seo-a, seo-b", self.skit("remove", "seo"))
         self.assertEqual(self.installed(), ["base", "eng-a", "hook-runtime"])
