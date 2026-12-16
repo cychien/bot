@@ -1,9 +1,11 @@
-import { applyD1Migrations, env, reset } from "cloudflare:test";
+import { applyD1Migrations, env, reset, runInDurableObject } from "cloudflare:test";
 import { exports } from "cloudflare:workers";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { gitAccess, readLinkState, signLinkState } from "../src/connectors/github";
+import { gitAccess, githubHappening, readLinkState, signLinkState } from "../src/connectors/github";
+import type { ConnectorEvent } from "../src/connector";
 import { FOUNDER, type BotId } from "../src/identity";
 import { ledger } from "../src/ledger";
+import { vault } from "../src/vault";
 import { issueBotToken } from "../src/tokens";
 
 const ORIGIN = "https://gw.example.com";
@@ -14,6 +16,7 @@ let appKeyPem = "";
 
 type Sent = { url: string; method: string; auth: string | null; body: string };
 let sent: Sent[] = [];
+let triggered: ConnectorEvent[][] = [];
 
 const REPOS = [
   { id: 501, full_name: "cychien/garden", private: true },
@@ -25,6 +28,7 @@ function fakeGithub(one: Sent): Response {
   if (url === "https://github.com/login/oauth/access_token") {
     return Response.json(JSON.parse(one.body).code === "good" ? { access_token: "ghu_user" } : { error: "bad_verification_code" });
   }
+  if (url === "https://api.github.com/user") return Response.json({ login: "Cychien" });
   if (url.startsWith("https://api.github.com/user/installations")) return Response.json({ installations: [{ id: 77, account: { login: "cychien" } }] });
   const minting = /^https:\/\/api\.github\.com\/app\/installations\/(\d+)\/access_tokens$/.exec(url);
   if (minting && method === "POST") {
@@ -70,6 +74,14 @@ beforeAll(async () => {
 beforeEach(async () => {
   await applyD1Migrations(env.DIRECTORY, env.TEST_MIGRATIONS);
   sent = [];
+  triggered = [];
+  (env as { NOTICES?: unknown }).NOTICES = {
+    connectionChanged: async () => {},
+    trigger: async (_account: string, events: ConnectorEvent[]) => {
+      triggered.push(events);
+      return events.map((e) => ({ event: e.id, runs: 1, privateNote: null }));
+    },
+  };
   clock += 3600_000 * 24;
   vi.spyOn(Date, "now").mockImplementation(() => clock);
   Object.assign(env, { GITHUB_APP_PRIVATE_KEY: appKeyPem, GITHUB_APP_SLUG: "bucky-dev", GITHUB_CLIENT_ID: "Iv1.client", GITHUB_CLIENT_SECRET: "client-secret" });
@@ -138,6 +150,17 @@ describe("linking an installation", () => {
     expect(await env.DIRECTORY.prepare("SELECT provider, external, account FROM routes").all().then((r) => r.results)).toEqual([{ provider: "github", external: "77", account: FOUNDER }]);
   });
 
+  it("adds who installed to a link made before it was kept", async () => {
+    const box = vault(env, FOUNDER);
+    await runInDurableObject(box, (_, state) => {
+      state.storage.sql.exec("CREATE TABLE github_links (installation INTEGER PRIMARY KEY, label TEXT NOT NULL, created_at INTEGER NOT NULL)");
+      state.storage.sql.exec("INSERT INTO github_links VALUES (77, 'cychien', 1)");
+    });
+    expect(await box.githubAudience(77, 501)).toEqual({ installer: null, bots: [] });
+    await box.githubLinked(77, "cychien", "Cychien");
+    expect(await box.githubAudience(77, 501)).toEqual({ installer: "Cychien", bots: [] });
+  });
+
   it("says an organization's install waits for its owners", async () => {
     const session = await ledger(env).createClientSession("phone");
     const { installUrl } = (await rpc.githubLinks(session, "garden")) as { installUrl: string };
@@ -189,5 +212,84 @@ describe("a bot's repositories, through the git proxy", () => {
 
     expect(await rpc.githubDetach(session, "garden")).toEqual({ ok: true });
     expect((await git(token, "cychien/garden")).status).toBe(404);
+  });
+});
+
+const ISSUE = {
+  action: "opened",
+  issue: { number: 12, title: "Roses wilt", body: "The roses by the gate wilt by noon.", html_url: "https://github.com/cychien/garden/issues/12", state: "open", user: { login: "ana" }, labels: [{ name: "bug" }, { name: "beds" }] },
+  repository: { id: 501, full_name: "cychien/garden" },
+  sender: { login: "ana", type: "User" },
+  installation: { id: 77 },
+};
+const PULL = {
+  action: "closed",
+  pull_request: { number: 13, title: "Water on Fridays", body: "Moves watering.", html_url: "https://github.com/cychien/garden/pull/13", state: "closed", merged: true, draft: false, user: { login: "cychien" }, labels: [], head: { ref: "bot/watering" }, base: { ref: "main" } },
+  repository: { id: 501, full_name: "cychien/garden" },
+  sender: { login: "cychien", type: "User" },
+  installation: { id: 77 },
+};
+
+describe("GitHub events, to the bots whose connection grants the repository", () => {
+  it("keeps what a rule matches and a run reads, and drops what no rule takes", () => {
+    expect(githubHappening("issues", ISSUE)).toEqual({
+      installation: 77,
+      repoId: 501,
+      kind: "github.issue",
+      place: "cychien/garden",
+      source: "GitHub cychien/garden#12",
+      actor: "ana",
+      text: "Roses wilt\n\nThe roses by the gate wilt by noon.",
+      fields: { action: "opened", number: "12", title: "Roses wilt", author: "ana", state: "open", url: "https://github.com/cychien/garden/issues/12", labels: "bug, beds" },
+    });
+    expect(githubHappening("pull_request", PULL)?.fields).toEqual({
+      action: "closed", number: "13", title: "Water on Fridays", author: "cychien", state: "closed", url: "https://github.com/cychien/garden/pull/13", draft: "no", merged: "yes", branch: "bot/watering", base: "main",
+    });
+    const review = { ...PULL, action: "submitted", review: { state: "CHANGES_REQUESTED", body: "Not on Fridays.", html_url: "https://github.com/cychien/garden/pull/13#pullrequestreview-1" } };
+    expect(githubHappening("pull_request_review", review)).toMatchObject({
+      kind: "github.pull_request",
+      text: "Water on Fridays\n\nNot on Fridays.",
+      fields: { action: "submitted", review: "changes_requested", url: "https://github.com/cychien/garden/pull/13#pullrequestreview-1" },
+    });
+    expect(githubHappening("issues", { ...ISSUE, action: "assigned" })).toBeNull();
+    expect(githubHappening("issues", { ...ISSUE, sender: { login: "bucky-dev[bot]", type: "Bot" } })).toBeNull();
+    expect(githubHappening("issues", { ...ISSUE, issue: { ...ISSUE.issue, pull_request: {} } })).toBeNull();
+    expect(githubHappening("push", ISSUE)).toBeNull();
+    expect(githubHappening("issues", { ...ISSUE, installation: undefined })).toBeNull();
+  });
+
+  it("reaches only the bots given that repository, in the accounts that linked the installation, and knows the owner", async () => {
+    const session = await ledger(env).createClientSession("phone");
+    expect(await rpc.githubEvent("issues", "d-0", JSON.stringify(ISSUE))).toEqual({ bots: 0 });
+    await installed();
+    await rpc.githubAttach(session, "garden", 77, [{ id: 501, access: "write" }]);
+    await rpc.githubAttach(session, "seo", 77, [{ id: 502, access: "read" }]);
+
+    expect(await rpc.githubEvent("issues", "d-1", JSON.stringify(ISSUE))).toEqual({ bots: 1 });
+    expect(triggered).toEqual([[{
+      id: "d-1",
+      kind: "github.issue",
+      bot: "garden",
+      connection: "github",
+      actor: { id: "ana", name: "ana", isOwner: false },
+      place: "cychien/garden",
+      source: "GitHub cychien/garden#12",
+      text: "Roses wilt\n\nThe roses by the gate wilt by noon.",
+      fields: { action: "opened", number: "12", title: "Roses wilt", author: "ana", state: "open", url: "https://github.com/cychien/garden/issues/12", labels: "bug, beds" },
+      reply: null,
+      at: clock,
+    }]]);
+    triggered = [];
+    expect(await rpc.githubEvent("pull_request", "d-2", JSON.stringify(PULL))).toEqual({ bots: 1 });
+    expect(triggered[0]![0]).toMatchObject({ kind: "github.pull_request", bot: "garden", actor: { id: "cychien", isOwner: true } });
+
+    triggered = [];
+    expect(await rpc.githubEvent("issues", "d-3", JSON.stringify({ ...ISSUE, repository: { id: 503, full_name: "cychien/bot" } }))).toEqual({ bots: 0 });
+    expect(await rpc.githubEvent("issues", "d-4", JSON.stringify({ ...ISSUE, installation: { id: 99 } }))).toEqual({ bots: 0 });
+    expect(await rpc.githubEvent("issues", "d-5", "not json")).toEqual({ bots: 0 });
+    expect(triggered).toEqual([]);
+
+    await rpc.githubDetach(session, "garden");
+    expect(await rpc.githubEvent("issues", "d-6", JSON.stringify(ISSUE))).toEqual({ bots: 0 });
   });
 });

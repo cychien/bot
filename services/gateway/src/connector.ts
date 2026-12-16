@@ -116,6 +116,9 @@ export interface GithubContract {
   githubAttach(token: string, bot: string, installation: number, repos: { id: number; access: "read" | "write" }[]): Promise<{ label: string; repos: GithubRepoInfo[] } | { error: string }>;
   githubConnection(token: string, bot: string): Promise<{ installation: number; label: string; repos: GithubRepoInfo[] } | null | { error: string }>;
   githubDetach(token: string, bot: string): Promise<{ ok: true } | { error: string }>;
+  /** A webhook the relay verified with GITHUB_WEBHOOK_SECRET, by its `X-GitHub-Event` name, the digest of its signed
+   * body, and the body. Handed to every bot whose connection grants the repository; how many it reached. */
+  githubEvent(event: string, delivery: string, body: string): Promise<{ bots: number }>;
 }
 
 /** A message a run posted where its event came from, as the provider names it, so later phases edit it. */

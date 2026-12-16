@@ -126,8 +126,12 @@ export class Vault extends DurableObject<Env> {
   }
 
   /** Called only after the person installing proved they can see `installation`. */
-  async githubLinked(installation: number, label: string): Promise<void> {
-    this.github().link(installation, label, Date.now());
+  async githubLinked(installation: number, label: string, installer: string): Promise<void> {
+    this.github().link(installation, label, installer, Date.now());
+  }
+
+  async githubAudience(installation: number, repoId: number): Promise<{ installer: string | null; bots: BotId[] }> {
+    return this.github().audience(installation, repoId);
   }
 
   async githubRepos(installation: number): Promise<{ id: number; slug: string; private: boolean }[] | { error: string }> {

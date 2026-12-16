@@ -43,12 +43,15 @@ export class Versions {
     const history = this.sql.exec(
       `SELECT id, kind, key, version, body IS NULL AS removed, author, undoes, at,
          (SELECT json_extract(p.body, '$.trigger.on') FROM config_versions p WHERE p.scope = v.scope AND p.kind = v.kind AND p.key = v.key
-            AND p.state = 'applied' AND p.body IS NOT NULL AND p.version <= v.version ORDER BY p.version DESC LIMIT 1) AS trigger_on
+            AND p.state = 'applied' AND p.body IS NOT NULL AND p.version <= v.version ORDER BY p.version DESC LIMIT 1) AS trigger_on,
+         (SELECT p.body IS NOT NULL FROM config_versions p WHERE p.scope = v.scope AND p.kind = v.kind AND p.key = v.key
+            AND p.state = 'applied' AND p.version < v.version ORDER BY p.version DESC LIMIT 1) AS existed
        FROM config_versions v WHERE scope = ? AND state = 'applied' AND version > 0 ORDER BY id DESC LIMIT 100`, scope,
     ).toArray().map((row): Version => ({
       id: Number(row.id), kind: row.kind as Item["kind"], key: String(row.key), version: Number(row.version), at: Number(row.at),
       removed: Boolean(row.removed), undoes: row.undoes === null ? null : Number(row.undoes), author: String(row.author),
       ...(row.trigger_on === "event" ? { rule: true as const } : {}),
+      ...(!row.removed && !row.existed && (row.kind === "skill" || row.kind === "automation") ? { added: true as const } : {}),
     }));
     const runs = this.sql.exec("SELECT id, next_due, last_run_at, tab FROM automations WHERE bot = ? ORDER BY id", scope).toArray().map((row): AutomationRun => ({
       id: String(row.id), nextRunAt: row.next_due === null ? null : Number(row.next_due), lastRunAt: row.last_run_at === null ? null : Number(row.last_run_at), tab: row.tab === null ? null : String(row.tab),

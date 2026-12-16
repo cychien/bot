@@ -77,7 +77,7 @@ export function installUrl(env: Env, state: string): string | null {
 
 /** Whether the person who came back from installing can see `installation`, by the user token their install's
  * authorization `code` buys: the installation's owner (a user or an organization) as its label, or why not. */
-export async function installationOwned(env: Env, code: string, installation: number): Promise<{ label: string } | { error: string }> {
+export async function installationOwned(env: Env, code: string, installation: number): Promise<{ label: string; installer: string } | { error: string }> {
   if (!env.GITHUB_CLIENT_ID || !env.GITHUB_CLIENT_SECRET) return { error: "This Bucky has no GitHub sign-in (GITHUB_CLIENT_ID)." };
   aim(env);
   let response: Response;
@@ -92,13 +92,14 @@ export async function installationOwned(env: Env, code: string, installation: nu
   }
   const answer = (await response.json().catch(() => ({}))) as { access_token?: string; error?: string };
   if (!answer.access_token) return { error: "GitHub did not confirm who installed the App. Connect GitHub again." };
+  const me = await expect<{ login: string }>(await github("/user", answer.access_token), "your GitHub account");
   for (let page = 1; page <= PAGES; page++) {
     const list = await expect<{ installations: { id: number; account?: { login?: string } }[] }>(
       await github(`/user/installations?per_page=100&page=${page}`, answer.access_token),
       "your installations",
     );
     const found = list.installations.find((i) => i.id === installation);
-    if (found) return { label: found.account?.login ?? `installation ${installation}` };
+    if (found) return { label: found.account?.login ?? `installation ${installation}`, installer: me.login };
     if (list.installations.length < 100) break;
   }
   return { error: "Your GitHub account cannot see that installation, so it was not connected." };
@@ -128,4 +129,74 @@ export async function installationRepos(env: Env, installation: number, now: num
     if (error instanceof GitHubFailure) return { error: error.status === 404 ? "The App is no longer installed there. Connect GitHub again." : error.message };
     throw error;
   }
+}
+
+/** The webhooks that set off rules, and the actions of each worth a run; the rest (edits of a pull request's code,
+ * assignments, review comments) are left to the bot's own reading. */
+export const GITHUB_HOOKS: Record<string, readonly string[]> = {
+  issues: ["opened", "edited", "closed", "reopened", "labeled"],
+  pull_request: ["opened", "reopened", "closed", "ready_for_review", "labeled"],
+  pull_request_review: ["submitted"],
+};
+export const GITHUB_TEXT_LIMIT = 8000;
+
+type Who = { login?: string; type?: string };
+type Item = { number?: number; title?: string; body?: string | null; html_url?: string; state?: string; user?: Who; labels?: { name?: string }[]; merged?: boolean; draft?: boolean; head?: { ref?: string }; base?: { ref?: string } };
+
+/** What happened, before it is addressed to each bot whose connection includes the repository. Null for a webhook or
+ * action no rule takes, and for one a bot account sent (the App's own pull requests and comments). */
+export interface GithubHappening {
+  installation: number;
+  repoId: number;
+  kind: "github.issue" | "github.pull_request";
+  place: string;
+  source: string;
+  actor: string;
+  text: string;
+  fields: Record<string, string>;
+}
+
+export function githubHappening(event: string, payload: unknown): GithubHappening | null {
+  const p = (payload ?? {}) as { action?: string; issue?: Item & { pull_request?: unknown }; pull_request?: Item; review?: { state?: string; body?: string | null; html_url?: string }; repository?: { id?: number; full_name?: string }; sender?: Who; installation?: { id?: number } };
+  if (!GITHUB_HOOKS[event]?.includes(p.action ?? "")) return null;
+  const installation = p.installation?.id;
+  const repoId = p.repository?.id;
+  const slug = p.repository?.full_name;
+  const actor = p.sender?.login;
+  if (!Number.isSafeInteger(installation) || !Number.isSafeInteger(repoId) || !slug || !actor || p.sender?.type === "Bot") return null;
+  const item = event === "issues" ? p.issue : p.pull_request;
+  if (!item || !Number.isSafeInteger(item.number) || (event === "issues" && p.issue?.pull_request)) return null;
+  const fields: Record<string, string> = {
+    action: p.action!,
+    number: String(item.number),
+    title: item.title ?? "",
+    author: item.user?.login ?? "",
+    state: item.state ?? "",
+    url: item.html_url ?? "",
+  };
+  const labels = (item.labels ?? []).map((l) => l.name).filter((n): n is string => !!n);
+  if (labels.length) fields.labels = labels.join(", ");
+  if (event !== "issues") {
+    fields.draft = item.draft ? "yes" : "no";
+    if (p.action === "closed") fields.merged = item.merged ? "yes" : "no";
+    if (item.head?.ref) fields.branch = item.head.ref;
+    if (item.base?.ref) fields.base = item.base.ref;
+  }
+  let body = item.body ?? "";
+  if (event === "pull_request_review") {
+    fields.review = (p.review?.state ?? "").toLowerCase();
+    if (p.review?.html_url) fields.url = p.review.html_url;
+    body = p.review?.body ?? "";
+  }
+  const text = `${item.title ?? ""}\n\n${body}`.trim();
+  return {
+    installation: installation!,
+    repoId: repoId!,
+    kind: event === "issues" ? "github.issue" : "github.pull_request",
+    place: slug,
+    source: `GitHub ${slug}#${item.number}`,
+    actor,
+    text: text.length > GITHUB_TEXT_LIMIT ? `${text.slice(0, GITHUB_TEXT_LIMIT)}…` : text,
+    fields,
+  };
 }

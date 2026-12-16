@@ -1,10 +1,12 @@
 import { cloudflareTest } from "@cloudflare/vitest-plugin";
 import { defineConfig } from "vitest/config";
 
-// The gateway the relay binds, as far as the relay can tell: the two methods of GatewayContract. Tests never reach
+// The gateway the relay binds, as far as the relay can tell: the methods of GatewayContract it calls, and `heard()`,
+// which reads back the webhooks handed to githubEvent. Tests never reach
 // the real gateway or GitHub; a test that needs a refusal names the repository "refused/<error>".
 const GATEWAY = `
 import { WorkerEntrypoint } from "cloudflare:workers";
+const events = [];
 export class GatewayRpc extends WorkerEntrypoint {
   async installationToken(repo, access, caller) {
     if (repo.startsWith("refused/")) return { status: 409, error: repo.slice(8), message: "refused by the test gateway" };
@@ -16,6 +18,13 @@ export class GatewayRpc extends WorkerEntrypoint {
   }
   async machineToken(token) {
     return token === "machine-token" ? "test-machine" : null;
+  }
+  async githubEvent(event, delivery, body) {
+    events.push({ event, delivery, action: JSON.parse(body).action });
+    return { bots: 1 };
+  }
+  async heard() {
+    return events.splice(0);
   }
 }
 export default { fetch: () => new Response(null, { status: 404 }) };

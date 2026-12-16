@@ -58,7 +58,7 @@ async function asked(text: string) {
 
 describe("the bot's own settings", () => {
   it("sets up a routine the owner asked for in chat, shows it as a card in that tab, and runs it", async () => {
-    const { box, tab } = await asked("every morning at 01:05 UTC, summarize my inbox");
+    const { box, phone, tab } = await asked("every morning at 01:05 UTC, summarize my inbox");
     const answer = await bucky({ id: "1", tool: "change_setting", args: { change: morning() } });
     const id = (await info("brew-site")).history[0]!.id;
     expect(answer).toEqual({ ok: true, text: `Done: Added routine "Morning brief" (change ${id}). The owner sees it in this chat with an Undo. It runs next at 2093-12-07T01:05:01.123Z.` });
@@ -68,7 +68,7 @@ describe("the bot's own settings", () => {
         card: { id: `v:${id}`, kind: "change", title: 'Added routine "Morning brief"', detail: "Every day at 01:05, UTC\nSummarize the inbox", state: "open", outcome: null, links: [], change: { id } },
       },
     ]);
-    expect((await info("brew-site")).history.map((v) => [v.kind, v.key, v.author, v.rule])).toEqual([["automation", "morning", "bot", undefined]]);
+    expect((await info("brew-site")).history.map((v) => [v.kind, v.key, v.author, v.rule, v.added])).toEqual([["automation", "morning", "bot", undefined, true]]);
 
     expect(await bucky({ id: "1", tool: "change_setting", args: { change: morning() } })).toEqual(answer);
     expect((await info("brew-site")).history).toHaveLength(1);
@@ -77,6 +77,8 @@ describe("the bot's own settings", () => {
     await box.send({ t: "synced", rev: (await info("brew-site")).rev, ok: true, detail: null });
     await tick(DUE - T0);
     expect(box.turns().map((t) => t.turn)).toEqual(["c:c1", `r:brew-site:morning:${DUE}`]);
+    const opened = phone.frames.filter((f) => f.t === "event" && f.kind === "tab").map((f) => (f as { tab: { automation?: string; openedBy?: string } }).tab);
+    expect(opened.filter((t) => t.automation).map((t) => [t.automation, t.openedBy])).toContainEqual(["morning", "routine"]);
   });
 
   it("refuses what the rules do not allow, with the reason, and changes nothing", async () => {
@@ -118,6 +120,15 @@ describe("the bot's own settings", () => {
     const undo = await bucky({ id: "2", tool: "undo_change", args: { change: (await info("brew-site")).history[0]!.id } });
     expect(undo.text).toMatch(/^Done: Undid a change to routine "Morning brief" \(change \d+\)\. The owner sees it in this chat with an Undo\. It runs next at 2093-12-07T01:05:01\.123Z\.$/);
     expect((await info("brew-site")).items.find((i) => i.kind === "automation")!.body).toMatchObject({ title: "Morning brief" });
+    await owner({ op: "remove", kind: "automation", key: "morning" }, (await info("brew-site")).rev);
+    await owner(morning(), (await info("brew-site")).rev);
+    expect((await info("brew-site")).history.map((v) => [v.undoes === null ? "" : "undo", v.removed, v.added ?? false])).toEqual([
+      ["", false, true],
+      ["", true, false],
+      ["undo", false, false],
+      ["", false, false],
+      ["", false, true],
+    ]);
   });
 
   it("lists the bot's settings in the shape a change takes", async () => {

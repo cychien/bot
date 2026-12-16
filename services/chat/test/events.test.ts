@@ -74,6 +74,19 @@ describe("what an event may do", () => {
     expect(fired(rows, message, "owner").map((r) => r.automation.id)).toEqual(["triage", "anywhere", "owner-only", "allowed"]);
   });
 
+  it("matches a repository as GitHub names it, whatever case the rule wrote it in", () => {
+    const merged = event({ kind: "github.pull_request", connection: "github", place: "Cychien/Brew-Site", actor: STRANGER, fields: { action: "closed", merged: "yes" } });
+    const github = (id: string, trigger: Record<string, unknown>) => row(rule({ id }, { event: "github.pull_request", connection: "github", ...trigger }));
+    const rows = [
+      github("site", { place: "cychien/brew-site", filter: { merged: "yes" } }),
+      github("all", { place: null }),
+      github("other", { place: "cychien/brew" }),
+      github("open", { place: null, filter: { action: "opened" } }),
+      row(rule({ id: "slack" }, { place: null })),
+    ];
+    expect(fired(rows, merged, "stranger").map((r) => r.automation.id)).toEqual(["site", "all"]);
+  });
+
   it("runs a mention for the owner and the people they allow, and tells anyone else privately", () => {
     expect(directAsk(event(), "owner")).toEqual({ run: true, privateNote: null });
     expect(directAsk(event(), "allowed")).toEqual({ run: true, privateNote: null });
@@ -140,6 +153,7 @@ describe("events reaching the Desk", () => {
 
   it("fires a channel rule for anyone, and sends what they wrote as information", async () => {
     const box = await Box.connect("bot-brew", { caps: ["config", "info"] });
+    const phone = await device();
     await connectSlack();
     await addRule(rule());
     const message = event({ id: "Ev2", kind: "slack.message", actor: STRANGER, text: "the form is broken" });
@@ -147,6 +161,8 @@ describe("events reaching the Desk", () => {
     await tick(0);
     expect(box.turns().map((t) => [t.turn, t.info])).toEqual([["e:brew-site:triage:Ev2", [{ source: "Slack #garden", author: "Max", text: "the form is broken" }]]]);
     expect(await rows("SELECT title, automation FROM tabs WHERE main = 0")).toEqual([{ title: "Triage", automation: "triage" }]);
+    const opened = phone.frames.filter((f) => f.t === "event" && f.kind === "tab").map((f) => (f as { tab: { automation?: string; openedBy?: string } }).tab);
+    expect(opened.filter((t) => t.automation).map((t) => [t.automation, t.openedBy])).toContainEqual(["triage", "rule"]);
   });
 
   it("holds outside content back from a box that cannot keep it apart, tells the owner once, and sends it once the box can", async () => {
