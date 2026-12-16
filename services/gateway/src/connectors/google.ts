@@ -29,6 +29,7 @@ export function googleEndpoints(env: Env) {
     gmail: local ? `${local}/gmail/v1` : "https://gmail.googleapis.com/gmail/v1",
     calendar: local ? `${local}/calendar/v3` : "https://www.googleapis.com/calendar/v3",
     drive: local ? `${local}/drive/v3` : "https://www.googleapis.com/drive/v3",
+    certs: local ? `${local}/oauth2/v3/certs` : "https://www.googleapis.com/oauth2/v3/certs",
   };
 }
 
@@ -141,4 +142,178 @@ function base64(bytes: Uint8Array): string {
   let s = "";
   for (let i = 0; i < bytes.length; i += 0x8000) s += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
   return btoa(s);
+}
+
+/** How long before an event `google.event_soon` fires, and how often the Vault looks. */
+export const SOON_MS = 15 * 60_000;
+export const SOON_EVERY_MS = 5 * 60_000;
+/** A Gmail watch lasts 7 days; it is renewed once it has fewer than 6 left, so about daily. */
+export const WATCH_RENEW_LEFT_MS = 6 * 86_400_000;
+
+type Jwk = JsonWebKey & { kid?: string };
+let certs: { keys: Jwk[]; until: number } | null = null;
+
+/** Whether a Pub/Sub push carries Google's OIDC token for our push subscription: signed by Google (RS256, its published
+ * keys), for `GOOGLE_PUSH_AUDIENCE`, as the service account `GOOGLE_PUSH_ACCOUNT`, and not expired. */
+export async function verifyPush(env: Env, authorization: string | null, now: number): Promise<boolean> {
+  if (!env.GOOGLE_PUSH_AUDIENCE || !env.GOOGLE_PUSH_ACCOUNT) return false;
+  const jwt = /^Bearer ([\w-]+)\.([\w-]+)\.([\w-]+)$/.exec(authorization ?? "");
+  if (!jwt) return false;
+  const [, head, body, signature] = jwt;
+  let header: { alg?: string; kid?: string };
+  let claims: { iss?: string; aud?: string; email?: string; email_verified?: boolean; exp?: number };
+  try {
+    header = JSON.parse(text(fromBase64Url(head!)));
+    claims = JSON.parse(text(fromBase64Url(body!)));
+  } catch {
+    return false;
+  }
+  if (header.alg !== "RS256" || !header.kid) return false;
+  if (claims.iss !== "https://accounts.google.com" && claims.iss !== "accounts.google.com") return false;
+  if (claims.aud !== env.GOOGLE_PUSH_AUDIENCE || claims.email !== env.GOOGLE_PUSH_ACCOUNT || claims.email_verified !== true) return false;
+  if (typeof claims.exp !== "number" || claims.exp * 1000 <= now) return false;
+  const jwk = (await googleCerts(env, now, header.kid)).find((k) => k.kid === header.kid);
+  if (!jwk) return false;
+  const key = await crypto.subtle.importKey("jwk", { kty: jwk.kty, n: jwk.n, e: jwk.e, alg: "RS256", ext: true }, { name: "RSASSA-PKCS1-v1_5", hash: "SHA-256" }, false, ["verify"]);
+  return crypto.subtle.verify("RSASSA-PKCS1-v1_5", key, fromBase64Url(signature!), new TextEncoder().encode(`${head}.${body}`));
+}
+
+async function googleCerts(env: Env, now: number, kid: string): Promise<Jwk[]> {
+  if (certs && certs.until > now && certs.keys.some((k) => k.kid === kid)) return certs.keys;
+  const response = await fetch(googleEndpoints(env).certs).catch(() => null);
+  const keys = ((await response?.json().catch(() => null)) as { keys?: Jwk[] } | null)?.keys ?? [];
+  if (keys.length) certs = { keys, until: now + 3_600_000 };
+  return keys;
+}
+
+/** What a Pub/Sub push from Gmail says: which mailbox changed, and its history id now. */
+export function pushedMail(body: string): { mailbox: string; historyId: string } | null {
+  try {
+    const data = (JSON.parse(body) as { message?: { data?: string } }).message?.data;
+    const said = JSON.parse(text(fromBase64Url(data!.replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "")))) as { emailAddress?: string; historyId?: string | number };
+    return said.emailAddress && /^\d{1,20}$/.test(String(said.historyId)) ? { mailbox: said.emailAddress.toLowerCase(), historyId: String(said.historyId) } : null;
+  } catch {
+    return null;
+  }
+}
+
+interface MailPart {
+  mimeType?: string;
+  headers?: { name: string; value: string }[];
+  body?: { data?: string };
+  parts?: MailPart[];
+}
+
+export interface MailMessage {
+  id: string;
+  threadId: string;
+  labelIds?: string[];
+  snippet?: string;
+  payload?: MailPart;
+}
+
+const MAIL_TEXT_LIMIT = 4000;
+
+/** The message's own words: its plain-text part, else its HTML part without tags, else Gmail's snippet. */
+export function mailText(m: MailMessage): string {
+  const find = (part: MailPart | undefined, type: string): string | null => {
+    if (!part) return null;
+    if (part.mimeType === type && part.body?.data) return text(fromBase64Url(part.body.data));
+    for (const p of part.parts ?? []) {
+      const found = find(p, type);
+      if (found !== null) return found;
+    }
+    return null;
+  };
+  const plain = find(m.payload, "text/plain");
+  const html = plain === null ? find(m.payload, "text/html") : null;
+  const words = plain ?? (html === null ? entities(m.snippet ?? "") : entities(html.replace(/<(style|script)[\s\S]*?<\/\1>/gi, "").replace(/<br\s*\/?>|<\/p>/gi, "\n").replace(/<[^>]+>/g, "")));
+  const trimmed = words.replace(/\r\n/g, "\n").replace(/\n{3,}/g, "\n\n").trim();
+  return trimmed.length > MAIL_TEXT_LIMIT ? `${trimmed.slice(0, MAIL_TEXT_LIMIT)}…` : trimmed;
+}
+
+/** What a new message in the inbox gives a rule: the sender as the actor, the mailbox as the place. */
+export function mailHappening(m: MailMessage, mailbox: string) {
+  const header = (name: string) => m.payload?.headers?.find((h) => h.name.toLowerCase() === name.toLowerCase())?.value ?? "";
+  const from = address(header("From"));
+  const subject = header("Subject");
+  return {
+    actor: { id: from.email, name: from.name || from.email, isOwner: from.email === mailbox },
+    place: mailbox,
+    source: `Gmail from ${from.name || from.email || "someone"}: ${subject || "(no subject)"}`,
+    text: mailText(m),
+    fields: {
+      from: from.email,
+      from_name: from.name,
+      to: header("To"),
+      subject,
+      id: m.id,
+      thread_id: m.threadId,
+      message_id: header("Message-ID"),
+      labels: (m.labelIds ?? []).join(","),
+    },
+  };
+}
+
+/** Whether a message added to the mailbox is new mail in the inbox, not the owner's own sent mail or a draft. */
+export function inboxMail(labels: string[] | undefined): boolean {
+  const l = labels ?? [];
+  return l.includes("INBOX") && !l.some((x) => x === "SENT" || x === "DRAFT" || x === "SPAM" || x === "TRASH");
+}
+
+export interface CalendarEvent {
+  id: string;
+  status?: string;
+  summary?: string;
+  description?: string;
+  location?: string;
+  htmlLink?: string;
+  start?: { dateTime?: string; date?: string };
+  end?: { dateTime?: string; date?: string };
+  attendees?: { email?: string }[];
+}
+
+/** An event that starts within SOON_MS of `now`, as `google.event_soon` gives it; null for any other (all-day,
+ * cancelled, already started). The owner's own calendar, so the owner is the actor. */
+export function soonHappening(e: CalendarEvent, mailbox: string, now: number) {
+  const start = e.start?.dateTime ? Date.parse(e.start.dateTime) : NaN;
+  if (e.status === "cancelled" || Number.isNaN(start) || start <= now || start > now + SOON_MS) return null;
+  const title = e.summary ?? "(no title)";
+  return {
+    key: `${e.id}@${e.start!.dateTime}`,
+    actor: { id: mailbox, name: mailbox, isOwner: true },
+    place: mailbox,
+    source: `Google Calendar: ${title}`,
+    text: (e.description ?? "").slice(0, 4000),
+    fields: {
+      title,
+      start: e.start!.dateTime!,
+      end: e.end?.dateTime ?? "",
+      location: e.location ?? "",
+      link: e.htmlLink ?? "",
+      minutes: String(Math.round((start - now) / 60_000)),
+      event_id: e.id,
+      attendees: (e.attendees ?? []).map((a) => a.email ?? "").filter(Boolean).slice(0, 20).join(","),
+    },
+  };
+}
+
+function address(value: string): { name: string; email: string } {
+  const bracketed = /^\s*"?([^"<]*?)"?\s*<([^>]+)>\s*$/.exec(value);
+  if (bracketed) return { name: bracketed[1]!.trim(), email: bracketed[2]!.trim().toLowerCase() };
+  return { name: "", email: value.trim().toLowerCase() };
+}
+
+const ENTITIES: Record<string, string> = { amp: "&", lt: "<", gt: ">", quot: '"', "#39": "'", apos: "'", nbsp: " " };
+function entities(s: string): string {
+  return s.replace(/&(amp|lt|gt|quot|#39|apos|nbsp);/g, (_, e: string) => ENTITIES[e]!);
+}
+
+function fromBase64Url(s: string): Uint8Array {
+  const b = atob(s.replace(/-/g, "+").replace(/_/g, "/").padEnd(Math.ceil(s.length / 4) * 4, "="));
+  return Uint8Array.from(b, (c) => c.charCodeAt(0));
+}
+
+function text(bytes: Uint8Array): string {
+  return new TextDecoder().decode(bytes);
 }

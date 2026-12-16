@@ -160,7 +160,9 @@ export class Versions {
       const { name, job } = JSON.parse(body);
       this.sql.exec("UPDATE projects SET label = ?, job = ? WHERE name = ?", name, job, scope);
     }
-    this.sql.exec("UPDATE projects SET rev = ?, synced_detail = NULL WHERE name = ? OR ? = '*'", landed, scope, scope);
+    // An Allow lands a waiting change under its own earlier id, so the revision only ever moves forward from it: the
+    // box applies a bundle only when its revision is newer than the one it holds.
+    this.sql.exec("UPDATE projects SET rev = max(coalesce(rev, 0) + 1, ?), synced_detail = NULL WHERE name = ? OR ? = '*'", landed, scope, scope);
     return landed;
   }
 

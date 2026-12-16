@@ -1,7 +1,9 @@
-import { applyD1Migrations, env, reset, runInDurableObject } from "cloudflare:test";
+import { applyD1Migrations, createExecutionContext, env, reset, runDurableObjectAlarm, runInDurableObject, waitOnExecutionContext } from "cloudflare:test";
 import { exports } from "cloudflare:workers";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { connectUrl, grantedProducts, rawMail, readGoogleState, signGoogleState } from "../src/connectors/google";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { connectUrl, grantedProducts, mailHappening, mailText, pushedMail, rawMail, readGoogleState, signGoogleState, soonHappening, verifyPush } from "../src/connectors/google";
+import type { ConnectorEvent } from "../src/connector";
+import { googleDelivered, googlePushed } from "../src/hooks";
 import { readLinkState } from "../src/connectors/github";
 import type { OnBehalf } from "../src/contract";
 import { FOUNDER, type BotId } from "../src/identity";
@@ -21,6 +23,18 @@ type Sent = { url: string; method: string; auth: string | null; body: string };
 let sent: Sent[] = [];
 let grantedScope = ALL;
 let refreshAnswer: Record<string, unknown> = { access_token: "ya29.minted", expires_in: 3600 };
+let historyAnswer: Record<string, unknown> = {};
+let calendarItems: unknown[] = [{ summary: "Prune the roses" }];
+let pushKeys: CryptoKeyPair;
+let pushJwk: JsonWebKey;
+const PUSH = { GOOGLE_PUSH_TOPIC: "projects/bucky/topics/gmail", GOOGLE_PUSH_AUDIENCE: "https://gw.example.com/hooks/google", GOOGLE_PUSH_ACCOUNT: "push@bucky.iam.gserviceaccount.com" };
+const NEW_MAIL = {
+  id: "m7",
+  threadId: "t7",
+  labelIds: ["INBOX", "UNREAD"],
+  snippet: "Can you prune them? It&#39;s late",
+  payload: { headers: [{ name: "From", value: "Bea Roe <Bea@Example.com>" }, { name: "To", value: "ana@example.com" }, { name: "Subject", value: "Roses" }, { name: "Message-ID", value: "<r7@mail>" }] },
+};
 
 function fakeGoogle(one: Sent): Response {
   const { url } = one;
@@ -35,7 +49,12 @@ function fakeGoogle(one: Sent): Response {
   if (url === "https://openidconnect.googleapis.com/v1/userinfo") return Response.json({ sub: "1077", email: "ana@example.com" });
   if (url.startsWith("https://gmail.googleapis.com/gmail/v1/users/me/messages?")) return Response.json({ messages: [{ id: "m1", threadId: "t1" }] });
   if (url === "https://gmail.googleapis.com/gmail/v1/users/me/messages/send") return Response.json({ id: "m2", threadId: "t1" });
-  if (url.startsWith("https://www.googleapis.com/calendar/v3/calendars/primary/events?")) return Response.json({ items: [{ summary: "Prune the roses" }] });
+  if (url.startsWith("https://www.googleapis.com/calendar/v3/calendars/primary/events?")) return Response.json({ items: calendarItems });
+  if (url === "https://www.googleapis.com/oauth2/v3/certs") return Response.json({ keys: [{ ...pushJwk, kid: "k1" }] });
+  if (url === "https://gmail.googleapis.com/gmail/v1/users/me/watch") return Response.json({ historyId: "100", expiration: String(clock + 7 * 86_400_000) });
+  if (url === "https://gmail.googleapis.com/gmail/v1/users/me/stop") return new Response(null, { status: 204 });
+  if (url.startsWith("https://gmail.googleapis.com/gmail/v1/users/me/history?")) return Response.json(historyAnswer);
+  if (url.startsWith("https://gmail.googleapis.com/gmail/v1/users/me/messages/m7?")) return Response.json(NEW_MAIL);
   return Response.json({ error: `unmocked ${one.method} ${url}` }, { status: 500 });
 }
 
@@ -56,6 +75,11 @@ async function asBot(bot: string): Promise<OnBehalf> {
   return { account: FOUNDER, machine: bot, credential: await sha256(issued.token), session: null, agent: "claude", runToken: null };
 }
 
+beforeAll(async () => {
+  pushKeys = (await crypto.subtle.generateKey({ name: "RSASSA-PKCS1-v1_5", modulusLength: 2048, publicExponent: new Uint8Array([1, 0, 1]), hash: "SHA-256" }, true, ["sign", "verify"])) as CryptoKeyPair;
+  pushJwk = (await crypto.subtle.exportKey("jwk", pushKeys.publicKey)) as JsonWebKey;
+});
+
 beforeEach(async () => {
   await applyD1Migrations(env.DIRECTORY, env.TEST_MIGRATIONS);
   sent = [];
@@ -75,7 +99,9 @@ beforeEach(async () => {
 
 afterEach(async () => {
   vi.restoreAllMocks();
-  Object.assign(env, { GOOGLE_CLIENT_ID: undefined, GOOGLE_CLIENT_SECRET: undefined });
+  Object.assign(env, { GOOGLE_CLIENT_ID: undefined, GOOGLE_CLIENT_SECRET: undefined, GOOGLE_PUSH_TOPIC: undefined, GOOGLE_PUSH_AUDIENCE: undefined, GOOGLE_PUSH_ACCOUNT: undefined, NOTICES: undefined });
+  historyAnswer = {};
+  calendarItems = [{ summary: "Prune the roses" }];
   await reset();
 });
 
@@ -183,5 +209,185 @@ describe("a bot's Google calls", () => {
     const raw = rawMail({ to: ["a@b.co"], cc: ["c@d.co"], subject: "玫瑰", text: "好", inReplyTo: null });
     const decoded = atob(raw.replace(/-/g, "+").replace(/_/g, "/"));
     expect(decoded.split("\r\n").slice(0, 3)).toEqual(["To: a@b.co", "Cc: c@d.co", `Subject: =?UTF-8?B?${btoa(String.fromCharCode(...new TextEncoder().encode("玫瑰")))}?=`]);
+  });
+});
+
+const b64url = (bytes: Uint8Array) => btoa(String.fromCharCode(...bytes)).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+const json64 = (v: unknown) => b64url(new TextEncoder().encode(JSON.stringify(v)));
+
+async function pushToken(claims: Record<string, unknown> = {}, kid = "k1"): Promise<string> {
+  const head = json64({ alg: "RS256", kid, typ: "JWT" });
+  const body = json64({ iss: "https://accounts.google.com", aud: PUSH.GOOGLE_PUSH_AUDIENCE, email: PUSH.GOOGLE_PUSH_ACCOUNT, email_verified: true, exp: Math.floor(clock / 1000) + 3600, ...claims });
+  const signature = new Uint8Array(await crypto.subtle.sign("RSASSA-PKCS1-v1_5", pushKeys.privateKey, new TextEncoder().encode(`${head}.${body}`)));
+  return `Bearer ${head}.${body}.${b64url(signature)}`;
+}
+
+const pushBody = (mailbox: string, historyId: string | number) => JSON.stringify({ message: { data: btoa(JSON.stringify({ emailAddress: mailbox, historyId })), messageId: "1" }, subscription: "projects/bucky/subscriptions/gmail" });
+
+function heard(): ConnectorEvent[][] {
+  const told: ConnectorEvent[][] = [];
+  Object.assign(env, { NOTICES: { trigger: async (_: string, events: ConnectorEvent[]) => (told.push(events), events.map((e) => ({ event: e.id, runs: 1, privateNote: null }))) } });
+  return told;
+}
+
+async function given(products: string[]): Promise<void> {
+  await connected();
+  const session = await ledger(env).createClientSession("phone");
+  expect(await rpc.googleAttach(session, "garden", "1077", products as never)).toMatchObject({ products });
+  sent = [];
+}
+
+describe("Google's push", () => {
+  it("is taken only with Google's token for our push subscription", async () => {
+    Object.assign(env, PUSH);
+    expect(await verifyPush(env, await pushToken(), clock)).toBe(true);
+    expect(await verifyPush(env, await pushToken({ aud: "https://elsewhere.example.com" }), clock)).toBe(false);
+    expect(await verifyPush(env, await pushToken({ email: "someone@else.iam.gserviceaccount.com" }), clock)).toBe(false);
+    expect(await verifyPush(env, await pushToken({ email_verified: false }), clock)).toBe(false);
+    expect(await verifyPush(env, await pushToken({ exp: Math.floor(clock / 1000) - 1 }), clock)).toBe(false);
+    expect(await verifyPush(env, await pushToken({}, "k9"), clock)).toBe(false);
+    const good = await pushToken();
+    expect(await verifyPush(env, `${good.slice(0, -4)}AAAA`, clock)).toBe(false);
+    expect(await verifyPush(env, null, clock)).toBe(false);
+    Object.assign(env, { GOOGLE_PUSH_AUDIENCE: undefined });
+    expect(await verifyPush(env, good, clock)).toBe(false);
+  });
+
+  it("reads the mailbox and history id Gmail published", () => {
+    expect(pushedMail(pushBody("Ana@Example.com", 130))).toEqual({ mailbox: "ana@example.com", historyId: "130" });
+    expect(pushedMail(pushBody("ana@example.com", "13a"))).toBeNull();
+    expect(pushedMail("{}")).toBeNull();
+  });
+});
+
+describe("Gmail events", () => {
+  it("watch the inbox while a bot is given Gmail, give each new message to that bot, and stop when none is", async () => {
+    Object.assign(env, PUSH);
+    const told = heard();
+    await given(["gmail"]);
+    await runDurableObjectAlarm(vault(env, FOUNDER));
+    expect(sent.filter((s) => s.url.endsWith("/watch")).map((s) => JSON.parse(s.body))).toEqual([{ topicName: "projects/bucky/topics/gmail", labelIds: ["INBOX"], labelFilterBehavior: "INCLUDE" }]);
+
+    const refused = createExecutionContext();
+    expect((await googlePushed(env, new Request(`${ORIGIN}/hooks/google`, { method: "POST", body: pushBody("ana@example.com", 130) }), refused)).status).toBe(401);
+    historyAnswer = {
+      historyId: "130",
+      history: [{ messagesAdded: [{ message: { id: "m7", threadId: "t7", labelIds: ["INBOX", "UNREAD"] } }] }, { messagesAdded: [{ message: { id: "m8", threadId: "t7", labelIds: ["SENT"] } }] }],
+    };
+    const ctx = createExecutionContext();
+    const pushed = await googlePushed(env, new Request(`${ORIGIN}/hooks/google`, { method: "POST", headers: { authorization: await pushToken() }, body: pushBody("ana@example.com", 130) }), ctx);
+    await waitOnExecutionContext(ctx);
+    expect(pushed.status).toBe(204);
+    expect(new URL(sent.find((s) => s.url.includes("/history?"))!.url).searchParams.get("startHistoryId")).toBe("100");
+    expect(told).toEqual([
+      [
+        {
+          id: "gmail:1077:m7",
+          kind: "google.mail",
+          bot: "garden",
+          connection: "google",
+          actor: { id: "bea@example.com", name: "Bea Roe", isOwner: false },
+          place: "ana@example.com",
+          source: "Gmail from Bea Roe: Roses",
+          text: "Can you prune them? It's late",
+          fields: { from: "bea@example.com", from_name: "Bea Roe", to: "ana@example.com", subject: "Roses", id: "m7", thread_id: "t7", message_id: "<r7@mail>", labels: "INBOX,UNREAD" },
+          reply: null,
+          at: clock,
+        },
+      ],
+    ]);
+
+    historyAnswer = { historyId: "131" };
+    sent = [];
+    expect(await googleDelivered(env, "ana@example.com", "131", clock)).toEqual({ bots: 0 });
+    expect(new URL(sent.find((s) => s.url.includes("/history?"))!.url).searchParams.get("startHistoryId")).toBe("130");
+    expect(await googleDelivered(env, "nobody@example.com", "131", clock)).toEqual({ bots: 0 });
+
+    const session = await ledger(env).createClientSession("phone");
+    await rpc.googleDetach(session, "garden");
+    sent = [];
+    await runDurableObjectAlarm(vault(env, FOUNDER));
+    expect(sent.map((s) => [s.method, s.url]).filter(([, u]) => u!.includes("gmail"))).toEqual([["POST", "https://gmail.googleapis.com/gmail/v1/users/me/stop"]]);
+    expect(await runInDurableObject(vault(env, FOUNDER), (_, state) => state.storage.getAlarm())).toBeNull();
+  });
+
+  it("start over from the pushed history id when Google no longer has the stored one", async () => {
+    Object.assign(env, PUSH);
+    const told = heard();
+    await given(["gmail"]);
+    await runDurableObjectAlarm(vault(env, FOUNDER));
+    vi.mocked(globalThis.fetch).mockImplementationOnce(async () => Response.json({ error: { code: 404 } }, { status: 404 }));
+    expect(await googleDelivered(env, "ana@example.com", "500", clock)).toEqual({ bots: 0 });
+    historyAnswer = { historyId: "501" };
+    sent = [];
+    await googleDelivered(env, "ana@example.com", "501", clock);
+    expect(new URL(sent.find((s) => s.url.includes("/history?"))!.url).searchParams.get("startHistoryId")).toBe("500");
+    expect(told).toEqual([]);
+  });
+
+  it("give a rule the mail's own words: its plain text, else its HTML without tags, else the snippet", () => {
+    const part = (mimeType: string, words: string) => ({ mimeType, body: { data: b64url(new TextEncoder().encode(words)) } });
+    const both = { ...NEW_MAIL, payload: { mimeType: "multipart/alternative", parts: [part("text/plain", "Hi Ana,\r\n\r\n\r\n\r\nThe roses.\r\n"), part("text/html", "<p>Hi</p>")] } };
+    expect(mailText(both)).toBe("Hi Ana,\n\nThe roses.");
+    const html = { ...NEW_MAIL, payload: { mimeType: "multipart/mixed", parts: [{ mimeType: "multipart/alternative", parts: [part("text/html", "<style>p{}</style><p>Hi &amp; bye</p><p>Bea</p>")] }] } };
+    expect(mailText(html)).toBe("Hi & bye\nBea");
+    expect(mailText({ ...NEW_MAIL, payload: { mimeType: "text/plain", body: { data: b64url(new TextEncoder().encode("x".repeat(4100))) } } })).toBe(`${"x".repeat(4000)}…`);
+    expect(mailText(NEW_MAIL)).toBe("Can you prune them? It's late");
+  });
+
+  it("name the sender as the actor, whether or not the From header has a name", () => {
+    const bare = { ...NEW_MAIL, payload: { headers: [{ name: "From", value: "bea@example.com" }] } };
+    expect(mailHappening(bare, "ana@example.com").actor).toEqual({ id: "bea@example.com", name: "bea@example.com", isOwner: false });
+    const quoted = { ...NEW_MAIL, payload: { headers: [{ name: "From", value: '"Roe, Bea" <bea@example.com>' }] } };
+    expect(mailHappening(quoted, "ana@example.com").actor.name).toBe("Roe, Bea");
+    const own = { ...NEW_MAIL, payload: { headers: [{ name: "From", value: "Ana <ana@example.com>" }] } };
+    expect(mailHappening(own, "ana@example.com").actor.isOwner).toBe(true);
+  });
+});
+
+describe("Calendar events", () => {
+  it("announce an event once, up to 15 minutes before it starts, to the bots given Calendar", async () => {
+    const told = heard();
+    const at = (minutes: number) => new Date(clock + minutes * 60_000).toISOString();
+    calendarItems = [
+      { id: "e1", summary: "Garden club", start: { dateTime: at(10) }, end: { dateTime: at(70) }, location: "Hall", htmlLink: "https://calendar.google.com/e1", attendees: [{ email: "bea@example.com" }] },
+      { id: "e2", summary: "Later", start: { dateTime: at(40) } },
+      { id: "e3", summary: "All day", start: { date: "2093-12-08" } },
+      { id: "e4", summary: "Off", status: "cancelled", start: { dateTime: at(5) } },
+      { id: "e5", summary: "Going on", start: { dateTime: at(-5) } },
+    ];
+    await given(["calendar"]);
+    await runDurableObjectAlarm(vault(env, FOUNDER));
+    expect(sent.some((s) => s.url.includes("/watch"))).toBe(false);
+    expect(told).toEqual([
+      [
+        {
+          id: `calendar:1077:e1@${at(10)}`,
+          kind: "google.event_soon",
+          bot: "garden",
+          connection: "google",
+          actor: { id: "ana@example.com", name: "ana@example.com", isOwner: true },
+          place: "ana@example.com",
+          source: "Google Calendar: Garden club",
+          text: "",
+          fields: { title: "Garden club", start: at(10), end: at(70), location: "Hall", link: "https://calendar.google.com/e1", minutes: "10", event_id: "e1", attendees: "bea@example.com" },
+          reply: null,
+          at: clock,
+        },
+      ],
+    ]);
+    expect(await runInDurableObject(vault(env, FOUNDER), (_, state) => state.storage.getAlarm())).toBe(clock + 5 * 60_000);
+
+    clock += 5 * 60_000;
+    await runDurableObjectAlarm(vault(env, FOUNDER));
+    expect(told).toHaveLength(1);
+  });
+
+  it("treat a moved event as a new announcement, and one past 15 minutes as none yet", () => {
+    const now = Date.UTC(2093, 0, 1);
+    const first = soonHappening({ id: "e1", start: { dateTime: new Date(now + 600_000).toISOString() } }, "ana@example.com", now);
+    const moved = soonHappening({ id: "e1", start: { dateTime: new Date(now + 840_000).toISOString() } }, "ana@example.com", now);
+    expect(first!.key).not.toBe(moved!.key);
+    expect(soonHappening({ id: "e1", start: { dateTime: new Date(now + 16 * 60_000).toISOString() } }, "ana@example.com", now)).toBeNull();
   });
 });

@@ -6,7 +6,7 @@ import type { Env } from "./env";
 import { connectorEvent, slackEvent, verified, type SlackEvent } from "./connectors/slack";
 import type { SlackHook } from "./connectors/slackstore";
 import { githubHappening, installationOwned, readLinkState } from "./connectors/github";
-import { exchangeCode, PRODUCT_NAMES, readGoogleState } from "./connectors/google";
+import { exchangeCode, PRODUCT_NAMES, pushedMail, readGoogleState, verifyPush } from "./connectors/google";
 import type { ConnectorEvent } from "./connector";
 import type { BotId } from "./identity";
 import { vault } from "./vault";
@@ -111,9 +111,43 @@ export async function googleConnected(env: Env, url: URL): Promise<Response> {
   const grant = await exchangeCode(env, env.GATEWAY_ORIGIN ?? url.origin, code);
   if ("error" in grant) return page("Google was not connected", grant.error);
   await vault(env, state.account).googleLinked(state.account, grant);
+  await env.DIRECTORY.prepare("INSERT OR IGNORE INTO routes (provider, external, account, grant_id) VALUES ('google', ?, ?, ?)")
+    .bind(grant.email.toLowerCase(), state.account, grant.subject)
+    .run();
   console.log(JSON.stringify({ "event.name": "gateway.google_linked", "gateway.products": grant.products.join(",") }));
   const back = env.APP_ORIGIN ? `${env.APP_ORIGIN}/bots/${encodeURIComponent(state.bot)}/info?google=${encodeURIComponent(grant.subject)}` : null;
   return back ? Response.redirect(back, 302) : page("Google is connected", `${grant.email} is linked with ${grant.products.map((p) => PRODUCT_NAMES[p]).join(", ")}.`);
+}
+
+/** A Gmail watch's Pub/Sub push: Google's OIDC token checked, then answered at once, and under `waitUntil` each account
+ * that routed the mailbox reads its new mail and hands it to its Desk. */
+export async function googlePushed(env: Env, request: Request, ctx: ExecutionContext): Promise<Response> {
+  const received = Date.now();
+  if (!(await verifyPush(env, request.headers.get("authorization"), received))) return new Response(null, { status: 401 });
+  const pushed = pushedMail(await request.text());
+  if (!pushed) return new Response(null, { status: 204 });
+  ctx.waitUntil(googleDelivered(env, pushed.mailbox, pushed.historyId, received));
+  return new Response(null, { status: 204 });
+}
+
+export async function googleDelivered(env: Env, mailbox: string, historyId: string, received: number): Promise<{ bots: number }> {
+  const routed = await env.DIRECTORY.prepare("SELECT account FROM routes WHERE provider = 'google' AND external = ?").bind(mailbox).all<{ account: string }>();
+  let bots = 0;
+  for (const { account } of routed.results) {
+    const events = await vault(env, account as AccountId).googleMailArrived(account as AccountId, mailbox, historyId);
+    if (events.length === 0) continue;
+    const triggered = (await env.NOTICES?.trigger?.(account as AccountId, events).catch(() => null)) ?? null;
+    bots += events.length;
+    console.log(JSON.stringify({
+      "event.name": "gateway.google_event",
+      "gateway.kind": "google.mail",
+      "gateway.bots": events.length,
+      "gateway.runs": triggered?.reduce((n, t) => n + t.runs, 0) ?? null,
+      "gateway.delivered": triggered !== null,
+      "gateway.ms": Date.now() - received,
+    }));
+  }
+  return { bots };
 }
 
 function page(title: string, text: string): Response {
