@@ -2,7 +2,7 @@
 // conversation with a turn, exactly as a person's message does. A routine's trigger is a schedule; a rule's is an
 // event from one of the bot's connections. One table, one run path, one idempotency rule. Pure; the Desk's alarm
 // calls these.
-import { HARNESSES, type HarnessId, type TurnId } from "./wire";
+import { HARNESSES, type HarnessId, type TurnId } from "./wire.ts";
 
 export type Trigger =
   /** Five-field cron in `timezone`. */
