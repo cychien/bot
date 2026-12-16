@@ -51,6 +51,25 @@ export class GatewayRpc extends WorkerEntrypoint {
     return revoked.has(token) ? null : (TOKENS[token] ?? null);
   }
 
+  async signInMethods() {
+    return { google: true };
+  }
+
+  /** Google as a code per person: `g-owner` signs the owner in, `g-stranger` has no invite. */
+  async googleStart(site, ask) {
+    const state = btoa(JSON.stringify({ nonce: ask.nonce, invite: ask.invite, device: ask.device, next: ask.next }));
+    return { url: `https://accounts.google.com/o/oauth2/v2/auth?redirect_uri=${encodeURIComponent(site.origin + "/v1/client/signin/callback")}&state=${state}` };
+  }
+
+  async googleFinish(site, back) {
+    const state = JSON.parse(atob(back.state));
+    if (state.nonce !== back.nonce) return { reason: "signin_expired", error: "That sign-in expired or was started in another browser. Sign in again." };
+    if (back.code !== "g-owner") return { reason: "invite_required", error: "Bots is invite-only for now. Sign in with the link from your invite." };
+    const token = "cs2.owner." + "g".repeat(43);
+    sessions.set(token, state.device);
+    return { session: token, next: state.next };
+  }
+
   async clientEnrollOptions(site, code) {
     return code === "GOODCODE" ? { challengeId: "ch_enroll", options: { rp: { id: site.rpID } } } : { error: "That code is wrong or expired." };
   }

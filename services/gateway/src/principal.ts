@@ -1,5 +1,5 @@
 import type { GatewayContract } from "./contract";
-import { FOUNDER, legacyIdentity, type Identity, type SignedIn } from "./identity";
+import { FOUNDER, legacyIdentity, sessionAccount, type Identity, type SignedIn } from "./identity";
 
 export async function resolveBot(gateway: GatewayContract, token: string): Promise<Identity | null> {
   try {
@@ -18,7 +18,7 @@ export async function founderMachine(gateway: GatewayContract, token: string): P
 }
 
 export async function founderDevice(gateway: GatewayContract, token: string): Promise<SignedIn | null> {
-  if (!token.startsWith("cs_")) return null;
+  if (sessionAccount(token) !== FOUNDER) return null;
   try {
     const who = await gateway.signedIn(token);
     return who?.account === FOUNDER ? who : null;

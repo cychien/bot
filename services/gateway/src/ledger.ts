@@ -554,8 +554,8 @@ export class Ledger extends DurableObject<Env> {
   }
 
   /** A signed-in client device. Only the token's hash is kept; the token itself lives in the device's cookie. */
-  async createClientSession(device: string): Promise<string> {
-    const token = randomToken("cs_", 32);
+  async createClientSession(device: string, prefix = "cs_"): Promise<string> {
+    const token = randomToken(prefix, 32);
     const now = Date.now();
     this.sql.exec(
       "INSERT INTO client_sessions (hash, id, device, created_at, last_used_at) VALUES (?, ?, ?, ?, ?)",

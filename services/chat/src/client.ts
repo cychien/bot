@@ -24,11 +24,7 @@ export function clientSite(env: Env): ClientSite | null {
 }
 
 export function sessionToken(request: Request): string | null {
-  for (const part of (request.headers.get("cookie") ?? "").split(";")) {
-    const [name, ...value] = part.trim().split("=");
-    if (name === SESSION_COOKIE) return value.join("=") || null;
-  }
-  return null;
+  return cookie(request, SESSION_COOKIE);
 }
 
 function sessionCookie(token: string): string {
@@ -36,6 +32,50 @@ function sessionCookie(token: string): string {
 }
 
 const CLEARED = `${SESSION_COOKIE}=; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=0`;
+
+/** Ties a Google sign-in to the browser that started it. Lax, because Google's redirect back is a cross-site navigation. */
+export const SIGN_IN_COOKIE = "__Host-signin";
+const SIGN_IN_COOKIE_S = 600;
+const SIGN_IN_CLEARED = `${SIGN_IN_COOKIE}=; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=0`;
+
+function cookie(request: Request, name: string): string | null {
+  for (const part of (request.headers.get("cookie") ?? "").split(";")) {
+    const [key, ...value] = part.trim().split("=");
+    if (key === name) return value.join("=") || null;
+  }
+  return null;
+}
+
+function redirect(location: string, cookies: string[]): Response {
+  const headers = new Headers({ location, "cache-control": "no-store" });
+  for (const c of cookies) headers.append("set-cookie", c);
+  return new Response(null, { status: 302, headers });
+}
+
+/** Google sign-in: the start sends the browser to Google, the callback signs it in and goes on to where it was
+ * headed. A refusal goes back to the sign-in page with its reason code, never with words of its own. */
+async function google(request: Request, env: Env, site: ClientSite, path: string): Promise<Response> {
+  const url = new URL(request.url);
+  if (path === "/v1/client/signin") {
+    const nonce = crypto.randomUUID();
+    const started = await env.GATEWAY.googleStart(site, {
+      nonce,
+      invite: url.searchParams.get("invite"),
+      device: device(url.searchParams.get("device")),
+      next: url.searchParams.get("next") ?? "/",
+    });
+    if ("reason" in started) return redirect(`/?signin_error=${started.reason}`, []);
+    return redirect(started.url, [`${SIGN_IN_COOKIE}=${nonce}; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=${SIGN_IN_COOKIE_S}`]);
+  }
+  if (url.searchParams.has("error") && !url.searchParams.has("code")) return redirect("/", [SIGN_IN_CLEARED]);
+  const finished = await env.GATEWAY.googleFinish(site, {
+    code: url.searchParams.get("code") ?? "",
+    state: url.searchParams.get("state") ?? "",
+    nonce: cookie(request, SIGN_IN_COOKIE) ?? "",
+  });
+  if ("reason" in finished) return redirect(`/?signin_error=${finished.reason}`, [SIGN_IN_CLEARED]);
+  return redirect(finished.next, [SIGN_IN_CLEARED, sessionCookie(finished.session)]);
+}
 
 async function body(request: Request): Promise<Record<string, unknown>> {
   try {
@@ -156,6 +196,8 @@ export async function clientRoute(request: Request, env: Env, path: string): Pro
   const method = request.method;
   if (method !== "GET" && !fromClient(request, site)) return json({ error: "not from the client's page" }, 403);
 
+  if ((path === "/v1/client/signin" || path === "/v1/client/signin/callback") && method === "GET") return google(request, env, site, path);
+  if (path === "/v1/client/signin/methods" && method === "GET") return json(await env.GATEWAY.signInMethods());
   if (path === "/v1/client/enroll/options" && method === "POST") {
     const answer = await env.GATEWAY.clientEnrollOptions(site, String((await body(request)).code ?? ""));
     return "error" in answer ? json(answer, 400) : json(answer);

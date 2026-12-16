@@ -57,6 +57,13 @@ export interface Env {
   ACCESS_TEAM_DOMAIN?: string;
   ACCESS_AUD?: string;
   ADMIN_EMAILS?: string;
+  /** HMAC key for the sign-in state Google carries back. */
+  STATE_KEY?: string;
+  /** Google sign-in's own OAuth client, apart from the Google connector's. */
+  GOOGLE_SIGNIN_CLIENT_ID?: string;
+  GOOGLE_SIGNIN_CLIENT_SECRET?: string;
+  /** Google's sign-in endpoints; unset in production. A local run points it at a fake. */
+  GOOGLE_SIGNIN_API?: string;
   TIMEZONE?: string;
   DATAFORSEO_BASE?: string;
   /** The RP ID of the gateway's own passkey pages; unset, the page's host. On the owner's domain it is the domain itself,

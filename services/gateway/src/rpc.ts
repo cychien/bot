@@ -4,7 +4,8 @@ import { machinePool } from "./machinepool";
 // A Worker reaches it only by naming this class in its own wrangler config (`services: [{ binding, service:
 // "gateway", entrypoint: "GatewayRpc" }]`), which only the account's owner can deploy. It holds no logic of
 // its own: each method is the function a public route already runs.
-import { FOUNDER, type AccountId, type BotId, type SignedIn } from "./identity";
+import { FOUNDER, sessionAccount, type AccountId, type BotId, type SignedIn } from "./identity";
+import { type SignInRefusal, googleConfigured, googleFinish, googleStart, nextPath } from "./signin";
 import { identify } from "./tokens";
 import { WorkerEntrypoint } from "cloudflare:workers";
 import { BOT_ID, boxStart, deleteBot, makeBot, missing } from "./bots";
@@ -57,8 +58,30 @@ export class GatewayRpc extends WorkerEntrypoint<Env> implements GatewayContract
   }
 
   async signedIn(token: string): Promise<SignedIn | null> {
-    const found = await this.clientSession(token);
-    return found && { account: FOUNDER, session: found.id, device: found.device };
+    const account = sessionAccount(token);
+    const found = account && (await ledger(this.env, account).clientSession(token));
+    return found ? { account: account!, session: found.id, device: found.device } : null;
+  }
+
+  async signInMethods(): Promise<{ google: boolean }> {
+    return { google: googleConfigured(this.env) };
+  }
+
+  /** Where to send the browser to sign in with Google. `nonce` is the value of the cookie the client set on it. */
+  async googleStart(site: ClientSite, ask: { nonce: string; invite: string | null; device: string; next: string }): Promise<{ url: string } | SignInRefusal> {
+    if (typeof ask?.nonce !== "string" || ask.nonce.length < 16) throw new Error("invalid_params: nonce");
+    const invite = typeof ask.invite === "string" && ask.invite.trim() ? ask.invite.trim().slice(0, 64) : null;
+    const device = typeof ask.device === "string" && ask.device.trim() ? ask.device.trim().slice(0, 64) : "device";
+    return googleStart(this.env, site.origin, { nonce: ask.nonce, invite, device, next: nextPath(ask.next) }, Date.now());
+  }
+
+  /** Google's callback: a session for the account it signs in, and where to go next. */
+  async googleFinish(site: ClientSite, back: { code: string; state: string; nonce: string }): Promise<({ session: string; next: string }) | SignInRefusal> {
+    const finished = await googleFinish(this.env, site.origin, { code: String(back?.code ?? ""), state: String(back?.state ?? ""), nonce: String(back?.nonce ?? "") }, Date.now());
+    if ("reason" in finished) return finished;
+    const session = await ledger(this.env, finished.account).createClientSession(finished.device, `cs2.${finished.account}.`);
+    console.log(JSON.stringify({ "event.name": "gateway.signed_in", "gateway.account": finished.account, "gateway.provider": "google" }));
+    return { session, next: finished.next };
   }
 
   async machineToken(token: string): Promise<string | null> {
@@ -130,19 +153,20 @@ export class GatewayRpc extends WorkerEntrypoint<Env> implements GatewayContract
   }
 
   async clientSession(token: string): Promise<ClientDevice | null> {
-    if (typeof token !== "string" || !token.startsWith("cs_")) return null;
+    if (sessionAccount(token) !== FOUNDER) return null;
     const found = await ledger(this.env).clientSession(token);
     return found && { id: found.id, device: found.device };
   }
 
   async clientSignOut(token: string): Promise<void> {
-    if (typeof token === "string" && token.startsWith("cs_")) await ledger(this.env).endClientSession(token);
+    const account = sessionAccount(token);
+    if (account) await ledger(this.env, account).endClientSession(token);
   }
 
   async decide(token: string, id: string, decision: string): Promise<{ status: string } | ClientRefusal> {
     return refusing(async () => {
       const book = ledger(this.env);
-      const session = typeof token === "string" && token.startsWith("cs_") ? await book.clientSession(token) : null;
+      const session = sessionAccount(token) === FOUNDER ? await book.clientSession(token) : null;
       if (!session) return { error: "Sign in again: this device's session ended." };
       const decided = await decideOnDevice(book, String(id), String(decision), session.device);
       await announce(this.env, decided);
@@ -181,7 +205,7 @@ export class GatewayRpc extends WorkerEntrypoint<Env> implements GatewayContract
   }
 
   private async device(token: string): Promise<string | null> {
-    if (typeof token !== "string" || !token.startsWith("cs_")) return null;
+    if (sessionAccount(token) !== FOUNDER) return null;
     return (await ledger(this.env).clientSession(token))?.device ?? null;
   }
 

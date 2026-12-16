@@ -49,7 +49,9 @@ Every route refuses until it is configured: client calls need a token, the owner
 | `TIMEZONE` | The IANA zone the admin page counts days in, such as `Asia/Taipei` (default UTC) |
 | `ACCESS_TEAM_DOMAIN` | Your Zero Trust team domain, such as `myteam.cloudflareaccess.com` |
 | `ACCESS_AUD` | The Access application's Audience (AUD) tag |
-| `ADMIN_EMAILS` | The emails allowed to approve and administer, comma-separated |
+| `ADMIN_EMAILS` | The emails allowed to approve and administer, comma-separated. The first Google sign-in with one of them (a verified email) lands in the founder account |
+| `STATE_KEY` | A random secret (`openssl rand -base64 32`) signing the sign-in state Google carries back |
+| `GOOGLE_SIGNIN_CLIENT_ID`, `GOOGLE_SIGNIN_CLIENT_SECRET` | Google sign-in's own OAuth client (Google Cloud console, Credentials, OAuth client ID, type Web application), with the authorized redirect URI `https://app.hirebucky.com/v1/client/signin/callback`; apart from the Google connector's client |
 
 **Cloudflare Access.** In the Cloudflare dashboard, open Zero Trust, then Access, Applications, and add a self-hosted application. Give it two destinations on `gateway.hirebucky.com`, one with the path `admin` and one with the path `approve`, and an Allow policy that includes your email. Leave `/v1` unprotected: machines reach it with their tokens. Copy the application's AUD tag and your team domain into the secrets above. The Worker verifies the Access token itself too.
 
