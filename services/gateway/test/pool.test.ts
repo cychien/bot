@@ -13,6 +13,7 @@ import {
   admit,
   expansion,
   isStandby,
+  left,
   occupied,
   place,
   reconcile,
@@ -173,6 +174,18 @@ describe("slots, with a provider limit of 2 (A26)", () => {
     expect(done.state.waiting).toEqual([]);
     s = done.state;
     expect(admit(s, "m1", "message", null, SLEEP, T + 300).admission).toEqual({ kind: "wait", ahead: 0 });
+  });
+
+  it("gives a slot to the head of the line when a running machine leaves for good", () => {
+    const busy = { ...idleReport(1), busy: ["turn"] };
+    const s = cell([resident("m1", { phase: "running", generation: 1, report: busy }), resident("m2", { phase: "running", generation: 1, report: busy }), resident("m3", { generation: 6 })]);
+    const waited = admit(s, "m3", "message", null, SLEEP, T);
+    expect(waited.admission).toEqual({ kind: "wait", ahead: 0 });
+    const done = left(waited.state, "m1", T + 100);
+    expect(done.admitted).toEqual([{ machine: "m3", generation: 7, why: "message", warm: null }]);
+    expect(phases(done.state)).toEqual({ m2: "running/1", m3: "waking/7" });
+    expect(done.state.waiting).toEqual([]);
+    expect(left(done.state, "gone", T + 200)).toEqual({ state: done.state, admitted: [] });
   });
 
   it("lets a bot woken while it suspends wait behind its own suspend", () => {
