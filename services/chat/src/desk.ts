@@ -707,29 +707,29 @@ export class Desk extends DurableObject<Env> {
 
   /** Post every reply that is due, one at a time, so a message is posted once and then edited. */
   private flushReplies(): Promise<void> {
-    this.flushing ??= (async () => {
-      try {
-        for (;;) {
-          const now = Date.now();
-          const due = this.sql.exec(`SELECT turn FROM outbox WHERE ${UNSENT} AND due <= ? ORDER BY due LIMIT 1`, now).toArray()[0];
-          if (!due) break;
-          const row = this.outboxRow(String(due.turn))!;
-          const post = nextPost(row, now);
-          if (!post) break;
-          const answer = await this.env.GATEWAY.reply(this.account(), row.bot as BotId, row.target, post.text, row.handle).catch((e: unknown) => ({ error: String(e) }));
-          const after = posted(this.outboxRow(row.turn) ?? row, post, answer, Date.now());
-          this.saveOutbox(after);
-          console.log(JSON.stringify({ event: "chat.reply_posted", project: row.bot, phase: post.phase, ok: !("error" in answer), tries: after.tries }));
-          if (after.state === "settled" && "error" in answer) {
-            this.post({ bot: row.bot, role: "note", text: `Could not post the reply in Slack: ${answer.error}.` }, Date.now());
-          }
-        }
-      } finally {
-        this.flushing = null;
-        await this.reschedule();
+    // Cleared by the promise, never inside the flush: one with nothing due would clear it before `??=` assigned it.
+    this.flushing ??= this.postDueReplies().finally(() => {
+      this.flushing = null;
+    });
+    return this.flushing.then(() => this.reschedule());
+  }
+
+  private async postDueReplies(): Promise<void> {
+    for (;;) {
+      const now = Date.now();
+      const due = this.sql.exec(`SELECT turn FROM outbox WHERE ${UNSENT} AND due <= ? ORDER BY due LIMIT 1`, now).toArray()[0];
+      if (!due) break;
+      const row = this.outboxRow(String(due.turn))!;
+      const post = nextPost(row, now);
+      if (!post) break;
+      const answer = await this.env.GATEWAY.reply(this.account(), row.bot as BotId, row.target, post.text, row.handle).catch((e: unknown) => ({ error: String(e) }));
+      const after = posted(this.outboxRow(row.turn) ?? row, post, answer, Date.now());
+      this.saveOutbox(after);
+      console.log(JSON.stringify({ event: "chat.reply_posted", project: row.bot, phase: post.phase, ok: !("error" in answer), tries: after.tries }));
+      if (after.state === "settled" && "error" in answer) {
+        this.post({ bot: row.bot, role: "note", text: `Could not post the reply in Slack: ${answer.error}.` }, Date.now());
       }
-    })();
-    return this.flushing;
+    }
   }
 
   private outboxRow(turn: string): Outbox | null {

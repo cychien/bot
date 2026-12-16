@@ -7,11 +7,13 @@ usage: project.py [--org ORG] [--dry-run] new NAME --repo URL [--repo URL ...] [
        project.py [--org ORG] [--dry-run] list
        project.py [--org ORG] [--dry-run] ssh NAME [--port LOCAL[:REMOTE]]
        project.py [--org ORG] [--dry-run] destroy NAME [--yes]
+       project.py [--org ORG] [--dry-run] scan SPRITE --needles FILE
 
 `new` is safe to run again: it skips what is already in place and brings the skills to the newest commit of the ref.
 A Sprite with no bot token gets one the gateway issues to this machine; no model credential ever reaches it, because
 Claude Code signs in through the gateway's model proxy. --dry-run prints every command and runs none. Secrets go to the Sprite on the command's stdin, never through an
-argument, a log line, or a file outside ~/.agents/secrets on the Sprite.
+argument, a log line, or a file outside ~/.agents/secrets on the Sprite. `scan` runs secretscan.py on any Sprite of the
+organization (a bot's or a project's, by its full name) and exits 4 when it finds one of the needles' values there.
 """
 import argparse
 import configparser
@@ -25,6 +27,7 @@ import urllib.error
 import urllib.request
 
 import remote
+import secretscan
 import sprites2
 
 HERE = pathlib.Path(__file__).resolve().parent
@@ -44,6 +47,7 @@ WORKERS = "xyz030206.workers.dev"
 DOMAIN = "hirebucky.com"
 SSH_INCLUDE = "Include projects/*.conf"
 ABSENT = 3
+FOUND = 4
 
 
 class Failed(Exception):
@@ -273,6 +277,14 @@ class Projects:
         self.remove_ssh_entry(name)
         self.say(f"{sprite}: destroyed")
 
+    def scan(self, sprite, needles_file):
+        """Whether the Sprite holds any of the needles' values, by secretscan.py run there with them inside it."""
+        made = json.loads(pathlib.Path(needles_file).expanduser().read_text())
+        self.say(f"{sprite}: scanning for {len({n['name'] for n in made})} values")
+        found = self.sprites.guest("scanning the Sprite", sprite, ["python3", "-I", "-"],
+                                   stdin=Value("<the scan with its needles>", secretscan.program(made)), ok=(0, 1))
+        return found == 1
+
     def ssh_dir(self):
         return self.home / ".ssh" / "projects"
 
@@ -322,6 +334,9 @@ def parser():
     destroy = sub.add_parser("destroy", help="delete a project's Sprite, after confirmation")
     destroy.add_argument("name")
     destroy.add_argument("--yes", action="store_true", help="skip the confirmation")
+    scan = sub.add_parser("scan", help=f"look for secret values on a Sprite; exit {FOUND} when one is there")
+    scan.add_argument("sprite", help="the Sprite's full name, such as bot-engineer or project-blog")
+    scan.add_argument("--needles", required=True, help="the file `secretscan.py needles` wrote")
     return p
 
 
@@ -339,6 +354,8 @@ def main(argv=None, runner=None, **kw):
             projects.list()
         elif a.command == "ssh":
             projects.ssh(a.name, a.port)
+        elif a.command == "scan":
+            return FOUND if projects.scan(a.sprite, a.needles) else 0
         else:
             projects.destroy(a.name, a.yes)
     except (Failed, remote.Failed, sprites2.Failed) as e:
