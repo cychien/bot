@@ -49,7 +49,7 @@ export class Link {
     ws.onopen = () => {
       this.retry = 0;
       this.onState("open");
-      this.send({ t: "hello", since: this.since() });
+      this.send({ t: "hello", since: this.since(), caps: ["info"] });
     };
     ws.onmessage = (event) => {
       try {

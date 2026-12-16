@@ -2,6 +2,7 @@ import { useEffect, useReducer, useRef, useState } from "react";
 import { type AttachmentRef, type BotView, DEFAULT_MODEL, type MessageView, type ServerFrame, type TabView } from "../../src/clientwire";
 import { ApiError, enroll, explain, me, signIn, signOut } from "./api";
 import { clear, load, save } from "./cache";
+import { BotInfo } from "./BotInfo";
 import { Chat } from "./Chat";
 import { takeOpenIntent } from "./intent";
 import { Library } from "./Library";
@@ -103,6 +104,9 @@ function Home({ onSignedOut }: { onSignedOut: () => void }) {
   const lastTab = useRef(new Map<string, string>());
   const [making, setMaking] = useState(() => location.pathname === "/new");
   const [reading, setReading] = useState(() => location.pathname.startsWith("/library"));
+  const [sharing, setSharing] = useState(() => location.pathname === "/settings");
+  const wide = useWide();
+  const [infoOpen, setInfoOpen] = useState(() => localStorage.getItem("infoOpen") !== "0");
   const waiting = useRef(new Map<string, (frame: ServerFrame) => void>());
   const linkRef = useRef<Link | null>(null);
   const seq = useRef<number | null>(null);
@@ -139,18 +143,34 @@ function Home({ onSignedOut }: { onSignedOut: () => void }) {
       setPlace(placeInPath());
       setMaking(location.pathname === "/new");
       setReading(location.pathname.startsWith("/library"));
+      setSharing(location.pathname === "/settings");
     };
     window.addEventListener("popstate", onPop);
     return () => window.removeEventListener("popstate", onPop);
   }, []);
 
   /** Show a bot's tab: the one named, else the one last shown on this device, else its first open tab. */
-  function open(bot: string | null, replace = false, tab: string | null = bot ? (lastTab.current.get(bot) ?? null) : null) {
-    const next = bot ? { bot, tab: tab === mainTabOf(bot) ? null : tab } : null;
+  function open(bot: string | null, replace = false, tab: string | null = bot ? (lastTab.current.get(bot) ?? null) : null, info = false) {
+    const next = bot ? { bot, tab: tab === mainTabOf(bot) ? null : tab, info } : null;
     history[replace ? "replaceState" : "pushState"](null, "", pathOf(next));
     setPlace(next);
     setMaking(false);
     setReading(false);
+    setSharing(false);
+  }
+
+  function toggleInfo(bot: string) {
+    if (!wide) return open(bot, false, place?.tab ?? null, !place?.info);
+    localStorage.setItem("infoOpen", infoOpen ? "0" : "1");
+    setInfoOpen(!infoOpen);
+  }
+
+  function openShared() {
+    if (location.pathname !== "/settings") history.pushState(null, "", "/settings");
+    setPlace(null);
+    setMaking(false);
+    setReading(false);
+    setSharing(true);
   }
 
   function startMaking() {
@@ -158,6 +178,7 @@ function Home({ onSignedOut }: { onSignedOut: () => void }) {
     setPlace(null);
     setMaking(true);
     setReading(false);
+    setSharing(false);
   }
 
   function openLibrary() {
@@ -165,6 +186,7 @@ function Home({ onSignedOut }: { onSignedOut: () => void }) {
     setPlace(null);
     setMaking(false);
     setReading(true);
+    setSharing(false);
   }
 
   function tabFrame(frame: Extract<Parameters<Link["send"]>[0], { t: "tab" }>): boolean {
@@ -299,8 +321,10 @@ function Home({ onSignedOut }: { onSignedOut: () => void }) {
     else if (place?.tab && tabId === null && state.tabs.some((t) => t.id === mainTabOf(selected))) open(selected, true, null);
   }, [selected, place, tabId, state.bots, state.tabs, state.seq]);
 
+  const showInfo = bot !== null && (wide ? infoOpen : place?.info === true);
+  const elsewhere = making || reading || sharing;
   return (
-    <div className={`home${bot || making || reading ? " has-chat" : ""}`}>
+    <div className={`home${bot || elsewhere ? " has-chat" : ""}${showInfo ? (wide ? " with-info" : " info-only") : ""}`}>
       <aside className="sidebar">
         <header className="sidebar-head">
           <h1>Bots</h1>
@@ -322,6 +346,16 @@ function Home({ onSignedOut }: { onSignedOut: () => void }) {
             </svg>
           </span>
           Skills & instructions
+        </button>
+        <button className={`new-bot-link${sharing ? " selected" : ""}`} onClick={openShared}>
+          <span className="avatar plus" aria-hidden="true">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+              <circle cx="9" cy="8" r="3" />
+              <circle cx="17" cy="10" r="2.5" />
+              <path d="M3 19c0-3 2.7-5 6-5s6 2 6 5M15 19c0-2 1.5-3.5 3.5-3.5S22 17 22 19" />
+            </svg>
+          </span>
+          Shared settings
         </button>
         {link === "offline" && <p className="banner">Offline. Showing what was loaded.</p>}
         <InstallHint />
@@ -354,8 +388,10 @@ function Home({ onSignedOut }: { onSignedOut: () => void }) {
           )}
         </nav>
       </aside>
-      <main className={`pane${bot || making || reading ? "" : " empty"}`}>
-        {reading ? (
+      <main className={`pane${bot || elsewhere ? "" : " empty"}`}>
+        {sharing ? (
+          <BotInfo scope="*" title="Shared settings" seq={state.infoSeq["*"]} offline={link !== "open"} wide={false} onBack={() => open(null)} />
+        ) : reading ? (
           <Library sync={state.library} onSync={(sync) => dispatch({ kind: "frame", frame: { t: "library", sync } })} onBack={() => open(null)} />
         ) : making ? (
           <NewBot offline={link !== "open"} onBack={() => open(null)} onMake={make} />
@@ -384,6 +420,8 @@ function Home({ onSignedOut }: { onSignedOut: () => void }) {
             onSend={(text, attachments) => send(bot.id, tab.id, text, attachments)}
             onResend={(p) => send(p.bot, p.tab ?? mainTabOf(p.bot), p.text, p.attachments ?? [], p.clientId)}
             onRetry={() => linkRef.current?.send({ t: "retry", bot: bot.id })}
+            info={showInfo}
+            onInfo={() => toggleInfo(bot.id)}
             onRenameBot={(name) => linkRef.current?.send({ t: "rename", bot: bot.id, name })}
             onDelete={() => linkRef.current?.send({ t: "delete", bot: bot.id })}
             onStop={() => linkRef.current?.send({ t: "stop", bot: bot.id, tab: tab.id })}
@@ -394,6 +432,11 @@ function Home({ onSignedOut }: { onSignedOut: () => void }) {
           <p className="muted">Choose a bot to chat with.</p>
         )}
       </main>
+      {showInfo && bot && (
+        <aside className="info-pane">
+          <BotInfo key={bot.id} scope={bot.id} title={bot.name} seq={state.infoSeq[bot.id]} offline={link !== "open"} wide={wide} onBack={() => toggleInfo(bot.id)} />
+        </aside>
+      )}
     </div>
   );
 }
@@ -402,17 +445,34 @@ function Home({ onSignedOut }: { onSignedOut: () => void }) {
 interface Place {
   bot: string;
   tab: string | null;
+  /** The bot's info instead of its chat, on a screen too narrow for both. */
+  info: boolean;
 }
 
 function placeInPath(): Place | null {
-  const m = /^\/bots\/([^/]+)(?:\/tabs\/([^/]+))?/.exec(location.pathname);
-  return m ? { bot: decodeURIComponent(m[1]!), tab: m[2] ? decodeURIComponent(m[2]) : null } : null;
+  const m = /^\/bots\/([^/]+)(?:\/tabs\/([^/]+))?(\/info)?$/.exec(location.pathname);
+  return m ? { bot: decodeURIComponent(m[1]!), tab: m[2] ? decodeURIComponent(m[2]) : null, info: m[3] !== undefined } : null;
+}
+
+const WIDE = "(min-width: 1100px)";
+
+/** Whether bots, the conversation, and the bot's info fit side by side. */
+function useWide(): boolean {
+  const [wide, setWide] = useState(() => window.matchMedia(WIDE).matches);
+  useEffect(() => {
+    const query = window.matchMedia(WIDE);
+    const change = () => setWide(query.matches);
+    query.addEventListener("change", change);
+    return () => query.removeEventListener("change", change);
+  }, []);
+  return wide;
 }
 
 function pathOf(place: Place | null): string {
   if (!place) return "/";
   const bot = `/bots/${encodeURIComponent(place.bot)}`;
-  return place.tab ? `${bot}/tabs/${encodeURIComponent(place.tab)}` : bot;
+  const at = place.tab ? `${bot}/tabs/${encodeURIComponent(place.tab)}` : bot;
+  return place.info ? `${at}/info` : at;
 }
 
 /** A bot's open tabs, with its Main tab drawn before the Desk has told this device of it. */

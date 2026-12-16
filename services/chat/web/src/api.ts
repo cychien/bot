@@ -1,5 +1,6 @@
 import { startAuthentication, startRegistration } from "@simplewebauthn/browser";
 import type { LibraryChange, LibraryFile, LibrarySync, LibraryTree, TranscriptStep } from "../../src/clientwire";
+import type { Change, Settings } from "../../src/config";
 
 export class ApiError extends Error {
   constructor(
@@ -80,4 +81,12 @@ export function explain(error: unknown): string {
 /** A turn's whole transcript: every step with its tool call's input and output. */
 export async function transcriptOf(turn: string): Promise<TranscriptStep[]> {
   return (await call<{ steps: TranscriptStep[] }>("GET", `/v1/client/turns/${encodeURIComponent(turn)}/transcript`)).steps;
+}
+
+export function botInfo(scope: string): Promise<Settings> {
+  return call("GET", `/v1/client/bots/${encodeURIComponent(scope)}/info`);
+}
+
+export function changeInfo(scope: string, base: number, change: Change): Promise<Settings> {
+  return call("POST", `/v1/client/bots/${encodeURIComponent(scope)}/info`, { request: crypto.randomUUID(), base, change });
 }
