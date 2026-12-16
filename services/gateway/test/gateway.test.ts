@@ -2043,7 +2043,7 @@ describe("a bot's own Sprite", () => {
     expect(await rpc().deleteBot("project-blog")).toEqual({ ok: true });
     expect(await book().tokenName(token)).toBeNull();
     for (const sprite of ["garden", "bot-Garden", "gateway", "project-", "bot-gar--den", "sprite-blog", "project-blog/x"]) {
-      expect(await rpc().deleteBot(sprite), sprite).toEqual({ error: "A bot's Sprite is bot-<id> or project-<id>." });
+      expect(await rpc().deleteBot(sprite), sprite).toEqual({ error: "A bot's Sprite is bot-<id>, spare-<id>, or project-<id>." });
     }
     expect(seen.map((c) => c.call)).toEqual(["DELETE /sprites/project-blog"]);
   });

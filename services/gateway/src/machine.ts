@@ -194,5 +194,5 @@ export interface MachineSink {
   confirmIdle(account: AccountId, bot: BotId, generation: Generation): Promise<"fenced" | "busy">;
   /** A queued wake was admitted, a waiting create was made, or a running bot was paused because its awake time could
    * not be renewed (A20). The Desk updates what devices show. */
-  machineState(account: AccountId, bot: BotId, state: { kind: "admitted"; generation: Generation } | { kind: "made"; machine: MachineRef; generation: Generation } | { kind: "paused"; reason: "plan_limit" | "monthly_cap"; message: string }): Promise<void>;
+  machineState(account: AccountId, bot: BotId, state: { kind: "admitted"; generation: Generation; why?: WakeReason } | { kind: "made"; machine: MachineRef; generation: Generation } | { kind: "paused"; reason: "plan_limit" | "monthly_cap"; message: string }): Promise<void>;
 }

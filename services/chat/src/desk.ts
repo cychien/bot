@@ -734,12 +734,11 @@ export class Desk extends DurableObject<Env> {
     await this.provision(bot);
   }
 
-  /** The gateway forks the bot's Sprite; a failure leaves the bot failed, with why in its chat, for a retry. */
+  /** The gateway's pool places the bot's machine (a spare, or a fork) and starts its box; a failure leaves the bot
+   * failed, with why in its chat, for a retry. The machine's name is recorded before its box can say hello. */
   private async provision(bot: string): Promise<void> {
     const project = this.project(bot)!;
-    const answer = await this.env.GATEWAY.makeBot(project.sprite.slice("bot-".length), project.job ?? "").catch(
-      (error: unknown) => ({ error: `The gateway did not answer: ${String(error)}` }),
-    );
+    const answer = await this.makeThroughPool(project).catch((error: unknown) => ({ error: `The gateway did not answer: ${String(error)}` }));
     if (!("error" in answer)) return;
     const failed = this.sql.exec("UPDATE projects SET state = 'failed' WHERE name = ? AND state = 'making' RETURNING name", bot).toArray().length > 0;
     if (!failed) return;
@@ -753,6 +752,29 @@ export class Desk extends DurableObject<Env> {
     const project = this.project(bot);
     if (!project || project.state === "deleting" || name === (project.label ?? project.name)) return;
     this.configure(bot, crypto.randomUUID(), { op: "put", item: { kind: "profile", key: "", body: { name, job: project.job ?? "" } } }, "user");
+  }
+
+  private poolAnswers(): void {
+    if (this.setting("pool_ok") !== "1") this.sql.exec("INSERT OR REPLACE INTO settings (key, value) VALUES ('pool_ok', '1')");
+  }
+
+  private async makeThroughPool(project: Project): Promise<{ ok: true } | { error: string }> {
+    let placed: { machine: MachineRef } | { error: string };
+    try {
+      placed = await this.env.GATEWAY.placeMachine(this.account(), project.name as BotId, project.sprite);
+    } catch {
+      return this.env.GATEWAY.makeBot(project.sprite.slice("bot-".length), project.job ?? "");
+    }
+    if ("error" in placed) return placed;
+    this.poolAnswers();
+    if (placed.machine.name !== project.sprite) {
+      this.sql.exec("UPDATE projects SET sprite = ?, url = ? WHERE name = ?", placed.machine.name, placed.machine.origin, project.name);
+    }
+    const made = await this.env.GATEWAY.makeMachine(this.account(), project.name as BotId, placed.machine, { name: project.label ?? project.name, job: project.job ?? "", warm: null });
+    if ("error" in made) return { error: made.message };
+    if (made.kind === "waiting") this.post({ bot: project.name, role: "note", text: `${project.label ?? project.name} starts in a moment, once a machine is free.` }, Date.now());
+    else this.woke(project.name, { kind: "waking", generation: made.generation });
+    return { ok: true };
   }
 
   private async clientDelete(bot: string): Promise<void> {
@@ -1458,7 +1480,7 @@ export class Desk extends DurableObject<Env> {
       console.log(JSON.stringify({ event: "chat.report_failed", project: project.name, message: (error as Error).message }));
       return;
     }
-    if (this.setting("pool_ok") !== "1") this.sql.exec("INSERT OR REPLACE INTO settings (key, value) VALUES ('pool_ok', '1')");
+    this.poolAnswers();
     this.sql.exec("UPDATE projects SET held = ? WHERE name = ?", hold.held ? 1 : 0, project.name);
     if (hold.generation !== report.generation) {
       this.sql.exec("UPDATE projects SET generation = ? WHERE name = ?", hold.generation, project.name);
@@ -1484,8 +1506,9 @@ export class Desk extends DurableObject<Env> {
   }
 
   /** From the pool, through ChatRpc: a queued wake was admitted (its doorbell already rung). */
-  async machineState(bot: string, state: { kind: string; generation?: Generation }): Promise<void> {
+  async machineState(bot: string, state: { kind: string; generation?: Generation; why?: string }): Promise<void> {
     if (state.kind === "admitted" && state.generation !== undefined) this.woke(bot, { kind: "waking", generation: state.generation });
+    if (state.kind === "admitted" && state.why === "create" && this.project(bot)?.state === "making") this.ctx.waitUntil(this.provision(bot));
     console.log(JSON.stringify({ event: "chat.machine_state", project: bot, state: state.kind }));
   }
 

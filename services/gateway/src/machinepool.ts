@@ -6,11 +6,12 @@ import { DurableObject } from "cloudflare:workers";
 import type { Env } from "./env";
 import type { AccountId, BotId, Identity } from "./identity";
 import { ledger } from "./ledger";
-import type { CellId, Generation, Hold, LivenessReport, MachineName, MachineProvider, MachineRef, MachineSink, ProviderId, WakeAnswer, WakeReason } from "./machine";
+import type { CellId, Generation, Hold, LivenessReport, MachineName, MachineProvider, MachineRef, MachineSink, MachineSpec, MadeMachine, ProviderId, WakeAnswer, WakeReason } from "./machine";
 import { provider } from "./machines";
 import { SPRITES, spriteUrl } from "./machines/sprites";
 import {
   type Admitted,
+  type CellLoad,
   type CellSettings,
   type CellState,
   DEFAULT_SETTINGS,
@@ -18,6 +19,9 @@ import {
   type Resident,
   type Settings,
   admit,
+  occupied,
+  place,
+  sparesToMake,
   reconcile,
   reconcileEveryMs,
   refused,
@@ -30,6 +34,8 @@ import {
 } from "./pool";
 import { kek, seal, unseal } from "./seal";
 
+const SPARE_RETRY_MS = 10 * 60_000;
+
 /** A lease is renewed once less than this is left of it. */
 const RENEW_LEASE_MS = 2 * 60_000;
 
@@ -39,6 +45,13 @@ interface Cell {
   state: CellState;
   /** When the provider was last read for this cell. */
   reconciledAt: number;
+}
+
+/** How a provider's machine starts the box: the command, the environment besides the token and job, and how long. */
+export interface BoxStart {
+  argv: string[];
+  env: Record<string, string>;
+  timeoutMs: number;
 }
 
 export interface PoolView {
@@ -66,6 +79,8 @@ export class MachinePool extends DurableObject<Env> {
   /** Until when each machine's keep-awake lease was last set; absent when released. */
   private readonly leases = new Map<MachineName, number>();
   private readonly awakeFrom = new Map<MachineName, number>();
+  /** After a spare could not be made, the next try waits this long, so a failing provider is not called every second. */
+  private sparesRetryAt = 0;
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -290,6 +305,115 @@ export class MachinePool extends DurableObject<Env> {
     }
   }
 
+  private loads(): CellLoad[] {
+    return [...this.cells.values()].map((c) => {
+      const residents = [...c.state.residents.values()];
+      return {
+        provider: c.provider,
+        cell: c.cell,
+        settings: c.state.settings,
+        residents: residents.filter((r) => r.owner !== null).length,
+        spares: residents.filter((r) => r.owner === null).length,
+        running: occupied(c.state),
+        peakRunning: occupied(c.state),
+        billedBy: c.cell,
+        registeredAt: Number(this.sql.exec("SELECT registered_at FROM cells WHERE provider = ? AND cell = ?", c.provider, c.cell).toArray()[0]?.registered_at ?? 0),
+      };
+    });
+  }
+
+  /** Where a new bot's machine goes: a spare claimed in the chosen cell, else a fork named `preferred`. Answered before
+   * its box starts, so the Desk records the machine's name before the box can say hello. Idempotent on `who`. */
+  async placeMachine(who: Identity, preferred: MachineName): Promise<{ machine: MachineRef } | { error: string }> {
+    this.founderCell();
+    for (const c of this.cells.values()) {
+      for (const r of c.state.residents.values()) {
+        if (r.owner?.account === who.account && r.owner.bot === who.bot) return { machine: this.refs.get(r.machine)! };
+      }
+    }
+    const chosen = place(this.loads());
+    if (chosen === null) return { error: "Every Fly organization of the pool is full. Register another on the gateway's admin page." };
+    const cell = this.cells.get(key(chosen.provider, chosen.cell))!;
+    const spare = [...cell.state.residents.values()].find((r) => r.owner === null && r.phase === "asleep");
+    const now = Date.now();
+    if (spare) {
+      cell.state = { ...cell.state, residents: new Map(cell.state.residents).set(spare.machine, { ...spare, owner: { account: who.account, bot: who.bot }, since: now }) };
+      this.save(cell);
+      await this.schedule();
+      return { machine: this.refs.get(spare.machine)! };
+    }
+    const origin = cell.provider === SPRITES ? spriteUrl(cell.cell, preferred) : null;
+    if (origin === null) return { error: `${preferred} cannot name a machine in ${cell.cell}.` };
+    const ref: MachineRef = { provider: cell.provider, cell: cell.cell, name: preferred, origin };
+    try {
+      await this.provider(cell).create(cell.cell, preferred);
+    } catch (error) {
+      return { error: `Could not make its machine: ${(error as Error).message}` };
+    }
+    const resident: Resident = { machine: preferred, owner: { account: who.account, bot: who.bot }, phase: "asleep", generation: 0, report: null, idleSince: null, since: now };
+    cell.state = { ...cell.state, residents: new Map(cell.state.residents).set(preferred, resident) };
+    this.refs.set(preferred, ref);
+    this.save(cell);
+    await this.schedule();
+    return { machine: ref };
+  }
+
+  /** A placed machine's first start: a slot through the same admission as any wake, then the bot token and its box,
+   * which says hello to its Desk once it runs. The token reaches only the machine. */
+  async makeMachine(who: Identity, ref: MachineRef, spec: MachineSpec, token: string, start: BoxStart): Promise<MadeMachine> {
+    const cell = this.cells.get(key(ref.provider, ref.cell));
+    const resident = cell?.state.residents.get(ref.name);
+    if (!cell || !resident || resident.owner?.account !== who.account || resident.owner.bot !== who.bot) return { error: "provider", message: `${ref.name} is not this bot's machine.` };
+    const now = Date.now();
+    const { state, admission } = admit(cell.state, ref.name, "create", spec.warm, this.config.sleep, now);
+    cell.state = state;
+    const held = this.leases.has(ref.name);
+    if (admission.kind === "go") this.awakeFrom.set(ref.name, now);
+    if (admission.kind !== "wait") this.leases.set(ref.name, Math.max(this.leases.get(ref.name) ?? 0, now + HOLD_MS));
+    this.save(cell);
+    if (admission.kind === "wait") return { kind: "waiting", ahead: admission.ahead };
+    const p = this.provider(cell);
+    try {
+      if (admission.kind === "go" && admission.evict) await this.evict(cell, admission.evict);
+      if (!held) await p.keepAwake(ref, now + HOLD_MS);
+      const done = await p.exec(ref, start.argv, { ...start.env, BOT_TOKEN: token, BOT_JOB: spec.job }, start.timeoutMs);
+      if (done.exit !== 0) return { error: "provider", message: `Starting its box exited ${done.exit}: ${(done.stderr || done.stdout).trim().slice(-300)}` };
+    } catch (error) {
+      return { error: "provider", message: (error as Error).message };
+    } finally {
+      await this.schedule();
+    }
+    return { kind: "made", machine: ref, generation: cell.state.residents.get(ref.name)!.generation };
+  }
+
+  /** Forks, boots once, and suspends the spares each open cell keeps, so a new bot there skips the fork and cold boot. */
+  private async makeSpares(): Promise<void> {
+    for (const load of this.loads()) {
+      const cell = this.cells.get(key(load.provider, load.cell))!;
+      for (let i = sparesToMake(load); i > 0; i--) {
+        const name = `spare-${crypto.randomUUID().replaceAll("-", "").slice(0, 10)}`;
+        const origin = cell.provider === SPRITES ? spriteUrl(cell.cell, name) : null;
+        if (origin === null) return;
+        const ref: MachineRef = { provider: cell.provider, cell: cell.cell, name, origin };
+        const p = this.provider(cell);
+        await p.create(cell.cell, name);
+        const now = Date.now();
+        cell.state = { ...cell.state, residents: new Map(cell.state.residents).set(name, { machine: name, owner: null, phase: "asleep", generation: 0, report: null, idleSince: null, since: now }) };
+        this.refs.set(name, ref);
+        const { state, admission } = admit(cell.state, name, "create", null, this.config.sleep, now);
+        if (admission.kind !== "go" || admission.evict) {
+          this.save(cell);
+          continue;
+        }
+        cell.state = state;
+        this.save(cell);
+        await p.exec(ref, ["true"], {}, 60_000);
+        cell.state = { ...cell.state, residents: new Map(cell.state.residents).set(name, { ...cell.state.residents.get(name)!, phase: "suspending" }) };
+        await this.suspendOne(cell, name);
+      }
+    }
+  }
+
   /** The Desk's facts about a bot: the pool decides its standing and sets the lease to match. */
   async report(who: Identity, ref: MachineRef, report: LivenessReport): Promise<Hold> {
     const found = this.adopt(who, ref, Date.now());
@@ -345,6 +469,12 @@ export class MachinePool extends DurableObject<Env> {
       } catch (error) {
         console.log(JSON.stringify({ event: "pool.alarm_failed", cell: cell.cell, message: (error as Error).message }));
       }
+    }
+    if (Date.now() >= this.sparesRetryAt) {
+      await this.makeSpares().catch((error: unknown) => {
+        this.sparesRetryAt = Date.now() + SPARE_RETRY_MS;
+        console.log(JSON.stringify({ event: "pool.spare_failed", message: String(error) }));
+      });
     }
     await this.schedule();
   }
@@ -420,6 +550,10 @@ export class MachinePool extends DurableObject<Env> {
     this.save(cell);
     const p = this.provider(cell);
     await p.keepAwake(ref, now + HOLD_MS).catch(() => {});
+    if (why === "create") {
+      if (resident.owner) await this.sink()?.machineState?.(resident.owner.account, resident.owner.bot, { kind: "admitted", generation, why }).catch(() => {});
+      return;
+    }
     const woke = await p.wake(ref, doorbellBody(warm)).catch((error: unknown) => {
       console.log(JSON.stringify({ event: "pool.doorbell_failed", machine, message: String(error) }));
       return { woke: true as const };
@@ -488,6 +622,7 @@ export class MachinePool extends DurableObject<Env> {
         if (r.idleSince !== null) due.push(r.idleSince + this.config.sleep.idleTimeoutMs);
       }
     }
+    if (this.loads().some((load) => sparesToMake(load) > 0)) due.push(Math.max(now, this.sparesRetryAt));
     if (due.length) await this.ctx.storage.setAlarm(Math.max(now + 1_000, Math.min(...due)));
     else await this.ctx.storage.deleteAlarm();
   }

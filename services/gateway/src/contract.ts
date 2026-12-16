@@ -1,4 +1,4 @@
-import type { Hold, LivenessReport, MachineRef, WakeAnswer, WakeReason } from "./machine";
+import type { Hold, LivenessReport, MachineRef, MachineSpec, MadeMachine, WakeAnswer, WakeReason } from "./machine";
 import type { AccountId, BotId, Identity, SignedIn } from "./identity";
 import type { ModelLoginView, ModelProvider, ModelSettings, SignInAnswer, SignInStep } from "./modelauth";
 
@@ -260,6 +260,10 @@ export interface GatewayContract {
   /** A Desk's facts about one bot; the pool answers whether it now holds the machine's keep-awake lease. */
   reportMachine(account: AccountId, bot: BotId, machine: MachineRef, report: LivenessReport): Promise<Hold>;
   leaveMachine(machine: MachineRef): Promise<void>;
+  /** Where a new bot's machine goes, answered before its box starts so the Desk records its name first. */
+  placeMachine(account: AccountId, bot: BotId, preferred: string): Promise<{ machine: MachineRef } | { error: string }>;
+  /** The placed machine's first start: its slot, its bot token, and its box. */
+  makeMachine(account: AccountId, bot: BotId, machine: MachineRef, spec: MachineSpec): Promise<MadeMachine>;
   makeBot(id: string, job: string): Promise<BotAnswer>;
   /** Revokes the token of the bot on `sprite` (`bot-<id>` or `project-<id>`) and deletes the Sprite; a Sprite already
    * gone counts as deleted. */
