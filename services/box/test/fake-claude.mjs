@@ -40,7 +40,8 @@ appendFileSync(
 // Pipes are asynchronous on macOS: exit only once the words are out.
 const fail = (words) => process.stderr.write(words, () => process.exit(1));
 
-const out = (message) => process.stdout.write(JSON.stringify({ ...message, session_id: session }) + "\n");
+const line = (message) => JSON.stringify({ ...message, session_id: session }) + "\n";
+const out = (message) => process.stdout.write(line(message));
 const prior = existsSync(transcript) ? readFileSync(transcript, "utf8").split("\n").filter(Boolean).length : 0;
 let turns = 0;
 let model = flag("--model") ?? "default";
@@ -116,10 +117,16 @@ async function answer(message) {
     out({ type: "system", subtype: "background_tasks_changed", tasks: [{ task_id: "b1", task_type: "local_bash", description: "the job" }] });
     out({ type: "system", subtype: "task_started", task_id: "b1", tool_use_id: "tb1", description: "the job", is_backgrounded: true, task_type: "local_bash" });
     setTimeout(() => {
-      out({ type: "system", subtype: "background_tasks_changed", tasks: [] });
-      out({ type: "system", subtype: "task_notification", task_id: "b1", status: "completed" });
-      out({ type: "system", subtype: "init", cwd: process.cwd(), tools: [] });
-      out({ type: "assistant", message: { content: [{ type: "text", text: "the job ended" }] } });
+      process.stdout.write(
+        [
+          { type: "system", subtype: "background_tasks_changed", tasks: [] },
+          { type: "system", subtype: "task_notification", task_id: "b1", status: "completed" },
+          { type: "system", subtype: "init", cwd: process.cwd(), tools: [] },
+          { type: "assistant", message: { content: [{ type: "text", text: "the job ended" }] } },
+        ]
+          .map(line)
+          .join(""),
+      );
       setTimeout(() => out({ type: "result", subtype: "success", is_error: false, result: "the job ended", origin: { kind: "task-notification" } }), 200);
     }, Number(text.split(":")[1]));
   }
