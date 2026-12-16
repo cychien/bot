@@ -53,6 +53,7 @@ export class Versions {
       removed: Boolean(row.removed), undoes: row.undoes === null ? null : Number(row.undoes), author: String(row.author),
       ...(row.trigger_on === "event" ? { rule: true as const } : {}),
       ...(!row.removed && !row.existed && (row.kind === "skill" || row.kind === "automation" || row.kind === "ability") ? { added: true as const } : {}),
+      ...(!row.removed && row.existed && row.kind === "ability" ? { fixed: true as const } : {}),
     }));
     const runs = this.sql.exec("SELECT id, next_due, last_run_at, tab FROM automations WHERE bot = ? ORDER BY id", scope).toArray().map((row): AutomationRun => ({
       id: String(row.id), nextRunAt: row.next_due === null ? null : Number(row.next_due), lastRunAt: row.last_run_at === null ? null : Number(row.last_run_at), tab: row.tab === null ? null : String(row.tab),
@@ -110,6 +111,7 @@ export class Versions {
           "SELECT body FROM config_versions WHERE scope = ? AND kind = ? AND key = ? AND state = 'applied' AND version < ? ORDER BY version DESC LIMIT 1",
           scope, kind, key, latest.version,
         ).toArray()[0]?.body ?? null;
+        if (kind === "ability" && body !== null && latest.body !== null) return { error: `${catalog().get(key)?.name ?? key} runs its newest version. Remove it to take it off.` };
       }
       const undoes = change.op === "undo" ? change.id : null;
       if (kind === "automation" && author === "bot" && needsOwner(automationOf(key, latest?.body ?? null), automationOf(key, body))) {
@@ -131,11 +133,12 @@ export class Versions {
     return (this.settings(bot)?.items ?? []).flatMap((item) => (item.kind === "ability" ? [item.key] : []));
   }
 
-  /** Installs an ability with no check, for bots made before abilities, which all came with what it now gives. */
-  give(bot: string, ability: string, at: number): void {
-    const manifest = catalog().get(ability)!;
+  /** Lands a setting as Bucky with no check: Coding for bots made before abilities, the library for the founder once skit
+   * stopped placing it, and an installed ability moved to the version the catalog now has. */
+  give(scope: string, item: Item, at: number): void {
     this.storage.transactionSync(() => {
-      this.land(bot, "ability", ability, 1, JSON.stringify({ version: manifest.version }), "bucky", null, `give:${bot}:${ability}`, at);
+      const version = Number(this.sql.exec("SELECT max(version) AS v FROM config_versions WHERE scope = ? AND kind = ? AND key = ?", scope, item.kind, item.key).one().v ?? 0) + 1;
+      this.land(scope, item.kind, item.key, version, JSON.stringify(item.body), "bucky", null, `give:${scope}:${item.kind}:${item.key}:${version}`, at);
     });
   }
 

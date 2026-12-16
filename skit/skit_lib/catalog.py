@@ -33,9 +33,9 @@ class Catalog:
                              "`skit list --available` lists every skill.")
 
     def resolve(self, selections):
-        """Every skill the selections name, plus the always-installed bundle. A selection the source no longer has
-        selects nothing, so a removed bundle or skill drops out on the next update."""
-        names = set(self.bundles.get(ALWAYS, []))
+        """Every skill the selections name, plus the always-installed bundle once anything is selected. A selection the
+        source no longer has selects nothing, so a removed bundle or skill drops out on the next update."""
+        names = set(self.bundles.get(ALWAYS, [])) if selections else set()
         for target in selections:
             if target == ALL:
                 names |= set(self.skills)

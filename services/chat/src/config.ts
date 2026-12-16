@@ -29,6 +29,8 @@ export interface Version {
   rule?: true;
   /** A skill or automation this version brought into being, or back after a removal. */
   added?: true;
+  /** An installed ability moved to another version, which Undo cannot take back: the machine always runs the newest. */
+  fixed?: true;
 }
 
 export interface Settings {

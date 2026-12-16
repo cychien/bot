@@ -3,8 +3,10 @@
 
 usage: template.py [--org ORG] [--dry-run] build [--ref REF] [--workers DOMAIN]
 
-The template holds what every bot shares and no secret: our Claude Code settings and the tools MCP server, the skills
-and hooks, the shell environment, and the box registered as its `http` service but stopped, with ~/work as its folder.
+The template holds what every bot shares and no secret: our Claude Code settings and the tools MCP server, skit's
+checkout of this repository with nothing selected, the shell environment, and the box registered as its `http` service
+but stopped, with ~/work as its folder. A new bot is plain: skills, hooks, land, and previews come with the abilities its
+owner installs (the Coding ability selects them in skit and prepares previews).
 The gateway forks a new bot from the checkpoint this prints (`BOT_TEMPLATE`), writes the bot's secrets and job, and
 runs the kept `remote.py bot` there, which names the bot in the box's config and starts it. Anything every bot should
 have goes into the template; the next build carries it. Building again replaces nothing a bot already forked.
@@ -33,12 +35,11 @@ class Template:
         self.projects.ensure_sprite(SPRITE)
         self.sprites.upload("uploading the provisioning steps", SPRITE, project.HERE / "remote.py", project.REMOTE)
         step("keeping the provisioning steps", SPRITE, "keep")
-        self.say(f"{SPRITE}: Claude Code configuration, skills, and hooks")
+        self.say(f"{SPRITE}: Claude Code configuration and skit, with nothing selected")
         step("replacing the image's Claude Code configuration", SPRITE, "claude", "--tools", urls["tools"])
         self.sprites.upload("uploading the installer", SPRITE, project.ROOT / "install.py", project.INSTALLER)
-        self.sprites.guest("installing the skills", SPRITE,
-                           ["python3", "-I", project.INSTALLER, "all", "--agent", "claude", "--ref", ref])
-        self.sprites.guest("updating the skills", SPRITE, ["sh", "-c", project.SKIT_UPDATE])
+        self.sprites.guest("installing skit", SPRITE, ["python3", "-I", project.INSTALLER, "--agent", "claude", "--no-instructions", "--ref", ref])
+        self.sprites.guest("updating the checkout", SPRITE, ["sh", "-c", project.SKIT_UPDATE])
         step("writing the shell environment", SPRITE, "env", "--gateway", urls["gateway"], "--telemetry", urls["telemetry"])
         self.say(f"{SPRITE}: the box, stopped until a bot is forked")
         step("installing the box", SPRITE, "box", "--sprite", SPRITE, "--url", sprites2.service_url(SPRITE, "http", self.org),
@@ -46,8 +47,7 @@ class Template:
                "--telemetry", urls["telemetry"], "--gateway", urls["gateway"], "--doorbell-port",
                str(project.DOORBELL_PORT), "--daily-skills-update")
         step("stopping the box", SPRITE, "park")
-        step("preparing previews", SPRITE, "preview")
-        step("checking the Sprite", SPRITE, "check", "--user", project.SPRITE_USER, "--parked")
+        step("checking the Sprite", SPRITE, "check", "--user", project.SPRITE_USER, "--parked", "--plain")
         checkpoint = self.next_checkpoint()
         self.sprites.control("checkpointing the template", "checkpoint", SPRITE, checkpoint)
         if not self.dry:

@@ -2,7 +2,8 @@
 """skit: install, update, and check skills for Claude Code, Codex, Cursor, and Gemini CLI, and run what they ship.
 
 usage:
-  skit install [TARGET ...] [--agent NAME ...] [--source URL|PATH] [--ref REF] [--link] [--no-hooks | --hooks] [--force]
+  skit install [TARGET ...] [--agent NAME ...] [--source URL|PATH] [--ref REF] [--link] [--no-hooks | --hooks]
+                [--no-instructions | --instructions] [--force]
   skit update [--force]
   skit remove TARGET ...
   skit list [--available]
@@ -10,7 +11,7 @@ usage:
   skit uninstall [--force]
   skit COMMAND [ARG ...]   a command a skill ships in its bin/ folder, such as `skit land setup`
 
-A TARGET is a bundle (a category folder such as `seo`), a skill name, or `all`. The `shared` bundle is always installed.
+A TARGET is a bundle (a category folder such as `seo`), a skill name, or `all`. The `shared` bundle comes with any selection; with nothing selected, as on a new bot, nothing is placed and `skit update` only keeps the source current.
 """
 import argparse
 import os
@@ -33,6 +34,17 @@ def show(report):
 def finish(report):
     if not report.ok:
         sys.exit(1)
+
+
+def place_selection(data, catalog, force=False):
+    """Place what the selections name. A machine that selects nothing, such as a new bot, holds no skill, hook, git
+    helper, or global instructions, so what leaves is unregistered first, while its runtime is still there to do it."""
+    wanted = catalog.resolve(data["selections"])
+    if hooks.RUNTIME in data["skills"] and hooks.RUNTIME not in wanted and data["agents"] and hooks.runtime():
+        hooks.uninstall(data["agents"])
+    if "land" in data["skills"] and "land" not in wanted:
+        gitcreds.remove()
+    return place.apply(data, catalog, wanted, force)
 
 
 def register_git_credentials(data):
@@ -107,7 +119,9 @@ def cmd_install(args):
     data["agents"] = sorted(set(args.agent)) if args.agent else (data["agents"] or agents.detected())
     if args.hooks is not None:
         data["hooks"] = args.hooks
-    report = place.apply(data, catalog, catalog.resolve(data["selections"]), args.force)
+    if args.instructions is not None:
+        data["instructions_on"] = args.instructions
+    report = place_selection(data, catalog, args.force)
     state.save(data)
     print(f"skills in {agents.store()} for {', '.join(data['agents']) or 'no agent yet'}")
     show(report)
@@ -129,7 +143,7 @@ def cmd_update(args):
         os.execv(sys.executable, [sys.executable, os.path.abspath(__file__), *sys.argv[1:]])
     catalog = Catalog(source.root(data["source"]))
     data["commit"] = source.commit(data["source"])
-    report = place.apply(data, catalog, catalog.resolve(data["selections"]), args.force)
+    report = place_selection(data, catalog, args.force)
     state.save(data)
     if before and data["commit"] and before != data["commit"]:
         print(f"source: {before[:7]} -> {data['commit'][:7]}")
@@ -157,7 +171,7 @@ def runs_from(folder):
 def cmd_remove(args):
     data = require_installed()
     if ALWAYS in args.targets:
-        sys.exit(f"skit: the {ALWAYS} bundle is always installed; `skit uninstall` removes everything.")
+        sys.exit(f"skit: the {ALWAYS} bundle comes with any selection; removing the last one removes it too.")
     catalog = Catalog(source.root(data["source"]))
     unselected = [t for t in args.targets if t not in data["selections"]]
     if unselected:
@@ -165,7 +179,7 @@ def cmd_remove(args):
         detail = "; ".join(f"{t} comes with the {b} bundle" for t, b in owners.items())
         sys.exit(f"skit: {', '.join(unselected)} was not selected by name ({detail or 'see `skit list`'}).")
     data["selections"] = [s for s in data["selections"] if s not in args.targets]
-    report = place.apply(data, catalog, catalog.resolve(data["selections"]))
+    report = place_selection(data, catalog)
     state.save(data)
     show(report)
     finish(report)
@@ -177,8 +191,9 @@ def cmd_list(args):
     if data["source"]:
         commit = f", commit {data['commit'][:7]}" if data["commit"] else ""
         print(f"source: {source.describe(data['source'])}{commit}")
-        print(f"agents: {', '.join(data['agents']) or 'none'}; hooks {'on' if data['hooks'] else 'off'}")
-        print(f"selected: {', '.join([ALWAYS, *data['selections']])}")
+        print(f"agents: {', '.join(data['agents']) or 'none'}; hooks {'on' if data['hooks'] else 'off'}; "
+              f"global instructions {'on' if data['instructions_on'] else 'off'}")
+        print(f"selected: {', '.join([ALWAYS, *data['selections']]) if data['selections'] else 'nothing'}")
     by_bundle = {}
     for name, record in data["skills"].items():
         by_bundle.setdefault(record["bundle"], []).append(name + (" (edited)" if place.modified(name, record) else ""))
@@ -256,6 +271,10 @@ def main():
     p.add_argument("--link", action="store_true", help="link a local source instead of copying it, for skill development")
     p.add_argument("--no-hooks", dest="hooks", action="store_false", default=None, help="do not register agent hooks")
     p.add_argument("--hooks", dest="hooks", action="store_true", help="register agent hooks again after --no-hooks")
+    p.add_argument("--no-instructions", dest="instructions", action="store_false", default=None,
+                   help="do not place the global AGENTS.md (a bot's instructions come from its settings)")
+    p.add_argument("--instructions", dest="instructions", action="store_true",
+                   help="place the global AGENTS.md again after --no-instructions")
     p.add_argument("--force", action="store_true", help="back up and replace what skit did not install or the user edited")
     update = sub.add_parser("update", help="fetch the source and apply its changes")
     update.add_argument("--force", action="store_true")

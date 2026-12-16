@@ -191,7 +191,7 @@ export function BotInfo({
                           {when(v.at)} · {v.author === "user" ? "you" : v.author === "bot" ? info.items.find((i) => i.kind === "profile")?.body.name ?? "the bot" : v.author === "bucky" ? "Bucky" : v.author}
                         </span>
                       </span>
-                      {undoable.has(v.id) && (
+                      {undoable.has(v.id) && !v.fixed && (
                         <button className="quiet small-link" disabled={busy || offline} onClick={() => apply({ op: "undo", id: v.id })}>
                           {v.undoes === null ? "Undo" : "Redo"}
                         </button>

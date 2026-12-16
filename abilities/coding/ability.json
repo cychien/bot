@@ -2,15 +2,43 @@
   "id": "coding",
   "name": "Coding",
   "summary": "Works in the repositories you give it: plans, builds, tests, and opens pull requests that land on their own.",
-  "version": "1",
+  "version": "2",
   "skills": [
     "eng"
   ],
-  "instructions": "You change code in the repositories under your working folder. Build with the feature, quick-feature, or bug-fix skill, and land finished work with the land skill: it opens the pull request and merges it once its checks pass. Never push, open, or merge a pull request by hand.",
+  "instructions": "You change code in the repositories under your working folder. Build with the feature, quick-feature, or bug-fix skill, and land finished work with the land skill: it opens the pull request and merges it once its checks pass. Never push, open, or merge a pull request by hand. Read GitHub with gh, which reaches it through Bucky: `gh pr diff <number>`, `gh pr view <number>`, and `gh api repos/<owner>/<repo>/...` work in a repository you were given; other gh commands do not.",
   "connectors": [
     "github"
   ],
-  "setup": [],
+  "setup": [
+    {
+      "id": "previews",
+      "install": [
+        "python3",
+        "services/sprites/remote.py",
+        "preview"
+      ],
+      "remove": [
+        "python3",
+        "services/sprites/remote.py",
+        "preview",
+        "--remove"
+      ]
+    },
+    {
+      "id": "gh",
+      "install": [
+        "python3",
+        "abilities/coding/gh.py",
+        "install"
+      ],
+      "remove": [
+        "python3",
+        "abilities/coding/gh.py",
+        "uninstall"
+      ]
+    }
+  ],
   "features": [
     "land"
   ],

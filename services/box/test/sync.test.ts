@@ -41,6 +41,18 @@ describe("applyBundle", () => {
     assert.equal(readFileSync(join(paths.skills, "land", "SKILL.md"), "utf8"), "library");
     assert.equal(existsSync(join(paths.skills, "weekly")), false);
   });
+
+  test("says nothing of a library skill that holds the same files as the bundle's", () => {
+    const { paths } = machine();
+    mkdirSync(join(paths.skills, "teach", "scripts"), { recursive: true });
+    writeFileSync(join(paths.skills, "teach", "SKILL.md"), "---\ndescription: teach\n---\n");
+    writeFileSync(join(paths.skills, "teach", "scripts", "docs.py"), "print(1)\n");
+    const teach = skill("teach", undefined, [{ path: "scripts/docs.py", text: "print(1)\n" }]);
+    assert.equal(applyBundle(paths, bundle(2, [teach])), null);
+    assert.equal(applyBundle(paths, bundle(3, [skill("teach", undefined, [{ path: "scripts/docs.py", text: "print(2)\n" }])])),
+      "Skipped skills the library already installs: teach.");
+    assert.equal(readFileSync(join(paths.skills, "teach", "scripts", "docs.py"), "utf8"), "print(1)\n");
+  });
 });
 
 describe("ConfigSync", () => {
@@ -83,11 +95,11 @@ describe("ConfigSync", () => {
     assert.deepEqual(JSON.parse(readFileSync(paths.manifest, "utf8")), { rev: 0, skills: [], abilities: { abilities: [], targets: ["eng"], skit: true } });
 
     setup = { code: 0, output: "" };
-    writeFileSync(host.skitState, JSON.stringify({ source: { kind: "git" }, selections: ["eng"] }));
+    writeFileSync(host.skitState, JSON.stringify({ source: { kind: "git" }, selections: ["eng"], instructions_on: false }));
     sync.need(4);
     while (sync.busy()) await new Promise((r) => setTimeout(r, 1));
     assert.deepEqual(reports.at(-1), { t: "synced", rev: 4, ok: true, detail: null });
-    assert.deepEqual(calls, [["skit", "install", "eng", "--source", "/repo"], ["make", "install"], ["make", "install"]]);
+    assert.deepEqual(calls, [["skit", "install", "eng", "--no-instructions", "--source", "/repo"], ["make", "install"], ["make", "install"]]);
     assert.deepEqual(JSON.parse(readFileSync(paths.manifest, "utf8")).abilities, { abilities: [{ id: "coding", version: "1", remove: [["make", "remove"]] }], targets: ["eng"], skit: true });
   });
 

@@ -21,7 +21,8 @@ import type { Generation, Hold, LivenessReport, MachineRef, WakeAnswer, WakeReas
 import { type DeskFacts, confirmIdle, interacted, livenessReport } from "./liveness";
 import { type ConfigOutcome, Versions } from "./versions";
 import { catalog } from "./abilities";
-import type { Settings } from "./config";
+import { type Item, type Settings, parseChange } from "./config";
+import { LIBRARY_IMPORT } from "./libraryImport";
 import { directAsk, eventRunKey, fired, runInput, standing, type Standing } from "./rules";
 import { type Outbox, nextPost, posted, replyChanged } from "./replies";
 import { type ConnectionView, type ConnectorEvent, EVENT_KINDS, type Principal, type ReplyTarget, type Triggered } from "../../gateway/src/connector";
@@ -229,6 +230,8 @@ export class Desk extends DurableObject<Env> {
     if (this.setting("context_positions") === null) this.giveContextPositions();
     this.versions = new Versions(ctx.storage, (bot) => this.connections(bot));
     if (this.setting("coding_given") === null) this.giveCoding();
+    if (this.setting("library_given") === null) this.giveLibrary();
+    this.updateAbilities();
     for (const table of RETIRED_TABLES) this.sql.exec(`DROP TABLE IF EXISTS ${table}`);
     this.sql.exec("DROP INDEX IF EXISTS turns_open");
     for (const [table, column] of RETIRED_COLUMNS) {
@@ -368,8 +371,42 @@ export class Desk extends DurableObject<Env> {
   /** Every bot made before abilities came from a template with the coding tools, so each keeps them as Coding. */
   private giveCoding(): void {
     const now = Date.now();
-    for (const project of this.projects()) if (!this.versions.abilities(project.name).length) this.versions.give(project.name, "coding", now);
+    const coding: Item = { kind: "ability", key: "coding", body: { version: catalog().get("coding")!.version } };
+    for (const project of this.projects()) if (!this.versions.abilities(project.name).length) this.versions.give(project.name, coding, now);
     this.sql.exec("INSERT OR REPLACE INTO settings (key, value) VALUES ('coding_given', '1')");
+  }
+
+  /** Each bot's box applies the manifest the catalog has now, but pulls only a new revision: a release that changes an
+   * ability moves every bot that has it to its version, which the box then applies. */
+  private updateAbilities(): void {
+    const now = Date.now();
+    for (const project of this.projects()) {
+      for (const item of this.versions.settings(project.name)?.items ?? []) {
+        const version = item.kind === "ability" ? catalog().get(item.key)?.version : undefined;
+        if (item.kind === "ability" && version && item.body.version !== version) this.versions.give(project.name, { kind: "ability", key: item.key, body: { version } }, now);
+      }
+    }
+  }
+
+  /** The founder's bots had the library's instructions and skills from skit; they now come from the shared settings, after
+   * any shared instructions the founder wrote, and never over a shared skill of the same name. */
+  private giveLibrary(): void {
+    if (this.account() === FOUNDER) {
+      const now = Date.now();
+      const shared = this.versions.settings("*")?.items ?? [];
+      const written = shared.flatMap((item) => (item.kind === "instructions" ? [item.body.text.trimEnd()] : []))[0] ?? "";
+      const imported = LIBRARY_IMPORT.instructions.trim();
+      if (!written.includes(imported)) {
+        this.versions.give("*", { kind: "instructions", key: "", body: { text: written ? `${written}\n\n${imported}\n` : `${imported}\n` } }, now);
+      }
+      for (const skill of LIBRARY_IMPORT.skills) {
+        if (shared.some((item) => item.kind === "skill" && item.key === skill.key)) continue;
+        const change = parseChange("*", { op: "put", item: { kind: "skill", key: skill.key, body: { files: skill.files } } });
+        if (typeof change === "string" || change.op !== "put") console.error(JSON.stringify({ event: "chat.library_refused", skill: skill.key, message: change }));
+        else this.versions.give("*", change.item, now);
+      }
+    }
+    this.sql.exec("INSERT OR REPLACE INTO settings (key, value) VALUES ('library_given', '1')");
   }
 
   /** Whether the bot takes land work: an ability it has turns it on. */

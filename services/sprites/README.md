@@ -83,9 +83,12 @@ python3 services/sprites/template.py build [--ref main] [--dry-run]
 ```
 
 `build` runs the steps of `new` that every bot shares, with no secret and no repository: our Claude Code
-configuration, the skills and hooks, the shell environment, a kept copy of `remote.py` at
-`~/.agents/sprites/remote.py`, and the box registered as the `http` service in `~/work`, then stopped. A bot's box
-updates its skills at most once a day when it starts. It checks the result, checkpoints the Sprite as the next `t<N>`,
+configuration, skit's checkout of this repository with nothing selected, the shell environment, a kept copy of
+`remote.py` at `~/.agents/sprites/remote.py`, and the box registered as the `http` service in `~/work`, then stopped.
+A new bot is plain: no skill, hook, or global instruction until its owner installs an ability, whose skills the box
+selects in skit, and whose setup it runs from the checkout (Coding's prepares previews with `remote.py preview` and puts
+`gh` through the gateway; removing it runs `remote.py preview --remove`). A bot's box pulls the checkout at most once a
+day when it starts. It checks the result (no hooks, since nothing is selected), checkpoints the Sprite as the next `t<N>`,
 and prints it: set the gateway's `BOT_TEMPLATE` var to it and deploy the gateway. Anything every bot should have goes
 into the template; the next build carries it, and bots already forked keep theirs.
 

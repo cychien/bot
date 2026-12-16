@@ -223,9 +223,13 @@ def remove_instructions(data):
 
 
 def apply(data, catalog, wanted, force=False):
-    """Make the installed skills exactly `wanted` and the global AGENTS.md current, updating `data` in place."""
+    """Make the installed skills exactly `wanted` and the global AGENTS.md current, or gone with nothing wanted or with
+    instructions turned off, updating `data` in place."""
     report = Report()
-    place_instructions(data, catalog.root, force, report)
+    if wanted and data["instructions_on"]:
+        place_instructions(data, catalog.root, force, report)
+    else:
+        remove_instructions(data)
     link = data["source"]["kind"] == "path" and data["source"].get("link")
     for name in sorted(set(data["skills"]) - wanted):
         if remove_skill(name, data["skills"][name], force, report):
