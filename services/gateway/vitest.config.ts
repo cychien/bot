@@ -60,6 +60,10 @@ export default defineConfig({
           ACCESS_TEAM_DOMAIN: "team.cloudflareaccess.com",
           ACCESS_AUD: "aud-tag",
           ADMIN_EMAILS: "owner@example.com",
+          STATE_KEY: "state-key-for-specs",
+          GOOGLE_SIGNIN_CLIENT_ID: "signin-client",
+          GOOGLE_SIGNIN_CLIENT_SECRET: "signin-secret",
+          GOOGLE_SIGNIN_API: "",
           TIMEZONE: "Asia/Taipei",
         },
         workers: [

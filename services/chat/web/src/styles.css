@@ -50,6 +50,11 @@ code, pre { font-family: ui-monospace, "SF Mono", Menlo, monospace; }
 .signin-card p.muted { margin: 0 0 28px; }
 .signin-icon { border-radius: 16px; }
 .signin-card form { display: grid; gap: 10px; text-align: left; }
+.signin-methods { display: grid; gap: 10px; }
+.google { display: flex; align-items: center; justify-content: center; gap: 10px; box-sizing: border-box; padding: 11px 18px; border: 1px solid var(--line); border-radius: 10px; background: var(--panel); color: var(--fg); font-weight: 600; text-decoration: none; }
+.google:hover { background: var(--hover); }
+.secondary { background: none; color: var(--fg); border: 1px solid var(--line); border-radius: 10px; padding: 11px 18px; font-weight: 600; }
+.secondary:hover { background: var(--hover); }
 .signin-card label { font-size: 0.9rem; color: var(--muted); }
 .signin-card input { padding: 12px 14px; border: 1px solid var(--line); border-radius: 10px; background: var(--panel); letter-spacing: 0.12em; text-transform: uppercase; }
 

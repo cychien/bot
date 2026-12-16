@@ -33,6 +33,17 @@ export function deviceName(): string {
 
 type Ceremony = { challengeId: string; options: never };
 
+export function signInMethods(): Promise<{ google: boolean }> {
+  return call("GET", "/v1/client/signin/methods");
+}
+
+/** Where the browser goes to sign in with Google; the Worker sends it on to Google and back. */
+export function googleSignInUrl(invite: string | null, next: string): string {
+  const query = new URLSearchParams({ next, device: deviceName() });
+  if (invite) query.set("invite", invite);
+  return `/v1/client/signin?${query}`;
+}
+
 export async function signIn(): Promise<void> {
   const { challengeId, options } = await call<Ceremony>("POST", "/v1/client/session/options");
   const response = await startAuthentication({ optionsJSON: options });

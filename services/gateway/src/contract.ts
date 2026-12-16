@@ -1,5 +1,7 @@
 import type { Hold, LivenessReport, MachineRef, MachineSpec, MadeMachine, WakeAnswer, WakeReason } from "./machine";
 import type { AccountId, BotId, Identity, SignedIn } from "./identity";
+import type { SignInRefusal } from "./signinText";
+export type { SignInRefusal };
 import type { ModelLoginView, ModelProvider, ModelSettings, SignInAnswer, SignInStep } from "./modelauth";
 
 export type Access = "read" | "write";
@@ -212,6 +214,10 @@ export interface GatewayContract {
   /** The name of the machine this token was issued to, or null when the gateway issued no such token or revoked it. */
   identify(token: string): Promise<Identity | null>;
   signedIn(token: string): Promise<SignedIn | null>;
+  /** Which sign-in methods the client may offer. */
+  signInMethods(): Promise<{ google: boolean }>;
+  googleStart(site: ClientSite, ask: { nonce: string; invite: string | null; device: string; next: string }): Promise<{ url: string } | SignInRefusal>;
+  googleFinish(site: ClientSite, back: { code: string; state: string; nonce: string }): Promise<{ session: string; next: string } | SignInRefusal>;
   machineToken(token: string): Promise<string | null>;
   /** The menu, as `GET /v1/operations` shows it, with each parameter described. */
   operations(): Promise<MenuEntry[]>;

@@ -53,6 +53,37 @@ describe("a browser that is not signed in", () => {
     expect(await (await call("/v1/client/me", { session: "cs_signed_in" })).json()).toEqual({ device: "Mac Chrome" });
   });
 
+  it("signs in with Google only in the browser that started it, and comes back to where it was headed", async () => {
+    expect(await (await call("/v1/client/signin/methods")).json()).toEqual({ google: true });
+    const start = await call("/v1/client/signin?next=/bots/brew&device=Mac%20Chrome&invite=BK7", { origin: null, redirect: "manual" });
+    expect(start.status).toBe(302);
+    const sent = new URL(start.headers.get("location")!);
+    expect(sent.origin + sent.pathname).toBe("https://accounts.google.com/o/oauth2/v2/auth");
+    expect(sent.searchParams.get("redirect_uri")).toBe(`${APP}/v1/client/signin/callback`);
+    const nonce = /^__Host-signin=([^;]+); Path=\/; Secure; HttpOnly; SameSite=Lax; Max-Age=600$/.exec(start.headers.get("set-cookie")!)![1]!;
+    const state = sent.searchParams.get("state")!;
+    expect(JSON.parse(atob(state))).toEqual({ nonce, invite: "BK7", device: "Mac Chrome", next: "/bots/brew" });
+
+    const back = (code: string, cookie: string | null) =>
+      call(`/v1/client/signin/callback?code=${code}&state=${encodeURIComponent(state)}`, { origin: null, redirect: "manual", headers: cookie ? { cookie: `__Host-signin=${cookie}` } : {} });
+    for (const [code, cookie, reason] of [["g-owner", null, "signin_expired"], ["g-owner", "another-browser", "signin_expired"], ["g-stranger", nonce, "invite_required"]] as const) {
+      const refused = await back(code, cookie);
+      expect([refused.status, refused.headers.get("location")]).toEqual([302, `/?signin_error=${reason}`]);
+      expect(refused.headers.getSetCookie()).toEqual(["__Host-signin=; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=0"]);
+    }
+    const signed = await back("g-owner", nonce);
+    expect([signed.status, signed.headers.get("location")]).toEqual([302, "/bots/brew"]);
+    const token = "cs2.owner." + "g".repeat(43);
+    expect(signed.headers.getSetCookie()).toEqual([
+      "__Host-signin=; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=0",
+      `__Host-session=${token}; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=2592000`,
+    ]);
+    expect(await (await call("/v1/client/me", { session: token })).json()).toEqual({ device: "Mac Chrome" });
+
+    const cancelled = await call("/v1/client/signin/callback?error=access_denied", { origin: null, redirect: "manual" });
+    expect([cancelled.status, cancelled.headers.get("location")]).toEqual([302, "/"]);
+  });
+
   it("enrolls a first passkey only with the owner's code", async () => {
     const wrong = await call("/v1/client/enroll/options", { method: "POST", body: JSON.stringify({ code: "NOPE" }) });
     expect(wrong.status).toBe(400);
