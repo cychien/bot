@@ -1,0 +1,95 @@
+// The bot's own `bucky` tools, as the Desk answers them: what it may see of its settings, and the words of a change it
+// made. The change itself goes through `Versions.apply` like the info column's, so the two can never disagree.
+import { type AutomationBody, type AutomationRun, describeSchedule } from "./automations";
+import type { Item, Settings } from "./config";
+import { BUCKY_TOOLS, type BuckyAnswer, type BuckyCall, type BuckyTool } from "./wire";
+
+const KINDS: Item["kind"][] = ["profile", "soul", "instructions", "skill", "automation"];
+const DETAIL_LIMIT = 280;
+
+const object = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v);
+
+export function parseBuckyCall(input: unknown): BuckyCall | null {
+  if (!object(input)) return null;
+  if (typeof input.id !== "string" || !input.id || input.id.length > 100) return null;
+  if (input.turn !== null && (typeof input.turn !== "string" || !input.turn || input.turn.length > 200)) return null;
+  if (!BUCKY_TOOLS.includes(input.tool as BuckyTool)) return null;
+  return { id: input.id, turn: input.turn, tool: input.tool as BuckyTool, args: input.args ?? {} };
+}
+
+/** The request id that makes a retried call one change: the call's id within its turn. */
+export async function requestOf(call: BuckyCall): Promise<string> {
+  const hash = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(`${call.turn}\n${call.id}`));
+  return `b:${[...new Uint8Array(hash).slice(0, 16)].map((b) => b.toString(16).padStart(2, "0")).join("")}`;
+}
+
+/** The change a `change_setting` or `undo_change` call asks for, unparsed: `parseChange` judges it. */
+export function requestedChange(call: BuckyCall): unknown {
+  const args = object(call.args) ? call.args : {};
+  return call.tool === "undo_change" ? { op: "undo", id: args.change } : args.change;
+}
+
+/** `list_settings`: the bot's settings, each in the shape `change_setting` takes. A skill shows its files' paths, and whole
+ * when it is asked for by key. A routine carries when it runs next. */
+export function listing(settings: Settings, args: unknown): BuckyAnswer {
+  const a = object(args) ? args : {};
+  const kind = a.kind ?? null;
+  const key = a.key ?? null;
+  if (kind !== null && !KINDS.includes(kind as Item["kind"])) return { ok: false, text: `There is no kind ${JSON.stringify(kind)}. Use one of: ${KINDS.join(", ")}.` };
+  if (key !== null && typeof key !== "string") return { ok: false, text: "key is a text." };
+  const items = settings.items.filter((item) => (kind === null || item.kind === kind) && (key === null || item.key === key));
+  if (key !== null && items.length === 0) return { ok: false, text: `There is no ${kind ?? "setting"} named ${key}.` };
+  const shown = items.map((item) => {
+    if (item.kind === "skill" && key === null) return { kind: item.kind, key: item.key, body: { description: item.body.description, files: item.body.files.map((f) => ({ path: f.path })) } };
+    if (item.kind === "automation") return { ...item, nextRun: nextRun(settings.runs, item.key) };
+    return item;
+  });
+  return { ok: true, text: JSON.stringify(shown, null, 2) };
+}
+
+function nextRun(runs: AutomationRun[], id: string): string | null {
+  const at = runs.find((r) => r.id === id)?.nextRunAt;
+  return at == null ? null : new Date(at).toISOString();
+}
+
+/** One applied version beside the body it replaced. */
+export interface Applied {
+  id: number;
+  kind: Item["kind"];
+  key: string;
+  body: unknown;
+  before: unknown;
+  undoes: number | null;
+}
+
+/** A change in the owner's words: the card's title, and what it now says. */
+export function summarize(v: Applied): { title: string; detail: string } {
+  const title = (v.body ?? v.before) as { title?: string } | null;
+  const name = v.kind === "automation" ? `routine "${title?.title ?? v.key}"` : v.kind === "skill" ? `skill ${v.key}` : v.kind;
+  const verb = v.undoes !== null ? "Undid a change to" : v.body === null ? "Removed" : v.before === null && (v.kind === "skill" || v.kind === "automation") ? "Added" : "Changed";
+  return { title: `${verb} ${name}`, detail: v.body === null ? "" : detailOf(v.kind, v.body) };
+}
+
+function detailOf(kind: Item["kind"], body: unknown): string {
+  if (kind === "automation") {
+    const a = body as AutomationBody;
+    const when = a.trigger.on === "schedule" ? `${describeSchedule(a.trigger.cron)}, ${a.trigger.timezone}` : `When ${a.trigger.event} on ${a.trigger.connection}`;
+    return `${when}${a.enabled ? "" : " · Paused"}\n${cut(a.prompt)}`;
+  }
+  if (kind === "skill") return cut((body as { description: string }).description);
+  if (kind === "profile") {
+    const p = body as { name: string; job: string };
+    return p.job ? `${p.name} · ${p.job}` : p.name;
+  }
+  return cut((body as { text: string }).text);
+}
+
+function cut(text: string): string {
+  return text.length > DETAIL_LIMIT ? `${text.slice(0, DETAIL_LIMIT - 1).trimEnd()}…` : text;
+}
+
+/** What the bot is told once its change is applied. */
+export function changedText(v: Applied, nextRunAt: number | null): string {
+  const next = nextRunAt === null ? "" : ` It runs next at ${new Date(nextRunAt).toISOString()}.`;
+  return `Done: ${summarize(v).title} (change ${v.id}). The owner sees it in this chat with an Undo.${next}`;
+}

@@ -239,7 +239,8 @@ export async function clientRoute(request: Request, env: Env, path: string): Pro
     const object = desk();
     if (method === "POST") {
       const b = await body(request);
-      if (typeof b.request !== "string" || typeof b.base !== "number") return json({ error: "Missing request or revision." }, 400);
+      const undo = typeof b.change === "object" && b.change !== null && (b.change as { op?: unknown }).op === "undo";
+      if (typeof b.request !== "string" || (typeof b.base !== "number" && !(undo && b.base === undefined))) return json({ error: "Missing request or revision." }, 400);
       const result = await object.configure(scope, b.request, b.change, "user", b.base);
       if (result.error) return json({ error: result.error }, 400);
     }

@@ -20,6 +20,7 @@ import { isBotAttachment } from "./attachments";
 import type { Generation, Hold, LivenessReport, MachineRef, WakeAnswer, WakeReason } from "../../gateway/src/machine";
 import { type DeskFacts, confirmIdle, interacted, livenessReport } from "./liveness";
 import { Versions } from "./versions";
+import { type Applied, changedText, listing, parseBuckyCall, requestOf, requestedChange, summarize } from "./bucky";
 import { type Automation, type AutomationRow, type ScheduledRun, dueNow, runText } from "./automations";
 import { migrateDesk } from "./tables";
 import { DurableObject } from "cloudflare:workers";
@@ -55,7 +56,7 @@ import type { LandReview } from "../../relay/src/env";
 import { type PushSubscription, type Vapid, sendPush } from "./webpush";
 import { type BackfillState, type HarnessSession, type LogMessage, SEED_MESSAGES, accepted as consumedTurn, commitPage, planSwitch, prepareTurn, takeForTerminal, wrote } from "./context";
 import { newTicket, terminal } from "./terminal";
-import { type AttachmentRef, type BoxFrame, type Command, type DeskFrame, HANDOFF_BUDGET_CHARS, HARNESS_NAMES, type HarnessId, harnessId, type ModelChoice, type ModelOption, type Outcome, type TurnFrame, type SessionId, type SessionRef, type Step, type TurnUsage, WIRE_VERSION, cut, parseBoxFrame } from "./wire";
+import { type AttachmentRef, type BoxFrame, type BuckyAnswer, type Command, type DeskFrame, HANDOFF_BUDGET_CHARS, HARNESS_NAMES, type HarnessId, harnessId, type ModelChoice, type ModelOption, type Outcome, type TurnFrame, type SessionId, type SessionRef, type Step, type TurnUsage, WIRE_VERSION, cut, parseBoxFrame } from "./wire";
 
 /** What an own turn says it answers: Claude Code took it up when a background task it ran ended. */
 const OWN_TURN_TEXT = "(a background task ended)";
@@ -640,7 +641,10 @@ export class Desk extends DurableObject<Env> {
   configure(scope: string, request: string, input: unknown, author: string, base?: number) {
     const result = this.versions.apply(scope, request, input, author, base);
     if (result.error || result.duplicate) return result;
-    if (scope !== "*") this.liveness(scope);
+    if (scope !== "*") {
+      this.liveness(scope);
+      this.supersede(scope, this.versions.applied(result.id!)!, Date.now());
+    }
     this.ctx.waitUntil(this.reschedule());
     if (scope === "*") this.event("*", { kind: "info", bot: "*", rev: result.id! }, Date.now());
     for (const project of this.projects()) {
@@ -650,6 +654,39 @@ export class Desk extends DurableObject<Env> {
       this.syncConfig(project);
     }
     return result;
+  }
+
+  /** The bot's own `bucky` tools, relayed by its box. A change is the bot's, made as the info column's are, and shows
+   * in the tab of the turn that made it as a card with Undo. */
+  async boxChange(sprite: string, input: unknown): Promise<BuckyAnswer> {
+    const project = this.projectOfSprite(sprite);
+    const call = parseBuckyCall(input);
+    if (!project || !call) return { ok: false, text: "Bucky could not read this call." };
+    const bot = project.name;
+    if (call.tool === "list_settings") return listing(this.versions.settings(bot)!, call.args);
+    const turn = call.turn === null ? null : this.turn(call.turn);
+    if (!turn || turn.project !== bot) return { ok: false, text: "Settings can be changed only while a turn of this bot runs." };
+    const result = this.configure(bot, await requestOf(call), requestedChange(call), "bot");
+    if (result.error) return { ok: false, text: result.error };
+    const applied = this.versions.applied(result.id!)!;
+    if (!result.duplicate) this.changeCard(bot, turn.session, applied, Date.now());
+    const next = applied.kind === "automation" && applied.body ? this.versions.settings(bot)!.runs.find((r) => r.id === applied.key)?.nextRunAt ?? null : null;
+    return { ok: true, text: changedText(applied, next) };
+  }
+
+  private changeCard(bot: string, session: SessionId, applied: Applied, now: number): void {
+    const card: CardView = { id: `v:${applied.id}`, kind: "change", ...summarize(applied), state: "open", outcome: null, links: [], change: { id: applied.id } };
+    this.post({ bot, session, role: "card", card }, now);
+  }
+
+  /** A bot's change card offers Undo only while its version is the setting's latest, as the Desk's Undo requires. */
+  private supersede(bot: string, latest: Applied, now: number): void {
+    const open = this.sql.exec(
+      `SELECT m.card_id, v.id AS version FROM chat_messages m JOIN config_versions v ON v.id = json_extract(m.card, '$.change.id')
+       WHERE m.bot = ? AND m.card_id LIKE 'v:%' AND json_extract(m.card, '$.state') = 'open' AND v.kind = ? AND v.key = ? AND v.id != ?`,
+      bot, latest.kind, latest.key, latest.id,
+    ).toArray();
+    for (const r of open) this.settleCard(String(r.card_id), "closed", latest.undoes === Number(r.version) ? "Undone" : "Changed again since", now);
   }
 
   private syncConfig(project: Project) {

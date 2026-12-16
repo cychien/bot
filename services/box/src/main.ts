@@ -12,6 +12,7 @@ import { join } from "node:path";
 import { AwakeLease } from "./awake.ts";
 import { Commands } from "./commands.ts";
 import { OwnerTools } from "./owner.ts";
+import { forward } from "./bucky.ts";
 import { type BoxConfig, loadConfig } from "./config.ts";
 import { DeskLink, Doorbell, holdAction } from "./link.ts";
 import { Journal } from "./journal.ts";
@@ -158,7 +159,7 @@ export async function start(config: BoxConfig, env: NodeJS.ProcessEnv = process.
     if (warm) void (gatewayAuth?.ready() ?? Promise.resolve()).then(() => supervisor.warm(warm));
   });
   const port = await doorbell.listen();
-  const owner = new OwnerTools((session) => supervisor.inflight(session), (frame) => link.emit(frame));
+  const owner = new OwnerTools((session) => supervisor.inflight(session), (frame) => link.emit(frame), (call) => forward(config.desk, config.botToken, call));
   ownerChannel = await owner.listen();
   supervisor.offer(ownerChannel);
   let lastTick = Date.now();

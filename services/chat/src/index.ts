@@ -73,6 +73,12 @@ export default {
       if (!bundle) return new Response(null, { status: 403 });
       return Response.json(bundle, { headers: { "cache-control": "no-store" } });
     }
+    if (path === "/v1/box/change" && request.method === "POST") {
+      const box = await boxOf(request, env);
+      if (!box) return new Response(null, { status: 401 });
+      const call = await request.json().catch(() => null);
+      return Response.json(await box.desk.boxChange(box.sprite, call));
+    }
     if (path === "/v1/box/connect" && request.method === "GET") return boxConnect(request, env);
     const ticket = /^\/v1\/box\/terminal\/(tt_[A-Za-z0-9_-]{22})$/.exec(path)?.[1];
     if (ticket && request.method === "GET") return boxTerminal(request, env, ticket);

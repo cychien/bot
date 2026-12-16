@@ -71,14 +71,16 @@ function Tools({ tools, live, details, loaded, onOpen }: { tools: Tool[]; live: 
     <details className="tools" onToggle={(e) => (e.currentTarget as HTMLDetailsElement).open && onOpen()}>
       <summary>
         <span className={`dot${now ? " busy" : failed ? " warn" : ""}`} aria-hidden="true" />
-        {now ? (
-          <span>
-            {now.name} <span className="muted">{now.summary}</span>
-          </span>
-        ) : (
-          <span>{phrase(tools)}</span>
-        )}
-        {failed > 0 && <span className="warn"> · {failed} failed</span>}
+        <span>
+          {now ? (
+            <>
+              {now.name} <span className="muted">{now.summary}</span>
+            </>
+          ) : (
+            phrase(tools)
+          )}
+          {failed > 0 && <span className="warn"> · {failed} failed</span>}
+        </span>
       </summary>
       <ol>
         {tools.map((t, i) => {

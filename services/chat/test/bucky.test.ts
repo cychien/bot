@@ -1,0 +1,137 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { CardView } from "../src/clientwire";
+import type { Settings } from "../src/config";
+import type { BuckyAnswer, BuckyCall } from "../src/wire";
+import { Box, T0, call, device, fakeWorld, now, reset, rows, tick } from "./harness";
+
+beforeEach(async () => {
+  await reset();
+  fakeWorld();
+});
+
+afterEach(() => {
+  vi.restoreAllMocks();
+  vi.useRealTimers();
+});
+
+const MINUTE = 60_000;
+const DUE = T0 + 5 * MINUTE + 1123;
+
+const infoPath = (scope: string) => `/v1/client/bots/${encodeURIComponent(scope)}/info`;
+
+async function info(scope: string): Promise<Settings> {
+  return (await call(infoPath(scope), { session: "cs_phone" })).json();
+}
+
+async function owner(body: unknown, base?: number): Promise<Settings & { error?: string }> {
+  const res = await call(infoPath("brew-site"), { session: "cs_phone", method: "POST", body: JSON.stringify({ request: crypto.randomUUID(), base, change: body }) });
+  return res.json();
+}
+
+async function bucky(call_: Omit<BuckyCall, "turn"> & { turn?: string | null }, token = "bot-brew"): Promise<BuckyAnswer> {
+  const res = await call("/v1/box/change", { method: "POST", origin: null, headers: { authorization: `Bearer ${token}` }, body: JSON.stringify({ turn: "c:c1", ...call_ }) });
+  return res.json();
+}
+
+const morning = (extra: Record<string, unknown> = {}) => ({
+  op: "put",
+  item: { kind: "automation", key: "morning", body: { title: "Morning brief", prompt: "Summarize the inbox", trigger: { on: "schedule", cron: "5 1 * * *", timezone: "UTC" }, ...extra } },
+});
+
+async function cards(): Promise<{ card: CardView; tab: string }[]> {
+  return (await rows("SELECT card, tab FROM chat_messages WHERE card_id LIKE 'v:%' ORDER BY id")).map((r) => ({ card: JSON.parse(String(r.card)), tab: String(r.tab) }));
+}
+
+/** A bot mid-turn: the owner asked in the main tab, and the box is running it. */
+async function asked(text: string) {
+  const box = await Box.connect("bot-brew", { caps: ["config"] });
+  const phone = await device();
+  await phone.send({ t: "send", bot: "brew-site", clientId: "c1", text });
+  expect(box.turns().map((t) => t.turn)).toEqual(["c:c1"]);
+  await box.durable({ t: "accepted", turn: "c:c1" });
+  await box.durable({ t: "started", turn: "c:c1", session: box.turns()[0]!.session.id, at: now() });
+  const tab = String((await rows("SELECT sessions.tab FROM turns JOIN sessions ON sessions.id = turns.session WHERE turns.id = 'c:c1'"))[0]!.tab);
+  return { box, phone, tab };
+}
+
+describe("the bot's own settings", () => {
+  it("sets up a routine the owner asked for in chat, shows it as a card in that tab, and runs it", async () => {
+    const { box, tab } = await asked("every morning at 01:05 UTC, summarize my inbox");
+    const answer = await bucky({ id: "1", tool: "change_setting", args: { change: morning() } });
+    const id = (await info("brew-site")).history[0]!.id;
+    expect(answer).toEqual({ ok: true, text: `Done: Added routine "Morning brief" (change ${id}). The owner sees it in this chat with an Undo. It runs next at 2093-12-07T01:05:01.123Z.` });
+    expect(await cards()).toEqual([
+      {
+        tab,
+        card: { id: `v:${id}`, kind: "change", title: 'Added routine "Morning brief"', detail: "Every day at 01:05, UTC\nSummarize the inbox", state: "open", outcome: null, links: [], change: { id } },
+      },
+    ]);
+    expect((await info("brew-site")).history.map((v) => [v.kind, v.key, v.author])).toEqual([["automation", "morning", "bot"]]);
+
+    expect(await bucky({ id: "1", tool: "change_setting", args: { change: morning() } })).toEqual(answer);
+    expect((await info("brew-site")).history).toHaveLength(1);
+    expect(await cards()).toHaveLength(1);
+
+    await box.send({ t: "synced", rev: (await info("brew-site")).rev, ok: true, detail: null });
+    await tick(DUE - T0);
+    expect(box.turns().map((t) => t.turn)).toEqual(["c:c1", `r:brew-site:morning:${DUE}`]);
+  });
+
+  it("refuses what the rules do not allow, with the reason, and changes nothing", async () => {
+    await asked("set things up");
+    const bad = (extra: Record<string, unknown>) => bucky({ id: crypto.randomUUID(), tool: "change_setting", args: { change: morning(extra) } });
+    expect(await bad({ trigger: { on: "schedule", cron: "0 25 * * *", timezone: "UTC" } })).toEqual({ ok: false, text: '"25" is not a valid hour.' });
+    expect(await bad({ trigger: { on: "schedule", cron: "0 9 * * *", timezone: "Taipei" } })).toEqual({ ok: false, text: "Taipei is not a timezone. Use one such as Asia/Taipei or Europe/London." });
+    expect(await bad({ trigger: { on: "event", event: "mention", connection: "slack" } })).toEqual({ ok: false, text: "This bot has no Slack connector. Add one in its settings first." });
+    expect(await bucky({ id: "2", tool: "change_setting", args: {} })).toEqual({ ok: false, text: "Choose a setting to change." });
+    expect(await bucky({ id: "3", turn: null, tool: "change_setting", args: { change: morning() } })).toEqual({ ok: false, text: "Settings can be changed only while a turn of this bot runs." });
+    expect(await bucky({ id: "4", turn: "c:other", tool: "change_setting", args: { change: morning() } })).toEqual({ ok: false, text: "Settings can be changed only while a turn of this bot runs." });
+    const stranger = await call("/v1/box/change", { method: "POST", origin: null, headers: { authorization: "Bearer nope" }, body: "{}" });
+    expect(stranger.status).toBe(401);
+    expect((await info("brew-site")).history).toEqual([]);
+    expect(await cards()).toEqual([]);
+  });
+
+  it("puts back the previous version when the owner taps Undo, and closes the card", async () => {
+    await asked("be more cheerful from now on");
+    await owner({ op: "put", item: { kind: "soul", key: "", body: { text: "Calm and brief." } } }, (await info("brew-site")).rev);
+    await bucky({ id: "1", tool: "change_setting", args: { change: { op: "put", item: { kind: "soul", key: "", body: { text: "Cheerful, with an emoji now and then." } } } } });
+    const [{ card }] = await cards();
+    expect(card).toMatchObject({ title: "Changed soul", detail: "Cheerful, with an emoji now and then.", state: "open" });
+
+    const undone = await owner({ op: "undo", id: card!.change!.id });
+    expect(undone.error).toBeUndefined();
+    expect(undone.items.find((i) => i.kind === "soul")!.body).toEqual({ text: "Calm and brief." });
+    expect((await cards())[0]!.card).toMatchObject({ state: "closed", outcome: "Undone" });
+    const again = await owner({ op: "undo", id: card!.change!.id });
+    expect(again.history.map((v) => v.id)).toEqual(undone.history.map((v) => v.id));
+  });
+
+  it("closes a card once the setting changed again, since its Undo no longer applies", async () => {
+    await asked("add a morning brief");
+    await bucky({ id: "1", tool: "change_setting", args: { change: morning() } });
+    await owner(morning({ title: "Inbox" }), (await info("brew-site")).rev);
+    expect((await cards())[0]!.card).toMatchObject({ state: "closed", outcome: "Changed again since" });
+
+    const undo = await bucky({ id: "2", tool: "undo_change", args: { change: (await info("brew-site")).history[0]!.id } });
+    expect(undo.text).toMatch(/^Done: Undid a change to routine "Morning brief" \(change \d+\)\. The owner sees it in this chat with an Undo\. It runs next at 2093-12-07T01:05:01\.123Z\.$/);
+    expect((await info("brew-site")).items.find((i) => i.kind === "automation")!.body).toMatchObject({ title: "Morning brief" });
+  });
+
+  it("lists the bot's settings in the shape a change takes", async () => {
+    await Box.connect("bot-brew", { caps: ["config"] });
+    await owner({ op: "put", item: { kind: "skill", key: "brief", body: { description: "How to write a brief", files: [{ path: "SKILL.md", text: "---\ndescription: How to write a brief\n---\nShort." }] } } }, (await info("brew-site")).rev);
+    await owner(morning(), (await info("brew-site")).rev);
+    const list = async (args: unknown) => bucky({ id: crypto.randomUUID(), turn: null, tool: "list_settings", args });
+    const all = await list({});
+    expect(all.ok).toBe(true);
+    expect(JSON.parse(all.text)).toEqual([
+      { kind: "profile", key: "", body: { name: "brew-site", job: "" } },
+      { kind: "automation", key: "morning", body: { title: "Morning brief", prompt: "Summarize the inbox", trigger: { on: "schedule", cron: "5 1 * * *", timezone: "UTC" }, conversation: "new", harness: null, model: null, effort: null, enabled: true }, nextRun: "2093-12-07T01:05:01.123Z" },
+      { kind: "skill", key: "brief", body: { description: "How to write a brief", files: [{ path: "SKILL.md" }] } },
+    ]);
+    expect(JSON.parse((await list({ kind: "skill", key: "brief" })).text)[0].body.files[0].text).toBe("---\ndescription: How to write a brief\n---\nShort.");
+    expect(await list({ kind: "rule" })).toEqual({ ok: false, text: 'There is no kind "rule". Use one of: profile, soul, instructions, skill, automation.' });
+    expect(await list({ kind: "skill", key: "nope" })).toEqual({ ok: false, text: "There is no skill named nope." });
+  });
+});

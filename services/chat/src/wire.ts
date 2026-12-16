@@ -290,6 +290,23 @@ export type TurnFrame = Extract<DurableBoxFrame, { t: "accepted" | "started" | "
 
 export const QUESTION_LIMIT = 2000;
 export const OPTIONS_LIMIT = 8;
+
+export const BUCKY_TOOLS = ["list_settings", "change_setting", "undo_change"] as const;
+export type BuckyTool = (typeof BUCKY_TOOLS)[number];
+
+/** One call of the bot's own `bucky` tools, as its box relays it to `POST /v1/box/change`. `id` is the MCP call's id,
+ * unique within `turn`, so a retried call makes one change. `args` are the model's, unparsed: the Desk parses them. */
+export interface BuckyCall {
+  id: string;
+  turn: TurnId | null;
+  tool: BuckyTool;
+  args: unknown;
+}
+
+export interface BuckyAnswer {
+  ok: boolean;
+  text: string;
+}
 export const OPTION_LIMIT = 200;
 
 const ID_LIMIT = 200;

@@ -58,7 +58,10 @@ export function codexArgs(config: BoxConfig, session: string, machine: MachineAu
   const overrides: string[] = [];
   for (const [key, value] of Object.entries(machine?.codex?.config ?? {})) overrides.push(`${key}=${value}`);
   overrides.push(`mcp_servers.tools.url=${toml(config.tools.href)}`, `mcp_servers.tools.bearer_token_env_var=${toml("BOT_TOKEN")}`, `mcp_servers.tools.http_headers={ "X-Session" = ${toml(session)} }`);
-  if (owner) overrides.push(`mcp_servers.chat.url=${toml(`${owner.url}/mcp/${session}`)}`, `mcp_servers.chat.bearer_token_env_var=${toml(SECRET_ENV)}`);
+  if (owner) {
+    overrides.push(`mcp_servers.chat.url=${toml(`${owner.url}/mcp/${session}`)}`, `mcp_servers.chat.bearer_token_env_var=${toml(SECRET_ENV)}`);
+    overrides.push(`mcp_servers.bucky.url=${toml(`${owner.url}/bucky/${session}`)}`, `mcp_servers.bucky.bearer_token_env_var=${toml(SECRET_ENV)}`);
+  }
   overrides.push("check_for_update_on_startup=false");
   return ["app-server", ...overrides.flatMap((o) => ["-c", o])];
 }
