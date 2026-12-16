@@ -141,6 +141,8 @@ export class Ledger extends DurableObject<Env> {
         challenge TEXT NOT NULL, created_at INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS setup_permits (machine TEXT NOT NULL, repo TEXT NOT NULL, created_at INTEGER NOT NULL,
         PRIMARY KEY (machine, repo));
+      CREATE TABLE IF NOT EXISTS awake (bot TEXT NOT NULL, generation INTEGER NOT NULL, from_ms INTEGER NOT NULL, to_ms INTEGER NOT NULL,
+        PRIMARY KEY (bot, generation));
       CREATE INDEX IF NOT EXISTS charges_day ON charges (day);
       CREATE INDEX IF NOT EXISTS tickets_request ON tickets (request_hash, status);
       CREATE INDEX IF NOT EXISTS tickets_machine_request ON tickets (token, request_hash, status);
@@ -589,6 +591,25 @@ export class Ledger extends DurableObject<Env> {
 
   revokeClientSession(id: string): void {
     this.sql.exec("UPDATE client_sessions SET revoked_at = ? WHERE id = ? AND revoked_at IS NULL", Date.now(), id);
+  }
+
+  /** One awake stretch as the machine pool observed it; a resend of the same (bot, generation) replaces it. */
+  async observed(bot: string, generation: number, fromMs: number, toMs: number): Promise<void> {
+    this.sql.exec(
+      "INSERT INTO awake (bot, generation, from_ms, to_ms) VALUES (?, ?, ?, ?) ON CONFLICT (bot, generation) DO UPDATE SET from_ms = excluded.from_ms, to_ms = excluded.to_ms",
+      bot, generation, fromMs, toMs,
+    );
+  }
+
+  /** Awake seconds per bot within [fromMs, toMs), each stretch clipped to it. */
+  async awakeSeconds(fromMs: number, toMs: number): Promise<{ bot: string; seconds: number }[]> {
+    return this.sql
+      .exec<{ bot: string; ms: number }>(
+        "SELECT bot, SUM(MIN(to_ms, ?2) - MAX(from_ms, ?1)) AS ms FROM awake WHERE to_ms > ?1 AND from_ms < ?2 GROUP BY bot ORDER BY bot",
+        fromMs, toMs,
+      )
+      .toArray()
+      .map((r) => ({ bot: r.bot, seconds: Math.round(r.ms / 1000) }));
   }
 
   async createToken(name: string): Promise<string> {

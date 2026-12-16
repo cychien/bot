@@ -4,6 +4,8 @@
 import type { BotAnswer } from "./contract";
 import type { Env } from "./env";
 import { ledger } from "./ledger";
+import { machinePool } from "./machinepool";
+import { SPRITES, spriteUrl } from "./machines/sprites";
 import { SPRITES_API, SPRITES_API_BETA } from "./sprites";
 
 /** A bot's id, which names its Sprite `bot-<id>` and its bot token. Short enough that the Sprite's `http` URL label,
@@ -135,6 +137,8 @@ export async function deleteBot(env: Env, sprite: string): Promise<BotAnswer> {
   if (!BOT_SPRITE.test(sprite)) return { error: "A bot's Sprite is bot-<id> or project-<id>." };
   if (!env.SPRITES_TOKEN) return { error: "The gateway has no SPRITES_TOKEN." };
   await ledger(env).revokeToken(sprite);
+  const origin = env.SPRITES_ORG ? spriteUrl(env.SPRITES_ORG, sprite) : null;
+  if (origin) await machinePool(env).leave({ provider: SPRITES, cell: env.SPRITES_ORG!, name: sprite, origin });
   try {
     const answer = await sprites(env, "deleting the Sprite", "DELETE", `/sprites/${sprite}`);
     if (answer.status === 404) {
