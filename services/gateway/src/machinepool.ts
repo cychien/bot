@@ -26,6 +26,7 @@ import {
   reconcile,
   reconcileEveryMs,
   refused,
+  left,
   reported,
   settingsProblems,
   standing,
@@ -488,13 +489,14 @@ export class MachinePool extends DurableObject<Env> {
     const resident = cell?.state.residents.get(ref.name);
     if (!cell || !resident) return;
     await this.endStretch(resident, Date.now());
-    const residents = new Map(cell.state.residents);
-    residents.delete(ref.name);
-    cell.state = { ...cell.state, residents, waiting: cell.state.waiting.filter((w) => w.machine !== ref.name) };
+    const done = left(cell.state, ref.name, Date.now());
+    cell.state = done.state;
     this.sql.exec("DELETE FROM residents WHERE machine = ?", ref.name);
     this.sql.exec("DELETE FROM waiting WHERE machine = ?", ref.name);
     this.refs.delete(ref.name);
     this.leases.delete(ref.name);
+    this.save(cell);
+    for (const a of done.admitted) await this.started(cell, a);
     this.retireIfEmpty(cell);
   }
 

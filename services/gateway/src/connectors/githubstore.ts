@@ -5,6 +5,8 @@ import { REPOS_PER_CONNECTION, type GithubRepo, type GithubScope, type Installed
 
 export const GITHUB_SCHEMA = [
   "CREATE TABLE IF NOT EXISTS github_links (installation INTEGER PRIMARY KEY, label TEXT NOT NULL, created_at INTEGER NOT NULL)",
+  // 10a made the table without it; the installer's login tells the owner's own actions on GitHub from others'.
+  "ALTER TABLE github_links ADD COLUMN installer TEXT",
   `CREATE TABLE IF NOT EXISTS github_connections (bot TEXT PRIMARY KEY, installation INTEGER NOT NULL, repos TEXT NOT NULL,
      created_at INTEGER NOT NULL)`,
 ];
@@ -26,7 +28,11 @@ export class GithubStore {
 
   constructor(sql: SqlStorage) {
     this.sql = sql;
-    for (const statement of GITHUB_SCHEMA) sql.exec(statement);
+    const has = (table: string, column: string) => sql.exec(`SELECT 1 FROM pragma_table_info('${table}') WHERE name = ?`, column).toArray().length > 0;
+    for (const statement of GITHUB_SCHEMA) {
+      if (statement.startsWith("ALTER") && has("github_links", "installer")) continue;
+      sql.exec(statement);
+    }
   }
 
   links(): GithubLinkView[] {
@@ -40,11 +46,24 @@ export class GithubStore {
     return this.links().find((l) => l.installation === installation) ?? null;
   }
 
-  link(installation: number, label: string, now: number): void {
+  link(installation: number, label: string, installer: string, now: number): void {
     this.sql.exec(
-      "INSERT INTO github_links (installation, label, created_at) VALUES (?, ?, ?) ON CONFLICT (installation) DO UPDATE SET label = excluded.label",
-      installation, label, now,
+      `INSERT INTO github_links (installation, label, installer, created_at) VALUES (?, ?, ?, ?)
+       ON CONFLICT (installation) DO UPDATE SET label = excluded.label, installer = excluded.installer`,
+      installation, label, installer, now,
     );
+  }
+
+  /** Who installed `installation` for this account, and the bots whose connection includes repository `repoId`. */
+  audience(installation: number, repoId: number): { installer: string | null; bots: BotId[] } {
+    const link = this.sql.exec("SELECT installer FROM github_links WHERE installation = ?", installation).toArray()[0];
+    if (!link) return { installer: null, bots: [] };
+    const bots = this.sql
+      .exec("SELECT bot, repos FROM github_connections WHERE installation = ?", installation)
+      .toArray()
+      .filter((r) => (JSON.parse(String(r.repos)) as GithubRepo[]).some((repo) => repo.id === repoId))
+      .map((r) => String(r.bot) as BotId);
+    return { installer: link.installer === null ? null : String(link.installer), bots };
   }
 
   /** The bot's repositories: picks the installation really covers (by id, so the slug is GitHub's own), at most

@@ -18,5 +18,5 @@ export function latestVersions(history: Version[]): Set<number> {
 export function describe(v: Version): string {
   const what = v.kind === "skill" ? `skill ${v.key}` : v.kind === "automation" ? `${v.rule ? "rule" : "routine"} ${v.key}` : LABEL[v.kind].toLowerCase();
   if (v.undoes !== null) return `Undid a change to ${what}`;
-  return v.removed ? `Removed ${what}` : `Changed ${what}`;
+  return v.removed ? `Removed ${what}` : v.added ? `Added ${what}` : `Changed ${what}`;
 }

@@ -313,6 +313,16 @@ export function suspended(state: CellState, machine: MachineName, now: number): 
   return { state: next, admitted: admitted[0] ?? null };
 }
 
+/** A machine gone from the cell for good (its bot deleted): its slot and its place in line free, and the line moves up. */
+export function left(state: CellState, machine: MachineName, now: number): { state: CellState; admitted: Admitted[] } {
+  if (!state.residents.has(machine)) return { state, admitted: [] };
+  const residents = new Map(state.residents);
+  residents.delete(machine);
+  const gone = { ...state, residents, waiting: state.waiting.filter((w) => w.machine !== machine) };
+  const [next, admitted] = admitWaiters(gone, occupied(gone), now);
+  return { state: next, admitted };
+}
+
 /** Bring the pool's belief to what the provider reports running (`Occupancy`: its names, and its own count, which wins
  * for `occupied` when higher, since Fly's limit is soft under races): machines it thought running that are not become
  * asleep (freeing slots, admitting waiters in order); machines running that it thought asleep become running with

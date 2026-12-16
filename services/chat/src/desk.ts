@@ -1101,8 +1101,14 @@ export class Desk extends DurableObject<Env> {
       ...(tab.current === null ? this.defaultChoice(tab.bot) : this.choiceOf(tab.current)),
       harness: (tab.current === null ? null : this.harnessOf(tab.current)) ?? this.project(tab.bot)?.harness ?? "claude",
       ...this.viewOfTab(tab),
-      ...(tab.automation === null ? {} : { automation: tab.automation }),
+      ...(tab.automation === null ? {} : { automation: tab.automation, ...this.openedBy(tab.bot, tab.automation) }),
     };
+  }
+
+  private openedBy(bot: string, automation: string): Pick<TabView, "openedBy"> {
+    const row = this.sql.exec("SELECT trigger_on FROM automations WHERE bot = ? AND id = ?", bot, automation).toArray()[0];
+    if (!row) return {};
+    return { openedBy: row.trigger_on === "event" ? "rule" : "routine" };
   }
 
   private viewOfTab(tab: Tab): Pick<TabView, "view" | "ticket"> {

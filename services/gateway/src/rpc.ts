@@ -49,6 +49,7 @@ import { spending } from "./spending";
 import { DEFAULT_BOT, MODEL_PROVIDERS, labelOf, parsePasted, type ModelLoginView, type ModelProvider, type ModelSettings, type SignInAnswer, type SignInStep } from "./modelauth";
 import { LINK_TTL_MS, installUrl, signLinkState } from "./connectors/github";
 import { vault } from "./vault";
+import { githubDelivered } from "./hooks";
 import type { ReplyHandle, ReplyTarget, SlackLinkView } from "./connector";
 
 export class GatewayRpc extends WorkerEntrypoint<Env> implements GatewayContract {
@@ -379,6 +380,10 @@ export class GatewayRpc extends WorkerEntrypoint<Env> implements GatewayContract
     if (!who) return SIGNED_OUT;
     if (!BOT_ID.test(bot)) return { error: "No such bot." };
     return vault(this.env, who.account).githubDetach(bot as BotId);
+  }
+
+  async githubEvent(event: string, delivery: string, body: string): Promise<{ bots: number }> {
+    return githubDelivered(this.env, event, delivery, body, Date.now());
   }
 
   async reply(account: AccountId, bot: BotId, target: ReplyTarget, text: string, handle: ReplyHandle | null): Promise<{ handle: ReplyHandle } | { error: string }> {

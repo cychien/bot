@@ -25,6 +25,8 @@ export interface Version {
   author: string;
   /** An automation set off by events rather than a schedule. */
   rule?: true;
+  /** A skill or automation this version brought into being, or back after a removal. */
+  added?: true;
 }
 
 export interface Settings {

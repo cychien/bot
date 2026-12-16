@@ -23,7 +23,7 @@ export function fired(rows: readonly AutomationRow[], event: ConnectorEvent, who
   return rows.filter(({ automation: a }) => {
     const t = a.trigger;
     if (!a.enabled || t.on !== "event" || t.event !== event.kind || t.connection !== event.connection) return false;
-    if (t.place !== null && t.place !== event.place) return false;
+    if (t.place !== null && t.place.toLowerCase() !== event.place.toLowerCase()) return false;
     if (!Object.entries(t.filter).every(([k, v]) => event.fields[k] === v)) return false;
     return MAY[t.from].includes(who);
   });

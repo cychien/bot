@@ -5,7 +5,9 @@ import { ACCOUNT_ID, type AccountId } from "./identity";
 import type { Env } from "./env";
 import { connectorEvent, slackEvent, verified, type SlackEvent } from "./connectors/slack";
 import type { SlackHook } from "./connectors/slackstore";
-import { installationOwned, readLinkState } from "./connectors/github";
+import { githubHappening, installationOwned, readLinkState } from "./connectors/github";
+import type { ConnectorEvent } from "./connector";
+import type { BotId } from "./identity";
 import { vault } from "./vault";
 
 const SLACK_HOOK = /^\/hooks\/slack\/([a-z0-9]+)\/([A-Za-z0-9_-]{16,64})$/;
@@ -89,7 +91,7 @@ export async function githubInstalled(env: Env, url: URL): Promise<Response> {
   }
   const owned = await installationOwned(env, code, installation).catch((e: unknown) => ({ error: e instanceof Error ? e.message : String(e) }));
   if ("error" in owned) return page("GitHub was not connected", owned.error);
-  await vault(env, state.account).githubLinked(installation, owned.label);
+  await vault(env, state.account).githubLinked(installation, owned.label, owned.installer);
   await env.DIRECTORY.prepare("INSERT OR IGNORE INTO routes (provider, external, account, grant_id) VALUES ('github', ?, ?, ?)")
     .bind(String(installation), state.account, String(installation))
     .run();
@@ -105,4 +107,50 @@ function page(title: string, text: string): Response {
       `<body style="font-family:system-ui,sans-serif;max-width:32rem;margin:15vh auto;padding:0 1.5rem;line-height:1.5"><h1 style="font-size:1.4rem">${esc(title)}</h1><p>${esc(text)}</p></body>`,
     { status: 200, headers: { "content-type": "text/html; charset=utf-8" } },
   );
+}
+
+/** A GitHub webhook, already verified by the relay, to each account that routed its installation and, there, to each bot
+ * whose connection grants the repository. An account with no such bot hears nothing of it. */
+export async function githubDelivered(env: Env, name: string, delivery: string, body: string, received: number): Promise<{ bots: number }> {
+  let payload: unknown;
+  try {
+    payload = JSON.parse(body);
+  } catch {
+    return { bots: 0 };
+  }
+  const happening = githubHappening(name, payload);
+  if (!happening) return { bots: 0 };
+  const routed = await env.DIRECTORY.prepare("SELECT account FROM routes WHERE provider = 'github' AND external = ?")
+    .bind(String(happening.installation))
+    .all<{ account: string }>();
+  let bots = 0;
+  for (const { account } of routed.results) {
+    const { installer, bots: audience } = await vault(env, account as AccountId).githubAudience(happening.installation, happening.repoId);
+    if (audience.length === 0) continue;
+    const events = audience.map((bot: BotId): ConnectorEvent => ({
+      id: delivery,
+      kind: happening.kind,
+      bot,
+      connection: "github",
+      actor: { id: happening.actor, name: happening.actor, isOwner: installer !== null && installer.toLowerCase() === happening.actor.toLowerCase() },
+      place: happening.place,
+      source: happening.source,
+      text: happening.text,
+      fields: happening.fields,
+      reply: null,
+      at: received,
+    }));
+    const triggered = (await env.NOTICES?.trigger?.(account as AccountId, events).catch(() => null)) ?? null;
+    bots += events.length;
+    console.log(JSON.stringify({
+      "event.name": "gateway.github_event",
+      "gateway.kind": happening.kind,
+      "gateway.action": happening.fields.action,
+      "gateway.bots": events.length,
+      "gateway.runs": triggered?.reduce((n, t) => n + t.runs, 0) ?? null,
+      "gateway.delivered": triggered !== null,
+      "gateway.ms": Date.now() - received,
+    }));
+  }
+  return { bots };
 }

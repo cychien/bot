@@ -105,6 +105,26 @@ describe("the webhook route", () => {
     expect(await hub.deliver(again, Date.now())).toBe("marked");
     expect(await hub.deliver(again, Date.now())).toBe("duplicate");
   });
+
+  it("hands issues and pull requests to the gateway for the bots' rules, by the digest of the signed body, and nothing else", async () => {
+    const gateway = env.GATEWAY as unknown as { heard(): Promise<{ event: string; delivery: string; action: string }[]> };
+    await gateway.heard();
+    const issue = { action: "opened", issue: { number: 7 }, repository: { full_name: "refused/hub-test" } };
+    expect((await signed("issues", "i-1", issue)).status).toBe(202);
+    expect((await signed("pull_request_review", "r-1", { action: "submitted", pull_request: { number: 8 }, repository: { full_name: "refused/hub-test" } })).status).toBe(202);
+    expect((await signed("push", "p-1", push)).status).toBe(202);
+    expect((await signed("issues", "i-bad", issue, "not-the-secret")).status).toBe(401);
+    let heard: Awaited<ReturnType<typeof gateway.heard>> = [];
+    for (let i = 0; i < 50 && heard.length < 2; i++) {
+      heard.push(...(await gateway.heard()));
+      await new Promise((r) => setTimeout(r, 10));
+    }
+    const digest = Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(JSON.stringify(issue)))), (b) => b.toString(16).padStart(2, "0")).join("");
+    expect(heard).toEqual([
+      { event: "issues", delivery: digest, action: "opened" },
+      { event: "pull_request_review", delivery: expect.stringMatching(/^[0-9a-f]{64}$/), action: "submitted" },
+    ]);
+  });
 });
 
 describe("what chat hears about reviews", () => {
