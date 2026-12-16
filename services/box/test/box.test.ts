@@ -51,6 +51,7 @@ function config(graceS = 120, processGraceS = 3600): BoxConfig {
     home: join(root, "box"),
     land: { command: [process.execPath, FAKE_LAND], runnerJson: join(root, "land", "runner.json") },
     skit: [process.execPath, FAKE_SKIT],
+    checkout: tmpdir(),
   };
 }
 

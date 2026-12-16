@@ -135,6 +135,9 @@ code, pre { font-family: ui-monospace, "SF Mono", Menlo, monospace; }
 @media (prefers-reduced-motion: reduce) { .typing i { animation: none; opacity: 0.6; } }
 .composer { display: flex; flex-direction: column; gap: 8px; padding: 8px 12px calc(10px + env(safe-area-inset-bottom)); border-top: 1px solid var(--line); background: var(--panel); }
 .composer-row { display: flex; align-items: flex-end; gap: 8px; }
+.composer-actions { display: flex; gap: 8px; overflow-x: auto; scrollbar-width: none; }
+.action-chip { flex: none; padding: 6px 12px; border: 1px solid var(--line); border-radius: 999px; background: var(--bg); color: var(--fg); font-size: 0.875rem; font-weight: 500; }
+.action-chip:disabled { opacity: 0.5; }
 .attach { flex: none; width: 40px; height: 40px; border-radius: 50%; border: 0; background: none; color: var(--muted); display: grid; place-items: center; }
 .attach:disabled { opacity: 0.4; }
 .tray { display: flex; flex-wrap: wrap; gap: 8px; }

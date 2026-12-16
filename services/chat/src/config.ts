@@ -1,3 +1,4 @@
+import { type AbilityInstall, type AbilityView, catalog, installOf } from "./abilities.ts";
 import { type AutomationBody, type AutomationRun, parseAutomation } from "./automations.ts";
 
 export type SkillFile = { path: string; text: string };
@@ -7,11 +8,12 @@ export type Item =
   | { kind: "profile"; key: ""; body: Profile }
   | { kind: "soul" | "instructions"; key: ""; body: { text: string } }
   | { kind: "skill"; key: string; body: Skill }
-  | { kind: "automation"; key: string; body: AutomationBody };
+  | { kind: "automation"; key: string; body: AutomationBody }
+  | { kind: "ability"; key: string; body: { version: string } };
 
 export type Change =
   | { op: "put"; item: Item }
-  | { op: "remove"; kind: "skill" | "automation"; key: string }
+  | { op: "remove"; kind: "skill" | "automation" | "ability"; key: string }
   | { op: "undo"; id: number };
 
 export interface Version {
@@ -40,6 +42,8 @@ export interface Settings {
   runs: AutomationRun[];
   /** The bot's connectors and who besides the owner may ask through each; absent for the shared scope. */
   connections?: ConnectionInfo[];
+  /** The catalog as this bot sees it: what is installed, and what it could add; absent for the shared scope. */
+  abilities?: AbilityView[];
 }
 
 export interface ConnectionInfo {
@@ -54,6 +58,8 @@ export interface BotBundle {
   profile: Profile;
   instructions: string;
   skills: (Skill & { name: string })[];
+  /** The abilities installed, for the machine to put on and take off: their skills, hooks, setup, and features. */
+  abilities: AbilityInstall[];
 }
 
 const name = /^[a-z0-9][a-z0-9-]{0,39}$/;
@@ -67,14 +73,20 @@ export function safePath(path: string) {
 export function parseChange(scope: string, input: unknown): Change | string {
   if (!object(input)) return "Choose a setting to change.";
   if (input.op === "undo" && typeof input.id === "number" && Number.isSafeInteger(input.id)) return { op: "undo", id: input.id };
-  if (input.op === "remove" && (input.kind === "skill" || input.kind === "automation") && typeof input.key === "string" && name.test(input.key)) {
+  if (input.op === "remove" && (input.kind === "skill" || input.kind === "automation" || input.kind === "ability") && typeof input.key === "string" && name.test(input.key)) {
     if (scope === "*" && input.kind === "automation") return "Routines belong to one bot.";
+    if (scope === "*" && input.kind === "ability") return "Abilities belong to one bot.";
     return { op: "remove", kind: input.kind, key: input.key };
   }
   if (input.op !== "put" || !object(input.item) || !object(input.item.body)) return "Invalid setting.";
   const { kind, key } = input.item;
   const body = input.item.body;
   if (scope === "*" && kind !== "instructions" && kind !== "skill") return "Only instructions and skills can be shared.";
+  if (kind === "ability") {
+    const manifest = typeof key === "string" ? catalog().get(key) : undefined;
+    if (!manifest) return `There is no ability named ${String(key)}.`;
+    return { op: "put", item: { kind, key: manifest.id, body: { version: manifest.version } } };
+  }
   if (kind === "automation") {
     const automation = parseAutomation(String(key), body);
     if (typeof automation === "string") return automation;
@@ -114,11 +126,18 @@ export function parseChange(scope: string, input: unknown): Change | string {
 export function bundle(shared: Settings, own: Settings): BotBundle {
   const skills = new Map<string, Skill & { name: string }>();
   const instructions: string[] = [];
+  const abilities: AbilityInstall[] = [];
   let profile = { name: own.scope, job: "" };
   for (const item of [...shared.items, ...own.items]) {
     if (item.kind === "skill") skills.set(item.key, { ...item.body, name: item.key });
     else if (item.kind === "profile") profile = item.body;
-    else if (item.kind !== "automation") instructions.push(item.body.text);
+    else if (item.kind === "ability") {
+      const manifest = catalog().get(item.key);
+      if (manifest) {
+        abilities.push(installOf(manifest));
+        instructions.push(manifest.instructions);
+      }
+    } else if (item.kind !== "automation") instructions.push(item.body.text);
   }
-  return { rev: own.rev, profile, instructions: [profile.job, ...instructions].filter(Boolean).join("\n\n"), skills: [...skills.values()] };
+  return { rev: own.rev, profile, instructions: [profile.job, ...instructions].filter(Boolean).join("\n\n"), skills: [...skills.values()], abilities };
 }

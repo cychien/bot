@@ -144,7 +144,7 @@ describe("the bot's own settings", () => {
       { kind: "skill", key: "brief", body: { description: "How to write a brief", files: [{ path: "SKILL.md" }] } },
     ]);
     expect(JSON.parse((await list({ kind: "skill", key: "brief" })).text)[0].body.files[0].text).toBe("---\ndescription: How to write a brief\n---\nShort.");
-    expect(await list({ kind: "rule" })).toEqual({ ok: false, text: 'There is no kind "rule". Use one of: profile, soul, instructions, skill, automation.' });
+    expect(await list({ kind: "rule" })).toEqual({ ok: false, text: 'There is no kind "rule". Use one of: profile, soul, instructions, skill, automation, ability.' });
     expect(await list({ kind: "skill", key: "nope" })).toEqual({ ok: false, text: "There is no skill named nope." });
   });
 });

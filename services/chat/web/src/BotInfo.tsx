@@ -8,6 +8,7 @@ import { Routines, Rules } from "./Routines";
 import { GitHub } from "./GitHub";
 import { Google } from "./Google";
 import { Slack } from "./Slack";
+import { Abilities } from "./Abilities";
 
 type Editing =
   | { kind: "profile"; name: string; job: string }
@@ -144,6 +145,7 @@ export function BotInfo({
             {!shared && <Slack bot={scope} info={info} offline={offline} onInfo={setInfo} />}
             {!shared && <GitHub bot={scope} info={info} offline={offline} onInfo={setInfo} />}
             {!shared && <Google bot={scope} info={info} offline={offline} onInfo={setInfo} />}
+            {!shared && <Abilities info={info} offline={offline} busy={busy} apply={apply} />}
             <section className="info-section">
               <div className="info-section-head">
                 <h3>Skills</h3>
@@ -186,7 +188,7 @@ export function BotInfo({
                       <span className="library-text">
                         <span className="library-name">{describe(v)}</span>
                         <span className="library-detail">
-                          {when(v.at)} · {v.author === "user" ? "you" : v.author === "bot" ? info.items.find((i) => i.kind === "profile")?.body.name ?? "the bot" : v.author}
+                          {when(v.at)} · {v.author === "user" ? "you" : v.author === "bot" ? info.items.find((i) => i.kind === "profile")?.body.name ?? "the bot" : v.author === "bucky" ? "Bucky" : v.author}
                         </span>
                       </span>
                       {undoable.has(v.id) && (

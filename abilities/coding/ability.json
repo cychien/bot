@@ -1,0 +1,31 @@
+{
+  "id": "coding",
+  "name": "Coding",
+  "summary": "Works in the repositories you give it: plans, builds, tests, and opens pull requests that land on their own.",
+  "version": "1",
+  "skills": [
+    "eng"
+  ],
+  "instructions": "You change code in the repositories under your working folder. Build with the feature, quick-feature, or bug-fix skill, and land finished work with the land skill: it opens the pull request and merges it once its checks pass. Never push, open, or merge a pull request by hand.",
+  "connectors": [
+    "github"
+  ],
+  "setup": [],
+  "features": [
+    "land"
+  ],
+  "ui": {
+    "actions": [
+      {
+        "id": "land",
+        "label": "Open a pull request",
+        "prompt": "Land the work in this conversation: commit it on its own branch and open its pull request with the land skill."
+      },
+      {
+        "id": "review",
+        "label": "What needs my review?",
+        "prompt": "List the pull requests waiting for my review, one line each: what it changes and why it waits."
+      }
+    ]
+  }
+}

@@ -7,7 +7,7 @@ import { Desk, decisionPrompt, desk } from "../src/desk";
 import type { Env } from "../src/env";
 import { mainTab } from "../src/model";
 import type { DeskFrame } from "../src/wire";
-import { APP, Box, type Device, T0, type World, device, fakeWorld, fallSilent, gateway, now, reset, rows, setNow, settle, tick } from "./harness";
+import { APP, Box, type Device, T0, type World, device, fakeWorld, fallSilent, gateway, now, reset, rows, setNow, settle, tick, withCoding } from "./harness";
 
 let world: World;
 let phone: Device;
@@ -474,9 +474,12 @@ describe("approvals", () => {
 describe("land work", () => {
   const lands = (box: Box) => box.received.filter((f) => f.t === "land").length;
 
-  it("a hello's repositories are the bot's, and land work for one of them goes to its linked box at once", async () => {
+  it("a hello's repositories are the bot's, and land work for one of them goes to its linked box at once, once it can land", async () => {
     const box = await project([SANDBOX, "cychien/brew"]);
     expect(await rows("SELECT repos, land_due FROM projects")).toEqual([{ repos: JSON.stringify([SANDBOX, "cychien/brew"]), land_due: null }]);
+    await desk(env).landWork([SANDBOX]);
+    expect(lands(box)).toBe(0);
+    await withCoding();
     await desk(env).landWork(["cychien/other"]);
     expect(lands(box)).toBe(0);
     await desk(env).landWork(["Cychien/Land-Sandbox"]);
@@ -488,6 +491,7 @@ describe("land work", () => {
 
   it("land work for a Sprite that is not linked rings its doorbell, retries, and is sent on the box's hello", async () => {
     const box = await project([SANDBOX]);
+    await withCoding();
     await box.leave(1000, "leaving");
     await tick(0);
     await desk(env).landWork([SANDBOX]);
@@ -507,6 +511,7 @@ describe("land work", () => {
 
   it("while the usage limit holds, land work waits and goes when the limit lifts", async () => {
     const box = await project([SANDBOX]);
+    await withCoding();
     await runInDurableObject(desk(env), (_, state) => {
       state.storage.sql.exec("INSERT OR REPLACE INTO settings (key, value) VALUES ('limited_until', ?)", String(now() + 10 * MIN));
     });

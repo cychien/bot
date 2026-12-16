@@ -17,6 +17,7 @@ import { type BoxConfig, loadConfig } from "./config.ts";
 import { DeskLink, Doorbell, holdAction } from "./link.ts";
 import { Journal } from "./journal.ts";
 import { LandDrain } from "./land.ts";
+import { spawnRun } from "./abilities.ts";
 import { LibrarySync, LibraryWatch } from "./library.ts";
 import { ConfigSync, configUrl, syncPaths } from "./sync.ts";
 import { previewMain } from "./preview/cli.ts";
@@ -81,7 +82,8 @@ export async function start(config: BoxConfig, env: NodeJS.ProcessEnv = process.
     env,
   );
   const land = new LandDrain(config.land, (frame) => link.emit(frame), env);
-  const watch = new LibraryWatch(join(env.SKIT_HOME ?? join(home, ".agents", "skit"), "state.json"), () => {
+  const skitState = join(env.SKIT_HOME ?? join(home, ".agents", "skit"), "state.json");
+  const watch = new LibraryWatch(skitState, () => {
     supervisor.refresh();
     commands.rescan();
   });
@@ -94,6 +96,8 @@ export async function start(config: BoxConfig, env: NodeJS.ProcessEnv = process.
       supervisor.refresh();
       commands.rescan();
     },
+    fetch,
+    { skit: config.skit, skitState, checkout: config.checkout, run: spawnRun },
   );
   const runners = new LibraryWatch(config.land.runnerJson, () => link.redial());
   land.sweep();
