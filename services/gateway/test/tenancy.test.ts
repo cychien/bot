@@ -1,6 +1,6 @@
-import { applyD1Migrations, env } from "cloudflare:test";
+import { applyD1Migrations, env, runInDurableObject } from "cloudflare:test";
 import { exports } from "cloudflare:workers";
-import { beforeAll, expect, it } from "vitest";
+import { beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { FOUNDER, accountId, type BotId } from "../src/identity";
 import { ledger } from "../src/ledger";
 import { live, identify, issueBotToken, mintBotToken, parseBotToken, revokeBot, tokenKeys, verifyBotToken } from "../src/tokens";
@@ -89,4 +89,62 @@ it("shares one cold epoch read and refreshes it after sixty seconds", async () =
   expect(reads).toBe(1);
   expect(await live(cacheEnv, claims, 60_000)).toBe(false);
   expect(reads).toBe(2);
+});
+
+describe("a second account's bots and approvals (A10, A12)", () => {
+  const second = accountId("accccccccccccccc");
+  const spec = { name: "Garden", job: "", warm: null };
+  const machine = (name: string) => ({ provider: "sprites", cell: "org", name, origin: `https://http--${name}--default--org.sprites.app` });
+
+  beforeEach(async () => {
+    await env.DIRECTORY.prepare("INSERT OR IGNORE INTO accounts (id, email, name, created_at) VALUES (?, 'b@example.com', 'B', 1)").bind(second).run();
+  });
+
+  it("names the Desk's bot on a founder machine's token, even a spare's", async () => {
+    const token = await ledger(env).createToken("spare-k3j9qa2b7c", "fern");
+    expect(await rpc.identify(token)).toEqual({ account: "owner", bot: "fern", legacyMachine: "spare-k3j9qa2b7c" });
+  });
+
+  it("gives another account's machine a token of that account's own, within its plan, and revokes it with the bot", async () => {
+    expect(await rpc.botLimit(FOUNDER)).toBe(15);
+    expect(await rpc.botLimit(second)).toBe(1);
+    expect(await rpc.makeMachine(second, "garden" as BotId, machine("bot-k3j9qa2b7c4d"), spec)).toEqual({ error: "provider", message: "bot-k3j9qa2b7c4d is not this bot's machine." });
+    expect(await vault(env, second).epochs()).toEqual({ garden: 1 });
+    expect(await rpc.makeMachine(second, "rose" as BotId, machine("bot-m5n6p7q2r3s4"), spec)).toEqual({ error: "bot_limit", message: "This plan allows 1 bot." });
+    expect(Object.keys(await vault(env, FOUNDER).epochs())).not.toContain("garden");
+
+    await env.DIRECTORY.prepare("UPDATE accounts SET plan = 'plus' WHERE id = ?").bind(second).run();
+    expect(await rpc.botLimit(second)).toBe(15);
+    await rpc.makeMachine(second, "rose" as BotId, machine("bot-m5n6p7q2r3s4"), spec);
+    expect(await vault(env, second).epochs()).toEqual({ garden: 1, rose: 1 });
+
+    await rpc.deleteBot("bot-k3j9qa2b7c4d", second, "garden" as BotId);
+    expect(await vault(env, second).epochs()).toEqual({ rose: 1 });
+    expect((await ledger(env).tokens()).map((t) => t.name)).not.toContain("bot-k3j9qa2b7c4d");
+  });
+
+  it("lets a device decide only its own account's requests", async () => {
+    const ticket = (book: ReturnType<typeof ledger>, id: string) =>
+      runInDurableObject(book, (_, state) =>
+        void state.storage.sql.exec(
+          "INSERT INTO tickets (id, request_hash, token, operation, usd, detail, status, created_at, expires_at, session, bound) VALUES (?, 'h', 'bot-x', 'search-volume', 0.1, '{}', 'pending', 1, ?, NULL, 0)",
+          id,
+          Date.now() + 3_600_000,
+        ),
+      );
+    await ticket(ledger(env), "t_founders");
+    await ticket(ledger(env, second), "t_seconds");
+    const told: [string, string][] = [];
+    const notices = env as { NOTICES?: unknown };
+    const before = notices.NOTICES;
+    notices.NOTICES = { notice: async (n: { id: string }, to: string) => void told.push([n.id, to]) };
+    const founder = await ledger(env).createClientSession("MacBook");
+    const theirs = await ledger(env, second).createClientSession("Pixel", `cs2.${second}.`);
+    expect(await rpc.decide(theirs, "t_founders", "approve")).toEqual({ error: "There is no request t_founders." });
+    expect(await rpc.decide(founder, "t_seconds", "approve")).toEqual({ error: "There is no request t_seconds." });
+    expect(await rpc.decide(theirs, "t_seconds", "approve")).toEqual({ status: "approved" });
+    expect(await rpc.decide(founder, "t_founders", "deny")).toEqual({ status: "denied" });
+    expect(told).toEqual([["t_seconds", second], ["t_founders", "owner"]]);
+    notices.NOTICES = before;
+  });
 });

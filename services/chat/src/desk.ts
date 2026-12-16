@@ -14,8 +14,9 @@
 // One object, because one owner sends a few messages an hour and every path above touches the same few rows: a second
 // object would add a hop to every event for no concurrency anyone needs. Every link is a hibernatable WebSocket, so an
 // idle month costs no duration.
-import { founderDevice, founderMachine } from "../../gateway/src/principal";
-import { FOUNDER, accountId, type AccountId, type BotId } from "../../gateway/src/identity";
+import { clientDevice, resolveBot } from "../../gateway/src/principal";
+import { FOUNDER, accountId, type AccountId, type BotId, type Identity } from "../../gateway/src/identity";
+import { isBotAttachment } from "./attachments";
 import type { Generation, Hold, LivenessReport, MachineRef, WakeAnswer, WakeReason } from "../../gateway/src/machine";
 import { type DeskFacts, confirmIdle, interacted, livenessReport } from "./liveness";
 import { Versions } from "./versions";
@@ -411,7 +412,7 @@ export class Desk extends DurableObject<Env> {
     const project = this.project(bot);
     if (!project) return send(ws, { t: "refused", clientId, reason: `There is no bot named ${bot}.` });
     if (!text.trim() && attachments.length === 0) return send(ws, { t: "refused", clientId, reason: "The message is empty." });
-    if (attachments.some((a) => !a.key.startsWith(`att/${project.name}/`))) {
+    if (attachments.some((a) => !isBotAttachment(a.key, this.account(), project.name))) {
       return send(ws, { t: "refused", clientId, reason: "An attachment belongs to another bot." });
     }
     const tab = this.tab(tabId);
@@ -760,7 +761,7 @@ export class Desk extends DurableObject<Env> {
     const plan = takeForTerminal(session, { running: busy(turns), waiting: turns.some((t) => t.state === "queued") });
     if (plan.kind === "refuse") return answer(null, plan.reason);
     const ticket = newTicket();
-    await terminal(this.env, ticket).open({ ticket, bot, sprite: project.sprite, session: session.id, writerEpoch: plan.writerEpoch }, now);
+    await terminal(this.env, ticket).open({ ticket, account: this.account(), bot, sprite: project.sprite, session: session.id, writerEpoch: plan.writerEpoch }, now);
     const opened: HeldTerminal = { ticket, state: "attaching", cols, rows, cursor: null, paged: false };
     this.sql.exec("UPDATE sessions SET writer = 'terminal', writer_epoch = ?, terminal = ? WHERE id = ?", plan.writerEpoch, JSON.stringify(opened), session.id);
     this.tabChanged(tab.id);
@@ -864,6 +865,11 @@ export class Desk extends DurableObject<Env> {
   /** The bot a project Sprite's box speaks for, so the chat Worker serves it only that bot's attachments. */
   botOfSprite(sprite: string): string | null {
     return this.projectOfSprite(sprite)?.name ?? null;
+  }
+
+  spriteOfBot(bot: string): string | null {
+    const project = this.project(bot);
+    return project && project.state !== "deleting" ? project.sprite : null;
   }
 
   hasBot(bot: string): boolean {
@@ -978,9 +984,11 @@ export class Desk extends DurableObject<Env> {
     if (!label) return send(ws, { t: "refused", clientId, reason: "A bot needs a name." });
     const known = this.sql.exec("SELECT * FROM projects WHERE made_by = ?", clientId).toArray()[0];
     if (known) return send(ws, { t: "made", clientId, bot: botView(toProject(known), false) });
+    const full = await this.atBotLimit();
+    if (full) return send(ws, { t: "refused", clientId, reason: full });
     const id = botId(label, (id) => this.sql.exec("SELECT 1 FROM projects WHERE name = ? OR sprite = ?", id, `bot-${id}`).toArray().length > 0);
     if (id === null) return send(ws, { t: "refused", clientId, reason: "Too many bots have that name; pick another." });
-    const sprite = `bot-${id}`;
+    const sprite = this.account() === FOUNDER ? `bot-${id}` : machineName();
     this.sql.exec(
       `INSERT INTO projects (name, sprite, url, created_at, repos, label, job, state, made_by)
          VALUES (?, ?, ?, ?, '[]', ?, ?, 'making', ?)`,
@@ -998,6 +1006,14 @@ export class Desk extends DurableObject<Env> {
     this.tabChanged(mainTab(id));
     this.botChanged(id);
     await this.provision(id);
+  }
+
+  /** Why the account cannot hold another bot (A12), or null. An older gateway that cannot say leaves it to the pool. */
+  private async atBotLimit(): Promise<string | null> {
+    const limit = await this.env.GATEWAY.botLimit(this.account()).catch(() => null);
+    if (limit === null) return null;
+    const held = Number(this.sql.exec("SELECT COUNT(*) AS n FROM projects WHERE state != 'deleting'").one().n);
+    return held < limit ? null : `Your plan holds ${limit} ${limit === 1 ? "bot" : "bots"}. Delete one to make another.`;
   }
 
   private async clientRetry(bot: string): Promise<void> {
@@ -1037,6 +1053,7 @@ export class Desk extends DurableObject<Env> {
     try {
       placed = await this.env.GATEWAY.placeMachine(this.account(), project.name as BotId, project.sprite);
     } catch {
+      if (this.account() !== FOUNDER) return { error: "The gateway did not answer; try again." };
       return this.env.GATEWAY.makeBot(project.sprite.slice("bot-".length), project.job ?? "");
     }
     if ("error" in placed) return placed;
@@ -1056,7 +1073,7 @@ export class Desk extends DurableObject<Env> {
     if (!project || project.state === "deleting") return;
     this.sql.exec("UPDATE projects SET state = 'deleting' WHERE name = ?", bot);
     this.botChanged(bot);
-    const answer = await this.env.GATEWAY.deleteBot(project.sprite).catch(
+    const answer = await this.env.GATEWAY.deleteBot(project.sprite, this.account(), project.name as BotId).catch(
       (error: unknown) => ({ error: `The gateway did not answer: ${String(error)}` }),
     );
     if ("error" in answer) {
@@ -1095,7 +1112,7 @@ export class Desk extends DurableObject<Env> {
     if (now - a.checkedAt < TOKEN_RECHECK_MS) return true;
     let live: boolean;
     try {
-      live = (await founderDevice(this.env.GATEWAY, a.token)) !== null;
+      live = (await clientDevice(this.env.GATEWAY, a.token))?.account === this.account();
     } catch {
       hangUp(ws, 1011, "cannot check the session");
       return false;
@@ -1131,14 +1148,15 @@ export class Desk extends DurableObject<Env> {
   }
 
   private async recheck(ws: WebSocket, a: Attachment, now: number): Promise<boolean> {
-    let sprite: string | null;
+    let who: Identity | null;
     try {
-      sprite = await founderMachine(this.env.GATEWAY, a.token);
+      who = await resolveBot(this.env.GATEWAY, a.token);
     } catch (error) {
       console.log(JSON.stringify({ event: "chat.token_check_failed", sprite: a.sprite, message: (error as Error).message }));
       hangUp(ws, 1011, "cannot check the bot token");
       return false;
     }
+    const sprite = who?.account === this.account() ? who.legacyMachine ?? this.project(who.bot)?.sprite : null;
     if (sprite !== a.sprite) {
       hangUp(ws, 1008, "bot token revoked");
       return false;
@@ -2067,6 +2085,13 @@ function toTurn(r: Row): Turn {
     finishedAt: num(r.finished_at),
     steps: json<Step[]>(r.steps),
   };
+}
+
+/** A Sprite name for a bot of an account other than the founder's: unique across the organization, and short enough
+ * for its URL's host. */
+function machineName(): string {
+  const alphabet = "abcdefghijklmnopqrstuvwxyz234567";
+  return `bot-${Array.from(crypto.getRandomValues(new Uint8Array(12)), (b) => alphabet[b & 31]).join("")}`;
 }
 
 /** The owner's one Desk. locationHint "enam": the Sprites run in Virginia, and every turn's frames cross the box links. A

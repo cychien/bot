@@ -57,6 +57,21 @@ let ledger = { sent: 0, handled: 0, busy: new Set<Promise<unknown>>() };
 /** Count every frame the spec's sockets send, and hold every frame the Desk takes and every waitUntil it starts. */
 function watch(instance: Desk, state: DurableObjectState): void {
   const book = (ledger = { sent: 0, handled: 0, busy: new Set<Promise<unknown>>() });
+  watchDesk(instance, state);
+  const send = WebSocket.prototype.send;
+  vi.spyOn(WebSocket.prototype, "send").mockImplementation(function (this: WebSocket, data) {
+    send.call(this, data);
+    if (ours.has(this) && data !== PING) book.sent++;
+  });
+}
+
+/** Another account's Desk, whose frames settle() waits for too. */
+export async function watchAlso(stub: DurableObjectStub<Desk>): Promise<void> {
+  await runInDurableObject(stub, (instance: Desk, state) => watchDesk(instance, state));
+}
+
+function watchDesk(instance: Desk, state: DurableObjectState): void {
+  const book = ledger;
   const hold = (work: Promise<unknown>) => {
     book.busy.add(work);
     void work.catch(() => {}).finally(() => book.busy.delete(work));
@@ -75,11 +90,6 @@ function watch(instance: Desk, state: DurableObjectState): void {
   vi.spyOn(state, "waitUntil").mockImplementation((work) => {
     hold(work);
     waitUntil(work);
-  });
-  const send = WebSocket.prototype.send;
-  vi.spyOn(WebSocket.prototype, "send").mockImplementation(function (this: WebSocket, data) {
-    send.call(this, data);
-    if (ours.has(this) && data !== PING) book.sent++;
   });
 }
 

@@ -4,9 +4,10 @@ import { machinePool } from "./machinepool";
 // A Worker reaches it only by naming this class in its own wrangler config (`services: [{ binding, service:
 // "gateway", entrypoint: "GatewayRpc" }]`), which only the account's owner can deploy. It holds no logic of
 // its own: each method is the function a public route already runs.
-import { FOUNDER, sessionAccount, type AccountId, type BotId, type SignedIn } from "./identity";
+import { FOUNDER, accountId, sessionAccount, type AccountId, type BotId, type SignedIn } from "./identity";
 import { type SignInRefusal, googleConfigured, googleFinish, googleStart, nextPath } from "./signin";
-import { identify } from "./tokens";
+import { identify, issueBotToken, revokeBot } from "./tokens";
+import { botLimit as planBotLimit } from "./directory";
 import { WorkerEntrypoint } from "cloudflare:workers";
 import { BOT_ID, boxStart, deleteBot, makeBot, missing } from "./bots";
 import { origin, runCall } from "./call";
@@ -165,11 +166,12 @@ export class GatewayRpc extends WorkerEntrypoint<Env> implements GatewayContract
 
   async decide(token: string, id: string, decision: string): Promise<{ status: string } | ClientRefusal> {
     return refusing(async () => {
-      const book = ledger(this.env);
-      const session = sessionAccount(token) === FOUNDER ? await book.clientSession(token) : null;
-      if (!session) return { error: "Sign in again: this device's session ended." };
+      const account = sessionAccount(token);
+      const book = account && ledger(this.env, account);
+      const session = book ? await book.clientSession(token) : null;
+      if (!book || !session) return { error: "Sign in again: this device's session ended." };
       const decided = await decideOnDevice(book, String(id), String(decision), session.device);
-      await announce(this.env, decided);
+      await announce(this.env, decided, account!);
       return { status: decided.status };
     });
   }
@@ -229,7 +231,6 @@ export class GatewayRpc extends WorkerEntrypoint<Env> implements GatewayContract
 
   /** Where a new bot's machine goes; the founder's bots only, until every consumer reads new-style bot tokens. */
   async placeMachine(account: AccountId, bot: BotId, preferred: string): Promise<{ machine: MachineRef } | { error: string }> {
-    if (account !== FOUNDER) return { error: "Only the founder's account makes bots yet." };
     if (!BOT_ID.test(bot)) return { error: "A bot's id is 1-24 lowercase letters, digits, and single dashes." };
     const unset = missing(this.env);
     if (unset) return { error: unset };
@@ -238,11 +239,27 @@ export class GatewayRpc extends WorkerEntrypoint<Env> implements GatewayContract
 
   /** The placed machine's first start, with a fresh bot token named after it (an earlier one is revoked). */
   async makeMachine(account: AccountId, bot: BotId, machine: MachineRef, spec: MachineSpec): Promise<MadeMachine> {
-    if (account !== FOUNDER) return { error: "bot_limit", message: "Only the founder's account makes bots yet." };
-    const book = ledger(this.env);
-    if ((await book.tokens()).some((t) => t.name === machine.name)) await book.revokeToken(machine.name);
-    const token = await book.createToken(machine.name);
+    const token = await this.machineBotToken(account, bot, machine.name);
+    if (typeof token !== "string") return token;
     return machinePool(this.env).makeMachine({ account, bot }, machine, spec, token, boxStart(this.env, machine.name, machine.origin, bot));
+  }
+
+  /** The founder's machines keep the Ledger's `sg_` tokens, which every older route still reads, now naming their Desk
+   * bot; any other account's get a `bk1` token, whose epoch counts the bot against its plan (A12). */
+  private async machineBotToken(account: AccountId, bot: BotId, machine: string): Promise<string | Extract<MadeMachine, { error: string }>> {
+    if (account === FOUNDER) {
+      const book = ledger(this.env);
+      if ((await book.tokens()).some((t) => t.name === machine)) await book.revokeToken(machine);
+      return book.createToken(machine, bot);
+    }
+    if (!this.env.TOKEN_KEYS) return { error: "provider", message: "The gateway has no TOKEN_KEYS, so it cannot issue this bot's token." };
+    const issued = await issueBotToken(this.env, { account, bot });
+    return "error" in issued ? issued : issued.token;
+  }
+
+  /** How many bots the account's plan holds. */
+  async botLimit(account: AccountId): Promise<number> {
+    return planBotLimit(this.env, accountId(account));
   }
 
   async leaveMachine(machine: MachineRef): Promise<void> {
@@ -253,8 +270,10 @@ export class GatewayRpc extends WorkerEntrypoint<Env> implements GatewayContract
     return makeBot(this.env, String(id), String(job ?? ""));
   }
 
-  async deleteBot(sprite: string): Promise<BotAnswer> {
-    return deleteBot(this.env, String(sprite));
+  async deleteBot(sprite: string, account: AccountId = FOUNDER, bot: BotId | null = null): Promise<BotAnswer> {
+    const owner = accountId(account);
+    if (owner !== FOUNDER && bot !== null && BOT_ID.test(bot)) await revokeBot(this.env, { account: owner, bot });
+    return deleteBot(this.env, String(sprite), owner);
   }
 
   async modelSettings(token: string): Promise<ModelSettings | ClientRefusal> {

@@ -17,12 +17,15 @@ export async function founderMachine(gateway: GatewayContract, token: string): P
   return who?.account === FOUNDER ? who.legacyMachine ?? null : null;
 }
 
-export async function founderDevice(gateway: GatewayContract, token: string): Promise<SignedIn | null> {
-  if (sessionAccount(token) !== FOUNDER) return null;
+/** A device's live session, in whichever account it signed in to. */
+export async function clientDevice(gateway: GatewayContract, token: string): Promise<SignedIn | null> {
+  const account = sessionAccount(token);
+  if (!account) return null;
   try {
     const who = await gateway.signedIn(token);
-    return who?.account === FOUNDER ? who : null;
-  } catch {
+    return who?.account === account ? who : null;
+  } catch (error) {
+    if (account !== FOUNDER) throw error;
     const device = await gateway.clientSession(token);
     return device && { account: FOUNDER, session: device.id, device: device.device };
   }

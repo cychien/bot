@@ -12,9 +12,9 @@ interface Dialed {
   closed: Promise<{ code: number; reason: string }>;
 }
 
-async function dial(ticket: string, side: string, sprite = "bot-brew"): Promise<Dialed> {
+async function dial(ticket: string, side: string, sprite = "bot-brew", account = "owner"): Promise<Dialed> {
   const res = await terminal(env, ticket).fetch("https://chat/terminal", {
-    headers: { upgrade: "websocket", "x-side": side, "x-sprite": sprite },
+    headers: { upgrade: "websocket", "x-side": side, "x-sprite": sprite, "x-account": account },
   });
   const got: (string | ArrayBuffer | Blob)[] = [];
   if (res.status !== 101 || !res.webSocket) return { status: res.status, ws: null, got, closed: new Promise(() => {}) };
