@@ -171,6 +171,9 @@ export class Ledger extends DurableObject<Env> {
     if (!this.sql.exec<{ name: string }>("PRAGMA table_info(grants)").toArray().some((c) => c.name === "session")) {
       this.sql.exec("ALTER TABLE grants ADD COLUMN session TEXT");
     }
+    if (!this.sql.exec<{ name: string }>("PRAGMA table_info(tokens)").toArray().some((c) => c.name === "bot")) {
+      this.sql.exec("ALTER TABLE tokens ADD COLUMN bot TEXT");
+    }
   }
 
   private day(now: number): string {
@@ -201,6 +204,11 @@ export class Ledger extends DurableObject<Env> {
 
   async tokenName(token: string): Promise<string | null> {
     return this.machineOf(await sha256(token));
+  }
+
+  /** A live token's machine, and the Desk's bot it was issued for when one was named. */
+  async tokenOwner(token: string): Promise<{ name: string; bot: string | null } | null> {
+    return this.sql.exec<{ name: string; bot: string | null }>("SELECT name, bot FROM tokens WHERE hash = ? AND revoked_at IS NULL", await sha256(token)).toArray()[0] ?? null;
   }
 
   private machineOf(credential: string): string | null {
@@ -612,12 +620,12 @@ export class Ledger extends DurableObject<Env> {
       .map((r) => ({ bot: r.bot, seconds: Math.round(r.ms / 1000) }));
   }
 
-  async createToken(name: string): Promise<string> {
+  async createToken(name: string, bot: string | null = null): Promise<string> {
     const problem = tokenNameProblem(name);
     if (problem) throw new Error(problem);
     if (this.sql.exec("SELECT 1 FROM tokens WHERE name = ?", name).toArray().length) throw new Error(`a token named ${name} exists; revoke it first`);
     const token = randomToken("sg_", 32);
-    this.sql.exec("INSERT INTO tokens (hash, name, created_at) VALUES (?, ?, ?)", await sha256(token), name, Date.now());
+    this.sql.exec("INSERT INTO tokens (hash, name, created_at, bot) VALUES (?, ?, ?, ?)", await sha256(token), name, Date.now(), bot);
     return token;
   }
 

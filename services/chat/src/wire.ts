@@ -51,7 +51,7 @@ export interface HandoffMessage {
 /** About 16k tokens, the budget t3code hands a switched provider (research.md). */
 export const HANDOFF_BUDGET_CHARS = 64_000;
 
-/** A file the owner attached, kept in the chat Worker's bucket under `att/<bot>/`, which the box downloads with its own
+/** A file the owner attached, kept in the chat Worker's bucket under `att/<bot>/` (another account's `files/<account>/<bot>/`), which the box downloads with its own
  * bot token before it runs the turn. */
 export interface AttachmentRef {
   key: string;
@@ -318,7 +318,7 @@ export function attachmentRefs(value: unknown): AttachmentRef[] | null {
     const a = object(item);
     if (!a) return null;
     const { key, name, mime, size } = a;
-    if (typeof key !== "string" || !/^att\/[a-z0-9-]+\/[0-9a-f-]{36}\/[^/]{1,120}$/.test(key)) return null;
+    if (typeof key !== "string" || !/^(?:att|files\/a[a-z2-7]{15})\/[a-z0-9-]+\/[0-9a-f-]{36}\/[^/]{1,120}$/.test(key)) return null;
     if (typeof name !== "string" || name.length === 0 || name.length > 120 || typeof mime !== "string" || mime.length > 100) return null;
     if (!count(size) || size > ATTACHMENT_MAX_BYTES) return null;
     refs.push({ key, name, mime, size });

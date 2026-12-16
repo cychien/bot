@@ -50,7 +50,7 @@ describe("a browser that is not signed in", () => {
     const signed = await call("/v1/client/session", { method: "POST", body: JSON.stringify({ challengeId: "ch_sign_in", response: { ok: true }, device: "Mac Chrome" }) });
     expect(signed.status).toBe(200);
     expect(signed.headers.get("set-cookie")).toBe("__Host-session=cs_signed_in; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=2592000");
-    expect(await (await call("/v1/client/me", { session: "cs_signed_in" })).json()).toEqual({ device: "Mac Chrome" });
+    expect(await (await call("/v1/client/me", { session: "cs_signed_in" })).json()).toEqual({ device: "Mac Chrome", library: true });
   });
 
   it("signs in with Google only in the browser that started it, and comes back to where it was headed", async () => {
@@ -78,7 +78,7 @@ describe("a browser that is not signed in", () => {
       "__Host-signin=; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=0",
       `__Host-session=${token}; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=2592000`,
     ]);
-    expect(await (await call("/v1/client/me", { session: token })).json()).toEqual({ device: "Mac Chrome" });
+    expect(await (await call("/v1/client/me", { session: token })).json()).toEqual({ device: "Mac Chrome", library: true });
 
     const cancelled = await call("/v1/client/signin/callback?error=access_denied", { origin: null, redirect: "manual" });
     expect([cancelled.status, cancelled.headers.get("location")]).toEqual([302, "/"]);

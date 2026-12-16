@@ -20,22 +20,30 @@ type Auth = "checking" | "signed-out" | "signed-in";
 export function App() {
   // A device that was signed in opens straight to its last chats and connects at once; the check only signs it out.
   const [auth, setAuth] = useState<Auth>(() => (localStorage.getItem("signed-in") ? "signed-in" : "checking"));
+  const [library, setLibrary] = useState(() => localStorage.getItem("library") !== "0");
 
   useEffect(() => {
     me().then(
-      () => setAuth("signed-in"),
+      (who) => {
+        setLibrary(who.library);
+        localStorage.setItem("library", who.library ? "1" : "0");
+        setAuth("signed-in");
+      },
       (error) => setAuth(error instanceof ApiError && error.status === 401 ? "signed-out" : localStorage.getItem("signed-in") ? "signed-in" : "signed-out"),
     );
   }, []);
 
   useEffect(() => {
     if (auth === "signed-in") localStorage.setItem("signed-in", "1");
-    if (auth === "signed-out") localStorage.removeItem("signed-in");
+    if (auth === "signed-out") {
+      localStorage.removeItem("signed-in");
+      localStorage.removeItem("library");
+    }
   }, [auth]);
 
   if (auth === "checking") return <div className="splash" aria-busy="true" />;
   if (auth === "signed-out") return <SignIn onSignedIn={() => setAuth("signed-in")} />;
-  return <Home onSignedOut={() => setAuth("signed-out")} />;
+  return <Home library={library} onSignedOut={() => setAuth("signed-out")} />;
 }
 
 /** What the sign-in page was opened with: an invite link's code, and why the last sign-in did not happen. Both are
@@ -144,7 +152,8 @@ function GoogleMark() {
   );
 }
 
-function Home({ onSignedOut }: { onSignedOut: () => void }) {
+/** `library`: whether this account has the skills library; only the owner's does for now. */
+function Home({ library, onSignedOut }: { library: boolean; onSignedOut: () => void }) {
   const [state, dispatch] = useReducer(reduce, EMPTY);
   const [loaded, setLoaded] = useState(false);
   const [link, setLink] = useState<LinkState>("connecting");
@@ -408,15 +417,17 @@ function Home({ onSignedOut }: { onSignedOut: () => void }) {
           </span>
           New bot
         </button>
-        <button className={`new-bot-link${reading ? " selected" : ""}`} onClick={openLibrary}>
-          <span className="avatar plus" aria-hidden="true">
-            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-              <path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20V3H6.5A2.5 2.5 0 0 0 4 5.5z" />
-              <path d="M4 19.5A2.5 2.5 0 0 0 6.5 22H20v-5" />
-            </svg>
-          </span>
-          Skills & instructions
-        </button>
+        {library && (
+          <button className={`new-bot-link${reading ? " selected" : ""}`} onClick={openLibrary}>
+            <span className="avatar plus" aria-hidden="true">
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                <path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20V3H6.5A2.5 2.5 0 0 0 4 5.5z" />
+                <path d="M4 19.5A2.5 2.5 0 0 0 6.5 22H20v-5" />
+              </svg>
+            </span>
+            Skills & instructions
+          </button>
+        )}
         <button className={`new-bot-link${sharing ? " selected" : ""}`} onClick={openShared}>
           <span className="avatar plus" aria-hidden="true">
             <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">

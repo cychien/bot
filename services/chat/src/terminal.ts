@@ -5,7 +5,8 @@
 // end (the owner went back to chat), a side away past its time, or a pair quiet for TERMINAL_IDLE_MS ends the terminal
 // for good, and the Desk then has the box write back what was said in it.
 import { DurableObject } from "cloudflare:workers";
-import { desk } from "./desk";
+import { FOUNDER, accountId } from "../../gateway/src/identity";
+import { deskOf } from "./desk";
 import type { Env } from "./env";
 import { TERMINAL_REDIAL_MS } from "./wire";
 
@@ -18,6 +19,8 @@ export type TerminalSide = "device" | "box";
 
 export interface TicketClaims {
   ticket: string;
+  /** Only this account's devices may dial the ticket; the founder's when unset. */
+  account?: string;
   bot: string;
   /** The bot's Sprite: only its box may dial the ticket. */
   sprite: string;
@@ -57,7 +60,7 @@ export class Terminal extends DurableObject<Env> {
     return stored ? { claims: stored.claims, ended: stored.ended, paired: this.paired() } : null;
   }
 
-  /** A side's socket, after the Worker checked who is dialing: `x-side`, and for the box `x-sprite`. */
+  /** A side's socket, after the Worker checked who is dialing: `x-side`, the box's `x-sprite`, the device's `x-account`. */
   async fetch(request: Request): Promise<Response> {
     if (request.headers.get("upgrade")?.toLowerCase() !== "websocket") return new Response(null, { status: 426 });
     const side = request.headers.get("x-side");
@@ -65,6 +68,7 @@ export class Terminal extends DurableObject<Env> {
     const stored = await this.ctx.storage.get<Stored>("terminal");
     if (!stored || stored.ended) return new Response(null, { status: 410 });
     if (side === "box" && request.headers.get("x-sprite") !== stored.claims.sprite) return new Response(null, { status: 403 });
+    if (side === "device" && request.headers.get("x-account") !== (stored.claims.account ?? FOUNDER)) return new Response(null, { status: 403 });
     const olds = this.live(side);
     const pair = new WebSocketPair();
     this.ctx.acceptWebSocket(pair[1], [side]);
@@ -117,7 +121,7 @@ export class Terminal extends DurableObject<Env> {
     await this.ctx.storage.put("terminal", { ...stored, ended: why } satisfies Stored);
     await this.ctx.storage.deleteAlarm();
     for (const ws of this.ctx.getWebSockets()) hangUp(ws, 1000, why);
-    await desk(this.env).terminalEnded(stored.claims.session, stored.claims.writerEpoch);
+    await deskOf(this.env, accountId(stored.claims.account ?? FOUNDER)).terminalEnded(stored.claims.session, stored.claims.writerEpoch);
   }
 
   private live(side: TerminalSide): WebSocket[] {

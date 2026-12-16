@@ -80,7 +80,7 @@ export async function saveLibrary(change: LibraryChange): Promise<{ commit: stri
   return call("POST", "/v1/client/library/save", { challengeId, response, change });
 }
 
-export function me(): Promise<{ device: string }> {
+export function me(): Promise<{ device: string; library: boolean }> {
   return call("GET", "/v1/client/me");
 }
 

@@ -50,6 +50,7 @@ Every route refuses until it is configured: client calls need a token, the owner
 | `ACCESS_TEAM_DOMAIN` | Your Zero Trust team domain, such as `myteam.cloudflareaccess.com` |
 | `ACCESS_AUD` | The Access application's Audience (AUD) tag |
 | `ADMIN_EMAILS` | The emails allowed to approve and administer, comma-separated. The first Google sign-in with one of them (a verified email) lands in the founder account |
+| `TOKEN_KEYS` | The keys that sign bot tokens for accounts other than the founder's, newest first: `k1:<base64url of 32 random bytes>` (`openssl rand -base64 32 \| tr '+/' '-_' \| tr -d =`); add a new key in front to rotate, and drop the old one once every bot was reissued |
 | `STATE_KEY` | A random secret (`openssl rand -base64 32`) signing the sign-in state Google carries back |
 | `GOOGLE_SIGNIN_CLIENT_ID`, `GOOGLE_SIGNIN_CLIENT_SECRET` | Google sign-in's own OAuth client (Google Cloud console, Credentials, OAuth client ID, type Web application), with the authorized redirect URI `https://app.hirebucky.com/v1/client/signin/callback`; apart from the Google connector's client |
 

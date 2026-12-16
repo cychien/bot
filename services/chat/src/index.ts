@@ -1,14 +1,16 @@
 // chat: the owner's chat client and the Desk behind it. It holds nothing that spends: work goes to Claude Code on a
 // bot's Sprite, tools go through tools, money goes through the gateway.
 //
-//   GET  /v1/box/connect      a bot Sprite's box WebSocket, under its bot token -> the Desk
+//   GET  /v1/box/connect      a bot Sprite's box WebSocket, under its bot token -> its account's Desk
 //   GET  /v1/box/attachments/<key>  a file the owner attached for this Sprite's bot, under its bot token
 //   GET  /v1/box/terminal/<ticket>  a box's PTY socket for an open terminal, under its bot token -> the Terminal
-//   /v1/client/*              the owner's chat client: passkey sign-in, its session cookie, its WebSocket (client.ts)
+//   /v1/client/*              the chat client: sign-in, its session cookie, its WebSocket to its account's Desk (client.ts)
 //   anything else             the client's static files (web/dist)
-import { founderMachine } from "../../gateway/src/principal";
+import type { Identity } from "../../gateway/src/identity";
+import { resolveBot } from "../../gateway/src/principal";
+import { isBotAttachment } from "./attachments";
 import { clientRoute } from "./client";
-import { Desk, desk } from "./desk";
+import { Desk, deskOf } from "./desk";
 import type { Env } from "./env";
 import { terminal } from "./terminal";
 
@@ -16,32 +18,46 @@ export { Desk };
 export { Terminal } from "./terminal";
 export { ChatRpc } from "./rpc";
 
+interface Box {
+  who: Identity;
+  token: string;
+  desk: DurableObjectStub<Desk>;
+  sprite: string;
+}
+
+/** The bot a box's token names, in its account's Desk, and that bot's machine. A founder's `sg_` token names the
+ * machine itself; any other token names the bot, whose machine its Desk knows. */
+async function boxOf(request: Request, env: Env): Promise<Box | null> {
+  const token = /^Bearer\s+(\S+)$/i.exec(request.headers.get("authorization") ?? "")?.[1];
+  if (!token) return null;
+  const who = await resolveBot(env.GATEWAY, token);
+  if (!who) return null;
+  const desk = deskOf(env, who.account);
+  const sprite = who.legacyMachine ?? (await desk.spriteOfBot(who.bot));
+  return sprite ? { who, token, desk, sprite } : null;
+}
+
 async function boxConnect(request: Request, env: Env): Promise<Response> {
   if (request.headers.get("upgrade")?.toLowerCase() !== "websocket") return new Response(null, { status: 426 });
-  const token = /^Bearer\s+(\S+)$/i.exec(request.headers.get("authorization") ?? "")?.[1];
-  if (!token) return new Response(null, { status: 401 });
-  // A project Sprite's bot token is named after the Sprite.
-  const sprite = await founderMachine(env.GATEWAY, token);
-  if (sprite === null) return new Response(null, { status: 401 });
-  const headers = new Headers({ upgrade: "websocket", "x-sprite": sprite, "x-bot-token": token });
-  return desk(env).fetch(new Request(request, { headers }));
+  const box = await boxOf(request, env);
+  if (!box) return new Response(null, { status: 401 });
+  const headers = new Headers({ upgrade: "websocket", "x-sprite": box.sprite, "x-bot-token": box.token });
+  return box.desk.fetch(new Request(request, { headers }));
 }
 
 async function boxTerminal(request: Request, env: Env, ticket: string): Promise<Response> {
   if (request.headers.get("upgrade")?.toLowerCase() !== "websocket") return new Response(null, { status: 426 });
-  const token = /^Bearer\s+(\S+)$/i.exec(request.headers.get("authorization") ?? "")?.[1];
-  const sprite = token ? await founderMachine(env.GATEWAY, token) : null;
-  if (sprite === null) return new Response(null, { status: 401 });
-  const headers = new Headers({ upgrade: "websocket", "x-side": "box", "x-sprite": sprite });
+  const box = await boxOf(request, env);
+  if (!box) return new Response(null, { status: 401 });
+  const headers = new Headers({ upgrade: "websocket", "x-side": "box", "x-sprite": box.sprite });
   return terminal(env, ticket).fetch(new Request(request, { headers }));
 }
 
 async function boxAttachment(request: Request, env: Env, key: string): Promise<Response> {
-  const token = /^Bearer\s+(\S+)$/i.exec(request.headers.get("authorization") ?? "")?.[1];
-  const sprite = token ? await founderMachine(env.GATEWAY, token) : null;
-  if (sprite === null) return new Response(null, { status: 401 });
-  const bot = await desk(env).botOfSprite(sprite);
-  if (bot === null || !key.startsWith(`att/${bot}/`)) return new Response(null, { status: 403 });
+  const box = await boxOf(request, env);
+  if (!box) return new Response(null, { status: 401 });
+  const bot = await box.desk.botOfSprite(box.sprite);
+  if (bot === null || !isBotAttachment(key, box.who.account, bot)) return new Response(null, { status: 403 });
   const object = await env.FILES?.get(key);
   if (!object) return new Response(null, { status: 404 });
   return new Response(object.body, { headers: { "content-type": object.httpMetadata?.contentType ?? "application/octet-stream", "content-length": String(object.size) } });
@@ -51,10 +67,9 @@ export default {
   async fetch(request: Request, env: Env): Promise<Response> {
     const path = new URL(request.url).pathname;
     if (path === "/v1/box/config" && request.method === "GET") {
-      const token = /^Bearer\s+(\S+)$/i.exec(request.headers.get("authorization") ?? "")?.[1];
-      const sprite = token && await founderMachine(env.GATEWAY, token);
-      if (!sprite) return new Response(null, { status: 401 });
-      const bundle = await desk(env).bundleFor(sprite);
+      const box = await boxOf(request, env);
+      if (!box) return new Response(null, { status: 401 });
+      const bundle = await box.desk.bundleFor(box.sprite);
       if (!bundle) return new Response(null, { status: 403 });
       return Response.json(bundle, { headers: { "cache-control": "no-store" } });
     }

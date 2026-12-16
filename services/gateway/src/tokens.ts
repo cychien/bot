@@ -89,8 +89,10 @@ export async function live(env: Env, claims: TokenClaims, now: number): Promise<
 export async function identify(env: Env, token: string, now: number): Promise<Identity | null> {
   if (typeof token !== "string") return null;
   if (token.startsWith("sg_")) {
-    const machine = await ledger(env).tokenName(token);
-    return machine ? legacyIdentity(machine) : null;
+    const owner = await ledger(env).tokenOwner(token);
+    if (!owner) return null;
+    const legacy = legacyIdentity(owner.name);
+    return owner.bot && BOT_ID.test(owner.bot) ? { ...legacy, bot: owner.bot as BotId } : legacy;
   }
   if (!env.TOKEN_KEYS || !token.startsWith("bk1.")) return null;
   const claims = await verifyBotToken(await tokenKeys(env), token);

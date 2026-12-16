@@ -9,6 +9,9 @@ const botCalls = [];
 const revoked = new Set();
 let LIBRARY_HEAD = "b".repeat(40);
 const sessions = new Map([["cs_phone", "iPhone Safari"]]);
+// Plan limits a spec set, by account; 15 otherwise.
+const limits = new Map();
+const accountOf = (token) => (token.startsWith("cs2.") ? token.split(".")[1] : "owner");
 
 const setupPermits = [];
 // The machine pool: null answers as a gateway from before it, whose wakeMachine and reportMachine do not exist.
@@ -37,14 +40,33 @@ async function reportMachine(account, bot, machine, report) {
 const modelLogins = [{ id: "ml_1", provider: "anthropic", kind: "subscription", label: "Claude subscription", state: "ok", createdAt: 1 }];
 
 export class GatewayRpc extends WorkerEntrypoint {
+  /** `bk1.<kid>.<account>.<bot>.<epoch>.<mac>` names its account and bot, unchecked: chat trusts identify's answer. */
   async identify(token) {
+    if (token.startsWith("bk1.")) {
+      const [, , account, bot] = token.split(".");
+      return revoked.has(token) ? null : { account, bot };
+    }
     const name = await this.machineToken(token);
     return name && { account: "owner", bot: name.replace(/^bot-/, ""), legacyMachine: name };
   }
 
   async signedIn(token) {
     const found = await this.clientSession(token);
-    return found && { account: "owner", session: found.id, device: found.device };
+    return found && { account: accountOf(token), session: found.id, device: found.device };
+  }
+
+  async botLimit(account) {
+    return limits.get(account) ?? 15;
+  }
+
+  /** Spec control: the account's plan limit. */
+  async setBotLimit(account, limit) {
+    limits.set(account, limit);
+  }
+
+  /** Spec control: a device signed in to `token`'s account. */
+  async addSession(token, device) {
+    sessions.set(token, device);
   }
 
   async machineToken(token) {
@@ -181,8 +203,8 @@ export class GatewayRpc extends WorkerEntrypoint {
     return refuse.has(`make:${id}`) ? { error: "forking the template: quota_exceeded" } : { ok: true };
   }
 
-  async deleteBot(sprite) {
-    botCalls.push(["delete", sprite]);
+  async deleteBot(sprite, account = "owner", bot = null) {
+    botCalls.push(account === "owner" ? ["delete", sprite] : ["delete", sprite, account, bot]);
     return refuse.has(`delete:${sprite}`) ? { error: "deleting the Sprite: Sprites answered 500" } : { ok: true };
   }
 
@@ -222,6 +244,7 @@ export class GatewayRpc extends WorkerEntrypoint {
     setupPermits.length = 0;
     modelLogins.length = 1;
     revoked.clear();
+    limits.clear();
     sessions.clear();
     sessions.set("cs_phone", "iPhone Safari");
   }

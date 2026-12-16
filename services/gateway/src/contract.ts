@@ -273,7 +273,9 @@ export interface GatewayContract {
   makeBot(id: string, job: string): Promise<BotAnswer>;
   /** Revokes the token of the bot on `sprite` (`bot-<id>` or `project-<id>`) and deletes the Sprite; a Sprite already
    * gone counts as deleted. */
-  deleteBot(sprite: string): Promise<BotAnswer>;
+  deleteBot(sprite: string, account?: AccountId, bot?: BotId | null): Promise<BotAnswer>;
+  /** How many bots the account's plan holds (A12). */
+  botLimit(account: AccountId): Promise<number>;
   /** The account's model sign-ins and which login each bot runs each provider on, for a device whose live session
    * `token` is. No secret is ever in an answer. */
   modelSettings(token: string): Promise<ModelSettings | ClientRefusal>;

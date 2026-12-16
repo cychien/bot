@@ -3,6 +3,7 @@
 // with its token.
 import type { BotAnswer } from "./contract";
 import type { Env } from "./env";
+import { FOUNDER, type AccountId } from "./identity";
 import { ledger } from "./ledger";
 import { type BoxStart, machinePool } from "./machinepool";
 import { SPRITES, spriteUrl } from "./machines/sprites";
@@ -147,10 +148,10 @@ export async function makeBot(env: Env, id: string, job: string): Promise<BotAns
 const BOT_SPRITE = new RegExp(`^(?:bot|project|spare)-${BOT_ID.source.slice(1, -1)}$`);
 
 /** The token goes first, so nothing the Sprite still runs can act once its delete is under way. */
-export async function deleteBot(env: Env, sprite: string): Promise<BotAnswer> {
+export async function deleteBot(env: Env, sprite: string, account: AccountId = FOUNDER): Promise<BotAnswer> {
   if (!BOT_SPRITE.test(sprite)) return { error: "A bot's Sprite is bot-<id>, spare-<id>, or project-<id>." };
   if (!env.SPRITES_TOKEN) return { error: "The gateway has no SPRITES_TOKEN." };
-  await ledger(env).revokeToken(sprite);
+  if (account === FOUNDER) await ledger(env).revokeToken(sprite);
   const origin = env.SPRITES_ORG ? spriteUrl(env.SPRITES_ORG, sprite) : null;
   if (origin) await machinePool(env).leave({ provider: SPRITES, cell: env.SPRITES_ORG!, name: sprite, origin });
   try {

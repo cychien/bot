@@ -1,8 +1,10 @@
 // The owner's chat client: sign-in with a passkey the gateway keeps, a session cookie, and the client's WebSocket to the
 // Desk. Everything here answers 401 without a live session; the static shell the assets binding serves holds no data.
-import { founderDevice } from "../../gateway/src/principal";
+import { clientDevice } from "../../gateway/src/principal";
 import type { ClientSite } from "../../gateway/src/contract";
-import { desk } from "./desk";
+import { FOUNDER, type SignedIn } from "../../gateway/src/identity";
+import { attachmentKey, isAccountAttachment } from "./attachments";
+import { deskOf } from "./desk";
 import type { Env } from "./env";
 import { ATTACHMENT_MAX_BYTES, type AttachmentRef } from "./wire";
 import { pushSubscription } from "./webpush";
@@ -102,7 +104,7 @@ function signedIn(answer: { session: string } | { error: string }): Response {
 
 /** Streams one attachment into the bucket and answers its ref. Limits are checked from Content-Length before a byte is
  * stored, so the client's own check is a courtesy, not the guard. */
-async function upload(request: Request, env: Env): Promise<Response> {
+async function upload(request: Request, env: Env, session: SignedIn): Promise<Response> {
   const params = new URL(request.url).searchParams;
   const bot = params.get("bot") ?? "";
   const name = (params.get("name") ?? "").replace(/[/\\\u0000-\u001f]/g, "_").slice(0, 120);
@@ -111,9 +113,9 @@ async function upload(request: Request, env: Env): Promise<Response> {
   if (!Number.isSafeInteger(size) || size < 0) return json({ error: "The upload has no length." }, 411);
   if (size > ATTACHMENT_MAX_BYTES) return json({ error: `${name} is over 25 MB.` }, 413);
   if (!env.FILES) return json({ error: "Attachments are not set up." }, 503);
-  if (!request.body || !(await desk(env).hasBot(bot))) return json({ error: `There is no bot named ${bot}.` }, 404);
+  if (!request.body || !(await deskOf(env, session.account).hasBot(bot))) return json({ error: `There is no bot named ${bot}.` }, 404);
   const mime = (request.headers.get("content-type") ?? "").split(";")[0]!.trim() || "application/octet-stream";
-  const key = `att/${bot}/${crypto.randomUUID()}/${name}`;
+  const key = attachmentKey(session.account, bot, name);
   const stored = await env.FILES.put(key, request.body.pipeThrough(new FixedLengthStream(size)), { httpMetadata: { contentType: mime } });
   const ref: AttachmentRef = { key, name, mime, size: stored?.size ?? size };
   return json(ref);
@@ -123,8 +125,8 @@ const INLINE = new Set(["image/png", "image/jpeg", "image/gif", "image/webp"]);
 
 /** An attachment for the owner's devices. Only a plain image shows inline; anything else downloads, sandboxed, so a
  * file the owner attached never runs as the app's own page. */
-async function attachment(env: Env, key: string): Promise<Response> {
-  const object = key.startsWith("att/") ? await env.FILES?.get(key) : null;
+async function attachment(env: Env, key: string, session: SignedIn): Promise<Response> {
+  const object = isAccountAttachment(key, session.account) ? await env.FILES?.get(key) : null;
   if (!object) return json({ error: "not_found" }, 404);
   const type = object.httpMetadata?.contentType ?? "";
   const name = key.slice(key.lastIndexOf("/") + 1);
@@ -146,9 +148,10 @@ const refused = (answer: { error: string; conflict?: true }) => json(answer, ans
  * by the Desk. */
 async function library(request: Request, env: Env, site: ClientSite, token: string, path: string): Promise<Response> {
   const method = request.method;
+  const desk = () => deskOf(env, FOUNDER);
   if (path === "/v1/client/library" && method === "GET") {
     const tree = await env.GATEWAY.libraryTree(token);
-    return "error" in tree ? refused(tree) : json({ ...tree, sync: await desk(env).librarySync() });
+    return "error" in tree ? refused(tree) : json({ ...tree, sync: await desk().librarySync() });
   }
   if (path === "/v1/client/library/file" && method === "GET") {
     const params = new URL(request.url).searchParams;
@@ -162,7 +165,7 @@ async function library(request: Request, env: Env, site: ClientSite, token: stri
   if (path === "/v1/client/library/save" && method === "POST") {
     const b = await body(request);
     const saved = await env.GATEWAY.librarySave(site, token, String(b.challengeId ?? ""), b.response, b.change);
-    return "error" in saved ? refused(saved) : json({ commit: saved.commit, sync: await desk(env).librarySaved(saved.commit) });
+    return "error" in saved ? refused(saved) : json({ commit: saved.commit, sync: await desk().librarySaved(saved.commit) });
   }
   return json({ error: "not_found" }, 404);
 }
@@ -216,20 +219,24 @@ export async function clientRoute(request: Request, env: Env, path: string): Pro
   }
 
   const token = sessionToken(request);
-  const session = token ? await founderDevice(env.GATEWAY, token) : null;
+  const session = token ? await clientDevice(env.GATEWAY, token) : null;
   if (!token || !session) return signedOut();
+  const desk = () => deskOf(env, session.account);
 
   if (path === "/v1/client/session" && method === "DELETE") {
     await env.GATEWAY.clientSignOut(token);
     return json({ ok: true }, 200, { "set-cookie": CLEARED });
   }
-  if (path === "/v1/client/me" && method === "GET") return json({ device: session.device });
-  if (path.startsWith("/v1/client/library")) return library(request, env, site, token, path);
+  if (path === "/v1/client/me" && method === "GET") return json({ device: session.device, library: session.account === FOUNDER });
+  if (path.startsWith("/v1/client/library")) {
+    if (session.account !== FOUNDER) return json({ error: "The skills library is the owner's alone for now." }, 403);
+    return library(request, env, site, token, path);
+  }
   if (path.startsWith("/v1/client/models")) return models(request, env, token, path);
   const info = /^\/v1\/client\/bots\/([^/]+)\/info$/.exec(path);
   if (info && (method === "GET" || method === "POST")) {
     const scope = decodeURIComponent(info[1]!);
-    const object = desk(env);
+    const object = desk();
     if (method === "POST") {
       const b = await body(request);
       if (typeof b.request !== "string" || typeof b.base !== "number") return json({ error: "Missing request or revision." }, 400);
@@ -245,7 +252,7 @@ export async function clientRoute(request: Request, env: Env, path: string): Pro
     const before = Number(params.get("before"));
     const limit = Number(params.get("limit") ?? 50);
     const tab = params.get("tab");
-    const messages = await desk(env).history(
+    const messages = await desk().history(
       decodeURIComponent(history[1]!),
       tab,
       Number.isSafeInteger(before) && before > 0 ? before : null,
@@ -255,7 +262,7 @@ export async function clientRoute(request: Request, env: Env, path: string): Pro
   }
   const turn = /^\/v1\/client\/turns\/([^/]+)\/transcript$/.exec(path);
   if (turn && method === "GET") {
-    const steps = await desk(env).transcript(decodeURIComponent(turn[1]!));
+    const steps = await desk().transcript(decodeURIComponent(turn[1]!));
     return steps === null ? json({ error: "not_found" }, 404) : json({ steps });
   }
   const card = /^\/v1\/client\/cards\/([tg]_[A-Za-z0-9_-]+)\/decide$/.exec(path);
@@ -267,26 +274,26 @@ export async function clientRoute(request: Request, env: Env, path: string): Pro
   if (path === "/v1/client/push" && method === "POST") {
     const sub = pushSubscription((await body(request)).subscription);
     if (!sub) return json({ error: "That is not a push subscription." }, 400);
-    await desk(env).subscribe(sub, session.device);
+    await desk().subscribe(sub, session.device);
     return json({ ok: true });
   }
   if (path === "/v1/client/push" && method === "DELETE") {
-    await desk(env).unsubscribe(String((await body(request)).endpoint ?? ""));
+    await desk().unsubscribe(String((await body(request)).endpoint ?? ""));
     return json({ ok: true });
   }
-  if (path === "/v1/client/uploads" && method === "PUT") return upload(request, env);
-  if (path.startsWith("/v1/client/attachments/") && method === "GET") return attachment(env, decodeURIComponent(path.slice("/v1/client/attachments/".length)));
+  if (path === "/v1/client/uploads" && method === "PUT") return upload(request, env, session);
+  if (path.startsWith("/v1/client/attachments/") && method === "GET") return attachment(env, decodeURIComponent(path.slice("/v1/client/attachments/".length)), session);
   const ticket = /^\/v1\/client\/terminal\/(tt_[A-Za-z0-9_-]{22})$/.exec(path)?.[1];
   if (ticket && method === "GET") {
     if (request.headers.get("upgrade")?.toLowerCase() !== "websocket") return new Response(null, { status: 426 });
     if (!fromClient(request, site)) return json({ error: "not from the client's page" }, 403);
-    return terminal(env, ticket).fetch(new Request(request, { headers: new Headers({ upgrade: "websocket", "x-side": "device" }) }));
+    return terminal(env, ticket).fetch(new Request(request, { headers: new Headers({ upgrade: "websocket", "x-side": "device", "x-account": session.account }) }));
   }
   if (path === "/v1/client/connect" && method === "GET") {
     if (request.headers.get("upgrade")?.toLowerCase() !== "websocket") return new Response(null, { status: 426 });
     if (!fromClient(request, site)) return json({ error: "not from the client's page" }, 403);
     const headers = new Headers({ upgrade: "websocket", "x-client-session": token });
-    return desk(env).fetch(new Request(request, { headers }));
+    return desk().fetch(new Request(request, { headers }));
   }
   return json({ error: "not_found" }, 404);
 }
