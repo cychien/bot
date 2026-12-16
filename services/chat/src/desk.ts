@@ -19,9 +19,11 @@ import { FOUNDER, accountId, type AccountId, type BotId, type Identity } from ".
 import { isBotAttachment } from "./attachments";
 import type { Generation, Hold, LivenessReport, MachineRef, WakeAnswer, WakeReason } from "../../gateway/src/machine";
 import { type DeskFacts, confirmIdle, interacted, livenessReport } from "./liveness";
-import { Versions } from "./versions";
+import { type ConfigOutcome, Versions } from "./versions";
+import { directAsk, eventRunKey, fired, runInput, standing, type Standing } from "./rules";
+import { type ConnectorEvent, EVENT_KINDS, type Principal, type Triggered } from "../../gateway/src/connector";
 import { type Applied, changedText, listing, parseBuckyCall, requestOf, requestedChange, summarize } from "./bucky";
-import { type Automation, type AutomationRow, type ScheduledRun, dueNow, runText } from "./automations";
+import { type Automation, type AutomationRow, type BotConnection, type ScheduledRun, dueNow, runText } from "./automations";
 import { migrateDesk } from "./tables";
 import { DurableObject } from "cloudflare:workers";
 import type { Notice } from "../../gateway/src/contract";
@@ -56,7 +58,7 @@ import type { LandReview } from "../../relay/src/env";
 import { type PushSubscription, type Vapid, sendPush } from "./webpush";
 import { type BackfillState, type HarnessSession, type LogMessage, SEED_MESSAGES, accepted as consumedTurn, commitPage, planSwitch, prepareTurn, takeForTerminal, wrote } from "./context";
 import { newTicket, terminal } from "./terminal";
-import { type AttachmentRef, type BoxFrame, type BuckyAnswer, type Command, type DeskFrame, HANDOFF_BUDGET_CHARS, HARNESS_NAMES, type HarnessId, harnessId, type ModelChoice, type ModelOption, type Outcome, type TurnFrame, type SessionId, type SessionRef, type Step, type TurnUsage, WIRE_VERSION, cut, parseBoxFrame } from "./wire";
+import { type AttachmentRef, type BoxFrame, type BuckyAnswer, type Information, type Command, type DeskFrame, HANDOFF_BUDGET_CHARS, HARNESS_NAMES, type HarnessId, harnessId, type ModelChoice, type ModelOption, type Outcome, type TurnFrame, type SessionId, type SessionRef, type Step, type TurnUsage, WIRE_VERSION, cut, parseBoxFrame } from "./wire";
 
 /** What an own turn says it answers: Claude Code took it up when a background task it ran ended. */
 const OWN_TURN_TEXT = "(a background task ended)";
@@ -67,6 +69,8 @@ interface Attachment {
   config?: boolean;
   /** The box runs terminals (its hello's `terminal` cap). */
   terminal?: boolean;
+  /** The box gives outside content to its harness as information (its hello's `info` cap). */
+  information?: boolean;
   synced?: number;
   sprite: string;
   token: string;
@@ -217,7 +221,7 @@ export class Desk extends DurableObject<Env> {
     this.intoTabs(Date.now());
     migrateDesk(this.sql);
     if (this.setting("context_positions") === null) this.giveContextPositions();
-    this.versions = new Versions(ctx.storage);
+    this.versions = new Versions(ctx.storage, (bot) => this.connections(bot));
     for (const table of RETIRED_TABLES) this.sql.exec(`DROP TABLE IF EXISTS ${table}`);
     this.sql.exec("DROP INDEX IF EXISTS turns_open");
     for (const [table, column] of RETIRED_COLUMNS) {
@@ -638,22 +642,46 @@ export class Desk extends DurableObject<Env> {
     return bot ? this.versions.bundle(bot) : null;
   }
 
-  configure(scope: string, request: string, input: unknown, author: string, base?: number) {
+  configure(scope: string, request: string, input: unknown, author: string, base?: number): ConfigOutcome {
     const result = this.versions.apply(scope, request, input, author, base);
-    if (result.error || result.duplicate) return result;
+    if (result.error !== undefined || result.duplicate || result.pending) return result;
+    this.changed(scope, result.id);
+    return result;
+  }
+
+  /** The owner's Allow or Decline on a change the bot left waiting; its card closes saying which. */
+  decideChange(scope: string, id: number, allow: boolean): ConfigOutcome {
+    const result = this.versions.settle(scope, id, allow);
+    if (result.error !== undefined || result.duplicate) return result;
+    if (allow) this.changed(scope, id);
+    this.settleCard(`v:${id}`, allow ? "approved" : "declined", allow ? "Allowed" : "Declined", Date.now());
+    return result;
+  }
+
+  /** The connections a bot has, with who besides the owner may ask through each. */
+  private connections(bot: string): (BotConnection & { canAsk: Principal[] })[] {
+    return this.sql.exec("SELECT id, provider, can_ask FROM connections WHERE bot = ? ORDER BY id", bot).toArray().map((r) => ({
+      id: String(r.id),
+      provider: String(r.provider),
+      events: EVENT_KINDS.filter((k) => k.startsWith(`${r.provider}.`)),
+      canAsk: json<Principal[]>(r.can_ask),
+    }));
+  }
+
+  /** A version went live: the bot's cards, devices, and box follow it. */
+  private changed(scope: string, id: number): void {
     if (scope !== "*") {
       this.liveness(scope);
-      this.supersede(scope, this.versions.applied(result.id!)!, Date.now());
+      this.supersede(scope, this.versions.applied(id)!, Date.now());
     }
     this.ctx.waitUntil(this.reschedule());
-    if (scope === "*") this.event("*", { kind: "info", bot: "*", rev: result.id! }, Date.now());
+    if (scope === "*") this.event("*", { kind: "info", bot: "*", rev: id }, Date.now());
     for (const project of this.projects()) {
       if (scope !== "*" && scope !== project.name) continue;
       this.botChanged(project.name);
-      this.event(project.name, { kind: "info", bot: project.name, rev: result.id! }, Date.now());
+      this.event(project.name, { kind: "info", bot: project.name, rev: id }, Date.now());
       this.syncConfig(project);
     }
-    return result;
   }
 
   /** The bot's own `bucky` tools, relayed by its box. A change is the bot's, made as the info column's are, and shows
@@ -675,7 +703,15 @@ export class Desk extends DurableObject<Env> {
   }
 
   private changeCard(bot: string, session: SessionId, applied: Applied, now: number): void {
-    const card: CardView = { id: `v:${applied.id}`, kind: "change", ...summarize(applied), state: "open", outcome: null, links: [], change: { id: applied.id } };
+    const card: CardView = {
+      id: `v:${applied.id}`,
+      kind: "change",
+      ...summarize(applied),
+      state: "open",
+      outcome: applied.pending ? "Waiting for you: it lets people other than you set this bot off." : null,
+      links: [],
+      change: applied.pending ? { id: applied.id, pending: true } : { id: applied.id },
+    };
     this.post({ bot, session, role: "card", card }, now);
   }
 
@@ -703,8 +739,9 @@ export class Desk extends DurableObject<Env> {
   }
 
   private turnFrame(turn: string, session: Session, text: string): DeskFrame {
-    const row = this.sql.exec("SELECT attachments, reseed FROM turns WHERE id = ?", turn).toArray()[0];
+    const row = this.sql.exec("SELECT attachments, reseed, info FROM turns WHERE id = ?", turn).toArray()[0];
     const attachments = row?.attachments ? json<AttachmentRef[]>(row.attachments) : [];
+    const info = row?.info ? json<Information[]>(row.info) : [];
     const rev = Number(this.projectRow(session.project)?.rev);
     const ref = this.ref(session);
     const harness = ref.harness ?? "claude";
@@ -722,7 +759,20 @@ export class Desk extends DurableObject<Env> {
       ...(attachments.length ? { attachments } : {}),
       choice: this.choiceOf(session.id),
       ...(handoff ? { handoff } : {}),
+      ...(info.length ? { info } : {}),
     };
+  }
+
+  /** A turn carrying outside content goes only to a box that keeps it apart from the instruction (A31): an older box
+   * would hand it to the model as if the owner wrote it. The turn waits, and the owner is told once. */
+  private infoReady(turn: string, ws: WebSocket, bot: string, session: SessionId, now: number): boolean {
+    const row = this.sql.exec("SELECT info, info_told FROM turns WHERE id = ?", turn).toArray()[0];
+    if (!row?.info || attachment(ws).information) return true;
+    if (Number(row.info_told) === 0) {
+      this.sql.exec("UPDATE turns SET info_told = 1 WHERE id = ?", turn);
+      this.post({ bot, session, role: "note", text: "This run carries what someone else wrote, and the bot's machine runs older code that cannot keep that apart from your instructions. It waits until the machine is updated." }, now);
+    }
+    return false;
   }
 
   /** What `harness` has consumed of a session, or null before it ran any of it. */
@@ -1129,6 +1179,7 @@ export class Desk extends DurableObject<Env> {
     this.sql.exec("DELETE FROM tabs WHERE bot = ?", bot);
     this.sql.exec("DELETE FROM events WHERE bot = ?", bot);
     this.sql.exec("DELETE FROM config_versions WHERE scope = ?", bot);
+    for (const table of ["automations", "connections"]) this.sql.exec(`DELETE FROM ${table} WHERE bot = ?`, bot);
     this.sql.exec("DELETE FROM projects WHERE name = ?", bot);
     this.event(bot, { kind: "gone", id: bot }, Date.now());
   }
@@ -1320,6 +1371,7 @@ export class Desk extends DurableObject<Env> {
     if (r.kind === "send") {
       if (row.rev && attachment(socket!).synced !== row.rev) return this.syncConfig(project);
       if (!this.runnable(project, session, now)) return;
+      if (!this.infoReady(next.id, socket!, project.name, session.id, now)) return;
       this.send(socket!, this.turnFrame(next.id, session, next.text));
       this.setState(next.id, "sent");
     } else if (r.kind === "ring") {
@@ -1611,7 +1663,7 @@ export class Desk extends DurableObject<Env> {
       this.ensureMain(frame.project, null, now);
       this.tabChanged(mainTab(frame.project));
     }
-    ws.serializeAttachment({ ...attachment(ws), config: !!frame.caps?.includes("config"), terminal: !!frame.caps?.includes("terminal") });
+    ws.serializeAttachment({ ...attachment(ws), config: !!frame.caps?.includes("config"), terminal: !!frame.caps?.includes("terminal"), information: !!frame.caps?.includes("info") });
     this.sql.exec("UPDATE projects SET fenced = 0, box_busy = NULL, box_harnesses = ? WHERE name = ?", JSON.stringify(frame.harnesses ?? ["claude"]), frame.project);
     this.send(ws, { t: "welcome", limitedUntil: this.limitedUntil(now), ...(this.setting("pool_ok") === "1" ? { caps: ["pool"] } : {}) });
     this.liveness(frame.project);
@@ -1631,7 +1683,7 @@ export class Desk extends DurableObject<Env> {
     const open = this.sql.exec("SELECT * FROM turns WHERE project = ? AND state != 'finished' ORDER BY queued_at, rowid", project).toArray().map(toTurn);
     for (const t of resendOnHello(open)) {
       const session = this.session(t.session)!;
-      if (session.writer === "terminal" || (p && !this.runnable(p, session, Date.now()))) continue;
+      if (session.writer === "terminal" || (p && !this.runnable(p, session, Date.now())) || !this.infoReady(t.id, ws, project, session.id, Date.now())) continue;
       this.send(ws, this.turnFrame(t.id, session, t.text));
       this.setState(t.id, "sent");
     }
@@ -2039,26 +2091,70 @@ export class Desk extends DurableObject<Env> {
     this.sql.exec("UPDATE automations SET next_due = ? WHERE bot = ? AND id = ?", run.next, bot, automation.id);
     const project = this.project(bot);
     if (!project || this.turn(run.key)) return null;
-    const kept = automation.conversation === "continue" ? this.sql.exec("SELECT tab FROM automations WHERE bot = ? AND id = ?", bot, automation.id).toArray()[0]?.tab : null;
+    return this.openRun(project, automation, automation.title, `${automation.title} · scheduled run`, { id: run.key, text: runText(run), info: [] }, now);
+  }
+
+  /** Verified events from the bot's connectors. Each runs the rules it fires; one that asks the bot directly and fires
+   * none runs as an ask, for the owner and the people they allow, and earns anyone else a note only they see. */
+  async trigger(events: ConnectorEvent[]): Promise<Triggered[]> {
+    const now = Date.now();
+    return events.map((event) => {
+      const project = this.project(event.bot);
+      if (!project) return { event: event.id, runs: 0, privateNote: null };
+      const connection = this.connections(project.name).find((c) => c.id === event.connection);
+      if (!connection) return { event: event.id, runs: 0, privateNote: null };
+      const who = standing(event, connection.canAsk);
+      const rows = this.sql
+        .exec("SELECT * FROM automations WHERE bot = ? AND connection = ? AND event = ? AND enabled = 1", event.bot, event.connection, event.kind)
+        .toArray()
+        .map(toAutomationRow);
+      const rules = fired(rows, event, who).map((r) => r.automation);
+      const ask = rules.length ? null : directAsk(event, who);
+      let runs = 0;
+      for (const rule of ask?.run ? [null] : rules) if (this.startEventRun(project, event, rule, who, now)) runs++;
+      if (runs) this.liveness(project.name);
+      console.log(JSON.stringify({ event: "chat.triggered", project: project.name, kind: event.kind, standing: who, rules: rules.length, ask: ask?.run ?? null, runs }));
+      return { event: event.id, runs, privateNote: ask?.privateNote ?? null };
+    });
+  }
+
+  private startEventRun(project: Project, event: ConnectorEvent, rule: Automation | null, who: Standing, now: number): boolean {
+    const key = eventRunKey(event, rule?.id ?? null);
+    const opened = this.ctx.storage.transactionSync(() => {
+      if (this.turn(key)) return null;
+      const note = rule ? `${rule.title} · ${event.source}` : `Asked in ${event.source} by ${event.actor.name}`;
+      return this.openRun(project, rule, rule?.title ?? tabTitle(event.text || event.source), note, { id: key, ...runInput(event, rule, who) }, now);
+    });
+    if (!opened) return false;
+    this.turnChanged(key);
+    this.tabChanged(opened.tab);
+    this.dispatch(opened.session, now);
+    return true;
+  }
+
+  /** A run's conversation: its automation's own tab when it continues one, else a new tab; then its note and turn. */
+  private openRun(project: Project, automation: Automation | null, title: string, note: string, turn: { id: string; text: string; info: Information[] }, now: number): { tab: TabId; session: SessionId } {
+    const bot = project.name;
+    const kept = automation?.conversation === "continue" ? this.sql.exec("SELECT tab FROM automations WHERE bot = ? AND id = ?", bot, automation.id).toArray()[0]?.tab : null;
     let tab = kept ? this.tab(String(kept)) : null;
     if (tab?.closedAt != null) this.sql.exec("UPDATE tabs SET closed_at = NULL WHERE id = ?", tab.id);
     if (!tab) {
       const id = crypto.randomUUID();
       this.sql.exec(
         "INSERT INTO tabs (id, bot, title, current, main, created_at, last_activity_at, closed_at, automation) VALUES (?, ?, ?, NULL, 0, ?, ?, NULL, ?)",
-        id, bot, automation.title, now, now, automation.id,
+        id, bot, title, now, now, automation?.id ?? null,
       );
       tab = this.tab(id)!;
     }
     const current = tab.current === null ? null : this.session(tab.current);
     const p = plan(tab, current, crypto.randomUUID(), now);
-    if (p.kind === "start") this.insertSession(p.session, this.routineChoice(project, automation), automation.harness ?? undefined);
+    if (p.kind === "start") this.insertSession(p.session, automation ? this.routineChoice(project, automation) : this.defaultChoice(bot), automation?.harness ?? undefined);
     this.sql.exec("UPDATE tabs SET current = ?, last_activity_at = ? WHERE id = ?", p.session.id, now, tab.id);
     this.sql.exec("UPDATE sessions SET last_turn_at = ? WHERE id = ?", now, p.session.id);
     this.sql.exec("UPDATE projects SET last_activity_at = ? WHERE name = ?", now, bot);
-    this.post({ bot, session: p.session.id, role: "note", text: `${automation.title} · scheduled run` }, now);
-    this.insertTurn({ id: run.key, session: p.session.id, project: bot, text: runText(run) }, now);
-    this.sql.exec("UPDATE automations SET last_run_at = ?, tab = ? WHERE bot = ? AND id = ?", now, tab.id, bot, automation.id);
+    this.post({ bot, session: p.session.id, role: "note", text: note }, now);
+    this.insertTurn({ id: turn.id, session: p.session.id, project: bot, text: turn.text }, now, turn.info);
+    if (automation) this.sql.exec("UPDATE automations SET last_run_at = ?, tab = ? WHERE bot = ? AND id = ?", now, tab.id, bot, automation.id);
     return { tab: tab.id, session: p.session.id };
   }
 
@@ -2069,8 +2165,11 @@ export class Desk extends DurableObject<Env> {
     return automation.model === null ? { model: fallback.model, effort: automation.effort ?? fallback.effort } : { model: automation.model, effort: automation.effort };
   }
 
-  private insertTurn(t: Pick<Turn, "id" | "session" | "project" | "text">, now: number): void {
-    this.sql.exec("INSERT OR IGNORE INTO turns (id, session, project, text, state, queued_at, steps) VALUES (?, ?, ?, ?, 'queued', ?, '[]')", t.id, t.session, t.project, t.text, now);
+  private insertTurn(t: Pick<Turn, "id" | "session" | "project" | "text">, now: number, info: Information[] = []): void {
+    this.sql.exec(
+      "INSERT OR IGNORE INTO turns (id, session, project, text, state, queued_at, steps, info) VALUES (?, ?, ?, ?, 'queued', ?, '[]', ?)",
+      t.id, t.session, t.project, t.text, now, info.length ? JSON.stringify(info) : null,
+    );
   }
 
   /** A queued turn went out: its tab now runs. */

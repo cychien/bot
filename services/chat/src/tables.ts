@@ -3,6 +3,8 @@ const SCHEMA = [
      key TEXT NOT NULL, version INTEGER NOT NULL, body TEXT, author TEXT NOT NULL, undoes INTEGER, state TEXT NOT NULL,
      request TEXT UNIQUE, at INTEGER NOT NULL, UNIQUE (scope, kind, key, version))`,
   `CREATE INDEX IF NOT EXISTS config_current ON config_versions (scope, kind, key, version DESC)`,
+  `CREATE TABLE IF NOT EXISTS connections (bot TEXT NOT NULL, id TEXT NOT NULL, provider TEXT NOT NULL, label TEXT NOT NULL,
+     can_ask TEXT NOT NULL DEFAULT '[]', ask_first INTEGER NOT NULL DEFAULT 0, at INTEGER NOT NULL, PRIMARY KEY (bot, id))`,
   `CREATE TABLE IF NOT EXISTS automations (id TEXT NOT NULL, bot TEXT NOT NULL, enabled INTEGER NOT NULL, trigger_on TEXT NOT NULL,
      connection TEXT, event TEXT, body TEXT NOT NULL, next_due INTEGER, tab TEXT, last_run_at INTEGER, PRIMARY KEY (bot, id))`,
   `CREATE INDEX IF NOT EXISTS automations_due ON automations (next_due) WHERE next_due IS NOT NULL AND enabled = 1`,
@@ -39,6 +41,7 @@ const COLUMNS = [
   ["turns", "handoff_through", "INTEGER"],
   ["turns", "writer_epoch", "INTEGER"],
   ["turns", "info", "TEXT"],
+  ["turns", "info_told", "INTEGER NOT NULL DEFAULT 0"],
   ["turns", "reply_to", "TEXT"],
   ["tabs", "automation", "TEXT"],
   ["tabs", "view", "TEXT NOT NULL DEFAULT 'chat'"],
@@ -56,15 +59,18 @@ function counts(sql: SqlStorage) {
   ));
 }
 
+/** Brings a Desk up to this schema on every start, so a table or column added here reaches objects made before it.
+ * The first run also proves it kept every row, and records the counts. */
 export function migrateDesk(sql: SqlStorage) {
-  if (sql.exec("SELECT 1 FROM settings WHERE key = 'bucky_schema_v1'").toArray().length) return;
-  const before = counts(sql);
+  const first = sql.exec("SELECT 1 FROM settings WHERE key = 'bucky_schema_v1'").toArray().length === 0;
+  const before = first ? counts(sql) : null;
   for (const statement of SCHEMA) sql.exec(statement);
   for (const [table, column, type] of COLUMNS) {
     const has = sql.exec(`SELECT 1 FROM pragma_table_info('${table}') WHERE name = ?`, column).toArray().length;
     if (!has) sql.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${type}`);
   }
   for (const statement of INDEXES) sql.exec(statement);
+  if (!before) return;
   const after = counts(sql);
   if (JSON.stringify(before) !== JSON.stringify(after)) throw new Error("Desk migration changed row counts");
   sql.exec("INSERT INTO settings (key, value) VALUES ('bucky_schema_v1', ?)", JSON.stringify({ before, after }));

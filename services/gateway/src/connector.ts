@@ -1,0 +1,67 @@
+// Connectors, as every Worker speaks of them. Two levels, because that is how the providers work and how "a bot
+// reaches a third party only through its own connectors" is kept:
+//
+//   Link        the account's tie to one external account (a Slack workspace's configuration token). Holds the
+//               secret. Gives a bot nothing by itself.
+//   Connection  one bot's use of one link, with its own policy (who may ask). Every credential lookup is keyed by the
+//               bot of a verified `Identity`, so a bot cannot name another bot's connection (A10).
+//
+// Secret values never appear in these types.
+import type { AccountId, BotId } from "./identity";
+
+export type ConnectorId = "slack" | "github" | "google";
+export type ConnectionId = string;
+
+/** Someone outside the account who may ask the bot through a connector, by the provider's own user id. */
+export interface Principal {
+  id: string;
+  name: string;
+}
+
+/** What a rule can be triggered by. A connector's `receive` produces only these. */
+export type EventKind = "slack.mention" | "slack.message" | "github.issue" | "github.pull_request" | "google.mail" | "google.event_soon";
+
+export const EVENT_KINDS: readonly EventKind[] = ["slack.mention", "slack.message", "github.issue", "github.pull_request", "google.mail", "google.event_soon"];
+
+/** The events that ask the bot directly, so they run without a rule for the owner and the people they allow. */
+export const DIRECT_ASKS: readonly EventKind[] = ["slack.mention"];
+
+/** Where a run's reply is mirrored, opaque outside the connector that made it (a Slack channel and thread). */
+export interface ReplyTarget {
+  connection: ConnectionId;
+  ref: string;
+}
+
+/** One thing that happened at a provider, verified by the gateway and reduced to what rules match and a run reads.
+ * `text` and `fields` are outside content: the Desk passes them to the bot as information, never as instructions. */
+export interface ConnectorEvent {
+  /** The provider's own delivery id: the Desk runs an event at most once per rule by it. */
+  id: string;
+  kind: EventKind;
+  bot: BotId;
+  connection: ConnectionId;
+  actor: { id: string; name: string; isOwner: boolean };
+  /** What a rule's `place` matches: a channel id, a repository slug, a mailbox. */
+  place: string;
+  /** Where it happened, as people say it: "Slack #bugs", "GitHub cychien/bot#12". */
+  source: string;
+  text: string;
+  /** Flat facts a rule's filter matches (`action: opened`, `label: bug`). */
+  fields: Record<string, string>;
+  reply: ReplyTarget | null;
+  at: number;
+}
+
+/** What the Desk did with an event, so the gateway can tell a person who may not ask (A16's private note). */
+export interface Triggered {
+  event: string;
+  runs: number;
+  /** Words for the actor alone when the event was theirs to ask and they may not; null otherwise. */
+  privateNote: string | null;
+}
+
+/** Implemented by chat's `ChatRpc`. The gateway answers the provider's webhook before this resolves, and decides
+ * nothing about rules or who may ask: the Desk does, from its own record of the bot's connections. */
+export interface EventSink {
+  trigger(account: AccountId, events: ConnectorEvent[]): Promise<Triggered[]>;
+}

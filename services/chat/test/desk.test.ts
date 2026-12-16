@@ -196,6 +196,7 @@ describe("boxes", () => {
         "chat_messages_tab",
         "config_current",
         "config_versions",
+        "connections",
         "events",
         "harness_sessions",
         "land_events",
@@ -215,7 +216,7 @@ describe("boxes", () => {
       const columns = (table: string) => sql.exec(`SELECT name FROM pragma_table_info('${table}')`).toArray().map((r) => r.name);
       expect(columns("projects")).not.toContain("chat");
       expect(columns("projects")).not.toContain("topic");
-      expect(columns("turns")).toEqual(["id", "session", "project", "text", "state", "outcome", "reply", "usage", "queued_at", "started_at", "finished_at", "steps", "attachments", "reseed", "harness", "handoff_through", "writer_epoch", "info", "reply_to"]);
+      expect(columns("turns")).toEqual(["id", "session", "project", "text", "state", "outcome", "reply", "usage", "queued_at", "started_at", "finished_at", "steps", "attachments", "reseed", "harness", "handoff_through", "writer_epoch", "info", "info_told", "reply_to"]);
       expect(sql.exec("SELECT id, session, state FROM turns").toArray()).toEqual([{ id: t.turn, session: t.session, state: "sent" }]);
       expect(sql.exec("SELECT name FROM projects").toArray()).toEqual([{ name: "brew-site" }]);
     });

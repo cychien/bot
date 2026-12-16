@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import type { Change, Item, Settings } from "../../src/config";
-import { type AutomationBody, describeSchedule } from "../../src/automations";
+import { type AutomationBody, describeRule, describeSchedule } from "../../src/automations";
 
 type Frequency = "day" | "weekdays" | "week" | "hour" | "custom";
 
@@ -22,6 +22,38 @@ type Routine = Extract<Item, { kind: "automation" }>;
 
 const WEEKDAYS = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
 const HERE = Intl.DateTimeFormat().resolvedOptions().timeZone;
+
+type Rule = Extract<Item, { kind: "automation" }>;
+
+/** The bot's rules: what someone else's event sets off, in the words the owner allowed it in. The bot makes them;
+ * the owner reads, pauses by asking, or removes them here. */
+export function Rules({ info, offline, busy, apply }: { info: Settings; offline: boolean; busy: boolean; apply: (change: Change) => Promise<boolean> }) {
+  const rules = info.items.filter((i): i is Rule => i.kind === "automation" && i.body.trigger.on === "event");
+  if (rules.length === 0) return null;
+  return (
+    <section className="info-section">
+      <div className="info-section-head">
+        <h3>Rules</h3>
+      </div>
+      <ul className="library-list">
+        {rules.map((r) => (
+          <li key={r.key} className="library-row">
+            <span className="library-text">
+              <span className="library-name">{r.body.title}</span>
+              <span className="library-detail">
+                {describeRule(r.body.trigger as Extract<AutomationBody["trigger"], { on: "event" }>)}
+                {!r.body.enabled && " · Paused"}
+              </span>
+            </span>
+            <button className="quiet small-link" disabled={offline || busy} onClick={() => apply({ op: "remove", kind: "automation", key: r.key })}>
+              Remove
+            </button>
+          </li>
+        ))}
+      </ul>
+    </section>
+  );
+}
 
 /** The bot's routines: what runs on a schedule, when it runs next, and a form to add or change one. */
 export function Routines({ info, offline, busy, problem, apply }: { info: Settings; offline: boolean; busy: boolean; problem: string | null; apply: (change: Change) => Promise<boolean> }) {

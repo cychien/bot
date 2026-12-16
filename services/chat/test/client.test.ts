@@ -1,6 +1,7 @@
 // The owner's chat client through the Worker: sign-in through the gateway, the session cookie, and the client socket.
 // A browser that is not signed in gets nothing but 401s.
 import { env, exports } from "cloudflare:workers";
+import { runInDurableObject } from "cloudflare:test";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { desk } from "../src/desk";
 import { APP, Box, type Device, type World, call, device, fakeWorld, gateway, now, reset, rows, socket, tick } from "./harness";
@@ -705,11 +706,15 @@ describe("bots of their own", () => {
     await phone.send({ t: "make", clientId: "k1", name: "garden", job: "" });
     const box = await Box.connect("bot-garden-token", GARDEN);
     await phone.send({ t: "send", bot: "garden", clientId: "m1", text: "hi" });
+    await runInDurableObject(desk(env), (_, state) => {
+      state.storage.sql.exec("INSERT INTO automations (id, bot, enabled, trigger_on, body) VALUES ('morning', 'garden', 1, 'schedule', '{}')");
+      state.storage.sql.exec("INSERT INTO connections (bot, id, provider, label, at) VALUES ('garden', 'slack', 'slack', 'Garden Co', 0)");
+    });
     await phone.send({ t: "delete", bot: "garden" });
     await vi.waitFor(() => expect(phone.events().at(-1)).toMatchObject({ kind: "gone", id: "garden" }));
     expect(await gateway().bots()).toEqual([["make", "garden", ""], ["delete", "bot-garden"]]);
     await vi.waitFor(() => expect(box.closed).toMatchObject({ code: 1000 }));
-    for (const table of ["projects", "sessions", "turns", "chat_messages"]) expect(await rows(`SELECT * FROM ${table}`), table).toEqual([]);
+    for (const table of ["projects", "sessions", "turns", "chat_messages", "automations", "connections"]) expect(await rows(`SELECT * FROM ${table}`), table).toEqual([]);
     expect((await rows("SELECT body FROM events")).map((r) => JSON.parse(String(r.body)).kind)).toEqual(["gone"]);
     const fresh = await device("cs_phone", null);
     expect(fresh.frames[0]).toMatchObject({ t: "snapshot", bots: [], messages: [] });

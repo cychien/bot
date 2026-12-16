@@ -108,6 +108,10 @@ export async function undoChange(bot: string, id: number): Promise<void> {
   await call("POST", `/v1/client/bots/${encodeURIComponent(bot)}/info`, { request: crypto.randomUUID(), change: { op: "undo", id } });
 }
 
+export async function decideChange(bot: string, id: number, allow: boolean): Promise<void> {
+  await call("POST", `/v1/client/bots/${encodeURIComponent(bot)}/changes/${id}`, { allow });
+}
+
 export function modelSettings(): Promise<ModelSettings> {
   return call("GET", "/v1/client/models");
 }

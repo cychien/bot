@@ -8,7 +8,7 @@ import { ModelPicker } from "./ModelPicker";
 
 const TerminalView = lazy(() => import("./Terminal").then((m) => ({ default: m.TerminalView })));
 import { effortLabel, modelCommand, modelName } from "./models";
-import { decideCard, explain, undoChange } from "./api";
+import { decideCard, decideChange, explain, undoChange } from "./api";
 import type { LinkState } from "./socket";
 import { Process } from "./Process";
 import type { Live, Mark, Pending } from "./store";
@@ -511,6 +511,8 @@ const CHOICES: Record<CardView["kind"], [string, string, string][]> = {
   change: [["undo", "Undo", "quiet"]],
 };
 
+const PENDING_CHANGE: [string, string, string][] = [["allow", "Allow", "primary"], ["decline", "Decline", "quiet"]];
+
 /** The bot's question: tap an option to answer with it, pick several and send them, or type an answer instead. */
 function Question({ card, onAnswer }: { card: CardView; onAnswer: (text: string) => void }) {
   const [picked, setPicked] = useState<string[]>([]);
@@ -550,12 +552,14 @@ function Card({ card, bot }: { card: CardView; bot: string }) {
   const [busy, setBusy] = useState<string | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
   const open = card.state === "open";
+  const choices = card.change?.pending ? PENDING_CHANGE : CHOICES[card.kind];
 
   async function choose(decision: string) {
     setBusy(decision);
     setProblem(null);
     try {
-      if (card.kind === "change" && card.change) await undoChange(bot, card.change.id);
+      if (card.change?.pending) await decideChange(bot, card.change.id, decision === "allow");
+      else if (card.kind === "change" && card.change) await undoChange(bot, card.change.id);
       else await decideCard(card.id, decision);
     } catch (error) {
       setProblem(explain(error));
@@ -577,9 +581,9 @@ function Card({ card, bot }: { card: CardView; bot: string }) {
           ))}
         </p>
       )}
-      {open && CHOICES[card.kind].length > 0 && (
+      {open && choices.length > 0 && (
         <div className="card-actions">
-          {CHOICES[card.kind].map(([decision, label, style]) => (
+          {choices.map(([decision, label, style]) => (
             <button key={decision} className={style} disabled={busy !== null} onClick={() => choose(decision)}>
               {busy === decision ? "Sending…" : label}
             </button>

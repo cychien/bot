@@ -4,7 +4,7 @@ import { ApiError, botInfo, changeInfo } from "./api";
 import { LABEL, describe, latestVersions } from "./history";
 import { HARNESSES, HARNESS_NAMES, type HarnessId } from "../../src/wire";
 import { ModelSignIns } from "./ModelSignIns";
-import { Routines } from "./Routines";
+import { Routines, Rules } from "./Routines";
 
 type Editing =
   | { kind: "profile"; name: string; job: string }
@@ -137,6 +137,7 @@ export function BotInfo({
             {runs && <AgentPicker {...runs} offline={offline} />}
             {!shared && <ModelSignIns bot={scope} offline={offline} />}
             {!shared && <Routines info={info} offline={offline} busy={busy} problem={editing ? null : problem} apply={apply} />}
+            {!shared && <Rules info={info} offline={offline} busy={busy} apply={apply} />}
             <section className="info-section">
               <div className="info-section-head">
                 <h3>Skills</h3>

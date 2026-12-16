@@ -1,6 +1,6 @@
 // The bot's own `bucky` tools, as the Desk answers them: what it may see of its settings, and the words of a change it
 // made. The change itself goes through `Versions.apply` like the info column's, so the two can never disagree.
-import { type AutomationBody, type AutomationRun, describeSchedule } from "./automations";
+import { type AutomationBody, type AutomationRun, describeRule, describeSchedule } from "./automations";
 import type { Item, Settings } from "./config";
 import { BUCKY_TOOLS, type BuckyAnswer, type BuckyCall, type BuckyTool } from "./wire";
 
@@ -60,12 +60,15 @@ export interface Applied {
   body: unknown;
   before: unknown;
   undoes: number | null;
+  /** Waiting for the owner's Allow. */
+  pending: boolean;
 }
 
 /** A change in the owner's words: the card's title, and what it now says. */
 export function summarize(v: Applied): { title: string; detail: string } {
   const title = (v.body ?? v.before) as { title?: string } | null;
-  const name = v.kind === "automation" ? `routine "${title?.title ?? v.key}"` : v.kind === "skill" ? `skill ${v.key}` : v.kind;
+  const rule = v.kind === "automation" && ((v.body ?? v.before) as AutomationBody | null)?.trigger.on === "event";
+  const name = v.kind === "automation" ? `${rule ? "rule" : "routine"} "${title?.title ?? v.key}"` : v.kind === "skill" ? `skill ${v.key}` : v.kind;
   const verb = v.undoes !== null ? "Undid a change to" : v.body === null ? "Removed" : v.before === null && (v.kind === "skill" || v.kind === "automation") ? "Added" : "Changed";
   return { title: `${verb} ${name}`, detail: v.body === null ? "" : detailOf(v.kind, v.body) };
 }
@@ -73,7 +76,7 @@ export function summarize(v: Applied): { title: string; detail: string } {
 function detailOf(kind: Item["kind"], body: unknown): string {
   if (kind === "automation") {
     const a = body as AutomationBody;
-    const when = a.trigger.on === "schedule" ? `${describeSchedule(a.trigger.cron)}, ${a.trigger.timezone}` : `When ${a.trigger.event} on ${a.trigger.connection}`;
+    const when = a.trigger.on === "schedule" ? `${describeSchedule(a.trigger.cron)}, ${a.trigger.timezone}` : describeRule(a.trigger);
     return `${when}${a.enabled ? "" : " · Paused"}\n${cut(a.prompt)}`;
   }
   if (kind === "skill") return cut((body as { description: string }).description);
@@ -90,6 +93,9 @@ function cut(text: string): string {
 
 /** What the bot is told once its change is applied. */
 export function changedText(v: Applied, nextRunAt: number | null): string {
+  if (v.pending) {
+    return `Waiting for the owner: ${summarize(v).title} (change ${v.id}). It lets people other than the owner set you off, so it applies only once the owner taps Allow on its card in this chat. Tell the owner it is waiting.`;
+  }
   const next = nextRunAt === null ? "" : ` It runs next at ${new Date(nextRunAt).toISOString()}.`;
   return `Done: ${summarize(v).title} (change ${v.id}). The owner sees it in this chat with an Undo.${next}`;
 }

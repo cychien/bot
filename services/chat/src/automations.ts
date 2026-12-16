@@ -122,17 +122,64 @@ function parseTrigger(input: unknown): Trigger | string {
 }
 
 /** Why this automation cannot be saved for a bot with these connections and this many other automations, or []. */
-export function automationProblems(automation: Automation, connections: readonly { id: string; provider: string }[], others: number): string[] {
+export function automationProblems(automation: Automation, connections: readonly BotConnection[], others: number): string[] {
   const problems: string[] = [];
   if (others >= AUTOMATIONS_PER_BOT) problems.push(`A bot holds at most ${AUTOMATIONS_PER_BOT} routines and rules. Remove one first.`);
   const trigger = automation.trigger;
-  if (trigger.on === "event" && !connections.some((c) => c.id === trigger.connection)) {
-    problems.push(`This bot has no ${capitalized(trigger.connection)} connector. Add one in its settings first.`);
+  if (trigger.on === "event") {
+    const connection = connections.find((c) => c.id === trigger.connection);
+    if (!connection) problems.push(`This bot has no ${capitalized(trigger.connection)} connector. Add one in its settings first.`);
+    else if (!connection.events.includes(trigger.event)) {
+      problems.push(`${capitalized(connection.provider)} has no event "${trigger.event}". Use one of: ${connection.events.join(", ")}.`);
+    }
   }
   return problems;
 }
 
+/** One of the bot's connections, with the events its provider sends. */
+export interface BotConnection {
+  id: string;
+  provider: string;
+  events: readonly string[];
+}
+
 const capitalized = (name: string) => name.charAt(0).toUpperCase() + name.slice(1);
+
+const WHO = { owner: "You", allowed: "You or the people you allow", anyone: "Anyone" } as const;
+/** What someone does to set an event off, as [after "Anyone", after "You"]. */
+const DOES: Record<string, [string, string]> = {
+  "slack.mention": ["mentions the bot in Slack", "mention the bot in Slack"],
+  "slack.message": ["posts in Slack", "post in Slack"],
+  "github.issue": ["opens or changes an issue on GitHub", "open or change an issue on GitHub"],
+  "github.pull_request": ["opens or changes a pull request on GitHub", "open or change a pull request on GitHub"],
+};
+
+/** Who sets a rule off and where, as the owner reads it before allowing it. */
+export function describeRule(t: Extract<Trigger, { on: "event" }>): string {
+  const [one, many] = DOES[t.event] ?? [`sets off ${t.event}`, `set off ${t.event}`];
+  const where = t.place === null ? "" : `, in ${t.place}`;
+  const filter = Object.entries(t.filter).map(([k, v]) => `${k} is ${v}`);
+  return `${WHO[t.from]} ${t.from === "anyone" ? one : many}${where}${filter.length ? `, where ${filter.join(" and ")}` : ""}`;
+}
+
+const REACH = { owner: 0, allowed: 1, anyone: 2 } as const;
+
+/** Whether a change the bot made waits for the owner: it leaves a rule that people other than the owner set off, and
+ * that rule is new, reaches more events or people, or runs a different prompt on their trigger. Narrowing, pausing,
+ * and removing apply at once. */
+export function needsOwner(before: Automation | null, after: Automation | null): boolean {
+  if (!after?.enabled || after.trigger.on !== "event" || after.trigger.from === "owner") return false;
+  if (!before?.enabled || before.trigger.on !== "event") return true;
+  const was = before.trigger;
+  const now = after.trigger;
+  const narrowerOrSame =
+    now.event === was.event &&
+    now.connection === was.connection &&
+    (was.place === null || now.place === was.place) &&
+    Object.entries(was.filter).every(([k, v]) => now.filter[k] === v) &&
+    REACH[now.from] <= REACH[was.from];
+  return !narrowerOrSame || after.prompt !== before.prompt;
+}
 
 /** Why a schedule cannot run: a cron that does not parse, an unknown zone, one more often than every 5 minutes, or
  * one that never comes. */
