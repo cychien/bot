@@ -20,6 +20,7 @@ import { spriteTokenRoute, urlAuthRoute } from "./sprites";
 import { forwardLogs } from "./telemetry";
 import { AGENT_HEADER, SESSION_HEADER, json, sha256, unauthorized } from "./util";
 import { GITHUB_INSTALLED, githubInstalled, googleConnected, googlePushed, isSlackHook, slackHooks } from "./hooks";
+import { polarWebhook } from "./polar";
 import { GOOGLE_CONNECTED } from "./connectors/google";
 
 export { Ledger };
@@ -302,6 +303,7 @@ export default {
     if (path === GITHUB_INSTALLED && request.method === "GET") return githubInstalled(env, new URL(request.url));
     if (path === GOOGLE_CONNECTED && request.method === "GET") return googleConnected(env, new URL(request.url));
     if (path === "/hooks/google" && request.method === "POST") return googlePushed(env, request, ctx);
+    if (path === "/hooks/polar" && request.method === "POST") return polarWebhook(env, request);
     const model = /^\/model\/(anthropic|openai|chatgpt)(\/.*)$/.exec(path);
     if (model) return modelProxy(request, env, ctx, model[1] as ModelRoute, model[2]);
     if (path.startsWith("/git/")) {

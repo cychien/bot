@@ -1,8 +1,7 @@
 import { FOUNDER, accountId, type AccountId } from "./identity";
 import type { Env } from "./env";
+import { PLANS, type PlanId } from "./meter";
 import { SIGN_IN_REFUSALS } from "./signinText";
-
-const BOT_LIMITS = { free: 1, plus: 15, founder: 15 } as const;
 
 export const INVITE_TTL_MS = 14 * 24 * 3600_000;
 
@@ -10,8 +9,51 @@ const BASE32 = "abcdefghijklmnopqrstuvwxyz234567";
 
 export async function botLimit(env: Env, account: AccountId): Promise<number> {
   const plan = await env.DIRECTORY.prepare("SELECT plan FROM accounts WHERE id = ?").bind(account).first<string>("plan");
-  if (!plan || !Object.hasOwn(BOT_LIMITS, plan)) throw new Error("Unknown account or plan");
-  return BOT_LIMITS[plan as keyof typeof BOT_LIMITS];
+  if (!plan || !Object.hasOwn(PLANS, plan)) throw new Error("Unknown account or plan");
+  return PLANS[plan as PlanId].bots;
+}
+
+/** What the meter needs of an account: its plan, the cap it set, and Plus's period as Polar named it. */
+export interface AccountPlan {
+  plan: PlanId;
+  capUsd: number | null;
+  period: { start: number; end: number } | null;
+  email: string;
+}
+
+export async function accountPlan(env: Env, account: AccountId): Promise<AccountPlan | null> {
+  const row = await env.DIRECTORY.prepare("SELECT plan, monthly_cap_usd, period_start, period_end, email FROM accounts WHERE id = ?")
+    .bind(account)
+    .first<{ plan: string; monthly_cap_usd: number | null; period_start: number | null; period_end: number | null; email: string }>();
+  if (!row) return null;
+  return {
+    plan: Object.hasOwn(PLANS, row.plan) ? (row.plan as PlanId) : "free",
+    capUsd: row.monthly_cap_usd,
+    period: row.period_start !== null && row.period_end !== null ? { start: row.period_start, end: row.period_end } : null,
+    email: row.email,
+  };
+}
+
+/** A billing webhook's verdict: the plan and period Polar's subscription now has. It writes that state, never a delta,
+ * and only when it is newer than the last one written, since Polar may deliver out of order. The founder's plan is
+ * never Polar's. */
+export async function setPlan(
+  env: Env,
+  account: AccountId,
+  verdict: { plan: "free" | "plus"; period: { start: number; end: number } | null; customer: string | null; at: number },
+): Promise<boolean> {
+  const done = await env.DIRECTORY.prepare(
+    `UPDATE accounts SET plan = ?, period_start = ?, period_end = ?, polar_customer = COALESCE(?, polar_customer), plan_at = ?
+     WHERE id = ? AND plan != 'founder' AND (plan_at IS NULL OR plan_at <= ?)`,
+  )
+    .bind(verdict.plan, verdict.period?.start ?? null, verdict.period?.end ?? null, verdict.customer, verdict.at, account, verdict.at)
+    .run();
+  return done.meta.changes > 0;
+}
+
+/** The most extra hours may cost a period, as the owner set it; null allows none. */
+export async function setCap(env: Env, account: AccountId, capUsd: number | null): Promise<void> {
+  await env.DIRECTORY.prepare("UPDATE accounts SET monthly_cap_usd = ? WHERE id = ?").bind(capUsd, account).run();
 }
 
 /** What Google vouched for: a verified email, and the stable subject that keys the identity. */

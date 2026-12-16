@@ -37,12 +37,37 @@ export interface MeterState {
   /** Awake time running bots hold: each one's whole stretch so far and the rest of its permit, since a stretch is
    * recorded only once it ends. */
   heldSeconds: number;
+  /** What running bots used so far in their stretches, recorded only once they end; `byBot` includes it. */
+  runningSeconds: number;
   includedSeconds: number | null;
   /** What the overage so far costs. */
   overageUsd: number;
   /** The most overage may cost this period, as the owner set it; null allows none. */
   capUsd: number | null;
   byBot: { bot: string; seconds: number }[];
+}
+
+/** The account's Plan section: the period's use, its plan's terms, and whether Polar is set up for an upgrade. */
+export interface PlanView {
+  plan: PlanId;
+  name: string;
+  periodEnd: number;
+  usedSeconds: number;
+  includedSeconds: number | null;
+  overageUsd: number;
+  overageUsdPerHour: number | null;
+  capUsd: number | null;
+  byBot: { bot: string; seconds: number }[];
+  billing: boolean;
+}
+
+export function planView(state: MeterState, billing: boolean): PlanView {
+  const limits = PLANS[state.plan];
+  const used = state.usedSeconds + state.runningSeconds;
+  return {
+    plan: state.plan, name: limits.name, periodEnd: state.periodEnd, usedSeconds: used, includedSeconds: limits.includedSeconds,
+    overageUsd: overageUsd(limits, used), overageUsdPerHour: limits.overageUsdPerHour, capUsd: state.capUsd, byBot: state.byBot, billing,
+  };
 }
 
 export type Refusal = { reason: "plan_limit" | "monthly_cap"; message: string };
@@ -91,7 +116,18 @@ export function monthOf(now: number): { start: number; end: number } {
   return { start: Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), 1), end: Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + 1, 1) };
 }
 
-const HOUR_MS = 3_600_000;
+/** The period an account's use counts in: Plus's subscription period as Polar named it, carried one period on while
+ * the webhook for the next one is late, and the calendar month for every other plan. */
+export function periodOf(plan: PlanId, period: { start: number; end: number } | null, now: number): { start: number; end: number } {
+  if (plan !== "plus" || !period || now < period.start) return monthOf(now);
+  if (now < period.end) return period;
+  const length = period.end - period.start;
+  const skipped = Math.floor((now - period.end) / length);
+  const start = period.end + skipped * length;
+  return { start, end: start + length };
+}
+
+export const HOUR_MS = 3_600_000;
 
 /** The awake minutes to send Polar for each hour that ended since the last one sent, one event per account per hour,
  * so a resend is the same event. Each hour carries the whole minutes recorded through its end less those already

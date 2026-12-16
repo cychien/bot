@@ -1,3 +1,4 @@
+import type { PlanView } from "./meter";
 import type { Hold, LivenessReport, MachineRef, MachineSpec, MadeMachine, WakeAnswer, WakeReason } from "./machine";
 import type { AccountId, BotId, Identity, SignedIn } from "./identity";
 import type { GithubContract, GoogleContract, SlackContract } from "./connector";
@@ -287,4 +288,10 @@ export interface GatewayContract extends SlackContract, GithubContract, GoogleCo
   /** Which login a bot, or with `bot` null every bot without its own pick, runs a provider on, from its next request. */
   useModelLogin(token: string, bot: string | null, provider: ModelProvider, login: string | null): Promise<{ ok: true } | ClientRefusal>;
   removeModelLogin(token: string, id: string): Promise<{ ok: true } | ClientRefusal>;
+  /** The account's plan and this period's awake time, for the Plan section in Shared settings. */
+  plan(token: string): Promise<PlanView | ClientRefusal>;
+  /** The most extra hours may cost a period on Plus; null allows none, so the bots pause at the included hours. */
+  setCap(token: string, capUsd: number | null): Promise<PlanView | ClientRefusal>;
+  /** Polar's checkout for Plus, or its portal for an account on Plus, coming back to `returnUrl`. */
+  billingLink(token: string, returnUrl: string): Promise<{ url: string } | ClientRefusal>;
 }

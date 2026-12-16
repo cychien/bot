@@ -330,6 +330,13 @@ code, pre { font-family: ui-monospace, "SF Mono", Menlo, monospace; }
 .info-name { margin: 0; font-weight: 600; }
 .info-text { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 0.95rem; display: -webkit-box; -webkit-line-clamp: 8; -webkit-box-orient: vertical; overflow: hidden; }
 .info-empty { margin: 0 4px; font-size: 0.9rem; }
+.plan-meter { height: 6px; margin: 6px 0 2px; border-radius: 3px; background: var(--line); overflow: hidden; }
+.plan-meter > span { display: block; height: 100%; border-radius: 3px; background: var(--accent); }
+.plan-meter.full > span { background: var(--danger); }
+.plan p { margin: 0; }
+.plan-upgrade { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin-top: 8px; }
+.plan-upgrade .primary { flex: none; }
+.plan-row { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; margin-top: 4px; }
 .info-note { margin: 14px 0 0; padding: 10px 12px; border-radius: 10px; background: var(--hover); font-size: 0.9rem; }
 .history-row { display: flex; align-items: center; gap: 12px; padding: 10px 14px; }
 .info-dialog { width: min(640px, calc(100vw - 32px)); max-width: none; }

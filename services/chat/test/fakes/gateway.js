@@ -195,6 +195,21 @@ export class GatewayRpc extends WorkerEntrypoint {
     return id === "ml_1" ? { ok: true } : { error: "No such sign-in." };
   }
 
+  async plan(token) {
+    if (!sessions.has(token)) return { error: "Sign in again: this device's session ended." };
+    return { plan: "free", name: "Free", periodEnd: 1, usedSeconds: 3600, includedSeconds: 54000, overageUsd: 0, overageUsdPerHour: null, capUsd: null, byBot: [], billing: true };
+  }
+
+  async setCap(token, capUsd) {
+    botCalls.push(["setCap", capUsd]);
+    return { error: "A cap is for extra hours on Plus." };
+  }
+
+  async billingLink(token, returnUrl) {
+    botCalls.push(["billingLink", returnUrl]);
+    return { url: "https://polar.test/checkout/ch_1" };
+  }
+
   async permitSetup(machine, text) {
     setupPermits.push([machine, text]);
     const repo = /^\/land-setup\s+([\w.-]+\/[\w.-]+)\s*$/.exec(text.trim())?.[1];
