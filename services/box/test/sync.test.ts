@@ -1,0 +1,78 @@
+// The bot's settings on its machine: the bundle written where Claude Code reads it, what the last one wrote removed,
+// the library's own skills left alone, and the Desk told which revision the box holds.
+import assert from "node:assert/strict";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { describe, test } from "node:test";
+import type { BotBundle } from "../../chat/src/config.ts";
+import { ConfigSync, type SyncedReport, applyBundle, configUrl, syncPaths } from "../src/sync.ts";
+
+const skill = (name: string, text = `---\ndescription: ${name}\n---\n`, extra: { path: string; text: string }[] = []) => ({ name, description: name, files: [{ path: "SKILL.md", text }, ...extra] });
+const bundle = (rev: number, skills: BotBundle["skills"], instructions = "Be brief."): BotBundle => ({ rev, profile: { name: "Brew", job: "" }, instructions, skills });
+
+function machine() {
+  const home = mkdtempSync(join(tmpdir(), "box-sync-"));
+  return { home, paths: syncPaths(home, join(home, ".agents", "box")) };
+}
+
+describe("applyBundle", () => {
+  test("writes the instructions and skills, and removes what the previous bundle wrote", () => {
+    const { home, paths } = machine();
+    assert.equal(applyBundle(paths, bundle(3, [skill("weekly", undefined, [{ path: "references/notes.md", text: "n" }]), skill("draft")])), null);
+    assert.equal(readFileSync(join(home, ".claude", "rules", "bucky.md"), "utf8"), "# Brew\n\nBe brief.\n");
+    assert.equal(readFileSync(join(paths.skills, "weekly", "references", "notes.md"), "utf8"), "n");
+    assert.deepEqual(JSON.parse(readFileSync(paths.manifest, "utf8")), { rev: 3, skills: ["weekly", "draft"] });
+
+    applyBundle(paths, bundle(4, [skill("weekly")], ""));
+    assert.equal(existsSync(join(paths.skills, "draft")), false);
+    assert.equal(existsSync(join(paths.skills, "weekly", "references")), false);
+    assert.equal(readFileSync(join(home, ".claude", "rules", "bucky.md"), "utf8"), "# Brew\n");
+  });
+
+  test("leaves a skill the library installed and says so", () => {
+    const { paths } = machine();
+    mkdirSync(join(paths.skills, "land"), { recursive: true });
+    writeFileSync(join(paths.skills, "land", "SKILL.md"), "library");
+    assert.equal(applyBundle(paths, bundle(2, [skill("land"), skill("weekly")])), "Skipped skills the library already installs: land.");
+    assert.equal(readFileSync(join(paths.skills, "land", "SKILL.md"), "utf8"), "library");
+    applyBundle(paths, bundle(3, []));
+    assert.equal(readFileSync(join(paths.skills, "land", "SKILL.md"), "utf8"), "library");
+    assert.equal(existsSync(join(paths.skills, "weekly")), false);
+  });
+});
+
+describe("ConfigSync", () => {
+  test("pulls the newest revision once, reports it, and answers a revision it holds at once", async () => {
+    const { paths } = machine();
+    const reports: SyncedReport[] = [];
+    let applied = 0;
+    const asked: string[] = [];
+    const fetcher = (async (url: URL, init: RequestInit) => {
+      asked.push(`${url.href} ${new Headers(init.headers).get("authorization")}`);
+      return Response.json(bundle(7, [skill("weekly")]));
+    }) as typeof fetch;
+    const sync = new ConfigSync(paths, { url: configUrl(new URL("wss://app.example.com/v1/box/connect")), token: "bot-brew" }, (r) => reports.push(r), () => applied++, fetcher);
+    sync.need(5);
+    sync.need(7);
+    while (sync.busy()) await new Promise((r) => setTimeout(r, 1));
+    assert.deepEqual(asked, ["https://app.example.com/v1/box/config Bearer bot-brew"]);
+    assert.deepEqual(reports, [{ t: "synced", rev: 7, ok: true, detail: null }]);
+    assert.equal(applied, 1);
+    sync.need(7);
+    assert.deepEqual(reports.at(-1), { t: "synced", rev: 7, ok: true, detail: null });
+
+    const restarted = new ConfigSync(paths, { url: new URL("https://app.example.com/v1/box/config"), token: "t" }, (r) => reports.push(r), () => applied++, fetcher);
+    restarted.need(7);
+    assert.equal(asked.length, 1);
+  });
+
+  test("reports a failed pull with the Desk's status", async () => {
+    const { paths } = machine();
+    const reports: SyncedReport[] = [];
+    const sync = new ConfigSync(paths, { url: new URL("https://app.example.com/v1/box/config"), token: "t" }, (r) => reports.push(r), () => {}, (async () => new Response(null, { status: 403 })) as typeof fetch);
+    sync.need(2);
+    while (sync.busy()) await new Promise((r) => setTimeout(r, 1));
+    assert.deepEqual(reports, [{ t: "synced", rev: 2, ok: false, detail: "Could not apply settings: the Desk answered 403" }]);
+  });
+});

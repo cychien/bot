@@ -38,6 +38,14 @@ async function boxAttachment(request: Request, env: Env, key: string): Promise<R
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
     const path = new URL(request.url).pathname;
+    if (path === "/v1/box/config" && request.method === "GET") {
+      const token = /^Bearer\s+(\S+)$/i.exec(request.headers.get("authorization") ?? "")?.[1];
+      const sprite = token && await founderMachine(env.GATEWAY, token);
+      if (!sprite) return new Response(null, { status: 401 });
+      const bundle = await desk(env).bundleFor(sprite);
+      if (!bundle) return new Response(null, { status: 403 });
+      return Response.json(bundle, { headers: { "cache-control": "no-store" } });
+    }
     if (path === "/v1/box/connect" && request.method === "GET") return boxConnect(request, env);
     if (path.startsWith("/v1/box/attachments/") && request.method === "GET") {
       return boxAttachment(request, env, decodeURIComponent(path.slice("/v1/box/attachments/".length)));

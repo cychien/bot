@@ -51,7 +51,8 @@ export type DeskFrame =
   /** One owner message for one session. The box injects turns of a session one at a time, in the order received.
    * `attachments` is absent when there are none, so a box that predates them reads every other turn as before. `choice`
    * is the model the session runs the turn with: the box switches a live process to it before the turn. */
-  | { t: "turn"; turn: TurnId; session: SessionRef; text: string; attachments?: AttachmentRef[]; choice?: ModelChoice }
+  | { t: "turn"; turn: TurnId; session: SessionRef; text: string; attachments?: AttachmentRef[]; choice?: ModelChoice; rev?: number }
+  | { t: "sync"; rev: number }
   /** Stop the session's running turn now (the owner's Stop): its process is ended; the transcript stays resumable. */
   | { t: "stop"; session: SessionId }
   /** Durable frames up to `seq` arrived; the box may forget them. */
@@ -107,7 +108,8 @@ export type BoxFrame =
   /** First frame on every connection. `project` is the bot this Sprite runs (its id in the client),
    * `sprite` the Sprite this box runs on, and `url` its own HTTP URL, refused unless it is the doorbell the Desk
    * derives; `hot` lists sessions with a live process (a turn to them starts without a spawn). */
-  | { t: "hello"; v: number; project: string; sprite: string; url: string; hot: SessionId[]; repos: RepoSlug[] }
+  | { t: "hello"; v: number; project: string; sprite: string; url: string; hot: SessionId[]; repos: RepoSlug[]; caps?: string[] }
+  | { t: "synced"; rev: number; ok: boolean; detail: string | null }
   | { t: "accepted"; seq: number; turn: TurnId }
   /** Claude Code took the turn: it echoed the message back (`--replay-user-messages`). The owner's "it started" signal.
    * `own`: a turn Claude Code started itself, when a background task it ran ended, which the Desk makes as it starts; a
@@ -335,9 +337,11 @@ export function parseDeskFrame(data: string): DeskFrame | null {
       if (!id(f.turn) || !session || typeof f.text !== "string") return null;
       const attachments = f.attachments === undefined ? [] : attachmentRefs(f.attachments);
       const choice = f.choice === undefined ? undefined : modelChoice(f.choice);
-      if (!attachments || choice === null) return null;
-      return { t: "turn", turn: f.turn, session, text: f.text, ...(attachments.length ? { attachments } : {}), ...(choice ? { choice } : {}) };
+      if (!attachments || choice === null || (f.rev !== undefined && !count(f.rev))) return null;
+      return { t: "turn", turn: f.turn, session, text: f.text, ...(attachments.length ? { attachments } : {}), ...(choice ? { choice } : {}), ...(count(f.rev) ? { rev: f.rev } : {}) };
     }
+    case "sync":
+      return count(f.rev) ? { t: "sync", rev: f.rev } : null;
     case "stop":
       return id(f.session) ? { t: "stop", session: f.session } : null;
     case "ack":
@@ -364,8 +368,11 @@ export function parseBoxFrame(data: string): BoxFrame | null {
       if (!Array.isArray(f.hot) || !f.hot.every(id)) return null;
       const slugs = repos(f.repos);
       if (!slugs) return null;
-      return { t: "hello", v: f.v, project: f.project, sprite: f.sprite, url: f.url, hot: f.hot as string[], repos: slugs };
+      return { t: "hello", v: f.v, project: f.project, sprite: f.sprite, url: f.url, hot: f.hot as string[], repos: slugs, ...(Array.isArray(f.caps) && f.caps.includes("config") ? { caps: ["config"] } : {}) };
     }
+    case "synced":
+      return count(f.rev) && typeof f.ok === "boolean" && (f.detail === null || typeof f.detail === "string")
+        ? { t: "synced", rev: f.rev, ok: f.ok, detail: f.detail?.slice(0, 600) ?? null } : null;
     case "accepted":
       return count(f.seq) && id(f.turn) ? { t: "accepted", seq: f.seq, turn: f.turn } : null;
     case "started":

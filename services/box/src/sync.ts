@@ -1,0 +1,128 @@
+// The bot's settings from the Desk (its profile, soul, the account's and its own instructions and skills): pulled as one
+// bundle whenever the Desk names a newer revision, and written where Claude Code reads them at start.
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import type { BotBundle } from "../../chat/src/config.ts";
+import type { BoxFrame } from "../../chat/src/wire.ts";
+
+export type SyncedReport = Extract<BoxFrame, { t: "synced" }>;
+
+export interface SyncPaths {
+  /** ~/.agents/box/bundle.json: the revision held and the skills this box wrote. */
+  manifest: string;
+  /** ~/.claude/rules/bucky.md: Claude Code loads every user rule into each session it starts. */
+  rules: string;
+  /** ~/.claude/skills */
+  skills: string;
+}
+
+interface Manifest {
+  rev: number;
+  skills: string[];
+}
+
+const DETAIL_LIMIT = 600;
+
+export function syncPaths(home: string, boxHome: string): SyncPaths {
+  return { manifest: join(boxHome, "bundle.json"), rules: join(home, ".claude", "rules", "bucky.md"), skills: join(home, ".claude", "skills") };
+}
+
+export function configUrl(desk: URL): URL {
+  const url = new URL("/v1/box/config", desk);
+  url.protocol = desk.protocol === "wss:" ? "https:" : "http:";
+  return url;
+}
+
+function readManifest(path: string): Manifest {
+  try {
+    const value = JSON.parse(readFileSync(path, "utf8")) as Partial<Manifest>;
+    return { rev: Number.isSafeInteger(value.rev) ? value.rev! : 0, skills: Array.isArray(value.skills) ? value.skills.filter((s) => typeof s === "string") : [] };
+  } catch {
+    return { rev: 0, skills: [] };
+  }
+}
+
+function writeAtomic(path: string, text: string): void {
+  mkdirSync(dirname(path), { recursive: true });
+  writeFileSync(`${path}.tmp`, text);
+  renameSync(`${path}.tmp`, path);
+}
+
+/** Write `bundle` over what the previous one wrote. A skill folder this box did not write (the library's) is left alone
+ * and named in the result, so the owner learns why their skill of the same name does not show. */
+export function applyBundle(paths: SyncPaths, bundle: BotBundle): string | null {
+  const before = readManifest(paths.manifest);
+  const owned = new Set(before.skills);
+  const written: string[] = [];
+  const skipped: string[] = [];
+  for (const skill of bundle.skills) {
+    const dir = join(paths.skills, skill.name);
+    if (existsSync(dir) && !owned.has(skill.name)) {
+      skipped.push(skill.name);
+      continue;
+    }
+    rmSync(dir, { recursive: true, force: true });
+    for (const file of skill.files) writeAtomic(join(dir, file.path), file.text);
+    written.push(skill.name);
+  }
+  for (const name of before.skills) if (!written.includes(name)) rmSync(join(paths.skills, name), { recursive: true, force: true });
+  const instructions = [`# ${bundle.profile.name}`, bundle.instructions].filter(Boolean).join("\n\n");
+  writeAtomic(paths.rules, `${instructions}\n`);
+  writeAtomic(paths.manifest, JSON.stringify({ rev: bundle.rev, skills: written } satisfies Manifest));
+  return skipped.length ? `Skipped skills the library already installs: ${skipped.join(", ")}.` : null;
+}
+
+/** Brings this machine to the revision the Desk names: one pull at a time, the newest revision asked for next. */
+export class ConfigSync {
+  private held: number;
+  private running: Promise<void> | null = null;
+  private wanted = 0;
+  private readonly paths: SyncPaths;
+  private readonly source: { url: URL; token: string };
+  private readonly report: (frame: SyncedReport) => void;
+  private readonly applied: () => void;
+  private readonly fetcher: typeof fetch;
+
+  constructor(paths: SyncPaths, source: { url: URL; token: string }, report: (frame: SyncedReport) => void, applied: () => void, fetcher: typeof fetch = fetch) {
+    this.paths = paths;
+    this.source = source;
+    this.report = report;
+    this.applied = applied;
+    this.fetcher = fetcher;
+    this.held = readManifest(paths.manifest).rev;
+  }
+
+  busy(): boolean {
+    return this.running !== null;
+  }
+
+  need(rev: number): void {
+    if (rev <= this.held && this.running === null) {
+      this.report({ t: "synced", rev: this.held, ok: true, detail: null });
+      return;
+    }
+    this.wanted = Math.max(this.wanted, rev);
+    this.running ??= this.pull().finally(() => {
+      this.running = null;
+    });
+  }
+
+  private async pull(): Promise<void> {
+    while (this.wanted > this.held) {
+      const asked = this.wanted;
+      try {
+        const res = await this.fetcher(this.source.url, { headers: { authorization: `Bearer ${this.source.token}` } });
+        if (!res.ok) throw new Error(`the Desk answered ${res.status}`);
+        const bundle = (await res.json()) as BotBundle;
+        const detail = applyBundle(this.paths, bundle);
+        this.held = bundle.rev;
+        this.applied();
+        this.report({ t: "synced", rev: bundle.rev, ok: true, detail });
+        if (bundle.rev < asked) return;
+      } catch (error) {
+        this.report({ t: "synced", rev: asked, ok: false, detail: `Could not apply settings: ${(error as Error).message}`.slice(0, DETAIL_LIMIT) });
+        return;
+      }
+    }
+  }
+}

@@ -164,6 +164,7 @@ export interface TurnView {
 }
 
 export type EventBody =
+  | { kind: "info"; bot: string; rev: number }
   | { kind: "message"; message: MessageView }
   | { kind: "turn"; turn: TurnView }
   | { kind: "bot"; bot: BotView }
@@ -176,7 +177,7 @@ export type EventBody =
   | { kind: "gone"; id: string };
 
 export type ClientFrame =
-  | { t: "hello"; since: number | null }
+  | { t: "hello"; since: number | null; caps?: string[] }
   /** The tab this device shows while it is in front of the owner, or null when it shows none or is hidden: a tab a
    * device focuses gets no push. `tab` null means the bot's main tab, as an older page says it. */
   | { t: "focus"; bot: string | null; tab: string | null }
@@ -246,7 +247,7 @@ export function parseClientFrame(data: string): ClientFrame | null {
   if (tab === undefined) return null;
   switch (frame.t) {
     case "hello":
-      return { t: "hello", since: typeof frame.since === "number" && Number.isSafeInteger(frame.since) ? frame.since : null };
+      return { t: "hello", ...(Array.isArray(frame.caps) && frame.caps.includes("info") ? { caps: ["info"] } : {}), since: typeof frame.since === "number" && Number.isSafeInteger(frame.since) ? frame.since : null };
     case "focus":
       return frame.bot === null ? { t: "focus", bot: null, tab: null } : typeof frame.bot === "string" && frame.bot.length <= 64 ? { t: "focus", bot: frame.bot, tab } : null;
     case "send": {

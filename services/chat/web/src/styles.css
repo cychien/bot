@@ -303,3 +303,33 @@ code, pre { font-family: ui-monospace, "SF Mono", Menlo, monospace; }
   button.library-row:hover { background: var(--hover); }
   .danger-link:hover { color: var(--danger); }
 }
+
+.home.with-info { grid-template-columns: 300px minmax(0, 1fr) 360px; }
+.info-pane { min-width: 0; min-height: 0; border-left: 1px solid var(--line); background: var(--bg); }
+.home.info-only .pane { display: none; }
+.home.info-only { grid-template-columns: 300px minmax(0, 1fr); }
+.info { height: 100%; display: flex; flex-direction: column; min-height: 0; }
+.info .chat-head .info-close { order: 2; }
+.info-body { flex: 1; overflow-y: auto; padding: 4px 16px calc(24px + env(safe-area-inset-bottom)); width: 100%; max-width: 760px; margin: 0 auto; }
+.info-section { margin: 18px 0 0; }
+.info-section-head { display: flex; align-items: baseline; justify-content: space-between; margin: 0 0 6px 4px; }
+.info-section-head h3 { margin: 0; font-size: 0.8rem; font-weight: 600; color: var(--muted); }
+.small-link { color: var(--accent); font-weight: 500; font-size: 0.9rem; padding: 2px 6px; }
+.small-link:disabled { color: var(--muted); opacity: 0.6; }
+.info-card { padding: 12px 14px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--panel); display: grid; gap: 4px; }
+.info-name { margin: 0; font-weight: 600; }
+.info-text { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 0.95rem; display: -webkit-box; -webkit-line-clamp: 8; -webkit-box-orient: vertical; overflow: hidden; }
+.info-empty { margin: 0 4px; font-size: 0.9rem; }
+.info-note { margin: 14px 0 0; padding: 10px 12px; border-radius: 10px; background: var(--hover); font-size: 0.9rem; }
+.history-row { display: flex; align-items: center; gap: 12px; padding: 10px 14px; }
+.info-dialog { width: min(640px, calc(100vw - 32px)); max-width: none; }
+.info-dialog form { gap: 14px; }
+.info-dialog textarea.field { width: 100%; resize: vertical; font: inherit; line-height: 1.5; }
+.info-dialog .code-field { font-family: ui-monospace, "SF Mono", Menlo, monospace; font-size: 0.85rem; }
+@media (pointer: coarse) { .info-dialog .code-field { font-size: 16px; } }
+.danger-text { color: var(--danger); margin-right: auto; }
+.chat-head .icon.on { color: var(--accent); }
+@media (max-width: 767px) {
+  .home.info-only { grid-template-columns: 1fr; }
+  .info-pane { border-left: 0; }
+}

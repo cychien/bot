@@ -18,6 +18,8 @@ export interface Live {
 }
 
 export interface State {
+  /** The seq of each scope's last `info` event: a panel showing that scope reloads when it moves. */
+  infoSeq: Record<string, number>;
   seq: number | null;
   bots: BotView[];
   /** Every bot's tabs, closed ones included, in the order they opened. */
@@ -38,7 +40,7 @@ export interface State {
   library: LibrarySync | null;
 }
 
-export const EMPTY: State = { seq: null, bots: [], tabs: [], messages: {}, live: {}, pending: [], complete: {}, commands: {}, models: {}, seen: {}, library: null };
+export const EMPTY: State = { seq: null, bots: [], tabs: [], messages: {}, live: {}, pending: [], complete: {}, commands: {}, models: {}, seen: {}, library: null, infoSeq: {} };
 
 export type Action =
   | { kind: "frame"; frame: ServerFrame }
@@ -105,6 +107,7 @@ export function reduce(state: State, action: Action): State {
         ...action.state,
         models: action.state.models ?? {},
         library: null,
+        infoSeq: {},
         bots: action.state.bots.map((b) => ({ ...b, model: b.model ?? null, efforts: b.efforts ?? {} })),
         tabs: action.state.tabs.map((t) => ({ ...t, model: t.model ?? null, effort: t.effort ?? null })),
         live: {},
@@ -149,7 +152,9 @@ function frame(state: State, f: ServerFrame): State {
       if (f.kind === "commands") return { ...next, commands: { ...next.commands, [f.bot]: f.commands } };
       if (f.kind === "models") return { ...next, models: { ...next.models, [f.bot]: f.models } };
       if (f.kind === "tab") return withTab(next, f.tab);
-      return withBot(next, f.bot);
+      if (f.kind === "info") return { ...next, infoSeq: { ...next.infoSeq, [f.bot]: f.seq } };
+      if (f.kind === "bot") return withBot(next, f.bot);
+      return next;
     }
     case "made":
       return withBot(state, f.bot);
@@ -169,6 +174,8 @@ function frame(state: State, f: ServerFrame): State {
       return { ...state, library: f.sync };
     case "refused":
       return { ...state, pending: state.pending.map((p) => (p.clientId === f.clientId ? { ...p, failed: f.reason } : p)) };
+    default:
+      return state;
   }
 }
 

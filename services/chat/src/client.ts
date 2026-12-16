@@ -159,6 +159,19 @@ export async function clientRoute(request: Request, env: Env, path: string): Pro
   }
   if (path === "/v1/client/me" && method === "GET") return json({ device: session.device });
   if (path.startsWith("/v1/client/library")) return library(request, env, site, token, path);
+  const info = /^\/v1\/client\/bots\/([^/]+)\/info$/.exec(path);
+  if (info && (method === "GET" || method === "POST")) {
+    const scope = decodeURIComponent(info[1]!);
+    const object = desk(env);
+    if (method === "POST") {
+      const b = await body(request);
+      if (typeof b.request !== "string" || typeof b.base !== "number") return json({ error: "Missing request or revision." }, 400);
+      const result = await object.configure(scope, b.request, b.change, "user", b.base);
+      if (result.error) return json({ error: result.error }, 400);
+    }
+    const settings = await object.info(scope);
+    return settings ? json(settings) : json({ error: "Bot not found." }, 404);
+  }
   const history = /^\/v1\/client\/bots\/([^/]+)\/messages$/.exec(path);
   if (history && method === "GET") {
     const params = new URL(request.url).searchParams;

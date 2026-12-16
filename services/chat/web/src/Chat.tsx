@@ -31,6 +31,8 @@ interface Props {
   link: LinkState;
   complete: boolean;
   onBack: () => void;
+  info: boolean;
+  onInfo: () => void;
   onTab: (id: string) => void;
   onNewTab: () => void;
   onRename: (title: string) => void;
@@ -148,6 +150,13 @@ export function Chat(props: Props) {
           <svg viewBox="0 0 20 20" width="20" height="20" aria-hidden="true">
             <rect x="2.75" y="4.75" width="14.5" height="11.5" rx="2.25" fill="none" stroke="currentColor" strokeWidth="1.5" />
             <path d="M10 7.75v5.5M7.25 10.5h5.5" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
+          </svg>
+        </button>
+        <button className={`quiet icon${props.info ? " on" : ""}`} aria-label="Bot info" aria-pressed={props.info} title="Bot info" onClick={props.onInfo}>
+          <svg viewBox="0 0 20 20" width="20" height="20" aria-hidden="true">
+            <circle cx="10" cy="10" r="7.25" fill="none" stroke="currentColor" strokeWidth="1.5" />
+            <path d="M10 9v4.5" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" />
+            <circle cx="10" cy="6.4" r="0.95" fill="currentColor" />
           </svg>
         </button>
         <div className="menu-anchor">

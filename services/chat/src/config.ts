@@ -1,0 +1,99 @@
+export type SkillFile = { path: string; text: string };
+export type Skill = { description: string; files: SkillFile[] };
+export type Profile = { name: string; job: string };
+export type Item =
+  | { kind: "profile"; key: ""; body: Profile }
+  | { kind: "soul" | "instructions"; key: ""; body: { text: string } }
+  | { kind: "skill"; key: string; body: Skill };
+
+export type Change =
+  | { op: "put"; item: Item }
+  | { op: "remove"; kind: "skill"; key: string }
+  | { op: "undo"; id: number };
+
+export interface Version {
+  id: number;
+  kind: Item["kind"];
+  key: string;
+  version: number;
+  at: number;
+  removed: boolean;
+  undoes: number | null;
+  author: string;
+}
+
+export interface Settings {
+  scope: string;
+  rev: number;
+  synced: boolean;
+  detail: string | null;
+  items: Item[];
+  history: Version[];
+}
+
+export interface BotBundle {
+  rev: number;
+  profile: Profile;
+  instructions: string;
+  skills: (Skill & { name: string })[];
+}
+
+const name = /^[a-z0-9][a-z0-9-]{0,39}$/;
+const text = (v: unknown, max: number): v is string => typeof v === "string" && v.length <= max;
+const object = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v);
+
+export function safePath(path: string) {
+  return path.length <= 240 && path.split("/").every(part => /^[A-Za-z0-9_][A-Za-z0-9_.-]{0,99}$/.test(part));
+}
+
+export function parseChange(scope: string, input: unknown): Change | string {
+  if (!object(input)) return "Choose a setting to change.";
+  if (input.op === "undo" && typeof input.id === "number" && Number.isSafeInteger(input.id)) return { op: "undo", id: input.id };
+  if (input.op === "remove" && input.kind === "skill" && typeof input.key === "string" && name.test(input.key)) {
+    return { op: "remove", kind: "skill", key: input.key };
+  }
+  if (input.op !== "put" || !object(input.item) || !object(input.item.body)) return "Invalid setting.";
+  const { kind, key } = input.item;
+  const body = input.item.body;
+  if (scope === "*" && kind !== "instructions" && kind !== "skill") return "Only instructions and skills can be shared.";
+  if (kind === "skill") {
+    if (typeof key !== "string" || !name.test(key)) return "Use up to 40 lowercase letters, numbers and dashes for a skill name.";
+    if (!Array.isArray(body.files) || !body.files.length || body.files.length > 40) return "A skill needs 1 to 40 files.";
+    const files: SkillFile[] = [];
+    let bytes = 0;
+    for (const file of body.files) {
+      if (!object(file) || typeof file.path !== "string" || !safePath(file.path) || typeof file.text !== "string") return "Invalid skill file.";
+      if (files.some(f => f.path.toLowerCase() === String(file.path).toLowerCase() || f.path.startsWith(file.path + "/") || String(file.path).startsWith(f.path + "/"))) return "Conflicting file names.";
+      bytes += new TextEncoder().encode(file.text).length;
+      if (bytes > 400_000) return "A skill cannot exceed 400,000 bytes.";
+      files.push({ path: file.path, text: file.text });
+    }
+    const source = files.find(f => f.path === "SKILL.md")?.text;
+    const front = source?.match(/^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/)?.[1];
+    const description = front?.match(/^description:[ \t]*(.+)$/m)?.[1]?.trim().replace(/^["']|["']$/g, "");
+    if (!description) return "Add a description to the SKILL.md frontmatter.";
+    return { op: "put", item: { kind, key, body: { files, description } } };
+  }
+  if (key !== "") return "Invalid setting key.";
+  if (kind === "profile") {
+    if (!text(body.name, 40) || !body.name.trim() || !text(body.job, 4000)) return "Enter a name of up to 40 characters and a job of up to 4,000 characters.";
+    return { op: "put", item: { kind, key, body: { name: body.name.trim(), job: body.job.trim() } } };
+  }
+  if (kind === "instructions" || kind === "soul") {
+    if (!text(body.text, 64_000)) return "Use up to 64,000 characters.";
+    return { op: "put", item: { kind, key, body: { text: body.text } } };
+  }
+  return "Unknown setting.";
+}
+
+export function bundle(shared: Settings, own: Settings): BotBundle {
+  const skills = new Map<string, Skill & { name: string }>();
+  const instructions: string[] = [];
+  let profile = { name: own.scope, job: "" };
+  for (const item of [...shared.items, ...own.items]) {
+    if (item.kind === "skill") skills.set(item.key, { ...item.body, name: item.key });
+    else if (item.kind === "profile") profile = item.body;
+    else instructions.push(item.body.text);
+  }
+  return { rev: own.rev, profile, instructions: [profile.job, ...instructions].filter(Boolean).join("\n\n"), skills: [...skills.values()] };
+}
