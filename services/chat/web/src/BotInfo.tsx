@@ -160,7 +160,7 @@ export function BotInfo({ scope, title, seq, offline, wide, onBack }: { scope: s
                       </span>
                       {undoable.has(v.id) && (
                         <button className="quiet small-link" disabled={busy || offline} onClick={() => apply({ op: "undo", id: v.id })}>
-                          Undo
+                          {v.undoes === null ? "Undo" : "Redo"}
                         </button>
                       )}
                     </li>
