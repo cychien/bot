@@ -12,6 +12,7 @@ import concurrent.futures
 import os
 import pathlib
 import re
+import signal
 import subprocess
 import sys
 import time
@@ -20,6 +21,7 @@ import unittest
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 TESTS = ROOT / "tests"
 RAN = re.compile(r"^Ran (\d+) tests? in", re.M)
+BATCH_TIMEOUT_S = 300
 OUTCOME = re.compile(r"^(OK|FAILED)(?: \((.*)\))?$", re.M)
 
 
@@ -52,14 +54,22 @@ CALLER_ROLE = frozenset({"AUTORUN_DELEGATE", "AUTORUN_BOUNDARY_PID", "AUTORUN_RU
 MACHINE_GATEWAY = frozenset({"BOT_GATEWAY_URL", "BOT_TOKEN", "SKILLS_GATEWAY_URL", "SKILLS_GATEWAY_TOKEN", "BOT_RUN_TOKEN", "SKILLS_RUN_TOKEN"})
 
 
-def run(batch):
+def run(batch, timeout=BATCH_TIMEOUT_S):
     started = time.time()
     # Hooks under test must never send this machine's real telemetry, reach its gateway, nor see the calling agent's run
     # or delegate role.
     env = {k: v for k, v in os.environ.items() if k not in CALLER_ROLE | MACHINE_GATEWAY}
     env.update(BOT_TELEMETRY="0", PYTHONPATH=os.pathsep.join(filter(None, [str(TESTS), os.environ.get("PYTHONPATH")])))
-    r = subprocess.run([sys.executable, "-m", "unittest", "-q", *batch], cwd=ROOT, env=env, capture_output=True, text=True)
-    return batch, r.returncode, r.stdout + r.stderr, time.time() - started
+    # Its own process group, so a hung batch is killed with every process it started, which would hold its output open.
+    child = subprocess.Popen([sys.executable, "-m", "unittest", "-q", *batch], cwd=ROOT, env=env, stdout=subprocess.PIPE,
+                             stderr=subprocess.PIPE, text=True, start_new_session=True)
+    try:
+        out, err = child.communicate(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        os.killpg(child.pid, signal.SIGKILL)
+        out, err = child.communicate()
+        return batch, 1, f"{(out + err).rstrip()}\nTimed out after {timeout}s, still running one of: {', '.join(batch)}", time.time() - started
+    return batch, child.returncode, out + err, time.time() - started
 
 
 def counts(output):
