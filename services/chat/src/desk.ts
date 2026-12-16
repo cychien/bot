@@ -675,7 +675,8 @@ export class Desk extends DurableObject<Env> {
          ON CONFLICT (bot, id) DO UPDATE SET provider = excluded.provider, label = excluded.label`,
         bot, connection.id, connection.provider, connection.label, now,
       );
-      this.post({ bot, role: "note", text: `Connected to ${connection.label}. Invite the bot to a channel to use it there.` }, now);
+      const how = connection.provider === "slack" ? " Invite the bot to a channel to use it there." : "";
+      this.post({ bot, role: "note", text: `Connected to ${connection.label}.${how}` }, now);
     } else {
       this.sql.exec("DELETE FROM connections WHERE bot = ? AND id = ?", bot, id);
     }

@@ -19,7 +19,7 @@ import { invites, issueInvite, revokeInvite } from "./directory";
 import { spriteTokenRoute, urlAuthRoute } from "./sprites";
 import { forwardLogs } from "./telemetry";
 import { AGENT_HEADER, SESSION_HEADER, json, sha256, unauthorized } from "./util";
-import { isSlackHook, slackHooks } from "./hooks";
+import { GITHUB_INSTALLED, githubInstalled, isSlackHook, slackHooks } from "./hooks";
 
 export { Ledger };
 export { Vault } from "./vault";
@@ -298,6 +298,7 @@ export default {
     const url = new URL(request.url);
     const path = url.pathname;
     if (isSlackHook(path)) return slackHooks(request, env, ctx);
+    if (path === GITHUB_INSTALLED && request.method === "GET") return githubInstalled(env, new URL(request.url));
     const model = /^\/model\/(anthropic|openai|chatgpt)(\/.*)$/.exec(path);
     if (model) return modelProxy(request, env, ctx, model[1] as ModelRoute, model[2]);
     if (path.startsWith("/git/")) {

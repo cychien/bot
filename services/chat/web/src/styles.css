@@ -380,3 +380,12 @@ code, pre { font-family: ui-monospace, "SF Mono", Menlo, monospace; }
 .people-row { display: grid; grid-template-columns: 1fr 1fr auto; gap: 8px; align-items: center; }
 .confirm .people-row .field { min-width: 0; margin: 0; }
 .add-person { align-self: flex-start; justify-self: start; margin-left: -6px; }
+.head-actions { display: flex; gap: 2px; }
+.repo-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; max-height: min(50vh, 420px); overflow-y: auto; }
+.repo-row { display: grid; grid-template-columns: 1fr auto; gap: 10px; align-items: center; padding: 4px 0; }
+.repo-name { display: flex; align-items: center; gap: 8px; min-width: 0; color: var(--fg); }
+.repo-name span:first-of-type { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.repo-private { font-size: 0.8rem; }
+.confirm .repo-access { width: auto; margin: 0; padding: 6px 8px; font: inherit; font-size: 0.9rem; color: var(--fg); }
+.more-repos { align-self: flex-start; margin-left: -6px; text-decoration: none; }
+.confirm .repo-access:disabled { opacity: 0.45; }

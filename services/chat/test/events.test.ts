@@ -263,3 +263,33 @@ describe("the owner's Slack settings for a bot", () => {
     expect((await call("/v1/client/bots/brew-site/slack", { method: "DELETE" })).status).toBe(401);
   });
 });
+
+describe("the owner's GitHub settings for a bot", () => {
+  const send = (path: string, body: unknown, method: string) => call(path, { session: "cs_phone", method, body: JSON.stringify(body) });
+
+  it("shows where to install the App, gives the bot repositories, records the connection, and removes it", async () => {
+    await Box.connect("bot-brew", { caps: ["config", "info"] });
+    const phone = await device();
+    expect(await (await call("/v1/client/bots/brew-site/github", { session: "cs_phone" })).json()).toEqual({
+      links: [{ installation: 77, label: "cychien" }],
+      installUrl: "https://github.com/apps/bucky/installations/new?state=brew-site",
+      connection: null,
+    });
+    expect(await (await call("/v1/client/github/77/repos", { session: "cs_phone" })).json()).toEqual([{ id: 501, slug: "cychien/garden", private: true }, { id: 502, slug: "cychien/notes", private: false }]);
+    expect(await (await send("/v1/client/bots/brew-site/github", { installation: 77, repos: [] }, "PUT")).json()).toEqual({ error: "Pick at least one repository." });
+
+    const info = (await (await send("/v1/client/bots/brew-site/github", { installation: 77, repos: [{ id: 501, access: "write" }, { id: 502, access: "read" }] }, "PUT")).json()) as Settings;
+    expect(info.connections).toEqual([{ id: "github", provider: "github", label: "GitHub cychien, 2 repositories", canAsk: [] }]);
+    expect(phone.lines("brew-site").at(-1)).toEqual(["note", "Connected to GitHub cychien, 2 repositories."]);
+    expect(((await (await call("/v1/client/bots/brew-site/github", { session: "cs_phone" })).json()) as { connection: unknown }).connection).toEqual({
+      installation: 77,
+      label: "cychien",
+      repos: [{ id: 501, slug: "cychien/garden", access: "write" }, { id: 502, slug: "cychien/notes", access: "read" }],
+    });
+
+    const removed = (await (await send("/v1/client/bots/brew-site/github", {}, "DELETE")).json()) as Settings;
+    expect(removed.connections).toEqual([]);
+    expect((await gateway().bots()).at(-1)).toEqual(["githubDetach", "brew-site"]);
+    expect((await call("/v1/client/bots/nobody/github", { session: "cs_phone" })).status).toBe(404);
+  });
+});

@@ -40,6 +40,12 @@ export interface Env {
   GITHUB_APP_PRIVATE_KEY?: string;
   /** GitHub's API base; unset in production. A local run points it at a fake. */
   GITHUB_API?: string;
+  /** github.com, unset in production; a local run points it at a fake. */
+  GITHUB_WEB?: string;
+  /** The App's slug (its install page) and its OAuth client, which proves who installed it. */
+  GITHUB_APP_SLUG?: string;
+  GITHUB_CLIENT_ID?: string;
+  GITHUB_CLIENT_SECRET?: string;
   /** The repository whose global AGENTS.md and skills the client's library edits, as owner/name, and its branch. */
   LIBRARY_REPO?: string;
   LIBRARY_BRANCH?: string;

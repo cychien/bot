@@ -358,6 +358,38 @@ export async function installationToken(env: Env, request: TokenRequest, now: nu
   return write ? strip(write) : notInstalled();
 }
 
+/** A token for one repository a bot's connection grants: minted on the account's own installation for the repository's
+ * id, so a renamed or recreated repository is not the one allowed. A write also needs the land ruleset, checked on every
+ * request with the read token, and the repository GitHub reports must still be that id. */
+export async function connectionToken(env: Env, installation: number, repo: RepoName, repoId: number, access: Access, now: number): Promise<string | Refusal> {
+  aim(env);
+  if (!env.GITHUB_APP_ID || !env.GITHUB_APP_PRIVATE_KEY) return { status: 503, error: "not_configured", message: "The gateway has no GitHub App." };
+  const slug = `${repo.owner}/${repo.name}`;
+  let jwt: string | undefined;
+  const obtain = async (want: Access): Promise<string> => {
+    const key = `${env.GITHUB_APP_ID}:i${installation}:${repoId}:${want}`;
+    const held = minted.get(key);
+    if (held && held.expires - TOKEN_MARGIN_MS > now) return held.token;
+    jwt ??= await appJwt(env, now);
+    const token = await mint(installation, repo, want, jwt, repoId);
+    minted.set(key, { ...token, bot: "", repo: slug, access: want, permissions: PERMISSIONS[want], expires: Date.parse(token.expires_at) });
+    return token.token;
+  };
+  try {
+    const read = await obtain("read");
+    if (access === "read") return read;
+    const checked = await gate(repo, read);
+    if (checked.repoId !== repoId) return { status: 404, error: "not_installed", message: `${slug} is no longer the repository this bot was given.` };
+    if (checked.reason) return { status: 409, error: "not_gated", message: `No write to ${slug}: ${checked.reason}. Run land.py setup there first.` };
+    return await obtain("write");
+  } catch (error) {
+    if (!(error instanceof GitHubFailure)) throw error;
+    for (const want of ["read", "write"]) minted.delete(`${env.GITHUB_APP_ID}:i${installation}:${repoId}:${want}`);
+    if (error.status === 404 || error.status === 422) return { status: 404, error: "not_installed", message: `The App's installation no longer reaches ${slug}: ${error.message}` };
+    return { status: 502, error: error.status === null ? "upstream_unreachable" : "upstream_error", message: error.message };
+  }
+}
+
 /** The repository's id and default branch, read with the App's read token, so only a repository the owner installed the
  * App on has one; else the Refusal. The token must have been minted for the repository the slug names now: a public
  * repository reads with any token, so a cached one for a repository since renamed away would vouch for whatever took

@@ -5,6 +5,7 @@ import { ACCOUNT_ID, type AccountId } from "./identity";
 import type { Env } from "./env";
 import { connectorEvent, slackEvent, verified, type SlackEvent } from "./connectors/slack";
 import type { SlackHook } from "./connectors/slackstore";
+import { installationOwned, readLinkState } from "./connectors/github";
 import { vault } from "./vault";
 
 const SLACK_HOOK = /^\/hooks\/slack\/([a-z0-9]+)\/([A-Za-z0-9_-]{16,64})$/;
@@ -69,6 +70,32 @@ async function installed(env: Env, url: URL): Promise<Response> {
   await env.NOTICES?.connectionChanged?.(account as AccountId, done.bot, { id: "slack", provider: "slack", label: done.label }, "slack");
   const back = env.APP_ORIGIN ? `${env.APP_ORIGIN}/bots/${encodeURIComponent(done.bot)}/info` : null;
   return back ? Response.redirect(back, 302) : page("Slack is connected", `The bot is in ${done.label}. Invite it to a channel to use it there.`);
+}
+
+export const GITHUB_INSTALLED = "/hooks/github/installed";
+
+/** GitHub's redirect after someone installed (or reconfigured) the App from a bot's settings. The installation joins the
+ * account only once that person's own GitHub sign-in shows they can see it, and it is routed for its webhooks. */
+export async function githubInstalled(env: Env, url: URL): Promise<Response> {
+  const state = await readLinkState(env, url.searchParams.get("state") ?? "", Date.now());
+  if (!state) return page("GitHub was not connected", "This link is not one Bucky made, or it expired. Connect GitHub again from the bot's settings.");
+  if (url.searchParams.get("setup_action") === "request") {
+    return page("Waiting for an organization owner", "GitHub sent your request to install the App to the organization's owners. Connect GitHub again from the bot's settings once they approve it.");
+  }
+  const installation = Number(url.searchParams.get("installation_id"));
+  const code = url.searchParams.get("code");
+  if (!Number.isSafeInteger(installation) || installation <= 0 || !code) {
+    return page("GitHub was not connected", "GitHub did not finish the install. Connect GitHub again from the bot's settings.");
+  }
+  const owned = await installationOwned(env, code, installation).catch((e: unknown) => ({ error: e instanceof Error ? e.message : String(e) }));
+  if ("error" in owned) return page("GitHub was not connected", owned.error);
+  await vault(env, state.account).githubLinked(installation, owned.label);
+  await env.DIRECTORY.prepare("INSERT OR IGNORE INTO routes (provider, external, account, grant_id) VALUES ('github', ?, ?, ?)")
+    .bind(String(installation), state.account, String(installation))
+    .run();
+  console.log(JSON.stringify({ "event.name": "gateway.github_linked", "gateway.ok": true }));
+  const back = env.APP_ORIGIN ? `${env.APP_ORIGIN}/bots/${encodeURIComponent(state.bot)}/info?github=${installation}` : null;
+  return back ? Response.redirect(back, 302) : page("GitHub is connected", `${owned.label} is linked. Pick the bot's repositories in its settings.`);
 }
 
 function page(title: string, text: string): Response {

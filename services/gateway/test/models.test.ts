@@ -377,13 +377,13 @@ describe("the git proxy", () => {
     expect(parseApiPath("GET", "/github/api/repos/cychien/bot/../../user")).toBeNull();
   });
 
-  it("refuses a machine without a token, and a bot of another account until it has a GitHub connection", async () => {
+  it("refuses a machine without a token, and a bot whose GitHub connection does not include the repository", async () => {
     const unauth = await gateway("/git/cychien/bot.git/info/refs?service=git-upload-pack");
     expect(unauth.status).toBe(401);
     expect(unauth.headers.get("www-authenticate")).toBe('Basic realm="Bucky"');
     const token = await bot("gitter");
     const other = await gateway("/git/cychien/bot.git/info/refs?service=git-upload-pack", { headers: { authorization: `Basic ${btoa(`x:${token}`)}` } });
-    expect(other.status).toBe(403);
+    expect([other.status, await other.json()]).toEqual([404, { message: "This bot's GitHub connection does not include cychien/bot." }]);
     expect(sent).toEqual([]);
   });
 });
