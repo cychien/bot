@@ -1,7 +1,7 @@
 // The daemon end to end on this machine: the real journal, supervisor, link, and doorbell, against a fake Desk and a
 // fake `claude` that keeps transcripts and session locks the way the real one does.
 import assert from "node:assert/strict";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
@@ -112,7 +112,25 @@ describe("box against a fake Desk", () => {
   test("dials with the bot token and says hello with its project, Sprite, URL, and no hot sessions", async () => {
     await boot();
     await desk.until("hello", () => desk.frames.length > 0);
-    assert.deepEqual(desk.frames[0], { t: "hello", v: 1, project: "brew-site", sprite: "brew-site", url: "http://127.0.0.1:9/", hot: [], repos: [], caps: ["config"] });
+    assert.deepEqual(desk.frames[0], { t: "hello", v: 1, project: "brew-site", sprite: "brew-site", url: "http://127.0.0.1:9/", hot: [], repos: [], caps: ["config"], harnesses: ["claude", "codex"] });
+  });
+
+  test("Codex's models reach the Desk before any conversation, from a short-lived app-server that opens no thread", async () => {
+    await boot();
+    await desk.until("codex models", () => desk.frames.some((f) => f.t === "models"));
+    assert.deepEqual(desk.frames.filter((f) => f.t === "models"), [
+      {
+        t: "models",
+        harness: "codex",
+        models: [
+          { value: "gpt-6.3-astra", name: "GPT-6.3-Astra", description: "Most capable.", efforts: ["low", "medium", "high", "xhigh", "max", "ultra"] },
+          { value: "gpt-6.2-astra", name: "GPT-6.2-Astra", description: "Previous generation.", efforts: ["low"] },
+        ],
+      },
+    ]);
+    const log = readFileSync(join(root, "codex.jsonl"), "utf8").trim().split("\n").map((l) => JSON.parse(l) as { args?: string[]; method?: string });
+    assert.equal(log.filter((l) => l.args).length, 1);
+    assert.deepEqual(readdirSync(join(root, "state")).filter((f) => f.endsWith(".thread")), []);
   });
 
   test("a turn Claude Code starts itself when a background task ends reaches the Desk as a turn of its own, with its reply", async () => {
@@ -267,10 +285,11 @@ describe("box against a fake Desk", () => {
     assert.equal(starts().length, 1);
     assert.deepEqual(starts()[0]!.args.slice(-4), ["--model", "opus", "--effort", "high"]);
     assert.deepEqual(
-      desk.frames.filter((f) => f.t === "models"),
+      desk.frames.filter((f) => f.t === "models" && f.harness === "claude"),
       [
         {
           t: "models",
+          harness: "claude",
           models: [
             { value: "default", name: "Default (recommended)", description: "Sonnet 5.5 · Efficient for routine tasks", efforts: ["low", "medium", "high", "xhigh", "max"] },
             { value: "opus", name: "Opus", description: "Opus 5.5 · Best for everyday, complex tasks", efforts: ["low", "medium", "high", "xhigh", "max"] },

@@ -452,7 +452,16 @@ function Home({ onSignedOut }: { onSignedOut: () => void }) {
       </main>
       {showInfo && bot && (
         <aside className="info-pane">
-          <BotInfo key={bot.id} scope={bot.id} title={bot.name} seq={state.infoSeq[bot.id]} offline={link !== "open"} wide={wide} onBack={() => toggleInfo(bot.id)} />
+          <BotInfo
+            key={bot.id}
+            scope={bot.id}
+            title={bot.name}
+            seq={state.infoSeq[bot.id]}
+            offline={link !== "open"}
+            wide={wide}
+            runs={{ harness: bot.harness ?? "claude", harnesses: bot.harnesses ?? ["claude"], pick: (harness) => linkRef.current?.send({ t: "harness", bot: bot.id, harness }) }}
+            onBack={() => toggleInfo(bot.id)}
+          />
         </aside>
       )}
     </div>

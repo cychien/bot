@@ -38,7 +38,7 @@ export type SignInAnswer = ModelLoginView | { pending: { code: string; url: stri
 
 export interface MachineAuth {
   claude: { env: Record<string, string> } | null;
-  codex: { env: Record<string, string>; config: Record<string, string>; chatgpt: { accessToken: string; accountId: string } | null } | null;
+  codex: { env: Record<string, string>; config: Record<string, string>; chatgpt: { accessToken: string; accountId: string; planType: string | null } | null } | null;
   git: Record<string, string>;
 }
 

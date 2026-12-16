@@ -116,7 +116,7 @@ export type BoxFrame =
   /** First frame on every connection. `project` is the bot this Sprite runs (its id in the client),
    * `sprite` the Sprite this box runs on, and `url` its own HTTP URL, refused unless it is the doorbell the Desk
    * derives; `hot` lists sessions with a live process (a turn to them starts without a spawn). */
-  | { t: "hello"; v: number; project: string; sprite: string; url: string; hot: SessionId[]; repos: RepoSlug[]; caps?: string[] }
+  | { t: "hello"; v: number; project: string; sprite: string; url: string; hot: SessionId[]; repos: RepoSlug[]; caps?: string[]; harnesses?: HarnessId[] }
   | { t: "synced"; rev: number; ok: boolean; detail: string | null }
   | { t: "accepted"; seq: number; turn: TurnId }
   /** Claude Code took the turn: it echoed the message back (`--replay-user-messages`). The owner's "it started" signal.
@@ -138,7 +138,8 @@ export type BoxFrame =
   | { t: "commands"; commands: Command[] }
   /** Not durable: the models Claude Code on this Sprite offers, as its `/model` lists them, sent once known and on every
    * link open. */
-  | { t: "models"; models: ModelOption[] }
+  /** The models a harness offers; none named means Claude Code, as boxes before Codex sent. */
+  | { t: "models"; models: ModelOption[]; harness?: HarnessId }
   /** Not durable: whether this Sprite holds the library at `commit` now; `detail` says why not. */
   | { t: "library"; commit: string; ok: boolean; detail: string | null }
   /** The bot asks the owner something mid-turn (its `ask_user` tool): a card with the options to tap, and a push. */
@@ -176,6 +177,7 @@ function commands(value: unknown): Command[] | null {
 /** The coding agents a bot can run its conversations on. */
 export const HARNESSES = ["claude", "codex"] as const;
 export type HarnessId = (typeof HARNESSES)[number];
+export const HARNESS_NAMES: Record<HarnessId, string> = { claude: "Claude Code", codex: "Codex" };
 
 /** A model the owner can pick, as Claude Code's `/model` lists it. `value` is what `--model` takes ("default", "opus",
  * a full model id); `efforts` are the reasoning efforts it takes, none when it takes no effort setting. */
@@ -390,7 +392,18 @@ export function parseBoxFrame(data: string): BoxFrame | null {
       if (!Array.isArray(f.hot) || !f.hot.every(id)) return null;
       const slugs = repos(f.repos);
       if (!slugs) return null;
-      return { t: "hello", v: f.v, project: f.project, sprite: f.sprite, url: f.url, hot: f.hot as string[], repos: slugs, ...(Array.isArray(f.caps) && f.caps.includes("config") ? { caps: ["config"] } : {}) };
+      const harnesses = Array.isArray(f.harnesses) ? f.harnesses.filter(harnessId) : null;
+      return {
+        t: "hello",
+        v: f.v,
+        project: f.project,
+        sprite: f.sprite,
+        url: f.url,
+        hot: f.hot as string[],
+        repos: slugs,
+        ...(Array.isArray(f.caps) && f.caps.includes("config") ? { caps: ["config"] } : {}),
+        ...(harnesses ? { harnesses } : {}),
+      };
     }
     case "synced":
       return count(f.rev) && typeof f.ok === "boolean" && (f.detail === null || typeof f.detail === "string")
@@ -424,7 +437,8 @@ export function parseBoxFrame(data: string): BoxFrame | null {
     }
     case "models": {
       const list = models(f.models);
-      return list ? { t: "models", models: list } : null;
+      if (!list || (f.harness !== undefined && !harnessId(f.harness))) return null;
+      return { t: "models", models: list, ...(f.harness === undefined ? {} : { harness: f.harness }) };
     }
     case "library":
       if (!commitId(f.commit) || typeof f.ok !== "boolean" || !(f.detail === null || typeof f.detail === "string")) return null;

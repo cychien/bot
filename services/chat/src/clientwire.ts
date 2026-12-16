@@ -1,7 +1,7 @@
 // The client's WebSocket protocol, JSON both ways. The PWA (web/) imports these types, so a frame changed here fails
 // the other side's typecheck.
 import type { BotState, TurnState } from "./model";
-import { ATTACHMENTS_PER_MESSAGE, ATTACHMENT_MAX_BYTES, type AttachmentRef, type Command, type ModelOption, type Outcome, type Step, attachmentRefs, effortValue, modelValue } from "./wire";
+import { ATTACHMENTS_PER_MESSAGE, ATTACHMENT_MAX_BYTES, type AttachmentRef, type Command, type ModelOption, type Outcome, type Step, type HarnessId, attachmentRefs, effortValue, harnessId, modelValue } from "./wire";
 
 export type { AttachmentRef, BotState, Command, ModelOption, Outcome, Step, TurnState };
 export type { LibraryChange, LibraryEntry, LibraryFile, LibraryTree } from "../../gateway/src/contract";
@@ -26,6 +26,9 @@ export interface BotView {
   model: string | null;
   /** The effort the owner last picked for each model, by model value ("default" for Claude Code's default model). */
   efforts: Record<string, string>;
+  /** The harness its new conversations start on, and the ones its machine runs. */
+  harness: HarnessId;
+  harnesses: HarnessId[];
 }
 
 /** One line of work in a bot's chat: its own Claude Code conversation, running beside the bot's other tabs. Every bot
@@ -195,6 +198,8 @@ export type ClientFrame =
   /** The owner picked a model and effort in a tab, as `/model` does: its conversation runs its next turn with them, and
    * every new tab of the bot starts on them. */
   | { t: "model"; bot: string; tab: string | null; model: string; effort: string | null }
+  /** The harness the bot's new conversations start on. */
+  | { t: "harness"; bot: string; harness: HarnessId }
   | { t: "make"; clientId: string; name: string; job: string }
   | { t: "retry"; bot: string }
   | { t: "rename"; bot: string; name: string }
@@ -273,6 +278,8 @@ export function parseClientFrame(data: string): ClientFrame | null {
     }
     case "model":
       return bot && modelValue(frame.model) && (frame.effort === null || effortValue(frame.effort)) ? { t: "model", bot, tab, model: frame.model, effort: frame.effort } : null;
+    case "harness":
+      return bot && harnessId(frame.harness) ? { t: "harness", bot, harness: frame.harness } : null;
     case "make": {
       const clientId = text(frame.clientId, 64);
       const name = text(frame.name, BOT_NAME_LIMIT);

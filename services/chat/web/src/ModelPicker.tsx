@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { DEFAULT_MODEL, type ModelOption } from "../../src/clientwire";
 import { effortLabel, optionOf, rememberedEffort } from "./models";
 
-/** Claude Code's `/model` picker for one tab: a model from the list Claude Code gives, and its reasoning effort. */
+/** The `/model` picker for one tab: a model from the list the bot's harness gives, and its reasoning effort. */
 export function ModelPicker(props: {
   open: boolean;
   models: ModelOption[];
@@ -14,7 +14,7 @@ export function ModelPicker(props: {
   onClose: () => void;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
-  const [model, setModel] = useState(props.model ?? DEFAULT_MODEL);
+  const [model, setModel] = useState(props.model ?? optionOf(props.models, null)?.value ?? DEFAULT_MODEL);
   const [effort, setEffort] = useState(props.effort);
   const option = optionOf(props.models, model);
 
@@ -22,12 +22,12 @@ export function ModelPicker(props: {
     const el = dialog.current;
     if (!el) return;
     if (props.open && !el.open) {
-      setModel(props.model ?? DEFAULT_MODEL);
+      setModel(props.model ?? optionOf(props.models, null)?.value ?? DEFAULT_MODEL);
       setEffort(props.effort);
       el.showModal();
     }
     if (!props.open && el.open) el.close();
-  }, [props.open, props.model, props.effort]);
+  }, [props.open, props.model, props.effort, props.models]);
 
   function choose(next: ModelOption) {
     setModel(next.value);

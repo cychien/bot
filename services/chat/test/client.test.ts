@@ -633,7 +633,7 @@ describe("bots of their own", () => {
     const phone = await device();
     await phone.send({ t: "make", clientId: "k1", name: "Garden Site!", job: "Keep the garden site fresh." });
     await vi.waitFor(() => expect(phone.frames.some((f) => f.t === "made")).toBe(true));
-    expect(phone.frames.find((f) => f.t === "made")).toEqual({ t: "made", clientId: "k1", bot: { id: "garden-site", name: "Garden Site!", online: false, state: "making", job: "Keep the garden site fresh.", model: null, efforts: {} } });
+    expect(phone.frames.find((f) => f.t === "made")).toEqual({ t: "made", clientId: "k1", bot: { id: "garden-site", name: "Garden Site!", online: false, state: "making", job: "Keep the garden site fresh.", model: null, efforts: {}, harness: "claude", harnesses: ["claude"] } });
     expect(await gateway().bots()).toEqual([["make", "garden-site", "Keep the garden site fresh."]]);
     await phone.send({ t: "make", clientId: "k1", name: "Garden Site!", job: "Keep the garden site fresh." });
     expect(await gateway().bots()).toHaveLength(1);

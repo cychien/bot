@@ -13,6 +13,7 @@ import {
   OPENAI_AUTH,
   REFRESH_AHEAD_MS,
   chatgptTokens,
+  jwtClaims,
   labelOf,
   type ModelCredential,
   type ModelLoginKind,
@@ -145,6 +146,21 @@ export class Vault extends DurableObject<Env> {
       if (row) kinds[provider] = row.kind;
     }
     return kinds;
+  }
+
+  /** Who a bot's ChatGPT sign-in is, without its tokens: the account id routes a request and the plan type shapes what
+   * Codex offers, and neither is a secret. Null when the bot runs OpenAI on anything else. */
+  async chatgptIdentity(account: AccountId, bot: BotId): Promise<{ accountId: string; planType: string | null } | null> {
+    const row = this.loginFor(bot, "openai");
+    if (!row || row.kind !== "subscription") return null;
+    try {
+      const secret = JSON.parse(await unseal(await kek(this.env), where(account, row.id), row.sealed)) as ModelSecret;
+      if (!("accountId" in secret)) return null;
+      const plan = (jwtClaims(secret.accessToken)["https://api.openai.com/auth"] as { chatgpt_plan_type?: unknown } | undefined)?.chatgpt_plan_type;
+      return { accountId: secret.accountId, planType: typeof plan === "string" ? plan : null };
+    } catch {
+      return null;
+    }
   }
 
   /** The credential a live bot runs `provider` on. `epoch` is the token's, checked here at the source, so a revoked

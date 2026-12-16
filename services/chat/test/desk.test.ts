@@ -735,3 +735,78 @@ describe("the machine pool", () => {
     expect(phone.lines("fern").filter(([role]) => role === "note").map(([, text]) => text)).toEqual(["Could not set up Fern: Every Fly organization of the pool is full. Register another on the gateway's admin page."]);
   });
 });
+
+describe("a bot's harness", () => {
+  const CLAUDE_MODELS = [{ value: "default", name: "Default", description: "Sonnet", efforts: ["low", "high"] }];
+  const CODEX_MODELS = [{ value: "gpt-5.5", name: "GPT-5.5", description: "Frontier", efforts: ["low", "medium", "high"] }];
+
+  it("starts a new conversation on the picked harness, and holds it for a box that does not have that harness", async () => {
+    const old = await project();
+    const first = await ask(old, "one");
+    expect(old.turns().at(-1)!.session).toEqual({ id: first.session, fresh: true });
+    await old.durable({ t: "finished", turn: first.turn, outcome: { kind: "done" }, reply: "ok", usage: null, at: now() });
+
+    await phone.send({ t: "harness", bot: "brew-site", harness: "codex" });
+    expect(phone.events().filter((e) => e.kind === "bot").at(-1)!.bot).toMatchObject({ harness: "codex", harnesses: ["claude"], model: null });
+    const follow = await ask(old, "two");
+    expect(old.turns().at(-1)).toMatchObject({ turn: follow.turn, session: { id: first.session, fresh: false } });
+    await old.durable({ t: "finished", turn: follow.turn, outcome: { kind: "done" }, reply: "ok", usage: null, at: now() });
+
+    await phone.send({ t: "fresh", bot: "brew-site" });
+    const held = await ask(old, "three");
+    await ask(old, "four");
+    expect(old.turns().map((t) => t.turn)).toEqual([first.turn, follow.turn]);
+    expect(notes()).toEqual(["brew-site is set to run on Codex, which its machine does not have yet. The message waits until it does, or switch the bot back in its settings."]);
+
+    old.ws.close(1000, "update");
+    await tick(0);
+    const updated = await Box.connect("bot-brew", { harnesses: ["claude", "codex"] });
+    await tick(0);
+    expect(updated.turns().map((t) => [t.turn, t.session])).toEqual([[held.turn, { id: held.session, fresh: true, harness: "codex" }]]);
+    expect(phone.events().filter((e) => e.kind === "bot").at(-1)!.bot).toMatchObject({ harness: "codex", harnesses: ["claude", "codex"] });
+
+    await phone.send({ t: "harness", bot: "brew-site", harness: "claude" });
+    await phone.send({ t: "fresh", bot: "brew-site" });
+    await updated.durable({ t: "finished", turn: held.turn, outcome: { kind: "done" }, reply: "ok", usage: null, at: now() });
+    expect(updated.turns().at(-1)!.session).toEqual({ id: held.session, fresh: false });
+  });
+
+  it("keeps each harness's models and offers the bot's own, so a pick is checked against the harness it runs on", async () => {
+    const box = await project();
+    await box.send({ t: "models", models: CLAUDE_MODELS });
+    await box.send({ t: "models", models: CODEX_MODELS, harness: "codex" });
+    const told = () => phone.events().filter((e) => e.kind === "models").map((e) => e.models[0].value);
+    expect(told()).toEqual(["default"]);
+
+    await phone.send({ t: "model", bot: "brew-site", tab: null, model: "gpt-5.5", effort: "medium" });
+    expect((await rows("SELECT model FROM projects"))[0]).toEqual({ model: null });
+
+    await phone.send({ t: "harness", bot: "brew-site", harness: "codex" });
+    expect(told()).toEqual(["default", "gpt-5.5"]);
+    await phone.send({ t: "model", bot: "brew-site", tab: null, model: "gpt-5.5", effort: "medium" });
+    expect((await rows("SELECT model, efforts FROM projects"))[0]).toEqual({ model: "gpt-5.5", efforts: '{"gpt-5.5":"medium"}' });
+
+    const later = await device("cs_phone");
+    expect(later.frames[0]!.models).toEqual({ "brew-site": CODEX_MODELS });
+  });
+
+  it("keeps a conversation's model on the harness it runs on: a pick on the other harness's list, or a new conversation after a switch, does not carry over", async () => {
+    const box = await project();
+    await box.send({ t: "hello", v: 1, project: "brew-site", sprite: "brew-site", url: "https://http--brew-site--default--bot-979.sprites.app", hot: [], repos: [], harnesses: ["claude", "codex"] });
+    await box.send({ t: "models", models: [...CLAUDE_MODELS, { value: "opus", name: "Opus", description: "Opus", efforts: [] }] });
+    await box.send({ t: "models", models: CODEX_MODELS, harness: "codex" });
+    await phone.send({ t: "model", bot: "brew-site", tab: null, model: "opus", effort: null });
+    const first = await ask(box, "one");
+    await box.durable({ t: "finished", turn: first.turn, outcome: { kind: "done" }, reply: "ok", usage: null, at: now() });
+
+    await phone.send({ t: "harness", bot: "brew-site", harness: "codex" });
+    await phone.send({ t: "model", bot: "brew-site", tab: null, model: "gpt-5.5", effort: "high" });
+    const follow = await ask(box, "two");
+    expect(box.turns().at(-1)).toMatchObject({ turn: follow.turn, session: { id: first.session, fresh: false }, choice: { model: "opus", effort: null } });
+    await box.durable({ t: "finished", turn: follow.turn, outcome: { kind: "done" }, reply: "ok", usage: null, at: now() });
+
+    await phone.send({ t: "fresh", bot: "brew-site" });
+    const fresh = await ask(box, "three");
+    expect(box.turns().at(-1)).toMatchObject({ turn: fresh.turn, session: { fresh: true, harness: "codex" }, choice: { model: "gpt-5.5", effort: "high" } });
+  });
+});

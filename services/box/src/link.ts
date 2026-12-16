@@ -3,7 +3,7 @@
 // the link like every other. A keep-warm ring from the Desk is the same request with no session.
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
-import { type BoxFrame, type DeskFrame, type SessionRef, WIRE_VERSION, parseDeskFrame } from "../../chat/src/wire.ts";
+import { type BoxFrame, type DeskFrame, type HarnessId, type SessionRef, WIRE_VERSION, parseDeskFrame } from "../../chat/src/wire.ts";
 import type { Emit } from "./claude.ts";
 import type { BoxConfig, Hold } from "./config.ts";
 import type { Journal } from "./journal.ts";
@@ -14,6 +14,8 @@ export interface LinkHandlers {
   frame(frame: DeskFrame): void;
   /** The link opened and hello went out; the Desk is about to resend what it holds. */
   opened(): void;
+  /** The harnesses this machine runs, declared in hello. */
+  harnesses?(): HarnessId[];
 }
 
 export class DeskLink implements Outbound {
@@ -63,6 +65,7 @@ export class DeskLink implements Outbound {
         hot: this.hot(),
         repos: landRepos(this.config.land.runnerJson),
         caps: ["config"],
+        harnesses: this.handlers.harnesses?.() ?? ["claude"],
       });
       for (const frame of this.journal.unacked()) this.send(frame);
       this.handlers.opened();

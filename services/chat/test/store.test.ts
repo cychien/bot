@@ -22,7 +22,7 @@ const message = (id: number, tabId: string, extra: Partial<MessageView> = {}): M
   ...extra,
 });
 const snapshot = (tabs: TabView[], messages: MessageView[]): State =>
-  reduce(EMPTY, { kind: "frame", frame: { t: "snapshot", seq: 1, bots: [{ id: "brew", name: "brew", online: true, state: "ready", job: null, model: null, efforts: {} }], tabs, messages, turns: [], commands: {}, models: {} } });
+  reduce(EMPTY, { kind: "frame", frame: { t: "snapshot", seq: 1, bots: [{ id: "brew", name: "brew", online: true, state: "ready", job: null, model: null, efforts: {}, harness: "claude", harnesses: ["claude"] }], tabs, messages, turns: [], commands: {}, models: {} } });
 
 describe("tabs in the client", () => {
   it("keeps each tab's messages apart, and lists open tabs Main first and closed ones last closed first", () => {

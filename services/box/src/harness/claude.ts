@@ -7,7 +7,7 @@ import type { ModelChoice, Outcome, TurnId } from "../../../chat/src/wire.ts";
 import { Background as Tasks } from "../background.ts";
 import { FRESH_READING, INITIALIZE_LINE, LIMIT, type Reading, choiceLines, inTerminal, limitResetsAt, parseLine, spawnSpec, translate, userLine } from "../claude.ts";
 import type { BoxConfig } from "../config.ts";
-import type { Background, Harness, HarnessEvent, HarnessSession, OpenSpec, TurnInput } from "./harness.ts";
+import type { Background, Catalog, Harness, HarnessEvent, HarnessSession, OpenSpec, TurnInput } from "./harness.ts";
 
 export const END_GRACE_MS = 10_000;
 const TAIL_LIMIT = 4000;
@@ -25,6 +25,10 @@ export class ClaudeHarness implements Harness {
     this.spawner = spawner;
     this.now = now;
     this.env = env;
+  }
+
+  async catalog(): Promise<Catalog | null> {
+    return null;
   }
 
   open(spec: OpenSpec, on: (event: HarnessEvent) => void): HarnessSession {

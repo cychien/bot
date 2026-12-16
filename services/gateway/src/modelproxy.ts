@@ -7,9 +7,9 @@
 // is handed the finished request and holds nothing at rest.
 import type { Env } from "./env";
 import type { Identity } from "./identity";
-import { LEND_MS, type MachineAuth, type ModelCredential, type ModelProvider } from "./modelauth";
+import { LEND_MS, type MachineAuth, type ModelCredential, type ModelLoginKind, type ModelProvider } from "./modelauth";
 import { recordCall } from "./telemetry";
-import { dropEpochs, machineCaller, placeholder, presentedToken, type MachineCaller } from "./tokens";
+import { chatgptPlaceholder, dropEpochs, machineCaller, placeholder, presentedToken, type MachineCaller } from "./tokens";
 import { base64url } from "./util";
 import { vault, type Lent } from "./vault";
 
@@ -231,5 +231,34 @@ export async function machineAuth(env: Env, who: Identity, token: string, gatewa
         },
       }
     : null;
-  return { claude, codex: null, git: machineGitConfig(gatewayOrigin, token) };
+  return { claude, codex: await codexAuth(env, who, kinds.openai, token, gatewayOrigin), git: machineGitConfig(gatewayOrigin, token) };
+}
+
+const toml = (value: string) => JSON.stringify(value);
+
+/** Codex's routes: an API key through a provider of the gateway's, keyed by the placeholder; a ChatGPT sign-in through
+ * the gateway's ChatGPT route, signed in with a placeholder login whose account id is the real one, since ChatGPT
+ * routes by it. */
+async function codexAuth(env: Env, who: Identity, kind: ModelLoginKind | undefined, token: string, gatewayOrigin: string): Promise<MachineAuth["codex"]> {
+  if (kind === "api-key") {
+    return {
+      env: { BUCKY_OPENAI_KEY: placeholder("openai-key", token) },
+      config: {
+        model_provider: toml("bucky"),
+        "model_providers.bucky.name": toml("Bucky"),
+        "model_providers.bucky.base_url": toml(`${gatewayOrigin}/model/openai/v1`),
+        "model_providers.bucky.env_key": toml("BUCKY_OPENAI_KEY"),
+        "model_providers.bucky.wire_api": toml("responses"),
+      },
+      chatgpt: null,
+    };
+  }
+  if (kind !== "subscription") return null;
+  const account = await vault(env, who.account).chatgptIdentity(who.account, who.bot);
+  if (!account) return null;
+  return {
+    env: {},
+    config: { chatgpt_base_url: toml(`${gatewayOrigin}/model/chatgpt/backend-api/`), openai_base_url: toml(`${gatewayOrigin}/model/chatgpt/backend-api/codex`) },
+    chatgpt: { accessToken: chatgptPlaceholder(token, account, Date.now()), accountId: account.accountId, planType: account.planType },
+  };
 }
