@@ -62,6 +62,7 @@ export class DeskLink implements Outbound {
         url: this.config.url.href,
         hot: this.hot(),
         repos: landRepos(this.config.land.runnerJson),
+        caps: ["config"],
       });
       for (const frame of this.journal.unacked()) this.send(frame);
       this.handlers.opened();
@@ -164,7 +165,7 @@ export class DeskLink implements Outbound {
 
   /** What the bot offers (its slash commands, its models), if the link is open: not durable, the next open sends it
    * again. */
-  sendOffer(frame: Extract<BoxFrame, { t: "commands" | "models" | "library" }>): void {
+  sendOffer(frame: Extract<BoxFrame, { t: "commands" | "models" | "library" | "synced" }>): void {
     if (this.open) this.send(frame);
   }
 

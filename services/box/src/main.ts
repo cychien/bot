@@ -17,6 +17,7 @@ import { DeskLink, Doorbell, holdAction } from "./link.ts";
 import { Journal } from "./journal.ts";
 import { LandDrain } from "./land.ts";
 import { LibrarySync, LibraryWatch } from "./library.ts";
+import { ConfigSync, configUrl, syncPaths } from "./sync.ts";
 import { previewMain } from "./preview/cli.ts";
 
 async function readStdin(): Promise<string> {
@@ -79,6 +80,15 @@ export async function start(config: BoxConfig, env: NodeJS.ProcessEnv = process.
     commands.rescan();
   });
   const library = new LibrarySync(config.skit, (frame) => link.sendOffer(frame), () => watch.check(), env);
+  const settings = new ConfigSync(
+    syncPaths(home, config.home),
+    { url: configUrl(config.desk), token: config.botToken },
+    (frame) => link.sendOffer(frame),
+    () => {
+      supervisor.refresh();
+      commands.rescan();
+    },
+  );
   const runners = new LibraryWatch(config.land.runnerJson, () => link.redial());
   land.sweep();
   const awake = new AwakeLease(config.spriteEnv);
@@ -95,6 +105,7 @@ export async function start(config: BoxConfig, env: NodeJS.ProcessEnv = process.
       else if (frame.t === "land") land.run();
       else if (frame.t === "land-stop") land.stop();
       else if (frame.t === "library") library.sync(frame.commit);
+      else if (frame.t === "sync") settings.need(frame.rev);
     },
     opened: () => {
       commands.opened();
@@ -119,7 +130,7 @@ export async function start(config: BoxConfig, env: NodeJS.ProcessEnv = process.
     lastTick = now;
     supervisor.reap();
     link.keepalive();
-    const busy = supervisor.busy() || land.busy() || library.busy();
+    const busy = supervisor.busy() || land.busy() || library.busy() || settings.busy();
     awake.update(busy);
     const action = holdAction(
       config.hold,
