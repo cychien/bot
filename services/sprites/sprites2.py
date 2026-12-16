@@ -81,11 +81,12 @@ class Sprites:
             raise
         return found[-1].get("data", found[-1]) if found else None
 
-    def guest(self, step, sprite, argv, stdin=None):
-        """Run `argv` in the Sprite as its user, the terminal passed through, `stdin` from a file when given."""
+    def guest(self, step, sprite, argv, stdin=None, ok=(0,)):
+        """Run `argv` in the Sprite as its user, the terminal passed through, `stdin` from a file when given; its exit."""
         code, _ = self.runner.run([*SSH, f"{guest_user(sprite, self.org)}@{HOST}", shlex.join(argv)], stdin=stdin)
-        if code != 0:
+        if code not in ok:
             raise Failed(f"{step} failed (exit {code})")
+        return code
 
     def guest_output(self, step, sprite, argv):
         """What `argv` prints in the Sprite, as its user."""

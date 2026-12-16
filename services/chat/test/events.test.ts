@@ -251,6 +251,12 @@ describe("a run's reply in its Slack thread", () => {
     expect(await rows("SELECT state, tries FROM outbox")).toEqual([{ state: "settled", tries: 8 }]);
   });
 
+  it("posts a run's reply after the Desk last looked and found no reply due", async () => {
+    await runInDurableObject(desk(env), (instance) => instance.alarm());
+    await asked();
+    await vi.waitFor(async () => expect((await gateway().replies()).map((r) => [r.text, r.handle])).toEqual([[WORKING_TEXT, null]]));
+  });
+
   it("keeps a run the owner started in Bucky out of Slack", async () => {
     const box = await Box.connect("bot-brew", { caps: ["config", "info"] });
     const phone = await device();
