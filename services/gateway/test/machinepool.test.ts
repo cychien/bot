@@ -18,6 +18,7 @@ class FakeSprites {
   readonly status = new Map<string, "running" | "suspended">();
   readonly leases = new Map<string, number | null>();
   readonly log: string[] = [];
+  readonly execs: { name: string; argv: string[]; env: Record<string, string> }[] = [];
   /** Running but not yet in the listing, as Fly's count lags a start under races. */
   readonly unlisted = new Set<string>();
 
@@ -49,6 +50,30 @@ class FakeSprites {
       this.leases.set(lease[1]!, method === "DELETE" ? null : body!.duration_ms);
       this.log.push(`${method === "DELETE" ? "release" : "hold"} ${lease[1]}`);
       return Response.json({});
+    }
+    const fork = /^\/sprites\/bot-template\/fork$/.exec(path);
+    if (fork && method === "POST") {
+      const name = (JSON.parse(String(init!.body)) as { new_sprite_name: string }).new_sprite_name;
+      this.status.set(name, "suspended");
+      this.log.push(`fork ${name}`);
+      return new Response(`${JSON.stringify({ type: "complete" })}\n`);
+    }
+    const exec = /^\/sprites\/([a-z0-9-]+)\/exec$/.exec(path);
+    if (exec && method === "POST") {
+      const name = exec[1]!;
+      const body = JSON.parse(String(init!.body)) as { argv: string[]; env: Record<string, string> };
+      if (this.status.get(name) !== "running" && this.running().length >= this.limit) {
+        return new Response(`${JSON.stringify({ type: "error", error: { code: "org_limit_exceeded" } })}\n`);
+      }
+      this.status.set(name, "running");
+      this.execs.push({ name, argv: body.argv, env: body.env });
+      this.log.push(`exec ${name} ${body.argv[0]}`);
+      return new Response(`${JSON.stringify({ type: "exec", exit_status: 0, stdout: "", stderr: "" })}\n`);
+    }
+    const one = /^\/sprites\/([a-z0-9-]+)$/.exec(path);
+    if (one && method === "GET") {
+      const status = this.status.get(one[1]!);
+      return status ? Response.json({ name: one[1], status, organization: ORG }) : Response.json({ error: "not found" }, { status: 404 });
     }
     const suspend = /^\/sprites\/([a-z0-9-]+)\/suspend$/.exec(path);
     if (suspend) {
@@ -238,6 +263,63 @@ describe("the machine pool against Sprites", () => {
     expect(await pool().report(who("garden"), ref("garden"), report(0, 1, { busy: ["box"] }))).toEqual({ generation: 1, held: false });
     expect(await pool().report(who("garden"), ref("garden"), report(1, 2, { busy: ["box"] }))).toEqual({ generation: 1, held: true });
     await vi.waitFor(() => expect(fly.log).toEqual(["hold bot-garden"]));
+  });
+
+  it("places a new bot by forking its machine under the name its Desk proposed, once", async () => {
+    expect(await pool().placeMachine(who("fern"), "bot-fern")).toEqual({ machine: ref("fern") });
+    expect(await pool().placeMachine(who("fern"), "bot-fern")).toEqual({ machine: ref("fern") });
+    expect(fly.log).toEqual(["fork bot-fern"]);
+  });
+
+  it("starts a placed machine through admission, with its token and job only on the machine", async () => {
+    await pool().placeMachine(who("fern"), "bot-fern");
+    const start = { argv: ["python3", "-I", "remote.py", "bot"], env: { BOT_GIT_NAME: "owner" }, timeoutMs: 60_000 };
+    expect(await pool().makeMachine(who("fern"), ref("fern"), { name: "Fern", job: "tend", warm: null }, "sg_token", start)).toEqual({ kind: "made", machine: ref("fern"), generation: 1 });
+    expect(fly.execs).toEqual([{ name: "bot-fern", argv: ["python3", "-I", "remote.py", "bot"], env: { BOT_GIT_NAME: "owner", BOT_TOKEN: "sg_token", BOT_JOB: "tend" } }]);
+    expect(fly.log).toEqual(["fork bot-fern", "hold bot-fern", "exec bot-fern python3"]);
+    expect(await pool().makeMachine(who("other"), ref("fern"), { name: "x", job: "", warm: null }, "t", start)).toEqual({ error: "provider", message: "bot-fern is not this bot's machine." });
+  });
+
+  it("keeps a spare ready in the cell, booted once and asleep, and gives it to the next new bot", async () => {
+    await pool().setSettings(DEFAULT_SETTINGS, [{ provider: "sprites", cell: ORG, settings: { runningLimit: 2, fillLine: 2, spares: 1, state: "open" } }]);
+    await pool().placeMachine(who("fern"), "bot-fern");
+    await runDurableObjectAlarm(pool());
+    const spare = [...fly.status.keys()].find((n) => n.startsWith("spare-"))!;
+    expect(fly.status.get(spare)).toBe("suspended");
+    expect(fly.log.filter((l) => l.includes(spare))).toEqual([`fork ${spare}`, `exec ${spare} true`, `suspend ${spare}`]);
+    const claimed = await pool().placeMachine(who("moss"), "bot-moss");
+    expect(claimed).toEqual({ machine: { provider: "sprites", cell: ORG, name: spare, origin: spriteUrl(ORG, spare) } });
+    expect(fly.log.filter((l) => l === "fork bot-moss")).toEqual([]);
+  });
+
+  it("answers a create at a full cell with every bot busy as waiting, never past the limit", async () => {
+    for (const bot of ["a", "b"]) {
+      await pool().wake(who(bot), ref(bot), "message", null);
+      await pool().report(who(bot), ref(bot), report(1, 1, { busy: ["turn"] }));
+    }
+    await pool().placeMachine(who("fern"), "bot-fern");
+    const start = { argv: ["true"], env: {}, timeoutMs: 1000 };
+    expect(await pool().makeMachine(who("fern"), ref("fern"), { name: "Fern", job: "", warm: null }, "t", start)).toEqual({ kind: "waiting", ahead: 0 });
+    expect(fly.execs).toEqual([]);
+  });
+
+  it("hands a queued create back to its Desk once a slot frees, without ringing a box that is not set up yet", async () => {
+    for (const bot of ["a", "b"]) {
+      await pool().wake(who(bot), ref(bot), "message", null);
+      await pool().report(who(bot), ref(bot), report(1, 1, { busy: ["turn"] }));
+    }
+    await pool().placeMachine(who("fern"), "bot-fern");
+    const start = { argv: ["true"], env: {}, timeoutMs: 1000 };
+    await pool().makeMachine(who("fern"), ref("fern"), { name: "Fern", job: "", warm: null }, "t", start);
+    told.length = 0;
+    fly.log.length = 0;
+    await pool().report(who("a"), ref("a"), report(1, 2, { busy: [] }));
+    await pool().leave(ref("a"));
+    expect(told).toEqual([{ account: "owner", bot: "fern", state: { kind: "admitted", generation: 1, why: "create" } }]);
+    expect(fly.log.filter((l) => l.includes("bot-fern"))).toEqual(["hold bot-fern"]);
+    expect(await pool().makeMachine(who("fern"), ref("fern"), { name: "Fern", job: "", warm: null }, "t", start)).toEqual({ kind: "made", machine: ref("fern"), generation: 1 });
+    expect(fly.execs.map((e) => e.name)).toEqual(["bot-fern"]);
+    expect(fly.log.filter((l) => l.includes("bot-fern"))).toEqual(["hold bot-fern", "exec bot-fern true"]);
   });
 
   it("refuses settings that overcommit a cell", async () => {

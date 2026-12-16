@@ -682,4 +682,56 @@ describe("the machine pool", () => {
     await phone.send({ t: "active", bot: "brew-site" });
     expect((await reports()).at(-1)).toEqual({ generation: 0, seq: 3, busy: [], interactedAt: T0 + 7000, workDueAt: null });
   });
+
+  it("makes a new bot through the pool: placed under the name the Desk proposes, then started", async () => {
+    await pool().usePool({ wake: { kind: "waking", generation: 1 } });
+    phone = await device();
+    await phone.send({ t: "make", clientId: "k1", name: "Fern", job: "Tend the ferns." });
+    await settle();
+    const calls = (await pool().poolSeen()).filter((c) => c.op === "place" || c.op === "make");
+    expect(calls.map((c) => c.op)).toEqual(["place", "make"]);
+    expect(calls[0]).toEqual({ op: "place", account: "owner", bot: "fern", preferred: "bot-fern" });
+    expect(calls[1]!.spec).toEqual({ name: "Fern", job: "Tend the ferns.", warm: null });
+    expect(await rows("SELECT name, sprite, state, generation FROM projects")).toEqual([{ name: "fern", sprite: "bot-fern", state: "making", generation: 1 }]);
+    expect(await rows("SELECT value FROM settings WHERE key = 'pool_ok'")).toEqual([{ value: "1" }]);
+  });
+
+  it("records a claimed spare's name for the bot before its box can say hello", async () => {
+    const spare = { provider: "sprites", cell: "bot-979", name: "spare-k3x9", origin: "https://http--spare-k3x9--default--bot-979.sprites.app" };
+    await pool().usePool({ wake: { kind: "waking", generation: 1 }, place: { machine: spare } });
+    phone = await device();
+    await phone.send({ t: "make", clientId: "k1", name: "Fern", job: "" });
+    await settle();
+    expect(await rows("SELECT sprite, url FROM projects")).toEqual([{ sprite: "spare-k3x9", url: spare.origin }]);
+    expect((await pool().poolSeen()).find((c) => c.op === "make")!.machine).toEqual(spare);
+  });
+
+  it("tells the owner a new bot starts in a moment when every machine is busy", async () => {
+    await pool().usePool({ wake: { kind: "waking", generation: 1 }, make: { kind: "waiting", ahead: 0 } });
+    phone = await device();
+    await phone.send({ t: "make", clientId: "k1", name: "Fern", job: "" });
+    await settle();
+    expect(phone.lines("fern").filter(([role]) => role === "note").map(([, text]) => text)).toEqual(["Fern starts in a moment, once a machine is free."]);
+  });
+
+  it("starts a queued new bot once the pool admits its create", async () => {
+    await pool().usePool({ wake: { kind: "waking", generation: 1 }, make: { kind: "waiting", ahead: 0 } });
+    phone = await device();
+    await phone.send({ t: "make", clientId: "k1", name: "Fern", job: "" });
+    await settle();
+    await pool().usePool({ wake: { kind: "waking", generation: 1 } });
+    await runInDurableObject(desk(env), (instance: Desk) => instance.machineState("fern", { kind: "admitted", generation: 1, why: "create" }));
+    await settle();
+    expect((await pool().poolSeen()).filter((c) => c.op === "make").map((c) => c.op)).toEqual(["make", "make"]);
+    expect(await rows("SELECT state, generation FROM projects")).toEqual([{ state: "making", generation: 1 }]);
+  });
+
+  it("leaves a bot failed with the pool's reason when it cannot be placed", async () => {
+    await pool().usePool({ wake: { kind: "waking", generation: 1 }, place: { error: "Every Fly organization of the pool is full. Register another on the gateway's admin page." } });
+    phone = await device();
+    await phone.send({ t: "make", clientId: "k1", name: "Fern", job: "" });
+    await settle();
+    expect((await rows("SELECT state FROM projects"))[0]).toEqual({ state: "failed" });
+    expect(phone.lines("fern").filter(([role]) => role === "note").map(([, text]) => text)).toEqual(["Could not set up Fern: Every Fly organization of the pool is full. Register another on the gateway's admin page."]);
+  });
 });

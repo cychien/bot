@@ -20,6 +20,16 @@ async function wakeMachine(account, bot, machine, why, warm) {
   return pool.wake;
 }
 
+async function placeMachine(account, bot, preferred) {
+  poolCalls.push({ op: "place", account, bot, preferred });
+  return pool.place ?? { machine: { provider: "sprites", cell: "bot-979", name: preferred, origin: `https://http--${preferred}--default--bot-979.sprites.app` } };
+}
+
+async function makeMachine(account, bot, machine, spec) {
+  poolCalls.push({ op: "make", account, bot, machine, spec });
+  return pool.make ?? { kind: "made", machine, generation: 1 };
+}
+
 async function reportMachine(account, bot, machine, report) {
   poolCalls.push({ op: "report", account, bot, report });
   return pool.hold ?? { generation: report.generation, held: report.busy.length > 0 || report.interactedAt !== null };
@@ -172,6 +182,8 @@ export class GatewayRpc extends WorkerEntrypoint {
     pool = answers;
     GatewayRpc.prototype.wakeMachine = wakeMachine;
     GatewayRpc.prototype.reportMachine = reportMachine;
+    GatewayRpc.prototype.placeMachine = placeMachine;
+    GatewayRpc.prototype.makeMachine = makeMachine;
   }
 
   async poolSeen() {
@@ -182,6 +194,8 @@ export class GatewayRpc extends WorkerEntrypoint {
     pool = null;
     delete GatewayRpc.prototype.wakeMachine;
     delete GatewayRpc.prototype.reportMachine;
+    delete GatewayRpc.prototype.placeMachine;
+    delete GatewayRpc.prototype.makeMachine;
     poolCalls.length = 0;
     LIBRARY_HEAD = "b".repeat(40);
     refuse.clear();

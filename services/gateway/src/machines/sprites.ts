@@ -88,7 +88,7 @@ export class SpriteProvider implements MachineProvider {
     }
     await found.body?.cancel();
     if (found.status !== 404) throw new SpritesError(`Sprites answered GET /sprites/${name} with ${found.status}`);
-    await this.json(cell, "POST", `/sprites/${TEMPLATE_SPRITE}/fork`, { new_sprite_name: name, url_settings: { auth: "sprite" } });
+    await this.json(cell, "POST", `/sprites/${TEMPLATE_SPRITE}/fork`, { ...(this.env.BOT_TEMPLATE ? { id: this.env.BOT_TEMPLATE } : {}), new_sprite_name: name, url_settings: { auth: "sprite" } });
     const made = (await (await this.call(cell, "GET", `/sprites/${name}`)).json()) as Record<string, unknown>;
     if (made.organization !== undefined && made.organization !== cell) {
       await this.destroy({ ...ref, cell: String(made.organization) }).catch(() => {});

@@ -1,4 +1,4 @@
-import type { Hold, LivenessReport, MachineRef, WakeAnswer, WakeReason } from "./machine";
+import type { Hold, LivenessReport, MachineRef, MachineSpec, MadeMachine, WakeAnswer, WakeReason } from "./machine";
 import { machinePool } from "./machinepool";
 // The gateway's service-binding entrypoint: what another of the owner's Workers may ask it, with no public route.
 // A Worker reaches it only by naming this class in its own wrangler config (`services: [{ binding, service:
@@ -7,7 +7,7 @@ import { machinePool } from "./machinepool";
 import { FOUNDER, type AccountId, type BotId, type SignedIn } from "./identity";
 import { identify } from "./tokens";
 import { WorkerEntrypoint } from "cloudflare:workers";
-import { deleteBot, makeBot } from "./bots";
+import { BOT_ID, boxStart, deleteBot, makeBot, missing } from "./bots";
 import { origin, runCall } from "./call";
 import type {
   BotAnswer,
@@ -201,6 +201,24 @@ export class GatewayRpc extends WorkerEntrypoint<Env> implements GatewayContract
 
   async reportMachine(account: AccountId, bot: BotId, machine: MachineRef, report: LivenessReport): Promise<Hold> {
     return machinePool(this.env).report({ account, bot }, machine, report);
+  }
+
+  /** Where a new bot's machine goes; the founder's bots only, until every consumer reads new-style bot tokens. */
+  async placeMachine(account: AccountId, bot: BotId, preferred: string): Promise<{ machine: MachineRef } | { error: string }> {
+    if (account !== FOUNDER) return { error: "Only the founder's account makes bots yet." };
+    if (!BOT_ID.test(bot)) return { error: "A bot's id is 1-24 lowercase letters, digits, and single dashes." };
+    const unset = missing(this.env);
+    if (unset) return { error: unset };
+    return machinePool(this.env).placeMachine({ account, bot }, String(preferred));
+  }
+
+  /** The placed machine's first start, with a fresh bot token named after it (an earlier one is revoked). */
+  async makeMachine(account: AccountId, bot: BotId, machine: MachineRef, spec: MachineSpec): Promise<MadeMachine> {
+    if (account !== FOUNDER) return { error: "bot_limit", message: "Only the founder's account makes bots yet." };
+    const book = ledger(this.env);
+    if ((await book.tokens()).some((t) => t.name === machine.name)) await book.revokeToken(machine.name);
+    const token = await book.createToken(machine.name);
+    return machinePool(this.env).makeMachine({ account, bot }, machine, spec, token, boxStart(this.env, machine.name, machine.origin, bot));
   }
 
   async leaveMachine(machine: MachineRef): Promise<void> {

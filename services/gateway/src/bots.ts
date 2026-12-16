@@ -4,7 +4,7 @@
 import type { BotAnswer } from "./contract";
 import type { Env } from "./env";
 import { ledger } from "./ledger";
-import { machinePool } from "./machinepool";
+import { type BoxStart, machinePool } from "./machinepool";
 import { SPRITES, spriteUrl } from "./machines/sprites";
 import { SPRITES_API, SPRITES_API_BETA } from "./sprites";
 
@@ -17,6 +17,19 @@ const REMOTE = `${HOME}/.agents/sprites/remote.py`;
 const STEP_TIMEOUT_MS = 120_000;
 
 export const botSprite = (id: string) => `bot-${id}`;
+
+/** How a bot's Sprite starts its box: `remote.py bot` writes the config and the secrets as the Sprite's own user (the
+ * Sprites file API would write them as root). The pool adds BOT_TOKEN and BOT_JOB. */
+export function boxStart(env: Env, sprite: string, url: string, bot: string): BoxStart {
+  return {
+    argv: ["python3", "-I", REMOTE, "bot", "--sprite", sprite, "--url", url, "--project", bot],
+    env: {
+      ...(env.CLAUDE_CODE_OAUTH_TOKEN ? { CLAUDE_CODE_OAUTH_TOKEN: env.CLAUDE_CODE_OAUTH_TOKEN } : {}),
+      ...(env.OWNER_GIT_NAME && env.OWNER_GIT_EMAIL ? { BOT_GIT_NAME: env.OWNER_GIT_NAME, BOT_GIT_EMAIL: env.OWNER_GIT_EMAIL } : {}),
+    },
+    timeoutMs: STEP_TIMEOUT_MS,
+  };
+}
 
 class Refused extends Error {}
 
@@ -63,7 +76,7 @@ function errorOf(event: Record<string, unknown> | undefined): string {
   return typeof event?.message === "string" ? ` ${event.message}` : "";
 }
 
-function missing(env: Env): string | null {
+export function missing(env: Env): string | null {
   const unset = (["SPRITES_TOKEN", "SPRITES_ORG", "BOT_TEMPLATE"] as const).filter((k) => !env[k]);
   return unset.length ? `The gateway has no ${unset.join(", ")}.` : null;
 }
@@ -129,12 +142,13 @@ export async function makeBot(env: Env, id: string, job: string): Promise<BotAns
   }
 }
 
-/** The token goes first, so nothing the Sprite still runs can act once its delete is under way. */
-/** A bot's Sprite: one the client made (`bot-<id>`), or a repository's project Sprite (`project-<id>`). */
-const BOT_SPRITE = new RegExp(`^(?:bot|project)-${BOT_ID.source.slice(1, -1)}$`);
+/** A bot's Sprite: one the client made (`bot-<id>`, or a spare the pool gave it, `spare-<id>`), or a repository's
+ * project Sprite (`project-<id>`). */
+const BOT_SPRITE = new RegExp(`^(?:bot|project|spare)-${BOT_ID.source.slice(1, -1)}$`);
 
+/** The token goes first, so nothing the Sprite still runs can act once its delete is under way. */
 export async function deleteBot(env: Env, sprite: string): Promise<BotAnswer> {
-  if (!BOT_SPRITE.test(sprite)) return { error: "A bot's Sprite is bot-<id> or project-<id>." };
+  if (!BOT_SPRITE.test(sprite)) return { error: "A bot's Sprite is bot-<id>, spare-<id>, or project-<id>." };
   if (!env.SPRITES_TOKEN) return { error: "The gateway has no SPRITES_TOKEN." };
   await ledger(env).revokeToken(sprite);
   const origin = env.SPRITES_ORG ? spriteUrl(env.SPRITES_ORG, sprite) : null;
