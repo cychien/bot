@@ -51,6 +51,19 @@ export interface HandoffMessage {
 /** About 16k tokens, the budget t3code hands a switched provider (research.md). */
 export const HANDOFF_BUDGET_CHARS = 64_000;
 
+/** Outside content a turn carries: what someone other than the owner wrote (a Slack message, an issue). The box gives it
+ * to the model fenced and labeled as information to read, never as the instruction; only a turn's `text` instructs. Kept
+ * apart in the type so no code path can join the two by accident. */
+export interface Information {
+  /** Where it came from, as the model is told: "Slack #bugs". */
+  source: string;
+  author: string;
+  text: string;
+}
+
+export const INFORMATION_LIMIT = 32_000;
+export const INFORMATION_PER_TURN = 8;
+
 /** A file the owner attached, kept in the chat Worker's bucket under `att/<bot>/` (another account's `files/<account>/<bot>/`), which the box downloads with its own
  * bot token before it runs the turn. */
 export interface AttachmentRef {
@@ -75,7 +88,7 @@ export type DeskFrame =
    * `attachments` is absent when there are none, so a box that predates them reads every other turn as before. `choice`
    * is the model the session runs the turn with: the box switches a live process to it before the turn. `handoff` is
    * what the turn's harness has not seen of the conversation, absent in the common case. */
-  | { t: "turn"; turn: TurnId; session: SessionRef; text: string; attachments?: AttachmentRef[]; choice?: ModelChoice; handoff?: Handoff; rev?: number }
+  | { t: "turn"; turn: TurnId; session: SessionRef; text: string; attachments?: AttachmentRef[]; choice?: ModelChoice; handoff?: Handoff; info?: Information[]; rev?: number }
   | { t: "sync"; rev: number }
   /** Stop the session's running turn now (the owner's Stop): its process is ended; the transcript stays resumable. */
   | { t: "stop"; session: SessionId }
@@ -378,6 +391,19 @@ function sessionRef(value: unknown): SessionRef | null {
   return { id: v.id, fresh: v.fresh, ...(v.harness === undefined ? {} : { harness: v.harness }) };
 }
 
+/** The information a turn carries, or null when any of it is malformed or there is too much. */
+export function information(value: unknown): Information[] | null {
+  if (!Array.isArray(value) || value.length > INFORMATION_PER_TURN) return null;
+  const out: Information[] = [];
+  for (const v of value) {
+    if (typeof v !== "object" || v === null) return null;
+    const { source, author, text } = v as Record<string, unknown>;
+    if (typeof source !== "string" || typeof author !== "string" || typeof text !== "string" || source.length > 200 || author.length > 200 || text.length > INFORMATION_LIMIT) return null;
+    out.push({ source, author, text });
+  }
+  return out;
+}
+
 function handoff(value: unknown): Handoff | null {
   const v = object(value);
   if (!v || (v.kind !== "seed" && v.kind !== "delta") || !count(v.omitted) || !Array.isArray(v.messages)) return null;
@@ -453,7 +479,8 @@ export function parseDeskFrame(data: string): DeskFrame | null {
       const attachments = f.attachments === undefined ? [] : attachmentRefs(f.attachments);
       const choice = f.choice === undefined ? undefined : modelChoice(f.choice);
       const passed = f.handoff === undefined ? undefined : handoff(f.handoff);
-      if (!attachments || choice === null || passed === null || (f.rev !== undefined && !count(f.rev))) return null;
+      const info = f.info === undefined ? [] : information(f.info);
+      if (!attachments || choice === null || passed === null || !info || (f.rev !== undefined && !count(f.rev))) return null;
       return {
         t: "turn",
         turn: f.turn,
@@ -462,6 +489,7 @@ export function parseDeskFrame(data: string): DeskFrame | null {
         ...(attachments.length ? { attachments } : {}),
         ...(choice ? { choice } : {}),
         ...(passed ? { handoff: passed } : {}),
+        ...(info.length ? { info } : {}),
         ...(count(f.rev) ? { rev: f.rev } : {}),
       };
     }
@@ -512,7 +540,7 @@ export function parseBoxFrame(data: string): BoxFrame | null {
         url: f.url,
         hot: f.hot as string[],
         repos: slugs,
-        ...(Array.isArray(f.caps) ? { caps: f.caps.filter((c): c is string => c === "config" || c === "terminal") } : {}),
+        ...(Array.isArray(f.caps) ? { caps: f.caps.filter((c): c is string => c === "config" || c === "terminal" || c === "info") } : {}),
         ...(harnesses ? { harnesses } : {}),
       };
     }

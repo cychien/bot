@@ -1,5 +1,7 @@
+import { env, runInDurableObject } from "cloudflare:test";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { CardView } from "../src/clientwire";
+import { desk } from "../src/desk";
 import type { Settings } from "../src/config";
 import type { BuckyAnswer, BuckyCall } from "../src/wire";
 import { Box, T0, call, device, fakeWorld, now, reset, rows, tick } from "./harness";
@@ -66,7 +68,7 @@ describe("the bot's own settings", () => {
         card: { id: `v:${id}`, kind: "change", title: 'Added routine "Morning brief"', detail: "Every day at 01:05, UTC\nSummarize the inbox", state: "open", outcome: null, links: [], change: { id } },
       },
     ]);
-    expect((await info("brew-site")).history.map((v) => [v.kind, v.key, v.author])).toEqual([["automation", "morning", "bot"]]);
+    expect((await info("brew-site")).history.map((v) => [v.kind, v.key, v.author, v.rule])).toEqual([["automation", "morning", "bot", undefined]]);
 
     expect(await bucky({ id: "1", tool: "change_setting", args: { change: morning() } })).toEqual(answer);
     expect((await info("brew-site")).history).toHaveLength(1);
@@ -133,5 +135,107 @@ describe("the bot's own settings", () => {
     expect(JSON.parse((await list({ kind: "skill", key: "brief" })).text)[0].body.files[0].text).toBe("---\ndescription: How to write a brief\n---\nShort.");
     expect(await list({ kind: "rule" })).toEqual({ ok: false, text: 'There is no kind "rule". Use one of: profile, soul, instructions, skill, automation.' });
     expect(await list({ kind: "skill", key: "nope" })).toEqual({ ok: false, text: "There is no skill named nope." });
+  });
+});
+
+describe("a rule the bot makes that others set off", () => {
+  const triage = (trigger: Record<string, unknown> = {}, extra: Record<string, unknown> = {}) => ({
+    op: "put",
+    item: {
+      kind: "automation",
+      key: "triage",
+      body: { title: "Triage", prompt: "Sort the report into bug or question.", trigger: { on: "event", event: "slack.message", connection: "slack", place: "C1", from: "anyone", ...trigger }, ...extra },
+    },
+  });
+
+  async function connectSlack(): Promise<void> {
+    await runInDurableObject(desk(env), (_, state) => {
+      state.storage.sql.exec("INSERT INTO connections (bot, id, provider, label, at) VALUES ('brew-site', 'slack', 'slack', 'Garden Co', 0)");
+    });
+  }
+
+  const decide = async (id: number, allow: boolean) => {
+    const res = await call(`/v1/client/bots/brew-site/changes/${id}`, { session: "cs_phone", method: "POST", body: JSON.stringify({ allow }) });
+    return { status: res.status, body: await res.json() };
+  };
+
+  const pending = async () => (await rows("SELECT id FROM config_versions WHERE state = 'pending'")).map((r) => Number(r.id));
+
+  it("waits for the owner's Allow, then runs on the next event", async () => {
+    const { tab } = await asked("triage what people post in #bugs");
+    await connectSlack();
+    const answer = await bucky({ id: "1", tool: "change_setting", args: { change: triage() } });
+    const [id] = await pending();
+    expect(answer).toEqual({
+      ok: true,
+      text: `Waiting for the owner: Added rule "Triage" (change ${id}). It lets people other than the owner set you off, so it applies only once the owner taps Allow on its card in this chat. Tell the owner it is waiting.`,
+    });
+    expect(await cards()).toEqual([
+      {
+        tab,
+        card: {
+          id: `v:${id}`,
+          kind: "change",
+          title: 'Added rule "Triage"',
+          detail: "Anyone posts in Slack, in C1\nSort the report into bug or question.",
+          state: "open",
+          outcome: "Waiting for you: it lets people other than you set this bot off.",
+          links: [],
+          change: { id, pending: true },
+        },
+      },
+    ]);
+    expect((await info("brew-site")).items.some((i) => i.kind === "automation")).toBe(false);
+    expect(await rows("SELECT COUNT(*) AS n FROM automations")).toEqual([{ n: 0 }]);
+
+    expect(await decide(id!, true)).toEqual({ status: 200, body: { ok: true } });
+    expect(await decide(id!, true)).toEqual({ status: 200, body: { ok: true } });
+    expect((await info("brew-site")).history.map((v) => [v.id, v.key, v.author, v.rule])).toEqual([[id, "triage", "bot", true]]);
+    expect((await cards()).map(({ card }) => [card.state, card.outcome])).toEqual([["approved", "Allowed"]]);
+    expect(await rows("SELECT id, connection, event FROM automations")).toEqual([{ id: "triage", connection: "slack", event: "slack.message" }]);
+    expect(await decide(id!, false)).toEqual({ status: 409, body: { error: "This change was already decided." } });
+  });
+
+  it("drops a declined rule, and one the owner changed since", async () => {
+    await asked("triage what people post in #bugs");
+    await connectSlack();
+    await bucky({ id: "1", tool: "change_setting", args: { change: triage() } });
+    const [first] = await pending();
+    expect(await decide(first!, false)).toEqual({ status: 200, body: { ok: true } });
+    expect((await cards()).map(({ card }) => [card.state, card.outcome])).toEqual([["declined", "Declined"]]);
+    expect(await rows("SELECT COUNT(*) AS n FROM automations")).toEqual([{ n: 0 }]);
+
+    await bucky({ id: "2", tool: "change_setting", args: { change: triage() } });
+    const [second] = await pending();
+    const base = (await info("brew-site")).rev;
+    expect((await owner(triage({ from: "owner" }), base)).error).toBeUndefined();
+    expect((await cards()).map(({ card }) => [card.state, card.outcome])).toEqual([["declined", "Declined"], ["closed", "Changed again since"]]);
+    expect(await decide(second!, true)).toEqual({ status: 409, body: { error: "This setting changed again since, so this change no longer applies." } });
+    expect(await rows("SELECT json_extract(body, '$.trigger.from') AS from_ FROM automations")).toEqual([{ from_: "owner" }]);
+  });
+
+  it("applies at once what keeps the rule the owner's, or narrows it, and refuses an event its connector does not send", async () => {
+    await asked("only me, in #bugs");
+    await connectSlack();
+    const mine = await bucky({ id: "1", tool: "change_setting", args: { change: triage({ from: "owner" }) } });
+    expect(mine.text).toMatch(/^Done: Added rule "Triage" \(change \d+\)\. The owner sees it in this chat with an Undo\.$/);
+    expect(await pending()).toEqual([]);
+    expect((await cards()).map(({ card }) => card.detail)).toEqual(["You post in Slack, in C1\nSort the report into bug or question."]);
+    expect(await bucky({ id: "2", tool: "change_setting", args: { change: triage({ event: "mention" }) } })).toEqual({
+      ok: false,
+      text: 'Slack has no event "mention". Use one of: slack.mention, slack.message.',
+    });
+  });
+
+  it("lets only the owner allow, never the bot", async () => {
+    await asked("triage what people post in #bugs");
+    await connectSlack();
+    await bucky({ id: "1", tool: "change_setting", args: { change: triage() } });
+    const [id] = await pending();
+    expect(await bucky({ id: "2", tool: "change_setting", args: { change: { op: "allow", id } } })).toEqual({ ok: false, text: "Invalid setting." });
+    expect(await bucky({ id: "3", tool: "undo_change", args: { change: id } })).toEqual({ ok: false, text: "Version not found." });
+    expect(await pending()).toEqual([id]);
+    expect((await call(`/v1/client/bots/brew-site/changes/${id}`, { method: "POST", body: JSON.stringify({ allow: true }) })).status).toBe(401);
+    expect(await pending()).toEqual([id]);
   });
 });

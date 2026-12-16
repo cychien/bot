@@ -247,6 +247,13 @@ export async function clientRoute(request: Request, env: Env, path: string): Pro
     const settings = await object.info(scope);
     return settings ? json(settings) : json({ error: "Bot not found." }, 404);
   }
+  const decided = /^\/v1\/client\/bots\/([^/]+)\/changes\/(\d+)$/.exec(path);
+  if (decided && method === "POST") {
+    const b = await body(request);
+    if (typeof b.allow !== "boolean") return json({ error: "Say whether to allow the change." }, 400);
+    const result = await desk().decideChange(decodeURIComponent(decided[1]!), Number(decided[2]), b.allow);
+    return result.error !== undefined ? json({ error: result.error }, 409) : json({ ok: true });
+  }
   const history = /^\/v1\/client\/bots\/([^/]+)\/messages$/.exec(path);
   if (history && method === "GET") {
     const params = new URL(request.url).searchParams;

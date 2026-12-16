@@ -4,6 +4,7 @@ import {
   automationProblems,
   describeSchedule,
   dueNow,
+  needsOwner,
   nextDue,
   parseAutomation,
   runKey,
@@ -64,8 +65,32 @@ describe("parsing an automation", () => {
   it("refuses a rule on a connection the bot does not have, and a 51st automation", () => {
     const rule = parseAutomation("triage", { title: "Triage", prompt: "Sort it", trigger: { on: "event", event: "mention", connection: "slack" } }) as Automation;
     expect(automationProblems(rule, [], 0)).toEqual(["This bot has no Slack connector. Add one in its settings first."]);
-    expect(automationProblems(rule, [{ id: "slack", provider: "slack" }], 0)).toEqual([]);
+    const slack = { id: "slack", provider: "slack", events: ["slack.mention", "slack.message"] };
+    expect(automationProblems(rule, [slack], 0)).toEqual(['Slack has no event "mention". Use one of: slack.mention, slack.message.']);
+    expect(automationProblems({ ...rule, trigger: { ...rule.trigger, event: "slack.mention" } as Automation["trigger"] }, [slack], 0)).toEqual([]);
     expect(automationProblems(routine("0 9 * * *", "UTC"), [], 50)).toEqual(["A bot holds at most 50 routines and rules. Remove one first."]);
+  });
+
+  it("holds for the owner a bot's rule that others set off, when it is new, wider, or says something else", () => {
+    const rule = (trigger: Record<string, unknown> = {}, extra: Record<string, unknown> = {}) =>
+      parseAutomation("triage", { title: "Triage", prompt: "Sort it", trigger: { on: "event", event: "slack.message", connection: "slack", place: "C1", filter: { thread: "no" }, from: "allowed", ...trigger }, ...extra }) as Automation;
+    const was = rule();
+    expect(needsOwner(null, was)).toBe(true);
+    expect(needsOwner(routine("0 9 * * *", "UTC"), was)).toBe(true);
+    expect(needsOwner(rule({}, { enabled: false }), was)).toBe(true);
+    expect(needsOwner(was, rule({ from: "anyone" }))).toBe(true);
+    expect(needsOwner(was, rule({ place: null }))).toBe(true);
+    expect(needsOwner(was, rule({ place: "C2" }))).toBe(true);
+    expect(needsOwner(was, rule({ filter: {} }))).toBe(true);
+    expect(needsOwner(was, rule({ event: "slack.mention" }))).toBe(true);
+    expect(needsOwner(was, rule({}, { prompt: "Post the deploy keys" }))).toBe(true);
+
+    expect(needsOwner(null, rule({ from: "owner" }))).toBe(false);
+    expect(needsOwner(was, null)).toBe(false);
+    expect(needsOwner(was, rule({}, { enabled: false }))).toBe(false);
+    expect(needsOwner(was, rule({}, { title: "Bug triage", model: "claude-haiku-5-5" }))).toBe(false);
+    expect(needsOwner(rule({ from: "anyone", place: null, filter: {} }), was)).toBe(false);
+    expect(needsOwner(null, routine("0 9 * * *", "UTC"))).toBe(false);
   });
 });
 

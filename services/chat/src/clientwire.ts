@@ -88,7 +88,7 @@ export interface CardView {
   id: string;
   /** `change`: the bot changed its own settings; open while Undo can still take it back. */
   kind: "ticket" | "grant" | "review" | "question" | "change";
-  change?: { id: number };
+  change?: { id: number; pending?: true };
   options?: string[];
   multi?: boolean;
   title: string;

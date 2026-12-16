@@ -46,6 +46,21 @@ it("keeps a conversation writable through repeated upgrades", async () => {
   expect(snapshot.messages.map((m: { role: string; text: string }) => [m.role, m.text])).toEqual([["owner", "before"], ["bot", "reply before"], ["owner", "after"], ["bot", "reply after"]]);
 });
 
+it("brings a Desk that migrated before a table or column was added up to date on its next start", async () => {
+  await Box.connect("bot-brew");
+  await runInDurableObject(desk(env), (_, state) => {
+    const sql = state.storage.sql;
+    new Desk(state, env);
+    const audit = sql.exec<{ value: string }>("SELECT value FROM settings WHERE key='bucky_schema_v1'").one().value;
+    sql.exec("DROP TABLE connections");
+    sql.exec("ALTER TABLE turns DROP COLUMN info_told");
+    new Desk(state, env);
+    expect(sql.exec("SELECT name FROM sqlite_master WHERE name = 'connections'").toArray()).toEqual([{ name: "connections" }]);
+    expect(sql.exec("SELECT name FROM pragma_table_info('turns') WHERE name = 'info_told'").toArray()).toEqual([{ name: "info_told" }]);
+    expect(sql.exec<{ value: string }>("SELECT value FROM settings WHERE key='bucky_schema_v1'").one().value).toBe(audit);
+  });
+});
+
 it("gives a conversation from before context positions its messages in order, once, leaving a queued message out", async () => {
   const box = await Box.connect("bot-brew");
   await tick(0);

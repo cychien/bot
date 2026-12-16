@@ -23,6 +23,8 @@ export interface Version {
   removed: boolean;
   undoes: number | null;
   author: string;
+  /** An automation set off by events rather than a schedule. */
+  rule?: true;
 }
 
 export interface Settings {

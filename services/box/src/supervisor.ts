@@ -12,6 +12,7 @@ import type { Journal } from "./journal.ts";
 import type { Harness, HarnessEvent, HarnessSession } from "./harness/harness.ts";
 import { harnesses } from "./harness/index.ts";
 import { withHandoff } from "./harness/handoff.ts";
+import { withInformation } from "./harness/information.ts";
 import { route } from "./harness/route.ts";
 
 /** Where frames go: the link numbers durable ones and journals them before it sends whatever it can. A turn is finished
@@ -296,7 +297,7 @@ export class Supervisor {
     this.record(hot, frame.turn, this.now());
     this.out.emit({ t: "accepted", turn: frame.turn });
     hot.inflight = frame.turn;
-    hot.process.send({ turn: frame.turn, content: withHandoff(frame.content ?? frame.text, frame.handoff ?? null), choice: frame.choice ?? null });
+    hot.process.send({ turn: frame.turn, content: withHandoff(withInformation(frame.content ?? frame.text, frame.info ?? []), frame.handoff ?? null), choice: frame.choice ?? null });
   }
 
   /** Close the session's process so it can move to another harness; the turns waiting on it go there once it is gone. */
