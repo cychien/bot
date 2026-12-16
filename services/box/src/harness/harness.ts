@@ -21,6 +21,8 @@ export interface OpenSpec {
   session: SessionRef;
   /** Resume the session this machine ran before, rather than start it. */
   resume: boolean;
+  /** The harness's own id for the session, from the journal, where it names its sessions itself (a Codex thread). */
+  native: string | null;
   choice: ModelChoice;
   owner: OwnerChannel | null;
   machine: MachineAuth | null;
@@ -33,6 +35,8 @@ export interface TurnInput {
 }
 
 export type HarnessEvent =
+  /** The harness named a new session itself; the supervisor journals it so the session resumes. */
+  | { t: "native"; id: string }
   | { t: "started"; turn: TurnId; at: number }
   /** The harness began a turn by itself, after background work ended, with none of the owner's open. */
   | { t: "own"; turn: TurnId; at: number }

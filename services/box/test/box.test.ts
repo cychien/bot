@@ -18,6 +18,7 @@ import { FakeDesk } from "./fake-desk.ts";
 
 const TOKEN = "bot-token-1";
 const FAKE = new URL("./fake-claude.mjs", import.meta.url).pathname;
+const FAKE_CODEX = new URL("./fake-codex.mjs", import.meta.url).pathname;
 const FAKE_LAND = new URL("./fake-land.mjs", import.meta.url).pathname;
 const FAKE_SKIT = new URL("./fake-skit.mjs", import.meta.url).pathname;
 const S1 = "11111111-1111-4111-8111-111111111111";
@@ -43,6 +44,7 @@ function config(graceS = 120, processGraceS = 3600): BoxConfig {
     gateway: new URL("http://127.0.0.1:9/"),
     botToken: TOKEN,
     claude: FAKE,
+    codex: FAKE_CODEX,
     modelAuth: { kind: "subscription" },
     hold: { graceS, processGraceS, doorbellPort: 0, stuckS: 1800 },
     spriteEnv: null,
@@ -58,6 +60,8 @@ function env(extra: Record<string, string> = {}): NodeJS.ProcessEnv {
     HOME: root,
     FAKE_CLAUDE_STATE: join(root, "state"),
     FAKE_CLAUDE_LOG: join(root, "starts.jsonl"),
+    FAKE_CODEX_STATE: join(root, "state"),
+    FAKE_CODEX_LOG: join(root, "codex.jsonl"),
     FAKE_LAND_LOG: join(root, "land.jsonl"),
     FAKE_LAND_EVENTS: join(root, "land-events.jsonl"),
     FAKE_LAND_HOLD: join(root, "land-hold"),
@@ -679,6 +683,56 @@ describe("land work as the box stops", () => {
     journal.close();
     assert.deepEqual(unacked.filter((f) => f.t === "landed").map((f) => (f as { id: string }).id), ["halted"]);
     rmSync(join(root, "land-hold"));
+  });
+});
+
+describe("a conversation's harness", () => {
+  /** Frames the supervisor emits, by kind and turn. */
+  function recorder() {
+    const frames: { t: string; turn?: string; reply?: string; outcome?: unknown }[] = [];
+    return { frames, out: { emit: (f: { t: string }) => frames.push(f as never) } };
+  }
+  async function until(what: string, test: () => boolean): Promise<void> {
+    for (const end = Date.now() + 5000; Date.now() < end; await new Promise((r) => setTimeout(r, 10))) if (test()) return;
+    assert.fail(`timed out waiting for ${what}`);
+  }
+
+  test("runs a session that starts on Codex on Codex, and resumes its thread after the box restarts", async () => {
+    const c = config();
+    const journal = Journal.open(join(c.home, "journal.jsonl"));
+    const first = recorder();
+    const supervisor = new Supervisor(c, journal, first.out, undefined, undefined, env());
+    supervisor.turn({ t: "turn", turn: "c1", session: { id: S1, fresh: true, harness: "codex" }, text: "hello" });
+    await until("c1", () => first.frames.some((f) => f.t === "finished"));
+    await supervisor.shutdown();
+    assert.equal(journal.harnessOf(S1), "codex");
+    const thread = journal.native(S1, "codex");
+    assert.match(thread ?? "", /^0199/);
+
+    const second = recorder();
+    const restarted = new Supervisor(c, journal, second.out, undefined, undefined, env());
+    restarted.turn({ t: "turn", turn: "c2", session: { id: S1, fresh: false }, text: "again" });
+    await until("c2", () => second.frames.some((f) => f.t === "finished"));
+    await restarted.shutdown();
+    journal.close();
+    assert.deepEqual(second.frames.filter((f) => f.t === "finished").map((f) => [f.turn, f.outcome, f.reply]), [["c2", { kind: "done" }, "echo: again (turn 2 of this process)"]]);
+    const starts = readFileSync(join(root, "codex.jsonl"), "utf8").trim().split("\n").map((l) => JSON.parse(l) as { args?: string[] });
+    assert.equal(starts.filter((s) => s.args).length, 2);
+    assert.equal(existsSync(join(root, "starts.jsonl")), false);
+  });
+
+  test("refuses a turn for a harness this machine does not have, saying which", async () => {
+    const c = { ...config(), codex: join(root, "no-codex") };
+    const journal = Journal.open(join(c.home, "journal.jsonl"));
+    const seen = recorder();
+    const supervisor = new Supervisor(c, journal, seen.out, undefined, undefined, env());
+    supervisor.turn({ t: "turn", turn: "c1", session: { id: S1, fresh: true, harness: "codex" }, text: "hello" });
+    await supervisor.shutdown();
+    journal.close();
+    assert.deepEqual(seen.frames.map((f) => [f.t, f.turn, f.outcome ?? null]), [
+      ["accepted", "c1", null],
+      ["finished", "c1", { kind: "error", message: "This conversation runs on Codex, which this machine does not have." }],
+    ]);
   });
 });
 

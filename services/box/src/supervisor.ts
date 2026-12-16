@@ -2,15 +2,15 @@
 // It decides nothing about the work. It opens, feeds, and ends sessions through their harness, and reports each turn's
 // life to the Desk as durable frames through the journal.
 import { spawn } from "node:child_process";
-import type { DeskFrame, ModelChoice, ModelOption, Outcome, SessionId, SessionRef, TurnId } from "../../chat/src/wire.ts";
+import type { DeskFrame, HarnessId, ModelChoice, ModelOption, Outcome, SessionId, SessionRef, TurnId } from "../../chat/src/wire.ts";
 import type { OwnerChannel } from "./owner.ts";
 import type { MachineAuth } from "./machineauth.ts";
 import { AuthError, type Emit, NO_CHOICE } from "./claude.ts";
 import type { UserBlock } from "./attachments.ts";
 import type { BoxConfig } from "./config.ts";
 import type { Journal } from "./journal.ts";
-import { ClaudeHarness } from "./harness/claude.ts";
 import type { Harness, HarnessEvent, HarnessSession } from "./harness/harness.ts";
+import { harnesses } from "./harness/index.ts";
 
 /** Where frames go: the link numbers durable ones and journals them before it sends whatever it can. A turn is finished
  * in the journal by its `finished` frame alone. */
@@ -18,8 +18,8 @@ export interface Outbound {
   emit(frame: Emit): void;
   /** A process said which slash commands and skills it offers. */
   commands?(commands: string[], skills: string[]): void;
-  /** A process said which models it offers. */
-  models?(models: ModelOption[]): void;
+  /** A harness said which models it offers. */
+  models?(models: ModelOption[], harness: HarnessId): void;
 }
 
 /** A turn from the Desk, with its attachments already turned into content blocks when it had any. */
@@ -41,6 +41,8 @@ interface Hot {
   gone: boolean;
 }
 
+const HARNESS_NAMES: Record<HarnessId, string> = { claude: "Claude Code", codex: "Codex" };
+
 /** At most this many harness processes live at once: a bot's tabs each keep one, and each takes about 250 MB. */
 export const HOT_LIMIT = 6;
 
@@ -51,7 +53,7 @@ export class Supervisor {
   private readonly journal: Journal;
   private readonly out: Outbound;
   private readonly now: () => number;
-  private readonly harness: Harness;
+  private readonly harnesses: ReadonlyMap<HarnessId, Harness>;
   private quietSince: number;
   private owner: OwnerChannel | null = null;
   private machine: () => MachineAuth | null = () => null;
@@ -68,7 +70,7 @@ export class Supervisor {
     this.journal = journal;
     this.out = out;
     this.now = now;
-    this.harness = new ClaudeHarness(config, spawner, now, env);
+    this.harnesses = harnesses(config, spawner, now, env);
     this.quietSince = now();
   }
 
@@ -100,9 +102,14 @@ export class Supervisor {
       this.refuse(frame, `Session ${frame.session.id} is not on this Sprite.`);
       return;
     }
+    const harness = this.journal.harnessOf(frame.session.id) ?? frame.session.harness ?? "claude";
+    if (!this.harnesses.has(harness)) {
+      this.refuse(frame, `This conversation runs on ${HARNESS_NAMES[harness]}, which this machine does not have.`);
+      return;
+    }
     let opened: Hot;
     try {
-      opened = this.open(frame.session, resume, frame.choice);
+      opened = this.open(frame.session, resume, harness, frame.choice);
     } catch (error) {
       if (!(error instanceof AuthError)) throw error;
       this.refuse(frame, error.message);
@@ -117,8 +124,10 @@ export class Supervisor {
     if (this.hot.has(session.id)) return;
     const resume = this.journal.hasSession(session.id);
     if (!session.fresh && !resume) return;
+    const harness = this.journal.harnessOf(session.id) ?? session.harness ?? "claude";
+    if (!this.harnesses.has(harness)) return;
     try {
-      this.open(session, resume);
+      this.open(session, resume, harness);
     } catch (error) {
       if (!(error instanceof AuthError)) throw error;
     }
@@ -219,7 +228,7 @@ export class Supervisor {
 
   private record(hot: Hot, turn: TurnId, now: number): void {
     if (hot.unrecorded) {
-      this.journal.record({ k: "session", session: hot.session, at: now });
+      this.journal.record({ k: "session", session: hot.session, at: now, ...(hot.process.harness === "claude" ? {} : { harness: hot.process.harness }) });
       hot.unrecorded = false;
     }
     this.journal.record({ k: "accepted", turn, session: hot.session, at: now });
@@ -232,16 +241,20 @@ export class Supervisor {
     hot.process.send({ turn: frame.turn, content: frame.content ?? frame.text, choice: frame.choice ?? null });
   }
 
-  private open(session: SessionRef, resume: boolean, choice: ModelChoice = NO_CHOICE): Hot {
+  private open(session: SessionRef, resume: boolean, harness: HarnessId, choice: ModelChoice = NO_CHOICE): Hot {
     this.makeRoom();
     const hot = { session: session.id, inflight: null, waiting: [], unrecorded: !resume, ending: null, stale: false, gone: false } as Omit<Hot, "process"> as Hot;
-    hot.process = this.harness.open({ session, resume, choice, owner: this.owner, machine: this.machine() }, (event) => this.heard(hot, event));
+    const native = this.journal.native(session.id, harness);
+    hot.process = this.harnesses.get(harness)!.open({ session, resume, native, choice, owner: this.owner, machine: this.machine() }, (event) => this.heard(hot, event));
     this.hot.set(session.id, hot);
     return hot;
   }
 
   private heard(hot: Hot, event: HarnessEvent): void {
     switch (event.t) {
+      case "native":
+        this.journal.record({ k: "native", session: hot.session, harness: hot.process.harness, native: event.id, at: this.now() });
+        return;
       case "started":
         return this.out.emit({ t: "started", turn: event.turn, session: hot.session, at: event.at });
       case "own":
@@ -256,7 +269,7 @@ export class Supervisor {
         if (!hot.stale) this.out.commands?.(event.commands, event.skills);
         return;
       case "catalog":
-        return this.out.models?.(event.catalog.models);
+        return this.out.models?.(event.catalog.models, hot.process.harness);
       case "finished":
         return this.settle(hot, event);
       case "exited":
