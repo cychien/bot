@@ -114,7 +114,7 @@ function spec(name: string, description: string, schema: z.ZodType): ToolSpec {
 export const TOOLS: readonly ToolSpec[] = [
   spec(
     "run",
-    "Run JavaScript against the owner's third-party services through the gateway, which holds the credentials, prices every call, and asks the owner before a paid one. Use it for any third-party data a task needs: keyword, search volume, and SERP data (DataForSEO), Google Search Console, and Google Ads. Find operations with codemode.search.",
+    "Run JavaScript against the owner's third-party services through the gateway, which holds the credentials, prices every call, and asks the owner before a paid one. Use it for any third-party data a task needs: keyword, search volume, and SERP data (DataForSEO), Google Search Console, and Google Ads, and the owner's Gmail (search, read, send), Google Calendar, and Google Drive when the bot's Google connector includes them. Find operations with codemode.search.",
     RunArgs,
   ),
   spec("resume", "Wait for the owner's decision on a paused execution, and finish it once approved.", ResumeArgs),

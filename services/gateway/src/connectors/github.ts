@@ -4,8 +4,8 @@
 // repositories by their immutable id, each read or write; nothing secret is kept, since tokens are minted per request.
 import type { Access } from "../contract";
 import type { Env } from "../env";
+import { type LinkState, readState, signState } from "./linkstate";
 import { appJwt, expect, github, GitHubFailure, aim, type RepoName } from "../github";
-import type { AccountId, BotId } from "../identity";
 
 export const GITHUB_WEB = "https://github.com";
 export const LINK_TTL_MS = 30 * 60_000;
@@ -39,36 +39,10 @@ export function gitAccess(scope: GithubScope | null, repo: RepoName, need: Acces
   return { installation: scope.installation, id: entry.id };
 }
 
-export interface LinkState {
-  account: AccountId;
-  bot: BotId;
-  expiresAt: number;
-}
+export type { LinkState } from "./linkstate";
 
-const b64 = (bytes: Uint8Array) => btoa(String.fromCharCode(...bytes)).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
-const unb64 = (value: string) => Uint8Array.from(atob(value.replace(/-/g, "+").replace(/_/g, "/")), (c) => c.charCodeAt(0));
-
-async function stateKey(env: Env): Promise<CryptoKey> {
-  if (!env.STATE_KEY) throw new Error("STATE_KEY is not set");
-  return crypto.subtle.importKey("raw", new TextEncoder().encode(`github-link:${env.STATE_KEY}`), { name: "HMAC", hash: "SHA-256" }, false, ["sign", "verify"]);
-}
-
-export async function signLinkState(env: Env, state: LinkState): Promise<string> {
-  const body = b64(new TextEncoder().encode(JSON.stringify(state)));
-  return `${body}.${b64(new Uint8Array(await crypto.subtle.sign("HMAC", await stateKey(env), new TextEncoder().encode(body))))}`;
-}
-
-export async function readLinkState(env: Env, value: string, now: number): Promise<LinkState | null> {
-  const [body, mac, extra] = value.split(".");
-  if (!body || !mac || extra !== undefined || !env.STATE_KEY) return null;
-  try {
-    if (!(await crypto.subtle.verify("HMAC", await stateKey(env), unb64(mac), new TextEncoder().encode(body)))) return null;
-    const state = JSON.parse(new TextDecoder().decode(unb64(body))) as LinkState;
-    return state.expiresAt > now ? state : null;
-  } catch {
-    return null;
-  }
-}
+export const signLinkState = (env: Env, state: LinkState) => signState(env, "github-link", state);
+export const readLinkState = (env: Env, value: string, now: number) => readState(env, "github-link", value, now);
 
 export function installUrl(env: Env, state: string): string | null {
   if (!env.GITHUB_APP_SLUG) return null;

@@ -276,6 +276,31 @@ export async function clientRoute(request: Request, env: Env, path: string): Pro
       return json(await object.info(bot));
     }
   }
+  const googleRoute = /^\/v1\/client\/bots\/([^/]+)\/google$/.exec(path);
+  if (googleRoute) {
+    const bot = decodeURIComponent(googleRoute[1]!);
+    const object = desk();
+    if (bot === "*" || !(await object.info(bot))) return json({ error: "Bot not found." }, 404);
+    if (method === "GET") {
+      const [links, connection] = await Promise.all([env.GATEWAY.googleLinks(token, bot), env.GATEWAY.googleConnection(token, bot)]);
+      if ("error" in links) return json(links, 400);
+      if (connection && "error" in connection) return json(connection, 400);
+      return json({ ...links, connection });
+    }
+    if (method === "PUT") {
+      const { subject, products } = await body(request);
+      const done = await env.GATEWAY.googleAttach(token, bot, String(subject), Array.isArray(products) ? products : []);
+      if ("error" in done) return json(done, 400);
+      await object.connectionChanged(bot, { id: "google", provider: "google", label: googleLabel(done.label, done.products) }, "google");
+      return json(await object.info(bot));
+    }
+    if (method === "DELETE") {
+      const removed = await env.GATEWAY.googleDetach(token, bot);
+      if ("error" in removed) return json(removed, 400);
+      await object.connectionChanged(bot, null, "google");
+      return json(await object.info(bot));
+    }
+  }
   const slack = /^\/v1\/client\/bots\/([^/]+)\/slack(\/can-ask)?$/.exec(path);
   if (slack) {
     const bot = decodeURIComponent(slack[1]!);
@@ -356,6 +381,12 @@ export async function clientRoute(request: Request, env: Env, path: string): Pro
     return desk().fetch(new Request(request, { headers }));
   }
   return json({ error: "not_found" }, 404);
+}
+
+const GOOGLE_NAMES: Record<string, string> = { gmail: "Gmail", calendar: "Calendar", drive: "Drive" };
+
+function googleLabel(email: string, products: string[]): string {
+  return `Google ${email}: ${products.map((p) => GOOGLE_NAMES[p] ?? p).join(", ")}`;
 }
 
 function githubLabel(owner: string, count: number): string {

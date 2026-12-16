@@ -31,6 +31,8 @@ import type { SlackLinkView } from "./connector";
 import { type SlackHook, SlackStore } from "./connectors/slackstore";
 import { installationRepos, type GithubScope } from "./connectors/github";
 import { type GithubConnectionView, type GithubLinkView, GithubStore, type RepoPick } from "./connectors/githubstore";
+import { type GoogleGrant, type GoogleProduct, mintAccess, PRODUCT_NAMES } from "./connectors/google";
+import { type GoogleConnectionView, type GoogleLinkView, GoogleStore } from "./connectors/googlestore";
 
 export interface Lent {
   value: ModelCredential;
@@ -83,6 +85,7 @@ export class Vault extends DurableObject<Env> {
     this.ctx.storage.sql.exec("UPDATE bots SET ended_at = ? WHERE bot = ? AND ended_at IS NULL", Date.now(), bot);
     if (account) await this.slack(account).detach(bot, Date.now());
     this.github().detach(bot);
+    if (account) this.google(account).detach(bot);
   }
 
   async slackLinks(account: AccountId): Promise<SlackLinkView[]> {
@@ -158,6 +161,58 @@ export class Vault extends DurableObject<Env> {
   async githubDetach(bot: BotId): Promise<{ ok: true }> {
     this.github().detach(bot);
     return { ok: true };
+  }
+
+  async googleLinks(account: AccountId): Promise<GoogleLinkView[]> {
+    return this.google(account).links();
+  }
+
+  async googleLinked(account: AccountId, grant: GoogleGrant): Promise<void> {
+    await this.google(account).link(grant.subject, grant.email, grant.products, grant.refreshToken, Date.now());
+    this.googleAccessCache.delete(grant.subject);
+  }
+
+  async googleAttach(account: AccountId, bot: BotId, subject: string, products: GoogleProduct[]): Promise<GoogleConnectionView | { error: string }> {
+    return this.google(account).attach(bot, subject, products, Date.now());
+  }
+
+  async googleConnection(account: AccountId, bot: BotId): Promise<GoogleConnectionView | null> {
+    return this.google(account).connection(bot);
+  }
+
+  async googleDetach(account: AccountId, bot: BotId): Promise<{ ok: true }> {
+    this.google(account).detach(bot);
+    return { ok: true };
+  }
+
+  /** An access token for `bot`'s use of `product`, minted from its link's sealed refresh token and kept here until a
+   * minute before it expires; or why the bot may not use it. */
+  async googleAccess(account: AccountId, bot: BotId, product: GoogleProduct): Promise<{ token: string } | { error: string }> {
+    const store = this.google(account);
+    const connection = store.connection(bot);
+    if (!connection) return { error: `This bot has no Google connector. The owner adds one in its settings to give it ${PRODUCT_NAMES[product]}.` };
+    if (!connection.products.includes(product)) return { error: `This bot's Google connector does not include ${PRODUCT_NAMES[product]}. The owner adds it in its settings.` };
+    const now = Date.now();
+    const cached = this.googleAccessCache.get(connection.subject);
+    if (cached && cached.expiresAt - 60_000 > now) return { token: cached.token };
+    const refresh = await store.refreshToken(connection.subject);
+    if (!refresh) return { error: "This bot's Google account is no longer connected." };
+    const minted = await mintAccess(this.env, refresh, now);
+    if ("error" in minted) return { error: minted.error };
+    this.googleAccessCache.set(connection.subject, minted);
+    return { token: minted.token };
+  }
+
+  /** Forgets a cached access token Google refused. */
+  async googleRefused(account: AccountId, bot: BotId): Promise<void> {
+    const connection = this.google(account).connection(bot);
+    if (connection) this.googleAccessCache.delete(connection.subject);
+  }
+
+  private readonly googleAccessCache = new Map<string, { token: string; expiresAt: number }>();
+
+  private google(account: AccountId): GoogleStore {
+    return new GoogleStore(this.ctx.storage.sql, () => kek(this.env), account);
   }
 
   private github(): GithubStore {

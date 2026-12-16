@@ -48,6 +48,7 @@ import { setupCommand } from "./setup";
 import { spending } from "./spending";
 import { DEFAULT_BOT, MODEL_PROVIDERS, labelOf, parsePasted, type ModelLoginView, type ModelProvider, type ModelSettings, type SignInAnswer, type SignInStep } from "./modelauth";
 import { LINK_TTL_MS, installUrl, signLinkState } from "./connectors/github";
+import { GOOGLE_PRODUCTS, type GoogleProduct, connectUrl, signGoogleState } from "./connectors/google";
 import { vault } from "./vault";
 import { githubDelivered } from "./hooks";
 import type { ReplyHandle, ReplyTarget, SlackLinkView } from "./connector";
@@ -380,6 +381,40 @@ export class GatewayRpc extends WorkerEntrypoint<Env> implements GatewayContract
     if (!who) return SIGNED_OUT;
     if (!BOT_ID.test(bot)) return { error: "No such bot." };
     return vault(this.env, who.account).githubDetach(bot as BotId);
+  }
+
+  async googleLinks(token: string, bot: string): Promise<{ links: { subject: string; label: string; products: string[] }[]; connectUrl: string | null } | ClientRefusal> {
+    const who = await this.signedIn(token);
+    if (!who) return SIGNED_OUT;
+    if (!BOT_ID.test(bot)) return { error: "No such bot." };
+    const links = await vault(this.env, who.account).googleLinks(who.account);
+    if (!this.env.STATE_KEY || !this.env.GATEWAY_ORIGIN) return { links, connectUrl: null };
+    const state = await signGoogleState(this.env, { account: who.account, bot: bot as BotId, expiresAt: Date.now() + LINK_TTL_MS });
+    return { links, connectUrl: connectUrl(this.env, this.env.GATEWAY_ORIGIN, state) };
+  }
+
+  async googleAttach(token: string, bot: string, subject: string, products: string[]) {
+    const who = await this.signedIn(token);
+    if (!who) return SIGNED_OUT;
+    if (!BOT_ID.test(bot)) return { error: "No such bot." };
+    if (typeof subject !== "string" || !Array.isArray(products) || !products.every((p) => GOOGLE_PRODUCTS.includes(p as GoogleProduct))) {
+      return { error: "Pick Gmail, Calendar, or Drive." };
+    }
+    return vault(this.env, who.account).googleAttach(who.account, bot as BotId, subject, products as GoogleProduct[]);
+  }
+
+  async googleConnection(token: string, bot: string) {
+    const who = await this.signedIn(token);
+    if (!who) return SIGNED_OUT;
+    if (!BOT_ID.test(bot)) return { error: "No such bot." };
+    return vault(this.env, who.account).googleConnection(who.account, bot as BotId);
+  }
+
+  async googleDetach(token: string, bot: string): Promise<{ ok: true } | ClientRefusal> {
+    const who = await this.signedIn(token);
+    if (!who) return SIGNED_OUT;
+    if (!BOT_ID.test(bot)) return { error: "No such bot." };
+    return vault(this.env, who.account).googleDetach(who.account, bot as BotId);
   }
 
   async githubEvent(event: string, delivery: string, body: string): Promise<{ bots: number }> {

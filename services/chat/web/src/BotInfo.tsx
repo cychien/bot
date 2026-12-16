@@ -6,6 +6,7 @@ import { HARNESSES, HARNESS_NAMES, type HarnessId } from "../../src/wire";
 import { ModelSignIns } from "./ModelSignIns";
 import { Routines, Rules } from "./Routines";
 import { GitHub } from "./GitHub";
+import { Google } from "./Google";
 import { Slack } from "./Slack";
 
 type Editing =
@@ -142,6 +143,7 @@ export function BotInfo({
             {!shared && <Rules info={info} offline={offline} busy={busy} apply={apply} />}
             {!shared && <Slack bot={scope} info={info} offline={offline} onInfo={setInfo} />}
             {!shared && <GitHub bot={scope} info={info} offline={offline} onInfo={setInfo} />}
+            {!shared && <Google bot={scope} info={info} offline={offline} onInfo={setInfo} />}
             <section className="info-section">
               <div className="info-section-head">
                 <h3>Skills</h3>

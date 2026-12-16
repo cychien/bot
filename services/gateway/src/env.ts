@@ -75,6 +75,8 @@ export interface Env {
   GOOGLE_SIGNIN_CLIENT_SECRET?: string;
   /** Google's sign-in endpoints; unset in production. A local run points it at a fake. */
   GOOGLE_SIGNIN_API?: string;
+  /** Every Google endpoint the connector calls, under one local stand-in; unset in production. */
+  GOOGLE_CONNECT_API?: string;
   TIMEZONE?: string;
   DATAFORSEO_BASE?: string;
   /** The RP ID of the gateway's own passkey pages; unset, the page's host. On the owner's domain it is the domain itself,

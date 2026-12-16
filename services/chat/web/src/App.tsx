@@ -175,7 +175,7 @@ function Home({ library, onSignedOut }: { library: boolean; onSignedOut: () => v
   const [sharing, setSharing] = useState(() => location.pathname === "/settings");
   const wide = useWide();
   const narrow = useNarrow();
-  const [infoOpen, setInfoOpen] = useState(() => localStorage.getItem("infoOpen") !== "0");
+  const [infoOpen, setInfoOpen] = useState(() => placeInPath()?.info === true || localStorage.getItem("infoOpen") !== "0");
   const waiting = useRef(new Map<string, (frame: ServerFrame) => void>());
   const linkRef = useRef<Link | null>(null);
   const [notice, setNotice] = useState<{ tab: string; text: string } | null>(null);

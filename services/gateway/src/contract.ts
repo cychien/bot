@@ -1,6 +1,6 @@
 import type { Hold, LivenessReport, MachineRef, MachineSpec, MadeMachine, WakeAnswer, WakeReason } from "./machine";
 import type { AccountId, BotId, Identity, SignedIn } from "./identity";
-import type { GithubContract, SlackContract } from "./connector";
+import type { GithubContract, GoogleContract, SlackContract } from "./connector";
 import type { SignInRefusal } from "./signinText";
 export type { SignInRefusal };
 import type { ModelLoginView, ModelProvider, ModelSettings, SignInAnswer, SignInStep } from "./modelauth";
@@ -97,7 +97,7 @@ export type CallOutcome =
   | { kind: "uncertain"; charge: string; operation: string; estimateUsd: number; message: string }
   | {
       kind: "refused";
-      error: "unknown_operation" | "invalid_params" | "not_configured" | "unauthorized" | "upstream_unreachable" | "ticket_mismatch";
+      error: "unknown_operation" | "invalid_params" | "not_configured" | "not_connected" | "unauthorized" | "upstream_unreachable" | "ticket_mismatch";
       message: string;
       problems: readonly string[];
     };
@@ -208,7 +208,7 @@ export interface ClientDevice {
   device: string;
 }
 
-export interface GatewayContract extends SlackContract, GithubContract {
+export interface GatewayContract extends SlackContract, GithubContract, GoogleContract {
   /** One installation token for one repository, decided exactly as `POST /v1/github/installation-token` decides it:
    * the same request check, the same two permission sets, the same gate check on every write. */
   installationToken(repo: string, access: Access, caller: RpcCaller): Promise<Minted | Refusal>;

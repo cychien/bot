@@ -152,6 +152,25 @@ export function removeGithub(bot: string): Promise<Settings> {
   return call("DELETE", `/v1/client/bots/${encodeURIComponent(bot)}/github`);
 }
 
+export type GoogleProduct = "gmail" | "calendar" | "drive";
+export type GoogleSettings = {
+  links: { subject: string; label: string; products: GoogleProduct[] }[];
+  connectUrl: string | null;
+  connection: { subject: string; label: string; products: GoogleProduct[] } | null;
+};
+
+export function googleSettings(bot: string): Promise<GoogleSettings> {
+  return call("GET", `/v1/client/bots/${encodeURIComponent(bot)}/google`);
+}
+
+export function setGoogle(bot: string, subject: string, products: GoogleProduct[]): Promise<Settings> {
+  return call("PUT", `/v1/client/bots/${encodeURIComponent(bot)}/google`, { subject, products });
+}
+
+export function removeGoogle(bot: string): Promise<Settings> {
+  return call("DELETE", `/v1/client/bots/${encodeURIComponent(bot)}/google`);
+}
+
 export async function decideChange(bot: string, id: number, allow: boolean): Promise<void> {
   await call("POST", `/v1/client/bots/${encodeURIComponent(bot)}/changes/${id}`, { allow });
 }
