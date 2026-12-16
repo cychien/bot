@@ -4,6 +4,7 @@ import type { Vault } from "./vault";
 import type { TelemetryContract } from "../../telemetry/src/contract";
 import type { NoticeSink } from "./contract";
 import type { Ledger } from "./ledger";
+import type { ConnectionSink, EventSink } from "./connector";
 
 export interface Env {
   /** A Cloudflare API token that can deploy Workers, and its account: `/land-setup` stores them as a repository's deploy secrets. */
@@ -22,11 +23,13 @@ export interface Env {
   /** telemetry's `TelemetryRpc`: the one writer of `events`, sent every call's row and the forwarded OTLP logs. */
   TELEMETRY: TelemetryContract;
   /** chat's `ChatRpc`: every approval notice goes there, as a card in the asking bot's chat. */
-  NOTICES?: NoticeSink & Partial<MachineSink>;
+  NOTICES?: NoticeSink & Partial<MachineSink> & Partial<EventSink & ConnectionSink>;
   /** The gateway's own origin, for approve links built without a Request (RPC calls). Its hostname is the passkeys' rpID. */
   GATEWAY_ORIGIN?: string;
   /** The chat client's origin, which an invite link opens. */
   APP_ORIGIN?: string;
+  /** Slack's Web API base; slack.com's unless the workspace lives elsewhere (GovSlack) or a test fakes Slack. */
+  SLACK_API?: string;
   DATAFORSEO_LOGIN?: string;
   DATAFORSEO_PASSWORD?: string;
   GOOGLE_CLIENT_ID?: string;

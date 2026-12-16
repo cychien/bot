@@ -48,6 +48,7 @@ import { setupCommand } from "./setup";
 import { spending } from "./spending";
 import { DEFAULT_BOT, MODEL_PROVIDERS, labelOf, parsePasted, type ModelLoginView, type ModelProvider, type ModelSettings, type SignInAnswer, type SignInStep } from "./modelauth";
 import { vault } from "./vault";
+import type { ReplyHandle, ReplyTarget, SlackLinkView } from "./connector";
 
 export class GatewayRpc extends WorkerEntrypoint<Env> implements GatewayContract {
   async installationToken(repo: string, access: Access, caller: RpcCaller): Promise<Minted | Refusal> {
@@ -306,6 +307,41 @@ export class GatewayRpc extends WorkerEntrypoint<Env> implements GatewayContract
     const who = await this.signedIn(token);
     if (!who) return SIGNED_OUT;
     return vault(this.env, who.account).useModelLogin(bot === null ? DEFAULT_BOT : (bot as BotId), provider, login === null ? null : String(login));
+  }
+
+  async slackLinks(token: string): Promise<SlackLinkView[] | ClientRefusal> {
+    const who = await this.signedIn(token);
+    return who ? vault(this.env, who.account).slackLinks(who.account) : SIGNED_OUT;
+  }
+
+  async slackLink(token: string, refreshToken: string): Promise<SlackLinkView | ClientRefusal> {
+    const who = await this.signedIn(token);
+    if (!who) return SIGNED_OUT;
+    if (!/^xoxe-\S+$/.test(String(refreshToken ?? "").trim())) return { error: "Paste the Refresh Token: it starts with xoxe-, not xoxe.xoxp-." };
+    const linked = await vault(this.env, who.account).slackLink(who.account, String(refreshToken));
+    console.log(JSON.stringify({ "event.name": "gateway.slack_linked", "gateway.ok": !("error" in linked) }));
+    return linked;
+  }
+
+  async slackAttach(token: string, bot: string, name: string, team: string): Promise<{ url: string } | ClientRefusal> {
+    const who = await this.signedIn(token);
+    if (!who) return SIGNED_OUT;
+    if (!BOT_ID.test(bot)) return { error: "No such bot." };
+    const origin = this.env.GATEWAY_ORIGIN;
+    if (!origin) return { error: "This gateway has no public address (GATEWAY_ORIGIN), so Slack cannot reach it." };
+    return vault(this.env, who.account).slackAttach(who.account, bot as BotId, String(name).trim() || bot, String(team), origin);
+  }
+
+  async slackDetach(token: string, bot: string): Promise<{ ok: true } | ClientRefusal> {
+    const who = await this.signedIn(token);
+    if (!who) return SIGNED_OUT;
+    if (!BOT_ID.test(bot)) return { error: "No such bot." };
+    return vault(this.env, who.account).slackDetach(who.account, bot as BotId);
+  }
+
+  async reply(account: AccountId, bot: BotId, target: ReplyTarget, text: string, handle: ReplyHandle | null): Promise<{ handle: ReplyHandle } | { error: string }> {
+    if (target.connection !== "slack") return { error: `No connector replies through ${target.connection}.` };
+    return vault(this.env, accountId(account)).slackReply(account, bot, target.ref, text, handle);
   }
 
   async removeModelLogin(token: string, id: string): Promise<{ ok: true } | ClientRefusal> {

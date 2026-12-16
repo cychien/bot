@@ -247,6 +247,31 @@ export async function clientRoute(request: Request, env: Env, path: string): Pro
     const settings = await object.info(scope);
     return settings ? json(settings) : json({ error: "Bot not found." }, 404);
   }
+  if (path === "/v1/client/slack" && method === "GET") return answered(await env.GATEWAY.slackLinks(token));
+  if (path === "/v1/client/slack" && method === "POST") return answered(await env.GATEWAY.slackLink(token, String((await body(request)).refreshToken ?? "")));
+  const slack = /^\/v1\/client\/bots\/([^/]+)\/slack(\/can-ask)?$/.exec(path);
+  if (slack) {
+    const bot = decodeURIComponent(slack[1]!);
+    const object = desk();
+    const settings = await object.info(bot);
+    if (!settings || bot === "*") return json({ error: "Bot not found." }, 404);
+    if (slack[2] && method === "PUT") {
+      const canAsk = principals((await body(request)).canAsk);
+      if (!canAsk) return json({ error: "List people as Slack member IDs, such as U0123ABCD, with a name each." }, 400);
+      const set = await object.setCanAsk(bot, "slack", canAsk);
+      return "error" in set ? json(set, 409) : json(await object.info(bot));
+    }
+    if (!slack[2] && method === "POST") {
+      const profile = settings.items.find((i) => i.kind === "profile")?.body as { name?: string } | undefined;
+      return answered(await env.GATEWAY.slackAttach(token, bot, profile?.name ?? bot, String((await body(request)).team ?? "")));
+    }
+    if (!slack[2] && method === "DELETE") {
+      const removed = await env.GATEWAY.slackDetach(token, bot);
+      if ("error" in removed) return json(removed, 400);
+      await object.connectionChanged(bot, null, "slack");
+      return json(await object.info(bot));
+    }
+  }
   const decided = /^\/v1\/client\/bots\/([^/]+)\/changes\/(\d+)$/.exec(path);
   if (decided && method === "POST") {
     const b = await body(request);
@@ -304,4 +329,16 @@ export async function clientRoute(request: Request, env: Env, path: string): Pro
     return desk().fetch(new Request(request, { headers }));
   }
   return json({ error: "not_found" }, 404);
+}
+
+/** People who may ask a bot through Slack, by member id; null when any is malformed. */
+function principals(value: unknown): { id: string; name: string }[] | null {
+  if (!Array.isArray(value) || value.length > 50) return null;
+  const out: { id: string; name: string }[] = [];
+  for (const v of value) {
+    const { id, name } = (v ?? {}) as { id?: unknown; name?: unknown };
+    if (typeof id !== "string" || !/^[UW][A-Z0-9]{1,20}$/.test(id) || typeof name !== "string" || !name.trim() || name.length > 80) return null;
+    if (!out.some((p) => p.id === id)) out.push({ id, name: name.trim() });
+  }
+  return out;
 }

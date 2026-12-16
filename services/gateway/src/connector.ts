@@ -65,3 +65,37 @@ export interface Triggered {
 export interface EventSink {
   trigger(account: AccountId, events: ConnectorEvent[]): Promise<Triggered[]>;
 }
+
+/** A bot's connection as the Desk records it once the provider finished attaching it. */
+export interface ConnectionView {
+  id: ConnectionId;
+  provider: ConnectorId;
+  label: string;
+}
+
+/** Implemented by chat's `ChatRpc`: the gateway tells the Desk a bot's connection was made or removed. */
+export interface ConnectionSink {
+  connectionChanged(account: AccountId, bot: BotId, connection: ConnectionView | null, id: ConnectionId): Promise<void>;
+}
+
+/** A Slack workspace the account linked, as the owner sees it. */
+export interface SlackLinkView {
+  team: string;
+  label: string;
+  createdAt: number;
+}
+
+/** Owner actions on Slack, made with the owner's client session; the account is the session's. */
+export interface SlackContract {
+  slackLinks(token: string): Promise<SlackLinkView[] | { error: string }>;
+  slackLink(token: string, refreshToken: string): Promise<SlackLinkView | { error: string }>;
+  /** Makes the bot's Slack app and answers where the owner installs it. */
+  slackAttach(token: string, bot: string, name: string, team: string): Promise<{ url: string } | { error: string }>;
+  slackDetach(token: string, bot: string): Promise<{ ok: true } | { error: string }>;
+  /** A run's reply where its event came from, as the bot's own app: posted with no handle, edited with one. Called by
+   * the Desk, which names its own account. */
+  reply(account: AccountId, bot: BotId, target: ReplyTarget, text: string, handle: ReplyHandle | null): Promise<{ handle: ReplyHandle } | { error: string }>;
+}
+
+/** A message a run posted where its event came from, as the provider names it, so later phases edit it. */
+export type ReplyHandle = string;

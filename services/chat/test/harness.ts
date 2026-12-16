@@ -143,6 +143,8 @@ export function gateway(): {
   refuseBots(keys: string[]): Promise<void>;
   bots(): Promise<(string | null)[][]>;
   permits(): Promise<[string, string][]>;
+  /** The replies the Desk posted; `fail` makes that many of the next ones fail. */
+  replies(fail?: number): Promise<{ account: string; bot: string; target: { connection: string; ref: string }; text: string; handle: string | null }[]>;
 } {
   return env.GATEWAY as unknown as ReturnType<typeof gateway>;
 }
@@ -170,7 +172,7 @@ export async function reset(): Promise<void> {
     vi.spyOn(state, "getWebSocketAutoResponseTimestamp").mockImplementation((ws) => new Date(quietSince.get(state.getTags(ws)[0] ?? "") ?? clock));
     for (const ws of state.getWebSockets()) ws.close(1000, "reset");
     await state.storage.deleteAlarm();
-    for (const t of ["projects", "sessions", "turns", "settings", "land_events", "push_subs", "chat_messages", "events", "tabs", "config_versions", "harness_sessions", "automations", "connections"]) {
+    for (const t of ["projects", "sessions", "turns", "settings", "land_events", "push_subs", "chat_messages", "events", "tabs", "config_versions", "harness_sessions", "automations", "connections", "outbox"]) {
       state.storage.sql.exec(`DELETE FROM ${t}`);
     }
   });

@@ -3,12 +3,12 @@ import { FOUNDER, type AccountId, type BotId } from "../../gateway/src/identity"
 import type { Generation } from "../../gateway/src/machine";
 import { WorkerEntrypoint } from "cloudflare:workers";
 import type { Notice, NoticeSink } from "../../gateway/src/contract";
-import type { ConnectorEvent, EventSink, Triggered } from "../../gateway/src/connector";
+import type { ConnectionId, ConnectionSink, ConnectionView, ConnectorEvent, EventSink, Triggered } from "../../gateway/src/connector";
 import type { LandReview, LandWorkSink } from "../../relay/src/env";
 import type { Env } from "./env";
 import { deskOf } from "./desk";
 
-export class ChatRpc extends WorkerEntrypoint<Env> implements NoticeSink, LandWorkSink, EventSink {
+export class ChatRpc extends WorkerEntrypoint<Env> implements NoticeSink, LandWorkSink, EventSink, ConnectionSink {
   async notice(notice: Notice, account: AccountId = FOUNDER): Promise<void> {
     await deskOf(this.env, account).notice(notice);
   }
@@ -31,5 +31,9 @@ export class ChatRpc extends WorkerEntrypoint<Env> implements NoticeSink, LandWo
 
   async trigger(account: AccountId, events: ConnectorEvent[]): Promise<Triggered[]> {
     return deskOf(this.env, account).trigger(events);
+  }
+
+  async connectionChanged(account: AccountId, bot: BotId, connection: ConnectionView | null, id: ConnectionId): Promise<void> {
+    await deskOf(this.env, account).connectionChanged(bot, connection, id);
   }
 }

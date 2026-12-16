@@ -1,0 +1,81 @@
+// Webhooks from connectors. A Slack event arrives at its connection's own URL (`/hooks/slack/<account>/<hook>`), is
+// verified with that app's signing secret, answered at once, and handed to the account's Desk afterwards; the gateway
+// decides nothing about rules or who may ask. A note the Desk returns for the sender goes to them alone.
+import { ACCOUNT_ID, type AccountId } from "./identity";
+import type { Env } from "./env";
+import { connectorEvent, slackEvent, verified, type SlackEvent } from "./connectors/slack";
+import type { SlackHook } from "./connectors/slackstore";
+import { vault } from "./vault";
+
+const SLACK_HOOK = /^\/hooks\/slack\/([a-z0-9]+)\/([A-Za-z0-9_-]{16,64})$/;
+
+export function isSlackHook(path: string): boolean {
+  return SLACK_HOOK.test(path) || path === "/hooks/slack/installed";
+}
+
+export async function slackHooks(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
+  const url = new URL(request.url);
+  if (url.pathname === "/hooks/slack/installed" && request.method === "GET") return installed(env, url);
+  const route = SLACK_HOOK.exec(url.pathname);
+  if (!route || request.method !== "POST" || !ACCOUNT_ID.test(route[1]!)) return new Response("Not found", { status: 404 });
+  const account = route[1] as AccountId;
+  const body = await request.text();
+  let payload: Record<string, unknown>;
+  try {
+    payload = JSON.parse(body) as Record<string, unknown>;
+  } catch {
+    return new Response("Bad request", { status: 400 });
+  }
+  // Slack checks the URL while it makes the app, before its signing secret is ours to check with; echoing the
+  // challenge proves and grants nothing.
+  if (payload.type === "url_verification" && typeof payload.challenge === "string") return new Response(payload.challenge, { headers: { "content-type": "text/plain" } });
+  const box = vault(env, account);
+  const hook = await box.slackHook(account, route[2]!);
+  const now = Date.now();
+  if (!hook || !(await verified(hook.signingSecret, request.headers.get("x-slack-request-timestamp"), request.headers.get("x-slack-signature"), body, now))) {
+    return new Response("Unauthorized", { status: 401 });
+  }
+  const event = hook.state === "ok" ? slackEvent(payload, hook.botUser) : null;
+  if (event) ctx.waitUntil(deliver(env, account, hook, event, now, request.headers.get("x-slack-retry-num")));
+  return new Response(null, { status: 200 });
+}
+
+async function deliver(env: Env, account: AccountId, hook: SlackHook, e: SlackEvent, received: number, retry: string | null): Promise<void> {
+  const box = vault(env, account);
+  const names = await box.slackNames(account, hook.bot, e.user, e.channel);
+  const event = connectorEvent(e, { account, bot: hook.bot, connection: "slack", installer: hook.installer }, names, received);
+  const triggered = (await env.NOTICES?.trigger?.(account, [event]).catch(() => null)) ?? null;
+  for (const t of triggered ?? []) {
+    if (t.privateNote) await box.slackNote(account, hook.bot, e.channel, e.user, e.thread, t.privateNote);
+  }
+  console.log(JSON.stringify({
+    "event.name": "gateway.slack_event",
+    "gateway.kind": e.kind,
+    "gateway.retry": retry,
+    "gateway.runs": triggered?.[0]?.runs ?? null,
+    "gateway.delivered": triggered !== null,
+    "gateway.ms": Date.now() - received,
+  }));
+}
+
+async function installed(env: Env, url: URL): Promise<Response> {
+  const [account, nonce] = (url.searchParams.get("state") ?? "").split(".");
+  const code = url.searchParams.get("code");
+  if (!account || !nonce || !ACCOUNT_ID.test(account)) return page("Slack was not connected", "This link is not one Bucky made. Connect Slack again from the bot's settings.");
+  if (!code) return page("Slack was not connected", "Slack did not install the app. Connect Slack again from the bot's settings when you are ready.");
+  const origin = env.GATEWAY_ORIGIN ?? url.origin;
+  const done = await vault(env, account as AccountId).slackInstalled(account as AccountId, nonce, code, origin);
+  if ("error" in done) return page("Slack was not connected", done.error);
+  await env.NOTICES?.connectionChanged?.(account as AccountId, done.bot, { id: "slack", provider: "slack", label: done.label }, "slack");
+  const back = env.APP_ORIGIN ? `${env.APP_ORIGIN}/bots/${encodeURIComponent(done.bot)}/info` : null;
+  return back ? Response.redirect(back, 302) : page("Slack is connected", `The bot is in ${done.label}. Invite it to a channel to use it there.`);
+}
+
+function page(title: string, text: string): Response {
+  const esc = (s: string) => s.replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]!);
+  return new Response(
+    `<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${esc(title)}</title>` +
+      `<body style="font-family:system-ui,sans-serif;max-width:32rem;margin:15vh auto;padding:0 1.5rem;line-height:1.5"><h1 style="font-size:1.4rem">${esc(title)}</h1><p>${esc(text)}</p></body>`,
+    { status: 200, headers: { "content-type": "text/html; charset=utf-8" } },
+  );
+}

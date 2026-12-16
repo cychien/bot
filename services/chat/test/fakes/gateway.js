@@ -37,6 +37,11 @@ async function reportMachine(account, bot, machine, report) {
   poolCalls.push({ op: "report", account, bot, report });
   return pool.hold ?? { generation: report.generation, held: report.busy.length > 0 || report.interactedAt !== null };
 }
+// Slack: the replies the Desk posted, how many more to fail, and the workspaces linked.
+const replies = [];
+let replyFailures = 0;
+const slackLinks = [];
+
 const modelLogins = [{ id: "ml_1", provider: "anthropic", kind: "subscription", label: "Claude subscription", state: "ok", createdAt: 1 }];
 
 export class GatewayRpc extends WorkerEntrypoint {
@@ -231,7 +236,46 @@ export class GatewayRpc extends WorkerEntrypoint {
     return poolCalls;
   }
 
+  async slackLinks(token) {
+    if (!sessions.has(token)) return { error: "Sign in again: this device's session ended." };
+    return slackLinks;
+  }
+
+  async slackLink(token, refreshToken) {
+    if (!refreshToken.startsWith("xoxe-")) return { error: "Paste the Refresh Token: it starts with xoxe-, not xoxe.xoxp-." };
+    const link = { team: "T1", label: "Slack workspace T1", createdAt: 1 };
+    slackLinks.splice(0, slackLinks.length, link);
+    return link;
+  }
+
+  async slackAttach(token, bot, name, team) {
+    botCalls.push(["slackAttach", bot, name, team]);
+    return team === "T1" ? { url: `https://slack.com/oauth/v2/authorize?client_id=C1&state=owner.n1` } : { error: "Link this Slack workspace first." };
+  }
+
+  async slackDetach(token, bot) {
+    botCalls.push(["slackDetach", bot]);
+    return { ok: true };
+  }
+
+  async reply(account, bot, target, text, handle) {
+    replies.push({ account, bot, target, text, handle });
+    if (replyFailures > 0) {
+      replyFailures -= 1;
+      return { error: "ratelimited" };
+    }
+    return { handle: handle ?? `ts${replies.length}` };
+  }
+
+  async replies(fail = 0) {
+    replyFailures = fail;
+    return replies;
+  }
+
   async restore() {
+    replies.length = 0;
+    replyFailures = 0;
+    slackLinks.length = 0;
     pool = null;
     delete GatewayRpc.prototype.wakeMachine;
     delete GatewayRpc.prototype.reportMachine;
