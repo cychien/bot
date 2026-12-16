@@ -11,6 +11,7 @@ import { announce } from "./notices";
 import { OPERATIONS, type Provider, type Task, menu } from "./operations";
 import { DecisionError, decide, decisionKind, decisionOptions } from "./decisions";
 import { PasskeyError, assertionOptions, gatewaySite, register, registrationOptions, verifyAssertion } from "./passkey";
+import type { CellId, ProviderId } from "./machine";
 import { machinePool, machineSettings } from "./machinepool";
 import { SPRITES } from "./machines/sprites";
 import { adminPage, approvalPage, grantPage, messagePage, tokenCreatedPage } from "./pages";
@@ -211,6 +212,13 @@ async function owner(request: Request, env: Env, ctx: ExecutionContext, path: st
       if ("problem" in edited) return messagePage("Could not do that", edited.problem, 400);
       const saved = await pool.setSettings(edited.settings, edited.cells);
       if ("problems" in saved) return messagePage("Could not do that", saved.problems.join(" "), 400);
+      return Response.redirect(new URL("/admin", request.url).toString(), 303);
+    }
+    if (path === "/admin/machines/state" && request.method === "POST") {
+      const [providerId, cellId, state] = String((await request.formData()).get("cellState") ?? "").split(":");
+      if (!providerId || !cellId || (state !== "open" && state !== "draining")) return messagePage("Could not do that", "That cell change is not one this page offers.", 400);
+      const changed = await machinePool(env).setCellState(providerId as ProviderId, cellId as CellId, state);
+      if ("error" in changed) return messagePage("Could not do that", changed.error, 400);
       return Response.redirect(new URL("/admin", request.url).toString(), 303);
     }
     if (path === "/admin/machines/cells" && request.method === "POST") {
