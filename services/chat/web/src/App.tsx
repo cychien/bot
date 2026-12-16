@@ -9,6 +9,7 @@ import { ACTIVE_EVERY_MS } from "../../src/liveness";
 import { Library } from "./Library";
 import { NewBot } from "./NewBot";
 import { Link, type LinkState } from "./socket";
+import type { HarnessId } from "../../src/wire";
 import { EMPTY, type State, closedTabs, liveTurn, mainTabOf, markOf, openTabs, reduce, runningCount } from "./store";
 
 
@@ -212,13 +213,15 @@ function Home({ onSignedOut }: { onSignedOut: () => void }) {
     open(tab.bot, true, next?.id ?? null);
   }
 
-  function pickModel(bot: BotView, tab: TabView, model: string, effort: string | null) {
-    if (!linkRef.current?.send({ t: "model", bot: bot.id, tab: tab.id, model, effort })) return;
-    const efforts = { ...bot.efforts };
-    if (effort === null) delete efforts[model];
-    else efforts[model] = effort;
-    dispatch({ kind: "bot", bot: { ...bot, model, efforts } });
-    dispatch({ kind: "tab", tab: { ...tab, model, effort } });
+  function pickModel(bot: BotView, tab: TabView, model: string, effort: string | null, harness: HarnessId) {
+    if (!linkRef.current?.send({ t: "model", bot: bot.id, tab: tab.id, model, effort, harness })) return;
+    if (harness === (bot.harness ?? "claude")) {
+      const efforts = { ...bot.efforts };
+      if (effort === null) delete efforts[model];
+      else efforts[model] = effort;
+      dispatch({ kind: "bot", bot: { ...bot, model, efforts } });
+    }
+    dispatch({ kind: "tab", tab: { ...tab, model, effort, harness } });
   }
 
   function reopenTab(tab: TabView) {
@@ -422,7 +425,7 @@ function Home({ onSignedOut }: { onSignedOut: () => void }) {
             closed={closedTabs(state, bot.id)}
             running={runningCount(state, bot.id)}
             commands={state.commands[bot.id] ?? []}
-            models={state.models[bot.id] ?? []}
+            catalogs={state.catalogs[bot.id] ?? {}}
             messages={state.messages[tab.id] ?? []}
             pending={state.pending.filter((p) => (p.tab ?? mainTabOf(p.bot)) === tab.id)}
             live={liveTurn(state, tab.id)}
@@ -434,7 +437,7 @@ function Home({ onSignedOut }: { onSignedOut: () => void }) {
             onRename={(title) => tabFrame({ t: "tab", op: "rename", bot: bot.id, tab: tab.id, title })}
             onClose={() => closeTab(tab)}
             onReopen={reopenTab}
-            onModel={(model, effort) => pickModel(bot, tab, model, effort)}
+            onModel={(model, effort, harness) => pickModel(bot, tab, model, effort, harness)}
             onSend={(text, attachments) => send(bot.id, tab.id, text, attachments)}
             onResend={(p) => send(p.bot, p.tab ?? mainTabOf(p.bot), p.text, p.attachments ?? [], p.clientId)}
             onRetry={() => linkRef.current?.send({ t: "retry", bot: bot.id })}
@@ -508,10 +511,10 @@ function withMain(tabs: TabView[], state: State, bot: BotView): TabView[] {
   return [{ id: mainTabOf(bot.id), bot: bot.id, title: "Main", main: true, closedAt: null, running: false, queued: false, lastActivityAt: 0, ...defaultChoice(bot) }, ...tabs];
 }
 
-/** What a tab with no conversation yet runs on: the bot's default model, with the effort last picked for it. */
-function defaultChoice(bot: BotView | undefined): Pick<TabView, "model" | "effort"> {
+/** What a tab with no conversation yet runs on: the bot's agent and default model, with the effort last picked for it. */
+function defaultChoice(bot: BotView | undefined): Pick<TabView, "model" | "effort" | "harness"> {
   const model = bot?.model ?? null;
-  return { model, effort: bot?.efforts[model ?? DEFAULT_MODEL] ?? null };
+  return { model, effort: bot?.efforts[model ?? DEFAULT_MODEL] ?? null, harness: bot?.harness ?? "claude" };
 }
 
 /** The newest message in any of a bot's open tabs. */

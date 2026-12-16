@@ -33,6 +33,9 @@ export interface BotView {
 
 /** One line of work in a bot's chat: its own Claude Code conversation, running beside the bot's other tabs. Every bot
  * has a `main` tab, which holds what belongs to no conversation and cannot be closed. */
+/** The models each of a bot's agents offers. */
+export type Catalogs = Partial<Record<HarnessId, ModelOption[]>>;
+
 export interface TabView {
   id: string;
   bot: string;
@@ -46,9 +49,11 @@ export interface TabView {
   /** A turn of it waits: for one of the bot's RUNNING_TABS slots, or for its Sprite. */
   queued: boolean;
   lastActivityAt: number;
-  /** The model and effort its conversation runs with; null for Claude Code's default. */
+  /** The model and effort its conversation runs with; null for the harness's default. */
   model: string | null;
   effort: string | null;
+  /** The agent its conversation runs on. */
+  harness: HarnessId;
 }
 
 /** The model value Claude Code's own default goes by in its list. */
@@ -177,6 +182,8 @@ export type EventBody =
   | { kind: "commands"; bot: string; commands: Command[] }
   /** The models the owner can pick for a bot, as Claude Code's `/model` lists them on its Sprite. */
   | { kind: "models"; bot: string; models: ModelOption[] }
+  /** The models one of the bot's agents offers, so a conversation can move to it. */
+  | { kind: "catalog"; bot: string; harness: HarnessId; models: ModelOption[] }
   | { kind: "gone"; id: string };
 
 export type ClientFrame =
@@ -197,7 +204,8 @@ export type ClientFrame =
   | { t: "tab"; op: "close" | "reopen"; bot: string; tab: string }
   /** The owner picked a model and effort in a tab, as `/model` does: its conversation runs its next turn with them, and
    * every new tab of the bot starts on them. */
-  | { t: "model"; bot: string; tab: string | null; model: string; effort: string | null }
+  /** `harness`: the agent the model is one of, which moves the tab's conversation to it; none means the one it is on. */
+  | { t: "model"; bot: string; tab: string | null; model: string; effort: string | null; harness?: HarnessId }
   /** The harness the bot's new conversations start on. */
   | { t: "harness"; bot: string; harness: HarnessId }
   | { t: "make"; clientId: string; name: string; job: string }
@@ -207,7 +215,7 @@ export type ClientFrame =
 
 export type ServerFrame =
   /** Everything a device needs to draw: the bots, each bot's latest messages, and turns still running. */
-  | { t: "snapshot"; seq: number; bots: BotView[]; tabs: TabView[]; messages: MessageView[]; turns: TurnView[]; commands: Record<string, Command[]>; models: Record<string, ModelOption[]> }
+  | { t: "snapshot"; seq: number; bots: BotView[]; tabs: TabView[]; messages: MessageView[]; turns: TurnView[]; commands: Record<string, Command[]>; models: Record<string, ModelOption[]>; catalogs?: Record<string, Catalogs> }
   /** One durable change, in order. A device keeps the last `seq` and says it in its next hello. */
   | ({ t: "event"; seq: number } & EventBody)
   /** The hello's catch-up is done: every event up to `seq` was sent. */
@@ -277,7 +285,9 @@ export function parseClientFrame(data: string): ClientFrame | null {
       return title !== null && title.trim() !== "" ? { t: "tab", op: "rename", bot, tab, title: title.trim() } : null;
     }
     case "model":
-      return bot && modelValue(frame.model) && (frame.effort === null || effortValue(frame.effort)) ? { t: "model", bot, tab, model: frame.model, effort: frame.effort } : null;
+      if (!bot || !modelValue(frame.model) || !(frame.effort === null || effortValue(frame.effort))) return null;
+      if (frame.harness !== undefined && !harnessId(frame.harness)) return null;
+      return { t: "model", bot, tab, model: frame.model, effort: frame.effort, ...(frame.harness === undefined ? {} : { harness: frame.harness }) };
     case "harness":
       return bot && harnessId(frame.harness) ? { t: "harness", bot, harness: frame.harness } : null;
     case "make": {

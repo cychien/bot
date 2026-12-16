@@ -298,6 +298,17 @@ describe("wire", () => {
     }
   });
 
+  it("a turn's handoff parses whole, and a malformed one refuses the turn; a box's reseed names its turn", () => {
+    const handoff = { kind: "delta", messages: [{ role: "owner", text: "hi", at: 1, via: null }, { role: "bot", text: "hello", at: 2, via: "codex" }], omitted: 3 };
+    const turn = { t: "turn", turn: "c:1", session: { id: "s", fresh: false, harness: "codex" }, text: "x", handoff };
+    expect(parseDeskFrame(JSON.stringify(turn))).toEqual(turn);
+    for (const bad of [{ ...handoff, kind: "all" }, { ...handoff, omitted: -1 }, { ...handoff, messages: [{ role: "system", text: "x", at: 1, via: null }] }, { ...handoff, messages: [{ role: "bot", text: "x", at: 1, via: "gemini" }] }]) {
+      expect(parseDeskFrame(JSON.stringify({ ...turn, handoff: bad }))).toBeNull();
+    }
+    expect(parseBoxFrame('{"t":"reseed","turn":"c:1"}')).toEqual({ t: "reseed", turn: "c:1" });
+    expect(parseBoxFrame('{"t":"reseed"}')).toBeNull();
+  });
+
   it("a box's frames parse, steps and replies are cut to their limits, and malformed ones are null", () => {
     const hello = { t: "hello", v: 1, project: "p", sprite: "s", url: "https://u", hot: ["a"], repos: ["cychien/blog"] };
     expect(parseBoxFrame(JSON.stringify(hello))).toEqual(hello);

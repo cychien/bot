@@ -26,9 +26,30 @@ export type TurnId = string;
 export interface SessionRef {
   id: SessionId;
   fresh: boolean;
-  /** The harness a fresh session starts on; a session the box ran before stays on its own. None means Claude Code. */
+  /** The harness the turn runs on. None means Claude Code. */
   harness?: HarnessId;
 }
+
+/** What a harness that was not there needs to carry on a conversation: the Desk's own log of it, oldest first, holding
+ * only messages some harness already consumed. `seed`: the harness has no native session for the conversation and
+ * starts one from these. `delta`: it has one, and these were said since, through another harness. The Desk cuts it to
+ * HANDOFF_BUDGET_CHARS from the oldest end and counts what it cut in `omitted`. */
+export interface Handoff {
+  kind: "seed" | "delta";
+  messages: HandoffMessage[];
+  omitted: number;
+}
+
+export interface HandoffMessage {
+  role: "owner" | "bot";
+  text: string;
+  at: number;
+  /** The harness that wrote a bot message; null for the owner's. */
+  via: HarnessId | null;
+}
+
+/** About 16k tokens, the budget t3code hands a switched provider (research.md). */
+export const HANDOFF_BUDGET_CHARS = 64_000;
 
 /** A file the owner attached, kept in the chat Worker's bucket under `att/<bot>/`, which the box downloads with its own
  * bot token before it runs the turn. */
@@ -52,8 +73,9 @@ export const ATTACHMENTS_PER_MESSAGE = 10;
 export type DeskFrame =
   /** One owner message for one session. The box injects turns of a session one at a time, in the order received.
    * `attachments` is absent when there are none, so a box that predates them reads every other turn as before. `choice`
-   * is the model the session runs the turn with: the box switches a live process to it before the turn. */
-  | { t: "turn"; turn: TurnId; session: SessionRef; text: string; attachments?: AttachmentRef[]; choice?: ModelChoice; rev?: number }
+   * is the model the session runs the turn with: the box switches a live process to it before the turn. `handoff` is
+   * what the turn's harness has not seen of the conversation, absent in the common case. */
+  | { t: "turn"; turn: TurnId; session: SessionRef; text: string; attachments?: AttachmentRef[]; choice?: ModelChoice; handoff?: Handoff; rev?: number }
   | { t: "sync"; rev: number }
   /** Stop the session's running turn now (the owner's Stop): its process is ended; the transcript stays resumable. */
   | { t: "stop"; session: SessionId }
@@ -119,6 +141,9 @@ export type BoxFrame =
   | { t: "hello"; v: number; project: string; sprite: string; url: string; hot: SessionId[]; repos: RepoSlug[]; caps?: string[]; harnesses?: HarnessId[] }
   | { t: "synced"; rev: number; ok: boolean; detail: string | null }
   | { t: "accepted"; seq: number; turn: TurnId }
+  /** Not durable: the turn's harness has no native session for the conversation here and the turn carries no seed.
+   * The box took nothing; the Desk sends the turn again with one. */
+  | { t: "reseed"; turn: TurnId }
   /** Claude Code took the turn: it echoed the message back (`--replay-user-messages`). The owner's "it started" signal.
    * `own`: a turn Claude Code started itself, when a background task it ran ended, which the Desk makes as it starts; a
    * Desk that does not know the field acks it like any turn it does not know. */
@@ -299,6 +324,19 @@ function sessionRef(value: unknown): SessionRef | null {
   return { id: v.id, fresh: v.fresh, ...(v.harness === undefined ? {} : { harness: v.harness }) };
 }
 
+function handoff(value: unknown): Handoff | null {
+  const v = object(value);
+  if (!v || (v.kind !== "seed" && v.kind !== "delta") || !count(v.omitted) || !Array.isArray(v.messages)) return null;
+  const messages: HandoffMessage[] = [];
+  for (const item of v.messages) {
+    const m = object(item);
+    if (!m || (m.role !== "owner" && m.role !== "bot") || typeof m.text !== "string" || !finite(m.at)) return null;
+    if (m.via !== null && !harnessId(m.via)) return null;
+    messages.push({ role: m.role, text: cut(m.text, HANDOFF_BUDGET_CHARS), at: m.at, via: m.via });
+  }
+  return { kind: v.kind, messages, omitted: v.omitted };
+}
+
 function step(value: unknown): Step | null {
   const v = object(value);
   if (v?.kind === "text" && typeof v.text === "string") return { kind: "text", text: cut(v.text, TEXT_LIMIT) };
@@ -360,8 +398,18 @@ export function parseDeskFrame(data: string): DeskFrame | null {
       if (!id(f.turn) || !session || typeof f.text !== "string") return null;
       const attachments = f.attachments === undefined ? [] : attachmentRefs(f.attachments);
       const choice = f.choice === undefined ? undefined : modelChoice(f.choice);
-      if (!attachments || choice === null || (f.rev !== undefined && !count(f.rev))) return null;
-      return { t: "turn", turn: f.turn, session, text: f.text, ...(attachments.length ? { attachments } : {}), ...(choice ? { choice } : {}), ...(count(f.rev) ? { rev: f.rev } : {}) };
+      const passed = f.handoff === undefined ? undefined : handoff(f.handoff);
+      if (!attachments || choice === null || passed === null || (f.rev !== undefined && !count(f.rev))) return null;
+      return {
+        t: "turn",
+        turn: f.turn,
+        session,
+        text: f.text,
+        ...(attachments.length ? { attachments } : {}),
+        ...(choice ? { choice } : {}),
+        ...(passed ? { handoff: passed } : {}),
+        ...(count(f.rev) ? { rev: f.rev } : {}),
+      };
     }
     case "sync":
       return count(f.rev) ? { t: "sync", rev: f.rev } : null;
@@ -410,6 +458,8 @@ export function parseBoxFrame(data: string): BoxFrame | null {
         ? { t: "synced", rev: f.rev, ok: f.ok, detail: f.detail?.slice(0, 600) ?? null } : null;
     case "accepted":
       return count(f.seq) && id(f.turn) ? { t: "accepted", seq: f.seq, turn: f.turn } : null;
+    case "reseed":
+      return id(f.turn) ? { t: "reseed", turn: f.turn } : null;
     case "started":
       return count(f.seq) && id(f.turn) && id(f.session) && finite(f.at)
         ? { t: "started", seq: f.seq, turn: f.turn, session: f.session, at: f.at, ...(f.own === true ? { own: true as const } : {}) }

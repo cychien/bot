@@ -1,48 +1,94 @@
 import { useEffect, useRef, useState } from "react";
-import { DEFAULT_MODEL, type ModelOption } from "../../src/clientwire";
+import { type Catalogs, DEFAULT_MODEL, type ModelOption } from "../../src/clientwire";
+import { HARNESS_NAMES, type HarnessId } from "../../src/wire";
 import { effortLabel, optionOf, rememberedEffort } from "./models";
 
-/** The `/model` picker for one tab: a model from the list the bot's harness gives, and its reasoning effort. */
+/** The `/model` picker for one tab: the agent its conversation runs on, a model from that agent's list, and its
+ * reasoning effort. Another agent moves the conversation, which keeps what was said. */
 export function ModelPicker(props: {
   open: boolean;
-  models: ModelOption[];
+  catalogs: Catalogs;
+  /** The agent the tab's conversation runs on. */
+  harness: HarnessId;
+  /** The agents the bot's machine has; the row shows only when there is a choice. */
+  harnesses: HarnessId[];
+  /** The agent new conversations start on, whose picks become the bot's default. */
+  botHarness: HarnessId;
+  /** A turn of the tab runs now, so a move waits for it. */
+  running: boolean;
   model: string | null;
   effort: string | null;
   /** The effort last picked for each model, so a model starts on its own. */
   efforts: Record<string, string>;
-  onPick: (model: string, effort: string | null) => void;
+  onPick: (model: string, effort: string | null, harness: HarnessId) => void;
   onClose: () => void;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
-  const [model, setModel] = useState(props.model ?? optionOf(props.models, null)?.value ?? DEFAULT_MODEL);
+  const start = (harness: HarnessId): { model: string; effort: string | null } => {
+    const list = props.catalogs[harness] ?? [];
+    if (harness === props.harness) return { model: props.model ?? optionOf(list, null)?.value ?? DEFAULT_MODEL, effort: props.effort };
+    const first = optionOf(list, null);
+    return { model: first?.value ?? DEFAULT_MODEL, effort: first ? rememberedEffort(first, props.efforts) : null };
+  };
+  const [agent, setAgent] = useState(props.harness);
+  const [model, setModel] = useState(() => start(props.harness).model);
   const [effort, setEffort] = useState(props.effort);
-  const option = optionOf(props.models, model);
+  const models: ModelOption[] = props.catalogs[agent] ?? [];
+  const option = optionOf(models, model);
+  const agents = props.harnesses.includes(props.harness) ? props.harnesses : [props.harness, ...props.harnesses];
 
   useEffect(() => {
     const el = dialog.current;
     if (!el) return;
     if (props.open && !el.open) {
-      setModel(props.model ?? optionOf(props.models, null)?.value ?? DEFAULT_MODEL);
-      setEffort(props.effort);
+      pickAgent(props.harness);
       el.showModal();
     }
     if (!props.open && el.open) el.close();
-  }, [props.open, props.model, props.effort, props.models]);
+  }, [props.open, props.model, props.effort, props.harness, props.catalogs]);
+
+  function pickAgent(harness: HarnessId) {
+    const next = start(harness);
+    setAgent(harness);
+    setModel(next.model);
+    setEffort(next.effort);
+  }
 
   function choose(next: ModelOption) {
     setModel(next.value);
     setEffort(next.value === model ? effort : rememberedEffort(next, props.efforts));
   }
 
+  const note =
+    agent !== props.harness
+      ? `The conversation moves to ${HARNESS_NAMES[agent]} and keeps what was said${props.running ? ", once the reply in progress finishes" : ""}.`
+      : agent === props.botHarness
+        ? "This tab's next message runs on it, and so does every new tab."
+        : "This tab's next message runs on it.";
+
   return (
     <dialog ref={dialog} className="confirm model-picker" aria-labelledby="model-title" onClose={props.onClose}>
       <h3 id="model-title">Model</h3>
-      {props.models.length === 0 ? (
-        <p>This bot lists its models once its computer has run a message. Send it one, then pick again.</p>
+      {agents.length > 1 && (
+        <div className="efforts">
+          <span id="agent-title" className="efforts-title">
+            Agent
+          </span>
+          <div className="effort-options" role="radiogroup" aria-labelledby="agent-title">
+            {agents.map((h) => (
+              <button key={h} type="button" role="radio" aria-checked={h === agent} className="effort-option" onClick={() => h !== agent && pickAgent(h)}>
+                {HARNESS_NAMES[h]}
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
+      {models.length === 0 ? (
+        <p>This bot lists {HARNESS_NAMES[agent]}'s models once its computer has run a message. Send it one, then pick again.</p>
       ) : (
         <>
           <div className="model-options" role="radiogroup" aria-label="Model">
-            {props.models.map((m) => (
+            {models.map((m) => (
               <button key={m.value} type="button" role="radio" aria-checked={m.value === model} className="model-option" onClick={() => choose(m)}>
                 <span className="model-text">
                   <span className="model-name">{m.name}</span>
@@ -68,13 +114,13 @@ export function ModelPicker(props: {
               </div>
             </div>
           )}
-          <p className="model-note">This tab's next message runs on it, and so does every new tab.</p>
+          <p className="model-note">{note}</p>
         </>
       )}
       <form method="dialog" className="confirm-actions">
         <button className="quiet">Cancel</button>
-        {props.models.length > 0 && (
-          <button className="primary" onClick={() => props.onPick(model, option?.efforts.length ? effort : null)}>
+        {models.length > 0 && (
+          <button className="primary" onClick={() => props.onPick(model, option?.efforts.length ? effort : null, agent)}>
             Done
           </button>
         )}

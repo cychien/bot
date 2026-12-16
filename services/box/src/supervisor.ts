@@ -11,6 +11,8 @@ import type { BoxConfig } from "./config.ts";
 import type { Journal } from "./journal.ts";
 import type { Harness, HarnessEvent, HarnessSession } from "./harness/harness.ts";
 import { harnesses } from "./harness/index.ts";
+import { withHandoff } from "./harness/handoff.ts";
+import { route } from "./harness/route.ts";
 
 /** Where frames go: the link numbers durable ones and journals them before it sends whatever it can. A turn is finished
  * in the journal by its `finished` frame alone. */
@@ -20,6 +22,8 @@ export interface Outbound {
   commands?(commands: string[], skills: string[]): void;
   /** A harness said which models it offers. */
   models?(models: ModelOption[], harness: HarnessId): void;
+  /** A turn needs the conversation seeded on its harness: the Desk sends it again with one. */
+  reseed?(turn: TurnId): void;
 }
 
 /** A turn from the Desk, with its attachments already turned into content blocks when it had any. */
@@ -34,8 +38,9 @@ interface Hot {
   /** Started with --session-id and not yet given a turn: the journal learns of the session at its first turn, so a
    * warmed process that dies unused is started fresh again rather than resumed from a transcript that never existed. */
   unrecorded: boolean;
-  /** Why the box is ending it. */
-  ending: "stop" | "reap" | "shutdown" | null;
+  /** Why the box is ending it. `switch`: the conversation moves to another harness, whose process opens once this one
+   * is gone. */
+  ending: "stop" | "reap" | "shutdown" | "switch" | null;
   /** Started before the skills or the global AGENTS.md changed, which a harness reads only at start: it ends once idle. */
   stale: boolean;
   gone: boolean;
@@ -80,53 +85,64 @@ export class Supervisor {
     for (const { turn } of this.journal.unfinished()) this.finish(turn, { kind: "interrupted" });
   }
 
-  /** A turn from the Desk.
-   *   journal knows the turn -> nothing: it runs here, or its `finished` is in the unacked frames or already acked
-   *   session not fresh and not in the journal -> finished { error: "session <id> is not on this Sprite" }
-   *   hot process idle      -> send; busy -> wait behind its turn
-   *   no process            -> open (resume iff journal.hasSession), send
+  /** A turn from the Desk, on the harness it names (none: Claude Code).
+   *   journal knows the turn             -> nothing: it runs here, or its `finished` is in the unacked frames or acked
+   *   the session's process is busy      -> wait behind its turn
+   *   otherwise                          -> route.ts: send, open, switch (close the other harness's process, then
+   *                                         open), or ask the Desk for a seed
    * A session open in another process here (the owner's terminal) makes the harness refuse it: the turn finishes
    * `in-terminal` and the owner reads that in the bot's chat. */
   turn(frame: TurnFrame): void {
     if (this.journal.turn(frame.turn) !== null) return;
     const hot = this.hot.get(frame.session.id);
-    if (hot) {
-      if (hot.waiting.some((w) => w.turn === frame.turn)) return;
-      if (hot.inflight === null && hot.ending === null) this.send(hot, frame);
-      else hot.waiting.push(frame);
+    if (hot?.waiting.some((w) => w.turn === frame.turn)) return;
+    if (hot && (hot.inflight !== null || hot.ending !== null || hot.waiting.length > 0)) {
+      hot.waiting.push(frame);
       return;
     }
-    const resume = this.journal.hasSession(frame.session.id);
-    if (!frame.session.fresh && !resume) {
-      this.refuse(frame, `Session ${frame.session.id} is not on this Sprite.`);
+    const target = frame.session.harness ?? "claude";
+    if (!this.harnesses.has(target)) {
+      this.refuse(frame, `This conversation runs on ${HARNESS_NAMES[target]}, which this machine does not have.`);
       return;
     }
-    const harness = this.journal.harnessOf(frame.session.id) ?? frame.session.harness ?? "claude";
-    if (!this.harnesses.has(harness)) {
-      this.refuse(frame, `This conversation runs on ${HARNESS_NAMES[harness]}, which this machine does not have.`);
-      return;
+    const natives = this.journal.nativesOf(frame.session.id);
+    const next = route({ live: hot?.process.harness ?? null, natives }, target, frame.handoff ?? null, frame.session.fresh);
+    switch (next.kind) {
+      case "send":
+        return this.send(hot!, frame);
+      case "reseed":
+        return this.out.reseed?.(frame.turn);
+      case "switch":
+        hot!.waiting.push(frame);
+        return this.switchAway(hot!);
+      case "open": {
+        let opened: Hot;
+        try {
+          opened = this.open(frame.session, next.resume, target, frame.choice);
+        } catch (error) {
+          if (!(error instanceof AuthError)) throw error;
+          this.refuse(frame, error.message);
+          return;
+        }
+        this.send(opened, frame);
+      }
     }
-    let opened: Hot;
-    try {
-      opened = this.open(frame.session, resume, harness, frame.choice);
-    } catch (error) {
-      if (!(error instanceof AuthError)) throw error;
-      this.refuse(frame, error.message);
-      return;
-    }
-    this.send(opened, frame);
   }
 
-  /** The doorbell's hint: open the session's process now, with no turn, so the turn that follows over the link goes to
-   * a live process. Ignored when the session is hot, or a resumed session this Sprite never ran. */
+  /** The hint that a turn for `session` comes soon (the doorbell, or the owner moving it to another harness): open its
+   * process now, so the turn goes to a live one. A process on another harness is closed instead, once idle. Nothing
+   * opens a harness that would start the conversation with nothing of it: that waits for the turn and its seed. */
   warm(session: SessionRef): void {
-    if (this.hot.has(session.id)) return;
-    const resume = this.journal.hasSession(session.id);
-    if (!session.fresh && !resume) return;
-    const harness = this.journal.harnessOf(session.id) ?? session.harness ?? "claude";
-    if (!this.harnesses.has(harness)) return;
+    const target = session.harness ?? "claude";
+    const hot = this.hot.get(session.id);
+    if (hot) {
+      if (hot.process.harness !== target && hot.ending === null && hot.inflight === null && hot.waiting.length === 0) this.switchAway(hot);
+      return;
+    }
+    const natives = this.journal.nativesOf(session.id);
+    if (!this.harnesses.has(target) || !(natives.has(target) || (session.fresh && natives.size === 0))) return;
     try {
-      this.open(session, resume, harness);
+      this.open(session, natives.has(target), target);
     } catch (error) {
       if (!(error instanceof AuthError)) throw error;
     }
@@ -241,7 +257,9 @@ export class Supervisor {
 
   private record(hot: Hot, turn: TurnId, now: number): void {
     if (hot.unrecorded) {
-      this.journal.record({ k: "session", session: hot.session, at: now, ...(hot.process.harness === "claude" ? {} : { harness: hot.process.harness }) });
+      const harness = hot.process.harness;
+      if (!this.journal.hasSession(hot.session)) this.journal.record({ k: "session", session: hot.session, at: now, ...(harness === "claude" ? {} : { harness }) });
+      else if (harness === "claude") this.journal.record({ k: "native", session: hot.session, harness, native: hot.session, at: now });
       hot.unrecorded = false;
     }
     this.journal.record({ k: "accepted", turn, session: hot.session, at: now });
@@ -251,7 +269,13 @@ export class Supervisor {
     this.record(hot, frame.turn, this.now());
     this.out.emit({ t: "accepted", turn: frame.turn });
     hot.inflight = frame.turn;
-    hot.process.send({ turn: frame.turn, content: frame.content ?? frame.text, choice: frame.choice ?? null });
+    hot.process.send({ turn: frame.turn, content: withHandoff(frame.content ?? frame.text, frame.handoff ?? null), choice: frame.choice ?? null });
+  }
+
+  /** Close the session's process so it can move to another harness; the turns waiting on it go there once it is gone. */
+  private switchAway(hot: Hot): void {
+    hot.ending = "switch";
+    void hot.process.close("wait");
   }
 
   private open(session: SessionRef, resume: boolean, harness: HarnessId, choice: ModelChoice = NO_CHOICE): Hot {
@@ -296,8 +320,9 @@ export class Supervisor {
     this.out.emit(finished);
     hot.inflight = null;
     if (hot.gone || hot.ending !== null) return;
-    const next = hot.waiting.shift();
-    if (next) this.send(hot, next);
+    const next = hot.waiting[0];
+    if (next && (next.session.harness ?? "claude") !== hot.process.harness) this.switchAway(hot);
+    else if (next) this.send(hot, hot.waiting.shift()!);
     else if (hot.stale) this.retire(hot);
   }
 
