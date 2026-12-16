@@ -385,6 +385,17 @@ describe("box against a fake Desk", () => {
     assert.equal(existsSync(log), false);
   });
 
+  test("answers a welcome's open turns with the ones its journal never took, and only those", async () => {
+    await boot();
+    await desk.until("hello", () => desk.connected && desk.frames.length > 0);
+    desk.send({ t: "turn", turn: "tg:1:30", session: { id: S1, fresh: true }, text: "hi" });
+    await desk.until("finished", () => desk.finished("tg:1:30") !== undefined);
+    desk.open = ["tg:1:30", "tg:1:31"];
+    desk.drop();
+    await desk.until("the answer", () => desk.frames.some((f) => f.t === "forgotten"));
+    assert.deepEqual(desk.frames.filter((f) => f.t === "forgotten"), [{ t: "forgotten", turns: ["tg:1:31"] }]);
+  });
+
   test("exactly once across a dropped link: the turn the Desk sends again after the drop is not run again", async () => {
     await boot();
     await desk.until("hello", () => desk.connected && desk.frames.length > 0);

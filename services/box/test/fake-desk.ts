@@ -15,6 +15,8 @@ export class FakeDesk {
   ack = true;
   /** What its welcome names: `["pool"]` for a Desk whose machine the gateway's pool holds. */
   caps: string[] | null = null;
+  /** The turns its welcome names as open on this machine. */
+  open: string[] | null = null;
   onHello: (desk: FakeDesk) => void = () => {};
   private readonly server: WebSocketServer;
   private readonly http: Server;
@@ -45,7 +47,7 @@ export class FakeDesk {
         if (!frame) throw new Error(`the box sent a frame the wire does not parse: ${text}`);
         this.frames.push(frame);
         if (frame.t === "hello") {
-          this.send({ t: "welcome", limitedUntil: null, ...(this.caps ? { caps: this.caps } : {}) });
+          this.send({ t: "welcome", limitedUntil: null, ...(this.caps ? { caps: this.caps } : {}), ...(this.open ? { open: this.open } : {}) });
           this.onHello(this);
         }
         if ("seq" in frame && this.ack) this.send({ t: "ack", seq: frame.seq });

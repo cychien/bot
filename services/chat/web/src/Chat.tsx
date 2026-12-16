@@ -490,7 +490,7 @@ function outcomeNote(outcome: Outcome | null): string | null {
     case "error":
       return `Error: ${outcome.message}`;
     case "interrupted":
-      return "Interrupted: the bot restarted before it finished.";
+      return outcome.lost ? "Interrupted: the bot's computer lost this message before it finished. Send it again if it still matters." : "Interrupted: the bot restarted before it finished.";
     case "in-terminal":
       return "This conversation is open in a terminal on the bot's computer. Close it there, or start a new conversation.";
     case "limited":

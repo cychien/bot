@@ -62,7 +62,7 @@ import type { LandReview } from "../../relay/src/env";
 import { type PushSubscription, type Vapid, sendPush } from "./webpush";
 import { type BackfillState, type HarnessSession, type LogMessage, SEED_MESSAGES, accepted as consumedTurn, commitPage, planSwitch, prepareTurn, takeForTerminal, wrote } from "./context";
 import { newTicket, terminal } from "./terminal";
-import { type AttachmentRef, type BoxFrame, type BuckyAnswer, type Information, type Command, type DeskFrame, HANDOFF_BUDGET_CHARS, HARNESS_NAMES, type HarnessId, harnessId, type ModelChoice, type ModelOption, type Outcome, type TurnFrame, type SessionId, type SessionRef, type Step, type TurnUsage, WIRE_VERSION, cut, parseBoxFrame } from "./wire";
+import { type AttachmentRef, type BoxFrame, type BuckyAnswer, type Information, type Command, type DeskFrame, HANDOFF_BUDGET_CHARS, HARNESS_NAMES, type HarnessId, harnessId, type ModelChoice, type ModelOption, OPEN_TURNS_LIMIT, type Outcome, type TurnFrame, type TurnId, type SessionId, type SessionRef, type Step, type TurnUsage, WIRE_VERSION, cut, parseBoxFrame } from "./wire";
 
 /** Outbox rows with something the thread does not show yet. */
 const UNSENT = "state != 'settled' AND (handle IS NULL OR state = 'final' OR posted IS NOT text)";
@@ -1567,6 +1567,7 @@ export class Desk extends DurableObject<Env> {
     }
     if (frame.t === "landed") return this.landed(sprite, ws, frame, now);
     if (frame.t === "reseed") return this.reseed(sprite, ws, frame.turn);
+    if (frame.t === "forgotten") return this.forgotten(sprite, frame.turns, now);
     if (frame.t === "view") return this.viewOf(sprite, frame, now);
     if (frame.t === "backfill") return this.backfilled(sprite, ws, frame, now);
     if (frame.t === "commands") return this.commandsOf(sprite, frame.commands, now);
@@ -1597,6 +1598,24 @@ export class Desk extends DurableObject<Env> {
     if (project && turn && turn.project === project.name) this.advanceTurn(turn, frame, now);
     this.send(ws, { t: "ack", seq: frame.seq });
     if (project && turn && frame.t === "finished") this.dispatchWaiting(project.name, now);
+  }
+
+  /** Turns this bot's machine says it never took: it is not the machine that accepted them, so nothing will finish
+   * them there. They end interrupted and lost, and what waited behind them goes on. Sending them again would be unsafe,
+   * since the machine that took them may have run them. */
+  private forgotten(sprite: string, turns: TurnId[], now: number): void {
+    const project = this.projectOfSprite(sprite);
+    if (!project) return;
+    let ended = 0;
+    for (const id of turns) {
+      const turn = this.turn(id);
+      if (!turn || turn.project !== project.name || (turn.state !== "accepted" && turn.state !== "started")) continue;
+      this.advanceTurn(turn, { t: "finished", seq: 0, turn: id, outcome: { kind: "interrupted", lost: true }, reply: "", usage: null, at: now }, now);
+      ended += 1;
+    }
+    if (ended === 0) return;
+    console.log(JSON.stringify({ event: "chat.turns_forgotten", project: project.name, turns: ended }));
+    this.dispatchWaiting(project.name, now);
   }
 
   private advanceTurn(turn: Turn, frame: TurnFrame, now: number): void {
@@ -1824,7 +1843,11 @@ export class Desk extends DurableObject<Env> {
     }
     ws.serializeAttachment({ ...attachment(ws), config: !!frame.caps?.includes("config"), terminal: !!frame.caps?.includes("terminal"), information: !!frame.caps?.includes("info") });
     this.sql.exec("UPDATE projects SET fenced = 0, box_busy = NULL, box_harnesses = ? WHERE name = ?", JSON.stringify(frame.harnesses ?? ["claude"]), frame.project);
-    this.send(ws, { t: "welcome", limitedUntil: this.limitedUntil(now), ...(this.setting("pool_ok") === "1" ? { caps: ["pool"] } : {}) });
+    const open = this.sql
+      .exec<{ id: string }>("SELECT id FROM turns WHERE project = ? AND state IN ('accepted', 'started') ORDER BY queued_at LIMIT ?", frame.project, OPEN_TURNS_LIMIT)
+      .toArray()
+      .map((r) => r.id);
+    this.send(ws, { t: "welcome", limitedUntil: this.limitedUntil(now), ...(this.setting("pool_ok") === "1" ? { caps: ["pool"] } : {}), ...(open.length ? { open } : {}) });
     this.liveness(frame.project);
     const library = this.libraryCommit();
     if (library) this.send(ws, { t: "library", commit: library });
