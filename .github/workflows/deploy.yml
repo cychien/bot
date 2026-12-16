@@ -46,6 +46,7 @@ jobs:
             echo "::group::$service"
             cd "services/$service"
             npm ci
+            if [ "$service" = gateway ]; then npx wrangler d1 migrations apply directory --remote; fi
             if [ "$service" = telemetry ]; then npx wrangler d1 migrations apply telemetry --remote; fi
             if [ "$service" = chat ]; then npm run build; fi
             npx wrangler deploy
