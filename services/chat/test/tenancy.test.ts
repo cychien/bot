@@ -63,3 +63,9 @@ it("denies new tokens and sessions at all founder-only chat entrances", async ()
     expect((await call("/v1/client/" + path, { session: "cs2.owner.bad", headers })).status).toBe(401);
   }
 });
+
+it("a Desk names its own account to the machine pool from the name it was reached by", async () => {
+  const other = accountId("abcdefghijklmnop");
+  expect(await runInDurableObject(deskOf(env, other), (instance: Desk) => (instance as unknown as { account(): string }).account())).toBe("abcdefghijklmnop");
+  expect(await runInDurableObject(deskOf(env, FOUNDER), (instance: Desk) => (instance as unknown as { account(): string }).account())).toBe("owner");
+});

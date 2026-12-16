@@ -20,6 +20,14 @@ describe("leaseAction", () => {
     assert.equal(leaseAction(false, 15 * MIN, 15 * MIN), "none");
     assert.equal(leaseAction(false, "none", 0), "none");
   });
+
+  test("until the Desk says who holds the lease, holds while busy and never releases; once the pool does, does nothing", () => {
+    assert.equal(leaseAction(true, "unknown", 0, "undecided"), "hold");
+    assert.equal(leaseAction(false, "unknown", 0, "undecided"), "none");
+    assert.equal(leaseAction(false, 15 * MIN, 1, "undecided"), "none");
+    assert.equal(leaseAction(true, "unknown", 0, "pool"), "none");
+    assert.equal(leaseAction(false, 15 * MIN, 1, "pool"), "none");
+  });
 });
 
 class FakeChild extends EventEmitter {
@@ -51,6 +59,7 @@ function harness(spriteEnv: string | null = "/.sprite/bin/sprite-env") {
 describe("AwakeLease", () => {
   test("a busy box holds 15 minutes, one call at a time, renews at 10, and releases once idle", () => {
     const h = harness();
+    h.lease.decide(false);
     h.lease.update(true);
     h.lease.update(true);
     assert.deepEqual(h.calls.map((c) => c.file), ["/.sprite/bin/sprite-env"]);
@@ -67,8 +76,11 @@ describe("AwakeLease", () => {
     assert.deepEqual(h.args(), ["keep-awake --for 15m", "keep-awake --for 15m", "keep-awake --release"]);
   });
 
-  test("a box that starts idle releases whatever lease an earlier box left, once", () => {
+  test("a box that starts idle releases whatever lease an earlier box left, once its Desk says the box holds it", () => {
     const h = harness();
+    h.lease.update(false);
+    assert.deepEqual(h.args(), []);
+    h.lease.decide(false);
     h.lease.update(false);
     h.finish(0);
     h.lease.update(false);
@@ -94,6 +106,7 @@ describe("AwakeLease", () => {
 
   test("a hold that hangs is killed, may still have taken, and is released once idle", () => {
     const h = harness();
+    h.lease.decide(false);
     h.lease.update(false);
     h.finish(0);
     h.lease.update(true);
@@ -124,5 +137,30 @@ describe("AwakeLease", () => {
     const h = harness(null);
     h.lease.update(true);
     assert.deepEqual(h.args(), []);
+  });
+});
+
+describe("the lease handed to the pool", () => {
+  test("a box whose Desk says the pool holds the lease never calls sprite-env again, and its own last lease runs out", () => {
+    const h = harness();
+    h.lease.decide(false);
+    h.lease.update(true);
+    h.finish(0);
+    h.lease.decide(true);
+    h.at(12 * MIN);
+    h.lease.update(true);
+    h.lease.update(false);
+    h.at(30 * MIN);
+    h.lease.update(false);
+    assert.deepEqual(h.args(), ["keep-awake --for 15m"]);
+  });
+
+  test("a Desk that stops naming the pool hands the lease back to the box", () => {
+    const h = harness();
+    h.lease.decide(true);
+    h.lease.update(true);
+    h.lease.decide(false);
+    h.lease.update(true);
+    assert.deepEqual(h.args(), ["keep-awake --for 15m"]);
   });
 });

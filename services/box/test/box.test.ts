@@ -1,7 +1,7 @@
 // The daemon end to end on this machine: the real journal, supervisor, link, and doorbell, against a fake Desk and a
 // fake `claude` that keeps transcripts and session locks the way the real one does.
 import assert from "node:assert/strict";
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
@@ -343,6 +343,22 @@ describe("box against a fake Desk", () => {
     await desk.until("finished", () => desk.finished("tg:1:9") !== undefined);
     await desk.until("the release", () => lines().length === 3);
     assert.deepEqual(lines(), ["keep-awake --release", "keep-awake --for 15m", "keep-awake --release"]);
+  });
+
+  test("under a Desk whose pool holds the lease, the box never touches it and tells the Desk what it is doing instead", async () => {
+    const spriteEnv = join(root, "sprite-env");
+    const log = join(root, "sprite-env.log");
+    writeFileSync(spriteEnv, `#!/bin/sh\necho "$*" >> ${JSON.stringify(log)}\n`);
+    chmodSync(spriteEnv, 0o755);
+    desk.caps = ["pool"];
+    await boot({ ...config(), spriteEnv });
+    await desk.until("hello", () => desk.connected && desk.frames.length > 0);
+    await desk.until("the first busy frame", () => desk.frames.some((f) => f.t === "busy"));
+    desk.send({ t: "turn", turn: "tg:1:8", session: { id: S1, fresh: true }, text: "slow:1500" });
+    await desk.until("finished", () => desk.finished("tg:1:8") !== undefined);
+    await desk.until("the box idle again", () => desk.frames.filter((f) => f.t === "busy").length >= 3);
+    assert.deepEqual(desk.frames.filter((f) => f.t === "busy").map((f) => (f as { why: string[] }).why), [[], ["session"], []]);
+    assert.equal(existsSync(log), false);
   });
 
   test("exactly once across a dropped link: the turn the Desk sends again after the drop is not run again", async () => {

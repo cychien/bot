@@ -5,6 +5,7 @@ import { clear, load, save } from "./cache";
 import { BotInfo } from "./BotInfo";
 import { Chat } from "./Chat";
 import { takeOpenIntent } from "./intent";
+import { ACTIVE_EVERY_MS } from "../../src/liveness";
 import { Library } from "./Library";
 import { NewBot } from "./NewBot";
 import { Link, type LinkState } from "./socket";
@@ -290,6 +291,23 @@ function Home({ onSignedOut }: { onSignedOut: () => void }) {
     document.addEventListener("visibilitychange", tell);
     return () => document.removeEventListener("visibilitychange", tell);
   }, [selected, tabId, link]);
+
+  // A person working in a bot keeps it watched, so the pool keeps it awake for its watch window.
+  useEffect(() => {
+    if (selected === null || link !== "open") return;
+    let toldAt = 0;
+    const tell = () => {
+      const now = Date.now();
+      if (document.visibilityState !== "visible" || now - toldAt < ACTIVE_EVERY_MS) return;
+      toldAt = now;
+      linkRef.current?.send({ t: "active", bot: selected });
+    };
+    const events = ["keydown", "pointerdown", "wheel", "touchstart"] as const;
+    for (const e of events) window.addEventListener(e, tell, { passive: true, capture: true });
+    return () => {
+      for (const e of events) window.removeEventListener(e, tell, { capture: true });
+    };
+  }, [selected, link]);
 
   useEffect(() => {
     const go = (url: string) => {

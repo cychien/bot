@@ -1,4 +1,5 @@
-import type { AccountId, Identity, SignedIn } from "./identity";
+import type { Hold, LivenessReport, MachineRef, WakeAnswer, WakeReason } from "./machine";
+import type { AccountId, BotId, Identity, SignedIn } from "./identity";
 import type { ModelLoginView, ModelProvider, ModelSettings, SignInAnswer, SignInStep } from "./modelauth";
 
 export type Access = "read" | "write";
@@ -254,6 +255,11 @@ export interface GatewayContract {
   permitSetup(machine: string, text: string): Promise<{ repo: string } | null>;
   /** Forks the template into the Sprite `bot-<id>`, with its own bot token and `job` as its CLAUDE.md, and starts its
    * box, whose hello tells chat the bot is ready. Safe to call again after a failure. */
+  /** A Desk's wake of one of its bots' machines, through the one pool that decides every slot. */
+  wakeMachine(account: AccountId, bot: BotId, machine: MachineRef, why: WakeReason, warm: string | null): Promise<WakeAnswer>;
+  /** A Desk's facts about one bot; the pool answers whether it now holds the machine's keep-awake lease. */
+  reportMachine(account: AccountId, bot: BotId, machine: MachineRef, report: LivenessReport): Promise<Hold>;
+  leaveMachine(machine: MachineRef): Promise<void>;
   makeBot(id: string, job: string): Promise<BotAnswer>;
   /** Revokes the token of the bot on `sprite` (`bot-<id>` or `project-<id>`) and deletes the Sprite; a Sprite already
    * gone counts as deleted. */

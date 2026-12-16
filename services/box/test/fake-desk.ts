@@ -13,6 +13,8 @@ export class FakeDesk {
   readonly files = new Map<string, Buffer>();
   connections = 0;
   ack = true;
+  /** What its welcome names: `["pool"]` for a Desk whose machine the gateway's pool holds. */
+  caps: string[] | null = null;
   onHello: (desk: FakeDesk) => void = () => {};
   private readonly server: WebSocketServer;
   private readonly http: Server;
@@ -43,7 +45,7 @@ export class FakeDesk {
         if (!frame) throw new Error(`the box sent a frame the wire does not parse: ${text}`);
         this.frames.push(frame);
         if (frame.t === "hello") {
-          this.send({ t: "welcome", limitedUntil: null });
+          this.send({ t: "welcome", limitedUntil: null, ...(this.caps ? { caps: this.caps } : {}) });
           this.onHello(this);
         }
         if ("seq" in frame && this.ack) this.send({ t: "ack", seq: frame.seq });

@@ -57,8 +57,10 @@ export type DeskFrame =
   | { t: "stop"; session: SessionId }
   /** Durable frames up to `seq` arrived; the box may forget them. */
   | { t: "ack"; seq: number }
-  /** The answer to `hello`: the Desk's view of the plan's usage limit, so a box does not start turns into it. */
-  | { t: "welcome"; limitedUntil: number | null }
+  /** The answer to `hello`: the Desk's view of the plan's usage limit, so a box does not start turns into it. `caps`
+   * names what this Desk does: `pool` when the gateway's machine pool holds the Sprite's keep-awake lease from the
+   * Desk's reports, so the box stops holding its own and tells the Desk what it is doing in `busy` frames. */
+  | { t: "welcome"; limitedUntil: number | null; caps?: string[] }
   /** The land relay has work for a repository this box holds: run the land runner's drain. */
   | { t: "land" }
   /** The owner's Stop: end every land agent the drain runs, as `land.py runner stop` does. */
@@ -104,6 +106,10 @@ export interface TurnUsage {
   durationMs: number;
 }
 
+/** What keeps a box at work: a session's turn or background task, the land drain, a library or settings sync. */
+export const BUSY_REASONS = ["session", "land", "library", "settings"] as const;
+export type BusyReason = (typeof BUSY_REASONS)[number];
+
 export type BoxFrame =
   /** First frame on every connection. `project` is the bot this Sprite runs (its id in the client),
    * `sprite` the Sprite this box runs on, and `url` its own HTTP URL, refused unless it is the doorbell the Desk
@@ -122,6 +128,9 @@ export type BoxFrame =
   | { t: "finished"; seq: number; turn: TurnId; outcome: Outcome; reply: string; usage: TurnUsage | null; at: number }
   /** The box closes the link on purpose (its hold policy), so the Desk rings the doorbell next time instead of waiting. */
   | { t: "leaving" }
+  /** Not durable: what the box is doing now, empty when nothing; sent to a Desk whose welcome named `pool`, on every
+   * change and after every welcome. The Desk folds it into its liveness report. */
+  | { t: "busy"; why: BusyReason[] }
   /** Not durable: the slash commands Claude Code offers on this Sprite, its skills with their descriptions, sent when
    * they change and on every link open. */
   | { t: "commands"; commands: Command[] }
@@ -347,7 +356,8 @@ export function parseDeskFrame(data: string): DeskFrame | null {
     case "ack":
       return count(f.seq) ? { t: "ack", seq: f.seq } : null;
     case "welcome":
-      return f.limitedUntil === null || finite(f.limitedUntil) ? { t: "welcome", limitedUntil: f.limitedUntil } : null;
+      if (!(f.limitedUntil === null || finite(f.limitedUntil))) return null;
+      return Array.isArray(f.caps) ? { t: "welcome", limitedUntil: f.limitedUntil, caps: f.caps.filter((c): c is string => typeof c === "string") } : { t: "welcome", limitedUntil: f.limitedUntil };
     case "land":
       return { t: "land" };
     case "land-stop":
@@ -394,6 +404,8 @@ export function parseBoxFrame(data: string): BoxFrame | null {
     }
     case "leaving":
       return { t: "leaving" };
+    case "busy":
+      return Array.isArray(f.why) && f.why.length <= BUSY_REASONS.length && f.why.every((w) => (BUSY_REASONS as readonly unknown[]).includes(w)) ? { t: "busy", why: f.why as BusyReason[] } : null;
     case "commands": {
       const list = commands(f.commands);
       return list ? { t: "commands", commands: list } : null;

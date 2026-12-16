@@ -165,7 +165,7 @@ export class DeskLink implements Outbound {
 
   /** What the bot offers (its slash commands, its models), if the link is open: not durable, the next open sends it
    * again. */
-  sendOffer(frame: Extract<BoxFrame, { t: "commands" | "models" | "library" | "synced" }>): void {
+  sendOffer(frame: Extract<BoxFrame, { t: "commands" | "models" | "library" | "synced" | "busy" }>): void {
     if (this.open) this.send(frame);
   }
 

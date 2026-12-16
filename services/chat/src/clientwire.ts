@@ -181,6 +181,9 @@ export type ClientFrame =
   /** The tab this device shows while it is in front of the owner, or null when it shows none or is hidden: a tab a
    * device focuses gets no push. `tab` null means the bot's main tab, as an older page says it. */
   | { t: "focus"; bot: string | null; tab: string | null }
+  /** A person did something in the bot's view (typed, clicked, scrolled), at most once per ACTIVE_EVERY_MS: it keeps
+   * the bot watched, so it stays awake for the pool's watch window. */
+  | { t: "active"; bot: string }
   /** `tab` null means the bot's main tab, as an older page sends it. */
   | { t: "send"; bot: string; tab: string | null; clientId: string; text: string; attachments: AttachmentRef[] }
   | { t: "stop"; bot: string; tab: string | null }
@@ -250,6 +253,8 @@ export function parseClientFrame(data: string): ClientFrame | null {
       return { t: "hello", ...(Array.isArray(frame.caps) && frame.caps.includes("info") ? { caps: ["info"] } : {}), since: typeof frame.since === "number" && Number.isSafeInteger(frame.since) ? frame.since : null };
     case "focus":
       return frame.bot === null ? { t: "focus", bot: null, tab: null } : typeof frame.bot === "string" && frame.bot.length <= 64 ? { t: "focus", bot: frame.bot, tab } : null;
+    case "active":
+      return typeof frame.bot === "string" && frame.bot.length <= 64 ? { t: "active", bot: frame.bot } : null;
     case "send": {
       const clientId = text(frame.clientId, 64);
       const body = text(frame.text, MESSAGE_LIMIT);

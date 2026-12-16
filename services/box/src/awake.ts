@@ -11,10 +11,16 @@ export const CALL_TIMEOUT_MS = 30_000;
 /** Until when this box holds the lease, none, or unknown: a box that starts may find one an earlier box held. */
 export type Held = number | "none" | "unknown";
 export type LeaseAction = "hold" | "release" | "none";
+/** Who holds the Sprite's lease, as the Desk's welcome says: the gateway's pool, this box, or not yet known. */
+export type LeaseHolder = "pool" | "box" | "undecided";
 
-/** Hold the lease while busy, renewed RENEW_BEFORE_MS before it ends; release one that may still run once idle. */
-export function leaseAction(busy: boolean, held: Held, now: number): LeaseAction {
+/** Hold the lease while busy, renewed RENEW_BEFORE_MS before it ends; release one that may still run once idle. Once
+ * the pool holds it, the box does neither, and its own last lease runs out by itself. Until the Desk says, the box
+ * holds while busy but never releases, since the lease it would release may be the pool's. */
+export function leaseAction(busy: boolean, held: Held, now: number, holder: LeaseHolder = "box"): LeaseAction {
+  if (holder === "pool") return "none";
   if (busy) return held === "none" || held === "unknown" || held - now <= RENEW_BEFORE_MS ? "hold" : "none";
+  if (holder === "undecided") return "none";
   return held === "unknown" || (held !== "none" && held > now) ? "release" : "none";
 }
 
@@ -23,6 +29,7 @@ export function leaseAction(busy: boolean, held: Held, now: number): LeaseAction
  * (off a Sprite) it does nothing. */
 export class AwakeLease {
   private held: Held = "unknown";
+  private holder: LeaseHolder = "undecided";
   private call: { child: ChildProcess; startedAt: number } | null = null;
   private retryAt = 0;
   private readonly spriteEnv: string | null;
@@ -35,6 +42,11 @@ export class AwakeLease {
     this.now = now;
   }
 
+  /** The Desk's welcome: whether the gateway's pool holds the lease from now on. */
+  decide(pool: boolean): void {
+    this.holder = pool ? "pool" : "box";
+  }
+
   update(busy: boolean): void {
     if (this.spriteEnv === null) return;
     if (this.call !== null) {
@@ -42,7 +54,7 @@ export class AwakeLease {
       return;
     }
     if (this.now() < this.retryAt) return;
-    const action = leaseAction(busy, this.held, this.now());
+    const action = leaseAction(busy, this.held, this.now(), this.holder);
     if (action === "none") return;
     const startedAt = this.now();
     const args = action === "hold" ? ["keep-awake", "--for", `${LEASE_MS / 60_000}m`] : ["keep-awake", "--release"];
