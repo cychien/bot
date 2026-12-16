@@ -108,6 +108,15 @@ export interface GithubRepoInfo {
   access: "read" | "write";
 }
 
+/** The owner's Google actions, made with their client session; the account is the session's. */
+export interface GoogleContract {
+  /** The account's Google grants, and where to grant one more (consent comes back to `bot`'s settings). */
+  googleLinks(token: string, bot: string): Promise<{ links: { subject: string; label: string; products: string[] }[]; connectUrl: string | null } | { error: string }>;
+  googleAttach(token: string, bot: string, subject: string, products: string[]): Promise<{ subject: string; label: string; products: string[] } | { error: string }>;
+  googleConnection(token: string, bot: string): Promise<{ subject: string; label: string; products: string[] } | null | { error: string }>;
+  googleDetach(token: string, bot: string): Promise<{ ok: true } | { error: string }>;
+}
+
 /** The owner's GitHub actions, made with their client session; the account is the session's. */
 export interface GithubContract {
   /** The account's linked installations, and where to install the App to add one (it comes back to `bot`'s settings). */

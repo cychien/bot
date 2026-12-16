@@ -6,7 +6,10 @@ import type { CallOutcome, GrantView, OnBehalf, RpcCaller } from "./contract";
 import type { Env } from "./env";
 import { type GrantStatus, ledger } from "./ledger";
 import { announce } from "./notices";
-import { type GoogleApi, type Operation, OPERATIONS, type Provider, type Task, validate } from "./operations";
+import { type GoogleApi, type Operation, OPERATIONS, type Provider, type Task, validate, WORKSPACE, type WorkspaceProduct } from "./operations";
+import { googleEndpoints, rawMail } from "./connectors/google";
+import { FOUNDER, type BotId } from "./identity";
+import { vault } from "./vault";
 import { recordCall } from "./telemetry";
 import { canonical, json, sha256, unauthorized, usd } from "./util";
 
@@ -17,6 +20,9 @@ const GOOGLE_ADS_VERSION = "v26";
 export const PROVIDERS: Record<Provider, { label: string; secrets: (keyof Env)[] }> = {
   dataforseo: { label: "DataForSEO", secrets: ["DATAFORSEO_LOGIN", "DATAFORSEO_PASSWORD"] },
   google: { label: "Google", secrets: ["GOOGLE_CLIENT_ID", "GOOGLE_CLIENT_SECRET", "GOOGLE_REFRESH_TOKEN"] },
+  gmail: { label: "Gmail", secrets: ["GOOGLE_CLIENT_ID", "GOOGLE_CLIENT_SECRET"] },
+  calendar: { label: "Google Calendar", secrets: ["GOOGLE_CLIENT_ID", "GOOGLE_CLIENT_SECRET"] },
+  drive: { label: "Google Drive", secrets: ["GOOGLE_CLIENT_ID", "GOOGLE_CLIENT_SECRET"] },
 };
 const TOKEN_MARGIN_MS = 60_000;
 let googleToken: { refresh: string; value: string; expires: number } | null = null;
@@ -75,6 +81,7 @@ function view(grant: GrantStatus | null): GrantView | null {
 }
 
 function googleBase(api: GoogleApi, env: Env): string {
+  if (api === "gmail" || api === "calendar" || api === "drive") return googleEndpoints(env)[api];
   if (api === "search-console") return "https://www.googleapis.com/webmasters/v3";
   if (api === "url-inspection") return "https://searchconsole.googleapis.com/v1/urlInspection/index:inspect";
   return `https://googleads.googleapis.com/${env.GOOGLE_ADS_VERSION || GOOGLE_ADS_VERSION}`;
@@ -96,7 +103,16 @@ async function googleAccess(env: Env): Promise<string> {
   return googleToken.value;
 }
 
-async function send(op: Operation, task: Task, env: Env): Promise<Response> {
+/** What a workspace call sends: a mail becomes Gmail's `raw`, everything else goes as the target says. */
+function workspaceBody(target: ReturnType<NonNullable<Operation["target"]>>): unknown {
+  const mail = (target.body as { mail?: Task } | undefined)?.mail;
+  if (!mail) return target.body;
+  const list = (v: unknown) => (Array.isArray(v) ? (v as string[]) : []);
+  const raw = rawMail({ to: list(mail.to), cc: list(mail.cc), subject: String(mail.subject), text: String(mail.text), inReplyTo: typeof mail.in_reply_to === "string" ? mail.in_reply_to : null });
+  return { raw, ...(typeof mail.thread_id === "string" ? { threadId: mail.thread_id } : {}) };
+}
+
+async function send(op: Operation, task: Task, env: Env, workspaceToken: string | null = null): Promise<Response> {
   if (op.provider === "dataforseo") {
     return fetch(`${env.DATAFORSEO_BASE || DATAFORSEO_BASE}/${op.path}`, {
       method: op.method,
@@ -107,16 +123,18 @@ async function send(op: Operation, task: Task, env: Env): Promise<Response> {
   const target = op.target!(task);
   let access: string;
   try {
-    access = await googleAccess(env);
+    access = workspaceToken ?? (await googleAccess(env));
   } catch (error) {
     throw new NotSent(error instanceof Error ? error.message : String(error));
   }
+  const method = target.method ?? op.method;
+  const body = workspaceToken === null ? target.body : workspaceBody(target);
   const answer = await fetch(`${googleBase(target.api, env)}${target.path}`, {
-    method: op.method,
+    method,
     headers: { authorization: `Bearer ${access}`, "content-type": "application/json", ...target.headers },
-    body: op.method === "POST" ? JSON.stringify(target.body) : undefined,
+    body: method === "POST" ? JSON.stringify(body) : undefined,
   });
-  if (answer.status === 401) googleToken = null;
+  if (answer.status === 401 && workspaceToken === null) googleToken = null;
   return answer;
 }
 
@@ -145,9 +163,18 @@ export async function runCall(
   if (problems.length) return refused("invalid_params", `${operation} does not take this task.`, problems);
   const { label, secrets } = PROVIDERS[op.provider];
   if (secrets.some((secret) => !env[secret])) return refused("not_configured", `The gateway has no ${label} credentials; set ${secrets.join(", ")}.`);
+  let workspaceToken: string | null = null;
+  if (WORKSPACE.includes(op.provider)) {
+    const lent = await vault(env, onBehalf.account ?? FOUNDER).googleAccess(onBehalf.account ?? FOUNDER, onBehalf.machine as BotId, op.provider as WorkspaceProduct);
+    if ("error" in lent) return refused("not_connected", lent.error);
+    workspaceToken = lent.token;
+  }
   const price = op.price(task);
   const detail = describe(op, task);
   const book = ledger(env, onBehalf.account);
+  // A bot's token is signed, not stored in the ledger: the bound Worker checked it on this request, and the machine it
+  // names must be a live bot of the account. A legacy machine's token is always checked by the ledger itself.
+  const vouched = caller !== "http" && onBehalf.account !== undefined && (await vault(env, onBehalf.account).epochs())[onBehalf.machine] !== undefined;
   const decision = await book.begin({
     token: onBehalf.machine,
     credential: onBehalf.credential,
@@ -155,6 +182,7 @@ export async function runCall(
     session: onBehalf.session,
     redeem,
     bound: caller !== "http",
+    vouched,
     operation,
     requestHash: await sha256(`${operation}\n${canonical(task)}`),
     usd: price,
@@ -190,8 +218,9 @@ export async function runCall(
   let upstream: Response;
   let text: string;
   try {
-    upstream = await send(op, task, env);
+    upstream = await send(op, task, env, workspaceToken);
     text = await upstream.text();
+    if (upstream.status === 401 && workspaceToken !== null) ctx.waitUntil(vault(env, onBehalf.account ?? FOUNDER).googleRefused(onBehalf.account ?? FOUNDER, onBehalf.machine as BotId));
   } catch (error) {
     const reason = error instanceof Error ? error.message : String(error);
     if (error instanceof NotSent) {
@@ -236,7 +265,7 @@ export async function runCall(
   };
 }
 
-const REFUSED_STATUS = { unknown_operation: 404, invalid_params: 400, not_configured: 503, upstream_unreachable: 502, ticket_mismatch: 409 } as const;
+const REFUSED_STATUS = { unknown_operation: 404, invalid_params: 400, not_configured: 503, not_connected: 403, upstream_unreachable: 502, ticket_mismatch: 409 } as const;
 
 /** The HTTP answer for a `Ran`, byte for byte the route's answer before RPC existed, so gateway.py keeps working. */
 export function httpAnswer(operation: string, ran: Ran): Response {

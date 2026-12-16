@@ -309,3 +309,34 @@ describe("the owner's GitHub settings for a bot", () => {
     expect((await call("/v1/client/bots/nobody/github", { session: "cs_phone" })).status).toBe(404);
   });
 });
+
+describe("the owner's Google settings for a bot", () => {
+  const send = (path: string, body: unknown, method: string) => call(path, { session: "cs_phone", method, body: JSON.stringify(body) });
+
+  it("shows where to grant Google, gives the bot the products it may use, records the connection, and removes it", async () => {
+    await Box.connect("bot-brew", { caps: ["config", "info"] });
+    const phone = await device();
+    expect(await (await call("/v1/client/bots/brew-site/google", { session: "cs_phone" })).json()).toEqual({
+      links: [{ subject: "g-1", label: "ana@example.com", products: ["gmail", "calendar"] }],
+      connectUrl: "https://accounts.google.com/o/oauth2/v2/auth?state=brew-site",
+      connection: null,
+    });
+    expect(await (await send("/v1/client/bots/brew-site/google", { subject: "g-1", products: ["drive"] }, "PUT")).json()).toEqual({
+      error: "ana@example.com did not give Bucky Google Drive. Connect Google again and allow it.",
+    });
+
+    const info = (await (await send("/v1/client/bots/brew-site/google", { subject: "g-1", products: ["gmail", "calendar"] }, "PUT")).json()) as Settings;
+    expect(info.connections).toEqual([{ id: "google", provider: "google", label: "Google ana@example.com: Gmail, Calendar", canAsk: [] }]);
+    expect(phone.lines("brew-site").at(-1)).toEqual(["note", "Connected to Google ana@example.com: Gmail, Calendar."]);
+    expect(((await (await call("/v1/client/bots/brew-site/google", { session: "cs_phone" })).json()) as { connection: unknown }).connection).toEqual({
+      subject: "g-1",
+      label: "ana@example.com",
+      products: ["gmail", "calendar"],
+    });
+
+    const removed = (await (await send("/v1/client/bots/brew-site/google", {}, "DELETE")).json()) as Settings;
+    expect(removed.connections).toEqual([]);
+    expect((await gateway().bots()).at(-1)).toEqual(["googleDetach", "brew-site"]);
+    expect((await call("/v1/client/bots/nobody/google", { session: "cs_phone" })).status).toBe(404);
+  });
+});

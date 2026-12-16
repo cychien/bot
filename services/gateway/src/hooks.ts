@@ -6,6 +6,7 @@ import type { Env } from "./env";
 import { connectorEvent, slackEvent, verified, type SlackEvent } from "./connectors/slack";
 import type { SlackHook } from "./connectors/slackstore";
 import { githubHappening, installationOwned, readLinkState } from "./connectors/github";
+import { exchangeCode, PRODUCT_NAMES, readGoogleState } from "./connectors/google";
 import type { ConnectorEvent } from "./connector";
 import type { BotId } from "./identity";
 import { vault } from "./vault";
@@ -98,6 +99,21 @@ export async function githubInstalled(env: Env, url: URL): Promise<Response> {
   console.log(JSON.stringify({ "event.name": "gateway.github_linked", "gateway.ok": true }));
   const back = env.APP_ORIGIN ? `${env.APP_ORIGIN}/bots/${encodeURIComponent(state.bot)}/info?github=${installation}` : null;
   return back ? Response.redirect(back, 302) : page("GitHub is connected", `${owned.label} is linked. Pick the bot's repositories in its settings.`);
+}
+
+/** Google's redirect after consent: the grant joins the account the signed state names, and the owner goes back to the
+ * bot's settings to pick what it may use. */
+export async function googleConnected(env: Env, url: URL): Promise<Response> {
+  const state = await readGoogleState(env, url.searchParams.get("state") ?? "", Date.now());
+  if (!state) return page("Google was not connected", "This link is not one Bucky made, or it expired. Connect Google again from the bot's settings.");
+  const code = url.searchParams.get("code");
+  if (!code) return page("Google was not connected", "Google did not finish. Connect Google again from the bot's settings when you are ready.");
+  const grant = await exchangeCode(env, env.GATEWAY_ORIGIN ?? url.origin, code);
+  if ("error" in grant) return page("Google was not connected", grant.error);
+  await vault(env, state.account).googleLinked(state.account, grant);
+  console.log(JSON.stringify({ "event.name": "gateway.google_linked", "gateway.products": grant.products.join(",") }));
+  const back = env.APP_ORIGIN ? `${env.APP_ORIGIN}/bots/${encodeURIComponent(state.bot)}/info?google=${encodeURIComponent(grant.subject)}` : null;
+  return back ? Response.redirect(back, 302) : page("Google is connected", `${grant.email} is linked with ${grant.products.map((p) => PRODUCT_NAMES[p]).join(", ")}.`);
 }
 
 function page(title: string, text: string): Response {

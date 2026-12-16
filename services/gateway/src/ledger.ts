@@ -21,6 +21,9 @@ export interface Begin {
   redeem: string | null;
   /** Open any new ticket as bound: redeemable only by an explicit `redeem`, never by the hash lookup. */
   bound: boolean;
+  /** The bound Worker verified this credential's bot token itself on this request, and it names a live bot: a bot token
+   * is signed, not stored here. Any other credential must be a live token of this ledger. */
+  vouched: boolean;
   operation: string;
   requestHash: string;
   usd: number;
@@ -228,7 +231,7 @@ export class Ledger extends DurableObject<Env> {
   async begin(request: Begin): Promise<Decision> {
     const now = Date.now();
     this.expireStale(now);
-    if (!this.holds(request.credential, request.token)) return { kind: "unauthorized" };
+    if (!request.vouched && !this.holds(request.credential, request.token)) return { kind: "unauthorized" };
     if (request.redeem !== null) return this.redeem(request, now);
     if (request.usd <= 0) return { kind: "execute", charge: this.reserve(request, now, "free"), via: "free" };
     const approved = request.bound

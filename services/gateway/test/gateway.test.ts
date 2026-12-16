@@ -14,6 +14,7 @@ import { SoftAuthenticator } from "./authenticator";
 import { FakeHub } from "./fakehub";
 import nacl from "tweetnacl";
 import { blake2b } from "@noble/hashes/blake2.js";
+import type { AccountId } from "../src/identity";
 
 const ORIGIN = "https://gw.example.com";
 const TEAM = "team.cloudflareaccess.com";
@@ -1481,6 +1482,7 @@ describe("calls over RPC", () => {
     const revoked = { kind: "refused", error: "unauthorized", message: "The bot token this call came with is revoked; nothing ran.", problems: [] };
     expect(await rpc().call("search-volume", { ...VOLUME, keywords: ["again"] }, spender, "tools", null)).toEqual(revoked);
     expect(await rpc().call("user-data", {}, laptop, "tools", null)).toEqual(revoked);
+    expect(await rpc().call("user-data", {}, { ...laptop, account: "owner" as AccountId }, "tools", null)).toEqual(revoked);
     const asked = await rpc().requestGrant({ run: "r-6", label: "more", capUsd: 1, basis: "b" }, laptop, "tools").then(() => null, (e: Error) => e.message);
     expect(asked).toBe("unauthorized: the bot token this grant was asked with is revoked");
     expect(upstreamCalls()).toHaveLength(1);

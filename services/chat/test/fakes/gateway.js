@@ -42,6 +42,7 @@ const replies = [];
 let replyFailures = 0;
 const slackLinks = [];
 const githubConnections = new Map();
+const googleConnections = new Map();
 
 const modelLogins = [{ id: "ml_1", provider: "anthropic", kind: "subscription", label: "Claude subscription", state: "ok", createdAt: 1 }];
 
@@ -286,6 +287,29 @@ export class GatewayRpc extends WorkerEntrypoint {
     return { ok: true };
   }
 
+  async googleLinks(token, bot) {
+    if (!sessions.has(token)) return { error: "Sign in again: this device's session ended." };
+    return { links: [{ subject: "g-1", label: "ana@example.com", products: ["gmail", "calendar"] }], connectUrl: `https://accounts.google.com/o/oauth2/v2/auth?state=${bot}` };
+  }
+
+  async googleAttach(token, bot, subject, products) {
+    botCalls.push(["googleAttach", bot, subject, products]);
+    if (products.length === 0) return { error: "Pick at least one of Gmail, Calendar, and Drive." };
+    if (products.includes("drive")) return { error: "ana@example.com did not give Bucky Google Drive. Connect Google again and allow it." };
+    googleConnections.set(bot, { subject, label: "ana@example.com", products });
+    return googleConnections.get(bot);
+  }
+
+  async googleConnection(token, bot) {
+    return googleConnections.get(bot) ?? null;
+  }
+
+  async googleDetach(token, bot) {
+    botCalls.push(["googleDetach", bot]);
+    googleConnections.delete(bot);
+    return { ok: true };
+  }
+
   async reply(account, bot, target, text, handle) {
     replies.push({ account, bot, target, text, handle });
     if (replyFailures > 0) {
@@ -305,6 +329,7 @@ export class GatewayRpc extends WorkerEntrypoint {
     replyFailures = 0;
     slackLinks.length = 0;
     githubConnections.clear();
+    googleConnections.clear();
     pool = null;
     delete GatewayRpc.prototype.wakeMachine;
     delete GatewayRpc.prototype.reportMachine;
