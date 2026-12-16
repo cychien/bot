@@ -10,7 +10,6 @@
     "allowImportingTsExtensions": true,
     "skipLibCheck": true,
     "isolatedModules": true,
-    "allowImportingTsExtensions": true,
     "types": []
   },
   "include": ["src", "../src/clientwire.ts"]
