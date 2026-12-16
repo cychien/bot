@@ -1,11 +1,11 @@
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, it } from "node:test";
 import type { BoxConfig } from "../src/config.ts";
 import { ClaudeHarness } from "../src/harness/claude.ts";
-import { CodexHarness, UPSTREAM_BLOCKED } from "../src/harness/codex.ts";
+import { CodexHarness, UPSTREAM_BLOCKED, catalogOf } from "../src/harness/codex.ts";
 import type { Harness, HarnessEvent, HarnessSession } from "../src/harness/harness.ts";
 
 const FAKE = new URL("./fake-claude.mjs", import.meta.url).pathname;
@@ -268,6 +268,38 @@ describe("the codex harness", () => {
     await run.session.close("now");
     assert.deepEqual(run.finished("t1").map((e) => e.outcome), [{ kind: "error", message: UPSTREAM_BLOCKED }]);
     assert.ok(Date.now() - sent < 3000);
+  });
+
+  it("signs in with the gateway's ChatGPT placeholder login, both for a conversation and for the catalog", async () => {
+    const machine = {
+      claude: null,
+      codex: { env: {}, config: { chatgpt_base_url: '"https://gw.example/model/chatgpt/backend-api/"' }, chatgpt: { accessToken: "placeholder.jwt.bucky", accountId: "acct-7", planType: "plus" } },
+      git: {},
+    };
+    const harness = new CodexHarness({ ...config(), modelAuth: { kind: "gateway" } }, undefined, undefined, env());
+    assert.deepEqual((await harness.catalog(machine))?.models.map((m) => m.value), ["gpt-6.3-astra", "gpt-6.2-astra"]);
+    const events: HarnessEvent[] = [];
+    const session = harness.open({ session: { id: SESSION, fresh: true }, resume: false, native: null, choice: { model: null, effort: null }, owner: null, machine }, (e) => events.push(e));
+    session.send({ turn: "t1", content: "hello", choice: null });
+    for (const end = Date.now() + 5000; Date.now() < end && !events.some((e) => e.t === "finished"); ) await new Promise((r) => setTimeout(r, 10));
+    await session.close("wait");
+    assert.deepEqual(events.filter((e) => e.t === "finished").map((e) => (e as { outcome: unknown }).outcome), [{ kind: "done" }]);
+    const logins = readFileSync(join(root, "codex.jsonl"), "utf8").trim().split("\n").map((l) => JSON.parse(l) as { login?: unknown }).filter((l) => l.login).map((l) => l.login);
+    assert.deepEqual(logins, [
+      { type: "chatgptAuthTokens", accessToken: "placeholder.jwt.bucky", chatgptAccountId: "acct-7", chatgptPlanType: "plus" },
+      { type: "chatgptAuthTokens", accessToken: "placeholder.jwt.bucky", chatgptAccountId: "acct-7", chatgptPlanType: "plus" },
+    ]);
+  });
+
+  it("lists Codex's default model first and leaves hidden ones out, so a pick of none reads as the default", () => {
+    const listed = (id: string, extra: Record<string, unknown> = {}) => ({ id, displayName: id.toUpperCase(), description: `${id} model`, hidden: false, isDefault: false, supportedReasoningEfforts: [{ reasoningEffort: "low" }], ...extra });
+    assert.deepEqual(catalogOf([listed("gpt-a"), listed("gpt-b", { isDefault: true }), listed("gpt-c", { hidden: true })]), {
+      models: [
+        { value: "gpt-b", name: "GPT-B", description: "gpt-b model", efforts: ["low"] },
+        { value: "gpt-a", name: "GPT-A", description: "gpt-a model", efforts: ["low"] },
+      ],
+      defaultModel: "gpt-b",
+    });
   });
 
   it("reports the turn's token usage from Codex's own count", async () => {

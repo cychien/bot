@@ -28,7 +28,7 @@ async function readStdin(): Promise<string> {
 import { Supervisor, type TurnFrame } from "./supervisor.ts";
 import { GatewayAuth } from "./machineauth.ts";
 import { turnContent } from "./attachments.ts";
-import type { BusyReason, ModelOption } from "../../chat/src/wire.ts";
+import type { BusyReason, HarnessId, ModelOption } from "../../chat/src/wire.ts";
 import { busyWhy, sameWhy } from "./sleep.ts";
 
 export const TICK_MS = 1000;
@@ -60,16 +60,16 @@ export async function start(config: BoxConfig, env: NodeJS.ProcessEnv = process.
     (list) => link.sendOffer({ t: "commands", commands: list }),
     join(config.home, "commands.json"),
   );
-  let models: ModelOption[] | null = null;
+  const models = new Map<HarnessId, ModelOption[]>();
   const supervisor: Supervisor = new Supervisor(
     config,
     journal,
     {
       emit: (frame) => link.emit(frame),
       commands: (names, skills) => commands.report(names, skills),
-      models: (list) => {
-        models = list;
-        link.sendOffer({ t: "models", models: list });
+      models: (list, harness) => {
+        models.set(harness, list);
+        link.sendOffer({ t: "models", models: list, harness });
       },
     },
     undefined,
@@ -109,6 +109,7 @@ export async function start(config: BoxConfig, env: NodeJS.ProcessEnv = process.
     supervisor.turn({ ...frame, content: await turnContent(config, frame.text, frame.attachments) });
   };
   const link: DeskLink = new DeskLink(config, journal, () => supervisor.sessions(), {
+    harnesses: () => supervisor.harnessIds(),
     frame: (frame) => {
       if (frame.t === "turn") intake = intake.then(() => take(frame)).catch((error) => console.error(`box: turn ${frame.turn}:`, error));
       else if (frame.t === "stop") supervisor.stop(frame.session);
@@ -125,10 +126,11 @@ export async function start(config: BoxConfig, env: NodeJS.ProcessEnv = process.
     },
     opened: () => {
       commands.opened();
-      if (models) link.sendOffer({ t: "models", models });
+      for (const [harness, list] of models) link.sendOffer({ t: "models", models: list, harness });
     },
   });
   supervisor.recover();
+  void (gatewayAuth?.ready() ?? Promise.resolve()).then(() => supervisor.catalogs());
   commands.rescan();
   const doorbell = new Doorbell(config.hold.doorbellPort, (warm) => {
     rangAt = Date.now();

@@ -303,6 +303,40 @@ describe("what a machine is given", () => {
     expect(JSON.stringify(after)).not.toContain(CLAUDE);
   });
 
+  it("routes Codex on an OpenAI key through the gateway's provider, keyed by the placeholder", async () => {
+    const token = await bot("codexkey");
+    await vault(env, account).putModelLogin(account, { provider: "openai", kind: "api-key", key: OPENAI }, "OpenAI");
+    const auth = (await (await gateway("/v1/machine/auth", { headers: { authorization: `Bearer ${token}` } })).json()) as { codex: unknown };
+    expect(auth.codex).toEqual({
+      env: { BUCKY_OPENAI_KEY: `sk-bucky-${token}` },
+      config: {
+        model_provider: '"bucky"',
+        "model_providers.bucky.name": '"Bucky"',
+        "model_providers.bucky.base_url": `"${ORIGIN}/model/openai/v1"`,
+        "model_providers.bucky.env_key": '"BUCKY_OPENAI_KEY"',
+        "model_providers.bucky.wire_api": '"responses"',
+      },
+      chatgpt: null,
+    });
+    expect(JSON.stringify(auth)).not.toContain(OPENAI);
+  });
+
+  it("signs Codex in to ChatGPT with a placeholder login that names the real account and carries only the bot token", async () => {
+    const token = await bot("codexchat");
+    const real = jwt({ exp: Math.floor(Date.now() / 1000) + 3600, "https://api.openai.com/auth": { chatgpt_account_id: "acct-7", chatgpt_plan_type: "pro" } });
+    await vault(env, account).putModelLogin(account, { provider: "openai", kind: "subscription", accessToken: real, refreshToken: "rt-real", accountId: "acct-7", expiresAt: Date.now() + 3_600_000 }, "ChatGPT");
+    const auth = (await (await gateway("/v1/machine/auth", { headers: { authorization: `Bearer ${token}` } })).json()) as {
+      codex: { env: Record<string, string>; config: Record<string, string>; chatgpt: { accessToken: string; accountId: string; planType: string | null } };
+    };
+    expect(auth.codex.config).toEqual({ chatgpt_base_url: `"${ORIGIN}/model/chatgpt/backend-api/"`, openai_base_url: `"${ORIGIN}/model/chatgpt/backend-api/codex"` });
+    expect([auth.codex.chatgpt.accountId, auth.codex.chatgpt.planType]).toEqual(["acct-7", "pro"]);
+    const claims = JSON.parse(atob(auth.codex.chatgpt.accessToken.split(".")[1]!.replace(/-/g, "+").replace(/_/g, "/"))) as Record<string, unknown>;
+    expect(claims["https://api.openai.com/auth"]).toEqual({ chatgpt_account_id: "acct-7", chatgpt_plan_type: "pro" });
+    expect(presentedToken(new Request("https://gw/model/chatgpt/x", { headers: { authorization: `Bearer ${auth.codex.chatgpt.accessToken}` } }))).toBe(token);
+    expect(JSON.stringify(auth)).not.toContain(real);
+    expect(JSON.stringify(auth)).not.toContain("rt-real");
+  });
+
   it("serves a founder's legacy token too", async () => {
     const token = await ledger(env).createToken("bot-legacy");
     await vault(env, FOUNDER).putModelLogin(FOUNDER, { provider: "anthropic", kind: "api-key", key: ANTHROPIC }, "key");

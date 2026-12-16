@@ -13,6 +13,9 @@ import { type OwnerChannel, SECRET_ENV } from "../owner.ts";
 import type { Background, Catalog, Harness, HarnessEvent, HarnessSession, OpenSpec, TurnInput } from "./harness.ts";
 
 export const END_GRACE_MS = 10_000;
+const CATALOG_MS = 15_000;
+/** A ChatGPT login from tokens the box holds (`chatgptAuthTokens`) is an experimental method of the app-server. */
+const INITIALIZE = { clientInfo: { name: "bucky-box", version: "1" }, capabilities: { experimentalApi: true, requestAttestation: false } };
 const TAIL_LIMIT = 4000;
 
 /** What a turn ends with when the model provider's edge refused the request outright with an HTML page: Codex would
@@ -68,7 +71,8 @@ export function catalogOf(data: unknown): Catalog | null {
   const offered = models(shown.map(modelOption));
   if (!offered) return null;
   const preferred = shown.find((m) => m.isDefault === true)?.id;
-  return { models: offered, defaultModel: typeof preferred === "string" ? preferred : null };
+  const first = offered.filter((m) => m.value === preferred);
+  return { models: [...first, ...offered.filter((m) => m.value !== preferred)], defaultModel: typeof preferred === "string" ? preferred : null };
 }
 
 type Input = { type: "text"; text: string; text_elements: [] } | { type: "image"; url: string };
@@ -91,6 +95,51 @@ export class CodexHarness implements Harness {
     this.spawner = spawner;
     this.now = now;
     this.env = env;
+  }
+
+  /** A short-lived app-server's `model/list`: about a second, with no thread opened. Null when it cannot sign in or
+   * answer within CATALOG_MS. */
+  async catalog(machine: MachineAuth | null): Promise<Catalog | null> {
+    if (this.catalogKnown) return null;
+    let env: Record<string, string>;
+    try {
+      env = codexEnv(this.env, this.config, machine, null);
+    } catch {
+      return null;
+    }
+    const child = this.spawner(this.config.codex, codexArgs(this.config, "catalog", machine, null), { cwd: this.config.project.dir, env, stdio: ["pipe", "pipe", "pipe"] });
+    const answers = new Map<number, (result: Record<string, unknown> | null) => void>();
+    child.stdin?.on("error", () => {});
+    child.on("error", () => {
+      for (const done of answers.values()) done(null);
+    });
+    createInterface({ input: child.stdout! }).on("line", (line) => {
+      try {
+        const m = JSON.parse(line) as { id?: unknown; result?: Record<string, unknown>; error?: unknown };
+        if (typeof m.id === "number") answers.get(m.id)?.(m.error ? null : (m.result ?? {}));
+      } catch {
+        // not a JSON-RPC line
+      }
+    });
+    let next = 0;
+    const call = (method: string, params: Record<string, unknown>) =>
+      new Promise<Record<string, unknown> | null>((resolve) => {
+        const id = ++next;
+        answers.set(id, resolve);
+        child.stdin?.write(JSON.stringify({ id, method, params }) + "\n");
+      });
+    const asked = (async () => {
+      if (!(await call("initialize", INITIALIZE))) return null;
+      child.stdin?.write(JSON.stringify({ method: "initialized" }) + "\n");
+      const chatgpt = machine?.codex?.chatgpt;
+      if (chatgpt && !(await call("account/login/start", { type: "chatgptAuthTokens", accessToken: chatgpt.accessToken, chatgptAccountId: chatgpt.accountId, chatgptPlanType: chatgpt.planType }))) return null;
+      return catalogOf((await call("model/list", {}))?.data);
+    })();
+    const timeout = new Promise<null>((resolve) => setTimeout(() => resolve(null), CATALOG_MS).unref());
+    const catalog = await Promise.race([asked, timeout]);
+    child.kill("SIGTERM");
+    if (catalog) this.catalogKnown = true;
+    return catalog;
   }
 
   open(spec: OpenSpec, on: (event: HarnessEvent) => void): HarnessSession {
@@ -169,10 +218,10 @@ class CodexSession implements HarnessSession {
   }
 
   private async begin(spec: OpenSpec, cwd: string, askCatalog: boolean): Promise<void> {
-    await this.call("initialize", { clientInfo: { name: "bucky-box", version: "1" } });
+    await this.call("initialize", INITIALIZE);
     this.write({ method: "initialized" });
     const chatgpt = this.machine?.codex?.chatgpt;
-    if (chatgpt) await this.call("account/login/start", { type: "chatgptAuthTokens", accessToken: chatgpt.accessToken, chatgptAccountId: chatgpt.accountId });
+    if (chatgpt) await this.call("account/login/start", { type: "chatgptAuthTokens", accessToken: chatgpt.accessToken, chatgptAccountId: chatgpt.accountId, chatgptPlanType: chatgpt.planType });
     if (askCatalog) {
       const listed = await this.call("model/list", {}).catch(() => null);
       const catalog = catalogOf(listed?.data);
@@ -280,7 +329,7 @@ class CodexSession implements HarnessSession {
    * box never approves on the owner's behalf and runs with approvals off. */
   private request(id: unknown, method: string): void {
     const chatgpt = this.machine?.codex?.chatgpt;
-    if (method === "account/chatgptAuthTokens/refresh" && chatgpt) return this.write({ id, result: { accessToken: chatgpt.accessToken, chatgptAccountId: chatgpt.accountId } });
+    if (method === "account/chatgptAuthTokens/refresh" && chatgpt) return this.write({ id, result: { accessToken: chatgpt.accessToken, chatgptAccountId: chatgpt.accountId, chatgptPlanType: chatgpt.planType } });
     this.write({ id, error: { code: -32601, message: `The box does not answer ${method}.` } });
   }
 

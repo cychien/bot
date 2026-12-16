@@ -329,6 +329,7 @@ code, pre { font-family: ui-monospace, "SF Mono", Menlo, monospace; }
 @media (pointer: coarse) { .info-dialog .code-field { font-size: 16px; } }
 .danger-text { color: var(--danger); margin-right: auto; }
 .model-picks { gap: 12px; }
+.agent-pick { gap: 8px; }
 .model-picks .field { width: 100%; margin: 4px 0 2px; padding: 9px 10px; border: 1px solid var(--line); border-radius: 10px; background: var(--bg); font: inherit; }
 .device-signin { display: grid; gap: 10px; justify-items: start; }
 .confirm .device-step { margin: 0; font-size: 0.95rem; color: var(--fg); }

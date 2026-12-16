@@ -2,7 +2,7 @@
 // It decides nothing about the work. It opens, feeds, and ends sessions through their harness, and reports each turn's
 // life to the Desk as durable frames through the journal.
 import { spawn } from "node:child_process";
-import type { DeskFrame, HarnessId, ModelChoice, ModelOption, Outcome, SessionId, SessionRef, TurnId } from "../../chat/src/wire.ts";
+import { type DeskFrame, HARNESS_NAMES, type HarnessId, type ModelChoice, type ModelOption, type Outcome, type SessionId, type SessionRef, type TurnId } from "../../chat/src/wire.ts";
 import type { OwnerChannel } from "./owner.ts";
 import type { MachineAuth } from "./machineauth.ts";
 import { AuthError, type Emit, NO_CHOICE } from "./claude.ts";
@@ -41,7 +41,6 @@ interface Hot {
   gone: boolean;
 }
 
-const HARNESS_NAMES: Record<HarnessId, string> = { claude: "Claude Code", codex: "Codex" };
 
 /** At most this many harness processes live at once: a bot's tabs each keep one, and each takes about 250 MB. */
 export const HOT_LIMIT = 6;
@@ -154,6 +153,20 @@ export class Supervisor {
   /** The turn `session`'s process is on, or null. */
   inflight(session: SessionId): TurnId | null {
     return this.hot.get(session)?.inflight ?? null;
+  }
+
+  /** The harnesses this machine runs, for hello. */
+  harnessIds(): HarnessId[] {
+    return [...this.harnesses.keys()];
+  }
+
+  /** Each harness that can say its models without a conversation says them now, so a bot's model picker is not empty
+   * before its first conversation on that harness. */
+  async catalogs(): Promise<void> {
+    for (const harness of this.harnesses.values()) {
+      const catalog = await harness.catalog(this.machine()).catch(() => null);
+      if (catalog) this.out.models?.(catalog.models, harness.id);
+    }
   }
 
   /** Sessions with a live process, for hello. */

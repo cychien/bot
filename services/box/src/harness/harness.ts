@@ -75,6 +75,9 @@ export interface HarnessSession {
 
 export interface Harness {
   readonly id: HarnessId;
+  /** Its models under the machine's sign-in, asked with no conversation open, where that is cheap; null where the
+   * harness says them only from a session's process (Claude Code, at its first start). */
+  catalog(machine: MachineAuth | null): Promise<Catalog | null>;
   /** Open (start or resume) a session's process. Throws `AuthError` when the machine cannot sign it in; everything
    * after the open arrives at `on`. */
   open(spec: OpenSpec, on: (event: HarnessEvent) => void): HarnessSession;

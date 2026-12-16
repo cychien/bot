@@ -2,7 +2,7 @@
 // boxes, and the rules that move them. Every rule is a pure function here, so routing and delivery are tested without a
 // Durable Object; desk.ts only loads rows, calls these, and stores what they return.
 import { PROCESS_SHOWN, type Process, fold } from "./clientwire";
-import type { Outcome, TurnFrame, SessionId, Step, TurnId, TurnUsage } from "./wire";
+import type { HarnessId, Outcome, TurnFrame, SessionId, Step, TurnId, TurnUsage } from "./wire";
 
 /** One bot: one chat in the client, and one Sprite that holds its repositories and runs its Claude Code sessions. A
  * bot made in the client is a row from the start; a Sprite services/sprites provisioned becomes one on its box's first
@@ -17,8 +17,12 @@ export interface Project {
   job: string | null;
   /** A bot made in the client moves from making to ready on its box's first hello; null for any other project. */
   state: BotState | null;
-  /** The model a new tab starts on, as the owner last picked it; null for Claude Code's default. */
+  /** The model a new tab starts on, as the owner last picked it; null for the harness's default. */
   model: string | null;
+  /** The harness a new conversation starts on. */
+  harness: HarnessId;
+  /** The harnesses its box runs, as its last hello said; Claude Code alone for a box from before Codex. */
+  harnesses: HarnessId[];
   /** The effort the owner last picked for each model, by model value. */
   efforts: Record<string, string>;
 }

@@ -118,6 +118,39 @@ export function placeholder(kind: "anthropic-key" | "anthropic-subscription" | "
   return `${kind === "anthropic-key" ? "sk-ant-api03-" : kind === "anthropic-subscription" ? "sk-ant-oat01-" : "sk-"}bucky-${token}`;
 }
 
+/** Where a ChatGPT placeholder carries the bot token. */
+const BOT_TOKEN_CLAIM = "https://hirebucky.com/bot_token";
+
+/** What Codex is signed in with on a ChatGPT login: a token shaped like ChatGPT's own, whose claims Codex reads for
+ * the account and plan, carrying the bot token in a claim of its own. Unsigned: nothing trusts it but the gateway,
+ * which reads only the bot token from it and checks that. */
+export function chatgptPlaceholder(token: string, account: { accountId: string; planType: string | null }, now: number): string {
+  const at = Math.floor(now / 1000);
+  const claims = {
+    iss: "https://auth.openai.com",
+    aud: ["https://api.openai.com/v1"],
+    sub: "bucky",
+    iat: at,
+    nbf: at,
+    exp: at + 365 * 86_400,
+    "https://api.openai.com/auth": { chatgpt_account_id: account.accountId, ...(account.planType ? { chatgpt_plan_type: account.planType } : {}) },
+    [BOT_TOKEN_CLAIM]: token,
+  };
+  const encoded = (value: unknown) => base64url(new TextEncoder().encode(JSON.stringify(value)));
+  return `${encoded({ alg: "none", typ: "JWT" })}.${encoded(claims)}.bucky`;
+}
+
+function placeholderClaim(raw: string): string | null {
+  const parts = raw.split(".");
+  if (parts.length !== 3 || parts[2] !== "bucky") return null;
+  try {
+    const claim = (JSON.parse(atob(parts[1]!.replace(/-/g, "+").replace(/_/g, "/"))) as Record<string, unknown>)[BOT_TOKEN_CLAIM];
+    return typeof claim === "string" ? claim : null;
+  } catch {
+    return null;
+  }
+}
+
 /** The bot token a request carries, wherever a harness or git puts a credential: `Authorization: Bearer`, `x-api-key`,
  * or Basic auth's password, unwrapped from its placeholder. */
 export function presentedToken(request: Request): string | null {
@@ -133,7 +166,8 @@ export function presentedToken(request: Request): string | null {
     }
   }
   raw ??= request.headers.get("x-api-key");
-  return raw ? raw.trim().replace(PLACEHOLDER, "") || null : null;
+  if (!raw) return null;
+  return placeholderClaim(raw.trim()) ?? (raw.trim().replace(PLACEHOLDER, "") || null);
 }
 
 export interface MachineCaller {

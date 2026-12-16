@@ -17,6 +17,15 @@ describe("the model picker", () => {
     expect(modelName([], null)).toBe("Default model");
   });
 
+  it("on a harness with no `default`, reads no pick as the model it lists first, named by its listed name", () => {
+    const codex: ModelOption[] = [
+      { value: "gpt-6.3-astra", name: "GPT-6.3-Astra", description: "Our most capable and intuitive model.", efforts: ["low", "high"] },
+      { value: "gpt-6-luna", name: "GPT-6-Luna", description: "Fast and affordable model for easier tasks.", efforts: [] },
+    ];
+    expect([null, "gpt-6-luna", "default"].map((m) => modelName(codex, m))).toEqual(["GPT-6.3-Astra", "GPT-6-Luna", "default"]);
+    expect(modelCommand("/effort high", codex, { model: null, effort: null }, {})).toEqual({ kind: "use", model: "gpt-6.3-astra", effort: "high" });
+  });
+
   it("starts a picked model on the effort last picked for it, while it still takes it", () => {
     expect(rememberedEffort(MODELS[1]!, { opus: "max", default: "low" })).toBe("max");
     expect(rememberedEffort(MODELS[1]!, { default: "low" })).toBe(null);

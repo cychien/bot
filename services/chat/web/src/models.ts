@@ -1,8 +1,9 @@
 import { DEFAULT_MODEL, type ModelOption } from "../../src/clientwire";
 
-/** The listed option a tab's model is, or undefined when Claude Code on the bot's Sprite does not list it. */
+/** The listed option a tab's model is, or undefined when the bot's harness does not list it. No pick is the harness's
+ * default: Claude Code's `default`, or the model a harness without one lists first. */
 export function optionOf(models: readonly ModelOption[], model: string | null): ModelOption | undefined {
-  return models.find((m) => m.value === (model ?? DEFAULT_MODEL));
+  return models.find((m) => m.value === (model ?? DEFAULT_MODEL)) ?? (model === null ? models[0] : undefined);
 }
 
 const EFFORT_LABELS: Record<string, string> = { low: "Low", medium: "Medium", high: "High", xhigh: "Extra high", max: "Max" };
@@ -12,11 +13,11 @@ export function effortLabel(effort: string): string {
 }
 
 /** The model's own name ("Opus 5.5", the start of Claude Code's description of it), so the default reads as the model it
- * is. */
+ * is; a harness whose descriptions are prose is named by its listed name. */
 export function modelName(models: readonly ModelOption[], model: string | null): string {
   const option = optionOf(models, model);
   if (!option) return model ?? "Default model";
-  return option.description.split(" · ")[0]!.trim() || option.name;
+  return (option.description.includes(" · ") ? option.description.split(" · ")[0]!.trim() : "") || option.name;
 }
 
 /** The effort a model starts on when picked: the one last picked for it, while it still takes it. */

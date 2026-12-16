@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import type { Change, Item, Settings, Skill } from "../../src/config";
 import { ApiError, botInfo, changeInfo } from "./api";
 import { LABEL, describe, latestVersions } from "./history";
+import { HARNESSES, HARNESS_NAMES, type HarnessId } from "../../src/wire";
 import { ModelSignIns } from "./ModelSignIns";
 
 type Editing =
@@ -13,7 +14,24 @@ type Editing =
 const NEW_SKILL = "---\nname: \ndescription: \n---\n\n";
 
 /** One scope's settings: a bot's, or `*` for what every bot of the account shares. Reloads whenever `seq` moves. */
-export function BotInfo({ scope, title, seq, offline, wide, onBack }: { scope: string; title: string; seq: number | undefined; offline: boolean; wide: boolean; onBack: () => void }) {
+export function BotInfo({
+  scope,
+  title,
+  seq,
+  offline,
+  wide,
+  runs,
+  onBack,
+}: {
+  scope: string;
+  title: string;
+  seq: number | undefined;
+  offline: boolean;
+  wide: boolean;
+  /** The bot's harness and the ones its machine has, with how to pick one; none for the shared scope. */
+  runs?: { harness: HarnessId; harnesses: HarnessId[]; pick: (harness: HarnessId) => void };
+  onBack: () => void;
+}) {
   const [info, setInfo] = useState<Settings | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
   const [editing, setEditing] = useState<Editing | null>(null);
@@ -115,6 +133,7 @@ export function BotInfo({ scope, title, seq, offline, wide, onBack }: { scope: s
             <Section title="Instructions" onEdit={() => setEditing({ kind: "instructions", text: text("instructions") })} disabled={offline}>
               <Text value={text("instructions")} empty={shared ? "Instructions every bot follows. Not set." : "Instructions for this bot. Not set."} />
             </Section>
+            {runs && <AgentPicker {...runs} offline={offline} />}
             {!shared && <ModelSignIns bot={scope} offline={offline} />}
             <section className="info-section">
               <div className="info-section-head">
@@ -282,4 +301,30 @@ function when(at: number): string {
   if (minutes < 1) return "just now";
   if (minutes < 60) return `${minutes} min ago`;
   return new Date(at).toLocaleString(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
+}
+
+/** Which harness the bot's new conversations start on. A conversation already going keeps its own. */
+function AgentPicker({ harness, harnesses, pick, offline }: { harness: HarnessId; harnesses: HarnessId[]; pick: (harness: HarnessId) => void; offline: boolean }) {
+  const missing = !harnesses.includes(harness);
+  return (
+    <section className="info-section">
+      <div className="info-section-head">
+        <h3 id="bot-agent">Agent</h3>
+      </div>
+      <div className="info-card agent-pick">
+        <div className="effort-options" role="radiogroup" aria-labelledby="bot-agent">
+          {HARNESSES.map((h) => (
+            <button key={h} type="button" role="radio" aria-checked={h === harness} className="effort-option" disabled={offline} onClick={() => h !== harness && pick(h)}>
+              {HARNESS_NAMES[h]}
+            </button>
+          ))}
+        </div>
+        <span className={`library-detail${missing ? " warn" : ""}`}>
+          {missing
+            ? `Its machine does not have ${HARNESS_NAMES[harness]} yet. New conversations wait until it does.`
+            : "New conversations start on this agent. One already going keeps its own."}
+        </span>
+      </div>
+    </section>
+  );
 }

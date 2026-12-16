@@ -35,6 +35,7 @@ let thread = null;
 let current = null;
 let turns = existsSync(threadFile("x")) ? 0 : 0;
 let login = null;
+let experimental = false;
 
 async function run(turnId, text, model, effort) {
   notify("turn/started", { threadId: thread, turn: { id: turnId, status: "inProgress", items: [], error: null } });
@@ -74,10 +75,12 @@ async function handle(m) {
   const p = m.params ?? {};
   switch (m.method) {
     case "initialize":
+      experimental = p.capabilities?.experimentalApi === true;
       return answer(m.id, { userAgent: "fake-codex/0.178.0" });
     case "model/list":
       return answer(m.id, { data: MODELS, nextCursor: null });
     case "account/login/start":
+      if (p.type === "chatgptAuthTokens" && !experimental) return refuse(m.id, -32600, "account/login/start.chatgptAuthTokens requires experimentalApi capability");
       login = p;
       appendFileSync(process.env.FAKE_CODEX_LOG, JSON.stringify({ pid: process.pid, login: p }) + "\n");
       return answer(m.id, { type: p.type });
