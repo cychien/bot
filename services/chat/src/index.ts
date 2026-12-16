@@ -11,6 +11,7 @@ import { Desk, desk } from "./desk";
 import type { Env } from "./env";
 
 export { Desk };
+export { Terminal } from "./terminal";
 export { ChatRpc } from "./rpc";
 
 async function boxConnect(request: Request, env: Env): Promise<Response> {

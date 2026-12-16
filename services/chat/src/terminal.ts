@@ -1,0 +1,145 @@
+// Terminal: one per ticket. It pairs the owner's device socket with the PTY socket a bot's box dials, and relays
+// between them, so terminal bytes never pass through the Desk. Binary frames carry PTY bytes; text frames carry the
+// device's size, {"cols","rows"}. A second socket from one side replaces the first. Either side closing, an unpaired
+// ticket past TICKET_TTL_MS, or a pair quiet for TERMINAL_IDLE_MS ends the terminal for good.
+import { DurableObject } from "cloudflare:workers";
+import type { Env } from "./env";
+
+export const TICKET_TTL_MS = 60_000;
+export const TERMINAL_IDLE_MS = 30 * 60_000;
+/** How stale the idle alarm may run: activity moves it at most this often. */
+const TOUCH_EVERY_MS = 60_000;
+
+export type TerminalSide = "device" | "box";
+
+export interface TicketClaims {
+  ticket: string;
+  bot: string;
+  /** The bot's Sprite: only its box may dial the ticket. */
+  sprite: string;
+  session: string;
+  writerEpoch: number;
+}
+
+export type TerminalEnd = "closed" | "expired" | "idle";
+
+interface Stored {
+  claims: TicketClaims;
+  openedAt: number;
+  ended: TerminalEnd | null;
+  size: string | null;
+}
+
+export function terminal(env: Env, ticket: string): DurableObjectStub<Terminal> {
+  return env.TERMINALS.get(env.TERMINALS.idFromName(ticket), { locationHint: "enam" });
+}
+
+export function newTicket(): string {
+  const bytes = crypto.getRandomValues(new Uint8Array(17));
+  return `tt_${btoa(String.fromCharCode(...bytes)).replace(/\+/g, "-").replace(/\//g, "_").slice(0, 22)}`;
+}
+
+export class Terminal extends DurableObject<Env> {
+  private touchedAt = 0;
+
+  async open(claims: TicketClaims, now = Date.now()): Promise<void> {
+    if (await this.ctx.storage.get<Stored>("terminal")) return;
+    await this.ctx.storage.put("terminal", { claims, openedAt: now, ended: null, size: null } satisfies Stored);
+    await this.ctx.storage.setAlarm(now + TICKET_TTL_MS);
+  }
+
+  async state(): Promise<{ claims: TicketClaims; ended: TerminalEnd | null; paired: boolean } | null> {
+    const stored = await this.ctx.storage.get<Stored>("terminal");
+    return stored ? { claims: stored.claims, ended: stored.ended, paired: this.paired() } : null;
+  }
+
+  /** A side's socket, after the Worker checked who is dialing: `x-side`, and for the box `x-sprite`. */
+  async fetch(request: Request): Promise<Response> {
+    if (request.headers.get("upgrade")?.toLowerCase() !== "websocket") return new Response(null, { status: 426 });
+    const side = request.headers.get("x-side");
+    if (side !== "device" && side !== "box") return new Response(null, { status: 400 });
+    const stored = await this.ctx.storage.get<Stored>("terminal");
+    if (!stored || stored.ended) return new Response(null, { status: 410 });
+    if (side === "box" && request.headers.get("x-sprite") !== stored.claims.sprite) return new Response(null, { status: 403 });
+    const olds = this.live(side);
+    const pair = new WebSocketPair();
+    this.ctx.acceptWebSocket(pair[1], [side]);
+    for (const old of olds) hangUp(old, 1000, "replaced");
+    if (this.paired()) {
+      if (side === "box" && stored.size) pair[1].send(stored.size);
+      await this.touch(Date.now(), true);
+    }
+    return new Response(null, { status: 101, webSocket: pair[0] });
+  }
+
+  async webSocketMessage(ws: WebSocket, data: string | ArrayBuffer): Promise<void> {
+    const side = sideOf(this.ctx.getTags(ws));
+    if (!side) return;
+    if (side === "device" && typeof data === "string") {
+      const stored = await this.ctx.storage.get<Stored>("terminal");
+      if (stored && !stored.ended) await this.ctx.storage.put("terminal", { ...stored, size: data } satisfies Stored);
+    }
+    for (const peer of this.live(other(side))) {
+      try {
+        peer.send(data);
+      } catch {
+        // the peer is closing; its close ends the terminal
+      }
+    }
+    await this.touch(Date.now(), false);
+  }
+
+  async webSocketClose(ws: WebSocket): Promise<void> {
+    const side = sideOf(this.ctx.getTags(ws));
+    if (side && this.live(side).some((live) => live !== ws)) return;
+    await this.end("closed");
+  }
+
+  async webSocketError(ws: WebSocket): Promise<void> {
+    await this.webSocketClose(ws);
+  }
+
+  async alarm(): Promise<void> {
+    const stored = await this.ctx.storage.get<Stored>("terminal");
+    if (!stored || stored.ended) return;
+    await this.end(this.paired() ? "idle" : "expired");
+  }
+
+  async end(why: TerminalEnd): Promise<void> {
+    const stored = await this.ctx.storage.get<Stored>("terminal");
+    if (!stored || stored.ended) return;
+    await this.ctx.storage.put("terminal", { ...stored, ended: why } satisfies Stored);
+    await this.ctx.storage.deleteAlarm();
+    for (const ws of this.ctx.getWebSockets()) hangUp(ws, 1000, why);
+  }
+
+  private live(side: TerminalSide): WebSocket[] {
+    return this.ctx.getWebSockets(side).filter((ws) => ws.readyState === WebSocket.OPEN);
+  }
+
+  private paired(): boolean {
+    return this.live("device").length > 0 && this.live("box").length > 0;
+  }
+
+  private async touch(now: number, force: boolean): Promise<void> {
+    if (!this.paired() || (!force && now - this.touchedAt < TOUCH_EVERY_MS)) return;
+    this.touchedAt = now;
+    await this.ctx.storage.setAlarm(now + TERMINAL_IDLE_MS);
+  }
+}
+
+function sideOf(tags: string[]): TerminalSide | null {
+  return tags.includes("device") ? "device" : tags.includes("box") ? "box" : null;
+}
+
+function other(side: TerminalSide): TerminalSide {
+  return side === "device" ? "box" : "device";
+}
+
+function hangUp(ws: WebSocket, code: number, reason: string): void {
+  try {
+    ws.close(code, reason);
+  } catch {
+    // already closed
+  }
+}
