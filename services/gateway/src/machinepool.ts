@@ -19,6 +19,7 @@ import {
   type Resident,
   type Settings,
   admit,
+  expansion,
   occupied,
   place,
   sparesToMake,
@@ -56,6 +57,8 @@ export interface BoxStart {
 
 export interface PoolView {
   settings: Settings;
+  /** What the owner should act on: a standby cell to register, slots nearly used up, links nearly used up. */
+  alerts: string[];
   cells: { provider: ProviderId; cell: CellId; settings: CellSettings; providerLimit: number | null; residents: { machine: MachineName; bot: string | null; phase: Resident["phase"]; standing: string | null }[]; waiting: number }[];
 }
 
@@ -200,8 +203,11 @@ export class MachinePool extends DurableObject<Env> {
 
   async view(): Promise<PoolView> {
     const now = Date.now();
+    const grown = expansion(this.loads(), this.config.pool);
+    const standbyAsk = grown.grow > 0 ? [`Register ${grown.grow === 1 ? "another Fly organization" : `${grown.grow} more Fly organizations`} as a standby cell: the pool keeps ${this.config.pool.standby} ready.`] : [];
     return {
       settings: this.config,
+      alerts: [...standbyAsk, ...grown.alerts],
       cells: [...this.cells.values()].map((c) => ({
         provider: c.provider,
         cell: c.cell,
@@ -444,6 +450,38 @@ export class MachinePool extends DurableObject<Env> {
     return { generation: resident.generation, held: applied.hold !== null };
   }
 
+  /** Retire a cell (`draining`): it takes no new bots or spares, its spares are destroyed, and it is `retired` once its
+   * last bot leaves. `open` undoes either. The last cell taking new bots cannot be retired. */
+  async setCellState(providerId: ProviderId, cellId: CellId, state: "open" | "draining"): Promise<{ ok: true } | { error: string }> {
+    this.founderCell();
+    const cell = this.cells.get(key(providerId, cellId));
+    if (!cell) return { error: "There is no such cell." };
+    if (cell.state.settings.state === state) return { ok: true };
+    if (state === "draining" && ![...this.cells.values()].some((c) => c !== cell && c.state.settings.state === "open")) {
+      return { error: "This is the only cell taking new bots. Register another before retiring it." };
+    }
+    this.setCellSettings(cell, { ...cell.state.settings, state });
+    if (state === "draining") {
+      for (const spare of [...cell.state.residents.values()].filter((r) => r.owner === null)) {
+        const ref = this.refs.get(spare.machine)!;
+        await this.provider(cell).destroy(ref).catch((error: unknown) => console.log(JSON.stringify({ event: "pool.spare_destroy_failed", machine: ref.name, message: String(error) })));
+        await this.leave(ref);
+      }
+      this.retireIfEmpty(cell);
+    }
+    await this.schedule();
+    return { ok: true };
+  }
+
+  private setCellSettings(cell: Cell, settings: CellSettings): void {
+    cell.state = { ...cell.state, settings };
+    this.sql.exec("UPDATE cells SET settings = ? WHERE provider = ? AND cell = ?", JSON.stringify(settings), cell.provider, cell.cell);
+  }
+
+  private retireIfEmpty(cell: Cell): void {
+    if (cell.state.settings.state === "draining" && cell.state.residents.size === 0) this.setCellSettings(cell, { ...cell.state.settings, state: "retired" });
+  }
+
   /** The bot is gone: its row and line entry dropped, its open stretch ended. */
   async leave(ref: MachineRef): Promise<void> {
     const cell = this.cells.get(key(ref.provider, ref.cell));
@@ -457,6 +495,7 @@ export class MachinePool extends DurableObject<Env> {
     this.sql.exec("DELETE FROM waiting WHERE machine = ?", ref.name);
     this.refs.delete(ref.name);
     this.leases.delete(ref.name);
+    this.retireIfEmpty(cell);
   }
 
   async alarm(): Promise<void> {

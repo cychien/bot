@@ -18,12 +18,15 @@ button, input { font: inherit; } input { padding: 8px 10px; border: 1px solid va
 button { padding: 10px 18px; border-radius: 8px; border: 1px solid var(--line); background: transparent; color: inherit; cursor: pointer; }
 button.primary { background: var(--accent); border-color: var(--accent); color: var(--bg); font-weight: 600; }
 button.danger { color: var(--danger); border-color: var(--danger); }
+ul.alerts { margin: 0 0 12px; padding: 10px 14px 10px 30px; border: 1px solid var(--danger); border-radius: 8px; color: var(--danger); }
 button:disabled { opacity: 0.5; cursor: wait; }
 table { width: 100%; border-collapse: collapse; font-size: 0.9rem; } th, td { text-align: left; padding: 6px 8px 6px 0; border-bottom: 1px solid var(--line); vertical-align: top; }
 th { color: var(--muted); font-weight: 500; } .scroll { overflow-x: auto; }
 form.inline { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
 form.settings td { vertical-align: middle; } form.settings table input { width: 4.5em; padding: 4px 6px; }
-.cap { display: block; font-size: 0.8rem; margin-top: 2px; }
+form.settings table button { padding: 4px 10px; margin-left: 6px; font-size: 0.85rem; }
+form.settings th, form.settings td { white-space: nowrap; } form.settings td .wrap { white-space: normal; } .with-cap { display: flex; align-items: center; gap: 6px; }
+.cap { font-size: 0.8rem; white-space: nowrap; }
 .setting-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 12px 16px; margin: 16px 0; }
 .setting { display: flex; flex-direction: column; gap: 4px; font-size: 0.9rem; } .setting span:empty { display: none; } .setting span { color: var(--muted); }
 details { margin-top: 24px; } summary { cursor: pointer; color: var(--muted); } details table { margin-top: 8px; }
@@ -194,18 +197,24 @@ function machinesSection(pool: PoolView): string {
     ["Cell", "Running limit", "Fill line", "Spares", "State", "Bots", "Awake", "In line"],
     pool.cells.map((c) => [
       e(c.cell),
-      field(`cell.${c.provider}.${c.cell}.runningLimit`, "", c.settings.runningLimit) +
-        (c.providerLimit !== null && c.providerLimit < c.settings.runningLimit ? `<span class="muted cap">Fly allows ${c.providerLimit}</span>` : ""),
+      `<span class="with-cap">${field(`cell.${c.provider}.${c.cell}.runningLimit`, "", c.settings.runningLimit)}${
+        c.providerLimit !== null && c.providerLimit < c.settings.runningLimit ? `<span class="muted cap">Fly allows ${c.providerLimit}</span>` : ""
+      }</span>`,
       field(`cell.${c.provider}.${c.cell}.fillLine`, "", c.settings.fillLine),
       field(`cell.${c.provider}.${c.cell}.spares`, "", c.settings.spares),
-      e(c.settings.state),
+      e(c.settings.state) +
+        (c.settings.state === "open"
+          ? ` <button class="danger" formaction="/admin/machines/state" name="cellState" value="${e(`${c.provider}:${c.cell}:draining`)}">Retire</button>`
+          : ` <button formaction="/admin/machines/state" name="cellState" value="${e(`${c.provider}:${c.cell}:open`)}">Reopen</button>`),
       String(c.residents.length),
-      e(c.residents.filter((r) => r.phase !== "asleep").map((r) => `${r.bot ?? r.machine} (${r.standing ?? r.phase})`).join(", ") || "none"),
+      `<span class="wrap">${e(c.residents.filter((r) => r.phase !== "asleep").map((r) => `${r.bot ?? r.machine} (${r.standing ?? r.phase})`).join(", ") || "none")}</span>`,
       String(c.waiting),
     ]),
     "No cell yet. The gateway's own Sprites organization becomes the first one when a bot first wakes through the pool.",
   );
+  const alerts = pool.alerts.length ? `<ul class="alerts">${pool.alerts.map((a) => `<li>${e(a)}</li>`).join("")}</ul>` : "";
   return `<h2>Machines</h2>
+     ${alerts}
      <form method="post" action="/admin/machines/settings" class="settings">
        ${cells}
        <div class="setting-grid">
@@ -219,7 +228,7 @@ function machinesSection(pool: PoolView): string {
        </div>
        <button>Save machine settings</button>
      </form>
-     <p class="muted">Changes apply on the pool's next decision. A fill line above a cell's running limit is refused, because it would overcommit.</p>
+     <p class="muted">Changes apply on the pool's next decision. A fill line above a cell's running limit is refused, because it would overcommit. A retired cell takes no new bots and keeps the ones it has; it is retired for good once its last bot is deleted, and Reopen undoes it.</p>
      <form method="post" action="/admin/machines/cells" class="inline" style="margin-top:12px">
        <input name="cell" placeholder="Fly organization slug" required pattern="[a-z0-9-]{1,40}">
        <input name="token" type="password" placeholder="its Sprites token" required autocomplete="off">

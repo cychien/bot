@@ -71,6 +71,11 @@ class FakeSprites {
       return new Response(`${JSON.stringify({ type: "exec", exit_status: 0, stdout: "", stderr: "" })}\n`);
     }
     const one = /^\/sprites\/([a-z0-9-]+)$/.exec(path);
+    if (one && method === "DELETE") {
+      this.status.delete(one[1]!);
+      this.log.push(`destroy ${one[1]}`);
+      return Response.json({});
+    }
     if (one && method === "GET") {
       const status = this.status.get(one[1]!);
       return status ? Response.json({ name: one[1], status, organization: ORG }) : Response.json({ error: "not found" }, { status: 404 });
@@ -329,6 +334,34 @@ describe("the machine pool against Sprites", () => {
     });
   });
 
+  it("asks the owner for a standby cell until one is registered", async () => {
+    await pool().wake(who("garden"), ref("garden"), "message", null);
+    expect((await pool().view()).alerts).toEqual(["Register another Fly organization as a standby cell: the pool keeps 1 ready."]);
+    await addCell("bot-standby");
+    expect((await pool().view()).alerts).toEqual([]);
+  });
+
+  it("retires a cell: no spares, its spare destroyed, retired once its last bot leaves, and Reopen undoes it, never the last open cell", async () => {
+    await pool().setSettings(DEFAULT_SETTINGS, [{ provider: "sprites", cell: ORG, settings: { runningLimit: 2, fillLine: 2, spares: 1, state: "open" } }]);
+    await pool().wake(who("garden"), ref("garden"), "message", null);
+    await runDurableObjectAlarm(pool());
+    const spare = [...fly.status.keys()].find((n) => n.startsWith("spare-"))!;
+    expect(await pool().setCellState("sprites", ORG, "draining")).toEqual({ error: "This is the only cell taking new bots. Register another before retiring it." });
+
+    await addCell("bot-standby");
+    expect(await pool().setCellState("sprites", ORG, "draining")).toEqual({ ok: true });
+    expect(fly.log.at(-1)).toBe(`destroy ${spare}`);
+    const cellOf = async (cell: string) => (await pool().view()).cells.find((c) => c.cell === cell)!;
+    expect([(await cellOf(ORG)).settings.state, (await cellOf(ORG)).residents.map((r) => r.machine)]).toEqual(["draining", ["bot-garden"]]);
+    await runDurableObjectAlarm(pool());
+    expect([...fly.status.keys()].filter((n) => n.startsWith("spare-"))).toEqual([]);
+
+    await pool().leave(ref("garden"));
+    expect((await cellOf(ORG)).settings.state).toBe("retired");
+    expect(await pool().setCellState("sprites", ORG, "open")).toEqual({ ok: true });
+    expect((await cellOf(ORG)).settings.state).toBe("open");
+  });
+
   it("forgets a bot that left, ending its stretch", async () => {
     await pool().wake(who("garden"), ref("garden"), "message", null);
     await withPool((instance) => (instance as unknown as { sql: SqlStorage }).sql.exec("UPDATE residents SET awake_from = awake_from - 60000"));
@@ -338,6 +371,18 @@ describe("the machine pool against Sprites", () => {
     expect((await ledger(env as unknown as Env).awakeSeconds(0, Date.now() + 1)).map((s) => s.bot)).toEqual(["garden"]);
   });
 });
+
+/** A second cell of the pool, registered with the founder cell's sealed token. */
+async function addCell(cell: string): Promise<void> {
+  await withPool((instance) =>
+    (instance as unknown as { sql: SqlStorage }).sql.exec(
+      "INSERT INTO cells (provider, cell, settings, sealed_token, registered_at) SELECT provider, ?, settings, sealed_token, registered_at + 1 FROM cells WHERE cell = ?",
+      cell,
+      ORG,
+    ),
+  );
+  await reload();
+}
 
 /** A fresh instance reads the rows the last one wrote, as after an eviction. */
 async function reload(): Promise<void> {
