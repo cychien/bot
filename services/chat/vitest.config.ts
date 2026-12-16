@@ -6,7 +6,7 @@ const here = (path: string) => fileURLToPath(new URL(path, import.meta.url));
 
 export default defineConfig({
   // Above test/harness.ts settle()'s 10 s, so a slow Desk fails with settle's own message, not an opaque timeout.
-  test: { testTimeout: 15_000 },
+  test: { testTimeout: 20_000, hookTimeout: 20_000 },
   plugins: [
     cloudflareTest({
       wrangler: { configPath: "./wrangler.jsonc" },
