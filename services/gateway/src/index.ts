@@ -18,6 +18,7 @@ import { AGENT_HEADER, SESSION_HEADER, json, sha256, unauthorized } from "./util
 
 export { Ledger };
 export { Vault } from "./vault";
+export { MachinePool } from "./machinepool";
 export { GatewayRpc } from "./rpc";
 
 const RUN_HEADER = "x-bot-run";
