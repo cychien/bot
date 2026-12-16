@@ -11,8 +11,9 @@ function problemOf(error: unknown): string {
   return error instanceof ApiError ? error.message : "Could not reach the server. Check the connection and try again.";
 }
 
-/** The account's model sign-ins, or with `bot` which of them that bot runs on. Nothing secret ever reaches the page. */
-export function ModelSignIns({ bot, offline }: { bot: string | null; offline: boolean }) {
+/** The account's model sign-ins, or with `bot` which of them that bot runs on. Nothing secret ever reaches the page.
+ * `onLogins` hears how many sign-ins the account has, each time they are read. */
+export function ModelSignIns({ bot, offline, title = "Model sign-ins", onLogins }: { bot: string | null; offline: boolean; title?: string; onLogins?: (count: number) => void }) {
   const [settings, setSettings] = useState<ModelSettings | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
   const [adding, setAdding] = useState<Adding | null>(null);
@@ -24,8 +25,10 @@ export function ModelSignIns({ bot, offline }: { bot: string | null; offline: bo
 
   async function reload() {
     try {
-      setSettings(await modelSettings());
+      const read = await modelSettings();
+      setSettings(read);
       setProblem(null);
+      onLogins?.(read.logins.length);
     } catch (error) {
       setProblem(problemOf(error));
     }
@@ -145,7 +148,7 @@ export function ModelSignIns({ bot, offline }: { bot: string | null; offline: bo
   return (
     <section className="info-section">
       <div className="info-section-head">
-        <h3>Model sign-ins</h3>
+        <h3>{title}</h3>
         <button className="quiet small-link" disabled={offline || !settings} onClick={() => setAdding({ provider: "anthropic", value: "", code: null })}>
           Add
         </button>

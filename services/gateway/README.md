@@ -60,6 +60,8 @@ Every route refuses until it is configured: client calls need a token, the owner
 
 **Machines.** On `/admin`, create one bot token per machine, then connect the machine with `python3 <guard>/scripts/guard.py gateway connect --url <gateway> --token <token>`. It keeps them in `~/.agents/gateway/config.json`; a cloud sandbox gets `BOT_GATEWAY_URL` and `BOT_TOKEN` instead, and its run token as `BOT_RUN_TOKEN`. Remove `DATAFORSEO_LOGIN` and `DATAFORSEO_PASSWORD` from every machine. Revoking a machine's token on `/admin` also ends its open grants and expires its open tickets, so a token issued again under the same name starts with no approval; the ledger checks the token behind every call, so a Worker that cached it spends nothing with it.
 
+**Invites.** Bots is invite-only. On `/admin`, under Invites, make an invite named for the person it is for and send them its link, `APP_ORIGIN/?invite=<code>` (`APP_ORIGIN` is a var in `wrangler.jsonc`). It signs one person up with Google, once, within 14 days, into a new account on the free plan; the table shows when it was used, and Revoke ends an unused one.
+
 Also set a daily spending limit in DataForSEO's own dashboard. It is the only limit that holds even if the gateway were wrong.
 
 ## Telemetry

@@ -353,3 +353,15 @@ code, pre { font-family: ui-monospace, "SF Mono", Menlo, monospace; }
 .terminal-host { flex: 1; min-width: 0; min-height: 0; }
 .messages[hidden] { display: none; }
 .banner.notice { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+
+.welcome { width: min(520px, 100% - 32px); margin: 0 auto; text-align: left; }
+.welcome h2 { margin: 0 0 4px; font-size: 1.4rem; }
+.welcome-steps { list-style: none; margin: 20px 0 0; padding: 0; display: grid; gap: 14px; }
+.welcome-steps > li { border: 1px solid var(--line); border-radius: 14px; padding: 2px 16px 16px; }
+.welcome-steps > li.done { border-color: var(--accent); }
+.welcome-steps .info-section-head { margin: 18px 0 6px; }
+.welcome-steps .info-section-head h3 { font-size: 0.95rem; color: var(--fg); }
+.welcome-steps .info-section { margin: 0; }
+.welcome-note { margin: 8px 0 12px; font-size: 0.9rem; }
+.sidebar .welcome { width: auto; margin: 8px 16px 24px; overflow-y: auto; }
+.welcome-steps .info-empty { margin-left: 0; padding-left: 0; }

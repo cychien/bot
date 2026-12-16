@@ -328,7 +328,7 @@ describe("chatting with a bot", () => {
     const box = await Box.connect();
     await tick(0);
     const phone = await device();
-    box.ws.close(1000, "leaving");
+    await box.leave(1000, "leaving");
     await vi.waitFor(() => expect(phone.events().filter((e) => e.kind === "bot").map((e) => e.bot.online)).toEqual([false]));
     await Box.connect();
     await vi.waitFor(() => expect(phone.events().filter((e) => e.kind === "bot").map((e) => e.bot.online)).toEqual([false, true]));
@@ -337,7 +337,7 @@ describe("chatting with a bot", () => {
   it("says in the chat, within a minute, that a bot whose Sprite does not answer could not be reached", async () => {
     const box = await Box.connect();
     await tick(0);
-    box.ws.close(1000, "leaving");
+    await box.leave(1000, "leaving");
     await tick(0);
     const phone = await device();
     await phone.send({ t: "send", bot: "brew-site", clientId: "m1", text: "hi" });

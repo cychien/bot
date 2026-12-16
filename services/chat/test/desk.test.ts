@@ -79,7 +79,7 @@ describe("boxes", () => {
     await project();
     const thief = await Box.connect("bot-brew", { url: "https://http--brew-site--default--bot-979.sprites.app.attacker.example" });
     expect(thief.closed).toEqual({ code: 1008, reason: "that URL is not this Sprite's" });
-    thief.ws.close(1000, "done");
+    await thief.leave(1000, "done");
     await tick(0);
     await ask(thief, "hi");
     expect(await rows("SELECT name, url FROM projects")).toEqual([{ name: "brew-site", url: "https://http--brew-site--default--bot-979.sprites.app" }]);
@@ -92,7 +92,7 @@ describe("boxes", () => {
     expect(await rows("SELECT name FROM projects")).toEqual([]);
     const box = await project();
     await runInDurableObject(desk(env), (_, state) => state.storage.sql.exec("UPDATE projects SET url = 'https://brew-site-xyz.sprites.app'"));
-    box.ws.close(1000, "leaving");
+    await box.leave(1000, "leaving");
     await tick(0);
     await ask(box, "hi");
     expect(world.rings.map((r) => r.url)).toEqual(["https://http--brew-site--default--bot-979.sprites.app/doorbell"]);
@@ -263,7 +263,7 @@ describe("turns", () => {
   it("a turn still sent when the link dropped goes again on the next hello, and nothing else does", async () => {
     const box = await project();
     const t = await ask(box, "hi");
-    box.ws.close(1000, "gone");
+    await box.leave(1000, "gone");
     await tick(0);
     const next = await Box.connect();
     expect(next.turns()).toEqual([{ t: "turn", turn: t.turn, session: { id: t.session, fresh: true }, text: "hi" , choice: { model: null, effort: null } }]);
@@ -291,7 +291,7 @@ describe("turns", () => {
     const until = T0 + 2 * HOUR;
     await box.durable({ t: "accepted", turn: b.turn });
     await box.durable({ t: "finished", turn: b.turn, outcome: { kind: "limited", until }, reply: "", usage: null, at: now() });
-    box.ws.close(1000, "gone");
+    await box.leave(1000, "gone");
     await tick(0);
     const next = await Box.connect();
     expect(next.received[0]).toEqual({ t: "welcome", limitedUntil: until });
@@ -368,7 +368,7 @@ describe("waking a Sprite", () => {
     await box.durable({ t: "finished", turn: t.turn, outcome: { kind: "done" }, reply: "ok", usage: null, at: now() });
     await phone.send({ t: "focus", bot: "brew-site" });
     expect(world.rings).toEqual([]);
-    box.ws.close(1000, "leaving");
+    await box.leave(1000, "leaving");
     await tick(1000);
     await phone.send({ t: "focus", bot: "brew-site" });
     await phone.send({ t: "focus", bot: null });
@@ -405,7 +405,7 @@ describe("waking a Sprite", () => {
 
   it("rings the doorbell with the session to warm, retries every 15 s three times, then says so once", async () => {
     const box = await project();
-    box.ws.close(1000, "leaving");
+    await box.leave(1000, "leaving");
     await tick(1000);
     const t = await ask(box, "hi");
     expect(world.rings).toEqual([
@@ -431,7 +431,7 @@ describe("waking a Sprite", () => {
     expect(world.rings).toEqual([]);
     await box.durable({ t: "finished", turn: t.turn, outcome: { kind: "done" }, reply: "ok", usage: null, at: now() });
     await box.send({ t: "leaving" });
-    box.ws.close(1000, "leaving");
+    await box.leave(1000, "leaving");
     for (let i = 0; i < 17; i++) await tick(4 * MIN);
     expect(world.rings).toEqual([]);
   });
@@ -487,7 +487,7 @@ describe("land work", () => {
 
   it("land work for a Sprite that is not linked rings its doorbell, retries, and is sent on the box's hello", async () => {
     const box = await project([SANDBOX]);
-    box.ws.close(1000, "leaving");
+    await box.leave(1000, "leaving");
     await tick(0);
     await desk(env).landWork([SANDBOX]);
     await settle();
@@ -592,7 +592,7 @@ describe("the machine pool", () => {
   it("asks the pool to wake a sleeping bot, with the session to warm, instead of ringing its doorbell", async () => {
     await pool().usePool({ wake: { kind: "waking", generation: 3 } });
     const box = await project();
-    box.ws.close(1000, "leaving");
+    await box.leave(1000, "leaving");
     await tick(1000);
     const t = await ask(box, "hi");
     const wakes = (await pool().poolSeen()).filter((c) => c.op === "wake");
@@ -603,7 +603,7 @@ describe("the machine pool", () => {
 
   it("rings the doorbell itself when the gateway has no pool, as before it", async () => {
     const box = await project();
-    box.ws.close(1000, "leaving");
+    await box.leave(1000, "leaving");
     await tick(1000);
     await ask(box, "hi");
     expect(world.rings.map((r) => r.url)).toEqual(["https://http--brew-site--default--bot-979.sprites.app/doorbell"]);
@@ -627,18 +627,18 @@ describe("the machine pool", () => {
     await pool().usePool({ wake: { kind: "waking", generation: 1 } });
     const box = await project();
     expect(await idle(box)).toBe("busy");
-    box.ws.close(1000, "leaving");
+    await box.leave(1000, "leaving");
     await tick(1000);
-    expect((await reports()).map((r) => r.busy)).toEqual([["box"], []]);
+    await vi.waitFor(async () => expect((await reports()).map((r) => r.busy)).toEqual([["box"], []]));
   });
 
   it("folds the box's own busy frames in, and drops them when its link closes", async () => {
     await pool().usePool({ wake: { kind: "waking", generation: 1 } });
     const box = await current();
     await box.send({ t: "busy", why: ["session", "land"] });
-    box.ws.close(1000, "leaving");
+    await box.leave(1000, "leaving");
     await tick(1000);
-    expect((await reports()).map((r) => r.busy)).toEqual([["box"], [], ["land", "session"], []]);
+    await vi.waitFor(async () => expect((await reports()).map((r) => r.busy)).toEqual([["box"], [], ["land", "session"], []]));
   });
 
   it("follows the pool's generation when a report names an older one", async () => {
@@ -651,7 +651,7 @@ describe("the machine pool", () => {
     await pool().usePool({ wake: { kind: "waking", generation: 1 } });
     const first = await project();
     expect(welcome(first)).toEqual([{ t: "welcome", limitedUntil: null }]);
-    first.ws.close(1000, "leaving");
+    await first.leave(1000, "leaving");
     await tick(1000);
     const second = await Box.connect();
     expect(welcome(second)).toEqual([{ t: "welcome", limitedUntil: null, caps: ["pool"] }]);
@@ -759,7 +759,7 @@ describe("a bot's harness", () => {
     expect(old.turns().map((t) => t.turn)).toEqual([first.turn, follow.turn]);
     expect(notes()).toEqual(["brew-site is set to run on Codex, which its machine does not have yet. The message waits until it does, or switch the bot back in its settings."]);
 
-    old.ws.close(1000, "update");
+    await old.leave(1000, "update");
     await tick(0);
     const updated = await Box.connect("bot-brew", { harnesses: ["claude", "codex"] });
     await tick(0);
@@ -1049,7 +1049,7 @@ describe("a conversation in a terminal", () => {
   it("wakes a sleeping box for a terminal and attaches once it dials, and gives the conversation back from a box with no terminals", async () => {
     const box = await terminalBox();
     const first = await said(box, "one", "ok one");
-    box.ws.close(1000, "leaving");
+    await box.leave(1000, "leaving");
     await settle();
     await phone.send({ t: "view", bot: "brew-site", tab: null, view: "terminal", cols: 90, rows: 20 });
     await settle();
