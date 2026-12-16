@@ -1,3 +1,4 @@
+import type { PoolView } from "./machinepool";
 import type { ClientSession, GrantStatus, Passkey, Ticket } from "./ledger";
 import type { menu } from "./operations";
 import { escapeHtml as e, grantAsks, usd } from "./util";
@@ -21,6 +22,10 @@ button:disabled { opacity: 0.5; cursor: wait; }
 table { width: 100%; border-collapse: collapse; font-size: 0.9rem; } th, td { text-align: left; padding: 6px 8px 6px 0; border-bottom: 1px solid var(--line); vertical-align: top; }
 th { color: var(--muted); font-weight: 500; } .scroll { overflow-x: auto; }
 form.inline { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+form.settings td { vertical-align: middle; } form.settings table input { width: 4.5em; padding: 4px 6px; }
+.cap { display: block; font-size: 0.8rem; margin-top: 2px; }
+.setting-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 12px 16px; margin: 16px 0; }
+.setting { display: flex; flex-direction: column; gap: 4px; font-size: 0.9rem; } .setting span:empty { display: none; } .setting span { color: var(--muted); }
 details { margin-top: 24px; } summary { cursor: pointer; color: var(--muted); } details table { margin-top: 8px; }
 .banner { padding: 12px 14px; border: 1px solid var(--line); border-radius: 8px; margin: 16px 0; }
 #status:empty { display: none; } #status { color: var(--danger); }
@@ -176,6 +181,50 @@ interface AdminData {
   audit: Record<string, unknown>[];
   ceiling: number | null;
   clientDevices: ClientSession[];
+  pool: PoolView;
+}
+
+const seconds = (ms: number) => String(ms / 1000);
+
+function machinesSection(pool: PoolView): string {
+  const s = pool.settings;
+  const field = (name: string, label: string, value: number | string, step = "1") =>
+    `<label class="setting"><span>${e(label)}</span><input name="${name}" inputmode="decimal" step="${step}" value="${e(String(value))}"></label>`;
+  const cells = table(
+    ["Cell", "Running limit", "Fill line", "Spares", "State", "Bots", "Awake", "In line"],
+    pool.cells.map((c) => [
+      e(c.cell),
+      field(`cell.${c.provider}.${c.cell}.runningLimit`, "", c.settings.runningLimit) +
+        (c.providerLimit !== null && c.providerLimit < c.settings.runningLimit ? `<span class="muted cap">Fly allows ${c.providerLimit}</span>` : ""),
+      field(`cell.${c.provider}.${c.cell}.fillLine`, "", c.settings.fillLine),
+      field(`cell.${c.provider}.${c.cell}.spares`, "", c.settings.spares),
+      e(c.settings.state),
+      String(c.residents.length),
+      e(c.residents.filter((r) => r.phase !== "asleep").map((r) => `${r.bot ?? r.machine} (${r.standing ?? r.phase})`).join(", ") || "none"),
+      String(c.waiting),
+    ]),
+    "No cell yet. The gateway's own Sprites organization becomes the first one when a bot first wakes through the pool.",
+  );
+  return `<h2>Machines</h2>
+     <form method="post" action="/admin/machines/settings" class="settings">
+       ${cells}
+       <div class="setting-grid">
+         ${field("idleTimeoutS", "Idle timeout, seconds", seconds(s.sleep.idleTimeoutMs))}
+         ${field("watchWindowS", "Watch window, seconds", seconds(s.sleep.watchWindowMs))}
+         ${field("prewakeS", "Prewake, seconds", seconds(s.sleep.prewakeMs))}
+         ${field("freeSlotMargin", "Free slots per cell", s.pool.freeSlotMargin)}
+         ${field("standby", "Standby cells", s.pool.standby)}
+         ${field("alertAt", "Alert at share of slots", s.pool.alertAt, "0.05")}
+         ${field("linkedCap", "Linked organizations cap", s.pool.linkedCap)}
+       </div>
+       <button>Save machine settings</button>
+     </form>
+     <p class="muted">Changes apply on the pool's next decision. A fill line above a cell's running limit is refused, because it would overcommit.</p>
+     <form method="post" action="/admin/machines/cells" class="inline" style="margin-top:12px">
+       <input name="cell" placeholder="Fly organization slug" required pattern="[a-z0-9-]{1,40}">
+       <input name="token" type="password" placeholder="its Sprites token" required autocomplete="off">
+       <button>Register a cell</button>
+     </form>`;
 }
 
 function table(head: string[], rows: string[][], empty: string): string {
@@ -255,6 +304,7 @@ export function adminPage(data: AdminData): Response {
      <h2>Autonomous grants</h2>${grants}
      <p>${data.ceiling === null ? "No daily limit: each run is held only by the amount you allowed it." : `Runs may spend at most ${usd(data.ceiling)} a day in all; past that, each call asks you again.`}</p>
      <form method="post" action="/admin/ceiling" class="inline"><input name="usd" inputmode="decimal" placeholder="dollars a day, empty for none" value="${data.ceiling === null ? "" : data.ceiling}"><button>Set the daily limit</button></form>
+     ${machinesSection(data.pool)}
      <h2>Tickets</h2>${tickets}
      <h2>Machine tokens</h2>${tokens}
      <form method="post" action="/admin/tokens" class="inline" style="margin-top:12px"><input name="name" placeholder="name, e.g. macbook" required pattern="[A-Za-z0-9._-]{1,64}"><button>Create token</button></form>

@@ -1,3 +1,4 @@
+import type { MachineSink } from "./machine";
 import type { MachinePool } from "./machinepool";
 import type { Vault } from "./vault";
 import type { TelemetryContract } from "../../telemetry/src/contract";
@@ -21,7 +22,7 @@ export interface Env {
   /** telemetry's `TelemetryRpc`: the one writer of `events`, sent every call's row and the forwarded OTLP logs. */
   TELEMETRY: TelemetryContract;
   /** chat's `ChatRpc`: every approval notice goes there, as a card in the asking bot's chat. */
-  NOTICES?: NoticeSink;
+  NOTICES?: NoticeSink & Partial<MachineSink>;
   /** The gateway's own origin, for approve links built without a Request (RPC calls). Its hostname is the passkeys' rpID. */
   GATEWAY_ORIGIN?: string;
   DATAFORSEO_LOGIN?: string;

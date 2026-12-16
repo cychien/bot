@@ -1,16 +1,529 @@
-// The machine pool: one Durable Object for the whole service, the single decider of every capacity question. Creates
-// and wakes from every account's Desk meet here, so two creates never claim one cell's last place and two wakes never
-// take one last slot. It also owns each machine's keep-awake lease, its suspend, and the awake stretches the meter
-// bills, because none of those may be decided on the machine. Its rules are pool.ts's.
-//
-// This class ships first with no caller (spec.md Rollout safety: a new class's migration lands in an inert deploy),
-// and the next deploy gives it its tables and its callers.
+// The machine pool: one Durable Object for the whole service, the single decider of every capacity question. Wakes
+// and reports from every account's Desk meet here, so two wakes never take one last slot. It owns each machine's
+// keep-awake lease, its suspend, and the awake stretches the meter records, because none of those may be decided on
+// the machine. Every decision is a pool.ts rule applied before any await; the provider call follows.
 import { DurableObject } from "cloudflare:workers";
 import type { Env } from "./env";
+import type { AccountId, BotId, Identity } from "./identity";
+import { ledger } from "./ledger";
+import type { CellId, Generation, Hold, LivenessReport, MachineName, MachineProvider, MachineRef, MachineSink, ProviderId, WakeAnswer, WakeReason } from "./machine";
+import { provider } from "./machines";
+import { SPRITES, spriteUrl } from "./machines/sprites";
+import {
+  type Admitted,
+  type CellSettings,
+  type CellState,
+  DEFAULT_SETTINGS,
+  HOLD_MS,
+  type Resident,
+  type Settings,
+  admit,
+  reconcile,
+  reconcileEveryMs,
+  refused,
+  reported,
+  settingsProblems,
+  standing,
+  standingChangesAt,
+  suspended,
+  toSuspend,
+} from "./pool";
+import { kek, seal, unseal } from "./seal";
 
-export class MachinePool extends DurableObject<Env> {}
+/** A lease is renewed once less than this is left of it. */
+const RENEW_LEASE_MS = 2 * 60_000;
+
+interface Cell {
+  provider: ProviderId;
+  cell: CellId;
+  state: CellState;
+  /** When the provider was last read for this cell. */
+  reconciledAt: number;
+}
+
+export interface PoolView {
+  settings: Settings;
+  cells: { provider: ProviderId; cell: CellId; settings: CellSettings; providerLimit: number | null; residents: { machine: MachineName; bot: string | null; phase: Resident["phase"]; standing: string | null }[]; waiting: number }[];
+}
+
+const key = (provider: ProviderId, cell: CellId) => `${provider}:${cell}`;
+
+export class MachinePool extends DurableObject<Env> {
+  private readonly sql: SqlStorage;
+  private config: Settings = DEFAULT_SETTINGS;
+  private readonly cells = new Map<string, Cell>();
+  private readonly refs = new Map<MachineName, MachineRef>();
+  /** Until when each machine's keep-awake lease was last set; absent when released. */
+  private readonly leases = new Map<MachineName, number>();
+  private readonly awakeFrom = new Map<MachineName, number>();
+
+  constructor(ctx: DurableObjectState, env: Env) {
+    super(ctx, env);
+    this.sql = ctx.storage.sql;
+    ctx.blockConcurrencyWhile(async () => {
+      this.sql.exec(`
+        CREATE TABLE IF NOT EXISTS settings (id INTEGER PRIMARY KEY CHECK (id = 1), body TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS cells (provider TEXT NOT NULL, cell TEXT NOT NULL, settings TEXT NOT NULL, sealed_token TEXT,
+          registered_at INTEGER NOT NULL, PRIMARY KEY (provider, cell));
+        CREATE TABLE IF NOT EXISTS residents (machine TEXT PRIMARY KEY, provider TEXT NOT NULL, cell TEXT NOT NULL, origin TEXT NOT NULL,
+          account TEXT, bot TEXT, phase TEXT NOT NULL, generation INTEGER NOT NULL, report TEXT, idle_since INTEGER, since INTEGER NOT NULL,
+          lease_until INTEGER, awake_from INTEGER);
+        CREATE UNIQUE INDEX IF NOT EXISTS residents_owner ON residents (account, bot) WHERE account IS NOT NULL;
+        CREATE TABLE IF NOT EXISTS waiting (machine TEXT PRIMARY KEY, why TEXT NOT NULL, warm TEXT, at INTEGER NOT NULL, place INTEGER NOT NULL);
+      `);
+      this.load();
+    });
+  }
+
+  private load(): void {
+    for (const map of [this.cells, this.refs, this.leases, this.awakeFrom]) map.clear();
+    const body = this.sql.exec("SELECT body FROM settings WHERE id = 1").toArray()[0]?.body;
+    this.config = body ? (JSON.parse(String(body)) as Settings) : DEFAULT_SETTINGS;
+    for (const c of this.sql.exec("SELECT * FROM cells").toArray()) {
+      this.cells.set(key(String(c.provider), String(c.cell)), {
+        provider: String(c.provider),
+        cell: String(c.cell),
+        state: { settings: JSON.parse(String(c.settings)) as CellSettings, residents: new Map(), waiting: [] },
+        reconciledAt: 0,
+      });
+    }
+    for (const r of this.sql.exec("SELECT * FROM residents").toArray()) {
+      const cell = this.cells.get(key(String(r.provider), String(r.cell)));
+      if (!cell) continue;
+      const machine = String(r.machine);
+      const resident: Resident = {
+        machine,
+        owner: r.account === null ? null : { account: String(r.account) as AccountId, bot: String(r.bot) as BotId },
+        phase: String(r.phase) as Resident["phase"],
+        generation: Number(r.generation),
+        report: r.report === null ? null : (JSON.parse(String(r.report)) as LivenessReport),
+        idleSince: r.idle_since === null ? null : Number(r.idle_since),
+        since: Number(r.since),
+      };
+      (cell.state.residents as Map<MachineName, Resident>).set(machine, resident);
+      this.refs.set(machine, { provider: cell.provider, cell: cell.cell, name: machine, origin: String(r.origin) });
+      if (r.lease_until !== null) this.leases.set(machine, Number(r.lease_until));
+      if (r.awake_from !== null) this.awakeFrom.set(machine, Number(r.awake_from));
+    }
+    for (const w of this.sql.exec("SELECT * FROM waiting ORDER BY place").toArray()) {
+      const ref = this.refs.get(String(w.machine));
+      const cell = ref && this.cells.get(key(ref.provider, ref.cell));
+      if (cell) cell.state = { ...cell.state, waiting: [...cell.state.waiting, { machine: String(w.machine), why: String(w.why) as WakeReason, warm: w.warm === null ? null : String(w.warm), at: Number(w.at) }] };
+    }
+  }
+
+  /** Writes a cell's residents and line as they stand. */
+  private save(cell: Cell): void {
+    for (const r of cell.state.residents.values()) {
+      const ref = this.refs.get(r.machine)!;
+      this.sql.exec(
+        `INSERT INTO residents (machine, provider, cell, origin, account, bot, phase, generation, report, idle_since, since, lease_until, awake_from)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT (machine) DO UPDATE SET phase = excluded.phase, generation = excluded.generation, report = excluded.report,
+           idle_since = excluded.idle_since, since = excluded.since, lease_until = excluded.lease_until, awake_from = excluded.awake_from`,
+        r.machine, cell.provider, cell.cell, ref.origin, r.owner?.account ?? null, r.owner?.bot ?? null, r.phase, r.generation,
+        r.report === null ? null : JSON.stringify(r.report), r.idleSince, r.since, this.leases.get(r.machine) ?? null, this.awakeFrom.get(r.machine) ?? null,
+      );
+    }
+    const machines = [...cell.state.residents.keys()];
+    if (machines.length) this.sql.exec(`DELETE FROM waiting WHERE machine IN (${machines.map(() => "?").join(",")})`, ...machines);
+    cell.state.waiting.forEach((w, place) => this.sql.exec("INSERT INTO waiting (machine, why, warm, at, place) VALUES (?, ?, ?, ?, ?)", w.machine, w.why, w.warm, w.at, place));
+  }
+
+  private provider(cell: Cell): MachineProvider {
+    return provider(this.env, cell.provider, (c) => this.token(cell.provider, c));
+  }
+
+  private async token(providerId: ProviderId, cell: CellId): Promise<string> {
+    if (providerId === SPRITES && cell === this.env.SPRITES_ORG && this.env.SPRITES_TOKEN) return this.env.SPRITES_TOKEN;
+    const sealed = this.sql.exec("SELECT sealed_token FROM cells WHERE provider = ? AND cell = ?", providerId, cell).toArray()[0]?.sealed_token;
+    if (!sealed) throw new Error(`No token for ${providerId}:${cell}`);
+    return unseal(await kek(this.env), `pool:cells:${providerId}:${cell}`, String(sealed));
+  }
+
+  /** The founder's organization is the first cell, registered on first use with the gateway's own Sprites token. */
+  private founderCell(): Cell | null {
+    const org = this.env.SPRITES_ORG;
+    if (!org || !this.env.SPRITES_TOKEN) return null;
+    const found = this.cells.get(key(SPRITES, org));
+    if (found) return found;
+    const settings = { ...this.config.cellDefaults, spares: 0 };
+    this.sql.exec("INSERT OR IGNORE INTO cells (provider, cell, settings, sealed_token, registered_at) VALUES (?, ?, ?, NULL, ?)", SPRITES, org, JSON.stringify(settings), Date.now());
+    const cell: Cell = { provider: SPRITES, cell: org, state: { settings, residents: new Map(), waiting: [] }, reconciledAt: 0 };
+    this.cells.set(key(SPRITES, org), cell);
+    return cell;
+  }
+
+  /** The cell of a machine a Desk names, adopting it as the bot's resident the first time it is seen. A machine the
+   * pool knows for another bot is refused. */
+  private adopt(who: Identity, ref: MachineRef, now: number): { cell: Cell; resident: Resident } | { refused: string } {
+    if (ref.provider === SPRITES) this.founderCell();
+    const cell = this.cells.get(key(ref.provider, ref.cell));
+    if (!cell) return { refused: `${ref.cell} is not a cell of the pool.` };
+    if (ref.provider === SPRITES && spriteUrl(ref.cell, ref.name) !== ref.origin) return { refused: `${ref.name} does not live at ${ref.origin}.` };
+    const known = cell.state.residents.get(ref.name);
+    if (known) {
+      if (known.owner && (known.owner.account !== who.account || known.owner.bot !== who.bot)) return { refused: `${ref.name} belongs to another bot.` };
+      return { cell, resident: known };
+    }
+    const resident: Resident = { machine: ref.name, owner: { account: who.account, bot: who.bot }, phase: "asleep", generation: 0, report: null, idleSince: null, since: now };
+    cell.state = { ...cell.state, residents: new Map(cell.state.residents).set(ref.name, resident) };
+    this.refs.set(ref.name, ref);
+    cell.reconciledAt = 0;
+    return { cell, resident };
+  }
+
+  async view(): Promise<PoolView> {
+    const now = Date.now();
+    return {
+      settings: this.config,
+      cells: [...this.cells.values()].map((c) => ({
+        provider: c.provider,
+        cell: c.cell,
+        settings: c.state.settings,
+        providerLimit: c.state.providerLimit ?? null,
+        residents: [...c.state.residents.values()].map((r) => ({
+          machine: r.machine,
+          bot: r.owner?.bot ?? null,
+          phase: r.phase,
+          standing: r.phase === "running" ? standing(r.report, this.config.sleep, now) : null,
+        })),
+        waiting: c.state.waiting.length,
+      })),
+    };
+  }
+
+  /** The admin page's edit, refused with `settingsProblems`. Placement and admission read it on their next decision. */
+  async setSettings(next: Settings, cells: { provider: ProviderId; cell: CellId; settings: CellSettings }[]): Promise<{ ok: true } | { problems: string[] }> {
+    this.founderCell();
+    const merged = [...this.cells.values()].map((c) => ({ c, settings: cells.find((x) => x.provider === c.provider && x.cell === c.cell)?.settings ?? c.state.settings }));
+    const problems = settingsProblems(next, merged.map(({ c, settings }) => ({ cell: c.cell, settings })));
+    if (problems.length) return { problems };
+    this.config = next;
+    this.sql.exec("INSERT INTO settings (id, body) VALUES (1, ?) ON CONFLICT (id) DO UPDATE SET body = excluded.body", JSON.stringify(next));
+    for (const { c, settings } of merged) {
+      c.state = { ...c.state, settings };
+      this.sql.exec("UPDATE cells SET settings = ? WHERE provider = ? AND cell = ?", JSON.stringify(settings), c.provider, c.cell);
+    }
+    await this.schedule();
+    return { ok: true };
+  }
+
+  /** A cell the owner made (for Sprites, a Linked Organization): its token is checked and sealed, and it opens empty. */
+  async registerCell(providerId: ProviderId, cellId: CellId, token: string, settings: CellSettings | null): Promise<{ ok: true; runningLimit: number | null } | { error: string }> {
+    let sealed: string;
+    try {
+      sealed = await seal(await kek(this.env), `pool:cells:${providerId}:${cellId}`, token);
+    } catch {
+      return { error: "The gateway has no KEK to seal the cell's token with." };
+    }
+    const probe = provider(this.env, providerId, async () => token);
+    let info;
+    try {
+      info = await probe.cell(cellId);
+    } catch (error) {
+      return { error: `The token does not read ${cellId}: ${(error as Error).message}` };
+    }
+    const runningLimit = info.runningLimit ?? this.config.cellDefaults.runningLimit;
+    const chosen = settings ?? { ...this.config.cellDefaults, runningLimit, fillLine: Math.min(this.config.cellDefaults.fillLine, runningLimit) };
+    const problems = settingsProblems(this.config, [{ cell: cellId, settings: chosen }]);
+    if (problems.length) return { error: problems.join(" ") };
+    this.sql.exec(
+      "INSERT INTO cells (provider, cell, settings, sealed_token, registered_at) VALUES (?, ?, ?, ?, ?) ON CONFLICT (provider, cell) DO UPDATE SET sealed_token = excluded.sealed_token",
+      providerId, cellId, JSON.stringify(chosen), sealed, Date.now(),
+    );
+    if (!this.cells.has(key(providerId, cellId))) this.cells.set(key(providerId, cellId), { provider: providerId, cell: cellId, state: { settings: chosen, residents: new Map(), waiting: [] }, reconciledAt: 0 });
+    return { ok: true, runningLimit: info.runningLimit };
+  }
+
+  /** Wake a bot's machine, or say why not yet. Safe to repeat: a queued machine keeps its place. */
+  async wake(who: Identity, ref: MachineRef, why: WakeReason, warm: string | null): Promise<WakeAnswer> {
+    const found = this.adopt(who, ref, Date.now());
+    if ("refused" in found) return { kind: "failed", message: found.refused };
+    const { cell } = found;
+    if (cell.reconciledAt === 0) await this.reconcileCell(cell, Date.now(), true).catch(() => {});
+    const now = Date.now();
+    const { state, admission } = admit(cell.state, ref.name, why, warm, this.config.sleep, now);
+    cell.state = state;
+    if (admission.kind === "go") {
+      this.awakeFrom.set(ref.name, now);
+      this.leases.set(ref.name, now + HOLD_MS);
+    }
+    this.save(cell);
+    const body = JSON.stringify({ warm });
+    try {
+      if (admission.kind === "already") {
+        await this.provider(cell).wake(ref, body);
+        return { kind: "awake", generation: state.residents.get(ref.name)!.generation };
+      }
+      if (admission.kind === "wait") return { kind: "queued", ahead: admission.ahead };
+      if (admission.evict) await this.evict(cell, admission.evict);
+      const p = this.provider(cell);
+      await p.keepAwake(ref, now + HOLD_MS);
+      const woke = await p.wake(ref, body);
+      if ("full" in woke) {
+        cell.state = refused(cell.state, ref.name, why, warm, Date.now());
+        this.leases.delete(ref.name);
+        this.awakeFrom.delete(ref.name);
+        await p.keepAwake(ref, null).catch(() => {});
+        this.save(cell);
+        await this.reconcileCell(cell, Date.now(), true);
+        const ahead = cell.state.waiting.findIndex((w) => w.machine === ref.name);
+        return ahead >= 0 ? { kind: "queued", ahead } : { kind: "waking", generation: cell.state.residents.get(ref.name)!.generation };
+      }
+      return { kind: "waking", generation: admission.generation };
+    } catch (error) {
+      console.log(JSON.stringify({ event: "pool.wake_failed", machine: ref.name, message: (error as Error).message }));
+      return { kind: "failed", message: "The bot's machine did not answer. It will be tried again." };
+    } finally {
+      this.ctx.waitUntil(this.sleepPass(cell).then(() => this.schedule()));
+    }
+  }
+
+  /** The Desk's facts about a bot: the pool decides its standing and sets the lease to match. */
+  async report(who: Identity, ref: MachineRef, report: LivenessReport): Promise<Hold> {
+    const now = Date.now();
+    const found = this.adopt(who, ref, now);
+    if ("refused" in found) return { generation: report.generation, held: false };
+    const { cell } = found;
+    const applied = reported(cell.state, ref.name, report, this.config.sleep, now);
+    const resident = applied.state.residents.get(ref.name)!;
+    if (applied.dropped) return { generation: resident.generation, held: this.leases.has(ref.name) };
+    cell.state = applied.state;
+    if (!this.awakeFrom.has(ref.name)) this.awakeFrom.set(ref.name, now);
+    const lease = this.leases.get(ref.name) ?? null;
+    const wantLease = applied.hold !== null && (lease === null || lease - now < RENEW_LEASE_MS);
+    const dropLease = applied.hold === null && lease !== null;
+    if (wantLease) this.leases.set(ref.name, applied.hold!);
+    if (dropLease) this.leases.delete(ref.name);
+    this.save(cell);
+    if (wantLease || dropLease) {
+      this.ctx.waitUntil(
+        this.provider(cell)
+          .keepAwake(ref, wantLease ? applied.hold : null)
+          .catch((error: unknown) => console.log(JSON.stringify({ event: "pool.lease_failed", machine: ref.name, message: String(error) }))),
+      );
+    }
+    if (applied.hold === null) this.ctx.waitUntil(this.sleepPass(cell).then(() => this.schedule()));
+    await this.schedule();
+    return { generation: resident.generation, held: applied.hold !== null };
+  }
+
+  /** The bot is gone: its row and line entry dropped, its open stretch ended. */
+  async leave(ref: MachineRef): Promise<void> {
+    const cell = this.cells.get(key(ref.provider, ref.cell));
+    const resident = cell?.state.residents.get(ref.name);
+    if (!cell || !resident) return;
+    await this.endStretch(resident, Date.now());
+    const residents = new Map(cell.state.residents);
+    residents.delete(ref.name);
+    cell.state = { ...cell.state, residents, waiting: cell.state.waiting.filter((w) => w.machine !== ref.name) };
+    this.sql.exec("DELETE FROM residents WHERE machine = ?", ref.name);
+    this.sql.exec("DELETE FROM waiting WHERE machine = ?", ref.name);
+    this.refs.delete(ref.name);
+    this.leases.delete(ref.name);
+  }
+
+  async alarm(): Promise<void> {
+    const now = Date.now();
+    for (const cell of this.cells.values()) {
+      try {
+        if (now - cell.reconciledAt >= reconcileEveryMs(cell.state)) await this.reconcileCell(cell, now, false);
+        await this.renewLeases(cell, now);
+        await this.sleepPass(cell);
+      } catch (error) {
+        console.log(JSON.stringify({ event: "pool.alarm_failed", cell: cell.cell, message: (error as Error).message }));
+      }
+    }
+    await this.schedule();
+  }
+
+  private sink(): MachineSink | null {
+    return (this.env.NOTICES as unknown as MachineSink | undefined) ?? null;
+  }
+
+  /** Confirm at the owning Desk that a bot is still idle, fencing it there; true when it may be suspended. */
+  private async confirmIdle(resident: Resident): Promise<boolean> {
+    if (!resident.owner) return true;
+    const sink = this.sink();
+    if (!sink?.confirmIdle) return false;
+    try {
+      return (await sink.confirmIdle(resident.owner.account, resident.owner.bot, resident.generation)) === "fenced";
+    } catch {
+      return false;
+    }
+  }
+
+  /** Release, suspend, and hand the freed slot to the head of the line. */
+  private async suspendOne(cell: Cell, machine: MachineName): Promise<void> {
+    const ref = this.refs.get(machine)!;
+    const p = this.provider(cell);
+    if (this.leases.delete(machine)) await p.keepAwake(ref, null).catch(() => {});
+    await p.suspend(ref);
+    const resident = cell.state.residents.get(machine)!;
+    await this.endStretch(resident, Date.now());
+    const done = suspended(cell.state, machine, Date.now());
+    cell.state = done.state;
+    this.save(cell);
+    if (done.admitted) await this.started(cell, done.admitted);
+  }
+
+  /** An eviction chosen by `admit`: the victim's slot is already promised, so a busy answer only logs. */
+  private async evict(cell: Cell, machine: MachineName): Promise<void> {
+    const resident = cell.state.residents.get(machine)!;
+    if (!(await this.confirmIdle(resident))) {
+      console.log(JSON.stringify({ event: "pool.evict_busy", machine }));
+      return;
+    }
+    await this.suspendOne(cell, machine);
+  }
+
+  /** Every bot `toSuspend` names, each confirmed idle at its Desk first. */
+  private async sleepPass(cell: Cell): Promise<void> {
+    const now = Date.now();
+    for (const machine of toSuspend(cell.state, this.config.sleep, this.config.pool.freeSlotMargin, now)) {
+      const resident = cell.state.residents.get(machine);
+      if (!resident || resident.phase !== "running") continue;
+      if (!(await this.confirmIdle(resident))) {
+        cell.state = { ...cell.state, residents: new Map(cell.state.residents).set(machine, { ...resident, report: null, idleSince: null }) };
+        this.save(cell);
+        continue;
+      }
+      cell.state = { ...cell.state, residents: new Map(cell.state.residents).set(machine, { ...resident, phase: "suspending", since: now }) };
+      this.save(cell);
+      try {
+        await this.suspendOne(cell, machine);
+      } catch (error) {
+        console.log(JSON.stringify({ event: "pool.suspend_failed", machine, message: (error as Error).message }));
+      }
+    }
+  }
+
+  /** A machine admitted from the line: hold it, ring it, and tell its Desk. */
+  private async started(cell: Cell, { machine, generation, why, warm }: Admitted): Promise<void> {
+    const ref = this.refs.get(machine)!;
+    const resident = cell.state.residents.get(machine)!;
+    const now = Date.now();
+    this.awakeFrom.set(machine, now);
+    this.leases.set(machine, now + HOLD_MS);
+    this.save(cell);
+    const p = this.provider(cell);
+    await p.keepAwake(ref, now + HOLD_MS).catch(() => {});
+    const woke = await p.wake(ref, JSON.stringify({ warm })).catch((error: unknown) => {
+      console.log(JSON.stringify({ event: "pool.doorbell_failed", machine, message: String(error) }));
+      return { woke: true as const };
+    });
+    if ("full" in woke) {
+      cell.state = refused(cell.state, machine, why, warm, Date.now());
+      this.leases.delete(machine);
+      this.awakeFrom.delete(machine);
+      await p.keepAwake(ref, null).catch(() => {});
+      this.save(cell);
+      return;
+    }
+    if (resident.owner) await this.sink()?.machineState?.(resident.owner.account, resident.owner.bot, { kind: "admitted", generation }).catch(() => {});
+  }
+
+  private async reconcileCell(cell: Cell, now: number, force: boolean): Promise<void> {
+    if (!force && now - cell.reconciledAt < reconcileEveryMs(cell.state)) return;
+    const occupancy = await this.provider(cell).occupancy(cell.cell);
+    cell.reconciledAt = now;
+    const done = reconcile(cell.state, occupancy, now);
+    cell.state = done.state;
+    for (const r of cell.state.residents.values()) if (r.phase === "running" && !this.awakeFrom.has(r.machine)) this.awakeFrom.set(r.machine, now);
+    for (const ended of done.ended) {
+      const resident = cell.state.residents.get(ended.machine);
+      this.leases.delete(ended.machine);
+      if (resident) await this.endStretch({ ...resident, generation: ended.generation }, ended.at);
+    }
+    this.save(cell);
+    for (const a of done.admitted) await this.started(cell, a);
+  }
+
+  /** Renews the lease of every busy or watched bot before it lapses. */
+  private async renewLeases(cell: Cell, now: number): Promise<void> {
+    for (const r of cell.state.residents.values()) {
+      const lease = this.leases.get(r.machine);
+      if (lease === undefined || r.phase === "asleep" || lease - now >= RENEW_LEASE_MS) continue;
+      if (standing(r.report, this.config.sleep, now) === "idle") continue;
+      this.leases.set(r.machine, now + HOLD_MS);
+      await this.provider(cell).keepAwake(this.refs.get(r.machine)!, now + HOLD_MS).catch(() => {});
+    }
+    this.save(cell);
+  }
+
+  /** Records the awake stretch that just ended in the bot's account's meter. */
+  private async endStretch(resident: Resident, at: number): Promise<void> {
+    const from = this.awakeFrom.get(resident.machine);
+    this.awakeFrom.delete(resident.machine);
+    if (from === undefined || !resident.owner || at <= from) return;
+    await ledger(this.env, resident.owner.account)
+      .observed(resident.owner.bot, resident.generation, from, at)
+      .catch((error: unknown) => console.log(JSON.stringify({ event: "pool.meter_failed", machine: resident.machine, message: String(error) })));
+  }
+
+  /** The alarm at the next thing due: a reconcile, a lease renewal, a standing change, or an idle timeout. */
+  private async schedule(): Promise<void> {
+    const now = Date.now();
+    const due: number[] = [];
+    for (const cell of this.cells.values()) {
+      if ([...cell.state.residents.values()].some((r) => r.phase !== "asleep")) due.push(cell.reconciledAt + reconcileEveryMs(cell.state));
+      for (const r of cell.state.residents.values()) {
+        if (r.phase !== "running") continue;
+        const lease = this.leases.get(r.machine);
+        if (lease !== undefined) due.push(lease - RENEW_LEASE_MS);
+        const change = standingChangesAt(r.report, this.config.sleep, now);
+        if (change !== null) due.push(change);
+        if (r.idleSince !== null) due.push(r.idleSince + this.config.sleep.idleTimeoutMs);
+      }
+    }
+    if (due.length) await this.ctx.storage.setAlarm(Math.max(now + 1_000, Math.min(...due)));
+    else await this.ctx.storage.deleteAlarm();
+  }
+}
 
 /** The one pool, placed near the machines ("enam"), like the Desks. */
 export function machinePool(env: Env): DurableObjectStub<MachinePool> {
   return env.POOL.get(env.POOL.idFromName("pool"), { locationHint: "enam" });
+}
+
+/** The admin form's numbers as settings, or the first field that is not a number. Seconds on the form, ms inside. */
+export function machineSettings(form: FormData, current: PoolView): { settings: Settings; cells: { provider: ProviderId; cell: CellId; settings: CellSettings }[] } | { problem: string } {
+  const number = (name: string, fallback: number): number | string => {
+    const raw = form.get(name);
+    if (raw === null || String(raw).trim() === "") return fallback;
+    const value = Number(String(raw).trim());
+    return Number.isFinite(value) ? value : `${name} must be a number.`;
+  };
+  const s = current.settings;
+  const read: Record<string, number | string> = {
+    idleTimeoutS: number("idleTimeoutS", s.sleep.idleTimeoutMs / 1000),
+    watchWindowS: number("watchWindowS", s.sleep.watchWindowMs / 1000),
+    prewakeS: number("prewakeS", s.sleep.prewakeMs / 1000),
+    freeSlotMargin: number("freeSlotMargin", s.pool.freeSlotMargin),
+    standby: number("standby", s.pool.standby),
+    alertAt: number("alertAt", s.pool.alertAt),
+    linkedCap: number("linkedCap", s.pool.linkedCap),
+  };
+  const bad = Object.values(read).find((v) => typeof v === "string");
+  if (typeof bad === "string") return { problem: bad };
+  const n = read as Record<string, number>;
+  const cells: { provider: ProviderId; cell: CellId; settings: CellSettings }[] = [];
+  for (const c of current.cells) {
+    const at = (field: keyof CellSettings) => number(`cell.${c.provider}.${c.cell}.${field}`, c.settings[field] as number);
+    const runningLimit = at("runningLimit");
+    const fillLine = at("fillLine");
+    const spares = at("spares");
+    const wrong = [runningLimit, fillLine, spares].find((v) => typeof v === "string");
+    if (typeof wrong === "string") return { problem: wrong };
+    cells.push({ provider: c.provider, cell: c.cell, settings: { ...c.settings, runningLimit: runningLimit as number, fillLine: fillLine as number, spares: spares as number } });
+  }
+  return {
+    settings: {
+      pool: { freeSlotMargin: n.freeSlotMargin!, standby: n.standby!, alertAt: n.alertAt!, linkedCap: n.linkedCap! },
+      sleep: { idleTimeoutMs: n.idleTimeoutS! * 1000, watchWindowMs: n.watchWindowS! * 1000, prewakeMs: n.prewakeS! * 1000 },
+      cellDefaults: s.cellDefaults,
+    },
+    cells,
+  };
 }

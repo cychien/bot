@@ -17,6 +17,7 @@ import {
   place,
   reconcile,
   reconcileEveryMs,
+  refused,
   reported,
   room,
   settingsProblems,
@@ -167,7 +168,7 @@ describe("slots, with a provider limit of 2 (A26)", () => {
     const waited = admit(s, "m3", "message", null, SLEEP, T);
     expect(waited.admission).toEqual({ kind: "wait", ahead: 0 });
     const done = suspended(waited.state, "m1", T + 200);
-    expect(done.admitted).toEqual({ machine: "m3", generation: 7 });
+    expect(done.admitted).toEqual({ machine: "m3", generation: 7, why: "message", warm: null });
     expect(phases(done.state)).toEqual({ m1: "asleep/1", m2: "running/1", m3: "waking/7" });
     expect(done.state.waiting).toEqual([]);
     s = done.state;
@@ -178,7 +179,7 @@ describe("slots, with a provider limit of 2 (A26)", () => {
     const s = cell([resident("m1", { phase: "suspending", generation: 3 }), resident("m2")]);
     const waited = admit(s, "m1", "message", null, SLEEP, T);
     expect(waited.admission).toEqual({ kind: "wait", ahead: 0 });
-    expect(suspended(waited.state, "m1", T + 100).admitted).toEqual({ machine: "m1", generation: 4 });
+    expect(suspended(waited.state, "m1", T + 100).admitted).toEqual({ machine: "m1", generation: 4, why: "message", warm: null });
   });
 });
 
@@ -228,8 +229,31 @@ describe("reports and sleep", () => {
     expect(r.drift).toBe(0);
     const later = reconcile(r.state, { names: ["m3"], running: 1, runningLimit: 2 }, T + WAKE_SETTLE_MS);
     expect(later.ended).toEqual([{ machine: "m2", generation: 5, at: T + WAKE_SETTLE_MS }]);
-    expect(later.admitted).toEqual([{ machine: "m4", generation: 9 }]);
+    expect(later.admitted).toEqual([{ machine: "m4", generation: 9, why: "message", warm: null }]);
     expect(reconcileEveryMs(later.state)).toBe(30_000);
     expect(reconcileEveryMs(cell([resident("m1")]))).toBe(600_000);
+  });
+});
+
+describe("machines the pool does not hold", () => {
+  it("counts Sprites running outside the pool as taken slots, so a wake waits instead of overcommitting", () => {
+    const seen = reconcile(cell([resident("m1")]), { names: ["stray-a", "stray-b"], running: 2, runningLimit: 2 }, T);
+    expect(seen.state.strays).toBe(2);
+    expect(occupied(seen.state)).toBe(2);
+    expect(admit(seen.state, "m1", "message", null, SLEEP, T).admission).toEqual({ kind: "wait", ahead: 0 });
+  });
+
+  it("frees a stray's slot once the provider stops running it", () => {
+    const seen = reconcile(cell([resident("m1")]), { names: ["stray-a"], running: 1, runningLimit: 2 }, T);
+    const gone = reconcile(seen.state, { names: [], running: 0, runningLimit: 2 }, T + 1);
+    expect(gone.state.strays).toBe(0);
+  });
+
+  it("puts a wake the provider refused back asleep at the head of the line", () => {
+    const go = admit(cell([resident("m1"), resident("m2")]), "m1", "message", "s1", SLEEP, T);
+    expect(phases(go.state)).toEqual({ m1: "waking/1", m2: "asleep/0" });
+    const back = refused({ ...go.state, waiting: [{ machine: "m2", why: "intent", warm: null, at: T - 5 }] }, "m1", "message", "s1", T + 1);
+    expect(phases(back)).toEqual({ m1: "asleep/1", m2: "asleep/0" });
+    expect(back.waiting.map((w) => [w.machine, w.warm])).toEqual([["m1", "s1"], ["m2", null]]);
   });
 });

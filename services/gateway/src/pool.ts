@@ -192,11 +192,22 @@ export interface CellState {
   /** Wakes waiting for a slot, in order: a turn or an event ahead of an intent, else first come first served. A
    * machine is in it at most once; a later, more urgent reason moves it up, never back. */
   waiting: readonly { machine: MachineName; why: WakeReason; warm: string | null; at: number }[];
+  /** Machines the provider ran here at the last reconcile that the pool does not hold as running (a stray, or one
+   * started outside the pool): they take slots all the same. */
+  strays?: number;
+  /** The provider's own running limit at the last reconcile, which caps the setting: a cell set above what its
+   * provider allows would otherwise be overcommitted. */
+  providerLimit?: number;
+}
+
+/** How many of the cell's machines may run at once. */
+export function runningLimit(state: CellState): number {
+  return Math.min(state.settings.runningLimit, state.providerLimit ?? Number.POSITIVE_INFINITY);
 }
 
 /** Slots in use: every resident waking, running, or suspending (a suspend frees its slot only when it completes). */
 export function occupied(state: CellState): number {
-  let count = 0;
+  let count = state.strays ?? 0;
   for (const r of state.residents.values()) if (r.phase !== "asleep") count++;
   return count;
 }
@@ -225,7 +236,7 @@ export function admit(state: CellState, machine: MachineName, why: WakeReason, w
   if (resident.phase === "waking" || resident.phase === "running") return { state, admission: { kind: "already" } };
   const queued = state.waiting.findIndex((w) => w.machine === machine);
   if (queued >= 0 || state.waiting.length || resident.phase === "suspending") return line(state, machine, why, warm, now);
-  if (occupied(state) < state.settings.runningLimit) {
+  if (occupied(state) < runningLimit(state)) {
     const generation = resident.generation + 1;
     return { state: withResident(state, { ...resident, phase: "waking", generation, report: null, idleSince: null, since: now }), admission: { kind: "go", generation, evict: null } };
   }
@@ -275,7 +286,7 @@ export function toSuspend(state: CellState, sleep: SleepSettings, margin: number
     .filter((r) => r.phase === "running" && r.owner && standing(r.report, sleep, now) === "idle")
     .sort((a, b) => idleAt(a) - idleAt(b) || a.machine.localeCompare(b.machine));
   const chosen = idle.filter((r) => now - idleAt(r) >= sleep.idleTimeoutMs).map((r) => r.machine);
-  let free = state.settings.runningLimit - occupied(state) + chosen.length;
+  let free = runningLimit(state) - occupied(state) + chosen.length;
   for (const r of idle) {
     if (free >= margin) break;
     if (chosen.includes(r.machine)) continue;
@@ -286,7 +297,15 @@ export function toSuspend(state: CellState, sleep: SleepSettings, margin: number
 }
 
 /** A suspend completed: the slot frees and goes to the head of `waiting`, whose machine the caller wakes. */
-export function suspended(state: CellState, machine: MachineName, now: number): { state: CellState; admitted: { machine: MachineName; generation: Generation } | null } {
+/** A wake let out of the line, with what it was asked for. */
+export interface Admitted {
+  machine: MachineName;
+  generation: Generation;
+  why: WakeReason;
+  warm: string | null;
+}
+
+export function suspended(state: CellState, machine: MachineName, now: number): { state: CellState; admitted: Admitted | null } {
   const resident = state.residents.get(machine);
   if (!resident) return { state, admitted: null };
   const asleep = withResident(state, { ...resident, phase: "asleep", report: null, idleSince: null, since: now });
@@ -301,7 +320,7 @@ export function suspended(state: CellState, machine: MachineName, now: number): 
  * `observed` is what the meter records: each machine seen running, and each awake stretch that ended. */
 export function reconcile(state: CellState, occupancy: Occupancy, now: number): {
   state: CellState;
-  admitted: { machine: MachineName; generation: Generation }[];
+  admitted: Admitted[];
   ended: { machine: MachineName; generation: Generation; at: number }[];
   drift: number;
 } {
@@ -317,9 +336,19 @@ export function reconcile(state: CellState, occupancy: Occupancy, now: number): 
       next = withResident(next, { ...r, phase: "asleep", report: null, idleSince: null, since: now });
     }
   }
-  const own = occupied(next);
-  const [admittedState, admitted] = admitWaiters(next, Math.max(own, occupancy.running), now);
+  const own = occupied({ ...next, strays: 0 });
+  next = { ...next, strays: Math.max(0, occupancy.running - own), providerLimit: occupancy.runningLimit > 0 ? occupancy.runningLimit : next.providerLimit };
+  const [admittedState, admitted] = admitWaiters(next, occupied(next), now);
   return { state: admittedState, admitted, ended, drift: occupancy.running - own };
+}
+
+/** The provider refused a wake `admit` let go (its cell was full after all): the machine holds no slot and goes to
+ * the head of the line, which it would have led, so the next free slot is its. */
+export function refused(state: CellState, machine: MachineName, why: WakeReason, warm: string | null, now: number): CellState {
+  const r = state.residents.get(machine);
+  if (!r) return state;
+  const next = withResident(state, { ...r, phase: "asleep", report: null, idleSince: null, since: now });
+  return { ...next, waiting: [{ machine, why, warm, at: now }, ...next.waiting.filter((w) => w.machine !== machine)] };
 }
 
 export const WAKE_SETTLE_MS = 15_000;
@@ -370,11 +399,11 @@ function line(state: CellState, machine: MachineName, why: WakeReason, warm: str
 }
 
 /** Admit the head of the line into each free slot, `inUse` counting the slots taken now. */
-function admitWaiters(state: CellState, inUse: number, now: number): [CellState, { machine: MachineName; generation: Generation }[]] {
-  const admitted: { machine: MachineName; generation: Generation }[] = [];
+function admitWaiters(state: CellState, inUse: number, now: number): [CellState, Admitted[]] {
+  const admitted: Admitted[] = [];
   let next = state;
   let used = inUse;
-  while (used < next.settings.runningLimit && next.waiting.length) {
+  while (used < runningLimit(next) && next.waiting.length) {
     const [head, ...rest] = next.waiting;
     next = { ...next, waiting: rest };
     const r = next.residents.get(head!.machine);
@@ -385,7 +414,7 @@ function admitWaiters(state: CellState, inUse: number, now: number): [CellState,
     }
     const generation = r.generation + 1;
     next = withResident(next, { ...r, phase: "waking", generation, report: null, idleSince: null, since: now });
-    admitted.push({ machine: r.machine, generation });
+    admitted.push({ machine: r.machine, generation, why: head!.why, warm: head!.warm });
     used++;
   }
   return [next, admitted];

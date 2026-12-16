@@ -11,6 +11,8 @@ import { announce } from "./notices";
 import { OPERATIONS, type Provider, type Task, menu } from "./operations";
 import { DecisionError, decide, decisionKind, decisionOptions } from "./decisions";
 import { PasskeyError, assertionOptions, gatewaySite, register, registrationOptions, verifyAssertion } from "./passkey";
+import { machinePool, machineSettings } from "./machinepool";
+import { SPRITES } from "./machines/sprites";
 import { adminPage, approvalPage, grantPage, messagePage, tokenCreatedPage } from "./pages";
 import { spriteTokenRoute, urlAuthRoute } from "./sprites";
 import { forwardLogs } from "./telemetry";
@@ -200,7 +202,22 @@ async function owner(request: Request, env: Env, ctx: ExecutionContext, path: st
         audit: await book.audit(),
         ceiling: await book.dailyGrantCeiling(),
         clientDevices: await book.clientSessions(),
+        pool: await machinePool(env).view(),
       });
+    }
+    if (path === "/admin/machines/settings" && request.method === "POST") {
+      const pool = machinePool(env);
+      const edited = machineSettings(await request.formData(), await pool.view());
+      if ("problem" in edited) return messagePage("Could not do that", edited.problem, 400);
+      const saved = await pool.setSettings(edited.settings, edited.cells);
+      if ("problems" in saved) return messagePage("Could not do that", saved.problems.join(" "), 400);
+      return Response.redirect(new URL("/admin", request.url).toString(), 303);
+    }
+    if (path === "/admin/machines/cells" && request.method === "POST") {
+      const form = await request.formData();
+      const registered = await machinePool(env).registerCell(SPRITES, String(form.get("cell") ?? "").trim(), String(form.get("token") ?? "").trim(), null);
+      if ("error" in registered) return messagePage("Could not do that", registered.error, 400);
+      return Response.redirect(new URL("/admin", request.url).toString(), 303);
     }
     if (path === "/admin/client-code/options" && request.method === "POST") {
       return json(await assertionOptions(book, gatewaySite(request, env.RP_ID), "authorize-enroll", "owner"));

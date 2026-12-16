@@ -1,0 +1,256 @@
+import { env, runDurableObjectAlarm, runInDurableObject } from "cloudflare:test";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { Env } from "../src/env";
+import { type BotId, FOUNDER, type Identity } from "../src/identity";
+import type { Generation, LivenessReport, MachineRef } from "../src/machine";
+import { machinePool, type MachinePool } from "../src/machinepool";
+import { ledger } from "../src/ledger";
+import { spriteUrl } from "../src/machines/sprites";
+import { DEFAULT_SETTINGS } from "../src/pool";
+
+const ORG = "bot-979";
+const API = "https://api.sprites.dev/v1";
+
+/** Sprites' control plane for one organization, with Fly's behavior at the limit: a doorbell past it answers 502
+ * "sprite is unavailable", and the listing counts what runs. */
+class FakeSprites {
+  limit = 2;
+  readonly status = new Map<string, "running" | "suspended">();
+  readonly leases = new Map<string, number | null>();
+  readonly log: string[] = [];
+  /** Running but not yet in the listing, as Fly's count lags a start under races. */
+  readonly unlisted = new Set<string>();
+
+  running(): string[] {
+    return [...this.status].filter(([, s]) => s === "running").map(([n]) => n);
+  }
+
+  handle(url: string, init?: RequestInit): Response {
+    const method = init?.method ?? "GET";
+    const bell = /^https:\/\/http--([a-z0-9-]+)--default--([a-z0-9-]+)\.sprites\.app\/doorbell$/.exec(url);
+    if (bell) {
+      const name = bell[1]!;
+      this.log.push(`doorbell ${name}`);
+      if (this.status.get(name) !== "running" && this.running().length >= this.limit) return Response.json({ error: "sprite is unavailable" }, { status: 502 });
+      this.status.set(name, "running");
+      return new Response(null, { status: 202 });
+    }
+    const path = url.slice(API.length);
+    if (path.startsWith("/sprites?")) {
+      return Response.json({
+        sprites: [...this.status].filter(([name]) => !this.unlisted.has(name)).map(([name, status]) => ({ name, status, organization: ORG })),
+        org: { name: ORG, running: this.running().filter((n) => !this.unlisted.has(n)).length, running_limit: this.limit },
+        pagination: { next_page_token: null },
+      });
+    }
+    const lease = /^\/sprites\/([a-z0-9-]+)\/keep-awake$/.exec(path);
+    if (lease) {
+      const body = init?.body ? (JSON.parse(String(init.body)) as { duration_ms: number }) : null;
+      this.leases.set(lease[1]!, method === "DELETE" ? null : body!.duration_ms);
+      this.log.push(`${method === "DELETE" ? "release" : "hold"} ${lease[1]}`);
+      return Response.json({});
+    }
+    const suspend = /^\/sprites\/([a-z0-9-]+)\/suspend$/.exec(path);
+    if (suspend) {
+      this.status.set(suspend[1]!, "suspended");
+      this.log.push(`suspend ${suspend[1]}`);
+      return Response.json({});
+    }
+    throw new Error(`unmocked Sprites request ${method} ${url}`);
+  }
+}
+
+let fly: FakeSprites;
+let idleAnswer: "fenced" | "busy";
+let told: { account: string; bot: string; state: unknown }[];
+
+const pool = () => machinePool(env as unknown as Env);
+const ref = (bot: string): MachineRef => ({ provider: "sprites", cell: ORG, name: `bot-${bot}`, origin: spriteUrl(ORG, `bot-${bot}`)! });
+const who = (bot: string): Identity => ({ account: FOUNDER, bot: bot as BotId });
+const report = (generation: Generation, seq: number, over: Partial<LivenessReport> = {}): LivenessReport => ({ generation, seq, busy: [], interactedAt: null, workDueAt: null, ...over });
+
+async function withPool<T>(fn: (instance: MachinePool, state: DurableObjectState) => Promise<T> | T): Promise<T> {
+  return runInDurableObject(pool(), fn);
+}
+
+beforeEach(async () => {
+  fly = new FakeSprites();
+  idleAnswer = "fenced";
+  told = [];
+  const realFetch = globalThis.fetch;
+  vi.spyOn(globalThis, "fetch").mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = input instanceof Request ? input.url : String(input);
+    if (url.startsWith(API) || url.includes(".sprites.app/")) return fly.handle(url, init);
+    return realFetch(input, init);
+  });
+  await runInDurableObject(ledger(env as unknown as Env), (_, state) => void state.storage.sql.exec("DELETE FROM awake"));
+  await withPool((instance, state) => {
+    for (const table of ["settings", "cells", "residents", "waiting"]) state.storage.sql.exec(`DELETE FROM ${table}`);
+    (instance as unknown as { load(): void }).load();
+    const e = (instance as unknown as { env: Env }).env as { SPRITES_TOKEN?: string; NOTICES?: unknown };
+    e.SPRITES_TOKEN = "org-token";
+    e.NOTICES = {
+      notice: async () => {},
+      confirmIdle: async () => idleAnswer,
+      machineState: async (account: string, bot: string, state: unknown) => void told.push({ account, bot, state }),
+    };
+  });
+});
+
+afterEach(() => vi.restoreAllMocks());
+
+describe("the machine pool against Sprites", () => {
+  it("wakes a sleeping bot by taking a slot, holding its lease, and ringing its doorbell", async () => {
+    expect(await pool().wake(who("garden"), ref("garden"), "message", "s1")).toEqual({ kind: "waking", generation: 1 });
+    expect(fly.log).toEqual(["hold bot-garden", "doorbell bot-garden"]);
+    expect(fly.leases.get("bot-garden")).toBeGreaterThan(9 * 60_000);
+    expect(fly.status.get("bot-garden")).toBe("running");
+  });
+
+  it("answers a second wake of a running bot by ringing its doorbell only", async () => {
+    await pool().wake(who("garden"), ref("garden"), "message", null);
+    fly.log.length = 0;
+    expect(await pool().wake(who("garden"), ref("garden"), "intent", null)).toEqual({ kind: "awake", generation: 1 });
+    expect(fly.log).toEqual(["doorbell bot-garden"]);
+  });
+
+  it("refuses a machine another bot of the pool already holds", async () => {
+    await pool().wake(who("garden"), ref("garden"), "message", null);
+    expect(await pool().wake(who("other"), ref("garden"), "message", null)).toEqual({ kind: "failed", message: "bot-garden belongs to another bot." });
+  });
+
+  it("refuses an origin that is not the Sprite's own URL", async () => {
+    const forged = { ...ref("garden"), origin: "https://evil.example" };
+    expect(await pool().wake(who("garden"), forged, "message", null)).toEqual({ kind: "failed", message: "bot-garden does not live at https://evil.example." });
+    expect(fly.log).toEqual([]);
+  });
+
+  it("keeps a busy bot's lease and releases it once the bot is idle and not watched", async () => {
+    await pool().wake(who("garden"), ref("garden"), "message", null);
+    expect(await pool().report(who("garden"), ref("garden"), report(1, 1, { busy: ["turn"] }))).toEqual({ generation: 1, held: true });
+    expect(await pool().report(who("garden"), ref("garden"), report(1, 2))).toEqual({ generation: 1, held: false });
+    await vi.waitFor(() => expect(fly.log.at(-1)).toBe("release bot-garden"));
+  });
+
+  it("drops a report from an earlier generation or out of order", async () => {
+    await pool().wake(who("garden"), ref("garden"), "message", null);
+    await pool().report(who("garden"), ref("garden"), report(1, 5, { busy: ["turn"] }));
+    expect(await pool().report(who("garden"), ref("garden"), report(1, 4))).toEqual({ generation: 1, held: true });
+    expect(await pool().report(who("garden"), ref("garden"), report(0, 9))).toEqual({ generation: 1, held: true });
+  });
+
+  it("suspends an idle bot once its idle timeout passed, after its Desk fenced it, and records its awake stretch", async () => {
+    await pool().wake(who("garden"), ref("garden"), "message", null);
+    await pool().report(who("garden"), ref("garden"), report(1, 1));
+    await withPool((instance) => {
+      const sql = (instance as unknown as { sql: SqlStorage }).sql;
+      sql.exec("UPDATE residents SET idle_since = idle_since - 60000, awake_from = awake_from - 120000");
+    });
+    await reload();
+    await runDurableObjectAlarm(pool());
+    expect(fly.status.get("bot-garden")).toBe("suspended");
+    const view = await pool().view();
+    expect(view.cells[0]!.residents).toEqual([{ machine: "bot-garden", bot: "garden", phase: "asleep", standing: null }]);
+    const seconds = await ledger(env as unknown as Env).awakeSeconds(0, Date.now() + 1);
+    expect(seconds.map((s) => s.bot)).toEqual(["garden"]);
+    expect(seconds[0]!.seconds).toBeGreaterThanOrEqual(120);
+  });
+
+  it("leaves an idle bot running when its Desk says work arrived since its report", async () => {
+    idleAnswer = "busy";
+    await pool().wake(who("garden"), ref("garden"), "message", null);
+    await pool().report(who("garden"), ref("garden"), report(1, 1));
+    await withPool((instance) => (instance as unknown as { sql: SqlStorage }).sql.exec("UPDATE residents SET idle_since = idle_since - 60000"));
+    await reload();
+    await runDurableObjectAlarm(pool());
+    expect(fly.status.get("bot-garden")).toBe("running");
+    expect(fly.log).not.toContain("suspend bot-garden");
+  });
+
+  it("at a limit of 2, keeps a free slot by suspending the idle bot, never a busy or watched one (A26)", async () => {
+    await pool().setSettings(DEFAULT_SETTINGS, [{ provider: "sprites", cell: ORG, settings: { runningLimit: 2, fillLine: 2, spares: 0, state: "open" } }]);
+    await pool().wake(who("busy"), ref("busy"), "message", null);
+    await pool().report(who("busy"), ref("busy"), report(1, 1, { busy: ["turn"] }));
+    await pool().wake(who("idle"), ref("idle"), "message", null);
+    await pool().report(who("idle"), ref("idle"), report(1, 1));
+    await vi.waitFor(() => expect(fly.status.get("bot-idle")).toBe("suspended"));
+    expect(fly.status.get("bot-busy")).toBe("running");
+  });
+
+  it("at a limit of 2 with both bots busy, queues a third and starts it at the first free slot (A26)", async () => {
+    await pool().setSettings(DEFAULT_SETTINGS, [{ provider: "sprites", cell: ORG, settings: { runningLimit: 2, fillLine: 2, spares: 0, state: "open" } }]);
+    for (const bot of ["a", "b"]) {
+      await pool().wake(who(bot), ref(bot), "message", null);
+      await pool().report(who(bot), ref(bot), report(1, 1, { busy: ["turn"] }));
+    }
+    expect(await pool().wake(who("c"), ref("c"), "message", "s9")).toEqual({ kind: "queued", ahead: 0 });
+    expect(fly.status.has("bot-c")).toBe(false);
+    await pool().report(who("a"), ref("a"), report(1, 2));
+    await withPool((instance) => (instance as unknown as { sql: SqlStorage }).sql.exec("UPDATE residents SET idle_since = idle_since - 60000 WHERE machine = 'bot-a'"));
+    await reload();
+    await runDurableObjectAlarm(pool());
+    expect(fly.status.get("bot-a")).toBe("suspended");
+    expect(fly.status.get("bot-c")).toBe("running");
+    expect(told).toEqual([{ account: "owner", bot: "c", state: { kind: "admitted", generation: 1 } }]);
+  });
+
+  it("counts a Sprite running that the pool thought asleep, so it never overcommits", async () => {
+    await pool().setSettings(DEFAULT_SETTINGS, [{ provider: "sprites", cell: ORG, settings: { runningLimit: 2, fillLine: 2, spares: 0, state: "open" } }]);
+    fly.status.set("bot-stray", "running");
+    fly.status.set("bot-other", "running");
+    expect(await pool().wake(who("garden"), ref("garden"), "message", null)).toEqual({ kind: "queued", ahead: 0 });
+    expect(fly.status.has("bot-garden")).toBe(false);
+  });
+
+  it("follows the provider's own limit when the cell's setting is higher, so a third bot waits at Fly's limit of 2", async () => {
+    for (const bot of ["a", "b"]) {
+      await pool().wake(who(bot), ref(bot), "message", null);
+      await pool().report(who(bot), ref(bot), report(1, 1, { busy: ["turn"] }));
+    }
+    await reload();
+    fly.log.length = 0;
+    expect(await pool().wake(who("c"), ref("c"), "message", null)).toEqual({ kind: "queued", ahead: 0 });
+    expect(fly.log).toEqual([]);
+  });
+
+  it("tries a wake the provider refused once more after a reconcile, then puts it in line instead of calling it waking", async () => {
+    await pool().wake(who("a"), ref("a"), "message", null);
+    fly.status.set("bot-late", "running");
+    fly.unlisted.add("bot-late");
+    expect(await pool().wake(who("b"), ref("b"), "message", "s2")).toEqual({ kind: "queued", ahead: 0 });
+    expect(fly.status.has("bot-b")).toBe(false);
+    expect(fly.log.slice(2)).toEqual(["hold bot-b", "doorbell bot-b", "release bot-b", "hold bot-b", "doorbell bot-b", "release bot-b"]);
+  });
+
+  it("registers a cell its token reads, at Fly's own limit, keeping the token only sealed", async () => {
+    expect(await pool().registerCell("sprites", ORG, "cell-token-1", null)).toEqual({ ok: true, runningLimit: 2 });
+    const row = await withPool((_, state) => state.storage.sql.exec("SELECT settings, sealed_token FROM cells WHERE cell = ?", ORG).toArray()[0]!);
+    expect(JSON.parse(String(row.settings))).toEqual({ runningLimit: 2, fillLine: 2, spares: 1, state: "open" });
+    expect(String(row.sealed_token)).not.toContain("cell-token-1");
+  });
+
+  it("refuses a cell whose token reads another organization", async () => {
+    expect(await pool().registerCell("sprites", "bot-other", "cell-token-1", null)).toEqual({ error: "The token does not read bot-other: This token reads bot-979, not bot-other" });
+  });
+
+  it("refuses settings that overcommit a cell", async () => {
+    await pool().wake(who("garden"), ref("garden"), "message", null);
+    expect(await pool().setSettings(DEFAULT_SETTINGS, [{ provider: "sprites", cell: ORG, settings: { runningLimit: 2, fillLine: 3, spares: 0, state: "open" } }])).toEqual({
+      problems: ["bot-979: the fill line 3 is above the running limit 2, which would overcommit."],
+    });
+  });
+
+  it("forgets a bot that left, ending its stretch", async () => {
+    await pool().wake(who("garden"), ref("garden"), "message", null);
+    await withPool((instance) => (instance as unknown as { sql: SqlStorage }).sql.exec("UPDATE residents SET awake_from = awake_from - 60000"));
+    await reload();
+    await pool().leave(ref("garden"));
+    expect((await pool().view()).cells[0]!.residents).toEqual([]);
+    expect((await ledger(env as unknown as Env).awakeSeconds(0, Date.now() + 1)).map((s) => s.bot)).toEqual(["garden"]);
+  });
+});
+
+/** A fresh instance reads the rows the last one wrote, as after an eviction. */
+async function reload(): Promise<void> {
+  await withPool((instance) => (instance as unknown as { load(): void }).load());
+}

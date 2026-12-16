@@ -1,3 +1,5 @@
+import type { Hold, LivenessReport, MachineRef, WakeAnswer, WakeReason } from "./machine";
+import { machinePool } from "./machinepool";
 // The gateway's service-binding entrypoint: what another of the owner's Workers may ask it, with no public route.
 // A Worker reaches it only by naming this class in its own wrangler config (`services: [{ binding, service:
 // "gateway", entrypoint: "GatewayRpc" }]`), which only the account's owner can deploy. It holds no logic of
@@ -190,6 +192,19 @@ export class GatewayRpc extends WorkerEntrypoint<Env> implements GatewayContract
     await ledger(this.env).permitSetup(machine, slug, Date.now());
     console.log(JSON.stringify({ "event.name": "gateway.setup_permitted", "gateway.token": machine, "github.repository": slug }));
     return { repo: slug };
+  }
+
+  /** The Desk's wake of one of its bots' machines; chat is the only caller with this binding, so `account` is its own. */
+  async wakeMachine(account: AccountId, bot: BotId, machine: MachineRef, why: WakeReason, warm: string | null): Promise<WakeAnswer> {
+    return machinePool(this.env).wake({ account, bot }, machine, why, warm);
+  }
+
+  async reportMachine(account: AccountId, bot: BotId, machine: MachineRef, report: LivenessReport): Promise<Hold> {
+    return machinePool(this.env).report({ account, bot }, machine, report);
+  }
+
+  async leaveMachine(machine: MachineRef): Promise<void> {
+    await machinePool(this.env).leave(machine);
   }
 
   async makeBot(id: string, job: string): Promise<BotAnswer> {
