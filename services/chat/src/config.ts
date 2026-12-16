@@ -1,4 +1,4 @@
-import { type AutomationBody, type AutomationRun, parseAutomation } from "./automations";
+import { type AutomationBody, type AutomationRun, parseAutomation } from "./automations.ts";
 
 export type SkillFile = { path: string; text: string };
 export type Skill = { description: string; files: SkillFile[] };
