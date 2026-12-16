@@ -108,9 +108,8 @@ describe("a terminal ticket", () => {
     const box = await dial(ticket, "box");
     const dropped = Date.now();
     device.ws!.close(1001, "going away");
-    const redialBy = await alarmSoonerThan(ticket, dropped + TERMINAL_IDLE_MS);
+    const redialBy = await alarmSoonerThan(ticket, dropped + TERMINAL_REDIAL_MS + 5_000);
     expect(redialBy - dropped).toBeGreaterThanOrEqual(TERMINAL_REDIAL_MS);
-    expect(redialBy - dropped).toBeLessThan(TERMINAL_REDIAL_MS + 5_000);
     expect((await terminal(env, ticket).state())!.ended).toBe(null);
 
     const back = await dial(ticket, "device");
