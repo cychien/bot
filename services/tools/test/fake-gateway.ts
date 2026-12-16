@@ -1,3 +1,4 @@
+import { legacyIdentity } from "../../gateway/src/identity";
 // A stand-in for the gateway's `GatewayRpc`, for the specs and for `wrangler dev`: a small menu, bot tokens, tickets and
 // grants the test decides, and a count of every call that reached the "provider". State lives in one Durable Object so the
 // entrypoint, the control routes, and every isolate see the same ledger.
@@ -207,6 +208,11 @@ type ToolsGateway = Pick<GatewayContract, "installationToken" | "machineToken" |
 export class GatewayRpc extends WorkerEntrypoint<FakeEnv> implements ToolsGateway {
   async installationToken(_repo: string, _access: Access, _caller: RpcCaller): Promise<Minted | Refusal> {
     return { status: 503, error: "not_configured", message: "The fake gateway mints no GitHub tokens." };
+  }
+
+  async identify(token: string) {
+    const name = await this.machineToken(token);
+    return name ? legacyIdentity(name) : null;
   }
 
   async machineToken(token: string): Promise<string | null> {

@@ -1,3 +1,4 @@
+import type { Vault } from "./vault";
 import type { TelemetryContract } from "../../telemetry/src/contract";
 import type { NoticeSink } from "./contract";
 import type { Ledger } from "./ledger";
@@ -6,6 +7,9 @@ export interface Env {
   /** A Cloudflare API token that can deploy Workers, and its account: `/land-setup` stores them as a repository's deploy secrets. */
   CLOUDFLARE_DEPLOY_TOKEN?: string;
   CLOUDFLARE_ACCOUNT_ID?: string;
+  VAULT: DurableObjectNamespace<Vault>;
+  DIRECTORY: D1Database;
+  TOKEN_KEYS?: string;
   LEDGER: DurableObjectNamespace<Ledger>;
   /** telemetry's `TelemetryRpc`: the one writer of `events`, sent every call's row and the forwarded OTLP logs. */
   TELEMETRY: TelemetryContract;

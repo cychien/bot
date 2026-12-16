@@ -1,0 +1,72 @@
+const SCHEMA = [
+  `CREATE TABLE IF NOT EXISTS config_versions (id INTEGER PRIMARY KEY AUTOINCREMENT, scope TEXT NOT NULL, kind TEXT NOT NULL,
+     key TEXT NOT NULL, version INTEGER NOT NULL, body TEXT, author TEXT NOT NULL, undoes INTEGER, state TEXT NOT NULL,
+     request TEXT UNIQUE, at INTEGER NOT NULL, UNIQUE (scope, kind, key, version))`,
+  `CREATE INDEX IF NOT EXISTS config_current ON config_versions (scope, kind, key, version DESC)`,
+  `CREATE TABLE IF NOT EXISTS automations (id TEXT NOT NULL, bot TEXT NOT NULL, enabled INTEGER NOT NULL, trigger_on TEXT NOT NULL,
+     connection TEXT, event TEXT, body TEXT NOT NULL, next_due INTEGER, tab TEXT, last_run_at INTEGER, PRIMARY KEY (bot, id))`,
+  `CREATE INDEX IF NOT EXISTS automations_due ON automations (next_due) WHERE next_due IS NOT NULL AND enabled = 1`,
+  `CREATE INDEX IF NOT EXISTS automations_event ON automations (bot, connection, event) WHERE enabled = 1`,
+  `CREATE TABLE IF NOT EXISTS harness_sessions (session TEXT NOT NULL, harness TEXT NOT NULL, generation INTEGER NOT NULL,
+     through INTEGER NOT NULL, cursor TEXT, opened_at INTEGER NOT NULL, PRIMARY KEY (session, harness))`,
+  `CREATE TABLE IF NOT EXISTS native_messages (session TEXT NOT NULL, harness TEXT NOT NULL, native TEXT NOT NULL,
+     message INTEGER NOT NULL, PRIMARY KEY (session, harness, native))`,
+  `CREATE TABLE IF NOT EXISTS outbox (turn TEXT PRIMARY KEY, bot TEXT NOT NULL, target TEXT NOT NULL, text TEXT NOT NULL,
+     posted TEXT, handle TEXT, state TEXT NOT NULL, tries INTEGER NOT NULL DEFAULT 0, due INTEGER NOT NULL)`,
+  `CREATE INDEX IF NOT EXISTS outbox_due ON outbox (due) WHERE state != 'settled'`,
+] as const;
+
+const COLUMNS = [
+  ["projects", "machine", "TEXT"],
+  ["projects", "rev", "INTEGER NOT NULL DEFAULT 0"],
+  ["projects", "synced_rev", "INTEGER"],
+  ["projects", "synced_detail", "TEXT"],
+  ["projects", "catalogs", "TEXT NOT NULL DEFAULT '{}'"],
+  ["projects", "generation", "INTEGER"],
+  ["projects", "held", "INTEGER NOT NULL DEFAULT 0"],
+  ["projects", "box_busy", "TEXT"],
+  ["projects", "report_seq", "INTEGER NOT NULL DEFAULT 0"],
+  ["projects", "reported", "TEXT"],
+  ["projects", "fenced", "INTEGER NOT NULL DEFAULT 0"],
+  ["projects", "wake", "TEXT"],
+  ["projects", "interacted_at", "INTEGER"],
+  ["projects", "limited_until", "INTEGER"],
+  ["sessions", "harness", "TEXT NOT NULL DEFAULT 'claude'"],
+  ["sessions", "context_seq", "INTEGER NOT NULL DEFAULT 0"],
+  ["sessions", "writer", "TEXT NOT NULL DEFAULT 'chat'"],
+  ["sessions", "writer_epoch", "INTEGER NOT NULL DEFAULT 0"],
+  ["turns", "harness", "TEXT"],
+  ["turns", "handoff_through", "INTEGER"],
+  ["turns", "writer_epoch", "INTEGER"],
+  ["turns", "info", "TEXT"],
+  ["turns", "reply_to", "TEXT"],
+  ["tabs", "automation", "TEXT"],
+  ["tabs", "view", "TEXT NOT NULL DEFAULT 'chat'"],
+  ["chat_messages", "context_seq", "INTEGER"],
+  ["chat_messages", "via", "TEXT"],
+] as const;
+
+const INDEXES = [
+  `CREATE INDEX IF NOT EXISTS chat_messages_context ON chat_messages (session, context_seq) WHERE context_seq IS NOT NULL`,
+] as const;
+
+function counts(sql: SqlStorage) {
+  return Object.fromEntries(["projects", "tabs", "sessions", "turns", "chat_messages"].map((table) =>
+    [table, sql.exec<{ n: number }>(`SELECT COUNT(*) AS n FROM ${table}`).one().n],
+  ));
+}
+
+export function migrateDesk(sql: SqlStorage) {
+  if (sql.exec("SELECT 1 FROM settings WHERE key = 'bucky_schema_v1'").toArray().length) return;
+  const before = counts(sql);
+  for (const statement of SCHEMA) sql.exec(statement);
+  for (const [table, column, type] of COLUMNS) {
+    const has = sql.exec(`SELECT 1 FROM pragma_table_info('${table}') WHERE name = ?`, column).toArray().length;
+    if (!has) sql.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${type}`);
+  }
+  for (const statement of INDEXES) sql.exec(statement);
+  const after = counts(sql);
+  if (JSON.stringify(before) !== JSON.stringify(after)) throw new Error("Desk migration changed row counts");
+  sql.exec("INSERT INTO settings (key, value) VALUES ('bucky_schema_v1', ?)", JSON.stringify({ before, after }));
+  console.log(JSON.stringify({ event: "desk.migrated", before, after }));
+}

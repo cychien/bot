@@ -1,3 +1,4 @@
+import { FOUNDER, accountId, type AccountId } from "./identity";
 import { DurableObject } from "cloudflare:workers";
 import type { Env } from "./env";
 import { dayIn, randomToken, sha256 } from "./util";
@@ -106,9 +107,12 @@ export function grantRequestProblem(capUsd: unknown, basis: unknown, commands: u
   return null;
 }
 
-/** The one Ledger the gateway keeps. */
-export function ledger(env: Env) {
-  return env.LEDGER.get(env.LEDGER.idFromName("ledger"));
+export function ledgerName(account: AccountId): string {
+  return account === FOUNDER ? "ledger" : `ledger:${accountId(account)}`;
+}
+
+export function ledger(env: Env, account = FOUNDER) {
+  return env.LEDGER.getByName(ledgerName(account));
 }
 
 export class Ledger extends DurableObject<Env> {

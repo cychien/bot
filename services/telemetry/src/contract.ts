@@ -1,10 +1,19 @@
-// What telemetry offers another Worker over a service binding, and the types both sides speak. This file imports
-// nothing, so a bound Worker (the gateway, chat) imports its types without pulling telemetry's code into its build.
-// `TelemetryRpc` in rpc.ts implements `TelemetryContract`, so a method changed on one side fails the other's typecheck.
+import type { AccountId, BotId, Identity } from "../../gateway/src/identity";
+
+/** Whose rows a read may see. There is no read without one: `account` always, and `bot` when the reader is a bot
+ * (its own rows and no one else's, A21). A scope is built from a verified token or session, never from a request's
+ * own fields. */
+export interface Scope {
+  account: AccountId;
+  bot: BotId | null;
+  legacyMachine?: string;
+}
 
 /** One call the gateway made to a third party, recorded as a `gateway.call` row beside the OTel events, so a session's
  * agent work and its paid calls join on the session id. */
 export interface CallRecord {
+  account?: AccountId;
+  bot?: string;
   machine: string;
   session: string | null;
   agent: string | null;
@@ -39,12 +48,44 @@ export interface UsageSummary {
   calls: { total: number; failed: number; uncertain: number; byOperation: readonly { operation: string; calls: number; costUsd: number }[] };
 }
 
+export interface EventQuery {
+  since: number;
+  until: number;
+  /** Exact matches; null for any. */
+  event: string | null;
+  session: string | null;
+  /** At most EVENTS_PAGE rows a page; `before` is the last row's cursor from the page before. */
+  before: string | null;
+}
+
+export const EVENTS_PAGE = 200;
+
+export interface EventRow {
+  id: string;
+  ts: number;
+  bot: string;
+  source: string | null;
+  event: string;
+  session: string | null;
+  tool: string | null;
+  skill: string | null;
+  model: string | null;
+  costUsd: number | null;
+  inputTokens: number | null;
+  outputTokens: number | null;
+  durationMs: number | null;
+  success: boolean | null;
+  attrs: Record<string, unknown>;
+}
+
+export interface EventPage {
+  rows: EventRow[];
+  next: string | null;
+}
+
 export interface TelemetryContract {
-  /** Store one `gateway.call` row. Never throws: a failure to record is logged and never fails the call. */
   recordCall(call: CallRecord): Promise<void>;
-  /** Usage over a range, for the owner's `/usage` in chat. */
-  usage(range: UsageRange): Promise<UsageSummary>;
-  /** OTLP logs a machine sent to the gateway's own `/otlp/v1/logs`, which named it `machine` from its bot token:
-   * answered exactly as telemetry's route answers them. The gateway forwards here until every machine sends here. */
-  ingestLogs(request: Request, machine: string): Promise<Response>;
+  usage(range: UsageRange, scope?: Scope): Promise<UsageSummary>;
+  events(scope: Scope, query: EventQuery): Promise<EventPage>;
+  ingestLogs(request: Request, machine: string, who?: Identity): Promise<Response>;
 }

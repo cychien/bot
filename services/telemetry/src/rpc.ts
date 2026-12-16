@@ -1,5 +1,8 @@
 // What a bound Worker may ask of telemetry: the gateway records its calls and forwards OTLP, chat reads usage for
 // `/usage`. Only the account's owner can deploy a binding to this entrypoint.
+import { FOUNDER, legacyIdentity, type Identity } from "../../gateway/src/identity";
+import type { Scope, EventQuery } from "./contract";
+import { events } from "./query";
 import { WorkerEntrypoint } from "cloudflare:workers";
 import { insertCall } from "./calls";
 import type { CallRecord, TelemetryContract, UsageRange, UsageSummary } from "./contract";
@@ -16,11 +19,15 @@ export class TelemetryRpc extends WorkerEntrypoint<Env> implements TelemetryCont
     }
   }
 
-  async usage(range: UsageRange): Promise<UsageSummary> {
-    return usage(this.env.EVENTS, range);
+  async usage(range: UsageRange, scope: Scope = { account: FOUNDER, bot: null }): Promise<UsageSummary> {
+    return usage(this.env.EVENTS, scope, range);
   }
 
-  async ingestLogs(request: Request, machine: string): Promise<Response> {
-    return ingest(request, this.env.EVENTS, machine);
+  async events(scope: Scope, query: EventQuery) {
+    return events(this.env.EVENTS, scope, query);
+  }
+
+  async ingestLogs(request: Request, machine: string, who: Identity = legacyIdentity(machine)): Promise<Response> {
+    return ingest(request, this.env.EVENTS, who);
   }
 }

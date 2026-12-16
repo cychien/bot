@@ -141,7 +141,7 @@ describe("boxes", () => {
 
   it("a bot token the gateway cannot check closes the link, and the box's next dial is checked afresh", async () => {
     const box = await project();
-    const outage = vi.spyOn(env.GATEWAY, "machineToken").mockRejectedValue(new Error("gateway unreachable"));
+    const outage = vi.spyOn(env.GATEWAY, "identify").mockRejectedValue(new Error("gateway unreachable"));
     await tick(5 * MIN);
     expect(box.closed).toEqual({ code: 1011, reason: "cannot check the bot token" });
     outage.mockRestore();
@@ -186,11 +186,21 @@ describe("boxes", () => {
       new Desk(state, env as unknown as Env);
       const tables = sql.exec("SELECT name FROM sqlite_master WHERE type IN ('table', 'index') AND name NOT LIKE 'sqlite_%' AND name NOT LIKE '_cf_%' ORDER BY name").toArray().map((r) => r.name);
       expect(tables).toEqual([
+        "automations",
+        "automations_due",
+        "automations_event",
         "chat_messages",
         "chat_messages_bot",
+        "chat_messages_context",
         "chat_messages_tab",
+        "config_current",
+        "config_versions",
         "events",
+        "harness_sessions",
         "land_events",
+        "native_messages",
+        "outbox",
+        "outbox_due",
         "projects",
         "push_subs",
         "sessions",
@@ -204,7 +214,7 @@ describe("boxes", () => {
       const columns = (table: string) => sql.exec(`SELECT name FROM pragma_table_info('${table}')`).toArray().map((r) => r.name);
       expect(columns("projects")).not.toContain("chat");
       expect(columns("projects")).not.toContain("topic");
-      expect(columns("turns")).toEqual(["id", "session", "project", "text", "state", "outcome", "reply", "usage", "queued_at", "started_at", "finished_at", "steps", "attachments"]);
+      expect(columns("turns")).toEqual(["id", "session", "project", "text", "state", "outcome", "reply", "usage", "queued_at", "started_at", "finished_at", "steps", "attachments", "harness", "handoff_through", "writer_epoch", "info", "reply_to"]);
       expect(sql.exec("SELECT id, session, state FROM turns").toArray()).toEqual([{ id: t.turn, session: t.session, state: "sent" }]);
       expect(sql.exec("SELECT name FROM projects").toArray()).toEqual([{ name: "brew-site" }]);
     });

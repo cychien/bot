@@ -5,6 +5,7 @@
 //   GET  /v1/box/attachments/<key>  a file the owner attached for this Sprite's bot, under its bot token
 //   /v1/client/*              the owner's chat client: passkey sign-in, its session cookie, its WebSocket (client.ts)
 //   anything else             the client's static files (web/dist)
+import { founderMachine } from "../../gateway/src/principal";
 import { clientRoute } from "./client";
 import { Desk, desk } from "./desk";
 import type { Env } from "./env";
@@ -17,19 +18,15 @@ async function boxConnect(request: Request, env: Env): Promise<Response> {
   const token = /^Bearer\s+(\S+)$/i.exec(request.headers.get("authorization") ?? "")?.[1];
   if (!token) return new Response(null, { status: 401 });
   // A project Sprite's bot token is named after the Sprite.
-  const sprite = await env.GATEWAY.machineToken(token);
+  const sprite = await founderMachine(env.GATEWAY, token);
   if (sprite === null) return new Response(null, { status: 401 });
-  const headers = new Headers(request.headers);
-  headers.delete("authorization");
-  headers.set("x-sprite", sprite);
-  // The Desk checks it again while the link lasts, so revoking it ends the link.
-  headers.set("x-bot-token", token);
+  const headers = new Headers({ upgrade: "websocket", "x-sprite": sprite, "x-bot-token": token });
   return desk(env).fetch(new Request(request, { headers }));
 }
 
 async function boxAttachment(request: Request, env: Env, key: string): Promise<Response> {
   const token = /^Bearer\s+(\S+)$/i.exec(request.headers.get("authorization") ?? "")?.[1];
-  const sprite = token ? await env.GATEWAY.machineToken(token) : null;
+  const sprite = token ? await founderMachine(env.GATEWAY, token) : null;
   if (sprite === null) return new Response(null, { status: 401 });
   const bot = await desk(env).botOfSprite(sprite);
   if (bot === null || !key.startsWith(`att/${bot}/`)) return new Response(null, { status: 403 });

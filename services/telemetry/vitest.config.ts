@@ -7,6 +7,12 @@ const migrations = await readD1Migrations(new URL("./migrations", import.meta.ur
 const GATEWAY = `
 import { WorkerEntrypoint } from "cloudflare:workers";
 export class GatewayRpc extends WorkerEntrypoint {
+  async identify(token) {
+    if (token === "bot-token") return { account: "owner", bot: "laptop", legacyMachine: "laptop" };
+    if (token === "second") return { account: "aaaaaaaaaaaaaaaa", bot: "laptop" };
+    if (token === "other") return { account: "aaaaaaaaaaaaaaaa", bot: "other" };
+    return null;
+  }
   async machineToken(token) {
     return token === "bot-token" ? "laptop" : null;
   }

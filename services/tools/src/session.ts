@@ -9,6 +9,7 @@
 //
 // Keyed by (owner, machine, credential, session), not by MCP transport session: a resumed Claude Code process opens a
 // new MCP connection, and must still find the executions it paused.
+import { accountId } from "../../gateway/src/identity";
 import {
   type CodemodeRuntimeHandle,
   createCodemodeRuntime,
@@ -26,8 +27,7 @@ import { answer, FORBIDDEN, failure, idOf, type JsonRpcReply, type ToolAnswer, t
 import { APPROVALS, wrapProgram } from "./prelude";
 import { sqlResults } from "./results";
 
-/** Who is calling, as `caller()` in index.ts established it from the bot token. `owner` is always the one owner today
- * and is carried so a second owner would get separate objects. `credential` is the bot token's SHA-256: the gateway
+/** Who is calling, as `caller()` in index.ts established it from the bot token. `credential` is the bot token's SHA-256: the gateway
  * refuses a call whose credential it revoked, and a token reissued under the same machine name gets a new ToolSession,
  * never the old one's executions, results, or grant. `session` is null for interactive Claude Code, whose machine
  * shares one ToolSession. */
@@ -249,7 +249,7 @@ export class ToolSession extends Agent<Env> {
       this.env,
       menu,
       (operation, task, redeem) => this.env.GATEWAY.call(operation, task, this.onBehalf(), "tools", redeem),
-      (ticket) => this.env.GATEWAY.decision(ticket, this.owner().machine),
+      (ticket) => this.decision(ticket),
       store,
     );
     this.providers = providersOf(menu);
@@ -343,7 +343,7 @@ export class ToolSession extends Agent<Env> {
       const action = this.waitingOn(step.pending);
       if (!action) return { status: "failed", execution, error: "The execution paused somewhere no approval can pass.", logs: [] };
       const held = action.args as Held;
-      const status = (await this.env.GATEWAY.decision(held.ticket, this.owner().machine))?.status ?? "unknown";
+      const status = (await this.decision(held.ticket))?.status ?? "unknown";
       if (status === "approved" || status === "used") {
         const replayed = await runtime.approve({ executionId: execution });
         if (replayed.status !== "error") {
@@ -402,6 +402,11 @@ export class ToolSession extends Agent<Env> {
     return pending.find((p) => p.connector === APPROVALS && p.method === "wait") ?? null;
   }
 
+  private decision(ticket: string) {
+    const who = this.owner();
+    return this.env.GATEWAY.decision(ticket, who.machine, accountId(who.owner));
+  }
+
   private owner(): Caller {
     const who = this.boundCaller();
     if (!who) throw new Error("This tool session has no caller yet.");
@@ -411,7 +416,7 @@ export class ToolSession extends Agent<Env> {
   private onBehalf(): OnBehalf {
     const who = this.owner();
     const token = this.ctx.storage.sql.exec<{ token: string }>("SELECT token FROM run_token").toArray()[0]?.token ?? null;
-    return { machine: who.machine, credential: who.credential, session: who.session, agent: null, runToken: token };
+    return { account: accountId(who.owner), machine: who.machine, credential: who.credential, session: who.session, agent: null, runToken: token };
   }
 
   private store(): ResultStore {

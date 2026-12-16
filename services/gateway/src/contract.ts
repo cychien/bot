@@ -1,7 +1,4 @@
-// What the gateway offers another Worker over a service binding, and the types both sides speak. This file imports
-// nothing, so a bound Worker (the land relay, tools, chat) imports its types without pulling the gateway's
-// code into its build. `GatewayRpc` in rpc.ts implements `GatewayContract`, so a method changed on one side fails the
-// other's typecheck.
+import type { AccountId, Identity, SignedIn } from "./identity";
 
 export type Access = "read" | "write";
 export type Level = "read" | "write";
@@ -28,8 +25,9 @@ export type Refusal =
 export type RpcCaller = "relay" | "tools" | "chat";
 
 /** Who a call is made for. `machine` is the name of the bot token the caller authenticated with (the machine Claude
- * Code runs on), never a name the caller made up: the bound Worker resolved it with `machineToken` first. */
+ * Code runs on), never a name the caller made up: the bound Worker resolved it with `identify` first. */
 export interface OnBehalf {
+  account?: AccountId;
   machine: string;
   /** SHA-256 (hex) of that bot token. The ledger refuses a call or grant ask whose credential is not a live token named
    * `machine`, so a revoked token cannot spend through a Worker that cached it, nor through a token reissued under its
@@ -145,7 +143,7 @@ export type Notice =
 /** Implemented by chat's `ChatRpc`, bound as `NOTICES`. A notice that fails to deliver never
  * fails the gateway's own work. */
 export interface NoticeSink {
-  notice(notice: Notice): Promise<void>;
+  notice(notice: Notice, account?: AccountId): Promise<void>;
 }
 
 /** Where the owner's chat client runs: its origin and the RP ID its passkeys are scoped to. The bound chat Worker names
@@ -209,6 +207,8 @@ export interface GatewayContract {
    * the same request check, the same two permission sets, the same gate check on every write. */
   installationToken(repo: string, access: Access, caller: RpcCaller): Promise<Minted | Refusal>;
   /** The name of the machine this token was issued to, or null when the gateway issued no such token or revoked it. */
+  identify(token: string): Promise<Identity | null>;
+  signedIn(token: string): Promise<SignedIn | null>;
   machineToken(token: string): Promise<string | null>;
   /** The menu, as `GET /v1/operations` shows it, with each parameter described. */
   operations(): Promise<MenuEntry[]>;
@@ -222,12 +222,12 @@ export interface GatewayContract {
    * on. */
   call(operation: string, task: Record<string, unknown>, onBehalf: OnBehalf, caller: RpcCaller, redeem: string | null): Promise<CallOutcome>;
   /** A ticket's or grant's state, or null when `machine` did not ask for it. */
-  decision(id: string, machine: string): Promise<Decided | null>;
+  decision(id: string, machine: string, account?: AccountId): Promise<Decided | null>;
   /** A run grant asked for on a session's behalf, as `POST /v1/grants` asks; the owner allows it with a passkey. Throws
    * `invalid_params: ...` for an ask the owner could not allow and `unauthorized: ...` for a revoked credential. */
   requestGrant(ask: GrantAsk, onBehalf: OnBehalf, caller: RpcCaller): Promise<GrantAnswer>;
   /** What the ledger charged over a range, for the owner's `/usage` in chat beside telemetry's usage. */
-  spending(range: SpendRange): Promise<Spending>;
+  spending(range: SpendRange, account?: AccountId): Promise<Spending>;
   /** The client's first passkey on its RP ID: allowed only with a one-use code the owner made on the admin page. */
   clientEnrollOptions(site: ClientSite, code: string): Promise<ClientCeremony | ClientRefusal>;
   clientEnroll(site: ClientSite, challengeId: string, response: unknown, device: string): Promise<ClientSignedIn | ClientRefusal>;

@@ -147,7 +147,7 @@ export async function runCall(
   if (secrets.some((secret) => !env[secret])) return refused("not_configured", `The gateway has no ${label} credentials; set ${secrets.join(", ")}.`);
   const price = op.price(task);
   const detail = describe(op, task);
-  const book = ledger(env);
+  const book = ledger(env, onBehalf.account);
   const decision = await book.begin({
     token: onBehalf.machine,
     credential: onBehalf.credential,
@@ -170,12 +170,13 @@ export async function runCall(
     const approveUrl = `${approveOrigin}/approve/${decision.ticket}`;
     if (decision.asked) {
       const notice = { kind: "ticket", ticket: decision.ticket, machine: onBehalf.machine, session: onBehalf.session, operation, priceUsd: price, detail: `${label} ${detail}`, approveUrl } as const;
-      ctx.waitUntil(announce(env, notice));
+      ctx.waitUntil(announce(env, notice, onBehalf.account));
     }
     const message = heldMessage(price, approveUrl, decision.grant, decision.ceiling, approveOrigin, caller !== "http");
     return { outcome: { kind: "held", ticket: decision.ticket, operation, priceUsd: price, approveUrl, grant: view(decision.grant), message }, raw: null };
   }
   const call = {
+    account: onBehalf.account,
     machine: onBehalf.machine,
     session: onBehalf.session,
     agent: onBehalf.agent,

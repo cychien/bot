@@ -7,6 +7,7 @@
 //   POST /v1/inbox/<id>/ack
 //   POST /v1/inbox/<id>/release     {"not_before": <epoch seconds>}
 //   POST /v1/inbox/<id>/renew
+import { founderMachine } from "../../gateway/src/principal";
 import { type Env, slug } from "./env";
 import { RepoHub } from "./hub";
 import { Inbox, MAX_WAIT_MS } from "./inbox";
@@ -25,7 +26,7 @@ function json(body: unknown, status = 200): Response {
 /** The machine the bearer token names, by the gateway's own check, or the 401 to answer. */
 async function machine(request: Request, env: Env): Promise<string | Response> {
   const match = /^Bearer\s+(\S+)$/i.exec(request.headers.get("authorization") ?? "");
-  const name = match ? await env.GATEWAY.machineToken(match[1]) : null;
+  const name = match ? await founderMachine(env.GATEWAY, match[1]) : null;
   return name ?? json({ error: "unauthorized", message: "Send a machine token the gateway issued: Authorization: Bearer <token>." }, 401);
 }
 

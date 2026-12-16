@@ -1,3 +1,4 @@
+import { identify } from "./tokens";
 import { deploySecretsRoute, setupTokenRoute } from "./setup";
 import { AccessError, adminEmail, sameOrigin } from "./access";
 import { httpAnswer, origin, runCall } from "./call";
@@ -14,6 +15,7 @@ import { forwardLogs } from "./telemetry";
 import { AGENT_HEADER, SESSION_HEADER, json, sha256, unauthorized } from "./util";
 
 export { Ledger };
+export { Vault } from "./vault";
 export { GatewayRpc } from "./rpc";
 
 const RUN_HEADER = "x-bot-run";
@@ -26,8 +28,8 @@ interface Machine {
 
 async function client(request: Request, env: Env): Promise<Machine | Response> {
   const match = /^Bearer\s+(\S+)$/i.exec(request.headers.get("authorization") ?? "");
-  if (!match) return unauthorized();
-  const name = await ledger(env).tokenName(match[1]);
+  if (!match?.[1].startsWith("sg_")) return unauthorized();
+  const name = (await identify(env, match[1], Date.now()))?.legacyMachine ?? null;
   return name === null ? unauthorized() : { name, credential: await sha256(match[1]) };
 }
 
@@ -261,8 +263,9 @@ export default {
       return json({ token: machine.name, ...(await ledger(env).status()), grant: grant && { id: grant.id, status: grant.status, cap_usd: grant.cap_usd, spent_usd: grant.spent_usd } });
     }
     if (path === "/otlp/v1/logs" && request.method === "POST") {
-      const machine = await client(request, env);
-      return machine instanceof Response ? machine : forwardLogs(request, env, machine.name);
+      const token = /^Bearer\s+(\S+)$/i.exec(request.headers.get("authorization") ?? "")?.[1];
+      const who = token ? await identify(env, token, Date.now()) : null;
+      return who ? forwardLogs(request, env, who) : unauthorized();
     }
     if (path === "/v1/github/installation-token" && request.method === "POST") {
       const machine = await client(request, env);
