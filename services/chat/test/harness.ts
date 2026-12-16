@@ -253,6 +253,18 @@ export class Box {
     await settle();
   }
 
+  /** Hang up, and return once the Desk has handled it: its close echo arrived, so its close handler ran. */
+  async leave(code: number, reason: string): Promise<void> {
+    this.ws.close(code, reason);
+    await vi.waitFor(
+      () => {
+        if (!this.closed) throw new Error("the Desk has not closed its end yet");
+      },
+      { timeout: 10_000, interval: 1 },
+    );
+    await settle();
+  }
+
   /** A durable frame with the next seq. */
   async durable(frame: Record<string, unknown>): Promise<number> {
     const seq = ++this.seq;
