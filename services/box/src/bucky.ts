@@ -1,0 +1,74 @@
+// The bot's way to change itself: the MCP server `bucky`, served by owner.ts beside `chat`. Its tools hold no rules:
+// each call goes to the bot's Desk (`POST /v1/box/change` with the bot token), which judges it as it judges the info
+// column's, versions it, shows the owner a card with Undo, and answers with the result or the reason it refused.
+import type { BuckyAnswer, BuckyCall, BuckyTool } from "../../chat/src/wire.ts";
+
+export const BUCKY_TOOLS: readonly { name: BuckyTool; description: string; inputSchema: object }[] = [
+  {
+    name: "list_settings",
+    description:
+      "List this bot's own settings, each in the shape change_setting takes: its profile, soul, instructions, skills, and routines (kind automation, with when each runs next). Pass kind to list one kind, and key to see one setting whole, a skill's files included. Call it before changing anything.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        kind: { type: "string", enum: ["profile", "soul", "instructions", "skill", "automation"] },
+        key: { type: "string", description: "One setting's key: a skill's name or a routine's id." },
+      },
+    },
+  },
+  {
+    name: "change_setting",
+    description: [
+      "Create, replace, or remove one of this bot's own settings. Each change takes effect at once, and the owner sees it in this chat with an Undo. If it is refused, the answer says why: fix that and call again, or tell the owner what they need to do.",
+      "change is { op: 'put', item: { kind, key, body } } or { op: 'remove', kind, key } (remove takes a skill or a routine). A put replaces the whole setting, so list it first and change only what was asked.",
+      "- A routine, something you do on a schedule: kind 'automation', key a short id of lowercase letters, numbers, and dashes such as 'morning-brief', body { title, trigger: { on: 'schedule', cron, timezone }, prompt, conversation, enabled }. cron has five fields (minute hour day-of-month month day-of-week), such as '0 9 * * 1-5' for 09:00 on weekdays; it runs at most every 5 minutes. timezone is the owner's IANA zone, such as 'Asia/Taipei'; ask them when you do not know it. prompt is what to do on each run, written as an instruction to yourself. conversation is 'new' for a fresh conversation each run, or 'continue' for one that remembers the last run. enabled false pauses it.",
+      "- A rule, something you do when an event happens in one of your connectors (a mention in Slack, a new pull request): kind 'automation' like a routine, with trigger { on: 'event', connection, event }. It needs that connector on this bot; the answer says when it is missing.",
+      "- A skill: kind 'skill', key its name, body { description, files: [{ path: 'SKILL.md', text }, ...] }.",
+      "- Your soul (how you speak and behave) or your instructions: kind 'soul' or 'instructions', key '', body { text }.",
+      "- Your profile: kind 'profile', key '', body { name, job }.",
+    ].join("\n"),
+    inputSchema: { type: "object", properties: { change: { type: "object" } }, required: ["change"] },
+  },
+  {
+    name: "undo_change",
+    description: "Undo one change to this bot's settings by the change number change_setting answered with. Only a setting's latest change can be undone.",
+    inputSchema: { type: "object", properties: { change: { type: "number" } }, required: ["change"] },
+  },
+];
+
+/** Every session reads this with the bot's own instructions, so it reaches for its routines, not this machine's. */
+export const BUCKY_RULES = `## Your settings
+
+You are a bot in Bucky. Your owner talks to you in the Bucky app, and your settings live there, not on this machine: your profile, soul, instructions, skills, and routines. Read and change them only with your bucky tools: list_settings to see them, change_setting to add, change, or remove one, and undo_change to take a change back. Files you edit on this machine for this are overwritten.
+
+A routine is how you do something on a schedule. When the owner asks for something done every day, every week, or at set times, add a routine with change_setting: never cron, a cloud scheduler, or a scheduling skill. At its time the routine's prompt becomes a new turn of yours, so write it as the instruction you will follow then. If it needs access you do not have yet, such as their inbox, set it up anyway and tell the owner what to connect.`;
+
+export const FORWARD_TIMEOUT_MS = 15_000;
+
+export function changeUrl(desk: URL): URL {
+  const url = new URL("/v1/box/change", desk);
+  url.protocol = desk.protocol === "wss:" ? "https:" : "http:";
+  return url;
+}
+
+export function unreachable(why: string): BuckyAnswer {
+  return { ok: false, text: `Bucky could not be reached (${why}), so nothing changed. Tell the owner, and try again later.` };
+}
+
+/** Forward one call and return the Desk's answer. A Desk that cannot be reached is an error the model is told to
+ * report, never a silent success. */
+export async function forward(desk: URL, botToken: string, call: BuckyCall, fetcher: typeof fetch = fetch): Promise<BuckyAnswer> {
+  try {
+    const res = await fetcher(changeUrl(desk), {
+      method: "POST",
+      headers: { authorization: `Bearer ${botToken}`, "content-type": "application/json" },
+      body: JSON.stringify(call),
+      signal: AbortSignal.timeout(FORWARD_TIMEOUT_MS),
+    });
+    if (!res.ok) return unreachable(`HTTP ${res.status}`);
+    const answer = (await res.json()) as Partial<BuckyAnswer>;
+    return typeof answer.ok === "boolean" && typeof answer.text === "string" ? { ok: answer.ok, text: answer.text } : unreachable("an answer it could not read");
+  } catch (error) {
+    return unreachable(error instanceof Error && error.name === "TimeoutError" ? "no answer in time" : "no connection");
+  }
+}

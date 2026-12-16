@@ -1,5 +1,6 @@
 // The bot's settings on its machine: the bundle written where Claude Code reads it, what the last one wrote removed,
 // the library's own skills left alone, and the Desk told which revision the box holds.
+import { BUCKY_RULES } from "../src/bucky.ts";
 import assert from "node:assert/strict";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -20,14 +21,14 @@ describe("applyBundle", () => {
   test("writes the instructions and skills, and removes what the previous bundle wrote", () => {
     const { home, paths } = machine();
     assert.equal(applyBundle(paths, bundle(3, [skill("weekly", undefined, [{ path: "references/notes.md", text: "n" }]), skill("draft")])), null);
-    assert.equal(readFileSync(join(home, ".claude", "rules", "bucky.md"), "utf8"), "# Brew\n\nBe brief.\n");
+    assert.equal(readFileSync(join(home, ".claude", "rules", "bucky.md"), "utf8"), `# Brew\n\nBe brief.\n\n${BUCKY_RULES}\n`);
     assert.equal(readFileSync(join(paths.skills, "weekly", "references", "notes.md"), "utf8"), "n");
     assert.deepEqual(JSON.parse(readFileSync(paths.manifest, "utf8")), { rev: 3, skills: ["weekly", "draft"] });
 
     applyBundle(paths, bundle(4, [skill("weekly")], ""));
     assert.equal(existsSync(join(paths.skills, "draft")), false);
     assert.equal(existsSync(join(paths.skills, "weekly", "references")), false);
-    assert.equal(readFileSync(join(home, ".claude", "rules", "bucky.md"), "utf8"), "# Brew\n");
+    assert.equal(readFileSync(join(home, ".claude", "rules", "bucky.md"), "utf8"), `# Brew\n\n${BUCKY_RULES}\n`);
   });
 
   test("leaves a skill the library installed and says so", () => {

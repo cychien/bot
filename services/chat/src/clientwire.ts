@@ -86,7 +86,9 @@ export type Role = "owner" | "bot" | "divider" | "note" | "card";
  * owner's next message. `outcome` says how it ended once `state` is no longer open. */
 export interface CardView {
   id: string;
-  kind: "ticket" | "grant" | "review" | "question";
+  /** `change`: the bot changed its own settings; open while Undo can still take it back. */
+  kind: "ticket" | "grant" | "review" | "question" | "change";
+  change?: { id: number };
   options?: string[];
   multi?: boolean;
   title: string;

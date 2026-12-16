@@ -179,7 +179,7 @@ export function BotInfo({
                       <span className="library-text">
                         <span className="library-name">{describe(v)}</span>
                         <span className="library-detail">
-                          {when(v.at)} · {v.author === "user" ? "you" : v.author}
+                          {when(v.at)} · {v.author === "user" ? "you" : v.author === "bot" ? info.items.find((i) => i.kind === "profile")?.body.name ?? "the bot" : v.author}
                         </span>
                       </span>
                       {undoable.has(v.id) && (

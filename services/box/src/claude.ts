@@ -60,12 +60,17 @@ export function spawnSpec(
 
 /** tools as this session's MCP server: the bot token, read from the environment by Claude Code's own `${VAR}`
  * expansion so it is not written into the argument list, and this session's id, so tools finds the session's
- * executions again after a resume. And the box's own `chat` server, the same way, when it runs. */
+ * executions again after a resume. And the box's own `chat` and `bucky` servers, the same way, when they run. */
 export function mcpConfig(config: BoxConfig, session: string, owner: OwnerChannel | null = null): string {
   return JSON.stringify({
     mcpServers: {
       tools: { type: "http", url: config.tools.href, headers: { Authorization: "Bearer ${BOT_TOKEN}", "X-Session": session } },
-      ...(owner ? { chat: { type: "http", url: `${owner.url}/mcp/${session}`, headers: { Authorization: `Bearer \${${SECRET_ENV}}` } } } : {}),
+      ...(owner
+        ? {
+            chat: { type: "http", url: `${owner.url}/mcp/${session}`, headers: { Authorization: `Bearer \${${SECRET_ENV}}` } },
+            bucky: { type: "http", url: `${owner.url}/bucky/${session}`, headers: { Authorization: `Bearer \${${SECRET_ENV}}` } },
+          }
+        : {}),
     },
   });
 }

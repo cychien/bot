@@ -4,6 +4,7 @@ import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync 
 import { dirname, join } from "node:path";
 import type { BotBundle } from "../../chat/src/config.ts";
 import type { BoxFrame } from "../../chat/src/wire.ts";
+import { BUCKY_RULES } from "./bucky.ts";
 
 export type SyncedReport = Extract<BoxFrame, { t: "synced" }>;
 
@@ -66,7 +67,7 @@ export function applyBundle(paths: SyncPaths, bundle: BotBundle): string | null 
     written.push(skill.name);
   }
   for (const name of before.skills) if (!written.includes(name)) rmSync(join(paths.skills, name), { recursive: true, force: true });
-  const instructions = [`# ${bundle.profile.name}`, bundle.instructions].filter(Boolean).join("\n\n");
+  const instructions = [`# ${bundle.profile.name}`, bundle.instructions, BUCKY_RULES].filter(Boolean).join("\n\n");
   writeAtomic(paths.rules, `${instructions}\n`);
   writeAtomic(paths.manifest, JSON.stringify({ rev: bundle.rev, skills: written } satisfies Manifest));
   return skipped.length ? `Skipped skills the library already installs: ${skipped.join(", ")}.` : null;

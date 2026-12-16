@@ -244,6 +244,7 @@ code, pre { font-family: ui-monospace, "SF Mono", Menlo, monospace; }
 .card-options .primary { align-self: flex-end; padding: 8px 16px; }
 .card-hint { margin: 0; font-size: 0.8rem; }
 .card.question .card-detail { color: var(--fg); font-size: 0.95rem; }
+.card.change .card-detail { white-space: pre-line; }
 .model-pick { flex: none; display: inline-flex; align-items: center; gap: 6px; max-width: 44vw; padding: 6px 10px; border: 1px solid var(--line); border-radius: 999px; color: var(--fg); font-size: 0.85rem; white-space: nowrap; }
 .model-pick-name { overflow: hidden; text-overflow: ellipsis; font-weight: 500; }
 .model-pick-effort { color: var(--muted); }

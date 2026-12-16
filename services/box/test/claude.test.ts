@@ -71,6 +71,11 @@ describe("spawning", () => {
       url: `http://127.0.0.1:4100/mcp/${S}`,
       headers: { Authorization: "Bearer ${BOX_CHAT_SECRET}" },
     });
+    assert.deepEqual(JSON.parse(offered.argv[offered.argv.indexOf("--mcp-config") + 1]!).mcpServers.bucky, {
+      type: "http",
+      url: `http://127.0.0.1:4100/bucky/${S}`,
+      headers: { Authorization: "Bearer ${BOX_CHAT_SECRET}" },
+    });
     assert.equal(offered.env.BOX_CHAT_SECRET, "s3cret");
     assert.equal(offered.argv.join(" ").includes("s3cret"), false);
     assert.equal(JSON.parse(fresh.argv[fresh.argv.indexOf("--mcp-config") + 1]!).mcpServers.chat, undefined);

@@ -8,7 +8,7 @@ import { ModelPicker } from "./ModelPicker";
 
 const TerminalView = lazy(() => import("./Terminal").then((m) => ({ default: m.TerminalView })));
 import { effortLabel, modelCommand, modelName } from "./models";
-import { decideCard, explain } from "./api";
+import { decideCard, explain, undoChange } from "./api";
 import type { LinkState } from "./socket";
 import { Process } from "./Process";
 import type { Live, Mark, Pending } from "./store";
@@ -429,7 +429,7 @@ function tabName(tab: TabView): string {
 function Message({ message, onAnswer }: { message: MessageView; onAnswer: (text: string) => void }) {
   if (message.role === "divider") return <p className="divider">New conversation</p>;
   if (message.role === "note") return <p className="note">{message.text}</p>;
-  if (message.role === "card" && message.card) return message.card.kind === "question" ? <Question card={message.card} onAnswer={onAnswer} /> : <Card card={message.card} />;
+  if (message.role === "card" && message.card) return message.card.kind === "question" ? <Question card={message.card} onAnswer={onAnswer} /> : <Card card={message.card} bot={message.bot} />;
   if (message.role === "owner")
     return (
       <div className="row owner">
@@ -508,6 +508,7 @@ const CHOICES: Record<CardView["kind"], [string, string, string][]> = {
   grant: [["allow", "Allow", "primary"], ["decline", "Decline", "quiet"]],
   review: [],
   question: [],
+  change: [["undo", "Undo", "quiet"]],
 };
 
 /** The bot's question: tap an option to answer with it, pick several and send them, or type an answer instead. */
@@ -545,7 +546,7 @@ function Question({ card, onAnswer }: { card: CardView; onAnswer: (text: string)
   );
 }
 
-function Card({ card }: { card: CardView }) {
+function Card({ card, bot }: { card: CardView; bot: string }) {
   const [busy, setBusy] = useState<string | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
   const open = card.state === "open";
@@ -554,7 +555,8 @@ function Card({ card }: { card: CardView }) {
     setBusy(decision);
     setProblem(null);
     try {
-      await decideCard(card.id, decision);
+      if (card.kind === "change" && card.change) await undoChange(bot, card.change.id);
+      else await decideCard(card.id, decision);
     } catch (error) {
       setProblem(explain(error));
     } finally {

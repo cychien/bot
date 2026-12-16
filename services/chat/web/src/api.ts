@@ -103,6 +103,11 @@ export function changeInfo(scope: string, base: number, change: Change): Promise
   return call("POST", `/v1/client/bots/${encodeURIComponent(scope)}/info`, { request: crypto.randomUUID(), base, change });
 }
 
+/** Takes back one change of a bot's settings; the Desk refuses it once a later change of the same setting exists. */
+export async function undoChange(bot: string, id: number): Promise<void> {
+  await call("POST", `/v1/client/bots/${encodeURIComponent(bot)}/info`, { request: crypto.randomUUID(), change: { op: "undo", id } });
+}
+
 export function modelSettings(): Promise<ModelSettings> {
   return call("GET", "/v1/client/models");
 }

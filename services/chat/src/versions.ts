@@ -1,4 +1,5 @@
 import { type Automation, type AutomationBody, type AutomationRun, automationProblems, nextDue } from "./automations";
+import type { Applied } from "./bucky";
 import { bundle, parseChange, type Item, type Settings, type Version } from "./config";
 
 interface Stored extends Record<string, SqlStorageValue> {
@@ -101,6 +102,18 @@ export class Versions {
       this.sql.exec("UPDATE projects SET rev = ?, synced_detail = NULL WHERE name = ? OR ? = '*'", id, scope, scope);
       return { id, duplicate: false };
     });
+  }
+
+  /** One applied version beside the body it replaced. */
+  applied(id: number): Applied | null {
+    const row = this.sql.exec("SELECT scope, kind, key, version, body, undoes FROM config_versions WHERE id = ? AND state = 'applied'", id).toArray()[0];
+    if (!row) return null;
+    const before = this.sql.exec<Stored>(
+      "SELECT body FROM config_versions WHERE scope = ? AND kind = ? AND key = ? AND state = 'applied' AND version < ? ORDER BY version DESC LIMIT 1",
+      row.scope, row.kind, row.key, row.version,
+    ).toArray()[0]?.body ?? null;
+    const parse = (body: unknown) => (body === null ? null : JSON.parse(String(body)));
+    return { id, kind: row.kind as Item["kind"], key: String(row.key), body: parse(row.body), before: parse(before), undoes: row.undoes === null ? null : Number(row.undoes) };
   }
 
   /** The live row follows the automation's current version: written with it, so the two never disagree. Running it
