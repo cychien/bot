@@ -1,3 +1,4 @@
+import type { MachinePool } from "./machinepool";
 import type { Vault } from "./vault";
 import type { TelemetryContract } from "../../telemetry/src/contract";
 import type { NoticeSink } from "./contract";
@@ -8,6 +9,7 @@ export interface Env {
   CLOUDFLARE_DEPLOY_TOKEN?: string;
   CLOUDFLARE_ACCOUNT_ID?: string;
   VAULT: DurableObjectNamespace<Vault>;
+  POOL: DurableObjectNamespace<MachinePool>;
   DIRECTORY: D1Database;
   TOKEN_KEYS?: string;
   /** AES-256 key, base64url, sealing every secret the Vault keeps. */

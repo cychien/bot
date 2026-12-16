@@ -1,0 +1,198 @@
+// Machines: where a bot lives. Imports only identity types, so the Desk speaks these without the gateway's code.
+//
+// Two interfaces, one above the other:
+//
+//   MachineContract   what the Desk calls (make, wake, report, destroy). It hides placement, capacity, eviction, the
+//                     wait queue, the doorbell, the keep-awake lease, provider tokens, and the meter's reservations. A
+//                     caller cannot get "full" back: capacity is only ever "starting in a moment".
+//   MachineProvider   what a provider implements (Sprites today; a user's own computer or E2B later; a fake in tests).
+//                     It does single-machine verbs and knows nothing of accounts, the pool, or other machines (A22).
+//
+// The pool between them (pool.ts rules, machinepool.ts state) is written once against MachineProvider.
+//
+// Authority over sleep and billing is outside the machine. The box reports what it is doing, as information; the Desk
+// turns that and what only it knows (turns queued, the last time a person touched the bot) into a `LivenessReport`;
+// the pool alone decides who holds the provider's keep-awake lease, who is suspended, and how long a bot was awake,
+// from those reports and from what the provider itself says is running.
+import type { AccountId, BotId, Identity } from "./identity";
+
+export type ProviderId = string;
+/** A provider's capacity domain: machines in one cell share one running limit. For Sprites, a Fly organization. */
+export type CellId = string;
+/** The machine's name at its provider, unique in the pool. Random (`m` + 12 base32), never derived from the bot: a
+ * machine can be forked before its bot exists (a spare), and a later move of a bot to another cell (out of scope for
+ * v1, in the backlog) stays possible. */
+export type MachineName = string;
+
+/** Where a bot lives. Chosen at create time and stored on the bot's row in the Desk, because its disk is there. */
+export interface MachineRef {
+  provider: ProviderId;
+  cell: CellId;
+  name: MachineName;
+  /** The machine's own HTTPS origin, derived by the provider from (cell, name) when the machine was made, never taken
+   * from the machine. A box's hello must name exactly this origin (chat model.ts `helloProblem`). */
+  origin: string;
+}
+
+export type MachineStatus = "running" | "suspended" | "stopped" | "failed" | "missing";
+
+export interface ExecResult {
+  exit: number;
+  stdout: string;
+  stderr: string;
+}
+
+/** A provider refused for capacity. Never shown to a user: the pool corrects its count and queues the wake. */
+export interface CellFull {
+  full: true;
+  limit: number;
+}
+
+export interface CellInfo {
+  cell: CellId;
+  /** Every cell has its own template: checkpoints, forks and images are scoped to one Fly organization. */
+  /** What the provider lets run at once, as its API reports it; null for no limit. The pool's own setting for the
+   * cell wins (Fly's value was measured wrong once); this is only the default a newly registered cell starts with. */
+  runningLimit: number | null;
+  template: string;
+  /** The account the provider bills this cell to (a Fly billing organization), for the linked-organization cap. */
+  billedBy: string;
+}
+
+/** What a cell is running now, as the provider counts it (for Sprites `GET /v1/sprites` answers
+ * `org: { running, warm, cold, running_limit }` beside the list). The pool reconciles its own count against this. */
+export interface Occupancy {
+  names: MachineName[];
+  running: number;
+  runningLimit: number;
+}
+
+/** What the provider's add-a-cell step did. Fly can create an organization but not fund it, so for Sprites this is
+ * always `owner`: the pool alerts the owner with `step`, and the registered standby takes new bots meanwhile. */
+export type Grown = { added: CellInfo } | { owner: true; step: string };
+
+/** One machine provider. Every verb is safe to repeat: a create of an existing name returns it, a wake of a running
+ * machine is a no-op, a suspend or destroy of one already there succeeds. One contract suite proves an implementation. */
+export interface MachineProvider {
+  readonly id: ProviderId;
+  cell(cell: CellId): Promise<CellInfo>;
+  /** A new machine from the cell's own template. Takes no running slot and does not wake the template; the machine
+   * comes back cold, so its first wake pays a cold boot. Refused when the provider placed it in another cell. */
+  create(cell: CellId, name: MachineName): Promise<MachineRef>;
+  /** Rebuild the cell's template (a new checkpoint). Wakes the template, so the pool admits it like a wake first and
+   * frees the slot when this returns. */
+  rebuildTemplate(cell: CellId): Promise<CellInfo>;
+  /** Makes the machine run and answers once it accepted a request (for Sprites: the doorbell POST, whose inbound
+   * traffic also resets the idle timeout). `body` reaches the box's doorbell. */
+  wake(machine: MachineRef, body: string): Promise<{ woke: true } | CellFull>;
+  /** Hold the machine awake until `until` with no traffic (the provider's keep-awake lease), or release it (null).
+   * Held only by the pool: the box holds none, so nothing on the machine decides that it stays awake. */
+  keepAwake(machine: MachineRef, until: number | null): Promise<void>;
+  /** Returns once the machine is suspended: its slot is free only then (research.md, capacity prototype). */
+  suspend(machine: MachineRef): Promise<void>;
+  destroy(machine: MachineRef): Promise<void>;
+  exec(machine: MachineRef, argv: string[], env: Record<string, string>, timeoutMs: number): Promise<ExecResult>;
+  writeFile(machine: MachineRef, path: string, content: Uint8Array, mode: number): Promise<void>;
+  status(machine: MachineRef): Promise<MachineStatus>;
+  /** Every machine running in the cell now and the provider's own count: what the pool's count is reconciled
+   * against, and the meter's evidence. */
+  occupancy(cell: CellId): Promise<Occupancy>;
+  /** The add-a-cell step: the one place automation waits on the provider. Its fallback is the standby and the alert. */
+  grow(): Promise<Grown>;
+}
+
+/** Why a wake is asked; decides the line's order (a turn outranks an intent) and the log line. */
+export type WakeReason = "message" | "intent" | "automation" | "event" | "terminal" | "create";
+
+/** Each time the pool admits a machine to run, its generation rises. Every report and every fence names the
+ * generation it is about, so a report about an earlier awake stretch can never hold or free a later one. */
+export type Generation = number;
+
+/** What the Desk shows for a wake. There is no error for capacity: `queued` is "starting in a moment". */
+export type WakeAnswer =
+  /** It was running; the doorbell was rung so its box dials the Desk. */
+  | { kind: "awake"; generation: Generation }
+  /** A slot was taken and the doorbell rung; its box dials the Desk next. */
+  | { kind: "waking"; generation: Generation }
+  /** Every slot of its cell is held by a bot with work or a watcher: it wakes at the first free slot, in order, with
+   * no further call; the Desk hears `admitted` on its `MachineSink`. */
+  | { kind: "queued"; ahead: number }
+  /** The account's plan or its own monthly cap has no awake time left to reserve: the bot stays asleep (A20). */
+  | { kind: "paused"; reason: "plan_limit" | "monthly_cap"; message: string }
+  | { kind: "failed"; message: string };
+
+/** The Desk's facts about one awake bot, sent on every change and only then. The Desk is the one reporter per bot;
+ * the pool turns these into busy, watched, or idle with its own runtime settings, so the watch window and the idle
+ * timeout are one number each, in one place.
+ *
+ *   busy          why the bot has work: a turn queued or running, background tasks the box reports, a terminal open,
+ *                 a config sync, the land drain. Non-empty means busy; the strings are for the log only.
+ *   interactedAt  the last time a person actually did something with this bot (typed, sent, clicked, scrolled in its
+ *                 view), as devices told the Desk. Watched = within the pool's watch window of it. A tab merely open
+ *                 or focused is not an interaction.
+ *   workDueAt     the next time the Desk knows work will start (a routine's due time); the pool wakes the machine its
+ *                 prewake ahead of it. Null for none. */
+export interface LivenessReport {
+  generation: Generation;
+  /** Rises with every report of a bot; a report not above the last one seen is dropped. */
+  seq: number;
+  busy: readonly string[];
+  interactedAt: number | null;
+  workDueAt: number | null;
+}
+
+/** What the pool answers a report with: whether it now holds the machine's keep-awake lease. The Desk writes a turn
+ * straight to the box's link only while it is held; otherwise it asks `wake` first. */
+export interface Hold {
+  generation: Generation;
+  held: boolean;
+}
+
+/** What a new bot's machine starts with. */
+export interface MachineSpec {
+  name: string;
+  job: string;
+  /** The session of the bot's first words, which its box opens as it boots (A1). */
+  warm: string | null;
+}
+
+export type MadeMachine =
+  /** Placed, with the bot token on it and its box started; its hello tells the Desk it is ready. */
+  | { kind: "made"; machine: MachineRef; generation: Generation }
+  /** No cell has room right now (every one at its fill line and no standby left): "starting in a moment". The pool
+   * keeps the request in line and makes the machine when a cell is registered or a fill line raised; the Desk hears
+   * `made` on its `MachineSink`. Creation is never refused for capacity. */
+  | { kind: "waiting"; ahead: number }
+  | { error: "bot_limit" | "provider"; message: string };
+
+export interface MachineContract {
+  /** A machine for a new bot, with its bot token on it and its box started. Idempotent on `who`.
+   *
+   *   issueBotToken(who)                    -> bot_limit refusal says why (A12)
+   *   pool.make(who, spec)                  -> one decider places it: a spare in the chosen cell, else a fork
+   *   writeFile(token, box config) + exec(start box), through the same admission as any wake
+   *
+   * The token is written only to the machine; nothing else keeps it. */
+  makeMachine(who: Identity, spec: MachineSpec): Promise<MadeMachine>;
+  /** Wake the bot's machine, or say why not yet. Safe to call for a machine already awake (an intent prewake) and
+   * safe to call twice: a queued machine keeps its place. `warm` names the session the box should have a harness
+   * process ready for. */
+  wake(who: Identity, machine: MachineRef, why: WakeReason, warm: string | null): Promise<WakeAnswer>;
+  /** The Desk's facts about the bot (see `LivenessReport`). The pool decides from them alone, with its settings. */
+  report(who: Identity, machine: MachineRef, report: LivenessReport): Promise<Hold>;
+  /** Revokes the bot's token first, then destroys the machine. A machine already gone counts as destroyed. */
+  destroyMachine(who: Identity, machine: MachineRef): Promise<{ ok: true } | { error: string }>;
+}
+
+/** What the pool tells an account's Desk without being asked. Implemented by chat's `ChatRpc`; every call is safe to
+ * repeat, since the pool resends until it is answered. */
+export interface MachineSink {
+  /** Before the pool suspends a bot it believes idle (to free a slot, or at the end of its idle tail), the owning
+   * Desk confirms it is still idle for `generation` and fences it in the same step: until the next wake, the Desk
+   * sends nothing to the link and asks `wake` for new work, which then waits behind the suspend. `busy`: work or an
+   * interaction arrived since the last report, so the pool leaves it running and takes another victim or none. */
+  confirmIdle(account: AccountId, bot: BotId, generation: Generation): Promise<"fenced" | "busy">;
+  /** A queued wake was admitted, a waiting create was made, or a running bot was paused because its awake time could
+   * not be renewed (A20). The Desk updates what devices show. */
+  machineState(account: AccountId, bot: BotId, state: { kind: "admitted"; generation: Generation } | { kind: "made"; machine: MachineRef; generation: Generation } | { kind: "paused"; reason: "plan_limit" | "monthly_cap"; message: string }): Promise<void>;
+}
