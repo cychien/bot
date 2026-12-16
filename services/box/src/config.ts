@@ -8,6 +8,7 @@
 //     "telemetry": "https://telemetry.<account>.workers.dev/otlp/v1/logs",
 //     "gateway": "https://gateway.<domain>",
 //     "claude": "claude",                                       (optional)
+//     "codex": "codex",                                         (optional; left out of the harnesses when missing)
 //     "modelAuth": { "kind": "gateway" },                       (optional; "subscription" by default)
 //     "spriteEnv": "/.sprite/bin/sprite-env",                   (optional; no keep-awake lease without it)
 //     "hold": { "graceS": 60, "processGraceS": 3600, "doorbellPort": 8080 } }   (optional, each field)
@@ -63,6 +64,7 @@ export interface BoxConfig {
    * and the skills' gateway calls. */
   botToken: string;
   claude: string;
+  codex: string;
   modelAuth: ModelAuth;
   hold: Hold;
   /** The Sprite's guest CLI, for its keep-awake lease (awake.ts); null off a Sprite. */
@@ -190,6 +192,7 @@ export function loadConfig(env: NodeJS.ProcessEnv, home: string): BoxConfig {
     gateway: url(c.gateway, "gateway", "https:"),
     botToken,
     claude: c.claude === undefined ? "claude" : text(c.claude, "claude"),
+    codex: c.codex === undefined ? "codex" : text(c.codex, "codex"),
     modelAuth: modelAuth(c.modelAuth),
     spriteEnv: c.spriteEnv === undefined ? null : text(c.spriteEnv, "spriteEnv"),
     hold: {

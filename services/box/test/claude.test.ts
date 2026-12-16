@@ -33,6 +33,7 @@ const config: BoxConfig = {
   gateway: new URL("https://gateway.example.workers.dev/"),
   botToken: "bot-1",
   claude: "/usr/local/bin/claude",
+  codex: "/usr/local/bin/codex",
   modelAuth: { kind: "subscription" },
   hold: { graceS: 60, processGraceS: 3600, doorbellPort: 8080, stuckS: 1800 },
   spriteEnv: null,

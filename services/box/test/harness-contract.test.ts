@@ -5,9 +5,11 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, it } from "node:test";
 import type { BoxConfig } from "../src/config.ts";
 import { ClaudeHarness } from "../src/harness/claude.ts";
+import { CodexHarness, UPSTREAM_BLOCKED } from "../src/harness/codex.ts";
 import type { Harness, HarnessEvent, HarnessSession } from "../src/harness/harness.ts";
 
 const FAKE = new URL("./fake-claude.mjs", import.meta.url).pathname;
+const FAKE_CODEX = new URL("./fake-codex.mjs", import.meta.url).pathname;
 const SESSION = "33333333-3333-4333-8333-333333333333";
 const SECRET = "oauth-secret-never-emitted";
 
@@ -24,6 +26,7 @@ function config(): BoxConfig {
     gateway: new URL("http://127.0.0.1:9/"),
     botToken: "bot-token-1",
     claude: FAKE,
+    codex: FAKE_CODEX,
     modelAuth: { kind: "subscription" },
     hold: { graceS: 120, processGraceS: 3600, doorbellPort: 0, stuckS: 1800 },
     spriteEnv: null,
@@ -34,16 +37,72 @@ function config(): BoxConfig {
 }
 
 function env(): NodeJS.ProcessEnv {
-  return { PATH: process.env.PATH, HOME: root, FAKE_CLAUDE_STATE: join(root, "state"), FAKE_CLAUDE_LOG: join(root, "starts.jsonl"), CLAUDE_CODE_OAUTH_TOKEN: SECRET };
+  return {
+    PATH: process.env.PATH,
+    HOME: root,
+    FAKE_CLAUDE_STATE: join(root, "state"),
+    FAKE_CLAUDE_LOG: join(root, "starts.jsonl"),
+    FAKE_CODEX_STATE: join(root, "state"),
+    FAKE_CODEX_LOG: join(root, "codex.jsonl"),
+    CLAUDE_CODE_OAUTH_TOKEN: SECRET,
+  };
 }
 
-const HARNESSES: [string, () => Harness][] = [["claude", () => new ClaudeHarness(config(), undefined, undefined, env())]];
+interface Case {
+  make(): Harness;
+  /** The replies to "hello" then "again" in one process. */
+  replies: [string, string];
+  /** It starts a turn by itself when background work ends. */
+  ownTurns: boolean;
+  /** Its catalog's model values. */
+  models: string[];
+  /** It names its sessions itself, so a resume needs that name. */
+  names: boolean;
+  /** The steps of the fake's "tool" turn. */
+  toolSteps: unknown[];
+}
+
+const HARNESSES: [string, Case][] = [
+  [
+    "claude",
+    {
+      make: () => new ClaudeHarness(config(), undefined, undefined, env()),
+      replies: ["echo: hello (turn 1 of this process, 1 in session)", "echo: again (turn 2 of this process, 2 in session)"],
+      ownTurns: true,
+      models: ["default", "opus", "haiku"],
+      names: false,
+      toolSteps: [
+        { kind: "tool", id: "t1", name: "Bash", summary: "git status", detail: "git status\ngit log" },
+        { kind: "result", id: "t1", text: "clean", failed: false },
+        { kind: "text", text: "echo: tool" },
+      ],
+    },
+  ],
+  [
+    "codex",
+    {
+      make: () => new CodexHarness(config(), undefined, undefined, env()),
+      replies: ["echo: hello (turn 1 of this process)", "echo: again (turn 2 of this process)"],
+      ownTurns: false,
+      models: ["gpt-6.3-astra", "gpt-6.2-astra"],
+      names: true,
+      toolSteps: [
+        { kind: "tool", id: "c1", name: "Bash", summary: "git status", detail: "git status" },
+        { kind: "result", id: "c1", text: "clean", failed: false },
+        { kind: "text", text: "echo: tool (turn 1 of this process)" },
+      ],
+    },
+  ],
+];
 
 class Run {
   readonly events: HarnessEvent[] = [];
   readonly session: HarnessSession;
-  constructor(harness: Harness, resume = false) {
-    this.session = harness.open({ session: { id: SESSION, fresh: !resume }, resume, choice: { model: null, effort: null }, owner: null, machine: null }, (e) => this.events.push(e));
+  constructor(harness: Harness, resume = false, native: string | null = null) {
+    this.session = harness.open({ session: { id: SESSION, fresh: !resume }, resume, native, choice: { model: null, effort: null }, owner: null, machine: null }, (e) => this.events.push(e));
+  }
+  native(): string | null {
+    return (this.events.find((e) => e.t === "native") as { id: string } | undefined)?.id ?? null;
   }
   finished(turn: string) {
     return this.events.filter((e): e is Extract<HarnessEvent, { t: "finished" }> => e.t === "finished" && e.turn === turn);
@@ -61,7 +120,8 @@ beforeEach(() => {
 
 afterEach(() => rmSync(root, { recursive: true, force: true }));
 
-for (const [name, make] of HARNESSES) {
+for (const [name, the] of HARNESSES) {
+  const make = the.make;
   describe(`the ${name} harness keeps the contract`, () => {
     it("finishes each sent turn exactly once, with its reply", async () => {
       const run = new Run(make());
@@ -74,9 +134,9 @@ for (const [name, make] of HARNESSES) {
         run.events.filter((e) => e.t === "started" || e.t === "finished" || e.t === "exited").map((e) => [e.t, "turn" in e ? e.turn : null, e.t === "finished" ? e.reply : null]),
         [
           ["started", "t1", null],
-          ["finished", "t1", "echo: hello (turn 1 of this process, 1 in session)"],
+          ["finished", "t1", the.replies[0]],
           ["started", "t2", null],
-          ["finished", "t2", "echo: again (turn 2 of this process, 2 in session)"],
+          ["finished", "t2", the.replies[1]],
           ["exited", null, null],
         ],
       );
@@ -104,24 +164,49 @@ for (const [name, make] of HARNESSES) {
       assert.deepEqual(run.finished("t1").map((e) => e.outcome), [{ kind: "interrupted" }]);
     });
 
-    it("stays working while background work outlives its turn, then finishes the turn it starts itself", async () => {
+    it("stays working while background work outlives its turn, and stops once it ends", async () => {
       const run = new Run(make());
       run.session.send({ turn: "t1", content: "bg:400", choice: null });
       await run.until("t1", () => run.finished("t1").length === 1);
       assert.deepEqual(run.session.background(60_000), { working: true, holds: true });
-      await run.until("its own turn", () => run.events.some((e) => e.t === "finished" && e.turn.startsWith("own:")));
+      await run.until("the work's end", () => !run.session.background(60_000).working);
       assert.deepEqual(run.session.background(60_000), { working: false, holds: false });
-      const own = run.events.find((e) => e.t === "own")!;
-      assert.deepEqual(run.finished((own as { turn: string }).turn).map((e) => [e.outcome, e.reply]), [[{ kind: "done" }, "the job ended"]]);
+      if (the.ownTurns) {
+        await run.until("its own turn", () => run.events.some((e) => e.t === "finished" && e.turn.startsWith("own:")));
+        const own = run.events.find((e) => e.t === "own")!;
+        assert.deepEqual(run.finished((own as { turn: string }).turn).map((e) => [e.outcome, e.reply]), [[{ kind: "done" }, "the job ended"]]);
+      }
       await run.session.close("wait");
     });
 
-    it("refuses a session another process holds: its turn finishes in-terminal", async () => {
-      writeFileSync(join(root, "state", `${SESSION}.lock`), "");
+    it("resumes a session it ran before, and refuses one another process holds: its turn finishes in-terminal", async () => {
+      const first = new Run(make());
+      first.session.send({ turn: "t1", content: "hello", choice: null });
+      await first.until("t1", () => first.finished("t1").length === 1);
+      await first.session.close("wait");
+      const native = first.native();
+      assert.equal(native !== null, the.names);
+
+      const resumed = new Run(make(), true, native);
+      resumed.session.send({ turn: "t2", content: "again", choice: null });
+      await resumed.until("t2", () => resumed.finished("t2").length === 1);
+      await resumed.session.close("wait");
+      assert.deepEqual(resumed.finished("t2").map((e) => e.outcome), [{ kind: "done" }]);
+      assert.equal(resumed.native(), null);
+
+      writeFileSync(join(root, "state", `${native ?? SESSION}.lock`), "");
+      const held = new Run(make(), true, native);
+      held.session.send({ turn: "t3", content: "hello", choice: null });
+      await held.until("exit", () => held.events.some((e) => e.t === "exited"));
+      assert.deepEqual(held.finished("t3").map((e) => e.outcome), [{ kind: "in-terminal" }]);
+    });
+
+    it("finishes a turn the usage limit refused as limited", async () => {
       const run = new Run(make());
-      run.session.send({ turn: "t1", content: "hello", choice: null });
-      await run.until("exit", () => run.events.some((e) => e.t === "exited"));
-      assert.deepEqual(run.finished("t1").map((e) => e.outcome), [{ kind: "in-terminal" }]);
+      run.session.send({ turn: "t1", content: "limit", choice: null });
+      await run.until("t1", () => run.finished("t1").length === 1);
+      await run.session.close("wait");
+      assert.equal(run.finished("t1")[0]!.outcome.kind, "limited");
     });
 
     it("emits nothing that carries the machine's credentials", async () => {
@@ -134,27 +219,62 @@ for (const [name, make] of HARNESSES) {
       assert.equal(said.includes("bot-token-1"), false);
       assert.deepEqual(
         run.events.filter((e) => e.t === "progress").flatMap((e) => (e as { steps: unknown[] }).steps),
-        [
-          { kind: "tool", id: "t1", name: "Bash", summary: "git status", detail: "git status\ngit log" },
-          { kind: "result", id: "t1", text: "clean", failed: false },
-          { kind: "text", text: "echo: tool" },
-        ],
+        the.toolSteps,
       );
     });
 
-    it("says once what it offers: its models, and the commands and skills of the session", async () => {
+    it("says its models once per machine", async () => {
       const harness = make();
       const first = new Run(harness);
       first.session.send({ turn: "t1", content: "hello", choice: null });
       await first.until("t1", () => first.finished("t1").length === 1);
       await first.session.close("wait");
-      const second = new Run(harness, true);
+      const second = new Run(harness, true, first.native());
       second.session.send({ turn: "t2", content: "hello", choice: null });
       await second.until("t2", () => second.finished("t2").length === 1);
       await second.session.close("wait");
-      assert.deepEqual(first.events.filter((e) => e.t === "catalog").map((e) => (e as { catalog: { models: { value: string }[] } }).catalog.models.map((m) => m.value)), [["default", "opus", "haiku"]]);
+      assert.deepEqual(first.events.filter((e) => e.t === "catalog").map((e) => (e as { catalog: { models: { value: string }[] } }).catalog.models.map((m) => m.value)), [the.models]);
       assert.deepEqual(second.events.filter((e) => e.t === "catalog"), []);
-      assert.deepEqual(first.events.find((e) => e.t === "offers"), { t: "offers", commands: ["compact", "seo-data"], skills: ["seo-data"] });
     });
   });
 }
+
+describe("the claude harness", () => {
+  it("says the commands and skills of the session", async () => {
+    const run = new Run(HARNESSES[0]![1].make());
+    run.session.send({ turn: "t1", content: "hello", choice: null });
+    await run.until("t1", () => run.finished("t1").length === 1);
+    await run.session.close("wait");
+    assert.deepEqual(run.events.find((e) => e.t === "offers"), { t: "offers", commands: ["compact", "seo-data"], skills: ["seo-data"] });
+  });
+});
+
+describe("the codex harness", () => {
+  it("runs each turn on the model and effort the owner chose", async () => {
+    const run = new Run(HARNESSES[1]![1].make());
+    run.session.send({ turn: "t1", content: "model?", choice: { model: "gpt-6.2-astra", effort: "low" } });
+    await run.until("t1", () => run.finished("t1").length === 1);
+    run.session.send({ turn: "t2", content: "model?", choice: null });
+    await run.until("t2", () => run.finished("t2").length === 1);
+    await run.session.close("wait");
+    assert.deepEqual([run.finished("t1")[0]!.reply, run.finished("t2")[0]!.reply], ["model gpt-6.2-astra effort low", "model gpt-6.2-astra effort low"]);
+  });
+
+  it("ends a turn at once when the provider's edge answers with an HTML 403, instead of waiting out Codex's retries", async () => {
+    const run = new Run(HARNESSES[1]![1].make());
+    const sent = Date.now();
+    run.session.send({ turn: "t1", content: "blocked", choice: null });
+    await run.until("t1", () => run.finished("t1").length === 1);
+    await run.session.close("now");
+    assert.deepEqual(run.finished("t1").map((e) => e.outcome), [{ kind: "error", message: UPSTREAM_BLOCKED }]);
+    assert.ok(Date.now() - sent < 3000);
+  });
+
+  it("reports the turn's token usage from Codex's own count", async () => {
+    const run = new Run(HARNESSES[1]![1].make());
+    run.session.send({ turn: "t1", content: "hello", choice: null });
+    await run.until("t1", () => run.finished("t1").length === 1);
+    await run.session.close("wait");
+    assert.deepEqual(run.finished("t1")[0]!.usage, { apiEquivalentUsd: 0, inputTokens: 100, outputTokens: 20, cacheReadTokens: 10, cacheCreationTokens: 0, durationMs: 42 });
+  });
+});

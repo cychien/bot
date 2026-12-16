@@ -26,6 +26,8 @@ export type TurnId = string;
 export interface SessionRef {
   id: SessionId;
   fresh: boolean;
+  /** The harness a fresh session starts on; a session the box ran before stays on its own. None means Claude Code. */
+  harness?: HarnessId;
 }
 
 /** A file the owner attached, kept in the chat Worker's bucket under `att/<bot>/`, which the box downloads with its own
@@ -284,9 +286,15 @@ export function cut(text: string, limit: number): string {
   return text.length <= limit ? text : text.slice(0, limit - 1) + "…";
 }
 
+export function harnessId(value: unknown): value is HarnessId {
+  return (HARNESSES as readonly unknown[]).includes(value);
+}
+
 function sessionRef(value: unknown): SessionRef | null {
   const v = object(value);
-  return v && id(v.id) && typeof v.fresh === "boolean" ? { id: v.id, fresh: v.fresh } : null;
+  if (!v || !id(v.id) || typeof v.fresh !== "boolean") return null;
+  if (v.harness !== undefined && !harnessId(v.harness)) return null;
+  return { id: v.id, fresh: v.fresh, ...(v.harness === undefined ? {} : { harness: v.harness }) };
 }
 
 function step(value: unknown): Step | null {
