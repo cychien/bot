@@ -152,6 +152,8 @@ const DOES: Record<string, [string, string]> = {
   "slack.message": ["posts in Slack", "post in Slack"],
   "github.issue": ["opens or changes an issue on GitHub", "open or change an issue on GitHub"],
   "github.pull_request": ["opens or changes a pull request on GitHub", "open or change a pull request on GitHub"],
+  "google.mail": ["sends you mail in Gmail", "send you mail in Gmail"],
+  "google.event_soon": ["has an event coming up on Google Calendar", "have an event coming up on Google Calendar"],
 };
 
 /** Who sets a rule off and where, as the owner reads it before allowing it. */

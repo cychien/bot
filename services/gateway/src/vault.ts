@@ -31,8 +31,23 @@ import type { SlackLinkView } from "./connector";
 import { type SlackHook, SlackStore } from "./connectors/slackstore";
 import { installationRepos, type GithubScope } from "./connectors/github";
 import { type GithubConnectionView, type GithubLinkView, GithubStore, type RepoPick } from "./connectors/githubstore";
-import { type GoogleGrant, type GoogleProduct, mintAccess, PRODUCT_NAMES } from "./connectors/google";
-import { type GoogleConnectionView, type GoogleLinkView, GoogleStore } from "./connectors/googlestore";
+import {
+  type CalendarEvent,
+  googleEndpoints,
+  type GoogleGrant,
+  type GoogleProduct,
+  inboxMail,
+  type MailMessage,
+  mailHappening,
+  mintAccess,
+  PRODUCT_NAMES,
+  SOON_EVERY_MS,
+  SOON_MS,
+  soonHappening,
+  WATCH_RENEW_LEFT_MS,
+} from "./connectors/google";
+import { type GoogleConnectionView, type GoogleLinkView, GoogleStore, type GoogleWatch } from "./connectors/googlestore";
+import type { ConnectorEvent } from "./connector";
 
 export interface Lent {
   value: ModelCredential;
@@ -85,7 +100,10 @@ export class Vault extends DurableObject<Env> {
     this.ctx.storage.sql.exec("UPDATE bots SET ended_at = ? WHERE bot = ? AND ended_at IS NULL", Date.now(), bot);
     if (account) await this.slack(account).detach(bot, Date.now());
     this.github().detach(bot);
-    if (account) this.google(account).detach(bot);
+    if (account) {
+      this.google(account).detach(bot);
+      await this.googleSoon();
+    }
   }
 
   async slackLinks(account: AccountId): Promise<SlackLinkView[]> {
@@ -170,10 +188,13 @@ export class Vault extends DurableObject<Env> {
   async googleLinked(account: AccountId, grant: GoogleGrant): Promise<void> {
     await this.google(account).link(grant.subject, grant.email, grant.products, grant.refreshToken, Date.now());
     this.googleAccessCache.delete(grant.subject);
+    await this.googleSoon();
   }
 
   async googleAttach(account: AccountId, bot: BotId, subject: string, products: GoogleProduct[]): Promise<GoogleConnectionView | { error: string }> {
-    return this.google(account).attach(bot, subject, products, Date.now());
+    const done = this.google(account).attach(bot, subject, products, Date.now());
+    if (!("error" in done)) await this.googleSoon();
+    return done;
   }
 
   async googleConnection(account: AccountId, bot: BotId): Promise<GoogleConnectionView | null> {
@@ -182,6 +203,7 @@ export class Vault extends DurableObject<Env> {
 
   async googleDetach(account: AccountId, bot: BotId): Promise<{ ok: true }> {
     this.google(account).detach(bot);
+    await this.googleSoon();
     return { ok: true };
   }
 
@@ -192,14 +214,141 @@ export class Vault extends DurableObject<Env> {
     const connection = store.connection(bot);
     if (!connection) return { error: `This bot has no Google connector. The owner adds one in its settings to give it ${PRODUCT_NAMES[product]}.` };
     if (!connection.products.includes(product)) return { error: `This bot's Google connector does not include ${PRODUCT_NAMES[product]}. The owner adds it in its settings.` };
+    return this.googleToken(store, connection.subject);
+  }
+
+  /** New inbox mail in `mailbox` since the last push, as one `google.mail` per message for each bot given Gmail. The
+   * history id moves on only once the messages are read, so a failed push is caught up by the next. */
+  async googleMailArrived(account: AccountId, mailbox: string, pushed: string): Promise<ConnectorEvent[]> {
+    const store = this.google(account);
+    const link = store.watches().find((w) => w.mailbox === mailbox);
+    if (!link || link.gmail.length === 0) return [];
+    if (link.historyId === null) {
+      store.advance(link.subject, pushed);
+      return [];
+    }
+    const token = await this.googleToken(store, link.subject);
+    if ("error" in token) return [];
+    const gmail = googleEndpoints(this.env).gmail;
+    const get = (path: string) => fetch(`${gmail}${path}`, { headers: { authorization: `Bearer ${token.token}` } });
+    const added: MailMessage[] = [];
+    let latest = link.historyId;
+    let page: string | undefined;
+    for (let pages = 0; pages < 5; pages++) {
+      const query = new URLSearchParams({ startHistoryId: link.historyId, historyTypes: "messageAdded", labelId: "INBOX", maxResults: "100", ...(page ? { pageToken: page } : {}) });
+      const response = await get(`/users/me/history?${query}`).catch(() => null);
+      if (response?.status === 404) {
+        store.advance(link.subject, pushed);
+        return [];
+      }
+      if (!response?.ok) return [];
+      const body = (await response.json()) as { history?: { messagesAdded?: { message: MailMessage }[] }[]; historyId?: string; nextPageToken?: string };
+      for (const h of body.history ?? []) for (const a of h.messagesAdded ?? []) if (inboxMail(a.message.labelIds)) added.push(a.message);
+      if (body.historyId) latest = body.historyId;
+      page = body.nextPageToken;
+      if (!page) break;
+    }
+    const unique = [...new Map(added.map((m) => [m.id, m])).values()].slice(-20);
+    const read = await Promise.all(unique.map(async (m) => (await get(`/users/me/messages/${m.id}?format=full`).catch(() => null))?.json().catch(() => null) as Promise<MailMessage | null>));
+    store.advance(link.subject, BigInt(latest) > BigInt(pushed) ? latest : pushed);
     const now = Date.now();
-    const cached = this.googleAccessCache.get(connection.subject);
+    return read
+      .filter((m): m is MailMessage => m !== null && typeof m.id === "string" && inboxMail(m.labelIds))
+      .flatMap((m) => {
+        const h = mailHappening(m, mailbox);
+        return link.gmail.map((bot): ConnectorEvent => ({ id: `gmail:${link.subject}:${m.id}`, kind: "google.mail", bot, connection: "google", ...h, reply: null, at: now }));
+      });
+  }
+
+  /** Keeps each link's Gmail watch while a bot is given Gmail (renewed about daily, stopped when none is), and announces
+   * Calendar events about to start to the bots given Calendar. */
+  async alarm(): Promise<void> {
+    const account = GoogleStore.account(this.ctx.storage.sql) as AccountId | null;
+    if (!account) return;
+    const store = this.google(account);
+    const now = Date.now();
+    for (const link of store.watches()) {
+      await this.googleWatch(store, link, now).catch((e: unknown) => console.log(JSON.stringify({ "event.name": "gateway.google_watch_failed", "gateway.message": String(e) })));
+      if (link.calendar.length) await this.googleCalendar(account, store, link, now).catch((e: unknown) => console.log(JSON.stringify({ "event.name": "gateway.google_calendar_failed", "gateway.message": String(e) })));
+    }
+    await this.googleSoon(false);
+  }
+
+  private async googleWatch(store: GoogleStore, link: GoogleWatch, now: number): Promise<void> {
+    const gmail = googleEndpoints(this.env).gmail;
+    const watching = link.watchExpires !== null;
+    if (link.gmail.length === 0) {
+      if (!watching) return;
+      const token = await this.googleToken(store, link.subject);
+      if (!("error" in token)) await fetch(`${gmail}/users/me/stop`, { method: "POST", headers: { authorization: `Bearer ${token.token}` } });
+      store.watched(link.subject, null, null);
+      return;
+    }
+    if (!this.env.GOOGLE_PUSH_TOPIC || (watching && link.watchExpires! - now > WATCH_RENEW_LEFT_MS)) return;
+    const token = await this.googleToken(store, link.subject);
+    if ("error" in token) return;
+    const response = await fetch(`${gmail}/users/me/watch`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${token.token}`, "content-type": "application/json" },
+      body: JSON.stringify({ topicName: this.env.GOOGLE_PUSH_TOPIC, labelIds: ["INBOX"], labelFilterBehavior: "INCLUDE" }),
+    });
+    const body = (await response.json().catch(() => ({}))) as { historyId?: string; expiration?: string };
+    if (!response.ok || !body.expiration) throw new Error(`Gmail refused the watch (${response.status})`);
+    store.watched(link.subject, link.historyId ?? body.historyId ?? null, Number(body.expiration));
+    console.log(JSON.stringify({ "event.name": "gateway.google_watched", "gateway.renewed": watching }));
+  }
+
+  private async googleCalendar(account: AccountId, store: GoogleStore, link: GoogleWatch, now: number): Promise<void> {
+    const token = await this.googleToken(store, link.subject);
+    if ("error" in token) return;
+    const query = new URLSearchParams({ timeMin: new Date(now).toISOString(), timeMax: new Date(now + SOON_MS).toISOString(), singleEvents: "true", orderBy: "startTime", maxResults: "20" });
+    const response = await fetch(`${googleEndpoints(this.env).calendar}/calendars/primary/events?${query}`, { headers: { authorization: `Bearer ${token.token}` } });
+    if (!response.ok) return;
+    const items = ((await response.json()) as { items?: CalendarEvent[] }).items ?? [];
+    const events: ConnectorEvent[] = [];
+    for (const item of items) {
+      const soon = soonHappening(item, link.mailbox, now);
+      if (!soon || !store.announce(link.subject, soon.key, now)) continue;
+      const { key, ...h } = soon;
+      for (const bot of link.calendar) events.push({ id: `calendar:${link.subject}:${key}`, kind: "google.event_soon", bot, connection: "google", ...h, reply: null, at: now });
+    }
+    if (events.length === 0) return;
+    const triggered = (await this.env.NOTICES?.trigger?.(account, events).catch(() => null)) ?? null;
+    console.log(JSON.stringify({
+      "event.name": "gateway.google_event",
+      "gateway.kind": "google.event_soon",
+      "gateway.bots": events.length,
+      "gateway.runs": triggered?.reduce((n, t) => n + t.runs, 0) ?? null,
+      "gateway.delivered": triggered !== null,
+    }));
+  }
+
+  /** Sets the next alarm: at once after a change (`now`), then every SOON_EVERY_MS while a bot is given Calendar, else
+   * when the first Gmail watch is due for renewal, else none. */
+  private async googleSoon(now = true): Promise<void> {
+    const account = GoogleStore.account(this.ctx.storage.sql) as AccountId | null;
+    if (!account) return;
+    const at = Date.now();
+    if (now) return this.ctx.storage.setAlarm(at + 1_000);
+    const links = this.google(account).watches();
+    const due = [
+      ...(links.some((l) => l.calendar.length) ? [at + SOON_EVERY_MS] : []),
+      ...links.filter((l) => l.gmail.length && l.watchExpires !== null).map((l) => Math.max(at + 60_000, l.watchExpires! - WATCH_RENEW_LEFT_MS)),
+      ...(links.some((l) => l.gmail.length && l.watchExpires === null && this.env.GOOGLE_PUSH_TOPIC) ? [at + 3_600_000] : []),
+    ];
+    if (due.length) await this.ctx.storage.setAlarm(Math.min(...due));
+    else await this.ctx.storage.deleteAlarm();
+  }
+
+  private async googleToken(store: GoogleStore, subject: string): Promise<{ token: string } | { error: string }> {
+    const now = Date.now();
+    const cached = this.googleAccessCache.get(subject);
     if (cached && cached.expiresAt - 60_000 > now) return { token: cached.token };
-    const refresh = await store.refreshToken(connection.subject);
+    const refresh = await store.refreshToken(subject);
     if (!refresh) return { error: "This bot's Google account is no longer connected." };
     const minted = await mintAccess(this.env, refresh, now);
     if ("error" in minted) return { error: minted.error };
-    this.googleAccessCache.set(connection.subject, minted);
+    this.googleAccessCache.set(subject, minted);
     return { token: minted.token };
   }
 

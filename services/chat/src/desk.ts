@@ -1498,7 +1498,13 @@ export class Desk extends DurableObject<Env> {
     }
     if (frame.t === "synced") {
       const project = this.projectOfSprite(sprite);
-      if (!project || !attachment(ws).config || this.projectRow(project.name)?.rev !== frame.rev) return;
+      if (!project || !attachment(ws).config) return;
+      const rev = Number(this.projectRow(project.name)?.rev ?? 0);
+      if (frame.ok && frame.rev > rev) {
+        this.sql.exec("UPDATE projects SET rev = ? WHERE name = ?", frame.rev + 1, project.name);
+        return this.syncConfig(project);
+      }
+      if (rev !== frame.rev) return;
       this.sql.exec("UPDATE projects SET synced_rev = ?, synced_detail = ? WHERE name = ?", frame.ok ? frame.rev : null, frame.detail, project.name);
       this.event(project.name, { kind: "info", bot: project.name, rev: frame.rev }, now);
       if (frame.ok && attachment(ws).synced !== frame.rev) {

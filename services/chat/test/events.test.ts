@@ -2,7 +2,7 @@ import { env, runInDurableObject } from "cloudflare:test";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ConnectorEvent } from "../../gateway/src/connector";
 import type { BotId } from "../../gateway/src/identity";
-import type { Automation, AutomationRow } from "../src/automations";
+import { type Automation, type AutomationRow, describeRule } from "../src/automations";
 import type { Settings } from "../src/config";
 import { desk } from "../src/desk";
 import { STRANGER_NOTE, directAsk, eventRunKey, fired, runInput, standing } from "../src/rules";
@@ -85,6 +85,22 @@ describe("what an event may do", () => {
       row(rule({ id: "slack" }, { place: null })),
     ];
     expect(fired(rows, merged, "stranger").map((r) => r.automation.id)).toEqual(["site", "all"]);
+  });
+
+  it("fires a Gmail rule on mail from the one sender it names, and a calendar rule on the owner's own event", () => {
+    const mail = event({ kind: "google.mail", connection: "google", place: "ana@example.com", actor: { id: "bea@example.com", name: "Bea Roe", isOwner: false }, fields: { from: "bea@example.com", subject: "Roses" } });
+    const google = (id: string, trigger: Record<string, unknown>) => row(rule({ id }, { connection: "google", place: null, ...trigger }));
+    const rows = [
+      google("bea", { event: "google.mail", filter: { from: "bea@example.com" } }),
+      google("cy", { event: "google.mail", filter: { from: "cy@example.com" } }),
+      google("mine-only", { event: "google.mail", from: "owner" }),
+      google("soon", { event: "google.event_soon", from: "owner" }),
+    ];
+    expect(fired(rows, mail, "stranger").map((r) => r.automation.id)).toEqual(["bea"]);
+    const soon = event({ kind: "google.event_soon", connection: "google", place: "ana@example.com", actor: { id: "ana@example.com", name: "ana@example.com", isOwner: true }, fields: { minutes: "10" } });
+    expect(fired(rows, soon, "owner").map((r) => r.automation.id)).toEqual(["soon"]);
+    expect(describeRule({ on: "event", connection: "google", event: "google.mail", place: null, filter: { from: "bea@example.com" }, from: "anyone" })).toBe("Anyone sends you mail in Gmail, where from is bea@example.com");
+    expect(describeRule({ on: "event", connection: "google", event: "google.event_soon", place: null, filter: {}, from: "owner" })).toBe("You have an event coming up on Google Calendar");
   });
 
   it("runs a mention for the owner and the people they allow, and tells anyone else privately", () => {

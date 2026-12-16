@@ -135,6 +135,21 @@ describe("a change reaches the bot by its next turn", () => {
     expect((await info("brew-site")).synced).toBe(true);
   });
 
+  it("moves past a revision the box holds that is newer than the Desk's, and runs the turn once the box takes it", async () => {
+    const box = await Box.connect("bot-brew", { caps: ["config"] });
+    await tick(0);
+    const rev = (await change("brew-site", 0, soul("Calm."))).body.rev;
+    await box.send({ t: "synced", rev: rev + 5, ok: true, detail: null });
+    await tick(0);
+    expect(box.received.filter((f) => f.t === "sync")).toEqual([{ t: "sync", rev }, { t: "sync", rev: rev + 6 }]);
+
+    const phone = await device();
+    await phone.send({ t: "send", bot: "brew-site", clientId: "c1", text: "hi" });
+    await box.send({ t: "synced", rev: rev + 6, ok: true, detail: null });
+    await tick(0);
+    expect(box.received.filter((f) => f.t === "turn").map((f) => f.t === "turn" && f.rev)).toEqual([rev + 6]);
+  });
+
   it("tells the owner an older box must update before it runs turns on new settings", async () => {
     const box = await Box.connect("bot-brew");
     await tick(0);

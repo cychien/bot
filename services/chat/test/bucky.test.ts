@@ -207,6 +207,18 @@ describe("a rule the bot makes that others set off", () => {
     expect(await decide(id!, false)).toEqual({ status: 409, body: { error: "This change was already decided." } });
   });
 
+  it("moves the bot's revision forward when a rule is allowed after a later change, so the box takes it", async () => {
+    await asked("triage what people post in #bugs");
+    await connectSlack();
+    await bucky({ id: "1", tool: "change_setting", args: { change: triage() } });
+    const [id] = await pending();
+    await bucky({ id: "2", tool: "change_setting", args: { change: { op: "put", item: { kind: "soul", key: "", body: { text: "Calm." } } } } });
+    const before = (await info("brew-site")).rev;
+    expect(before).toBeGreaterThan(id!);
+    expect(await decide(id!, true)).toEqual({ status: 200, body: { ok: true } });
+    expect((await info("brew-site")).rev).toBe(before + 1);
+  });
+
   it("drops a declined rule, and one the owner changed since", async () => {
     await asked("triage what people post in #bugs");
     await connectSlack();

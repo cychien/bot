@@ -77,6 +77,11 @@ export interface Env {
   GOOGLE_SIGNIN_API?: string;
   /** Every Google endpoint the connector calls, under one local stand-in; unset in production. */
   GOOGLE_CONNECT_API?: string;
+  /** The Pub/Sub topic Gmail watches publish to, `projects/<project>/topics/<topic>`. */
+  GOOGLE_PUSH_TOPIC?: string;
+  /** The push subscription's OIDC audience and service account, which /hooks/google checks. */
+  GOOGLE_PUSH_AUDIENCE?: string;
+  GOOGLE_PUSH_ACCOUNT?: string;
   TIMEZONE?: string;
   DATAFORSEO_BASE?: string;
   /** The RP ID of the gateway's own passkey pages; unset, the page's host. On the owner's domain it is the domain itself,
