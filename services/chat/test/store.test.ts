@@ -5,7 +5,7 @@ import type { Version } from "../src/config";
 import { describe as describe_, latestVersions } from "../web/src/history";
 import { EMPTY, type State, closedTabs, markOf, openTabs, reduce, runningCount } from "../web/src/store";
 
-const tab = (id: string, extra: Partial<TabView> = {}): TabView => ({ id, bot: "brew", title: id, main: false, closedAt: null, running: false, queued: false, lastActivityAt: 0, model: null, effort: null, ...extra });
+const tab = (id: string, extra: Partial<TabView> = {}): TabView => ({ id, bot: "brew", title: id, main: false, closedAt: null, running: false, queued: false, lastActivityAt: 0, model: null, effort: null, harness: "claude", ...extra });
 const message = (id: number, tabId: string, extra: Partial<MessageView> = {}): MessageView => ({
   id,
   bot: "brew",
@@ -64,6 +64,13 @@ describe("tabs in the client", () => {
     delete (old as Partial<State>).tabs;
     expect(reduce(EMPTY, { kind: "restore", state: old })).toBe(EMPTY);
   });
+
+  it("drops a state saved before each agent's models were kept, which events alone never fill, and keeps a newer one", () => {
+    const old = { ...EMPTY, seq: 4, tabs: [tab("main:brew", { main: true })] } as unknown as State;
+    delete (old as Partial<State>).catalogs;
+    expect(reduce(EMPTY, { kind: "restore", state: old })).toBe(EMPTY);
+    expect(reduce(EMPTY, { kind: "restore", state: { ...old, catalogs: { brew: { codex: [] } } } }).catalogs).toEqual({ brew: { codex: [] } });
+  });
 });
 
 describe("frames a newer Desk sends", () => {
@@ -74,6 +81,16 @@ describe("frames a newer Desk sends", () => {
     expect(told.seq).toBe(7);
     const unknown = { t: "presence", bot: "brew", presence: "awake" } as unknown as ServerFrame;
     expect(reduce(told, { kind: "frame", frame: unknown })).toBe(told);
+  });
+
+  it("keeps each agent's models per bot, and replaces only the agent a catalog names", () => {
+    const opus = { value: "opus", name: "Opus", description: "", efforts: [] };
+    const gpt = { value: "gpt-5.5", name: "GPT-5.5", description: "", efforts: ["low"] };
+    const state = snapshot([tab("main:brew", { main: true })], []);
+    const withClaude = reduce(state, { kind: "frame", frame: { t: "event", seq: 2, kind: "catalog", bot: "brew", harness: "claude", models: [opus] } });
+    const withBoth = reduce(withClaude, { kind: "frame", frame: { t: "event", seq: 3, kind: "catalog", bot: "brew", harness: "codex", models: [gpt] } });
+    expect(withBoth.catalogs).toEqual({ brew: { claude: [opus], codex: [gpt] } });
+    expect(reduce(withBoth, { kind: "frame", frame: { t: "event", seq: 4, kind: "catalog", bot: "brew", harness: "codex", models: [] } }).catalogs).toEqual({ brew: { claude: [opus], codex: [] } });
   });
 });
 

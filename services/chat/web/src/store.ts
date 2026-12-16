@@ -1,4 +1,4 @@
-import { type AttachmentRef, type BotView, type Command, type LibrarySync, type MessageView, type ModelOption, type ProcessStep, type ServerFrame, type TabView, type TurnView, fold } from "../../src/clientwire";
+import { type AttachmentRef, type BotView, type Catalogs, type Command, type LibrarySync, type MessageView, type ModelOption, type ProcessStep, type ServerFrame, type TabView, type TurnView, fold } from "../../src/clientwire";
 
 /** A message this device sent that the Desk has not confirmed yet. */
 export interface Pending {
@@ -34,13 +34,15 @@ export interface State {
   commands: Record<string, Command[]>;
   /** The models the owner can pick for each bot, as Claude Code on its Sprite last listed them. */
   models: Record<string, ModelOption[]>;
+  /** The models each of a bot's agents offers, by bot. */
+  catalogs: Record<string, Catalogs>;
   /** The newest message id this device showed in each tab; a later one from the bot is unread. */
   seen: Record<string, number>;
   /** Which bots hold the library the owner saved last, as the Desk last said. */
   library: LibrarySync | null;
 }
 
-export const EMPTY: State = { seq: null, bots: [], tabs: [], messages: {}, live: {}, pending: [], complete: {}, commands: {}, models: {}, seen: {}, library: null, infoSeq: {} };
+export const EMPTY: State = { seq: null, bots: [], tabs: [], messages: {}, live: {}, pending: [], complete: {}, commands: {}, models: {}, catalogs: {}, seen: {}, library: null, infoSeq: {} };
 
 export type Action =
   | { kind: "frame"; frame: ServerFrame }
@@ -101,15 +103,16 @@ function without(state: State, id: string): State {
 export function reduce(state: State, action: Action): State {
   switch (action.kind) {
     case "restore":
-      // A state saved before tabs keys its messages by bot: the snapshot replaces it.
-      if (!Array.isArray(action.state.tabs)) return state;
+      // A state saved before tabs keys its messages by bot, and one before catalogs lacks what only a snapshot carries:
+      // the snapshot replaces it.
+      if (!Array.isArray(action.state.tabs) || action.state.catalogs === undefined) return state;
       return {
         ...action.state,
         models: action.state.models ?? {},
         library: null,
         infoSeq: {},
         bots: action.state.bots.map((b) => ({ ...b, model: b.model ?? null, efforts: b.efforts ?? {} })),
-        tabs: action.state.tabs.map((t) => ({ ...t, model: t.model ?? null, effort: t.effort ?? null })),
+        tabs: action.state.tabs.map((t) => ({ ...t, model: t.model ?? null, effort: t.effort ?? null, harness: t.harness ?? "claude" })),
         live: {},
         pending: action.state.pending.map((p) => ({ ...p, failed: p.failed ?? "Not sent: the app closed first." })),
       };
@@ -139,7 +142,7 @@ function frame(state: State, f: ServerFrame): State {
     case "snapshot": {
       const messages: Record<string, MessageView[]> = {};
       for (const m of f.messages) (messages[m.tab] ??= []).push(m);
-      let next: State = { ...state, seq: f.seq, bots: f.bots, tabs: f.tabs, messages, live: {}, complete: {}, commands: f.commands ?? {}, models: f.models ?? {} };
+      let next: State = { ...state, seq: f.seq, bots: f.bots, tabs: f.tabs, messages, live: {}, complete: {}, commands: f.commands ?? {}, models: f.models ?? {}, catalogs: f.catalogs ?? {} };
       for (const t of f.turns) next = withTurn(next, t);
       const known = new Set(f.messages.map((m) => m.clientId));
       return { ...next, pending: state.pending.filter((p) => !known.has(p.clientId)) };
@@ -151,6 +154,7 @@ function frame(state: State, f: ServerFrame): State {
       if (f.kind === "gone") return without(next, f.id);
       if (f.kind === "commands") return { ...next, commands: { ...next.commands, [f.bot]: f.commands } };
       if (f.kind === "models") return { ...next, models: { ...next.models, [f.bot]: f.models } };
+      if (f.kind === "catalog") return { ...next, catalogs: { ...next.catalogs, [f.bot]: { ...next.catalogs[f.bot], [f.harness]: f.models } } };
       if (f.kind === "tab") return withTab(next, f.tab);
       if (f.kind === "info") return { ...next, infoSeq: { ...next.infoSeq, [f.bot]: f.seq } };
       if (f.kind === "bot") return withBot(next, f.bot);

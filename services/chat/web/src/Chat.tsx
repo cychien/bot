@@ -1,8 +1,9 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import Markdown from "react-markdown";
 import remarkGfm from "remark-gfm";
-import { type AttachmentRef, type BotView, type CardView, type Command, type MessageView, type ModelOption, type Outcome, type ProcessStep, type TabView, BOT_NAME_LIMIT, TAB_TITLE_LIMIT, attachmentProblem } from "../../src/clientwire";
+import { type AttachmentRef, type BotView, type CardView, type Catalogs, type Command, type MessageView, type Outcome, type ProcessStep, type TabView, BOT_NAME_LIMIT, TAB_TITLE_LIMIT, attachmentProblem } from "../../src/clientwire";
 import { leadingCommand, suggest } from "./commands";
+import type { HarnessId } from "../../src/wire";
 import { ModelPicker } from "./ModelPicker";
 import { effortLabel, modelCommand, modelName } from "./models";
 import { decideCard, explain } from "./api";
@@ -23,8 +24,8 @@ interface Props {
   /** How many of the bot's tabs run now. */
   running: number;
   commands: Command[];
-  /** The models Claude Code on the bot's Sprite offers; empty until it said. */
-  models: ModelOption[];
+  /** The models each agent on the bot's machine offers; an agent's are missing until it said. */
+  catalogs: Catalogs;
   messages: MessageView[];
   pending: Pending[];
   live: Live | null;
@@ -38,7 +39,7 @@ interface Props {
   onRename: (title: string) => void;
   onClose: () => void;
   onReopen: (tab: TabView) => void;
-  onModel: (model: string, effort: string | null) => void;
+  onModel: (model: string, effort: string | null, harness: HarnessId) => void;
   onSend: (text: string, attachments: AttachmentRef[]) => void;
   onResend: (pending: Pending) => void;
   onStop: () => void;
@@ -51,6 +52,7 @@ interface Props {
 
 export function Chat(props: Props) {
   const { bot, tab, messages, pending, live, link } = props;
+  const models = props.catalogs[tab.harness] ?? [];
   const scroller = useRef<HTMLDivElement>(null);
   const top = useRef<HTMLDivElement>(null);
   const stuck = useRef(true);
@@ -87,10 +89,10 @@ export function Chat(props: Props) {
 
   /** `/model` and `/effort` act here, as in Claude Code, so the Desk knows the model the tab runs on. */
   function command(text: string): boolean {
-    const asked = modelCommand(text, props.models, tab, bot.efforts);
+    const asked = modelCommand(text, models, tab, bot.efforts);
     if (asked === null) return false;
     if (asked.kind === "pick") setPicking(true);
-    else props.onModel(asked.model, asked.effort);
+    else props.onModel(asked.model, asked.effort, tab.harness);
     return true;
   }
 
@@ -139,8 +141,8 @@ export function Chat(props: Props) {
           <h2>{bot.name}</h2>
           <p className={`status${working ? " busy" : bot.state === "failed" ? " warn" : ""}`}>{status}</p>
         </div>
-        <button className="quiet model-pick" aria-label={`Model: ${modelName(props.models, tab.model)}${tab.effort ? `, ${effortLabel(tab.effort)} effort` : ""}`} onClick={() => setPicking(true)} disabled={link !== "open"}>
-          <span className="model-pick-name">{modelName(props.models, tab.model)}</span>
+        <button className="quiet model-pick" aria-label={`Model: ${modelName(models, tab.model)}${tab.effort ? `, ${effortLabel(tab.effort)} effort` : ""}`} onClick={() => setPicking(true)} disabled={link !== "open"}>
+          <span className="model-pick-name">{modelName(models, tab.model)}</span>
           {tab.effort && <span className="model-pick-effort">{effortLabel(tab.effort)}</span>}
           <svg viewBox="0 0 12 12" width="10" height="10" aria-hidden="true">
             <path d="M2.5 4.5 6 8l3.5-3.5" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
@@ -226,7 +228,11 @@ export function Chat(props: Props) {
       {menu && <div className="menu-scrim" onClick={() => setMenu(false)} />}
       <ModelPicker
         open={picking}
-        models={props.models}
+        catalogs={props.catalogs}
+        harness={tab.harness}
+        harnesses={bot.harnesses ?? ["claude"]}
+        botHarness={bot.harness ?? "claude"}
+        running={tab.running}
         model={tab.model}
         effort={tab.effort}
         efforts={bot.efforts}

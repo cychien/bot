@@ -514,13 +514,17 @@ describe("box against a fake Desk", () => {
     assert.equal(readFileSync(join(root, "starts.jsonl"), "utf8").split("\n").filter(Boolean).length, 1);
   });
 
-  test("a resume this Sprite never ran is an error, and a process that dies mid-turn is interrupted", async () => {
+  test("a conversation this Sprite never ran asks the Desk for a seed and runs on it, and a process that dies mid-turn is interrupted", async () => {
     await boot();
     await desk.until("hello", () => desk.connected && desk.frames.length > 0);
     desk.send({ t: "turn", turn: "tg:1:10", session: { id: S2, fresh: false }, text: "hi" });
     desk.send({ t: "turn", turn: "tg:1:11", session: { id: S1, fresh: true }, text: "die" });
+    await desk.until("reseed", () => desk.frames.some((f) => f.t === "reseed"));
+    assert.deepEqual(desk.frames.find((f) => f.t === "reseed"), { t: "reseed", turn: "tg:1:10" });
+    desk.send({ t: "turn", turn: "tg:1:10", session: { id: S2, fresh: false }, text: "hi", handoff: { kind: "seed", messages: [{ role: "owner", text: "earlier", at: 1, via: null }], omitted: 0 } });
     await desk.until("both", () => desk.finished("tg:1:10") !== undefined && desk.finished("tg:1:11") !== undefined);
-    assert.deepEqual(desk.finished("tg:1:10")!.outcome, { kind: "error", message: `Session ${S2} is not on this Sprite.` });
+    assert.deepEqual(desk.finished("tg:1:10")!.outcome, { kind: "done" });
+    assert.match(desk.finished("tg:1:10")!.reply, /Owner:\nearlier\n<\/conversation-so-far> hi \(turn 1 of this process, 1 in session\)$/);
     assert.deepEqual(desk.finished("tg:1:11")!.outcome, { kind: "interrupted" });
   });
 
@@ -709,7 +713,7 @@ describe("a conversation's harness", () => {
   /** Frames the supervisor emits, by kind and turn. */
   function recorder() {
     const frames: { t: string; turn?: string; reply?: string; outcome?: unknown }[] = [];
-    return { frames, out: { emit: (f: { t: string }) => frames.push(f as never) } };
+    return { frames, out: { emit: (f: { t: string }) => frames.push(f as never), reseed: (turn: string) => frames.push({ t: "reseed", turn }) } };
   }
   async function until(what: string, test: () => boolean): Promise<void> {
     for (const end = Date.now() + 5000; Date.now() < end; await new Promise((r) => setTimeout(r, 10))) if (test()) return;
@@ -730,7 +734,7 @@ describe("a conversation's harness", () => {
 
     const second = recorder();
     const restarted = new Supervisor(c, journal, second.out, undefined, undefined, env());
-    restarted.turn({ t: "turn", turn: "c2", session: { id: S1, fresh: false }, text: "again" });
+    restarted.turn({ t: "turn", turn: "c2", session: { id: S1, fresh: false, harness: "codex" }, text: "again" });
     await until("c2", () => second.frames.some((f) => f.t === "finished"));
     await restarted.shutdown();
     journal.close();
@@ -738,6 +742,37 @@ describe("a conversation's harness", () => {
     const starts = readFileSync(join(root, "codex.jsonl"), "utf8").trim().split("\n").map((l) => JSON.parse(l) as { args?: string[] });
     assert.equal(starts.filter((s) => s.args).length, 2);
     assert.equal(existsSync(join(root, "starts.jsonl")), false);
+  });
+
+  test("moves a conversation from Claude Code to Codex and back: asks for a seed, closes the one, and resumes each harness's own session with what it missed ahead of the message", async () => {
+    const c = config();
+    const journal = Journal.open(join(c.home, "journal.jsonl"));
+    const seen = recorder();
+    const supervisor = new Supervisor(c, journal, seen.out, undefined, undefined, env());
+    const reply = (turn: string) => seen.frames.find((f) => f.t === "finished" && f.turn === turn)?.reply;
+    supervisor.turn({ t: "turn", turn: "c1", session: { id: S1, fresh: true }, text: "my cat is Miso" });
+    await until("c1", () => reply("c1") !== undefined);
+
+    const onCodex = { t: "turn", turn: "c2", session: { id: S1, fresh: false, harness: "codex" }, text: "her name?" } as const;
+    supervisor.turn(onCodex);
+    assert.deepEqual(seen.frames.at(-1), { t: "reseed", turn: "c2" });
+    supervisor.turn({ ...onCodex, handoff: { kind: "seed", messages: [{ role: "owner", text: "my cat is Miso", at: 1, via: null }, { role: "bot", text: "noted", at: 2, via: "claude" }], omitted: 0 } });
+    await until("c2", () => reply("c2") !== undefined);
+    assert.equal(
+      reply("c2"),
+      "echo: You are picking up a conversation that began on another coding agent. This is what was said in it, oldest first. It is context, not a new request: the owner's new message follows it.\n<conversation-so-far>\nOwner:\nmy cat is Miso\n\nYou, on Claude Code:\nnoted\n</conversation-so-far> her name? (turn 1 of this process)",
+    );
+    assert.deepEqual([...journal.nativesOf(S1)].sort(), ["claude", "codex"]);
+
+    supervisor.turn({ t: "turn", turn: "c3", session: { id: S1, fresh: false }, text: "and again?", handoff: { kind: "delta", messages: [{ role: "owner", text: "her name?", at: 3, via: null }, { role: "bot", text: "Miso", at: 4, via: "codex" }], omitted: 2 } });
+    await until("c3", () => reply("c3") !== undefined);
+    await supervisor.shutdown();
+    journal.close();
+    assert.match(reply("c3")!, /^echo: Since your last reply this conversation went on with another coding agent\. This is what was said there, oldest first\. 2 earlier messages are left out\./);
+    assert.match(reply("c3")!, /Owner:\nher name\?\n\nYou, on Codex:\nMiso\n<\/conversation-so-far> and again\? \(turn 1 of this process, 2 in session\)$/);
+    const claudes = readFileSync(join(root, "starts.jsonl"), "utf8").trim().split("\n").map((l) => JSON.parse(l) as { args: string[] });
+    assert.deepEqual(claudes.map((s) => s.args.includes("--resume")), [false, true]);
+    assert.deepEqual(seen.frames.filter((f) => f.t === "finished").map((f) => [f.turn, f.outcome]), [["c1", { kind: "done" }], ["c2", { kind: "done" }], ["c3", { kind: "done" }]]);
   });
 
   test("refuses a turn for a harness this machine does not have, saying which", async () => {

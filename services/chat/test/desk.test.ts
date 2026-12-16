@@ -214,7 +214,7 @@ describe("boxes", () => {
       const columns = (table: string) => sql.exec(`SELECT name FROM pragma_table_info('${table}')`).toArray().map((r) => r.name);
       expect(columns("projects")).not.toContain("chat");
       expect(columns("projects")).not.toContain("topic");
-      expect(columns("turns")).toEqual(["id", "session", "project", "text", "state", "outcome", "reply", "usage", "queued_at", "started_at", "finished_at", "steps", "attachments", "harness", "handoff_through", "writer_epoch", "info", "reply_to"]);
+      expect(columns("turns")).toEqual(["id", "session", "project", "text", "state", "outcome", "reply", "usage", "queued_at", "started_at", "finished_at", "steps", "attachments", "reseed", "harness", "handoff_through", "writer_epoch", "info", "reply_to"]);
       expect(sql.exec("SELECT id, session, state FROM turns").toArray()).toEqual([{ id: t.turn, session: t.session, state: "sent" }]);
       expect(sql.exec("SELECT name FROM projects").toArray()).toEqual([{ name: "brew-site" }]);
     });
@@ -790,7 +790,7 @@ describe("a bot's harness", () => {
     expect(later.frames[0]!.models).toEqual({ "brew-site": CODEX_MODELS });
   });
 
-  it("keeps a conversation's model on the harness it runs on: a pick on the other harness's list, or a new conversation after a switch, does not carry over", async () => {
+  it("keeps a conversation on its harness when the bot's changes; a pick on another harness's list moves it, and a new conversation starts on the bot's", async () => {
     const box = await project();
     await box.send({ t: "hello", v: 1, project: "brew-site", sprite: "brew-site", url: "https://http--brew-site--default--bot-979.sprites.app", hot: [], repos: [], harnesses: ["claude", "codex"] });
     await box.send({ t: "models", models: [...CLAUDE_MODELS, { value: "opus", name: "Opus", description: "Opus", efforts: [] }] });
@@ -805,8 +805,114 @@ describe("a bot's harness", () => {
     expect(box.turns().at(-1)).toMatchObject({ turn: follow.turn, session: { id: first.session, fresh: false }, choice: { model: "opus", effort: null } });
     await box.durable({ t: "finished", turn: follow.turn, outcome: { kind: "done" }, reply: "ok", usage: null, at: now() });
 
+    await phone.send({ t: "model", bot: "brew-site", tab: null, model: "gpt-5.5", effort: "high", harness: "codex" });
+    expect((await rows("SELECT model, efforts FROM projects"))[0]).toEqual({ model: "gpt-5.5", efforts: '{"gpt-5.5":"high"}' });
+    const moved = await ask(box, "three");
+    expect(box.turns().at(-1)).toMatchObject({ turn: moved.turn, session: { id: first.session, fresh: false, harness: "codex" }, choice: { model: "gpt-5.5", effort: "high" } });
+    await box.durable({ t: "finished", turn: moved.turn, outcome: { kind: "done" }, reply: "ok", usage: null, at: now() });
+
+    await phone.send({ t: "harness", bot: "brew-site", harness: "claude" });
     await phone.send({ t: "fresh", bot: "brew-site" });
-    const fresh = await ask(box, "three");
-    expect(box.turns().at(-1)).toMatchObject({ turn: fresh.turn, session: { fresh: true, harness: "codex" }, choice: { model: "gpt-5.5", effort: "high" } });
+    const fresh = await ask(box, "four");
+    expect(box.turns().at(-1)).toMatchObject({ turn: fresh.turn, session: { fresh: true }, choice: { model: null, effort: null } });
+    expect(box.turns().at(-1)!.session.harness).toBeUndefined();
+  });
+});
+
+describe("a conversation across harnesses", () => {
+  const CLAUDE_MODELS = [{ value: "opus", name: "Opus", description: "Opus", efforts: [] }];
+  const CODEX_MODELS = [{ value: "gpt-5.5", name: "GPT-5.5", description: "Frontier", efforts: [] }];
+
+  async function both(): Promise<Box> {
+    const box = await project();
+    await box.send({ t: "hello", v: 1, project: "brew-site", sprite: "brew-site", url: "https://http--brew-site--default--bot-979.sprites.app", hot: [], repos: [], harnesses: ["claude", "codex"] });
+    await box.send({ t: "models", models: CLAUDE_MODELS });
+    await box.send({ t: "models", models: CODEX_MODELS, harness: "codex" });
+    return box;
+  }
+
+  async function exchange(box: Box, text: string, reply: string): Promise<Box["turns"] extends () => (infer T)[] ? T : never> {
+    const asked = await ask(box, text);
+    const frame = box.turns().find((t) => t.turn === asked.turn)!;
+    await box.durable({ t: "accepted", turn: asked.turn });
+    await box.durable({ t: "finished", turn: asked.turn, outcome: { kind: "done" }, reply, usage: null, at: now() });
+    return frame;
+  }
+
+  it("moves an idle conversation to Codex with what was said as a seed, warms Codex while the owner types, and back to Claude Code with only the difference", async () => {
+    const box = await both();
+    const first = await exchange(box, "my cat is called Miso", "Noted: Miso.");
+    expect(first.handoff).toBeUndefined();
+
+    await phone.send({ t: "model", bot: "brew-site", tab: null, model: "gpt-5.5", effort: null, harness: "codex" });
+    await settle();
+    expect(world.rings.map((r) => r.body)).toEqual([{ warm: { id: first.session.id, fresh: false, harness: "codex" } }]);
+    expect(phone.events().filter((e) => e.kind === "tab").at(-1)!.tab).toMatchObject({ harness: "codex", model: "gpt-5.5" });
+
+    const second = await exchange(box, "what is my cat called?", "Miso.");
+    expect(second.session).toEqual({ id: first.session.id, fresh: false, harness: "codex" });
+    expect(second.handoff).toEqual({
+      kind: "seed",
+      messages: [
+        { role: "owner", text: "my cat is called Miso", at: T0, via: null },
+        { role: "bot", text: "Noted: Miso.", at: T0, via: "claude" },
+      ],
+      omitted: 0,
+    });
+    const third = await exchange(box, "and the dog is Udon", "Noted: Udon.");
+    expect(third.handoff).toBeUndefined();
+
+    await phone.send({ t: "model", bot: "brew-site", tab: null, model: "opus", effort: null, harness: "claude" });
+    const fourth = await exchange(box, "name both pets", "Miso and Udon.");
+    expect(fourth.session).toEqual({ id: first.session.id, fresh: false });
+    expect(fourth.handoff).toEqual({
+      kind: "delta",
+      messages: [
+        { role: "owner", text: "what is my cat called?", at: T0, via: null },
+        { role: "bot", text: "Miso.", at: T0, via: "codex" },
+        { role: "owner", text: "and the dog is Udon", at: T0, via: null },
+        { role: "bot", text: "Noted: Udon.", at: T0, via: "codex" },
+      ],
+      omitted: 0,
+    });
+    expect(await rows("SELECT harness, generation, through FROM harness_sessions ORDER BY harness")).toEqual([
+      { harness: "claude", generation: 1, through: 8 },
+      { harness: "codex", generation: 1, through: 6 },
+    ]);
+    expect(notes()).toEqual(["Moved to Codex.", "Moved to Claude Code."]);
+  });
+
+  it("moves a conversation with a turn running once that turn finishes, waking nothing, and never hands over a message still queued", async () => {
+    const box = await both();
+    const first = await exchange(box, "one", "ok one");
+    const running = await ask(box, "two");
+    await box.durable({ t: "accepted", turn: running.turn });
+    await phone.send({ t: "model", bot: "brew-site", tab: null, model: "gpt-5.5", effort: null, harness: "codex" });
+    await phone.send({ t: "send", bot: "brew-site", clientId: "queued", text: "three" });
+    await settle();
+    expect(world.rings).toEqual([]);
+    expect(box.turns().map((t) => t.turn)).toEqual([first.turn, running.turn]);
+
+    await box.durable({ t: "finished", turn: running.turn, outcome: { kind: "done" }, reply: "ok two", usage: null, at: now() });
+    const moved = box.turns().at(-1)!;
+    expect(moved).toMatchObject({ turn: "c:queued", session: { harness: "codex" } });
+    expect(moved.handoff!.messages.map((m) => m.text)).toEqual(["one", "ok one", "two", "ok two"]);
+    expect(notes()).toEqual(["Moves to Codex after this reply."]);
+  });
+
+  it("seeds a harness again when the box lost its session, as a new generation, with the whole conversation", async () => {
+    const box = await both();
+    await exchange(box, "one", "ok one");
+    await phone.send({ t: "model", bot: "brew-site", tab: null, model: "gpt-5.5", effort: null, harness: "codex" });
+    await exchange(box, "two", "ok two");
+    const lost = await ask(box, "three");
+    expect(box.turns().at(-1)!.handoff).toBeUndefined();
+
+    await box.send({ t: "reseed", turn: lost.turn });
+    const again = box.turns().at(-1)!;
+    expect(again.turn).toBe(lost.turn);
+    expect(again.handoff).toEqual({ kind: "seed", messages: ["one", "ok one", "two", "ok two"].map((text, i) => ({ role: i % 2 ? "bot" : "owner", text, at: T0, via: i === 1 ? "claude" : i === 3 ? "codex" : null })), omitted: 0 });
+    await box.durable({ t: "accepted", turn: lost.turn });
+    expect(await rows("SELECT generation, through FROM harness_sessions WHERE harness = 'codex'")).toEqual([{ generation: 2, through: 5 }]);
   });
 });

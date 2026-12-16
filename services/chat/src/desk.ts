@@ -22,7 +22,7 @@ import { Versions } from "./versions";
 import { migrateDesk } from "./tables";
 import { DurableObject } from "cloudflare:workers";
 import type { Notice } from "../../gateway/src/contract";
-import { type BotView, type CardView, type ClientFrame, DEFAULT_MODEL, type EventBody, type LibrarySync, type TabView, tabTitle, type MessageView, type Process, type Role, SNAPSHOT_MESSAGES, type ServerFrame, type TranscriptStep, type TurnView, fold, light, parseClientFrame, transcript } from "./clientwire";
+import { type BotView, type CardView, type Catalogs, type ClientFrame, DEFAULT_MODEL, type EventBody, type LibrarySync, type TabView, tabTitle, type MessageView, type Process, type Role, SNAPSHOT_MESSAGES, type ServerFrame, type TranscriptStep, type TurnView, fold, light, parseClientFrame, transcript } from "./clientwire";
 import type { Env } from "./env";
 import {
   type BotState,
@@ -51,7 +51,8 @@ import {
 import { clientCard, limitedLine } from "./render";
 import type { LandReview } from "../../relay/src/env";
 import { type PushSubscription, type Vapid, sendPush } from "./webpush";
-import { type AttachmentRef, type BoxFrame, type Command, type DeskFrame, HARNESS_NAMES, type HarnessId, harnessId, type ModelChoice, type ModelOption, type Outcome, type TurnFrame, type SessionId, type SessionRef, type Step, type TurnUsage, WIRE_VERSION, cut, parseBoxFrame } from "./wire";
+import { type HarnessSession, type LogMessage, SEED_MESSAGES, accepted as consumedTurn, planSwitch, prepareTurn, wrote } from "./context";
+import { type AttachmentRef, type BoxFrame, type Command, type DeskFrame, HANDOFF_BUDGET_CHARS, HARNESS_NAMES, type HarnessId, harnessId, type ModelChoice, type ModelOption, type Outcome, type TurnFrame, type SessionId, type SessionRef, type Step, type TurnUsage, WIRE_VERSION, cut, parseBoxFrame } from "./wire";
 
 /** What an own turn says it answers: Claude Code took it up when a background task it ran ended. */
 const OWN_TURN_TEXT = "(a background task ended)";
@@ -142,7 +143,13 @@ const ADDED_COLUMNS = [
   ["sessions", "model", "TEXT"],
   ["sessions", "effort", "TEXT"],
   ["sessions", "harness", "TEXT"],
+  ["turns", "reseed", "INTEGER NOT NULL DEFAULT 0"],
 ] as const;
+
+/** A message some harness consumed, as the upgrade to context positions reads the log: the owner's and the bot's words,
+ * not notes or cards, and not an owner message whose turn has not reached the box. */
+const CONSUMED = `session IS NOT NULL AND role IN ('owner', 'bot') AND card IS NULL AND trim(text) != ''
+  AND NOT EXISTS (SELECT 1 FROM turns WHERE turns.id = turn AND turns.state IN ('queued', 'sent'))`;
 
 /** What Telegram left in an object made before it retired: its tables, and the columns it needed. */
 const RETIRED_TABLES = ["updates", "messages", "cards", "notes", "schedules", "budget"];
@@ -188,6 +195,7 @@ export class Desk extends DurableObject<Env> {
     this.sql.exec("CREATE INDEX IF NOT EXISTS sessions_tab ON sessions (tab)");
     this.intoTabs(Date.now());
     migrateDesk(this.sql);
+    if (this.setting("context_positions") === null) this.giveContextPositions();
     this.versions = new Versions(ctx.storage);
     for (const table of RETIRED_TABLES) this.sql.exec(`DROP TABLE IF EXISTS ${table}`);
     this.sql.exec("DROP INDEX IF EXISTS turns_open");
@@ -261,7 +269,7 @@ export class Desk extends DurableObject<Env> {
         this.clientTab(frame, now);
         break;
       case "model":
-        this.clientModel(frame.bot, frame.tab ?? mainTab(frame.bot), frame.model, frame.effort);
+        this.clientModel(frame.bot, frame.tab ?? mainTab(frame.bot), frame.model, frame.effort, frame.harness, now);
         break;
       case "harness":
         this.clientHarness(frame.bot, frame.harness, now);
@@ -316,7 +324,25 @@ export class Desk extends DurableObject<Env> {
       const offered = this.modelsFor(p);
       return offered ? [[p.name, offered]] : [];
     }));
-    send(ws, { t: "snapshot", seq: last, bots: this.botViews(), tabs, messages, turns, commands, models });
+    const catalogs = Object.fromEntries(this.projects().map((p) => [p.name, this.catalogsOf(p)]));
+    send(ws, { t: "snapshot", seq: last, bots: this.botViews(), tabs, messages, turns, commands, models, catalogs });
+  }
+
+  /** The upgrade to context positions: every message of a conversation so far was consumed by the harness it ran on,
+   * in the order it was written. */
+  private giveContextPositions(): void {
+    this.sql.exec(
+      `UPDATE chat_messages SET context_seq = (SELECT n FROM (SELECT id, ROW_NUMBER() OVER (PARTITION BY session ORDER BY id) AS n
+         FROM chat_messages WHERE ${CONSUMED}) x WHERE x.id = chat_messages.id) WHERE ${CONSUMED}`,
+    );
+    this.sql.exec("UPDATE chat_messages SET via = COALESCE((SELECT harness FROM sessions WHERE id = chat_messages.session), 'claude') WHERE role = 'bot' AND context_seq IS NOT NULL");
+    this.sql.exec("UPDATE sessions SET context_seq = COALESCE((SELECT MAX(context_seq) FROM chat_messages WHERE session = sessions.id), 0)");
+    this.sql.exec("UPDATE sessions SET harness = COALESCE((SELECT harness FROM projects WHERE name = sessions.project), 'claude') WHERE fresh = 1");
+    this.sql.exec(
+      `INSERT OR IGNORE INTO harness_sessions (session, harness, generation, through, opened_at)
+         SELECT id, COALESCE(harness, 'claude'), 1, context_seq, created_at FROM sessions WHERE fresh = 0`,
+    );
+    this.sql.exec("INSERT OR REPLACE INTO settings (key, value) VALUES ('context_positions', '1')");
   }
 
   private lastSeq(): number {
@@ -471,23 +497,43 @@ export class Desk extends DurableObject<Env> {
     this.tabChanged(tab.id);
   }
 
-  /** The owner picked a model in a tab, as `/model` does: the tab's conversation runs its next turn with it, and it
-   * becomes the bot's default, which every new tab starts on. A model or effort Claude Code on the bot's Sprite does not
-   * offer is ignored. */
-  private clientModel(bot: string, tabId: TabId, model: string, effort: string | null): void {
+  /** The owner picked a model in a tab, as `/model` does: the tab's conversation runs its next turn with it. A model of
+   * another agent moves the conversation to that agent, now when it is idle (the box starts the agent while the owner
+   * types), else once its turn finishes; the conversation keeps what was said. A pick on the bot's own agent becomes the
+   * bot's default, which every new tab starts on. A model or effort the agent does not offer is ignored. */
+  private clientModel(bot: string, tabId: TabId, model: string, effort: string | null, harness: HarnessId | undefined, now: number): void {
     const project = this.project(bot);
     const tab = this.tab(tabId);
     if (!project || !tab || tab.bot !== project.name || tab.closedAt !== null) return;
-    const offered = this.modelsFor(project);
+    let session = tab.current === null ? null : this.session(tab.current);
+    const from = session ? this.harnessOf(session.id)! : project.harness;
+    const target = harness ?? from;
+    if (target !== from && !project.harnesses.includes(target)) return;
+    const offered = this.catalogFor(project, target);
     if (offered !== null) {
       const option = offered.find((m) => m.value === model);
       if (!option || (effort !== null && !option.efforts.includes(effort))) return;
     }
-    const efforts = { ...project.efforts };
-    if (effort === null) delete efforts[model];
-    else efforts[model] = effort;
-    this.sql.exec("UPDATE projects SET model = ?, efforts = ? WHERE name = ?", model, JSON.stringify(efforts), project.name);
-    if (tab.current !== null && this.harnessOf(tab.current) === project.harness) this.sql.exec("UPDATE sessions SET model = ?, effort = ? WHERE id = ?", model, effort, tab.current);
+    if (target === project.harness) {
+      const efforts = { ...project.efforts };
+      if (effort === null) delete efforts[model];
+      else efforts[model] = effort;
+      this.sql.exec("UPDATE projects SET model = ?, efforts = ? WHERE name = ?", model, JSON.stringify(efforts), project.name);
+    }
+    if (session === null && target !== from) {
+      session = { id: crypto.randomUUID(), project: project.name, tab: tab.id, createdAt: now, lastTurnAt: now, fresh: true };
+      this.insertSession(session);
+      this.sql.exec("UPDATE tabs SET current = ? WHERE id = ?", session.id, tab.id);
+    }
+    if (session !== null) {
+      const switching = planSwitch(from, target, this.runningSessions(project.name, tab.id).includes(session.id));
+      this.sql.exec("UPDATE sessions SET model = ?, effort = ?, harness = ? WHERE id = ?", model, effort, target, session.id);
+      if (switching.kind === "switch" && reachable(project)) this.warm(project, this.ref(session), now);
+      if (switching.kind !== "choice" && !session.fresh) {
+        const text = switching.kind === "switch" ? `Moved to ${HARNESS_NAMES[target]}.` : `Moves to ${HARNESS_NAMES[target]} after this reply.`;
+        this.post({ bot: project.name, session: session.id, role: "note", text }, now);
+      }
+    }
     this.botChanged(project.name);
     const shown = this.sql.exec("SELECT id FROM tabs WHERE bot = ? AND closed_at IS NULL AND (id = ? OR current IS NULL)", project.name, tab.id).toArray();
     for (const r of shown) this.tabChanged(String(r.id));
@@ -595,12 +641,80 @@ export class Desk extends DurableObject<Env> {
   }
 
   private turnFrame(turn: string, session: Session, text: string): DeskFrame {
-    const row = this.sql.exec("SELECT attachments FROM turns WHERE id = ?", turn).toArray()[0];
+    const row = this.sql.exec("SELECT attachments, reseed FROM turns WHERE id = ?", turn).toArray()[0];
     const attachments = row?.attachments ? json<AttachmentRef[]>(row.attachments) : [];
     const rev = Number(this.projectRow(session.project)?.rev);
     const ref = this.ref(session);
-    if (session.fresh) this.sql.exec("UPDATE sessions SET harness = ? WHERE id = ?", ref.harness ?? "claude", session.id);
-    return { t: "turn", turn, ...(rev ? { rev } : {}), session: ref, text, ...(attachments.length ? { attachments } : {}), choice: this.choiceOf(session.id) };
+    const harness = ref.harness ?? "claude";
+    if (session.fresh) this.sql.exec("UPDATE sessions SET harness = ? WHERE id = ?", harness, session.id);
+    const held = this.held(session.id, harness);
+    const reseed = Number(row?.reseed) === 1;
+    const { handoff, through } = prepareTurn(held, this.contextLog(session.id, reseed ? null : held), HANDOFF_BUDGET_CHARS, reseed);
+    this.sql.exec("UPDATE turns SET harness = ?, handoff_through = ? WHERE id = ?", harness, through, turn);
+    return {
+      t: "turn",
+      turn,
+      ...(rev ? { rev } : {}),
+      session: ref,
+      text,
+      ...(attachments.length ? { attachments } : {}),
+      choice: this.choiceOf(session.id),
+      ...(handoff ? { handoff } : {}),
+    };
+  }
+
+  /** What `harness` has consumed of a session, or null before it ran any of it. */
+  private held(session: SessionId, harness: HarnessId): HarnessSession | null {
+    const r = this.sql.exec("SELECT * FROM harness_sessions WHERE session = ? AND harness = ?", session, harness).toArray()[0];
+    return r ? { session, harness, generation: Number(r.generation), through: Number(r.through), openedAt: Number(r.opened_at) } : null;
+  }
+
+  private putHeld(h: HarnessSession): void {
+    this.sql.exec(
+      "INSERT OR REPLACE INTO harness_sessions (session, harness, generation, through, opened_at) VALUES (?, ?, ?, ?, ?)",
+      h.session,
+      h.harness,
+      h.generation,
+      h.through,
+      h.openedAt,
+    );
+  }
+
+  /** The consumed messages a handoff to `held` reads: those after its `through`, or the newest SEED_MESSAGES to seed a
+   * harness that has none. One read on the (session, context_seq) index. */
+  private contextLog(session: SessionId, held: HarnessSession | null): LogMessage[] {
+    return this.sql
+      .exec("SELECT context_seq, role, text, at, via FROM chat_messages WHERE session = ? AND context_seq > ? ORDER BY context_seq DESC LIMIT ?", session, held?.through ?? 0, SEED_MESSAGES)
+      .toArray()
+      .reverse()
+      .map((r) => ({ contextSeq: Number(r.context_seq), role: r.role === "bot" ? "bot" : "owner", text: String(r.text), at: Number(r.at), via: harnessId(r.via) ? r.via : null }));
+  }
+
+  /** The box took a turn: its harness consumed the turn's handoff and then the owner's message. */
+  private consumed(turnId: string, session: SessionId, now: number): void {
+    const t = this.sql.exec("SELECT harness, handoff_through FROM turns WHERE id = ?", turnId).toArray()[0];
+    const harness = harnessId(t?.harness) ? t.harness : this.harnessOf(session) ?? "claude";
+    const contextSeq = this.contextSeq(session);
+    const message = this.sql.exec("SELECT id FROM chat_messages WHERE turn = ? AND role = 'owner' AND trim(text) != ''", turnId).toArray()[0];
+    const r = consumedTurn(contextSeq, this.held(session, harness), { session, harness, handoffThrough: num(t?.handoff_through ?? null) ?? contextSeq, hasMessage: !!message }, now);
+    if (r.messageSeq !== null) this.sql.exec("UPDATE chat_messages SET context_seq = ? WHERE id = ?", r.messageSeq, message!.id);
+    this.sql.exec("UPDATE sessions SET context_seq = ? WHERE id = ?", r.contextSeq, session);
+    this.putHeld(r.harness);
+  }
+
+  /** A harness wrote `message` into a session's conversation. */
+  private written(turnId: string, session: SessionId, message: number, now: number): void {
+    const t = this.sql.exec("SELECT harness FROM turns WHERE id = ?", turnId).toArray()[0];
+    const harness = harnessId(t?.harness) ? t.harness : this.harnessOf(session) ?? "claude";
+    const contextSeq = this.contextSeq(session);
+    const r = wrote(contextSeq, this.held(session, harness), session, harness, now);
+    this.sql.exec("UPDATE chat_messages SET context_seq = ?, via = ? WHERE id = ?", r.messageSeq, harness, message);
+    this.sql.exec("UPDATE sessions SET context_seq = ? WHERE id = ?", r.messageSeq, session);
+    this.putHeld(r.harness);
+  }
+
+  private contextSeq(session: SessionId): number {
+    return Number(this.sql.exec("SELECT context_seq FROM sessions WHERE id = ?", session).toArray()[0]?.context_seq ?? 0);
   }
 
   /** The bot a project Sprite's box speaks for, so the chat Worker serves it only that bot's attachments. */
@@ -654,6 +768,7 @@ export class Desk extends DurableObject<Env> {
       queued: states.includes("queued"),
       lastActivityAt: tab.lastActivityAt,
       ...(tab.current === null ? this.defaultChoice(tab.bot) : this.choiceOf(tab.current)),
+      harness: (tab.current === null ? null : this.harnessOf(tab.current)) ?? this.project(tab.bot)?.harness ?? "claude",
     };
   }
 
@@ -1031,6 +1146,7 @@ export class Desk extends DurableObject<Env> {
       return;
     }
     if (frame.t === "landed") return this.landed(sprite, ws, frame, now);
+    if (frame.t === "reseed") return this.reseed(sprite, ws, frame.turn);
     if (frame.t === "commands") return this.commandsOf(sprite, frame.commands, now);
     if (frame.t === "models") return this.modelsOf(sprite, frame.models, frame.harness ?? "claude", now);
     if (frame.t === "library") return this.libraryOf(sprite, frame);
@@ -1074,12 +1190,14 @@ export class Desk extends DurableObject<Env> {
       next.id,
     );
     this.sql.exec("UPDATE sessions SET fresh = 0 WHERE id = ?", turn.session);
+    if ((turn.state === "queued" || turn.state === "sent") && next.state !== "queued" && next.state !== "sent") this.consumed(turn.id, turn.session, now);
     this.turnChanged(turn.id);
     if (next.state !== "finished") return;
     const tab = this.session(turn.session)?.tab ?? mainTab(turn.project);
     this.tabChanged(tab);
     const process = processOf(turn.steps, next.reply ?? "");
-    this.post({ bot: turn.project, session: turn.session, role: "bot", text: next.reply ?? "", turn: turn.id, outcome: next.outcome, process }, now);
+    const reply = this.post({ bot: turn.project, session: turn.session, role: "bot", text: next.reply ?? "", turn: turn.id, outcome: next.outcome, process }, now);
+    if (reply.text.trim() !== "") this.written(turn.id, turn.session, reply.id, now);
     this.notify(turn.project, finishedLine(next.reply ?? "", next.outcome!), tab);
     this.sql.exec("UPDATE projects SET last_activity_at = ? WHERE name = ?", now, turn.project);
     const until = limitedUntil(next.outcome!, frame.t === "finished" ? Math.min(frame.at, now) : now);
@@ -1148,13 +1266,23 @@ export class Desk extends DurableObject<Env> {
       this.sql.exec("UPDATE projects SET catalogs = ? WHERE name = ?", JSON.stringify({ ...catalogs, [harness]: models }), project.name);
     }
     if (project.harness === harness) this.event(project.name, { kind: "models", bot: project.name, models }, now);
+    this.event(project.name, { kind: "catalog", bot: project.name, harness, models }, now);
   }
 
   /** The models the bot's own harness offers, or null before its machine said. */
   private modelsFor(project: Project): ModelOption[] | null {
+    return this.catalogFor(project, project.harness);
+  }
+
+  private catalogFor(project: Project, harness: HarnessId): ModelOption[] | null {
+    return this.catalogsOf(project)[harness] ?? null;
+  }
+
+  /** The models each harness on the bot's machine offers, as far as it said. */
+  private catalogsOf(project: Project): Catalogs {
     const row = this.projectRow(project.name)!;
-    if (project.harness === "claude") return row.models == null ? null : json<ModelOption[]>(row.models);
-    return (row.catalogs == null ? {} : json<Partial<Record<HarnessId, ModelOption[]>>>(row.catalogs))[project.harness] ?? null;
+    const others = row.catalogs == null ? {} : json<Catalogs>(row.catalogs);
+    return { ...others, ...(row.models == null ? {} : { claude: json<ModelOption[]>(row.models) }) };
   }
 
   /** The owner picked the harness the bot's new conversations start on. A conversation keeps the one it started on.
@@ -1163,17 +1291,29 @@ export class Desk extends DurableObject<Env> {
     const project = this.project(bot);
     if (!project || project.harness === harness) return;
     this.sql.exec("UPDATE projects SET harness = ?, model = NULL, harness_told = 0 WHERE name = ?", harness === "claude" ? null : harness, project.name);
-    this.sql.exec("UPDATE sessions SET model = NULL, effort = NULL WHERE project = ? AND fresh = 1", project.name);
+    this.sql.exec("UPDATE sessions SET model = NULL, effort = NULL, harness = ? WHERE project = ? AND fresh = 1", harness, project.name);
     const changed = this.project(bot)!;
     this.botChanged(bot);
     this.event(bot, { kind: "models", bot, models: this.modelsFor(changed) ?? [] }, now);
     for (const r of this.sql.exec("SELECT id FROM tabs WHERE bot = ? AND closed_at IS NULL", bot).toArray()) this.tabChanged(String(r.id));
   }
 
-  /** What a box is told about a session: a fresh one starts on the bot's harness. */
+  /** What a box is told about a session: the harness its next turn runs on. */
   private ref(session: Session): SessionRef {
-    const harness = session.fresh ? this.project(session.project)?.harness : undefined;
-    return { id: session.id, fresh: session.fresh, ...(harness && harness !== "claude" ? { harness } : {}) };
+    const harness = this.harnessOf(session.id) ?? "claude";
+    return { id: session.id, fresh: session.fresh, ...(harness === "claude" ? {} : { harness }) };
+  }
+
+  /** The box has no native session for a sent turn's harness here (a machine that lost it): seed it again from the
+   * Desk's log, as a new generation of that harness's session. */
+  private reseed(sprite: string, ws: WebSocket, turnId: string): void {
+    const project = this.projectOfSprite(sprite);
+    const turn = this.turn(turnId);
+    if (!project || !turn || turn.project !== project.name || turn.state !== "sent") return;
+    const t = this.sql.exec("SELECT harness FROM turns WHERE id = ?", turnId).toArray()[0];
+    this.sql.exec("UPDATE harness_sessions SET generation = generation + 1, through = 0 WHERE session = ? AND harness = ?", turn.session, t?.harness ?? "claude");
+    this.sql.exec("UPDATE turns SET reseed = 1 WHERE id = ?", turnId);
+    this.send(ws, this.turnFrame(turn.id, this.session(turn.session)!, turn.text));
   }
 
   /** The harness a session runs on: the one its first turn went out on, or the bot's while it is fresh. A session
@@ -1642,10 +1782,10 @@ export class Desk extends DurableObject<Env> {
     return row ? toTab(row) : null;
   }
 
-  /** A session of a new tab starts on the bot's default model. */
+  /** A session of a new tab starts on the bot's agent and default model. */
   private insertSession(s: Session, choice: ModelChoice = this.defaultChoice(s.project)): void {
     this.sql.exec(
-      "INSERT INTO sessions (id, project, tab, created_at, last_turn_at, fresh, model, effort) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+      "INSERT INTO sessions (id, project, tab, created_at, last_turn_at, fresh, model, effort, harness) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
       s.id,
       s.project,
       s.tab,
@@ -1654,6 +1794,7 @@ export class Desk extends DurableObject<Env> {
       s.fresh ? 1 : 0,
       choice.model,
       choice.effort,
+      this.project(s.project)?.harness ?? "claude",
     );
   }
 

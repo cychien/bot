@@ -9,6 +9,8 @@ import { ConfigError, loadConfig } from "../src/config.ts";
 import { type Entry, Journal, KEPT_TURNS } from "../src/journal.ts";
 import { landEvent, landRepos } from "../src/land.ts";
 import { backoff, holdAction, warmHint } from "../src/link.ts";
+import { route } from "../src/harness/route.ts";
+import type { Handoff } from "../../chat/src/wire.ts";
 
 const S = "11111111-1111-4111-8111-111111111111";
 
@@ -16,7 +18,48 @@ function dir(): string {
   return mkdtempSync(join(tmpdir(), "box-parts-"));
 }
 
+describe("routing a turn", () => {
+  const SEED: Handoff = { kind: "seed", messages: [], omitted: 0 };
+  const DELTA: Handoff = { kind: "delta", messages: [], omitted: 0 };
+  const on = (live: "claude" | "codex" | null, ...natives: ("claude" | "codex")[]) => ({ live, natives: new Set(natives) });
+
+  test("sends to a live process on the turn's harness, and opens a new conversation or a known one where it is not live", () => {
+    assert.deepEqual(route(on("codex", "claude", "codex"), "codex", null, false), { kind: "send" });
+    assert.deepEqual(route(on(null), "codex", null, true), { kind: "open", resume: false });
+    assert.deepEqual(route(on(null, "claude"), "claude", DELTA, false), { kind: "open", resume: true });
+  });
+
+  test("moves a conversation off a live process on another harness, once its target can carry it", () => {
+    assert.deepEqual(route(on("claude", "claude"), "codex", SEED, false), { kind: "switch" });
+    assert.deepEqual(route(on("claude", "claude", "codex"), "codex", DELTA, false), { kind: "switch" });
+  });
+
+  test("asks for a seed when the target would start a known conversation with nothing of it", () => {
+    assert.deepEqual(route(on("claude", "claude"), "codex", null, false), { kind: "reseed" });
+    assert.deepEqual(route(on(null, "claude"), "codex", DELTA, false), { kind: "reseed" });
+    assert.deepEqual(route(on(null), "claude", null, false), { kind: "reseed" });
+    assert.deepEqual(route(on(null), "claude", SEED, false), { kind: "open", resume: false });
+  });
+});
+
 describe("journal", () => {
+  test("keeps each harness's native session of a conversation, through a reopen and a compaction", () => {
+    const path = join(dir(), "journal.jsonl");
+    const j = Journal.open(path);
+    j.record({ k: "session", session: S, at: 1 });
+    j.record({ k: "native", session: S, harness: "codex", native: "0199-thread", at: 2 });
+    j.record({ k: "session", session: "codex-first", at: 3, harness: "codex" });
+    j.record({ k: "native", session: "codex-first", harness: "claude", native: "codex-first", at: 4 });
+    j.compact();
+    j.close();
+    const again = Journal.open(path);
+    assert.deepEqual([...again.nativesOf(S)], ["claude", "codex"]);
+    assert.equal(again.native(S, "claude"), S);
+    assert.equal(again.native(S, "codex"), "0199-thread");
+    assert.deepEqual([...again.nativesOf("codex-first")], ["claude"]);
+    assert.deepEqual(readFileSync(path, "utf8").trim().split("\n").map((l) => JSON.parse(l).k), ["session", "session", "native", "native", "acked"]);
+  });
+
   test("replays turns, sessions, and unacked frames; ignores a torn last line", () => {
     const path = join(dir(), "journal.jsonl");
     const j = Journal.open(path);

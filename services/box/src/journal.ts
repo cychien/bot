@@ -12,9 +12,11 @@ export type Entry =
    * never leave a turn finished with no frame to send. */
   | { k: "finished"; turn: TurnId; at: number }
   /** A session this box started: later turns resume it, and a fresh request for it resumes instead of failing. On the
-   * harness it started on; none means Claude Code, which every session before Codex ran on. */
+   * harness it started on; none means Claude Code, which every session before Codex ran on. Claude Code's native
+   * session is the session id itself. */
   | { k: "session"; session: SessionId; at: number; harness?: HarnessId }
-  /** The harness's own id for a session, where it names it itself (a Codex thread). */
+  /** A harness's own session of a conversation on this machine: a Codex thread, or a Claude Code session the
+   * conversation moved to after it started elsewhere. The newest per (session, harness) wins. */
   | { k: "native"; session: SessionId; harness: HarnessId; native: string; at: number }
   | { k: "frame"; frame: DurableBoxFrame }
   | { k: "acked"; seq: number };
@@ -33,7 +35,7 @@ export class Journal {
   private fd: number;
   private readonly turns = new Map<TurnId, TurnRecord>();
   private readonly sessions = new Map<SessionId, { at: number; harness: HarnessId }>();
-  private readonly natives = new Map<SessionId, { harness: HarnessId; native: string; at: number }>();
+  private readonly natives = new Map<SessionId, Map<HarnessId, { native: string; at: number }>>();
   private readonly frames = new Map<number, DurableBoxFrame>();
   private acked = 0;
   private highest = 0;
@@ -76,8 +78,12 @@ export class Journal {
 
   /** The harness's own id for a session on `harness`, or null. */
   native(session: SessionId, harness: HarnessId): string | null {
-    const found = this.natives.get(session);
-    return found?.harness === harness ? found.native : null;
+    return this.natives.get(session)?.get(harness)?.native ?? null;
+  }
+
+  /** The harnesses this machine holds a native session of `session` on. */
+  nativesOf(session: SessionId): Set<HarnessId> {
+    return new Set(this.natives.get(session)?.keys());
   }
 
   /** Append and fsync, then apply in memory. */
@@ -109,7 +115,11 @@ export class Journal {
     const kept = [...this.turns].sort(([, a], [, b]) => a.acceptedAt - b.acceptedAt).slice(-KEPT_TURNS);
     const entries: Entry[] = [
       ...[...this.sessions].map(([session, { at, harness }]): Entry => ({ k: "session", session, at, ...(harness === "claude" ? {} : { harness }) })),
-      ...[...this.natives].map(([session, n]): Entry => ({ k: "native", session, harness: n.harness, native: n.native, at: n.at })),
+      ...[...this.natives].flatMap(([session, byHarness]) =>
+        [...byHarness]
+          .filter(([harness, n]) => !(harness === "claude" && n.native === session && this.sessions.get(session)?.harness === "claude"))
+          .map(([harness, n]): Entry => ({ k: "native", session, harness, native: n.native, at: n.at })),
+      ),
       ...kept.flatMap(([turn, r]): Entry[] => [
         { k: "accepted", turn, session: r.session, at: r.acceptedAt },
         ...(r.finishedAt === null ? [] : [{ k: "finished", turn, at: r.finishedAt } as Entry]),
@@ -138,6 +148,12 @@ export class Journal {
     if (r) this.turns.set(turn, { ...r, state: "finished", finishedAt: at });
   }
 
+  private setNative(session: SessionId, harness: HarnessId, native: string, at: number): void {
+    const byHarness = this.natives.get(session) ?? new Map<HarnessId, { native: string; at: number }>();
+    byHarness.set(harness, { native, at });
+    this.natives.set(session, byHarness);
+  }
+
   private apply(entry: Entry): void {
     switch (entry.k) {
       case "accepted":
@@ -147,10 +163,12 @@ export class Journal {
         this.finished(entry.turn, entry.at);
         return;
       case "session":
-        if (!this.sessions.has(entry.session)) this.sessions.set(entry.session, { at: entry.at, harness: entry.harness ?? "claude" });
+        if (this.sessions.has(entry.session)) return;
+        this.sessions.set(entry.session, { at: entry.at, harness: entry.harness ?? "claude" });
+        if ((entry.harness ?? "claude") === "claude") this.setNative(entry.session, "claude", entry.session, entry.at);
         return;
       case "native":
-        this.natives.set(entry.session, { harness: entry.harness, native: entry.native, at: entry.at });
+        this.setNative(entry.session, entry.harness, entry.native, entry.at);
         return;
       case "frame":
         if (entry.frame.t === "finished") this.finished(entry.frame.turn, entry.frame.at);

@@ -71,6 +71,7 @@ export async function start(config: BoxConfig, env: NodeJS.ProcessEnv = process.
         models.set(harness, list);
         link.sendOffer({ t: "models", models: list, harness });
       },
+      reseed: (turn) => link.sendOffer({ t: "reseed", turn }),
     },
     undefined,
     undefined,
