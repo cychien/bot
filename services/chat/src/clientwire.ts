@@ -20,6 +20,8 @@ export interface BotView {
   /** Its box holds a link to the Desk now; otherwise a message rings its doorbell first. */
   online: boolean;
   state: BotState;
+  /** Its account has no awake time left this month, so it is not woken for a message. */
+  paused: boolean;
   /** What the owner made it for; null for a project registered outside the client. */
   job: string | null;
   /** The model a new tab starts on, as the owner last picked it: null for Claude Code's default. */

@@ -2,6 +2,7 @@ import { FOUNDER, accountId, type AccountId } from "./identity";
 import { DurableObject } from "cloudflare:workers";
 import type { Env } from "./env";
 import { dayIn, randomToken, sha256 } from "./util";
+import { type MeterState, type PermitAnswer, PERMIT_WINDOW_MS, monthOf, overageUsd, planOf, reserve as fit } from "./meter";
 
 const TICKET_TTL_MS = 24 * 3600_000;
 const RESERVATION_TTL_MS = 15 * 60_000;
@@ -146,6 +147,7 @@ export class Ledger extends DurableObject<Env> {
         PRIMARY KEY (machine, repo));
       CREATE TABLE IF NOT EXISTS awake (bot TEXT NOT NULL, generation INTEGER NOT NULL, from_ms INTEGER NOT NULL, to_ms INTEGER NOT NULL,
         PRIMARY KEY (bot, generation));
+      CREATE TABLE IF NOT EXISTS permits (bot TEXT PRIMARY KEY, from_ms INTEGER NOT NULL, until_ms INTEGER NOT NULL);
       CREATE INDEX IF NOT EXISTS charges_day ON charges (day);
       CREATE INDEX IF NOT EXISTS tickets_request ON tickets (request_hash, status);
       CREATE INDEX IF NOT EXISTS tickets_machine_request ON tickets (token, request_hash, status);
@@ -604,12 +606,41 @@ export class Ledger extends DurableObject<Env> {
     this.sql.exec("UPDATE client_sessions SET revoked_at = ? WHERE id = ? AND revoked_at IS NULL", Date.now(), id);
   }
 
-  /** One awake stretch as the machine pool observed it; a resend of the same (bot, generation) replaces it. */
+  /** One awake stretch as the machine pool observed it, once it ended; a resend of the same (bot, generation)
+   * replaces it. The bot's permit for that stretch ends with it. */
   async observed(bot: string, generation: number, fromMs: number, toMs: number): Promise<void> {
     this.sql.exec(
       "INSERT INTO awake (bot, generation, from_ms, to_ms) VALUES (?, ?, ?, ?) ON CONFLICT (bot, generation) DO UPDATE SET from_ms = excluded.from_ms, to_ms = excluded.to_ms",
       bot, generation, fromMs, toMs,
     );
+    this.sql.exec("DELETE FROM permits WHERE bot = ? AND from_ms <= ?", bot, toMs);
+  }
+
+  /** This period's use: stretches recorded, and what running bots hold from their stretch's start to their permit's
+   * end, since a stretch is recorded only once it ends. */
+  async meterState(account: AccountId, now: number): Promise<MeterState> {
+    const row = await this.env.DIRECTORY.prepare("SELECT plan, monthly_cap_usd FROM accounts WHERE id = ?").bind(account).first<{ plan: string; monthly_cap_usd: number | null }>();
+    const limits = planOf(row?.plan ?? "free");
+    const { start, end } = monthOf(now);
+    const byBot = await this.awakeSeconds(start, end);
+    const usedSeconds = byBot.reduce((sum, b) => sum + b.seconds, 0);
+    const held = this.sql.exec<{ ms: number | null }>("SELECT SUM(MAX(0, until_ms - MAX(from_ms, ?))) AS ms FROM permits", start).one().ms ?? 0;
+    return {
+      plan: limits.plan, periodStart: start, periodEnd: end, usedSeconds, heldSeconds: Math.ceil(held / 1000), includedSeconds: limits.includedSeconds,
+      overageUsd: overageUsd(limits, usedSeconds), capUsd: row?.monthly_cap_usd ?? null, byBot,
+    };
+  }
+
+  /** A window of awake time for a bot the pool is about to wake, or to keep awake past its permit; the one object
+   * serializes them, so the account's bots cannot together take more than is left. */
+  async permit(account: AccountId, bot: string, now: number): Promise<PermitAnswer> {
+    const state = await this.meterState(account, now);
+    const granted = fit(state, planOf(state.plan), PERMIT_WINDOW_MS / 1000);
+    if (!granted.ok) return granted;
+    const current = this.sql.exec<{ until_ms: number }>("SELECT until_ms FROM permits WHERE bot = ?", bot).toArray()[0];
+    const until = Math.max(now, current?.until_ms ?? now) + granted.seconds * 1000;
+    this.sql.exec("INSERT INTO permits (bot, from_ms, until_ms) VALUES (?, ?, ?) ON CONFLICT (bot) DO UPDATE SET until_ms = excluded.until_ms", bot, now, until);
+    return { ok: true, until };
   }
 
   /** Awake seconds per bot within [fromMs, toMs), each stretch clipped to it. */

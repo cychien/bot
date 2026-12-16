@@ -93,15 +93,20 @@ export function Chat(props: Props) {
           : !busy
             ? bot.online
               ? "Online"
-              : "Asleep"
+              : bot.paused
+                ? "Paused"
+                : "Asleep"
             : live.turn.state === "started"
               ? "Working…"
               : live.turn.state === "queued" && props.running >= RUNNING_TABS
                 ? `Waiting: ${props.running} tabs are running`
+                : bot.paused && !bot.online
+                ? "Paused"
                 : bot.online
                 ? "Starting…"
                 : "Waking…";
-  const working = busy || bot.state === "making" || bot.state === "deleting";
+  const waitsPaused = busy && bot.paused && !bot.online && live.turn.state === "queued";
+  const working = (busy && !waitsPaused) || bot.state === "making" || bot.state === "deleting";
 
   /** `/model` and `/effort` act here, as in Claude Code, so the Desk knows the model the tab runs on. */
   function command(text: string): boolean {
@@ -155,7 +160,7 @@ export function Chat(props: Props) {
         </span>
         <div className="chat-title">
           <h2>{bot.name}</h2>
-          <p className={`status${working ? " busy" : bot.state === "failed" ? " warn" : ""}`}>{status}</p>
+          <p className={`status${working ? " busy" : bot.state === "failed" || waitsPaused ? " warn" : ""}`}>{status}</p>
         </div>
         <button className="quiet model-pick" aria-label={`Model: ${modelName(models, tab.model)}${tab.effort ? `, ${effortLabel(tab.effort)} effort` : ""}`} onClick={() => setPicking(true)} disabled={link !== "open"}>
           <span className="model-pick-name">{modelName(models, tab.model)}</span>
@@ -388,7 +393,7 @@ export function Chat(props: Props) {
             </p>
           </div>
         ))}
-        {live && <LiveTurn live={live} />}
+        {live && !waitsPaused && <LiveTurn live={live} />}
       </div>
       {bot.state === "failed" && (
         <div className="banner setup-failed">

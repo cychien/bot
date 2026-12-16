@@ -6,6 +6,7 @@ import { DurableObject } from "cloudflare:workers";
 import type { Env } from "./env";
 import type { AccountId, BotId, Identity } from "./identity";
 import { ledger } from "./ledger";
+import { RENEW_BEFORE_MS, type Refusal } from "./meter";
 import type { CellId, Generation, Hold, LivenessReport, MachineName, MachineProvider, MachineRef, MachineSink, MachineSpec, MadeMachine, ProviderId, WakeAnswer, WakeReason } from "./machine";
 import { provider } from "./machines";
 import { SPRITES, spriteUrl } from "./machines/sprites";
@@ -83,6 +84,8 @@ export class MachinePool extends DurableObject<Env> {
   /** Until when each machine's keep-awake lease was last set; absent when released. */
   private readonly leases = new Map<MachineName, number>();
   private readonly awakeFrom = new Map<MachineName, number>();
+  /** Until when each running bot may stay awake before the pool asks its account's Ledger for more. */
+  private readonly permits = new Map<MachineName, number>();
   /** After a spare could not be made, the next try waits this long, so a failing provider is not called every second. */
   private sparesRetryAt = 0;
 
@@ -100,12 +103,15 @@ export class MachinePool extends DurableObject<Env> {
         CREATE UNIQUE INDEX IF NOT EXISTS residents_owner ON residents (account, bot) WHERE account IS NOT NULL;
         CREATE TABLE IF NOT EXISTS waiting (machine TEXT PRIMARY KEY, why TEXT NOT NULL, warm TEXT, at INTEGER NOT NULL, place INTEGER NOT NULL);
       `);
+      if (!this.sql.exec<{ name: string }>("PRAGMA table_info(residents)").toArray().some((c) => c.name === "permit_until")) {
+        this.sql.exec("ALTER TABLE residents ADD COLUMN permit_until INTEGER");
+      }
       this.load();
     });
   }
 
   private load(): void {
-    for (const map of [this.cells, this.refs, this.leases, this.awakeFrom]) map.clear();
+    for (const map of [this.cells, this.refs, this.leases, this.awakeFrom, this.permits]) map.clear();
     const body = this.sql.exec("SELECT body FROM settings WHERE id = 1").toArray()[0]?.body;
     this.config = body ? (JSON.parse(String(body)) as Settings) : DEFAULT_SETTINGS;
     for (const c of this.sql.exec("SELECT * FROM cells").toArray()) {
@@ -133,6 +139,7 @@ export class MachinePool extends DurableObject<Env> {
       this.refs.set(machine, { provider: cell.provider, cell: cell.cell, name: machine, origin: String(r.origin) });
       if (r.lease_until !== null) this.leases.set(machine, Number(r.lease_until));
       if (r.awake_from !== null) this.awakeFrom.set(machine, Number(r.awake_from));
+      if (r.permit_until !== null) this.permits.set(machine, Number(r.permit_until));
     }
     for (const w of this.sql.exec("SELECT * FROM waiting ORDER BY place").toArray()) {
       const ref = this.refs.get(String(w.machine));
@@ -146,12 +153,13 @@ export class MachinePool extends DurableObject<Env> {
     for (const r of cell.state.residents.values()) {
       const ref = this.refs.get(r.machine)!;
       this.sql.exec(
-        `INSERT INTO residents (machine, provider, cell, origin, account, bot, phase, generation, report, idle_since, since, lease_until, awake_from)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        `INSERT INTO residents (machine, provider, cell, origin, account, bot, phase, generation, report, idle_since, since, lease_until, awake_from, permit_until)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT (machine) DO UPDATE SET phase = excluded.phase, generation = excluded.generation, report = excluded.report,
-           idle_since = excluded.idle_since, since = excluded.since, lease_until = excluded.lease_until, awake_from = excluded.awake_from`,
+           idle_since = excluded.idle_since, since = excluded.since, lease_until = excluded.lease_until, awake_from = excluded.awake_from,
+           permit_until = excluded.permit_until`,
         r.machine, cell.provider, cell.cell, ref.origin, r.owner?.account ?? null, r.owner?.bot ?? null, r.phase, r.generation,
-        r.report === null ? null : JSON.stringify(r.report), r.idleSince, r.since, this.leases.get(r.machine) ?? null, this.awakeFrom.get(r.machine) ?? null,
+        r.report === null ? null : JSON.stringify(r.report), r.idleSince, r.since, this.leases.get(r.machine) ?? null, this.awakeFrom.get(r.machine) ?? null, this.permits.get(r.machine) ?? null,
       );
     }
     const machines = [...cell.state.residents.keys()];
@@ -274,6 +282,11 @@ export class MachinePool extends DurableObject<Env> {
     if ("refused" in found) return { kind: "failed", message: found.refused };
     const { cell } = found;
     if (cell.reconciledAt === 0) await this.reconcileCell(cell, Date.now(), true).catch(() => {});
+    const resident = cell.state.residents.get(ref.name);
+    if (resident?.owner && resident.phase !== "running" && !this.permits.has(ref.name)) {
+      const refusal = await this.permit(resident.owner, ref.name, Date.now());
+      if (refusal) return { kind: "paused", ...refusal };
+    }
     const now = Date.now();
     const { state, admission } = admit(cell.state, ref.name, why, warm, this.config.sleep, now);
     cell.state = state;
@@ -506,6 +519,7 @@ export class MachinePool extends DurableObject<Env> {
       try {
         if (now - cell.reconciledAt >= reconcileEveryMs(cell.state)) await this.reconcileCell(cell, now, false);
         await this.renewLeases(cell, now);
+        await this.renewPermits(cell, now);
         await this.sleepPass(cell);
       } catch (error) {
         console.log(JSON.stringify({ event: "pool.alarm_failed", cell: cell.cell, message: (error as Error).message }));
@@ -638,10 +652,42 @@ export class MachinePool extends DurableObject<Env> {
     this.save(cell);
   }
 
-  /** Records the awake stretch that just ended in the bot's account's meter. */
+  /** A window of awake time from the account's Ledger, or the words saying why there is none. A Ledger that does not
+   * answer refuses nothing: the pool asks again a minute later, so a failure neither strands a bot nor skips the cap. */
+  private async permit(owner: { account: AccountId; bot: BotId }, machine: MachineName, now: number): Promise<Refusal | null> {
+    const answer = await ledger(this.env, owner.account).permit(owner.account, owner.bot, now).catch((error: unknown) => {
+      console.log(JSON.stringify({ event: "pool.permit_failed", machine, message: String(error) }));
+      return null;
+    });
+    if (answer !== null && !answer.ok) return { reason: answer.reason, message: answer.message };
+    this.permits.set(machine, answer?.until ?? now + RENEW_BEFORE_MS + 60_000);
+    return null;
+  }
+
+  /** Asks for more awake time for each running bot whose permit is about to end, or that runs without one (it woke
+   * before the meter), and pauses one that has none left: the limit is the owner's own, so it does not wait for idle. */
+  private async renewPermits(cell: Cell, now: number): Promise<void> {
+    for (const r of [...cell.state.residents.values()]) {
+      const until = this.permits.get(r.machine);
+      if (r.phase !== "running" || !r.owner || (until !== undefined && until - now > RENEW_BEFORE_MS)) continue;
+      const refusal = await this.permit(r.owner, r.machine, now);
+      if (!refusal) continue;
+      console.log(JSON.stringify({ event: "pool.paused", machine: r.machine, reason: refusal.reason }));
+      try {
+        await this.suspendOne(cell, r.machine);
+      } catch (error) {
+        console.log(JSON.stringify({ event: "pool.suspend_failed", machine: r.machine, message: (error as Error).message }));
+      }
+      await this.sink()?.machineState?.(r.owner.account, r.owner.bot, { kind: "paused", ...refusal }).catch(() => {});
+    }
+    this.save(cell);
+  }
+
+  /** Records the awake stretch that just ended in the bot's account's meter, which ends its permit. */
   private async endStretch(resident: Resident, at: number): Promise<void> {
     const from = this.awakeFrom.get(resident.machine);
     this.awakeFrom.delete(resident.machine);
+    this.permits.delete(resident.machine);
     if (from === undefined || !resident.owner || at <= from) return;
     await ledger(this.env, resident.owner.account)
       .observed(resident.owner.bot, resident.generation, from, at)
@@ -658,6 +704,8 @@ export class MachinePool extends DurableObject<Env> {
         if (r.phase !== "running") continue;
         const lease = this.leases.get(r.machine);
         if (lease !== undefined) due.push(lease - RENEW_LEASE_MS);
+        const permit = this.permits.get(r.machine);
+        if (permit !== undefined) due.push(permit - RENEW_BEFORE_MS);
         const change = standingChangesAt(r.report, this.config.sleep, now);
         if (change !== null) due.push(change);
         if (r.idleSince !== null) due.push(r.idleSince + this.config.sleep.idleTimeoutMs);

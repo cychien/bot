@@ -1,12 +1,13 @@
-import { env, runDurableObjectAlarm, runInDurableObject } from "cloudflare:test";
+import { applyD1Migrations, env, runDurableObjectAlarm, runInDurableObject } from "cloudflare:test";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Env } from "../src/env";
-import { type BotId, FOUNDER, type Identity } from "../src/identity";
+import { type BotId, FOUNDER, type Identity, accountId } from "../src/identity";
 import type { Generation, LivenessReport, MachineRef } from "../src/machine";
 import { machinePool, type MachinePool } from "../src/machinepool";
 import { ledger } from "../src/ledger";
 import { spriteUrl } from "../src/machines/sprites";
 import { DEFAULT_SETTINGS } from "../src/pool";
+import { monthOf } from "../src/meter";
 
 const ORG = "bot-979";
 const API = "https://api.sprites.dev/v1";
@@ -97,6 +98,13 @@ let told: { account: string; bot: string; state: unknown }[];
 const pool = () => machinePool(env as unknown as Env);
 const ref = (bot: string): MachineRef => ({ provider: "sprites", cell: ORG, name: `bot-${bot}`, origin: spriteUrl(ORG, `bot-${bot}`)! });
 const who = (bot: string): Identity => ({ account: FOUNDER, bot: bot as BotId });
+const DANA = accountId("aaaaaaaaaaaaaaaa");
+const dana = (bot: string): Identity => ({ account: DANA, bot: bot as BotId });
+async function danaOn(plan: string, capUsd: number | null, usedSeconds: number) {
+  await env.DIRECTORY.prepare("INSERT OR REPLACE INTO accounts (id, email, name, plan, monthly_cap_usd, created_at) VALUES (?, 'dana@example.com', 'Dana', ?, ?, 1)").bind(DANA, plan, capUsd).run();
+  const start = monthOf(Date.now()).start;
+  await ledger(env as unknown as Env, DANA).observed("earlier", 1, start, start + usedSeconds * 1000);
+}
 const report = (generation: Generation, seq: number, over: Partial<LivenessReport> = {}): LivenessReport => ({ generation, seq, busy: [], interactedAt: null, workDueAt: null, ...over });
 
 async function withPool<T>(fn: (instance: MachinePool, state: DurableObjectState) => Promise<T> | T): Promise<T> {
@@ -104,6 +112,7 @@ async function withPool<T>(fn: (instance: MachinePool, state: DurableObjectState
 }
 
 beforeEach(async () => {
+  await applyD1Migrations(env.DIRECTORY, env.TEST_MIGRATIONS);
   fly = new FakeSprites();
   idleAnswer = "fenced";
   told = [];
@@ -113,7 +122,9 @@ beforeEach(async () => {
     if (url.startsWith(API) || url.includes(".sprites.app/")) return fly.handle(url, init);
     return realFetch(input, init);
   });
-  await runInDurableObject(ledger(env as unknown as Env), (_, state) => void state.storage.sql.exec("DELETE FROM awake"));
+  for (const account of [FOUNDER, DANA]) {
+    await runInDurableObject(ledger(env as unknown as Env, account), (_, state) => void state.storage.sql.exec("DELETE FROM awake; DELETE FROM permits"));
+  }
   await withPool((instance, state) => {
     for (const table of ["settings", "cells", "residents", "waiting"]) state.storage.sql.exec(`DELETE FROM ${table}`);
     (instance as unknown as { load(): void }).load();
@@ -184,6 +195,44 @@ describe("the machine pool against Sprites", () => {
     const seconds = await ledger(env as unknown as Env).awakeSeconds(0, Date.now() + 1);
     expect(seconds.map((s) => s.bot)).toEqual(["garden"]);
     expect(seconds[0]!.seconds).toBeGreaterThanOrEqual(120);
+  });
+
+  it("answers paused and takes no slot when the account's awake hours this month are used (A20)", async () => {
+    await danaOn("free", null, 15 * 3600);
+    expect(await pool().wake(dana("notes"), ref("notes"), "message", null)).toEqual({
+      kind: "paused", reason: "plan_limit",
+      message: "This month's 15 awake hours on Free are used. Upgrade to Plus for 150 hours a month, or your bots wake again when the month turns.",
+    });
+    expect(fly.log).toEqual([]);
+    expect(fly.status.get("bot-notes")).not.toBe("running");
+  });
+
+  it("wakes on the last window that fits, then pauses the bot at its end and tells its Desk, instead of passing the cap (A20)", async () => {
+    await danaOn("plus", 0.15, 151 * 3600 - 600);
+    expect(await pool().wake(dana("notes"), ref("notes"), "message", null)).toMatchObject({ kind: "waking" });
+    await pool().report(dana("notes"), ref("notes"), report(1, 1, { busy: ["turn"] }));
+    const permit = () => runInDurableObject(ledger(env as unknown as Env, DANA), (_, state) => state.storage.sql.exec<{ ms: number }>("SELECT until_ms - from_ms AS ms FROM permits").toArray());
+    expect(await permit()).toEqual([{ ms: 600_000 }]);
+    await withPool((instance) => (instance as unknown as { sql: SqlStorage }).sql.exec("UPDATE residents SET permit_until = ? WHERE machine = 'bot-notes'", Date.now() + 30_000));
+    await reload();
+    await runDurableObjectAlarm(pool());
+    expect(fly.status.get("bot-notes")).toBe("suspended");
+    expect(told).toEqual([{ account: DANA, bot: "notes", state: { kind: "paused", reason: "monthly_cap", message: "This month's use reached the $0.15 cap you set. Raise the cap to keep your bots awake." } }]);
+    expect(await permit()).toEqual([]);
+    expect((await ledger(env as unknown as Env, DANA).awakeSeconds(0, Date.now() + 1)).map((s) => s.bot)).toEqual(["earlier", "notes"]);
+  });
+
+  it("asks for a permit at its next alarm for a bot that was running before the meter", async () => {
+    await danaOn("plus", null, 0);
+    await pool().wake(dana("notes"), ref("notes"), "message", null);
+    await pool().report(dana("notes"), ref("notes"), report(1, 1, { busy: ["turn"] }));
+    const permits = () => runInDurableObject(ledger(env as unknown as Env, DANA), (_, state) => state.storage.sql.exec<{ bot: string }>("SELECT bot FROM permits").toArray());
+    await runInDurableObject(ledger(env as unknown as Env, DANA), (_, state) => void state.storage.sql.exec("DELETE FROM permits"));
+    await withPool((instance) => (instance as unknown as { sql: SqlStorage }).sql.exec("UPDATE residents SET permit_until = NULL"));
+    await reload();
+    await runDurableObjectAlarm(pool());
+    expect(await permits()).toEqual([{ bot: "notes" }]);
+    expect(fly.status.get("bot-notes")).toBe("running");
   });
 
   it("leaves an idle bot running when its Desk says work arrived since its report", async () => {
