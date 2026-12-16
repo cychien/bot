@@ -19,7 +19,7 @@ import {
   userLine,
 } from "../src/claude.ts";
 import type { BoxConfig } from "../src/config.ts";
-import { exitOutcome } from "../src/supervisor.ts";
+import { exitOutcome } from "../src/harness/claude.ts";
 
 const S = "11111111-1111-4111-8111-111111111111";
 

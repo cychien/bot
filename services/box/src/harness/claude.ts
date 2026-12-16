@@ -1,0 +1,211 @@
+// Claude Code as a harness: one `claude -p --input-format stream-json` process per session, fed one turn at a time on
+// stdin, its stream-json read through ../claude.ts.
+import { type ChildProcess, spawn } from "node:child_process";
+import { randomUUID } from "node:crypto";
+import { createInterface } from "node:readline";
+import type { ModelChoice, Outcome, TurnId } from "../../../chat/src/wire.ts";
+import { Background as Tasks } from "../background.ts";
+import { FRESH_READING, INITIALIZE_LINE, LIMIT, type Reading, choiceLines, inTerminal, limitResetsAt, parseLine, spawnSpec, translate, userLine } from "../claude.ts";
+import type { BoxConfig } from "../config.ts";
+import type { Background, Harness, HarnessEvent, HarnessSession, OpenSpec, TurnInput } from "./harness.ts";
+
+export const END_GRACE_MS = 10_000;
+const TAIL_LIMIT = 4000;
+
+export class ClaudeHarness implements Harness {
+  readonly id = "claude" as const;
+  private catalogKnown = false;
+  private readonly config: BoxConfig;
+  private readonly spawner: typeof spawn;
+  private readonly now: () => number;
+  private readonly env: NodeJS.ProcessEnv;
+
+  constructor(config: BoxConfig, spawner: typeof spawn = spawn, now: () => number = Date.now, env: NodeJS.ProcessEnv = process.env) {
+    this.config = config;
+    this.spawner = spawner;
+    this.now = now;
+    this.env = env;
+  }
+
+  open(spec: OpenSpec, on: (event: HarnessEvent) => void): HarnessSession {
+    const argv = spawnSpec(this.config, spec.session, spec.resume, this.env, spec.owner, spec.choice, spec.machine);
+    const askCatalog = !this.catalogKnown;
+    return new ClaudeSession(argv, spec.choice, this.spawner, this.now, askCatalog, (event) => {
+      if (event.t === "catalog") {
+        if (this.catalogKnown) return;
+        this.catalogKnown = true;
+      }
+      on(event);
+    });
+  }
+}
+
+class ClaudeSession implements HarnessSession {
+  readonly harness = "claude" as const;
+  private readonly child: ChildProcess;
+  private readonly tasks: Tasks;
+  private inflight: TurnId | null = null;
+  private reading: Reading = FRESH_READING;
+  private choice: ModelChoice;
+  private active: number;
+  /** Claude Code said it started (its first system init): every later init with no turn in flight opens one it started
+   * itself. */
+  private initialized = false;
+  private ending: "stop" | "wait" | "now" | null = null;
+  private gone = false;
+  /** The last lines that were not stream-json, and stderr: where Claude Code says why it refused. */
+  private tail = "";
+  private readonly closed: Promise<void>;
+  private readonly now: () => number;
+  private readonly on: (event: HarnessEvent) => void;
+
+  constructor(spec: ReturnType<typeof spawnSpec>, choice: ModelChoice, spawner: typeof spawn, now: () => number, askCatalog: boolean, on: (event: HarnessEvent) => void) {
+    this.now = now;
+    this.on = on;
+    this.choice = choice;
+    this.active = now();
+    this.tasks = new Tasks(now);
+    // Its own process group (`detached`, never unref'd), so a Stop ends what it started too.
+    this.child = spawner(spec.argv[0]!, spec.argv.slice(1), { cwd: spec.cwd, env: spec.env, detached: true, stdio: ["pipe", "pipe", "pipe"] });
+    const child = this.child;
+    child.stdin?.on("error", () => {});
+    if (askCatalog) child.stdin?.write(INITIALIZE_LINE);
+    child.stderr?.setEncoding("utf8").on("data", (text: string) => this.keep(text));
+    createInterface({ input: child.stdout! }).on("line", (line) => this.read(line));
+    this.closed = new Promise((resolve) => {
+      let done = false;
+      const close = (code: number | null, signal: NodeJS.Signals | null) => {
+        if (done) return;
+        done = true;
+        this.exited(code, signal);
+        resolve();
+      };
+      // A spawn that failed (no such binary) may never emit close.
+      child.on("error", (error) => {
+        this.keep(`${error.message}\n`);
+        if (child.pid === undefined) close(null, null);
+      });
+      // close, not exit: it comes after stdout ended, so a last result line is read before the turn is judged cut off.
+      child.on("close", close);
+    });
+  }
+
+  send(input: TurnInput): void {
+    this.inflight = input.turn;
+    this.reading = { ...this.reading, turn: input.turn, started: false };
+    this.active = this.now();
+    const choice = input.choice ?? this.choice;
+    this.child.stdin?.write(choiceLines(this.choice, choice) + userLine(input.content));
+    this.choice = choice;
+  }
+
+  interrupt(): void {
+    if (this.ending !== null) return;
+    this.ending = "stop";
+    this.signal("SIGTERM");
+  }
+
+  background(stuckMs: number): Background {
+    return { working: this.tasks.working(), holds: this.tasks.holds(this.child.pid, stuckMs) };
+  }
+
+  lastActivity(): number {
+    return this.active;
+  }
+
+  close(mode: "wait" | "now"): Promise<void> {
+    if (this.gone) return Promise.resolve();
+    if (mode === "now") {
+      if (this.inflight !== null) this.finish(this.inflight, { kind: "interrupted" });
+      this.ending = "now";
+      this.signal("SIGTERM");
+    } else if (this.ending === null) {
+      this.ending = "wait";
+      this.child.stdin?.end();
+      this.killLater();
+    }
+    return this.closed;
+  }
+
+  private read(line: string): void {
+    this.active = this.now();
+    const message = parseLine(line);
+    this.tasks.see(message);
+    if (!message) {
+      if (line.trim() !== "") this.keep(line + "\n");
+      return;
+    }
+    if (message.type === "models") return this.on({ t: "catalog", catalog: { models: message.models, defaultModel: null } });
+    if (message.type === "control") return;
+    if (this.inflight === null && this.ending === null && ((message.type === "system" && this.initialized) || (message.type === "assistant" && !message.subagent))) this.own();
+    if (message.type === "system") {
+      this.initialized = true;
+      this.on({ t: "offers", commands: message.commands, skills: message.skills });
+    }
+    const { emits, reading } = translate(message, this.reading, "", this.now());
+    this.reading = reading;
+    for (const emit of emits) {
+      if (emit.t === "started") this.on({ t: "started", turn: emit.turn, at: emit.at });
+      else if (emit.t === "progress" || emit.t === "delta") this.on(emit);
+      else if (emit.t === "finished") {
+        this.inflight = null;
+        this.on({ t: "finished", turn: emit.turn, outcome: emit.outcome, reply: emit.reply, usage: emit.usage, at: emit.at });
+      }
+    }
+  }
+
+  /** A turn Claude Code started itself, when a background task it ran ended. */
+  private own(): void {
+    const turn = `own:${randomUUID()}`;
+    this.inflight = turn;
+    this.reading = { ...this.reading, turn, started: true };
+    this.on({ t: "own", turn, at: this.now() });
+  }
+
+  private exited(code: number | null, signal: NodeJS.Signals | null): void {
+    this.gone = true;
+    if (this.inflight !== null) this.finish(this.inflight, exitOutcome({ ending: this.ending, reading: this.reading }, code, signal, this.tail, this.now()));
+    this.on({ t: "exited" });
+  }
+
+  private finish(turn: TurnId, outcome: Outcome): void {
+    this.inflight = null;
+    this.on({ t: "finished", turn, outcome, reply: "", usage: null, at: this.now() });
+  }
+
+  private keep(text: string): void {
+    this.tail = (this.tail + text).slice(-TAIL_LIMIT);
+  }
+
+  private signal(signal: NodeJS.Signals): void {
+    signalGroup(this.child, signal);
+    this.killLater();
+  }
+
+  private killLater(): void {
+    const timer = setTimeout(() => signalGroup(this.child, "SIGKILL"), END_GRACE_MS);
+    this.child.once("exit", () => clearTimeout(timer));
+  }
+}
+
+function signalGroup(child: ChildProcess, signal: NodeJS.Signals): void {
+  if (child.pid === undefined || child.exitCode !== null || child.signalCode !== null) return;
+  try {
+    process.kill(-child.pid, signal);
+  } catch {
+    child.kill(signal);
+  }
+}
+
+/** Why a process that ended with a turn in flight ended it. A process that never echoed the turn back refused it, so
+ * nothing ran and Claude Code's own words are the error; one that started it and died may have had effects. */
+export function exitOutcome(state: { ending: "stop" | "wait" | "now" | null; reading: Pick<Reading, "started"> }, code: number | null, signal: NodeJS.Signals | null, tail: string, now: number): Outcome {
+  if (state.ending === "stop") return { kind: "stopped" };
+  if (inTerminal(tail)) return { kind: "in-terminal" };
+  if (LIMIT.test(tail)) return { kind: "limited", until: limitResetsAt(tail, now) };
+  if (!state.reading.started) {
+    const words = tail.trim().split("\n").slice(-3).join("\n");
+    return { kind: "error", message: words || `Claude Code exited (${signal ?? `code ${code}`}) before it took the turn.` };
+  }
+  return { kind: "interrupted" };
+}

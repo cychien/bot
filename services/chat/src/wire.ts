@@ -171,6 +171,10 @@ function commands(value: unknown): Command[] | null {
   return out;
 }
 
+/** The coding agents a bot can run its conversations on. */
+export const HARNESSES = ["claude", "codex"] as const;
+export type HarnessId = (typeof HARNESSES)[number];
+
 /** A model the owner can pick, as Claude Code's `/model` lists it. `value` is what `--model` takes ("default", "opus",
  * a full model id); `efforts` are the reasoning efforts it takes, none when it takes no effort setting. */
 export interface ModelOption {

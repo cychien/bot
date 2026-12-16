@@ -1,0 +1,77 @@
+// A harness: a coding agent the box runs a conversation on. Each one implements this once; the supervisor, the lease,
+// and the Desk's wire are written against it and never name one.
+//
+// What every adapter keeps, proved for each by test/harness-contract.test.ts against a fake binary:
+//   1. After `send(turn)`, exactly one `finished` for that turn, whatever happens to the process: a crash is
+//      `interrupted`, a Stop `stopped`, a refused sign-in `error` with the harness's own words.
+//   2. `background().working` stays true while work it started outlives its turn, so the session is not reaped under it.
+//   3. One writer: a session another process holds finishes its turn `in-terminal`.
+//   4. Nothing emitted carries a credential: steps are built from named fields, never a forwarded raw line.
+import type { UserBlock } from "../attachments.ts";
+import type { HarnessId, ModelChoice, ModelOption, Outcome, SessionRef, Step, TurnId, TurnUsage } from "../../../chat/src/wire.ts";
+import type { MachineAuth } from "../machineauth.ts";
+import type { OwnerChannel } from "../owner.ts";
+
+export interface Catalog {
+  models: ModelOption[];
+  defaultModel: string | null;
+}
+
+export interface OpenSpec {
+  session: SessionRef;
+  /** Resume the session this machine ran before, rather than start it. */
+  resume: boolean;
+  choice: ModelChoice;
+  owner: OwnerChannel | null;
+  machine: MachineAuth | null;
+}
+
+export interface TurnInput {
+  turn: TurnId;
+  content: string | UserBlock[];
+  choice: ModelChoice | null;
+}
+
+export type HarnessEvent =
+  | { t: "started"; turn: TurnId; at: number }
+  /** The harness began a turn by itself, after background work ended, with none of the owner's open. */
+  | { t: "own"; turn: TurnId; at: number }
+  | { t: "progress"; turn: TurnId; steps: Step[] }
+  /** The reply being written, whole so far. */
+  | { t: "delta"; turn: TurnId; text: string }
+  | { t: "finished"; turn: TurnId; outcome: Outcome; reply: string; usage: TurnUsage | null; at: number }
+  /** The slash commands and skills the session offers. */
+  | { t: "offers"; commands: string[]; skills: string[] }
+  /** The models it offers under the machine's sign-in. */
+  | { t: "catalog"; catalog: Catalog }
+  /** The process ended; a turn in flight was finished first (rule 1). */
+  | { t: "exited" };
+
+export interface Background {
+  /** Work the harness started still runs, whatever its progress: the session is never reaped under it. */
+  working: boolean;
+  /** That work made progress within `stuckMs`: the machine stays awake for it. */
+  holds: boolean;
+}
+
+/** One session's live process on one harness. */
+export interface HarnessSession {
+  readonly harness: HarnessId;
+  /** Start a turn. One at a time: the supervisor sends the next after `finished`. */
+  send(turn: TurnInput): void;
+  /** Stop the turn in flight (the owner's Stop); it finishes `stopped` and the session stays resumable. */
+  interrupt(): void;
+  background(stuckMs: number): Background;
+  /** When it last said anything, for the reap. */
+  lastActivity(): number;
+  /** End the process, leaving the session resumable: `wait` lets it finish cleanly, `now` signals at once. A turn in
+   * flight under `now` finishes `interrupted`. Resolves once the process is gone. */
+  close(mode: "wait" | "now"): Promise<void>;
+}
+
+export interface Harness {
+  readonly id: HarnessId;
+  /** Open (start or resume) a session's process. Throws `AuthError` when the machine cannot sign it in; everything
+   * after the open arrives at `on`. */
+  open(spec: OpenSpec, on: (event: HarnessEvent) => void): HarnessSession;
+}
