@@ -141,6 +141,8 @@ export async function start(config: BoxConfig, env: NodeJS.ProcessEnv = process.
       else if (frame.t === "library") library.sync(frame.commit);
       else if (frame.t === "sync") settings.need(frame.rev);
       else if (frame.t === "welcome") {
+        const forgotten = (frame.open ?? []).filter((turn) => journal.turn(turn) === null);
+        if (forgotten.length) link.sendOffer({ t: "forgotten", turns: forgotten });
         poolHolds = frame.caps?.includes("pool") ?? false;
         awake.decide(poolHolds);
         toldWhy = null;

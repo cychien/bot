@@ -273,6 +273,40 @@ describe("turns", () => {
     expect(third.turns()).toEqual([]);
   });
 
+  it("names its open turns in the welcome, and ends the ones a new machine says it never took, so the tab goes on", async () => {
+    const box = await project();
+    const a = await ask(box, "one");
+    const b = await ask(box, "two");
+    await box.durable({ t: "accepted", turn: a.turn });
+    await box.leave(1000, "gone");
+    await tick(0);
+    const fresh = await Box.connect();
+    expect(fresh.received.find((f) => f.t === "welcome")).toEqual({ t: "welcome", limitedUntil: null, open: [a.turn] });
+    expect(fresh.turns()).toEqual([]);
+    await fresh.send({ t: "forgotten", turns: [a.turn, "c:unknown"] });
+    expect(await rows("SELECT id, state, outcome FROM turns ORDER BY queued_at")).toEqual([
+      { id: a.turn, state: "finished", outcome: JSON.stringify({ kind: "interrupted", lost: true }) },
+      { id: b.turn, state: "sent", outcome: null },
+    ]);
+    expect(fresh.turns().map((t) => t.turn)).toEqual([b.turn]);
+    await fresh.send({ t: "forgotten", turns: [a.turn] });
+    expect(phone.lines("brew-site").filter(([role]) => role === "bot")).toHaveLength(1);
+    expect(fresh.turns().map((t) => t.turn)).toEqual([b.turn]);
+  });
+
+  it("a box that still holds its open turns names none forgotten, and a turn it finished offline arrives as before", async () => {
+    const box = await project();
+    const t = await ask(box, "hi");
+    await box.durable({ t: "accepted", turn: t.turn });
+    await box.leave(1000, "gone");
+    await tick(0);
+    const back = await Box.connect();
+    await back.send({ t: "finished", seq: 9, turn: t.turn, outcome: { kind: "done" }, reply: "done offline", usage: null, at: now() });
+    expect(await rows("SELECT state, reply FROM turns")).toEqual([{ state: "finished", reply: "done offline" }]);
+    const again = await Box.connect();
+    expect(again.received.find((f) => f.t === "welcome")).toEqual({ t: "welcome", limitedUntil: null });
+  });
+
   it("a limited turn replayed after its limit reset pauses nothing", async () => {
     const box = await project();
     const t = await ask(box, "one");

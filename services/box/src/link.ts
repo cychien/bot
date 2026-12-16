@@ -177,7 +177,7 @@ export class DeskLink implements Outbound {
 
   /** A frame that is not durable, if the link is open: what the bot offers (its slash commands, its models), which the
    * next open sends again, or a request the Desk repeats until it is answered. */
-  sendOffer(frame: Extract<BoxFrame, { t: "commands" | "models" | "library" | "synced" | "busy" | "reseed" | "view" }>): void {
+  sendOffer(frame: Extract<BoxFrame, { t: "commands" | "models" | "library" | "synced" | "busy" | "reseed" | "view" | "forgotten" }>): void {
     if (this.open) this.send(frame);
   }
 

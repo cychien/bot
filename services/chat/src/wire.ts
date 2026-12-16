@@ -96,8 +96,10 @@ export type DeskFrame =
   | { t: "ack"; seq: number }
   /** The answer to `hello`: the Desk's view of the plan's usage limit, so a box does not start turns into it. `caps`
    * names what this Desk does: `pool` when the gateway's machine pool holds the Sprite's keep-awake lease from the
-   * Desk's reports, so the box stops holding its own and tells the Desk what it is doing in `busy` frames. */
-  | { t: "welcome"; limitedUntil: number | null; caps?: string[] }
+   * Desk's reports, so the box stops holding its own and tells the Desk what it is doing in `busy` frames. `open`: the
+   * turns the Desk holds as accepted or started here, so a box that never journaled one (its Sprite replaced, or its
+   * disk lost) can say so with `forgotten`. */
+  | { t: "welcome"; limitedUntil: number | null; caps?: string[]; open?: TurnId[] }
   /** The land relay has work for a repository this box holds: run the land runner's drain. */
   | { t: "land" }
   /** The owner's Stop: end every land agent the drain runs, as `land.py runner stop` does. */
@@ -146,8 +148,9 @@ export type Outcome =
   | { kind: "error"; message: string }
   /** Ended by the owner's Stop. */
   | { kind: "stopped" }
-  /** The box restarted or the process died mid-turn. Not retried by anyone: the turn may have had effects. */
-  | { kind: "interrupted" }
+  /** The box restarted or the process died mid-turn. Not retried by anyone: the turn may have had effects. `lost`: the
+   * bot's machine no longer knew the turn at all (its Sprite replaced, or its disk lost). */
+  | { kind: "interrupted"; lost?: true }
   /** Claude Code refused the session because it is open elsewhere on this Sprite (the owner's terminal). */
   | { kind: "in-terminal" }
   /** The subscription's usage limit; `until` when Claude Code said when it resets. */
@@ -179,6 +182,9 @@ export type BoxFrame =
   /** Not durable: the turn's harness has no native session for the conversation here and the turn carries no seed.
    * The box took nothing; the Desk sends the turn again with one. */
   | { t: "reseed"; turn: TurnId }
+  /** Not durable: turns the welcome named as open that this box's journal does not know, so nothing here will ever
+   * finish them. Sent again after the next welcome if lost. */
+  | { t: "forgotten"; turns: TurnId[] }
   /** Not durable: where the session is held now. `terminal`: the TUI runs and dialed its ticket. `chat`: an attach was
    * refused (`reason` says why to the owner), or the backfill finished. */
   | { t: "view"; session: SessionId; writerEpoch: number; view: "chat" | "terminal"; reason: string | null }
@@ -219,6 +225,9 @@ export type BoxFrame =
   | { t: "landed"; seq: number; id: string; pr: string; text: string; session?: SessionId };
 
 export type RepoSlug = string;
+
+/** The most open turns a welcome names, and a forgotten frame answers. */
+export const OPEN_TURNS_LIMIT = 500;
 
 /** A slash command the owner can type, `/name`: a skill, or one of Claude Code's own. */
 export interface Command {
@@ -439,9 +448,10 @@ function step(value: unknown): Step | null {
 function outcome(value: unknown): Outcome | null {
   const v = object(value);
   switch (v?.kind) {
+    case "interrupted":
+      return v.lost === true ? { kind: "interrupted", lost: true } : { kind: "interrupted" };
     case "done":
     case "stopped":
-    case "interrupted":
     case "in-terminal":
       return { kind: v.kind };
     case "error":
@@ -501,7 +511,12 @@ export function parseDeskFrame(data: string): DeskFrame | null {
       return count(f.seq) ? { t: "ack", seq: f.seq } : null;
     case "welcome":
       if (!(f.limitedUntil === null || finite(f.limitedUntil))) return null;
-      return Array.isArray(f.caps) ? { t: "welcome", limitedUntil: f.limitedUntil, caps: f.caps.filter((c): c is string => typeof c === "string") } : { t: "welcome", limitedUntil: f.limitedUntil };
+      return {
+        t: "welcome",
+        limitedUntil: f.limitedUntil,
+        ...(Array.isArray(f.caps) ? { caps: f.caps.filter((c): c is string => typeof c === "string") } : {}),
+        ...(Array.isArray(f.open) ? { open: f.open.filter(id).slice(0, OPEN_TURNS_LIMIT) } : {}),
+      };
     case "land":
       return { t: "land" };
     case "land-stop":
@@ -551,6 +566,8 @@ export function parseBoxFrame(data: string): BoxFrame | null {
       return count(f.seq) && id(f.turn) ? { t: "accepted", seq: f.seq, turn: f.turn } : null;
     case "reseed":
       return id(f.turn) ? { t: "reseed", turn: f.turn } : null;
+    case "forgotten":
+      return Array.isArray(f.turns) && f.turns.length <= OPEN_TURNS_LIMIT && f.turns.every(id) ? { t: "forgotten", turns: f.turns as TurnId[] } : null;
     case "view":
       if (!id(f.session) || !count(f.writerEpoch) || (f.view !== "chat" && f.view !== "terminal") || !(f.reason === null || typeof f.reason === "string")) return null;
       return { t: "view", session: f.session, writerEpoch: f.writerEpoch, view: f.view, reason: f.reason === null ? null : cut(f.reason, TEXT_LIMIT) };

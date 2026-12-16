@@ -309,6 +309,17 @@ describe("wire", () => {
     expect(parseBoxFrame('{"t":"reseed"}')).toBeNull();
   });
 
+  it("a welcome's open turns and a box's forgotten answer parse, a lost interrupt keeps its reason, and junk is dropped or null", () => {
+    expect(parseDeskFrame(JSON.stringify({ t: "welcome", limitedUntil: null, open: ["c:1", 7, "c:2"] }))).toEqual({ t: "welcome", limitedUntil: null, open: ["c:1", "c:2"] });
+    expect(parseDeskFrame(JSON.stringify({ t: "welcome", limitedUntil: 5 }))).toEqual({ t: "welcome", limitedUntil: 5 });
+    expect(parseBoxFrame('{"t":"forgotten","turns":["c:1","c:2"]}')).toEqual({ t: "forgotten", turns: ["c:1", "c:2"] });
+    expect(parseBoxFrame('{"t":"forgotten","turns":["c:1",2]}')).toBeNull();
+    expect(parseBoxFrame(JSON.stringify({ t: "forgotten", turns: Array.from({ length: 501 }, (_, i) => `c:${i}`) }))).toBeNull();
+    const finished = (outcome: unknown) => parseBoxFrame(JSON.stringify({ t: "finished", seq: 1, turn: "c:1", outcome, reply: "", usage: null, at: 1 }));
+    expect(finished({ kind: "interrupted", lost: true })).toMatchObject({ outcome: { kind: "interrupted", lost: true } });
+    expect(finished({ kind: "interrupted", lost: "yes" })).toMatchObject({ outcome: { kind: "interrupted" } });
+  });
+
   it("a terminal's frames parse both ways, and a bad ticket, size, role, or a page over 100 messages is null", () => {
     const ticket = "tt_abcdefghijklmnopqrstuv";
     const desk = [
