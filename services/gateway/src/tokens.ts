@@ -110,3 +110,60 @@ export async function revokeBot(env: Env, who: Identity): Promise<void> {
   await vault(env, who.account).endBot(who.bot);
   epochs.delete(who.account);
 }
+
+const PLACEHOLDER = /^(?:sk-ant-(?:oat|api)\d\d-|sk-)bucky-/;
+
+/** A bot token as a harness presents it: what a harness needs in a key's place is `placeholder(provider, token)`. */
+export function placeholder(kind: "anthropic-key" | "anthropic-subscription" | "openai-key", token: string): string {
+  return `${kind === "anthropic-key" ? "sk-ant-api03-" : kind === "anthropic-subscription" ? "sk-ant-oat01-" : "sk-"}bucky-${token}`;
+}
+
+/** The bot token a request carries, wherever a harness or git puts a credential: `Authorization: Bearer`, `x-api-key`,
+ * or Basic auth's password, unwrapped from its placeholder. */
+export function presentedToken(request: Request): string | null {
+  const authorization = request.headers.get("authorization") ?? "";
+  let raw = /^Bearer\s+(\S+)$/i.exec(authorization)?.[1] ?? null;
+  const basic = /^Basic\s+([A-Za-z0-9+/=]+)$/i.exec(authorization)?.[1];
+  if (!raw && basic) {
+    try {
+      const pair = atob(basic);
+      raw = pair.slice(pair.indexOf(":") + 1) || null;
+    } catch {
+      raw = null;
+    }
+  }
+  raw ??= request.headers.get("x-api-key");
+  return raw ? raw.trim().replace(PLACEHOLDER, "") || null : null;
+}
+
+export interface MachineCaller {
+  who: Identity;
+  /** The token's epoch, which the Vault checks again before it lends a credential; null for a founder's legacy token. */
+  epoch: number | null;
+}
+
+const legacyCallers = new Map<string, { until: number; who: Identity | null }>();
+
+/** Who a machine's token names, with no storage read on a warm isolate. A legacy `sg_` token is looked up in the founder
+ * Ledger once per REVOCATION_LAG_MS, the same lag a revoked `bk1` token has. */
+export async function machineCaller(env: Env, token: string | null, now: number): Promise<MachineCaller | null> {
+  if (!token) return null;
+  if (token.startsWith("sg_")) {
+    let held = legacyCallers.get(token);
+    if (!held || held.until <= now) {
+      held = { until: now + REVOCATION_LAG_MS, who: await identify(env, token, now) };
+      legacyCallers.set(token, held);
+      if (legacyCallers.size > 5000) legacyCallers.delete(legacyCallers.keys().next().value!);
+    }
+    return held.who && { who: held.who, epoch: null };
+  }
+  if (!env.TOKEN_KEYS || !token.startsWith("bk1.")) return null;
+  const claims = await verifyBotToken(await tokenKeys(env), token);
+  if (!claims || !(await live(env, claims, now))) return null;
+  return { who: { account: claims.account, bot: claims.bot }, epoch: claims.epoch };
+}
+
+/** Forgets what this isolate knows of an account's epochs, after the Vault said a token is stale. */
+export function dropEpochs(account: AccountId): void {
+  epochs.delete(account);
+}

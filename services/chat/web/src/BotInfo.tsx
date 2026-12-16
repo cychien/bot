@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import type { Change, Item, Settings, Skill } from "../../src/config";
 import { ApiError, botInfo, changeInfo } from "./api";
 import { LABEL, describe, latestVersions } from "./history";
+import { ModelSignIns } from "./ModelSignIns";
 
 type Editing =
   | { kind: "profile"; name: string; job: string }
@@ -110,9 +111,11 @@ export function BotInfo({ scope, title, seq, offline, wide, onBack }: { scope: s
                 <Text value={text("soul")} empty="How the bot speaks and behaves. Not set." />
               </Section>
             )}
+            {shared && <ModelSignIns bot={null} offline={offline} />}
             <Section title="Instructions" onEdit={() => setEditing({ kind: "instructions", text: text("instructions") })} disabled={offline}>
               <Text value={text("instructions")} empty={shared ? "Instructions every bot follows. Not set." : "Instructions for this bot. Not set."} />
             </Section>
+            {!shared && <ModelSignIns bot={scope} offline={offline} />}
             <section className="info-section">
               <div className="info-section-head">
                 <h3>Skills</h3>

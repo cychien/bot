@@ -6,7 +6,9 @@ import { randomUUID } from "node:crypto";
 import { createInterface } from "node:readline";
 import type { DeskFrame, ModelChoice, ModelOption, Outcome, SessionId, SessionRef, TurnId } from "../../chat/src/wire.ts";
 import type { OwnerChannel } from "./owner.ts";
+import type { MachineAuth } from "./machineauth.ts";
 import {
+  AuthError,
   type Emit,
   FRESH_READING,
   INITIALIZE_LINE,
@@ -82,6 +84,7 @@ export class Supervisor {
   private readonly env: NodeJS.ProcessEnv;
   private quietSince: number;
   private owner: OwnerChannel | null = null;
+  private machine: () => MachineAuth | null = () => null;
   private modelsKnown = false;
 
   constructor(
@@ -131,7 +134,17 @@ export class Supervisor {
       this.finish(frame.turn, { kind: "error", message: `Session ${frame.session.id} is not on this Sprite.` }, "");
       return;
     }
-    this.inject(this.start(frame.session, resume, frame.choice), frame);
+    let started: Hot;
+    try {
+      started = this.start(frame.session, resume, frame.choice);
+    } catch (error) {
+      if (!(error instanceof AuthError)) throw error;
+      this.journal.record({ k: "accepted", turn: frame.turn, session: frame.session.id, at: this.now() });
+      this.out.emit({ t: "accepted", turn: frame.turn });
+      this.finish(frame.turn, { kind: "error", message: error.message }, "");
+      return;
+    }
+    this.inject(started, frame);
   }
 
   /** The doorbell's hint: start the session's process now, with no turn, so the turn that follows over the link is
@@ -140,7 +153,11 @@ export class Supervisor {
     if (this.hot.has(session.id)) return;
     const resume = this.journal.hasSession(session.id);
     if (!session.fresh && !resume) return;
-    this.start(session, resume);
+    try {
+      this.start(session, resume);
+    } catch (error) {
+      if (!(error instanceof AuthError)) throw error;
+    }
   }
 
   /** The owner's Stop: SIGTERM the session's process group, SIGKILL after END_GRACE_MS (the runner's _end). Its
@@ -155,6 +172,11 @@ export class Supervisor {
   /** The box's `chat` MCP server, offered to every process started from now on. */
   offer(owner: OwnerChannel): void {
     this.owner = owner;
+  }
+
+  /** Where every process started from now on gets the gateway's placeholders, when the box runs on the gateway. */
+  useMachineAuth(source: () => MachineAuth | null): void {
+    this.machine = source;
   }
 
   /** The turn `session`'s process is on, or null. */
@@ -267,7 +289,7 @@ export class Supervisor {
    * read stdout line by line through parseLine and translate, and on exit finish an in-flight turn. */
   private start(session: SessionRef, resume: boolean, choice: ModelChoice = NO_CHOICE): Hot {
     this.makeRoom();
-    const spec = spawnSpec(this.config, session, resume, this.env, this.owner, choice);
+    const spec = spawnSpec(this.config, session, resume, this.env, this.owner, choice, this.machine());
     const child = this.spawner(spec.argv[0]!, spec.argv.slice(1), { cwd: spec.cwd, env: spec.env, detached: true, stdio: ["pipe", "pipe", "pipe"] });
     const hot: Hot = {
       session: session.id,

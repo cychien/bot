@@ -11,6 +11,7 @@ let LIBRARY_HEAD = "b".repeat(40);
 const sessions = new Map([["cs_phone", "iPhone Safari"]]);
 
 const setupPermits = [];
+const modelLogins = [{ id: "ml_1", provider: "anthropic", kind: "subscription", label: "Claude subscription", state: "ok", createdAt: 1 }];
 
 export class GatewayRpc extends WorkerEntrypoint {
   async identify(token) {
@@ -95,6 +96,34 @@ export class GatewayRpc extends WorkerEntrypoint {
     return { commit: LIBRARY_HEAD };
   }
 
+  async modelSettings(token) {
+    if (!sessions.has(token)) return { error: "Sign in again: this device's session ended." };
+    return { logins: modelLogins, defaults: { anthropic: "ml_1" }, bots: {} };
+  }
+
+  async addModelKey(token, provider, value) {
+    botCalls.push(["addModelKey", provider, value]);
+    if (!value.startsWith("sk-")) return { error: "That is not a key." };
+    const login = { id: "ml_2", provider, kind: "api-key", label: "API key …" + value.slice(-4), state: "ok", createdAt: 1 };
+    modelLogins.push(login);
+    return login;
+  }
+
+  async addModelSignIn(token, provider, step) {
+    botCalls.push(["addModelSignIn", provider, step]);
+    return "start" in step ? { pending: { code: "ABCD-1234", url: "https://auth.openai.com/codex/device", poll: "p1", interval: 5 } } : { waiting: true };
+  }
+
+  async useModelLogin(token, bot, provider, login) {
+    botCalls.push(["useModelLogin", bot, provider, login]);
+    return { ok: true };
+  }
+
+  async removeModelLogin(token, id) {
+    botCalls.push(["removeModelLogin", id]);
+    return id === "ml_1" ? { ok: true } : { error: "No such sign-in." };
+  }
+
   async permitSetup(machine, text) {
     setupPermits.push([machine, text]);
     const repo = /^\/land-setup\s+([\w.-]+\/[\w.-]+)\s*$/.exec(text.trim())?.[1];
@@ -129,6 +158,7 @@ export class GatewayRpc extends WorkerEntrypoint {
     refuse.clear();
     botCalls.length = 0;
     setupPermits.length = 0;
+    modelLogins.length = 1;
     revoked.clear();
     sessions.clear();
     sessions.set("cs_phone", "iPhone Safari");

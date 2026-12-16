@@ -26,6 +26,7 @@ async function readStdin(): Promise<string> {
   return Buffer.concat(chunks).toString("utf8");
 }
 import { Supervisor, type TurnFrame } from "./supervisor.ts";
+import { GatewayAuth } from "./machineauth.ts";
 import { turnContent } from "./attachments.ts";
 import type { ModelOption } from "../../chat/src/wire.ts";
 
@@ -94,7 +95,13 @@ export async function start(config: BoxConfig, env: NodeJS.ProcessEnv = process.
   const awake = new AwakeLease(config.spriteEnv);
   // Turns reach the supervisor in the order the Desk sent them, each after its attachments are on disk.
   let intake = Promise.resolve();
+  const gatewayAuth = config.modelAuth.kind === "gateway" ? new GatewayAuth(config.gateway, config.botToken) : null;
+  if (gatewayAuth) {
+    supervisor.useMachineAuth(() => gatewayAuth.current());
+    void gatewayAuth.ready();
+  }
   const take = async (frame: TurnFrame) => {
+    await gatewayAuth?.ready();
     if (!frame.attachments?.length || journal.turn(frame.turn) !== null) return supervisor.turn(frame);
     supervisor.turn({ ...frame, content: await turnContent(config, frame.text, frame.attachments) });
   };
@@ -118,7 +125,7 @@ export async function start(config: BoxConfig, env: NodeJS.ProcessEnv = process.
     rangAt = Date.now();
     link.resetBackoff();
     link.dial();
-    if (warm) supervisor.warm(warm);
+    if (warm) void (gatewayAuth?.ready() ?? Promise.resolve()).then(() => supervisor.warm(warm));
   });
   const port = await doorbell.listen();
   const owner = new OwnerTools((session) => supervisor.inflight(session), (frame) => link.emit(frame));

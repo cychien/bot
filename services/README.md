@@ -20,6 +20,10 @@ or a transport that carries words to it. The architecture and its evidence are i
   carries turns to its box.
 - `box/`: the Node daemon on each bot's Sprite: a WebSocket to the Desk, Claude Code processes, the turn journal.
   It never runs on the laptop.
+- `egress/`: Bucky's egress relay, a dependency-free Node server on Fly (`bucky-egress`, Ashburn). chatgpt.com refuses
+  Workers egress, so the gateway's model proxy sends ChatGPT sign-in traffic through it, each request signed with the
+  gateway's `EGRESS_RELAY_SECRET` (the relay's `RELAY_SECRET`). It forwards to chatgpt.com only, streams, carries
+  WebSocket upgrades, never follows a redirect, and stores nothing.
 - `sprites/`: the bot template's build, the provisioning script for a project's Sprite, and the `project` helper
   (list, SSH, destroy).
 
@@ -34,6 +38,10 @@ Worker whose service binding names a Worker that does not exist yet, so each one
 3. `gateway`: it binds telemetry and chat (`NOTICES`).
 4. `relay` and `tools`, in either order: each binds the gateway's `GatewayRpc`, and the relay also binds chat's
    `ChatRpc`.
+
+The egress relay is not a Worker: `fly deploy --ha=true` from `services/egress`, after `fly secrets set RELAY_SECRET=`
+the gateway's `EGRESS_RELAY_SECRET`. The gateway's `EGRESS_RELAY_URL` names it; while either is unset, a ChatGPT
+request answers 503.
 
 ## Staging
 
@@ -56,8 +64,8 @@ The client and the gateway live on the owner's domain, and Telegram is gone. In 
    each with a lifecycle rule that deletes `att/` after 30 days. Make a key pair with
    `node scripts/vapid-keys.mjs` and set both lines it prints with `npx wrangler secret put VAPID_PUBLIC_KEY` and
    `VAPID_PRIVATE_KEY`; set `SPRITES_TOKEN` (the organization's token narrowed to `read` and `proxy`).
-3. From `services/gateway`: set `CLAUDE_CODE_OAUTH_TOKEN` (from `~/.agents/secrets/claude-code-oauth.token`) with
-   `npx wrangler secret put`.
+3. From `services/gateway`: set `KEK` (32 random bytes, base64url) with `npx wrangler secret put`; it seals every
+   model sign-in in the Vault. Then add the Claude sign-in in the client's Shared settings.
 4. Deploy in the order above. Then, in Zero Trust, move the Access application's two destinations (`admin` and
    `approve`) to `gateway.hirebucky.com`.
 5. Deploy the gateway once more with `--var PASSKEY_RESET:<today>`, then open `https://gateway.hirebucky.com/admin` and
@@ -83,8 +91,7 @@ Once, in this order:
 1. From `services/chat`: `npx wrangler secret put SPRITES_TOKEN < ~/.agents/secrets/sprites-bot-979-chat.token` (the
    organization's token narrowed to `read` and `proxy`, for the doorbell), then deploy chat.
 2. Deploy the gateway from `services/gateway`, for `/v1/sprites/token`, which issues a project Sprite's bot token.
-3. Save the Claude Code token every project shares at `~/.agents/secrets/claude-code-oauth.token` (mode 600), from
-   `claude setup-token`.
+3. Add a Claude sign-in under Shared settings in the client: project Sprites reach their model through the gateway.
 4. Stop the laptop's land runner, `skit land runner uninstall`: a pull request the laptop takes reports its preview as
    `no-sprite`, and that report stands for its head.
 5. Run `skit land setup` in each gated repository, which makes a missing Sprite, and

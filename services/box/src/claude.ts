@@ -11,6 +11,7 @@ import { basename } from "node:path";
 import type { UserBlock } from "./attachments.ts";
 import { type BoxFrame, DETAIL_LIMIT, type ModelChoice, type ModelOption, type Outcome, effortValue, models, type SessionRef, type Step, type TurnId, type TurnUsage, cut } from "../../chat/src/wire.ts";
 import type { BoxConfig, ModelAuth } from "./config.ts";
+import type { MachineAuth } from "./machineauth.ts";
 import { type OwnerChannel, SECRET_ENV } from "./owner.ts";
 
 export interface SpawnSpec {
@@ -31,7 +32,9 @@ export function spawnSpec(
   base: NodeJS.ProcessEnv,
   owner: OwnerChannel | null = null,
   choice: ModelChoice = NO_CHOICE,
+  machine: MachineAuth | null = null,
 ): SpawnSpec {
+  const model = choice.model ?? (config.modelAuth.kind === "gateway" ? GATEWAY_DEFAULT_MODEL : null);
   return {
     argv: [
       config.claude,
@@ -47,10 +50,10 @@ export function spawnSpec(
       session.id,
       "--mcp-config",
       mcpConfig(config, session.id, owner),
-      ...(choice.model === null ? [] : ["--model", choice.model]),
+      ...(model === null ? [] : ["--model", model]),
       ...(choice.effort === null ? [] : ["--effort", choice.effort]),
     ],
-    env: { ...childEnv(base, config.modelAuth, config), ...(owner ? { [SECRET_ENV]: owner.secret } : {}) },
+    env: { ...childEnv(base, config.modelAuth, config, machine), ...(owner ? { [SECRET_ENV]: owner.secret } : {}) },
     cwd: config.project.dir,
   };
 }
@@ -93,10 +96,14 @@ const SUBSCRIPTION_CREDENTIALS = ["CLAUDE_CODE_OAUTH_TOKEN", "CLAUDE_CODE_OAUTH_
 
 export class AuthError extends Error {}
 
+/** Behind the gateway Claude Code cannot learn the account's default model (its bootstrap call is off), so a session the
+ * owner set no model for runs this one. */
+export const GATEWAY_DEFAULT_MODEL = "opus";
+
 /** The child's environment: `base` with no ANTHROPIC_* name or other route, then only what the model auth needs, then
  * telemetry and the gateway connection. The bot token passes through (tools and the skills read it); nothing else of
  * the service's secrets is added. */
-export function childEnv(base: NodeJS.ProcessEnv, auth: ModelAuth, config: BoxConfig): Record<string, string> {
+export function childEnv(base: NodeJS.ProcessEnv, auth: ModelAuth, config: BoxConfig, machine: MachineAuth | null = null): Record<string, string> {
   const env: Record<string, string> = {};
   for (const [key, value] of Object.entries(base)) if (value !== undefined && !key.startsWith("ANTHROPIC_")) env[key] = value;
   for (const key of OTHER_ROUTES) delete env[key];
@@ -107,6 +114,12 @@ export function childEnv(base: NodeJS.ProcessEnv, auth: ModelAuth, config: BoxCo
     for (const key of SUBSCRIPTION_CREDENTIALS) delete env[key];
     env.ANTHROPIC_API_KEY = key;
     if (auth.baseUrl) env.ANTHROPIC_BASE_URL = auth.baseUrl;
+  }
+  if (auth.kind === "gateway") {
+    for (const key of SUBSCRIPTION_CREDENTIALS) delete env[key];
+    if (!machine) throw new AuthError("The gateway has not said how this bot signs in to Claude yet. Send the message again in a moment.");
+    if (!machine.claude) throw new AuthError("This bot has no Claude sign-in. Add one in the app's account settings, then send the message again.");
+    Object.assign(env, machine.claude.env, machine.git);
   }
   return { ...env, ...telemetryEnv(config), BOT_TOKEN: config.botToken };
 }

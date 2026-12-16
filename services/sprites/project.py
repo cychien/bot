@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """project: create, reach, and destroy the Sprite that holds one project, on Sprites 2.
 
-usage: project.py [--org ORG] [--dry-run] new NAME --repo URL [--repo URL ...] [--bot-token-file F] [--oauth-token-file F]
+usage: project.py [--org ORG] [--dry-run] new NAME --repo URL [--repo URL ...] [--bot-token-file F]
                                               [--ref REF] [--workers DOMAIN]
        project.py [--org ORG] [--dry-run] exists NAME
        project.py [--org ORG] [--dry-run] list
@@ -9,8 +9,8 @@ usage: project.py [--org ORG] [--dry-run] new NAME --repo URL [--repo URL ...] [
        project.py [--org ORG] [--dry-run] destroy NAME [--yes]
 
 `new` is safe to run again: it skips what is already in place and brings the skills to the newest commit of the ref.
-A Sprite with no bot token gets one the gateway issues to this machine; the Claude Code token is the one every project
-shares. --dry-run prints every command and runs none. Secrets go to the Sprite on the command's stdin, never through an
+A Sprite with no bot token gets one the gateway issues to this machine; no model credential ever reaches it, because
+Claude Code signs in through the gateway's model proxy. --dry-run prints every command and runs none. Secrets go to the Sprite on the command's stdin, never through an
 argument, a log line, or a file outside ~/.agents/secrets on the Sprite.
 """
 import argparse
@@ -29,7 +29,6 @@ import sprites2
 
 HERE = pathlib.Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
-CLAUDE_TOKEN = pathlib.Path(".agents") / "secrets" / "claude-code-oauth.token"
 GATEWAY_CONFIG = pathlib.Path(".agents") / "gateway" / "config.json"
 SKIT_UPDATE = 'exec python3 "$HOME/.agents/skit/source/skit/skit.py" update'
 PREFIX = "project-"
@@ -205,7 +204,7 @@ class Projects:
             raise Failed(f"{sprite} has URLs not shown private ({', '.join(public)}); make them private first, as in "
                          f"`ssh {self.org}@{sprites2.HOST} sprite update {sprite} --private`")
 
-    def new(self, name, repos, bot_token_file, oauth_token_file, ref="main", workers=WORKERS):
+    def new(self, name, repos, bot_token_file, ref="main", workers=WORKERS):
         sprite = sprite_name(name, self.org)
         for url in repos:
             remote.check_repo_url(url)
@@ -214,13 +213,6 @@ class Projects:
         if twice:
             raise Failed(f"two repositories would clone into {', '.join(twice)}")
         bot = secret_file("--bot-token-file", pathlib.Path(bot_token_file).expanduser()) if bot_token_file else None
-        if oauth_token_file:
-            oauth = secret_file("--oauth-token-file", pathlib.Path(oauth_token_file).expanduser())
-        elif (self.home / CLAUDE_TOKEN).is_file() and (self.home / CLAUDE_TOKEN).stat().st_size:
-            oauth = self.home / CLAUDE_TOKEN
-        else:
-            raise Failed(f"no Claude Code token at {self.home / CLAUDE_TOKEN}: run `claude setup-token` once and save the "
-                         "token it prints there (mode 600); every project's Sprite shares it")
         urls = endpoints(workers)
 
         self.say(f"{sprite}: the Sprite")
@@ -228,9 +220,8 @@ class Projects:
         self.sprites.upload("uploading the provisioning steps", sprite, HERE / "remote.py", REMOTE)
         self.say(f"{sprite}: secrets")
         bot = bot or self.bot_token(sprite)
-        for secret, value in (("BOT_TOKEN", bot), ("CLAUDE_CODE_OAUTH_TOKEN", oauth)):
-            if value is not None:
-                self.remote(f"writing {secret}", sprite, "secret", secret, stdin=value)
+        if bot is not None:
+            self.remote("writing BOT_TOKEN", sprite, "secret", "BOT_TOKEN", stdin=bot)
         self.say(f"{sprite}: Claude Code configuration, skills, and hooks")
         self.remote("replacing the image's Claude Code configuration", sprite, "claude", "--tools", urls["tools"], *self.owner_identity())
         self.sprites.upload("uploading the installer", sprite, ROOT / "install.py", INSTALLER)
@@ -321,8 +312,6 @@ def parser():
                      "where sessions run")
     new.add_argument("--bot-token-file", help="the file holding the Sprite's bot token (default: the Sprite keeps the one "
                      "it holds, or the gateway issues one)")
-    new.add_argument("--oauth-token-file", help=f"the file holding CLAUDE_CODE_OAUTH_TOKEN (default ~/{CLAUDE_TOKEN}) "
-                     "(`claude setup-token`)")
     new.add_argument("--ref", default="main", help="the branch of this repository to install (default main)")
     new.add_argument("--workers", default=WORKERS, help=f"the workers.dev subdomain of tools, telemetry, and the relay (default {WORKERS})")
     sub.add_parser("list", help="the project Sprites")
@@ -343,7 +332,7 @@ def main(argv=None, runner=None, **kw):
     try:
         projects = Projects(runner, a.org or sprites2.default_org(), say=say, **kw)
         if a.command == "new":
-            projects.new(a.name, a.repo, a.bot_token_file, a.oauth_token_file, a.ref, a.workers)
+            projects.new(a.name, a.repo, a.bot_token_file, a.ref, a.workers)
         elif a.command == "exists":
             return 0 if projects.exists(a.name) else ABSENT
         elif a.command == "list":

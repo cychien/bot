@@ -37,6 +37,9 @@ export default defineConfig({
         bindings: {
           TEST_MIGRATIONS: await readD1Migrations(new URL("./migrations", import.meta.url).pathname),
           TOKEN_KEYS: "test:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+          KEK: "S0VLS0VLS0VLS0VLS0VLS0VLS0VLS0VLS0VLS0VLS0U",
+          EGRESS_RELAY_URL: "",
+          EGRESS_RELAY_SECRET: "",
           GATEWAY_ORIGIN: "https://gw.example.com",
           // Unset, as on the workers.dev staging host: the pages' RP ID is their host, apart from the client's.
           RP_ID: "",

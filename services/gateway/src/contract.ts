@@ -1,4 +1,5 @@
 import type { AccountId, Identity, SignedIn } from "./identity";
+import type { ModelLoginView, ModelProvider, ModelSettings, SignInAnswer, SignInStep } from "./modelauth";
 
 export type Access = "read" | "write";
 export type Level = "read" | "write";
@@ -161,6 +162,7 @@ export interface ClientCeremony {
 }
 
 export type ClientRefusal = { error: string };
+export type { ModelLoginView, ModelProvider, ModelSettings, SignInAnswer, SignInStep } from "./modelauth";
 
 /** A file of the owner's library: the global AGENTS.md or a file inside a skill, at one commit. */
 export interface LibraryEntry {
@@ -256,4 +258,14 @@ export interface GatewayContract {
   /** Revokes the token of the bot on `sprite` (`bot-<id>` or `project-<id>`) and deletes the Sprite; a Sprite already
    * gone counts as deleted. */
   deleteBot(sprite: string): Promise<BotAnswer>;
+  /** The account's model sign-ins and which login each bot runs each provider on, for a device whose live session
+   * `token` is. No secret is ever in an answer. */
+  modelSettings(token: string): Promise<ModelSettings | ClientRefusal>;
+  /** A pasted API key or `claude setup-token` token, sealed in the account's Vault. */
+  addModelKey(token: string, provider: ModelProvider, value: string): Promise<ModelLoginView | ClientRefusal>;
+  /** ChatGPT's device-code sign-in, run by the gateway: `start`, then `finish` with the poll handle until it answers. */
+  addModelSignIn(token: string, provider: ModelProvider, step: SignInStep): Promise<SignInAnswer>;
+  /** Which login a bot, or with `bot` null every bot without its own pick, runs a provider on, from its next request. */
+  useModelLogin(token: string, bot: string | null, provider: ModelProvider, login: string | null): Promise<{ ok: true } | ClientRefusal>;
+  removeModelLogin(token: string, id: string): Promise<{ ok: true } | ClientRefusal>;
 }

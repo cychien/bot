@@ -3,6 +3,8 @@
 import assert from "node:assert/strict";
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { randomUUID } from "node:crypto";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, test } from "node:test";
@@ -122,6 +124,36 @@ describe("box against a fake Desk", () => {
     assert.deepEqual(desk.of(own.turn).map((f) => f.t), ["started", "progress", "finished"]);
     assert.equal(desk.finished(own.turn)!.reply, "the job ended");
     assert.ok(desk.finished("tg:1:9")!.seq < own.seq, "the turn that started the job ended before the job did");
+  });
+
+  test("on the gateway, a turn runs Claude Code with the gateway's placeholders and never the Sprite's own token", async () => {
+    let auth: unknown = { claude: null, codex: null, git: {} };
+    const asked: string[] = [];
+    const gateway = createServer((request, response) => {
+      asked.push(`${request.url} ${request.headers.authorization}`);
+      response.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(auth));
+    });
+    await new Promise<void>((resolve) => gateway.listen(0, "127.0.0.1", resolve));
+    try {
+      const at = `http://127.0.0.1:${(gateway.address() as AddressInfo).port}/`;
+      await boot({ ...config(), gateway: new URL(at), modelAuth: { kind: "gateway" } });
+      await desk.until("hello", () => desk.connected && desk.frames.length > 0);
+      desk.send({ t: "turn", turn: "tg:1:40", session: { id: S1, fresh: true }, text: "hi" });
+      await desk.until("refused", () => desk.finished("tg:1:40") !== undefined);
+      assert.deepEqual(desk.finished("tg:1:40")!.outcome, { kind: "error", message: "This bot has no Claude sign-in. Add one in the app's account settings, then send the message again." });
+      assert.deepEqual(starts(), []);
+      auth = { claude: { env: { ANTHROPIC_BASE_URL: `${at}model/anthropic`, CLAUDE_CODE_OAUTH_TOKEN: `sk-ant-oat01-bucky-${TOKEN}` } }, codex: null, git: {} };
+      desk.send({ t: "turn", turn: "tg:1:41", session: { id: S2, fresh: true }, text: "hi" });
+      await desk.until("finished", () => desk.finished("tg:1:41") !== undefined);
+      assert.deepEqual(desk.finished("tg:1:41")!.outcome, { kind: "done" });
+      const started = starts()[0]!;
+      assert.equal(started.env.CLAUDE_CODE_OAUTH_TOKEN, `sk-ant-oat01-bucky-${TOKEN}`);
+      assert.equal(started.env.ANTHROPIC_BASE_URL, `${at}model/anthropic`);
+      assert.equal(started.args[started.args.indexOf("--model") + 1], "opus");
+      assert.ok(asked.every((line) => line === `/v1/machine/auth Bearer ${TOKEN}`));
+    } finally {
+      gateway.close();
+    }
   });
 
   test("a turn runs once: accepted, started, progress, finished with the reply and the turn's usage", async () => {

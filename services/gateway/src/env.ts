@@ -10,6 +10,11 @@ export interface Env {
   VAULT: DurableObjectNamespace<Vault>;
   DIRECTORY: D1Database;
   TOKEN_KEYS?: string;
+  /** AES-256 key, base64url, sealing every secret the Vault keeps. */
+  KEK?: string;
+  /** Bucky's egress relay on Fly, which carries ChatGPT sign-in traffic chatgpt.com refuses from Workers egress. */
+  EGRESS_RELAY_URL?: string;
+  EGRESS_RELAY_SECRET?: string;
   LEDGER: DurableObjectNamespace<Ledger>;
   /** telemetry's `TelemetryRpc`: the one writer of `events`, sent every call's row and the forwarded OTLP logs. */
   TELEMETRY: TelemetryContract;
@@ -43,7 +48,8 @@ export interface Env {
   /** The owner's git name and email: a bot's commits are the owner's, and the bot only lands them. */
   OWNER_GIT_NAME?: string;
   OWNER_GIT_EMAIL?: string;
-  /** The Claude Code token every bot's Sprite gets, so rotating it needs no new template. */
+  /** Only for a template checkpoint older than the gateway's model proxy, whose kept `remote.py bot` still asks for it;
+   * delete it once BOT_TEMPLATE names a checkpoint built after. */
   CLAUDE_CODE_OAUTH_TOKEN?: string;
   ACCESS_TEAM_DOMAIN?: string;
   ACCESS_AUD?: string;

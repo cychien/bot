@@ -1,11 +1,59 @@
+// One per account: the only store of the account's secret values and the only writer of its bots' epochs, so one call
+// answers both "is this token live?" and "which credential does this bot run on?". Plaintext leaves only through
+// `lendModel`, to the gateway Worker that called.
 import { DurableObject } from "cloudflare:workers";
 import type { Env } from "./env";
 import { accountId, BOT_ID, type AccountId, type BotId } from "./identity";
+import {
+  CHATGPT_CLIENT_ID,
+  CHATGPT_DEVICE_URL,
+  DEFAULT_BOT,
+  LEND_MS,
+  MODEL_PROVIDERS,
+  OPENAI_AUTH,
+  REFRESH_AHEAD_MS,
+  chatgptTokens,
+  labelOf,
+  type ModelCredential,
+  type ModelLoginKind,
+  type ModelLoginState,
+  type ModelLoginView,
+  type ModelProvider,
+  type ModelSecret,
+  type ModelSettings,
+  type SignInAnswer,
+} from "./modelauth";
+import { kek, seal, unseal } from "./seal";
+import { randomToken } from "./util";
+
+export interface Lent {
+  value: ModelCredential;
+  until: number;
+  state: ModelLoginState;
+}
+
+export type NotLent = { refused: "stale" | "none" | "broken"; message: string };
+
+const DEVICE_PENDING = "deviceauth_authorization_pending";
+const DEVICE_TTL_MS = 15 * 60_000;
+
+type LoginRow = { id: string; provider: ModelProvider; kind: ModelLoginView["kind"]; label: string; sealed: string; state: ModelLoginState; created_at: number };
+
+const view = (row: LoginRow): ModelLoginView => ({ id: row.id, provider: row.provider, kind: row.kind, label: row.label, state: row.state, createdAt: row.created_at });
 
 export class Vault extends DurableObject<Env> {
+  private refreshing = new Map<string, Promise<Lent | NotLent>>();
+
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
-    ctx.storage.sql.exec("CREATE TABLE IF NOT EXISTS bots (bot TEXT PRIMARY KEY, epoch INTEGER NOT NULL, ended_at INTEGER)");
+    const sql = ctx.storage.sql;
+    sql.exec("CREATE TABLE IF NOT EXISTS bots (bot TEXT PRIMARY KEY, epoch INTEGER NOT NULL, ended_at INTEGER)");
+    sql.exec(
+      `CREATE TABLE IF NOT EXISTS model_logins (id TEXT PRIMARY KEY, provider TEXT NOT NULL, kind TEXT NOT NULL, label TEXT NOT NULL,
+         sealed TEXT NOT NULL, state TEXT NOT NULL DEFAULT 'ok', expires_at INTEGER, created_at INTEGER NOT NULL)`,
+    );
+    sql.exec("CREATE TABLE IF NOT EXISTS model_use (bot TEXT NOT NULL, provider TEXT NOT NULL, login TEXT NOT NULL, PRIMARY KEY (bot, provider))");
+    sql.exec("CREATE TABLE IF NOT EXISTS model_pending (id TEXT PRIMARY KEY, sealed TEXT NOT NULL, expires_at INTEGER NOT NULL)");
   }
 
   async epochs(): Promise<Record<string, number>> {
@@ -27,6 +75,201 @@ export class Vault extends DurableObject<Env> {
 
   async endBot(bot: BotId): Promise<void> {
     this.ctx.storage.sql.exec("UPDATE bots SET ended_at = ? WHERE bot = ? AND ended_at IS NULL", Date.now(), bot);
+  }
+
+  async modelSettings(): Promise<ModelSettings> {
+    const sql = this.ctx.storage.sql;
+    const logins = sql.exec<LoginRow>("SELECT * FROM model_logins ORDER BY created_at").toArray().map(view);
+    const defaults: ModelSettings["defaults"] = {};
+    const bots: ModelSettings["bots"] = {};
+    for (const { bot, provider, login } of sql.exec<{ bot: string; provider: ModelProvider; login: string }>("SELECT * FROM model_use").toArray()) {
+      if (bot === DEFAULT_BOT) defaults[provider] = login;
+      else (bots[bot] ??= {})[provider] = login;
+    }
+    return { logins, defaults, bots };
+  }
+
+  /** Seals and keeps a login. The first login of a provider becomes the account's default for it. */
+  async putModelLogin(account: AccountId, secret: ModelSecret, label: string): Promise<ModelLoginView> {
+    const id = randomToken("ml_", 12);
+    const now = Date.now();
+    const sealed = await seal(await kek(this.env), where(account, id), JSON.stringify(secret));
+    const expires = secret.kind === "subscription" && secret.provider === "openai" ? secret.expiresAt : null;
+    const sql = this.ctx.storage.sql;
+    sql.exec(
+      "INSERT INTO model_logins (id, provider, kind, label, sealed, state, expires_at, created_at) VALUES (?, ?, ?, ?, ?, 'ok', ?, ?)",
+      id, secret.provider, secret.kind, label.slice(0, 80), sealed, expires, now,
+    );
+    sql.exec("INSERT OR IGNORE INTO model_use (bot, provider, login) VALUES (?, ?, ?)", DEFAULT_BOT, secret.provider, id);
+    return view(sql.exec<LoginRow>("SELECT * FROM model_logins WHERE id = ?", id).one());
+  }
+
+  /** Forgets a login; every bot that ran on it falls back to the default, and the default to the provider's newest login. */
+  async removeModelLogin(id: string): Promise<boolean> {
+    const sql = this.ctx.storage.sql;
+    const row = sql.exec<{ provider: ModelProvider }>("SELECT provider FROM model_logins WHERE id = ?", id).toArray()[0];
+    if (!row) return false;
+    sql.exec("DELETE FROM model_logins WHERE id = ?", id);
+    sql.exec("DELETE FROM model_use WHERE login = ?", id);
+    const next = sql.exec<{ id: string }>("SELECT id FROM model_logins WHERE provider = ? ORDER BY created_at DESC LIMIT 1", row.provider).toArray()[0];
+    if (next) sql.exec("INSERT OR IGNORE INTO model_use (bot, provider, login) VALUES (?, ?, ?)", DEFAULT_BOT, row.provider, next.id);
+    return true;
+  }
+
+  /** Which login a bot (or `*`, every bot without its own pick) runs a provider on; null clears a bot's own pick. */
+  async useModelLogin(bot: BotId | typeof DEFAULT_BOT, provider: ModelProvider, login: string | null): Promise<{ ok: true } | { error: string }> {
+    if (bot !== DEFAULT_BOT && !BOT_ID.test(bot)) return { error: "No such bot." };
+    if (!MODEL_PROVIDERS.includes(provider)) return { error: "No such model provider." };
+    const sql = this.ctx.storage.sql;
+    if (login === null) {
+      if (bot === DEFAULT_BOT) return { error: "Every account keeps a default sign-in per provider; pick another instead." };
+      sql.exec("DELETE FROM model_use WHERE bot = ? AND provider = ?", bot, provider);
+      return { ok: true };
+    }
+    const row = sql.exec<{ provider: string }>("SELECT provider FROM model_logins WHERE id = ?", login).toArray()[0];
+    if (!row) return { error: "No such sign-in." };
+    if (row.provider !== provider) return { error: `That sign-in is not for ${provider}.` };
+    sql.exec("INSERT INTO model_use (bot, provider, login) VALUES (?, ?, ?) ON CONFLICT(bot, provider) DO UPDATE SET login = excluded.login", bot, provider, login);
+    return { ok: true };
+  }
+
+  async markModelLogin(id: string, state: ModelLoginState): Promise<void> {
+    this.ctx.storage.sql.exec("UPDATE model_logins SET state = ? WHERE id = ?", state, id);
+  }
+
+  /** The kind of login a bot runs each provider on, with no secret: what its machine's placeholders must look like. */
+  async modelKinds(bot: BotId): Promise<Partial<Record<ModelProvider, ModelLoginKind>>> {
+    const kinds: Partial<Record<ModelProvider, ModelLoginKind>> = {};
+    for (const provider of MODEL_PROVIDERS) {
+      const row = this.loginFor(bot, provider);
+      if (row) kinds[provider] = row.kind;
+    }
+    return kinds;
+  }
+
+  /** The credential a live bot runs `provider` on. `epoch` is the token's, checked here at the source, so a revoked
+   * token gets nothing however warm the caller's caches are; null only for the founder's legacy tokens, which the
+   * founder Ledger already checked. A ChatGPT sign-in near expiry is refreshed first, and its rotated refresh token
+   * stored before the answer, so one refresh token is never spent twice. */
+  async lendModel(account: AccountId, bot: BotId, epoch: number | null, provider: ModelProvider): Promise<Lent | NotLent> {
+    const sql = this.ctx.storage.sql;
+    if (epoch !== null) {
+      const live = sql.exec<{ epoch: number }>("SELECT epoch FROM bots WHERE bot = ? AND ended_at IS NULL", bot).toArray()[0];
+      if (live?.epoch !== epoch) return { refused: "stale", message: "This bot token was replaced or revoked." };
+    }
+    const row = this.loginFor(bot, provider);
+    if (!row) return { refused: "none", message: `No ${provider === "anthropic" ? "Claude" : "OpenAI"} sign-in for this bot. Sign in from the app's account settings.` };
+    let secret: ModelSecret;
+    try {
+      secret = JSON.parse(await unseal(await kek(this.env), where(account, row.id), row.sealed)) as ModelSecret;
+    } catch {
+      return { refused: "broken", message: "This sign-in can no longer be read. Sign in again from the app." };
+    }
+    if (secret.provider === "openai" && secret.kind === "subscription" && secret.expiresAt - REFRESH_AHEAD_MS <= Date.now()) {
+      let pending = this.refreshing.get(row.id);
+      if (!pending) {
+        pending = this.refreshChatgpt(account, row, secret).finally(() => this.refreshing.delete(row.id));
+        this.refreshing.set(row.id, pending);
+      }
+      return pending;
+    }
+    return { value: { ...secret, login: row.id }, until: lendUntil(secret), state: row.state };
+  }
+
+  /** Starts ChatGPT's device-code sign-in: the code and page to show the person, and a handle to poll with. */
+  async chatgptStart(account: AccountId): Promise<SignInAnswer> {
+    const answer = await openaiJson(`${OPENAI_AUTH}/api/accounts/deviceauth/usercode`, { client_id: CHATGPT_CLIENT_ID });
+    if (!answer.ok) return { error: "ChatGPT sign-in did not start. Try again in a moment." };
+    const { device_auth_id: device, user_code: code, interval } = answer.body as { device_auth_id?: unknown; user_code?: unknown; interval?: unknown };
+    if (typeof device !== "string" || typeof code !== "string") return { error: "ChatGPT answered sign-in in a shape this gateway does not know." };
+    const id = randomToken("mp_", 12);
+    const sealed = await seal(await kek(this.env), `${account}:model_pending:${id}`, JSON.stringify({ device, code }));
+    this.ctx.storage.sql.exec("DELETE FROM model_pending WHERE expires_at < ?", Date.now());
+    this.ctx.storage.sql.exec("INSERT INTO model_pending (id, sealed, expires_at) VALUES (?, ?, ?)", id, sealed, Date.now() + DEVICE_TTL_MS);
+    return { pending: { code, url: CHATGPT_DEVICE_URL, poll: id, interval: Math.max(1, Number(interval) || 5) } };
+  }
+
+  /** One poll of a device-code sign-in: still waiting, the new login, or why it failed. */
+  async chatgptFinish(account: AccountId, poll: string): Promise<SignInAnswer> {
+    const sql = this.ctx.storage.sql;
+    const row = sql.exec<{ sealed: string; expires_at: number }>("SELECT sealed, expires_at FROM model_pending WHERE id = ?", poll).toArray()[0];
+    if (!row || row.expires_at < Date.now()) return { error: "This sign-in expired. Start again." };
+    const { device, code } = JSON.parse(await unseal(await kek(this.env), `${account}:model_pending:${poll}`, row.sealed)) as { device: string; code: string };
+    const asked = await openaiJson(`${OPENAI_AUTH}/api/accounts/deviceauth/token`, { device_auth_id: device, user_code: code });
+    if (!asked.ok) {
+      const error = (asked.body as { error?: { code?: unknown } }).error;
+      if (error?.code === DEVICE_PENDING) return { waiting: true };
+      sql.exec("DELETE FROM model_pending WHERE id = ?", poll);
+      return { error: "ChatGPT did not approve this sign-in. Start again." };
+    }
+    const { authorization_code: authCode, code_verifier: verifier } = asked.body as { authorization_code?: unknown; code_verifier?: unknown };
+    if (typeof authCode !== "string" || typeof verifier !== "string") return { error: "ChatGPT answered sign-in in a shape this gateway does not know." };
+    const exchanged = await openaiForm(`${OPENAI_AUTH}/oauth/token`, {
+      grant_type: "authorization_code",
+      code: authCode,
+      redirect_uri: `${OPENAI_AUTH}/deviceauth/callback`,
+      client_id: CHATGPT_CLIENT_ID,
+      code_verifier: verifier,
+    });
+    sql.exec("DELETE FROM model_pending WHERE id = ?", poll);
+    const tokens = exchanged.ok ? chatgptTokens(exchanged.body) : null;
+    if (!tokens) return { error: "ChatGPT signed in but gave no usable token. Start again." };
+    const secret: ModelSecret = { provider: "openai", kind: "subscription", accessToken: tokens.accessToken, refreshToken: tokens.refreshToken, accountId: tokens.accountId, expiresAt: tokens.expiresAt };
+    return this.putModelLogin(account, secret, labelOf(secret, tokens.email));
+  }
+
+  private loginFor(bot: BotId, provider: ModelProvider): LoginRow | undefined {
+    return this.ctx.storage.sql
+      .exec<LoginRow>(
+        `SELECT l.* FROM model_use u JOIN model_logins l ON l.id = u.login
+         WHERE u.provider = ? AND u.bot IN (?, ?) ORDER BY u.bot = ? LIMIT 1`,
+        provider, bot, DEFAULT_BOT, DEFAULT_BOT,
+      )
+      .toArray()[0];
+  }
+
+  private async refreshChatgpt(account: AccountId, row: LoginRow, secret: Extract<ModelSecret, { accessToken: string }>): Promise<Lent | NotLent> {
+    const answer = await openaiJson(`${OPENAI_AUTH}/oauth/token`, {
+      client_id: CHATGPT_CLIENT_ID,
+      grant_type: "refresh_token",
+      refresh_token: secret.refreshToken,
+      scope: "openid profile email",
+    });
+    const tokens = answer.ok ? chatgptTokens(answer.body, secret) : null;
+    if (!tokens) {
+      this.ctx.storage.sql.exec("UPDATE model_logins SET state = 'expired' WHERE id = ?", row.id);
+      return { refused: "none", message: "The ChatGPT sign-in expired. Sign in again from the app's account settings." };
+    }
+    const next: ModelSecret = { ...secret, accessToken: tokens.accessToken, refreshToken: tokens.refreshToken, expiresAt: tokens.expiresAt };
+    const sealed = await seal(await kek(this.env), where(account, row.id), JSON.stringify(next));
+    this.ctx.storage.sql.exec("UPDATE model_logins SET sealed = ?, expires_at = ?, state = 'ok' WHERE id = ?", sealed, next.expiresAt, row.id);
+    return { value: { ...next, login: row.id }, until: lendUntil(next), state: "ok" };
+  }
+}
+
+function where(account: AccountId, id: string): string {
+  return `${account}:model_logins:${id}`;
+}
+
+function lendUntil(secret: ModelSecret): number {
+  const now = Date.now();
+  return secret.provider === "openai" && secret.kind === "subscription" ? Math.min(now + LEND_MS, secret.expiresAt - REFRESH_AHEAD_MS) : now + LEND_MS;
+}
+
+async function openaiJson(url: string, body: Record<string, string>): Promise<{ ok: boolean; body: Record<string, unknown> }> {
+  return openai(url, { "content-type": "application/json" }, JSON.stringify(body));
+}
+
+async function openaiForm(url: string, body: Record<string, string>): Promise<{ ok: boolean; body: Record<string, unknown> }> {
+  return openai(url, { "content-type": "application/x-www-form-urlencoded" }, new URLSearchParams(body).toString());
+}
+
+async function openai(url: string, headers: Record<string, string>, body: string): Promise<{ ok: boolean; body: Record<string, unknown> }> {
+  try {
+    const response = await fetch(url, { method: "POST", headers, body, signal: AbortSignal.timeout(15_000) });
+    return { ok: response.ok, body: ((await response.json().catch(() => ({}))) ?? {}) as Record<string, unknown> };
+  } catch {
+    return { ok: false, body: {} };
   }
 }
 
