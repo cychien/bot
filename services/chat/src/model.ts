@@ -25,6 +25,8 @@ export interface Project {
   harnesses: HarnessId[];
   /** The effort the owner last picked for each model, by model value. */
   efforts: Record<string, string>;
+  /** Its account has no awake time left, so a message waits for the owner to send again once it has. */
+  paused: boolean;
 }
 
 export type BotState = "making" | "ready" | "failed" | "deleting";

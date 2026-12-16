@@ -607,6 +607,33 @@ describe("the machine pool", () => {
     expect((await rows("SELECT generation FROM projects"))[0]).toEqual({ generation: 3 });
   });
 
+  it("says once that a bot is paused when its account has no awake time left, rings no more, and tries again on the next message (A20)", async () => {
+    const message = "This month's 15 awake hours on Free are used. Upgrade to Plus for 150 hours a month, or your bots wake again when the month turns.";
+    await pool().usePool({ wake: { kind: "paused", reason: "plan_limit", message } });
+    const box = await project();
+    await box.leave(1000, "leaving");
+    await tick(1000);
+    await ask(box, "hi");
+    for (let i = 0; i < 4; i++) await tick(15_000);
+    const wakes = async () => (await pool().poolSeen()).filter((c) => c.op === "wake").length;
+    expect(await wakes()).toBe(1);
+    expect(world.rings).toEqual([]);
+    expect(notes()).toEqual([`brew-site is paused. ${message}`]);
+    const paused = () => phone.events().filter((e) => e.kind === "bot").map((e) => e.bot.paused);
+    expect(paused()).toEqual([false, true]);
+    await ask(box, "again");
+    expect(await wakes()).toBe(2);
+    expect(notes()).toEqual([`brew-site is paused. ${message}`, `brew-site is paused. ${message}`]);
+    expect(paused()).toEqual([false, true, false, true]);
+  });
+
+  it("says so when the pool pauses a running bot at its cap (A20)", async () => {
+    const message = "This month's use reached the $3 cap you set. Raise the cap to keep your bots awake.";
+    await project();
+    await runInDurableObject(desk(env), (instance: Desk) => instance.machineState("brew-site", { kind: "paused", message }));
+    expect(notes()).toEqual([`brew-site is paused. ${message}`]);
+  });
+
   it("rings the doorbell itself when the gateway has no pool, as before it", async () => {
     const box = await project();
     await box.leave(1000, "leaving");

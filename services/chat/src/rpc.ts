@@ -17,7 +17,7 @@ export class ChatRpc extends WorkerEntrypoint<Env> implements NoticeSink, LandWo
     return deskOf(this.env, account).confirmIdle(bot, generation);
   }
 
-  async machineState(account: AccountId, bot: BotId, state: { kind: string; generation?: Generation; why?: string }): Promise<void> {
+  async machineState(account: AccountId, bot: BotId, state: { kind: string; generation?: Generation; why?: string; message?: string }): Promise<void> {
     await deskOf(this.env, account).machineState(bot, state);
   }
 

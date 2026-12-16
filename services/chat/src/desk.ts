@@ -498,6 +498,7 @@ export class Desk extends DurableObject<Env> {
       DOORBELL_TRIES,
       project.name,
     );
+    if (project.paused) this.botChanged(project.name);
     this.sql.exec("UPDATE sessions SET last_turn_at = ? WHERE id = ?", now, p.session.id);
     const turn = `c:${clientId}`;
     if (text.trimStart().startsWith("/land-setup")) this.permitSetup(project.sprite, text);
@@ -1487,7 +1488,7 @@ export class Desk extends DurableObject<Env> {
             const oldest = this.sql.exec("SELECT session FROM turns WHERE project = ? AND state = 'queued' ORDER BY queued_at, rowid LIMIT 1", project.name).toArray()[0];
             this.sql.exec("UPDATE projects SET rang_at = ?, rings = rings + 1 WHERE name = ?", now, project.name);
             this.ctx.waitUntil(this.ring(project, oldest ? this.sessionRef(String(oldest.session)) : null));
-          } else if (row.told !== "unreachable") {
+          } else if (row.told === null) {
             this.sql.exec("UPDATE projects SET told = 'unreachable' WHERE name = ?", project.name);
             this.post({ bot: project.name, role: "note", text: `Could not reach ${project.name}. Its message waits; send another to try again.` }, now);
           }
@@ -2034,6 +2035,7 @@ export class Desk extends DurableObject<Env> {
       return this.ringDoorbell(project, ref.origin, warm);
     }
     this.woke(project.name, answer);
+    if (answer.kind === "paused") this.paused(project.name, answer.message);
     if (answer.kind === "failed") return this.ringDoorbell(project, ref.origin, warm);
   }
 
@@ -2068,6 +2070,17 @@ export class Desk extends DurableObject<Env> {
     if (answer.kind === "awake" || answer.kind === "waking") this.sql.exec("UPDATE projects SET generation = ?, wake = ? WHERE name = ?", answer.generation, JSON.stringify(answer), name);
     else this.sql.exec("UPDATE projects SET wake = ? WHERE name = ?", JSON.stringify(answer), name);
     if (answer.kind !== "awake" && answer.kind !== "waking") console.log(JSON.stringify({ event: "chat.wake_answered", project: name, answer }));
+  }
+
+  /** The account has no awake time left for the bot: no more rings until the owner sends again, and one note saying
+   * why, in place of "Could not reach". */
+  private paused(name: string, message: string): void {
+    const row = this.projectRow(name);
+    if (!row) return;
+    this.sql.exec("UPDATE projects SET rings = ?, told = 'paused' WHERE name = ?", DOORBELL_TRIES, name);
+    if (row.told === "paused") return;
+    this.post({ bot: name, role: "note", text: `${this.project(name)?.label ?? name} is paused. ${message}` }, Date.now());
+    this.botChanged(name);
   }
 
   /** A person did something with the bot: it stays watched for the pool's watch window. */
@@ -2136,8 +2149,9 @@ export class Desk extends DurableObject<Env> {
   }
 
   /** From the pool, through ChatRpc: a queued wake was admitted (its doorbell already rung). */
-  async machineState(bot: string, state: { kind: string; generation?: Generation; why?: string }): Promise<void> {
+  async machineState(bot: string, state: { kind: string; generation?: Generation; why?: string; message?: string }): Promise<void> {
     if (state.kind === "admitted" && state.generation !== undefined) this.woke(bot, { kind: "waking", generation: state.generation });
+    if (state.kind === "paused" && state.message) this.paused(bot, state.message);
     if (state.kind === "admitted" && state.why === "create" && this.project(bot)?.state === "making") this.ctx.waitUntil(this.provision(bot));
     console.log(JSON.stringify({ event: "chat.machine_state", project: bot, state: state.kind }));
   }
@@ -2150,7 +2164,7 @@ export class Desk extends DurableObject<Env> {
     if (until !== null) due.push(Number(until));
     for (const project of this.projects()) {
       const row = this.projectRow(project.name)!;
-      if (this.socket(project.sprite) === null && this.waiting(project.name) && reachable(project) && (Number(row.rings) < DOORBELL_TRIES || row.told !== "unreachable")) {
+      if (this.socket(project.sprite) === null && this.waiting(project.name) && reachable(project) && (Number(row.rings) < DOORBELL_TRIES || row.told === null)) {
         due.push((num(row.rang_at) ?? now) + RING_AGAIN_MS);
       }
     }
@@ -2407,6 +2421,7 @@ function toProject(r: Row): Project {
     efforts: r.efforts == null ? {} : json<Record<string, string>>(r.efforts),
     harness: harnessId(r.harness) ? r.harness : "claude",
     harnesses: r.box_harnesses == null ? ["claude"] : json<unknown[]>(r.box_harnesses).filter(harnessId),
+    paused: r.told === "paused",
   };
 }
 
@@ -2517,7 +2532,10 @@ interface Post {
 }
 
 function botView(project: Project, online: boolean): BotView {
-  return { id: project.name, name: project.label ?? project.name, online, state: project.state ?? "ready", job: project.job, model: project.model, efforts: project.efforts, harness: project.harness, harnesses: project.harnesses };
+  return {
+    id: project.name, name: project.label ?? project.name, online, state: project.state ?? "ready", paused: project.paused, job: project.job, model: project.model,
+    efforts: project.efforts, harness: project.harness, harnesses: project.harnesses,
+  };
 }
 
 /** A finished turn's push line: the start of its reply, or what stopped it. */
