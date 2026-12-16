@@ -629,7 +629,7 @@ describe("the machine pool", () => {
     expect(await idle(box)).toBe("busy");
     await box.leave(1000, "leaving");
     await tick(1000);
-    expect((await reports()).map((r) => r.busy)).toEqual([["box"], []]);
+    await vi.waitFor(async () => expect((await reports()).map((r) => r.busy)).toEqual([["box"], []]));
   });
 
   it("folds the box's own busy frames in, and drops them when its link closes", async () => {
@@ -638,7 +638,7 @@ describe("the machine pool", () => {
     await box.send({ t: "busy", why: ["session", "land"] });
     await box.leave(1000, "leaving");
     await tick(1000);
-    expect((await reports()).map((r) => r.busy)).toEqual([["box"], [], ["land", "session"], []]);
+    await vi.waitFor(async () => expect((await reports()).map((r) => r.busy)).toEqual([["box"], [], ["land", "session"], []]));
   });
 
   it("follows the pool's generation when a report names an older one", async () => {
