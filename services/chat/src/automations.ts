@@ -1,0 +1,399 @@
+// Routines and rules are one thing: an automation is a trigger and a prompt, and running one opens (or continues) a
+// conversation with a turn, exactly as a person's message does. A routine's trigger is a schedule; a rule's is an
+// event from one of the bot's connections. One table, one run path, one idempotency rule. Pure; the Desk's alarm
+// calls these.
+import { HARNESSES, type HarnessId, type TurnId } from "./wire";
+
+export type Trigger =
+  /** Five-field cron in `timezone`. */
+  | { on: "schedule"; cron: string; timezone: string }
+  | {
+      on: "event";
+      event: string;
+      /** The bot's own connection the event comes through. */
+      connection: string;
+      /** A channel, repository, or mailbox; null for anywhere the connection reaches. */
+      place: string | null;
+      /** Every pair must equal the event's field of that name. */
+      filter: Record<string, string>;
+      from: "owner" | "allowed" | "anyone";
+    };
+
+export interface Automation {
+  id: string;
+  title: string;
+  trigger: Trigger;
+  /** What the bot is told to do, in the account's own words. */
+  prompt: string;
+  /** `new`: every run is its own conversation in the bot's list. `continue`: one conversation carried across runs. */
+  conversation: "new" | "continue";
+  /** Null for the bot's defaults. */
+  harness: HarnessId | null;
+  model: string | null;
+  effort: string | null;
+  enabled: boolean;
+}
+
+export type AutomationBody = Omit<Automation, "id">;
+
+/** A routine or a rule is which trigger it has, never a field that could disagree with it. */
+export function kindOf(automation: Pick<Automation, "trigger">): "routine" | "rule" {
+  return automation.trigger.on === "schedule" ? "routine" : "rule";
+}
+
+/** What only running an automation changes, beside its config body. */
+export interface AutomationRun {
+  id: string;
+  nextRunAt: number | null;
+  lastRunAt: number | null;
+  /** The conversation its last run opened or continued. */
+  tab: string | null;
+}
+
+/** The live row of an automation: its current body plus what running it changes. */
+export interface AutomationRow {
+  bot: string;
+  automation: Automation;
+  /** When it runs next (schedules only), spread already applied. */
+  nextDue: number | null;
+  tab: string | null;
+  lastRunAt: number | null;
+}
+
+export const MIN_INTERVAL_MS = 5 * 60_000;
+export const AUTOMATIONS_PER_BOT = 50;
+export const SPREAD_MS = 2_000;
+export const AUTOMATION_ID = /^[a-z0-9][a-z0-9-]{0,39}$/;
+const PROMPT_LIMIT = 16_000;
+const TITLE_LIMIT = 80;
+const MAX_MISSED = 100;
+
+const object = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v);
+const short = (v: unknown, max: number): v is string => typeof v === "string" && v.length <= max;
+const optional = (v: unknown, max: number): v is string | null | undefined => v === undefined || v === null || (short(v, max) && v.trim() !== "");
+
+/** The automation an info-column save or the bot sent, or why it is not one. Checks its shape and its schedule;
+ * what depends on the bot (its connections, how many it has) the Desk checks with `automationProblems`. */
+export function parseAutomation(id: string, input: unknown): Automation | string {
+  if (!AUTOMATION_ID.test(id)) return "Use up to 40 lowercase letters, numbers and dashes for a routine's id.";
+  if (!object(input)) return "Invalid routine.";
+  const title = typeof input.title === "string" ? input.title.trim() : "";
+  if (!title || title.length > TITLE_LIMIT) return `Give it a name of up to ${TITLE_LIMIT} characters.`;
+  const prompt = typeof input.prompt === "string" ? input.prompt.trim() : "";
+  if (!prompt || prompt.length > PROMPT_LIMIT) return `Say what it does, in up to ${PROMPT_LIMIT.toLocaleString("en-US")} characters.`;
+  const conversation = input.conversation ?? "new";
+  if (conversation !== "new" && conversation !== "continue") return 'Choose "new" or "continue" for its conversation.';
+  if (input.harness !== undefined && input.harness !== null && !HARNESSES.includes(input.harness as HarnessId)) return `Choose an agent: ${HARNESSES.join(" or ")}.`;
+  if (!optional(input.model, 100) || !optional(input.effort, 40)) return "Invalid model or effort.";
+  if (input.enabled !== undefined && typeof input.enabled !== "boolean") return "Say whether it is on with true or false.";
+  const trigger = parseTrigger(input.trigger);
+  if (typeof trigger === "string") return trigger;
+  return {
+    id,
+    title,
+    trigger,
+    prompt,
+    conversation,
+    harness: (input.harness as HarnessId | null | undefined) ?? null,
+    model: (input.model as string | null | undefined) ?? null,
+    effort: (input.effort as string | null | undefined) ?? null,
+    enabled: (input.enabled as boolean | undefined) ?? true,
+  };
+}
+
+function parseTrigger(input: unknown): Trigger | string {
+  if (!object(input)) return "Say when it runs: a schedule, or an event.";
+  if (input.on === "schedule") {
+    if (!short(input.cron, 100) || !short(input.timezone, 64)) return "A schedule needs a cron and a timezone.";
+    const cron = input.cron.trim().replace(/\s+/g, " ");
+    const problem = scheduleProblem(cron, input.timezone);
+    return problem ?? { on: "schedule", cron, timezone: input.timezone };
+  }
+  if (input.on === "event") {
+    if (!short(input.event, 60) || !input.event || !short(input.connection, 60) || !input.connection) return "An event trigger needs an event and a connection.";
+    if (input.place !== undefined && input.place !== null && !short(input.place, 200)) return "Invalid place.";
+    const filter = input.filter ?? {};
+    if (!object(filter) || Object.keys(filter).length > 10 || !Object.values(filter).every((v) => short(v, 200))) return "A filter is up to 10 fields, each a text.";
+    const from = input.from ?? "owner";
+    if (from !== "owner" && from !== "allowed" && from !== "anyone") return 'Say whose events start it: "owner", "allowed", or "anyone".';
+    return { on: "event", event: input.event, connection: input.connection, place: (input.place as string | null | undefined) ?? null, filter: filter as Record<string, string>, from };
+  }
+  return 'Say when it runs: { on: "schedule", cron, timezone } or { on: "event", ... }.';
+}
+
+/** Why this automation cannot be saved for a bot with these connections and this many other automations, or []. */
+export function automationProblems(automation: Automation, connections: readonly { id: string; provider: string }[], others: number): string[] {
+  const problems: string[] = [];
+  if (others >= AUTOMATIONS_PER_BOT) problems.push(`A bot holds at most ${AUTOMATIONS_PER_BOT} routines and rules. Remove one first.`);
+  const trigger = automation.trigger;
+  if (trigger.on === "event" && !connections.some((c) => c.id === trigger.connection)) {
+    problems.push(`This bot has no ${capitalized(trigger.connection)} connector. Add one in its settings first.`);
+  }
+  return problems;
+}
+
+const capitalized = (name: string) => name.charAt(0).toUpperCase() + name.slice(1);
+
+/** Why a schedule cannot run: a cron that does not parse, an unknown zone, one more often than every 5 minutes, or
+ * one that never comes. */
+export function scheduleProblem(cron: string, timezone: string): string | null {
+  if (!validZone(timezone)) return `${timezone} is not a timezone. Use one such as Asia/Taipei or Europe/London.`;
+  const parsed = parseCron(cron);
+  if (typeof parsed === "string") return parsed;
+  if (shortestGapMs(parsed) < MIN_INTERVAL_MS) return "A routine runs at most every 5 minutes.";
+  if (nextMinute(parsed, timezone, Date.UTC(2026, 0, 1)) === null) return "That schedule never comes.";
+  return null;
+}
+
+interface Cron {
+  minutes: number[];
+  hours: number[];
+  days: Set<number>;
+  months: Set<number>;
+  weekdays: Set<number>;
+  anyDay: boolean;
+  anyWeekday: boolean;
+}
+
+const MONTHS = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"];
+const WEEKDAYS = ["sun", "mon", "tue", "wed", "thu", "fri", "sat"];
+const FIELDS = [
+  { name: "minute", min: 0, max: 59, names: null },
+  { name: "hour", min: 0, max: 23, names: null },
+  { name: "day of month", min: 1, max: 31, names: null },
+  { name: "month", min: 1, max: 12, names: MONTHS },
+  { name: "day of week", min: 0, max: 7, names: WEEKDAYS },
+] as const;
+
+/** Five fields: minute, hour, day of month, month, day of week (0 or 7 is Sunday), each `*`, a number or name, a
+ * range, a list, or a step (`*\/15`, `1-5/2`). When both day fields are restricted, either one matching runs it. */
+export function parseCron(cron: string): Cron | string {
+  const parts = cron.trim().split(/\s+/);
+  if (parts.length !== 5) return "A schedule is five fields: minute, hour, day of month, month, day of week.";
+  const sets: number[][] = [];
+  for (const [i, part] of parts.entries()) {
+    const field = FIELDS[i]!;
+    const values = parseField(part!, field.min, field.max, field.names);
+    if (values === null) return `"${part}" is not a valid ${field.name}.`;
+    sets.push(values);
+  }
+  const weekdays = new Set(sets[4]!.map((d) => d % 7));
+  return {
+    minutes: sets[0]!,
+    hours: sets[1]!,
+    days: new Set(sets[2]),
+    months: new Set(sets[3]),
+    weekdays,
+    anyDay: parts[2] === "*",
+    anyWeekday: parts[4] === "*",
+  };
+}
+
+function parseField(text: string, min: number, max: number, names: readonly string[] | null): number[] | null {
+  const values = new Set<number>();
+  const number = (token: string): number | null => {
+    const named = names?.indexOf(token.toLowerCase()) ?? -1;
+    const value = named >= 0 ? named + (min === 1 ? 1 : 0) : /^\d{1,2}$/.test(token) ? Number(token) : NaN;
+    return Number.isInteger(value) && value >= min && value <= max ? value : null;
+  };
+  for (const item of text.split(",")) {
+    const match = /^(\*|[a-z0-9]+(?:-[a-z0-9]+)?)(?:\/(\d{1,2}))?$/i.exec(item);
+    if (!match) return null;
+    const step = match[2] === undefined ? 1 : Number(match[2]);
+    if (step < 1) return null;
+    let from = min;
+    let to = max;
+    if (match[1] !== "*") {
+      const [a, b] = match[1]!.split("-");
+      const start = number(a!);
+      const end = b === undefined ? (match[2] === undefined ? start : max) : number(b);
+      if (start === null || end === null || end < start) return null;
+      from = start;
+      to = end;
+    }
+    for (let v = from; v <= to; v += step) values.add(v);
+  }
+  return [...values].sort((a, b) => a - b);
+}
+
+/** The shortest time between two runs: within an hour from its minutes, and across an hour boundary only when two
+ * neighboring hours both run. */
+function shortestGapMs(cron: Cron): number {
+  let gap = Infinity;
+  for (let i = 1; i < cron.minutes.length; i++) gap = Math.min(gap, cron.minutes[i]! - cron.minutes[i - 1]!);
+  const hours = new Set(cron.hours);
+  const neighbors = cron.hours.some((h) => hours.has((h + 1) % 24));
+  if (neighbors) gap = Math.min(gap, 60 - cron.minutes.at(-1)! + cron.minutes[0]!);
+  return gap * 60_000;
+}
+
+const zones = new Map<string, Intl.DateTimeFormat>();
+
+function formatter(zone: string): Intl.DateTimeFormat {
+  let f = zones.get(zone);
+  if (!f) {
+    f = new Intl.DateTimeFormat("en-US", { timeZone: zone, hourCycle: "h23", year: "numeric", month: "numeric", day: "numeric", hour: "numeric", minute: "numeric" });
+    zones.set(zone, f);
+  }
+  return f;
+}
+
+function validZone(zone: string): boolean {
+  if (!zone || zone.length > 64) return false;
+  try {
+    formatter(zone);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+interface Wall {
+  year: number;
+  month: number;
+  day: number;
+  hour: number;
+  minute: number;
+}
+
+function wall(at: number, zone: string): Wall {
+  const parts = Object.fromEntries(formatter(zone).formatToParts(at).map((p) => [p.type, p.value]));
+  return { year: Number(parts.year), month: Number(parts.month), day: Number(parts.day), hour: Number(parts.hour) % 24, minute: Number(parts.minute) };
+}
+
+const asUtc = (w: Wall) => Date.UTC(w.year, w.month - 1, w.day, w.hour, w.minute);
+
+/** The instant a wall-clock minute in `zone` names. A minute that happens twice (clocks going back) is its first; one
+ * that never happens (clocks going forward) is the moment the clocks skip to. */
+function instantOf(w: Wall, zone: string): number {
+  const guess = asUtc(w);
+  const before = guess - (asUtc(wall(guess, zone)) - guess);
+  const after = guess - (asUtc(wall(before, zone)) - before);
+  const exact = [before, after].filter((t) => asUtc(wall(t, zone)) === guess);
+  return exact.length ? Math.min(...exact) : Math.max(before, after);
+}
+
+const DAY_MS = 86_400_000;
+const HORIZON_DAYS = 366 * 9;
+
+/** The first minute the cron names in `zone` that is later than `after`, or null if none within nine years. */
+function nextMinute(cron: Cron, zone: string, after: number): number | null {
+  const start = wall(after, zone);
+  const first = Date.UTC(start.year, start.month - 1, start.day);
+  for (let d = 0; d < HORIZON_DAYS; d++) {
+    const date = new Date(first + d * DAY_MS);
+    const month = date.getUTCMonth() + 1;
+    if (!cron.months.has(month)) continue;
+    const day = date.getUTCDate();
+    const dayOk = cron.days.has(day);
+    const weekdayOk = cron.weekdays.has(date.getUTCDay());
+    const matches = cron.anyDay && cron.anyWeekday ? true : cron.anyDay ? weekdayOk : cron.anyWeekday ? dayOk : dayOk || weekdayOk;
+    if (!matches) continue;
+    // Two hours of slack, so a zone's offset change that day cannot skip a minute that is still ahead.
+    const floor = d === 0 ? start.hour * 60 + start.minute - 120 : -1;
+    for (const hour of cron.hours) {
+      for (const minute of cron.minutes) {
+        if (hour * 60 + minute < floor) continue;
+        const at = instantOf({ year: date.getUTCFullYear(), month, day, hour, minute }, zone);
+        if (at > after) return at;
+      }
+    }
+  }
+  return null;
+}
+
+/** How far past its scheduled minute a routine starts: stable per (bot, automation), in [0, SPREAD_MS). */
+export function spread(bot: string, automationId: string): number {
+  let hash = 0x811c9dc5;
+  for (const char of `${bot}\u0000${automationId}`) {
+    hash ^= char.codePointAt(0)!;
+    hash = Math.imul(hash, 0x01000193) >>> 0;
+  }
+  return hash % SPREAD_MS;
+}
+
+/** The first start after `after`: the cron's next minute in its zone, plus `spread`. Null for an event trigger or
+ * one that is off. */
+export function nextDue(bot: string, automation: Automation, after: number): number | null {
+  if (automation.trigger.on !== "schedule" || !automation.enabled) return null;
+  const cron = parseCron(automation.trigger.cron);
+  if (typeof cron === "string") return null;
+  const offset = spread(bot, automation.id);
+  const minute = nextMinute(cron, automation.trigger.timezone, after - offset);
+  return minute === null ? null : minute + offset;
+}
+
+/** One run of a schedule. `key` is its turn's id, so an alarm that fires twice makes one turn. `missed` counts due
+ * times that also passed while it could not run: they are merged into this run, never replayed one by one. */
+export interface ScheduledRun {
+  bot: string;
+  automation: Automation;
+  due: number;
+  key: TurnId;
+  missed: number;
+  next: number | null;
+}
+
+/** What the alarm does now: the runs whose time came, each bot's earliest next due afterwards (its `workDueAt`), and
+ * when the alarm is next needed. */
+export function dueNow(rows: readonly AutomationRow[], now: number): { run: ScheduledRun[]; workDueAt: ReadonlyMap<string, number>; alarmAt: number | null } {
+  const run: ScheduledRun[] = [];
+  const workDueAt = new Map<string, number>();
+  let alarmAt: number | null = null;
+  for (const row of rows) {
+    let next = row.nextDue;
+    if (next === null || !row.automation.enabled) continue;
+    if (next <= now) {
+      const due = next;
+      let missed = 0;
+      next = nextDue(row.bot, row.automation, due);
+      while (next !== null && next <= now && missed < MAX_MISSED) {
+        missed++;
+        next = nextDue(row.bot, row.automation, next);
+      }
+      if (next !== null && next <= now) next = nextDue(row.bot, row.automation, now);
+      run.push({ bot: row.bot, automation: row.automation, due, key: runKey(row.bot, row.automation.id, due), missed, next });
+    }
+    if (next === null) continue;
+    workDueAt.set(row.bot, Math.min(workDueAt.get(row.bot) ?? Infinity, next));
+    alarmAt = Math.min(alarmAt ?? Infinity, next);
+  }
+  return { run, workDueAt, alarmAt };
+}
+
+/** `r:<bot>:<automation>:<due>`. The bot is part of the key because automation ids are unique only within a bot. */
+export function runKey(bot: string, automation: string, due: number): TurnId {
+  return `r:${bot}:${automation}:${due}`;
+}
+
+/** What a scheduled run's turn says: which routine, for when, what it merged, then the owner's own prompt. */
+export function runText(run: Pick<ScheduledRun, "automation" | "due" | "missed">): string {
+  const { automation, due, missed } = run;
+  if (automation.trigger.on !== "schedule") return automation.prompt;
+  const at = new Intl.DateTimeFormat("en-US", { timeZone: automation.trigger.timezone, dateStyle: "medium", timeStyle: "short", hourCycle: "h23" }).format(due);
+  const count = missed >= MAX_MISSED ? `${MAX_MISSED} or more` : String(missed);
+  const covers = missed ? ` It also covers ${count} earlier ${missed === 1 ? "run" : "runs"} that could not start in time.` : "";
+  return `This is a scheduled run of your routine "${automation.title}" (${at}, ${automation.trigger.timezone}).${covers}\n\n${automation.prompt}`;
+}
+
+const TIME = /^(\d{1,2}) (\d{1,2}) \* \* (\*|[0-7]|1-5)$/;
+const DAY_NAMES = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"];
+
+/** A schedule in words, for the common shapes; any other cron as itself. */
+export function describeSchedule(cron: string): string {
+  const pad = (n: string) => n.padStart(2, "0");
+  const timed = TIME.exec(cron);
+  if (timed) {
+    const at = `${pad(timed[2]!)}:${pad(timed[1]!)}`;
+    if (timed[3] === "*") return `Every day at ${at}`;
+    if (timed[3] === "1-5") return `Weekdays at ${at}`;
+    return `Every ${DAY_NAMES[Number(timed[3])]} at ${at}`;
+  }
+  const hourly = /^(\d{1,2}) \* \* \* \*$/.exec(cron);
+  if (hourly) return `Every hour at :${pad(hourly[1]!)}`;
+  const minutes = /^\*\/(\d{1,2}) \* \* \* \*$/.exec(cron);
+  if (minutes) return `Every ${minutes[1]} minutes`;
+  const hours = /^(\d{1,2}) \*\/(\d{1,2}) \* \* \*$/.exec(cron);
+  if (hours) return `Every ${hours[2]} hours at :${pad(hours[1]!)}`;
+  return `Cron ${cron}`;
+}

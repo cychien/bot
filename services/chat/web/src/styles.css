@@ -176,6 +176,7 @@ code, pre { font-family: ui-monospace, "SF Mono", Menlo, monospace; }
 .confirm::backdrop { background: rgb(0 0 0 / 0.35); }
 .confirm h3 { margin: 0 0 8px; font-size: 1.1rem; }
 .confirm p { margin: 0 0 18px; color: var(--muted); line-height: 1.45; }
+.confirm .error { color: var(--danger); }
 .confirm-actions { display: flex; justify-content: flex-end; gap: 8px; }
 .confirm-actions .primary { padding: 10px 16px; }
 .confirm .field { width: 100%; margin: 4px 0 18px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--bg); }
@@ -365,3 +366,10 @@ code, pre { font-family: ui-monospace, "SF Mono", Menlo, monospace; }
 .welcome-note { margin: 8px 0 12px; font-size: 0.9rem; }
 .sidebar .welcome { width: auto; margin: 8px 16px 24px; overflow-y: auto; }
 .welcome-steps .info-empty { margin-left: 0; padding-left: 0; }
+
+.routine-when { display: grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); gap: 0 12px; }
+.routine-form select.field { font: inherit; color: var(--fg); }
+.check-label { display: flex; align-items: flex-start; gap: 10px; margin: 0 0 14px; font-size: 0.9rem; }
+.check-label input { margin: 3px 0 0; accent-color: var(--accent); }
+.tab-routine { flex: none; color: var(--muted); }
+.tab.selected .tab-routine { color: var(--fg); }

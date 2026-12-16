@@ -1,6 +1,6 @@
 import type { Item, Version } from "../../src/config";
 
-export const LABEL: Record<Item["kind"], string> = { profile: "Profile", soul: "Soul", instructions: "Instructions", skill: "Skill" };
+export const LABEL: Record<Item["kind"], string> = { profile: "Profile", soul: "Soul", instructions: "Instructions", skill: "Skill", automation: "Routine" };
 
 /** The newest version of each setting: the only ones the Desk lets Undo. */
 export function latestVersions(history: Version[]): Set<number> {
@@ -16,7 +16,7 @@ export function latestVersions(history: Version[]): Set<number> {
 }
 
 export function describe(v: Version): string {
-  const what = v.kind === "skill" ? `skill ${v.key}` : LABEL[v.kind].toLowerCase();
+  const what = v.kind === "skill" ? `skill ${v.key}` : v.kind === "automation" ? `routine ${v.key}` : LABEL[v.kind].toLowerCase();
   if (v.undoes !== null) return `Undid a change to ${what}`;
   return v.removed ? `Removed ${what}` : `Changed ${what}`;
 }

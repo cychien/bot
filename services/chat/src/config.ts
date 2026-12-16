@@ -1,14 +1,17 @@
+import { type AutomationBody, type AutomationRun, parseAutomation } from "./automations";
+
 export type SkillFile = { path: string; text: string };
 export type Skill = { description: string; files: SkillFile[] };
 export type Profile = { name: string; job: string };
 export type Item =
   | { kind: "profile"; key: ""; body: Profile }
   | { kind: "soul" | "instructions"; key: ""; body: { text: string } }
-  | { kind: "skill"; key: string; body: Skill };
+  | { kind: "skill"; key: string; body: Skill }
+  | { kind: "automation"; key: string; body: AutomationBody };
 
 export type Change =
   | { op: "put"; item: Item }
-  | { op: "remove"; kind: "skill"; key: string }
+  | { op: "remove"; kind: "skill" | "automation"; key: string }
   | { op: "undo"; id: number };
 
 export interface Version {
@@ -29,6 +32,8 @@ export interface Settings {
   detail: string | null;
   items: Item[];
   history: Version[];
+  /** When each of the bot's automations runs next and last ran; none for the shared scope. */
+  runs: AutomationRun[];
 }
 
 export interface BotBundle {
@@ -49,13 +54,20 @@ export function safePath(path: string) {
 export function parseChange(scope: string, input: unknown): Change | string {
   if (!object(input)) return "Choose a setting to change.";
   if (input.op === "undo" && typeof input.id === "number" && Number.isSafeInteger(input.id)) return { op: "undo", id: input.id };
-  if (input.op === "remove" && input.kind === "skill" && typeof input.key === "string" && name.test(input.key)) {
-    return { op: "remove", kind: "skill", key: input.key };
+  if (input.op === "remove" && (input.kind === "skill" || input.kind === "automation") && typeof input.key === "string" && name.test(input.key)) {
+    if (scope === "*" && input.kind === "automation") return "Routines belong to one bot.";
+    return { op: "remove", kind: input.kind, key: input.key };
   }
   if (input.op !== "put" || !object(input.item) || !object(input.item.body)) return "Invalid setting.";
   const { kind, key } = input.item;
   const body = input.item.body;
   if (scope === "*" && kind !== "instructions" && kind !== "skill") return "Only instructions and skills can be shared.";
+  if (kind === "automation") {
+    const automation = parseAutomation(String(key), body);
+    if (typeof automation === "string") return automation;
+    const { id, ...rest } = automation;
+    return { op: "put", item: { kind, key: id, body: rest } };
+  }
   if (kind === "skill") {
     if (typeof key !== "string" || !name.test(key)) return "Use up to 40 lowercase letters, numbers and dashes for a skill name.";
     if (!Array.isArray(body.files) || !body.files.length || body.files.length > 40) return "A skill needs 1 to 40 files.";
@@ -93,7 +105,7 @@ export function bundle(shared: Settings, own: Settings): BotBundle {
   for (const item of [...shared.items, ...own.items]) {
     if (item.kind === "skill") skills.set(item.key, { ...item.body, name: item.key });
     else if (item.kind === "profile") profile = item.body;
-    else instructions.push(item.body.text);
+    else if (item.kind !== "automation") instructions.push(item.body.text);
   }
   return { rev: own.rev, profile, instructions: [profile.job, ...instructions].filter(Boolean).join("\n\n"), skills: [...skills.values()] };
 }
