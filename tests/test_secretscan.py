@@ -66,7 +66,7 @@ class Scan(unittest.TestCase):
         self.needles = secretscan.needles({"model": TOKEN, "google": REFRESH})
         self.said = []
 
-    def scan(self, roots=None, pids=None):
+    def scan(self, roots=None, pids=()):
         return secretscan.scan(self.needles, [str(r) for r in roots or [self.machine]], pids, say=self.said.append)
 
     def test_finds_each_value_raw_in_base64_and_across_a_reads_edge_and_counts_a_linked_file_once(self):

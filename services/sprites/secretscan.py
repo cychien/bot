@@ -205,7 +205,7 @@ def scan(needle_list, roots=None, pids=None, say=print, platform=sys.platform):
         run.tree(root, LINUX_SKIP if linux and os.path.abspath(root) == "/" else ())
     me = os.getpid()
     if linux:
-        listed = pids or sorted(int(p) for p in os.listdir("/proc") if p.isdigit())
+        listed = sorted(int(p) for p in os.listdir("/proc") if p.isdigit()) if pids is None else pids
         for pid in listed:
             if pid != me:
                 run.linux_process(pid)
