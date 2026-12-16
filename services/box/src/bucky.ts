@@ -7,11 +7,11 @@ export const BUCKY_TOOLS: readonly { name: BuckyTool; description: string; input
   {
     name: "list_settings",
     description:
-      "List this bot's own settings, each in the shape change_setting takes: its profile, soul, instructions, skills, and routines (kind automation, with when each runs next). Pass kind to list one kind, and key to see one setting whole, a skill's files included. Call it before changing anything.",
+      "List this bot's own settings, each in the shape change_setting takes: its profile, soul, instructions, skills, and routines (kind automation, with when each runs next), and the abilities the owner installed (kind ability; only the owner adds or removes them, in the bot's info). Pass kind to list one kind, and key to see one setting whole, a skill's files included. Call it before changing anything.",
     inputSchema: {
       type: "object",
       properties: {
-        kind: { type: "string", enum: ["profile", "soul", "instructions", "skill", "automation"] },
+        kind: { type: "string", enum: ["profile", "soul", "instructions", "skill", "automation", "ability"] },
         key: { type: "string", description: "One setting's key: a skill's name or a routine's id." },
       },
     },

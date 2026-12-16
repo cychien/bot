@@ -51,7 +51,7 @@ describe("parseChange", () => {
     const skill = (description: string) => ({ kind: "skill" as const, key: "report", body: { description, files: [] } });
     const shared = { scope: "*", rev: 3, synced: true, detail: null, history: [], runs: [], items: [skill("shared"), { kind: "instructions" as const, key: "" as const, body: { text: "Account rule." } }] };
     const own = { scope: "brew-site", rev: 5, synced: true, detail: null, history: [], runs: [], items: [{ kind: "profile" as const, key: "" as const, body: { name: "Brew", job: "Runs the site." } }, skill("own")] };
-    expect(bundle(shared, own)).toEqual({ rev: 5, profile: { name: "Brew", job: "Runs the site." }, instructions: "Runs the site.\n\nAccount rule.", skills: [{ name: "report", description: "own", files: [] }] });
+    expect(bundle(shared, own)).toEqual({ rev: 5, profile: { name: "Brew", job: "Runs the site." }, instructions: "Runs the site.\n\nAccount rule.", skills: [{ name: "report", description: "own", files: [] }], abilities: [] });
   });
 });
 
@@ -111,6 +111,7 @@ describe("the info route", () => {
       profile: { name: "brew-site", job: "" },
       instructions: "Answer in English.",
       skills: [{ name: "weekly", description: "Sum up the week", files: [{ path: "SKILL.md", text: SKILL("Sum up the week") }] }],
+      abilities: [],
     });
     expect((await call("/v1/box/config", { headers: { authorization: "Bearer nope" }, origin: null })).status).toBe(401);
   });

@@ -4,7 +4,7 @@ import { env, exports } from "cloudflare:workers";
 import { runInDurableObject } from "cloudflare:test";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { desk } from "../src/desk";
-import { APP, Box, type Device, type World, call, device, fakeWorld, gateway, now, reset, rows, socket, tick } from "./harness";
+import { APP, Box, type Device, type World, call, device, fakeWorld, gateway, now, reset, rows, socket, tick, withCoding } from "./harness";
 import { subscriber } from "./push";
 
 const json = (text: string): unknown => JSON.parse(text);
@@ -856,10 +856,13 @@ describe("cards that need the owner's OK", () => {
     expect(history.messages.filter((m) => m.role === "card").map((m) => m.card)).toEqual([expect.objectContaining({ id: "t_1", state: "approved" })]);
   });
 
-  it("opens a review card in the bot whose box holds the repository, with its preview, and closes it when it merges", async () => {
+  it("opens a review card in the bot with Coding whose box holds the repository, with its preview, and closes it when it merges", async () => {
     await Box.connect(undefined, { repos: ["cychien/brew-site"] });
     const phone = await device();
     const held = { repo: "cychien/brew-site", number: 12, title: "Make the hero blue", url: "https://github.com/cychien/brew-site/pull/12", preview: "https://pr-12.preview.example", state: "held" } as const;
+    await desk(env).landReview([held]);
+    expect(await rows("SELECT COUNT(*) AS n FROM chat_messages WHERE card_id IS NOT NULL")).toEqual([{ n: 0 }]);
+    await withCoding();
     await desk(env).landReview([held, held, { ...held, repo: "someone/else", number: 3 }]);
     await vi.waitFor(() => expect(cards(phone.frames)).toHaveLength(1));
     expect(cards(phone.frames)[0]).toEqual({
@@ -956,6 +959,7 @@ describe("push", () => {
     const { sub, read } = await subscriber("https://push.example/phone");
     await subscribe(sub);
     await Box.connect(undefined, { repos: ["cychien/brew-site"] });
+    await withCoding();
     await desk(env).notice({ kind: "ticket", ticket: "t_1", machine: "brew-site", session: null, operation: "dataforseo.search-volume", priceUsd: 0.09, detail: "", approveUrl: "https://gw/approve/t_1" });
     const held = { repo: "cychien/brew-site", number: 12, title: "Make the hero blue", url: "https://github.com/cychien/brew-site/pull/12", preview: null, state: "held" } as const;
     await desk(env).landReview([held]);

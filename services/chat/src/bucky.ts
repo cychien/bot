@@ -1,10 +1,11 @@
 // The bot's own `bucky` tools, as the Desk answers them: what it may see of its settings, and the words of a change it
 // made. The change itself goes through `Versions.apply` like the info column's, so the two can never disagree.
 import { type AutomationBody, type AutomationRun, describeRule, describeSchedule } from "./automations";
+import { abilityTitle } from "./abilities";
 import type { Item, Settings } from "./config";
 import { BUCKY_TOOLS, type BuckyAnswer, type BuckyCall, type BuckyTool } from "./wire";
 
-const KINDS: Item["kind"][] = ["profile", "soul", "instructions", "skill", "automation"];
+const KINDS: Item["kind"][] = ["profile", "soul", "instructions", "skill", "automation", "ability"];
 const DETAIL_LIMIT = 280;
 
 const object = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v);
@@ -68,8 +69,8 @@ export interface Applied {
 export function summarize(v: Applied): { title: string; detail: string } {
   const title = (v.body ?? v.before) as { title?: string } | null;
   const rule = v.kind === "automation" && ((v.body ?? v.before) as AutomationBody | null)?.trigger.on === "event";
-  const name = v.kind === "automation" ? `${rule ? "rule" : "routine"} "${title?.title ?? v.key}"` : v.kind === "skill" ? `skill ${v.key}` : v.kind;
-  const verb = v.undoes !== null ? "Undid a change to" : v.body === null ? "Removed" : v.before === null && (v.kind === "skill" || v.kind === "automation") ? "Added" : "Changed";
+  const name = v.kind === "automation" ? `${rule ? "rule" : "routine"} "${title?.title ?? v.key}"` : v.kind === "skill" ? `skill ${v.key}` : v.kind === "ability" ? abilityTitle(v.key) : v.kind;
+  const verb = v.undoes !== null ? "Undid a change to" : v.body === null ? "Removed" : v.before === null && (v.kind === "skill" || v.kind === "automation" || v.kind === "ability") ? "Added" : "Changed";
   return { title: `${verb} ${name}`, detail: v.body === null ? "" : detailOf(v.kind, v.body) };
 }
 
@@ -80,6 +81,7 @@ function detailOf(kind: Item["kind"], body: unknown): string {
     return `${when}${a.enabled ? "" : " · Paused"}\n${cut(a.prompt)}`;
   }
   if (kind === "skill") return cut((body as { description: string }).description);
+  if (kind === "ability") return `Version ${(body as { version: string }).version}`;
   if (kind === "profile") {
     const p = body as { name: string; job: string };
     return p.job ? `${p.name} · ${p.job}` : p.name;

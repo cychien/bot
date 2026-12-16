@@ -40,6 +40,7 @@ const config: BoxConfig = {
   home: "/home/sprite/.agents/box",
   land: { command: ["python3", "/home/sprite/.agents/skit/source/skills/shared/land/scripts/land.py"], runnerJson: "/home/sprite/.agents/land/runner.json" },
   skit: ["python3", "/home/sprite/.agents/skit/source/skit/skit.py"],
+  checkout: "/home/sprite/.agents/skit/source",
 };
 
 const TELEMETRY = {

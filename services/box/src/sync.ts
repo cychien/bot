@@ -4,12 +4,13 @@ import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync 
 import { dirname, join } from "node:path";
 import type { BotBundle } from "../../chat/src/config.ts";
 import type { BoxFrame } from "../../chat/src/wire.ts";
+import { type AbilityHost, type AbilityRecord, NO_ABILITIES, applyAbilities } from "./abilities.ts";
 import { BUCKY_RULES } from "./bucky.ts";
 
 export type SyncedReport = Extract<BoxFrame, { t: "synced" }>;
 
 export interface SyncPaths {
-  /** ~/.agents/box/bundle.json: the revision held and the skills this box wrote. */
+  /** ~/.agents/box/bundle.json: the revision held, the skills this box wrote, and the abilities it installed. */
   manifest: string;
   /** ~/.claude/rules/bucky.md: Claude Code loads every user rule into each session it starts. */
   rules: string;
@@ -20,6 +21,7 @@ export interface SyncPaths {
 interface Manifest {
   rev: number;
   skills: string[];
+  abilities: AbilityRecord;
 }
 
 const DETAIL_LIMIT = 600;
@@ -37,10 +39,18 @@ export function configUrl(desk: URL): URL {
 function readManifest(path: string): Manifest {
   try {
     const value = JSON.parse(readFileSync(path, "utf8")) as Partial<Manifest>;
-    return { rev: Number.isSafeInteger(value.rev) ? value.rev! : 0, skills: Array.isArray(value.skills) ? value.skills.filter((s) => typeof s === "string") : [] };
+    return {
+      rev: Number.isSafeInteger(value.rev) ? value.rev! : 0,
+      skills: Array.isArray(value.skills) ? value.skills.filter((s) => typeof s === "string") : [],
+      abilities: value.abilities && Array.isArray(value.abilities.abilities) && Array.isArray(value.abilities.targets) ? { ...value.abilities, skit: value.abilities.skit === true } : NO_ABILITIES,
+    };
   } catch {
-    return { rev: 0, skills: [] };
+    return { rev: 0, skills: [], abilities: NO_ABILITIES };
   }
+}
+
+function saveAbilities(path: string, abilities: AbilityRecord): void {
+  writeAtomic(path, JSON.stringify({ ...readManifest(path), abilities } satisfies Manifest));
 }
 
 function writeAtomic(path: string, text: string): void {
@@ -69,7 +79,7 @@ export function applyBundle(paths: SyncPaths, bundle: BotBundle): string | null 
   for (const name of before.skills) if (!written.includes(name)) rmSync(join(paths.skills, name), { recursive: true, force: true });
   const instructions = [`# ${bundle.profile.name}`, bundle.instructions, BUCKY_RULES].filter(Boolean).join("\n\n");
   writeAtomic(paths.rules, `${instructions}\n`);
-  writeAtomic(paths.manifest, JSON.stringify({ rev: bundle.rev, skills: written } satisfies Manifest));
+  writeAtomic(paths.manifest, JSON.stringify({ rev: bundle.rev, skills: written, abilities: before.abilities } satisfies Manifest));
   return skipped.length ? `Skipped skills the library already installs: ${skipped.join(", ")}.` : null;
 }
 
@@ -83,13 +93,16 @@ export class ConfigSync {
   private readonly report: (frame: SyncedReport) => void;
   private readonly applied: () => void;
   private readonly fetcher: typeof fetch;
+  private readonly abilities: AbilityHost | null;
 
-  constructor(paths: SyncPaths, source: { url: URL; token: string }, report: (frame: SyncedReport) => void, applied: () => void, fetcher: typeof fetch = fetch) {
+  /** `abilities` null leaves abilities off this machine, for a box that cannot run skit. */
+  constructor(paths: SyncPaths, source: { url: URL; token: string }, report: (frame: SyncedReport) => void, applied: () => void, fetcher: typeof fetch = fetch, abilities: AbilityHost | null = null) {
     this.paths = paths;
     this.source = source;
     this.report = report;
     this.applied = applied;
     this.fetcher = fetcher;
+    this.abilities = abilities;
     this.held = readManifest(paths.manifest).rev;
   }
 
@@ -115,6 +128,9 @@ export class ConfigSync {
         const res = await this.fetcher(this.source.url, { headers: { authorization: `Bearer ${this.source.token}` } });
         if (!res.ok) throw new Error(`the Desk answered ${res.status}`);
         const bundle = (await res.json()) as BotBundle;
+        if (this.abilities && bundle.abilities) {
+          await applyAbilities(this.abilities, readManifest(this.paths.manifest).abilities, bundle.abilities, (record) => saveAbilities(this.paths.manifest, record));
+        }
         const detail = applyBundle(this.paths, bundle);
         this.held = bundle.rev;
         this.applied();

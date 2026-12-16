@@ -496,6 +496,7 @@ function Home({ library, onSignedOut }: { library: boolean; onSignedOut: () => v
             closed={closedTabs(state, bot.id)}
             running={runningCount(state, bot.id)}
             commands={state.commands[bot.id] ?? []}
+            infoSeq={state.infoSeq[bot.id]}
             catalogs={state.catalogs[bot.id] ?? {}}
             messages={state.messages[tab.id] ?? []}
             pending={state.pending.filter((p) => (p.tab ?? mainTabOf(p.bot)) === tab.id)}

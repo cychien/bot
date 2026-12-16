@@ -180,6 +180,18 @@ export async function reset(): Promise<void> {
 
 export const APP = "https://app.example.com";
 
+/** The owner gives `bot` GitHub, then the Coding ability, whose `land` feature lets it take land work and review cards. */
+export async function withCoding(bot = "brew-site"): Promise<void> {
+  await runInDurableObject(desk(env), (_, state) => {
+    state.storage.sql.exec("INSERT OR IGNORE INTO connections (bot, id, provider, label, at) VALUES (?, 'github', 'github', 'cychien', 0)", bot);
+  });
+  const path = `/v1/client/bots/${bot}/info`;
+  const base = ((await (await call(path, { session: "cs_phone" })).json()) as { rev: number }).rev;
+  const change = { op: "put", item: { kind: "ability", key: "coding", body: {} } };
+  const res = await call(path, { session: "cs_phone", method: "POST", body: JSON.stringify({ request: crypto.randomUUID(), base, change }) });
+  if (!res.ok) throw new Error(`Coding did not install: ${await res.text()}`);
+}
+
 /** A request to the Worker as the client's page makes it: from its own origin, with the session cookie when given. */
 export function call(path: string, init: RequestInit & { session?: string; origin?: string | null } = {}) {
   const headers = new Headers(init.headers);

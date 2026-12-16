@@ -8,7 +8,8 @@ import { ModelPicker } from "./ModelPicker";
 
 const TerminalView = lazy(() => import("./Terminal").then((m) => ({ default: m.TerminalView })));
 import { effortLabel, modelCommand, modelName } from "./models";
-import { decideCard, decideChange, explain, undoChange } from "./api";
+import { botInfo, decideCard, decideChange, explain, undoChange } from "./api";
+import type { AbilityAction } from "../../src/abilities";
 import type { LinkState } from "./socket";
 import { Process } from "./Process";
 import type { Live, Mark, Pending } from "./store";
@@ -26,6 +27,8 @@ interface Props {
   /** How many of the bot's tabs run now. */
   running: number;
   commands: Command[];
+  /** Moves whenever the bot's settings change, so its abilities' actions are read again. */
+  infoSeq: number | undefined;
   /** The models each agent on the bot's machine offers; an agent's are missing until it said. */
   catalogs: Catalogs;
   messages: MessageView[];
@@ -67,6 +70,7 @@ export function Chat(props: Props) {
 
   const busy = live !== null;
   const terminal = tab.view === "terminal" && !!tab.ticket;
+  const actions = useAbilityActions(bot.id, props.infoSeq);
   const [menu, setMenu] = useState(false);
   const tabBar = useRef<HTMLElement>(null);
   useEffect(() => {
@@ -408,7 +412,7 @@ export function Chat(props: Props) {
           </button>
         </div>
       )}
-      {!terminal && <Composer bot={bot.id} draft={tab.id} commands={props.commands} onCommand={command} offline={link !== "open" || bot.state === "deleting"} busy={busy} onSend={props.onSend} onStop={props.onStop} />}
+      {!terminal && <Composer bot={bot.id} draft={tab.id} commands={props.commands} actions={actions} onCommand={command} offline={link !== "open" || bot.state === "deleting"} busy={busy} onSend={props.onSend} onStop={props.onStop} />}
     </section>
   );
 }
@@ -633,6 +637,22 @@ function FileIcon() {
   );
 }
 
+/** The actions of the abilities installed on `bot`, read again whenever its settings change. */
+function useAbilityActions(bot: string, seq: number | undefined): AbilityAction[] {
+  const [actions, setActions] = useState<AbilityAction[]>([]);
+  useEffect(() => {
+    let live = true;
+    botInfo(bot).then(
+      (info) => live && setActions((info.abilities ?? []).filter((a) => a.installed !== null).flatMap((a) => a.ui.actions)),
+      () => {},
+    );
+    return () => {
+      live = false;
+    };
+  }, [bot, seq]);
+  return actions;
+}
+
 /** What the owner typed in each tab and has not sent, kept while the app runs. */
 const drafts = new Map<string, string>();
 
@@ -641,6 +661,8 @@ function Composer(props: {
   /** The tab whose draft this is. */
   draft: string;
   commands: Command[];
+  /** The installed abilities' actions, each offered while the composer is empty. */
+  actions: AbilityAction[];
   /** Acts on a message the chat handles itself, and says whether it did. */
   onCommand: (text: string) => boolean;
   offline: boolean;
@@ -741,6 +763,24 @@ function Composer(props: {
                 ×
               </button>
             </div>
+          ))}
+        </div>
+      )}
+      {!offering && text === "" && uploads.length === 0 && props.actions.length > 0 && (
+        <div className="composer-actions" role="group" aria-label="Actions">
+          {props.actions.map((a) => (
+            <button
+              key={a.id}
+              type="button"
+              className="action-chip"
+              disabled={offline}
+              onClick={() => {
+                setText(a.prompt);
+                area.current?.focus();
+              }}
+            >
+              {a.label}
+            </button>
           ))}
         </div>
       )}

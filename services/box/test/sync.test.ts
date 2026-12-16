@@ -10,7 +10,7 @@ import type { BotBundle } from "../../chat/src/config.ts";
 import { ConfigSync, type SyncedReport, applyBundle, configUrl, syncPaths } from "../src/sync.ts";
 
 const skill = (name: string, text = `---\ndescription: ${name}\n---\n`, extra: { path: string; text: string }[] = []) => ({ name, description: name, files: [{ path: "SKILL.md", text }, ...extra] });
-const bundle = (rev: number, skills: BotBundle["skills"], instructions = "Be brief."): BotBundle => ({ rev, profile: { name: "Brew", job: "" }, instructions, skills });
+const bundle = (rev: number, skills: BotBundle["skills"], instructions = "Be brief."): BotBundle => ({ rev, profile: { name: "Brew", job: "" }, instructions, skills, abilities: [] });
 
 function machine() {
   const home = mkdtempSync(join(tmpdir(), "box-sync-"));
@@ -23,7 +23,7 @@ describe("applyBundle", () => {
     assert.equal(applyBundle(paths, bundle(3, [skill("weekly", undefined, [{ path: "references/notes.md", text: "n" }]), skill("draft")])), null);
     assert.equal(readFileSync(join(home, ".claude", "rules", "bucky.md"), "utf8"), `# Brew\n\nBe brief.\n\n${BUCKY_RULES}\n`);
     assert.equal(readFileSync(join(paths.skills, "weekly", "references", "notes.md"), "utf8"), "n");
-    assert.deepEqual(JSON.parse(readFileSync(paths.manifest, "utf8")), { rev: 3, skills: ["weekly", "draft"] });
+    assert.deepEqual(JSON.parse(readFileSync(paths.manifest, "utf8")), { rev: 3, skills: ["weekly", "draft"], abilities: { abilities: [], targets: [], skit: false } });
 
     applyBundle(paths, bundle(4, [skill("weekly")], ""));
     assert.equal(existsSync(join(paths.skills, "draft")), false);
@@ -66,6 +66,29 @@ describe("ConfigSync", () => {
     const restarted = new ConfigSync(paths, { url: new URL("https://app.example.com/v1/box/config"), token: "t" }, (r) => reports.push(r), () => applied++, fetcher);
     restarted.need(7);
     assert.equal(asked.length, 1);
+  });
+
+  test("installs the bundle's abilities before it holds the revision, and holds the old one while an ability fails", async () => {
+    const { home, paths } = machine();
+    const calls: string[][] = [];
+    let setup = { code: 1, output: "no network" };
+    const host = { skit: ["skit"], skitState: join(home, "state.json"), checkout: "/repo", run: async (argv: string[]) => (calls.push(argv), argv[0] === "make" ? setup : { code: 0, output: "" }) };
+    const coding = { id: "coding", version: "1", skills: ["eng"], setup: [{ id: "previews", install: ["make", "install"], remove: ["make", "remove"] }] };
+    const fetcher = (async () => Response.json({ ...bundle(4, []), abilities: [coding] })) as typeof fetch;
+    const reports: SyncedReport[] = [];
+    const sync = new ConfigSync(paths, { url: new URL("https://app.example.com/v1/box/config"), token: "t" }, (r) => reports.push(r), () => {}, fetcher, host);
+    sync.need(4);
+    while (sync.busy()) await new Promise((r) => setTimeout(r, 1));
+    assert.deepEqual(reports, [{ t: "synced", rev: 4, ok: false, detail: "Could not apply settings: make install exited with 1: no network" }]);
+    assert.deepEqual(JSON.parse(readFileSync(paths.manifest, "utf8")), { rev: 0, skills: [], abilities: { abilities: [], targets: ["eng"], skit: true } });
+
+    setup = { code: 0, output: "" };
+    writeFileSync(host.skitState, JSON.stringify({ source: { kind: "git" }, selections: ["eng"] }));
+    sync.need(4);
+    while (sync.busy()) await new Promise((r) => setTimeout(r, 1));
+    assert.deepEqual(reports.at(-1), { t: "synced", rev: 4, ok: true, detail: null });
+    assert.deepEqual(calls, [["skit", "install", "eng", "--source", "/repo"], ["make", "install"], ["make", "install"]]);
+    assert.deepEqual(JSON.parse(readFileSync(paths.manifest, "utf8")).abilities, { abilities: [{ id: "coding", version: "1", remove: [["make", "remove"]] }], targets: ["eng"], skit: true });
   });
 
   test("reports a failed pull with the Desk's status", async () => {

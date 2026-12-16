@@ -33,6 +33,7 @@ function config(): BoxConfig {
     home: join(root, "box"),
     land: { command: ["true"], runnerJson: join(root, "runner.json") },
     skit: ["true"],
+    checkout: "/tmp",
   };
 }
 

@@ -75,6 +75,8 @@ export interface BoxConfig {
   land: LandSpec;
   /** skit's command line, which brings the library this Sprite installed up to a saved commit. */
   skit: string[];
+  /** The skills repository checkout this box runs from. */
+  checkout: string;
 }
 
 /** The skit of the checkout this box runs from; BOX_SKIT names another for a local run. */
@@ -204,5 +206,6 @@ export function loadConfig(env: NodeJS.ProcessEnv, home: string): BoxConfig {
     home: resolve(home),
     land: landSpec(env, resolve(home)),
     skit: skitCommand(env),
+    checkout: fileURLToPath(new URL("../../../", import.meta.url)),
   };
 }

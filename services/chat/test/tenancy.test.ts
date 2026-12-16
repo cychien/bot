@@ -20,11 +20,17 @@ afterEach(() => {
 it("keeps a conversation writable through repeated upgrades", async () => {
   expect(deskOf(env, FOUNDER).id.equals(env.DESK.idFromName("owner"))).toBe(true);
   expect(deskOf(env, other).id.equals(desk(env).id)).toBe(false);
-  const box = await Box.connect("bot-brew");
+  const box = await Box.connect("bot-brew", { caps: ["config"] });
   await tick(0);
   const phone = await device();
+  let held = 0;
   async function turn(text: string) {
     await phone.send({ t: "send", bot: "brew-site", clientId: text, text });
+    const sync = box.received.filter((f) => f.t === "sync").at(-1);
+    if (sync?.t === "sync" && sync.rev !== held) {
+      held = sync.rev;
+      await box.send({ t: "synced", rev: held, ok: true, detail: null });
+    }
     const turn = "c:" + text;
     await box.durable({ t: "accepted", turn });
     await box.durable({ t: "finished", turn, outcome: { kind: "done" }, reply: "reply " + text, usage: null, at: now() });

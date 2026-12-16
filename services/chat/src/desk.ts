@@ -20,6 +20,7 @@ import { isBotAttachment } from "./attachments";
 import type { Generation, Hold, LivenessReport, MachineRef, WakeAnswer, WakeReason } from "../../gateway/src/machine";
 import { type DeskFacts, confirmIdle, interacted, livenessReport } from "./liveness";
 import { type ConfigOutcome, Versions } from "./versions";
+import { catalog } from "./abilities";
 import type { Settings } from "./config";
 import { directAsk, eventRunKey, fired, runInput, standing, type Standing } from "./rules";
 import { type Outbox, nextPost, posted, replyChanged } from "./replies";
@@ -227,6 +228,7 @@ export class Desk extends DurableObject<Env> {
     migrateDesk(this.sql);
     if (this.setting("context_positions") === null) this.giveContextPositions();
     this.versions = new Versions(ctx.storage, (bot) => this.connections(bot));
+    if (this.setting("coding_given") === null) this.giveCoding();
     for (const table of RETIRED_TABLES) this.sql.exec(`DROP TABLE IF EXISTS ${table}`);
     this.sql.exec("DROP INDEX IF EXISTS turns_open");
     for (const [table, column] of RETIRED_COLUMNS) {
@@ -363,6 +365,18 @@ export class Desk extends DurableObject<Env> {
 
   /** The upgrade to context positions: every message of a conversation so far was consumed by the harness it ran on,
    * in the order it was written. */
+  /** Every bot made before abilities came from a template with the coding tools, so each keeps them as Coding. */
+  private giveCoding(): void {
+    const now = Date.now();
+    for (const project of this.projects()) if (!this.versions.abilities(project.name).length) this.versions.give(project.name, "coding", now);
+    this.sql.exec("INSERT OR REPLACE INTO settings (key, value) VALUES ('coding_given', '1')");
+  }
+
+  /** Whether the bot takes land work: an ability it has turns it on. */
+  private lands(bot: string): boolean {
+    return this.versions.abilities(bot).some((id) => catalog().get(id)?.features.includes("land"));
+  }
+
   private giveContextPositions(): void {
     this.sql.exec(
       `UPDATE chat_messages SET context_seq = (SELECT n FROM (SELECT id, ROW_NUMBER() OVER (PARTITION BY session ORDER BY id) AS n
@@ -1387,7 +1401,7 @@ export class Desk extends DurableObject<Env> {
     const wanted = new Set(repos.map((r) => r.toLowerCase()));
     for (const project of this.projects()) {
       const row = this.projectRow(project.name)!;
-      if (!json<string[]>(row.repos).some((r) => wanted.has(r))) continue;
+      if (!json<string[]>(row.repos).some((r) => wanted.has(r)) || !this.lands(project.name)) continue;
       this.sql.exec("UPDATE projects SET land_due = COALESCE(land_due, ?) WHERE name = ?", now, project.name);
       this.deliverLand(project, now);
     }
@@ -1940,7 +1954,7 @@ export class Desk extends DurableObject<Env> {
       const project = this.sql
         .exec("SELECT * FROM projects")
         .toArray()
-        .find((p) => json<string[]>(p.repos).includes(r.repo.toLowerCase()));
+        .find((p) => json<string[]>(p.repos).includes(r.repo.toLowerCase()) && this.lands(String(p.name)));
       if (!project) continue;
       const card: CardView = { id, kind: "review", title: `Review ${r.repo}#${r.number}`, detail: r.title, state: "open", outcome: null, links };
       this.post({ bot: String(project.name), role: "card", card }, now);
