@@ -160,7 +160,7 @@ export async function reset(): Promise<void> {
     vi.spyOn(state, "getWebSocketAutoResponseTimestamp").mockImplementation((ws) => new Date(quietSince.get(state.getTags(ws)[0] ?? "") ?? clock));
     for (const ws of state.getWebSockets()) ws.close(1000, "reset");
     await state.storage.deleteAlarm();
-    for (const t of ["projects", "sessions", "turns", "settings", "land_events", "push_subs", "chat_messages", "events", "tabs"]) {
+    for (const t of ["projects", "sessions", "turns", "settings", "land_events", "push_subs", "chat_messages", "events", "tabs", "config_versions"]) {
       state.storage.sql.exec(`DELETE FROM ${t}`);
     }
   });
@@ -192,10 +192,10 @@ export async function socket(session: string) {
 export type Device = Awaited<ReturnType<typeof device>>;
 
 /** A signed-in device's socket that keeps every frame and says hello. */
-export async function device(session = "cs_phone", since: number | null = null) {
+export async function device(session = "cs_phone", since: number | null = null, caps?: string[]) {
   const d = await socket(session);
   if (!d.ws) throw new Error(`socket answered ${d.status}`);
-  d.ws.send(JSON.stringify({ t: "hello", since }));
+  d.ws.send(JSON.stringify({ t: "hello", since, ...(caps ? { caps } : {}) }));
   await vi.waitFor(() => {
     if (d.frames.length === 0) throw new Error("no snapshot yet");
   });

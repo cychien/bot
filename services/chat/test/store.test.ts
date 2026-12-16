@@ -1,6 +1,8 @@
 // The client's state as frames arrive: messages per tab, the tab bar's marks, and a cache saved before tabs.
 import { describe, expect, it } from "vitest";
-import type { MessageView, TabView } from "../src/clientwire";
+import type { MessageView, ServerFrame, TabView } from "../src/clientwire";
+import type { Version } from "../src/config";
+import { describe as describe_, latestVersions } from "../web/src/history";
 import { EMPTY, type State, closedTabs, markOf, openTabs, reduce, runningCount } from "../web/src/store";
 
 const tab = (id: string, extra: Partial<TabView> = {}): TabView => ({ id, bot: "brew", title: id, main: false, closedAt: null, running: false, queued: false, lastActivityAt: 0, model: null, effort: null, ...extra });
@@ -61,5 +63,30 @@ describe("tabs in the client", () => {
     const old = { ...EMPTY, seq: 4, messages: { brew: [message(1, "brew")] } } as unknown as State;
     delete (old as Partial<State>).tabs;
     expect(reduce(EMPTY, { kind: "restore", state: old })).toBe(EMPTY);
+  });
+});
+
+describe("frames a newer Desk sends", () => {
+  it("records each scope's last info event, and keeps the state for a frame it does not know", () => {
+    const state = snapshot([tab("main:brew", { main: true })], []);
+    const told = reduce(state, { kind: "frame", frame: { t: "event", seq: 7, kind: "info", bot: "brew", rev: 3 } });
+    expect(told.infoSeq).toEqual({ brew: 7 });
+    expect(told.seq).toBe(7);
+    const unknown = { t: "presence", bot: "brew", presence: "awake" } as unknown as ServerFrame;
+    expect(reduce(told, { kind: "frame", frame: unknown })).toBe(told);
+  });
+});
+
+describe("the info column's history", () => {
+  const version = (id: number, kind: Version["kind"], key = "", extra: Partial<Version> = {}): Version => ({ id, kind, key, version: 1, at: 0, removed: false, undoes: null, author: "user", ...extra });
+
+  it("offers Undo only on each setting's newest version", () => {
+    expect([...latestVersions([version(5, "soul"), version(4, "skill", "a"), version(3, "soul"), version(2, "skill", "b"), version(1, "skill", "a")])]).toEqual([5, 4, 2]);
+  });
+
+  it("names what each version did", () => {
+    expect(describe_(version(1, "skill", "weekly", { removed: true }))).toBe("Removed skill weekly");
+    expect(describe_(version(2, "soul", "", { undoes: 1 }))).toBe("Undid a change to soul");
+    expect(describe_(version(3, "profile"))).toBe("Changed profile");
   });
 });

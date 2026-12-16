@@ -16,6 +16,7 @@
 // idle month costs no duration.
 import { founderDevice, founderMachine } from "../../gateway/src/principal";
 import { FOUNDER, accountId, type AccountId } from "../../gateway/src/identity";
+import { Versions } from "./versions";
 import { migrateDesk } from "./tables";
 import { DurableObject } from "cloudflare:workers";
 import type { Notice } from "../../gateway/src/contract";
@@ -56,6 +57,8 @@ const OWN_TURN_TEXT = "(a background task ended)";
 /** What a hibernated socket remembers: the Sprite (and so the project) on the other end, the bot token it connected
  * with, when it connected, and when the gateway last said that token still names that Sprite. */
 interface Attachment {
+  config?: boolean;
+  synced?: number;
   sprite: string;
   token: string;
   checkedAt: number;
@@ -64,6 +67,7 @@ interface Attachment {
 
 /** A signed-in client device's socket: its session token, checked with the gateway as a box's bot token is. */
 interface ClientAttachment {
+  info?: boolean;
   client: true;
   token: string;
   checkedAt: number;
@@ -159,6 +163,7 @@ function num(value: SqlStorageValue): number | null {
 
 export class Desk extends DurableObject<Env> {
   private readonly sql: SqlStorage;
+  private readonly versions: Versions;
   /** One gateway check per socket at a time, so the frames that wait on it are taken in the order they came. */
   private readonly rechecks = new Map<WebSocket, Promise<boolean>>();
 
@@ -176,6 +181,7 @@ export class Desk extends DurableObject<Env> {
     this.sql.exec("CREATE INDEX IF NOT EXISTS sessions_tab ON sessions (tab)");
     this.intoTabs(Date.now());
     migrateDesk(this.sql);
+    this.versions = new Versions(ctx.storage);
     for (const table of RETIRED_TABLES) this.sql.exec(`DROP TABLE IF EXISTS ${table}`);
     this.sql.exec("DROP INDEX IF EXISTS turns_open");
     for (const [table, column] of RETIRED_COLUMNS) {
@@ -223,6 +229,7 @@ export class Desk extends DurableObject<Env> {
     this.dropSilent(now);
     switch (frame.t) {
       case "hello":
+        ws.serializeAttachment({ ...ws.deserializeAttachment(), info: !!frame.caps?.includes("info") });
         return this.catchUp(ws, frame.since);
       case "focus": {
         const focus = frame.bot === null ? null : { bot: frame.bot, tab: frame.tab ?? mainTab(frame.bot) };
@@ -540,10 +547,46 @@ export class Desk extends DurableObject<Env> {
     return view;
   }
 
+  info(scope: string) {
+    return this.versions.settings(scope);
+  }
+
+  bundleFor(sprite: string) {
+    const bot = this.botOfSprite(sprite);
+    return bot ? this.versions.bundle(bot) : null;
+  }
+
+  configure(scope: string, request: string, input: unknown, author: string, base?: number) {
+    const result = this.versions.apply(scope, request, input, author, base);
+    if (result.error || result.duplicate) return result;
+    if (scope === "*") this.event("*", { kind: "info", bot: "*", rev: result.id! }, Date.now());
+    for (const project of this.projects()) {
+      if (scope !== "*" && scope !== project.name) continue;
+      this.botChanged(project.name);
+      this.event(project.name, { kind: "info", bot: project.name, rev: result.id! }, Date.now());
+      this.syncConfig(project);
+    }
+    return result;
+  }
+
+  private syncConfig(project: Project) {
+    const socket = this.socket(project.sprite);
+    const row = this.projectRow(project.name)!;
+    const rev = Number(row.rev);
+    if (!socket || !rev) return;
+    if (attachment(socket).config) this.send(socket, { t: "sync", rev });
+    else if (!row.synced_detail) {
+      const detail = "Update the box to apply settings. Messages will wait until it reconnects.";
+      this.sql.exec("UPDATE projects SET synced_detail = ? WHERE name = ?", detail, project.name);
+      this.post({ bot: project.name, role: "note", text: detail }, Date.now());
+    }
+  }
+
   private turnFrame(turn: string, session: Session, text: string): DeskFrame {
     const row = this.sql.exec("SELECT attachments FROM turns WHERE id = ?", turn).toArray()[0];
     const attachments = row?.attachments ? json<AttachmentRef[]>(row.attachments) : [];
-    return { t: "turn", turn, session: { id: session.id, fresh: session.fresh }, text, ...(attachments.length ? { attachments } : {}), choice: this.choiceOf(session.id) };
+    const rev = Number(this.projectRow(session.project)?.rev);
+    return { t: "turn", turn, ...(rev ? { rev } : {}), session: { id: session.id, fresh: session.fresh }, text, ...(attachments.length ? { attachments } : {}), choice: this.choiceOf(session.id) };
   }
 
   /** The bot a project Sprite's box speaks for, so the chat Worker serves it only that bot's attachments. */
@@ -668,6 +711,7 @@ export class Desk extends DurableObject<Env> {
       job.trim(),
       clientId,
     );
+    this.sql.exec("UPDATE projects SET rev = ? WHERE name = ?", this.versions.sharedRev(), id);
     this.ensureMain(id, null, now);
     send(ws, { t: "made", clientId, bot: botView(this.project(id)!, false) });
     this.tabChanged(mainTab(id));
@@ -701,8 +745,7 @@ export class Desk extends DurableObject<Env> {
   private clientRename(bot: string, name: string): void {
     const project = this.project(bot);
     if (!project || project.state === "deleting" || name === (project.label ?? project.name)) return;
-    this.sql.exec("UPDATE projects SET label = ? WHERE name = ?", name, bot);
-    this.botChanged(bot);
+    this.configure(bot, crypto.randomUUID(), { op: "put", item: { kind: "profile", key: "", body: { name, job: project.job ?? "" } } }, "user");
   }
 
   private async clientDelete(bot: string): Promise<void> {
@@ -724,6 +767,7 @@ export class Desk extends DurableObject<Env> {
     this.sql.exec("DELETE FROM chat_messages WHERE bot = ?", bot);
     this.sql.exec("DELETE FROM tabs WHERE bot = ?", bot);
     this.sql.exec("DELETE FROM events WHERE bot = ?", bot);
+    this.sql.exec("DELETE FROM config_versions WHERE scope = ?", bot);
     this.sql.exec("DELETE FROM projects WHERE name = ?", bot);
     this.event(bot, { kind: "gone", id: bot }, Date.now());
   }
@@ -904,6 +948,7 @@ export class Desk extends DurableObject<Env> {
     const row = this.projectRow(project.name)!;
     const r = reach(socket !== null, num(row.rang_at), this.limitedUntil(now), now);
     if (r.kind === "send") {
+      if (row.rev && attachment(socket!).synced !== row.rev) return this.syncConfig(project);
       this.send(socket!, this.turnFrame(next.id, session, next.text));
       this.setState(next.id, "sent");
     } else if (r.kind === "ring") {
@@ -922,6 +967,17 @@ export class Desk extends DurableObject<Env> {
     if (frame.t === "leaving") {
       const project = this.projectOfSprite(sprite);
       if (project) this.botChanged(project.name, ws);
+      return;
+    }
+    if (frame.t === "synced") {
+      const project = this.projectOfSprite(sprite);
+      if (!project || !attachment(ws).config || this.projectRow(project.name)?.rev !== frame.rev) return;
+      this.sql.exec("UPDATE projects SET synced_rev = ?, synced_detail = ? WHERE name = ?", frame.ok ? frame.rev : null, frame.detail, project.name);
+      this.event(project.name, { kind: "info", bot: project.name, rev: frame.rev }, now);
+      if (frame.ok && attachment(ws).synced !== frame.rev) {
+        ws.serializeAttachment({ ...attachment(ws), synced: frame.rev });
+        if (this.limitedUntil(now) === null) this.deliver(project.name, ws);
+      }
       return;
     }
     if (frame.t === "landed") return this.landed(sprite, ws, frame, now);
@@ -1093,9 +1149,11 @@ export class Desk extends DurableObject<Env> {
       }
     } else {
       this.sql.exec("INSERT INTO projects (name, sprite, url, created_at, repos) VALUES (?, ?, ?, ?, ?)", frame.project, sprite, url, now, repos);
+      this.sql.exec("UPDATE projects SET rev = ? WHERE name = ?", this.versions.sharedRev(), frame.project);
       this.ensureMain(frame.project, null, now);
       this.tabChanged(mainTab(frame.project));
     }
+    ws.serializeAttachment({ ...attachment(ws), config: !!frame.caps?.includes("config") });
     this.send(ws, { t: "welcome", limitedUntil: this.limitedUntil(now) });
     const library = this.libraryCommit();
     if (library) this.send(ws, { t: "library", commit: library });
@@ -1107,6 +1165,8 @@ export class Desk extends DurableObject<Env> {
   private deliver(project: string, ws: WebSocket): void {
     const p = this.project(project);
     if (p) this.deliverLand(p, Date.now());
+    const rev = Number(this.projectRow(project)?.rev);
+    if (p && rev && attachment(ws).synced !== rev) return this.syncConfig(p);
     const open = this.sql.exec("SELECT * FROM turns WHERE project = ? AND state != 'finished' ORDER BY queued_at, rowid", project).toArray().map(toTurn);
     for (const t of resendOnHello(open)) {
       const session = this.session(t.session)!;
@@ -1516,6 +1576,7 @@ export function attachment(ws: WebSocket): Attachment {
 }
 
 function send(ws: WebSocket, frame: ServerFrame): void {
+  if (frame.t === "event" && frame.kind === "info" && !(ws.deserializeAttachment() as ClientAttachment).info) return;
   try {
     ws.send(JSON.stringify(frame));
   } catch {
