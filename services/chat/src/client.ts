@@ -1,5 +1,6 @@
 // The owner's chat client: sign-in with a passkey the gateway keeps, a session cookie, and the client's WebSocket to the
 // Desk. Everything here answers 401 without a live session; the static shell the assets binding serves holds no data.
+import { founderDevice } from "../../gateway/src/principal";
 import type { ClientSite } from "../../gateway/src/contract";
 import { desk } from "./desk";
 import type { Env } from "./env";
@@ -149,7 +150,7 @@ export async function clientRoute(request: Request, env: Env, path: string): Pro
   }
 
   const token = sessionToken(request);
-  const session = token ? await env.GATEWAY.clientSession(token) : null;
+  const session = token ? await founderDevice(env.GATEWAY, token) : null;
   if (!token || !session) return signedOut();
 
   if (path === "/v1/client/session" && method === "DELETE") {
@@ -198,9 +199,7 @@ export async function clientRoute(request: Request, env: Env, path: string): Pro
   if (path === "/v1/client/connect" && method === "GET") {
     if (request.headers.get("upgrade")?.toLowerCase() !== "websocket") return new Response(null, { status: 426 });
     if (!fromClient(request, site)) return json({ error: "not from the client's page" }, 403);
-    const headers = new Headers(request.headers);
-    headers.delete("cookie");
-    headers.set("x-client-session", token);
+    const headers = new Headers({ upgrade: "websocket", "x-client-session": token });
     return desk(env).fetch(new Request(request, { headers }));
   }
   return json({ error: "not_found" }, 404);

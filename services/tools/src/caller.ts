@@ -1,22 +1,16 @@
 // Who is calling: the bot token is the only credential. Every machine already holds it (its skills, land, and telemetry
 // use it), and the gateway's passkey is what stops spending. `caller()` is the only code that reads it; everything past
 // it sees a `Caller`. Moving to another credential later (a tenant's OAuth) changes this one function, nothing else.
+import { resolveBot } from "../../gateway/src/principal";
 import { getAgentByName } from "agents";
 import type { Env } from "./env";
 import type { Caller, ToolSession } from "./session";
 
-/** The one owner today. Every `Caller` and every ToolSession name carries it, so a second owner later gets separate
- * objects by construction, with no data to move. */
-export const OWNER = "owner";
-
-/** Machine names by token hash, per isolate, for TOKEN_CACHE_MS: most tool calls skip the Ledger round trip that
- * `GatewayRpc.machineToken` costs. A revoked token still reaches its own ToolSession here for at most that long, but
- * spends nothing: the gateway checks the credential again on every call and grant ask. */
 export const TOKEN_CACHE_MS = 60_000;
 export const SESSION_HEADER = "x-session";
 const SESSION = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
-const machines = new Map<string, { machine: string; until: number }>();
+const machines = new Map<string, { owner: string; machine: string; until: number }>();
 
 async function sha256(text: string): Promise<string> {
   const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
@@ -40,13 +34,16 @@ export async function caller(request: Request, env: Env, now: number): Promise<C
   let machine = machines.get(credential);
   if (!machine || machine.until <= now) {
     machines.delete(credential);
-    const name = await env.GATEWAY.machineToken(token);
-    if (name === null) return unauthorized();
-    machine = { machine: name, until: now + TOKEN_CACHE_MS };
-    machines.set(credential, machine);
+    const who = await resolveBot(env.GATEWAY, token);
+    if (!who) return unauthorized();
+    machine = { owner: who.account, machine: who.legacyMachine ?? who.bot, until: now + TOKEN_CACHE_MS };
+    if (who.legacyMachine) {
+      if (machines.size >= 5000) machines.delete(machines.keys().next().value!);
+      machines.set(credential, machine);
+    }
   }
   const session = request.headers.get(SESSION_HEADER);
-  return { owner: OWNER, machine: machine.machine, credential, session: session !== null && SESSION.test(session) ? session : null };
+  return { owner: machine.owner, machine: machine.machine, credential, session: session !== null && SESSION.test(session) ? session : null };
 }
 
 /** The caller's ToolSession: its session's own, or the credential's shared one for interactive sessions. No location

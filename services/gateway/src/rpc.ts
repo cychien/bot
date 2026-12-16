@@ -2,6 +2,8 @@
 // A Worker reaches it only by naming this class in its own wrangler config (`services: [{ binding, service:
 // "gateway", entrypoint: "GatewayRpc" }]`), which only the account's owner can deploy. It holds no logic of
 // its own: each method is the function a public route already runs.
+import { FOUNDER, type AccountId, type SignedIn } from "./identity";
+import { identify } from "./tokens";
 import { WorkerEntrypoint } from "cloudflare:workers";
 import { deleteBot, makeBot } from "./bots";
 import { origin, runCall } from "./call";
@@ -46,8 +48,17 @@ export class GatewayRpc extends WorkerEntrypoint<Env> implements GatewayContract
     return issue(this.env, this.ctx, { repo, access }, { machine: caller, session: null, agent: null });
   }
 
+  async identify(token: string) {
+    return identify(this.env, token, Date.now());
+  }
+
+  async signedIn(token: string): Promise<SignedIn | null> {
+    const found = await this.clientSession(token);
+    return found && { account: FOUNDER, session: found.id, device: found.device };
+  }
+
   async machineToken(token: string): Promise<string | null> {
-    if (typeof token !== "string" || !token) return null;
+    if (typeof token !== "string" || !token.startsWith("sg_")) return null;
     return ledger(this.env).tokenName(token);
   }
 
@@ -55,15 +66,15 @@ export class GatewayRpc extends WorkerEntrypoint<Env> implements GatewayContract
     return described();
   }
 
-  /** The bound Worker vouches for `onBehalf.machine` (it resolved the caller's bot token with `machineToken`); the
+  /** The bound Worker vouches for `onBehalf.machine` (it resolved the caller's bot token with `identify`); the
    * ledger records the call under that machine, exactly as if the machine had called over HTTP with its own token. */
   async call(operation: string, task: Record<string, unknown>, onBehalf: OnBehalf, caller: RpcCaller, redeem: string | null): Promise<CallOutcome> {
     const ran = await runCall(this.env, this.ctx, origin(this.env, null), operation, task, onBehalf, caller, redeem);
     return ran.outcome;
   }
 
-  async decision(id: string, machine: string): Promise<Decided | null> {
-    const book = ledger(this.env);
+  async decision(id: string, machine: string, account: AccountId = FOUNDER): Promise<Decided | null> {
+    const book = ledger(this.env, account);
     const found = id.startsWith("t_") ? await book.ticket(id) : id.startsWith("g_") ? await book.grant(id) : null;
     return found && found.token === machine ? { id: found.id, status: found.status as Decided["status"] } : null;
   }
@@ -74,18 +85,18 @@ export class GatewayRpc extends WorkerEntrypoint<Env> implements GatewayContract
     if (problem) throw new Error(`invalid_params: ${problem}`);
     if (typeof ask.run !== "string" || !ask.run.trim()) throw new Error("invalid_params: run must name the run");
     const label = typeof ask.label === "string" && ask.label.trim() ? ask.label.trim() : ask.run.trim();
-    const asked = await ledger(this.env).requestGrant(onBehalf.machine, ask.run.trim(), label, ask.capUsd, ask.basis.trim(), [], onBehalf.session, onBehalf.credential);
+    const asked = await ledger(this.env, onBehalf.account).requestGrant(onBehalf.machine, ask.run.trim(), label, ask.capUsd, ask.basis.trim(), [], onBehalf.session, onBehalf.credential);
     if (!asked) throw new Error("unauthorized: the bot token this grant was asked with is revoked");
     const { grant, runToken } = asked;
     const approveUrl = `${origin(this.env, null)}/approve/grant/${grant.id}`;
     const notice = { kind: "grant", grant: grant.id, machine: onBehalf.machine, session: onBehalf.session, label, capUsd: ask.capUsd, commands: 0, approveUrl } as const;
-    this.ctx.waitUntil(announce(this.env, notice));
+    this.ctx.waitUntil(announce(this.env, notice, onBehalf.account));
     console.log(JSON.stringify({ "event.name": "gateway.grant_requested", "gateway.token": onBehalf.machine, "gateway.caller": caller, "gateway.grant": grant.id }));
     return { grant: grant.id, runToken, status: "pending", approveUrl };
   }
 
-  async spending(range: SpendRange): Promise<Spending> {
-    return spending(this.env, range);
+  async spending(range: SpendRange, account: AccountId = FOUNDER): Promise<Spending> {
+    return spending(this.env, range, account);
   }
 
   async clientEnrollOptions(site: ClientSite, code: string): Promise<ClientCeremony | ClientRefusal> {
@@ -121,7 +132,7 @@ export class GatewayRpc extends WorkerEntrypoint<Env> implements GatewayContract
   }
 
   async clientSignOut(token: string): Promise<void> {
-    if (typeof token === "string" && token) await ledger(this.env).endClientSession(token);
+    if (typeof token === "string" && token.startsWith("cs_")) await ledger(this.env).endClientSession(token);
   }
 
   async decide(token: string, id: string, decision: string): Promise<{ status: string } | ClientRefusal> {

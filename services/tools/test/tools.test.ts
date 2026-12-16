@@ -119,9 +119,9 @@ describe("auth", () => {
     await tool("run", { code: "async () => await dataforseo.userData()" });
     await tool("run", { code: "async () => await dataforseo.userData()" }, { token: "bot-sprite", session: b });
     expect((await fake.snapshot()).calls.map((c) => [c.operation, c.onBehalf, c.caller])).toEqual([
-      ["keyword-ideas", { machine: "laptop", credential: LAPTOP, session: a, agent: null, runToken: null }, "tools"],
-      ["user-data", { machine: "laptop", credential: LAPTOP, session: null, agent: null, runToken: null }, "tools"],
-      ["user-data", { machine: "sprite", credential: SPRITE, session: b, agent: null, runToken: null }, "tools"],
+      ["keyword-ideas", { account: "owner", machine: "laptop", credential: LAPTOP, session: a, agent: null, runToken: null }, "tools"],
+      ["user-data", { account: "owner", machine: "laptop", credential: LAPTOP, session: null, agent: null, runToken: null }, "tools"],
+      ["user-data", { account: "owner", machine: "sprite", credential: SPRITE, session: b, agent: null, runToken: null }, "tools"],
     ]);
   });
 
@@ -168,8 +168,8 @@ describe("auth", () => {
     expect((await tool("run", { code: "async () => await dataforseo.serp({ keyword: 'a' })", wait_s: 0 }, heir)).out).toMatchObject(PAUSED_ON("t_2", "serp", 0.002));
     const state = await fake.snapshot();
     expect(state.calls.map((c) => [c.operation, c.onBehalf, c.outcome])).toEqual([
-      ["keyword-ideas", { machine: "laptop", credential: LAPTOP, session: null, agent: null, runToken: "run_1" }, "held"],
-      ["serp", { machine: "laptop", credential: LAPTOP_REISSUED, session: null, agent: null, runToken: null }, "held"],
+      ["keyword-ideas", { account: "owner", machine: "laptop", credential: LAPTOP, session: null, agent: null, runToken: "run_1" }, "held"],
+      ["serp", { account: "owner", machine: "laptop", credential: LAPTOP_REISSUED, session: null, agent: null, runToken: null }, "held"],
     ]);
     expect(state.tickets.map((t) => [t.id, t.status])).toEqual([
       ["t_1", "expired"],

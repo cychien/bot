@@ -1,3 +1,4 @@
+import type { AccountId } from "../../gateway/src/identity";
 import type { GatewayContract } from "../../gateway/src/contract";
 import type { RepoHub } from "./hub";
 import type { Inbox } from "./inbox";
@@ -15,9 +16,9 @@ export interface Env {
 
 /** What the inbox tells chat. `repos` is lowercase `owner/name`, each once; calling again with the same repos is harmless. */
 export interface LandWorkSink {
-  landWork(repos: string[]): Promise<void>;
+  landWork(repos: string[], account?: AccountId): Promise<void>;
   /** Pull requests that became held for the owner's review, or stopped being held, as the relay's read saw them. */
-  landReview(reviews: LandReview[]): Promise<void>;
+  landReview(reviews: LandReview[], account?: AccountId): Promise<void>;
 }
 
 /** `held`: land/policy waits for the owner's review of this head; the others end that wait. `preview` is the preview

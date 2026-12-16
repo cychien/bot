@@ -46,6 +46,19 @@ jobs:
             echo "::group::$service"
             cd "services/$service"
             npm ci
+            if [ "$service" = gateway ]; then
+              directory_id() {
+                npx wrangler d1 list --json | jq -r '.[] | select(.name == "directory") | .uuid'
+              }
+              id=$(directory_id)
+              if [ -z "$id" ]; then
+                npx wrangler d1 create directory --location enam --update-config=false
+                id=$(directory_id)
+              fi
+              [[ "$id" =~ ^[0-9a-f-]{36}$ ]]
+              sed -i "s/\"database_name\": \"directory\"/\"database_name\": \"directory\", \"database_id\": \"$id\"/" wrangler.jsonc
+              npx wrangler d1 migrations apply directory --remote
+            fi
             if [ "$service" = telemetry ]; then npx wrangler d1 migrations apply telemetry --remote; fi
             if [ "$service" = chat ]; then npm run build; fi
             npx wrangler deploy

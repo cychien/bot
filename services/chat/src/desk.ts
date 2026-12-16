@@ -14,6 +14,9 @@
 // One object, because one owner sends a few messages an hour and every path above touches the same few rows: a second
 // object would add a hop to every event for no concurrency anyone needs. Every link is a hibernatable WebSocket, so an
 // idle month costs no duration.
+import { founderDevice, founderMachine } from "../../gateway/src/principal";
+import { FOUNDER, accountId, type AccountId } from "../../gateway/src/identity";
+import { migrateDesk } from "./tables";
 import { DurableObject } from "cloudflare:workers";
 import type { Notice } from "../../gateway/src/contract";
 import { type BotView, type CardView, type ClientFrame, DEFAULT_MODEL, type EventBody, type LibrarySync, type TabView, tabTitle, type MessageView, type Process, type Role, SNAPSHOT_MESSAGES, type ServerFrame, type TranscriptStep, type TurnView, fold, light, parseClientFrame, transcript } from "./clientwire";
@@ -71,7 +74,7 @@ interface ClientAttachment {
 const CLIENT_TAG = "client";
 
 /** The one owner today; the Desk's name carries it, so a second owner gets a separate Desk with no data to move. */
-export const OWNER = "owner";
+export const OWNER = FOUNDER;
 
 const DOORBELL_TIMEOUT_MS = 30_000;
 /** A box pings every 30 s and drops a link it heard nothing on for 75 s; a link silent this long is a suspended or dead
@@ -172,6 +175,7 @@ export class Desk extends DurableObject<Env> {
     this.sql.exec("CREATE INDEX IF NOT EXISTS chat_messages_tab ON chat_messages (tab, id)");
     this.sql.exec("CREATE INDEX IF NOT EXISTS sessions_tab ON sessions (tab)");
     this.intoTabs(Date.now());
+    migrateDesk(this.sql);
     for (const table of RETIRED_TABLES) this.sql.exec(`DROP TABLE IF EXISTS ${table}`);
     this.sql.exec("DROP INDEX IF EXISTS turns_open");
     for (const [table, column] of RETIRED_COLUMNS) {
@@ -744,7 +748,7 @@ export class Desk extends DurableObject<Env> {
     if (now - a.checkedAt < TOKEN_RECHECK_MS) return true;
     let live: boolean;
     try {
-      live = (await this.env.GATEWAY.clientSession(a.token)) !== null;
+      live = (await founderDevice(this.env.GATEWAY, a.token)) !== null;
     } catch {
       hangUp(ws, 1011, "cannot check the session");
       return false;
@@ -782,7 +786,7 @@ export class Desk extends DurableObject<Env> {
   private async recheck(ws: WebSocket, a: Attachment, now: number): Promise<boolean> {
     let sprite: string | null;
     try {
-      sprite = await this.env.GATEWAY.machineToken(a.token);
+      sprite = await founderMachine(this.env.GATEWAY, a.token);
     } catch (error) {
       console.log(JSON.stringify({ event: "chat.token_check_failed", sprite: a.sprite, message: (error as Error).message }));
       hangUp(ws, 1011, "cannot check the bot token");
@@ -1500,7 +1504,11 @@ function toTurn(r: Row): Turn {
 /** The owner's one Desk. locationHint "enam": the Sprites run in Virginia, and every turn's frames cross the box links. A
  * Durable Object never moves, so this is decided once. */
 export function desk(env: Env): DurableObjectStub<Desk> {
-  return env.DESK.get(env.DESK.idFromName(OWNER), { locationHint: "enam" });
+  return deskOf(env, FOUNDER);
+}
+
+export function deskOf(env: Env, account: AccountId): DurableObjectStub<Desk> {
+  return env.DESK.get(env.DESK.idFromName(accountId(account)), { locationHint: "enam" });
 }
 
 export function attachment(ws: WebSocket): Attachment {

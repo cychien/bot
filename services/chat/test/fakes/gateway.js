@@ -13,6 +13,16 @@ const sessions = new Map([["cs_phone", "iPhone Safari"]]);
 const setupPermits = [];
 
 export class GatewayRpc extends WorkerEntrypoint {
+  async identify(token) {
+    const name = await this.machineToken(token);
+    return name && { account: "owner", bot: name.replace(/^bot-/, ""), legacyMachine: name };
+  }
+
+  async signedIn(token) {
+    const found = await this.clientSession(token);
+    return found && { account: "owner", session: found.id, device: found.device };
+  }
+
   async machineToken(token) {
     return revoked.has(token) ? null : (TOKENS[token] ?? null);
   }

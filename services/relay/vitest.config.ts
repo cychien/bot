@@ -10,6 +10,10 @@ export class GatewayRpc extends WorkerEntrypoint {
     if (repo.startsWith("refused/")) return { status: 409, error: repo.slice(8), message: "refused by the test gateway" };
     return { token: "ghs_test", expires_at: "2099-01-01T00:00:00Z", bot: "cychien-land[bot]", repo, access, permissions: {} };
   }
+  async identify(token) {
+    const name = await this.machineToken(token);
+    return name && { account: "owner", bot: name, legacyMachine: name };
+  }
   async machineToken(token) {
     return token === "machine-token" ? "test-machine" : null;
   }

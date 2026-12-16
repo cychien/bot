@@ -99,7 +99,9 @@ describe("the runner API", () => {
   });
 
   it("needs a machine token the gateway names", async () => {
-    expect((await api("/v1/inbox?wait=0", {}, "nope")).status).toBe(401);
+    for (const token of ["nope", "bk1.test.owner.bot.1.bad", "cs2.owner.bad"]) {
+      expect((await api("/v1/inbox?wait=0", {}, token)).status).toBe(401);
+    }
     expect((await exports.default.fetch(new Request("https://relay.test/v1/inbox"))).status).toBe(401);
   });
 

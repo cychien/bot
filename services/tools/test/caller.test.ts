@@ -6,9 +6,9 @@ function gateway(tokens: Record<string, string>) {
   const asked: string[] = [];
   const env = {
     GATEWAY: {
-      async machineToken(token: string) {
+      async identify(token: string) {
         asked.push(token);
-        return tokens[token] ?? null;
+        return tokens[token] ? { account: "owner", bot: tokens[token], legacyMachine: tokens[token] } : null;
       },
     },
   } as unknown as Env;
@@ -78,4 +78,15 @@ describe("caller", () => {
     expect(sessionName({ owner: "owner", machine: "sprite", credential: TOK_B, session: SESSION })).toBe(`owner:sprite:${TOK_B}:${SESSION}`);
     expect(sessionName({ owner: "owner", machine: "laptop", credential: TOK_B, session: null })).toBe(`owner:laptop:${TOK_B}`);
   });
+});
+
+it("isolates identical bot names and does not extend a signed token's gateway epoch cache", async () => {
+  let active = true;
+  const env = { GATEWAY: { identify: async () => active ? { account: "aaaaaaaaaaaaaaaa", bot: "laptop" } : null } } as unknown as Env;
+  const input = request({ authorization: "Bearer bk1.tenant" });
+  const who = await caller(input, env, 1);
+  if (who instanceof Response) throw new Error("Expected a caller");
+  expect(sessionName(who)).toBe("aaaaaaaaaaaaaaaa:laptop:" + who.credential);
+  active = false;
+  expect((await caller(input, env, 2) as Response).status).toBe(401);
 });

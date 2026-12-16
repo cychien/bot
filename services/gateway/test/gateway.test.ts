@@ -748,7 +748,7 @@ describe("GitHub installation tokens", () => {
     await mint({ repo: "cychien/seen", access: "read" }, token, { "x-bot-session": "s-7", "x-bot-agent": "codex" });
     await mint({ repo: "cychien/unseen", access: "write" });
     await vi.waitFor(async () => expect((await telemetry.seen()).calls).toHaveLength(2));
-    const shared = { provider: "github", via: "free", estimateUsd: 0, chargedUsd: null, started: expect.any(Number) };
+    const shared = { account: "owner", bot: "laptop", provider: "github", via: "free", estimateUsd: 0, chargedUsd: null, started: expect.any(Number) };
     expect((await telemetry.seen()).calls).toEqual([
       { ...shared, operation: "installation-token.read", session: "s-7", agent: "codex", machine: "laptop", ok: true, status: 200, subject: "cychien/seen" },
       { ...shared, operation: "installation-token.write", session: null, agent: null, machine: "laptop", ok: false, status: 404, subject: "cychien/unseen" },

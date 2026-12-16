@@ -1,11 +1,9 @@
-// OTLP/HTTP JSON logs from a machine, kept as one row of names and numbers per record. Moved unchanged from the
-// gateway, except that a `gateway.call` record is dropped: those rows come only from the gateway, over RPC.
+import { accountId, type Identity } from "../../gateway/src/identity";
 import { CALL_EVENT, MAX_TEXT, json } from "./util";
 
 const MAX_BYTES = 1_000_000;
 const MAX_RECORDS = 2000;
-// Text that could carry what a user typed or a file held; only names and numbers are kept.
-const PRIVATE_TEXT = /prompt|text|content|body|command|input$|parameters|response|output$|email|user\.|account|organization|error_message|path/i;
+const NAME = /^[a-zA-Z0-9_.:/-]{1,200}$/;
 
 type AnyValue = {
   stringValue?: string;
@@ -36,6 +34,11 @@ const COLUMNS = {
 } as const;
 const CLAIMED = new Set<string>(["event.name", ...Object.values(COLUMNS).flat()]);
 
+const ALLOWED_ATTRS = new Set([
+  ...CLAIMED, "tool_input_size_bytes", "cache_read_tokens", "cache_creation_tokens", "total_tokens", "reasoning_tokens",
+  "conversation.id", "event_name", "tool_name", "tool_duration_ms", "status", "status_code", "attempt", "retry_count",
+]);
+
 function plain(value: AnyValue | undefined): string | number | boolean | null {
   if (!value) return null;
   if (value.stringValue !== undefined) return value.stringValue;
@@ -50,7 +53,7 @@ function attributes(list: KeyValue[] | undefined): Map<string, string | number |
   for (const { key, value } of list ?? []) {
     const v = plain(value);
     if (v === null || typeof key !== "string") continue;
-    if (typeof v === "string" && PRIVATE_TEXT.test(key)) continue;
+    if (!ALLOWED_ATTRS.has(key)) continue;
     found.set(key, typeof v === "string" ? v.slice(0, MAX_TEXT) : v);
   }
   return found;
@@ -75,12 +78,12 @@ function flag(value: string | number | boolean | null): number | null {
 
 function millis(nanos: string | number | undefined): number | null {
   if (nanos === undefined || nanos === null || nanos === "" || nanos === "0" || nanos === 0) return null;
+  if (!/^\d{1,20}$/.test(String(nanos))) return null;
   const n = Number(BigInt(String(nanos)) / 1_000_000n);
-  return Number.isFinite(n) ? n : null;
+  return Number.isSafeInteger(n) ? n : null;
 }
 
-/** OTLP logs from `machine`, a name the gateway gave a bot token: one `events` row per record with an event name. */
-export async function ingest(request: Request, db: D1Database, machine: string): Promise<Response> {
+export async function ingest(request: Request, db: D1Database, who: Identity): Promise<Response> {
   if (!(request.headers.get("content-type") ?? "").includes("application/json")) {
     return json({ error: "unsupported_media_type", message: "Send OTLP logs as http/json (OTEL_EXPORTER_OTLP_PROTOCOL=http/json)." }, 415);
   }
@@ -92,6 +95,8 @@ export async function ingest(request: Request, db: D1Database, machine: string):
   } catch {
     return json({ error: "invalid_json", message: "The body must be an OTLP ExportLogsServiceRequest in JSON." }, 400);
   }
+  const account = accountId(who.account);
+  if (!who.bot) throw new Error("Missing bot identity");
   const received = Date.now();
   const rows: unknown[][] = [];
   for (const resourceLog of body.resourceLogs ?? []) {
@@ -102,15 +107,19 @@ export async function ingest(request: Request, db: D1Database, machine: string):
           return json({ error: "too_large", message: `Send at most ${MAX_RECORDS} log records per request.` }, 413);
         }
         const attrs = attributes(record.attributes);
-        const event = attrs.get("event.name") ?? plain(record.body);
-        if (typeof event !== "string" || !event || event === CALL_EVENT) continue;
+        const bodyName = plain(record.body);
+        const fallback = typeof bodyName === "string" && /^(claude_code|codex|bot)\./.test(bodyName) ? bodyName : null;
+        const event = attrs.get("event.name") ?? attrs.get("event_name") ?? fallback;
+        if (typeof event !== "string" || !NAME.test(event) || event === CALL_EVENT) continue;
         const column = (name: keyof typeof COLUMNS) => first(attrs, COLUMNS[name]);
         const rest = Object.fromEntries([...attrs].filter(([key]) => !CLAIMED.has(key)));
         rows.push([
           millis(record.timeUnixNano) ?? millis(record.observedTimeUnixNano) ?? received,
           received,
-          machine,
-          typeof source === "string" ? source : null,
+          account,
+          who.bot,
+          who.legacyMachine ?? who.bot,
+          typeof source === "string" && NAME.test(source) ? source : null,
           event.slice(0, MAX_TEXT),
           ...(["session", "agent", "tool", "skill", "model"] as const).map((name) => {
             const v = column(name);
@@ -125,8 +134,8 @@ export async function ingest(request: Request, db: D1Database, machine: string):
   }
   if (rows.length) {
     const insert = db.prepare(
-      "INSERT INTO events (ts, received, machine, source, event, session, agent, tool, skill, model, cost_usd, input_tokens, output_tokens, duration_ms, success, attrs) " +
-        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+      "INSERT INTO events (ts, received, account, bot, machine, source, event, session, agent, tool, skill, model, cost_usd, input_tokens, output_tokens, duration_ms, success, attrs) " +
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
     );
     await db.batch(rows.map((row) => insert.bind(...row)));
   }

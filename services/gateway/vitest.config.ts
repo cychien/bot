@@ -1,4 +1,4 @@
-import { cloudflareTest } from "@cloudflare/vitest-plugin";
+import { cloudflareTest, readD1Migrations } from "@cloudflare/vitest-plugin";
 import { defineConfig } from "vitest/config";
 
 // The telemetry the gateway binds, as far as the gateway can tell: it keeps what it is sent, so a test reads the call
@@ -35,6 +35,8 @@ export default defineConfig({
       miniflare: {
         // Every var the specs rely on, so a local .dev.vars (wrangler dev) cannot change what they see.
         bindings: {
+          TEST_MIGRATIONS: await readD1Migrations(new URL("./migrations", import.meta.url).pathname),
+          TOKEN_KEYS: "test:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
           GATEWAY_ORIGIN: "https://gw.example.com",
           // Unset, as on the workers.dev staging host: the pages' RP ID is their host, apart from the client's.
           RP_ID: "",
