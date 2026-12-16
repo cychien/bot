@@ -1,4 +1,4 @@
-import { createExecutionContext, env, reset, runInDurableObject, waitOnExecutionContext } from "cloudflare:test";
+import { applyD1Migrations, createExecutionContext, env, reset, runInDurableObject, waitOnExecutionContext } from "cloudflare:test";
 import { exports } from "cloudflare:workers";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { httpAnswer } from "../src/call";
@@ -133,6 +133,7 @@ let owner: SoftAuthenticator;
 let token: string;
 
 beforeEach(async () => {
+  await applyD1Migrations(env.DIRECTORY, env.TEST_MIGRATIONS);
   await telemetry.reset();
   calls = [];
   upstream = () => ok(0.075);
@@ -177,6 +178,33 @@ afterEach(async () => {
 const upstreamCalls = () => calls.filter((c) => c.url.startsWith("https://api.dataforseo.com/"));
 /** The approval requests the gateway told chat of, in order; decisions are left out. */
 const requests = () => told.filter((n): n is Exclude<Notice, { kind: "decided" }> => n.kind !== "decided");
+
+describe("invites", () => {
+  const listed = async () => {
+    const page = await (await asOwner("/admin")).text();
+    return [...page.matchAll(/<tr><td>([^<]*)<\/td><td>(.*?)<\/td><td>([^<]*)<\/td>/g)].map((m) => [m[1], /value="([^"]+)"/.exec(m[2]!)?.[1] ?? m[2]!.replace(/<[^>]+>/g, ""), m[3]]);
+  };
+
+  it("lets the owner make an invite link for someone, see it used, and revoke an unused one", async () => {
+    expect((await gateway("/admin/invites", form({ note: "Dana" }))).status).toBe(401);
+    expect(await (await asOwner("/admin/invites", form({ note: " " }))).text()).toContain("Say who the invite is for");
+    expect((await asOwner("/admin/invites", form({ note: "Dana" }))).headers.get("location")).toBe(`${ORIGIN}/admin#invites`);
+    await asOwner("/admin/invites", form({ note: "Lee" }));
+    const rows = await listed();
+    expect(rows.map((r) => r[0])).toEqual(["Lee", "Dana"]);
+    for (const [, link, status] of rows) {
+      expect(link).toMatch(/^https:\/\/app\.example\.com\/\?invite=[A-Z2-7]{12}$/);
+      expect(status).toMatch(/^Open until \d{4}-\d\d-\d\d \d\d:\d\d UTC$/);
+    }
+    const dana = rows[1]![1]!.slice(-12);
+    const lee = rows[0]![1]!.slice(-12);
+    await env.DIRECTORY.prepare("INSERT OR IGNORE INTO accounts (id, email, name, created_at) VALUES ('aaaaaaaaaaaaaaaa', 'dana@example.com', 'Dana', 1)").run();
+    await env.DIRECTORY.prepare("UPDATE invites SET used_by = 'aaaaaaaaaaaaaaaa', used_at = ? WHERE code = ?").bind(Date.UTC(2026, 11, 20, 9, 30), dana).run();
+    expect((await asOwner(`/admin/invites/${dana}/revoke`, form({}))).status).toBe(303);
+    expect((await asOwner(`/admin/invites/${lee}/revoke`, form({}))).status).toBe(303);
+    expect(await listed()).toEqual([["Lee", lee, "Expired"], ["Dana", dana, "Joined 2026-12-20 09:30 UTC"]]);
+  });
+});
 
 describe("machine tokens", () => {
   it("refuses a request without a valid token and lists the menu with one", async () => {

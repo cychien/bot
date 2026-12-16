@@ -9,6 +9,7 @@ import { takeOpenIntent } from "./intent";
 import { ACTIVE_EVERY_MS } from "../../src/liveness";
 import { Library } from "./Library";
 import { NewBot } from "./NewBot";
+import { Welcome } from "./Welcome";
 import { Link, type LinkState } from "./socket";
 import { terminalSize } from "./terminalSize";
 import type { HarnessId } from "../../src/wire";
@@ -34,7 +35,10 @@ export function App() {
   }, []);
 
   useEffect(() => {
-    if (auth === "signed-in") localStorage.setItem("signed-in", "1");
+    if (auth === "signed-in") {
+      localStorage.setItem("signed-in", "1");
+      sessionStorage.removeItem(INVITE);
+    }
     if (auth === "signed-out") {
       localStorage.removeItem("signed-in");
       localStorage.removeItem("library");
@@ -46,18 +50,24 @@ export function App() {
   return <Home library={library} onSignedOut={() => setAuth("signed-out")} />;
 }
 
+const INVITE = "invite";
+const SPENT_INVITE = new Set(["invite_unknown", "invite_used", "invite_expired"]);
+
 /** What the sign-in page was opened with: an invite link's code, and why the last sign-in did not happen. Both are
- * read once and dropped from the address bar. */
+ * dropped from the address bar; the invite stays in this tab until it signs in, so a reload or a cancelled Google
+ * sign-in keeps it. */
 function arrival(): { invite: string | null; refused: string | null } {
   const query = new URLSearchParams(location.search);
-  const invite = query.get("invite");
-  const refused = signInRefusal(query.get("signin_error"));
+  const linked = query.get("invite")?.trim();
+  const reason = query.get("signin_error");
+  if (linked) sessionStorage.setItem(INVITE, linked);
+  if (reason && SPENT_INVITE.has(reason)) sessionStorage.removeItem(INVITE);
   if (query.has("invite") || query.has("signin_error")) {
     query.delete("invite");
     query.delete("signin_error");
     history.replaceState(null, "", `${location.pathname}${query.size ? `?${query}` : ""}`);
   }
-  return { invite: invite?.trim() || null, refused };
+  return { invite: sessionStorage.getItem(INVITE), refused: signInRefusal(reason) };
 }
 
 function SignIn({ onSignedIn }: { onSignedIn: () => void }) {
@@ -164,6 +174,7 @@ function Home({ library, onSignedOut }: { library: boolean; onSignedOut: () => v
   const [reading, setReading] = useState(() => location.pathname.startsWith("/library"));
   const [sharing, setSharing] = useState(() => location.pathname === "/settings");
   const wide = useWide();
+  const narrow = useNarrow();
   const [infoOpen, setInfoOpen] = useState(() => localStorage.getItem("infoOpen") !== "0");
   const waiting = useRef(new Map<string, (frame: ServerFrame) => void>());
   const linkRef = useRef<Link | null>(null);
@@ -445,7 +456,7 @@ function Home({ library, onSignedOut }: { library: boolean; onSignedOut: () => v
           {!loaded || (state.seq === null && state.bots.length === 0) ? (
             <p className="muted pad">Loading…</p>
           ) : state.bots.length === 0 ? (
-            <p className="muted pad">No bots yet.</p>
+            narrow ? <Welcome offline={link !== "open"} onMake={startMaking} /> : <p className="muted pad">No bots yet.</p>
           ) : (
             <ul className="bots">
               {state.bots.map((b) => {
@@ -515,6 +526,8 @@ function Home({ library, onSignedOut }: { library: boolean; onSignedOut: () => v
             onFresh={() => linkRef.current?.send({ t: "fresh", bot: bot.id, tab: tab.id })}
             onOlder={() => older(bot.id, tab.id)}
           />
+        ) : !narrow && loaded && state.seq !== null && state.bots.length === 0 ? (
+          <Welcome offline={link !== "open"} onMake={startMaking} />
         ) : (
           <p className="muted">Choose a bot to chat with.</p>
         )}
@@ -554,14 +567,23 @@ const WIDE = "(min-width: 1100px)";
 
 /** Whether bots, the conversation, and the bot's info fit side by side. */
 function useWide(): boolean {
-  const [wide, setWide] = useState(() => window.matchMedia(WIDE).matches);
+  return useMedia(WIDE);
+}
+
+/** Whether the screen shows one column at a time. */
+function useNarrow(): boolean {
+  return useMedia("(max-width: 767px)");
+}
+
+function useMedia(media: string): boolean {
+  const [matches, setMatches] = useState(() => window.matchMedia(media).matches);
   useEffect(() => {
-    const query = window.matchMedia(WIDE);
-    const change = () => setWide(query.matches);
+    const query = window.matchMedia(media);
+    const change = () => setMatches(query.matches);
     query.addEventListener("change", change);
     return () => query.removeEventListener("change", change);
-  }, []);
-  return wide;
+  }, [media]);
+  return matches;
 }
 
 function pathOf(place: Place | null): string {

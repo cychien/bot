@@ -15,6 +15,7 @@ import type { CellId, ProviderId } from "./machine";
 import { machinePool, machineSettings } from "./machinepool";
 import { SPRITES } from "./machines/sprites";
 import { adminPage, approvalPage, grantPage, messagePage, tokenCreatedPage } from "./pages";
+import { invites, issueInvite, revokeInvite } from "./directory";
 import { spriteTokenRoute, urlAuthRoute } from "./sprites";
 import { forwardLogs } from "./telemetry";
 import { AGENT_HEADER, SESSION_HEADER, json, sha256, unauthorized } from "./util";
@@ -204,7 +205,22 @@ async function owner(request: Request, env: Env, ctx: ExecutionContext, path: st
         ceiling: await book.dailyGrantCeiling(),
         clientDevices: await book.clientSessions(),
         pool: await machinePool(env).view(),
+        invites: await invites(env).catch((error: unknown) => ({ error: error instanceof Error ? error.message : String(error) })),
+        appOrigin: env.APP_ORIGIN ?? null,
+        now: Date.now(),
       });
+    }
+    if (path === "/admin/invites" && request.method === "POST") {
+      const note = String((await request.formData()).get("note") ?? "").trim();
+      if (!note) return messagePage("Could not do that", "Say who the invite is for, so you know it again on this page.", 400);
+      const issued = await issueInvite(env, note, Date.now());
+      console.log(JSON.stringify({ "event.name": "gateway.invite_issued", "gateway.invite": issued.code, by: email }));
+      return Response.redirect(new URL("/admin#invites", request.url).toString(), 303);
+    }
+    const endInvite = /^\/admin\/invites\/([A-Z2-7]{12})\/revoke$/.exec(path);
+    if (endInvite && request.method === "POST") {
+      await revokeInvite(env, endInvite[1], Date.now());
+      return Response.redirect(new URL("/admin#invites", request.url).toString(), 303);
     }
     if (path === "/admin/machines/settings" && request.method === "POST") {
       const pool = machinePool(env);

@@ -1,5 +1,6 @@
 import type { PoolView } from "./machinepool";
 import type { ClientSession, GrantStatus, Passkey, Ticket } from "./ledger";
+import type { Invite } from "./directory";
 import type { menu } from "./operations";
 import { escapeHtml as e, grantAsks, usd } from "./util";
 
@@ -30,6 +31,7 @@ form.settings th, form.settings td { white-space: nowrap; } form.settings td .wr
 .setting-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 12px 16px; margin: 16px 0; }
 .setting { display: flex; flex-direction: column; gap: 4px; font-size: 0.9rem; } .setting span:empty { display: none; } .setting span { color: var(--muted); }
 details { margin-top: 24px; } summary { cursor: pointer; color: var(--muted); } details table { margin-top: 8px; }
+.copy { display: flex; gap: 6px; } .copy input { min-width: 0; flex: 1; font-size: 0.85rem; } .copy button { padding: 4px 10px; font-size: 0.85rem; }
 .banner { padding: 12px 14px; border: 1px solid var(--line); border-radius: 8px; margin: 16px 0; }
 #status:empty { display: none; } #status { color: var(--danger); }
 `;
@@ -185,6 +187,29 @@ interface AdminData {
   ceiling: number | null;
   clientDevices: ClientSession[];
   pool: PoolView;
+  invites: Invite[] | { error: string };
+  appOrigin: string | null;
+  now: number;
+}
+
+/** Who may join: each invite opens one account, once, within 14 days. */
+function invitesSection(invites: Invite[] | { error: string }, appOrigin: string | null, now: number): string {
+  if ("error" in invites) return `<h2 id="invites">Invites</h2><p class="muted">Invites cannot be read right now: ${e(invites.error)}</p>`;
+  const rows = invites.map((i) => {
+    const open = i.usedBy === null && i.expiresAt > now;
+    const link = `${appOrigin ?? ""}/?invite=${i.code}`;
+    const status = i.usedBy !== null ? `Joined ${when(i.usedAt)}` : open ? `Open until ${when(i.expiresAt)}` : "Expired";
+    return [
+      e(i.note),
+      open ? `<span class="copy"><input readonly value="${e(link)}" aria-label="Invite link for ${e(i.note)}"><button type="button" class="copy-link">Copy</button></span>` : `<span class="muted">${e(i.code)}</span>`,
+      e(status),
+      open ? `<form method="post" action="/admin/invites/${encodeURIComponent(i.code)}/revoke"><button class="danger">Revoke</button></form>` : "",
+    ];
+  });
+  return `<h2 id="invites">Invites</h2>
+     <p class="muted">Each invite link signs one person up with Google, once, within 14 days. A new account starts on the free plan.</p>
+     ${table(["For", "Link", "Status", ""], rows, "No invites yet.")}
+     <form method="post" action="/admin/invites" class="inline" style="margin-top:12px"><input name="note" placeholder="who it is for, e.g. Dana" required maxlength="200"><button>Make an invite</button></form>`;
 }
 
 const seconds = (ms: number) => String(ms / 1000);
@@ -310,6 +335,7 @@ export function adminPage(data: AdminData): Response {
      <h2>Chat client</h2>${devices}
      <div class="actions"><button id="clientcode">Make a code for a new device</button></div>
      <p class="muted" id="clientcodeout">A device whose browser has no passkey for the client yet signs in once with this code, good for five minutes. It asks for your passkey first.</p>
+     ${invitesSection(data.invites, data.appOrigin, data.now)}
      <h2>Autonomous grants</h2>${grants}
      <p>${data.ceiling === null ? "No daily limit: each run is held only by the amount you allowed it." : `Runs may spend at most ${usd(data.ceiling)} a day in all; past that, each call asks you again.`}</p>
      <form method="post" action="/admin/ceiling" class="inline"><input name="usd" inputmode="decimal" placeholder="dollars a day, empty for none" value="${data.ceiling === null ? "" : data.ceiling}"><button>Set the daily limit</button></form>
@@ -324,6 +350,12 @@ export function adminPage(data: AdminData): Response {
        if (step.authorize) step = await post("/admin/passkeys/authorize", { challengeId: step.challengeId, response: await assert(step.options), name });
        return post("/admin/passkeys/register", { challengeId: step.challengeId, response: await create(step.options) });
      }));
+     for (const button of document.querySelectorAll(".copy-link")) button.addEventListener("click", async () => {
+       const field = button.previousElementSibling;
+       field.select();
+       try { await navigator.clipboard.writeText(field.value); button.textContent = "Copied"; } catch { button.textContent = "Select and copy"; }
+       setTimeout(() => { button.textContent = "Copy"; }, 2000);
+     });
      document.getElementById("clientcode").addEventListener("click", async (ev) => {
        const button = ev.currentTarget; button.disabled = true; say("", button);
        try {

@@ -82,6 +82,31 @@ function refused(reason: SignUpRefusal["reason"]): SignUpRefusal {
   return { reason, message: SIGN_IN_REFUSALS[reason] };
 }
 
+export interface Invite {
+  code: string;
+  note: string;
+  createdAt: number;
+  expiresAt: number;
+  usedBy: string | null;
+  usedAt: number | null;
+}
+
+/** The latest invites, newest first, for the admin page. */
+export async function invites(env: Env, limit = 50): Promise<Invite[]> {
+  const rows = await env.DIRECTORY.prepare(
+    "SELECT code, note, created_at AS createdAt, expires_at AS expiresAt, used_by AS usedBy, used_at AS usedAt FROM invites ORDER BY created_at DESC LIMIT ?",
+  )
+    .bind(limit)
+    .all<Invite>();
+  return rows.results;
+}
+
+/** Ends an unused invite now; a used one stays as it was. */
+export async function revokeInvite(env: Env, code: string, now: number): Promise<boolean> {
+  const done = await env.DIRECTORY.prepare("UPDATE invites SET expires_at = ?2 WHERE code = ?1 AND used_by IS NULL AND expires_at > ?2").bind(code, now).run();
+  return done.meta.changes === 1;
+}
+
 export async function issueInvite(env: Env, note: string, now: number): Promise<{ code: string; expiresAt: number }> {
   const code = randomBase32(12).toUpperCase();
   const expiresAt = now + INVITE_TTL_MS;

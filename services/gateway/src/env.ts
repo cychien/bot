@@ -25,6 +25,8 @@ export interface Env {
   NOTICES?: NoticeSink & Partial<MachineSink>;
   /** The gateway's own origin, for approve links built without a Request (RPC calls). Its hostname is the passkeys' rpID. */
   GATEWAY_ORIGIN?: string;
+  /** The chat client's origin, which an invite link opens. */
+  APP_ORIGIN?: string;
   DATAFORSEO_LOGIN?: string;
   DATAFORSEO_PASSWORD?: string;
   GOOGLE_CLIENT_ID?: string;
