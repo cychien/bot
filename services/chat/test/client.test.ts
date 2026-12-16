@@ -510,6 +510,25 @@ describe("setting a repository up from the client", () => {
   });
 });
 
+describe("the plan", () => {
+  const post = (path: string, body: unknown) => call(path, { method: "POST", session: "cs_phone", body: JSON.stringify(body) });
+
+  it("reads the plan, sets the cap, and asks for Polar's page coming back to Shared settings, for a signed-in device only", async () => {
+    expect((await call("/v1/client/plan")).status).toBe(401);
+    expect(await (await call("/v1/client/plan", { session: "cs_phone" })).json()).toMatchObject({ plan: "free", usedSeconds: 3600, billing: true });
+    const refused = await post("/v1/client/plan/cap", { capUsd: 5 });
+    expect([refused.status, await refused.json()]).toEqual([400, { error: "A cap is for extra hours on Plus." }]);
+    await post("/v1/client/plan/cap", { capUsd: "lots" });
+    expect(await (await post("/v1/client/plan/billing", {})).json()).toEqual({ url: "https://polar.test/checkout/ch_1" });
+    expect((await call("/v1/client/plan/billing", { method: "POST", session: "cs_phone", origin: "https://evil.example.net", body: "{}" })).status).toBe(403);
+    expect((await gateway().bots()).filter((c) => c[0] === "setCap" || c[0] === "billingLink")).toEqual([
+      ["setCap", 5],
+      ["setCap", null],
+      ["billingLink", "https://app.example.com/settings"],
+    ]);
+  });
+});
+
 describe("model sign-ins", () => {
   const post = (path: string, body: unknown) => call(path, { method: "POST", session: "cs_phone", body: JSON.stringify(body) });
 

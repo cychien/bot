@@ -233,6 +233,12 @@ export async function clientRoute(request: Request, env: Env, path: string): Pro
     return library(request, env, site, token, path);
   }
   if (path.startsWith("/v1/client/models")) return models(request, env, token, path);
+  if (path === "/v1/client/plan" && method === "GET") return answered(await env.GATEWAY.plan(token));
+  if (path === "/v1/client/plan/cap" && method === "POST") {
+    const cap = (await body(request)).capUsd;
+    return answered(await env.GATEWAY.setCap(token, typeof cap === "number" ? cap : null));
+  }
+  if (path === "/v1/client/plan/billing" && method === "POST") return answered(await env.GATEWAY.billingLink(token, `${site.origin}/settings`));
   const info = /^\/v1\/client\/bots\/([^/]+)\/info$/.exec(path);
   if (info && (method === "GET" || method === "POST")) {
     const scope = decodeURIComponent(info[1]!);

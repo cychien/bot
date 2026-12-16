@@ -68,6 +68,12 @@ export interface Env {
   ACCESS_TEAM_DOMAIN?: string;
   ACCESS_AUD?: string;
   ADMIN_EMAILS?: string;
+  /** Polar: an organization token (checkouts, customer sessions, event ingest), the Plus product, the secret its
+   * webhooks are signed with, and its API's base URL, unset in production and pointed at a stand-in locally. */
+  POLAR_TOKEN?: string;
+  POLAR_PLUS_PRODUCT?: string;
+  POLAR_WEBHOOK_SECRET?: string;
+  POLAR_API?: string;
   /** HMAC key for the sign-in state Google carries back. */
   STATE_KEY?: string;
   /** Google sign-in's own OAuth client, apart from the Google connector's. */

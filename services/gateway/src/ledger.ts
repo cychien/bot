@@ -2,7 +2,13 @@ import { FOUNDER, accountId, type AccountId } from "./identity";
 import { DurableObject } from "cloudflare:workers";
 import type { Env } from "./env";
 import { dayIn, randomToken, sha256 } from "./util";
-import { type MeterState, type PermitAnswer, PERMIT_WINDOW_MS, monthOf, overageUsd, planOf, reserve as fit } from "./meter";
+import { accountPlan } from "./directory";
+import { HOUR_MS, type MeterState, type PermitAnswer, PERMIT_WINDOW_MS, closedHours, overageUsd, periodOf, planOf, reserve as fit } from "./meter";
+import { ingestAwake, polarConfigured } from "./polar";
+
+const AWAKE_RETRY_MS = 10 * 60_000;
+/** Just past the hour after `at`, when the hour holding `at` has closed. */
+const nextHour = (at: number) => (Math.floor(at / HOUR_MS) + 1) * HOUR_MS + 60_000;
 
 const TICKET_TTL_MS = 24 * 3600_000;
 const RESERVATION_TTL_MS = 15 * 60_000;
@@ -148,6 +154,7 @@ export class Ledger extends DurableObject<Env> {
       CREATE TABLE IF NOT EXISTS awake (bot TEXT NOT NULL, generation INTEGER NOT NULL, from_ms INTEGER NOT NULL, to_ms INTEGER NOT NULL,
         PRIMARY KEY (bot, generation));
       CREATE TABLE IF NOT EXISTS permits (bot TEXT PRIMARY KEY, from_ms INTEGER NOT NULL, until_ms INTEGER NOT NULL);
+      CREATE TABLE IF NOT EXISTS awake_sent (hour INTEGER PRIMARY KEY, minutes INTEGER NOT NULL, sent_at INTEGER NOT NULL);
       CREATE INDEX IF NOT EXISTS charges_day ON charges (day);
       CREATE INDEX IF NOT EXISTS tickets_request ON tickets (request_hash, status);
       CREATE INDEX IF NOT EXISTS tickets_machine_request ON tickets (token, request_hash, status);
@@ -614,26 +621,66 @@ export class Ledger extends DurableObject<Env> {
       bot, generation, fromMs, toMs,
     );
     this.sql.exec("DELETE FROM permits WHERE bot = ? AND from_ms <= ?", bot, toMs);
+    if ((await this.ctx.storage.getAlarm()) === null) await this.ctx.storage.setAlarm(nextHour(toMs));
+  }
+
+  /** Sends Polar the awake minutes of each hour that closed, for a Plus account; a failure is tried again later. */
+  async alarm(): Promise<void> {
+    const account = this.sql.exec<{ value: string }>("SELECT value FROM settings WHERE key = 'account'").toArray()[0]?.value;
+    if (!account) return;
+    try {
+      await this.sendAwake(accountId(account), Date.now());
+    } catch (error) {
+      console.log(JSON.stringify({ event: "ledger.awake_send_failed", message: String(error) }));
+      await this.ctx.storage.setAlarm(Date.now() + AWAKE_RETRY_MS);
+    }
+  }
+
+  /** The closed hours of the current period not yet sent, each carrying what was recorded since the last one, so a
+   * stretch recorded after its hour went out is billed in the next hour sent and never twice. */
+  async sendAwake(account: AccountId, now: number): Promise<{ hour: number; minutes: number }[]> {
+    const plan = await accountPlan(this.env, account);
+    if (plan?.plan !== "plus" || !polarConfigured(this.env)) return [];
+    const { start, end } = periodOf(plan.plan, plan.period, now);
+    const stretches = this.sql
+      .exec<{ from: number; to: number }>('SELECT MAX(from_ms, ?1) AS "from", MIN(to_ms, ?2) AS "to" FROM awake WHERE to_ms > ?1 AND from_ms < ?2', start, end)
+      .toArray();
+    const sent = this.sql
+      .exec<{ hour: number | null; minutes: number | null }>("SELECT MAX(hour) AS hour, SUM(minutes) AS minutes FROM awake_sent WHERE hour >= ?", Math.floor(start / HOUR_MS))
+      .one();
+    const hours = closedHours(stretches, sent.hour, sent.minutes ?? 0, now);
+    await ingestAwake(this.env, hours.map((h) => ({ account, ...h })));
+    for (const h of hours) this.sql.exec("INSERT OR REPLACE INTO awake_sent (hour, minutes, sent_at) VALUES (?, ?, ?)", h.hour, h.minutes, now);
+    return hours;
   }
 
   /** This period's use: stretches recorded, and what running bots hold from their stretch's start to their permit's
    * end, since a stretch is recorded only once it ends. */
   async meterState(account: AccountId, now: number): Promise<MeterState> {
-    const row = await this.env.DIRECTORY.prepare("SELECT plan, monthly_cap_usd FROM accounts WHERE id = ?").bind(account).first<{ plan: string; monthly_cap_usd: number | null }>();
+    const row = await accountPlan(this.env, account);
     const limits = planOf(row?.plan ?? "free");
-    const { start, end } = monthOf(now);
-    const byBot = await this.awakeSeconds(start, end);
-    const usedSeconds = byBot.reduce((sum, b) => sum + b.seconds, 0);
+    const { start, end } = periodOf(limits.plan, row?.period ?? null, now);
+    const recorded = await this.awakeSeconds(start, end);
+    const usedSeconds = recorded.reduce((sum, b) => sum + b.seconds, 0);
     const held = this.sql.exec<{ ms: number | null }>("SELECT SUM(MAX(0, until_ms - MAX(from_ms, ?))) AS ms FROM permits", start).one().ms ?? 0;
+    const running = this.sql
+      .exec<{ bot: string; ms: number }>("SELECT bot, MAX(0, MIN(?2, until_ms) - MAX(from_ms, ?1)) AS ms FROM permits", start, now)
+      .toArray()
+      .map((r) => ({ bot: r.bot, seconds: Math.round(r.ms / 1000) }));
+    const byBot = new Map(recorded.map((b) => [b.bot, b.seconds]));
+    for (const r of running) byBot.set(r.bot, (byBot.get(r.bot) ?? 0) + r.seconds);
     return {
-      plan: limits.plan, periodStart: start, periodEnd: end, usedSeconds, heldSeconds: Math.ceil(held / 1000), includedSeconds: limits.includedSeconds,
-      overageUsd: overageUsd(limits, usedSeconds), capUsd: row?.monthly_cap_usd ?? null, byBot,
+      plan: limits.plan, periodStart: start, periodEnd: end, usedSeconds, heldSeconds: Math.ceil(held / 1000),
+      runningSeconds: running.reduce((sum, r) => sum + r.seconds, 0), includedSeconds: limits.includedSeconds,
+      overageUsd: overageUsd(limits, usedSeconds), capUsd: row?.capUsd ?? null,
+      byBot: [...byBot].map(([bot, seconds]) => ({ bot, seconds })).sort((a, b) => b.seconds - a.seconds || a.bot.localeCompare(b.bot)),
     };
   }
 
   /** A window of awake time for a bot the pool is about to wake, or to keep awake past its permit; the one object
    * serializes them, so the account's bots cannot together take more than is left. */
   async permit(account: AccountId, bot: string, now: number): Promise<PermitAnswer> {
+    this.sql.exec("INSERT OR IGNORE INTO settings (key, value) VALUES ('account', ?)", account);
     const state = await this.meterState(account, now);
     const granted = fit(state, planOf(state.plan), PERMIT_WINDOW_MS / 1000);
     if (!granted.ok) return granted;

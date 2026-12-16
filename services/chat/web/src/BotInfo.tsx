@@ -4,6 +4,7 @@ import { ApiError, botInfo, changeInfo } from "./api";
 import { LABEL, describe, latestVersions } from "./history";
 import { HARNESSES, HARNESS_NAMES, type HarnessId } from "../../src/wire";
 import { ModelSignIns } from "./ModelSignIns";
+import { Plan } from "./Plan";
 import { Routines, Rules } from "./Routines";
 import { GitHub } from "./GitHub";
 import { Google } from "./Google";
@@ -26,6 +27,7 @@ export function BotInfo({
   offline,
   wide,
   runs,
+  botName,
   onBack,
 }: {
   scope: string;
@@ -35,6 +37,8 @@ export function BotInfo({
   wide: boolean;
   /** The bot's harness and the ones its machine has, with how to pick one; none for the shared scope. */
   runs?: { harness: HarnessId; harnesses: HarnessId[]; pick: (harness: HarnessId) => void };
+  /** The name the owner gave a bot, for the shared scope's Plan section. */
+  botName?: (id: string) => string | null;
   onBack: () => void;
 }) {
   const [info, setInfo] = useState<Settings | null>(null);
@@ -134,6 +138,7 @@ export function BotInfo({
                 <Text value={text("soul")} empty="How the bot speaks and behaves. Not set." />
               </Section>
             )}
+            {shared && <Plan offline={offline} botName={botName ?? (() => null)} />}
             {shared && <ModelSignIns bot={null} offline={offline} />}
             <Section title="Instructions" onEdit={() => setEditing({ kind: "instructions", text: text("instructions") })} disabled={offline}>
               <Text value={text("instructions")} empty={shared ? "Instructions every bot follows. Not set." : "Instructions for this bot. Not set."} />

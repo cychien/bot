@@ -3,6 +3,7 @@ import type { LibraryChange, LibraryFile, LibrarySync, LibraryTree, TranscriptSt
 import type { Change, Settings } from "../../src/config";
 import type { SlackLinkView } from "../../../gateway/src/connector";
 import type { ModelLoginView, ModelProvider, ModelSettings, SignInAnswer, SignInStep } from "../../../gateway/src/modelauth";
+import type { PlanView } from "../../../gateway/src/meter";
 
 export class ApiError extends Error {
   constructor(
@@ -193,4 +194,16 @@ export function pickModelLogin(bot: string | null, provider: ModelProvider, logi
 
 export function removeModelLogin(id: string): Promise<{ ok: true }> {
   return call("DELETE", `/v1/client/models/${encodeURIComponent(id)}`);
+}
+
+export function plan(): Promise<PlanView> {
+  return call("GET", "/v1/client/plan");
+}
+
+export function setCap(capUsd: number | null): Promise<PlanView> {
+  return call("POST", "/v1/client/plan/cap", { capUsd });
+}
+
+export function billingLink(): Promise<{ url: string }> {
+  return call("POST", "/v1/client/plan/billing");
 }

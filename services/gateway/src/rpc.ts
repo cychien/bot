@@ -7,7 +7,11 @@ import { machinePool } from "./machinepool";
 import { FOUNDER, accountId, sessionAccount, type AccountId, type BotId, type SignedIn } from "./identity";
 import { type SignInRefusal, googleConfigured, googleFinish, googleStart, nextPath } from "./signin";
 import { identify, issueBotToken, revokeBot } from "./tokens";
-import { botLimit as planBotLimit } from "./directory";
+import { accountPlan, botLimit as planBotLimit, setCap } from "./directory";
+import { type PlanView, planView } from "./meter";
+import { checkoutUrl, polarConfigured, portalUrl } from "./polar";
+
+const MAX_CAP_USD = 500;
 import { WorkerEntrypoint } from "cloudflare:workers";
 import { BOT_ID, boxStart, deleteBot, makeBot, missing } from "./bots";
 import { origin, runCall } from "./call";
@@ -278,6 +282,39 @@ export class GatewayRpc extends WorkerEntrypoint<Env> implements GatewayContract
     const owner = accountId(account);
     if (owner !== FOUNDER && bot !== null && BOT_ID.test(bot)) await revokeBot(this.env, { account: owner, bot });
     return deleteBot(this.env, String(sprite), owner);
+  }
+
+  async plan(token: string): Promise<PlanView | ClientRefusal> {
+    const who = await this.signedIn(token);
+    if (!who) return SIGNED_OUT;
+    return planView(await ledger(this.env, who.account).meterState(who.account, Date.now()), polarConfigured(this.env));
+  }
+
+  async setCap(token: string, capUsd: number | null): Promise<PlanView | ClientRefusal> {
+    const who = await this.signedIn(token);
+    if (!who) return SIGNED_OUT;
+    if (capUsd !== null && (typeof capUsd !== "number" || !Number.isFinite(capUsd) || capUsd < 0 || capUsd > MAX_CAP_USD)) {
+      return { error: `A cap is an amount from $0 to $${MAX_CAP_USD}.` };
+    }
+    if ((await accountPlan(this.env, who.account))?.plan !== "plus") return { error: "A cap is for extra hours on Plus." };
+    await setCap(this.env, who.account, capUsd ? Math.round(capUsd * 100) / 100 : null);
+    return this.plan(token);
+  }
+
+  async billingLink(token: string, returnUrl: string): Promise<{ url: string } | ClientRefusal> {
+    const who = await this.signedIn(token);
+    if (!who) return SIGNED_OUT;
+    if (!polarConfigured(this.env)) return { error: "Billing is not set up yet." };
+    if (!/^https?:\/\//.test(String(returnUrl))) return { error: "No page to come back to." };
+    const plan = await accountPlan(this.env, who.account);
+    if (!plan || plan.plan === "founder") return { error: "This account is not billed." };
+    try {
+      const url = plan.plan === "plus" ? await portalUrl(this.env, who.account, returnUrl) : await checkoutUrl(this.env, who.account, plan.email, returnUrl);
+      return { url };
+    } catch (error) {
+      console.log(JSON.stringify({ event: "gateway.billing_link_failed", message: String(error) }));
+      return { error: "Polar did not answer. Try again in a minute." };
+    }
   }
 
   async modelSettings(token: string): Promise<ModelSettings | ClientRefusal> {

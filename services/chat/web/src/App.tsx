@@ -482,7 +482,15 @@ function Home({ library, onSignedOut }: { library: boolean; onSignedOut: () => v
       </aside>
       <main className={`pane${bot || elsewhere ? "" : " empty"}`}>
         {sharing ? (
-          <BotInfo scope="*" title="Shared settings" seq={state.infoSeq["*"]} offline={link !== "open"} wide={false} onBack={() => open(null)} />
+          <BotInfo
+            scope="*"
+            title="Shared settings"
+            seq={state.infoSeq["*"]}
+            offline={link !== "open"}
+            wide={false}
+            botName={(id) => state.bots.find((b) => b.id === id)?.name ?? null}
+            onBack={() => open(null)}
+          />
         ) : reading ? (
           <Library sync={state.library} onSync={(sync) => dispatch({ kind: "frame", frame: { t: "library", sync } })} onBack={() => open(null)} />
         ) : making ? (
