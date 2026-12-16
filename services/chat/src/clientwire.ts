@@ -59,6 +59,8 @@ export interface TabView {
   view?: TabMode;
   /** The terminal's ticket while it is open, for every device of the owner to join. */
   ticket?: string;
+  /** The routine whose run opened it. Absent: a person's. */
+  automation?: string;
 }
 
 export type TabMode = "chat" | "terminal" | "returning";

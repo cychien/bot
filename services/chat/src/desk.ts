@@ -20,6 +20,7 @@ import { isBotAttachment } from "./attachments";
 import type { Generation, Hold, LivenessReport, MachineRef, WakeAnswer, WakeReason } from "../../gateway/src/machine";
 import { type DeskFacts, confirmIdle, interacted, livenessReport } from "./liveness";
 import { Versions } from "./versions";
+import { type Automation, type AutomationRow, type ScheduledRun, dueNow, runText } from "./automations";
 import { migrateDesk } from "./tables";
 import { DurableObject } from "cloudflare:workers";
 import type { Notice } from "../../gateway/src/contract";
@@ -639,6 +640,8 @@ export class Desk extends DurableObject<Env> {
   configure(scope: string, request: string, input: unknown, author: string, base?: number) {
     const result = this.versions.apply(scope, request, input, author, base);
     if (result.error || result.duplicate) return result;
+    if (scope !== "*") this.liveness(scope);
+    this.ctx.waitUntil(this.reschedule());
     if (scope === "*") this.event("*", { kind: "info", bot: "*", rev: result.id! }, Date.now());
     for (const project of this.projects()) {
       if (scope !== "*" && scope !== project.name) continue;
@@ -920,6 +923,7 @@ export class Desk extends DurableObject<Env> {
       ...(tab.current === null ? this.defaultChoice(tab.bot) : this.choiceOf(tab.current)),
       harness: (tab.current === null ? null : this.harnessOf(tab.current)) ?? this.project(tab.bot)?.harness ?? "claude",
       ...this.viewOfTab(tab),
+      ...(tab.automation === null ? {} : { automation: tab.automation }),
     };
   }
 
@@ -1224,6 +1228,7 @@ export class Desk extends DurableObject<Env> {
   async alarm(): Promise<void> {
     this.dropSilent(Date.now());
     const now = Date.now();
+    this.runRoutines(now);
     await Promise.all(this.links().map((ws) => ((ws.deserializeAttachment() as Partial<ClientAttachment>).client ? this.clientServed(ws, now) : this.serving(ws, now))));
     const until = this.setting("limited_until");
     if (until !== null && Number(until) <= now) {
@@ -1831,7 +1836,8 @@ export class Desk extends DurableObject<Env> {
     const turns = Number(this.sql.exec("SELECT COUNT(*) AS n FROM turns WHERE project = ? AND state != 'finished'", project.name).one().n);
     // A linked box that never said what it does (one from before the pool) counts as busy until it hangs up idle.
     const box = this.socket(project.sprite) !== null ? (json<string[] | null>(row.box_busy) ?? ["box"]) : [];
-    return { turns, box, interactedAt: num(row.interacted_at), workDueAt: null };
+    const due = this.sql.exec("SELECT MIN(next_due) AS at FROM automations WHERE bot = ? AND enabled = 1", project.name).one();
+    return { turns, box, interactedAt: num(row.interacted_at), workDueAt: num(due.at) };
   }
 
   /** Tells the pool what changed about the bot, if anything did. The report is recorded before the call, so a change
@@ -1902,6 +1908,8 @@ export class Desk extends DurableObject<Env> {
       }
     }
     for (const ws of this.links()) due.push(attachment(ws).checkedAt + TOKEN_RECHECK_MS);
+    const routine = num(this.sql.exec("SELECT MIN(next_due) AS at FROM automations WHERE enabled = 1").one().at);
+    if (routine !== null) due.push(routine);
     for (const project of this.projects()) {
       const socket = this.socket(project.sprite);
       if (socket && this.inFlight(project.name)) due.push(this.heard(socket) + BOX_SILENT_MS);
@@ -1955,8 +1963,8 @@ export class Desk extends DurableObject<Env> {
     return row ? toTab(row) : null;
   }
 
-  /** A session of a new tab starts on the bot's agent and default model. */
-  private insertSession(s: Session, choice: ModelChoice = this.defaultChoice(s.project)): void {
+  /** A session of a new tab starts on the bot's agent and default model, unless a routine names its own. */
+  private insertSession(s: Session, choice: ModelChoice = this.defaultChoice(s.project), harness?: HarnessId): void {
     this.sql.exec(
       "INSERT INTO sessions (id, project, tab, created_at, last_turn_at, fresh, model, effort, harness) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
       s.id,
@@ -1967,8 +1975,61 @@ export class Desk extends DurableObject<Env> {
       s.fresh ? 1 : 0,
       choice.model,
       choice.effort,
-      this.project(s.project)?.harness ?? "claude",
+      harness ?? this.project(s.project)?.harness ?? "claude",
     );
+  }
+
+  /** Start every routine whose time came. Each run is one transaction keyed by its turn, so an alarm that fires twice,
+   * or a Desk that restarts mid-run, makes one run; a run whose bot is gone only moves its next due time. */
+  private runRoutines(now: number): void {
+    const rows = this.sql.exec("SELECT * FROM automations WHERE enabled = 1 AND next_due IS NOT NULL AND next_due <= ?", now).toArray().map(toAutomationRow);
+    for (const run of dueNow(rows, now).run) {
+      const started = this.ctx.storage.transactionSync(() => this.startRoutine(run, now));
+      if (started) {
+        this.turnChanged(run.key);
+        this.tabChanged(started.tab);
+        this.dispatch(started.session, now);
+      }
+      this.liveness(run.bot);
+      const rev = this.projectRow(run.bot)?.rev;
+      if (rev != null) this.event(run.bot, { kind: "info", bot: run.bot, rev: Number(rev) }, now);
+      console.log(JSON.stringify({ event: "chat.routine_run", project: run.bot, automation: run.automation.id, due: run.due, late_ms: now - run.due, missed: run.missed, started: !!started }));
+    }
+  }
+
+  private startRoutine(run: ScheduledRun, now: number): { tab: TabId; session: SessionId } | null {
+    const { bot, automation } = run;
+    this.sql.exec("UPDATE automations SET next_due = ? WHERE bot = ? AND id = ?", run.next, bot, automation.id);
+    const project = this.project(bot);
+    if (!project || this.turn(run.key)) return null;
+    const kept = automation.conversation === "continue" ? this.sql.exec("SELECT tab FROM automations WHERE bot = ? AND id = ?", bot, automation.id).toArray()[0]?.tab : null;
+    let tab = kept ? this.tab(String(kept)) : null;
+    if (tab?.closedAt != null) this.sql.exec("UPDATE tabs SET closed_at = NULL WHERE id = ?", tab.id);
+    if (!tab) {
+      const id = crypto.randomUUID();
+      this.sql.exec(
+        "INSERT INTO tabs (id, bot, title, current, main, created_at, last_activity_at, closed_at, automation) VALUES (?, ?, ?, NULL, 0, ?, ?, NULL, ?)",
+        id, bot, automation.title, now, now, automation.id,
+      );
+      tab = this.tab(id)!;
+    }
+    const current = tab.current === null ? null : this.session(tab.current);
+    const p = plan(tab, current, crypto.randomUUID(), now);
+    if (p.kind === "start") this.insertSession(p.session, this.routineChoice(project, automation), automation.harness ?? undefined);
+    this.sql.exec("UPDATE tabs SET current = ?, last_activity_at = ? WHERE id = ?", p.session.id, now, tab.id);
+    this.sql.exec("UPDATE sessions SET last_turn_at = ? WHERE id = ?", now, p.session.id);
+    this.sql.exec("UPDATE projects SET last_activity_at = ? WHERE name = ?", now, bot);
+    this.post({ bot, session: p.session.id, role: "note", text: `${automation.title} · scheduled run` }, now);
+    this.insertTurn({ id: run.key, session: p.session.id, project: bot, text: runText(run) }, now);
+    this.sql.exec("UPDATE automations SET last_run_at = ?, tab = ? WHERE bot = ? AND id = ?", now, tab.id, bot, automation.id);
+    return { tab: tab.id, session: p.session.id };
+  }
+
+  /** A routine's own model and effort, else the bot's default; on another agent than the bot's, that agent's default. */
+  private routineChoice(project: Project, automation: Automation): ModelChoice {
+    if (automation.harness !== null && automation.harness !== project.harness) return { model: automation.model, effort: automation.effort };
+    const fallback = this.defaultChoice(project.name);
+    return automation.model === null ? { model: fallback.model, effort: automation.effort ?? fallback.effort } : { model: automation.model, effort: automation.effort };
   }
 
   private insertTurn(t: Pick<Turn, "id" | "session" | "project" | "text">, now: number): void {
@@ -2062,7 +2123,12 @@ function toTab(r: Row): Tab {
     createdAt: Number(r.created_at),
     lastActivityAt: Number(r.last_activity_at),
     closedAt: num(r.closed_at),
+    automation: r.automation == null ? null : String(r.automation),
   };
+}
+
+function toAutomationRow(r: Row): AutomationRow {
+  return { bot: String(r.bot), automation: JSON.parse(String(r.body)) as Automation, nextDue: num(r.next_due), tab: r.tab == null ? null : String(r.tab), lastRunAt: num(r.last_run_at) };
 }
 
 function toSession(r: Row): Session {

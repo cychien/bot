@@ -49,8 +49,8 @@ describe("parseChange", () => {
 
   it("lets the bot's own skill win over a shared one of the same name", () => {
     const skill = (description: string) => ({ kind: "skill" as const, key: "report", body: { description, files: [] } });
-    const shared = { scope: "*", rev: 3, synced: true, detail: null, history: [], items: [skill("shared"), { kind: "instructions" as const, key: "" as const, body: { text: "Account rule." } }] };
-    const own = { scope: "brew-site", rev: 5, synced: true, detail: null, history: [], items: [{ kind: "profile" as const, key: "" as const, body: { name: "Brew", job: "Runs the site." } }, skill("own")] };
+    const shared = { scope: "*", rev: 3, synced: true, detail: null, history: [], runs: [], items: [skill("shared"), { kind: "instructions" as const, key: "" as const, body: { text: "Account rule." } }] };
+    const own = { scope: "brew-site", rev: 5, synced: true, detail: null, history: [], runs: [], items: [{ kind: "profile" as const, key: "" as const, body: { name: "Brew", job: "Runs the site." } }, skill("own")] };
     expect(bundle(shared, own)).toEqual({ rev: 5, profile: { name: "Brew", job: "Runs the site." }, instructions: "Runs the site.\n\nAccount rule.", skills: [{ name: "report", description: "own", files: [] }] });
   });
 });

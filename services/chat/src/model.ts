@@ -101,6 +101,8 @@ export interface Tab {
   createdAt: number;
   lastActivityAt: number;
   closedAt: number | null;
+  /** The routine whose run opened it; null for a person's. */
+  automation: string | null;
 }
 
 /** Turns of this many of a bot's sessions run at once; another session's turn waits queued until one finishes. Each is a

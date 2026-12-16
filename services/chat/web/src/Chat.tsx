@@ -240,6 +240,12 @@ export function Chat(props: Props) {
               onClick={() => t.id !== tab.id && props.onTab(t.id)}
               title={tabName(t)}
             >
+              {t.automation && (
+                <svg className="tab-routine" viewBox="0 0 16 16" width="12" height="12" aria-label="Opened by a routine">
+                  <circle cx="8" cy="8" r="6.25" fill="none" stroke="currentColor" strokeWidth="1.5" />
+                  <path d="M8 4.5V8l2.25 1.5" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
+                </svg>
+              )}
               <span className="tab-name">{tabName(t)}</span>
               {mark && <span className={`tab-mark ${mark}`} aria-label={MARK_LABEL[mark]} />}
             </button>

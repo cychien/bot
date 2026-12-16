@@ -1,3 +1,4 @@
+import { type Automation, type AutomationBody, type AutomationRun, automationProblems, nextDue } from "./automations";
 import { bundle, parseChange, type Item, type Settings, type Version } from "./config";
 
 interface Stored extends Record<string, SqlStorageValue> {
@@ -37,7 +38,10 @@ export class Versions {
       id: Number(row.id), kind: row.kind as Item["kind"], key: String(row.key), version: Number(row.version), at: Number(row.at),
       removed: Boolean(row.removed), undoes: row.undoes === null ? null : Number(row.undoes), author: String(row.author),
     }));
-    return { scope, rev, synced: !project || !rev || project.synced_rev === rev, detail: project?.synced_detail as string ?? null, items, history };
+    const runs = this.sql.exec("SELECT id, next_due, last_run_at, tab FROM automations WHERE bot = ? ORDER BY id", scope).toArray().map((row): AutomationRun => ({
+      id: String(row.id), nextRunAt: row.next_due === null ? null : Number(row.next_due), lastRunAt: row.last_run_at === null ? null : Number(row.last_run_at), tab: row.tab === null ? null : String(row.tab),
+    }));
+    return { scope, rev, synced: !project || !rev || project.synced_rev === rev, detail: project?.synced_detail as string ?? null, items, history, runs };
   }
 
   bundle(bot: string) {
@@ -65,7 +69,12 @@ export class Versions {
       ).toArray()[0];
       if (change.op === "undo" && latest?.undoes === change.id) return { id: latest.id, duplicate: true };
       if (base !== undefined && base !== current.rev) return { error: "Settings changed on another device. Reload before saving." };
-      if (change.op === "remove" && !latest?.body) return { error: "Skill not found." };
+      if (change.op === "remove" && !latest?.body) return { error: kind === "automation" ? `There is no routine named ${key}.` : "Skill not found." };
+      if (change.op === "put" && change.item.kind === "automation") {
+        const others = Number(this.sql.exec("SELECT COUNT(*) AS n FROM automations WHERE bot = ? AND id != ?", scope, key).one().n);
+        const problems = automationProblems({ id: key, ...change.item.body }, [], others);
+        if (problems.length) return { error: problems.join(" ") };
+      }
       const at = Date.now();
       if (kind === "profile" && !latest) {
         const original = current.items.find(item => item.kind === "profile")!;
@@ -84,6 +93,7 @@ export class Versions {
          VALUES (?,?,?,?,?,?,?,'applied',?,?) RETURNING id`,
         scope, kind, key, (latest?.version ?? 0) + 1, body, author, change.op === "undo" ? change.id : null, request, at,
       ).one().id;
+      if (kind === "automation") this.automationChanged(scope, key, body, at);
       if (kind === "profile" && body) {
         const { name, job } = JSON.parse(body);
         this.sql.exec("UPDATE projects SET label = ?, job = ? WHERE name = ?", name, job, scope);
@@ -91,5 +101,23 @@ export class Versions {
       this.sql.exec("UPDATE projects SET rev = ?, synced_detail = NULL WHERE name = ? OR ? = '*'", id, scope, scope);
       return { id, duplicate: false };
     });
+  }
+
+  /** The live row follows the automation's current version: written with it, so the two never disagree. Running it
+   * keeps its conversation and last run across edits. */
+  private automationChanged(bot: string, id: string, body: string | null, at: number) {
+    if (body === null) {
+      this.sql.exec("DELETE FROM automations WHERE bot = ? AND id = ?", bot, id);
+      return;
+    }
+    const automation: Automation = { id, ...(JSON.parse(body) as AutomationBody) };
+    const trigger = automation.trigger;
+    this.sql.exec(
+      `INSERT INTO automations (id, bot, enabled, trigger_on, connection, event, body, next_due) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT (bot, id) DO UPDATE SET enabled = excluded.enabled, trigger_on = excluded.trigger_on, connection = excluded.connection,
+         event = excluded.event, body = excluded.body, next_due = excluded.next_due`,
+      id, bot, automation.enabled ? 1 : 0, trigger.on, trigger.on === "event" ? trigger.connection : null, trigger.on === "event" ? trigger.event : null,
+      JSON.stringify(automation), nextDue(bot, automation, at),
+    );
   }
 }
