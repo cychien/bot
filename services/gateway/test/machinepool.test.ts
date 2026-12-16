@@ -233,6 +233,13 @@ describe("the machine pool against Sprites", () => {
     expect(await pool().registerCell("sprites", "bot-other", "cell-token-1", null)).toEqual({ error: "The token does not read bot-other: This token reads bot-979, not bot-other" });
   });
 
+  it("adopts a bot that was running before the pool on its first report, at the pool's next generation", async () => {
+    fly.status.set("bot-garden", "running");
+    expect(await pool().report(who("garden"), ref("garden"), report(0, 1, { busy: ["box"] }))).toEqual({ generation: 1, held: false });
+    expect(await pool().report(who("garden"), ref("garden"), report(1, 2, { busy: ["box"] }))).toEqual({ generation: 1, held: true });
+    await vi.waitFor(() => expect(fly.log).toEqual(["hold bot-garden"]));
+  });
+
   it("refuses settings that overcommit a cell", async () => {
     await pool().wake(who("garden"), ref("garden"), "message", null);
     expect(await pool().setSettings(DEFAULT_SETTINGS, [{ provider: "sprites", cell: ORG, settings: { runningLimit: 2, fillLine: 3, spares: 0, state: "open" } }])).toEqual({

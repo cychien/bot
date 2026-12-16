@@ -28,7 +28,8 @@ async function readStdin(): Promise<string> {
 import { Supervisor, type TurnFrame } from "./supervisor.ts";
 import { GatewayAuth } from "./machineauth.ts";
 import { turnContent } from "./attachments.ts";
-import type { ModelOption } from "../../chat/src/wire.ts";
+import type { BusyReason, ModelOption } from "../../chat/src/wire.ts";
+import { busyWhy, sameWhy } from "./sleep.ts";
 
 export const TICK_MS = 1000;
 /** A tick this late means the Sprite was paused: whatever backoff was running is stale. */
@@ -95,6 +96,8 @@ export async function start(config: BoxConfig, env: NodeJS.ProcessEnv = process.
   const awake = new AwakeLease(config.spriteEnv);
   // Turns reach the supervisor in the order the Desk sent them, each after its attachments are on disk.
   let intake = Promise.resolve();
+  let poolHolds = false;
+  let toldWhy: BusyReason[] | null = null;
   const gatewayAuth = config.modelAuth.kind === "gateway" ? new GatewayAuth(config.gateway, config.botToken) : null;
   if (gatewayAuth) {
     supervisor.useMachineAuth(() => gatewayAuth.current());
@@ -113,6 +116,12 @@ export async function start(config: BoxConfig, env: NodeJS.ProcessEnv = process.
       else if (frame.t === "land-stop") land.stop();
       else if (frame.t === "library") library.sync(frame.commit);
       else if (frame.t === "sync") settings.need(frame.rev);
+      else if (frame.t === "welcome") {
+        poolHolds = frame.caps?.includes("pool") ?? false;
+        awake.decide(poolHolds);
+        toldWhy = null;
+        queueMicrotask(tick);
+      }
     },
     opened: () => {
       commands.opened();
@@ -137,8 +146,13 @@ export async function start(config: BoxConfig, env: NodeJS.ProcessEnv = process.
     lastTick = now;
     supervisor.reap();
     link.keepalive();
-    const busy = supervisor.busy() || land.busy() || library.busy() || settings.busy();
+    const why = busyWhy({ session: supervisor.busy(), land: land.busy(), library: library.busy(), settings: settings.busy() });
+    const busy = why.length > 0;
     awake.update(busy);
+    if (poolHolds && link.open && !sameWhy(toldWhy, why)) {
+      link.sendOffer({ t: "busy", why });
+      toldWhy = why;
+    }
     const action = holdAction(
       config.hold,
       {

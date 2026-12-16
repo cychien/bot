@@ -1,5 +1,6 @@
 // What the gateway may tell chat, over its `NOTICES` service binding, and the land relay, over its `CHAT` binding. Only the account owner can deploy those bindings, as with the gateway's own `GatewayRpc`.
-import { FOUNDER, type AccountId } from "../../gateway/src/identity";
+import { FOUNDER, type AccountId, type BotId } from "../../gateway/src/identity";
+import type { Generation } from "../../gateway/src/machine";
 import { WorkerEntrypoint } from "cloudflare:workers";
 import type { Notice, NoticeSink } from "../../gateway/src/contract";
 import type { LandReview, LandWorkSink } from "../../relay/src/env";
@@ -9,6 +10,14 @@ import { deskOf } from "./desk";
 export class ChatRpc extends WorkerEntrypoint<Env> implements NoticeSink, LandWorkSink {
   async notice(notice: Notice, account: AccountId = FOUNDER): Promise<void> {
     await deskOf(this.env, account).notice(notice);
+  }
+
+  async confirmIdle(account: AccountId, bot: BotId, generation: Generation): Promise<"fenced" | "busy"> {
+    return deskOf(this.env, account).confirmIdle(bot, generation);
+  }
+
+  async machineState(account: AccountId, bot: BotId, state: { kind: string; generation?: Generation }): Promise<void> {
+    await deskOf(this.env, account).machineState(bot, state);
   }
 
   async landWork(repos: string[], account: AccountId = FOUNDER): Promise<void> {

@@ -574,3 +574,112 @@ describe("land work", () => {
     });
   });
 });
+
+describe("the machine pool", () => {
+  const pool = () => env.GATEWAY as unknown as { usePool(answers: unknown): Promise<void>; poolSeen(): Promise<Record<string, unknown>[]> };
+  const BREW = { provider: "sprites", cell: "bot-979", name: "brew-site", origin: "https://http--brew-site--default--bot-979.sprites.app" };
+  const reports = async () => (await pool().poolSeen()).filter((c) => c.op === "report").map((c) => c.report as Record<string, unknown>);
+  const welcome = (box: Box) => box.received.filter((f) => f.t === "welcome");
+  const idle = (box: Box) => runInDurableObject(desk(env), (instance: Desk) => instance.confirmIdle("brew-site", 1));
+  /** A box that says what it is doing, as every box under the pool does. */
+  async function current(): Promise<Box> {
+    const box = await project();
+    await box.send({ t: "busy", why: [] });
+    return box;
+  }
+
+  it("asks the pool to wake a sleeping bot, with the session to warm, instead of ringing its doorbell", async () => {
+    await pool().usePool({ wake: { kind: "waking", generation: 3 } });
+    const box = await project();
+    box.ws.close(1000, "leaving");
+    await tick(1000);
+    const t = await ask(box, "hi");
+    const wakes = (await pool().poolSeen()).filter((c) => c.op === "wake");
+    expect(wakes).toEqual([{ op: "wake", account: "owner", bot: "brew-site", machine: BREW, why: "message", warm: JSON.stringify({ id: t.session, fresh: true }) }]);
+    expect(world.rings).toEqual([]);
+    expect((await rows("SELECT generation FROM projects"))[0]).toEqual({ generation: 3 });
+  });
+
+  it("rings the doorbell itself when the gateway has no pool, as before it", async () => {
+    const box = await project();
+    box.ws.close(1000, "leaving");
+    await tick(1000);
+    await ask(box, "hi");
+    expect(world.rings.map((r) => r.url)).toEqual(["https://http--brew-site--default--bot-979.sprites.app/doorbell"]);
+  });
+
+  it("reports a turn as work and the owner's message as an interaction, then idle once the turn finished", async () => {
+    await pool().usePool({ wake: { kind: "waking", generation: 1 } });
+    const box = await current();
+    const t = await ask(box, "hi");
+    await box.durable({ t: "finished", turn: t.turn, outcome: { kind: "done" }, reply: "hello", usage: null, at: now() });
+    expect(await reports()).toEqual([
+      { generation: 0, seq: 1, busy: ["box"], interactedAt: null, workDueAt: null },
+      { generation: 0, seq: 2, busy: [], interactedAt: null, workDueAt: null },
+      { generation: 0, seq: 3, busy: [], interactedAt: T0, workDueAt: null },
+      { generation: 0, seq: 4, busy: ["turn"], interactedAt: T0, workDueAt: null },
+      { generation: 0, seq: 5, busy: [], interactedAt: T0, workDueAt: null },
+    ]);
+  });
+
+  it("counts a linked box that never says what it does as busy, until it hangs up", async () => {
+    await pool().usePool({ wake: { kind: "waking", generation: 1 } });
+    const box = await project();
+    expect(await idle(box)).toBe("busy");
+    box.ws.close(1000, "leaving");
+    await tick(1000);
+    expect((await reports()).map((r) => r.busy)).toEqual([["box"], []]);
+  });
+
+  it("folds the box's own busy frames in, and drops them when its link closes", async () => {
+    await pool().usePool({ wake: { kind: "waking", generation: 1 } });
+    const box = await current();
+    await box.send({ t: "busy", why: ["session", "land"] });
+    box.ws.close(1000, "leaving");
+    await tick(1000);
+    expect((await reports()).map((r) => r.busy)).toEqual([["box"], [], ["land", "session"], []]);
+  });
+
+  it("follows the pool's generation when a report names an older one", async () => {
+    await pool().usePool({ wake: { kind: "waking", generation: 1 }, hold: { generation: 2, held: false } });
+    await project();
+    expect((await reports()).map((r) => [r.generation, r.seq])).toEqual([[0, 1], [2, 2]]);
+  });
+
+  it("tells a box to leave the lease to the pool once the pool answered a report", async () => {
+    await pool().usePool({ wake: { kind: "waking", generation: 1 } });
+    const first = await project();
+    expect(welcome(first)).toEqual([{ t: "welcome", limitedUntil: null }]);
+    first.ws.close(1000, "leaving");
+    await tick(1000);
+    const second = await Box.connect();
+    expect(welcome(second)).toEqual([{ t: "welcome", limitedUntil: null, caps: ["pool"] }]);
+  });
+
+  it("keeps a bot with a turn in flight, and fences an idle one by closing its link", async () => {
+    await pool().usePool({ wake: { kind: "waking", generation: 1 } });
+    const box = await current();
+    await runInDurableObject(desk(env), (_: Desk, state) => void state.storage.sql.exec("UPDATE projects SET generation = 1"));
+    const t = await ask(box, "hi");
+    expect(await idle(box)).toBe("busy");
+    await box.durable({ t: "finished", turn: t.turn, outcome: { kind: "done" }, reply: "hello", usage: null, at: now() });
+    expect(await idle(box)).toBe("fenced");
+    await settle();
+    expect(box.closed).toEqual({ code: 1000, reason: "sleeping" });
+  });
+
+  it("answers busy when a person interacted after the last report", async () => {
+    await pool().usePool({ wake: { kind: "waking", generation: 1 } });
+    const box = await current();
+    await runInDurableObject(desk(env), (_: Desk, state) => void state.storage.sql.exec("UPDATE projects SET generation = 1, interacted_at = ?", T0 + 5));
+    expect(await idle(box)).toBe("busy");
+  });
+
+  it("keeps a bot watched through a device's activity in its view", async () => {
+    await pool().usePool({ wake: { kind: "waking", generation: 1 } });
+    await current();
+    setNow(T0 + 7000);
+    await phone.send({ t: "active", bot: "brew-site" });
+    expect((await reports()).at(-1)).toEqual({ generation: 0, seq: 3, busy: [], interactedAt: T0 + 7000, workDueAt: null });
+  });
+});

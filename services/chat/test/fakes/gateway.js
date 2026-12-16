@@ -11,6 +11,19 @@ let LIBRARY_HEAD = "b".repeat(40);
 const sessions = new Map([["cs_phone", "iPhone Safari"]]);
 
 const setupPermits = [];
+// The machine pool: null answers as a gateway from before it, whose wakeMachine and reportMachine do not exist.
+let pool = null;
+const poolCalls = [];
+
+async function wakeMachine(account, bot, machine, why, warm) {
+  poolCalls.push({ op: "wake", account, bot, machine, why, warm });
+  return pool.wake;
+}
+
+async function reportMachine(account, bot, machine, report) {
+  poolCalls.push({ op: "report", account, bot, report });
+  return pool.hold ?? { generation: report.generation, held: report.busy.length > 0 || report.interactedAt !== null };
+}
 const modelLogins = [{ id: "ml_1", provider: "anthropic", kind: "subscription", label: "Claude subscription", state: "ok", createdAt: 1 }];
 
 export class GatewayRpc extends WorkerEntrypoint {
@@ -153,7 +166,23 @@ export class GatewayRpc extends WorkerEntrypoint {
     return botCalls;
   }
 
+  /** A spec's pool: what it answers a wake, and a report (no `hold`: held while busy or watched). Until then this
+   * gateway is one from before the pool, without `wakeMachine` or `reportMachine`. */
+  async usePool(answers) {
+    pool = answers;
+    GatewayRpc.prototype.wakeMachine = wakeMachine;
+    GatewayRpc.prototype.reportMachine = reportMachine;
+  }
+
+  async poolSeen() {
+    return poolCalls;
+  }
+
   async restore() {
+    pool = null;
+    delete GatewayRpc.prototype.wakeMachine;
+    delete GatewayRpc.prototype.reportMachine;
+    poolCalls.length = 0;
     LIBRARY_HEAD = "b".repeat(40);
     refuse.clear();
     botCalls.length = 0;

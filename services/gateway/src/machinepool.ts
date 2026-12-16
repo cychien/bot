@@ -48,6 +48,16 @@ export interface PoolView {
 
 const key = (provider: ProviderId, cell: CellId) => `${provider}:${cell}`;
 
+/** The doorbell's body: `warm` is the Desk's session reference as JSON, passed through to the box unread. */
+function doorbellBody(warm: string | null): string {
+  if (warm === null) return JSON.stringify({ warm: null });
+  try {
+    return JSON.stringify({ warm: JSON.parse(warm) as unknown });
+  } catch {
+    return JSON.stringify({ warm: null });
+  }
+}
+
 export class MachinePool extends DurableObject<Env> {
   private readonly sql: SqlStorage;
   private config: Settings = DEFAULT_SETTINGS;
@@ -250,7 +260,7 @@ export class MachinePool extends DurableObject<Env> {
       this.leases.set(ref.name, now + HOLD_MS);
     }
     this.save(cell);
-    const body = JSON.stringify({ warm });
+    const body = doorbellBody(warm);
     try {
       if (admission.kind === "already") {
         await this.provider(cell).wake(ref, body);
@@ -282,10 +292,11 @@ export class MachinePool extends DurableObject<Env> {
 
   /** The Desk's facts about a bot: the pool decides its standing and sets the lease to match. */
   async report(who: Identity, ref: MachineRef, report: LivenessReport): Promise<Hold> {
-    const now = Date.now();
-    const found = this.adopt(who, ref, now);
+    const found = this.adopt(who, ref, Date.now());
     if ("refused" in found) return { generation: report.generation, held: false };
     const { cell } = found;
+    if (cell.reconciledAt === 0) await this.reconcileCell(cell, Date.now(), true).catch(() => {});
+    const now = Date.now();
     const applied = reported(cell.state, ref.name, report, this.config.sleep, now);
     const resident = applied.state.residents.get(ref.name)!;
     if (applied.dropped) return { generation: resident.generation, held: this.leases.has(ref.name) };
@@ -409,7 +420,7 @@ export class MachinePool extends DurableObject<Env> {
     this.save(cell);
     const p = this.provider(cell);
     await p.keepAwake(ref, now + HOLD_MS).catch(() => {});
-    const woke = await p.wake(ref, JSON.stringify({ warm })).catch((error: unknown) => {
+    const woke = await p.wake(ref, doorbellBody(warm)).catch((error: unknown) => {
       console.log(JSON.stringify({ event: "pool.doorbell_failed", machine, message: String(error) }));
       return { woke: true as const };
     });

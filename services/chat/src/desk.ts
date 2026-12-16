@@ -15,7 +15,9 @@
 // object would add a hop to every event for no concurrency anyone needs. Every link is a hibernatable WebSocket, so an
 // idle month costs no duration.
 import { founderDevice, founderMachine } from "../../gateway/src/principal";
-import { FOUNDER, accountId, type AccountId } from "../../gateway/src/identity";
+import { FOUNDER, accountId, type AccountId, type BotId } from "../../gateway/src/identity";
+import type { Generation, Hold, LivenessReport, MachineRef, WakeAnswer, WakeReason } from "../../gateway/src/machine";
+import { type DeskFacts, confirmIdle, interacted, livenessReport } from "./liveness";
 import { Versions } from "./versions";
 import { migrateDesk } from "./tables";
 import { DurableObject } from "cloudflare:workers";
@@ -238,7 +240,11 @@ export class Desk extends DurableObject<Env> {
         break;
       }
       case "send":
+        this.touched(frame.bot, now);
         this.clientSend(ws, frame.bot, frame.tab ?? mainTab(frame.bot), frame.clientId, frame.text, frame.attachments, now);
+        break;
+      case "active":
+        this.touched(frame.bot, now);
         break;
       case "stop":
         this.clientStop(frame.bot, frame.tab ?? mainTab(frame.bot));
@@ -489,14 +495,14 @@ export class Desk extends DurableObject<Env> {
     const rangAt = num(this.projectRow(project.name)!.rang_at);
     if (rangAt !== null && now - rangAt < RING_AGAIN_MS) return;
     const tab = this.tab(tabId);
-    this.warm(project, tab?.bot === project.name && tab.current !== null ? this.sessionRef(tab.current) : null, now);
+    this.warm(project, tab?.bot === project.name && tab.current !== null ? this.sessionRef(tab.current) : null, now, "intent");
   }
 
   /** Ring the doorbell to start `session`'s process ahead of its first turn. A ring that wakes the Sprite paces the
    * doorbell's retries; one to a linked box only warms. */
-  private warm(project: Project, session: SessionRef | null, now: number): void {
+  private warm(project: Project, session: SessionRef | null, now: number, why: WakeReason = "message"): void {
     if (this.socket(project.sprite) === null) this.sql.exec("UPDATE projects SET rang_at = ? WHERE name = ?", now, project.name);
-    this.ctx.waitUntil(this.ring(project, session));
+    this.ctx.waitUntil(this.ring(project, session, why));
   }
 
   private openTabCount(bot: string): number {
@@ -601,6 +607,7 @@ export class Desk extends DurableObject<Env> {
   private turnChanged(id: string): void {
     const turn = this.turn(id);
     if (!turn) return;
+    this.liveness(turn.project);
     const tab = this.session(turn.session)?.tab ?? mainTab(turn.project);
     this.event(turn.project, { kind: "turn", turn: turnView(turn, tab) }, Date.now());
   }
@@ -852,7 +859,13 @@ export class Desk extends DurableObject<Env> {
     const a = ws.deserializeAttachment() as Partial<Attachment & ClientAttachment> | null;
     if (!a?.client && a?.sprite) {
       const project = this.projectOfSprite(a.sprite);
-      if (project) this.botChanged(project.name, ws);
+      if (project) {
+        this.botChanged(project.name, ws);
+        if (this.links(project.sprite).every((link) => link === ws)) {
+          this.sql.exec("UPDATE projects SET box_busy = NULL WHERE name = ?", project.name);
+          this.liveness(project.name);
+        }
+      }
     }
   }
 
@@ -968,6 +981,12 @@ export class Desk extends DurableObject<Env> {
       const project = this.projectOfSprite(sprite);
       if (project) this.botChanged(project.name, ws);
       return;
+    }
+    if (frame.t === "busy") {
+      const project = this.projectOfSprite(sprite);
+      if (!project) return;
+      this.sql.exec("UPDATE projects SET box_busy = ? WHERE name = ?", JSON.stringify(frame.why), project.name);
+      return this.liveness(project.name);
     }
     if (frame.t === "synced") {
       const project = this.projectOfSprite(sprite);
@@ -1154,7 +1173,9 @@ export class Desk extends DurableObject<Env> {
       this.tabChanged(mainTab(frame.project));
     }
     ws.serializeAttachment({ ...attachment(ws), config: !!frame.caps?.includes("config") });
-    this.send(ws, { t: "welcome", limitedUntil: this.limitedUntil(now) });
+    this.sql.exec("UPDATE projects SET fenced = 0, box_busy = NULL WHERE name = ?", frame.project);
+    this.send(ws, { t: "welcome", limitedUntil: this.limitedUntil(now), ...(this.setting("pool_ok") === "1" ? { caps: ["pool"] } : {}) });
+    this.liveness(frame.project);
     const library = this.libraryCommit();
     if (library) this.send(ws, { t: "library", commit: library });
     this.botChanged(frame.project);
@@ -1348,12 +1369,25 @@ export class Desk extends DurableObject<Env> {
    * private to the Fly organization). Any request wakes the Sprite; `warm` names the session the waiting turn is for,
    * so the box starts its Claude Code process while it dials, instead of after the turn arrives. A hint, not work: the
    * turn itself still comes over the link. */
-  private async ring(project: Project, warm: SessionRef | null): Promise<void> {
-    const url = doorbellUrl(project.sprite, this.env.SPRITES_ORG ?? "");
-    if (url === null) {
+  private async ring(project: Project, warm: SessionRef | null, why: WakeReason = "message"): Promise<void> {
+    const ref = this.machineRef(project);
+    if (ref === null) {
       console.log(JSON.stringify({ event: "chat.doorbell_refused_url", project: project.name }));
       return;
     }
+    let answer: WakeAnswer;
+    try {
+      answer = await this.env.GATEWAY.wakeMachine(this.account(), project.name as BotId, ref, why, warm === null ? null : JSON.stringify(warm));
+    } catch (error) {
+      console.log(JSON.stringify({ event: "chat.pool_unavailable", project: project.name, message: (error as Error).message }));
+      return this.ringDoorbell(project, ref.origin, warm);
+    }
+    this.woke(project.name, answer);
+    if (answer.kind === "failed") return this.ringDoorbell(project, ref.origin, warm);
+  }
+
+  /** The doorbell rung directly, as before the pool: for a gateway that does not answer `wakeMachine`. */
+  private async ringDoorbell(project: Project, url: string, warm: SessionRef | null): Promise<void> {
     try {
       const response = await fetch(`${url}/doorbell`, {
         method: "POST",
@@ -1365,6 +1399,94 @@ export class Desk extends DurableObject<Env> {
     } catch (error) {
       console.log(JSON.stringify({ event: "chat.doorbell_failed", project: project.name, message: (error as Error).message }));
     }
+  }
+
+  /** The account this Desk serves, from the name it was reached by. */
+  private account(): AccountId {
+    const name = this.ctx.id.name;
+    return name ? accountId(name) : FOUNDER;
+  }
+
+  private machineRef(project: Project): MachineRef | null {
+    const org = this.env.SPRITES_ORG ?? "";
+    const origin = doorbellUrl(project.sprite, org);
+    return origin === null ? null : { provider: "sprites", cell: org, name: project.sprite, origin };
+  }
+
+  private woke(name: string, answer: WakeAnswer): void {
+    if (answer.kind === "awake" || answer.kind === "waking") this.sql.exec("UPDATE projects SET generation = ?, wake = ? WHERE name = ?", answer.generation, JSON.stringify(answer), name);
+    else this.sql.exec("UPDATE projects SET wake = ? WHERE name = ?", JSON.stringify(answer), name);
+    if (answer.kind !== "awake" && answer.kind !== "waking") console.log(JSON.stringify({ event: "chat.wake_answered", project: name, answer }));
+  }
+
+  /** A person did something with the bot: it stays watched for the pool's watch window. */
+  private touched(bot: string, now: number): void {
+    const row = this.projectRow(bot);
+    if (!row) return;
+    this.sql.exec("UPDATE projects SET interacted_at = ? WHERE name = ?", interacted(num(row.interacted_at), now), bot);
+    this.liveness(bot);
+  }
+
+  private facts(project: Project): DeskFacts {
+    const row = this.projectRow(project.name)!;
+    const turns = Number(this.sql.exec("SELECT COUNT(*) AS n FROM turns WHERE project = ? AND state != 'finished'", project.name).one().n);
+    // A linked box that never said what it does (one from before the pool) counts as busy until it hangs up idle.
+    const box = this.socket(project.sprite) !== null ? (json<string[] | null>(row.box_busy) ?? ["box"]) : [];
+    return { turns, box, interactedAt: num(row.interacted_at), workDueAt: null };
+  }
+
+  /** Tells the pool what changed about the bot, if anything did. The report is recorded before the call, so a change
+   * made meanwhile is a report of its own. */
+  private liveness(name: string): void {
+    const project = this.project(name);
+    const ref = project && this.machineRef(project);
+    if (!project || !ref) return;
+    const row = this.projectRow(name)!;
+    const last = json<LivenessReport | null>(row.reported);
+    const report = livenessReport(this.facts(project), num(row.generation) ?? 0, last);
+    if (report === null) return;
+    this.sql.exec("UPDATE projects SET reported = ?, report_seq = ? WHERE name = ?", JSON.stringify(report), report.seq, name);
+    this.ctx.waitUntil(this.sendReport(project, ref, report));
+  }
+
+  private async sendReport(project: Project, ref: MachineRef, report: LivenessReport): Promise<void> {
+    let hold: Hold;
+    try {
+      hold = await this.env.GATEWAY.reportMachine(this.account(), project.name as BotId, ref, report);
+    } catch (error) {
+      if (this.setting("pool_ok") !== "0") this.sql.exec("INSERT OR REPLACE INTO settings (key, value) VALUES ('pool_ok', '0')");
+      console.log(JSON.stringify({ event: "chat.report_failed", project: project.name, message: (error as Error).message }));
+      return;
+    }
+    if (this.setting("pool_ok") !== "1") this.sql.exec("INSERT OR REPLACE INTO settings (key, value) VALUES ('pool_ok', '1')");
+    this.sql.exec("UPDATE projects SET held = ? WHERE name = ?", hold.held ? 1 : 0, project.name);
+    if (hold.generation !== report.generation) {
+      this.sql.exec("UPDATE projects SET generation = ? WHERE name = ?", hold.generation, project.name);
+      this.liveness(project.name);
+    }
+  }
+
+  /** From the pool, through ChatRpc: before it suspends the bot, is it still idle? Fenced then: its link is closed,
+   * so new work asks the pool for a wake, which waits behind the suspend. */
+  async confirmIdle(bot: string, generation: Generation): Promise<"fenced" | "busy"> {
+    const project = this.project(bot);
+    if (!project) return "fenced";
+    const row = this.projectRow(bot)!;
+    const answer = confirmIdle(this.facts(project), generation, num(row.generation), json<LivenessReport | null>(row.reported));
+    if (answer === "busy") {
+      this.liveness(bot);
+      return "busy";
+    }
+    this.sql.exec("UPDATE projects SET fenced = 1, held = 0 WHERE name = ?", bot);
+    const socket = this.socket(project.sprite);
+    if (socket) hangUp(socket, 1000, "sleeping");
+    return "fenced";
+  }
+
+  /** From the pool, through ChatRpc: a queued wake was admitted (its doorbell already rung). */
+  async machineState(bot: string, state: { kind: string; generation?: Generation }): Promise<void> {
+    if (state.kind === "admitted" && state.generation !== undefined) this.woke(bot, { kind: "waking", generation: state.generation });
+    console.log(JSON.stringify({ event: "chat.machine_state", project: bot, state: state.kind }));
   }
 
   /** The alarm at the next thing due, from the rows: the usage limit, doorbell retries, and token rechecks. */
