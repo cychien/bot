@@ -51,7 +51,8 @@ import {
 import { clientCard, limitedLine } from "./render";
 import type { LandReview } from "../../relay/src/env";
 import { type PushSubscription, type Vapid, sendPush } from "./webpush";
-import { type HarnessSession, type LogMessage, SEED_MESSAGES, accepted as consumedTurn, planSwitch, prepareTurn, wrote } from "./context";
+import { type BackfillState, type HarnessSession, type LogMessage, SEED_MESSAGES, accepted as consumedTurn, commitPage, planSwitch, prepareTurn, takeForTerminal, wrote } from "./context";
+import { newTicket, terminal } from "./terminal";
 import { type AttachmentRef, type BoxFrame, type Command, type DeskFrame, HANDOFF_BUDGET_CHARS, HARNESS_NAMES, type HarnessId, harnessId, type ModelChoice, type ModelOption, type Outcome, type TurnFrame, type SessionId, type SessionRef, type Step, type TurnUsage, WIRE_VERSION, cut, parseBoxFrame } from "./wire";
 
 /** What an own turn says it answers: Claude Code took it up when a background task it ran ended. */
@@ -61,12 +62,28 @@ const OWN_TURN_TEXT = "(a background task ended)";
  * with, when it connected, and when the gateway last said that token still names that Sprite. */
 interface Attachment {
   config?: boolean;
+  /** The box runs terminals (its hello's `terminal` cap). */
+  terminal?: boolean;
   synced?: number;
   sprite: string;
   token: string;
   checkedAt: number;
   at?: number;
 }
+
+/** A conversation the owner's terminal holds: its Terminal's ticket, the size it opened at, and how far the box's
+ * backfill got. `attaching` until the box's TUI dialed, `attached`, then `detaching` from the end until the last page. */
+interface HeldTerminal {
+  ticket: string;
+  state: "attaching" | "attached" | "detaching";
+  cols: number;
+  rows: number;
+  cursor: string | null;
+  paged: boolean;
+}
+
+const NOT_STARTED = "This conversation has not started yet. Send it a message first, then open it in a terminal.";
+const NO_TERMINAL = "This bot's machine cannot open a terminal yet. It can once its software is updated.";
 
 /** A signed-in client device's socket: its session token, checked with the gateway as a box's bot token is. */
 interface ClientAttachment {
@@ -117,6 +134,7 @@ const SCHEMA = [
 
 /** Columns added after a table first shipped; each is added once, to an object made before it. */
 const ADDED_COLUMNS = [
+  ["sessions", "terminal", "TEXT"],
   ["projects", "repos", "TEXT NOT NULL DEFAULT '[]'"],
   ["projects", "land_due", "INTEGER"],
   ["projects", "label", "TEXT"],
@@ -273,6 +291,9 @@ export class Desk extends DurableObject<Env> {
         break;
       case "harness":
         this.clientHarness(frame.bot, frame.harness, now);
+        break;
+      case "view":
+        await this.clientView(ws, frame.bot, frame.tab ?? mainTab(frame.bot), frame.view, frame.cols, frame.rows, now);
         break;
       case "make":
         await this.clientMake(ws, frame.clientId, frame.name, frame.job, now);
@@ -445,7 +466,7 @@ export class Desk extends DurableObject<Env> {
     const tab = this.tab(tabId);
     if (!project || !tab || tab.bot !== project.name || tab.closedAt !== null) return;
     if (tab.current === null || this.turnsOf(tab.current).length === 0) return;
-    const session: Session = { id: crypto.randomUUID(), project: project.name, tab: tab.id, createdAt: now, lastTurnAt: now, fresh: true };
+    const session: Session = { id: crypto.randomUUID(), project: project.name, tab: tab.id, createdAt: now, lastTurnAt: now, fresh: true, writer: "chat", writerEpoch: 0 };
     this.insertSession(session, this.harnessOf(tab.current) === project.harness ? this.choiceOf(tab.current) : this.defaultChoice(project.name));
     this.sql.exec("UPDATE tabs SET current = ? WHERE id = ?", session.id, tab.id);
     this.post({ bot: project.name, tab: tab.id, role: "divider" }, now);
@@ -521,7 +542,7 @@ export class Desk extends DurableObject<Env> {
       this.sql.exec("UPDATE projects SET model = ?, efforts = ? WHERE name = ?", model, JSON.stringify(efforts), project.name);
     }
     if (session === null && target !== from) {
-      session = { id: crypto.randomUUID(), project: project.name, tab: tab.id, createdAt: now, lastTurnAt: now, fresh: true };
+      session = { id: crypto.randomUUID(), project: project.name, tab: tab.id, createdAt: now, lastTurnAt: now, fresh: true, writer: "chat", writerEpoch: 0 };
       this.insertSession(session);
       this.sql.exec("UPDATE tabs SET current = ? WHERE id = ?", session.id, tab.id);
     }
@@ -717,6 +738,129 @@ export class Desk extends DurableObject<Env> {
     return Number(this.sql.exec("SELECT context_seq FROM sessions WHERE id = ?", session).toArray()[0]?.context_seq ?? 0);
   }
 
+  /** The device's `view`: open the tab's conversation in a terminal (one writer: the chat gives it up at the next
+   * epoch), or bring it back. The box is woken for a terminal and sent `attach` once its link is up. */
+  private async clientView(ws: WebSocket, bot: string, tabId: string, view: "chat" | "terminal", cols: number, rows: number, now: number): Promise<void> {
+    const project = this.project(bot);
+    const tab = this.tab(tabId);
+    const answer = (terminal: { ticket: string } | null, reason: string | null) =>
+      send(ws, { t: "view", bot, tab: tabId, view: terminal ? "terminal" : "chat", terminal, reason });
+    if (!project || !tab || tab.bot !== bot) return answer(null, "That conversation is not here any more.");
+    const session = tab.current === null ? null : this.session(tab.current);
+    const held = session ? this.terminalOf(session.id) : null;
+    if (view === "chat") {
+      if (session && held) this.terminalEnded(session.id, session.writerEpoch);
+      return answer(null, null);
+    }
+    if (session && held) return held.state === "detaching" ? answer(null, "The terminal is still closing. Open it again in a moment.") : answer({ ticket: held.ticket }, null);
+    const socket = this.socket(project.sprite);
+    if (!session) return answer(null, NOT_STARTED);
+    if (socket && !attachment(socket).terminal) return answer(null, NO_TERMINAL);
+    const turns = this.turnsOf(session.id);
+    const plan = takeForTerminal(session, { running: busy(turns), waiting: turns.some((t) => t.state === "queued") });
+    if (plan.kind === "refuse") return answer(null, plan.reason);
+    const ticket = newTicket();
+    await terminal(this.env, ticket).open({ ticket, bot, sprite: project.sprite, session: session.id, writerEpoch: plan.writerEpoch }, now);
+    const opened: HeldTerminal = { ticket, state: "attaching", cols, rows, cursor: null, paged: false };
+    this.sql.exec("UPDATE sessions SET writer = 'terminal', writer_epoch = ?, terminal = ? WHERE id = ?", plan.writerEpoch, JSON.stringify(opened), session.id);
+    this.tabChanged(tab.id);
+    if (socket) this.send(socket, this.attachFrame(session.id)!);
+    else if (reachable(project)) {
+      this.sql.exec("UPDATE projects SET rang_at = ?, rings = rings + 1 WHERE name = ?", now, project.name);
+      this.ctx.waitUntil(this.ring(project, null, "terminal"));
+    }
+    answer({ ticket }, null);
+  }
+
+  /** The terminal of `session` at `writerEpoch` ended: its Terminal closed or expired, or the owner went back to the
+   * chat. The box ends the TUI and writes back what was said in it; until the last page, turns keep waiting. */
+  terminalEnded(session: SessionId, writerEpoch: number): void {
+    const s = this.session(session);
+    const held = this.terminalOf(session);
+    if (!s || !held || s.writerEpoch !== writerEpoch || held.state === "detaching") return;
+    this.sql.exec("UPDATE sessions SET terminal = ? WHERE id = ?", JSON.stringify({ ...held, state: "detaching" } satisfies HeldTerminal), session);
+    this.ctx.waitUntil(terminal(this.env, held.ticket).end("closed"));
+    this.tabChanged(s.tab);
+    const project = this.project(s.project);
+    const socket = project ? this.socket(project.sprite) : null;
+    if (socket) this.send(socket, { t: "detach", session, writerEpoch });
+  }
+
+  /** The chat holds the conversation again, at the next epoch: turns that waited go out. `reason` is the box's, when it
+   * refused to open the terminal at all. */
+  private backToChat(session: Session, held: HeldTerminal, reason: string | null, now: number): void {
+    this.sql.exec("UPDATE sessions SET writer = 'chat', writer_epoch = writer_epoch + 1, terminal = NULL WHERE id = ?", session.id);
+    this.ctx.waitUntil(terminal(this.env, held.ticket).end("closed"));
+    if (reason) this.post({ bot: session.project, session: session.id, role: "note", text: reason }, now);
+    this.tabChanged(session.tab);
+    this.dispatchWaiting(session.project, now);
+  }
+
+  private terminalOf(session: SessionId): HeldTerminal | null {
+    const r = this.sql.exec("SELECT terminal FROM sessions WHERE id = ? AND writer = 'terminal'", session).toArray()[0];
+    return r?.terminal ? json<HeldTerminal>(r.terminal) : null;
+  }
+
+  private attachFrame(session: SessionId): DeskFrame | null {
+    const s = this.session(session);
+    const held = this.terminalOf(session);
+    if (!s || !held) return null;
+    return { t: "attach", session: this.ref(s), ticket: held.ticket, writerEpoch: s.writerEpoch, cols: held.cols, rows: held.rows };
+  }
+
+  /** Each conversation of the project held by a terminal, as its box should hear it on a link open: attach again while
+   * open, detach again while closing. A box with no terminals gives the conversation back to the chat. */
+  private deliverTerminals(project: Project, ws: WebSocket, now: number): void {
+    for (const r of this.sql.exec("SELECT id FROM sessions WHERE project = ? AND writer = 'terminal'", project.name).toArray()) {
+      const session = this.session(String(r.id))!;
+      const held = this.terminalOf(session.id)!;
+      if (!attachment(ws).terminal) this.backToChat(session, held, NO_TERMINAL, now);
+      else if (held.state === "detaching") this.send(ws, { t: "detach", session: session.id, writerEpoch: session.writerEpoch });
+      else this.send(ws, this.attachFrame(session.id)!);
+    }
+  }
+
+  /** The box's `view`: the TUI dialed its ticket, or the box refused to open it. */
+  private viewOf(sprite: string, frame: Extract<BoxFrame, { t: "view" }>, now: number): void {
+    const session = this.session(frame.session);
+    const held = session ? this.terminalOf(session.id) : null;
+    if (!session || !held || this.project(session.project)?.sprite !== sprite || session.writerEpoch !== frame.writerEpoch) return;
+    if (frame.view === "terminal" && held.state === "attaching") {
+      this.sql.exec("UPDATE sessions SET terminal = ? WHERE id = ?", JSON.stringify({ ...held, state: "attached" } satisfies HeldTerminal), session.id);
+      this.tabChanged(session.tab);
+    } else if (frame.view === "chat" && frame.reason !== null && held.state !== "detaching") {
+      this.backToChat(session, held, frame.reason, now);
+    }
+  }
+
+  /** One page of what was said in the terminal, committed before its ack: each message the Desk has not seen gets the
+   * session's next context position, read by the harness that wrote it. The last page gives the conversation back. */
+  private backfilled(sprite: string, ws: WebSocket, frame: Extract<BoxFrame, { t: "backfill" }>, now: number): void {
+    const session = this.session(frame.session);
+    const held = session ? this.terminalOf(session.id) : null;
+    const ack = () => this.send(ws, { t: "ack", seq: frame.seq });
+    if (!session || this.project(session.project)?.sprite !== sprite) return ack();
+    const state: BackfillState = held
+      ? { writerEpoch: session.writerEpoch, paged: held.paged, cursor: held.cursor, done: false }
+      : { writerEpoch: session.writerEpoch, paged: false, cursor: null, done: true };
+    const known = new Set(this.sql.exec("SELECT native FROM native_messages WHERE session = ? AND harness = ?", session.id, frame.harness).toArray().map((r) => String(r.native)));
+    const verdict = commitPage(state, frame, known);
+    if (verdict.kind === "resend") this.send(ws, { t: "resend", session: session.id, writerEpoch: session.writerEpoch, after: verdict.after });
+    if (verdict.kind !== "commit") return ack();
+    for (const m of verdict.messages) {
+      const message = this.post({ bot: session.project, session: session.id, role: m.role, text: m.text }, Math.min(m.at, now));
+      const r = wrote(this.contextSeq(session.id), this.held(session.id, frame.harness), session.id, frame.harness, now);
+      this.sql.exec("UPDATE chat_messages SET context_seq = ?, via = ? WHERE id = ?", r.messageSeq, frame.harness, message.id);
+      this.sql.exec("UPDATE sessions SET context_seq = ? WHERE id = ?", r.messageSeq, session.id);
+      this.sql.exec("INSERT OR IGNORE INTO native_messages (session, harness, native, message) VALUES (?, ?, ?, ?)", session.id, frame.harness, m.id, message.id);
+      this.putHeld(r.harness);
+    }
+    if (verdict.messages.length) this.sql.exec("UPDATE projects SET last_activity_at = ? WHERE name = ?", now, session.project);
+    if (verdict.done) this.backToChat(session, held!, null, now);
+    else this.sql.exec("UPDATE sessions SET terminal = ? WHERE id = ?", JSON.stringify({ ...held!, paged: true, cursor: verdict.cursor } satisfies HeldTerminal), session.id);
+    ack();
+  }
+
   /** The bot a project Sprite's box speaks for, so the chat Worker serves it only that bot's attachments. */
   botOfSprite(sprite: string): string | null {
     return this.projectOfSprite(sprite)?.name ?? null;
@@ -769,7 +913,14 @@ export class Desk extends DurableObject<Env> {
       lastActivityAt: tab.lastActivityAt,
       ...(tab.current === null ? this.defaultChoice(tab.bot) : this.choiceOf(tab.current)),
       harness: (tab.current === null ? null : this.harnessOf(tab.current)) ?? this.project(tab.bot)?.harness ?? "claude",
+      ...this.viewOfTab(tab),
     };
+  }
+
+  private viewOfTab(tab: Tab): Pick<TabView, "view" | "ticket"> {
+    const held = tab.current === null ? null : this.terminalOf(tab.current);
+    if (!held) return {};
+    return held.state === "detaching" ? { view: "returning" } : { view: "terminal", ticket: held.ticket };
   }
 
   /** The sessions of the bot (or of one of its tabs) with a turn on its way or running. */
@@ -1097,6 +1248,7 @@ export class Desk extends DurableObject<Env> {
     if (!session) return;
     const project = this.project(session.project);
     if (!project) return;
+    if (session.writer === "terminal") return;
     const turns = this.turnsOf(sessionId);
     if (busy(turns)) return;
     const next = turns.find((t) => t.state === "queued");
@@ -1147,6 +1299,8 @@ export class Desk extends DurableObject<Env> {
     }
     if (frame.t === "landed") return this.landed(sprite, ws, frame, now);
     if (frame.t === "reseed") return this.reseed(sprite, ws, frame.turn);
+    if (frame.t === "view") return this.viewOf(sprite, frame, now);
+    if (frame.t === "backfill") return this.backfilled(sprite, ws, frame, now);
     if (frame.t === "commands") return this.commandsOf(sprite, frame.commands, now);
     if (frame.t === "models") return this.modelsOf(sprite, frame.models, frame.harness ?? "claude", now);
     if (frame.t === "library") return this.libraryOf(sprite, frame);
@@ -1397,7 +1551,7 @@ export class Desk extends DurableObject<Env> {
       this.ensureMain(frame.project, null, now);
       this.tabChanged(mainTab(frame.project));
     }
-    ws.serializeAttachment({ ...attachment(ws), config: !!frame.caps?.includes("config") });
+    ws.serializeAttachment({ ...attachment(ws), config: !!frame.caps?.includes("config"), terminal: !!frame.caps?.includes("terminal") });
     this.sql.exec("UPDATE projects SET fenced = 0, box_busy = NULL, box_harnesses = ? WHERE name = ?", JSON.stringify(frame.harnesses ?? ["claude"]), frame.project);
     this.send(ws, { t: "welcome", limitedUntil: this.limitedUntil(now), ...(this.setting("pool_ok") === "1" ? { caps: ["pool"] } : {}) });
     this.liveness(frame.project);
@@ -1413,10 +1567,11 @@ export class Desk extends DurableObject<Env> {
     if (p) this.deliverLand(p, Date.now());
     const rev = Number(this.projectRow(project)?.rev);
     if (p && rev && attachment(ws).synced !== rev) return this.syncConfig(p);
+    if (p) this.deliverTerminals(p, ws, Date.now());
     const open = this.sql.exec("SELECT * FROM turns WHERE project = ? AND state != 'finished' ORDER BY queued_at, rowid", project).toArray().map(toTurn);
     for (const t of resendOnHello(open)) {
       const session = this.session(t.session)!;
-      if (p && !this.runnable(p, session, Date.now())) continue;
+      if (session.writer === "terminal" || (p && !this.runnable(p, session, Date.now()))) continue;
       this.send(ws, this.turnFrame(t.id, session, t.text));
       this.setState(t.id, "sent");
     }
@@ -1893,7 +2048,8 @@ function toTab(r: Row): Tab {
 }
 
 function toSession(r: Row): Session {
-  return { id: String(r.id), project: String(r.project), tab: r.tab === null ? mainTab(String(r.project)) : String(r.tab), createdAt: Number(r.created_at), lastTurnAt: Number(r.last_turn_at), fresh: Number(r.fresh) === 1 };
+  return { id: String(r.id), project: String(r.project), tab: r.tab === null ? mainTab(String(r.project)) : String(r.tab), createdAt: Number(r.created_at), lastTurnAt: Number(r.last_turn_at), fresh: Number(r.fresh) === 1,
+    writer: r.writer === "terminal" ? "terminal" : "chat", writerEpoch: Number(r.writer_epoch ?? 0) };
 }
 
 function toTurn(r: Row): Turn {

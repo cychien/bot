@@ -57,7 +57,13 @@ export interface Session {
   lastTurnAt: number;
   /** True until a box accepted a turn of it: the box starts it with `--session-id`, afterwards always `--resume`. */
   fresh: boolean;
+  /** Who may write its native session now; turns wait while the owner's terminal holds it. */
+  writer: Writer;
+  /** Rises each time the writer changes, so a frame about an earlier holder is dropped. */
+  writerEpoch: number;
 }
+
+export type Writer = "chat" | "terminal";
 
 /** queued: stored, not sent (Sprite asleep, or the plan's limit). sent: on the wire, not yet accepted. Then the box's
  * own states. Only ever moves right; `finished` is final. */
@@ -112,7 +118,7 @@ export type Plan = { kind: "continue"; session: Session } | { kind: "start"; ses
 
 export function plan(tab: Tab, current: Session | null, newId: SessionId, now: number): Plan {
   if (current && current.tab === tab.id) return { kind: "continue", session: current };
-  return { kind: "start", session: { id: newId, project: tab.bot, tab: tab.id, createdAt: now, lastTurnAt: now, fresh: true } };
+  return { kind: "start", session: { id: newId, project: tab.bot, tab: tab.id, createdAt: now, lastTurnAt: now, fresh: true, writer: "chat", writerEpoch: 0 } };
 }
 
 /** Whether a turn of another session may start now: fewer than RUNNING_TABS of the bot's other sessions have one on its

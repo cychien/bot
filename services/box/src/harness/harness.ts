@@ -8,7 +8,7 @@
 //   3. One writer: a session another process holds finishes its turn `in-terminal`.
 //   4. Nothing emitted carries a credential: steps are built from named fields, never a forwarded raw line.
 import type { UserBlock } from "../attachments.ts";
-import type { HarnessId, ModelChoice, ModelOption, Outcome, SessionRef, Step, TurnId, TurnUsage } from "../../../chat/src/wire.ts";
+import type { BackfillMessage, HarnessId, ModelChoice, ModelOption, Outcome, SessionRef, Step, TurnId, TurnUsage } from "../../../chat/src/wire.ts";
 import type { MachineAuth } from "../machineauth.ts";
 import type { OwnerChannel } from "../owner.ts";
 
@@ -81,4 +81,21 @@ export interface Harness {
   /** Open (start or resume) a session's process. Throws `AuthError` when the machine cannot sign it in; everything
    * after the open arrives at `on`. */
   open(spec: OpenSpec, on: (event: HarnessEvent) => void): HarnessSession;
+  /** The harness's own TUI on the native session `native`, for the owner's terminal. Throws `AuthError` like `open`. */
+  terminal(spec: TerminalOpen): TerminalSpec;
+  /** What the native session's transcript holds, oldest first. */
+  transcript(native: string): BackfillMessage[];
+}
+
+export interface TerminalOpen {
+  session: SessionRef;
+  native: string;
+  owner: OwnerChannel | null;
+  machine: MachineAuth | null;
+}
+
+export interface TerminalSpec {
+  argv: string[];
+  env: Record<string, string>;
+  cwd: string;
 }

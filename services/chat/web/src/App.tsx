@@ -9,6 +9,7 @@ import { ACTIVE_EVERY_MS } from "../../src/liveness";
 import { Library } from "./Library";
 import { NewBot } from "./NewBot";
 import { Link, type LinkState } from "./socket";
+import { terminalSize } from "./terminalSize";
 import type { HarnessId } from "../../src/wire";
 import { EMPTY, type State, closedTabs, liveTurn, mainTabOf, markOf, openTabs, reduce, runningCount } from "./store";
 
@@ -111,6 +112,7 @@ function Home({ onSignedOut }: { onSignedOut: () => void }) {
   const [infoOpen, setInfoOpen] = useState(() => localStorage.getItem("infoOpen") !== "0");
   const waiting = useRef(new Map<string, (frame: ServerFrame) => void>());
   const linkRef = useRef<Link | null>(null);
+  const [notice, setNotice] = useState<{ tab: string; text: string } | null>(null);
   const seq = useRef<number | null>(null);
   seq.current = state.seq;
 
@@ -131,6 +133,7 @@ function Home({ onSignedOut }: { onSignedOut: () => void }) {
       (frame) => {
         dispatch({ kind: "frame", frame });
         if ((frame.t === "made" || frame.t === "refused") && frame.clientId) waiting.current.get(frame.clientId)?.(frame);
+        if (frame.t === "view") setNotice(frame.reason ? { tab: frame.tab, text: frame.reason } : null);
       },
       (s) => (s === "signed-out" ? onSignedOut() : setLink(s)),
       () => seq.current,
@@ -438,6 +441,12 @@ function Home({ onSignedOut }: { onSignedOut: () => void }) {
             onClose={() => closeTab(tab)}
             onReopen={reopenTab}
             onModel={(model, effort, harness) => pickModel(bot, tab, model, effort, harness)}
+            onView={(view) => {
+              setNotice(null);
+              linkRef.current?.send({ t: "view", bot: bot.id, tab: tab.id, view, ...terminalSize(window.innerWidth, window.innerHeight - 120) });
+            }}
+            notice={notice?.tab === tab.id ? notice.text : null}
+            onNotice={() => setNotice(null)}
             onSend={(text, attachments) => send(bot.id, tab.id, text, attachments)}
             onResend={(p) => send(p.bot, p.tab ?? mainTabOf(p.bot), p.text, p.attachments ?? [], p.clientId)}
             onRetry={() => linkRef.current?.send({ t: "retry", bot: bot.id })}

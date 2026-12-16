@@ -6,7 +6,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Desk, decisionPrompt, desk } from "../src/desk";
 import type { Env } from "../src/env";
 import { mainTab } from "../src/model";
-import { Box, type Device, T0, type World, device, fakeWorld, fallSilent, gateway, now, reset, rows, setNow, settle, tick } from "./harness";
+import type { DeskFrame } from "../src/wire";
+import { APP, Box, type Device, T0, type World, device, fakeWorld, fallSilent, gateway, now, reset, rows, setNow, settle, tick } from "./harness";
 
 let world: World;
 let phone: Device;
@@ -914,5 +915,153 @@ describe("a conversation across harnesses", () => {
     expect(again.handoff).toEqual({ kind: "seed", messages: ["one", "ok one", "two", "ok two"].map((text, i) => ({ role: i % 2 ? "bot" : "owner", text, at: T0, via: i === 1 ? "claude" : i === 3 ? "codex" : null })), omitted: 0 });
     await box.durable({ t: "accepted", turn: lost.turn });
     expect(await rows("SELECT generation, through FROM harness_sessions WHERE harness = 'codex'")).toEqual([{ generation: 2, through: 5 }]);
+  });
+});
+
+describe("a conversation in a terminal", () => {
+  async function terminalBox(): Promise<Box> {
+    const box = await project();
+    await box.send({ t: "hello", v: 1, project: "brew-site", sprite: "brew-site", url: "https://http--brew-site--default--bot-979.sprites.app", hot: [], repos: [], caps: ["config", "terminal"] });
+    return box;
+  }
+
+  async function said(box: Box, text: string, reply: string): Promise<Extract<DeskFrame, { t: "turn" }>> {
+    const asked = await ask(box, text);
+    const frame = box.turns().find((t) => t.turn === asked.turn)!;
+    await box.durable({ t: "accepted", turn: asked.turn });
+    await box.durable({ t: "finished", turn: asked.turn, outcome: { kind: "done" }, reply, usage: null, at: now() });
+    return frame;
+  }
+
+  const views = () => phone.frames.filter((f) => f.t === "view");
+  const lastTab = () => phone.events().filter((e) => e.kind === "tab").at(-1)!.tab;
+
+  async function side(path: string, headers: Record<string, string>): Promise<{ status: number; ws: WebSocket | null; got: unknown[] }> {
+    const res = await exports.default.fetch(new Request(`${APP}${path}`, { headers: { upgrade: "websocket", ...headers } }));
+    const got: unknown[] = [];
+    if (res.status !== 101 || !res.webSocket) return { status: res.status, ws: null, got };
+    res.webSocket.accept();
+    res.webSocket.addEventListener("message", (e) => got.push(e.data));
+    return { status: 101, ws: res.webSocket, got };
+  }
+
+  it("opens an idle conversation in a terminal, holds the chat's turns meanwhile, and writes back what was said there", async () => {
+    const box = await terminalBox();
+    const first = await said(box, "one", "ok one");
+    await phone.send({ t: "view", bot: "brew-site", tab: null, view: "terminal", cols: 100, rows: 30 });
+    await settle();
+    const ticket = views().at(-1)!.terminal.ticket as string;
+    expect(ticket).toMatch(/^tt_[A-Za-z0-9_-]{22}$/);
+    expect(views().at(-1)).toEqual({ t: "view", bot: "brew-site", tab: mainTab("brew-site"), view: "terminal", terminal: { ticket }, reason: null });
+    expect(box.received.filter((f) => f.t === "attach")).toEqual([{ t: "attach", session: { id: first.session.id, fresh: false }, ticket, writerEpoch: 1, cols: 100, rows: 30 }]);
+    expect(lastTab()).toMatchObject({ view: "terminal", ticket });
+
+    expect((await side(`/v1/client/terminal/${ticket}`, { origin: "https://evil.example", cookie: "__Host-session=cs_phone" })).status).toBe(403);
+    expect((await side(`/v1/box/terminal/${ticket}`, { authorization: "Bearer nobody" })).status).toBe(401);
+    const screen = await side(`/v1/client/terminal/${ticket}`, { origin: APP, cookie: "__Host-session=cs_phone" });
+    const pty = await side(`/v1/box/terminal/${ticket}`, { authorization: "Bearer bot-brew" });
+    expect([screen.status, pty.status]).toEqual([101, 101]);
+    await box.send({ t: "view", session: first.session.id, writerEpoch: 1, view: "terminal", reason: null });
+
+    await phone.send({ t: "send", bot: "brew-site", clientId: "held", text: "two" });
+    await settle();
+    expect(box.turns().map((t) => t.turn)).toEqual([first.turn]);
+
+    pty.ws!.close(1000, "the TUI ended");
+    await vi.waitFor(() => expect(box.received.filter((f) => f.t === "detach")).toEqual([{ t: "detach", session: first.session.id, writerEpoch: 1 }]));
+    await settle();
+    expect(lastTab().view).toBe("returning");
+
+    const page = { session: first.session.id, harness: "claude", writerEpoch: 1 };
+    const s1 = await box.durable({ t: "backfill", ...page, after: null, cursor: "n2", more: true, messages: [
+      { id: "n1", role: "owner", text: "in the terminal", at: T0 },
+      { id: "n2", role: "bot", text: "done there", at: T0 },
+    ] });
+    const s2 = await box.durable({ t: "backfill", ...page, after: "n2", cursor: "n3", more: false, messages: [
+      { id: "n2", role: "bot", text: "done there", at: T0 },
+      { id: "n3", role: "bot", text: "and one more", at: T0 },
+    ] });
+    expect(box.acks().slice(-2)).toEqual([s1, s2]);
+    expect(phone.lines("brew-site")).toEqual([
+      ["owner", "one"], ["bot", "ok one"], ["owner", "two"], ["owner", "in the terminal"], ["bot", "done there"], ["bot", "and one more"],
+    ]);
+    expect(await rows("SELECT role, context_seq, via FROM chat_messages WHERE session = ? ORDER BY id", first.session.id)).toEqual([
+      { role: "owner", context_seq: 1, via: null },
+      { role: "bot", context_seq: 2, via: "claude" },
+      { role: "owner", context_seq: null, via: null },
+      { role: "owner", context_seq: 3, via: "claude" },
+      { role: "bot", context_seq: 4, via: "claude" },
+      { role: "bot", context_seq: 5, via: "claude" },
+    ]);
+    expect(await rows("SELECT native FROM native_messages ORDER BY native")).toEqual([{ native: "n1" }, { native: "n2" }, { native: "n3" }]);
+    expect(await rows("SELECT writer, writer_epoch, terminal FROM sessions WHERE id = ?", first.session.id)).toEqual([{ writer: "chat", writer_epoch: 2, terminal: null }]);
+    expect(lastTab().view).toBeUndefined();
+    const held = box.turns().at(-1)!;
+    expect(held.text).toBe("two");
+    expect(held.handoff).toBeUndefined();
+    expect(await rows("SELECT harness, through FROM harness_sessions")).toEqual([{ harness: "claude", through: 5 }]);
+    await box.durable({ t: "accepted", turn: held.turn });
+    expect(await rows("SELECT harness, through FROM harness_sessions")).toEqual([{ harness: "claude", through: 6 }]);
+  });
+
+  it("opens no terminal for a conversation never started or with a reply on its way, and gives one back when the box refuses it", async () => {
+    const box = await terminalBox();
+    await phone.send({ t: "view", bot: "brew-site", tab: null, view: "terminal", cols: 80, rows: 24 });
+    expect(views().at(-1)).toMatchObject({ view: "chat", terminal: null, reason: "This conversation has not started yet. Send it a message first, then open it in a terminal." });
+
+    const first = await said(box, "one", "ok one");
+    const running = await ask(box, "two");
+    await box.durable({ t: "accepted", turn: running.turn });
+    await phone.send({ t: "view", bot: "brew-site", tab: null, view: "terminal", cols: 80, rows: 24 });
+    expect(views().at(-1)).toMatchObject({ view: "chat", terminal: null, reason: "A reply is still on its way. Open the terminal once it is done." });
+    await box.durable({ t: "finished", turn: running.turn, outcome: { kind: "done" }, reply: "ok two", usage: null, at: now() });
+
+    await phone.send({ t: "view", bot: "brew-site", tab: null, view: "terminal", cols: 80, rows: 24 });
+    await box.send({ t: "view", session: first.session.id, writerEpoch: 0, view: "chat", reason: "an old epoch" });
+    expect(lastTab().view).toBe("terminal");
+    await box.send({ t: "view", session: first.session.id, writerEpoch: 1, view: "chat", reason: "Background work of the last reply still runs. Open the terminal once it is done." });
+    expect(notes()).toEqual(["Background work of the last reply still runs. Open the terminal once it is done."]);
+    expect(lastTab().view).toBeUndefined();
+    expect(await rows("SELECT writer, writer_epoch FROM sessions WHERE id = ?", first.session.id)).toEqual([{ writer: "chat", writer_epoch: 2 }]);
+  });
+
+  it("drops a page of another epoch, asks for a page that skips ahead again, and closes the terminal when the owner goes back to the chat", async () => {
+    const box = await terminalBox();
+    const first = await said(box, "one", "ok one");
+    await phone.send({ t: "view", bot: "brew-site", tab: null, view: "terminal", cols: 80, rows: 24 });
+    await phone.send({ t: "view", bot: "brew-site", tab: null, view: "chat", cols: 80, rows: 24 });
+    await settle();
+    expect(box.received.filter((f) => f.t === "detach")).toEqual([{ t: "detach", session: first.session.id, writerEpoch: 1 }]);
+
+    const page = { session: first.session.id, harness: "claude", more: true, messages: [] };
+    await box.durable({ t: "backfill", ...page, writerEpoch: 0, after: null, cursor: "x" });
+    await box.durable({ t: "backfill", ...page, writerEpoch: 1, after: null, cursor: "a" });
+    await box.durable({ t: "backfill", ...page, writerEpoch: 1, after: "z", cursor: "b" });
+    expect(box.received.filter((f) => f.t === "resend")).toEqual([{ t: "resend", session: first.session.id, writerEpoch: 1, after: "a" }]);
+    await box.durable({ t: "backfill", ...page, writerEpoch: 1, after: null, cursor: "a" });
+    expect(box.received.filter((f) => f.t === "resend")).toHaveLength(1);
+    expect(box.acks()).toHaveLength(6);
+    expect(lastTab().view).toBe("returning");
+    await box.durable({ t: "backfill", ...page, writerEpoch: 1, after: "a", cursor: "a", more: false });
+    expect(lastTab().view).toBeUndefined();
+  });
+
+  it("wakes a sleeping box for a terminal and attaches once it dials, and gives the conversation back from a box with no terminals", async () => {
+    const box = await terminalBox();
+    const first = await said(box, "one", "ok one");
+    box.ws.close(1000, "leaving");
+    await settle();
+    await phone.send({ t: "view", bot: "brew-site", tab: null, view: "terminal", cols: 90, rows: 20 });
+    await settle();
+    expect(world.rings).toHaveLength(1);
+    const ticket = views().at(-1)!.terminal.ticket as string;
+
+    const back = await Box.connect("bot-brew", { caps: ["config", "terminal"] });
+    expect(back.received.filter((f) => f.t === "attach")).toEqual([{ t: "attach", session: { id: first.session.id, fresh: false }, ticket, writerEpoch: 1, cols: 90, rows: 20 }]);
+
+    const old = await Box.connect("bot-brew", { caps: ["config"] });
+    expect(old.received.filter((f) => f.t === "attach")).toEqual([]);
+    expect(notes()).toEqual(["This bot's machine cannot open a terminal yet. It can once its software is updated."]);
+    expect(await rows("SELECT writer, writer_epoch FROM sessions WHERE id = ?", first.session.id)).toEqual([{ writer: "chat", writer_epoch: 2 }]);
   });
 });

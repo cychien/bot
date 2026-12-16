@@ -5,9 +5,14 @@ import { randomUUID } from "node:crypto";
 import { createInterface } from "node:readline";
 import type { ModelChoice, Outcome, TurnId } from "../../../chat/src/wire.ts";
 import { Background as Tasks } from "../background.ts";
-import { FRESH_READING, INITIALIZE_LINE, LIMIT, type Reading, choiceLines, inTerminal, limitResetsAt, parseLine, spawnSpec, translate, userLine } from "../claude.ts";
+import { join } from "node:path";
+import { homedir } from "node:os";
+import { FRESH_READING, INITIALIZE_LINE, LIMIT, type Reading, childEnv, choiceLines, inTerminal, limitResetsAt, mcpConfig, parseLine, spawnSpec, translate, userLine } from "../claude.ts";
+import { SECRET_ENV } from "../owner.ts";
+import { claudeMessages, claudeProjectDir, readText } from "./transcripts.ts";
 import type { BoxConfig } from "../config.ts";
-import type { Background, Catalog, Harness, HarnessEvent, HarnessSession, OpenSpec, TurnInput } from "./harness.ts";
+import type { BackfillMessage } from "../../../chat/src/wire.ts";
+import type { Background, Catalog, Harness, HarnessEvent, HarnessSession, OpenSpec, TerminalOpen, TerminalSpec, TurnInput } from "./harness.ts";
 
 export const END_GRACE_MS = 10_000;
 const TAIL_LIMIT = 4000;
@@ -29,6 +34,19 @@ export class ClaudeHarness implements Harness {
 
   async catalog(): Promise<Catalog | null> {
     return null;
+  }
+
+  terminal(spec: TerminalOpen): TerminalSpec {
+    return {
+      argv: [this.config.claude, "--resume", spec.native, "--mcp-config", mcpConfig(this.config, spec.session.id, spec.owner)],
+      env: { ...childEnv(this.env, this.config.modelAuth, this.config, spec.machine), ...(spec.owner ? { [SECRET_ENV]: spec.owner.secret } : {}) },
+      cwd: this.config.project.dir,
+    };
+  }
+
+  transcript(native: string): BackfillMessage[] {
+    const configDir = this.env.CLAUDE_CONFIG_DIR ?? join(this.env.HOME ?? homedir(), ".claude");
+    return claudeMessages(readText(join(claudeProjectDir(configDir, this.config.project.dir), `${native}.jsonl`)));
   }
 
   open(spec: OpenSpec, on: (event: HarnessEvent) => void): HarnessSession {

@@ -1,7 +1,7 @@
 // The client's WebSocket protocol, JSON both ways. The PWA (web/) imports these types, so a frame changed here fails
 // the other side's typecheck.
 import type { BotState, TurnState } from "./model";
-import { ATTACHMENTS_PER_MESSAGE, ATTACHMENT_MAX_BYTES, type AttachmentRef, type Command, type ModelOption, type Outcome, type Step, type HarnessId, attachmentRefs, effortValue, harnessId, modelValue } from "./wire";
+import { ATTACHMENTS_PER_MESSAGE, ATTACHMENT_MAX_BYTES, type AttachmentRef, type Command, type ModelOption, type Outcome, type Step, type HarnessId, TERMINAL_SIZE_LIMIT, attachmentRefs, effortValue, harnessId, modelValue } from "./wire";
 
 export type { AttachmentRef, BotState, Command, ModelOption, Outcome, Step, TurnState };
 export type { LibraryChange, LibraryEntry, LibraryFile, LibraryTree } from "../../gateway/src/contract";
@@ -54,7 +54,14 @@ export interface TabView {
   effort: string | null;
   /** The agent its conversation runs on. */
   harness: HarnessId;
+  /** Where its conversation is held: the chat, the owner's terminal, or on its way back from one (what was said there is
+   * being written into the chat). Absent: the chat. */
+  view?: TabMode;
+  /** The terminal's ticket while it is open, for every device of the owner to join. */
+  ticket?: string;
 }
+
+export type TabMode = "chat" | "terminal" | "returning";
 
 /** The model value Claude Code's own default goes by in its list. */
 export const DEFAULT_MODEL = "default";
@@ -208,6 +215,8 @@ export type ClientFrame =
   | { t: "model"; bot: string; tab: string | null; model: string; effort: string | null; harness?: HarnessId }
   /** The harness the bot's new conversations start on. */
   | { t: "harness"; bot: string; harness: HarnessId }
+  /** Open the tab's conversation in a terminal of `cols` by `rows`, or bring it back to the chat. */
+  | { t: "view"; bot: string; tab: string | null; view: "chat" | "terminal"; cols: number; rows: number }
   | { t: "make"; clientId: string; name: string; job: string }
   | { t: "retry"; bot: string }
   | { t: "rename"; bot: string; name: string }
@@ -230,6 +239,9 @@ export type ServerFrame =
   | { t: "delta"; turn: string; bot: string; tab: string; text: string }
   /** Not durable: which bots hold the library at its last saved commit, on every change. */
   | { t: "library"; sync: LibrarySync }
+  /** Not durable: the answer to the device's `view`. `terminal` holds the ticket to dial when it opened; `reason` says
+   * why it did not. */
+  | { t: "view"; bot: string; tab: string; view: "chat" | "terminal"; terminal: { ticket: string } | null; reason: string | null }
   /** The Desk could not take this frame (an unknown bot, an empty message). */
   | { t: "refused"; clientId: string | null; reason: string };
 
@@ -244,6 +256,10 @@ export const BOT_NAME_LIMIT = 40;
 export const BOT_JOB_LIMIT = 4_000;
 /** How many of a bot's messages a snapshot carries; older ones load on scroll. */
 export const SNAPSHOT_MESSAGES = 50;
+
+function termSize(value: unknown): value is number {
+  return typeof value === "number" && Number.isSafeInteger(value) && value > 0 && value <= TERMINAL_SIZE_LIMIT;
+}
 
 function text(value: unknown, max: number): string | null {
   return typeof value === "string" && value.length <= max ? value : null;
@@ -290,6 +306,9 @@ export function parseClientFrame(data: string): ClientFrame | null {
       return { t: "model", bot, tab, model: frame.model, effort: frame.effort, ...(frame.harness === undefined ? {} : { harness: frame.harness }) };
     case "harness":
       return bot && harnessId(frame.harness) ? { t: "harness", bot, harness: frame.harness } : null;
+    case "view":
+      if (!bot || (frame.view !== "chat" && frame.view !== "terminal") || !termSize(frame.cols) || !termSize(frame.rows)) return null;
+      return { t: "view", bot, tab, view: frame.view, cols: frame.cols, rows: frame.rows };
     case "make": {
       const clientId = text(frame.clientId, 64);
       const name = text(frame.name, BOT_NAME_LIMIT);

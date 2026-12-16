@@ -16,7 +16,12 @@ export interface LinkHandlers {
   opened(): void;
   /** The harnesses this machine runs, declared in hello. */
   harnesses?(): HarnessId[];
+  /** The Desk acked durable frames through `seq`. */
+  acked?(seq: number): void;
 }
+
+/** A terminal's backfill page, before the link numbers it. */
+export type Backfill = Omit<Extract<BoxFrame, { t: "backfill" }>, "seq">;
 
 export class DeskLink implements Outbound {
   private socket: WebSocket | null = null;
@@ -64,7 +69,7 @@ export class DeskLink implements Outbound {
         url: this.config.url.href,
         hot: this.hot(),
         repos: landRepos(this.config.land.runnerJson),
-        caps: ["config"],
+        caps: ["config", "terminal"],
         harnesses: this.handlers.harnesses?.() ?? ["claude"],
       });
       for (const frame of this.journal.unacked()) this.send(frame);
@@ -128,20 +133,22 @@ export class DeskLink implements Outbound {
     socket.close(1000, "leaving");
   }
 
-  /** Durable frames get the next seq and go to the journal before the socket; progress is sent if open, else dropped. */
-  emit(frame: Emit | Landed): void {
+  /** Durable frames get the next seq and go to the journal before the socket, which is returned; progress is sent if
+   * open, else dropped. */
+  emit(frame: Emit | Landed | Backfill): number | null {
     if (frame.t === "progress") {
       if (this.open) this.send(frame);
-      return;
+      return null;
     }
     if (frame.t === "delta") {
       this.draft(frame);
-      return;
+      return null;
     }
     if (frame.t === "finished") this.drafts.delete(frame.turn);
     const durable = { ...frame, seq: this.journal.nextSeq() } as Extract<BoxFrame, { seq: number }>;
     this.journal.record({ k: "frame", frame: durable });
     if (this.open) this.send(durable);
+    return durable.seq;
   }
 
   private drafts = new Map<string, Extract<Emit, { t: "delta" }>>();
@@ -162,13 +169,15 @@ export class DeskLink implements Outbound {
   private receive(data: string): void {
     const frame = parseDeskFrame(data);
     if (!frame) return;
-    if (frame.t === "ack") this.journal.record({ k: "acked", seq: frame.seq });
-    else this.handlers.frame(frame);
+    if (frame.t === "ack") {
+      this.journal.record({ k: "acked", seq: frame.seq });
+      this.handlers.acked?.(frame.seq);
+    } else this.handlers.frame(frame);
   }
 
   /** A frame that is not durable, if the link is open: what the bot offers (its slash commands, its models), which the
    * next open sends again, or a request the Desk repeats until it is answered. */
-  sendOffer(frame: Extract<BoxFrame, { t: "commands" | "models" | "library" | "synced" | "busy" | "reseed" }>): void {
+  sendOffer(frame: Extract<BoxFrame, { t: "commands" | "models" | "library" | "synced" | "busy" | "reseed" | "view" }>): void {
     if (this.open) this.send(frame);
   }
 

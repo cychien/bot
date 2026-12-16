@@ -6,6 +6,7 @@ import { desk } from "./desk";
 import type { Env } from "./env";
 import { ATTACHMENT_MAX_BYTES, type AttachmentRef } from "./wire";
 import { pushSubscription } from "./webpush";
+import { terminal } from "./terminal";
 
 export const SESSION_COOKIE = "__Host-session";
 const SESSION_DAYS = 30;
@@ -233,6 +234,12 @@ export async function clientRoute(request: Request, env: Env, path: string): Pro
   }
   if (path === "/v1/client/uploads" && method === "PUT") return upload(request, env);
   if (path.startsWith("/v1/client/attachments/") && method === "GET") return attachment(env, decodeURIComponent(path.slice("/v1/client/attachments/".length)));
+  const ticket = /^\/v1\/client\/terminal\/(tt_[A-Za-z0-9_-]{22})$/.exec(path)?.[1];
+  if (ticket && method === "GET") {
+    if (request.headers.get("upgrade")?.toLowerCase() !== "websocket") return new Response(null, { status: 426 });
+    if (!fromClient(request, site)) return json({ error: "not from the client's page" }, 403);
+    return terminal(env, ticket).fetch(new Request(request, { headers: new Headers({ upgrade: "websocket", "x-side": "device" }) }));
+  }
   if (path === "/v1/client/connect" && method === "GET") {
     if (request.headers.get("upgrade")?.toLowerCase() !== "websocket") return new Response(null, { status: 426 });
     if (!fromClient(request, site)) return json({ error: "not from the client's page" }, 403);

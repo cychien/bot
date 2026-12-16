@@ -1,6 +1,7 @@
 import { env, runDurableObjectAlarm, runInDurableObject } from "cloudflare:test";
 import { describe, expect, it } from "vitest";
 import { newTicket, TERMINAL_IDLE_MS, TICKET_TTL_MS, terminal, type TicketClaims } from "../src/terminal";
+import { TERMINAL_REDIAL_MS } from "../src/wire";
 
 const CLAIMS = (ticket: string): TicketClaims => ({ ticket, bot: "brew", sprite: "bot-brew", session: "s1", writerEpoch: 3 });
 
@@ -32,6 +33,20 @@ async function text(frame: string | ArrayBuffer | Blob): Promise<string> {
 async function until(check: () => boolean): Promise<void> {
   for (let i = 0; i < 200 && !check(); i++) await new Promise((ok) => setTimeout(ok, 5));
   expect(check()).toBe(true);
+}
+
+async function alarmOf(ticket: string): Promise<number> {
+  return (await runInDurableObject(terminal(env, ticket), (_, state) => state.storage.getAlarm())) ?? 0;
+}
+
+/** The alarm once the terminal moved it before `than`: a side's close reaches the terminal a moment after it is sent. */
+async function alarmSoonerThan(ticket: string, than: number): Promise<number> {
+  for (let i = 0; i < 200; i++) {
+    const at = await alarmOf(ticket);
+    if (at > 0 && at < than) return at;
+    await new Promise((ok) => setTimeout(ok, 5));
+  }
+  throw new Error("the terminal never moved its alarm");
 }
 
 async function opened(): Promise<string> {
@@ -71,7 +86,7 @@ describe("a terminal ticket", () => {
     expect((await dial(newTicket(), "device")).status).toBe(410);
   });
 
-  it("lets a second socket of one side replace the first, and ends for good when a side closes", async () => {
+  it("lets a second socket of one side replace the first, and ends for good when the box closes on purpose", async () => {
     const ticket = await opened();
     const first = await dial(ticket, "device");
     const box = await dial(ticket, "box");
@@ -85,6 +100,31 @@ describe("a terminal ticket", () => {
     expect(await second.closed).toEqual({ code: 1000, reason: "closed" });
     expect((await terminal(env, ticket).state())!.ended).toBe("closed");
     expect((await dial(ticket, "box")).status).toBe(410);
+  });
+
+  it("waits for a side that dropped to dial again, and ends once it stays away past its time", async () => {
+    const ticket = await opened();
+    const device = await dial(ticket, "device");
+    const box = await dial(ticket, "box");
+    const dropped = Date.now();
+    device.ws!.close(1001, "going away");
+    const redialBy = await alarmSoonerThan(ticket, dropped + TERMINAL_IDLE_MS);
+    expect(redialBy - dropped).toBeGreaterThanOrEqual(TERMINAL_REDIAL_MS);
+    expect(redialBy - dropped).toBeLessThan(TERMINAL_REDIAL_MS + 5_000);
+    expect((await terminal(env, ticket).state())!.ended).toBe(null);
+
+    const back = await dial(ticket, "device");
+    back.ws!.send(new TextEncoder().encode("ls\r"));
+    await until(() => box.got.length > 0);
+    expect(await text(box.got[0]!)).toBe("ls\r");
+    expect((await alarmOf(ticket)) - dropped).toBeGreaterThanOrEqual(TERMINAL_IDLE_MS);
+
+    box.ws!.close(4000, "link lost");
+    await alarmSoonerThan(ticket, dropped + TERMINAL_IDLE_MS);
+    expect((await terminal(env, ticket).state())!.ended).toBe(null);
+    await runDurableObjectAlarm(terminal(env, ticket));
+    expect(await back.closed).toEqual({ code: 1000, reason: "expired" });
+    expect((await terminal(env, ticket).state())!.ended).toBe("expired");
   });
 
   it("expires a ticket nobody paired within its time, and ends a pair quiet for the idle time", async () => {

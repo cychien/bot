@@ -91,7 +91,29 @@ export type DeskFrame =
   | { t: "land-stop" }
   /** The owner saved the library (the global AGENTS.md and the skills) at `commit`: bring this Sprite up to it. Sent on
    * every save and every link open, so a Sprite asleep for the save catches up when it wakes. */
-  | { t: "library"; commit: string };
+  | { t: "library"; commit: string }
+  /** Open the session in a terminal: release its headless process, run the harness's own TUI on the same native session
+   * in a PTY, and dial the Terminal at `ticket`. Sent again on every link open while the session's writer is the
+   * terminal and it has not been detached; a box already running that ticket ignores it. */
+  | { t: "attach"; session: SessionRef; ticket: string; writerEpoch: number; cols: number; rows: number }
+  /** The terminal ended: end the TUI, then send what was said in it as `backfill` pages. Sent again on every link open
+   * until the last page is committed. */
+  | { t: "detach"; session: SessionId; writerEpoch: number }
+  /** A backfill page did not follow the Desk's cursor: page again from `after`. */
+  | { t: "resend"; session: SessionId; writerEpoch: number; after: string | null };
+
+/** One message said in a terminal, as the harness's transcript has it. `id` is the harness's own. */
+export interface BackfillMessage {
+  id: string;
+  role: "owner" | "bot";
+  text: string;
+  at: number;
+}
+
+export const BACKFILL_PAGE = 100;
+export const TERMINAL_SIZE_LIMIT = 1000;
+/** How long a terminal waits for a side that dropped to dial its ticket again. */
+export const TERMINAL_REDIAL_MS = 5 * 60_000;
 
 /** One step of visible progress. A text step is Claude Code's latest text block (the Desk streams it as the draft); a
  * tool step is a name and a short summary, never file contents. */
@@ -144,6 +166,13 @@ export type BoxFrame =
   /** Not durable: the turn's harness has no native session for the conversation here and the turn carries no seed.
    * The box took nothing; the Desk sends the turn again with one. */
   | { t: "reseed"; turn: TurnId }
+  /** Not durable: where the session is held now. `terminal`: the TUI runs and dialed its ticket. `chat`: an attach was
+   * refused (`reason` says why to the owner), or the backfill finished. */
+  | { t: "view"; session: SessionId; writerEpoch: number; view: "chat" | "terminal"; reason: string | null }
+  /** Durable, and acked only once committed: one page of what was said in the terminal, after the native message
+   * `after` (null: the first page of this epoch), through `cursor`. The box sends the next page only after the ack;
+   * the last page has `more: false` and returns the session to the chat. */
+  | { t: "backfill"; seq: number; session: SessionId; harness: HarnessId; writerEpoch: number; after: string | null; cursor: string | null; more: boolean; messages: BackfillMessage[] }
   /** Claude Code took the turn: it echoed the message back (`--replay-user-messages`). The owner's "it started" signal.
    * `own`: a turn Claude Code started itself, when a background task it ran ended, which the Desk makes as it starts; a
    * Desk that does not know the field acks it like any turn it does not know. */
@@ -305,6 +334,14 @@ function count(value: unknown): value is number {
   return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
 }
 
+function ticket(value: unknown): value is string {
+  return typeof value === "string" && /^tt_[A-Za-z0-9_-]{22}$/.test(value);
+}
+
+function size(value: unknown): value is number {
+  return count(value) && value > 0 && value <= TERMINAL_SIZE_LIMIT;
+}
+
 function finite(value: unknown): value is number {
   return typeof value === "number" && Number.isFinite(value);
 }
@@ -426,6 +463,15 @@ export function parseDeskFrame(data: string): DeskFrame | null {
       return { t: "land-stop" };
     case "library":
       return commitId(f.commit) ? { t: "library", commit: f.commit } : null;
+    case "attach": {
+      const session = sessionRef(f.session);
+      if (!session || !ticket(f.ticket) || !count(f.writerEpoch) || !size(f.cols) || !size(f.rows)) return null;
+      return { t: "attach", session, ticket: f.ticket, writerEpoch: f.writerEpoch, cols: f.cols, rows: f.rows };
+    }
+    case "detach":
+      return id(f.session) && count(f.writerEpoch) ? { t: "detach", session: f.session, writerEpoch: f.writerEpoch } : null;
+    case "resend":
+      return id(f.session) && count(f.writerEpoch) && (f.after === null || id(f.after)) ? { t: "resend", session: f.session, writerEpoch: f.writerEpoch, after: f.after } : null;
     default:
       return null;
   }
@@ -449,7 +495,7 @@ export function parseBoxFrame(data: string): BoxFrame | null {
         url: f.url,
         hot: f.hot as string[],
         repos: slugs,
-        ...(Array.isArray(f.caps) && f.caps.includes("config") ? { caps: ["config"] } : {}),
+        ...(Array.isArray(f.caps) ? { caps: f.caps.filter((c): c is string => c === "config" || c === "terminal") } : {}),
         ...(harnesses ? { harnesses } : {}),
       };
     }
@@ -460,6 +506,20 @@ export function parseBoxFrame(data: string): BoxFrame | null {
       return count(f.seq) && id(f.turn) ? { t: "accepted", seq: f.seq, turn: f.turn } : null;
     case "reseed":
       return id(f.turn) ? { t: "reseed", turn: f.turn } : null;
+    case "view":
+      if (!id(f.session) || !count(f.writerEpoch) || (f.view !== "chat" && f.view !== "terminal") || !(f.reason === null || typeof f.reason === "string")) return null;
+      return { t: "view", session: f.session, writerEpoch: f.writerEpoch, view: f.view, reason: f.reason === null ? null : cut(f.reason, TEXT_LIMIT) };
+    case "backfill": {
+      if (!count(f.seq) || !id(f.session) || !harnessId(f.harness) || !count(f.writerEpoch) || typeof f.more !== "boolean") return null;
+      if (!(f.after === null || id(f.after)) || !(f.cursor === null || id(f.cursor)) || !Array.isArray(f.messages) || f.messages.length > BACKFILL_PAGE) return null;
+      const messages: BackfillMessage[] = [];
+      for (const item of f.messages) {
+        const m = object(item);
+        if (!m || !id(m.id) || (m.role !== "owner" && m.role !== "bot") || typeof m.text !== "string" || !finite(m.at)) return null;
+        messages.push({ id: m.id, role: m.role, text: cut(m.text, REPLY_LIMIT), at: m.at });
+      }
+      return { t: "backfill", seq: f.seq, session: f.session, harness: f.harness, writerEpoch: f.writerEpoch, after: f.after, cursor: f.cursor, more: f.more, messages };
+    }
     case "started":
       return count(f.seq) && id(f.turn) && id(f.session) && finite(f.at)
         ? { t: "started", seq: f.seq, turn: f.turn, session: f.session, at: f.at, ...(f.own === true ? { own: true as const } : {}) }
