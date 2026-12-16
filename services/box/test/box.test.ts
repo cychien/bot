@@ -112,7 +112,7 @@ describe("box against a fake Desk", () => {
   test("dials with the bot token and says hello with its project, Sprite, URL, and no hot sessions", async () => {
     await boot();
     await desk.until("hello", () => desk.frames.length > 0);
-    assert.deepEqual(desk.frames[0], { t: "hello", v: 1, project: "brew-site", sprite: "brew-site", url: "http://127.0.0.1:9/", hot: [], repos: [], caps: ["config"], harnesses: ["claude", "codex"] });
+    assert.deepEqual(desk.frames[0], { t: "hello", v: 1, project: "brew-site", sprite: "brew-site", url: "http://127.0.0.1:9/", hot: [], repos: [], caps: ["config", "terminal"], harnesses: ["claude", "codex"] });
   });
 
   test("Codex's models reach the Desk before any conversation, from a short-lived app-server that opens no thread", async () => {
@@ -719,6 +719,31 @@ describe("a conversation's harness", () => {
     for (const end = Date.now() + 5000; Date.now() < end; await new Promise((r) => setTimeout(r, 10))) if (test()) return;
     assert.fail(`timed out waiting for ${what}`);
   }
+
+  test("gives a conversation to the owner's terminal only between replies, ends its process first, and opens none until it comes back", async () => {
+    const c = config();
+    const journal = Journal.open(join(c.home, "journal.jsonl"));
+    const seen = recorder();
+    const supervisor = new Supervisor(c, journal, seen.out, undefined, undefined, env());
+    supervisor.turn({ t: "turn", turn: "c1", session: { id: S1, fresh: true }, text: "one" });
+    assert.equal(await supervisor.claim(S1), "A reply is still on its way. Open the terminal once it is done.");
+    await until("c1", () => seen.frames.some((f) => f.t === "finished" && f.turn === "c1"));
+    assert.deepEqual(supervisor.sessions(), [S1]);
+
+    assert.equal(await supervisor.claim(S1), null);
+    assert.deepEqual(supervisor.sessions(), []);
+    supervisor.warm({ id: S1, fresh: false });
+    assert.deepEqual(supervisor.sessions(), []);
+    supervisor.turn({ t: "turn", turn: "c2", session: { id: S1, fresh: false }, text: "two" });
+    assert.deepEqual(seen.frames.filter((f) => f.turn === "c2").map((f) => [f.t, f.outcome]), [["accepted", undefined], ["finished", { kind: "in-terminal" }]]);
+
+    supervisor.release(S1);
+    supervisor.turn({ t: "turn", turn: "c3", session: { id: S1, fresh: false }, text: "three" });
+    await until("c3", () => seen.frames.some((f) => f.t === "finished" && f.turn === "c3"));
+    assert.deepEqual(seen.frames.find((f) => f.t === "finished" && f.turn === "c3")!.outcome, { kind: "done" });
+    await supervisor.shutdown();
+    journal.close();
+  });
 
   test("runs a session that starts on Codex on Codex, and resumes its thread after the box restarts", async () => {
     const c = config();

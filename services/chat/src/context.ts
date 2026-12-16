@@ -9,7 +9,7 @@
 //
 // Switching harness is then one question: what has the target not consumed? Nothing is converted between harness
 // formats, and switching back costs only the difference. Every rule here is pure; desk.ts applies what they return.
-import type { Handoff, HandoffMessage, HarnessId } from "./wire";
+import type { BackfillMessage, Handoff, HandoffMessage, HarnessId } from "./wire";
 
 /** One row of `harness_sessions`. */
 export interface HarnessSession {
@@ -105,4 +105,48 @@ export type SwitchPlan = { kind: "choice" } | { kind: "switch" } | { kind: "afte
 export function planSwitch(current: HarnessId, target: HarnessId, running: boolean): SwitchPlan {
   if (current === target) return { kind: "choice" };
   return running ? { kind: "after-turn" } : { kind: "switch" };
+}
+
+/** Who may write a conversation's native session: the chat (turns from the Desk), or the owner's terminal. */
+export type { Writer } from "./model";
+
+/** Whether a conversation may open in a terminal now. One writer at a time: a turn running or waiting keeps it in the
+ * chat, and a conversation no harness ran yet has no session to open.
+ *
+ *   never ran              -> refuse
+ *   a turn running/waiting -> refuse
+ *   otherwise              -> take, at the next writer epoch */
+export type TerminalPlan = { kind: "take"; writerEpoch: number } | { kind: "refuse"; reason: string };
+
+export function takeForTerminal(session: { fresh: boolean; writerEpoch: number }, turns: { running: boolean; waiting: boolean }): TerminalPlan {
+  if (session.fresh) return { kind: "refuse", reason: "This conversation has not started yet. Send it a message first, then open it in a terminal." };
+  if (turns.running || turns.waiting) return { kind: "refuse", reason: "A reply is still on its way. Open the terminal once it is done." };
+  return { kind: "take", writerEpoch: session.writerEpoch + 1 };
+}
+
+/** What the Desk does with one backfill page, given where this epoch's backfill stands.
+ *
+ *   another epoch                         -> stale      ack and drop it
+ *   the page the Desk last committed      -> duplicate  ack (its commit already happened)
+ *   a page that does not follow the last  -> resend     from the Desk's cursor
+ *   otherwise                             -> commit     the messages it has not seen, then move the cursor
+ * The first page of an epoch follows nothing: the box knows where the terminal started. */
+export type PageVerdict =
+  | { kind: "stale" }
+  | { kind: "duplicate" }
+  | { kind: "resend"; after: string | null }
+  | { kind: "commit"; messages: BackfillMessage[]; cursor: string | null; done: boolean };
+
+export interface BackfillState {
+  writerEpoch: number;
+  /** A page of this epoch was committed: `cursor` is where it ended. */
+  paged: boolean;
+  cursor: string | null;
+  done: boolean;
+}
+
+export function commitPage(state: BackfillState, page: { writerEpoch: number; after: string | null; cursor: string | null; more: boolean; messages: readonly BackfillMessage[] }, known: ReadonlySet<string>): PageVerdict {
+  if (page.writerEpoch !== state.writerEpoch || state.done) return { kind: "stale" };
+  if (state.paged && page.after !== state.cursor) return page.cursor === state.cursor ? { kind: "duplicate" } : { kind: "resend", after: state.cursor };
+  return { kind: "commit", messages: page.messages.filter((m) => !known.has(m.id)), cursor: page.cursor, done: !page.more };
 }

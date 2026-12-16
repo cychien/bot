@@ -26,9 +26,11 @@ async function readStdin(): Promise<string> {
   return Buffer.concat(chunks).toString("utf8");
 }
 import { Supervisor, type TurnFrame } from "./supervisor.ts";
+import { Terminals } from "./terminal.ts";
+import type { OwnerChannel } from "./owner.ts";
 import { GatewayAuth } from "./machineauth.ts";
 import { turnContent } from "./attachments.ts";
-import type { BusyReason, HarnessId, ModelOption } from "../../chat/src/wire.ts";
+import type { BusyReason, DeskFrame, HarnessId, ModelOption } from "../../chat/src/wire.ts";
 import { busyWhy, sameWhy } from "./sleep.ts";
 
 export const TICK_MS = 1000;
@@ -109,10 +111,25 @@ export async function start(config: BoxConfig, env: NodeJS.ProcessEnv = process.
     if (!frame.attachments?.length || journal.turn(frame.turn) !== null) return supervisor.turn(frame);
     supervisor.turn({ ...frame, content: await turnContent(config, frame.text, frame.attachments) });
   };
+  let ownerChannel: OwnerChannel | null = null;
+  const terminals = new Terminals({
+    config,
+    journal,
+    host: supervisor,
+    harnesses: supervisor.harnessMap(),
+    out: { emit: (frame) => link.emit(frame), view: (frame) => link.sendOffer(frame) },
+    context: () => ({ owner: ownerChannel, machine: gatewayAuth?.current() ?? null }),
+  });
+  const attach = (frame: Extract<DeskFrame, { t: "attach" }>) =>
+    void (gatewayAuth?.ready() ?? Promise.resolve()).then(() => terminals.attach(frame)).catch((error) => console.error(`box: terminal ${frame.session.id}:`, error));
   const link: DeskLink = new DeskLink(config, journal, () => supervisor.sessions(), {
     harnesses: () => supervisor.harnessIds(),
+    acked: (seq) => terminals.acked(seq),
     frame: (frame) => {
       if (frame.t === "turn") intake = intake.then(() => take(frame)).catch((error) => console.error(`box: turn ${frame.turn}:`, error));
+      else if (frame.t === "attach") attach(frame);
+      else if (frame.t === "detach") void terminals.detach(frame).catch((error) => console.error(`box: terminal ${frame.session}:`, error));
+      else if (frame.t === "resend") terminals.resend(frame);
       else if (frame.t === "stop") supervisor.stop(frame.session);
       else if (frame.t === "land") land.run();
       else if (frame.t === "land-stop") land.stop();
@@ -127,6 +144,7 @@ export async function start(config: BoxConfig, env: NodeJS.ProcessEnv = process.
     },
     opened: () => {
       commands.opened();
+      terminals.opened();
       for (const [harness, list] of models) link.sendOffer({ t: "models", models: list, harness });
     },
   });
@@ -141,7 +159,8 @@ export async function start(config: BoxConfig, env: NodeJS.ProcessEnv = process.
   });
   const port = await doorbell.listen();
   const owner = new OwnerTools((session) => supervisor.inflight(session), (frame) => link.emit(frame));
-  supervisor.offer(await owner.listen());
+  ownerChannel = await owner.listen();
+  supervisor.offer(ownerChannel);
   let lastTick = Date.now();
   const tick = () => {
     const now = Date.now();
@@ -149,7 +168,7 @@ export async function start(config: BoxConfig, env: NodeJS.ProcessEnv = process.
     lastTick = now;
     supervisor.reap();
     link.keepalive();
-    const why = busyWhy({ session: supervisor.busy(), land: land.busy(), library: library.busy(), settings: settings.busy() });
+    const why = busyWhy({ session: supervisor.busy() || terminals.busy(), land: land.busy(), library: library.busy(), settings: settings.busy() });
     const busy = why.length > 0;
     awake.update(busy);
     if (poolHolds && link.open && !sameWhy(toldWhy, why)) {
@@ -187,7 +206,7 @@ export async function start(config: BoxConfig, env: NodeJS.ProcessEnv = process.
       link.hangUp();
       doorbell.close();
       owner.close();
-      await Promise.all([supervisor.shutdown(), drained]);
+      await Promise.all([terminals.shutdown(), supervisor.shutdown(), drained]);
       journal.compact();
       journal.close();
     },

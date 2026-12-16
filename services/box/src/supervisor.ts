@@ -52,6 +52,8 @@ export const HOT_LIMIT = 6;
 
 export class Supervisor {
   private readonly hot = new Map<SessionId, Hot>();
+  /** Sessions the owner's terminal holds: nothing here opens a process for them until released. */
+  private readonly held = new Set<SessionId>();
 
   private readonly config: BoxConfig;
   private readonly journal: Journal;
@@ -94,6 +96,7 @@ export class Supervisor {
    * `in-terminal` and the owner reads that in the bot's chat. */
   turn(frame: TurnFrame): void {
     if (this.journal.turn(frame.turn) !== null) return;
+    if (this.held.has(frame.session.id)) return this.refuse(frame, "", { kind: "in-terminal" });
     const hot = this.hot.get(frame.session.id);
     if (hot?.waiting.some((w) => w.turn === frame.turn)) return;
     if (hot && (hot.inflight !== null || hot.ending !== null || hot.waiting.length > 0)) {
@@ -133,6 +136,7 @@ export class Supervisor {
    * process now, so the turn goes to a live one. A process on another harness is closed instead, once idle. Nothing
    * opens a harness that would start the conversation with nothing of it: that waits for the turn and its seed. */
   warm(session: SessionRef): void {
+    if (this.held.has(session.id)) return;
     const target = session.harness ?? "claude";
     const hot = this.hot.get(session.id);
     if (hot) {
@@ -146,6 +150,24 @@ export class Supervisor {
     } catch (error) {
       if (!(error instanceof AuthError)) throw error;
     }
+  }
+
+  /** Hand `session` to the owner's terminal: one writer, so its process ends first (letting it finish cleanly), and
+   * nothing opens one until `release`. Null once held; otherwise why not, in words for the owner. */
+  async claim(session: SessionId): Promise<string | null> {
+    const hot = this.hot.get(session);
+    if (hot && (hot.inflight !== null || hot.waiting.length > 0)) return "A reply is still on its way. Open the terminal once it is done.";
+    if (hot && hot.process.background(this.config.hold.stuckS * 1000).working) return "Background work of the last reply still runs. Open the terminal once it is done.";
+    this.held.add(session);
+    if (hot && !hot.gone) {
+      if (hot.ending === null) hot.ending = "reap";
+      await hot.process.close("wait");
+    }
+    return null;
+  }
+
+  release(session: SessionId): void {
+    this.held.delete(session);
   }
 
   /** The owner's Stop: its in-flight turn finishes `stopped`; the session stays for the next resume. */
@@ -169,6 +191,11 @@ export class Supervisor {
   /** The turn `session`'s process is on, or null. */
   inflight(session: SessionId): TurnId | null {
     return this.hot.get(session)?.inflight ?? null;
+  }
+
+  /** The harnesses this machine runs, by id. */
+  harnessMap(): ReadonlyMap<HarnessId, Harness> {
+    return this.harnesses;
   }
 
   /** The harnesses this machine runs, for hello. */
@@ -249,10 +276,10 @@ export class Supervisor {
     void hot.process.close("wait");
   }
 
-  private refuse(frame: TurnFrame, message: string): void {
+  private refuse(frame: TurnFrame, message: string, outcome: Outcome = { kind: "error", message }): void {
     this.journal.record({ k: "accepted", turn: frame.turn, session: frame.session.id, at: this.now() });
     this.out.emit({ t: "accepted", turn: frame.turn });
-    this.finish(frame.turn, { kind: "error", message });
+    this.finish(frame.turn, outcome);
   }
 
   private record(hot: Hot, turn: TurnId, now: number): void {

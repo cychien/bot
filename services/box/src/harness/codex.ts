@@ -10,7 +10,11 @@ import { AuthError, summary, telemetryEnv } from "../claude.ts";
 import type { BoxConfig } from "../config.ts";
 import type { MachineAuth } from "../machineauth.ts";
 import { type OwnerChannel, SECRET_ENV } from "../owner.ts";
-import type { Background, Catalog, Harness, HarnessEvent, HarnessSession, OpenSpec, TurnInput } from "./harness.ts";
+import { homedir } from "node:os";
+import { join } from "node:path";
+import type { BackfillMessage } from "../../../chat/src/wire.ts";
+import type { Background, Catalog, Harness, HarnessEvent, HarnessSession, OpenSpec, TerminalOpen, TerminalSpec, TurnInput } from "./harness.ts";
+import { codexMessages, codexRollout, readText } from "./transcripts.ts";
 
 export const END_GRACE_MS = 10_000;
 const CATALOG_MS = 15_000;
@@ -95,6 +99,18 @@ export class CodexHarness implements Harness {
     this.spawner = spawner;
     this.now = now;
     this.env = env;
+  }
+
+  /** `codex resume <thread>` with the app-server's own overrides, so the TUI signs in and reaches tools as turns do. */
+  terminal(spec: TerminalOpen): TerminalSpec {
+    const overrides = codexArgs(this.config, spec.session.id, spec.machine, spec.owner).slice(1);
+    return { argv: [this.config.codex, "resume", ...overrides, spec.native], env: codexEnv(this.env, this.config, spec.machine, spec.owner), cwd: this.config.project.dir };
+  }
+
+  transcript(native: string): BackfillMessage[] {
+    const own = this.config.modelAuth.kind === "gateway" ? undefined : this.env.CODEX_HOME;
+    const home = own ?? join(this.env.HOME ?? homedir(), ".codex");
+    return codexMessages(readText(codexRollout(home, native)));
   }
 
   /** A short-lived app-server's `model/list`: about a second, with no thread opened. Null when it cannot sign in or

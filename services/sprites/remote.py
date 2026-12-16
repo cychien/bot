@@ -318,6 +318,23 @@ def service(name, argv, http_port, reads=(), revision=""):
     print(f"service {name}: {'replaced' if have.get('process') else 'created'}")
 
 
+def trust(folder):
+    """The owner's terminal opens the harness's own TUI in the project's folder: trust it up front in Claude Code and
+    in Codex, so the TUI opens on the conversation rather than on a trust question."""
+    state_file = home() / ".claude.json"
+    state = read_json(state_file)
+    project = state.setdefault("projects", {}).setdefault(str(folder), {})
+    if project.get("hasTrustDialogAccepted") is not True:
+        project["hasTrustDialogAccepted"] = True
+        write_json(state_file, state, 0o600)
+    codex = home() / ".codex" / "config.toml"
+    table = f"[projects.{json.dumps(str(folder))}]"
+    text = codex.read_text() if codex.exists() else ""
+    if table not in text:
+        codex.parent.mkdir(exist_ok=True)
+        write(codex, (text.rstrip("\n") + "\n\n" if text.strip() else "") + f'{table}\ntrust_level = "trusted"\n')
+
+
 def box(a):
     checkout = skit_checkout()
     main = checkout / "services" / "box" / "src" / "main.ts"
@@ -332,6 +349,7 @@ def box(a):
     folder = private_dir(agents() / "box")
     project_dir = home() / a.dir_name
     project_dir.mkdir(exist_ok=True)
+    trust(project_dir)
     write_json(folder / "config.json", {
         "sprite": a.sprite,
         "url": a.url,

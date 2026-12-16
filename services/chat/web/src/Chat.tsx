@@ -1,10 +1,12 @@
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { Suspense, lazy, useEffect, useLayoutEffect, useRef, useState } from "react";
 import Markdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { type AttachmentRef, type BotView, type CardView, type Catalogs, type Command, type MessageView, type Outcome, type ProcessStep, type TabView, BOT_NAME_LIMIT, TAB_TITLE_LIMIT, attachmentProblem } from "../../src/clientwire";
 import { leadingCommand, suggest } from "./commands";
 import type { HarnessId } from "../../src/wire";
 import { ModelPicker } from "./ModelPicker";
+
+const TerminalView = lazy(() => import("./Terminal").then((m) => ({ default: m.TerminalView })));
 import { effortLabel, modelCommand, modelName } from "./models";
 import { decideCard, explain } from "./api";
 import type { LinkState } from "./socket";
@@ -40,6 +42,11 @@ interface Props {
   onClose: () => void;
   onReopen: (tab: TabView) => void;
   onModel: (model: string, effort: string | null, harness: HarnessId) => void;
+  /** Open the tab's conversation in a terminal, or bring it back to the chat. */
+  onView: (view: "chat" | "terminal") => void;
+  /** Why the terminal did not open, until dismissed. */
+  notice: string | null;
+  onNotice: () => void;
   onSend: (text: string, attachments: AttachmentRef[]) => void;
   onResend: (pending: Pending) => void;
   onStop: () => void;
@@ -59,6 +66,7 @@ export function Chat(props: Props) {
   const [loadingOlder, setLoadingOlder] = useState(false);
 
   const busy = live !== null;
+  const terminal = tab.view === "terminal" && !!tab.ticket;
   const [menu, setMenu] = useState(false);
   const confirm = useRef<HTMLDialogElement>(null);
   const renaming = useRef<HTMLDialogElement>(null);
@@ -146,6 +154,19 @@ export function Chat(props: Props) {
           {tab.effort && <span className="model-pick-effort">{effortLabel(tab.effort)}</span>}
           <svg viewBox="0 0 12 12" width="10" height="10" aria-hidden="true">
             <path d="M2.5 4.5 6 8l3.5-3.5" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
+          </svg>
+        </button>
+        <button
+          className={`quiet icon${tab.view === "terminal" ? " on" : ""}`}
+          aria-label={tab.view === "terminal" ? "Back to chat" : "Open in terminal"}
+          aria-pressed={tab.view === "terminal"}
+          title={tab.view === "terminal" ? "Back to chat" : "Open in terminal"}
+          onClick={() => props.onView(tab.view === "terminal" ? "chat" : "terminal")}
+          disabled={link !== "open" || bot.state !== "ready" || tab.view === "returning" || (tab.view !== "terminal" && busy)}
+        >
+          <svg viewBox="0 0 20 20" width="20" height="20" aria-hidden="true">
+            <rect x="2.75" y="3.75" width="14.5" height="12.5" rx="2.25" fill="none" stroke="currentColor" strokeWidth="1.5" />
+            <path d="m6 8 2.5 2L6 12M10.5 12.5h3.5" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
           </svg>
         </button>
         <button className="quiet icon" aria-label="New tab" title="New tab" onClick={props.onNewTab} disabled={link !== "open" || bot.state === "deleting"}>
@@ -314,6 +335,7 @@ export function Chat(props: Props) {
         </form>
       </dialog>
       <div
+        hidden={terminal}
         className="messages"
         ref={scroller}
         onScroll={(e) => {
@@ -358,7 +380,21 @@ export function Chat(props: Props) {
           </button>
         </div>
       )}
-      <Composer bot={bot.id} draft={tab.id} commands={props.commands} onCommand={command} offline={link !== "open" || bot.state === "deleting"} busy={busy} onSend={props.onSend} onStop={props.onStop} />
+      {terminal && (
+        <Suspense fallback={<div className="terminal-view" />}>
+          <TerminalView ticket={tab.ticket!} harness={tab.harness} onBack={() => props.onView("chat")} />
+        </Suspense>
+      )}
+      {tab.view === "returning" && <p className="banner hint returning">Bringing what was said in the terminal into the chat…</p>}
+      {props.notice && (
+        <div className="banner notice" role="status">
+          <span>{props.notice}</span>
+          <button className="quiet" onClick={props.onNotice}>
+            OK
+          </button>
+        </div>
+      )}
+      {!terminal && <Composer bot={bot.id} draft={tab.id} commands={props.commands} onCommand={command} offline={link !== "open" || bot.state === "deleting"} busy={busy} onSend={props.onSend} onStop={props.onStop} />}
     </section>
   );
 }

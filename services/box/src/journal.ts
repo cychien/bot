@@ -19,7 +19,26 @@ export type Entry =
    * conversation moved to after it started elsewhere. The newest per (session, harness) wins. */
   | { k: "native"; session: SessionId; harness: HarnessId; native: string; at: number }
   | { k: "frame"; frame: DurableBoxFrame }
-  | { k: "acked"; seq: number };
+  | { k: "acked"; seq: number }
+  | TerminalEntry;
+
+/** A conversation the owner's terminal holds, the newest per session: `attached` while the TUI may run, `detached`
+ * while its backfill pages go out (each page through `cursor` committed), `done` once the last page was. A restart
+ * resumes the backfill from here. */
+export interface TerminalEntry {
+  k: "terminal";
+  session: SessionId;
+  harness: HarnessId;
+  native: string;
+  writerEpoch: number;
+  ticket: string;
+  /** The transcript's newest message when the terminal opened, and when that was: what was said after it is the
+   * terminal's. */
+  start: string | null;
+  since: number;
+  state: "attached" | "detached" | "done";
+  cursor: string | null;
+}
 
 export const KEPT_TURNS = 1000;
 
@@ -37,6 +56,7 @@ export class Journal {
   private readonly sessions = new Map<SessionId, { at: number; harness: HarnessId }>();
   private readonly natives = new Map<SessionId, Map<HarnessId, { native: string; at: number }>>();
   private readonly frames = new Map<number, DurableBoxFrame>();
+  private readonly terminals = new Map<SessionId, TerminalEntry>();
   private acked = 0;
   private highest = 0;
 
@@ -86,6 +106,15 @@ export class Journal {
     return new Set(this.natives.get(session)?.keys());
   }
 
+  /** The terminal entry of each session that has one and is not done. */
+  openTerminals(): TerminalEntry[] {
+    return [...this.terminals.values()].filter((t) => t.state !== "done");
+  }
+
+  terminal(session: SessionId): TerminalEntry | null {
+    return this.terminals.get(session) ?? null;
+  }
+
   /** Append and fsync, then apply in memory. */
   record(entry: Entry): void {
     writeSync(this.fd, JSON.stringify(entry) + "\n");
@@ -96,6 +125,11 @@ export class Journal {
   /** The next durable frame's number: one more than the highest ever written. */
   nextSeq(): number {
     return this.highest + 1;
+  }
+
+  /** Whether durable frame `seq` has been acked. */
+  ackedThrough(seq: number): boolean {
+    return seq <= this.acked;
   }
 
   /** Durable frames after the last ack, oldest first: what goes out after every hello. */
@@ -125,6 +159,7 @@ export class Journal {
         ...(r.finishedAt === null ? [] : [{ k: "finished", turn, at: r.finishedAt } as Entry]),
       ]),
       { k: "acked", seq: this.acked },
+      ...this.openTerminals(),
       ...this.unacked().map((frame): Entry => ({ k: "frame", frame })),
     ];
     const next = `${this.path}.next`;
@@ -174,6 +209,9 @@ export class Journal {
         if (entry.frame.t === "finished") this.finished(entry.frame.turn, entry.frame.at);
         this.highest = Math.max(this.highest, entry.frame.seq);
         if (entry.frame.seq > this.acked) this.frames.set(entry.frame.seq, entry.frame);
+        return;
+      case "terminal":
+        this.terminals.set(entry.session, entry);
         return;
       case "acked":
         this.acked = Math.max(this.acked, entry.seq);

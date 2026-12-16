@@ -28,7 +28,7 @@ const T0 = Date.UTC(2026, 11, 7, 1, 0);
 
 const project: Project = { name: "brew-site", sprite: "brew-site", lastActivityAt: null, label: null, job: null, state: null, model: null, efforts: {}, harness: "claude", harnesses: ["claude"] };
 const tab: Tab = { id: "t1", bot: "brew-site", title: "", main: false, current: null, createdAt: 0, lastActivityAt: 0, closedAt: null };
-const session = (id: string, tabId = "t1"): Session => ({ id, project: "brew-site", tab: tabId, createdAt: 0, lastTurnAt: 0, fresh: false });
+const session = (id: string, tabId = "t1"): Session => ({ id, project: "brew-site", tab: tabId, createdAt: 0, lastTurnAt: 0, fresh: false, writer: "chat", writerEpoch: 0 });
 const turn = (id: string, s: string, state: Turn["state"], queuedAt: number): Turn => ({
   id,
   session: s,
@@ -48,8 +48,8 @@ describe("routing and delivery", () => {
   it("the tab's current session continues, else a new one starts in that tab", () => {
     const c = session("c");
     expect(plan(tab, c, "n", 5)).toEqual({ kind: "continue", session: c });
-    expect(plan(tab, session("x", "t2"), "n", 5)).toEqual({ kind: "start", session: { id: "n", project: "brew-site", tab: "t1", createdAt: 5, lastTurnAt: 5, fresh: true } });
-    expect(plan(tab, null, "n", 5)).toEqual({ kind: "start", session: { id: "n", project: "brew-site", tab: "t1", createdAt: 5, lastTurnAt: 5, fresh: true } });
+    expect(plan(tab, session("x", "t2"), "n", 5)).toEqual({ kind: "start", session: { id: "n", project: "brew-site", tab: "t1", createdAt: 5, lastTurnAt: 5, fresh: true, writer: "chat", writerEpoch: 0 } });
+    expect(plan(tab, null, "n", 5)).toEqual({ kind: "start", session: { id: "n", project: "brew-site", tab: "t1", createdAt: 5, lastTurnAt: 5, fresh: true, writer: "chat", writerEpoch: 0 } });
   });
 
   it("a turn of another session starts only while fewer than 4 of the bot's sessions run", () => {
@@ -307,6 +307,28 @@ describe("wire", () => {
     }
     expect(parseBoxFrame('{"t":"reseed","turn":"c:1"}')).toEqual({ t: "reseed", turn: "c:1" });
     expect(parseBoxFrame('{"t":"reseed"}')).toBeNull();
+  });
+
+  it("a terminal's frames parse both ways, and a bad ticket, size, role, or a page over 100 messages is null", () => {
+    const ticket = "tt_abcdefghijklmnopqrstuv";
+    const desk = [
+      { t: "attach", session: { id: "s", fresh: false, harness: "codex" }, ticket, writerEpoch: 2, cols: 120, rows: 40 },
+      { t: "detach", session: "s", writerEpoch: 2 },
+      { t: "resend", session: "s", writerEpoch: 2, after: null },
+      { t: "resend", session: "s", writerEpoch: 2, after: "n7" },
+    ];
+    for (const f of desk) expect(parseDeskFrame(JSON.stringify(f))).toEqual(f);
+    for (const bad of [{ ...desk[0], ticket: "tt_short" }, { ...desk[0], cols: 0 }, { ...desk[0], rows: 1001 }, { ...desk[1], writerEpoch: -1 }]) {
+      expect(parseDeskFrame(JSON.stringify(bad))).toBeNull();
+    }
+    const page = { t: "backfill", seq: 4, session: "s", harness: "claude", writerEpoch: 2, after: null, cursor: "n2", more: true, messages: [{ id: "n1", role: "owner", text: "hi", at: 1 }, { id: "n2", role: "bot", text: "hello", at: 2 }] };
+    expect(parseBoxFrame(JSON.stringify(page))).toEqual(page);
+    expect(parseBoxFrame(JSON.stringify({ t: "view", session: "s", writerEpoch: 2, view: "chat", reason: "busy" }))).toEqual({ t: "view", session: "s", writerEpoch: 2, view: "chat", reason: "busy" });
+    const many = Array.from({ length: 101 }, (_, i) => ({ id: `n${i}`, role: "bot", text: "x", at: 1 }));
+    for (const bad of [{ ...page, harness: "gemini" }, { ...page, messages: [{ id: "n1", role: "system", text: "x", at: 1 }] }, { ...page, messages: many }, { ...page, more: "no" }]) {
+      expect(parseBoxFrame(JSON.stringify(bad))).toBeNull();
+    }
+    expect(parseBoxFrame(JSON.stringify({ t: "hello", v: 1, project: "p", sprite: "p", url: "u", hot: [], repos: [], caps: ["config", "terminal", "other"] }))).toMatchObject({ caps: ["config", "terminal"] });
   });
 
   it("a box's frames parse, steps and replies are cut to their limits, and malformed ones are null", () => {

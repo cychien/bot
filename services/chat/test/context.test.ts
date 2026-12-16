@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { type HarnessSession, type LogMessage, accepted, planSwitch, prepareTurn, wrote } from "../src/context";
+import { type HarnessSession, type LogMessage, accepted, commitPage, planSwitch, prepareTurn, takeForTerminal, wrote } from "../src/context";
 
 const held = (through: number, harness: "claude" | "codex" = "codex"): HarnessSession => ({ session: "s", harness, generation: 1, through, openedAt: 5 });
 const log = (...texts: string[]): LogMessage[] => texts.map((text, i) => ({ contextSeq: i + 1, role: i % 2 ? "bot" : "owner", text, at: 100 + i, via: i % 2 ? "claude" : null }));
@@ -65,5 +65,28 @@ describe("planSwitch", () => {
     expect(planSwitch("claude", "claude", true)).toEqual({ kind: "choice" });
     expect(planSwitch("claude", "codex", false)).toEqual({ kind: "switch" });
     expect(planSwitch("codex", "claude", true)).toEqual({ kind: "after-turn" });
+  });
+});
+
+describe("one writer, and the terminal's pages", () => {
+  it("opens a terminal only on a conversation that started and has no reply on its way, at the next epoch", () => {
+    expect(takeForTerminal({ fresh: false, writerEpoch: 3 }, { running: false, waiting: false })).toEqual({ kind: "take", writerEpoch: 4 });
+    expect(takeForTerminal({ fresh: true, writerEpoch: 0 }, { running: false, waiting: false })).toEqual({ kind: "refuse", reason: "This conversation has not started yet. Send it a message first, then open it in a terminal." });
+    for (const turns of [{ running: true, waiting: false }, { running: false, waiting: true }]) {
+      expect(takeForTerminal({ fresh: false, writerEpoch: 3 }, turns)).toEqual({ kind: "refuse", reason: "A reply is still on its way. Open the terminal once it is done." });
+    }
+  });
+
+  it("commits the unseen messages of a page that follows the last, and tells a stale, a repeated, and a skipping page apart", () => {
+    const m = (id: string) => ({ id, role: "bot" as const, text: id, at: 1 });
+    const first = { writerEpoch: 2, paged: false, cursor: null, done: false };
+    expect(commitPage(first, { writerEpoch: 2, after: "anything", cursor: "b", more: true, messages: [m("a"), m("b")] }, new Set(["a"])))
+      .toEqual({ kind: "commit", messages: [m("b")], cursor: "b", done: false });
+    const later = { writerEpoch: 2, paged: true, cursor: "b", done: false };
+    expect(commitPage(later, { writerEpoch: 2, after: "b", cursor: "c", more: false, messages: [m("c")] }, new Set())).toEqual({ kind: "commit", messages: [m("c")], cursor: "c", done: true });
+    expect(commitPage(later, { writerEpoch: 1, after: "b", cursor: "c", more: false, messages: [] }, new Set())).toEqual({ kind: "stale" });
+    expect(commitPage({ ...later, done: true }, { writerEpoch: 2, after: "b", cursor: "c", more: false, messages: [] }, new Set())).toEqual({ kind: "stale" });
+    expect(commitPage(later, { writerEpoch: 2, after: "a", cursor: "b", more: true, messages: [] }, new Set())).toEqual({ kind: "duplicate" });
+    expect(commitPage(later, { writerEpoch: 2, after: "x", cursor: "y", more: true, messages: [] }, new Set())).toEqual({ kind: "resend", after: "b" });
   });
 });

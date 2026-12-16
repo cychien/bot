@@ -1,9 +1,13 @@
 // Terminal: one per ticket. It pairs the owner's device socket with the PTY socket a bot's box dials, and relays
 // between them, so terminal bytes never pass through the Desk. Binary frames carry PTY bytes; text frames carry the
-// device's size, {"cols","rows"}. A second socket from one side replaces the first. Either side closing, an unpaired
-// ticket past TICKET_TTL_MS, or a pair quiet for TERMINAL_IDLE_MS ends the terminal for good.
+// device's size, {"cols","rows"}. A second socket from one side replaces the first. A side that drops (a phone that
+// slept, a deploy) may dial again within TERMINAL_REDIAL_MS. The box closing on purpose (its TUI exited), the Desk's
+// end (the owner went back to chat), a side away past its time, or a pair quiet for TERMINAL_IDLE_MS ends the terminal
+// for good, and the Desk then has the box write back what was said in it.
 import { DurableObject } from "cloudflare:workers";
+import { desk } from "./desk";
 import type { Env } from "./env";
+import { TERMINAL_REDIAL_MS } from "./wire";
 
 export const TICKET_TTL_MS = 60_000;
 export const TERMINAL_IDLE_MS = 30 * 60_000;
@@ -89,14 +93,16 @@ export class Terminal extends DurableObject<Env> {
     await this.touch(Date.now(), false);
   }
 
-  async webSocketClose(ws: WebSocket): Promise<void> {
+  async webSocketClose(ws: WebSocket, code: number): Promise<void> {
     const side = sideOf(this.ctx.getTags(ws));
     if (side && this.live(side).some((live) => live !== ws)) return;
-    await this.end("closed");
+    if (side === "box" && code === 1000) return this.end("closed");
+    const stored = await this.ctx.storage.get<Stored>("terminal");
+    if (stored && !stored.ended) await this.ctx.storage.setAlarm(Date.now() + TERMINAL_REDIAL_MS);
   }
 
   async webSocketError(ws: WebSocket): Promise<void> {
-    await this.webSocketClose(ws);
+    await this.webSocketClose(ws, 1006);
   }
 
   async alarm(): Promise<void> {
@@ -111,6 +117,7 @@ export class Terminal extends DurableObject<Env> {
     await this.ctx.storage.put("terminal", { ...stored, ended: why } satisfies Stored);
     await this.ctx.storage.deleteAlarm();
     for (const ws of this.ctx.getWebSockets()) hangUp(ws, 1000, why);
+    await desk(this.env).terminalEnded(stored.claims.session, stored.claims.writerEpoch);
   }
 
   private live(side: TerminalSide): WebSocket[] {
