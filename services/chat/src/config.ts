@@ -36,6 +36,15 @@ export interface Settings {
   history: Version[];
   /** When each of the bot's automations runs next and last ran; none for the shared scope. */
   runs: AutomationRun[];
+  /** The bot's connectors and who besides the owner may ask through each; absent for the shared scope. */
+  connections?: ConnectionInfo[];
+}
+
+export interface ConnectionInfo {
+  id: string;
+  provider: string;
+  label: string;
+  canAsk: { id: string; name: string }[];
 }
 
 export interface BotBundle {

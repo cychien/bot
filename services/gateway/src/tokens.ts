@@ -109,7 +109,7 @@ export async function issueBotToken(env: Env, who: Identity) {
 }
 
 export async function revokeBot(env: Env, who: Identity): Promise<void> {
-  await vault(env, who.account).endBot(who.bot);
+  await vault(env, who.account).endBot(who.bot, who.account);
   epochs.delete(who.account);
 }
 

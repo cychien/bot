@@ -3,9 +3,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ConnectorEvent } from "../../gateway/src/connector";
 import type { BotId } from "../../gateway/src/identity";
 import type { Automation, AutomationRow } from "../src/automations";
+import type { Settings } from "../src/config";
 import { desk } from "../src/desk";
 import { STRANGER_NOTE, directAsk, eventRunKey, fired, runInput, standing } from "../src/rules";
-import { Box, device, fakeWorld, reset, rows, tick } from "./harness";
+import { Box, call, device, gateway, now, reset, rows, tick, fakeWorld } from "./harness";
+import { WORKING_TEXT } from "../src/replies";
 
 beforeEach(async () => {
   await reset();
@@ -169,5 +171,95 @@ describe("events reaching the Desk", () => {
     expect(await trigger([event()])).toEqual([{ event: "Ev1", runs: 0, privateNote: null }]);
     await tick(0);
     expect(box.turns()).toEqual([]);
+  });
+});
+
+describe("a run's reply in its Slack thread", () => {
+  const target = { connection: "slack", ref: JSON.stringify({ channel: "C1", thread: "1.2" }) };
+
+  async function asked() {
+    const box = await Box.connect("bot-brew", { caps: ["config", "info"] });
+    await connectSlack();
+    await trigger([event({ reply: target })]);
+    await tick(0);
+    const turn = box.turns()[0]!;
+    await box.durable({ t: "accepted", turn: turn.turn });
+    await box.durable({ t: "started", turn: turn.turn, session: turn.session.id, at: now() });
+    return { box, turn: turn.turn };
+  }
+
+  it("starts as the run starts, follows what it writes at most once a second, and ends with its answer", async () => {
+    const { box, turn } = await asked();
+    await vi.waitFor(async () => expect((await gateway().replies()).map((r) => [r.text, r.handle])).toEqual([[WORKING_TEXT, null]]));
+    await box.send({ t: "delta", turn, text: "Water" });
+    await box.send({ t: "delta", turn, text: "Water them at dusk" });
+    await tick(0);
+    expect(await gateway().replies()).toHaveLength(1);
+    await tick(1000);
+    await box.durable({ t: "finished", turn, outcome: { kind: "done" }, reply: "Water them at dusk, deeply.", usage: null, at: now() });
+    await tick(1000);
+    expect((await gateway().replies()).map((r) => [r.bot, r.target, r.text, r.handle])).toEqual([
+      ["brew-site", target, WORKING_TEXT, null],
+      ["brew-site", target, "Water them at dusk", "ts1"],
+      ["brew-site", target, "Water them at dusk, deeply.", "ts1"],
+    ]);
+    expect(await rows("SELECT state FROM outbox")).toEqual([{ state: "settled" }]);
+    await tick(60_000);
+    expect(await gateway().replies()).toHaveLength(3);
+  });
+
+  it("tries a failed post again, and tells the owner when Slack never takes it", async () => {
+    await gateway().replies(100);
+    const { box, turn } = await asked();
+    const phone = await device();
+    await box.durable({ t: "finished", turn, outcome: { kind: "done" }, reply: "Done.", usage: null, at: now() });
+    for (let i = 0; i < 12; i++) await tick(60_000);
+    expect((await gateway().replies(0)).filter((r) => r.text === "Done.")).toHaveLength(8);
+    expect(phone.lines("brew-site").filter(([, text]) => text === "Could not post the reply in Slack: ratelimited.")).toHaveLength(1);
+    expect(await rows("SELECT state, tries FROM outbox")).toEqual([{ state: "settled", tries: 8 }]);
+  });
+
+  it("keeps a run the owner started in Bucky out of Slack", async () => {
+    const box = await Box.connect("bot-brew", { caps: ["config", "info"] });
+    const phone = await device();
+    await phone.send({ t: "send", bot: "brew-site", clientId: "c1", text: "hi" });
+    await box.durable({ t: "accepted", turn: "c:c1" });
+    await box.durable({ t: "started", turn: "c:c1", session: box.turns()[0]!.session.id, at: now() });
+    await box.durable({ t: "finished", turn: "c:c1", outcome: { kind: "done" }, reply: "hello", usage: null, at: now() });
+    await tick(1000);
+    expect(await gateway().replies()).toEqual([]);
+  });
+});
+
+describe("the owner's Slack settings for a bot", () => {
+  const post = (path: string, body: unknown, method = "POST") => call(path, { session: "cs_phone", method, body: JSON.stringify(body) });
+
+  it("links a workspace, sends the owner to install the bot's app, and records the connection the gateway made", async () => {
+    await Box.connect("bot-brew", { caps: ["config", "info"] });
+    const phone = await device();
+    expect(await (await post("/v1/client/slack", { refreshToken: "xoxe.xoxp-1" })).json()).toEqual({ error: "Paste the Refresh Token: it starts with xoxe-, not xoxe.xoxp-." });
+    expect(await (await post("/v1/client/slack", { refreshToken: "xoxe-1-A" })).json()).toEqual({ team: "T1", label: "Slack workspace T1", createdAt: 1 });
+    expect(await (await call("/v1/client/slack", { session: "cs_phone" })).json()).toEqual([{ team: "T1", label: "Slack workspace T1", createdAt: 1 }]);
+    expect(await (await post("/v1/client/bots/brew-site/slack", { team: "T1" })).json()).toEqual({ url: "https://slack.com/oauth/v2/authorize?client_id=C1&state=owner.n1" });
+    expect((await gateway().bots()).at(-1)).toEqual(["slackAttach", "brew-site", "brew-site", "T1"]);
+
+    await desk(env).connectionChanged("brew-site", { id: "slack", provider: "slack", label: "Garden Co" }, "slack");
+    expect(phone.lines("brew-site").at(-1)).toEqual(["note", "Connected to Garden Co. Invite the bot to a channel to use it there."]);
+    const info = (await (await call("/v1/client/bots/brew-site/info", { session: "cs_phone" })).json()) as Settings;
+    expect(info.connections).toEqual([{ id: "slack", provider: "slack", label: "Garden Co", canAsk: [] }]);
+  });
+
+  it("sets who besides the owner may ask, and removes the bot's Slack", async () => {
+    await Box.connect("bot-brew", { caps: ["config", "info"] });
+    await connectSlack([]);
+    expect((await post("/v1/client/bots/brew-site/slack/can-ask", { canAsk: [{ id: "ana", name: "Ana" }] }, "PUT")).status).toBe(400);
+    const set = (await (await post("/v1/client/bots/brew-site/slack/can-ask", { canAsk: [{ id: "U2", name: "Ana" }, { id: "U2", name: "Ana again" }] }, "PUT")).json()) as Settings;
+    expect(set.connections![0].canAsk).toEqual([{ id: "U2", name: "Ana" }]);
+    expect(await trigger([event({ actor: ANA })])).toEqual([{ event: "Ev1", runs: 1, privateNote: null }]);
+
+    const removed = (await (await post("/v1/client/bots/brew-site/slack", {}, "DELETE")).json()) as Settings;
+    expect(removed.connections).toEqual([]);
+    expect((await gateway().bots()).at(-1)).toEqual(["slackDetach", "brew-site"]);
+    expect((await call("/v1/client/bots/brew-site/slack", { method: "DELETE" })).status).toBe(401);
   });
 });

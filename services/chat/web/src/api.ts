@@ -1,6 +1,7 @@
 import { startAuthentication, startRegistration } from "@simplewebauthn/browser";
 import type { LibraryChange, LibraryFile, LibrarySync, LibraryTree, TranscriptStep } from "../../src/clientwire";
 import type { Change, Settings } from "../../src/config";
+import type { SlackLinkView } from "../../../gateway/src/connector";
 import type { ModelLoginView, ModelProvider, ModelSettings, SignInAnswer, SignInStep } from "../../../gateway/src/modelauth";
 
 export class ApiError extends Error {
@@ -106,6 +107,26 @@ export function changeInfo(scope: string, base: number, change: Change): Promise
 /** Takes back one change of a bot's settings; the Desk refuses it once a later change of the same setting exists. */
 export async function undoChange(bot: string, id: number): Promise<void> {
   await call("POST", `/v1/client/bots/${encodeURIComponent(bot)}/info`, { request: crypto.randomUUID(), change: { op: "undo", id } });
+}
+
+export function slackLinks(): Promise<SlackLinkView[]> {
+  return call("GET", "/v1/client/slack");
+}
+
+export function linkSlack(refreshToken: string): Promise<SlackLinkView> {
+  return call("POST", "/v1/client/slack", { refreshToken });
+}
+
+export function attachSlack(bot: string, team: string): Promise<{ url: string }> {
+  return call("POST", `/v1/client/bots/${encodeURIComponent(bot)}/slack`, { team });
+}
+
+export function detachSlack(bot: string): Promise<Settings> {
+  return call("DELETE", `/v1/client/bots/${encodeURIComponent(bot)}/slack`);
+}
+
+export function setSlackCanAsk(bot: string, canAsk: { id: string; name: string }[]): Promise<Settings> {
+  return call("PUT", `/v1/client/bots/${encodeURIComponent(bot)}/slack/can-ask`, { canAsk });
 }
 
 export async function decideChange(bot: string, id: number, allow: boolean): Promise<void> {

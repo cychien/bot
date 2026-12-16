@@ -68,6 +68,10 @@ export function Chat(props: Props) {
   const busy = live !== null;
   const terminal = tab.view === "terminal" && !!tab.ticket;
   const [menu, setMenu] = useState(false);
+  const tabBar = useRef<HTMLElement>(null);
+  useEffect(() => {
+    tabBar.current?.querySelector('[aria-selected="true"]')?.scrollIntoView({ block: "nearest", inline: "nearest" });
+  }, [tab.id, props.tabs.length]);
   const confirm = useRef<HTMLDialogElement>(null);
   const renaming = useRef<HTMLDialogElement>(null);
   const reopening = useRef<HTMLDialogElement>(null);
@@ -230,7 +234,7 @@ export function Chat(props: Props) {
         </div>
       </header>
       {props.tabs.length > 1 && (
-        <nav className="tab-bar" role="tablist" aria-label="Tabs">
+        <nav ref={tabBar} className="tab-bar" role="tablist" aria-label="Tabs">
           {props.tabs.map(({ tab: t, mark }) => (
             <button
               key={t.id}

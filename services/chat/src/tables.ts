@@ -43,6 +43,7 @@ const COLUMNS = [
   ["turns", "info", "TEXT"],
   ["turns", "info_told", "INTEGER NOT NULL DEFAULT 0"],
   ["turns", "reply_to", "TEXT"],
+  ["outbox", "posted_at", "INTEGER"],
   ["tabs", "automation", "TEXT"],
   ["tabs", "view", "TEXT NOT NULL DEFAULT 'chat'"],
   ["chat_messages", "context_seq", "INTEGER"],

@@ -340,7 +340,7 @@ code, pre { font-family: ui-monospace, "SF Mono", Menlo, monospace; }
 .model-picks .field { width: 100%; margin: 4px 0 2px; padding: 9px 10px; border: 1px solid var(--line); border-radius: 10px; background: var(--bg); font: inherit; }
 .device-signin { display: grid; gap: 10px; justify-items: start; }
 .confirm .device-step { margin: 0; font-size: 0.95rem; color: var(--fg); }
-.confirm .device-step a { color: var(--accent); font-weight: 500; }
+.confirm .device-step a, .confirm .steps a { color: var(--accent); font-weight: 500; }
 .confirm .device-code { margin: 0; font-size: 1.6rem; font-weight: 600; letter-spacing: 0.12em; color: var(--fg); }
 .chat-head .icon.on { color: var(--accent); }
 @media (max-width: 767px) {
@@ -374,3 +374,9 @@ code, pre { font-family: ui-monospace, "SF Mono", Menlo, monospace; }
 .check-label input { margin: 3px 0 0; accent-color: var(--accent); }
 .tab-routine { flex: none; color: var(--muted); }
 .tab.selected .tab-routine { color: var(--fg); }
+
+.steps { margin-top: 0; padding-left: 20px; display: grid; gap: 4px; }
+.people-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
+.people-row { display: grid; grid-template-columns: 1fr 1fr auto; gap: 8px; align-items: center; }
+.confirm .people-row .field { min-width: 0; margin: 0; }
+.add-person { align-self: flex-start; justify-self: start; margin-left: -6px; }

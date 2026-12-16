@@ -26,6 +26,9 @@ import {
 } from "./modelauth";
 import { kek, seal, unseal } from "./seal";
 import { randomToken } from "./util";
+import { slackCall } from "./connectors/slack";
+import type { SlackLinkView } from "./connector";
+import { type SlackHook, SlackStore } from "./connectors/slackstore";
 
 export interface Lent {
   value: ModelCredential;
@@ -74,8 +77,49 @@ export class Vault extends DurableObject<Env> {
     return row ?? { error: "bot_limit" as const, message: `This plan allows ${maxBots} ${maxBots === 1 ? "bot" : "bots"}.` };
   }
 
-  async endBot(bot: BotId): Promise<void> {
+  async endBot(bot: BotId, account?: AccountId): Promise<void> {
     this.ctx.storage.sql.exec("UPDATE bots SET ended_at = ? WHERE bot = ? AND ended_at IS NULL", Date.now(), bot);
+    if (account) await this.slack(account).detach(bot, Date.now());
+  }
+
+  async slackLinks(account: AccountId): Promise<SlackLinkView[]> {
+    return this.slack(account).links();
+  }
+
+  async slackLink(account: AccountId, refresh: string): Promise<SlackLinkView | { error: string }> {
+    return this.slack(account).link(refresh, Date.now());
+  }
+
+  async slackAttach(account: AccountId, bot: BotId, name: string, team: string, origin: string): Promise<{ url: string } | { error: string }> {
+    return this.slack(account).attach(bot, name, team, origin, Date.now());
+  }
+
+  async slackInstalled(account: AccountId, nonce: string, code: string, origin: string): Promise<{ bot: BotId; label: string } | { error: string }> {
+    return this.slack(account).installed(nonce, code, origin);
+  }
+
+  async slackHook(account: AccountId, hook: string): Promise<SlackHook | null> {
+    return this.slack(account).hook(hook);
+  }
+
+  async slackNames(account: AccountId, bot: BotId, user: string, channel: string): Promise<{ user: string; channel: string }> {
+    return this.slack(account).names(bot, user, channel);
+  }
+
+  async slackNote(account: AccountId, bot: BotId, channel: string, user: string, thread: string | null, text: string): Promise<boolean> {
+    return this.slack(account).note(bot, channel, user, thread, text);
+  }
+
+  async slackReply(account: AccountId, bot: BotId, ref: string, text: string, handle: string | null): Promise<{ handle: string } | { error: string }> {
+    return this.slack(account).reply(bot, ref, text, handle);
+  }
+
+  async slackDetach(account: AccountId, bot: BotId): Promise<{ ok: true } | { error: string }> {
+    return this.slack(account).detach(bot, Date.now());
+  }
+
+  private slack(account: AccountId): SlackStore {
+    return new SlackStore(this.ctx.storage.sql, () => kek(this.env), slackCall(fetch, this.env.SLACK_API), () => account);
   }
 
   async modelSettings(): Promise<ModelSettings> {
