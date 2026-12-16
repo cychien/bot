@@ -126,6 +126,29 @@ async function library(request: Request, env: Env, site: ClientSite, token: stri
   return json({ error: "not_found" }, 404);
 }
 
+const answered = <T extends object>(answer: T | { error: string }) => ("error" in answer ? json(answer, 400) : json(answer));
+
+/** The account's model sign-ins, kept sealed in the gateway's Vault: nothing here ever holds or answers a secret. */
+async function models(request: Request, env: Env, token: string, path: string): Promise<Response> {
+  const method = request.method;
+  if (path === "/v1/client/models" && method === "GET") return answered(await env.GATEWAY.modelSettings(token));
+  const b = method === "POST" ? await body(request) : {};
+  const provider = b.provider === "openai" ? "openai" : b.provider === "anthropic" ? "anthropic" : null;
+  if (path === "/v1/client/models/keys" && method === "POST" && provider) return answered(await env.GATEWAY.addModelKey(token, provider, String(b.value ?? "")));
+  if (path === "/v1/client/models/signin" && method === "POST" && provider) {
+    const step = typeof b.finish === "string" ? { finish: b.finish } : { start: true as const };
+    return answered(await env.GATEWAY.addModelSignIn(token, provider, step));
+  }
+  if (path === "/v1/client/models/use" && method === "POST" && provider) {
+    const bot = typeof b.bot === "string" && b.bot ? b.bot : null;
+    const login = typeof b.login === "string" && b.login ? b.login : null;
+    return answered(await env.GATEWAY.useModelLogin(token, bot, provider, login));
+  }
+  const login = /^\/v1\/client\/models\/(ml_[A-Za-z0-9_-]+)$/.exec(path);
+  if (login && method === "DELETE") return answered(await env.GATEWAY.removeModelLogin(token, login[1]!));
+  return json({ error: "not_found" }, 404);
+}
+
 export async function clientRoute(request: Request, env: Env, path: string): Promise<Response> {
   const site = clientSite(env);
   if (!site) return json({ error: "the client is not configured" }, 503);
@@ -159,6 +182,7 @@ export async function clientRoute(request: Request, env: Env, path: string): Pro
   }
   if (path === "/v1/client/me" && method === "GET") return json({ device: session.device });
   if (path.startsWith("/v1/client/library")) return library(request, env, site, token, path);
+  if (path.startsWith("/v1/client/models")) return models(request, env, token, path);
   const info = /^\/v1\/client\/bots\/([^/]+)\/info$/.exec(path);
   if (info && (method === "GET" || method === "POST")) {
     const scope = decodeURIComponent(info[1]!);

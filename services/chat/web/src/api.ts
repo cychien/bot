@@ -1,6 +1,7 @@
 import { startAuthentication, startRegistration } from "@simplewebauthn/browser";
 import type { LibraryChange, LibraryFile, LibrarySync, LibraryTree, TranscriptStep } from "../../src/clientwire";
 import type { Change, Settings } from "../../src/config";
+import type { ModelLoginView, ModelProvider, ModelSettings, SignInAnswer, SignInStep } from "../../../gateway/src/modelauth";
 
 export class ApiError extends Error {
   constructor(
@@ -89,4 +90,24 @@ export function botInfo(scope: string): Promise<Settings> {
 
 export function changeInfo(scope: string, base: number, change: Change): Promise<Settings> {
   return call("POST", `/v1/client/bots/${encodeURIComponent(scope)}/info`, { request: crypto.randomUUID(), base, change });
+}
+
+export function modelSettings(): Promise<ModelSettings> {
+  return call("GET", "/v1/client/models");
+}
+
+export function addModelKey(provider: ModelProvider, value: string): Promise<ModelLoginView> {
+  return call("POST", "/v1/client/models/keys", { provider, value });
+}
+
+export function addModelSignIn(provider: ModelProvider, step: SignInStep): Promise<Exclude<SignInAnswer, { error: string }>> {
+  return call("POST", "/v1/client/models/signin", { provider, ...step });
+}
+
+export function pickModelLogin(bot: string | null, provider: ModelProvider, login: string | null): Promise<{ ok: true }> {
+  return call("POST", "/v1/client/models/use", { bot, provider, login });
+}
+
+export function removeModelLogin(id: string): Promise<{ ok: true }> {
+  return call("DELETE", `/v1/client/models/${encodeURIComponent(id)}`);
 }

@@ -8,7 +8,7 @@
 //     "telemetry": "https://telemetry.<account>.workers.dev/otlp/v1/logs",
 //     "gateway": "https://gateway.<domain>",
 //     "claude": "claude",                                       (optional)
-//     "modelAuth": { "kind": "subscription" },                  (optional)
+//     "modelAuth": { "kind": "gateway" },                       (optional; "subscription" by default)
 //     "spriteEnv": "/.sprite/bin/sprite-env",                   (optional; no keep-awake lease without it)
 //     "hold": { "graceS": 60, "processGraceS": 3600, "doorbellPort": 8080 } }   (optional, each field)
 import { readFileSync } from "node:fs";
@@ -25,7 +25,10 @@ export type ModelAuth =
   | { kind: "subscription" }
   /** ANTHROPIC_API_KEY read from `keyEnv`; `baseUrl` (for example Cloudflare AI Gateway's Anthropic endpoint) when model
    * traffic should be metered and capped in dollars there. CLAUDE_CODE_OAUTH_TOKEN is removed. */
-  | { kind: "api-key"; keyEnv: string; baseUrl: string | null };
+  | { kind: "api-key"; keyEnv: string; baseUrl: string | null }
+  /** The gateway's model proxy: the box asks `GET /v1/machine/auth` for placeholders that carry only the bot token, and
+   * the gateway swaps in the account's own sign-in. No model credential is on the machine. */
+  | { kind: "gateway" };
 
 /** When the box holds its link to the Desk and its Claude Code processes. The Sprite goes warm 17-50 s after it is idle
  * and keeps its processes; an idle `claude` holding connections to Anthropic was measured not to keep it awake. So
@@ -131,13 +134,14 @@ function modelAuth(value: unknown): ModelAuth {
   if (value === undefined) return { kind: "subscription" };
   const v = fields(value, "modelAuth");
   if (v.kind === "subscription") return { kind: "subscription" };
+  if (v.kind === "gateway") return { kind: "gateway" };
   if (v.kind === "api-key") {
     const keyEnv = text(v.keyEnv, "modelAuth.keyEnv");
     if (!ENV_NAME.test(keyEnv)) throw new ConfigError("modelAuth.keyEnv must be an environment variable name");
     const baseUrl = v.baseUrl === undefined || v.baseUrl === null ? null : url(v.baseUrl, "modelAuth.baseUrl", "https:").href;
     return { kind: "api-key", keyEnv, baseUrl };
   }
-  throw new ConfigError('modelAuth.kind must be "subscription" or "api-key"');
+  throw new ConfigError('modelAuth.kind must be "subscription", "api-key", or "gateway"');
 }
 
 export interface SpriteIdentity {

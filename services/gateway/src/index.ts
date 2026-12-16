@@ -1,4 +1,6 @@
-import { identify } from "./tokens";
+import { identify, machineCaller, presentedToken } from "./tokens";
+import { machineAuth, modelProxy, type ModelRoute } from "./modelproxy";
+import { gitProxy, githubApiProxy, parseGitPath } from "./gitproxy";
 import { deploySecretsRoute, setupTokenRoute } from "./setup";
 import { AccessError, adminEmail, sameOrigin } from "./access";
 import { httpAnswer, origin, runCall } from "./call";
@@ -250,7 +252,20 @@ async function owner(request: Request, env: Env, ctx: ExecutionContext, path: st
 
 export default {
   async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
-    const path = new URL(request.url).pathname;
+    const url = new URL(request.url);
+    const path = url.pathname;
+    const model = /^\/model\/(anthropic|openai|chatgpt)(\/.*)$/.exec(path);
+    if (model) return modelProxy(request, env, ctx, model[1] as ModelRoute, model[2]);
+    if (path.startsWith("/git/")) {
+      const git = parseGitPath(request.method, path, url.search);
+      return git ? gitProxy(request, env, ctx, git) : json({ message: "Only git's smart-HTTP paths are proxied." }, 404);
+    }
+    if (path.startsWith("/github/api/")) return githubApiProxy(request, env, ctx, path, url.search);
+    if (path === "/v1/machine/auth" && request.method === "GET") {
+      const token = presentedToken(request);
+      const caller = await machineCaller(env, token, Date.now());
+      return caller && token ? json(await machineAuth(env, caller.who, token, url.origin), 200, { "cache-control": "no-store" }) : unauthorized();
+    }
     if (path === "/v1/operations") {
       const machine = await client(request, env);
       return machine instanceof Response ? machine : json({ operations: menu() });

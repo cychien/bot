@@ -2023,7 +2023,7 @@ describe("a bot's own Sprite", () => {
     }
     delete (env as { BOT_TEMPLATE?: string }).BOT_TEMPLATE;
     delete (env as { CLAUDE_CODE_OAUTH_TOKEN?: string }).CLAUDE_CODE_OAUTH_TOKEN;
-    expect(await rpc().makeBot("garden", "job")).toEqual({ error: "The gateway has no BOT_TEMPLATE, CLAUDE_CODE_OAUTH_TOKEN." });
+    expect(await rpc().makeBot("garden", "job")).toEqual({ error: "The gateway has no BOT_TEMPLATE." });
     expect(seen).toEqual([]);
   });
 

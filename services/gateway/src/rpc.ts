@@ -2,7 +2,7 @@
 // A Worker reaches it only by naming this class in its own wrangler config (`services: [{ binding, service:
 // "gateway", entrypoint: "GatewayRpc" }]`), which only the account's owner can deploy. It holds no logic of
 // its own: each method is the function a public route already runs.
-import { FOUNDER, type AccountId, type SignedIn } from "./identity";
+import { FOUNDER, type AccountId, type BotId, type SignedIn } from "./identity";
 import { identify } from "./tokens";
 import { WorkerEntrypoint } from "cloudflare:workers";
 import { deleteBot, makeBot } from "./bots";
@@ -42,6 +42,8 @@ import { described } from "./operations";
 import { PasskeyError, assertionOptions, register, registrationOptions, verifyAssertion } from "./passkey";
 import { setupCommand } from "./setup";
 import { spending } from "./spending";
+import { DEFAULT_BOT, MODEL_PROVIDERS, labelOf, parsePasted, type ModelLoginView, type ModelProvider, type ModelSettings, type SignInAnswer, type SignInStep } from "./modelauth";
+import { vault } from "./vault";
 
 export class GatewayRpc extends WorkerEntrypoint<Env> implements GatewayContract {
   async installationToken(repo: string, access: Access, caller: RpcCaller): Promise<Minted | Refusal> {
@@ -196,6 +198,44 @@ export class GatewayRpc extends WorkerEntrypoint<Env> implements GatewayContract
 
   async deleteBot(sprite: string): Promise<BotAnswer> {
     return deleteBot(this.env, String(sprite));
+  }
+
+  async modelSettings(token: string): Promise<ModelSettings | ClientRefusal> {
+    const who = await this.signedIn(token);
+    return who ? vault(this.env, who.account).modelSettings() : SIGNED_OUT;
+  }
+
+  async addModelKey(token: string, provider: ModelProvider, value: string): Promise<ModelLoginView | ClientRefusal> {
+    const who = await this.signedIn(token);
+    if (!who) return SIGNED_OUT;
+    if (!MODEL_PROVIDERS.includes(provider)) return { error: "No such model provider." };
+    const secret = parsePasted(provider, String(value ?? ""));
+    if ("error" in secret) return secret;
+    const added = await vault(this.env, who.account).putModelLogin(who.account, secret, labelOf(secret));
+    console.log(JSON.stringify({ "event.name": "gateway.model_login_added", "gateway.provider": provider, "gateway.kind": secret.kind }));
+    return added;
+  }
+
+  async addModelSignIn(token: string, provider: ModelProvider, step: SignInStep): Promise<SignInAnswer> {
+    const who = await this.signedIn(token);
+    if (!who) return SIGNED_OUT;
+    if (provider !== "openai") return { error: "Sign in to Claude with the token `claude setup-token` prints." };
+    const box = vault(this.env, who.account);
+    if (step && "start" in step) return box.chatgptStart(who.account);
+    if (step && typeof step.finish === "string") return box.chatgptFinish(who.account, step.finish);
+    return { error: "Start the sign-in, then finish it with its poll handle." };
+  }
+
+  async useModelLogin(token: string, bot: string | null, provider: ModelProvider, login: string | null): Promise<{ ok: true } | ClientRefusal> {
+    const who = await this.signedIn(token);
+    if (!who) return SIGNED_OUT;
+    return vault(this.env, who.account).useModelLogin(bot === null ? DEFAULT_BOT : (bot as BotId), provider, login === null ? null : String(login));
+  }
+
+  async removeModelLogin(token: string, id: string): Promise<{ ok: true } | ClientRefusal> {
+    const who = await this.signedIn(token);
+    if (!who) return SIGNED_OUT;
+    return (await vault(this.env, who.account).removeModelLogin(String(id))) ? { ok: true } : { error: "No such sign-in." };
   }
 }
 

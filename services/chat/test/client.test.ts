@@ -478,6 +478,41 @@ describe("setting a repository up from the client", () => {
   });
 });
 
+describe("model sign-ins", () => {
+  const post = (path: string, body: unknown) => call(path, { method: "POST", session: "cs_phone", body: JSON.stringify(body) });
+
+  it("lists, adds, picks, and removes the account's sign-ins through the gateway, for a signed-in device only", async () => {
+    expect((await call("/v1/client/models")).status).toBe(401);
+    expect(await (await call("/v1/client/models", { session: "cs_phone" })).json()).toEqual({
+      logins: [{ id: "ml_1", provider: "anthropic", kind: "subscription", label: "Claude subscription", state: "ok", createdAt: 1 }],
+      defaults: { anthropic: "ml_1" },
+      bots: {},
+    });
+    const added = await post("/v1/client/models/keys", { provider: "openai", value: "sk-proj-abcd1234" });
+    expect(await added.json()).toEqual({ id: "ml_2", provider: "openai", kind: "api-key", label: "API key …1234", state: "ok", createdAt: 1 });
+    const refused = await post("/v1/client/models/keys", { provider: "openai", value: "nope" });
+    expect([refused.status, await refused.json()]).toEqual([400, { error: "That is not a key." }]);
+    expect((await post("/v1/client/models/keys", { provider: "gemini", value: "sk-x" })).status).toBe(404);
+    expect((await call("/v1/client/models/keys", { method: "POST", session: "cs_phone", origin: "https://evil.example.net", body: "{}" })).status).toBe(403);
+    expect(await (await post("/v1/client/models/signin", { provider: "openai" })).json()).toEqual({ pending: { code: "ABCD-1234", url: "https://auth.openai.com/codex/device", poll: "p1", interval: 5 } });
+    expect(await (await post("/v1/client/models/signin", { provider: "openai", finish: "p1" })).json()).toEqual({ waiting: true });
+    expect(await (await post("/v1/client/models/use", { provider: "anthropic", bot: "brew-site", login: "ml_1" })).json()).toEqual({ ok: true });
+    expect(await (await post("/v1/client/models/use", { provider: "anthropic", bot: "", login: "" })).json()).toEqual({ ok: true });
+    expect((await call("/v1/client/models/ml_1", { method: "DELETE", session: "cs_phone" })).status).toBe(200);
+    expect((await call("/v1/client/models/ml_9", { method: "DELETE", session: "cs_phone" })).status).toBe(400);
+    expect((await gateway().bots()).filter((c) => String(c[0]).includes("odel"))).toEqual([
+      ["addModelKey", "openai", "sk-proj-abcd1234"],
+      ["addModelKey", "openai", "nope"],
+      ["addModelSignIn", "openai", { start: true }],
+      ["addModelSignIn", "openai", { finish: "p1" }],
+      ["useModelLogin", "brew-site", "anthropic", "ml_1"],
+      ["useModelLogin", null, "anthropic", null],
+      ["removeModelLogin", "ml_1"],
+      ["removeModelLogin", "ml_9"],
+    ]);
+  });
+});
+
 describe("the library", () => {
   const B = "b".repeat(40);
   const C = "c".repeat(40);

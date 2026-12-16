@@ -29,9 +29,11 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-SECRETS = ("BOT_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN")
-# A token limited to one Sprite cannot set its URLs public; the gateway does that now.
-RETIRED_SECRETS = ("SPRITE_TOKEN",)
+SECRETS = ("BOT_TOKEN",)
+# A token limited to one Sprite cannot set its URLs public; the gateway does that now. The Claude token stays in the
+# account's Vault: Claude Code reaches its model through the gateway's proxy with the bot token alone.
+RETIRED_SECRETS = ("SPRITE_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN")
+MODEL_AUTH = {"kind": "gateway"}
 IMAGE_BACKUP = ".claude.image"
 PROFILE_LINE = '[ -f "$HOME/.agents/env.sh" ] && . "$HOME/.agents/env.sh"'
 HOLD = {"graceS": 60, "processGraceS": 21600}
@@ -339,7 +341,7 @@ def box(a):
         "telemetry": a.telemetry,
         "gateway": a.gateway,
         "claude": shutil.which("claude") or "claude",
-        "modelAuth": {"kind": "subscription"},
+        "modelAuth": MODEL_AUTH,
         "hold": {**HOLD, "doorbellPort": a.doorbell_port},
         "spriteEnv": sprite_env,
     })
@@ -435,7 +437,7 @@ def park():
 
 # What the gateway hands a fork of the template in this step's environment, so they are written as the Sprite's own
 # user: the Sprites file API writes as root, which the box could not read.
-BOT_SECRETS = ("BOT_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN")
+BOT_SECRETS = ("BOT_TOKEN",)
 SKILLS_UPDATE_TIMEOUT_S = 90  # inside the gateway's 120 s step
 
 
@@ -484,6 +486,32 @@ def bot(a):
     print(f"bot: {a.project} on {a.sprite}, the box started")
 
 
+def box_speaks_gateway():
+    return (skit_checkout() / "services" / "box" / "src" / "machineauth.ts").is_file()
+
+
+def gateway():
+    """Move a running Sprite's Claude Code onto the gateway's model proxy, in the order that never strands its box: the
+    box's code first (an old box crash-loops on a config it cannot parse), then its config, then the shell environment
+    without the Claude token, whose file goes, then a restart. Safe to run again."""
+    if not box_speaks_gateway():
+        run(["python3", str(skit_checkout() / "skit" / "skit.py"), "update"])
+        if not box_speaks_gateway():
+            raise Failed("the box in this checkout cannot run on the gateway yet: update skit to a commit that has it")
+    config_file = agents() / "box" / "config.json"
+    config = read_json(config_file)
+    if not config:
+        raise Failed(f"{config_file} is missing: this Sprite has no box")
+    config["modelAuth"] = MODEL_AUTH
+    write_json(config_file, config)
+    env(config["gateway"], config["telemetry"])
+    stopped = subprocess.run(["sprite-env", "services", "stop", "http"], capture_output=True, text=True)
+    if stopped.returncode != 0 and "not running" not in stopped.stderr + stopped.stdout:
+        raise Failed(f"stopping the box: {stopped.stderr.strip() or stopped.stdout.strip()}")
+    run(["sprite-env", "services", "start", "http"])
+    print("gateway: Claude Code reaches its model through the gateway; no Claude token is on this Sprite")
+
+
 def check(user, parked=False):
     """What a live run must show: our Claude configuration only, skit's hooks, the tools MCP server, the box as the only
     private service beside previews, and the guest API reachable."""
@@ -498,6 +526,11 @@ def check(user, parked=False):
         problems.append(f"{settings_file} lets Claude Code add its co-author line to commits")
     if not read_json(settings_file).get("hooks"):
         problems.append(f"{settings_file} registers no hooks")
+    env_sh = agents() / "env.sh"
+    exported = env_sh.read_text(errors="replace") if env_sh.exists() else ""
+    for name in RETIRED_SECRETS:
+        if (agents() / "secrets" / name).exists() or name in exported:
+            problems.append(f"{name} is still on this Sprite")
     if "tools" not in read_json(home() / ".claude.json").get("mcpServers", {}):
         problems.append("the tools MCP server is missing")
     skills, ours = home() / ".claude" / "skills", agents() / "skills"
@@ -550,6 +583,7 @@ def main(argv):
     steps.add_parser("preview")
     steps.add_parser("keep")
     steps.add_parser("park")
+    steps.add_parser("gateway")
     p = steps.add_parser("bot")
     for flag in ("sprite", "url", "project"):
         p.add_argument(f"--{flag}", required=True)
@@ -578,6 +612,8 @@ def main(argv):
             keep()
         elif a.step == "park":
             park()
+        elif a.step == "gateway":
+            gateway()
         elif a.step == "bot":
             bot(a)
         else:

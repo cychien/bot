@@ -126,8 +126,6 @@ class Harness(unittest.TestCase):
         (self.home / ".ssh").mkdir(parents=True)
         self.bot = self.base / "bot-token"
         self.bot.write_text(BOT + "\n")
-        self.oauth = self.base / "oauth-token"
-        self.oauth.write_text(OAUTH + "\n")
         self.said, self.issued = [], []
 
     def issue(self, sprite):
@@ -143,15 +141,14 @@ class Harness(unittest.TestCase):
 
     def new(self, runner, *extra, before=()):
         return self.main(*before, "--org", "acme", "new", "blog", "--repo", "https://github.com/o/blog.git", "--repo",
-                         "https://github.com/o/notes", "--bot-token-file", str(self.bot), "--oauth-token-file",
-                         str(self.oauth), *extra, runner=runner)
+                         "https://github.com/o/notes", "--bot-token-file", str(self.bot), *extra,
+                         runner=runner)
 
     def provisioning(self, secrets=None):
         """Every command after the Sprite is in place, in order."""
         return [
             ([*SCP, str(SPRITES / "remote.py"), "project-blog--default--acme@sprites.dev:/tmp/sprites-remote.py"], None),
-            *(secrets if secrets is not None else [(step("secret", "BOT_TOKEN"), self.bot),
-                                                   (step("secret", "CLAUDE_CODE_OAUTH_TOKEN"), self.oauth)]),
+            *(secrets if secrets is not None else [(step("secret", "BOT_TOKEN"), self.bot)]),
             (step("claude", "--tools", "https://tools.xyz030206.workers.dev/mcp"), None),
             ([*SCP, str(ROOT / "install.py"), "project-blog--default--acme@sprites.dev:/tmp/bot-install.py"], None),
             (guest("python3", "-I", "/tmp/bot-install.py", "all", "--agent", "claude", "--ref", "main"), None),
@@ -228,41 +225,23 @@ class New(Harness):
         return self.main("--org", "acme", "new", "blog", "--repo", "https://github.com/o/blog.git", "--repo",
                          "https://github.com/o/notes", runner=runner)
 
-    def shared_claude_token(self):
-        path = self.home / ".agents" / "secrets" / "claude-code-oauth.token"
-        path.parent.mkdir(parents=True)
-        path.write_text(OAUTH + "\n")
-        return path
-
-    def test_with_no_token_files_the_gateway_issues_the_bot_token_and_every_project_shares_the_claude_token(self):
-        shared = self.shared_claude_token()
+    def test_with_no_token_file_the_gateway_issues_the_bot_token_and_no_claude_token_reaches_the_sprite(self):
         plane = ControlPlane()
         code, out, err = self.bare_new(plane)
         self.assertEqual((code, err), (0, ""))
         self.assertEqual(self.issued, ["project-blog"])
         sent = [(argv, stdin.text if isinstance(stdin, project.Value) else stdin) for argv, stdin in plane.calls]
         self.assertEqual(sent, self.fresh_sequence([(step("has-secret", "BOT_TOKEN"), None),
-                                                    (step("secret", "BOT_TOKEN"), ISSUED),
-                                                    (step("secret", "CLAUDE_CODE_OAUTH_TOKEN"), shared)]))
+                                                    (step("secret", "BOT_TOKEN"), ISSUED)]))
         self.assertIn("project-blog: a bot token from the gateway", self.said)
         self.assertNotIn(ISSUED, out + err + json.dumps([c[0] for c in plane.calls]) + repr([c[1] for c in plane.calls]))
 
     def test_a_sprite_that_holds_a_bot_token_keeps_it_and_nothing_is_issued(self):
-        shared = self.shared_claude_token()
         plane = ControlPlane(holds_bot_token=True)
         code, _, err = self.bare_new(plane)
         self.assertEqual((code, err, self.issued), (0, "", []))
-        self.assertEqual(plane.calls, self.fresh_sequence([(step("has-secret", "BOT_TOKEN"), None),
-                                                           (step("secret", "CLAUDE_CODE_OAUTH_TOKEN"), shared)]))
+        self.assertEqual(plane.calls, self.fresh_sequence([(step("has-secret", "BOT_TOKEN"), None)]))
         self.assertIn("project-blog: keeps its bot token", self.said)
-
-    def test_without_the_shared_claude_token_nothing_runs_and_the_error_says_how_to_make_it(self):
-        plane = ControlPlane()
-        code, _, err = self.bare_new(plane)
-        self.assertEqual((code, plane.calls, self.issued), (1, [], []))
-        self.assertEqual(err, f"project new: no Claude Code token at {self.home / '.agents/secrets/claude-code-oauth.token'}: "
-                              "run `claude setup-token` once and save the token it prints there (mode 600); every "
-                              "project's Sprite shares it\n")
 
     def test_the_gateway_issues_a_token_only_for_a_sprite_it_has_none_for(self):
         issue = project.issue_from_gateway(self.home)
@@ -302,13 +281,13 @@ class New(Harness):
             code, out, err = self.new(None, "--ref", "feat/assistant", before=["--dry-run"])
         lines = [line for line in self.said if line.startswith("  $ ")]
         self.assertEqual((code, err), (0, ""))
-        self.assertEqual(len(lines), 16)
+        self.assertEqual(len(lines), 15)
         self.assertEqual(lines[1], f"  $ ssh -T -o BatchMode=yes acme@sprites.dev "
                                    f"{shlex.quote(f'sprite create project-blog --input-json {shlex.quote(IDLE_JSON)}')}")
         self.assertEqual(lines[4], f"  $ ssh -T -o BatchMode=yes project-blog--default--acme@sprites.dev "
                                    f"'python3 -I /tmp/sprites-remote.py secret BOT_TOKEN' < {self.bot}")
-        self.assertIn("all --agent claude --ref feat/assistant", lines[8])
-        self.assertIn(f"--url {URL}", lines[13])
+        self.assertIn("all --agent claude --ref feat/assistant", lines[7])
+        self.assertIn(f"--url {URL}", lines[12])
         self.assertEqual(self.said[-1], f"  write {self.home / '.ssh' / 'projects' / 'blog.conf'} and include it from "
                                         f"{self.home / '.ssh' / 'config'}")
         self.assertNotIn(BOT, out)
@@ -360,20 +339,16 @@ class New(Harness):
         }
         for argv, message in cases.items():
             plane = ControlPlane()
-            code, _, err = self.main("--org", "acme", *argv, "--bot-token-file", str(self.bot), "--oauth-token-file",
-                                     str(self.oauth), runner=plane)
+            code, _, err = self.main("--org", "acme", *argv, "--bot-token-file", str(self.bot), runner=plane)
             self.assertEqual((code, err, plane.calls), (1, message, []), argv)
         plane = ControlPlane()
-        code, _, err = self.main("new", "a" * 34, "--repo", "r/blog", "--bot-token-file", str(self.bot),
-                                 "--oauth-token-file", str(self.oauth), runner=plane)
+        code, _, err = self.main("new", "a" * 34, "--repo", "r/blog", "--bot-token-file", str(self.bot), runner=plane)
         self.assertEqual(err, f"project new: '{'a' * 34}': a project name is lowercase letters, digits, and single "
                               "dashes, at most 31 in bot-979\n")
-        code, _, err = self.main("new", "blog", "--repo", "r/blog", "--bot-token-file", str(empty), "--oauth-token-file",
-                                 str(self.oauth), runner=plane)
+        code, _, err = self.main("new", "blog", "--repo", "r/blog", "--bot-token-file", str(empty), runner=plane)
         self.assertEqual((code, err, plane.calls), (1, f"project new: --bot-token-file {empty}: not a file holding a value\n", []))
-        code, _, err = self.main("new", "blog", "--repo", "r/blog", "--bot-token-file", str(self.bot),
-                                 "--oauth-token-file", str(self.base / "missing"), runner=plane)
-        self.assertEqual((code, err), (1, f"project new: --oauth-token-file {self.base / 'missing'}: no such file\n"))
+        code, _, err = self.main("new", "blog", "--repo", "r/blog", "--bot-token-file", str(self.base / "missing"), runner=plane)
+        self.assertEqual((code, err), (1, f"project new: --bot-token-file {self.base / 'missing'}: no such file\n"))
 
 
 class Reach(Harness):
@@ -461,14 +436,13 @@ class Terminal(Harness):
             (bin_dir / name).write_text(FAKE_SSH.format(python=sys.executable))
             (bin_dir / name).chmod(0o755)
         r = subprocess.run([sys.executable, str(SPRITES / "project.py"), "--org", "acme", "new", "blog", "--repo",
-                            "https://github.com/o/blog.git", "--bot-token-file", str(self.bot), "--oauth-token-file",
-                            str(self.oauth)], env={**os.environ, "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}",
+                            "https://github.com/o/blog.git", "--bot-token-file", str(self.bot)], env={**os.environ, "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}",
                                                    "HOME": str(self.home)},
                            capture_output=True, text=True)
         lines = r.stdout.splitlines()
         self.assertEqual((r.returncode, r.stderr), (0, ""))
         self.assertEqual(lines[:4], ["project-blog: the Sprite", "project-blog: secrets", "on the Sprite: secret",
-                                     "on the Sprite: secret"])
+                                     "project-blog: Claude Code configuration, skills, and hooks"])
         self.assertLess(lines.index("project-blog: the box"), lines.index("on the Sprite: box"))
 
 
@@ -685,7 +659,7 @@ class OnTheSprite(Harness):
     def provision(self):
         self.said.clear()
         return self.main("--org", "acme", "new", "blog", "--repo", str(self.origin), "--bot-token-file", str(self.bot),
-                         "--oauth-token-file", str(self.oauth), runner=self.sprite)
+                         runner=self.sprite)
 
     def test_a_fresh_sprite_ends_with_our_configuration_and_the_box_as_its_http_service(self):
         code, _, err = self.provision()
@@ -713,7 +687,7 @@ class OnTheSprite(Harness):
             "telemetry": "https://telemetry.xyz030206.workers.dev/otlp/v1/logs",
             "gateway": "https://gateway.hirebucky.com",
             "claude": str(self.sprite.bin / "claude"),
-            "modelAuth": {"kind": "subscription"},
+            "modelAuth": {"kind": "gateway"},
             "hold": {"graceS": 60, "processGraceS": 21600, "doorbellPort": self.port},
             "spriteEnv": str(self.sprite.bin / "sprite-env"),
         })
@@ -741,35 +715,36 @@ class OnTheSprite(Harness):
         h = self.sprite.home
         secrets = h / ".agents" / "secrets"
         self.assertEqual((secrets / "BOT_TOKEN").read_text(), BOT + "\n")
-        self.assertEqual((secrets / "CLAUDE_CODE_OAUTH_TOKEN").read_text(), OAUTH + "\n")
+        self.assertEqual(sorted(p.name for p in secrets.iterdir()), ["BOT_TOKEN"])
         self.assertEqual(stat.S_IMODE(secrets.stat().st_mode), 0o700)
-        for name in ("BOT_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN"):
-            self.assertEqual(stat.S_IMODE((secrets / name).stat().st_mode), 0o600)
+        self.assertEqual(stat.S_IMODE((secrets / "BOT_TOKEN").stat().st_mode), 0o600)
         holders = [p.relative_to(h) for p in h.rglob("*") if p.is_file() and not p.is_symlink()
                    and any(s in p.read_text(errors="replace") for s in (BOT, OAUTH))]
-        self.assertEqual(sorted(map(str, holders)), [".agents/secrets/BOT_TOKEN", ".agents/secrets/CLAUDE_CODE_OAUTH_TOKEN"])
+        self.assertEqual(sorted(map(str, holders)), [".agents/secrets/BOT_TOKEN"])
         seen = json.dumps([self.sprite.outputs, [c[0] for c in self.sprite.calls], self.sprite.services_calls(), self.said])
         self.assertNotIn(BOT, seen)
         self.assertNotIn(OAUTH, seen)
 
-    def test_a_rerun_removes_the_retired_sprite_token(self):
+    def test_a_rerun_removes_the_retired_sprite_and_claude_tokens(self):
         self.provision()
-        retired = self.sprite.home / ".agents" / "secrets" / "SPRITE_TOKEN"
-        retired.write_text("SPRITE-SECRET\n")
+        secrets = self.sprite.home / ".agents" / "secrets"
+        for name in ("SPRITE_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN"):
+            (secrets / name).write_text("RETIRED-SECRET\n")
         self.provision()
-        self.assertFalse(retired.exists())
+        self.assertEqual(sorted(p.name for p in secrets.iterdir()), ["BOT_TOKEN"])
+        self.assertNotIn("CLAUDE_CODE_OAUTH_TOKEN", (self.sprite.home / ".agents" / "env.sh").read_text())
 
     def test_a_shell_and_the_box_wrapper_get_the_secrets_from_their_files(self):
         self.provision()
         h = self.sprite.home
         shell = subprocess.run(["sh", "-c", '. "$HOME/.profile"; printf "%s|%s|%s" "$BOT_TOKEN" "$CLAUDE_CODE_OAUTH_TOKEN" '
                                 '"$OTEL_EXPORTER_OTLP_HEADERS"'], env=self.sprite.env, capture_output=True, text=True)
-        self.assertEqual((shell.stdout, shell.stderr), (f"{BOT}|{OAUTH}|Authorization=Bearer {BOT}", ""))
+        self.assertEqual((shell.stdout, shell.stderr), (f"{BOT}||Authorization=Bearer {BOT}", ""))
         node = self.sprite.bin / "node"
         node.write_text('#!/bin/sh\nprintf "%s|%s|%s|%s" "$PWD" "$BOT_TOKEN" "$CLAUDE_CODE_OAUTH_TOKEN" "$*"\n')
         box = subprocess.run([str(h / ".agents" / "box" / "run")], env={"PATH": "/usr/bin:/bin"}, capture_output=True, text=True)
         main = h / ".agents" / "skit" / "source" / "services" / "box" / "src" / "main.ts"
-        self.assertEqual(box.stdout, f"{h / 'blog'}|{BOT}|{OAUTH}|{main} run")
+        self.assertEqual(box.stdout, f"{h / 'blog'}|{BOT}||{main} run")
 
     def files(self):
         h = self.sprite.home
@@ -1034,7 +1009,7 @@ class RemoteSteps(unittest.TestCase):
         calls = self.fake_skit(0)
         stamp = self.sprite.home / ".agents" / "sprites" / "skills-updated"
         args = ["bot", "--sprite", "bot-garden", "--url", "https://u", "--project", "garden"]
-        given = {"BOT_TOKEN": "bot-t", "CLAUDE_CODE_OAUTH_TOKEN": "sk-ant-oat"}
+        given = {"BOT_TOKEN": "bot-t"}
         self.assertEqual(self.step(*args, env=given), (0, "bot: garden on bot-garden, the box started\n", ""))
         self.assertEqual(calls.read_text(), "update\n")
         self.assertTrue(stamp.is_file())
@@ -1050,11 +1025,12 @@ class RemoteSteps(unittest.TestCase):
         self.fake_skit(0)
         args = ["bot", "--sprite", "bot-garden", "--url", "https://http--bot-garden--default--acme.sprites.app", "--project", "garden"]
         given = {"BOT_TOKEN": "bot-t", "CLAUDE_CODE_OAUTH_TOKEN": "sk-ant-oat", "BOT_JOB": " Keep the garden fresh.\n"}
+        # A gateway still on an older template passes the Claude token; the fork never keeps it.
         self.assertEqual(self.step(*args, env=given), (0, "bot: garden on bot-garden, the box started\n", ""))
         secrets = self.sprite.home / ".agents" / "secrets"
         self.assertEqual(oct(secrets.stat().st_mode & 0o777), "0o700")
         self.assertEqual({f.name: (f.read_text(), oct(f.stat().st_mode & 0o777)) for f in secrets.iterdir()},
-                         {"BOT_TOKEN": ("bot-t\n", "0o600"), "CLAUDE_CODE_OAUTH_TOKEN": ("sk-ant-oat\n", "0o600")})
+                         {"BOT_TOKEN": ("bot-t\n", "0o600")})
         self.assertEqual((self.sprite.home / "work" / "CLAUDE.md").read_text(), "# garden\n\nKeep the garden fresh.\n")
         self.assertEqual(json.loads(config.read_text()), {
             "sprite": "bot-garden", "url": "https://http--bot-garden--default--acme.sprites.app",
@@ -1066,8 +1042,46 @@ class RemoteSteps(unittest.TestCase):
     def test_bot_refuses_a_fork_without_its_secrets_and_starts_nothing(self):
         self.bot_config()
         code, _, err = self.step("bot", "--sprite", "bot-garden", "--url", "https://u", "--project", "garden",
-                                 env={"BOT_TOKEN": "bot-t"})
-        self.assertEqual((code, err), (1, "remote.py bot: CLAUDE_CODE_OAUTH_TOKEN must be one line in this step's environment\n"))
+                                 env={"CLAUDE_CODE_OAUTH_TOKEN": "sk-ant-oat"})
+        self.assertEqual((code, err), (1, "remote.py bot: BOT_TOKEN must be one line in this step's environment\n"))
+        self.assertEqual(self.sprite.services_calls(), [])
+
+    def moved_sprite(self):
+        """A Sprite provisioned before the model proxy: its box on subscription, the Claude token in its env.sh."""
+        config = self.bot_config()
+        config.write_text(json.dumps({**json.loads(config.read_text()), "modelAuth": {"kind": "subscription"},
+                                      "gateway": "https://gateway.hirebucky.com", "telemetry": "https://t/otlp/v1/logs"}))
+        secrets = self.sprite.home / ".agents" / "secrets"
+        secrets.mkdir(parents=True, exist_ok=True)
+        (secrets / "BOT_TOKEN").write_text("bot-t\n")
+        (secrets / "CLAUDE_CODE_OAUTH_TOKEN").write_text(OAUTH + "\n")
+        (self.sprite.home / ".agents" / "env.sh").write_text(f'export CLAUDE_CODE_OAUTH_TOKEN="$(cat {secrets}/CLAUDE_CODE_OAUTH_TOKEN)"\n')
+        return config, secrets
+
+    def test_gateway_moves_a_running_sprite_off_its_claude_token_after_its_box_can_run_there(self):
+        config, secrets = self.moved_sprite()
+        self.sprite.commit_box("")
+        machineauth = self.sprite.home / ".agents" / "skit" / "source" / "services" / "box" / "src" / "machineauth.ts"
+        machineauth.write_text("")
+        self.assertEqual(self.step("gateway"), (0, "env: %s and 2 shell profiles\ngateway: Claude Code reaches its model through "
+                                                   "the gateway; no Claude token is on this Sprite\n" % (self.sprite.home / ".agents" / "env.sh"), ""))
+        self.assertEqual(json.loads(config.read_text())["modelAuth"], {"kind": "gateway"})
+        self.assertEqual(sorted(p.name for p in secrets.iterdir()), ["BOT_TOKEN"])
+        env_sh = (self.sprite.home / ".agents" / "env.sh").read_text()
+        self.assertNotIn("CLAUDE_CODE_OAUTH_TOKEN", env_sh)
+        self.assertIn("export BOT_GATEWAY_URL=https://gateway.hirebucky.com", env_sh)
+        self.assertEqual([c[1:] for c in self.sprite.services_calls()], [["stop", "http"], ["start", "http"]])
+        self.assertEqual(self.step("gateway")[0], 0)
+
+    def test_gateway_leaves_a_sprite_alone_while_its_box_cannot_run_on_the_gateway(self):
+        config, secrets = self.moved_sprite()
+        calls = self.fake_skit(0)
+        code, _, err = self.step("gateway")
+        self.assertEqual((code, err), (1, "remote.py gateway: the box in this checkout cannot run on the gateway yet: update "
+                                          "skit to a commit that has it\n"))
+        self.assertEqual(calls.read_text(), "update\n")
+        self.assertEqual(json.loads(config.read_text())["modelAuth"], {"kind": "subscription"})
+        self.assertTrue((secrets / "CLAUDE_CODE_OAUTH_TOKEN").exists())
         self.assertEqual(self.sprite.services_calls(), [])
 
     def test_bot_refuses_a_sprite_that_was_not_forked_from_the_template(self):
@@ -1202,7 +1216,7 @@ class RemoteSteps(unittest.TestCase):
         self.assertEqual(r.stderr, "")
         self.assertEqual(json.loads(r.stdout), {
             "sprite": "project-blog", "url": URL + "/", "project": {"name": "blog", "dir": str(self.sprite.home / "blog")},
-            "desk": "wss://app.hirebucky.com/v1/box/connect", "modelAuth": {"kind": "subscription"},
+            "desk": "wss://app.hirebucky.com/v1/box/connect", "modelAuth": {"kind": "gateway"},
             "hold": {"graceS": 60, "processGraceS": 21600, "doorbellPort": 8080, "stuckS": 1800},
             "runnerJson": str(self.sprite.home / ".agents" / "land" / "runner.json"),
         })

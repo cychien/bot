@@ -62,7 +62,7 @@ function errorOf(event: Record<string, unknown> | undefined): string {
 }
 
 function missing(env: Env): string | null {
-  const unset = (["SPRITES_TOKEN", "SPRITES_ORG", "BOT_TEMPLATE", "CLAUDE_CODE_OAUTH_TOKEN"] as const).filter((k) => !env[k]);
+  const unset = (["SPRITES_TOKEN", "SPRITES_ORG", "BOT_TEMPLATE"] as const).filter((k) => !env[k]);
   return unset.length ? `The gateway has no ${unset.join(", ")}.` : null;
 }
 
@@ -106,7 +106,7 @@ export async function makeBot(env: Env, id: string, job: string): Promise<BotAns
         // The step writes these as the Sprite's own user; the Sprites file API would write them as root.
         env: {
           BOT_TOKEN: token,
-          CLAUDE_CODE_OAUTH_TOKEN: env.CLAUDE_CODE_OAUTH_TOKEN!,
+          ...(env.CLAUDE_CODE_OAUTH_TOKEN ? { CLAUDE_CODE_OAUTH_TOKEN: env.CLAUDE_CODE_OAUTH_TOKEN } : {}),
           BOT_JOB: job,
           ...(env.OWNER_GIT_NAME && env.OWNER_GIT_EMAIL ? { BOT_GIT_NAME: env.OWNER_GIT_NAME, BOT_GIT_EMAIL: env.OWNER_GIT_EMAIL } : {}),
         },

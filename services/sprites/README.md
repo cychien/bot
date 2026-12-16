@@ -10,7 +10,7 @@ SSH). The project `blog` lives on the Sprite `project-blog`.
 
 ```
 python3 services/sprites/project.py new blog --repo <url> [--repo <url> ...] \
-    [--bot-token-file <file>] [--oauth-token-file <file>] [--ref main]
+    [--bot-token-file <file>] [--ref main]
 python3 services/sprites/project.py exists blog
 python3 services/sprites/project.py list
 python3 services/sprites/project.py ssh blog [--port 5173[:5173]]
@@ -28,12 +28,12 @@ In order, each step safe to run again:
 1. Creates the Sprite unless it exists, suspending after 5 idle minutes (`auto_idle: suspend`, `idle_timeout_ms:
    300000`), and sets that policy on an existing one whose policy differs. It refuses a Sprite with any public URL.
 2. Uploads `remote.py` with `scp`; each step on the Sprite below is one guest SSH command running it.
-3. Writes `BOT_TOKEN` and `CLAUDE_CODE_OAUTH_TOKEN` into `~/.agents/secrets/` (mode 600). `BOT_TOKEN` comes from
-   `--bot-token-file`, else the Sprite keeps the one it holds, else the gateway issues one to this machine (`POST
-   /v1/sprites/token` under the laptop's own gateway token, never for a name that has one), named `project-<name>`.
-   `CLAUDE_CODE_OAUTH_TOKEN` comes from `--oauth-token-file`, else `~/.agents/secrets/claude-code-oauth.token`, the
-   one token every project shares (`claude setup-token`). Each value goes over the command's stdin: never an
-   argument, a log line, a template, or another file. A rerun removes the retired `SPRITE_TOKEN`. The Sprite holds no
+3. Writes `BOT_TOKEN` into `~/.agents/secrets/` (mode 600): from `--bot-token-file`, else the Sprite keeps the one it
+   holds, else the gateway issues one to this machine (`POST /v1/sprites/token` under the laptop's own gateway token,
+   never for a name that has one), named `project-<name>`. It goes over the command's stdin: never an argument, a log
+   line, a template, or another file. It is the Sprite's only secret: Claude Code reaches its model through the
+   gateway's model proxy (`modelAuth: gateway` in the box's config), which swaps the bot token's placeholder for the
+   account's sealed sign-in. A rerun removes the retired `SPRITE_TOKEN` and `CLAUDE_CODE_OAUTH_TOKEN`. The Sprite holds no
    Sprites token: its previews go public through the gateway, which sets them on the Sprite its bot token names.
 4. Moves the image's preinstalled Claude Code configuration (its skills and `bypassPermissions`) to `~/.claude.image`,
    once, and writes ours: `bypassPermissions`, as the image itself sets it (every session here runs headless, with
@@ -90,6 +90,16 @@ and prints it: set the gateway's `BOT_TEMPLATE` var to it and deploy the gateway
 into the template; the next build carries it, and bots already forked keep theirs.
 
 The gateway makes a bot (`services/gateway/src/bots.ts`) over the Sprites HTTP API with the organization's token: it
-issues the bot's token, forks the template, writes `BOT_TOKEN`, `CLAUDE_CODE_OAUTH_TOKEN` (its own secret, shared by
-every bot), and `~/work/CLAUDE.md` with what the bot is for, then runs `remote.py bot`, which names the bot in the
-box's config and starts the box. Deleting a bot revokes its token and deletes its Sprite.
+issues the bot's token, forks the template, writes `BOT_TOKEN` and `~/work/CLAUDE.md` with what the bot is for, then
+runs `remote.py bot`, which names the bot in the box's config and starts the box. Deleting a bot revokes its token and
+deletes its Sprite. While `BOT_TEMPLATE` names a checkpoint built before the model proxy, whose kept `remote.py bot`
+still requires `CLAUDE_CODE_OAUTH_TOKEN`, the gateway passes its own copy of that secret; the new `remote.py bot`
+ignores it.
+
+## Moving a running Sprite onto the gateway
+
+`python3 -I ~/.agents/sprites/remote.py gateway` on the Sprite (after uploading the new `remote.py`) takes a Sprite
+provisioned before the model proxy off the Claude token, in the order that never strands its box: it updates skit
+until the box can run on the gateway (it refuses and changes nothing when it cannot), then writes `modelAuth: gateway`
+into the box's config, rewrites `env.sh` without the token, deletes its file, and restarts the box. `check` reports
+any retired secret still on a Sprite. Revoke the old setup token at claude.ai once no Sprite holds it.
