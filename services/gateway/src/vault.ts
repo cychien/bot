@@ -29,6 +29,8 @@ import { randomToken } from "./util";
 import { slackCall } from "./connectors/slack";
 import type { SlackLinkView } from "./connector";
 import { type SlackHook, SlackStore } from "./connectors/slackstore";
+import { installationRepos, type GithubScope } from "./connectors/github";
+import { type GithubConnectionView, type GithubLinkView, GithubStore, type RepoPick } from "./connectors/githubstore";
 
 export interface Lent {
   value: ModelCredential;
@@ -80,6 +82,7 @@ export class Vault extends DurableObject<Env> {
   async endBot(bot: BotId, account?: AccountId): Promise<void> {
     this.ctx.storage.sql.exec("UPDATE bots SET ended_at = ? WHERE bot = ? AND ended_at IS NULL", Date.now(), bot);
     if (account) await this.slack(account).detach(bot, Date.now());
+    this.github().detach(bot);
   }
 
   async slackLinks(account: AccountId): Promise<SlackLinkView[]> {
@@ -116,6 +119,45 @@ export class Vault extends DurableObject<Env> {
 
   async slackDetach(account: AccountId, bot: BotId): Promise<{ ok: true } | { error: string }> {
     return this.slack(account).detach(bot, Date.now());
+  }
+
+  async githubLinks(): Promise<GithubLinkView[]> {
+    return this.github().links();
+  }
+
+  /** Called only after the person installing proved they can see `installation`. */
+  async githubLinked(installation: number, label: string): Promise<void> {
+    this.github().link(installation, label, Date.now());
+  }
+
+  async githubRepos(installation: number): Promise<{ id: number; slug: string; private: boolean }[] | { error: string }> {
+    if (!this.github().linked(installation)) return { error: "Connect that GitHub account first." };
+    return installationRepos(this.env, installation, Date.now());
+  }
+
+  async githubAttach(bot: BotId, installation: number, picks: RepoPick[]): Promise<GithubConnectionView | { error: string }> {
+    if (!this.github().linked(installation)) return { error: "Connect that GitHub account first." };
+    const installed = await installationRepos(this.env, installation, Date.now());
+    if ("error" in installed) return installed;
+    return this.github().attach(bot, installation, picks, installed, Date.now());
+  }
+
+  async githubConnection(bot: BotId): Promise<GithubConnectionView | null> {
+    return this.github().connection(bot);
+  }
+
+  async githubScope(bot: BotId): Promise<GithubScope | null> {
+    const found = this.github().connection(bot);
+    return found && this.github().linked(found.installation) ? { installation: found.installation, repos: found.repos } : null;
+  }
+
+  async githubDetach(bot: BotId): Promise<{ ok: true }> {
+    this.github().detach(bot);
+    return { ok: true };
+  }
+
+  private github(): GithubStore {
+    return new GithubStore(this.ctx.storage.sql);
   }
 
   private slack(account: AccountId): SlackStore {

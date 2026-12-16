@@ -41,6 +41,7 @@ async function reportMachine(account, bot, machine, report) {
 const replies = [];
 let replyFailures = 0;
 const slackLinks = [];
+const githubConnections = new Map();
 
 const modelLogins = [{ id: "ml_1", provider: "anthropic", kind: "subscription", label: "Claude subscription", state: "ok", createdAt: 1 }];
 
@@ -258,6 +259,33 @@ export class GatewayRpc extends WorkerEntrypoint {
     return { ok: true };
   }
 
+  async githubLinks(token, bot) {
+    if (!sessions.has(token)) return { error: "Sign in again: this device's session ended." };
+    return { links: [{ installation: 77, label: "cychien" }], installUrl: `https://github.com/apps/bucky/installations/new?state=${bot}` };
+  }
+
+  async githubRepos(token, installation) {
+    return installation === 77 ? [{ id: 501, slug: "cychien/garden", private: true }, { id: 502, slug: "cychien/notes", private: false }] : { error: "Connect that GitHub account first." };
+  }
+
+  async githubAttach(token, bot, installation, repos) {
+    botCalls.push(["githubAttach", bot, installation, repos]);
+    if (repos.length === 0) return { error: "Pick at least one repository." };
+    const slugs = { 501: "cychien/garden", 502: "cychien/notes" };
+    githubConnections.set(bot, { installation, label: "cychien", repos: repos.map((r) => ({ id: r.id, slug: slugs[r.id], access: r.access })) });
+    return { label: "cychien", repos: githubConnections.get(bot).repos };
+  }
+
+  async githubConnection(token, bot) {
+    return githubConnections.get(bot) ?? null;
+  }
+
+  async githubDetach(token, bot) {
+    botCalls.push(["githubDetach", bot]);
+    githubConnections.delete(bot);
+    return { ok: true };
+  }
+
   async reply(account, bot, target, text, handle) {
     replies.push({ account, bot, target, text, handle });
     if (replyFailures > 0) {
@@ -276,6 +304,7 @@ export class GatewayRpc extends WorkerEntrypoint {
     replies.length = 0;
     replyFailures = 0;
     slackLinks.length = 0;
+    githubConnections.clear();
     pool = null;
     delete GatewayRpc.prototype.wakeMachine;
     delete GatewayRpc.prototype.reportMachine;

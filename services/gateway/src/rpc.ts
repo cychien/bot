@@ -47,6 +47,7 @@ import { PasskeyError, assertionOptions, register, registrationOptions, verifyAs
 import { setupCommand } from "./setup";
 import { spending } from "./spending";
 import { DEFAULT_BOT, MODEL_PROVIDERS, labelOf, parsePasted, type ModelLoginView, type ModelProvider, type ModelSettings, type SignInAnswer, type SignInStep } from "./modelauth";
+import { LINK_TTL_MS, installUrl, signLinkState } from "./connectors/github";
 import { vault } from "./vault";
 import type { ReplyHandle, ReplyTarget, SlackLinkView } from "./connector";
 
@@ -337,6 +338,47 @@ export class GatewayRpc extends WorkerEntrypoint<Env> implements GatewayContract
     if (!who) return SIGNED_OUT;
     if (!BOT_ID.test(bot)) return { error: "No such bot." };
     return vault(this.env, who.account).slackDetach(who.account, bot as BotId);
+  }
+
+  async githubLinks(token: string, bot: string): Promise<{ links: { installation: number; label: string }[]; installUrl: string | null } | ClientRefusal> {
+    const who = await this.signedIn(token);
+    if (!who) return SIGNED_OUT;
+    if (!BOT_ID.test(bot)) return { error: "No such bot." };
+    const links = (await vault(this.env, who.account).githubLinks()).map(({ installation, label }) => ({ installation, label }));
+    const state = this.env.STATE_KEY ? await signLinkState(this.env, { account: who.account, bot: bot as BotId, expiresAt: Date.now() + LINK_TTL_MS }) : null;
+    return { links, installUrl: state ? installUrl(this.env, state) : null };
+  }
+
+  async githubRepos(token: string, installation: number): Promise<{ id: number; slug: string; private: boolean }[] | ClientRefusal> {
+    const who = await this.signedIn(token);
+    if (!who) return SIGNED_OUT;
+    if (!Number.isSafeInteger(installation)) return { error: "No such installation." };
+    return vault(this.env, who.account).githubRepos(installation);
+  }
+
+  async githubAttach(token: string, bot: string, installation: number, repos: { id: number; access: "read" | "write" }[]) {
+    const who = await this.signedIn(token);
+    if (!who) return SIGNED_OUT;
+    if (!BOT_ID.test(bot)) return { error: "No such bot." };
+    if (!Number.isSafeInteger(installation) || !Array.isArray(repos) || !repos.every((r) => Number.isSafeInteger(r?.id) && (r.access === "read" || r.access === "write"))) {
+      return { error: "Pick repositories, each read or write." };
+    }
+    const done = await vault(this.env, who.account).githubAttach(bot as BotId, installation, repos.map(({ id, access }) => ({ id, access })));
+    return "error" in done ? done : { label: done.label, repos: done.repos };
+  }
+
+  async githubConnection(token: string, bot: string) {
+    const who = await this.signedIn(token);
+    if (!who) return SIGNED_OUT;
+    if (!BOT_ID.test(bot)) return { error: "No such bot." };
+    return vault(this.env, who.account).githubConnection(bot as BotId);
+  }
+
+  async githubDetach(token: string, bot: string): Promise<{ ok: true } | ClientRefusal> {
+    const who = await this.signedIn(token);
+    if (!who) return SIGNED_OUT;
+    if (!BOT_ID.test(bot)) return { error: "No such bot." };
+    return vault(this.env, who.account).githubDetach(bot as BotId);
   }
 
   async reply(account: AccountId, bot: BotId, target: ReplyTarget, text: string, handle: ReplyHandle | null): Promise<{ handle: ReplyHandle } | { error: string }> {

@@ -97,5 +97,26 @@ export interface SlackContract {
   reply(account: AccountId, bot: BotId, target: ReplyTarget, text: string, handle: ReplyHandle | null): Promise<{ handle: ReplyHandle } | { error: string }>;
 }
 
+export interface GithubLinkInfo {
+  installation: number;
+  label: string;
+}
+
+export interface GithubRepoInfo {
+  id: number;
+  slug: string;
+  access: "read" | "write";
+}
+
+/** The owner's GitHub actions, made with their client session; the account is the session's. */
+export interface GithubContract {
+  /** The account's linked installations, and where to install the App to add one (it comes back to `bot`'s settings). */
+  githubLinks(token: string, bot: string): Promise<{ links: GithubLinkInfo[]; installUrl: string | null } | { error: string }>;
+  githubRepos(token: string, installation: number): Promise<{ id: number; slug: string; private: boolean }[] | { error: string }>;
+  githubAttach(token: string, bot: string, installation: number, repos: { id: number; access: "read" | "write" }[]): Promise<{ label: string; repos: GithubRepoInfo[] } | { error: string }>;
+  githubConnection(token: string, bot: string): Promise<{ installation: number; label: string; repos: GithubRepoInfo[] } | null | { error: string }>;
+  githubDetach(token: string, bot: string): Promise<{ ok: true } | { error: string }>;
+}
+
 /** A message a run posted where its event came from, as the provider names it, so later phases edit it. */
 export type ReplyHandle = string;

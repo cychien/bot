@@ -249,6 +249,33 @@ export async function clientRoute(request: Request, env: Env, path: string): Pro
   }
   if (path === "/v1/client/slack" && method === "GET") return answered(await env.GATEWAY.slackLinks(token));
   if (path === "/v1/client/slack" && method === "POST") return answered(await env.GATEWAY.slackLink(token, String((await body(request)).refreshToken ?? "")));
+  const repos = /^\/v1\/client\/github\/(\d+)\/repos$/.exec(path);
+  if (repos && method === "GET") return answered(await env.GATEWAY.githubRepos(token, Number(repos[1])));
+  const github = /^\/v1\/client\/bots\/([^/]+)\/github$/.exec(path);
+  if (github) {
+    const bot = decodeURIComponent(github[1]!);
+    const object = desk();
+    if (bot === "*" || !(await object.info(bot))) return json({ error: "Bot not found." }, 404);
+    if (method === "GET") {
+      const [links, connection] = await Promise.all([env.GATEWAY.githubLinks(token, bot), env.GATEWAY.githubConnection(token, bot)]);
+      if ("error" in links) return json(links, 400);
+      if (connection && "error" in connection) return json(connection, 400);
+      return json({ ...links, connection });
+    }
+    if (method === "PUT") {
+      const { installation, repos: picks } = await body(request);
+      const done = await env.GATEWAY.githubAttach(token, bot, Number(installation), Array.isArray(picks) ? picks : []);
+      if ("error" in done) return json(done, 400);
+      await object.connectionChanged(bot, { id: "github", provider: "github", label: githubLabel(done.label, done.repos.length) }, "github");
+      return json(await object.info(bot));
+    }
+    if (method === "DELETE") {
+      const removed = await env.GATEWAY.githubDetach(token, bot);
+      if ("error" in removed) return json(removed, 400);
+      await object.connectionChanged(bot, null, "github");
+      return json(await object.info(bot));
+    }
+  }
   const slack = /^\/v1\/client\/bots\/([^/]+)\/slack(\/can-ask)?$/.exec(path);
   if (slack) {
     const bot = decodeURIComponent(slack[1]!);
@@ -329,6 +356,10 @@ export async function clientRoute(request: Request, env: Env, path: string): Pro
     return desk().fetch(new Request(request, { headers }));
   }
   return json({ error: "not_found" }, 404);
+}
+
+function githubLabel(owner: string, count: number): string {
+  return `GitHub ${owner}, ${count} ${count === 1 ? "repository" : "repositories"}`;
 }
 
 /** People who may ask a bot through Slack, by member id; null when any is malformed. */

@@ -129,6 +129,29 @@ export function setSlackCanAsk(bot: string, canAsk: { id: string; name: string }
   return call("PUT", `/v1/client/bots/${encodeURIComponent(bot)}/slack/can-ask`, { canAsk });
 }
 
+export type GithubRepo = { id: number; slug: string; access: "read" | "write" };
+export type GithubSettings = {
+  links: { installation: number; label: string }[];
+  installUrl: string | null;
+  connection: { installation: number; label: string; repos: GithubRepo[] } | null;
+};
+
+export function githubSettings(bot: string): Promise<GithubSettings> {
+  return call("GET", `/v1/client/bots/${encodeURIComponent(bot)}/github`);
+}
+
+export function githubRepos(installation: number): Promise<{ id: number; slug: string; private: boolean }[]> {
+  return call("GET", `/v1/client/github/${installation}/repos`);
+}
+
+export function setGithub(bot: string, installation: number, repos: { id: number; access: "read" | "write" }[]): Promise<Settings> {
+  return call("PUT", `/v1/client/bots/${encodeURIComponent(bot)}/github`, { installation, repos });
+}
+
+export function removeGithub(bot: string): Promise<Settings> {
+  return call("DELETE", `/v1/client/bots/${encodeURIComponent(bot)}/github`);
+}
+
 export async function decideChange(bot: string, id: number, allow: boolean): Promise<void> {
   await call("POST", `/v1/client/bots/${encodeURIComponent(bot)}/changes/${id}`, { allow });
 }

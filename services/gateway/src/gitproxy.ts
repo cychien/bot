@@ -1,10 +1,11 @@
 // Git and the GitHub API for a bot, with no GitHub token on its machine. The machine's git rewrites https://github.com/
-// to <gateway>/git/ and sends its bot token; the gateway mints an installation token for that one repository per
-// request and forwards to GitHub. Until a bot has its own GitHub connection, the founder's bots reach what the founder's
-// App is installed on, with today's ruleset gate on every write; other accounts reach nothing.
+// to <gateway>/git/ and sends its bot token; the gateway mints a token for that one repository per request, on the
+// installation the bot's own connection names, and forwards to GitHub. The founder's older project machines, which are
+// not bots, keep reaching what the founder's App is installed on.
 import type { Env } from "./env";
-import { GitHubFailure, installationToken, repoName, type RepoName } from "./github";
-import { FOUNDER } from "./identity";
+import { gitAccess } from "./connectors/github";
+import { GitHubFailure, connectionToken, installationToken, repoName, type RepoName } from "./github";
+import { vault } from "./vault";
 import { recordCall } from "./telemetry";
 import { machineCaller, presentedToken, type MachineCaller } from "./tokens";
 import { json } from "./util";
@@ -53,7 +54,12 @@ const unauthorized = () =>
 
 /** An installation token for one repository and access, or the answer that refuses it. */
 async function tokenFor(env: Env, caller: MachineCaller, repo: RepoName, need: "read" | "write"): Promise<string | Response> {
-  if (caller.who.account !== FOUNDER) return json({ message: "This bot has no GitHub connection." }, 403);
+  if (!caller.who.legacyMachine) {
+    const allowed = gitAccess(await vault(env, caller.who.account).githubScope(caller.who.bot), repo, need);
+    if ("status" in allowed) return json({ message: allowed.message }, allowed.status);
+    const token = await connectionToken(env, allowed.installation, repo, allowed.id, need, Date.now());
+    return typeof token === "string" ? token : json({ message: token.message }, token.status === 409 ? 403 : token.status);
+  }
   try {
     const minted = await installationToken(env, { repo, access: need }, Date.now());
     if (!("error" in minted)) return minted.token;
@@ -125,7 +131,7 @@ export async function gitProxy(request: Request, env: Env, ctx: ExecutionContext
     return token;
   }
   const basic = `Basic ${btoa(`x-access-token:${token}`)}`;
-  const response = await forward(`${GIT_UPSTREAM}/${git.repo.owner}/${git.repo.name}.git/${git.rest}`, request, basic);
+  const response = await forward(`${env.GITHUB_WEB || GIT_UPSTREAM}/${git.repo.owner}/${git.repo.name}.git/${git.rest}`, request, basic);
   record(env, ctx, caller, `git.${git.service}`, git.repo, response.status, started);
   return response;
 }
