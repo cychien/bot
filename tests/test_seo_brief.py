@@ -4,7 +4,6 @@ import io
 import json
 import os
 import pathlib
-import subprocess
 import sys
 import threading
 import unittest
@@ -12,7 +11,7 @@ from unittest import mock
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 
-from seo_fakes import BRIEF_SCRIPTS, SERPS, SeoTestCase  # noqa: E402
+from seo_fakes import SERPS, SeoTestCase  # noqa: E402
 
 import serp_pages  # noqa: E402
 
@@ -108,7 +107,6 @@ class Brief(SeoTestCase):
         self.fill(self.page / "serp.md")
         self.brief("check")
         self.assertIn("final; the writer may start", self.brief("approve", "beans-guide"))
-        self.assertFalse(any(options.get("ask") for _, options in self.approvals))
         page = json.loads((self.page / "page.json").read_text())
         self.assertEqual((page["stage"], page["history"][-1]["stage"]), ("approved", "approved"))
         self.assertIn("past its brief", self.brief("new", "beans-guide", "--keyword", "咖啡豆", code=1))
@@ -203,14 +201,6 @@ class SerpPages(SeoTestCase):
                           {"type": "organic", "rank_group": 11, "url": "https://b.tw/"}]}
         results = serp_pages.organic_results(serp, 10)
         self.assertEqual([(r.rank, r.status) for r in results], [(1, "unresolved"), (2, "ok")])
-
-
-class Entrypoint(unittest.TestCase):
-    def test_the_spend_gate_prices_serp_pages_free_before_any_fetch(self):
-        r = subprocess.run([sys.executable, str(BRIEF_SCRIPTS / "brief.py"), "serp-pages", "beans-guide"], capture_output=True,
-                           text=True, cwd="/", env={**os.environ, "GUARD_SPEND_ESTIMATE": "1"})
-        self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertEqual(json.loads(r.stdout.strip())["usd"], 0)
 
 
 if __name__ == "__main__":

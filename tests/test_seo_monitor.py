@@ -1,14 +1,12 @@
 import datetime as dt
 import json
-import os
 import pathlib
-import subprocess
 import sys
 import unittest
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 
-from seo_fakes import MONITOR_SCRIPTS, SeoTestCase, monitor  # noqa: E402
+from seo_fakes import SeoTestCase, monitor  # noqa: E402
 from seodata.http import ApiError  # noqa: E402
 
 PAGES = {
@@ -88,16 +86,6 @@ class Monitor(SeoTestCase):
                       "`publish.py landed lost-url --url <live url>`, or set `url` in its page.json\n", report)
         self.assertNotIn("checks", json.loads(page.read_text()))
 
-
-
-class Entrypoint(unittest.TestCase):
-    def test_the_spend_gate_prices_the_report_free_before_any_fetch(self):
-        script = MONITOR_SCRIPTS / "monitor.py"
-        self.assertIn("# guard: spend-gate", script.read_text()[:4096])
-        r = subprocess.run([sys.executable, str(script), "report"], capture_output=True, text=True, cwd="/",
-                           env={**os.environ, "GUARD_SPEND_ESTIMATE": "1"})
-        self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertEqual(json.loads(r.stdout.strip())["usd"], 0)
 
 
 if __name__ == "__main__":

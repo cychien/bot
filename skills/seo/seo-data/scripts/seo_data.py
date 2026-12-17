@@ -1,20 +1,17 @@
 #!/usr/bin/env python3
-# guard: spend-gate
 """SEO data for the project in this folder: every fetch saves its raw API response under .seo/raw/, and every paid call
-waits for the user's approval through guard's spend gate."""
+the user approved first."""
 from __future__ import annotations
 
 import argparse
 import sys
 
-from seodata import commands, spend
+from seodata import commands
 from seodata.http import ApiError
 from seodata.project import BudgetError
 
 DEFAULT_LOCATION = 2158
 DEFAULT_LANGUAGE = "zh-TW"
-PAID_COMMANDS = {"labs-ideas", "labs-suggestions", "labs-related", "labs-ranked", "labs-competitors", "labs-page-keywords",
-                 "dfs-volume", "labs-difficulty", "labs-intent", "serp"}
 
 
 def parser():
@@ -144,8 +141,6 @@ def parser():
 
 def main(argv=None):
     args = parser().parse_args(argv)
-    if spend.estimating() and args.command not in PAID_COMMANDS:
-        spend.require(0, "nothing", f"{args.command} is free")
     try:
         args.func(args)
     except (ApiError, BudgetError) as e:

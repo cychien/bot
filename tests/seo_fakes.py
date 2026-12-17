@@ -35,11 +35,12 @@ import publish  # noqa: E402
 import review  # noqa: E402
 import tech  # noqa: E402
 import write  # noqa: E402
-from seodata import config, google_auth, spend  # noqa: E402
+from seodata import config, google_auth  # noqa: E402
 from seodata.http import ApiError  # noqa: E402
+from seodata.project import Project  # noqa: E402
 from seodata.sources import GATEWAY_OPERATIONS as GATEWAY_PATHS  # noqa: E402
 
-REAL_REQUIRE = spend.require
+REAL_RESERVE = Project.reserve
 GATEWAY_URL = "https://gw.test"
 GATEWAY_TOKEN = "sg_test-token"
 MONTH_NAMES = ["JANUARY", "FEBRUARY", "MARCH", "APRIL", "MAY", "JUNE", "JULY", "AUGUST", "SEPTEMBER", "OCTOBER", "NOVEMBER", "DECEMBER"]
@@ -292,16 +293,16 @@ class SeoTestCase(unittest.TestCase):
         self.env_file = self.dir / "skill.env"
         self.env_file.write_text(SKILL_ENV)
         self.apis = FakeApis()
-        self.approvals = []
+        self.reserved = []
         isolated = {var: "" for var in config.ENV_FIELDS}
         unset = {var: "" for var in ("BOT_GATEWAY_URL", "BOT_TOKEN", "BOT_RUN_TOKEN", "AUTORUN_RUN", "CLAUDE_CODE_SESSION_ID",
                                      "CODEX_THREAD_ID", "GEMINI_SESSION_ID")}
-        patches = [mock.patch.dict(os.environ, {**isolated, **unset, "SEO_ENV_FILE": str(self.env_file), "GUARD_SPEND_ESTIMATE": "",
+        patches = [mock.patch.dict(os.environ, {**isolated, **unset, "SEO_ENV_FILE": str(self.env_file),
                                                 "GUARD_HOME": str(self.dir / "guard"), "GATEWAY_HOME": str(self.dir / "gateway"),
                                                 "BOT_APPROVAL_WAIT": "0"}),
                    mock.patch("seodata.http.request", new=self.apis),
                    mock.patch("seodata.gateway._send", new=self.apis.send_gateway),
-                   mock.patch("seodata.commands.spend.require", side_effect=lambda *a, **k: self.approvals.append((a, k))),
+                   mock.patch.object(Project, "reserve", new=lambda project, usd: (self.reserved.append(usd), REAL_RESERVE(project, usd))[1]),
                    mock.patch("seodata.commands.time.sleep")]
         for p in patches:
             p.start()

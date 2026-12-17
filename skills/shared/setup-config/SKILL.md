@@ -1,23 +1,19 @@
 ---
 name: setup-config
-description: Set up or update the agent configuration every skill reads - which agent, model, and reasoning effort each orchestrator role uses, and the daily budget an autonomous run may spend on paid APIs. Use this whenever the user wants to set up or reconfigure the orchestrator, pick or change models for planning or execution, move the config onto newly released models or off retired ones, tell it which subscriptions they have so models match their plans, set or change the daily spending budget, or when a skill reports a missing model config, a configured model that no longer exists, or that no daily budget is set.
+description: Set up or update the agent configuration every skill reads - which agent, model, and reasoning effort each orchestrator role uses. Use this whenever the user wants to set up or reconfigure the orchestrator, pick or change models for planning or execution, move the config onto newly released models or off retired ones, tell it which subscriptions they have so models match their plans, or when a skill reports a missing model config or a configured model that no longer exists.
 disable-model-invocation: true
 ---
 
 # Setup config
 
-Two settings shape how skills run without the user:
-
-- **Models.** Orchestrator skills hand work to other agents. This skill decides which agent, model, and reasoning effort fill each role, verifies every choice with a real call, and writes the result to a config file (steps 1-7).
-- **Daily budget.** In an autonomous run nothing waits for the user over money: guard's spend gate approves a paid call itself while the day's spend stays within this budget, and the agent works from free sources past it. Without a budget an autonomous run spends nothing (step 8).
+Orchestrator skills hand work to other agents. This skill decides which agent, model, and reasoning effort fill each role, verifies every choice with a real call, and writes the result to a config file (steps 1-7).
 
 Run only the part the user asks for, and ask which when it is unclear:
 
 - **Set up models** (steps 1-7): no config yet, a version 1 file, a changed subscription, or the user wants to choose the models again.
 - **Update models** (`references/update-models.md`): a config exists and the user wants the newer releases of its models, or a configured model stopped working. It swaps models within their line and keeps everything else.
-- **Daily budget** (step 8): the user wants to see or change it.
 
-This skill is interactive by design, because every choice in it is the user's. An autonomous run never starts it: it lists in its final report the setup that is needed (no config, a configured model that fails, no daily budget) and carries on without it, as each skill's own fallback says.
+This skill is interactive by design, because every choice in it is the user's. An autonomous run never starts it: it lists in its final report the setup that is needed (no config, or a configured model that fails) and carries on without it, as each skill's own fallback says.
 
 ## Roles
 
@@ -104,8 +100,3 @@ Talk to the user in plain terms: which subscriptions they have, which models wor
 5. **Verify.** Run `scripts/verify.py` on every entry exactly as it will be written, effort included. If any fails, stop and ask the user for a replacement from the verified candidates, with the failing entry and its error in the question itself. An autonomous run never gets here, since it never starts setup. Repeat until every entry passes. Never write an entry that has not passed.
 6. **Write.** Run `python3 scripts/write_config.py <path> --subscription <agent>:<plan>[:<monthly usd>] ... --planner <agent>:<model>[:<effort>] ... --executor ...` with the user's subscriptions and the verified entries in order, plus `--gitignore` for a project-level file. It overwrites the whole file in one fixed format, so the same answers always produce the same file.
 7. **Confirm.** Tell the user the config path, that the settings apply to new sessions, and that rerunning this skill updates them.
-8. **Set the daily budget.**
-   1. Show the current one with `python3 ../guard/scripts/guard.py spend daily-budget`, and today's spend with `python3 ../guard/scripts/guard.py spend today`.
-   2. Ask the user, with the structured question tool, how many US dollars a day autonomous runs may spend on paid APIs in total, across every session and skill. Say in the question that a day is the local calendar day, that the budget caps only autonomous runs (in an interactive session the user still approves each paid call, and what they approve counts toward the day), and that 0 keeps autonomous runs on free sources. Offer the current value to keep it.
-   3. Set the answer with `python3 ../guard/scripts/guard.py spend daily-budget <usd>`. Guard keeps it in its own state, which no agent can write and which cannot change during an autonomous run, so only this step, with the user, changes it.
-   4. Tell the user the budget, and that `guard.py spend today` shows what was spent and what is left.

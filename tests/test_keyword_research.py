@@ -126,13 +126,11 @@ class KeywordResearch(SeoTestCase):
         keywords.write_text(keywords.read_text().replace("5400", "9999"))
         self.assertIn("stale or edited by hand", self.kwr("check", code=1))
 
-    def test_competitors_are_mined_in_one_command_priced_as_one_approval(self):
+    def test_competitors_are_mined_in_one_command_priced_as_one_reservation(self):
         self.init()
         self.data("labs-ranked", "--target", "a.tw", "--target", "b.tw")
-        self.assertEqual(len(self.approvals), 1)
-        (usd, _, detail), _ = self.approvals[0]
+        [usd] = self.reserved
         self.assertAlmostEqual(usd, 2 * (0.012 + 0.00012 * 500))
-        self.assertIn("2 calls", detail)
         [record] = self.records("ranked_keywords")
         self.assertEqual(sorted(c["request"]["target"] for c in record["calls"]), ["a.tw", "b.tw"])
         self.kwr("build")
@@ -233,7 +231,7 @@ class FreeSourceProcedure(SeoTestCase):
         self.gather()
         self.kwr("free-rank")
         self.assertFalse([c for c in self.apis.calls if "dataforseo" in c[1]])
-        self.assertFalse(self.approvals)
+        self.assertFalse(self.reserved)
 
     def test_ranking_needs_the_pooled_candidates(self):
         self.assertIn("kwr.py free-candidates", self.kwr("free-rank", code=1))

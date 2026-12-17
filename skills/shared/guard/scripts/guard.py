@@ -34,7 +34,7 @@ import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from guard_lib import autonomy, gateway, gates, lint, order, proof, quota, skills, spend, state  # noqa: E402
+from guard_lib import autonomy, gateway, gates, lint, order, proof, quota, skills, state  # noqa: E402
 
 MARKS = {"open": "[ ]", "waiting": "[?]", "done": "[x]", "skipped": "[-]"}
 NOT_RUN_DEPRECATED = ("guard: --not-run is deprecated and ignored: an item no longer needs the skills it names read first. "
@@ -307,46 +307,6 @@ def run_gateway(args):
     print(f"{found[0]} as {status['token']}; today ${status['spent_usd']:.2f} spent; {run}")
 
 
-def run_spend(args):
-    if args.action == "daily-budget":
-        if args.id is not None:
-            try:
-                spend.set_daily_budget(float(args.id))
-            except ValueError:
-                sys.exit("guard: the daily budget is a number of US dollars, such as 2 or 0.5")
-        budget = spend.daily_budget()
-        print(f"Daily budget: {spend._usd(budget)} a day for autonomous runs." if budget is not None else
-              "No daily budget is set, so autonomous runs spend nothing. Set one with `guard.py spend daily-budget <usd>`.")
-        return
-    if args.action == "today":
-        found = spend.ledger()
-        budget = spend.daily_budget()
-        print(f"{found['day']}: spent {spend._usd(found['spent_usd'])}" + (f" of the {spend._usd(budget)} daily budget" if budget is not None else ""))
-        for entry in found["entries"]:
-            print(f"  {entry['at']}  {spend._usd(entry['usd'])}  {entry['how']}: {entry['detail']}")
-        return
-    if args.action == "list":
-        found = spend.pending()
-        print("\n".join(f"{t['id']}  {spend.describe(t)}" for t in found) or "No spend waits for approval.")
-        return
-    held = spend.ticket(args.id)
-    if not held:
-        sys.exit(f"guard: no open spend ticket {args.id}; it expired or was used. Run the command again to price it.")
-    try:
-        if not sys.stdin.isatty():
-            raise OSError("no terminal")
-        with open("/dev/tty", "r+") as tty:
-            tty.write(f"Approve spending {spend.describe(held)}? Type yes: ")
-            tty.flush()
-            answer = tty.readline().strip().lower()
-    except OSError:
-        sys.exit("guard: only the user approves a spend, in their own terminal; this shell has none.")
-    if answer != "yes":
-        sys.exit("guard: not approved.")
-    spend.approve(args.id)
-    print(f"Approved {spend.describe(held)}. The agent can run the command again.")
-
-
 def main():
     parser = argparse.ArgumentParser()
     sub = parser.add_subparsers(dest="cmd", required=True)
@@ -399,16 +359,10 @@ def main():
     g.add_argument("action", choices=["connect", "status", "headers"])
     g.add_argument("--url")
     g.add_argument("--token")
-    s = sub.add_parser("spend", description="Spend approvals: what waits for the user, the user's approval of one, the daily "
-                                             "budget an autonomous run may spend, and today's spend.")
-    s.add_argument("action", choices=["list", "approve", "daily-budget", "today"])
-    s.add_argument("id", nargs="?", help="approve: the ticket id; daily-budget: the new budget in USD")
     args = parser.parse_args()
-    if args.cmd == "spend" and args.action == "approve" and not args.id:
-        parser.error("spend approve takes a ticket id")
     if args.cmd == "delegates" and args.action == "end" and not (args.id and args.reason):
         parser.error("delegates end takes an id and --reason")
-    {"todo": run_todo, "lint": run_lint, "quota": run_quota, "delegates": run_delegates, "gateway": run_gateway, "spend": run_spend}[args.cmd](args)
+    {"todo": run_todo, "lint": run_lint, "quota": run_quota, "delegates": run_delegates, "gateway": run_gateway}[args.cmd](args)
 
 
 if __name__ == "__main__":

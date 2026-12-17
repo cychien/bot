@@ -670,8 +670,8 @@ class Bypass:
       adopts (`mode.bind` fills `pr` once and never moves it);
     - it dies with that landing: merged, parked, closed, or `/land off` (`mode.finish` drops it);
     - `next` adds its label (WAIVER_LABELS) only to `pr`, and only while this holds. `land/policy` and the preview
-      control trust the label: this is local trust, the same level as the spend gate's prompt approval, and it never
-      covers the gate's own paths;
+      control trust the label: this is local trust, from the user's own prompt, and it never covers the gate's own
+      paths;
     - a review waiver said while a preview one waits unbound replaces it; a bound one is never replaced."""
 
     phrase: str

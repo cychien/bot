@@ -9,7 +9,7 @@ so the two writers never undo each other. The hooks also keep their own bookkeep
 and stop counters of the idle escape), which nothing else reads.
 
 The agent may not write this folder: `commands.writes_state` flags a file tool or shell command that targets it and the
-pre-tool rule denies it, the same local trust the spend gate's tickets have.
+pre-tool rule denies it.
 """
 from __future__ import annotations
 

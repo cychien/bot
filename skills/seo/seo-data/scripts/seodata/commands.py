@@ -10,7 +10,7 @@ import time
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from . import config, gateway, google_auth, project as projects, records, spend
+from . import config, gateway, google_auth, project as projects, records
 from .http import ApiError
 from .project import Project
 from .sources import DataForSEO, DataForSEOGateway, GoogleAds, GoogleAdsGateway, SearchConsole, SearchConsoleGateway, google_suggest
@@ -121,18 +121,8 @@ def _fetch_all(project, source, operation, jobs, workers=1, meta=None, market=No
         raise SystemExit("failed calls (successful ones were saved):\n" + "\n".join(failures))
 
 
-def _approve(project, usd, detail):
-    project.reserve(usd)
-    if gateway.config():
-        spend.require(0, "DataForSEO through the gateway",
-                      f"{detail}; the gateway prices it and runs it once the user approved it or the run's grant covers it")
-        return
-    scope, budget = project.spend_scope()
-    spend.require(usd, "DataForSEO", detail, scope=scope, budget_usd=budget)
-
-
 def _dataforseo_calls(project, operation, path, tasks, estimate_each, workers=1):
-    _approve(project, estimate_each * len(tasks), f"{operation}, {len(tasks)} call{'' if len(tasks) == 1 else 's'}")
+    project.reserve(estimate_each * len(tasks))
     dfs = _dataforseo()
 
     def call(task):
@@ -558,7 +548,7 @@ def cmd_labs_page_keywords(args):
         raise SystemExit("nothing to fetch: no selected keyword has a saved SERP with a resolved, non-social result")
     each = LABS_TASK_USD + LABS_ITEM_USD * args.limit
     attempts = sum(len(pages) for pages in candidates.values())
-    _approve(project, each * attempts, f"page_keywords, up to {attempts} calls for {len(candidates)} keywords")
+    project.reserve(each * attempts)
     dfs = _dataforseo()
     path = "dataforseo_labs/google/ranked_keywords/live"
 

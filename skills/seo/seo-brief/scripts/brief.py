@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
-# guard: spend-gate
 """A page's brief in .seo/pages/<slug>/: the data behind the decision, brief.md and serp.md, their completeness, and
-the record that the brief is final. Only money waits for the user, so finalizing a brief never does."""
+the record that the brief is final."""
 from __future__ import annotations
 
 import argparse
@@ -16,7 +15,6 @@ if not (SEO_DATA / "seodata").is_dir():
     sys.exit(f"seo-brief needs the seo-data skill installed beside it (looked in {SEO_DATA.parent})")
 sys.path.insert(0, str(SEO_DATA))
 
-from seodata import spend  # noqa: E402
 from seodata.pages import PageFolder, gaps  # noqa: E402
 from seodata.project import Project  # noqa: E402
 from seodata.records import clean_url, latest_serp, norm, organic_pages  # noqa: E402
@@ -211,8 +209,6 @@ def parser():
 
 def main(argv=None):
     args = parser().parse_args(argv)
-    if spend.estimating():
-        spend.require(0, "nothing", f"{args.command} is free")
     args.func(args)
     return 0
 

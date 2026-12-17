@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-# guard: spend-gate
 """Publish a page that passed its checks: only after a passing review of the current source and a technical check with no
 failure, and recorded with its date and URL, which the seo-monitor skill reads when the user runs it. It never waits for
 the user; in an autonomous run, the seo-page skill runs it only when the user allowed the exact command up front.
@@ -24,7 +23,6 @@ if not (SEO_DATA / "seodata").is_dir():
     sys.exit(f"seo-page needs the seo-data skill installed beside it (looked in {SEO_DATA.parent})")
 sys.path.insert(0, str(SEO_DATA))
 
-from seodata import spend  # noqa: E402
 from seodata.pages import PageFolder, changed_since_review  # noqa: E402
 from seodata.project import Project  # noqa: E402
 
@@ -425,8 +423,6 @@ def parser():
 
 def main(argv=None):
     args = parser().parse_args(argv)
-    if spend.estimating():
-        spend.require(0, "nothing", f"{args.command_name} is free")
     return args.func(args) or 0
 
 
