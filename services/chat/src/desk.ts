@@ -21,8 +21,7 @@ import { type Generation, type Hold, type LivenessReport, type MachineRef, SPRIT
 import { type DeskFacts, confirmIdle, interacted, livenessReport } from "./liveness";
 import { type ConfigOutcome, Versions } from "./versions";
 import { catalog } from "./abilities";
-import { type Item, type Settings, parseChange } from "./config";
-import { LIBRARY_IMPORT } from "./libraryImport";
+import { type Item, type Settings } from "./config";
 import { directAsk, eventRunKey, fired, runInput, standing, type Standing } from "./rules";
 import { type Outbox, nextPost, posted, replyChanged } from "./replies";
 import { type ConnectionView, type ConnectorEvent, EVENT_KINDS, type Principal, type ReplyTarget, type Triggered } from "../../gateway/src/connector";
@@ -232,7 +231,7 @@ export class Desk extends DurableObject<Env> {
     if (this.setting("context_positions") === null) this.giveContextPositions();
     this.versions = new Versions(ctx.storage, (bot) => this.connections(bot));
     if (this.setting("coding_given") === null) this.giveCoding();
-    if (this.setting("library_given") === null) this.giveLibrary();
+    if (this.setting("library_given") !== null) this.takeLibraryBack();
     this.updateAbilities();
     for (const table of RETIRED_TABLES) this.sql.exec(`DROP TABLE IF EXISTS ${table}`);
     this.sql.exec("DROP INDEX IF EXISTS turns_open");
@@ -390,25 +389,10 @@ export class Desk extends DurableObject<Env> {
     }
   }
 
-  /** The founder's bots had the library's instructions and skills from skit; they now come from the shared settings, after
-   * any shared instructions the founder wrote, and never over a shared skill of the same name. */
-  private giveLibrary(): void {
-    if (this.account() === FOUNDER) {
-      const now = Date.now();
-      const shared = this.versions.settings("*")?.items ?? [];
-      const written = shared.flatMap((item) => (item.kind === "instructions" ? [item.body.text.trimEnd()] : []))[0] ?? "";
-      const imported = LIBRARY_IMPORT.instructions.trim();
-      if (!written.includes(imported)) {
-        this.versions.give("*", { kind: "instructions", key: "", body: { text: written ? `${written}\n\n${imported}\n` : `${imported}\n` } }, now);
-      }
-      for (const skill of LIBRARY_IMPORT.skills) {
-        if (shared.some((item) => item.kind === "skill" && item.key === skill.key)) continue;
-        const change = parseChange("*", { op: "put", item: { kind: "skill", key: skill.key, body: { files: skill.files } } });
-        if (typeof change === "string" || change.op !== "put") console.error(JSON.stringify({ event: "chat.library_refused", skill: skill.key, message: change }));
-        else this.versions.give("*", change.item, now);
-      }
-    }
-    this.sql.exec("INSERT OR REPLACE INTO settings (key, value) VALUES ('library_given', '1')");
+  /** Every account starts with empty shared settings, so the library once given to the founder's goes back. */
+  private takeLibraryBack(): void {
+    this.versions.takeBackShared(Date.now());
+    this.sql.exec("DELETE FROM settings WHERE key = 'library_given'");
   }
 
   /** Whether the bot takes land work: an ability it has turns it on. */

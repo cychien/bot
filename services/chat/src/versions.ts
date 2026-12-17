@@ -133,13 +133,53 @@ export class Versions {
     return (this.settings(bot)?.items ?? []).flatMap((item) => (item.kind === "ability" ? [item.key] : []));
   }
 
-  /** Lands a setting as Bucky with no check: Coding for bots made before abilities, the library for the founder once skit
-   * stopped placing it, and an installed ability moved to the version the catalog now has. */
+  /** Lands a setting as Bucky with no check: Coding for bots made before abilities, and an installed ability moved to the
+   * version the catalog now has. */
   give(scope: string, item: Item, at: number): void {
     this.storage.transactionSync(() => {
-      const version = Number(this.sql.exec("SELECT max(version) AS v FROM config_versions WHERE scope = ? AND kind = ? AND key = ?", scope, item.kind, item.key).one().v ?? 0) + 1;
+      const version = this.nextVersion(scope, item.kind, item.key);
       this.land(scope, item.kind, item.key, version, JSON.stringify(item.body), "bucky", null, `give:${scope}:${item.kind}:${item.key}:${version}`, at);
     });
+  }
+
+  /** Takes back the instructions and skills Bucky gave the shared settings: a skill goes unless the owner changed it
+   * since, and the instructions lose the text Bucky added, keeping what the owner wrote around it. */
+  takeBackShared(at: number): void {
+    this.storage.transactionSync(() => {
+      const gifts = this.sql.exec<Stored>(
+        "SELECT * FROM config_versions WHERE scope = '*' AND author = 'bucky' AND state = 'applied' AND kind IN ('instructions', 'skill') AND body IS NOT NULL ORDER BY id",
+      ).toArray();
+      for (const gift of gifts) {
+        const current = this.newest("*", gift.kind, gift.key)?.body;
+        if (!current) continue;
+        const body = gift.kind === "skill" ? (current === gift.body ? null : current) : this.instructionsWithout(gift, current);
+        if (body === current) continue;
+        const version = this.nextVersion("*", gift.kind, gift.key);
+        this.land("*", gift.kind, gift.key, version, body, "bucky", null, `take:*:${gift.kind}:${gift.key}:${version}`, at);
+      }
+    });
+  }
+
+  private instructionsWithout(gift: Stored, current: string): string | null {
+    const text = (body: string | null | undefined) => (body ? (JSON.parse(body) as { text: string }).text : "");
+    const written = text(this.newest("*", gift.kind, gift.key, gift.version)?.body).trimEnd();
+    const given = text(gift.body);
+    const added = (written && given.startsWith(`${written}\n\n`) ? given.slice(written.length + 2) : given).trim();
+    if (!text(current).includes(added)) return current;
+    const kept = text(current).replace(added, "").replace(/\n{3,}/g, "\n\n").trim();
+    return kept ? JSON.stringify({ text: `${kept}\n` }) : null;
+  }
+
+  /** The newest applied version of a setting, or the newest below version `below`. */
+  private newest(scope: string, kind: Item["kind"], key: string, below = Number.MAX_SAFE_INTEGER): Stored | undefined {
+    return this.sql.exec<Stored>(
+      "SELECT * FROM config_versions WHERE scope = ? AND kind = ? AND key = ? AND state = 'applied' AND version < ? ORDER BY version DESC LIMIT 1",
+      scope, kind, key, below,
+    ).toArray()[0];
+  }
+
+  private nextVersion(scope: string, kind: Item["kind"], key: string): number {
+    return Number(this.sql.exec("SELECT max(version) AS v FROM config_versions WHERE scope = ? AND kind = ? AND key = ?", scope, kind, key).one().v ?? 0) + 1;
   }
 
   /** The owner's Allow or Decline of a change the bot left waiting. Allow applies it on top of the setting as it is now,
