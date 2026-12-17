@@ -29,6 +29,7 @@ export interface Project {
   paused: boolean;
   /** The machine provider it lives on, chosen when it was made. */
   provider: string;
+  cell?: string | null;
   /** The account's share on its provider while its wake waits behind the account's own running bots, else null. */
   waitingShare: number | null;
 }

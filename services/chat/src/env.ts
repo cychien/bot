@@ -8,8 +8,6 @@ export interface Env {
   TERMINALS: DurableObjectNamespace<Terminal>;
   /** The gateway's `GatewayRpc`: bot tokens, client sign-in, bots' Sprites, and card decisions. */
   GATEWAY: GatewayContract;
-  /** The owner's Sprites token narrowed to `read` and `proxy`: ringing a doorbell is one authenticated request. */
-  SPRITES_TOKEN?: string;
   /** The owner's Sprites organization, as in `https://http--<sprite>--default--<SPRITES_ORG>.sprites.app`, the only
    * host a doorbell rings. Unset, no box is accepted. */
   SPRITES_ORG?: string;

@@ -202,7 +202,7 @@ export type LibraryRefusal = { error: string; conflict?: true };
 export type ClientSignedIn = { session: string };
 
 /** A bot's Sprite made or deleted, or why not, in words for the owner. */
-export type BotAnswer = { ok: true } | { error: string };
+export type BotAnswer = { ok: true } | { error: string; unplaced?: true };
 
 export interface ClientDevice {
   id: string;
@@ -267,18 +267,14 @@ export interface GatewayContract extends SlackContract, GithubContract, GoogleCo
   wakeMachine(account: AccountId, bot: BotId, machine: MachineRef, why: WakeReason, warm: string | null): Promise<WakeAnswer>;
   /** A Desk's facts about one bot; the pool answers whether it now holds the machine's keep-awake lease. */
   reportMachine(account: AccountId, bot: BotId, machine: MachineRef, report: LivenessReport): Promise<Hold>;
-  leaveMachine(machine: MachineRef): Promise<void>;
   /** Where a new bot's machine goes, on `provider` (Fly Sprites when absent), answered before its box starts so the
    * Desk records its name first. Refused with `out_of_stock` when no cell of the provider can sell the account a slot. */
-  placeMachine(account: AccountId, bot: BotId, preferred: string, provider?: ProviderId): Promise<Placed>;
+  placeMachine(account: AccountId, bot: BotId, preferred: string, provider: ProviderId, session: string): Promise<Placed>;
   /** The providers a new bot of the account can go to, and which are out of stock. */
   machineOptions(account: AccountId): Promise<MachineOption[]>;
   /** The placed machine's first start: its slot, its bot token, and its box. */
-  makeMachine(account: AccountId, bot: BotId, machine: MachineRef, spec: MachineSpec): Promise<MadeMachine>;
-  makeBot(id: string, job: string): Promise<BotAnswer>;
-  /** Revokes the token of the bot on `sprite` (`bot-<id>` or `project-<id>`) and deletes the Sprite; a Sprite already
-   * gone counts as deleted. */
-  deleteBot(sprite: string, account?: AccountId, bot?: BotId | null): Promise<BotAnswer>;
+  makeMachine(account: AccountId, bot: BotId, machine: MachineRef, spec: MachineSpec, session: string | null): Promise<MadeMachine>;
+  deleteBot(sprite: string, account: AccountId, bot: BotId, session: string): Promise<BotAnswer>;
   /** How many bots the account's plan holds (A12). */
   botLimit(account: AccountId): Promise<number>;
   /** The account's model sign-ins and which login each bot runs each provider on, for a device whose live session

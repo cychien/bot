@@ -42,6 +42,7 @@ export class SpriteProvider implements MachineProvider {
     try {
       return await fetch(`${this.env.SPRITES_API ?? SPRITES_API}${path}`, {
         method,
+        redirect: "error",
         headers: { authorization: `Bearer ${await this.token(cell)}`, "content-type": "application/json", "sprites-api-beta": SPRITES_API_BETA },
         body: body === undefined ? undefined : JSON.stringify(body),
         signal: AbortSignal.timeout(timeoutMs),
@@ -79,12 +80,8 @@ export class SpriteProvider implements MachineProvider {
   async create(cell: CellId, name: MachineName): Promise<MachineRef> {
     const ref = this.ref(cell, name);
     const found = await this.call(cell, "GET", `/sprites/${name}`);
-    if (found.ok) {
-      const sprite = (await found.json()) as Record<string, unknown>;
-      if (sprite.organization !== undefined && sprite.organization !== cell) throw new SpritesError(`${name} lives in ${String(sprite.organization)}, not ${cell}`);
-      return ref;
-    }
     await found.body?.cancel();
+    if (found.ok) throw new SpritesError("Machine name already in use.");
     if (found.status !== 404) throw new SpritesError(`Sprites answered GET /sprites/${name} with ${found.status}`);
     await this.json(cell, "POST", `/sprites/${TEMPLATE_SPRITE}/fork`, { ...(this.env.BOT_TEMPLATE ? { id: this.env.BOT_TEMPLATE } : {}), new_sprite_name: name, url_settings: { auth: "sprite" } });
     const made = (await (await this.call(cell, "GET", `/sprites/${name}`)).json()) as Record<string, unknown>;
@@ -103,6 +100,7 @@ export class SpriteProvider implements MachineProvider {
   async wake(machine: MachineRef, body: string): Promise<{ woke: true } | CellFull> {
     const response = await fetch(`${machine.origin}/doorbell`, {
       method: "POST",
+      redirect: "error",
       headers: { authorization: `Bearer ${await this.token(machine.cell)}`, "content-type": "application/json" },
       body,
       signal: AbortSignal.timeout(DOORBELL_TIMEOUT_MS),

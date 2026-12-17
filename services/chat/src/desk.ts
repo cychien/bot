@@ -115,7 +115,6 @@ const CLIENT_TAG = "client";
 /** The one owner today; the Desk's name carries it, so a second owner gets a separate Desk with no data to move. */
 export const OWNER = FOUNDER;
 
-const DOORBELL_TIMEOUT_MS = 30_000;
 /** A box pings every 30 s and drops a link it heard nothing on for 75 s; a link silent this long is a suspended or dead
  * Sprite whose socket never closed, so the Desk drops it too and rings the doorbell for the turns it held. */
 export const BOX_SILENT_MS = 90_000;
@@ -178,6 +177,7 @@ const ADDED_COLUMNS = [
   ["sessions", "harness", "TEXT"],
   ["turns", "reseed", "INTEGER NOT NULL DEFAULT 0"],
   ["projects", "provider", "TEXT"],
+  ["projects", "cell", "TEXT"],
 ] as const;
 
 /** A message some harness consumed, as the upgrade to context positions reads the log: the owner's and the bot's words,
@@ -318,13 +318,13 @@ export class Desk extends DurableObject<Env> {
         await this.clientMake(ws, frame.clientId, frame.name, frame.job, frame.provider ?? SPRITES, now);
         break;
       case "retry":
-        await this.clientRetry(frame.bot);
+        await this.clientRetry(ws, frame.bot);
         break;
       case "rename":
         this.clientRename(frame.bot, frame.name);
         break;
       case "delete":
-        await this.clientDelete(frame.bot);
+        await this.clientDelete(ws, frame.bot);
         break;
     }
     await this.reschedule();
@@ -1264,7 +1264,7 @@ export class Desk extends DurableObject<Env> {
     send(ws, { t: "made", clientId, bot: botView(this.project(id)!, false) });
     this.tabChanged(mainTab(id));
     this.botChanged(id);
-    await this.provision(id);
+    await this.provision(id, (ws.deserializeAttachment() as ClientAttachment).token);
   }
 
   /** Why the provider cannot take the account's new bot, or null. An older gateway that cannot say leaves it to the
@@ -1285,19 +1285,19 @@ export class Desk extends DurableObject<Env> {
     return held < limit ? null : `Your plan holds ${limit} ${limit === 1 ? "bot" : "bots"}. Delete one to make another.`;
   }
 
-  private async clientRetry(bot: string): Promise<void> {
+  private async clientRetry(ws: WebSocket, bot: string): Promise<void> {
     const project = this.project(bot);
     if (project?.state !== "failed") return;
     this.sql.exec("UPDATE projects SET state = 'making' WHERE name = ?", bot);
     this.botChanged(bot);
-    await this.provision(bot);
+    await this.provision(bot, (ws.deserializeAttachment() as ClientAttachment).token);
   }
 
   /** The gateway's pool places the bot's machine (a spare, or a fork) and starts its box; a failure leaves the bot
    * failed, with why in its chat, for a retry. The machine's name is recorded before its box can say hello. */
-  private async provision(bot: string): Promise<void> {
+  private async provision(bot: string, session: string | null): Promise<void> {
     const project = this.project(bot)!;
-    const answer = await this.makeThroughPool(project).catch((error: unknown) => ({ error: `The gateway did not answer: ${String(error)}` }));
+    const answer = await this.makeThroughPool(project, session).catch((error: unknown) => ({ error: `The gateway did not answer: ${String(error)}` }));
     if (!("error" in answer)) return;
     const failed = this.sql.exec("UPDATE projects SET state = 'failed' WHERE name = ? AND state = 'making' RETURNING name", bot).toArray().length > 0;
     if (!failed) return;
@@ -1305,7 +1305,6 @@ export class Desk extends DurableObject<Env> {
     this.botChanged(bot);
   }
 
-  /** Deletes a bot made in the client: its Sprite and token through the gateway, then everything the Desk holds of it. */
   /** The name the client shows; the bot's id, its Sprite, and its chat stay as they are. */
   private clientRename(bot: string, name: string): void {
     const project = this.project(bot);
@@ -1317,35 +1316,32 @@ export class Desk extends DurableObject<Env> {
     if (this.setting("pool_ok") !== "1") this.sql.exec("INSERT OR REPLACE INTO settings (key, value) VALUES ('pool_ok', '1')");
   }
 
-  private async makeThroughPool(project: Project): Promise<{ ok: true } | { error: string }> {
-    let placed: { machine: MachineRef } | { error: string };
-    try {
-      placed = await this.env.GATEWAY.placeMachine(this.account(), project.name as BotId, project.sprite, project.provider);
-    } catch {
-      if (this.account() !== FOUNDER) return { error: "The gateway did not answer; try again." };
-      return this.env.GATEWAY.makeBot(project.sprite.slice("bot-".length), project.job ?? "");
-    }
+  private async makeThroughPool(project: Project, session: string | null): Promise<{ ok: true } | { error: string }> {
+    const placed = session === null
+      ? { machine: this.machineRef(project) }
+      : await this.env.GATEWAY.placeMachine(this.account(), project.name as BotId, project.sprite, project.provider, session);
     if ("error" in placed) return placed;
+    if (!placed.machine) return { error: "The queued machine is unavailable." };
     this.poolAnswers();
-    if (placed.machine.name !== project.sprite) {
-      this.sql.exec("UPDATE projects SET sprite = ?, url = ? WHERE name = ?", placed.machine.name, placed.machine.origin, project.name);
-    }
-    const made = await this.env.GATEWAY.makeMachine(this.account(), project.name as BotId, placed.machine, { name: project.label ?? project.name, job: project.job ?? "", warm: null });
+    this.sql.exec("UPDATE projects SET sprite = ?, url = ?, cell = ? WHERE name = ?", placed.machine.name, placed.machine.origin, placed.machine.cell, project.name);
+    const made = await this.env.GATEWAY.makeMachine(this.account(), project.name as BotId, placed.machine, { name: project.label ?? project.name, job: project.job ?? "", warm: null }, session);
     if ("error" in made) return { error: made.message };
     if (made.kind === "waiting") this.post({ bot: project.name, role: "note", text: startsLater(project.label ?? project.name, made) }, Date.now());
     else this.woke(project.name, { kind: "waking", generation: made.generation });
     return { ok: true };
   }
 
-  private async clientDelete(bot: string): Promise<void> {
+  private async clientDelete(ws: WebSocket, bot: string): Promise<void> {
     const project = this.project(bot);
     if (!project || project.state === "deleting") return;
     this.sql.exec("UPDATE projects SET state = 'deleting' WHERE name = ?", bot);
     this.botChanged(bot);
-    const answer = await this.env.GATEWAY.deleteBot(project.sprite, this.account(), project.name as BotId).catch(
+    const session = (ws.deserializeAttachment() as ClientAttachment).token;
+    const answer = await this.env.GATEWAY.deleteBot(project.sprite, this.account(), project.name as BotId, session).catch(
       (error: unknown) => ({ error: `The gateway did not answer: ${String(error)}` }),
     );
-    if ("error" in answer) {
+    const unplaced = project.state === "failed" && !project.cell && "unplaced" in answer && answer.unplaced;
+    if ("error" in answer && !unplaced) {
       this.sql.exec("UPDATE projects SET state = ? WHERE name = ?", project.state, bot);
       this.post({ bot, role: "note", text: `Could not delete ${project.label ?? bot}: ${answer.error}` }, Date.now());
       this.botChanged(bot);
@@ -1848,7 +1844,7 @@ export class Desk extends DurableObject<Env> {
       ws.close(1008, "this Sprite cannot speak for that project");
       return;
     }
-    const org = this.env.SPRITES_ORG ?? "";
+    const org = byName?.cell ?? this.env.SPRITES_ORG ?? "";
     if (org === "") {
       console.log(JSON.stringify({ event: "chat.sprites_org_missing", message: "SPRITES_ORG is not set, so no hello is accepted" }));
       ws.close(1008, "chat has no SPRITES_ORG");
@@ -2071,10 +2067,6 @@ export class Desk extends DurableObject<Env> {
     this.dispatch(session.id, now);
   }
 
-  /** POST the project's doorbell with `{ warm: SessionRef | null }`, authenticated with SPRITES_TOKEN (the URL is
-   * private to the Fly organization). Any request wakes the Sprite; `warm` names the session the waiting turn is for,
-   * so the box starts its Claude Code process while it dials, instead of after the turn arrives. A hint, not work: the
-   * turn itself still comes over the link. */
   private async ring(project: Project, warm: SessionRef | null, why: WakeReason = "message"): Promise<void> {
     const ref = this.machineRef(project);
     if (ref === null) {
@@ -2086,26 +2078,10 @@ export class Desk extends DurableObject<Env> {
       answer = await this.env.GATEWAY.wakeMachine(this.account(), project.name as BotId, ref, why, warm === null ? null : JSON.stringify(warm));
     } catch (error) {
       console.log(JSON.stringify({ event: "chat.pool_unavailable", project: project.name, message: (error as Error).message }));
-      return this.ringDoorbell(project, ref.origin, warm);
+      return;
     }
     this.woke(project.name, answer);
     if (answer.kind === "paused") this.paused(project.name, answer.message);
-    if (answer.kind === "failed") return this.ringDoorbell(project, ref.origin, warm);
-  }
-
-  /** The doorbell rung directly, as before the pool: for a gateway that does not answer `wakeMachine`. */
-  private async ringDoorbell(project: Project, url: string, warm: SessionRef | null): Promise<void> {
-    try {
-      const response = await fetch(`${url}/doorbell`, {
-        method: "POST",
-        headers: { authorization: `Bearer ${this.env.SPRITES_TOKEN ?? ""}`, "content-type": "application/json" },
-        body: JSON.stringify({ warm }),
-        signal: AbortSignal.timeout(DOORBELL_TIMEOUT_MS),
-      });
-      if (response.status !== 202) console.log(JSON.stringify({ event: "chat.doorbell_refused", project: project.name, status: response.status }));
-    } catch (error) {
-      console.log(JSON.stringify({ event: "chat.doorbell_failed", project: project.name, message: (error as Error).message }));
-    }
   }
 
   /** The account this Desk serves, from the name it was reached by. */
@@ -2115,7 +2091,7 @@ export class Desk extends DurableObject<Env> {
   }
 
   private machineRef(project: Project): MachineRef | null {
-    const org = this.env.SPRITES_ORG ?? "";
+    const org = project.cell ?? this.env.SPRITES_ORG ?? "";
     const origin = doorbellUrl(project.sprite, org);
     return origin === null ? null : { provider: "sprites", cell: org, name: project.sprite, origin };
   }
@@ -2208,7 +2184,7 @@ export class Desk extends DurableObject<Env> {
   async machineState(bot: string, state: { kind: string; generation?: Generation; why?: string; message?: string }): Promise<void> {
     if (state.kind === "admitted" && state.generation !== undefined) this.woke(bot, { kind: "waking", generation: state.generation });
     if (state.kind === "paused" && state.message) this.paused(bot, state.message);
-    if (state.kind === "admitted" && state.why === "create" && this.project(bot)?.state === "making") this.ctx.waitUntil(this.provision(bot));
+    if (state.kind === "admitted" && state.why === "create" && this.project(bot)?.state === "making") this.ctx.waitUntil(this.provision(bot, null));
     console.log(JSON.stringify({ event: "chat.machine_state", project: bot, state: state.kind }));
   }
 
@@ -2478,6 +2454,7 @@ function toProject(r: Row): Project {
     harness: harnessId(r.harness) ? r.harness : "claude",
     harnesses: r.box_harnesses == null ? ["claude"] : json<unknown[]>(r.box_harnesses).filter(harnessId),
     paused: r.told === "paused",
+    cell: r.cell == null ? null : String(r.cell),
     provider: r.provider == null ? SPRITES : String(r.provider),
     waitingShare: waitingShare(r.wake),
   };

@@ -14,7 +14,6 @@ export default defineConfig({
         // Every var the specs rely on, so a local .dev.vars (wrangler dev) cannot change what they see.
         bindings: {
           TIMEZONE: "Asia/Taipei",
-          SPRITES_TOKEN: "sprites-token",
           SPRITES_ORG: "bot-979",
           APP_ORIGIN: "https://app.example.com",
           RP_ID: "example.com",

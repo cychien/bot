@@ -4,7 +4,7 @@
 // the machine. Every decision is a pool.ts rule applied before any await; the provider call follows.
 import { DurableObject } from "cloudflare:workers";
 import type { Env } from "./env";
-import type { AccountId, BotId, Identity } from "./identity";
+import { FOUNDER, legacyIdentity, type AccountId, type BotId, type Identity } from "./identity";
 import { ledger } from "./ledger";
 import { RENEW_BEFORE_MS, type Refusal } from "./meter";
 import { type CellId, type Generation, type Hold, type LivenessReport, type MachineName, type MachineOption, type MachineProvider, type MachineRef, type MachineSink, type MachineSpec, type MadeMachine, OUT_OF_STOCK, type Placed, type ProviderId, type WakeAnswer, type WakeReason } from "./machine";
@@ -119,6 +119,8 @@ export class MachinePool extends DurableObject<Env> {
           account TEXT, bot TEXT, phase TEXT NOT NULL, generation INTEGER NOT NULL, report TEXT, idle_since INTEGER, since INTEGER NOT NULL,
           lease_until INTEGER, awake_from INTEGER);
         CREATE UNIQUE INDEX IF NOT EXISTS residents_owner ON residents (account, bot) WHERE account IS NOT NULL;
+        CREATE TABLE IF NOT EXISTS pending_forks (machine TEXT PRIMARY KEY);
+        CREATE TABLE IF NOT EXISTS pending_starts (machine TEXT PRIMARY KEY, spec TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS waiting (machine TEXT PRIMARY KEY, why TEXT NOT NULL, warm TEXT, at INTEGER NOT NULL, place INTEGER NOT NULL);
       `);
       if (!this.sql.exec<{ name: string }>("PRAGMA table_info(residents)").toArray().some((c) => c.name === "permit_until")) {
@@ -127,6 +129,8 @@ export class MachinePool extends DurableObject<Env> {
       if (!this.sql.exec<{ name: string }>("PRAGMA table_info(cells)").toArray().some((c) => c.name === "provider_limit")) {
         this.sql.exec("ALTER TABLE cells ADD COLUMN provider_limit INTEGER");
       }
+      this.sql.exec("DELETE FROM residents WHERE machine IN (SELECT machine FROM pending_forks)");
+      this.sql.exec("DELETE FROM pending_forks");
       this.load();
     });
   }
@@ -177,7 +181,7 @@ export class MachinePool extends DurableObject<Env> {
       this.sql.exec(
         `INSERT INTO residents (machine, provider, cell, origin, account, bot, phase, generation, report, idle_since, since, lease_until, awake_from, permit_until)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-         ON CONFLICT (machine) DO UPDATE SET phase = excluded.phase, generation = excluded.generation, report = excluded.report,
+         ON CONFLICT (machine) DO UPDATE SET account = excluded.account, bot = excluded.bot, phase = excluded.phase, generation = excluded.generation, report = excluded.report,
            idle_since = excluded.idle_since, since = excluded.since, lease_until = excluded.lease_until, awake_from = excluded.awake_from,
            permit_until = excluded.permit_until`,
         r.machine, cell.provider, cell.cell, ref.origin, r.owner?.account ?? null, r.owner?.bot ?? null, r.phase, r.generation,
@@ -213,6 +217,61 @@ export class MachinePool extends DurableObject<Env> {
     return cell;
   }
 
+  private forking(name: string): boolean {
+    return this.sql.exec("SELECT 1 FROM pending_forks WHERE machine = ?", name).toArray().length > 0;
+  }
+
+  async wakeOwned(who: Identity, name: string, why: WakeReason, warm: string | null): Promise<WakeAnswer> {
+    const ref = await this.ownedMachine(who, name, true);
+    if (!ref || this.refs.get(name) !== ref || why === "create") return { kind: "failed", message: "Invalid wake request." };
+    return this.wake(who, ref, why, warm);
+  }
+
+  async reportOwned(who: Identity, name: string, report: LivenessReport): Promise<Hold> {
+    const ref = await this.ownedMachine(who, name, true);
+    if (!ref || this.refs.get(name) !== ref) return { generation: report.generation, held: false };
+    return this.report(who, ref, report);
+  }
+
+  async ownedMachine(who: Identity, name: string, legacy = false): Promise<MachineRef | null> {
+    if (typeof name !== "string" || typeof who.account !== "string" || typeof who.bot !== "string") return null;
+    let ref = this.refs.get(name);
+    if (!ref && legacy && who.account === FOUNDER && this.env.SPRITES_ORG) {
+      const cell = this.env.SPRITES_ORG;
+      const origin = spriteUrl(cell, name);
+      if (!origin) return null;
+      const token = await ledger(this.env).machineOwner(name);
+      if (!token || (token.bot ?? legacyIdentity(name).bot) !== who.bot) return null;
+      ref = this.refs.get(name);
+      if (!ref) {
+        ref = { provider: SPRITES, cell, name, origin };
+        const found = this.adopt(who, ref, Date.now());
+        if ("refused" in found) return null;
+        this.save(found.cell);
+      }
+    }
+    if (!ref || this.forking(name)) return null;
+    const owner = this.cells.get(key(ref.provider, ref.cell))?.state.residents.get(name)?.owner;
+    return owner?.account === who.account && owner.bot === who.bot ? ref : null;
+  }
+
+  async destroyOwned(who: Identity, name: string): Promise<void> {
+    const ref = await this.ownedMachine(who, name);
+    if (!ref || this.refs.get(name) !== ref) throw new Error("Machine ownership changed.");
+    const cell = this.cells.get(key(ref.provider, ref.cell))!;
+    await this.provider(cell).destroy(ref);
+    if (this.refs.get(name) === ref) await this.leave(ref);
+  }
+
+  async resumeStart(who: Identity, name: string): Promise<MachineSpec | null> {
+    const ref = await this.ownedMachine(who, name);
+    if (!ref || this.refs.get(name) !== ref) return null;
+    const state = this.cells.get(key(ref.provider, ref.cell))!.state;
+    if (state.waiting.some((w) => w.machine === name)) return null;
+    const row = this.sql.exec("DELETE FROM pending_starts WHERE machine = ? RETURNING spec", name).toArray()[0];
+    return row ? JSON.parse(String(row.spec)) : null;
+  }
+
   /** The cell of a machine a Desk names, adopting it as the bot's resident the first time it is seen. A machine the
    * pool knows for another bot is refused. */
   private adopt(who: Identity, ref: MachineRef, now: number): { cell: Cell; resident: Resident } | { refused: string } {
@@ -222,7 +281,7 @@ export class MachinePool extends DurableObject<Env> {
     if (ref.provider === SPRITES && spriteUrl(ref.cell, ref.name) !== ref.origin) return { refused: `${ref.name} does not live at ${ref.origin}.` };
     const known = cell.state.residents.get(ref.name);
     if (known) {
-      if (known.owner && (known.owner.account !== who.account || known.owner.bot !== who.bot)) return { refused: `${ref.name} belongs to another bot.` };
+      if (known.owner?.account !== who.account || known.owner.bot !== who.bot) return { refused: `${ref.name} belongs to another bot.` };
       return { cell, resident: known };
     }
     const resident: Resident = { machine: ref.name, owner: { account: who.account, bot: who.bot }, phase: "asleep", generation: 0, report: null, idleSince: null, since: now };
@@ -409,14 +468,22 @@ export class MachinePool extends DurableObject<Env> {
   /** Where a new bot's machine goes: a spare claimed in the chosen cell, else a fork named `preferred`, of the provider
    * the account chose. Answered before its box starts, so the Desk records the machine's name before the box can say
    * hello. Idempotent on `who`. The claim is recorded before the fork, so two creates at once never share a last slot. */
-  async placeMachine(who: Identity, preferred: MachineName, providerId: ProviderId = SPRITES): Promise<Placed> {
+  async placeMachine(who: Identity, preferred: MachineName, providerId: ProviderId = SPRITES, limit = Infinity): Promise<Placed> {
     this.founderCell();
+    await this.readLimits(who.account, providerId);
+    let count = 0;
     for (const c of this.cells.values()) {
       for (const r of c.state.residents.values()) {
-        if (r.owner?.account === who.account && r.owner.bot === who.bot) return { machine: this.refs.get(r.machine)! };
+        if (r.owner?.account !== who.account) continue;
+        if (r.owner.bot === who.bot) {
+          if (this.forking(r.machine)) return { error: "The machine is still being created." };
+          return { machine: this.refs.get(r.machine)! };
+        }
+        count++;
       }
     }
-    await this.readLimits(who.account, providerId);
+    if (count >= limit) return { error: "This account has reached its bot limit." };
+    if (this.refs.has(preferred)) return { error: "Machine name already in use." };
     const chosen = place(this.loads(who.account).filter((l) => l.provider === providerId));
     if (chosen === null) return { error: `${providerName(providerId)} is out of stock right now, so this bot cannot be made there.`, code: OUT_OF_STOCK };
     const cell = this.cells.get(key(chosen.provider, chosen.cell))!;
@@ -433,6 +500,7 @@ export class MachinePool extends DurableObject<Env> {
     const ref: MachineRef = { provider: cell.provider, cell: cell.cell, name: preferred, origin };
     const resident: Resident = { machine: preferred, owner: { account: who.account, bot: who.bot }, phase: "asleep", generation: 0, report: null, idleSince: null, since: now };
     cell.state = { ...cell.state, residents: new Map(cell.state.residents).set(preferred, resident) };
+    this.sql.exec("INSERT INTO pending_forks VALUES (?)", preferred);
     this.refs.set(preferred, ref);
     this.save(cell);
     try {
@@ -444,6 +512,8 @@ export class MachinePool extends DurableObject<Env> {
       this.refs.delete(preferred);
       this.sql.exec("DELETE FROM residents WHERE machine = ?", preferred);
       return { error: `Could not make its machine: ${(error as Error).message}` };
+    } finally {
+      this.sql.exec("DELETE FROM pending_forks WHERE machine = ?", preferred);
     }
     await this.schedule();
     return { machine: ref };
@@ -462,7 +532,11 @@ export class MachinePool extends DurableObject<Env> {
     if (admission.kind === "go") this.awakeFrom.set(ref.name, now);
     if (admission.kind !== "wait") this.leases.set(ref.name, Math.max(this.leases.get(ref.name) ?? 0, now + HOLD_MS));
     this.save(cell);
-    if (admission.kind === "wait") return { ...this.queued(cell, admission.ahead, admission.behind), kind: "waiting" };
+    if (admission.kind === "wait") {
+      this.sql.exec("INSERT OR REPLACE INTO pending_starts VALUES (?, ?)", ref.name, JSON.stringify(spec));
+      return { ...this.queued(cell, admission.ahead, admission.behind), kind: "waiting" };
+    }
+    this.sql.exec("DELETE FROM pending_starts WHERE machine = ?", ref.name);
     const p = this.provider(cell);
     try {
       if (admission.kind === "go" && admission.evict) await this.evict(cell, admission.evict);
@@ -577,6 +651,7 @@ export class MachinePool extends DurableObject<Env> {
     cell.state = done.state;
     this.sql.exec("DELETE FROM residents WHERE machine = ?", ref.name);
     this.sql.exec("DELETE FROM waiting WHERE machine = ?", ref.name);
+    this.sql.exec("DELETE FROM pending_starts WHERE machine = ?", ref.name);
     this.refs.delete(ref.name);
     this.leases.delete(ref.name);
     this.save(cell);

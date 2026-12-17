@@ -7,7 +7,7 @@ import { Desk, decisionPrompt, desk } from "../src/desk";
 import type { Env } from "../src/env";
 import { mainTab } from "../src/model";
 import type { DeskFrame } from "../src/wire";
-import { APP, Box, type Device, T0, type World, device, fakeWorld, fallSilent, gateway, now, reset, rows, setNow, settle, tick, withCoding } from "./harness";
+import { APP, Box, type Device, T0, type World, device, fakeWorld, fallSilent, gateway, now, reset, rows, setNow, settle, tick, wakes, withCoding } from "./harness";
 
 let world: World;
 let phone: Device;
@@ -73,7 +73,7 @@ describe("boxes", () => {
     expect(liar.closed?.code).toBe(1008);
   });
 
-  it("a hello whose URL is not its Sprite's own is refused, so the doorbell's Sprites token never goes elsewhere", async () => {
+  it("a hello whose URL is not its Sprite's own is refused, so the pool gets the original machine", async () => {
     const stranger = await Box.connect("bot-laptop", { project: "laptop", sprite: "laptop", url: "https://attacker.example" });
     expect(stranger.closed).toEqual({ code: 1008, reason: "that URL is not this Sprite's" });
     await project();
@@ -83,7 +83,7 @@ describe("boxes", () => {
     await tick(0);
     await ask(thief, "hi");
     expect(await rows("SELECT name, url FROM projects")).toEqual([{ name: "brew-site", url: "https://http--brew-site--default--bot-979.sprites.app" }]);
-    expect(world.rings.map((r) => r.url)).toEqual(["https://http--brew-site--default--bot-979.sprites.app/doorbell"]);
+    expect((await wakes()).map((r) => r.origin)).toEqual(["https://http--brew-site--default--bot-979.sprites.app"]);
   });
 
   it("a Sprite of the same name in another organization is refused, and the doorbell rings only the owner's", async () => {
@@ -95,7 +95,7 @@ describe("boxes", () => {
     await box.leave(1000, "leaving");
     await tick(0);
     await ask(box, "hi");
-    expect(world.rings.map((r) => r.url)).toEqual(["https://http--brew-site--default--bot-979.sprites.app/doorbell"]);
+    expect((await wakes()).map((r) => r.origin)).toEqual(["https://http--brew-site--default--bot-979.sprites.app"]);
   });
 
   it("without SPRITES_ORG every hello is refused, and the log names the missing var", async () => {
@@ -281,7 +281,7 @@ describe("turns", () => {
     await box.leave(1000, "gone");
     await tick(0);
     const fresh = await Box.connect();
-    expect(fresh.received.find((f) => f.t === "welcome")).toEqual({ t: "welcome", limitedUntil: null, open: [a.turn] });
+    expect(fresh.received.find((f) => f.t === "welcome")).toEqual({ t: "welcome", caps: ["pool"], limitedUntil: null, open: [a.turn] });
     expect(fresh.turns()).toEqual([]);
     await fresh.send({ t: "forgotten", turns: [a.turn, "c:unknown"] });
     expect(await rows("SELECT id, state, outcome FROM turns ORDER BY queued_at")).toEqual([
@@ -304,7 +304,7 @@ describe("turns", () => {
     await back.send({ t: "finished", seq: 9, turn: t.turn, outcome: { kind: "done" }, reply: "done offline", usage: null, at: now() });
     expect(await rows("SELECT state, reply FROM turns")).toEqual([{ state: "finished", reply: "done offline" }]);
     const again = await Box.connect();
-    expect(again.received.find((f) => f.t === "welcome")).toEqual({ t: "welcome", limitedUntil: null });
+    expect(again.received.find((f) => f.t === "welcome")).toEqual({ t: "welcome", caps: ["pool"], limitedUntil: null });
   });
 
   it("a limited turn replayed after its limit reset pauses nothing", async () => {
@@ -329,7 +329,7 @@ describe("turns", () => {
     await box.leave(1000, "gone");
     await tick(0);
     const next = await Box.connect();
-    expect(next.received[0]).toEqual({ t: "welcome", limitedUntil: until });
+    expect(next.received[0]).toEqual({ t: "welcome", caps: ["pool"], limitedUntil: until });
     expect(next.turns()).toEqual([]);
     expect(await rows("SELECT id, state FROM turns ORDER BY queued_at, rowid")).toEqual([
       { id: a.turn, state: "sent" },
@@ -372,16 +372,16 @@ describe("waking a Sprite", () => {
     fallSilent();
     await tick(89_999);
     expect(box.closed).toBeNull();
-    expect(world.rings).toEqual([]);
+    expect(await wakes()).toEqual([]);
     await tick(1);
     expect(box.closed).toEqual({ code: 4000, reason: "silent" });
     expect(phone.events().filter((e) => e.kind === "bot").at(-1)!.bot).toMatchObject({ id: "brew-site", online: false });
-    expect(world.rings.map((r) => [r.at - T0, r.body])).toEqual([[90_000, { warm: null }]]);
+    expect((await wakes()).map((r) => r.warm)).toEqual([null]);
     const back = await Box.connect();
     await back.durable({ t: "finished", turn: t.turn, outcome: { kind: "done" }, reply: "hello", usage: null, at: now() });
     expect(phone.lines("brew-site").at(-1)).toEqual(["bot", "hello"]);
     await tick(15_000);
-    expect(world.rings).toHaveLength(1);
+    expect(await wakes()).toHaveLength(1);
   });
 
   it("sends a message past a silent link to the doorbell instead, and a box that keeps pinging keeps its turn", async () => {
@@ -394,7 +394,7 @@ describe("waking a Sprite", () => {
     await tick(90_000);
     const b = await ask(box, "two");
     expect(box.turns().map((t) => t.turn)).toEqual([a.turn]);
-    expect(world.rings.map((r) => r.body)).toEqual([{ warm: { id: b.session, fresh: false } }]);
+    expect((await wakes()).map(({ warm }) => ({ warm }))).toEqual([{ warm: { id: b.session, fresh: false } }]);
   });
 
   it("opening a bot's chat wakes its Sprite and warms its session, at most every 15 s, and not while linked", async () => {
@@ -402,22 +402,23 @@ describe("waking a Sprite", () => {
     const t = await ask(box, "hi");
     await box.durable({ t: "finished", turn: t.turn, outcome: { kind: "done" }, reply: "ok", usage: null, at: now() });
     await phone.send({ t: "focus", bot: "brew-site" });
-    expect(world.rings).toEqual([]);
+    expect(await wakes()).toEqual([]);
     await box.leave(1000, "leaving");
     await tick(1000);
     await phone.send({ t: "focus", bot: "brew-site" });
     await phone.send({ t: "focus", bot: null });
     await tick(14_999);
     await phone.send({ t: "focus", bot: "brew-site" });
+    expect(await wakes()).toHaveLength(1);
     await tick(1);
     await phone.send({ t: "focus", bot: "brew-site" });
-    expect(world.rings.map((r) => [r.at - T0, r.body])).toEqual([
-      [1000, { warm: { id: t.session, fresh: false } }],
-      [16_000, { warm: { id: t.session, fresh: false } }],
+    expect((await wakes()).map((r) => r.warm)).toEqual([
+      { id: t.session, fresh: false },
+      { id: t.session, fresh: false },
     ]);
     await tick(3000);
     const next = await ask(box, "again");
-    expect(world.rings).toHaveLength(2);
+    expect(await wakes()).toHaveLength(2);
     expect(notes()).toEqual([]);
     const back = await Box.connect();
     expect(back.turns()).toEqual([{ t: "turn", turn: next.turn, session: { id: t.session, fresh: false }, text: "again" , choice: { model: null, effort: null } }]);
@@ -429,8 +430,8 @@ describe("waking a Sprite", () => {
     await box.durable({ t: "finished", turn: a.turn, outcome: { kind: "done" }, reply: "ok", usage: null, at: now() });
     await phone.send({ t: "fresh", bot: "brew-site" });
     await phone.send({ t: "fresh", bot: "brew-site" });
-    expect(world.rings).toHaveLength(1);
-    const warmed = (world.rings[0]!.body as { warm: { id: string; fresh: boolean } }).warm;
+    expect(await wakes()).toHaveLength(1);
+    const warmed = (await wakes())[0]!.warm;
     expect(warmed).toEqual({ id: expect.any(String), fresh: true });
     expect(warmed.id).not.toBe(a.session);
     expect(phone.lines("brew-site").filter(([role]) => role === "divider")).toHaveLength(1);
@@ -443,17 +444,16 @@ describe("waking a Sprite", () => {
     await box.leave(1000, "leaving");
     await tick(1000);
     const t = await ask(box, "hi");
-    expect(world.rings).toEqual([
-      { url: "https://http--brew-site--default--bot-979.sprites.app/doorbell", auth: "Bearer sprites-token", body: { warm: { id: t.session, fresh: true } }, at: T0 + 1000 },
-    ]);
+    expect(await wakes()).toEqual([{ origin: "https://http--brew-site--default--bot-979.sprites.app", warm: { id: t.session, fresh: true } }]);
     await tick(14_999);
-    expect(world.rings).toHaveLength(1);
+    expect(await wakes()).toHaveLength(1);
     await tick(1);
+    expect(await wakes()).toHaveLength(2);
     await tick(15_000);
-    expect(world.rings.map((r) => r.at - T0)).toEqual([1000, 16_000, 31_000]);
+    expect(await wakes()).toHaveLength(3);
     await tick(15_000);
     await tick(15_000);
-    expect(world.rings).toHaveLength(3);
+    expect(await wakes()).toHaveLength(3);
     expect(notes()).toEqual(["Could not reach brew-site. Its message waits; send another to try again."]);
     const back = await Box.connect();
     expect(back.turns()).toEqual([{ t: "turn", turn: t.turn, session: { id: t.session, fresh: true }, text: "hi" , choice: { model: null, effort: null } }]);
@@ -463,12 +463,12 @@ describe("waking a Sprite", () => {
     const box = await project();
     const t = await ask(box, "hi");
     await tick(6 * MIN);
-    expect(world.rings).toEqual([]);
+    expect(await wakes()).toEqual([]);
     await box.durable({ t: "finished", turn: t.turn, outcome: { kind: "done" }, reply: "ok", usage: null, at: now() });
     await box.send({ t: "leaving" });
     await box.leave(1000, "leaving");
     for (let i = 0; i < 17; i++) await tick(4 * MIN);
-    expect(world.rings).toEqual([]);
+    expect(await wakes()).toEqual([]);
   });
 });
 
@@ -520,7 +520,7 @@ describe("land work", () => {
     await settle();
     expect(lands(box)).toBe(1);
     expect(await rows("SELECT land_due FROM projects")).toEqual([{ land_due: null }]);
-    expect(world.rings).toEqual([]);
+    expect(await wakes()).toEqual([]);
   });
 
   it("land work for a Sprite that is not linked rings its doorbell, retries, and is sent on the box's hello", async () => {
@@ -530,17 +530,17 @@ describe("land work", () => {
     await tick(0);
     await desk(env).landWork([SANDBOX]);
     await settle();
-    expect(world.rings.map((r) => [r.url, r.body])).toEqual([["https://http--brew-site--default--bot-979.sprites.app/doorbell", { warm: null }]]);
+    expect((await wakes()).map((r) => [r.origin, { warm: r.warm }])).toEqual([["https://http--brew-site--default--bot-979.sprites.app", { warm: null }]]);
     await desk(env).landWork([SANDBOX]);
     await settle();
-    expect(world.rings).toHaveLength(1);
+    expect(await wakes()).toHaveLength(1);
     await tick(15_000);
-    expect(world.rings).toHaveLength(2);
+    expect(await wakes()).toHaveLength(2);
     const back = await Box.connect("bot-brew", { repos: [SANDBOX] });
     expect(lands(back)).toBe(1);
     expect(await rows("SELECT land_due FROM projects")).toEqual([{ land_due: null }]);
     await tick(15_000);
-    expect(world.rings).toHaveLength(2);
+    expect(await wakes()).toHaveLength(2);
   });
 
   it("while the usage limit holds, land work waits and goes when the limit lifts", async () => {
@@ -687,12 +687,15 @@ describe("the machine pool", () => {
     expect(notes()).toEqual([`brew-site is paused. ${message}`]);
   });
 
-  it("rings the doorbell itself when the gateway has no pool, as before it", async () => {
+  it.each([{ wake: { kind: "failed", message: "Refused" } }, { unavailable: true }])("never contacts Fly after a failed wake %j", async (answer) => {
+    await pool().usePool(answer);
     const box = await project();
     await box.leave(1000, "leaving");
     await tick(1000);
     await ask(box, "hi");
-    expect(world.rings.map((r) => r.url)).toEqual(["https://http--brew-site--default--bot-979.sprites.app/doorbell"]);
+    await tick(15_000);
+    expect(await wakes()).toHaveLength(2);
+    expect(world.rings).toEqual([]);
   });
 
   it("reports a turn as work and the owner's message as an interaction, then idle once the turn finished", async () => {
@@ -830,6 +833,9 @@ describe("the machine pool", () => {
     await settle();
     expect((await rows("SELECT state FROM projects"))[0]).toEqual({ state: "failed" });
     expect(phone.lines("fern").filter(([role]) => role === "note").map(([, text]) => text)).toEqual(["Could not set up Fern: Every Fly organization of the pool is full. Register another on the gateway's admin page."]);
+    await phone.send({ t: "delete", bot: "fern" });
+    await settle();
+    expect(await rows("SELECT name FROM projects")).toEqual([]);
   });
 });
 
@@ -943,7 +949,7 @@ describe("a conversation across harnesses", () => {
 
     await phone.send({ t: "model", bot: "brew-site", tab: null, model: "gpt-5.5", effort: null, harness: "codex" });
     await settle();
-    expect(world.rings.map((r) => r.body)).toEqual([{ warm: { id: first.session.id, fresh: false, harness: "codex" } }]);
+    expect((await wakes()).map(({ warm }) => ({ warm }))).toEqual([{ warm: { id: first.session.id, fresh: false, harness: "codex" } }]);
     expect(phone.events().filter((e) => e.kind === "tab").at(-1)!.tab).toMatchObject({ harness: "codex", model: "gpt-5.5" });
 
     const second = await exchange(box, "what is my cat called?", "Miso.");
@@ -1184,7 +1190,7 @@ describe("a conversation in a terminal", () => {
     await settle();
     await phone.send({ t: "view", bot: "brew-site", tab: null, view: "terminal", cols: 90, rows: 20 });
     await settle();
-    expect(world.rings).toHaveLength(1);
+    expect(await wakes()).toHaveLength(1);
     const ticket = views().at(-1)!.terminal.ticket as string;
 
     const back = await Box.connect("bot-brew", { caps: ["config", "terminal"] });

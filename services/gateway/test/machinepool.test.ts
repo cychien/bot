@@ -1,4 +1,5 @@
 import { applyD1Migrations, env, runDurableObjectAlarm, runInDurableObject } from "cloudflare:test";
+import { exports } from "cloudflare:workers";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Env } from "../src/env";
 import { type BotId, FOUNDER, type Identity, accountId } from "../src/identity";
@@ -126,7 +127,7 @@ beforeEach(async () => {
     await runInDurableObject(ledger(env as unknown as Env, account), (_, state) => void state.storage.sql.exec("DELETE FROM awake; DELETE FROM permits"));
   }
   await withPool((instance, state) => {
-    for (const table of ["settings", "cells", "residents", "waiting"]) state.storage.sql.exec(`DELETE FROM ${table}`);
+    for (const table of ["settings", "cells", "residents", "waiting", "pending_starts", "pending_forks"]) state.storage.sql.exec(`DELETE FROM ${table}`);
     (instance as unknown as { load(): void }).load();
     const e = (instance as unknown as { env: Env }).env as { SPRITES_TOKEN?: string; NOTICES?: unknown };
     e.SPRITES_TOKEN = "org-token";
@@ -139,6 +140,75 @@ beforeEach(async () => {
 });
 
 afterEach(() => vi.restoreAllMocks());
+
+describe("machine RPC authorization", () => {
+  beforeEach(async () => sellAll(0, 1));
+  const rpc = exports.GatewayRpc;
+  const garden = who("garden");
+  const spec = { name: "Garden", job: "tend", warm: null };
+
+  it("requires a live session and an exact placement before minting, revoking or destroying", async () => {
+    const session = await ledger(env).createClientSession("owner phone");
+    const other = await ledger(env, DANA).createClientSession("other phone", `cs2.${DANA}.`);
+    const machine = ref("garden");
+    Object.assign(env, { SPRITES_TOKEN: "org-token" });
+    expect(await rpc.placeMachine(FOUNDER, garden.bot, machine.name, "sprites", session)).toEqual({ machine });
+    const original = await ledger(env).createToken(machine.name, garden.bot);
+    for (const token of [other, "cs_forged", null]) {
+      expect(await rpc.makeMachine(FOUNDER, garden.bot, machine, spec, token)).toHaveProperty("error");
+    }
+    expect(await rpc.makeMachine(FOUNDER, garden.bot, { ...machine, origin: "https://other.example" }, spec, session)).toHaveProperty("error");
+    expect(await rpc.deleteBot(machine.name, FOUNDER, garden.bot, other)).toHaveProperty("error");
+    expect(await rpc.deleteBot(machine.name, DANA, garden.bot, other)).toHaveProperty("error");
+    expect(await rpc.deleteBot(machine.name, FOUNDER, who("fern").bot, session)).toHaveProperty("error");
+    expect(await rpc.deleteBot("bot-template", FOUNDER, garden.bot, session)).toHaveProperty("error");
+    expect(await ledger(env).tokenName(original)).toBe(machine.name);
+    expect(fly.log).toEqual(["fork bot-garden"]);
+    expect(await rpc.makeMachine(FOUNDER, garden.bot, machine, spec, session)).toMatchObject({ kind: "made" });
+    const issued = fly.execs[0]!.env.BOT_TOKEN!;
+    expect(await ledger(env).tokenName(issued)).toBe(machine.name);
+    await rpc.clientSignOut(session);
+    expect(await rpc.deleteBot(machine.name, FOUNDER, garden.bot, session)).toHaveProperty("error");
+    expect(await ledger(env).tokenName(issued)).toBe(machine.name);
+    const fresh = await ledger(env).createClientSession("owner phone");
+    expect(await rpc.deleteBot(machine.name, FOUNDER, garden.bot, fresh)).toEqual({ ok: true });
+    expect(await ledger(env).tokenName(issued)).toBeNull();
+    expect(fly.log.at(-1)).toBe("destroy bot-garden");
+  });
+
+  it("limits another account at placement and revokes only its own issued token", async () => {
+    await danaOn("free", null, 0);
+    Object.assign(env, { SPRITES_TOKEN: "org-token" });
+    const session = await ledger(env, DANA).createClientSession("phone", `cs2.${DANA}.`);
+    const machine = ref("k3j7qa2b7c4d");
+    expect(await rpc.placeMachine(DANA, garden.bot, machine.name, "sprites", session)).toEqual({ machine });
+    expect(await rpc.placeMachine(DANA, who("rose").bot, "bot-m5n6p7q2r3s4", "sprites", session)).toMatchObject({ error: "This account has reached its bot limit." });
+    expect(await rpc.makeMachine(DANA, garden.bot, machine, spec, session)).toMatchObject({ kind: "made" });
+    const token = fly.execs[0]!.env.BOT_TOKEN!;
+    expect(await rpc.identify(token)).toEqual(dana("garden"));
+    expect(await rpc.deleteBot(machine.name, DANA, garden.bot, session)).toEqual({ ok: true });
+    expect(await rpc.identify(token)).toBeNull();
+  });
+
+  it("never takes over a machine outside the pool, or one assigned to another account", async () => {
+    fly.status.set("bot-existing", "suspended");
+    expect(await pool().placeMachine(garden, "bot-existing")).toHaveProperty("error");
+    expect(await pool().placeMachine(garden, "bot-garden")).toEqual({ machine: ref("garden") });
+    expect(await pool().placeMachine(dana("garden"), "bot-garden")).toHaveProperty("error");
+    expect(await rpc.wakeMachine(DANA, garden.bot, ref("garden"), "message", null)).toHaveProperty("kind", "failed");
+    expect(await rpc.reportMachine(DANA, garden.bot, ref("garden"), report(1, 1))).toMatchObject({ held: false });
+    expect(fly.log).toEqual(["fork bot-garden"]);
+  });
+
+  it("only adopts a legacy project with its Ledger identity", async () => {
+    const session = await ledger(env).createClientSession("owner phone");
+    const token = await ledger(env).createToken("project-blog");
+    expect(await rpc.deleteBot("project-blog", FOUNDER, garden.bot, session)).toHaveProperty("error");
+    expect(await ledger(env).tokenName(token)).toBe("project-blog");
+    expect(await rpc.deleteBot("project-blog", FOUNDER, who("blog").bot, session)).toEqual({ ok: true });
+    expect(fly.log).toEqual(["destroy project-blog"]);
+  });
+});
 
 describe("the machine pool against Sprites", () => {
   it("wakes a sleeping bot by taking a slot, holding its lease, and ringing its doorbell", async () => {
@@ -347,6 +417,8 @@ describe("the machine pool against Sprites", () => {
     const claimed = await pool().placeMachine(who("moss"), "bot-moss");
     expect(claimed).toEqual({ machine: { provider: "sprites", cell: ORG, name: spare, origin: spriteUrl(ORG, spare) } });
     expect(fly.log.filter((l) => l === "fork bot-moss")).toEqual([]);
+    await reload();
+    expect(await pool().ownedMachine(who("moss"), spare)).toMatchObject({ name: spare });
   });
 
   it("answers a create past the account's busy share as waiting, never past the limit", async () => {
@@ -376,9 +448,12 @@ describe("the machine pool against Sprites", () => {
     await pool().leave(ref("a"));
     expect(told).toEqual([{ account: "owner", bot: "fern", state: { kind: "admitted", generation: 1, why: "create" } }]);
     expect(fly.log.filter((l) => l.includes("bot-fern"))).toEqual(["hold bot-fern"]);
-    expect(await pool().makeMachine(who("fern"), ref("fern"), { name: "Fern", job: "", warm: null }, "t", start)).toEqual({ kind: "made", machine: ref("fern"), generation: 1 });
+    const resume = () => exports.GatewayRpc.makeMachine(FOUNDER, who("fern").bot, ref("fern"), { name: "Fern", job: "changed", warm: null }, null);
+    expect(await resume()).toMatchObject({ kind: "made", machine: ref("fern"), generation: 1 });
+    expect(fly.execs.at(-1)?.env.BOT_JOB).toBe("");
+    expect(await resume()).toHaveProperty("error");
     expect(fly.execs.map((e) => e.name)).toEqual(["bot-fern"]);
-    expect(fly.log.filter((l) => l.includes("bot-fern"))).toEqual(["hold bot-fern", "exec bot-fern true"]);
+    expect(fly.log.filter((l) => l.includes("bot-fern"))).toEqual(["hold bot-fern", "exec bot-fern python3"]);
   });
 
   it("refuses a share of no bots and a negative reserve", async () => {

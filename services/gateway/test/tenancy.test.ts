@@ -105,22 +105,25 @@ describe("a second account's bots and approvals (A10, A12)", () => {
     expect(await rpc.identify(token)).toEqual({ account: "owner", bot: "fern", legacyMachine: "spare-k3j9qa2b7c" });
   });
 
-  it("gives another account's machine a token of that account's own, within its plan, and revokes it with the bot", async () => {
+  it("rejects an unauthenticated delete before revoking the bot", async () => {
+    await issueBotToken(env, { account: second, bot });
+    expect(await rpc.deleteBot("bot-unknown", second, bot, "cs_invalid")).toHaveProperty("error");
+    expect(await vault(env, second).epochs()).toEqual({ engineer: 1 });
+    await revokeBot(env, { account: second, bot });
+  });
+
+  it("checks the session and placement before issuing any token", async () => {
+    const owner = await ledger(env).createClientSession("phone");
+    const session = await ledger(env, second).createClientSession("phone", `cs2.${second}.`);
     expect(await rpc.botLimit(FOUNDER)).toBe(15);
     expect(await rpc.botLimit(second)).toBe(1);
-    expect(await rpc.makeMachine(second, "garden" as BotId, machine("bot-k3j9qa2b7c4d"), spec)).toEqual({ error: "provider", message: "bot-k3j9qa2b7c4d is not this bot's machine." });
-    expect(await vault(env, second).epochs()).toEqual({ garden: 1 });
-    expect(await rpc.makeMachine(second, "rose" as BotId, machine("bot-m5n6p7q2r3s4"), spec)).toEqual({ error: "bot_limit", message: "This plan allows 1 bot." });
-    expect(Object.keys(await vault(env, FOUNDER).epochs())).not.toContain("garden");
-
-    await env.DIRECTORY.prepare("UPDATE accounts SET plan = 'plus' WHERE id = ?").bind(second).run();
-    expect(await rpc.botLimit(second)).toBe(15);
-    await rpc.makeMachine(second, "rose" as BotId, machine("bot-m5n6p7q2r3s4"), spec);
-    expect(await vault(env, second).epochs()).toEqual({ garden: 1, rose: 1 });
-
-    await rpc.deleteBot("bot-k3j9qa2b7c4d", second, "garden" as BotId);
-    expect(await vault(env, second).epochs()).toEqual({ rose: 1 });
-    expect((await ledger(env).tokens()).map((t) => t.name)).not.toContain("bot-k3j9qa2b7c4d");
+    const ref = machine("bot-k3j9qa2b7c4d");
+    for (const token of [owner, session, null]) {
+      expect(await rpc.makeMachine(second, bot, ref, spec, token)).toHaveProperty("error", "provider");
+    }
+    expect(await vault(env, second).epochs()).toEqual({});
+    expect(await rpc.placeMachine(second, bot, ref.name, "sprites", owner)).toHaveProperty("error");
+    expect(await rpc.wakeMachine(second, bot, ref, "message", null)).toMatchObject({ kind: "failed" });
   });
 
   it("lets a device decide only its own account's requests", async () => {
