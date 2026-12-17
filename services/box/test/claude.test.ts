@@ -62,11 +62,13 @@ const TELEMETRY = {
 
 describe("spawning", () => {
   test("a fresh session starts with --session-id, a known one with --resume, both in the project folder", () => {
-    const fresh = spawnSpec(config, { id: S, fresh: true }, false, {});
+    const fresh = spawnSpec(config, { id: S, fresh: true }, false, { HOME: "/home/sprite" });
     assert.deepEqual(fresh.argv, [
       "/usr/local/bin/claude", "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
       "--replay-user-messages", "--include-partial-messages", "--session-id", S, "--mcp-config",
       `{"mcpServers":{"tools":{"type":"http","url":"https://tools.example.workers.dev/mcp","headers":{"Authorization":"Bearer \${BOT_TOKEN}","X-Session":"${S}"}}}}`,
+      "--settings",
+      '{"autoMemoryDirectory":"/home/sprite/.agents/memory","pluginConfigs":{"cc-plugin-agents-md@builtin":{"options":{"instructionFiles":"claude-md-and-agents-md"}}}}',
     ]);
     assert.equal(fresh.cwd, "/home/sprite/brew-site");
     assert.deepEqual(spawnSpec(config, { id: S, fresh: false }, true, {}).argv.slice(9, 11), ["--resume", S]);

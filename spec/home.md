@@ -1,6 +1,6 @@
 # Bot home, format 1
 
-Status: proposed. Today the box writes instructions and skills for Claude Code alone (`~/.claude/rules/bucky.md`, `~/.claude/skills`): a session on Codex gets no instructions, and memory lives in each harness's own store, if anywhere.
+Status: the tree and both adapters are built (`services/box/src/home.ts`); memory is not yet sent to the Desk, so it lives on the bot's machine only.
 
 A bot keeps what shapes its work (its instructions, soul, memory, skills, and the abilities installed on it) in one place that no harness owns. Each harness reads it through a thin adapter, so the owner can switch a conversation from Claude Code to Codex, or to a harness added later, and the bot still knows everything it knew. Nothing is converted between harnesses, and nothing exists in one harness's format only.
 

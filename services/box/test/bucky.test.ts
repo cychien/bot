@@ -1,4 +1,7 @@
 import assert from "node:assert/strict";
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { test } from "node:test";
 import type { BuckyAnswer, BuckyCall } from "../../chat/src/wire.ts";
 import { changeUrl, forward } from "../src/bucky.ts";
@@ -94,7 +97,7 @@ test("serves bucky beside chat, behind the same secret", async () => {
 
 test("offers bucky to Codex beside chat", () => {
   const config = { tools: new URL("https://tools.example.workers.dev/mcp") } as BoxConfig;
-  const args = codexArgs(config, S, null, { url: "http://127.0.0.1:4100", secret: "s3cret" });
+  const args = codexArgs(config, S, null, { url: "http://127.0.0.1:4100", secret: "s3cret" }, mkdtempSync(join(tmpdir(), "box-home-")));
   assert.deepEqual(args.filter((a) => a.startsWith("mcp_servers.bucky")), [
     `mcp_servers.bucky.url="http://127.0.0.1:4100/bucky/${S}"`,
     'mcp_servers.bucky.bearer_token_env_var="BOX_CHAT_SECRET"',

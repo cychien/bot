@@ -58,6 +58,8 @@ export interface ConnectionInfo {
 export interface BotBundle {
   rev: number;
   profile: Profile;
+  /** The bot's soul, which every harness reads before its instructions. */
+  soul: string;
   instructions: string;
   skills: (Skill & { name: string })[];
   /** The abilities installed, for the machine to put on and take off: their skills, hooks, setup, and features. */
@@ -128,6 +130,7 @@ export function parseChange(scope: string, input: unknown): Change | string {
 export function bundle(shared: Settings, own: Settings): BotBundle {
   const skills = new Map<string, Skill & { name: string }>();
   const instructions: string[] = [];
+  const souls: string[] = [];
   const abilities: AbilityInstall[] = [];
   let profile = { name: own.scope, job: "" };
   for (const item of [...shared.items, ...own.items]) {
@@ -139,7 +142,8 @@ export function bundle(shared: Settings, own: Settings): BotBundle {
         abilities.push(installOf(manifest));
         instructions.push(manifest.instructions);
       }
-    } else if (item.kind !== "automation") instructions.push(item.body.text);
+    } else if (item.kind === "soul") souls.push(item.body.text);
+    else if (item.kind !== "automation") instructions.push(item.body.text);
   }
-  return { rev: own.rev, profile, instructions: [profile.job, ...instructions].filter(Boolean).join("\n\n"), skills: [...skills.values()], abilities };
+  return { rev: own.rev, profile, soul: souls.join("\n\n"), instructions: [profile.job, ...instructions].filter(Boolean).join("\n\n"), skills: [...skills.values()], abilities };
 }

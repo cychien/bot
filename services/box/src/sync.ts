@@ -1,21 +1,24 @@
 // The bot's settings from the Desk (its profile, soul, the account's and its own instructions and skills): pulled as one
-// bundle whenever the Desk names a newer revision, and written where Claude Code reads them at start.
-import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+// bundle whenever the Desk names a newer revision, and written into the bot's home, ~/.agents, which every harness
+// reads (home.ts). Claude Code finds the skills through links in ~/.claude/skills.
+import { existsSync, lstatSync, mkdirSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type { BotBundle } from "../../chat/src/config.ts";
 import type { BoxFrame } from "../../chat/src/wire.ts";
 import { type AbilityHost, type AbilityRecord, NO_ABILITIES, applyAbilities } from "./abilities.ts";
 import { BUCKY_RULES } from "./bucky.ts";
+import { type BotHome, MEMORY_RULES, botHome, ensureMemory } from "./home.ts";
 
 export type SyncedReport = Extract<BoxFrame, { t: "synced" }>;
 
 export interface SyncPaths {
   /** ~/.agents/box/bundle.json: the revision held, the skills this box wrote, and the abilities it installed. */
   manifest: string;
-  /** ~/.claude/rules/bucky.md: Claude Code loads every user rule into each session it starts. */
-  rules: string;
-  /** ~/.claude/skills */
-  skills: string;
+  home: BotHome;
+  /** ~/.claude/skills, where a link to each skill lets Claude Code find it. */
+  claudeSkills: string;
+  /** Where an earlier box wrote the instructions for Claude Code alone; removed now that every harness reads home. */
+  oldRules: string;
 }
 
 interface Manifest {
@@ -27,7 +30,7 @@ interface Manifest {
 const DETAIL_LIMIT = 600;
 
 export function syncPaths(home: string, boxHome: string): SyncPaths {
-  return { manifest: join(boxHome, "bundle.json"), rules: join(home, ".claude", "rules", "bucky.md"), skills: join(home, ".claude", "skills") };
+  return { manifest: join(boxHome, "bundle.json"), home: botHome(home), claudeSkills: join(home, ".claude", "skills"), oldRules: join(home, ".claude", "rules", "bucky.md") };
 }
 
 export function configUrl(desk: URL): URL {
@@ -59,28 +62,55 @@ function writeAtomic(path: string, text: string): void {
   renameSync(`${path}.tmp`, path);
 }
 
-/** Write `bundle` over what the previous one wrote. A skill folder this box did not write (the library's) is left alone,
- * and named in the result when it differs, so the owner learns why their skill of the same name does not show. */
+/** Write `bundle` over what the previous one wrote. A skill this box did not write (the library's, or one of the
+ * owner's own on their laptop) is left alone, and named in the result when it differs, so the owner learns why their
+ * skill of the same name does not show. */
 export function applyBundle(paths: SyncPaths, bundle: BotBundle): string | null {
   const before = readManifest(paths.manifest);
   const owned = new Set(before.skills);
   const written: string[] = [];
   const skipped: string[] = [];
   for (const skill of bundle.skills) {
-    const dir = join(paths.skills, skill.name);
-    if (existsSync(dir) && !owned.has(skill.name)) {
-      if (!holds(dir, skill.files)) skipped.push(skill.name);
+    const dir = join(paths.home.skills, skill.name);
+    const link = join(paths.claudeSkills, skill.name);
+    if (!owned.has(skill.name) && (present(dir) || present(link))) {
+      if (!holds(present(dir) ? dir : link, skill.files)) skipped.push(skill.name);
       continue;
     }
     rmSync(dir, { recursive: true, force: true });
     for (const file of skill.files) writeAtomic(join(dir, file.path), file.text);
+    linkSkill(link, dir);
     written.push(skill.name);
   }
-  for (const name of before.skills) if (!written.includes(name)) rmSync(join(paths.skills, name), { recursive: true, force: true });
-  const instructions = [`# ${bundle.profile.name}`, bundle.instructions, BUCKY_RULES].filter(Boolean).join("\n\n");
-  writeAtomic(paths.rules, `${instructions}\n`);
+  for (const name of before.skills) {
+    if (written.includes(name)) continue;
+    rmSync(join(paths.home.skills, name), { recursive: true, force: true });
+    rmSync(join(paths.claudeSkills, name), { recursive: true, force: true });
+  }
+  const instructions = [`# ${bundle.profile.name}`, bundle.instructions, BUCKY_RULES, MEMORY_RULES].filter(Boolean).join("\n\n");
+  writeAtomic(paths.home.agents, `${instructions}\n`);
+  writeAtomic(paths.home.soul, bundle.soul ? `${bundle.soul.trim()}\n` : "");
+  ensureMemory(paths.home);
+  rmSync(paths.oldRules, { force: true });
   writeAtomic(paths.manifest, JSON.stringify({ rev: bundle.rev, skills: written, abilities: before.abilities } satisfies Manifest));
   return skipped.length ? `Skipped skills the library already installs: ${skipped.join(", ")}.` : null;
+}
+
+/** A path that exists, a dangling link included. */
+function present(path: string): boolean {
+  try {
+    lstatSync(path);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** Replaces whatever is at `link` (an earlier box wrote the skill there itself) with a link to `dir`. */
+function linkSkill(link: string, dir: string): void {
+  rmSync(link, { recursive: true, force: true });
+  mkdirSync(dirname(link), { recursive: true });
+  symlinkSync(dir, link, "dir");
 }
 
 function holds(dir: string, files: readonly { path: string; text: string }[]): boolean {
