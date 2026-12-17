@@ -1,10 +1,10 @@
 // The Sprites provider: one Fly organization per cell. It only translates MachineProvider's verbs to the Sprites API
 // with the cell's own token; placement, slots, the line, the lease's timing, and the settings are the pool's.
 import type { Env } from "../env";
-import type { CellFull, CellId, CellInfo, ExecResult, Grown, MachineName, MachineProvider, MachineRef, MachineStatus, Occupancy } from "../machine";
+import { type CellFull, type CellId, type CellInfo, type ExecResult, type MachineName, type MachineProvider, type MachineRef, type MachineStatus, type Occupancy, SPRITES } from "../machine";
 import { SPRITES_API, SPRITES_API_BETA } from "../sprites";
 
-export const SPRITES = "sprites";
+export { SPRITES } from "../machine";
 /** The Sprite a cell's machines fork from, one per organization (checkpoints and forks are organization-scoped). */
 export const TEMPLATE_SPRITE = "bot-template";
 /** The minimum idle timeout: the backstop under the pool's own, so a released Sprite sleeps even if a suspend never comes. */
@@ -13,8 +13,6 @@ const CALL_TIMEOUT_MS = 30_000;
 const DOORBELL_TIMEOUT_MS = 10_000;
 /** The control plane caps one keep-awake lease at an hour; the pool renews well inside it. */
 const LEASE_CAP_MS = 60 * 60_000;
-const GROW_STEP = "Create a Linked Organization in Fly's dashboard, then register it on Bucky's admin page.";
-
 const LABEL = /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/;
 
 /** `https://http--<name>--default--<cell>.sprites.app`, or null unless both are hostname labels without `--` and the
@@ -75,7 +73,7 @@ export class SpriteProvider implements MachineProvider {
     const org = (listed.org ?? {}) as Record<string, unknown>;
     if (org.name !== undefined && org.name !== cell) throw new SpritesError(`This token reads ${String(org.name)}, not ${cell}`);
     const limit = typeof org.running_limit === "number" ? org.running_limit : null;
-    return { cell, runningLimit: limit, template: TEMPLATE_SPRITE, billedBy: cell };
+    return { cell, runningLimit: limit, template: TEMPLATE_SPRITE };
   }
 
   async create(cell: CellId, name: MachineName): Promise<MachineRef> {
@@ -185,9 +183,5 @@ export class SpriteProvider implements MachineProvider {
       page = ((listed.pagination ?? {}) as Record<string, unknown>).next_page_token as string | null;
     } while (page);
     return { names, running: Math.max(running, names.length), runningLimit };
-  }
-
-  async grow(): Promise<Grown> {
-    return { owner: true, step: GROW_STEP };
   }
 }

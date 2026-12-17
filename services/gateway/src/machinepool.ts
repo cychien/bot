@@ -7,8 +7,8 @@ import type { Env } from "./env";
 import type { AccountId, BotId, Identity } from "./identity";
 import { ledger } from "./ledger";
 import { RENEW_BEFORE_MS, type Refusal } from "./meter";
-import type { CellId, Generation, Hold, LivenessReport, MachineName, MachineProvider, MachineRef, MachineSink, MachineSpec, MadeMachine, ProviderId, WakeAnswer, WakeReason } from "./machine";
-import { provider } from "./machines";
+import { type CellId, type Generation, type Hold, type LivenessReport, type MachineName, type MachineOption, type MachineProvider, type MachineRef, type MachineSink, type MachineSpec, type MadeMachine, OUT_OF_STOCK, type Placed, type ProviderId, type WakeAnswer, type WakeReason } from "./machine";
+import { provider, providerName } from "./machines";
 import { SPRITES, spriteUrl } from "./machines/sprites";
 import {
   type Admitted,
@@ -19,10 +19,17 @@ import {
   HOLD_MS,
   type Resident,
   type Settings,
+  type Stock,
   admit,
-  expansion,
+  alerts,
+  hasRoomFor,
   occupied,
+  perAccount,
   place,
+  runningLimit,
+  stock,
+  storedCellSettings,
+  storedSettings,
   sparesToMake,
   reconcile,
   reconcileEveryMs,
@@ -38,6 +45,7 @@ import {
 import { kek, seal, unseal } from "./seal";
 
 const SPARE_RETRY_MS = 10 * 60_000;
+const LIMIT_RECHECK_MS = 60_000;
 
 /** A lease is renewed once less than this is left of it. */
 const RENEW_LEASE_MS = 2 * 60_000;
@@ -59,10 +67,20 @@ export interface BoxStart {
 
 export interface PoolView {
   settings: Settings;
-  /** What the owner should act on: a standby cell to register, slots nearly used up, links nearly used up. */
+  /** What the owner should act on: a cell nearly or wholly sold out, or running near its limit at peak. */
   alerts: string[];
-  cells: { provider: ProviderId; cell: CellId; settings: CellSettings; providerLimit: number | null; residents: { machine: MachineName; bot: string | null; phase: Resident["phase"]; standing: string | null }[]; waiting: number }[];
+  cells: {
+    provider: ProviderId;
+    cell: CellId;
+    settings: CellSettings;
+    providerLimit: number | null;
+    stock: Stock;
+    residents: { machine: MachineName; bot: string | null; phase: Resident["phase"]; standing: string | null }[];
+    waiting: number;
+  }[];
 }
+
+
 
 const key = (provider: ProviderId, cell: CellId) => `${provider}:${cell}`;
 
@@ -106,6 +124,9 @@ export class MachinePool extends DurableObject<Env> {
       if (!this.sql.exec<{ name: string }>("PRAGMA table_info(residents)").toArray().some((c) => c.name === "permit_until")) {
         this.sql.exec("ALTER TABLE residents ADD COLUMN permit_until INTEGER");
       }
+      if (!this.sql.exec<{ name: string }>("PRAGMA table_info(cells)").toArray().some((c) => c.name === "provider_limit")) {
+        this.sql.exec("ALTER TABLE cells ADD COLUMN provider_limit INTEGER");
+      }
       this.load();
     });
   }
@@ -113,12 +134,13 @@ export class MachinePool extends DurableObject<Env> {
   private load(): void {
     for (const map of [this.cells, this.refs, this.leases, this.awakeFrom, this.permits]) map.clear();
     const body = this.sql.exec("SELECT body FROM settings WHERE id = 1").toArray()[0]?.body;
-    this.config = body ? (JSON.parse(String(body)) as Settings) : DEFAULT_SETTINGS;
+    this.config = body ? storedSettings(JSON.parse(String(body))) : DEFAULT_SETTINGS;
     for (const c of this.sql.exec("SELECT * FROM cells").toArray()) {
+      const state: CellState = { settings: storedCellSettings(JSON.parse(String(c.settings))), residents: new Map(), waiting: [] };
       this.cells.set(key(String(c.provider), String(c.cell)), {
         provider: String(c.provider),
         cell: String(c.cell),
-        state: { settings: JSON.parse(String(c.settings)) as CellSettings, residents: new Map(), waiting: [] },
+        state: c.provider_limit === null ? state : { ...state, providerLimit: Number(c.provider_limit) },
         reconciledAt: 0,
       });
     }
@@ -211,17 +233,18 @@ export class MachinePool extends DurableObject<Env> {
   }
 
   async view(): Promise<PoolView> {
+    this.founderCell();
+    await this.readLimits(null, null);
     const now = Date.now();
-    const grown = expansion(this.loads(), this.config.pool);
-    const standbyAsk = grown.grow > 0 ? [`Register ${grown.grow === 1 ? "another Fly organization" : `${grown.grow} more Fly organizations`} as a standby cell: the pool keeps ${this.config.pool.standby} ready.`] : [];
     return {
       settings: this.config,
-      alerts: [...standbyAsk, ...grown.alerts],
+      alerts: alerts(this.loads(null), this.config.pool),
       cells: [...this.cells.values()].map((c) => ({
         provider: c.provider,
         cell: c.cell,
         settings: c.state.settings,
         providerLimit: c.state.providerLimit ?? null,
+        stock: stock(c.state, perAccount(this.config, c.provider)),
         residents: [...c.state.residents.values()].map((r) => ({
           machine: r.machine,
           bot: r.owner?.bot ?? null,
@@ -231,6 +254,18 @@ export class MachinePool extends DurableObject<Env> {
         waiting: c.state.waiting.length,
       })),
     };
+  }
+
+  /** The providers a new bot of the account can go to, each out of stock when no cell of it can sell the account
+   * another slot. A cell whose provider never answered is read first, since its limit decides its stock. */
+  async options(account: AccountId): Promise<MachineOption[]> {
+    this.founderCell();
+    await this.readLimits(account, null);
+    const ids = [...new Set([...Object.keys(this.config.providers), ...[...this.cells.values()].map((c) => c.provider)])].filter((id) =>
+      [...this.cells.values()].some((c) => c.provider === id && c.state.settings.state !== "retired"),
+    );
+    const loads = this.loads(account);
+    return ids.map((id) => ({ provider: id, name: providerName(id), perAccount: perAccount(this.config, id), available: loads.some((l) => l.provider === id && hasRoomFor(l)) }));
   }
 
   /** The admin page's edit, refused with `settingsProblems`. Placement and admission read it on their next decision. */
@@ -249,7 +284,8 @@ export class MachinePool extends DurableObject<Env> {
     return { ok: true };
   }
 
-  /** A cell the owner made (for Sprites, a Linked Organization): its token is checked and sealed, and it opens empty. */
+  /** A cell the owner made (for Sprites, a Fly organization): its token is checked and sealed, its running limit read,
+   * and it opens empty. */
   async registerCell(providerId: ProviderId, cellId: CellId, token: string, settings: CellSettings | null): Promise<{ ok: true; runningLimit: number | null } | { error: string }> {
     let sealed: string;
     try {
@@ -264,15 +300,18 @@ export class MachinePool extends DurableObject<Env> {
     } catch (error) {
       return { error: `The token does not read ${cellId}: ${(error as Error).message}` };
     }
-    const runningLimit = info.runningLimit ?? this.config.cellDefaults.runningLimit;
-    const chosen = settings ?? { ...this.config.cellDefaults, runningLimit, fillLine: Math.min(this.config.cellDefaults.fillLine, runningLimit) };
+    const chosen = settings ?? this.config.cellDefaults;
     const problems = settingsProblems(this.config, [{ cell: cellId, settings: chosen }]);
     if (problems.length) return { error: problems.join(" ") };
     this.sql.exec(
-      "INSERT INTO cells (provider, cell, settings, sealed_token, registered_at) VALUES (?, ?, ?, ?, ?) ON CONFLICT (provider, cell) DO UPDATE SET sealed_token = excluded.sealed_token",
-      providerId, cellId, JSON.stringify(chosen), sealed, Date.now(),
+      `INSERT INTO cells (provider, cell, settings, sealed_token, registered_at, provider_limit) VALUES (?, ?, ?, ?, ?, ?)
+       ON CONFLICT (provider, cell) DO UPDATE SET sealed_token = excluded.sealed_token, provider_limit = excluded.provider_limit`,
+      providerId, cellId, JSON.stringify(chosen), sealed, Date.now(), info.runningLimit,
     );
-    if (!this.cells.has(key(providerId, cellId))) this.cells.set(key(providerId, cellId), { provider: providerId, cell: cellId, state: { settings: chosen, residents: new Map(), waiting: [] }, reconciledAt: 0 });
+    const known = this.cells.get(key(providerId, cellId));
+    const limit = info.runningLimit === null ? {} : { providerLimit: info.runningLimit };
+    if (known) known.state = { ...known.state, ...limit };
+    else this.cells.set(key(providerId, cellId), { provider: providerId, cell: cellId, state: { settings: chosen, residents: new Map(), waiting: [], ...limit }, reconciledAt: 0 });
     return { ok: true, runningLimit: info.runningLimit };
   }
 
@@ -288,7 +327,7 @@ export class MachinePool extends DurableObject<Env> {
       if (refusal) return { kind: "paused", ...refusal };
     }
     const now = Date.now();
-    const { state, admission } = admit(cell.state, ref.name, why, warm, this.config.sleep, now);
+    const { state, admission } = admit(cell.state, ref.name, why, warm, this.config.sleep, this.share(cell), now);
     cell.state = state;
     if (admission.kind === "go") {
       this.awakeFrom.set(ref.name, now);
@@ -301,7 +340,7 @@ export class MachinePool extends DurableObject<Env> {
         await this.provider(cell).wake(ref, body);
         return { kind: "awake", generation: state.residents.get(ref.name)!.generation };
       }
-      if (admission.kind === "wait") return { kind: "queued", ahead: admission.ahead };
+      if (admission.kind === "wait") return this.queued(cell, admission.ahead, admission.behind);
       if (admission.evict) await this.evict(cell, admission.evict);
       const p = this.provider(cell);
       await p.keepAwake(ref, now + HOLD_MS);
@@ -314,7 +353,7 @@ export class MachinePool extends DurableObject<Env> {
         this.save(cell);
         await this.reconcileCell(cell, Date.now(), true);
         const ahead = cell.state.waiting.findIndex((w) => w.machine === ref.name);
-        return ahead >= 0 ? { kind: "queued", ahead } : { kind: "waking", generation: cell.state.residents.get(ref.name)!.generation };
+        return ahead >= 0 ? this.queued(cell, ahead, "cell") : { kind: "waking", generation: cell.state.residents.get(ref.name)!.generation };
       }
       return { kind: "waking", generation: admission.generation };
     } catch (error) {
@@ -325,34 +364,61 @@ export class MachinePool extends DurableObject<Env> {
     }
   }
 
-  private loads(): CellLoad[] {
+  /** Reads again the running limit of each open cell (of `providerId`, or of any) that would turn `account` away, or
+   * that has nothing free when no account asks, unless it was read in the last minute: a sleeping cell reconciles
+   * rarely, and a limit the provider raised meanwhile must not leave it out of stock. */
+  private async readLimits(account: AccountId | null, providerId: ProviderId | null): Promise<void> {
+    const now = Date.now();
+    for (const load of this.loads(account)) {
+      const cell = this.cells.get(key(load.provider, load.cell))!;
+      if (cell.state.settings.state !== "open" || (providerId !== null && cell.provider !== providerId)) continue;
+      const short = account === null ? load.stock.free === 0 : !hasRoomFor(load);
+      if (cell.state.providerLimit !== undefined && !(short && now - cell.reconciledAt >= LIMIT_RECHECK_MS)) continue;
+      await this.reconcileCell(cell, now, true).catch((error: unknown) => console.log(JSON.stringify({ event: "pool.limit_unread", cell: cell.cell, message: String(error) })));
+    }
+  }
+
+  /** A wake held in line, saying whether it waits for its account's share or for the cell. */
+  private queued(cell: Cell, ahead: number, behind: "account" | "cell"): Extract<WakeAnswer, { kind: "queued" }> {
+    return behind === "account" ? { kind: "queued", ahead, behind, share: this.share(cell) } : { kind: "queued", ahead, behind };
+  }
+
+  /** How many of one account's bots in the cell may run at once. */
+  private share(cell: Cell): number {
+    return perAccount(this.config, cell.provider);
+  }
+
+  /** Each cell as placement sees it for `account` (null: for no account in particular, as the admin page does). */
+  private loads(account: AccountId | null): CellLoad[] {
     return [...this.cells.values()].map((c) => {
       const residents = [...c.state.residents.values()];
       return {
         provider: c.provider,
         cell: c.cell,
         settings: c.state.settings,
-        residents: residents.filter((r) => r.owner !== null).length,
+        stock: stock(c.state, this.share(c)),
+        accountBots: account === null ? 0 : residents.filter((r) => r.owner?.account === account).length,
+        perAccount: this.share(c),
         spares: residents.filter((r) => r.owner === null).length,
-        running: occupied(c.state),
         peakRunning: occupied(c.state),
-        billedBy: c.cell,
-        registeredAt: Number(this.sql.exec("SELECT registered_at FROM cells WHERE provider = ? AND cell = ?", c.provider, c.cell).toArray()[0]?.registered_at ?? 0),
+        runningLimit: runningLimit(c.state),
       };
     });
   }
 
-  /** Where a new bot's machine goes: a spare claimed in the chosen cell, else a fork named `preferred`. Answered before
-   * its box starts, so the Desk records the machine's name before the box can say hello. Idempotent on `who`. */
-  async placeMachine(who: Identity, preferred: MachineName): Promise<{ machine: MachineRef } | { error: string }> {
+  /** Where a new bot's machine goes: a spare claimed in the chosen cell, else a fork named `preferred`, of the provider
+   * the account chose. Answered before its box starts, so the Desk records the machine's name before the box can say
+   * hello. Idempotent on `who`. The claim is recorded before the fork, so two creates at once never share a last slot. */
+  async placeMachine(who: Identity, preferred: MachineName, providerId: ProviderId = SPRITES): Promise<Placed> {
     this.founderCell();
     for (const c of this.cells.values()) {
       for (const r of c.state.residents.values()) {
         if (r.owner?.account === who.account && r.owner.bot === who.bot) return { machine: this.refs.get(r.machine)! };
       }
     }
-    const chosen = place(this.loads());
-    if (chosen === null) return { error: "Every Fly organization of the pool is full. Register another on the gateway's admin page." };
+    await this.readLimits(who.account, providerId);
+    const chosen = place(this.loads(who.account).filter((l) => l.provider === providerId));
+    if (chosen === null) return { error: `${providerName(providerId)} is out of stock right now, so this bot cannot be made there.`, code: OUT_OF_STOCK };
     const cell = this.cells.get(key(chosen.provider, chosen.cell))!;
     const spare = [...cell.state.residents.values()].find((r) => r.owner === null && r.phase === "asleep");
     const now = Date.now();
@@ -365,15 +431,20 @@ export class MachinePool extends DurableObject<Env> {
     const origin = cell.provider === SPRITES ? spriteUrl(cell.cell, preferred) : null;
     if (origin === null) return { error: `${preferred} cannot name a machine in ${cell.cell}.` };
     const ref: MachineRef = { provider: cell.provider, cell: cell.cell, name: preferred, origin };
-    try {
-      await this.provider(cell).create(cell.cell, preferred);
-    } catch (error) {
-      return { error: `Could not make its machine: ${(error as Error).message}` };
-    }
     const resident: Resident = { machine: preferred, owner: { account: who.account, bot: who.bot }, phase: "asleep", generation: 0, report: null, idleSince: null, since: now };
     cell.state = { ...cell.state, residents: new Map(cell.state.residents).set(preferred, resident) };
     this.refs.set(preferred, ref);
     this.save(cell);
+    try {
+      await this.provider(cell).create(cell.cell, preferred);
+    } catch (error) {
+      const residents = new Map(cell.state.residents);
+      residents.delete(preferred);
+      cell.state = { ...cell.state, residents };
+      this.refs.delete(preferred);
+      this.sql.exec("DELETE FROM residents WHERE machine = ?", preferred);
+      return { error: `Could not make its machine: ${(error as Error).message}` };
+    }
     await this.schedule();
     return { machine: ref };
   }
@@ -385,13 +456,13 @@ export class MachinePool extends DurableObject<Env> {
     const resident = cell?.state.residents.get(ref.name);
     if (!cell || !resident || resident.owner?.account !== who.account || resident.owner.bot !== who.bot) return { error: "provider", message: `${ref.name} is not this bot's machine.` };
     const now = Date.now();
-    const { state, admission } = admit(cell.state, ref.name, "create", spec.warm, this.config.sleep, now);
+    const { state, admission } = admit(cell.state, ref.name, "create", spec.warm, this.config.sleep, this.share(cell), now);
     cell.state = state;
     const held = this.leases.has(ref.name);
     if (admission.kind === "go") this.awakeFrom.set(ref.name, now);
     if (admission.kind !== "wait") this.leases.set(ref.name, Math.max(this.leases.get(ref.name) ?? 0, now + HOLD_MS));
     this.save(cell);
-    if (admission.kind === "wait") return { kind: "waiting", ahead: admission.ahead };
+    if (admission.kind === "wait") return { ...this.queued(cell, admission.ahead, admission.behind), kind: "waiting" };
     const p = this.provider(cell);
     try {
       if (admission.kind === "go" && admission.evict) await this.evict(cell, admission.evict);
@@ -408,7 +479,7 @@ export class MachinePool extends DurableObject<Env> {
 
   /** Forks, boots once, and suspends the spares each open cell keeps, so a new bot there skips the fork and cold boot. */
   private async makeSpares(): Promise<void> {
-    for (const load of this.loads()) {
+    for (const load of this.loads(null)) {
       const cell = this.cells.get(key(load.provider, load.cell))!;
       for (let i = sparesToMake(load); i > 0; i--) {
         const name = `spare-${crypto.randomUUID().replaceAll("-", "").slice(0, 10)}`;
@@ -420,7 +491,7 @@ export class MachinePool extends DurableObject<Env> {
         const now = Date.now();
         cell.state = { ...cell.state, residents: new Map(cell.state.residents).set(name, { machine: name, owner: null, phase: "asleep", generation: 0, report: null, idleSince: null, since: now }) };
         this.refs.set(name, ref);
-        const { state, admission } = admit(cell.state, name, "create", null, this.config.sleep, now);
+        const { state, admission } = admit(cell.state, name, "create", null, this.config.sleep, this.share(cell), now);
         if (admission.kind !== "go" || admission.evict) {
           this.save(cell);
           continue;
@@ -502,7 +573,7 @@ export class MachinePool extends DurableObject<Env> {
     const resident = cell?.state.residents.get(ref.name);
     if (!cell || !resident) return;
     await this.endStretch(resident, Date.now());
-    const done = left(cell.state, ref.name, Date.now());
+    const done = left(cell.state, ref.name, this.share(cell), Date.now());
     cell.state = done.state;
     this.sql.exec("DELETE FROM residents WHERE machine = ?", ref.name);
     this.sql.exec("DELETE FROM waiting WHERE machine = ?", ref.name);
@@ -558,10 +629,10 @@ export class MachinePool extends DurableObject<Env> {
     await p.suspend(ref);
     const resident = cell.state.residents.get(machine)!;
     await this.endStretch(resident, Date.now());
-    const done = suspended(cell.state, machine, Date.now());
+    const done = suspended(cell.state, machine, this.share(cell), Date.now());
     cell.state = done.state;
     this.save(cell);
-    if (done.admitted) await this.started(cell, done.admitted);
+    for (const a of done.admitted) await this.started(cell, a);
   }
 
   /** An eviction chosen by `admit`: the victim's slot is already promised, so a busy answer only logs. */
@@ -628,8 +699,9 @@ export class MachinePool extends DurableObject<Env> {
     if (!force && now - cell.reconciledAt < reconcileEveryMs(cell.state)) return;
     const occupancy = await this.provider(cell).occupancy(cell.cell);
     cell.reconciledAt = now;
-    const done = reconcile(cell.state, occupancy, now);
+    const done = reconcile(cell.state, occupancy, this.share(cell), now);
     cell.state = done.state;
+    if (cell.state.providerLimit !== undefined) this.sql.exec("UPDATE cells SET provider_limit = ? WHERE provider = ? AND cell = ?", cell.state.providerLimit, cell.provider, cell.cell);
     for (const r of cell.state.residents.values()) if (r.phase === "running" && !this.awakeFrom.has(r.machine)) this.awakeFrom.set(r.machine, now);
     for (const ended of done.ended) {
       const resident = cell.state.residents.get(ended.machine);
@@ -711,7 +783,7 @@ export class MachinePool extends DurableObject<Env> {
         if (r.idleSince !== null) due.push(r.idleSince + this.config.sleep.idleTimeoutMs);
       }
     }
-    if (this.loads().some((load) => sparesToMake(load) > 0)) due.push(Math.max(now, this.sparesRetryAt));
+    if (this.loads(null).some((load) => sparesToMake(load) > 0)) due.push(Math.max(now, this.sparesRetryAt));
     if (due.length) await this.ctx.storage.setAlarm(Math.max(now + 1_000, Math.min(...due)));
     else await this.ctx.storage.deleteAlarm();
   }
@@ -736,27 +808,30 @@ export function machineSettings(form: FormData, current: PoolView): { settings: 
     watchWindowS: number("watchWindowS", s.sleep.watchWindowMs / 1000),
     prewakeS: number("prewakeS", s.sleep.prewakeMs / 1000),
     freeSlotMargin: number("freeSlotMargin", s.pool.freeSlotMargin),
-    standby: number("standby", s.pool.standby),
     alertAt: number("alertAt", s.pool.alertAt),
-    linkedCap: number("linkedCap", s.pool.linkedCap),
   };
+  const providers: Settings["providers"] = {};
+  for (const [id, p] of Object.entries(s.providers)) {
+    const value = number(`provider.${id}.perAccount`, p.perAccount);
+    if (typeof value === "string") return { problem: value };
+    providers[id] = { perAccount: value };
+  }
   const bad = Object.values(read).find((v) => typeof v === "string");
   if (typeof bad === "string") return { problem: bad };
   const n = read as Record<string, number>;
   const cells: { provider: ProviderId; cell: CellId; settings: CellSettings }[] = [];
   for (const c of current.cells) {
-    const at = (field: keyof CellSettings) => number(`cell.${c.provider}.${c.cell}.${field}`, c.settings[field] as number);
-    const runningLimit = at("runningLimit");
-    const fillLine = at("fillLine");
-    const spares = at("spares");
-    const wrong = [runningLimit, fillLine, spares].find((v) => typeof v === "string");
+    const reserve = number(`cell.${c.provider}.${c.cell}.reserve`, c.settings.reserve);
+    const spares = number(`cell.${c.provider}.${c.cell}.spares`, c.settings.spares);
+    const wrong = [reserve, spares].find((v) => typeof v === "string");
     if (typeof wrong === "string") return { problem: wrong };
-    cells.push({ provider: c.provider, cell: c.cell, settings: { ...c.settings, runningLimit: runningLimit as number, fillLine: fillLine as number, spares: spares as number } });
+    cells.push({ provider: c.provider, cell: c.cell, settings: { ...c.settings, reserve: reserve as number, spares: spares as number } });
   }
   return {
     settings: {
-      pool: { freeSlotMargin: n.freeSlotMargin!, standby: n.standby!, alertAt: n.alertAt!, linkedCap: n.linkedCap! },
+      pool: { freeSlotMargin: n.freeSlotMargin!, alertAt: n.alertAt! },
       sleep: { idleTimeoutMs: n.idleTimeoutS! * 1000, watchWindowMs: n.watchWindowS! * 1000, prewakeMs: n.prewakeS! * 1000 },
+      providers,
       cellDefaults: s.cellDefaults,
     },
     cells,

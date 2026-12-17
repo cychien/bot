@@ -73,6 +73,22 @@ describe("tabs in the client", () => {
   });
 });
 
+describe("a reload", () => {
+  it("keeps a turn still waiting or running from the saved state, without its draft, until the catch-up finishes it", () => {
+    const running = { id: "t1", bot: "brew", tab: "main:brew", state: "started" as const, steps: [] };
+    const waiting = { id: "t2", bot: "brew", tab: "b", state: "queued" as const, steps: [] };
+    let saved = snapshot([tab("main:brew", { main: true }), tab("b")], []);
+    for (const turn of [running, waiting]) saved = reduce(saved, { kind: "frame", frame: { t: "event", seq: 2, kind: "turn", turn } });
+    saved = reduce(saved, { kind: "frame", frame: { t: "delta", turn: "t1", bot: "brew", tab: "main:brew", text: "half a sent" } });
+    expect(saved.live.t1!.draft).toBe("half a sent");
+    const restored = reduce(EMPTY, { kind: "restore", state: saved });
+    expect(Object.keys(restored.live)).toEqual(["t1", "t2"]);
+    expect(restored.live.t1!.draft).toBe("");
+    const caughtUp = reduce(restored, { kind: "frame", frame: { t: "event", seq: 3, kind: "turn", turn: { ...waiting, state: "finished" } } });
+    expect(Object.keys(caughtUp.live)).toEqual(["t1"]);
+  });
+});
+
 describe("frames a newer Desk sends", () => {
   it("records each scope's last info event, and keeps the state for a frame it does not know", () => {
     const state = snapshot([tab("main:brew", { main: true })], []);

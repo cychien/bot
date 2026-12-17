@@ -661,6 +661,25 @@ describe("the machine pool", () => {
     expect(paused()).toEqual([false, true, false, true]);
   });
 
+  it("shows a bot waiting behind the account's own running bots until the pool admits it, asking again each minute and never giving up", async () => {
+    await pool().usePool({ wake: { kind: "queued", ahead: 0, behind: "account", share: 10 } });
+    const box = await project();
+    await box.leave(1000, "leaving");
+    await tick(1000);
+    await ask(box, "hi");
+    const waiting = () => phone.events().filter((e) => e.kind === "bot").map((e) => e.bot.waiting ?? null);
+    await vi.waitFor(() => expect(waiting()).toContain(10));
+    const wakes = async () => (await pool().poolSeen()).filter((c) => c.op === "wake").length;
+    for (let i = 0; i < 3; i++) await tick(15_000);
+    expect(await wakes()).toBe(1);
+    for (let i = 0; i < 13; i++) await tick(15_000);
+    expect(await wakes()).toBe(5);
+    expect(notes()).toEqual([]);
+    await runInDurableObject(desk(env), (instance: Desk) => instance.machineState("brew-site", { kind: "admitted", generation: 2 }));
+    await vi.waitFor(() => expect(waiting().at(-1)).toBe(null));
+    expect(world.rings).toEqual([]);
+  });
+
   it("says so when the pool pauses a running bot at its cap (A20)", async () => {
     const message = "This month's use reached the $3 cap you set. Raise the cap to keep your bots awake.";
     await project();
@@ -751,14 +770,14 @@ describe("the machine pool", () => {
     expect((await reports()).at(-1)).toEqual({ generation: 0, seq: 3, busy: [], interactedAt: T0 + 7000, workDueAt: null });
   });
 
-  it("makes a new bot through the pool: placed under the name the Desk proposes, then started", async () => {
+  it("makes a new bot through the pool: placed on Fly Sprites, as an app from before the choice asks, under the name the Desk proposes, then started", async () => {
     await pool().usePool({ wake: { kind: "waking", generation: 1 } });
     phone = await device();
     await phone.send({ t: "make", clientId: "k1", name: "Fern", job: "Tend the ferns." });
     await settle();
     const calls = (await pool().poolSeen()).filter((c) => c.op === "place" || c.op === "make");
     expect(calls.map((c) => c.op)).toEqual(["place", "make"]);
-    expect(calls[0]).toEqual({ op: "place", account: "owner", bot: "fern", preferred: "bot-fern" });
+    expect(calls[0]).toEqual({ op: "place", account: "owner", bot: "fern", preferred: "bot-fern", provider: "sprites" });
     expect(calls[1]!.spec).toEqual({ name: "Fern", job: "Tend the ferns.", warm: null });
     expect(await rows("SELECT name, sprite, state, generation FROM projects")).toEqual([{ name: "fern", sprite: "bot-fern", state: "making", generation: 1 }]);
     expect(await rows("SELECT value FROM settings WHERE key = 'pool_ok'")).toEqual([{ value: "1" }]);
@@ -780,6 +799,16 @@ describe("the machine pool", () => {
     await phone.send({ t: "make", clientId: "k1", name: "Fern", job: "" });
     await settle();
     expect(phone.lines("fern").filter(([role]) => role === "note").map(([, text]) => text)).toEqual(["Fern starts in a moment, once a machine is free."]);
+  });
+
+  it("tells the owner a new bot waiting behind the account's own running bots starts when one of them sleeps", async () => {
+    await pool().usePool({ wake: { kind: "waking", generation: 1 }, make: { kind: "waiting", ahead: 0, behind: "account", share: 1 } });
+    phone = await device();
+    await phone.send({ t: "make", clientId: "k1", name: "Fern", job: "" });
+    await settle();
+    expect(phone.lines("fern").filter(([role]) => role === "note").map(([, text]) => text)).toEqual([
+      "Fern starts as soon as one of your other bots goes to sleep: only one of your bots runs at a time there.",
+    ]);
   });
 
   it("starts a queued new bot once the pool admits its create", async () => {

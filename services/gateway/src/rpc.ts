@@ -1,4 +1,5 @@
-import type { Hold, LivenessReport, MachineRef, MachineSpec, MadeMachine, WakeAnswer, WakeReason } from "./machine";
+import type { Hold, LivenessReport, MachineOption, MachineRef, MachineSpec, MadeMachine, Placed, ProviderId, WakeAnswer, WakeReason } from "./machine";
+import { SPRITES } from "./machines/sprites";
 import { machinePool } from "./machinepool";
 // The gateway's service-binding entrypoint: what another of the owner's Workers may ask it, with no public route.
 // A Worker reaches it only by naming this class in its own wrangler config (`services: [{ binding, service:
@@ -238,11 +239,21 @@ export class GatewayRpc extends WorkerEntrypoint<Env> implements GatewayContract
   }
 
   /** Where a new bot's machine goes; the founder's bots only, until every consumer reads new-style bot tokens. */
-  async placeMachine(account: AccountId, bot: BotId, preferred: string): Promise<{ machine: MachineRef } | { error: string }> {
+  async placeMachine(account: AccountId, bot: BotId, preferred: string, provider: ProviderId = SPRITES): Promise<Placed> {
     if (!BOT_ID.test(bot)) return { error: "A bot's id is 1-24 lowercase letters, digits, and single dashes." };
     const unset = missing(this.env);
     if (unset) return { error: unset };
-    return machinePool(this.env).placeMachine({ account, bot }, String(preferred));
+    return machinePool(this.env).placeMachine({ account, bot }, String(preferred), String(provider));
+  }
+
+  async machineOptions(account: AccountId): Promise<MachineOption[]> {
+    return machinePool(this.env).options(account);
+  }
+
+  async clientMachineOptions(token: string): Promise<MachineOption[] | ClientRefusal> {
+    const who = await this.signedIn(token);
+    if (!who) return SIGNED_OUT;
+    return this.machineOptions(who.account);
   }
 
   /** The placed machine's first start, with a fresh bot token named after it (an earlier one is revoked). */

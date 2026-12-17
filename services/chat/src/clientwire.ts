@@ -22,6 +22,9 @@ export interface BotView {
   state: BotState;
   /** Its account has no awake time left this month, so it is not woken for a message. */
   paused: boolean;
+  /** Set while it waits to wake because this many of the account's bots on its computer run already (their share);
+   * absent otherwise, and from a Desk built before shares. */
+  waiting?: number;
   /** What the owner made it for; null for a project registered outside the client. */
   job: string | null;
   /** The model a new tab starts on, as the owner last picked it: null for Claude Code's default. */
@@ -225,7 +228,8 @@ export type ClientFrame =
   | { t: "harness"; bot: string; harness: HarnessId }
   /** Open the tab's conversation in a terminal of `cols` by `rows`, or bring it back to the chat. */
   | { t: "view"; bot: string; tab: string | null; view: "chat" | "terminal"; cols: number; rows: number }
-  | { t: "make"; clientId: string; name: string; job: string }
+  /** `provider`: the computer it lives on, one the Create form offered; absent from an app built before the choice. */
+  | { t: "make"; clientId: string; name: string; job: string; provider?: string }
   | { t: "retry"; bot: string }
   | { t: "rename"; bot: string; name: string }
   | { t: "delete"; bot: string };
@@ -321,7 +325,9 @@ export function parseClientFrame(data: string): ClientFrame | null {
       const clientId = text(frame.clientId, 64);
       const name = text(frame.name, BOT_NAME_LIMIT);
       const job = text(frame.job, BOT_JOB_LIMIT);
-      return clientId && name !== null && job !== null ? { t: "make", clientId, name, job } : null;
+      const provider = frame.provider === undefined ? undefined : text(frame.provider, 40);
+      if (!clientId || name === null || job === null || provider === null) return null;
+      return provider === undefined ? { t: "make", clientId, name, job } : { t: "make", clientId, name, job, provider };
     }
     case "retry":
       return bot ? { t: "retry", bot } : null;

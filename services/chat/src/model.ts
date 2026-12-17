@@ -27,6 +27,10 @@ export interface Project {
   efforts: Record<string, string>;
   /** Its account has no awake time left, so a message waits for the owner to send again once it has. */
   paused: boolean;
+  /** The machine provider it lives on, chosen when it was made. */
+  provider: string;
+  /** The account's share on its provider while its wake waits behind the account's own running bots, else null. */
+  waitingShare: number | null;
 }
 
 export type BotState = "making" | "ready" | "failed" | "deleting";
@@ -161,6 +165,9 @@ export type Reach =
 
 export const RING_AGAIN_MS = 15_000;
 export const DOORBELL_TRIES = 3;
+/** How often a bot the pool holds in line asks again: the pool says `admitted` when its turn comes, so this only
+ * covers a lost word, and is never a try that runs out. */
+export const IN_LINE_RING_MS = 60_000;
 
 export function reach(connected: boolean, rangAt: number | null, limitedUntil: number | null, now: number): Reach {
   if (limitedUntil !== null && limitedUntil > now) return { kind: "limited", until: limitedUntil };

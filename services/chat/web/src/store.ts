@@ -104,7 +104,8 @@ export function reduce(state: State, action: Action): State {
   switch (action.kind) {
     case "restore":
       // A state saved before tabs keys its messages by bot, and one before catalogs lacks what only a snapshot carries:
-      // the snapshot replaces it.
+      // the snapshot replaces it. Turns still going stay, since the catch-up after `seq` carries each later change to
+      // them; their draft does not, as deltas are never logged.
       if (!Array.isArray(action.state.tabs) || action.state.catalogs === undefined) return state;
       return {
         ...action.state,
@@ -113,7 +114,7 @@ export function reduce(state: State, action: Action): State {
         infoSeq: {},
         bots: action.state.bots.map((b) => ({ ...b, model: b.model ?? null, efforts: b.efforts ?? {} })),
         tabs: action.state.tabs.map((t) => ({ ...t, model: t.model ?? null, effort: t.effort ?? null, harness: t.harness ?? "claude" })),
-        live: {},
+        live: Object.fromEntries(Object.entries(action.state.live ?? {}).map(([id, live]) => [id, { ...live, draft: "" }])),
         pending: action.state.pending.map((p) => ({ ...p, failed: p.failed ?? "Not sent: the app closed first." })),
       };
     case "pending":

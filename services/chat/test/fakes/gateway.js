@@ -23,9 +23,16 @@ async function wakeMachine(account, bot, machine, why, warm) {
   return pool.wake;
 }
 
-async function placeMachine(account, bot, preferred) {
-  poolCalls.push({ op: "place", account, bot, preferred });
+async function placeMachine(account, bot, preferred, provider) {
+  poolCalls.push({ op: "place", account, bot, preferred, provider });
   return pool.place ?? { machine: { provider: "sprites", cell: "bot-979", name: preferred, origin: `https://http--${preferred}--default--bot-979.sprites.app` } };
+}
+
+const FLY = { provider: "sprites", name: "Fly Sprites", perAccount: 10, available: true };
+
+async function machineOptions(account) {
+  poolCalls.push({ op: "options", account });
+  return pool.options ?? [FLY];
 }
 
 async function makeMachine(account, bot, machine, spec) {
@@ -247,6 +254,12 @@ export class GatewayRpc extends WorkerEntrypoint {
     GatewayRpc.prototype.reportMachine = reportMachine;
     GatewayRpc.prototype.placeMachine = placeMachine;
     GatewayRpc.prototype.makeMachine = makeMachine;
+    GatewayRpc.prototype.machineOptions = machineOptions;
+  }
+
+  async clientMachineOptions(token) {
+    if (!sessions.has(token)) return { error: "Sign in again: this device's session ended." };
+    return pool?.options ?? [FLY];
   }
 
   async poolSeen() {
@@ -350,6 +363,7 @@ export class GatewayRpc extends WorkerEntrypoint {
     delete GatewayRpc.prototype.reportMachine;
     delete GatewayRpc.prototype.placeMachine;
     delete GatewayRpc.prototype.makeMachine;
+    delete GatewayRpc.prototype.machineOptions;
     poolCalls.length = 0;
     LIBRARY_HEAD = "b".repeat(40);
     refuse.clear();

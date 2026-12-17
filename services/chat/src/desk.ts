@@ -17,7 +17,7 @@
 import { clientDevice, resolveBot } from "../../gateway/src/principal";
 import { FOUNDER, accountId, type AccountId, type BotId, type Identity } from "../../gateway/src/identity";
 import { isBotAttachment } from "./attachments";
-import type { Generation, Hold, LivenessReport, MachineRef, WakeAnswer, WakeReason } from "../../gateway/src/machine";
+import { type Generation, type Hold, type LivenessReport, type MachineRef, SPRITES, type WakeAnswer, type WakeReason } from "../../gateway/src/machine";
 import { type DeskFacts, confirmIdle, interacted, livenessReport } from "./liveness";
 import { type ConfigOutcome, Versions } from "./versions";
 import { catalog } from "./abilities";
@@ -38,6 +38,7 @@ import {
   DOORBELL_TRIES,
   type Project,
   RING_AGAIN_MS,
+  IN_LINE_RING_MS,
   type Session,
   type Tab,
   type TabId,
@@ -176,6 +177,7 @@ const ADDED_COLUMNS = [
   ["sessions", "effort", "TEXT"],
   ["sessions", "harness", "TEXT"],
   ["turns", "reseed", "INTEGER NOT NULL DEFAULT 0"],
+  ["projects", "provider", "TEXT"],
 ] as const;
 
 /** A message some harness consumed, as the upgrade to context positions reads the log: the owner's and the bot's words,
@@ -313,7 +315,7 @@ export class Desk extends DurableObject<Env> {
         await this.clientView(ws, frame.bot, frame.tab ?? mainTab(frame.bot), frame.view, frame.cols, frame.rows, now);
         break;
       case "make":
-        await this.clientMake(ws, frame.clientId, frame.name, frame.job, now);
+        await this.clientMake(ws, frame.clientId, frame.name, frame.job, frame.provider ?? SPRITES, now);
         break;
       case "retry":
         await this.clientRetry(frame.bot);
@@ -1219,19 +1221,19 @@ export class Desk extends DurableObject<Env> {
 
   /** A new bot with its own Sprite: listed at once as making, then set up by the gateway; its box's hello makes it
    * ready. Idempotent on the device's client id, so a resent `make` makes one bot. */
-  private async clientMake(ws: WebSocket, clientId: string, name: string, job: string, now: number): Promise<void> {
+  private async clientMake(ws: WebSocket, clientId: string, name: string, job: string, provider: string, now: number): Promise<void> {
     const label = name.trim();
     if (!label) return send(ws, { t: "refused", clientId, reason: "A bot needs a name." });
     const known = this.sql.exec("SELECT * FROM projects WHERE made_by = ?", clientId).toArray()[0];
     if (known) return send(ws, { t: "made", clientId, bot: botView(toProject(known), false) });
-    const full = await this.atBotLimit();
+    const full = (await this.atBotLimit()) ?? (await this.outOfStock(provider));
     if (full) return send(ws, { t: "refused", clientId, reason: full });
     const id = botId(label, (id) => this.sql.exec("SELECT 1 FROM projects WHERE name = ? OR sprite = ?", id, `bot-${id}`).toArray().length > 0);
     if (id === null) return send(ws, { t: "refused", clientId, reason: "Too many bots have that name; pick another." });
     const sprite = this.account() === FOUNDER ? `bot-${id}` : machineName();
     this.sql.exec(
-      `INSERT INTO projects (name, sprite, url, created_at, repos, label, job, state, made_by)
-         VALUES (?, ?, ?, ?, '[]', ?, ?, 'making', ?)`,
+      `INSERT INTO projects (name, sprite, url, created_at, repos, label, job, state, made_by, provider)
+         VALUES (?, ?, ?, ?, '[]', ?, ?, 'making', ?, ?)`,
       id,
       sprite,
       doorbellUrl(sprite, this.env.SPRITES_ORG ?? "") ?? "",
@@ -1239,6 +1241,7 @@ export class Desk extends DurableObject<Env> {
       label,
       job.trim(),
       clientId,
+      provider,
     );
     this.sql.exec("UPDATE projects SET rev = ? WHERE name = ?", this.versions.sharedRev(), id);
     this.ensureMain(id, null, now);
@@ -1246,6 +1249,16 @@ export class Desk extends DurableObject<Env> {
     this.tabChanged(mainTab(id));
     this.botChanged(id);
     await this.provision(id);
+  }
+
+  /** Why the provider cannot take the account's new bot, or null. An older gateway that cannot say leaves it to the
+   * pool, which refuses at placement all the same. */
+  private async outOfStock(provider: string): Promise<string | null> {
+    const options = await this.env.GATEWAY.machineOptions(this.account()).catch(() => null);
+    if (options === null) return null;
+    const chosen = options.find((o) => o.provider === provider);
+    if (!chosen) return "That computer is not offered here. Reload the page and pick another.";
+    return chosen.available ? null : `${chosen.name} is out of stock right now, so a new bot cannot be made there.`;
   }
 
   /** Why the account cannot hold another bot (A12), or null. An older gateway that cannot say leaves it to the pool. */
@@ -1291,7 +1304,7 @@ export class Desk extends DurableObject<Env> {
   private async makeThroughPool(project: Project): Promise<{ ok: true } | { error: string }> {
     let placed: { machine: MachineRef } | { error: string };
     try {
-      placed = await this.env.GATEWAY.placeMachine(this.account(), project.name as BotId, project.sprite);
+      placed = await this.env.GATEWAY.placeMachine(this.account(), project.name as BotId, project.sprite, project.provider);
     } catch {
       if (this.account() !== FOUNDER) return { error: "The gateway did not answer; try again." };
       return this.env.GATEWAY.makeBot(project.sprite.slice("bot-".length), project.job ?? "");
@@ -1303,7 +1316,7 @@ export class Desk extends DurableObject<Env> {
     }
     const made = await this.env.GATEWAY.makeMachine(this.account(), project.name as BotId, placed.machine, { name: project.label ?? project.name, job: project.job ?? "", warm: null });
     if ("error" in made) return { error: made.message };
-    if (made.kind === "waiting") this.post({ bot: project.name, role: "note", text: `${project.label ?? project.name} starts in a moment, once a machine is free.` }, Date.now());
+    if (made.kind === "waiting") this.post({ bot: project.name, role: "note", text: startsLater(project.label ?? project.name, made) }, Date.now());
     else this.woke(project.name, { kind: "waking", generation: made.generation });
     return { ok: true };
   }
@@ -1483,10 +1496,11 @@ export class Desk extends DurableObject<Env> {
       const row = this.projectRow(project.name)!;
       if (this.socket(project.sprite) === null && this.waiting(project.name) && reachable(project)) {
         const rangAt = num(row.rang_at);
-        if (rangAt === null || now - rangAt >= RING_AGAIN_MS) {
-          if (Number(row.rings) < DOORBELL_TRIES) {
+        const inLine = heldInLine(row);
+        if (rangAt === null || now - rangAt >= ringEvery(row)) {
+          if (inLine || Number(row.rings) < DOORBELL_TRIES) {
             const oldest = this.sql.exec("SELECT session FROM turns WHERE project = ? AND state = 'queued' ORDER BY queued_at, rowid LIMIT 1", project.name).toArray()[0];
-            this.sql.exec("UPDATE projects SET rang_at = ?, rings = rings + 1 WHERE name = ?", now, project.name);
+            this.sql.exec("UPDATE projects SET rang_at = ?, rings = rings + ? WHERE name = ?", now, inLine ? 0 : 1, project.name);
             this.ctx.waitUntil(this.ring(project, oldest ? this.sessionRef(String(oldest.session)) : null));
           } else if (row.told === null) {
             this.sql.exec("UPDATE projects SET told = 'unreachable' WHERE name = ?", project.name);
@@ -2090,8 +2104,10 @@ export class Desk extends DurableObject<Env> {
   }
 
   private woke(name: string, answer: WakeAnswer): void {
+    const before = this.project(name)?.waitingShare ?? null;
     if (answer.kind === "awake" || answer.kind === "waking") this.sql.exec("UPDATE projects SET generation = ?, wake = ? WHERE name = ?", answer.generation, JSON.stringify(answer), name);
     else this.sql.exec("UPDATE projects SET wake = ? WHERE name = ?", JSON.stringify(answer), name);
+    if ((this.project(name)?.waitingShare ?? null) !== before) this.botChanged(name);
     if (answer.kind !== "awake" && answer.kind !== "waking") console.log(JSON.stringify({ event: "chat.wake_answered", project: name, answer }));
   }
 
@@ -2187,8 +2203,8 @@ export class Desk extends DurableObject<Env> {
     if (until !== null) due.push(Number(until));
     for (const project of this.projects()) {
       const row = this.projectRow(project.name)!;
-      if (this.socket(project.sprite) === null && this.waiting(project.name) && reachable(project) && (Number(row.rings) < DOORBELL_TRIES || row.told === null)) {
-        due.push((num(row.rang_at) ?? now) + RING_AGAIN_MS);
+      if (this.socket(project.sprite) === null && this.waiting(project.name) && reachable(project) && (heldInLine(row) || Number(row.rings) < DOORBELL_TRIES || row.told === null)) {
+        due.push((num(row.rang_at) ?? now) + ringEvery(row));
       }
     }
     for (const ws of this.links()) due.push(attachment(ws).checkedAt + TOKEN_RECHECK_MS);
@@ -2445,7 +2461,33 @@ function toProject(r: Row): Project {
     harness: harnessId(r.harness) ? r.harness : "claude",
     harnesses: r.box_harnesses == null ? ["claude"] : json<unknown[]>(r.box_harnesses).filter(harnessId),
     paused: r.told === "paused",
+    provider: r.provider == null ? SPRITES : String(r.provider),
+    waitingShare: waitingShare(r.wake),
   };
+}
+
+/** Whether the pool holds the bot's last wake in line, to say `admitted` when its turn comes. */
+function heldInLine(row: Row): boolean {
+  return row.wake != null && json<WakeAnswer>(row.wake).kind === "queued";
+}
+
+function ringEvery(row: Row): number {
+  return heldInLine(row) ? IN_LINE_RING_MS : RING_AGAIN_MS;
+}
+
+/** What a new bot whose first start waits in line tells its owner: behind the account's own running bots, it starts
+ * when one of them sleeps. */
+function startsLater(name: string, made: { behind?: "account" | "cell"; share?: number }): string {
+  if (made.behind !== "account" || made.share === undefined) return `${name} starts in a moment, once a machine is free.`;
+  const rule = made.share === 1 ? "only one of your bots runs at a time there" : `up to ${made.share} of your bots run at once there`;
+  return `${name} starts as soon as one of your other bots goes to sleep: ${rule}.`;
+}
+
+/** The account's share from a stored wake answer queued behind the account's own running bots, else null. */
+function waitingShare(wake: SqlStorageValue | undefined): number | null {
+  if (wake == null) return null;
+  const answer = json<WakeAnswer>(wake);
+  return answer.kind === "queued" && answer.behind === "account" && typeof answer.share === "number" ? answer.share : null;
 }
 
 function toTab(r: Row): Tab {
@@ -2557,7 +2599,7 @@ interface Post {
 function botView(project: Project, online: boolean): BotView {
   return {
     id: project.name, name: project.label ?? project.name, online, state: project.state ?? "ready", paused: project.paused, job: project.job, model: project.model,
-    efforts: project.efforts, harness: project.harness, harnesses: project.harnesses,
+    efforts: project.efforts, harness: project.harness, harnesses: project.harnesses, ...(project.waitingShare === null ? {} : { waiting: project.waitingShare }),
   };
 }
 
