@@ -1,15 +1,17 @@
 # Ability spec, format 1
 
-Status: proposed. Nothing below is implemented yet: the catalog still reads the older `coding/ability.json`, and `show_card`, the setup screen, and `skit ability check` are still to be built.
+Status: proposed. Nothing below is implemented yet: the catalog still reads the older `abilities/coding/ability.json`, and `show_card`, the setup screen, and `skit ability check` are still to be built. Where an ability's files live on a machine, and how every harness reads them, is `home.md`.
 
 An ability is a package a bot owner installs on one bot. It brings skills, instructions, and machine setup, like a skill bundle does, and it extends what the chat can show: its own setup steps, settings, buttons, and cards. Bucky renders all of that from the manifest. An ability ships no UI code, so an agent can write one, and the owner's app draws it the same way on every device.
 
-This document is normative. `ability.schema.json` checks the shape of a manifest; the rules below that a schema cannot express are checked by `skit ability check <folder>`, which CI runs on every ability in the catalog.
+This document is normative. `ability.schema.json` beside it checks the shape of a manifest; the rules below that a schema cannot express are checked by `skit ability check <folder>`, which CI runs on every ability in the catalog.
 
 ## A package
 
+An ability is a folder. It can live in three places, the same as a skill (`home.md`): in Bucky's catalog, in the owner's account (every bot can install it) or one bot's settings, or in a repository at `.agents/abilities/<id>/` (offered to every bot that has the repository). Bucky checks it the same way wherever it comes from.
+
 ```
-abilities/<id>/
+<id>/
   ability.json          the manifest (this spec)
   skills/<name>/        skills the ability brings itself, each a SKILL.md folder (optional)
   views/<name>.json     card views too long to keep inline (optional)
@@ -64,12 +66,12 @@ Nothing else is allowed at the top level.
 
 ```json
 "requires": {
-  "connectors": [{ "id": "github", "why": "To read your repositories and open pull requests." }],
+  "connectors": [{ "id": "github", "as": "owner", "why": "To read your repositories, open pull requests, and approve them when you say so." }],
   "host": ["land"]
 }
 ```
 
-- `connectors`: each one the bot needs, with `why` in one sentence the owner reads on the setup screen. `id` is one of the connectors Bucky offers (`github`, `slack`, `google`). Setup shows a Connect step for each one missing (below); the ability is not ready until every one is there.
+- `connectors`: each one the bot needs, with `why` in one sentence the owner reads on the setup screen. `id` is one of the connectors Bucky offers (`github`, `slack`, `google`). `as: "owner"` also asks the owner to sign in to that service as themselves, so a `connector` effect (below) acts as them: a GitHub approval the owner clicks is then a real review by the owner. `as: "bot"`, the default, is the connector alone. Setup shows a Connect step for each one missing (below); the ability is not ready until every one is there.
 - `host`: Bucky features the ability turns on for its bot. `land`: the bot takes land work for its repositories. A host feature exists only when Bucky implements it, so this list is closed.
 
 ## Config
@@ -110,13 +112,15 @@ A field has a `type`, a `title`, and optionally `description`, `default`, and `r
 | `list` | array of option values, or of text when it has no `options` | checkboxes or a multi-select; a list of lines without `options` | `options`, `min`, `max` |
 | `secret` | string, write-only | a password field | |
 
-`options` is either a list of `{ value, label, description? }`, or `{ "from": "<source>" }`: a list Bucky fills at render time from a connector the ability requires. Sources: `github.repos`, `slack.channels`, `google.calendars`. A `secret` is sealed by the gateway like a model sign-in and reaches the machine only as an environment variable named in a command's `env`; no card, prompt, or log ever shows it.
+`options` is either a list of `{ value, label, description? }`, or `{ "from": "<source>" }`: a list Bucky fills at render time from a connector the ability requires. Sources: `github.repos`, `slack.channels`, `google.calendars`.
+
+`bound: "bot.repos"` on a `list` field makes it the bot's own list of repositories rather than a copy: it shows that list, editing it edits the bot's, and a repository added anywhere (in bot info, in this form, or by the bot through its `bucky` tools when the owner asks in chat) is a new value of the field. It is how an ability that works per repository follows the repositories the bot has. A `secret` is sealed by the gateway like a model sign-in and reaches the machine only as an environment variable named in a command's `env`; no card, prompt, or log ever shows it.
 
 ## Setup
 
-An ordered checklist from installed to ready. The app renders it as the ability's setup screen, one row per step with its state, and it reappears whenever a step stops being done (a connector removed, a check failing). Bucky runs every step it can on its own and stops only where the owner must act.
+An ordered checklist from installed to ready. The app renders it as the ability's setup screen, one row per step with its state. Setup is never finished once and forgotten: Bucky keeps the bot's machine matching the steps, so a step that stops being done (a connector removed, a check failing) shows again, and a value added to a list later (a repository the owner adds a month on) gets its own run of the steps that work per value. Bucky runs every step it can on its own and stops only where the owner must act.
 
-Every step has an `id`, a `title`, and a `why` (one plain sentence the owner reads), and may have `when` (a condition on config, below) and `optional: true`. A step is one of these kinds:
+Every step has an `id`, a `title`, and a `why` (one plain sentence the owner reads), and may have `when` (a condition on config, below), `optional: true`, and `each` (below). A step is one of these kinds:
 
 | `kind` | What the owner sees | Done when |
 |---|---|---|
@@ -138,12 +142,26 @@ Every step has an `id`, a `title`, and a `why` (one plain sentence the owner rea
 ]
 ```
 
-Rules:
+### Steps per value
+
+A `command`, `agent`, or `external` step with `each: "<list field>"` runs once per value of that field, with the value as a parameter of the singular name (`repos` gives `{repo}`), in its command, its check, its undo, and its prompt, and as the input of its skill. The setup screen shows one row per value under the step.
+
+- A value added later runs every `each` step of that field, in order, for that value alone. Nothing already done runs again.
+- A value removed runs the `undo` of its `each` steps, in reverse order.
+- The ability is ready for a value once every non-optional step is done for it, and works for the values that are ready while the others set up. A repository still setting up says so in the chat if the owner asks for work in it.
+
+```json
+{ "id": "gate", "kind": "agent", "each": "repos", "skill": "land-setup", "check": "gate-ready",
+  "title": "Set up shipping", "why": "Each change then ships on its own once its tests pass." }
+```
+
+### Rules
 
 - Steps run in order. A step starts once every step before it is done or skipped; an `optional` step the owner skips stays skipped until they start it.
 - `command`, `check`, and `undo` name entries of `commands`. A `command` step's `undo` runs, in reverse step order, when the ability is removed. Every command a step runs must be safe to run again.
 - A failed step shows the last lines of its output and a Retry button. Nothing after it starts.
-- The ability is ready when every non-optional step is done. Until then its actions are disabled and its manual skills are not offered.
+- The ability is ready when every non-optional step without `each` is done. Until then its actions are disabled and its manual skills are not offered.
+- Bucky checks every done step again when the bot wakes after a day or more, when the owner opens the setup screen, and when a command or a card reports a failure that names the step's check. A check that now fails turns its step back to not done.
 
 ## Skills
 
@@ -158,7 +176,7 @@ Rules:
 ```
 
 - `use` names a skill of the library (`feature`), a whole library bundle (`eng`), or a folder of this package (`./skills/<name>`). A bundle puts every skill in it; a later entry for one of its skills overrides that skill's `invoke`.
-- `invoke: "manual"` means only the owner starts it: Bucky installs it with `disable-model-invocation: true`, so the agent never picks it on its own, and offers it in the composer's `/` menu and as an action. `invoke: "auto"` leaves the choice to the agent, as an ordinary skill. The library's own frontmatter is the default when `invoke` is left out.
+- `invoke: "manual"` means only the owner starts it. Bucky puts it where no harness looks for skills (`~/.agents/manual/<name>/`, `home.md`), so no agent on any harness picks it on its own, and offers it in the composer's `/` menu and as an action. When the owner starts it, Bucky sends "Follow the skill in `~/.agents/manual/<name>/SKILL.md` for this: <input>", which every harness can do. `invoke: "auto"` puts it with the bot's other skills, where the agent reaches for it whenever it fits. When `invoke` is left out, a library skill whose frontmatter says `disable-model-invocation: true` is manual and any other is auto.
 - `label`, `hint`, and `ask` are for manual skills: the name in the `/` menu, one line under it, and the question the composer asks before it sends (`/feature <answer>`). Without `ask` it sends at once.
 - Bot info lists each installed skill with "from <ability name>". The owner cannot edit or remove it there; they can copy it into a skill of their own, which then wins over the ability's.
 
@@ -176,7 +194,7 @@ The only programs an ability runs. Setup steps, checks, and card buttons name th
 
 - `run` is an argv list, run from the package folder on the bot's machine without a shell. A word that is exactly `{name}` is replaced by that parameter as one word; a word cannot hold a parameter inside other text.
 - `params` declares each parameter with a config field type (`text`, `number`, `toggle`, `choice`, `list`); a call with a missing or ill-typed parameter is refused before anything runs.
-- `each: "<config field>"`: run once per value of that list field, with the value as the parameter of the same singular name (`repos` gives `{repo}`). It succeeds only if every run does.
+- `each: "<config field>"`: run once per value of that list field, with the value as the parameter of the same singular name (`repos` gives `{repo}`). It succeeds only if every run does. A step with its own `each` passes one value at a time instead, so its commands leave `each` out.
 - `env` maps environment variable names to config fields, the only way a `secret` reaches the machine.
 - `timeout_s` defaults to 120 and may be at most 1,800. A command's output is kept up to its last 4,000 characters.
 
@@ -207,6 +225,7 @@ What a button does, in an action, a card, or a setup step. Exactly one key:
 | `{ "open": "<url>" }` | Opens an `https` link. |
 | `{ "connector": "<id>", "op": "<operation>", "params": { } }` | Does something as the owner through a connector, from the owner's own click only: `github.approve` (approve a pull request), `github.comment`. The bot can never do these, because they are the owner's acts. |
 | `{ "resolve": "<outcome>", "note": "<text>"? }` | Closes the card it is on with that outcome, and tells the bot (below). |
+| `{ "undo": "<version id>" }` | Takes back one change to the bot's settings. Only Bucky's own ability (below) may use it. |
 
 Text in an effect may contain `{path}` placeholders, filled from the card's state when it runs, such as `{data.number}` or `{config.review}`.
 
@@ -237,7 +256,7 @@ Cards are how an ability shows something in the chat: a change ready to ship, a 
 
 ### Showing a card
 
-- **The bot**: the `bucky` MCP server's `show_card` tool, `{ ability, card, data }`, answers with the card's id; `update_card` with `{ id, data }` replaces its data while it is open. The tools only offer the cards of abilities the bot has.
+- **The bot**: the `bucky` MCP server, which every harness the bot runs on gets, has the `show_card` tool, `{ ability, card, data }`, answers with the card's id; `update_card` with `{ id, data }` replaces its data while it is open. The tools only offer the cards of abilities the bot has.
 - **A command**: `bucky card show <ability> <card> --data <json>` and `bucky card update <id> --data <json>` on the machine, for scripts that report on their own, such as land when a pull request is held.
 
 A card belongs to the tab it was shown in, appears on every device, and sends the owner a notification when it is the first open card of that bot.
@@ -277,7 +296,7 @@ The state a view reads:
 | `/result/<command>` | The last result of that command run from this card: `{ ok, output, at }`. |
 | `/ui` | Scratch state the view's own inputs write with `$bindState`; it is kept per card. |
 
-A view uses json-render's `$state`, `$item`, `$index`, `$bindState`, `repeat`, and `visible` conditions. Its events call these actions, one per effect: `bucky.send`, `bucky.compose`, `bucky.skill`, `bucky.command`, `bucky.open`, `bucky.connector`, `bucky.resolve`, with the effect's keys as `params`. json-render's `confirm` on a binding asks before it runs.
+A view uses json-render's `$state`, `$item`, `$index`, `$bindState`, `repeat`, and `visible` conditions. Its events call these actions, one per effect: `bucky.send`, `bucky.compose`, `bucky.skill`, `bucky.command`, `bucky.open`, `bucky.connector`, `bucky.resolve`, `bucky.undo`, with the effect's keys as `params`. json-render's `confirm` on a binding asks before it runs.
 
 ### The component catalog
 
@@ -304,6 +323,17 @@ Only these types render. Their props are the whole vocabulary; Bucky's styles de
 | `Toggle` | `label`, `value` | |
 
 Buttons and inputs are disabled while the app is offline, while the card is closed, and on any device that is not the owner's.
+
+## Bucky's own cards
+
+Every card in the chat is an ability's card. What Bucky shows on its own comes from a built-in ability, `bucky`, which every bot has and no owner can remove. It brings no skills or setup, only these cards, written in this format:
+
+| Card | Data | Replaces |
+|---|---|---|
+| `question` | `question`, `options` (list), `multi` (toggle) | the question card: each option a button that `send`s it, and a text box for any other answer |
+| `change` | `summary`, `version` (number) | the card for a change the bot made to its own settings, with Undo (`undo`) while it can still be taken back |
+
+The pull request review card becomes Coding's `change-ready`. Paid calls and run budgets have no card: the gateway's own approve page, reached from its notification, is where the owner decides them.
 
 ## Conditions
 
@@ -349,4 +379,4 @@ It prints one line per problem, naming the field and the fix, and exits 1 when t
 
 ## Changes from the current manifest
 
-The current `abilities/coding/ability.json` predates this format. It maps as follows: `skills` becomes `skills` entries with `use` and `invoke`; `connectors` becomes `requires.connectors` with a `why`; `features` becomes `requires.host`; each `setup` entry becomes a `command` step with its install and remove as commands; `ui.actions` becomes `actions` with `do: { "compose": prompt }`. `examples/coding.json` is Coding in this format.
+The current `abilities/coding/ability.json` predates this format. It maps as follows: `skills` becomes `skills` entries with `use` and `invoke`; `connectors` becomes `requires.connectors` with a `why`; `features` becomes `requires.host`; each `setup` entry becomes a `command` step with its install and remove as commands; `ui.actions` becomes `actions` with `do: { "compose": prompt }`. `examples/coding.json` is Coding in this format, with its repositories bound to the bot's and its shipping and previews set up per repository.
