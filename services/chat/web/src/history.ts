@@ -1,4 +1,4 @@
-import { abilityTitle } from "../../src/abilities";
+import { abilityTitle } from "../../src/catalog";
 import type { Item, Version } from "../../src/config";
 
 export const LABEL: Record<Item["kind"], string> = { profile: "Profile", soul: "Soul", instructions: "Instructions", skill: "Skill", automation: "Routine", ability: "Ability" };

@@ -5,9 +5,10 @@ import { existsSync, lstatSync, mkdirSync, readFileSync, renameSync, rmSync, sym
 import { dirname, join } from "node:path";
 import type { BotBundle } from "../../chat/src/config.ts";
 import type { BoxFrame } from "../../chat/src/wire.ts";
-import { type AbilityHost, type AbilityRecord, NO_ABILITIES, applyAbilities } from "./abilities.ts";
+import { type AbilityHost, type AbilityRecord, NO_ABILITIES, applyAbilities, manualSkills } from "./abilities.ts";
 import { BUCKY_RULES } from "./bucky.ts";
 import { type BotHome, MEMORY_RULES, botHome, ensureMemory } from "./home.ts";
+import { mirrorManual } from "./manual.ts";
 
 export type SyncedReport = Extract<BoxFrame, { t: "synced" }>;
 
@@ -91,6 +92,7 @@ export function applyBundle(paths: SyncPaths, bundle: BotBundle): string | null 
   writeAtomic(paths.home.agents, `${instructions}\n`);
   writeAtomic(paths.home.soul, bundle.soul ? `${bundle.soul.trim()}\n` : "");
   ensureMemory(paths.home);
+  mirrorManual(paths.home, manualSkills(before.abilities));
   rmSync(paths.oldRules, { force: true });
   writeAtomic(paths.manifest, JSON.stringify({ rev: bundle.rev, skills: written, abilities: before.abilities } satisfies Manifest));
   return skipped.length ? `Skipped skills the library already installs: ${skipped.join(", ")}.` : null;

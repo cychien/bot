@@ -5,13 +5,14 @@
   "scripts": {
     "deploy": "npm run build && wrangler deploy",
     "dev": "wrangler dev",
-    "test": "vitest run",
+    "test": "vitest run && node --test scripts/*.test.ts && node scripts/check-ability.ts ../../abilities/*",
     "typecheck": "tsc --noEmit && tsc --noEmit -p web",
     "types": "wrangler types",
     "build": "vite build web",
     "dev:web": "vite web"
   },
   "devDependencies": {
+    "@cfworker/json-schema": "4.1.8",
     "@cloudflare/vitest-plugin": "1.10.1",
     "@cloudflare/workers-types": "5.20261129.1",
     "@simplewebauthn/browser": "^14.2.0",

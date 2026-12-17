@@ -140,6 +140,7 @@ code, pre { font-family: ui-monospace, "SF Mono", Menlo, monospace; }
 .composer-actions { display: flex; gap: 8px; overflow-x: auto; scrollbar-width: none; }
 .action-chip { flex: none; padding: 6px 12px; border: 1px solid var(--line); border-radius: 999px; background: var(--bg); color: var(--fg); font-size: 0.875rem; font-weight: 500; }
 .action-chip:disabled { opacity: 0.5; }
+.composer-question { margin: 0; font-size: 0.875rem; color: var(--muted); }
 .attach { flex: none; width: 40px; height: 40px; border-radius: 50%; border: 0; background: none; color: var(--muted); display: grid; place-items: center; }
 .attach:disabled { opacity: 0.4; }
 .tray { display: flex; flex-wrap: wrap; gap: 8px; }

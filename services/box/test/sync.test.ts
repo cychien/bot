@@ -126,23 +126,26 @@ describe("ConfigSync", () => {
     const { home, paths } = machine();
     const calls: string[][] = [];
     let setup = { code: 1, output: "no network" };
-    const host = { skit: ["skit"], skitState: join(home, "state.json"), checkout: "/repo", run: async (argv: string[]) => (calls.push(argv), argv[0] === "make" ? setup : { code: 0, output: "" }) };
-    const coding = { id: "coding", version: "1", skills: ["eng"], setup: [{ id: "previews", install: ["make", "install"], remove: ["make", "remove"] }] };
+    const repo = join(home, "repo");
+    mkdirSync(join(repo, "skills", "eng", "verify"), { recursive: true });
+    writeFileSync(join(repo, "skills", "eng", "verify", "SKILL.md"), "---\nname: verify\n---\n");
+    const host = { skit: ["skit"], skitState: join(home, "state.json"), checkout: repo, run: async (argv: string[]) => (calls.push(argv), argv[0] === "make" ? setup : { code: 0, output: "" }) };
+    const coding = { id: "coding", version: "1", package: "abilities/coding", skills: [{ use: "eng" }], machine: [{ id: "previews", run: ["make", "install"], undo: ["make", "remove"] }] };
     const fetcher = (async () => Response.json({ ...bundle(4, []), abilities: [coding] })) as typeof fetch;
     const reports: SyncedReport[] = [];
     const sync = new ConfigSync(paths, { url: new URL("https://app.example.com/v1/box/config"), token: "t" }, (r) => reports.push(r), () => {}, fetcher, host);
     sync.need(4);
     while (sync.busy()) await new Promise((r) => setTimeout(r, 1));
     assert.deepEqual(reports, [{ t: "synced", rev: 4, ok: false, detail: "Could not apply settings: make install exited with 1: no network" }]);
-    assert.deepEqual(JSON.parse(readFileSync(paths.manifest, "utf8")), { rev: 0, skills: [], abilities: { abilities: [], targets: ["eng"], skit: true } });
+    assert.deepEqual(JSON.parse(readFileSync(paths.manifest, "utf8")), { rev: 0, skills: [], abilities: { abilities: [], targets: ["verify"], skit: true } });
 
     setup = { code: 0, output: "" };
-    writeFileSync(host.skitState, JSON.stringify({ source: { kind: "git" }, selections: ["eng"], instructions_on: false }));
+    writeFileSync(host.skitState, JSON.stringify({ source: { kind: "git" }, selections: ["verify"], instructions_on: false }));
     sync.need(4);
     while (sync.busy()) await new Promise((r) => setTimeout(r, 1));
     assert.deepEqual(reports.at(-1), { t: "synced", rev: 4, ok: true, detail: null });
-    assert.deepEqual(calls, [["skit", "install", "eng", "--no-instructions", "--source", "/repo"], ["make", "install"], ["make", "install"]]);
-    assert.deepEqual(JSON.parse(readFileSync(paths.manifest, "utf8")).abilities, { abilities: [{ id: "coding", version: "1", remove: [["make", "remove"]] }], targets: ["eng"], skit: true });
+    assert.deepEqual(calls, [["skit", "install", "verify", "--no-instructions", "--source", repo], ["make", "install"], ["make", "install"]]);
+    assert.deepEqual(JSON.parse(readFileSync(paths.manifest, "utf8")).abilities, { abilities: [{ id: "coding", version: "1", remove: [["make", "remove"]], package: "abilities/coding", manual: {} }], targets: ["verify"], skit: true });
   });
 
   test("reports a failed pull with the Desk's status", async () => {

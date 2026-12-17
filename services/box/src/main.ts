@@ -57,7 +57,7 @@ export async function start(config: BoxConfig, env: NodeJS.ProcessEnv = process.
   const journal = Journal.open(join(config.home, "journal.jsonl"));
   let rangAt: number | null = Date.now();
   const home = env.HOME ?? homedir();
-  const loaded = [join(home, ".claude", "skills"), join(config.project.dir, ".claude", "skills")];
+  const loaded = [join(home, ".claude", "skills"), join(config.project.dir, ".claude", "skills"), join(home, ".agents", "manual")];
   const commands = new Commands(
     loaded,
     [...loaded, join(home, ".agents", "skills")],
