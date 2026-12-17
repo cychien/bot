@@ -1,0 +1,1025 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://hirebucky.com/schemas/ability/1.json",
+  "title": "Bucky ability manifest, format 1",
+  "description": "See abilities/SPEC.md. Rules a schema cannot express are checked by `skit ability check`.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "format",
+    "id",
+    "version",
+    "name",
+    "summary",
+    "requires",
+    "setup",
+    "skills"
+  ],
+  "properties": {
+    "$schema": {
+      "type": "string"
+    },
+    "format": {
+      "const": 1
+    },
+    "id": {
+      "$ref": "#/$defs/id"
+    },
+    "version": {
+      "type": "string",
+      "pattern": "^\\d+\\.\\d+\\.\\d+$"
+    },
+    "name": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 40
+    },
+    "summary": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 200
+    },
+    "description": {
+      "type": "string",
+      "maxLength": 4000
+    },
+    "icon": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9-]{0,31}$"
+    },
+    "requires": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "connectors": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "id",
+              "why"
+            ],
+            "properties": {
+              "id": {
+                "$ref": "#/$defs/connector"
+              },
+              "why": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 200
+              },
+              "as": {
+                "enum": [
+                  "bot",
+                  "owner"
+                ]
+              }
+            }
+          }
+        },
+        "host": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "enum": [
+              "land"
+            ]
+          }
+        }
+      }
+    },
+    "config": {
+      "type": "object",
+      "maxProperties": 40,
+      "propertyNames": {
+        "$ref": "#/$defs/key"
+      },
+      "additionalProperties": {
+        "$ref": "#/$defs/field"
+      }
+    },
+    "setup": {
+      "type": "array",
+      "maxItems": 20,
+      "items": {
+        "$ref": "#/$defs/step"
+      }
+    },
+    "targets": {
+      "type": "object",
+      "maxProperties": 5,
+      "propertyNames": {
+        "$ref": "#/$defs/key"
+      },
+      "additionalProperties": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "title",
+          "find"
+        ],
+        "properties": {
+          "title": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 40
+          },
+          "find": {
+            "$ref": "#/$defs/id"
+          }
+        }
+      }
+    },
+    "skills": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/skill"
+      }
+    },
+    "instructions": {
+      "type": "string",
+      "maxLength": 16000
+    },
+    "commands": {
+      "type": "object",
+      "maxProperties": 40,
+      "propertyNames": {
+        "$ref": "#/$defs/id"
+      },
+      "additionalProperties": {
+        "$ref": "#/$defs/command"
+      }
+    },
+    "actions": {
+      "type": "array",
+      "maxItems": 12,
+      "items": {
+        "$ref": "#/$defs/action"
+      }
+    },
+    "cards": {
+      "type": "object",
+      "maxProperties": 20,
+      "propertyNames": {
+        "$ref": "#/$defs/id"
+      },
+      "additionalProperties": {
+        "$ref": "#/$defs/card"
+      }
+    }
+  },
+  "$defs": {
+    "id": {
+      "type": "string",
+      "pattern": "^[a-z0-9][a-z0-9-]{0,39}$"
+    },
+    "key": {
+      "type": "string",
+      "pattern": "^[a-z][a-zA-Z0-9]{0,39}$"
+    },
+    "connector": {
+      "enum": [
+        "github",
+        "slack",
+        "google"
+      ]
+    },
+    "text": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 200
+    },
+    "condition": {
+      "description": "A json-render visibility condition over { config } (or the card state in a view).",
+      "oneOf": [
+        {
+          "type": "boolean"
+        },
+        {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/condition"
+          }
+        },
+        {
+          "type": "object",
+          "required": [
+            "$state"
+          ],
+          "properties": {
+            "$state": {
+              "type": "string",
+              "pattern": "^/"
+            },
+            "not": {
+              "type": "boolean"
+            },
+            "eq": {},
+            "neq": {},
+            "gt": {},
+            "gte": {},
+            "lt": {},
+            "lte": {}
+          },
+          "additionalProperties": false
+        }
+      ]
+    },
+    "option": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "value",
+        "label"
+      ],
+      "properties": {
+        "value": {
+          "type": [
+            "string",
+            "number",
+            "boolean"
+          ]
+        },
+        "label": {
+          "$ref": "#/$defs/text"
+        },
+        "description": {
+          "type": "string",
+          "maxLength": 200
+        }
+      }
+    },
+    "options": {
+      "oneOf": [
+        {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 100,
+          "items": {
+            "$ref": "#/$defs/option"
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "from"
+          ],
+          "properties": {
+            "from": {
+              "enum": [
+                "github.repos",
+                "slack.channels",
+                "google.calendars"
+              ]
+            }
+          }
+        }
+      ]
+    },
+    "field": {
+      "type": "object",
+      "required": [
+        "type"
+      ],
+      "properties": {
+        "type": {
+          "enum": [
+            "text",
+            "longtext",
+            "number",
+            "toggle",
+            "choice",
+            "list",
+            "secret"
+          ]
+        },
+        "title": {
+          "$ref": "#/$defs/text"
+        },
+        "description": {
+          "type": "string",
+          "maxLength": 400
+        },
+        "required": {
+          "type": "boolean"
+        },
+        "default": {},
+        "max": {
+          "type": "number"
+        },
+        "min": {
+          "type": "number"
+        },
+        "step": {
+          "type": "number"
+        },
+        "pattern": {
+          "type": "string"
+        },
+        "placeholder": {
+          "type": "string",
+          "maxLength": 100
+        },
+        "options": {
+          "$ref": "#/$defs/options"
+        }
+      },
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "choice"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "options"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "secret"
+              }
+            }
+          },
+          "then": {
+            "not": {
+              "required": [
+                "default"
+              ]
+            }
+          }
+        }
+      ]
+    },
+    "stepBase": {
+      "type": "object",
+      "required": [
+        "id",
+        "kind",
+        "title",
+        "why"
+      ],
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/id"
+        },
+        "kind": {
+          "enum": [
+            "connect",
+            "form",
+            "command",
+            "agent",
+            "external"
+          ]
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "why": {
+          "$ref": "#/$defs/text"
+        },
+        "when": {
+          "$ref": "#/$defs/condition"
+        },
+        "optional": {
+          "type": "boolean"
+        },
+        "per": {
+          "$ref": "#/$defs/key"
+        },
+        "auto": {
+          "type": "boolean"
+        }
+      }
+    },
+    "step": {
+      "allOf": [
+        {
+          "$ref": "#/$defs/stepBase"
+        }
+      ],
+      "oneOf": [
+        {
+          "properties": {
+            "kind": {
+              "const": "connect"
+            },
+            "connector": {
+              "$ref": "#/$defs/connector"
+            }
+          },
+          "required": [
+            "connector"
+          ],
+          "propertyNames": {
+            "enum": [
+              "id",
+              "kind",
+              "title",
+              "why",
+              "when",
+              "optional",
+              "connector",
+              "auto"
+            ]
+          }
+        },
+        {
+          "properties": {
+            "kind": {
+              "const": "form"
+            },
+            "fields": {
+              "type": "array",
+              "minItems": 1,
+              "items": {
+                "$ref": "#/$defs/key"
+              }
+            }
+          },
+          "required": [
+            "fields"
+          ],
+          "propertyNames": {
+            "enum": [
+              "id",
+              "kind",
+              "title",
+              "why",
+              "when",
+              "optional",
+              "fields",
+              "auto"
+            ]
+          }
+        },
+        {
+          "properties": {
+            "kind": {
+              "const": "command"
+            },
+            "command": {
+              "$ref": "#/$defs/id"
+            },
+            "undo": {
+              "$ref": "#/$defs/id"
+            }
+          },
+          "required": [
+            "command"
+          ],
+          "propertyNames": {
+            "enum": [
+              "id",
+              "kind",
+              "title",
+              "why",
+              "when",
+              "optional",
+              "command",
+              "undo",
+              "per",
+              "auto"
+            ]
+          }
+        },
+        {
+          "properties": {
+            "kind": {
+              "const": "agent"
+            },
+            "prompt": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            },
+            "skill": {
+              "$ref": "#/$defs/id"
+            },
+            "check": {
+              "$ref": "#/$defs/id"
+            }
+          },
+          "required": [
+            "check"
+          ],
+          "oneOf": [
+            {
+              "required": [
+                "prompt"
+              ]
+            },
+            {
+              "required": [
+                "skill"
+              ]
+            }
+          ],
+          "propertyNames": {
+            "enum": [
+              "id",
+              "kind",
+              "title",
+              "why",
+              "when",
+              "optional",
+              "prompt",
+              "skill",
+              "check",
+              "per",
+              "auto"
+            ]
+          }
+        },
+        {
+          "properties": {
+            "kind": {
+              "const": "external"
+            },
+            "body": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 2000
+            },
+            "link": {
+              "type": "string",
+              "pattern": "^https://"
+            },
+            "check": {
+              "$ref": "#/$defs/id"
+            }
+          },
+          "required": [
+            "body",
+            "check"
+          ],
+          "propertyNames": {
+            "enum": [
+              "id",
+              "kind",
+              "title",
+              "why",
+              "when",
+              "optional",
+              "body",
+              "link",
+              "check",
+              "per",
+              "auto"
+            ]
+          }
+        }
+      ]
+    },
+    "skill": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "use"
+      ],
+      "properties": {
+        "use": {
+          "type": "string",
+          "pattern": "^(\\./skills/)?[a-z0-9][a-z0-9-]{0,63}$"
+        },
+        "invoke": {
+          "enum": [
+            "manual",
+            "auto"
+          ]
+        },
+        "label": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40
+        },
+        "hint": {
+          "type": "string",
+          "maxLength": 100
+        },
+        "ask": {
+          "type": "string",
+          "maxLength": 200
+        }
+      }
+    },
+    "param": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "type"
+      ],
+      "properties": {
+        "type": {
+          "enum": [
+            "text",
+            "number",
+            "toggle",
+            "choice",
+            "list"
+          ]
+        },
+        "required": {
+          "type": "boolean"
+        }
+      }
+    },
+    "command": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "run"
+      ],
+      "properties": {
+        "run": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 400
+          }
+        },
+        "params": {
+          "type": "object",
+          "propertyNames": {
+            "$ref": "#/$defs/key"
+          },
+          "additionalProperties": {
+            "$ref": "#/$defs/param"
+          }
+        },
+        "env": {
+          "type": "object",
+          "propertyNames": {
+            "pattern": "^[A-Z][A-Z0-9_]{0,63}$"
+          },
+          "additionalProperties": {
+            "$ref": "#/$defs/key"
+          }
+        },
+        "timeout_s": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 1800
+        }
+      }
+    },
+    "effect": {
+      "type": "object",
+      "minProperties": 1,
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "required": [
+            "send"
+          ],
+          "properties": {
+            "send": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            }
+          }
+        },
+        {
+          "additionalProperties": false,
+          "required": [
+            "compose"
+          ],
+          "properties": {
+            "compose": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            }
+          }
+        },
+        {
+          "additionalProperties": false,
+          "required": [
+            "skill"
+          ],
+          "properties": {
+            "skill": {
+              "$ref": "#/$defs/id"
+            },
+            "input": {
+              "type": "string",
+              "maxLength": 4000
+            }
+          }
+        },
+        {
+          "additionalProperties": false,
+          "required": [
+            "command"
+          ],
+          "properties": {
+            "command": {
+              "$ref": "#/$defs/id"
+            },
+            "params": {
+              "type": "object"
+            }
+          }
+        },
+        {
+          "additionalProperties": false,
+          "required": [
+            "open"
+          ],
+          "properties": {
+            "open": {
+              "type": "string",
+              "pattern": "^https://"
+            }
+          }
+        },
+        {
+          "additionalProperties": false,
+          "required": [
+            "connector",
+            "op"
+          ],
+          "properties": {
+            "connector": {
+              "$ref": "#/$defs/connector"
+            },
+            "op": {
+              "enum": [
+                "approve",
+                "comment"
+              ]
+            },
+            "params": {
+              "type": "object"
+            }
+          }
+        },
+        {
+          "additionalProperties": false,
+          "required": [
+            "resolve"
+          ],
+          "properties": {
+            "resolve": {
+              "$ref": "#/$defs/id"
+            },
+            "note": {
+              "type": "string",
+              "maxLength": 1000
+            }
+          }
+        },
+        {
+          "additionalProperties": false,
+          "required": [
+            "undo"
+          ],
+          "properties": {
+            "undo": {
+              "type": [
+                "integer",
+                "object"
+              ]
+            }
+          }
+        }
+      ]
+    },
+    "action": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "label",
+        "where",
+        "do"
+      ],
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/id"
+        },
+        "label": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40
+        },
+        "where": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": {
+            "enum": [
+              "composer",
+              "menu"
+            ]
+          }
+        },
+        "do": {
+          "$ref": "#/$defs/effect"
+        },
+        "when": {
+          "$ref": "#/$defs/condition"
+        }
+      }
+    },
+    "card": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "title",
+        "data",
+        "view"
+      ],
+      "properties": {
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "data": {
+          "type": "object",
+          "propertyNames": {
+            "$ref": "#/$defs/key"
+          },
+          "additionalProperties": {
+            "$ref": "#/$defs/field"
+          }
+        },
+        "outcomes": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "$ref": "#/$defs/id"
+          }
+        },
+        "view": {
+          "oneOf": [
+            {
+              "type": "string",
+              "pattern": "^views/[a-z0-9][a-z0-9-]*\\.json$"
+            },
+            {
+              "$ref": "#/$defs/view"
+            }
+          ]
+        }
+      }
+    },
+    "view": {
+      "description": "A json-render spec limited to Bucky's component catalog; `skit ability check` checks types, props, and actions.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "root",
+        "elements"
+      ],
+      "properties": {
+        "root": {
+          "type": "string"
+        },
+        "elements": {
+          "type": "object",
+          "maxProperties": 200,
+          "additionalProperties": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "type"
+            ],
+            "properties": {
+              "type": {
+                "enum": [
+                  "Stack",
+                  "Row",
+                  "Heading",
+                  "Text",
+                  "Markdown",
+                  "Badge",
+                  "Facts",
+                  "List",
+                  "Image",
+                  "Gallery",
+                  "Progress",
+                  "Divider",
+                  "Link",
+                  "Button",
+                  "TextInput",
+                  "Select",
+                  "Toggle"
+                ]
+              },
+              "props": {
+                "type": "object"
+              },
+              "children": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "visible": {
+                "$ref": "#/$defs/condition"
+              },
+              "repeat": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "statePath"
+                ],
+                "properties": {
+                  "statePath": {
+                    "type": [
+                      "string",
+                      "object"
+                    ]
+                  },
+                  "key": {
+                    "type": "string"
+                  }
+                }
+              },
+              "on": {
+                "type": "object",
+                "additionalProperties": {
+                  "oneOf": [
+                    {
+                      "$ref": "#/$defs/binding"
+                    },
+                    {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/$defs/binding"
+                      }
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "binding": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "action"
+      ],
+      "properties": {
+        "action": {
+          "enum": [
+            "bucky.send",
+            "bucky.compose",
+            "bucky.skill",
+            "bucky.command",
+            "bucky.open",
+            "bucky.connector",
+            "bucky.resolve",
+            "bucky.undo",
+            "setState"
+          ]
+        },
+        "params": {
+          "type": "object"
+        },
+        "confirm": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "title",
+            "message"
+          ],
+          "properties": {
+            "title": {
+              "type": "string"
+            },
+            "message": {
+              "type": "string"
+            },
+            "variant": {
+              "enum": [
+                "default",
+                "danger"
+              ]
+            }
+          }
+        }
+      }
+    }
+  }
+}
