@@ -78,6 +78,8 @@ interface Attachment {
   terminal?: boolean;
   /** The box gives outside content to its harness as information (its hello's `info` cap). */
   information?: boolean;
+  /** The box judges and runs abilities' setup (its hello's `setup` cap). */
+  setup?: boolean;
   synced?: number;
   sprite: string;
   token: string;
@@ -121,6 +123,8 @@ export const BOX_SILENT_MS = 90_000;
 export const TOKEN_RECHECK_MS = 5 * 60_000;
 /** How long a device may stay away and still catch up event by event instead of from a snapshot. */
 export const EVENT_TTL_MS = 30 * 24 * 3600_000;
+/** A box that links after its abilities' setup went this long unchecked looks again, to find what was added meanwhile. */
+export const SETUP_STALE_MS = 3600_000;
 /** How long a finished turn's transcript, its tool calls' inputs and outputs, stays readable. */
 export const TRANSCRIPT_TTL_MS = 30 * 24 * 3600_000;
 
@@ -384,7 +388,7 @@ export class Desk extends DurableObject<Env> {
     for (const project of this.projects()) {
       for (const item of this.versions.settings(project.name)?.items ?? []) {
         const version = item.kind === "ability" ? catalog().get(item.key)?.version : undefined;
-        if (item.kind === "ability" && version && item.body.version !== version) this.versions.give(project.name, { kind: "ability", key: item.key, body: { version } }, now);
+        if (item.kind === "ability" && version && item.body.version !== version) this.versions.give(project.name, { kind: "ability", key: item.key, body: { ...item.body, version } }, now);
       }
     }
   }
@@ -824,6 +828,7 @@ export class Desk extends DurableObject<Env> {
     if (!project || !call) return { ok: false, text: "Bucky could not read this call." };
     const bot = project.name;
     if (call.tool === "list_settings") return listing(this.versions.settings(bot)!, call.args);
+    if (call.tool === "setup") return { ok: false, text: "setup runs on the bot's own machine; this box is too old for it." };
     const turn = call.turn === null ? null : this.turn(call.turn);
     if (!turn || turn.project !== bot) return { ok: false, text: "Settings can be changed only while a turn of this bot runs." };
     const result = this.configure(bot, await requestOf(call), requestedChange(call), "bot");
@@ -1340,7 +1345,7 @@ export class Desk extends DurableObject<Env> {
     this.sql.exec("DELETE FROM tabs WHERE bot = ?", bot);
     this.sql.exec("DELETE FROM events WHERE bot = ?", bot);
     this.sql.exec("DELETE FROM config_versions WHERE scope = ?", bot);
-    for (const table of ["automations", "connections", "outbox"]) this.sql.exec(`DELETE FROM ${table} WHERE bot = ?`, bot);
+    for (const table of ["automations", "connections", "outbox", "ability_setup", "setup_asks"]) this.sql.exec(`DELETE FROM ${table} WHERE bot = ?`, bot);
     this.sql.exec("DELETE FROM projects WHERE name = ?", bot);
     this.event(bot, { kind: "gone", id: bot }, Date.now());
   }
@@ -1587,6 +1592,8 @@ export class Desk extends DurableObject<Env> {
     if (frame.t === "commands") return this.commandsOf(sprite, frame.commands, now);
     if (frame.t === "models") return this.modelsOf(sprite, frame.models, frame.harness ?? "claude", now);
     if (frame.t === "library") return this.libraryOf(sprite, frame);
+    if (frame.t === "setup") return this.setupOf(sprite, frame, now);
+    if (frame.t === "setup-turn") return this.setupTurn(sprite, frame, now);
     if (frame.t === "ask" || frame.t === "notify") {
       this.needsOwner(sprite, frame, now);
       return this.send(ws, { t: "ack", seq: frame.seq });
@@ -1855,7 +1862,7 @@ export class Desk extends DurableObject<Env> {
       this.ensureMain(frame.project, null, now);
       this.tabChanged(mainTab(frame.project));
     }
-    ws.serializeAttachment({ ...attachment(ws), config: !!frame.caps?.includes("config"), terminal: !!frame.caps?.includes("terminal"), information: !!frame.caps?.includes("info") });
+    ws.serializeAttachment({ ...attachment(ws), config: !!frame.caps?.includes("config"), terminal: !!frame.caps?.includes("terminal"), information: !!frame.caps?.includes("info"), setup: !!frame.caps?.includes("setup") });
     this.sql.exec("UPDATE projects SET fenced = 0, box_busy = NULL, box_harnesses = ? WHERE name = ?", JSON.stringify(frame.harnesses ?? ["claude"]), frame.project);
     const open = this.sql
       .exec<{ id: string }>("SELECT id FROM turns WHERE project = ? AND state IN ('accepted', 'started') ORDER BY queued_at LIMIT ?", frame.project, OPEN_TURNS_LIMIT)
@@ -1867,6 +1874,68 @@ export class Desk extends DurableObject<Env> {
     if (library) this.send(ws, { t: "library", commit: library });
     this.botChanged(frame.project);
     if (this.limitedUntil(now) === null) this.deliver(frame.project, ws);
+    if (attachment(ws).setup) this.setupOnWake(frame.project, ws, now);
+  }
+
+  /** On every link open: the setup asks that waited for this box, then a fresh look at each ability whose machine
+   * has not reported for an hour, which finds what the owner added to the machine meanwhile. */
+  private setupOnWake(bot: string, ws: WebSocket, now: number): void {
+    const asked = new Set<string>();
+    for (const a of this.sql.exec<{ ability: string; target: string | null; run: number }>("SELECT ability, target, run FROM setup_asks WHERE bot = ?", bot).toArray()) {
+      this.send(ws, { t: "setup", ability: a.ability, target: a.target, run: a.run === 1 });
+      asked.add(a.ability);
+    }
+    this.sql.exec("DELETE FROM setup_asks WHERE bot = ?", bot);
+    const heard = new Map(this.sql.exec<{ ability: string; at: number }>("SELECT ability, at FROM ability_setup WHERE bot = ?", bot).toArray().map((r) => [r.ability, r.at]));
+    for (const ability of this.versions.abilities(bot)) {
+      if (asked.has(ability) || (heard.get(ability) ?? 0) > now - SETUP_STALE_MS) continue;
+      this.send(ws, { t: "setup", ability, target: null, run: false });
+    }
+  }
+
+  /** The owner's Scan again (`run` false) or Set up (`run` true) on an ability's setup screen, for one target or all.
+   * A box asleep or too old for setup gets it when it next links with the `setup` cap. */
+  askSetup(bot: string, ability: string, target: string | null, run: boolean): { ok: true } | { error: string } {
+    const project = this.project(bot);
+    if (!project) return { error: "Bot not found." };
+    if (!this.versions.abilities(bot).includes(ability)) return { error: "That ability is not on this bot." };
+    const ws = this.socket(project.sprite);
+    if (ws && attachment(ws).setup) {
+      this.send(ws, { t: "setup", ability, target, run });
+      return { ok: true };
+    }
+    this.sql.exec("INSERT OR REPLACE INTO setup_asks (bot, ability, target, run, at) VALUES (?, ?, ?, ?, ?)", bot, ability, target, run ? 1 : 0, Date.now());
+    if (!ws) this.ctx.waitUntil(this.ring(project, null));
+    return { ok: true };
+  }
+
+  /** A box's setup report: kept for the setup screen, and a target it had not found before told to the owner. */
+  private setupOf(sprite: string, frame: Extract<BoxFrame, { t: "setup" }>, now: number): void {
+    const project = this.projectOfSprite(sprite);
+    if (!project || !this.versions.abilities(project.name).includes(frame.ability)) return;
+    const bot = project.name;
+    const before = this.versions.reports(bot).get(frame.ability) ?? null;
+    this.sql.exec("INSERT OR REPLACE INTO ability_setup (bot, ability, report, at) VALUES (?, ?, ?, ?)", bot, frame.ability, JSON.stringify(frame.report), now);
+    this.event(bot, { kind: "info", bot, rev: Number(this.projectRow(bot)?.rev ?? 0) }, now);
+    if (!before) return;
+    const known = new Set(Object.values(before.targets).flat().map((t) => t.id));
+    const found = Object.values(frame.report.targets).flat().filter((t) => !known.has(t.id));
+    if (found.length) {
+      const names = found.map((t) => t.label).join(", ");
+      this.notify(bot, `${catalog().get(frame.ability)?.name ?? frame.ability} found ${names}. Open its setup to set ${found.length === 1 ? "it" : "them"} up.`);
+    }
+  }
+
+  /** A setup step only the bot can do: a tab of its own, whose turn does the step. */
+  private setupTurn(sprite: string, frame: Extract<BoxFrame, { t: "setup-turn" }>, now: number): void {
+    const project = this.projectOfSprite(sprite);
+    if (!project || !this.versions.abilities(project.name).includes(frame.ability)) return;
+    const name = catalog().get(frame.ability)?.name ?? frame.ability;
+    const id = `setup:${frame.ability}:${frame.step}:${crypto.randomUUID()}`;
+    const opened = this.openRun(project, null, frame.title, `Setting up ${name}`, { id, text: frame.text, info: [] }, now);
+    this.turnChanged(id);
+    this.tabChanged(opened.tab);
+    this.dispatch(opened.session, now);
   }
 
   /** Every turn of the project waiting for its box (resendOnHello), sent over `ws`, then its due land work. */

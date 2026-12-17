@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import type { Settings } from "../../src/config";
 import type { SlackLinkView } from "../../../gateway/src/connector";
 import { ApiError, attachSlack, detachSlack, linkSlack, setSlackCanAsk, slackLinks } from "./api";
+import { NeededBy } from "./Abilities";
 
 type Person = { id: string; name: string };
 type Dialog = { kind: "link"; token: string } | { kind: "people"; people: Person[] } | { kind: "remove" };
@@ -90,6 +91,7 @@ export function Slack({ bot, info, offline, onInfo }: { bot: string; info: Setti
           </button>
         )}
       </div>
+      <NeededBy info={info} connector="slack" />
       {problem && !dialog && (
         <p className="error" role="alert">
           {problem}

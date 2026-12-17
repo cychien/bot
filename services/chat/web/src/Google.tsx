@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import type { Settings } from "../../src/config";
 import { ApiError, type GoogleProduct, type GoogleSettings, googleSettings, removeGoogle, setGoogle } from "./api";
+import { NeededBy } from "./Abilities";
 
 const PRODUCTS: { id: GoogleProduct; name: string; does: string; given: (account: string) => string }[] = [
   { id: "gmail", name: "Gmail", does: "Search and read mail, and send mail as you", given: (a) => `Searches, reads, and sends mail as ${a}` },
@@ -107,6 +108,7 @@ export function Google({ bot, info, offline, onInfo }: { bot: string; info: Sett
           </span>
         )}
       </div>
+      <NeededBy info={info} connector="google" />
       {problem && !dialog && (
         <p className="error" role="alert">
           {problem}

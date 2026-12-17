@@ -173,7 +173,7 @@ export async function reset(): Promise<void> {
     vi.spyOn(state, "getWebSocketAutoResponseTimestamp").mockImplementation((ws) => new Date(quietSince.get(state.getTags(ws)[0] ?? "") ?? clock));
     for (const ws of state.getWebSockets()) ws.close(1000, "reset");
     await state.storage.deleteAlarm();
-    for (const t of ["projects", "sessions", "turns", "settings", "land_events", "push_subs", "chat_messages", "events", "tabs", "config_versions", "harness_sessions", "automations", "connections", "outbox"]) {
+    for (const t of ["projects", "sessions", "turns", "settings", "land_events", "push_subs", "chat_messages", "events", "tabs", "config_versions", "harness_sessions", "automations", "connections", "outbox", "ability_setup", "setup_asks"]) {
       state.storage.sql.exec(`DELETE FROM ${t}`);
     }
   });

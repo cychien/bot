@@ -240,6 +240,13 @@ export async function clientRoute(request: Request, env: Env, path: string): Pro
     return answered(await env.GATEWAY.setCap(token, typeof cap === "number" ? cap : null));
   }
   if (path === "/v1/client/plan/billing" && method === "POST") return answered(await env.GATEWAY.billingLink(token, `${site.origin}/settings`));
+  const setup = /^\/v1\/client\/bots\/([^/]+)\/abilities\/([a-z0-9-]+)\/setup$/.exec(path);
+  if (setup && method === "POST") {
+    const b = await body(request);
+    const target = typeof b.target === "string" && b.target.length > 0 && b.target.length <= 400 ? b.target : null;
+    const asked = await desk().askSetup(decodeURIComponent(setup[1]!), setup[2]!, target, b.run === true);
+    return "error" in asked ? json(asked, 400) : json(asked);
+  }
   const info = /^\/v1\/client\/bots\/([^/]+)\/info$/.exec(path);
   if (info && (method === "GET" || method === "POST")) {
     const scope = decodeURIComponent(info[1]!);

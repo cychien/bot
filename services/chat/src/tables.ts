@@ -3,6 +3,11 @@ const SCHEMA = [
      key TEXT NOT NULL, version INTEGER NOT NULL, body TEXT, author TEXT NOT NULL, undoes INTEGER, state TEXT NOT NULL,
      request TEXT UNIQUE, at INTEGER NOT NULL, UNIQUE (scope, kind, key, version))`,
   `CREATE INDEX IF NOT EXISTS config_current ON config_versions (scope, kind, key, version DESC)`,
+  // What each ability's setup last found on a bot's machine (abilities.ts SetupReport), and a trigger waiting for its box.
+  `CREATE TABLE IF NOT EXISTS ability_setup (bot TEXT NOT NULL, ability TEXT NOT NULL, report TEXT NOT NULL, at INTEGER NOT NULL,
+     PRIMARY KEY (bot, ability))`,
+  `CREATE TABLE IF NOT EXISTS setup_asks (bot TEXT NOT NULL, ability TEXT NOT NULL, target TEXT, run INTEGER NOT NULL, at INTEGER NOT NULL,
+     PRIMARY KEY (bot, ability))`,
   `CREATE TABLE IF NOT EXISTS connections (bot TEXT NOT NULL, id TEXT NOT NULL, provider TEXT NOT NULL, label TEXT NOT NULL,
      can_ask TEXT NOT NULL DEFAULT '[]', ask_first INTEGER NOT NULL DEFAULT 0, at INTEGER NOT NULL, PRIMARY KEY (bot, id))`,
   `CREATE TABLE IF NOT EXISTS automations (id TEXT NOT NULL, bot TEXT NOT NULL, enabled INTEGER NOT NULL, trigger_on TEXT NOT NULL,

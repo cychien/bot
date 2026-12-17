@@ -3,6 +3,7 @@
 // reads (home.ts). Claude Code finds the skills through links in ~/.claude/skills.
 import { existsSync, lstatSync, mkdirSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
+import type { AbilityInstall } from "../../chat/src/abilities.ts";
 import type { BotBundle } from "../../chat/src/config.ts";
 import type { BoxFrame } from "../../chat/src/wire.ts";
 import { type AbilityHost, type AbilityRecord, NO_ABILITIES, applyAbilities, manualSkills } from "./abilities.ts";
@@ -26,6 +27,8 @@ interface Manifest {
   rev: number;
   skills: string[];
   abilities: AbilityRecord;
+  /** The abilities the bundle installs, as the Desk sent them, for their setup (setup.ts). */
+  installs?: AbilityInstall[];
 }
 
 const DETAIL_LIMIT = 600;
@@ -47,9 +50,10 @@ function readManifest(path: string): Manifest {
       rev: Number.isSafeInteger(value.rev) ? value.rev! : 0,
       skills: Array.isArray(value.skills) ? value.skills.filter((s) => typeof s === "string") : [],
       abilities: value.abilities && Array.isArray(value.abilities.abilities) && Array.isArray(value.abilities.targets) ? { ...value.abilities, skit: value.abilities.skit === true } : NO_ABILITIES,
+      installs: Array.isArray(value.installs) ? value.installs : [],
     };
   } catch {
-    return { rev: 0, skills: [], abilities: NO_ABILITIES };
+    return { rev: 0, skills: [], abilities: NO_ABILITIES, installs: [] };
   }
 }
 
@@ -94,8 +98,17 @@ export function applyBundle(paths: SyncPaths, bundle: BotBundle): string | null 
   ensureMemory(paths.home);
   mirrorManual(paths.home, manualSkills(before.abilities));
   rmSync(paths.oldRules, { force: true });
-  writeAtomic(paths.manifest, JSON.stringify({ rev: bundle.rev, skills: written, abilities: before.abilities } satisfies Manifest));
+  writeAtomic(paths.manifest, JSON.stringify({ rev: bundle.rev, skills: written, abilities: before.abilities, installs: bundle.abilities ?? [] } satisfies Manifest));
   return skipped.length ? `Skipped skills the library already installs: ${skipped.join(", ")}.` : null;
+}
+
+/** The abilities this machine holds, each with the machine steps its install already ran. */
+export function installedAbilities(manifest: string): { install: AbilityInstall; machineDone: string[] }[] {
+  const held = readManifest(manifest);
+  return (held.installs ?? []).map((install) => {
+    const ran = held.abilities.abilities.some((a) => a.id === install.id && a.version === install.version);
+    return { install, machineDone: ran ? install.machine.map((m) => m.id) : [] };
+  });
 }
 
 /** A path that exists, a dangling link included. */

@@ -184,12 +184,20 @@ export function manualSkills(record: AbilityRecord): Record<string, string> {
   return Object.assign({}, ...record.abilities.map((a) => a.manual ?? {}));
 }
 
-export const spawnRun: Run = (argv, cwd) =>
+/** Runs `argv` from `cwd`, killed after `timeoutS` when given; its output is stdout and stderr together. */
+export const spawnRun = (argv: string[], cwd: string, timeoutS?: number): ReturnType<Run> =>
   new Promise((resolve) => {
     let output = "";
     const child = spawn(argv[0]!, argv.slice(1), { cwd, stdio: ["ignore", "pipe", "pipe"] });
+    const timer = timeoutS === undefined ? null : setTimeout(() => {
+      output += `\nStopped after ${timeoutS}s.`;
+      child.kill("SIGKILL");
+    }, timeoutS * 1000);
     child.stdout.on("data", (chunk: Buffer) => (output += chunk.toString()));
     child.stderr.on("data", (chunk: Buffer) => (output += chunk.toString()));
     child.on("error", (error) => resolve({ code: 127, output: error.message }));
-    child.on("close", (code) => resolve({ code: code ?? 1, output }));
+    child.on("close", (code) => {
+      if (timer) clearTimeout(timer);
+      resolve({ code: code ?? 1, output });
+    });
   });

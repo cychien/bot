@@ -1,4 +1,4 @@
-import { abilityViews, catalog, missingConnectors } from "./abilities";
+import { type SetupReport, abilityViews, catalog } from "./abilities";
 import { type Automation, type AutomationBody, type AutomationRun, type BotConnection, automationProblems, needsOwner, nextDue } from "./automations";
 import type { Applied } from "./bucky";
 import { bundle, parseChange, type Item, type Settings, type Version } from "./config";
@@ -58,8 +58,8 @@ export class Versions {
     const runs = this.sql.exec("SELECT id, next_due, last_run_at, tab FROM automations WHERE bot = ? ORDER BY id", scope).toArray().map((row): AutomationRun => ({
       id: String(row.id), nextRunAt: row.next_due === null ? null : Number(row.next_due), lastRunAt: row.last_run_at === null ? null : Number(row.last_run_at), tab: row.tab === null ? null : String(row.tab),
     }));
-    const installed = new Map(items.flatMap((item) => (item.kind === "ability" ? [[item.key, item.body.version] as const] : [])));
-    const abilities = project && scope !== "*" ? { abilities: abilityViews(installed, this.connections(scope).map((c) => c.provider)) } : {};
+    const installed = new Map(items.flatMap((item) => (item.kind === "ability" ? [[item.key, { version: item.body.version, config: item.body.config ?? {} }] as const] : [])));
+    const abilities = project && scope !== "*" ? { abilities: abilityViews(installed, this.connections(scope).map((c) => c.provider), this.reports(scope)) } : {};
     return { scope, rev, synced: !project || !rev || project.synced_rev === rev, detail: project?.synced_detail as string ?? null, items, history, runs, ...abilities };
   }
 
@@ -89,11 +89,7 @@ export class Versions {
       if (change.op === "undo" && latest?.undoes === change.id) return { id: latest.id, duplicate: true };
       if (base !== undefined && base !== current.rev) return { error: "Settings changed on another device. Reload before saving." };
       if (change.op === "remove" && !latest?.body) return { error: kind === "automation" ? `There is no routine named ${key}.` : "Skill not found." };
-      if (kind === "ability" && author === "bot") return { error: "Only the owner adds or removes abilities." };
-      if (change.op === "put" && change.item.kind === "ability") {
-        const blocked = missingConnectors(catalog().get(key)!, this.connections(scope).map((c) => c.provider));
-        if (blocked && latest?.body == null) return { error: blocked };
-      }
+      if (kind === "ability" && author === "bot" && !(change.op === "put" && latest?.body != null)) return { error: "Only the owner adds or removes abilities." };
       if (change.op === "put" && change.item.kind === "automation") {
         const others = Number(this.sql.exec("SELECT COUNT(*) AS n FROM automations WHERE bot = ? AND id != ?", scope, key).one().n);
         const problems = automationProblems({ id: key, ...change.item.body }, this.connections(scope), others);
@@ -126,6 +122,11 @@ export class Versions {
       const id = this.land(scope, kind, key, (latest?.version ?? 0) + 1, body, author, undoes, request, at);
       return { id, duplicate: false };
     });
+  }
+
+  /** What each ability's setup last found on the bot's machine. */
+  reports(bot: string): Map<string, SetupReport> {
+    return new Map(this.sql.exec<{ ability: string; report: string }>("SELECT ability, report FROM ability_setup WHERE bot = ?", bot).toArray().map((r) => [r.ability, JSON.parse(r.report) as SetupReport]));
   }
 
   /** The abilities installed on the bot. */

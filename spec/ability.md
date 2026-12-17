@@ -1,6 +1,6 @@
 # Ability spec, format 1
 
-Status: the manifest, its check, the catalog, and skills are built; setup steps other than the machine's own, targets, and cards are still to be built. Where an ability's files live on a machine, and how every harness reads them, is `home.md`.
+Status: the manifest, its check, the catalog, skills, config, and setup with its targets are built; cards and secrets are still to be built. Where an ability's files live on a machine, and how every harness reads them, is `home.md`.
 
 An ability is a package a bot owner installs on one bot. It brings skills, instructions, and machine setup, like a skill bundle does, and it extends what the chat can show: its own setup steps, settings, buttons, and cards. Bucky renders all of that from the manifest. An ability ships no UI code, so an agent can write one, and the owner's app draws it the same way on every device.
 
@@ -77,7 +77,7 @@ Nothing else is allowed at the top level.
 }
 ```
 
-- `connectors`: each one the bot needs, with `why` in one sentence the owner reads on the setup screen. `id` is one of the connectors Bucky offers (`github`, `slack`, `google`). `as: "owner"` also asks the owner to sign in to that service as themselves, so a `connector` effect (below) acts as them: a GitHub approval the owner clicks is then a real review by the owner. `as: "bot"`, the default, is the connector alone. Setup shows a Connect step for each one missing (below); the ability is not ready until every one is there.
+- `connectors`: each one the bot needs, with `why` in one sentence the owner reads on the setup screen. The owner can install an ability before its connectors are there: its setup asks for each one. `id` is one of the connectors Bucky offers (`github`, `slack`, `google`). `as: "owner"` also asks the owner to sign in to that service as themselves, so a `connector` effect (below) acts as them: a GitHub approval the owner clicks is then a real review by the owner. `as: "bot"`, the default, is the connector alone. Setup shows a Connect step for each one missing (below); the ability is not ready until every one is there.
 - `host`: Bucky features the ability turns on for its bot. `land`: the bot takes land work for its repositories. A host feature exists only when Bucky implements it, so this list is closed.
 
 ## Config
@@ -167,7 +167,6 @@ Setup for a target runs from any of these, and they all do the same thing, so it
 |---|---|
 | The owner | The setup screen runs `find` when it opens and on Scan again, and shows each target with its state and Set up. |
 | The bot | The `bucky` MCP server's `setup` tool, `{ ability, target? }`, runs `find`, then the pending steps for that target, or for every target. An ability's instructions say when to call it: after the bot clones or creates a repository, or when it starts work in one whose check fails. |
-| A skill or script | `bucky setup <ability> [--target <id>]` on the machine does the same. |
 | Bucky | Runs `find` when the bot wakes after an hour or more asleep. A new target shows as not set up, with a notification; its steps run on their own only when each one says `auto: true`. |
 
 A step that changes a target the owner may care about (a commit to their repository, a new workflow) leaves `auto` off, so it runs only when the owner or the bot asks. A step that only reads, or only prepares the machine, may set it.
