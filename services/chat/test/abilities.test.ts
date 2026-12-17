@@ -4,7 +4,7 @@
 import { env, runInDurableObject } from "cloudflare:test";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { catalog } from "../src/abilities";
-import { checkManifest } from "../src/abilityFormat";
+import { checkManifest } from "../src/abilityCheck";
 import { summarize } from "../src/bucky";
 import { parseChange, type Settings } from "../src/config";
 import { Desk, desk } from "../src/desk";

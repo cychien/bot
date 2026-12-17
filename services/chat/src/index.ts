@@ -13,6 +13,10 @@ import { clientRoute } from "./client";
 import { Desk, deskOf } from "./desk";
 import type { Env } from "./env";
 import { terminal } from "./terminal";
+import { checkCatalog } from "./abilityCheck";
+
+// A package that fails its check stops the Worker here, before any request reaches a broken ability.
+checkCatalog();
 
 export { Desk };
 export { Terminal } from "./terminal";

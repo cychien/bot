@@ -2,8 +2,9 @@
 // kind `ability`, versioned and undone like any other, and the bot's bundle expands it, so uninstalling removes exactly
 // what installing added.
 //
-// The catalog is this repository: `abilities/<id>/ability.json`, built into the Worker, each checked as it loads.
-import { type AbilityManifest, type SkillEntry, checkManifest, configValues, holds, skillName } from "./abilityFormat.ts";
+// The catalog is this repository: `abilities/<id>/ability.json`, built into the Worker, which checks every package as
+// it loads (abilityCheck.ts).
+import { type AbilityManifest, type SkillEntry, configValues, holds, skillName } from "./abilityFormat.ts";
 import { PACKAGES } from "./catalog.ts";
 
 export type { AbilityManifest } from "./abilityFormat.ts";
@@ -52,14 +53,7 @@ export interface AbilityView {
 }
 
 function built(): ReadonlyMap<string, AbilityManifest> {
-  const found = new Map<string, AbilityManifest>();
-  for (const { manifest, views } of PACKAGES) {
-    const problems = checkManifest(manifest, views);
-    if (problems.length) throw new Error(`An ability in the catalog is invalid: ${problems.join(" ")}`);
-    const m = manifest as AbilityManifest;
-    found.set(m.id, m);
-  }
-  return found;
+  return new Map(PACKAGES.map(({ manifest }) => [(manifest as AbilityManifest).id, manifest as AbilityManifest]));
 }
 
 const CATALOG = built();

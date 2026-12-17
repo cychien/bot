@@ -4,7 +4,8 @@
 //   node services/chat/scripts/check-ability.ts abilities/<id> [abilities/<id> ...]
 import { existsSync, readFileSync, readdirSync, realpathSync } from "node:fs";
 import { dirname, join, relative, resolve } from "node:path";
-import { type AbilityManifest, checkManifest } from "../src/abilityFormat.ts";
+import type { AbilityManifest } from "../src/abilityFormat.ts";
+import { checkManifest } from "../src/abilityCheck.ts";
 
 const SCRIPT = /^[\w./-]+\.(py|sh|js|mjs|ts)$/;
 
