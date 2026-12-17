@@ -348,7 +348,7 @@ export type TurnFrame = Extract<DurableBoxFrame, { t: "accepted" | "started" | "
 export const QUESTION_LIMIT = 2000;
 export const OPTIONS_LIMIT = 8;
 
-export const BUCKY_TOOLS = ["list_settings", "change_setting", "undo_change", "setup"] as const;
+export const BUCKY_TOOLS = ["list_settings", "change_setting", "undo_change", "setup", "show_card", "update_card"] as const;
 export type BuckyTool = (typeof BUCKY_TOOLS)[number];
 
 /** One call of the bot's own `bucky` tools, as its box relays it to `POST /v1/box/change`. `id` is the MCP call's id,

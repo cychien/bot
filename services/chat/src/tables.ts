@@ -3,6 +3,8 @@ const SCHEMA = [
      key TEXT NOT NULL, version INTEGER NOT NULL, body TEXT, author TEXT NOT NULL, undoes INTEGER, state TEXT NOT NULL,
      request TEXT UNIQUE, at INTEGER NOT NULL, UNIQUE (scope, kind, key, version))`,
   `CREATE INDEX IF NOT EXISTS config_current ON config_versions (scope, kind, key, version DESC)`,
+  // An approval the gateway holds that a bot's session asked for, so its decision reaches that session.
+  `CREATE TABLE IF NOT EXISTS asks (id TEXT PRIMARY KEY, bot TEXT NOT NULL, session TEXT, message INTEGER, decided INTEGER NOT NULL DEFAULT 0, at INTEGER NOT NULL)`,
   // What each ability's setup last found on a bot's machine (abilities.ts SetupReport), and a trigger waiting for its box.
   `CREATE TABLE IF NOT EXISTS ability_setup (bot TEXT NOT NULL, ability TEXT NOT NULL, report TEXT NOT NULL, at INTEGER NOT NULL,
      PRIMARY KEY (bot, ability))`,

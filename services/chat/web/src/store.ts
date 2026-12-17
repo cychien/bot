@@ -209,7 +209,7 @@ export type Mark = "question" | "running" | "queued" | "unread" | null;
 
 export function markOf(state: State, tab: TabView): Mark {
   const messages = state.messages[tab.id] ?? [];
-  if (messages.some((m) => m.card?.kind === "question" && m.card.state === "open")) return "question";
+  if (messages.some((m) => m.card?.ability === "bucky" && m.card.card === "question" && m.card.state === "open")) return "question";
   if (tab.running) return "running";
   if (tab.queued) return "queued";
   const last = messages.filter((m) => m.role !== "owner").at(-1);

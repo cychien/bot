@@ -15,6 +15,7 @@ import { holdTerminal } from "./terminalHold";
 import { terminalSize } from "./terminalSize";
 import type { HarnessId } from "../../src/wire";
 import { EMPTY, type State, closedTabs, liveTurn, mainTabOf, markOf, openTabs, reduce, runningCount } from "./store";
+import { cardLine } from "../../src/catalog";
 
 
 type Auth = "checking" | "signed-out" | "signed-in";
@@ -639,7 +640,7 @@ function lastLine(bot: BotView, working: number | boolean, last: MessageView | u
 function preview(message: MessageView | undefined): string {
   if (!message) return "";
   if (message.role === "divider") return "New conversation";
-  if (message.role === "card") return message.card ? `${message.card.title}${message.card.outcome ? ` ${message.card.outcome}` : ""}` : "";
+  if (message.role === "card") return message.card ? `${cardLine(message.card)}${message.card.outcome ? ` · ${message.card.outcome}` : ""}` : "";
   const words = message.text.replace(/[#*_`>]/g, "").replace(/\s+/g, " ").trim();
   const files = message.attachments?.length ?? 0;
   const text = words || (files === 1 ? (message.attachments[0]!.mime.startsWith("image/") ? "Photo" : message.attachments[0]!.name) : files > 1 ? `${files} files` : "");

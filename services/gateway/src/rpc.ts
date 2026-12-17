@@ -52,7 +52,7 @@ import { PasskeyError, assertionOptions, register, registrationOptions, verifyAs
 import { setupCommand } from "./setup";
 import { spending } from "./spending";
 import { DEFAULT_BOT, MODEL_PROVIDERS, labelOf, parsePasted, type ModelLoginView, type ModelProvider, type ModelSettings, type SignInAnswer, type SignInStep } from "./modelauth";
-import { LINK_TTL_MS, installUrl, signLinkState } from "./connectors/github";
+import { LINK_TTL_MS, installUrl, ownerSignInUrl, signLinkState, signOwnerState } from "./connectors/github";
 import { GOOGLE_PRODUCTS, type GoogleProduct, connectUrl, signGoogleState } from "./connectors/google";
 import { vault } from "./vault";
 import { githubDelivered } from "./hooks";
@@ -413,6 +413,31 @@ export class GatewayRpc extends WorkerEntrypoint<Env> implements GatewayContract
     const links = (await vault(this.env, who.account).githubLinks()).map(({ installation, label }) => ({ installation, label }));
     const state = this.env.STATE_KEY ? await signLinkState(this.env, { account: who.account, bot: bot as BotId, expiresAt: Date.now() + LINK_TTL_MS }) : null;
     return { links, installUrl: state ? installUrl(this.env, state) : null };
+  }
+
+  /** The owner's own GitHub sign-in, as their login, or null. */
+  async githubOwner(token: string): Promise<{ login: string } | null | ClientRefusal> {
+    const who = await this.signedIn(token);
+    if (!who) return SIGNED_OUT;
+    return vault(this.env, who.account).ownerGithub();
+  }
+
+  /** Where the owner signs in to GitHub as themselves, coming back to `bot`'s settings. */
+  async githubOwnerLink(token: string, bot: string): Promise<{ url: string } | ClientRefusal> {
+    const who = await this.signedIn(token);
+    if (!who) return SIGNED_OUT;
+    if (!BOT_ID.test(bot) || !this.env.STATE_KEY) return { error: "No such bot." };
+    const state = await signOwnerState(this.env, { account: who.account, bot: bot as BotId, expiresAt: Date.now() + LINK_TTL_MS });
+    const url = ownerSignInUrl(this.env, this.env.GATEWAY_ORIGIN ?? "", state);
+    return url ? { url } : { error: "This Bucky has no GitHub sign-in." };
+  }
+
+  /** Approves a pull request as the owner, from their own tap on a card. */
+  async githubApprove(token: string, repo: string, number: number): Promise<{ ok: true } | ClientRefusal> {
+    const who = await this.signedIn(token);
+    if (!who) return SIGNED_OUT;
+    if (!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repo) || !Number.isSafeInteger(number) || number <= 0) return { error: "That is not a pull request." };
+    return vault(this.env, who.account).githubApproveAsOwner(who.account, repo, number);
   }
 
   async githubRepos(token: string, installation: number): Promise<{ id: number; slug: string; private: boolean }[] | ClientRefusal> {

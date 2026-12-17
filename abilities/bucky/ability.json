@@ -1,0 +1,59 @@
+{
+  "$schema": "../../spec/ability.schema.json",
+  "format": 1,
+  "id": "bucky",
+  "version": "1.0.0",
+  "name": "Bucky",
+  "summary": "What Bucky itself shows in a bot's chat. Every bot has it, and it cannot be removed.",
+  "requires": {},
+  "setup": [],
+  "skills": [],
+  "cards": {
+    "question": {
+      "title": "Question",
+      "data": {
+        "question": { "type": "longtext" },
+        "options": { "type": "list", "required": false },
+        "multi": { "type": "toggle", "required": false }
+      },
+      "outcomes": ["answered"],
+      "view": {
+        "root": "card",
+        "elements": {
+          "card": { "type": "Stack", "props": { "gap": "m" }, "children": ["question", "choices", "hint"] },
+          "question": { "type": "Markdown", "props": { "text": { "$state": "/data/question" } } },
+          "choices": {
+            "type": "Choices",
+            "props": { "options": { "$state": "/data/options" }, "multi": { "$state": "/data/multi" }, "value": { "$bindState": "/ui/answer" } },
+            "visible": [{ "$state": "/card/open" }, { "$state": "/data/options" }],
+            "on": { "choose": { "action": "bucky.send", "params": { "send": { "$state": "/ui/answer" } } } }
+          },
+          "hint": { "type": "Text", "props": { "text": "Or type your own answer below.", "tone": "muted" }, "visible": { "$state": "/card/open" } }
+        }
+      }
+    },
+    "change": {
+      "title": "Change",
+      "data": {
+        "title": { "type": "text" },
+        "detail": { "type": "longtext", "required": false },
+        "version": { "type": "number" },
+        "pending": { "type": "toggle", "required": false }
+      },
+      "outcomes": ["undone", "allowed", "declined"],
+      "view": {
+        "root": "card",
+        "elements": {
+          "card": { "type": "Stack", "props": { "gap": "s" }, "children": ["title", "detail", "undo-row", "decide-row"] },
+          "title": { "type": "Heading", "props": { "text": { "$state": "/data/title" } } },
+          "detail": { "type": "Text", "props": { "text": { "$state": "/data/detail" } }, "visible": { "$state": "/data/detail" } },
+          "undo-row": { "type": "Row", "props": { "align": "end" }, "children": ["undo"], "visible": [{ "$state": "/card/open" }, { "$state": "/data/pending", "not": true }] },
+          "undo": { "type": "Button", "props": { "label": "Undo" }, "on": { "press": { "action": "bucky.undo", "params": { "undo": { "$state": "/data/version" } } } } },
+          "decide-row": { "type": "Row", "props": { "gap": "s", "align": "end" }, "children": ["decline", "allow"], "visible": [{ "$state": "/card/open" }, { "$state": "/data/pending" }] },
+          "allow": { "type": "Button", "props": { "label": "Allow", "tone": "primary" }, "on": { "press": { "action": "bucky.decide", "params": { "decide": "allow", "version": { "$state": "/data/version" } } } } },
+          "decline": { "type": "Button", "props": { "label": "Decline" }, "on": { "press": { "action": "bucky.decide", "params": { "decide": "decline", "version": { "$state": "/data/version" } } } } }
+        }
+      }
+    }
+  }
+}

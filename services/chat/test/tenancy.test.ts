@@ -102,14 +102,15 @@ it("gives a conversation from before context positions its messages in order, on
   });
 });
 
-it("delivers old and new notices to the founder and keeps another account's card out", async () => {
+it("delivers old and new notices to the founder and keeps another account's out", async () => {
   await Box.connect("bot-brew");
   await tick(0);
   const notice = { kind: "grant", machine: "brew-site", session: null, label: "test", capUsd: 1, commands: 0, approveUrl: "https://gw.test" } as const;
   await exports.ChatRpc.notice({ ...notice, grant: "g_old" });
   await exports.ChatRpc.notice({ ...notice, grant: "g_new" }, FOUNDER);
   await exports.ChatRpc.notice({ ...notice, grant: "g_other" }, other);
-  expect(await rows("SELECT card_id FROM chat_messages ORDER BY id")).toEqual([{ card_id: "g_old" }, { card_id: "g_new" }]);
+  expect(await rows("SELECT id FROM asks ORDER BY at, id")).toEqual([{ id: "g_new" }, { id: "g_old" }]);
+  expect(await rows("SELECT COUNT(*) AS n FROM chat_messages WHERE text LIKE 'Needs your OK%'")).toEqual([{ n: 2 }]);
 });
 
 it("denies new tokens and sessions at all founder-only chat entrances", async () => {

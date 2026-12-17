@@ -35,9 +35,11 @@ async function ask(run: boolean, target?: string) {
   return call("/v1/client/bots/brew-site/abilities/coding/setup", { session: "cs_phone", method: "POST", body: JSON.stringify({ run, ...(target ? { target } : {}) }) });
 }
 
-async function giveGitHub() {
-  await runInDurableObject(desk(env), (_, state) => {
+/** The bot gets GitHub, and the owner is signed in to it as themselves unless `asOwner` is false. */
+async function giveGitHub(asOwner = true) {
+  await runInDurableObject(desk(env), async (instance: Desk, state) => {
     state.storage.sql.exec("INSERT INTO connections (bot, id, provider, label, at) VALUES ('brew-site', 'github', 'github', 'cychien', 0)");
+    if (asOwner) await instance.ownerSignedIn("github", "cychien");
   });
 }
 
@@ -58,7 +60,7 @@ const REPORT = (at: number, repos: string[], rowsBy: Record<string, string>): Se
 });
 
 describe("the setup screen", () => {
-  it("asks for the connector, judges the form from the config, and shows the machine's steps unchecked until it reports", async () => {
+  it("asks for the connector and the owner's own sign-in, judges the form from the config, and shows the machine's steps unchecked until it reports", async () => {
     await Box.connect("bot-brew", { caps: CAPS });
     await tick(0);
     await install();
@@ -72,7 +74,11 @@ describe("the setup screen", () => {
     ]);
     expect((await coding()).setup!.ready).toBe(false);
 
-    await giveGitHub();
+    await giveGitHub(false);
+    const waiting = (await coding()).setup!.steps[0]!.rows[0]!;
+    expect([waiting.state, waiting.detail]).toEqual(["todo", "Sign in to it as yourself too, so an approval from a card is yours."]);
+
+    await runInDurableObject(desk(env), (instance: Desk) => instance.ownerSignedIn("github", "cychien"));
     expect((await states()).slice(0, 3)).toEqual([["github", [[null, "done"]]], ["review", [[null, "done"]]], ["gh", [[null, "todo"]]]]);
   });
 
