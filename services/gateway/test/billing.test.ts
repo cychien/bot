@@ -93,7 +93,9 @@ describe("Polar's webhook", () => {
 });
 
 describe("the hourly awake minutes", () => {
-  const base = Date.UTC(2026, 11, 17, 9);
+  // Ahead of the clock: observed() sets an alarm for the hour's end, and one already due sends before the spec asks.
+  const base = Math.floor(Date.now() / H) * H + 24 * H;
+  const closes = (hour: number) => new Date((hour + 1) * H - 1000).toISOString();
   async function onPlus(at = base) {
     await env.DIRECTORY.prepare("UPDATE accounts SET plan = 'plus', period_start = ?, period_end = ? WHERE id = ?").bind(at - 7 * 24 * H, at + 23 * 24 * H, DANA).run();
     await ledger(env as unknown as Env, DANA).permit(DANA, "garden", at);
@@ -109,9 +111,9 @@ describe("the hourly awake minutes", () => {
     expect(await send(base + 2 * H + 120_000)).toEqual([]);
     expect(await send(base + 3 * H + 60_000)).toEqual([{ hour: base / H + 2, minutes: 30 }]);
     expect(events()).toEqual([
-      { name: "bot.awake", external_customer_id: DANA, external_id: `${DANA}:${base / H}`, timestamp: "2026-12-17T09:59:59.000Z", metadata: { minutes: 60 } },
-      { name: "bot.awake", external_customer_id: DANA, external_id: `${DANA}:${base / H + 1}`, timestamp: "2026-12-17T10:59:59.000Z", metadata: { minutes: 30 } },
-      { name: "bot.awake", external_customer_id: DANA, external_id: `${DANA}:${base / H + 2}`, timestamp: "2026-12-17T11:59:59.000Z", metadata: { minutes: 30 } },
+      { name: "bot.awake", external_customer_id: DANA, external_id: `${DANA}:${base / H}`, timestamp: closes(base / H), metadata: { minutes: 60 } },
+      { name: "bot.awake", external_customer_id: DANA, external_id: `${DANA}:${base / H + 1}`, timestamp: closes(base / H + 1), metadata: { minutes: 30 } },
+      { name: "bot.awake", external_customer_id: DANA, external_id: `${DANA}:${base / H + 2}`, timestamp: closes(base / H + 2), metadata: { minutes: 30 } },
     ]);
     expect(sent.every((s) => s.auth === "Bearer polar_oat_test")).toBe(true);
   });
