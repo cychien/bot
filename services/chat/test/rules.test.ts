@@ -324,17 +324,20 @@ describe("wire", () => {
     const ticket = "tt_abcdefghijklmnopqrstuv";
     const desk = [
       { t: "attach", session: { id: "s", fresh: false, harness: "codex" }, ticket, writerEpoch: 2, cols: 120, rows: 40 },
+      { t: "attach", session: { id: "s", fresh: false }, ticket, writerEpoch: 2, cols: 120, rows: 40, choice: { model: "sonnet", effort: "high" } },
       { t: "detach", session: "s", writerEpoch: 2 },
       { t: "resend", session: "s", writerEpoch: 2, after: null },
       { t: "resend", session: "s", writerEpoch: 2, after: "n7" },
     ];
     for (const f of desk) expect(parseDeskFrame(JSON.stringify(f))).toEqual(f);
-    for (const bad of [{ ...desk[0], ticket: "tt_short" }, { ...desk[0], cols: 0 }, { ...desk[0], rows: 1001 }, { ...desk[1], writerEpoch: -1 }]) {
+    for (const bad of [{ ...desk[0], ticket: "tt_short" }, { ...desk[0], cols: 0 }, { ...desk[0], rows: 1001 }, { ...desk[1], choice: { model: 7, effort: null } }, { ...desk[2], writerEpoch: -1 }]) {
       expect(parseDeskFrame(JSON.stringify(bad))).toBeNull();
     }
     const page = { t: "backfill", seq: 4, session: "s", harness: "claude", writerEpoch: 2, after: null, cursor: "n2", more: true, messages: [{ id: "n1", role: "owner", text: "hi", at: 1 }, { id: "n2", role: "bot", text: "hello", at: 2 }] };
     expect(parseBoxFrame(JSON.stringify(page))).toEqual(page);
     expect(parseBoxFrame(JSON.stringify({ t: "view", session: "s", writerEpoch: 2, view: "chat", reason: "busy" }))).toEqual({ t: "view", session: "s", writerEpoch: 2, view: "chat", reason: "busy" });
+    expect(parseBoxFrame(JSON.stringify({ t: "switched", session: "s", writerEpoch: 2, model: "Sonnet 5.5" }))).toEqual({ t: "switched", session: "s", writerEpoch: 2, model: "Sonnet 5.5" });
+    for (const model of ["", " ", 7, "x".repeat(201)]) expect(parseBoxFrame(JSON.stringify({ t: "switched", session: "s", writerEpoch: 2, model }))).toBeNull();
     const many = Array.from({ length: 101 }, (_, i) => ({ id: `n${i}`, role: "bot", text: "x", at: 1 }));
     for (const bad of [{ ...page, harness: "gemini" }, { ...page, messages: [{ id: "n1", role: "system", text: "x", at: 1 }] }, { ...page, messages: many }, { ...page, more: "no" }]) {
       expect(parseBoxFrame(JSON.stringify(bad))).toBeNull();

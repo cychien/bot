@@ -1,25 +1,39 @@
 // The terminal view on the box: the transcript readers against lines shaped like the real ones, and Terminals with a
 // real PTY, a real journal, and a WebSocket server standing in for the Terminal the Desk opened.
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
+import { appendFileSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, test } from "node:test";
 import { WebSocketServer, type WebSocket as ServerSocket } from "ws";
-import type { BackfillMessage, BoxFrame, HarnessId } from "../../chat/src/wire.ts";
+import { type BackfillMessage, type BoxFrame, type HarnessId, TERMINAL_REDRAW } from "../../chat/src/wire.ts";
 import type { BoxConfig } from "../src/config.ts";
 import type { Harness } from "../src/harness/harness.ts";
-import { claudeMessages, claudeProjectDir, codexMessages, saidSince } from "../src/harness/transcripts.ts";
+import { claudeMessages, claudeModel, claudeProjectDir, codexMessages, codexModel, saidSince } from "../src/harness/transcripts.ts";
 import { Journal } from "../src/journal.ts";
 import type { Backfill } from "../src/link.ts";
-import { Terminals } from "../src/terminal.ts";
+import { MODEL_POLL_MS, Terminals } from "../src/terminal.ts";
 
 const S1 = "11111111-1111-4111-8111-111111111111";
 const TICKET = "tt_abcdefghijklmnopqrstuv";
 const at = (s: number) => new Date(Date.UTC(2093, 0, 1, 0, 0, s)).toISOString();
 
 describe("reading a harness's transcript", () => {
+  test("the model lines name last: Claude Code's /model answer by its name, or a reply by its id; Codex's turn context", () => {
+    const line = (o: Record<string, unknown>) => JSON.stringify(o) + "\n";
+    const set = (named: string) => line({ type: "user", message: { role: "user", content: `<local-command-stdout>Set model to \`${named}\` and saved as your default for new sessions</local-command-stdout>` } });
+    const reply = (model: string) => line({ type: "assistant", message: { role: "assistant", model, content: [{ type: "text", text: "hi" }] } });
+    assert.equal(claudeModel(reply("claude-opus-5-5")), "claude-opus-5-5");
+    assert.equal(claudeModel(reply("claude-opus-5-5") + set("Sonnet 5.5")), "Sonnet 5.5");
+    assert.equal(claudeModel(set("Sonnet 5.5 (default)")), "Sonnet 5.5");
+    assert.equal(claudeModel(set("Sonnet 5.5") + reply("claude-fable-5-2")), "claude-fable-5-2");
+    assert.equal(claudeModel(reply("<synthetic>") + line({ type: "user", message: { role: "user", content: "/model" } })), null);
+    const context = (model: string) => line({ type: "turn_context", payload: { cwd: "/p", model } });
+    assert.equal(codexModel(context("gpt-6.2-astra") + context("gpt-6.3-astra")), "gpt-6.3-astra");
+    assert.equal(codexModel(line({ type: "response_item", payload: { type: "message" } })), null);
+  });
+
   test("Claude Code's: the chain back from the newest line, the owner's last text block, the bot's text, no tool results or meta lines", () => {
     const line = (o: Record<string, unknown>) => JSON.stringify(o);
     const text = [
@@ -83,22 +97,25 @@ describe("Terminals", () => {
   let claims: string[];
   let released: string[];
   let refuseWith: string | null;
+  let switches: string[];
 
-  const harness = (id: HarnessId): Harness => ({
+  const harness = (id: HarnessId, tui?: string[]): Harness => ({
     id,
     catalog: async () => null,
     open: () => {
       throw new Error("not in these specs");
     },
     terminal: (spec) => ({
-      argv: ["sh", "-c", `printf 'resumed ${spec.native}\\r\\n'; stty size; while read line; do printf 'you said %s\\r\\n' "$line"; stty size; done`],
+      argv: tui ?? ["sh", "-c", `printf 'resumed ${spec.native}\\r\\n'; stty size; while read line; do printf 'you said %s\\r\\n' "$line"; stty size; done`],
       env: { PATH: process.env.PATH ?? "" },
       cwd: root,
     }),
     transcript: () => said,
+    transcriptFile: () => join(root, "transcript.jsonl"),
+    modelIn: claudeModel,
   });
 
-  function terminals(emit: (frame: Backfill) => number | null = (f) => (emitted.push(f), emitted.length)): Terminals {
+  function terminals(emit: (frame: Backfill) => number | null = (f) => (emitted.push(f), emitted.length), tui?: string[]): Terminals {
     const config = { desk: new URL(`ws://127.0.0.1:${(server.address() as AddressInfo).port}/v1/box/connect`), botToken: "bot-token-1" } as BoxConfig;
     return new Terminals({
       config,
@@ -107,8 +124,8 @@ describe("Terminals", () => {
         claim: async (session) => (claims.push(session), refuseWith),
         release: (session) => void released.push(session),
       },
-      harnesses: new Map([["claude", harness("claude")]]),
-      out: { emit, view: (f) => void views.push({ view: f.view, reason: f.reason, writerEpoch: f.writerEpoch }) },
+      harnesses: new Map([["claude", harness("claude", tui)]]),
+      out: { emit, view: (f) => void views.push({ view: f.view, reason: f.reason, writerEpoch: f.writerEpoch }), switched: (f) => void switches.push(f.model) },
       context: () => ({ owner: null, machine: null }),
     });
   }
@@ -132,6 +149,7 @@ describe("Terminals", () => {
     claims = [];
     released = [];
     refuseWith = null;
+    switches = [];
     dialed = [];
     server = new WebSocketServer({ host: "127.0.0.1", port: 0 });
     server.on("connection", (socket, request) => {
@@ -184,6 +202,50 @@ describe("Terminals", () => {
     assert.equal(t.busy(), false);
     await t.attach(attach);
     assert.equal(dialed.length, 1);
+  });
+
+  test("redraws the TUI for a device that joins, though its size did not change: one row short for a moment, then its size again", async () => {
+    const sizes = "const o = process.stdout; o.on('resize', () => o.write(`${o.rows} ${o.columns}\\r\\n`)); o.write(`${o.rows} ${o.columns}\\r\\n`); process.stdin.resume();";
+    const t = terminals(undefined, [process.execPath, "-e", sizes]);
+    const drawn = () => shown().match(/\d+ \d+/g) ?? [];
+    await t.attach(attach);
+    await until(() => dialed.length === 1 && drawn().length === 1, "the TUI on the ticket");
+    dialed[0]!.socket.send(JSON.stringify({ cols: 100, rows: 30 }));
+    await new Promise((ok) => setTimeout(ok, 300));
+    assert.deepEqual(drawn(), ["30 100"]);
+
+    dialed[0]!.socket.send(TERMINAL_REDRAW);
+    await until(() => drawn().length === 3, "a redraw");
+    assert.deepEqual(drawn(), ["30 100", "29 100", "30 100"]);
+
+    dialed[0]!.socket.close(1000, "closed");
+    await t.detach({ t: "detach", session: S1, writerEpoch: 3 });
+  });
+
+  test("tells the Desk each model the owner switches to in the TUI, read from what its transcript gained since it opened", async () => {
+    const transcript = join(root, "transcript.jsonl");
+    const line = (o: Record<string, unknown>) => JSON.stringify(o) + "\n";
+    const reply = (model: string) => line({ type: "assistant", message: { role: "assistant", model, content: [{ type: "text", text: "hi" }] } });
+    const set = (named: string) => line({ type: "user", message: { role: "user", content: `<local-command-stdout>Set model to \`${named}\` and saved as your default for new sessions</local-command-stdout>` } });
+    writeFileSync(transcript, reply("claude-opus-5-5"));
+    const t = terminals();
+    await t.attach(attach);
+    await until(() => dialed.length === 1 && shown().includes("30 100"), "the TUI on the ticket");
+    await new Promise((ok) => setTimeout(ok, MODEL_POLL_MS * 1.5));
+    assert.deepEqual(switches, []);
+
+    appendFileSync(transcript, set("Sonnet 5.5"));
+    await until(() => switches.length === 1, "the /model pick");
+    const half = reply("claude-fable-5-2");
+    appendFileSync(transcript, half.slice(0, 20));
+    await new Promise((ok) => setTimeout(ok, MODEL_POLL_MS * 1.5));
+    appendFileSync(transcript, half.slice(20) + reply("claude-fable-5-2"));
+    await until(() => switches.length === 2, "the reply on the new model");
+    await new Promise((ok) => setTimeout(ok, MODEL_POLL_MS * 1.5));
+    assert.deepEqual(switches, ["Sonnet 5.5", "claude-fable-5-2"]);
+
+    dialed[0]!.socket.close(1000, "closed");
+    await t.detach({ t: "detach", session: S1, writerEpoch: 3 });
   });
 
   test("keeps the TUI through a dropped socket and dials the ticket again, and an attach after a restart keeps where the terminal started", async () => {

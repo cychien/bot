@@ -72,8 +72,7 @@ export interface TabView {
 
 export type TabMode = "chat" | "terminal" | "returning";
 
-/** The model value Claude Code's own default goes by in its list. */
-export const DEFAULT_MODEL = "default";
+export { DEFAULT_MODEL } from "./wire";
 
 export const TAB_TITLE_LIMIT = 60;
 /** The characters of a tab's first message that name it. */

@@ -85,11 +85,17 @@ export interface Harness {
   terminal(spec: TerminalOpen): TerminalSpec;
   /** What the native session's transcript holds, oldest first. */
   transcript(native: string): BackfillMessage[];
+  /** The file the native session's transcript is written to; null when there is none. */
+  transcriptFile(native: string): string | null;
+  /** The model whole transcript lines name last, by the owner's `/model` or a reply run on it; null when none does. */
+  modelIn(text: string): string | null;
 }
 
 export interface TerminalOpen {
   session: SessionRef;
   native: string;
+  /** The model the conversation runs on in the chat. */
+  choice: ModelChoice;
   owner: OwnerChannel | null;
   machine: MachineAuth | null;
 }

@@ -320,12 +320,14 @@ def service(name, argv, http_port, reads=(), revision=""):
 
 def trust(folder):
     """The owner's terminal opens the harness's own TUI in the project's folder: trust it up front in Claude Code and
-    in Codex, so the TUI opens on the conversation rather than on a trust question."""
+    in Codex, and mark Claude Code's first-run setup done, so the TUI opens on the conversation rather than on a trust
+    question or a theme picker."""
     state_file = home() / ".claude.json"
     state = read_json(state_file)
     project = state.setdefault("projects", {}).setdefault(str(folder), {})
-    if project.get("hasTrustDialogAccepted") is not True:
+    if project.get("hasTrustDialogAccepted") is not True or state.get("hasCompletedOnboarding") is not True:
         project["hasTrustDialogAccepted"] = True
+        state["hasCompletedOnboarding"] = True
         write_json(state_file, state, 0o600)
     codex = home() / ".codex" / "config.toml"
     table = f"[projects.{json.dumps(str(folder))}]"

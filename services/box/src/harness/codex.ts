@@ -14,7 +14,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import type { BackfillMessage } from "../../../chat/src/wire.ts";
 import type { Background, Catalog, Harness, HarnessEvent, HarnessSession, OpenSpec, TerminalOpen, TerminalSpec, TurnInput } from "./harness.ts";
-import { codexMessages, codexRollout, readText } from "./transcripts.ts";
+import { codexMessages, codexModel, codexRollout, readText } from "./transcripts.ts";
 
 export const END_GRACE_MS = 10_000;
 const CATALOG_MS = 15_000;
@@ -107,13 +107,22 @@ export class CodexHarness implements Harness {
   /** `codex resume <thread>` with the app-server's own overrides, so the TUI signs in and reaches tools as turns do. */
   terminal(spec: TerminalOpen): TerminalSpec {
     const overrides = codexArgs(this.config, spec.session.id, spec.machine, spec.owner).slice(1);
+    if (spec.choice.model !== null) overrides.push("-c", `model=${toml(spec.choice.model)}`);
+    if (spec.choice.effort !== null) overrides.push("-c", `model_reasoning_effort=${toml(spec.choice.effort)}`);
     return { argv: [this.config.codex, "resume", ...overrides, spec.native], env: codexEnv(this.env, this.config, spec.machine, spec.owner), cwd: this.config.project.dir };
   }
 
   transcript(native: string): BackfillMessage[] {
+    return codexMessages(readText(this.transcriptFile(native)));
+  }
+
+  transcriptFile(native: string): string | null {
     const own = this.config.modelAuth.kind === "gateway" ? undefined : this.env.CODEX_HOME;
-    const home = own ?? join(this.env.HOME ?? homedir(), ".codex");
-    return codexMessages(readText(codexRollout(home, native)));
+    return codexRollout(own ?? join(this.env.HOME ?? homedir(), ".codex"), native);
+  }
+
+  modelIn(text: string): string | null {
+    return codexModel(text);
   }
 
   /** A short-lived app-server's `model/list`: about a second, with no thread opened. Null when it cannot sign in or

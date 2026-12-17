@@ -9,7 +9,7 @@
 // one dependency fewer.
 import { basename } from "node:path";
 import type { UserBlock } from "./attachments.ts";
-import { type BoxFrame, DETAIL_LIMIT, type ModelChoice, type ModelOption, type Outcome, effortValue, models, type SessionRef, type Step, type TurnId, type TurnUsage, cut } from "../../chat/src/wire.ts";
+import { type BoxFrame, DEFAULT_MODEL, DETAIL_LIMIT, type ModelChoice, type ModelOption, type Outcome, effortValue, models, type SessionRef, type Step, type TurnId, type TurnUsage, cut } from "../../chat/src/wire.ts";
 import type { BoxConfig, ModelAuth } from "./config.ts";
 import type { MachineAuth } from "./machineauth.ts";
 import { type OwnerChannel, SECRET_ENV } from "./owner.ts";
@@ -34,7 +34,6 @@ export function spawnSpec(
   choice: ModelChoice = NO_CHOICE,
   machine: MachineAuth | null = null,
 ): SpawnSpec {
-  const model = choice.model ?? (config.modelAuth.kind === "gateway" ? GATEWAY_DEFAULT_MODEL : null);
   return {
     argv: [
       config.claude,
@@ -50,8 +49,7 @@ export function spawnSpec(
       session.id,
       "--mcp-config",
       mcpConfig(config, session.id, owner),
-      ...(model === null ? [] : ["--model", model]),
-      ...(choice.effort === null ? [] : ["--effort", choice.effort]),
+      ...choiceArgs(config, choice),
     ],
     env: { ...childEnv(base, config.modelAuth, config, machine), ...(owner ? { [SECRET_ENV]: owner.secret } : {}) },
     cwd: config.project.dir,
@@ -104,6 +102,13 @@ export class AuthError extends Error {}
 /** Behind the gateway Claude Code cannot learn the account's default model (its bootstrap call is off), so a session the
  * owner set no model for runs this one. */
 export const GATEWAY_DEFAULT_MODEL = "opus";
+
+/** Claude Code's models as the owner picks from them: its `default` reads as the model an unset session runs, which
+ * behind the gateway is not the one Claude Code describes. */
+export function pickable(models: ModelOption[], unset: string | null): ModelOption[] {
+  const runs = unset === null ? undefined : models.find((m) => m.value === unset);
+  return runs ? models.map((m) => (m.value === DEFAULT_MODEL ? { ...m, description: runs.description, efforts: runs.efforts } : m)) : models;
+}
 
 /** The child's environment: `base` with no ANTHROPIC_* name or other route, then only what the model auth needs, then
  * telemetry and the gateway connection. The bot token passes through (tools and the skills read it); nothing else of
@@ -162,11 +167,28 @@ function controlLine(request: Record<string, unknown>): string {
 /** Asks Claude Code what it offers, its models among them: answered by a `control_response` that parseLine reads. */
 export const INITIALIZE_LINE = controlLine({ subtype: "initialize" });
 
+/** The model a session the owner set no model for runs: null leaves it to Claude Code's own default. */
+export function unsetModel(config: BoxConfig): string | null {
+  return config.modelAuth.kind === "gateway" ? GATEWAY_DEFAULT_MODEL : null;
+}
+
+/** The model a pick runs: no pick and Claude Code's `default` alike run what an unset session does (`unset`). */
+function runs(model: string | null, unset: string | null): string | null {
+  return model === null || model === DEFAULT_MODEL ? unset : model;
+}
+
+/** Claude Code's flags for `choice`, for the headless process and the owner's TUI alike. */
+export function choiceArgs(config: BoxConfig, choice: ModelChoice): string[] {
+  const model = runs(choice.model, unsetModel(config));
+  return [...(model === null ? [] : ["--model", model]), ...(choice.effort === null ? [] : ["--effort", choice.effort])];
+}
+
 /** What moves a live process from `from` to `to`, as `/model` does mid-session; empty when nothing changes. Claude Code
- * applies each before it reads the next line, so the turn written after them runs with `to`. */
-export function choiceLines(from: ModelChoice, to: ModelChoice): string {
+ * applies each before it reads the next line, so the turn written after them runs with `to`. No model is `unset`. */
+export function choiceLines(from: ModelChoice, to: ModelChoice, unset: string | null): string {
+  const model = runs(to.model, unset);
   return (
-    (from.model === to.model ? "" : controlLine(to.model === null ? { subtype: "set_model" } : { subtype: "set_model", model: to.model })) +
+    (runs(from.model, unset) === model ? "" : controlLine(model === null ? { subtype: "set_model" } : { subtype: "set_model", model })) +
     (from.effort === to.effort ? "" : controlLine({ subtype: "apply_flag_settings", settings: { effortLevel: to.effort } }))
   );
 }

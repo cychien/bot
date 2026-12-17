@@ -677,6 +677,7 @@ class OnTheSprite(Harness):
             "mcpServers": {"tools": {"type": "http", "url": "https://tools.xyz030206.workers.dev/mcp",
                                      "headers": {"Authorization": "Bearer ${BOT_TOKEN}"}}},
             "projects": {str(h / "blog"): {"hasTrustDialogAccepted": True}},
+            "hasCompletedOnboarding": True,
         })
         self.assertEqual((h / ".codex" / "config.toml").read_text(), f'[projects.{json.dumps(str(h / "blog"))}]\ntrust_level = "trusted"\n')
         backup = h / ".claude.image"

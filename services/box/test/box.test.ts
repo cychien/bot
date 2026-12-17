@@ -808,7 +808,7 @@ describe("a conversation's harness", () => {
     await until("c2", () => reply("c2") !== undefined);
     assert.equal(
       reply("c2"),
-      "echo: You are picking up a conversation that began on another coding agent. This is what was said in it, oldest first. It is context, not a new request: the owner's new message follows it.\n<conversation-so-far>\nOwner:\nmy cat is Miso\n\nYou, on Claude Code:\nnoted\n</conversation-so-far> her name? (turn 1 of this process)",
+      "echo: You are picking up a conversation already under way. This is what was said in it, oldest first. It is context, not a new request: the owner's new message follows it.\n<conversation-so-far>\nOwner:\nmy cat is Miso\n\nYou, on Claude Code:\nnoted\n</conversation-so-far> her name? (turn 1 of this process)",
     );
     assert.deepEqual([...journal.nativesOf(S1)].sort(), ["claude", "codex"]);
 
@@ -816,7 +816,7 @@ describe("a conversation's harness", () => {
     await until("c3", () => reply("c3") !== undefined);
     await supervisor.shutdown();
     journal.close();
-    assert.match(reply("c3")!, /^echo: Since your last reply this conversation went on with another coding agent\. This is what was said there, oldest first\. 2 earlier messages are left out\./);
+    assert.match(reply("c3")!, /^echo: Since your last reply this conversation went on without you\. This is what was said, oldest first\. 2 earlier messages are left out\./);
     assert.match(reply("c3")!, /Owner:\nher name\?\n\nYou, on Codex:\nMiso\n<\/conversation-so-far> and again\? \(turn 1 of this process, 2 in session\)$/);
     const claudes = readFileSync(join(root, "starts.jsonl"), "utf8").trim().split("\n").map((l) => JSON.parse(l) as { args: string[] });
     assert.deepEqual(claudes.map((s) => s.args.includes("--resume")), [false, true]);

@@ -1,6 +1,7 @@
 // Terminal: one per ticket. It pairs the owner's device socket with the PTY socket a bot's box dials, and relays
 // between them, so terminal bytes never pass through the Desk. Binary frames carry PTY bytes; text frames carry the
-// device's size, {"cols","rows"}. A second socket from one side replaces the first. A side that drops (a phone that
+// device's size, {"cols","rows"}, and to the box TERMINAL_REDRAW when a device joins, since a TUI draws only what
+// changed and the new device has seen nothing. A second socket from one side replaces the first. A side that drops (a phone that
 // slept, a deploy) may dial again within TERMINAL_REDIAL_MS. The box closing on purpose (its TUI exited), the Desk's
 // end (the owner went back to chat), a side away past its time, or a pair quiet for TERMINAL_IDLE_MS ends the terminal
 // for good, and the Desk then has the box write back what was said in it.
@@ -8,7 +9,7 @@ import { DurableObject } from "cloudflare:workers";
 import { FOUNDER, accountId } from "../../gateway/src/identity";
 import { deskOf } from "./desk";
 import type { Env } from "./env";
-import { TERMINAL_REDIAL_MS } from "./wire";
+import { TERMINAL_REDIAL_MS, TERMINAL_REDRAW } from "./wire";
 
 export const TICKET_TTL_MS = 60_000;
 export const TERMINAL_IDLE_MS = 30 * 60_000;
@@ -75,6 +76,7 @@ export class Terminal extends DurableObject<Env> {
     for (const old of olds) hangUp(old, 1000, "replaced");
     if (this.paired()) {
       if (side === "box" && stored.size) pair[1].send(stored.size);
+      if (side === "device") for (const box of this.live("box")) box.send(TERMINAL_REDRAW);
       await this.touch(Date.now(), true);
     }
     return new Response(null, { status: 101, webSocket: pair[0] });

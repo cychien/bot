@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { type HarnessSession, type LogMessage, accepted, commitPage, planSwitch, prepareTurn, takeForTerminal, wrote } from "../src/context";
+import { type HarnessSession, type LogMessage, accepted, commitPage, planSwitch, prepareTurn, switchedTo, takeForTerminal, wrote } from "../src/context";
 
 const held = (through: number, harness: "claude" | "codex" = "codex"): HarnessSession => ({ session: "s", harness, generation: 1, through, openedAt: 5 });
 const log = (...texts: string[]): LogMessage[] => texts.map((text, i) => ({ contextSeq: i + 1, role: i % 2 ? "bot" : "owner", text, at: 100 + i, via: i % 2 ? "claude" : null }));
@@ -57,6 +57,33 @@ describe("consuming", () => {
     expect(wrote(5, held(5, "claude"), "s", "claude", 9)).toEqual({ messageSeq: 6, harness: held(6, "claude") });
     expect(wrote(5, held(3, "claude"), "s", "claude", 9)).toEqual({ messageSeq: 6, harness: held(3, "claude") });
     expect(wrote(0, null, "s", "codex", 9)).toEqual({ messageSeq: 1, harness: { session: "s", harness: "codex", generation: 1, through: 1, openedAt: 9 } });
+  });
+});
+
+describe("switchedTo", () => {
+  const claude = [
+    { value: "default", name: "Default (recommended)", description: "Opus 5.5 · For complex work", efforts: ["low", "high"] },
+    { value: "sonnet", name: "Sonnet", description: "Sonnet 5.5 · Most efficient", efforts: ["low"] },
+    { value: "opus", name: "Opus", description: "Opus 5.5 · For complex work", efforts: ["low", "high"] },
+    { value: "fable", name: "Fable", description: "Fable 5.2 · For your toughest challenges", efforts: [] },
+  ];
+  const codex = [
+    { value: "gpt-6.3-astra", name: "GPT-6.3-Astra", description: "Frontier coding model.", efforts: ["low"] },
+    { value: "gpt-6.2-astra", name: "GPT-6.2-Astra", description: "Faster.", efforts: ["low"] },
+  ];
+
+  it("finds the option a TUI names, by Claude Code's /model name or a reply's id, or Codex's model id", () => {
+    expect(switchedTo(claude, "Sonnet 5.5", null)).toBe("sonnet");
+    expect(switchedTo(claude, "claude-fable-5-2", "sonnet")).toBe("fable");
+    expect(switchedTo(claude, "claude-opus-5-5", "sonnet")).toBe("opus");
+    expect(switchedTo(codex, "gpt-6.2-astra", null)).toBe("gpt-6.2-astra");
+  });
+
+  it("changes nothing when the tab already shows that model, and for a model it does not offer", () => {
+    expect(switchedTo(claude, "claude-opus-5-5", null)).toBeNull();
+    expect(switchedTo(claude, "Opus 5.5", "opus")).toBeNull();
+    expect(switchedTo(codex, "gpt-6.3-astra", null)).toBeNull();
+    expect(switchedTo(claude, "claude-haiku-5-5", "sonnet")).toBeNull();
   });
 });
 

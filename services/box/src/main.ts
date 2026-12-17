@@ -122,7 +122,7 @@ export async function start(config: BoxConfig, env: NodeJS.ProcessEnv = process.
     journal,
     host: supervisor,
     harnesses: supervisor.harnessMap(),
-    out: { emit: (frame) => link.emit(frame), view: (frame) => link.sendOffer(frame) },
+    out: { emit: (frame) => link.emit(frame), view: (frame) => link.sendOffer(frame), switched: (frame) => link.sendOffer(frame) },
     context: () => ({ owner: ownerChannel, machine: gatewayAuth?.current() ?? null }),
   });
   const attach = (frame: Extract<DeskFrame, { t: "attach" }>) =>

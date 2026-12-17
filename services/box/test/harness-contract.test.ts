@@ -240,7 +240,18 @@ for (const [name, the] of HARNESSES) {
   });
 }
 
+/** The argv of the owner's TUI on the conversation, run on `choice`. */
+function tui(harness: Harness, model: string | null, effort: string | null): string[] {
+  return harness.terminal({ session: { id: SESSION, fresh: false }, native: SESSION, choice: { model, effort }, owner: null, machine: null }).argv;
+}
+
 describe("the claude harness", () => {
+  it("opens the owner's TUI on the model and effort the conversation runs on in the chat", () => {
+    const harness = HARNESSES[0]![1].make();
+    assert.deepEqual(tui(harness, "sonnet", "high").slice(-4), ["--model", "sonnet", "--effort", "high"]);
+    assert.deepEqual(tui(harness, null, null).filter((a) => a === "--model" || a === "--effort"), []);
+  });
+
   it("says the commands and skills of the session", async () => {
     const run = new Run(HARNESSES[0]![1].make());
     run.session.send({ turn: "t1", content: "hello", choice: null });
@@ -251,6 +262,14 @@ describe("the claude harness", () => {
 });
 
 describe("the codex harness", () => {
+  it("opens the owner's TUI on the model and effort the conversation runs on in the chat", () => {
+    const harness = HARNESSES[1]![1].make();
+    const argv = tui(harness, "gpt-6.2-astra", "low");
+    assert.ok(argv.join(" ").includes('-c model="gpt-6.2-astra" -c model_reasoning_effort="low"'));
+    assert.equal(argv.at(-1), SESSION);
+    assert.equal(tui(harness, null, null).some((a) => a.startsWith("model")), false);
+  });
+
   it("runs each turn on the model and effort the owner chose", async () => {
     const run = new Run(HARNESSES[1]![1].make());
     run.session.send({ turn: "t1", content: "model?", choice: { model: "gpt-6.2-astra", effort: "low" } });

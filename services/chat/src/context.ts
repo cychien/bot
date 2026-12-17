@@ -9,7 +9,7 @@
 //
 // Switching harness is then one question: what has the target not consumed? Nothing is converted between harness
 // formats, and switching back costs only the difference. Every rule here is pure; desk.ts applies what they return.
-import type { BackfillMessage, Handoff, HandoffMessage, HarnessId } from "./wire";
+import { type BackfillMessage, DEFAULT_MODEL, type Handoff, type HandoffMessage, type HarnessId, type ModelOption } from "./wire";
 
 /** One row of `harness_sessions`. */
 export interface HarnessSession {
@@ -109,6 +109,22 @@ export function planSwitch(current: HarnessId, target: HarnessId, running: boole
 
 /** Who may write a conversation's native session: the chat (turns from the Desk), or the owner's terminal. */
 export type { Writer } from "./model";
+
+/** A model's name with case, punctuation, and Claude's prefix gone, so "Sonnet 5.5" and "claude-sonnet-5-5" agree. */
+const bare = (name: string): string => name.toLowerCase().replace(/^claude-/, "").replace(/[^a-z0-9]/g, "");
+
+/** What an option is called: the start of a description that names it ("Opus 5.5 · …"), else its listed name. */
+const called = (o: ModelOption): string => bare(o.description.includes(" · ") ? o.description.split(" · ")[0]! : o.name);
+
+/** The option the owner's terminal went to, given how the TUI named it, when it is not what `current` already shows:
+ * null when it is, or when no option of `options` is that model. No pick shows the default option, or the first. */
+export function switchedTo(options: readonly ModelOption[], seen: string, current: string | null): string | null {
+  const want = bare(seen);
+  const is = (o: ModelOption) => o.value === seen || bare(o.value) === want || called(o) === want;
+  const shown = options.find((o) => o.value === (current ?? DEFAULT_MODEL)) ?? (current === null ? options[0] : undefined);
+  if (shown && is(shown)) return null;
+  return options.find((o) => o.value !== DEFAULT_MODEL && is(o))?.value ?? null;
+}
 
 /** Whether a conversation may open in a terminal now. One writer at a time: a turn running or waiting keeps it in the
  * chat, and a conversation no harness ran yet has no session to open.

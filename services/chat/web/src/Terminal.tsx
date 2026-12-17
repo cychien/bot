@@ -3,6 +3,7 @@ import { Terminal as XTerm } from "@xterm/xterm";
 import "@xterm/xterm/css/xterm.css";
 import { useEffect, useRef, useState } from "react";
 import { HARNESS_NAMES, type HarnessId } from "../../src/wire";
+import { holdTerminal, releaseTerminal, useHoldsTerminal } from "./terminalHold";
 
 /** Dark in either color scheme: the agents' TUIs draw for a dark terminal. */
 const THEME = { background: "#1c1917", foreground: "#f5f5f4", cursor: "#2dd4bf", cursorAccent: "#1c1917", selectionBackground: "#115e59" };
@@ -15,16 +16,20 @@ const LABEL = {
   open: (agent: string) => `${agent} in a terminal`,
   reconnecting: () => "Reconnecting…",
   ended: () => "The terminal ended.",
-  elsewhere: () => "This terminal is open on another device.",
+  elsewhere: () => "On another device",
 };
 
-/** The conversation in its harness's own TUI, over the Terminal the Desk opened for `ticket`. Leaving the view ends the
+/** The conversation in its harness's own TUI, over the Terminal the Desk opened for `ticket`. Only the browser tab
+ * holding the terminal dials it; another device shows where it is open and can take it over. Leaving the view ends the
  * terminal, and what was said in it comes back into the chat. */
 export function TerminalView({ ticket, harness, onBack }: { ticket: string; harness: HarnessId; onBack: () => void }) {
   const host = useRef<HTMLDivElement>(null);
-  const [state, setState] = useState<"connecting" | "open" | "reconnecting" | "ended" | "elsewhere">("connecting");
+  const holds = useHoldsTerminal(ticket);
+  const [state, setState] = useState<"connecting" | "open" | "reconnecting" | "ended">("connecting");
 
   useEffect(() => {
+    if (!holds) return;
+    setState("connecting");
     const term = new XTerm({
       fontFamily: 'ui-monospace, "SF Mono", Menlo, Consolas, monospace',
       fontSize: 13,
@@ -62,7 +67,8 @@ export function TerminalView({ ticket, harness, onBack }: { ticket: string; harn
       };
       socket.onclose = (e) => {
         if (disposed || ws !== socket) return;
-        if (e.code === 1000) return setState(e.reason === "replaced" ? "elsewhere" : "ended");
+        if (e.code === 1000 && e.reason === "replaced") return releaseTerminal(ticket);
+        if (e.code === 1000) return setState("ended");
         setState("reconnecting");
         retry = setTimeout(connect, REDIAL_BACKOFF_MS[Math.min(failures++, REDIAL_BACKOFF_MS.length - 1)]);
       };
@@ -86,20 +92,29 @@ export function TerminalView({ ticket, harness, onBack }: { ticket: string; harn
       // A view drawn again at once (React's development double effect) dials first, and the Terminal keeps the newer.
       setTimeout(() => last?.close(1000, "left"), 1000);
     };
-  }, [ticket]);
+  }, [ticket, holds]);
 
+  const shown = holds ? state : "elsewhere";
+  const agent = HARNESS_NAMES[harness];
   return (
     <div className="terminal-view">
       <div className="terminal-bar">
-        <span className={`terminal-state ${state}`}>
-          {LABEL[state](HARNESS_NAMES[harness])}
-        </span>
+        <span className={`terminal-state ${shown}`}>{LABEL[shown](agent)}</span>
         <button className="quiet" onClick={onBack}>
           Back to chat
         </button>
       </div>
       <div className="terminal-screen">
-        <div className="terminal-host" ref={host} />
+        {holds ? (
+          <div className="terminal-host" ref={host} />
+        ) : (
+          <div className="terminal-away">
+            <p>{agent} is open on another device.</p>
+            <button className="primary" onClick={() => holdTerminal(ticket)}>
+              Use here
+            </button>
+          </div>
+        )}
       </div>
     </div>
   );
