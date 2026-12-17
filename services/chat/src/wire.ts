@@ -109,8 +109,9 @@ export type DeskFrame =
   | { t: "library"; commit: string }
   /** Open the session in a terminal: release its headless process, run the harness's own TUI on the same native session
    * in a PTY, and dial the Terminal at `ticket`. Sent again on every link open while the session's writer is the
-   * terminal and it has not been detached; a box already running that ticket ignores it. */
-  | { t: "attach"; session: SessionRef; ticket: string; writerEpoch: number; cols: number; rows: number }
+   * terminal and it has not been detached; a box already running that ticket ignores it. `choice` is the model the
+   * conversation runs on in the chat, so the TUI runs on it too. */
+  | { t: "attach"; session: SessionRef; ticket: string; writerEpoch: number; cols: number; rows: number; choice?: ModelChoice }
   /** The terminal ended: end the TUI, then send what was said in it as `backfill` pages. Sent again on every link open
    * until the last page is committed. */
   | { t: "detach"; session: SessionId; writerEpoch: number }
@@ -129,6 +130,8 @@ export const BACKFILL_PAGE = 100;
 export const TERMINAL_SIZE_LIMIT = 1000;
 /** How long a terminal waits for a side that dropped to dial its ticket again. */
 export const TERMINAL_REDIAL_MS = 5 * 60_000;
+/** The text frame a Terminal sends the box when a device joins: its TUI draws the whole screen again for that device. */
+export const TERMINAL_REDRAW = '{"redraw":true}';
 
 /** One step of visible progress. A text step is Claude Code's latest text block (the Desk streams it as the draft); a
  * tool step is a name and a short summary, never file contents. */
@@ -188,6 +191,9 @@ export type BoxFrame =
   /** Not durable: where the session is held now. `terminal`: the TUI runs and dialed its ticket. `chat`: an attach was
    * refused (`reason` says why to the owner), or the backfill finished. */
   | { t: "view"; session: SessionId; writerEpoch: number; view: "chat" | "terminal"; reason: string | null }
+  /** Not durable: the model the terminal's TUI went to, by its `/model` or a reply on it, as the harness names it there
+   * ("Sonnet 5.5", "claude-sonnet-5-5", "gpt-6.2-astra"). Sent on each change; a lost one is overtaken by the next. */
+  | { t: "switched"; session: SessionId; writerEpoch: number; model: string }
   /** Durable, and acked only once committed: one page of what was said in the terminal, after the native message
    * `after` (null: the first page of this epoch), through `cursor`. The box sends the next page only after the ack;
    * the last page has `more: false` and returns the session to the chat. */
@@ -257,6 +263,9 @@ export const HARNESS_NAMES: Record<HarnessId, string> = { claude: "Claude Code",
 
 /** A model the owner can pick, as Claude Code's `/model` lists it. `value` is what `--model` takes ("default", "opus",
  * a full model id); `efforts` are the reasoning efforts it takes, none when it takes no effort setting. */
+/** The model value Claude Code's own default goes by in its list. */
+export const DEFAULT_MODEL = "default";
+
 export interface ModelOption {
   value: string;
   name: string;
@@ -525,8 +534,9 @@ export function parseDeskFrame(data: string): DeskFrame | null {
       return commitId(f.commit) ? { t: "library", commit: f.commit } : null;
     case "attach": {
       const session = sessionRef(f.session);
-      if (!session || !ticket(f.ticket) || !count(f.writerEpoch) || !size(f.cols) || !size(f.rows)) return null;
-      return { t: "attach", session, ticket: f.ticket, writerEpoch: f.writerEpoch, cols: f.cols, rows: f.rows };
+      const choice = f.choice === undefined ? undefined : modelChoice(f.choice);
+      if (!session || !ticket(f.ticket) || !count(f.writerEpoch) || !size(f.cols) || !size(f.rows) || choice === null) return null;
+      return { t: "attach", session, ticket: f.ticket, writerEpoch: f.writerEpoch, cols: f.cols, rows: f.rows, ...(choice ? { choice } : {}) };
     }
     case "detach":
       return id(f.session) && count(f.writerEpoch) ? { t: "detach", session: f.session, writerEpoch: f.writerEpoch } : null;
@@ -568,6 +578,9 @@ export function parseBoxFrame(data: string): BoxFrame | null {
       return id(f.turn) ? { t: "reseed", turn: f.turn } : null;
     case "forgotten":
       return Array.isArray(f.turns) && f.turns.length <= OPEN_TURNS_LIMIT && f.turns.every(id) ? { t: "forgotten", turns: f.turns as TurnId[] } : null;
+    case "switched":
+      if (!id(f.session) || !count(f.writerEpoch) || typeof f.model !== "string" || f.model.trim() === "" || f.model.length > MODEL_TEXT_LIMIT) return null;
+      return { t: "switched", session: f.session, writerEpoch: f.writerEpoch, model: f.model };
     case "view":
       if (!id(f.session) || !count(f.writerEpoch) || (f.view !== "chat" && f.view !== "terminal") || !(f.reason === null || typeof f.reason === "string")) return null;
       return { t: "view", session: f.session, writerEpoch: f.writerEpoch, view: f.view, reason: f.reason === null ? null : cut(f.reason, TEXT_LIMIT) };

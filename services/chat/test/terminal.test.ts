@@ -1,7 +1,7 @@
 import { env, runDurableObjectAlarm, runInDurableObject } from "cloudflare:test";
 import { describe, expect, it } from "vitest";
 import { newTicket, TERMINAL_IDLE_MS, TICKET_TTL_MS, terminal, type TicketClaims } from "../src/terminal";
-import { TERMINAL_REDIAL_MS } from "../src/wire";
+import { TERMINAL_REDIAL_MS, TERMINAL_REDRAW } from "../src/wire";
 
 const CLAIMS = (ticket: string): TicketClaims => ({ ticket, bot: "brew", sprite: "bot-brew", session: "s1", writerEpoch: 3 });
 
@@ -20,7 +20,7 @@ async function dial(ticket: string, side: string, sprite = "bot-brew", account =
   if (res.status !== 101 || !res.webSocket) return { status: res.status, ws: null, got, closed: new Promise(() => {}) };
   const ws = res.webSocket;
   ws.accept();
-  ws.addEventListener("message", (e) => got.push(e.data as string | ArrayBuffer | Blob));
+  ws.addEventListener("message", (e) => void got.push(e.data as string | ArrayBuffer | Blob));
   const closed = new Promise<{ code: number; reason: string }>((ok) => ws.addEventListener("close", (e) => ok({ code: e.code, reason: e.reason })));
   return { status: 101, ws, got, closed };
 }
@@ -79,6 +79,19 @@ describe("a terminal ticket", () => {
     expect(await terminal(env, ticket).state()).toEqual({ claims: CLAIMS(ticket), ended: null, paired: true });
   });
 
+  it("asks the box to redraw for each device that joins it, and not for a box that joins a device", async () => {
+    const ticket = await opened();
+    const first = await dial(ticket, "device");
+    const box = await dial(ticket, "box");
+    const second = await dial(ticket, "device");
+    await first.closed;
+    await until(() => box.got.length === 1);
+    expect(box.got).toEqual([TERMINAL_REDRAW]);
+    second.ws!.send(new TextEncoder().encode("q"));
+    await until(() => box.got.length === 2);
+    expect(await text(box.got[1]!)).toBe("q");
+  });
+
   it("refuses a box of another bot, a side it does not know, and a ticket it never opened", async () => {
     const ticket = await opened();
     expect((await dial(ticket, "box", "bot-other")).status).toBe(403);
@@ -114,8 +127,9 @@ describe("a terminal ticket", () => {
 
     const back = await dial(ticket, "device");
     back.ws!.send(new TextEncoder().encode("ls\r"));
-    await until(() => box.got.length > 0);
-    expect(await text(box.got[0]!)).toBe("ls\r");
+    await until(() => box.got.length === 2);
+    expect(box.got[0]).toBe(TERMINAL_REDRAW);
+    expect(await text(box.got[1]!)).toBe("ls\r");
     expect((await alarmOf(ticket)) - dropped).toBeGreaterThanOrEqual(TERMINAL_IDLE_MS);
 
     box.ws!.close(4000, "link lost");

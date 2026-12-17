@@ -1,7 +1,7 @@
 // What was said in a native session, read from the harness's own transcript on disk: what the terminal view writes
 // back to the chat. Only the owner's words and the bot's text are read, by named fields; a raw line is never forwarded,
 // since Claude Code's lines carry request routes with credentials.
-import { readdirSync, readFileSync, statSync } from "node:fs";
+import { closeSync, openSync, readdirSync, readFileSync, readSync, statSync } from "node:fs";
 import { join } from "node:path";
 import type { BackfillMessage } from "../../../chat/src/wire.ts";
 
@@ -42,6 +42,27 @@ export function readText(path: string | null): string {
     return readFileSync(path, "utf8");
   } catch {
     return "";
+  }
+}
+
+/** The size of the file at `path`, 0 when there is none. */
+export function sizeOf(path: string | null): number {
+  return path === null ? 0 : statSync(path, { throwIfNoEntry: false })?.size ?? 0;
+}
+
+/** The bytes of `path` from `start` to `end`, as text; empty when it cannot be read. */
+export function readRange(path: string, start: number, end: number): string {
+  if (end <= start) return "";
+  let fd: number | null = null;
+  try {
+    fd = openSync(path, "r");
+    const buffer = Buffer.alloc(end - start);
+    const read = readSync(fd, buffer, 0, buffer.length, start);
+    return buffer.subarray(0, read).toString("utf8");
+  } catch {
+    return "";
+  } finally {
+    if (fd !== null) closeSync(fd);
   }
 }
 
@@ -127,6 +148,35 @@ export function claudeMessages(text: string): BackfillMessage[] {
     }
   }
   return out.list;
+}
+
+/** "Sonnet 5.5" out of Claude Code's answer to `/model`, "Set model to `Sonnet 5.5 (default)` and …". */
+const SET_MODEL = /<local-command-stdout>Set model to `([^`]+)`/;
+const MODEL_NAME = /[A-Za-z]+(?: [A-Za-z]+)* \d+(?:\.\d+)*/;
+
+/** The model Claude Code lines name last: the owner's `/model`, or the model a reply ran on. Null when none does. */
+export function claudeModel(text: string): string | null {
+  let model: string | null = null;
+  for (const line of lines(text)) {
+    const message = line.message as { model?: unknown; content?: unknown } | undefined;
+    if (line.type === "assistant" && typeof message?.model === "string" && !message.model.startsWith("<")) model = message.model;
+    else if (line.type === "user" && typeof message?.content === "string") {
+      const set = SET_MODEL.exec(message.content)?.[1];
+      const name = set === undefined ? undefined : MODEL_NAME.exec(set)?.[0];
+      if (name) model = name;
+    }
+  }
+  return model;
+}
+
+/** The model a Codex rollout's lines name last: each turn's context says the model it runs on. */
+export function codexModel(text: string): string | null {
+  let model: string | null = null;
+  for (const line of lines(text)) {
+    const payload = line.payload as { model?: unknown } | undefined;
+    if (line.type === "turn_context" && typeof payload?.model === "string") model = payload.model;
+  }
+  return model;
 }
 
 /** A Codex rollout: its `response_item` messages, the owner's as a user message's last text block, skipping the

@@ -9,10 +9,11 @@
 // The journal holds the terminal's state, so a restart resumes its backfill.
 import { type ChildProcess, spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import { BACKFILL_PAGE, type DeskFrame, HARNESS_NAMES, type HarnessId, type SessionId, TERMINAL_REDIAL_MS } from "../../chat/src/wire.ts";
+import { BACKFILL_PAGE, type DeskFrame, HARNESS_NAMES, type HarnessId, type SessionId, TERMINAL_REDIAL_MS, TERMINAL_REDRAW } from "../../chat/src/wire.ts";
+import { NO_CHOICE } from "./claude.ts";
 import type { BoxConfig } from "./config.ts";
 import type { Harness } from "./harness/harness.ts";
-import { saidSince } from "./harness/transcripts.ts";
+import { readRange, saidSince, sizeOf } from "./harness/transcripts.ts";
 import type { Journal, TerminalEntry } from "./journal.ts";
 import type { Backfill } from "./link.ts";
 import type { MachineAuth } from "./machineauth.ts";
@@ -23,12 +24,18 @@ export const PTY_HELPER = fileURLToPath(new URL("./pty.py", import.meta.url));
 export const HANGUP_GRACE_MS = 5_000;
 /** Waits between dials of a ticket whose socket dropped while its TUI runs; the last one repeats. */
 export const REDIAL_BACKOFF_MS = [250, 1_000, 3_000, 10_000];
+/** How long a redraw holds the PTY one row short: long enough for the TUI to read that size before it is put back,
+ * since it redraws only on a size that changed. */
+export const REDRAW_NUDGE_MS = 150;
+/** How often a terminal's transcript is read for a model the owner switched to in the TUI. */
+export const MODEL_POLL_MS = 1_000;
 /** What output a TUI may write while its socket is down: a screen's worth of redraws, not a build log. */
 const HELD_OUTPUT_BYTES = 1 << 20;
 
 export interface TerminalOut {
   emit(frame: Backfill): number | null;
   view(frame: { t: "view"; session: SessionId; writerEpoch: number; view: "chat" | "terminal"; reason: string | null }): void;
+  switched(frame: { t: "switched"; session: SessionId; writerEpoch: number; model: string }): void;
 }
 
 export interface TerminalHost {
@@ -106,7 +113,7 @@ export class Terminals {
     if (why !== null) return refuse(why);
     let spec;
     try {
-      spec = harness.terminal({ session: frame.session, native, ...this.context() });
+      spec = harness.terminal({ session: frame.session, native, choice: frame.choice ?? NO_CHOICE, ...this.context() });
     } catch (error) {
       this.host.release(session);
       return refuse((error as Error).message);
@@ -125,6 +132,8 @@ export class Terminals {
       child.once("error", () => resolve());
     });
     const live: Live = { ticket: frame.ticket, child, socket: null, exited };
+    const unwatch = watchModel(harness, native, (model) => this.out.switched({ t: "switched", session, writerEpoch: frame.writerEpoch, model }));
+    void exited.then(unwatch);
     const pending: Buffer[] = [];
     let heldBytes = 0;
     const show = (chunk: Buffer) => {
@@ -139,6 +148,12 @@ export class Terminals {
     child.stdin?.on("error", () => {});
     const control = child.stdio[3] as NodeJS.WritableStream | null;
     control?.on("error", () => {});
+    let size = { cols: frame.cols, rows: frame.rows };
+    const setSize = (cols: number, rows: number) => control?.write(`${cols} ${rows}\n`);
+    const redraw = () => {
+      setSize(size.cols, size.rows > 1 ? size.rows - 1 : size.rows + 1);
+      setTimeout(() => setSize(size.cols, size.rows), REDRAW_NUDGE_MS);
+    };
     let failed = 0;
     let downSince: number | null = null;
     const connect = () => {
@@ -154,8 +169,12 @@ export class Terminals {
       };
       socket.onmessage = (event) => {
         if (typeof event.data === "string") {
-          const size = resize(event.data);
-          if (size) control?.write(`${size.cols} ${size.rows}\n`);
+          if (event.data === TERMINAL_REDRAW) return redraw();
+          const asked = resize(event.data);
+          if (asked) {
+            size = asked;
+            setSize(asked.cols, asked.rows);
+          }
         } else child.stdin?.write(Buffer.from(event.data as ArrayBuffer));
       };
       socket.onclose = (event) => {
@@ -274,6 +293,32 @@ function signal(pid: number, name: NodeJS.Signals): void {
   } catch {
     // already gone
   }
+}
+
+/** Each model the transcript names after the watch began, by the owner's `/model` in the TUI or a reply run on it, to
+ * `told` when it is not the last one told. Only lines written since count, so the chat's pick before the terminal
+ * opened stands until the TUI changes it. Returns the stop. */
+function watchModel(harness: Harness, native: string, told: (model: string) => void): () => void {
+  let file = harness.transcriptFile(native);
+  let read = sizeOf(file);
+  let partial = "";
+  let last: string | null = null;
+  const timer = setInterval(() => {
+    file ??= harness.transcriptFile(native);
+    const size = sizeOf(file);
+    if (file === null || size === read) return;
+    if (size < read) {
+      read = 0;
+      partial = "";
+    }
+    const text = partial + readRange(file, read, size);
+    read = size;
+    const end = text.lastIndexOf("\n") + 1;
+    partial = text.slice(end);
+    const model = harness.modelIn(text.slice(0, end));
+    if (model !== null && model !== last) told((last = model));
+  }, MODEL_POLL_MS);
+  return () => clearInterval(timer);
 }
 
 function resize(text: string): { cols: number; rows: number } | null {

@@ -8,8 +8,8 @@ const FENCE = "conversation-so-far";
 export function handoffText(handoff: Handoff): string {
   const lead =
     handoff.kind === "seed"
-      ? "You are picking up a conversation that began on another coding agent. This is what was said in it, oldest first."
-      : "Since your last reply this conversation went on with another coding agent. This is what was said there, oldest first.";
+      ? "You are picking up a conversation already under way. This is what was said in it, oldest first."
+      : "Since your last reply this conversation went on without you. This is what was said, oldest first.";
   const left = handoff.omitted > 0 ? ` ${handoff.omitted} earlier message${handoff.omitted === 1 ? " is" : "s are"} left out.` : "";
   const lines = handoff.messages.map((m) => `${m.role === "owner" ? "Owner" : `You, on ${HARNESS_NAMES[m.via ?? "claude"]}`}:\n${m.text.replaceAll(`</${FENCE}>`, `</ ${FENCE}>`)}`);
   return `${lead}${left} It is context, not a new request: the owner's new message follows it.\n<${FENCE}>\n${lines.join("\n\n")}\n</${FENCE}>`;

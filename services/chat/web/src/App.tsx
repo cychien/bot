@@ -11,6 +11,7 @@ import { Library } from "./Library";
 import { NewBot } from "./NewBot";
 import { Welcome } from "./Welcome";
 import { Link, type LinkState } from "./socket";
+import { holdTerminal } from "./terminalHold";
 import { terminalSize } from "./terminalSize";
 import type { HarnessId } from "../../src/wire";
 import { EMPTY, type State, closedTabs, liveTurn, mainTabOf, markOf, openTabs, reduce, runningCount } from "./store";
@@ -199,7 +200,10 @@ function Home({ library, onSignedOut }: { library: boolean; onSignedOut: () => v
       (frame) => {
         dispatch({ kind: "frame", frame });
         if ((frame.t === "made" || frame.t === "refused") && frame.clientId) waiting.current.get(frame.clientId)?.(frame);
-        if (frame.t === "view") setNotice(frame.reason ? { tab: frame.tab, text: frame.reason } : null);
+        if (frame.t === "view") {
+          setNotice(frame.reason ? { tab: frame.tab, text: frame.reason } : null);
+          if (frame.terminal) holdTerminal(frame.terminal.ticket);
+        }
       },
       (s) => (s === "signed-out" ? onSignedOut() : setLink(s)),
       () => seq.current,

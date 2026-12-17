@@ -1037,19 +1037,54 @@ describe("a conversation in a terminal", () => {
     const got: unknown[] = [];
     if (res.status !== 101 || !res.webSocket) return { status: res.status, ws: null, got };
     res.webSocket.accept();
-    res.webSocket.addEventListener("message", (e) => got.push(e.data));
+    res.webSocket.addEventListener("message", (e) => void got.push(e.data));
     return { status: 101, ws: res.webSocket, got };
   }
+
+  it("follows a model the owner switches to in the terminal's TUI, so the tab shows it and the chat goes on with it", async () => {
+    const box = await terminalBox();
+    await box.send({ t: "models", models: [
+      { value: "default", name: "Default", description: "Opus 5.5 · For complex work", efforts: ["low", "high"] },
+      { value: "sonnet", name: "Sonnet", description: "Sonnet 5.5 · Most efficient", efforts: ["low"] },
+      { value: "opus", name: "Opus", description: "Opus 5.5 · For complex work", efforts: ["low", "high"] },
+    ] });
+    const first = await said(box, "one", "ok one");
+    await phone.send({ t: "model", bot: "brew-site", tab: null, model: "opus", effort: "high" });
+    await phone.send({ t: "view", bot: "brew-site", tab: null, view: "terminal", cols: 100, rows: 30 });
+    await settle();
+    expect(lastTab()).toMatchObject({ view: "terminal", model: "opus", effort: "high" });
+
+    await box.send({ t: "switched", session: first.session.id, writerEpoch: 0, model: "Sonnet 5.5" });
+    await box.send({ t: "switched", session: first.session.id, writerEpoch: 1, model: "claude-opus-5-5" });
+    await settle();
+    expect(lastTab()).toMatchObject({ model: "opus", effort: "high" });
+    await box.send({ t: "switched", session: first.session.id, writerEpoch: 1, model: "Sonnet 5.5" });
+    await settle();
+    expect(lastTab()).toMatchObject({ view: "terminal", model: "sonnet", effort: null });
+
+    await phone.send({ t: "view", bot: "brew-site", tab: null, view: "chat", cols: 100, rows: 30 });
+    await settle();
+    await box.durable({ t: "backfill", session: first.session.id, harness: "claude", writerEpoch: 1, after: null, cursor: null, more: false, messages: [] });
+    await settle();
+    await box.send({ t: "switched", session: first.session.id, writerEpoch: 1, model: "claude-opus-5-5" });
+    await said(box, "two", "ok two");
+    expect(box.turns().at(-1)!.choice).toEqual({ model: "sonnet", effort: null });
+  });
 
   it("opens an idle conversation in a terminal, holds the chat's turns meanwhile, and writes back what was said there", async () => {
     const box = await terminalBox();
     const first = await said(box, "one", "ok one");
+    await phone.send({ t: "model", bot: "brew-site", tab: null, model: "sonnet", effort: "high" });
     await phone.send({ t: "view", bot: "brew-site", tab: null, view: "terminal", cols: 100, rows: 30 });
     await settle();
     const ticket = views().at(-1)!.terminal.ticket as string;
     expect(ticket).toMatch(/^tt_[A-Za-z0-9_-]{22}$/);
     expect(views().at(-1)).toEqual({ t: "view", bot: "brew-site", tab: mainTab("brew-site"), view: "terminal", terminal: { ticket }, reason: null });
-    expect(box.received.filter((f) => f.t === "attach")).toEqual([{ t: "attach", session: { id: first.session.id, fresh: false }, ticket, writerEpoch: 1, cols: 100, rows: 30 }]);
+    const opened = phone.frames.findIndex((f) => f.t === "event" && f.kind === "tab" && f.tab.ticket === ticket);
+    expect(phone.frames.indexOf(views().at(-1)!)).toBeLessThan(opened);
+    expect(box.received.filter((f) => f.t === "attach")).toEqual([
+      { t: "attach", session: { id: first.session.id, fresh: false }, ticket, writerEpoch: 1, cols: 100, rows: 30, choice: { model: "sonnet", effort: "high" } },
+    ]);
     expect(lastTab()).toMatchObject({ view: "terminal", ticket });
 
     expect((await side(`/v1/client/terminal/${ticket}`, { origin: "https://evil.example", cookie: "__Host-session=cs_phone" })).status).toBe(403);
@@ -1153,7 +1188,7 @@ describe("a conversation in a terminal", () => {
     const ticket = views().at(-1)!.terminal.ticket as string;
 
     const back = await Box.connect("bot-brew", { caps: ["config", "terminal"] });
-    expect(back.received.filter((f) => f.t === "attach")).toEqual([{ t: "attach", session: { id: first.session.id, fresh: false }, ticket, writerEpoch: 1, cols: 90, rows: 20 }]);
+    expect(back.received.filter((f) => f.t === "attach")).toEqual([{ t: "attach", session: { id: first.session.id, fresh: false }, ticket, writerEpoch: 1, cols: 90, rows: 20, choice: { model: null, effort: null } }]);
 
     const old = await Box.connect("bot-brew", { caps: ["config"] });
     expect(old.received.filter((f) => f.t === "attach")).toEqual([]);

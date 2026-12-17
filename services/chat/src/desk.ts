@@ -61,7 +61,7 @@ import {
 import { clientCard, limitedLine } from "./render";
 import type { LandReview } from "../../relay/src/env";
 import { type PushSubscription, type Vapid, sendPush } from "./webpush";
-import { type BackfillState, type HarnessSession, type LogMessage, SEED_MESSAGES, accepted as consumedTurn, commitPage, planSwitch, prepareTurn, takeForTerminal, wrote } from "./context";
+import { type BackfillState, type HarnessSession, type LogMessage, SEED_MESSAGES, accepted as consumedTurn, commitPage, planSwitch, prepareTurn, switchedTo, takeForTerminal, wrote } from "./context";
 import { newTicket, terminal } from "./terminal";
 import { type AttachmentRef, type BoxFrame, type BuckyAnswer, type Information, type Command, type DeskFrame, HANDOFF_BUDGET_CHARS, HARNESS_NAMES, type HarnessId, harnessId, type ModelChoice, type ModelOption, OPEN_TURNS_LIMIT, type Outcome, type TurnFrame, type TurnId, type SessionId, type SessionRef, type Step, type TurnUsage, WIRE_VERSION, cut, parseBoxFrame } from "./wire";
 
@@ -999,13 +999,14 @@ export class Desk extends DurableObject<Env> {
     await terminal(this.env, ticket).open({ ticket, account: this.account(), bot, sprite: project.sprite, session: session.id, writerEpoch: plan.writerEpoch }, now);
     const opened: HeldTerminal = { ticket, state: "attaching", cols, rows, cursor: null, paged: false };
     this.sql.exec("UPDATE sessions SET writer = 'terminal', writer_epoch = ?, terminal = ? WHERE id = ?", plan.writerEpoch, JSON.stringify(opened), session.id);
+    // The opener learns it holds the ticket before any device sees the tab show it, so it alone dials.
+    answer({ ticket }, null);
     this.tabChanged(tab.id);
     if (socket) this.send(socket, this.attachFrame(session.id)!);
     else if (reachable(project)) {
       this.sql.exec("UPDATE projects SET rang_at = ?, rings = rings + 1 WHERE name = ?", now, project.name);
       this.ctx.waitUntil(this.ring(project, null, "terminal"));
     }
-    answer({ ticket }, null);
   }
 
   /** The terminal of `session` at `writerEpoch` ended: its Terminal closed or expired, or the owner went back to the
@@ -1041,7 +1042,7 @@ export class Desk extends DurableObject<Env> {
     const s = this.session(session);
     const held = this.terminalOf(session);
     if (!s || !held) return null;
-    return { t: "attach", session: this.ref(s), ticket: held.ticket, writerEpoch: s.writerEpoch, cols: held.cols, rows: held.rows };
+    return { t: "attach", session: this.ref(s), ticket: held.ticket, writerEpoch: s.writerEpoch, cols: held.cols, rows: held.rows, choice: this.choiceOf(session) };
   }
 
   /** Each conversation of the project held by a terminal, as its box should hear it on a link open: attach again while
@@ -1057,6 +1058,21 @@ export class Desk extends DurableObject<Env> {
   }
 
   /** The box's `view`: the TUI dialed its ticket, or the box refused to open it. */
+  /** The owner switched the model in the terminal: the tab follows it, as a pick in the chat does, so its picker shows
+   * what the TUI runs and the chat goes on with it. The effort stays while the model takes it. */
+  private switchedOf(sprite: string, frame: Extract<BoxFrame, { t: "switched" }>, now: number): void {
+    const session = this.session(frame.session);
+    const project = session ? this.project(session.project) : null;
+    if (!session || !project || project.sprite !== sprite || session.writerEpoch !== frame.writerEpoch || !this.terminalOf(session.id)) return;
+    const harness = this.harnessOf(session.id) ?? project.harness;
+    const options = this.catalogFor(project, harness);
+    const current = this.choiceOf(session.id);
+    const model = options === null ? null : switchedTo(options, frame.model, current.model);
+    if (model === null) return;
+    const takes = current.effort !== null && options!.find((o) => o.value === model)!.efforts.includes(current.effort);
+    this.clientModel(project.name, session.tab, model, takes ? current.effort : null, harness, now);
+  }
+
   private viewOf(sprite: string, frame: Extract<BoxFrame, { t: "view" }>, now: number): void {
     const session = this.session(frame.session);
     const held = session ? this.terminalOf(session.id) : null;
@@ -1583,6 +1599,7 @@ export class Desk extends DurableObject<Env> {
     if (frame.t === "reseed") return this.reseed(sprite, ws, frame.turn);
     if (frame.t === "forgotten") return this.forgotten(sprite, frame.turns, now);
     if (frame.t === "view") return this.viewOf(sprite, frame, now);
+    if (frame.t === "switched") return this.switchedOf(sprite, frame, now);
     if (frame.t === "backfill") return this.backfilled(sprite, ws, frame, now);
     if (frame.t === "commands") return this.commandsOf(sprite, frame.commands, now);
     if (frame.t === "models") return this.modelsOf(sprite, frame.models, frame.harness ?? "claude", now);
