@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-# guard: spend-gate
 """Weekly Search Console review: the last 28 days against the 28 before, fetched through seo-data (free) unless already
 saved, written to .seo/monitor/<date>.md, with the day-14 and day-28 checks of new pages recorded in their page.json."""
 from __future__ import annotations
@@ -17,7 +16,7 @@ if not (SEO_DATA / "seodata").is_dir():
     sys.exit(f"seo-monitor needs the seo-data skill installed beside it (looked in {SEO_DATA.parent})")
 sys.path.insert(0, str(SEO_DATA))
 
-from seodata import commands, spend  # noqa: E402
+from seodata import commands  # noqa: E402
 from seodata.http import ApiError  # noqa: E402
 from seodata.project import Project  # noqa: E402
 from seodata.records import clean_url  # noqa: E402
@@ -190,8 +189,6 @@ def parser():
 
 def main(argv=None):
     args = parser().parse_args(argv)
-    if spend.estimating():
-        spend.require(0, "nothing", f"{args.command} is free")
     args.func(args)
     return 0
 

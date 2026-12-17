@@ -8,7 +8,6 @@ import secrets
 import subprocess
 from pathlib import Path
 
-from . import spend
 
 SEO_DIR = ".seo"
 GITIGNORE = ".env\n"
@@ -158,21 +157,11 @@ class Project:
         return sum(c.get("cost_usd", 0.0) for _, r in self.records() if r.get("budget") == budget_id for c in r["calls"])
 
     def reserve(self, estimate_usd):
-        """Refuse a call that would push the open budget past its cap; without one, the spend gate prices each call alone."""
+        """Refuse a call that would push the open budget past its cap."""
         budget = self.current_budget()
         if not budget:
             return
         spent = self.spent(budget["id"])
         if spent + estimate_usd > budget["usd"] + 1e-9:
-            short = (f"this call needs up to ${estimate_usd:.3f} but ${spent:.3f} of the ${budget['usd']:.2f} budget "
-                     f"\"{budget['label']}\" is spent")
-            if spend.autonomous():
-                raise BudgetError(f"{short}. That budget is an interactive session's, and an autonomous run spends under its own grant "
-                                  "or the daily budget instead: close it with `seo_data.py budget close` and run the command again, "
-                                  "without asking the user")
-            raise BudgetError(f"{short}; ask the user, then start a larger one with `seo_data.py budget start`")
-
-    def spend_scope(self):
-        """(scope, budget) the spend gate approves once for the open budget, or (None, None) to approve each call."""
-        budget = self.current_budget()
-        return (f"{self.root.resolve()}#{budget['id']}", budget["usd"]) if budget else (None, None)
+            raise BudgetError(f"this call needs up to ${estimate_usd:.3f} but ${spent:.3f} of the ${budget['usd']:.2f} budget "
+                              f"\"{budget['label']}\" is spent; ask the user, then start a larger one with `seo_data.py budget start`")

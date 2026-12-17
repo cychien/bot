@@ -10,7 +10,7 @@ from unittest import mock
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 
-from seo_fakes import GATEWAY_TOKEN, GATEWAY_URL, REAL_REQUIRE, SEO_DATA_SCRIPTS, SeoTestCase, config  # noqa: E402
+from seo_fakes import GATEWAY_TOKEN, GATEWAY_URL, SEO_DATA_SCRIPTS, SeoTestCase, config  # noqa: E402
 from seodata import gateway  # noqa: E402
 
 
@@ -138,12 +138,6 @@ class Gateway(SeoTestCase):
             self.data("labs-ideas", "--seed", "手沖咖啡")
         self.assertEqual(self.apis.session_headers, [(None, None), ("claude", "s-42")])
 
-    def test_the_gateway_alone_approves_the_spending_so_the_local_gate_asks_nothing(self):
-        self.data("labs-ideas", "--seed", "咖啡豆")
-        (usd, service, detail), _ = self.approvals[0]
-        self.assertEqual((usd, service), (0, "DataForSEO through the gateway"))
-        self.assertIn("the gateway prices it", detail)
-
     def test_a_held_call_names_the_approval_link(self):
         self.apis.gateway_holds = True
         out = self.data("labs-ideas", "--seed", "咖啡豆", code=1)
@@ -269,33 +263,21 @@ class Fetching(SeoTestCase):
         self.assertIn("https://coffee.example/shop  PASS  Submitted and indexed", out)
         self.assertEqual(self.records("inspect")[0]["calls"][0]["request"]["siteUrl"], "sc-domain:coffee.example")
 
-    def test_paid_fetches_record_their_market_and_pass_the_spend_gate(self):
+    def test_paid_fetches_record_their_market_and_reserve_their_price(self):
         self.data("labs-ideas", "--seed", "咖啡豆")
         record = self.records("keyword_ideas")[0]
         self.assertEqual(record["market"], {"location_code": 2158, "language_code": "zh-TW"})
-        (usd, service, detail), scope = self.approvals[0]
+        [usd] = self.reserved
         self.assertAlmostEqual(usd, 0.012 + 0.00012 * 700)
-        self.assertEqual((service, scope), ("DataForSEO", {"scope": None, "budget_usd": None}))
 
-    def test_an_open_budget_scopes_the_approval_and_caps_the_spend(self):
+    def test_an_open_budget_caps_the_spend_and_a_spent_one_asks_the_user(self):
         self.data("budget", "start", "0.15", "--for", "coffee research")
         self.data("labs-ideas", "--seed", "咖啡豆")
-        scope = self.approvals[0][1]
-        self.assertTrue(scope["scope"].endswith("#" + json.loads((self.seo / "budget.json").read_text())["current"]))
-        self.assertEqual(scope["budget_usd"], 0.15)
-        self.assertIn("budget", self.data("labs-ideas", "--seed", "咖啡豆", "--seed", "手沖咖啡", code=1))
-
-    def test_a_spent_budget_asks_the_user_only_when_one_is_there(self):
-        self.data("budget", "start", "0.01", "--for", "coffee research")
-        self.assertIn("ask the user, then start a larger one", self.data("labs-ideas", "--seed", "咖啡豆", code=1))
-        with mock.patch.dict(os.environ, {"GUARD_SPEND_ESTIMATE": "1", "GUARD_SPEND_AUTONOMOUS": "1"}):
-            out = self.data("labs-ideas", "--seed", "咖啡豆", code=1)
-        self.assertIn("seo_data.py budget close", out)
-        self.assertIn("without asking the user", out)
-        self.assertNotIn("ask the user, then", out)
+        sent = len(self.apis.calls)
+        self.assertIn("ask the user, then start a larger one", self.data("labs-ideas", "--seed", "咖啡豆", "--seed", "手沖咖啡", code=1))
+        self.assertEqual(len(self.apis.calls), sent)
         self.data("budget", "close")
-        with mock.patch.dict(os.environ, {"GUARD_SPEND_ESTIMATE": "1", "GUARD_SPEND_AUTONOMOUS": "1"}):
-            self.assertIn("no budget open", self.data("labs-ideas", "--seed", "咖啡豆"))
+        self.assertIn("no budget open", self.data("labs-ideas", "--seed", "手沖咖啡"))
 
     def test_keywords_come_from_a_file_and_fresh_ones_are_skipped(self):
         (self.site / "kept.txt").write_text("咖啡豆\n咖啡豆 推薦\n\n")
@@ -329,7 +311,7 @@ class Fetching(SeoTestCase):
         self.data("autocomplete", "--seed", "咖啡豆")
         calls = self.records("autocomplete")[0]["calls"]
         self.assertIn({"q": "咖啡豆 推薦", "hl": "zh-TW", "gl": "tw"}, [c["request"] for c in calls])
-        self.assertFalse(self.approvals)
+        self.assertFalse(self.reserved)
 
     def test_records_keep_no_credentials(self):
         self.data("labs-ideas", "--seed", "咖啡豆")
@@ -359,7 +341,7 @@ class SeedLists(SeoTestCase):
         seeds = [r.get("keywordSeed", {}).get("keywords") or r["siteSeed"]["site"] for r in self.idea_requests()]
         self.assertEqual(sorted(map(str, seeds)), sorted(["coffee.example", "['咖啡豆']", "['手沖咖啡']"]))
         self.assertEqual(len(self.records("keyword_ideas")), 1)
-        self.assertFalse(self.approvals)
+        self.assertFalse(self.reserved)
 
     def test_without_per_seed_the_seeds_share_one_request(self):
         self.data("ads-ideas", "--seeds-file", "seeds.txt")
@@ -379,33 +361,12 @@ class SeedLists(SeoTestCase):
         self.assertIn("手沖咖啡 推薦", queries)
         self.assertNotIn("手沖咖啡 a", queries)
 
-    def test_the_spend_gate_prices_seed_lists_free_before_any_call(self):
-        with mock.patch("seodata.commands.spend.require", new=REAL_REQUIRE), mock.patch.dict(os.environ, {"GUARD_SPEND_ESTIMATE": "1"}):
-            for command in (["ads-ideas", "--site", "coffee.example", "--seeds-file", "seeds.txt", "--per-seed"],
-                            ["autocomplete", "--seeds-file", "seeds.txt", "--letters-for", "咖啡豆"]):
-                self.assertEqual(json.loads(self.data(*command).strip().splitlines()[-1])["usd"], 0)
-        self.assertFalse(self.apis.calls)
 
 
-class SpendGate(SeoTestCase):
+class Estimate(SeoTestCase):
     def setUp(self):
         super().setUp()
         self.init()
-
-    def test_without_the_users_approval_a_paid_call_sends_nothing(self):
-        with mock.patch("seodata.commands.spend.require", new=REAL_REQUIRE), mock.patch("sys.stdin") as stdin:
-            stdin.isatty.return_value = False
-            self.assertIn("needs the user's approval", self.data("labs-ideas", "--seed", "咖啡豆", code=1))
-        self.assertFalse([c for c in self.apis.calls if "dataforseo" in c[1]])
-        self.assertFalse(self.records())
-
-    def test_estimate_mode_prices_paid_calls_and_runs_nothing(self):
-        with mock.patch("seodata.commands.spend.require", new=REAL_REQUIRE), mock.patch.dict(os.environ, {"GUARD_SPEND_ESTIMATE": "1"}):
-            priced = json.loads(self.data("labs-ideas", "--seed", "咖啡豆").strip().splitlines()[-1])
-            free = json.loads(self.data("gsc").strip().splitlines()[-1])
-        self.assertEqual((priced["usd"], priced["service"]), (0.096, "DataForSEO"))
-        self.assertEqual(free["usd"], 0)
-        self.assertFalse(self.apis.calls)
 
     def test_estimate_prices_a_whole_run_and_proposes_a_budget(self):
         out = self.data("estimate", "--seeds", "20", "--heads", "5", "--competitors", "3", "--kept", "150", "--serp", "100",
@@ -416,9 +377,8 @@ class SpendGate(SeoTestCase):
 
 
 class Entrypoint(unittest.TestCase):
-    def test_help_runs_from_any_directory_and_carries_the_spend_marker(self):
+    def test_help_runs_from_any_directory(self):
         script = SEO_DATA_SCRIPTS / "seo_data.py"
-        self.assertIn("# guard: spend-gate", script.read_text()[:4096])
         r = subprocess.run([sys.executable, str(script), "-h"], capture_output=True, text=True, cwd="/")
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIn("labs-page-keywords", r.stdout)

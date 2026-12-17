@@ -5,7 +5,7 @@ description: The shared hook runtime that enforces skills' rules in Claude Code,
 
 # Hook runtime
 
-Some skills enforce their rules through agent hooks, so an agent cannot skip them: guard's todo list and spend gate, autorun's autonomous mode. Those skills ship rules, not hooks. This skill is the one hook registration every agent calls, and it runs every rule set installed beside it.
+Some skills enforce their rules through agent hooks, so an agent cannot skip them: guard's todo list, autorun's autonomous mode. Those skills ship rules, not hooks. This skill is the one hook registration every agent calls, and it runs every rule set installed beside it.
 
 ## Install
 

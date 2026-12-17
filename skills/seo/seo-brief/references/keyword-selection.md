@@ -9,8 +9,8 @@ A page's keyword comes from what searchers really typed, measured by a tool, nev
 1. The keyword the user named. Measure it with `DATA ads-metrics --keyword <keyword>` (free) so the brief cites its volume.
 2. Keyword research already on disk: `.seo/keywords/keywords.csv`, the highest `priority_score` or a `quick_win` that no page in `.seo/inventory.csv` targets yet.
 3. A `seo-monitor` report that names a keyword to act on.
-4. None of these: run the `keyword-research` skill. Interactive, its first paid call stops with the price for the user to approve; autonomous, it runs within the daily budget.
-5. The user declines the paid research or wants it later, or an autonomous run's daily budget cannot cover even a reduced run: follow the free-source procedure below.
+4. None of these: run the `keyword-research` skill. Interactive, it stops with the price for the user to approve; autonomous, it runs within the run's grant.
+5. The user declines the paid research or wants it later, or an autonomous run's grant cannot cover even a reduced run: follow the free-source procedure below.
 
 ## Free-source procedure
 

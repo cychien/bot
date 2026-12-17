@@ -41,7 +41,6 @@ class Publish(SeoTestCase):
         data["diff_gate"] = {"lost": ["component <Quiz>: 1 before, 0 now"]}
         (self.page / "page.json").write_text(json.dumps(data))
         out = self.publish("publish", "beans-guide", "--command", "touch live.flag", "--url", "https://coffee.example/beans-guide")
-        self.assertFalse(any(options.get("ask") for _, options in self.approvals))
         self.assertIn("component <Quiz>: 1 before, 0 now", out)
         self.assertTrue((self.site / "live.flag").exists())
         page = json.loads((self.page / "page.json").read_text())

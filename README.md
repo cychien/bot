@@ -33,7 +33,7 @@ Agent skills that work in Claude Code, Codex, Cursor, Gemini CLI, GitHub Copilot
 
 **[seo](./skills/seo/)** - search engine optimization, every number from a live API and every paid or publishing step approved by the user
 
-- [seo-data](./skills/seo/seo-data/) - the shared data layer: account credentials, Search Console, Google Ads, DataForSEO, and autocomplete fetches saved in the project's `.seo/`, behind guard's spend gate
+- [seo-data](./skills/seo/seo-data/) - the shared data layer: account credentials, Search Console, Google Ads, DataForSEO, and autocomplete fetches saved in the project's `.seo/`
 - [seo-site](./skills/seo/seo-site/) - a site's SEO profile: `.seo/site.md` (business, product facts, voice, proof, house rules, how pages are built and published) and the page inventory
 - [keyword-research](./skills/seo/keyword-research/) - find, measure, cluster, and prioritize the keywords a site should target, refreshed in place and checked against the saved API responses
 - [seo-brief](./skills/seo/seo-brief/) - plan one page: create or optimize, the live top 10, the brief and results-page analysis, the user's approval
@@ -45,14 +45,14 @@ Agent skills that work in Claude Code, Codex, Cursor, Gemini CLI, GitHub Copilot
 
 **[shared](./skills/shared/)** - what every skill builds on: the rules it runs under, enforced by hooks rather than prompts so an agent cannot skip them, running work on several models, which model fills each role, the principles skills design by, and how every skill writes for the user
 
-- [guard](./skills/shared/guard/) - an agent works a skill's steps in order and cannot skip or close one without its proof or check script, every paid call (and every action only the user may approve, such as publishing) waits for the user's own approval through the spend gate, usage-limit fallback, no em dash, and the PR rules
+- [guard](./skills/shared/guard/) - an agent works a skill's steps in order and cannot skip or close one without its proof or check script, usage-limit fallback, no em dash, and the PR rules
 - [sentinel](./skills/shared/sentinel/) - wait in the background without spending tokens and wake the agent when it must act: a local job gone silent, CI finishing, a command's result changing
 - [hook-runtime](./skills/shared/hook-runtime/) - the one hook registration per agent that runs every installed skill's hook rules, with install, check, and uninstall
 - [autorun](./skills/shared/autorun/) - autonomous mode: an agent keeps working until the task is verifiably done and never waits for the user; a stronger model decides its questions, irreversible actions are left for the user, and the final report lists both, for when the user is away
 - [land](./skills/shared/land/) - finished work goes from commit to merged pull request without the user: a bot opens the PR, GitHub's ruleset and auto-merge decide the merge, CI failures, conflicts, and review comments get two fix rounds, and design or content changes wait for the user's review with a preview link; until the user says commit, open a PR, merge, or ship, hooks keep an agent from pushing, opening a PR, or merging, and in a repository that has not run land's setup the work stays committed on a branch, whatever the user says
 - [salvo](./skills/shared/salvo/) - run one task on several models in parallel
 - [arena](./skills/shared/arena/) - several candidates at one task, a cross-judge, then pick a base and graft
-- [setup-config](./skills/shared/setup-config/) - set up or update the agent, model, and effort for each role from the user's subscriptions, move them onto newly released models, and set the daily budget autonomous runs may spend
+- [setup-config](./skills/shared/setup-config/) - set up or update the agent, model, and effort for each role from the user's subscriptions, and move them onto newly released models
 - [image-gen](./skills/shared/image-gen/) - generate illustrations, covers, and hero art through Codex's image_gen tool, briefed and judged like a visual designer
 - [telemetry](./skills/shared/telemetry/) - every agent's hook events as names and numbers in the gateway's database, for reflect to learn from across sessions and machines
 - [leftovers](./skills/shared/leftovers/) - find and stop the processes a session left running: servers, watchers, builds, and agent runs
