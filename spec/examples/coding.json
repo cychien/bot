@@ -20,13 +20,6 @@
     ]
   },
   "config": {
-    "repos": {
-      "type": "list",
-      "title": "Repositories",
-      "description": "The bot only changes these. Add one any time; it sets up on its own.",
-      "bound": "bot.repos",
-      "min": 1
-    },
     "review": {
       "type": "choice",
       "title": "What waits for you",
@@ -58,14 +51,13 @@
       "why": "The bot reads and changes code there."
     },
     {
-      "id": "choose",
+      "id": "review",
       "kind": "form",
       "fields": [
-        "repos",
         "review"
       ],
-      "title": "Choose repositories",
-      "why": "The bot only touches the ones you pick."
+      "title": "Choose what waits for you",
+      "why": "Small fixes can ship on their own; you decide what you want to see first."
     },
     {
       "id": "gh",
@@ -73,12 +65,13 @@
       "command": "gh-install",
       "undo": "gh-remove",
       "title": "Prepare GitHub tools",
-      "why": "So the bot can read pull requests and their checks."
+      "why": "So the bot can read pull requests and their checks.",
+      "auto": true
     },
     {
       "id": "gate",
       "kind": "agent",
-      "each": "repos",
+      "per": "repo",
       "skill": "land-setup",
       "check": "gate-ready",
       "title": "Set up shipping",
@@ -87,7 +80,7 @@
     {
       "id": "previews",
       "kind": "agent",
-      "each": "repos",
+      "per": "repo",
       "skill": "make-preview",
       "check": "previews-ready",
       "optional": true,
@@ -99,6 +92,12 @@
       "why": "So you can see a change before it ships."
     }
   ],
+  "targets": {
+    "repo": {
+      "title": "Repositories",
+      "find": "find-repos"
+    }
+  },
   "skills": [
     {
       "use": "eng",
@@ -152,8 +151,14 @@
       "label": "Set up previews"
     }
   ],
-  "instructions": "You change code in the bot's repositories, and nowhere else. A repository still setting up is not ready for work: say so, and work in it once its setup is done. Land finished work with the land skill: it opens the pull request and merges it once its checks pass. Never push, open, or merge a pull request by hand. When the owner's review setting is \"all\", ask for a preview on every change; when it is \"visible\", only on changes a visitor would see; when it is \"none\", on none. When a change waits for the owner, show the change-ready card with its summary, screenshots, and preview.",
+  "instructions": "You change code in the repositories on this machine. After you clone or create a repository, and before you start work in one whose shipping is not set up, call the bucky setup tool for it; if setup cannot finish, do the work anyway, keep it on its own branch, and tell the owner what is missing. Land finished work with the land skill: it opens the pull request and merges it once its checks pass. Never push, open, or merge a pull request by hand. When the owner's review setting is \"all\", ask for a preview on every change; when it is \"visible\", only on changes a visitor would see; when it is \"none\", on none. When a change waits for the owner, show the change-ready card with its summary, screenshots, and preview.",
   "commands": {
+    "find-repos": {
+      "run": [
+        "python3",
+        "scripts/find_repos.py"
+      ]
+    },
     "gh-install": {
       "run": [
         "python3",

@@ -107,6 +107,31 @@
         "$ref": "#/$defs/step"
       }
     },
+    "targets": {
+      "type": "object",
+      "maxProperties": 5,
+      "propertyNames": {
+        "$ref": "#/$defs/key"
+      },
+      "additionalProperties": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "title",
+          "find"
+        ],
+        "properties": {
+          "title": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 40
+          },
+          "find": {
+            "$ref": "#/$defs/id"
+          }
+        }
+      }
+    },
     "skills": {
       "type": "array",
       "items": {
@@ -300,11 +325,6 @@
         },
         "options": {
           "$ref": "#/$defs/options"
-        },
-        "bound": {
-          "enum": [
-            "bot.repos"
-          ]
         }
       },
       "additionalProperties": false,
@@ -335,25 +355,6 @@
             "not": {
               "required": [
                 "default"
-              ]
-            }
-          }
-        },
-        {
-          "if": {
-            "required": [
-              "bound"
-            ]
-          },
-          "then": {
-            "properties": {
-              "type": {
-                "const": "list"
-              }
-            },
-            "not": {
-              "required": [
-                "options"
               ]
             }
           }
@@ -395,8 +396,11 @@
         "optional": {
           "type": "boolean"
         },
-        "each": {
+        "per": {
           "$ref": "#/$defs/key"
+        },
+        "auto": {
+          "type": "boolean"
         }
       }
     },
@@ -427,7 +431,8 @@
               "why",
               "when",
               "optional",
-              "connector"
+              "connector",
+              "auto"
             ]
           }
         },
@@ -455,7 +460,8 @@
               "why",
               "when",
               "optional",
-              "fields"
+              "fields",
+              "auto"
             ]
           }
         },
@@ -484,7 +490,8 @@
               "optional",
               "command",
               "undo",
-              "each"
+              "per",
+              "auto"
             ]
           }
         },
@@ -531,7 +538,8 @@
               "prompt",
               "skill",
               "check",
-              "each"
+              "per",
+              "auto"
             ]
           }
         },
@@ -568,7 +576,8 @@
               "body",
               "link",
               "check",
-              "each"
+              "per",
+              "auto"
             ]
           }
         }
@@ -651,9 +660,6 @@
           "additionalProperties": {
             "$ref": "#/$defs/param"
           }
-        },
-        "each": {
-          "$ref": "#/$defs/key"
         },
         "env": {
           "type": "object",
