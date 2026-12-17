@@ -25,5 +25,4 @@
     "APP_ORIGIN": "https://app.hirebucky.com",
     "RP_ID": "hirebucky.com"
   }
-  // secrets: SPRITES_TOKEN, and VAPID_PUBLIC_KEY with VAPID_PRIVATE_KEY from scripts/vapid-keys.mjs
 }

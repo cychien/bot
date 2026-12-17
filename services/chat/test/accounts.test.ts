@@ -140,7 +140,7 @@ describe("a second account (A10)", () => {
   it("deletes its bot through the gateway under its own account", async () => {
     const { phone, sprite } = await bGarden();
     await phone.send({ t: "delete", bot: "garden" });
-    await vi.waitFor(async () => expect(await gateway().bots()).toEqual([["delete", sprite, B, "garden"]]));
+    await vi.waitFor(async () => expect(await gateway().bots()).toEqual([["make", "garden", ""], ["delete", sprite, B, "garden"]]));
   });
 });
 

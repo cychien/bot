@@ -17,5 +17,4 @@
     { "binding": "GATEWAY", "service": "gateway", "entrypoint": "GatewayRpc" }
   ],
   "vars": { "TIMEZONE": "Asia/Taipei", "SPRITES_ORG": "bot-979", "APP_ORIGIN": "https://chat-staging.xyz030206.workers.dev" }
-  // secrets: as chat's, SPRITES_TOKEN, VAPID_PUBLIC_KEY, and VAPID_PRIVATE_KEY
 }

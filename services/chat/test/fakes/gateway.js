@@ -14,16 +14,18 @@ const limits = new Map();
 const accountOf = (token) => (token.startsWith("cs2.") ? token.split(".")[1] : "owner");
 
 const setupPermits = [];
-// The machine pool: null answers as a gateway from before it, whose wakeMachine and reportMachine do not exist.
+
 let pool = null;
 const poolCalls = [];
 
 async function wakeMachine(account, bot, machine, why, warm) {
   poolCalls.push({ op: "wake", account, bot, machine, why, warm });
+  if (pool.unavailable) throw new Error("pool unavailable");
   return pool.wake;
 }
 
-async function placeMachine(account, bot, preferred, provider) {
+async function placeMachine(account, bot, preferred, provider, session) {
+  if ((await this.signedIn(session))?.account !== account) return { error: "Signed out" };
   poolCalls.push({ op: "place", account, bot, preferred, provider });
   return pool.place ?? { machine: { provider: "sprites", cell: "bot-979", name: preferred, origin: `https://http--${preferred}--default--bot-979.sprites.app` } };
 }
@@ -35,7 +37,10 @@ async function machineOptions(account) {
   return pool.options ?? [FLY];
 }
 
-async function makeMachine(account, bot, machine, spec) {
+async function makeMachine(account, bot, machine, spec, session) {
+  if (session !== null && (await this.signedIn(session))?.account !== account) return { error: "provider", message: "Signed out" };
+  botCalls.push(["make", bot, spec.job]);
+  if (refuse.has(`make:${bot}`)) return { error: "provider", message: "forking the template: quota_exceeded" };
   poolCalls.push({ op: "make", account, bot, machine, spec });
   return pool.make ?? { kind: "made", machine, generation: 1 };
 }
@@ -227,12 +232,9 @@ export class GatewayRpc extends WorkerEntrypoint {
     return setupPermits;
   }
 
-  async makeBot(id, job) {
-    botCalls.push(["make", id, job]);
-    return refuse.has(`make:${id}`) ? { error: "forking the template: quota_exceeded" } : { ok: true };
-  }
-
-  async deleteBot(sprite, account = "owner", bot = null) {
+  async deleteBot(sprite, account, bot, session) {
+    if ((await this.signedIn(session))?.account !== account) return { error: "Signed out" };
+    if (pool.place?.error) return { error: "No placement.", unplaced: true };
     botCalls.push(account === "owner" ? ["delete", sprite] : ["delete", sprite, account, bot]);
     return refuse.has(`delete:${sprite}`) ? { error: "deleting the Sprite: Sprites answered 500" } : { ok: true };
   }
@@ -246,8 +248,6 @@ export class GatewayRpc extends WorkerEntrypoint {
     return botCalls;
   }
 
-  /** A spec's pool: what it answers a wake, and a report (no `hold`: held while busy or watched). Until then this
-   * gateway is one from before the pool, without `wakeMachine` or `reportMachine`. */
   async usePool(answers) {
     pool = answers;
     GatewayRpc.prototype.wakeMachine = wakeMachine;
@@ -358,12 +358,7 @@ export class GatewayRpc extends WorkerEntrypoint {
     slackLinks.length = 0;
     githubConnections.clear();
     googleConnections.clear();
-    pool = null;
-    delete GatewayRpc.prototype.wakeMachine;
-    delete GatewayRpc.prototype.reportMachine;
-    delete GatewayRpc.prototype.placeMachine;
-    delete GatewayRpc.prototype.makeMachine;
-    delete GatewayRpc.prototype.machineOptions;
+    await this.usePool({ wake: { kind: "waking", generation: 1 } });
     poolCalls.length = 0;
     LIBRARY_HEAD = "b".repeat(40);
     refuse.clear();

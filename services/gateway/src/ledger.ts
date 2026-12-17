@@ -719,6 +719,10 @@ export class Ledger extends DurableObject<Env> {
     return open.map((g) => this.endGrant(g.id)!);
   }
 
+  machineOwner(name: string): { bot: string | null } | null {
+    return this.sql.exec<{ bot: string | null }>("SELECT bot FROM tokens WHERE name = ? AND revoked_at IS NULL", name).toArray()[0] ?? null;
+  }
+
   tokens(): { name: string; created_at: number }[] {
     return this.sql.exec<{ name: string; created_at: number }>("SELECT name, created_at FROM tokens WHERE revoked_at IS NULL ORDER BY created_at").toArray();
   }

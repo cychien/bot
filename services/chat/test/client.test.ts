@@ -343,7 +343,7 @@ describe("chatting with a bot", () => {
     const phone = await device();
     await phone.send({ t: "send", bot: "brew-site", clientId: "m1", text: "hi" });
     for (let waited = 0; waited < MIN; waited += 15_000) await tick(15_000);
-    expect(world.rings).toHaveLength(3);
+    expect((await gateway().poolSeen()).filter((c) => c.op === "wake")).toHaveLength(3);
     await vi.waitFor(() => expect(phone.events().filter((e) => e.kind === "message").map((e) => [e.message.role, e.message.text])).toEqual([
       ["owner", "hi"],
       ["note", "Could not reach brew-site. Its message waits; send another to try again."],

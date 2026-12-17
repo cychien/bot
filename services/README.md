@@ -63,7 +63,7 @@ The client and the gateway live on the owner's domain, and Telegram is gone. In 
 2. From `services/chat`: create the buckets, `npx wrangler r2 bucket create chat-files` (and `chat-staging-files`),
    each with a lifecycle rule that deletes `att/` after 30 days. Make a key pair with
    `node scripts/vapid-keys.mjs` and set both lines it prints with `npx wrangler secret put VAPID_PUBLIC_KEY` and
-   `VAPID_PRIVATE_KEY`; set `SPRITES_TOKEN` (the organization's token narrowed to `read` and `proxy`).
+   `VAPID_PRIVATE_KEY`. Only the gateway needs a Sprites credential.
 3. From `services/gateway`: set `KEK` (32 random bytes, base64url) with `npx wrangler secret put`; it seals every
    model sign-in in the Vault. Then add the Claude sign-in in the client's Shared settings.
 4. Deploy in the order above. Then, in Zero Trust, move the Access application's two destinations (`admin` and
@@ -88,9 +88,9 @@ The client and the gateway live on the owner's domain, and Telegram is gone. In 
 
 Once, in this order:
 
-1. From `services/chat`: `npx wrangler secret put SPRITES_TOKEN < ~/.agents/secrets/sprites-bot-979-chat.token` (the
-   organization's token narrowed to `read` and `proxy`, for the doorbell), then deploy chat.
-2. Deploy the gateway from `services/gateway`, for `/v1/sprites/token`, which issues a project Sprite's bot token.
+1. Deploy the gateway from `services/gateway`. It owns the Sprites credential and issues project bot tokens.
+2. Deploy `services/chat` without a Sprites credential. After upgrading existing deployments, remove the old
+   `SPRITES_TOKEN` secret from chat and chat-staging and revoke their dedicated read/proxy tokens.
 3. Add a Claude sign-in under Shared settings in the client: project Sprites reach their model through the gateway.
 4. Stop the laptop's land runner, `skit land runner uninstall`: a pull request the laptop takes reports its preview as
    `no-sprite`, and that report stands for its head.

@@ -140,6 +140,7 @@ export async function tick(ms: number): Promise<void> {
 export function gateway(): {
   revoke(token: string): Promise<void>;
   restore(): Promise<void>;
+  poolSeen(): Promise<{ op: string; machine: { origin: string }; warm: string | null }[]>;
   refuseBots(keys: string[]): Promise<void>;
   bots(): Promise<(string | null)[][]>;
   permits(): Promise<[string, string][]>;
@@ -298,4 +299,12 @@ export class Box {
 /** The SQL rows of one table, for checks on what the Desk stored. */
 export function rows(sql: string, ...bindings: unknown[]): Promise<Record<string, unknown>[]> {
   return runInDurableObject(desk(env), (_, state) => state.storage.sql.exec(sql, ...bindings).toArray());
+}
+
+
+export async function wakes() {
+  return (await gateway().poolSeen()).filter((c) => c.op === "wake").map((c) => ({
+    origin: c.machine.origin,
+    warm: c.warm && JSON.parse(c.warm),
+  }));
 }

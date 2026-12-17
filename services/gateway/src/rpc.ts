@@ -1,5 +1,5 @@
 import type { Hold, LivenessReport, MachineOption, MachineRef, MachineSpec, MadeMachine, Placed, ProviderId, WakeAnswer, WakeReason } from "./machine";
-import { SPRITES } from "./machines/sprites";
+import { SPRITES, TEMPLATE_SPRITE } from "./machines/sprites";
 import { machinePool } from "./machinepool";
 // The gateway's service-binding entrypoint: what another of the owner's Workers may ask it, with no public route.
 // A Worker reaches it only by naming this class in its own wrangler config (`services: [{ binding, service:
@@ -14,7 +14,7 @@ import { checkoutUrl, polarConfigured, portalUrl } from "./polar";
 
 const MAX_CAP_USD = 500;
 import { WorkerEntrypoint } from "cloudflare:workers";
-import { BOT_ID, boxStart, deleteBot, makeBot, missing } from "./bots";
+import { BOT_ID, boxStart, missing } from "./bots";
 import { origin, runCall } from "./call";
 import type {
   BotAnswer,
@@ -229,21 +229,28 @@ export class GatewayRpc extends WorkerEntrypoint<Env> implements GatewayContract
     return { repo: slug };
   }
 
-  /** The Desk's wake of one of its bots' machines; chat is the only caller with this binding, so `account` is its own. */
   async wakeMachine(account: AccountId, bot: BotId, machine: MachineRef, why: WakeReason, warm: string | null): Promise<WakeAnswer> {
-    return machinePool(this.env).wake({ account, bot }, machine, why, warm);
+    return machinePool(this.env).wakeOwned({ account, bot }, machine.name, why, warm);
   }
 
   async reportMachine(account: AccountId, bot: BotId, machine: MachineRef, report: LivenessReport): Promise<Hold> {
-    return machinePool(this.env).report({ account, bot }, machine, report);
+    return machinePool(this.env).reportOwned({ account, bot }, machine.name, report);
   }
 
-  /** Where a new bot's machine goes; the founder's bots only, until every consumer reads new-style bot tokens. */
-  async placeMachine(account: AccountId, bot: BotId, preferred: string, provider: ProviderId = SPRITES): Promise<Placed> {
-    if (!BOT_ID.test(bot)) return { error: "A bot's id is 1-24 lowercase letters, digits, and single dashes." };
+  async placeMachine(account: AccountId, bot: BotId, preferred: string, provider: ProviderId, session: string): Promise<Placed> {
+    const device = await this.signedIn(session);
+    if (!device || device.account !== account) return SIGNED_OUT;
+    if (provider !== SPRITES || typeof preferred !== "string") return { error: "Invalid provider." };
+    if (typeof bot !== "string" || !BOT_ID.test(bot)) return { error: "A bot's id is 1-24 lowercase letters, digits, and single dashes." };
     const unset = missing(this.env);
     if (unset) return { error: unset };
-    return machinePool(this.env).placeMachine({ account, bot }, String(preferred), String(provider));
+    const name = account === FOUNDER ? `bot-${bot}` : preferred;
+    if (preferred.startsWith("spare-")) {
+      const machine = await machinePool(this.env).ownedMachine({ account, bot }, preferred);
+      return machine ? { machine } : { error: "Invalid machine." };
+    }
+    if (name === TEMPLATE_SPRITE || (account !== FOUNDER && !/^bot-[a-z2-7]{12}$/.test(name))) return { error: "Invalid machine." };
+    return machinePool(this.env).placeMachine({ account, bot }, name, provider, await this.botLimit(account));
   }
 
   async machineOptions(account: AccountId): Promise<MachineOption[]> {
@@ -257,15 +264,25 @@ export class GatewayRpc extends WorkerEntrypoint<Env> implements GatewayContract
   }
 
   /** The placed machine's first start, with a fresh bot token named after it (an earlier one is revoked). */
-  async makeMachine(account: AccountId, bot: BotId, machine: MachineRef, spec: MachineSpec): Promise<MadeMachine> {
-    const token = await this.machineBotToken(account, bot, machine.name);
+  async makeMachine(account: AccountId, bot: BotId, machine: MachineRef, spec: MachineSpec, session: string | null): Promise<MadeMachine> {
+    const denied = { error: "provider", message: "This machine start is not authorized." } as const;
+    if (session !== null) {
+      const device = await this.signedIn(session);
+      if (!device || device.account !== account) return denied;
+    }
+    const pool = machinePool(this.env);
+    const ref = await pool.ownedMachine({ account, bot }, machine.name);
+    if (!ref || ref.origin !== machine.origin || ref.provider !== machine.provider || ref.cell !== machine.cell) return denied;
+    const start = session === null ? await pool.resumeStart({ account, bot }, ref.name) : spec;
+    if (!start) return denied;
+    const token = await this.#machineBotToken(account, bot, ref.name);
     if (typeof token !== "string") return token;
-    return machinePool(this.env).makeMachine({ account, bot }, machine, spec, token, boxStart(this.env, machine.name, machine.origin, bot));
+    return pool.makeMachine({ account, bot }, ref, start, token, boxStart(this.env, ref.name, ref.origin, bot));
   }
 
   /** The founder's machines keep the Ledger's `sg_` tokens, which every older route still reads, now naming their Desk
    * bot; any other account's get a `bk1` token, whose epoch counts the bot against its plan (A12). */
-  private async machineBotToken(account: AccountId, bot: BotId, machine: string): Promise<string | Extract<MadeMachine, { error: string }>> {
+  async #machineBotToken(account: AccountId, bot: BotId, machine: string): Promise<string | Extract<MadeMachine, { error: string }>> {
     if (account === FOUNDER) {
       const book = ledger(this.env);
       if ((await book.tokens()).some((t) => t.name === machine)) await book.revokeToken(machine);
@@ -281,18 +298,17 @@ export class GatewayRpc extends WorkerEntrypoint<Env> implements GatewayContract
     return planBotLimit(this.env, accountId(account));
   }
 
-  async leaveMachine(machine: MachineRef): Promise<void> {
-    await machinePool(this.env).leave(machine);
-  }
-
-  async makeBot(id: string, job: string): Promise<BotAnswer> {
-    return makeBot(this.env, String(id), String(job ?? ""));
-  }
-
-  async deleteBot(sprite: string, account: AccountId = FOUNDER, bot: BotId | null = null): Promise<BotAnswer> {
-    const owner = accountId(account);
-    if (owner !== FOUNDER && bot !== null && BOT_ID.test(bot)) await revokeBot(this.env, { account: owner, bot });
-    return deleteBot(this.env, String(sprite), owner);
+  async deleteBot(sprite: string, account: AccountId, bot: BotId, session: string): Promise<BotAnswer> {
+    const device = await this.signedIn(session);
+    if (!device || device.account !== account) return SIGNED_OUT;
+    const pool = machinePool(this.env);
+    const ref = await pool.ownedMachine({ account, bot }, sprite, true);
+    if (!ref) return { error: "This machine does not belong to this bot.", unplaced: true };
+    if (!/^(bot|project|spare)-/.test(sprite) || sprite === TEMPLATE_SPRITE) return { error: "Invalid machine." };
+    if (account === FOUNDER) await ledger(this.env).revokeToken(sprite);
+    else await revokeBot(this.env, { account, bot });
+    await pool.destroyOwned({ account, bot }, sprite);
+    return { ok: true };
   }
 
   async plan(token: string): Promise<PlanView | ClientRefusal> {
