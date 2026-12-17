@@ -122,8 +122,9 @@ describe("the hourly awake minutes", () => {
     await ledger(env as unknown as Env, DANA).observed("garden", 1, hourAgo, hourAgo + 30 * 60_000);
     expect(await send(Date.now())).toEqual([]);
     expect(sent).toEqual([]);
-    await onPlus(hourAgo);
+    // Down before the account turns Plus: the alarm observed() set is already due, and it may run at any moment.
     polarDown = true;
+    await onPlus(hourAgo);
     await runInDurableObject(ledger(env as unknown as Env, DANA), (_, state) => state.storage.setAlarm(Date.now() + 60_000));
     await runDurableObjectAlarm(ledger(env as unknown as Env, DANA));
     const after = await runInDurableObject(ledger(env as unknown as Env, DANA), async (_, state) => ({

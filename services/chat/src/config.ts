@@ -1,4 +1,5 @@
-import { type AbilityInstall, type AbilityView, catalog, installOf } from "./abilities.ts";
+import type { ConfigValue } from "./abilityFormat.ts";
+import { type AbilityInstall, type AbilityView, catalog, installOf, parseConfig } from "./abilities.ts";
 import { type AutomationBody, type AutomationRun, parseAutomation } from "./automations.ts";
 
 export type SkillFile = { path: string; text: string };
@@ -9,7 +10,7 @@ export type Item =
   | { kind: "soul" | "instructions"; key: ""; body: { text: string } }
   | { kind: "skill"; key: string; body: Skill }
   | { kind: "automation"; key: string; body: AutomationBody }
-  | { kind: "ability"; key: string; body: { version: string } };
+  | { kind: "ability"; key: string; body: { version: string; config?: Record<string, ConfigValue> } };
 
 export type Change =
   | { op: "put"; item: Item }
@@ -89,7 +90,9 @@ export function parseChange(scope: string, input: unknown): Change | string {
   if (kind === "ability") {
     const manifest = typeof key === "string" ? catalog().get(key) : undefined;
     if (!manifest) return `There is no ability named ${String(key)}.`;
-    return { op: "put", item: { kind, key: manifest.id, body: { version: manifest.version } } };
+    const config = parseConfig(manifest, body.config);
+    if (typeof config === "string") return config;
+    return { op: "put", item: { kind, key: manifest.id, body: { version: manifest.version, ...(Object.keys(config).length ? { config } : {}) } } };
   }
   if (kind === "automation") {
     const automation = parseAutomation(String(key), body);
@@ -139,7 +142,7 @@ export function bundle(shared: Settings, own: Settings): BotBundle {
     else if (item.kind === "ability") {
       const manifest = catalog().get(item.key);
       if (manifest) {
-        abilities.push(installOf(manifest));
+        abilities.push(installOf(manifest, item.body.config ?? {}));
         if (manifest.instructions) instructions.push(manifest.instructions);
       }
     } else if (item.kind === "soul") souls.push(item.body.text);

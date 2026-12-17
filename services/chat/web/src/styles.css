@@ -415,3 +415,27 @@ code, pre { font-family: ui-monospace, "SF Mono", Menlo, monospace; }
 .confirm .repo-access { width: auto; margin: 0; padding: 6px 8px; font: inherit; font-size: 0.9rem; color: var(--fg); }
 .more-repos { align-self: flex-start; margin-left: -6px; text-decoration: none; }
 .confirm .repo-access:disabled { opacity: 0.45; }
+
+.ability-setup { padding: 4px 14px 14px; display: grid; gap: 10px; }
+.ability-setup-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.ability-setup-head .head-actions { margin-left: auto; }
+.ability-ready { font-size: 0.85rem; font-weight: 600; color: var(--accent); }
+.ability-ready.warn { color: var(--muted); }
+.ability-steps { list-style: none; margin: 0; padding: 0; display: grid; gap: 12px; }
+.ability-step { display: grid; gap: 3px; padding-left: 12px; border-left: 2px solid var(--line); }
+.ability-step-head { display: flex; align-items: baseline; gap: 10px; justify-content: space-between; }
+.ability-state { flex: none; font-size: 0.8rem; font-weight: 600; color: var(--muted); }
+.ability-state-done { color: var(--accent); }
+.ability-state-failed { color: var(--danger); }
+.ability-state-running { color: var(--fg); }
+.ability-targets { list-style: none; margin: 4px 0 0; padding: 0; display: grid; gap: 6px; }
+.ability-target { display: flex; align-items: center; gap: 10px; }
+.ability-target-name { font-size: 0.9rem; overflow-wrap: anywhere; }
+.ability-form { display: grid; gap: 12px; margin-top: 6px; justify-items: start; }
+.ability-field { display: grid; gap: 6px; margin: 0; padding: 0; border: 0; min-width: 0; width: 100%; }
+.ability-field legend { padding: 0; margin-bottom: 6px; }
+.ability-field-title { font-size: 0.9rem; font-weight: 500; }
+.ability-option { display: flex; align-items: flex-start; gap: 8px; font-size: 0.9rem; }
+.ability-option input { margin-top: 3px; }
+.ability-skills { margin-top: 8px; }
+.info-needed { margin: -2px 0 6px 4px; font-size: 0.85rem; color: var(--muted); }

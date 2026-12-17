@@ -3,23 +3,14 @@
 // and undone, expanded into the bundle its box pulls, and Coding given to every bot made before abilities.
 import { env, runInDurableObject } from "cloudflare:test";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { catalog } from "../src/abilities";
+import { catalog, installOf } from "../src/abilities";
 import { checkManifest } from "../src/abilityCheck";
 import { summarize } from "../src/bucky";
 import { parseChange, type Settings } from "../src/config";
 import { Desk, desk } from "../src/desk";
 import { Box, call, fakeWorld, reset, tick } from "./harness";
 
-const CODING_INSTALL = {
-  id: "coding",
-  version: "3.0.0",
-  package: "abilities/coding",
-  skills: catalog().get("coding")!.skills,
-  machine: [
-    { id: "gh", run: ["python3", "gh.py", "install"], undo: ["python3", "gh.py", "uninstall"] },
-    { id: "machine-previews", run: ["python3", "scripts/machine_previews.py"], undo: ["python3", "scripts/machine_previews.py", "--remove"] },
-  ],
-};
+const CODING_INSTALL = installOf(catalog().get("coding")!);
 
 const CODING_VIEW = {
   id: "coding",
@@ -27,7 +18,7 @@ const CODING_VIEW = {
   summary: "Builds, fixes, and ships changes in your repositories.",
   installed: null,
   latest: "3.0.0",
-  blocked: "Coding needs GitHub. Add it to this bot first.",
+  needs: [{ connector: "github", why: "The bot reads your code there and opens a pull request for every change; you approve one as yourself." }],
   actions: [
     { id: "feature", label: "Build a feature", where: ["composer"], do: { skill: "feature" } },
     { id: "quick", label: "Quick change", where: ["composer"], do: { skill: "quick-feature" } },
@@ -43,6 +34,9 @@ const CODING_VIEW = {
     { name: "architect", label: "Design the structure", hint: "Types and modules before building", ask: null },
     { name: "make-preview", label: "Set up previews", hint: "", ask: null },
   ],
+  uses: catalog().get("coding")!.skills.map((s) => ({ use: s.use, invoke: s.invoke ?? null })),
+  config: null,
+  setup: null,
 };
 
 /** A small valid manifest to break one part of at a time. */
@@ -174,18 +168,16 @@ describe("the catalog", () => {
 });
 
 describe("installing an ability", () => {
-  it("waits for the connector it needs, then adds its instructions and install to the bundle, and removing or undoing takes them off", async () => {
+  it("installs before the connector it needs is there, adds its instructions and install to the bundle, and removing or undoing takes them off", async () => {
     await Box.connect("bot-brew", { caps: ["config"] });
     await tick(0);
     const start = await info();
     expect(start.abilities).toEqual([CODING_VIEW]);
-    expect(await change(install)).toEqual({ status: 400, body: { error: "Coding needs GitHub. Add it to this bot first." } });
 
-    await giveGitHub();
     const added = await change(install);
     expect(added.status).toBe(200);
     expect(added.body.rev).toBeGreaterThan(start.rev);
-    expect(added.body.abilities!.map((a) => [a.id, a.installed, a.blocked])).toEqual([["coding", "3.0.0", null]]);
+    expect(added.body.abilities!.map((a) => [a.id, a.installed, a.setup!.steps[0]!.rows[0]!.state])).toEqual([["coding", "3.0.0", "todo"]]);
     expect(added.body.history[0]).toMatchObject({ kind: "ability", key: "coding", added: true, author: "user" });
     const bundle = await pulled();
     expect(bundle.abilities).toEqual([CODING_INSTALL]);

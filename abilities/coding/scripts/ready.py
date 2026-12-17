@@ -25,7 +25,7 @@ def main(argv):
     what, repo = argv
     if what == "gate":
         if default_file(repo, ".github/land.json") is None:
-            print(f"{repo}: its default branch has no .github/land.json; run the land-setup skill for it")
+            print("Its default branch has no .github/land.json yet: the land-setup skill sets it up.")
             return 1
         return 0
     text = default_file(repo, ".preview/app.json")
@@ -34,7 +34,7 @@ def main(argv):
     except ValueError:
         version = None
     if version != 2:
-        print(f"{repo}: its default branch has no .preview/app.json version 2; run the make-preview skill for it")
+        print("Its default branch has no .preview/app.json version 2 yet: the make-preview skill sets it up.")
         return 1
     return 0
 

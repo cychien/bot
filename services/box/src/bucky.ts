@@ -30,6 +30,18 @@ export const BUCKY_TOOLS: readonly { name: BuckyTool; description: string; input
     inputSchema: { type: "object", properties: { change: { type: "object" } }, required: ["change"] },
   },
   {
+    name: "setup",
+    description:
+      "Set up one of your abilities on this machine, as its setup screen's Set up does: find what it works on (such as the repositories here), and run every setup step that can run now, in order. Call it after you clone or create a repository, or when you start work in one that is not set up, with target its folder. The answer lists each step's state; a step only you can do opens a tab of its own, and one only the owner can do says what they need to do.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        ability: { type: "string", description: "The ability's id, such as 'coding'. Leave it out when you have one ability." },
+        target: { type: "string", description: "One target to set up, such as a repository's folder. Leave it out to set up everything." },
+      },
+    },
+  },
+  {
     name: "undo_change",
     description: "Undo one change to this bot's settings by the change number change_setting answered with. Only a setting's latest change can be undone.",
     inputSchema: { type: "object", properties: { change: { type: "number" } }, required: ["change"] },

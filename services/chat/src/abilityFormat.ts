@@ -2,6 +2,8 @@
 // box can use these types without the checker (abilityCheck.ts).
 
 export type ConnectorId = "github" | "slack" | "google";
+/** A config field's value, as it is stored and sent. */
+export type ConfigValue = string | number | boolean | null | (string | number | boolean)[];
 export type Condition = boolean | Condition[] | { $state: string; not?: boolean; eq?: unknown; neq?: unknown; gt?: unknown; gte?: unknown; lt?: unknown; lte?: unknown };
 
 export interface Option {
@@ -159,6 +161,6 @@ export function pointer(value: unknown, path: string): unknown {
 }
 
 /** Each config field's value: what is set, else its default. */
-export function configValues(m: AbilityManifest, set: Readonly<Record<string, unknown>> = {}): Record<string, unknown> {
-  return Object.fromEntries(Object.entries(m.config ?? {}).filter(([, f]) => f.type !== "secret").map(([key, f]) => [key, set[key] ?? f.default ?? null]));
+export function configValues(m: AbilityManifest, set: Readonly<Record<string, ConfigValue>> = {}): Record<string, ConfigValue> {
+  return Object.fromEntries(Object.entries(m.config ?? {}).filter(([, f]) => f.type !== "secret").map(([key, f]) => [key, set[key] ?? (f.default as ConfigValue | undefined) ?? null]));
 }

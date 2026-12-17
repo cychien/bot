@@ -187,6 +187,7 @@ describe("boxes", () => {
       new Desk(state, env as unknown as Env);
       const tables = sql.exec("SELECT name FROM sqlite_master WHERE type IN ('table', 'index') AND name NOT LIKE 'sqlite_%' AND name NOT LIKE '_cf_%' ORDER BY name").toArray().map((r) => r.name);
       expect(tables).toEqual([
+        "ability_setup",
         "automations",
         "automations_due",
         "automations_event",
@@ -208,6 +209,7 @@ describe("boxes", () => {
         "sessions",
         "sessions_tab",
         "settings",
+        "setup_asks",
         "tabs",
         "tabs_bot",
         "turns",

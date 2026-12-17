@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import type { Settings } from "../../src/config";
 import { ApiError, type GithubSettings, githubRepos, githubSettings, removeGithub, setGithub } from "./api";
+import { NeededBy } from "./Abilities";
 
 type Access = "read" | "write";
 type Picking = { installation: number; repos: { id: number; slug: string; private: boolean }[] | null; chosen: Map<number, Access> };
@@ -109,6 +110,7 @@ export function GitHub({ bot, info, offline, onInfo }: { bot: string; info: Sett
           </span>
         )}
       </div>
+      <NeededBy info={info} connector="github" />
       {problem && !dialog && (
         <p className="error" role="alert">
           {problem}

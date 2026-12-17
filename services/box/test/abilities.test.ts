@@ -29,6 +29,8 @@ const CODING: AbilityInstall = {
   package: "abilities/coding",
   skills: [{ use: "eng" }, { use: "feature", invoke: "manual" }, { use: "land", invoke: "auto" }],
   machine: [{ id: "previews", run: ["make", "install"], undo: ["make", "remove"] }],
+  steps: [],
+  targets: {},
 };
 
 function machine(fail: Record<string, { code: number; output: string }> = {}) {
