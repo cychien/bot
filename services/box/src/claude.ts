@@ -13,6 +13,8 @@ import { type BoxFrame, DEFAULT_MODEL, DETAIL_LIMIT, type ModelChoice, type Mode
 import type { BoxConfig, ModelAuth } from "./config.ts";
 import type { MachineAuth } from "./machineauth.ts";
 import { type OwnerChannel, SECRET_ENV } from "./owner.ts";
+import { homedir } from "node:os";
+import { botHome, claudeArgs } from "./home.ts";
 
 export interface SpawnSpec {
   argv: string[];
@@ -49,6 +51,7 @@ export function spawnSpec(
       session.id,
       "--mcp-config",
       mcpConfig(config, session.id, owner),
+      ...claudeArgs(botHome(base.HOME ?? homedir())),
       ...choiceArgs(config, choice),
     ],
     env: { ...childEnv(base, config.modelAuth, config, machine), ...(owner ? { [SECRET_ENV]: owner.secret } : {}) },
