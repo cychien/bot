@@ -116,7 +116,10 @@ export type DeskFrame =
    * until the last page is committed. */
   | { t: "detach"; session: SessionId; writerEpoch: number }
   /** A backfill page did not follow the Desk's cursor: page again from `after`. */
-  | { t: "resend"; session: SessionId; writerEpoch: number; after: string | null };
+  | { t: "resend"; session: SessionId; writerEpoch: number; after: string | null }
+  /** Look at an ability's setup on this machine: find its targets, judge its steps, and answer with `setup`. `run` runs
+   * every step that can run now, for `target` alone when it names one. Sent only to a box with the `setup` cap. */
+  | { t: "setup"; ability: string; target: string | null; run: boolean };
 
 /** One message said in a terminal, as the harness's transcript has it. `id` is the harness's own. */
 export interface BackfillMessage {
@@ -175,6 +178,25 @@ export interface TurnUsage {
 export const BUSY_REASONS = ["session", "land", "library", "settings"] as const;
 export type BusyReason = (typeof BUSY_REASONS)[number];
 
+export const STEP_STATES = ["done", "todo", "running", "failed", "waiting", "skipped"] as const;
+export type StepState = (typeof STEP_STATES)[number];
+
+/** One row of a setup report: a step, for one target when it runs per target. */
+export interface SetupRow {
+  step: string;
+  target: string | null;
+  state: StepState;
+  detail: string | null;
+}
+
+/** What a box last found of an ability's setup (spec/ability.md, Setup): the targets on the machine, and the state of
+ * each step it judges. */
+export interface SetupReport {
+  at: number;
+  targets: Record<string, { id: string; label: string }[]>;
+  rows: SetupRow[];
+}
+
 export type BoxFrame =
   /** First frame on every connection. `project` is the bot this Sprite runs (its id in the client),
    * `sprite` the Sprite this box runs on, and `url` its own HTTP URL, refused unless it is the doorbell the Desk
@@ -228,7 +250,11 @@ export type BoxFrame =
   /** One owner-visible event of the land runner's drain, a note in the bot's chat. `id` is the event's own, so a frame
    * sent again after a reconnect is shown once. `session`: the pull request merged, and this session landed it and
    * waits, so the note is also a turn for it. */
-  | { t: "landed"; seq: number; id: string; pr: string; text: string; session?: SessionId };
+  | { t: "landed"; seq: number; id: string; pr: string; text: string; session?: SessionId }
+  /** What an ability's setup is on this machine now. */
+  | { t: "setup"; ability: string; report: SetupReport }
+  /** A setup step only the bot can do: open a tab titled `title` and run `text` there as a turn. */
+  | { t: "setup-turn"; ability: string; step: string; target: string | null; title: string; text: string };
 
 export type RepoSlug = string;
 
@@ -322,7 +348,7 @@ export type TurnFrame = Extract<DurableBoxFrame, { t: "accepted" | "started" | "
 export const QUESTION_LIMIT = 2000;
 export const OPTIONS_LIMIT = 8;
 
-export const BUCKY_TOOLS = ["list_settings", "change_setting", "undo_change"] as const;
+export const BUCKY_TOOLS = ["list_settings", "change_setting", "undo_change", "setup", "show_card", "update_card"] as const;
 export type BuckyTool = (typeof BUCKY_TOOLS)[number];
 
 /** One call of the bot's own `bucky` tools, as its box relays it to `POST /v1/box/change`. `id` is the MCP call's id,
@@ -372,6 +398,43 @@ export function attachmentRefs(value: unknown): AttachmentRef[] | null {
     refs.push({ key, name, mime, size });
   }
   return refs;
+}
+
+const ABILITY_ID = /^[a-z0-9][a-z0-9-]{0,39}$/;
+const TARGET_LIMIT = 400;
+const TARGETS_LIMIT = 200;
+const ROWS_LIMIT = 2000;
+const SETUP_DETAIL_LIMIT = 600;
+const SETUP_TEXT_LIMIT = 4000;
+const TAB_TITLE_LIMIT = 80;
+
+function abilityId(value: unknown): value is string {
+  return typeof value === "string" && ABILITY_ID.test(value);
+}
+
+function target(value: unknown): value is string {
+  return typeof value === "string" && value.length > 0 && value.length <= TARGET_LIMIT;
+}
+
+function setupReport(value: unknown): SetupReport | null {
+  const r = object(value);
+  const kinds = r && object(r.targets);
+  if (!r || !kinds || !count(r.at) || !Array.isArray(r.rows) || r.rows.length > ROWS_LIMIT) return null;
+  const targets: SetupReport["targets"] = {};
+  for (const [kind, list] of Object.entries(kinds)) {
+    if (!/^[a-z][a-zA-Z0-9]{0,39}$/.test(kind) || !Array.isArray(list) || list.length > TARGETS_LIMIT) return null;
+    const found = list.map((t) => object(t)).map((t) => (t && target(t.id) && typeof t.label === "string" ? { id: t.id, label: cut(t.label, TARGET_LIMIT) } : null));
+    if (found.some((t) => t === null)) return null;
+    targets[kind] = found as { id: string; label: string }[];
+  }
+  const rows: SetupRow[] = [];
+  for (const raw of r.rows) {
+    const row = object(raw);
+    if (!row || !abilityId(row.step) || !(row.target === null || target(row.target)) || !(STEP_STATES as readonly unknown[]).includes(row.state)) return null;
+    if (!(row.detail === null || typeof row.detail === "string")) return null;
+    rows.push({ step: row.step, target: row.target as string | null, state: row.state as StepState, detail: row.detail === null ? null : cut(row.detail as string, SETUP_DETAIL_LIMIT) });
+  }
+  return { at: r.at, targets, rows };
 }
 
 function id(value: unknown): value is string {
@@ -532,6 +595,8 @@ export function parseDeskFrame(data: string): DeskFrame | null {
       return { t: "land-stop" };
     case "library":
       return commitId(f.commit) ? { t: "library", commit: f.commit } : null;
+    case "setup":
+      return abilityId(f.ability) && (f.target === null || target(f.target)) && typeof f.run === "boolean" ? { t: "setup", ability: f.ability, target: f.target, run: f.run } : null;
     case "attach": {
       const session = sessionRef(f.session);
       const choice = f.choice === undefined ? undefined : modelChoice(f.choice);
@@ -565,7 +630,7 @@ export function parseBoxFrame(data: string): BoxFrame | null {
         url: f.url,
         hot: f.hot as string[],
         repos: slugs,
-        ...(Array.isArray(f.caps) ? { caps: f.caps.filter((c): c is string => c === "config" || c === "terminal" || c === "info") } : {}),
+        ...(Array.isArray(f.caps) ? { caps: f.caps.filter((c): c is string => c === "config" || c === "terminal" || c === "info" || c === "setup") } : {}),
         ...(harnesses ? { harnesses } : {}),
       };
     }
@@ -641,6 +706,14 @@ export function parseBoxFrame(data: string): BoxFrame | null {
       if (!count(f.seq) || !id(f.id) || typeof f.pr !== "string" || !PR.test(f.pr) || typeof f.text !== "string" || f.text === "") return null;
       if (f.session !== undefined && !id(f.session)) return null;
       return { t: "landed", seq: f.seq, id: f.id, pr: f.pr, text: cut(f.text, TEXT_LIMIT), ...(f.session === undefined ? {} : { session: f.session }) };
+    case "setup": {
+      const report = setupReport(f.report);
+      return abilityId(f.ability) && report ? { t: "setup", ability: f.ability, report } : null;
+    }
+    case "setup-turn":
+      if (!abilityId(f.ability) || !abilityId(f.step) || !(f.target === null || target(f.target))) return null;
+      if (typeof f.title !== "string" || f.title.trim() === "" || typeof f.text !== "string" || f.text.trim() === "") return null;
+      return { t: "setup-turn", ability: f.ability, step: f.step, target: f.target, title: cut(f.title, TAB_TITLE_LIMIT), text: cut(f.text, SETUP_TEXT_LIMIT) };
     default:
       return null;
   }

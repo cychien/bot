@@ -9,6 +9,7 @@ import { join } from "node:path";
 import { homedir } from "node:os";
 import { FRESH_READING, INITIALIZE_LINE, LIMIT, type Reading, childEnv, choiceArgs, choiceLines, pickable, unsetModel, inTerminal, limitResetsAt, mcpConfig, parseLine, spawnSpec, translate, userLine } from "../claude.ts";
 import { SECRET_ENV } from "../owner.ts";
+import { botHome, claudeArgs } from "../home.ts";
 import { claudeMessages, claudeModel, claudeProjectDir, readText } from "./transcripts.ts";
 import type { BoxConfig } from "../config.ts";
 import type { BackfillMessage } from "../../../chat/src/wire.ts";
@@ -38,7 +39,7 @@ export class ClaudeHarness implements Harness {
 
   terminal(spec: TerminalOpen): TerminalSpec {
     return {
-      argv: [this.config.claude, "--resume", spec.native, "--mcp-config", mcpConfig(this.config, spec.session.id, spec.owner), ...choiceArgs(this.config, spec.choice)],
+      argv: [this.config.claude, "--resume", spec.native, "--mcp-config", mcpConfig(this.config, spec.session.id, spec.owner), ...claudeArgs(botHome(this.env.HOME ?? homedir())), ...choiceArgs(this.config, spec.choice)],
       env: { ...childEnv(this.env, this.config.modelAuth, this.config, spec.machine), ...(spec.owner ? { [SECRET_ENV]: spec.owner.secret } : {}) },
       cwd: this.config.project.dir,
     };

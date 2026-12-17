@@ -16,6 +16,7 @@ const accountOf = (token) => (token.startsWith("cs2.") ? token.split(".")[1] : "
 const setupPermits = [];
 
 let pool = null;
+let ownerLogin = null;
 const poolCalls = [];
 
 async function wakeMachine(account, bot, machine, why, warm) {
@@ -309,6 +310,23 @@ export class GatewayRpc extends WorkerEntrypoint {
     return githubConnections.get(bot) ?? null;
   }
 
+  async githubOwner() {
+    return ownerLogin === null ? null : { login: ownerLogin };
+  }
+
+  async githubOwnerLink(token, bot) {
+    return { url: `https://github.com/login/oauth/authorize?state=${bot}` };
+  }
+
+  async githubApprove(token, repo, number) {
+    botCalls.push(["githubApprove", repo, number]);
+    return ownerLogin === null ? { error: "Sign in to GitHub as yourself first, from the bot's settings, so an approval is yours." } : { ok: true };
+  }
+
+  async signOwnerIn(login) {
+    ownerLogin = login;
+  }
+
   async githubDetach(token, bot) {
     botCalls.push(["githubDetach", bot]);
     githubConnections.delete(bot);
@@ -358,6 +376,7 @@ export class GatewayRpc extends WorkerEntrypoint {
     slackLinks.length = 0;
     githubConnections.clear();
     googleConnections.clear();
+    ownerLogin = null;
     await this.usePool({ wake: { kind: "waking", generation: 1 } });
     poolCalls.length = 0;
     LIBRARY_HEAD = "b".repeat(40);

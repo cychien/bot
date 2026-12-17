@@ -18,8 +18,10 @@ import { DeskLink, Doorbell, holdAction } from "./link.ts";
 import { Journal } from "./journal.ts";
 import { LandDrain } from "./land.ts";
 import { spawnRun } from "./abilities.ts";
+import { botHome } from "./home.ts";
+import { Setup, type SetupAsk, setupSummary } from "./setup.ts";
 import { LibrarySync, LibraryWatch } from "./library.ts";
-import { ConfigSync, configUrl, syncPaths } from "./sync.ts";
+import { ConfigSync, configUrl, installedAbilities, syncPaths } from "./sync.ts";
 import { previewMain } from "./preview/cli.ts";
 
 async function readStdin(): Promise<string> {
@@ -32,7 +34,7 @@ import { Terminals } from "./terminal.ts";
 import type { OwnerChannel } from "./owner.ts";
 import { GatewayAuth } from "./machineauth.ts";
 import { turnContent } from "./attachments.ts";
-import type { BusyReason, DeskFrame, HarnessId, ModelOption } from "../../chat/src/wire.ts";
+import type { BuckyAnswer, BusyReason, DeskFrame, HarnessId, ModelOption, SetupReport } from "../../chat/src/wire.ts";
 import { busyWhy, sameWhy } from "./sleep.ts";
 
 export const TICK_MS = 1000;
@@ -57,7 +59,7 @@ export async function start(config: BoxConfig, env: NodeJS.ProcessEnv = process.
   const journal = Journal.open(join(config.home, "journal.jsonl"));
   let rangAt: number | null = Date.now();
   const home = env.HOME ?? homedir();
-  const loaded = [join(home, ".claude", "skills"), join(config.project.dir, ".claude", "skills")];
+  const loaded = [join(home, ".claude", "skills"), join(config.project.dir, ".claude", "skills"), join(home, ".agents", "manual")];
   const commands = new Commands(
     loaded,
     [...loaded, join(home, ".agents", "skills")],
@@ -95,6 +97,8 @@ export async function start(config: BoxConfig, env: NodeJS.ProcessEnv = process.
     () => {
       supervisor.refresh();
       commands.rescan();
+      // A new bundle can change an ability's steps or config: look again, which runs the steps marked auto.
+      for (const held of installedAbilities(syncPaths(home, config.home).manifest)) void checkSetup(held.install.id, { run: false, target: null });
     },
     fetch,
     { skit: config.skit, skitState, checkout: config.checkout, run: spawnRun },
@@ -140,6 +144,7 @@ export async function start(config: BoxConfig, env: NodeJS.ProcessEnv = process.
       else if (frame.t === "land-stop") land.stop();
       else if (frame.t === "library") library.sync(frame.commit);
       else if (frame.t === "sync") settings.need(frame.rev);
+      else if (frame.t === "setup") void checkSetup(frame.ability, { run: frame.run, target: frame.target });
       else if (frame.t === "welcome") {
         const forgotten = (frame.open ?? []).filter((turn) => journal.turn(turn) === null);
         if (forgotten.length) link.sendOffer({ t: "forgotten", turns: forgotten });
@@ -155,6 +160,34 @@ export async function start(config: BoxConfig, env: NodeJS.ProcessEnv = process.
       for (const [harness, list] of models) link.sendOffer({ t: "models", models: list, harness });
     },
   });
+  const setup = new Setup({
+    run: spawnRun,
+    checkout: config.checkout,
+    state: join(config.home, "setup.json"),
+    turn: (ability, step, target, title, text) => link.sendOffer({ t: "setup-turn", ability, step, target, title, text }),
+    manual: botHome(home).manual,
+    now: Date.now,
+  });
+  let setups = Promise.resolve();
+  /** One ability's setup looked at, and run as asked, one at a time; the Desk hears the report. */
+  const checkSetup = (ability: string, ask: SetupAsk): Promise<SetupReport | null> => {
+    const done = setups.then(async () => {
+      const held = installedAbilities(syncPaths(home, config.home).manifest).find((a) => a.install.id === ability);
+      if (!held) return null;
+      const report = await setup.report(held.install, ask, held.machineDone);
+      link.sendOffer({ t: "setup", ability, report });
+      return report;
+    });
+    setups = done.then(() => undefined, (error) => console.error(`box: setup ${ability}:`, error));
+    return done;
+  };
+  const setupTool = async (args: Record<string, unknown>): Promise<BuckyAnswer> => {
+    const held = installedAbilities(syncPaths(home, config.home).manifest);
+    const ability = typeof args.ability === "string" ? args.ability : held.length === 1 ? held[0]!.install.id : null;
+    if (ability === null) return { ok: false, text: `Name the ability: ${held.map((a) => a.install.id).join(", ") || "none is installed"}.` };
+    const report = await checkSetup(ability, { run: true, target: typeof args.target === "string" ? args.target : null }).catch(() => null);
+    return report ? { ok: true, text: setupSummary(report) } : { ok: false, text: `${ability} is not installed on this bot.` };
+  };
   supervisor.recover();
   void (gatewayAuth?.ready() ?? Promise.resolve()).then(() => supervisor.catalogs());
   commands.rescan();
@@ -165,7 +198,7 @@ export async function start(config: BoxConfig, env: NodeJS.ProcessEnv = process.
     if (warm) void (gatewayAuth?.ready() ?? Promise.resolve()).then(() => supervisor.warm(warm));
   });
   const port = await doorbell.listen();
-  const owner = new OwnerTools((session) => supervisor.inflight(session), (frame) => link.emit(frame), (call) => forward(config.desk, config.botToken, call));
+  const owner = new OwnerTools((session) => supervisor.inflight(session), (frame) => link.emit(frame), (call) => (call.tool === "setup" ? setupTool((call.args ?? {}) as Record<string, unknown>) : forward(config.desk, config.botToken, call)));
   ownerChannel = await owner.listen();
   supervisor.offer(ownerChannel);
   let lastTick = Date.now();

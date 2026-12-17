@@ -20,9 +20,9 @@ import { isBotAttachment } from "./attachments";
 import { type Generation, type Hold, type LivenessReport, type MachineRef, SPRITES, type WakeAnswer, type WakeReason } from "../../gateway/src/machine";
 import { type DeskFacts, confirmIdle, interacted, livenessReport } from "./liveness";
 import { type ConfigOutcome, Versions } from "./versions";
-import { catalog } from "./abilities";
-import { type Item, type Settings, parseChange } from "./config";
-import { LIBRARY_IMPORT } from "./libraryImport";
+import { cardData, catalog, hostFeature } from "./abilities";
+import { BUILT_IN } from "./abilityFormat";
+import { type Item, type Settings } from "./config";
 import { directAsk, eventRunKey, fired, runInput, standing, type Standing } from "./rules";
 import { type Outbox, nextPost, posted, replyChanged } from "./replies";
 import { type ConnectionView, type ConnectorEvent, EVENT_KINDS, type Principal, type ReplyTarget, type Triggered } from "../../gateway/src/connector";
@@ -31,7 +31,7 @@ import { type Automation, type AutomationRow, type BotConnection, type Scheduled
 import { migrateDesk } from "./tables";
 import { DurableObject } from "cloudflare:workers";
 import type { Notice } from "../../gateway/src/contract";
-import { type BotView, type CardView, type Catalogs, type ClientFrame, DEFAULT_MODEL, type EventBody, type LibrarySync, type TabView, tabTitle, type MessageView, type Process, type Role, SNAPSHOT_MESSAGES, type ServerFrame, type TranscriptStep, type TurnView, fold, light, parseClientFrame, transcript } from "./clientwire";
+import { type BotView, type CardView, type Catalogs, storedCard, type ClientFrame, DEFAULT_MODEL, type EventBody, type LibrarySync, type TabView, tabTitle, type MessageView, type Process, type Role, SNAPSHOT_MESSAGES, type ServerFrame, type TranscriptStep, type TurnView, fold, light, parseClientFrame, transcript } from "./clientwire";
 import type { Env } from "./env";
 import {
   type BotState,
@@ -58,7 +58,7 @@ import {
   reach,
   resendOnHello,
 } from "./model";
-import { clientCard, limitedLine } from "./render";
+import { askedLine, limitedLine } from "./render";
 import type { LandReview } from "../../relay/src/env";
 import { type PushSubscription, type Vapid, sendPush } from "./webpush";
 import { type BackfillState, type HarnessSession, type LogMessage, SEED_MESSAGES, accepted as consumedTurn, commitPage, planSwitch, prepareTurn, switchedTo, takeForTerminal, wrote } from "./context";
@@ -79,6 +79,8 @@ interface Attachment {
   terminal?: boolean;
   /** The box gives outside content to its harness as information (its hello's `info` cap). */
   information?: boolean;
+  /** The box judges and runs abilities' setup (its hello's `setup` cap). */
+  setup?: boolean;
   synced?: number;
   sprite: string;
   token: string;
@@ -122,6 +124,8 @@ export const BOX_SILENT_MS = 90_000;
 export const TOKEN_RECHECK_MS = 5 * 60_000;
 /** How long a device may stay away and still catch up event by event instead of from a snapshot. */
 export const EVENT_TTL_MS = 30 * 24 * 3600_000;
+/** A box that links after its abilities' setup went this long unchecked looks again, to find what was added meanwhile. */
+export const SETUP_STALE_MS = 3600_000;
 /** How long a finished turn's transcript, its tool calls' inputs and outputs, stays readable. */
 export const TRANSCRIPT_TTL_MS = 30 * 24 * 3600_000;
 
@@ -230,9 +234,9 @@ export class Desk extends DurableObject<Env> {
     this.intoTabs(Date.now());
     migrateDesk(this.sql);
     if (this.setting("context_positions") === null) this.giveContextPositions();
-    this.versions = new Versions(ctx.storage, (bot) => this.connections(bot));
+    this.versions = new Versions(ctx.storage, (bot) => this.connections(bot), () => this.ownerSignIns());
     if (this.setting("coding_given") === null) this.giveCoding();
-    if (this.setting("library_given") === null) this.giveLibrary();
+    if (this.setting("library_given") !== null) this.takeLibraryBack();
     this.updateAbilities();
     for (const table of RETIRED_TABLES) this.sql.exec(`DROP TABLE IF EXISTS ${table}`);
     this.sql.exec("DROP INDEX IF EXISTS turns_open");
@@ -385,35 +389,23 @@ export class Desk extends DurableObject<Env> {
     for (const project of this.projects()) {
       for (const item of this.versions.settings(project.name)?.items ?? []) {
         const version = item.kind === "ability" ? catalog().get(item.key)?.version : undefined;
-        if (item.kind === "ability" && version && item.body.version !== version) this.versions.give(project.name, { kind: "ability", key: item.key, body: { version } }, now);
+        if (item.kind === "ability" && version && item.body.version !== version) this.versions.give(project.name, { kind: "ability", key: item.key, body: { ...item.body, version } }, now);
       }
     }
   }
 
-  /** The founder's bots had the library's instructions and skills from skit; they now come from the shared settings, after
-   * any shared instructions the founder wrote, and never over a shared skill of the same name. */
-  private giveLibrary(): void {
-    if (this.account() === FOUNDER) {
-      const now = Date.now();
-      const shared = this.versions.settings("*")?.items ?? [];
-      const written = shared.flatMap((item) => (item.kind === "instructions" ? [item.body.text.trimEnd()] : []))[0] ?? "";
-      const imported = LIBRARY_IMPORT.instructions.trim();
-      if (!written.includes(imported)) {
-        this.versions.give("*", { kind: "instructions", key: "", body: { text: written ? `${written}\n\n${imported}\n` : `${imported}\n` } }, now);
-      }
-      for (const skill of LIBRARY_IMPORT.skills) {
-        if (shared.some((item) => item.kind === "skill" && item.key === skill.key)) continue;
-        const change = parseChange("*", { op: "put", item: { kind: "skill", key: skill.key, body: { files: skill.files } } });
-        if (typeof change === "string" || change.op !== "put") console.error(JSON.stringify({ event: "chat.library_refused", skill: skill.key, message: change }));
-        else this.versions.give("*", change.item, now);
-      }
-    }
-    this.sql.exec("INSERT OR REPLACE INTO settings (key, value) VALUES ('library_given', '1')");
+  /** Every account starts with empty shared settings, so the library once given to the founder's goes back. */
+  private takeLibraryBack(): void {
+    this.versions.takeBackShared(Date.now());
+    this.sql.exec("DELETE FROM settings WHERE key = 'library_given'");
   }
 
   /** Whether the bot takes land work: an ability it has turns it on. */
   private lands(bot: string): boolean {
-    return this.versions.abilities(bot).some((id) => catalog().get(id)?.features.includes("land"));
+    return this.versions.abilities(bot).some((id) => {
+      const m = catalog().get(id);
+      return m !== undefined && hostFeature(m, "land");
+    });
   }
 
   private giveContextPositions(): void {
@@ -715,7 +707,7 @@ export class Desk extends DurableObject<Env> {
     const result = this.versions.settle(scope, id, allow);
     if (result.error !== undefined || result.duplicate) return result;
     if (allow) this.changed(scope, id);
-    this.settleCard(`v:${id}`, allow ? "approved" : "declined", allow ? "Allowed" : "Declined", Date.now());
+    this.settleCard(`v:${id}`, "closed", allow ? "Allowed" : "Declined", Date.now());
     return result;
   }
 
@@ -829,6 +821,17 @@ export class Desk extends DurableObject<Env> {
     }
   }
 
+  /** From the gateway: the account owner signed in to a connector as themselves, or that sign-in went. */
+  async ownerSignedIn(provider: string, login: string | null): Promise<void> {
+    if (login === null) this.sql.exec("DELETE FROM settings WHERE key = ?", `owner:${provider}`);
+    else this.sql.exec("INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)", `owner:${provider}`, login);
+    for (const project of this.projects()) this.event(project.name, { kind: "info", bot: project.name, rev: Number(this.projectRow(project.name)?.rev ?? 0) }, Date.now());
+  }
+
+  private ownerSignIns(): string[] {
+    return this.sql.exec<{ key: string }>("SELECT key FROM settings WHERE key LIKE 'owner:%'").toArray().map((r) => r.key.slice("owner:".length));
+  }
+
   /** The bot's own `bucky` tools, relayed by its box. A change is the bot's, made as the info column's are, and shows
    * in the tab of the turn that made it as a card with Undo. */
   async boxChange(sprite: string, input: unknown): Promise<BuckyAnswer> {
@@ -837,8 +840,10 @@ export class Desk extends DurableObject<Env> {
     if (!project || !call) return { ok: false, text: "Bucky could not read this call." };
     const bot = project.name;
     if (call.tool === "list_settings") return listing(this.versions.settings(bot)!, call.args);
+    if (call.tool === "setup") return { ok: false, text: "setup runs on the bot's own machine; this box is too old for it." };
     const turn = call.turn === null ? null : this.turn(call.turn);
     if (!turn || turn.project !== bot) return { ok: false, text: "Settings can be changed only while a turn of this bot runs." };
+    if (call.tool === "show_card" || call.tool === "update_card") return this.cardTool(bot, turn.session, call.tool, call.args);
     const result = this.configure(bot, await requestOf(call), requestedChange(call), "bot");
     if (result.error) return { ok: false, text: result.error };
     const applied = this.versions.applied(result.id!)!;
@@ -848,14 +853,15 @@ export class Desk extends DurableObject<Env> {
   }
 
   private changeCard(bot: string, session: SessionId, applied: Applied, now: number): void {
+    const said = summarize(applied);
+    const waiting = applied.pending ? "Waiting for you: it lets people other than you set this bot off." : "";
     const card: CardView = {
       id: `v:${applied.id}`,
-      kind: "change",
-      ...summarize(applied),
+      ability: BUILT_IN,
+      card: "change",
+      data: { title: said.title, detail: [said.detail, waiting].filter(Boolean).join("\n\n"), version: applied.id, pending: applied.pending === true },
       state: "open",
-      outcome: applied.pending ? "Waiting for you: it lets people other than you set this bot off." : null,
-      links: [],
-      change: applied.pending ? { id: applied.id, pending: true } : { id: applied.id },
+      outcome: null,
     };
     this.post({ bot, session, role: "card", card }, now);
   }
@@ -863,7 +869,7 @@ export class Desk extends DurableObject<Env> {
   /** A bot's change card offers Undo only while its version is the setting's latest, as the Desk's Undo requires. */
   private supersede(bot: string, latest: Applied, now: number): void {
     const open = this.sql.exec(
-      `SELECT m.card_id, v.id AS version FROM chat_messages m JOIN config_versions v ON v.id = json_extract(m.card, '$.change.id')
+      `SELECT m.card_id, v.id AS version FROM chat_messages m JOIN config_versions v ON v.id = json_extract(m.card, '$.data.version')
        WHERE m.bot = ? AND m.card_id LIKE 'v:%' AND json_extract(m.card, '$.state') = 'open' AND v.kind = ? AND v.key = ? AND v.id != ?`,
       bot, latest.kind, latest.key, latest.id,
     ).toArray();
@@ -1353,7 +1359,7 @@ export class Desk extends DurableObject<Env> {
     this.sql.exec("DELETE FROM tabs WHERE bot = ?", bot);
     this.sql.exec("DELETE FROM events WHERE bot = ?", bot);
     this.sql.exec("DELETE FROM config_versions WHERE scope = ?", bot);
-    for (const table of ["automations", "connections", "outbox"]) this.sql.exec(`DELETE FROM ${table} WHERE bot = ?`, bot);
+    for (const table of ["automations", "connections", "outbox", "ability_setup", "setup_asks", "asks"]) this.sql.exec(`DELETE FROM ${table} WHERE bot = ?`, bot);
     this.sql.exec("DELETE FROM projects WHERE name = ?", bot);
     this.event(bot, { kind: "gone", id: bot }, Date.now());
   }
@@ -1600,6 +1606,8 @@ export class Desk extends DurableObject<Env> {
     if (frame.t === "commands") return this.commandsOf(sprite, frame.commands, now);
     if (frame.t === "models") return this.modelsOf(sprite, frame.models, frame.harness ?? "claude", now);
     if (frame.t === "library") return this.libraryOf(sprite, frame);
+    if (frame.t === "setup") return this.setupOf(sprite, frame, now);
+    if (frame.t === "setup-turn") return this.setupTurn(sprite, frame, now);
     if (frame.t === "ask" || frame.t === "notify") {
       this.needsOwner(sprite, frame, now);
       return this.send(ws, { t: "ack", seq: frame.seq });
@@ -1690,14 +1698,11 @@ export class Desk extends DurableObject<Env> {
     }
     const card: CardView = {
       id: `q:${frame.turn}:${frame.seq}`,
-      kind: "question",
-      title: "Question",
-      detail: frame.question,
+      ability: BUILT_IN,
+      card: "question",
+      data: { question: frame.question, options: frame.options, multi: frame.multi },
       state: "open",
       outcome: null,
-      links: [],
-      options: frame.options,
-      multi: frame.multi,
     };
     const asked = this.post({ bot: project.name, session: turn.session, role: "card", card }, now);
     this.notify(project.name, `Asks: ${frame.question.split("\n")[0]}`, asked.tab);
@@ -1868,7 +1873,7 @@ export class Desk extends DurableObject<Env> {
       this.ensureMain(frame.project, null, now);
       this.tabChanged(mainTab(frame.project));
     }
-    ws.serializeAttachment({ ...attachment(ws), config: !!frame.caps?.includes("config"), terminal: !!frame.caps?.includes("terminal"), information: !!frame.caps?.includes("info") });
+    ws.serializeAttachment({ ...attachment(ws), config: !!frame.caps?.includes("config"), terminal: !!frame.caps?.includes("terminal"), information: !!frame.caps?.includes("info"), setup: !!frame.caps?.includes("setup") });
     this.sql.exec("UPDATE projects SET fenced = 0, box_busy = NULL, box_harnesses = ? WHERE name = ?", JSON.stringify(frame.harnesses ?? ["claude"]), frame.project);
     const open = this.sql
       .exec<{ id: string }>("SELECT id FROM turns WHERE project = ? AND state IN ('accepted', 'started') ORDER BY queued_at LIMIT ?", frame.project, OPEN_TURNS_LIMIT)
@@ -1880,6 +1885,68 @@ export class Desk extends DurableObject<Env> {
     if (library) this.send(ws, { t: "library", commit: library });
     this.botChanged(frame.project);
     if (this.limitedUntil(now) === null) this.deliver(frame.project, ws);
+    if (attachment(ws).setup) this.setupOnWake(frame.project, ws, now);
+  }
+
+  /** On every link open: the setup asks that waited for this box, then a fresh look at each ability whose machine
+   * has not reported for an hour, which finds what the owner added to the machine meanwhile. */
+  private setupOnWake(bot: string, ws: WebSocket, now: number): void {
+    const asked = new Set<string>();
+    for (const a of this.sql.exec<{ ability: string; target: string | null; run: number }>("SELECT ability, target, run FROM setup_asks WHERE bot = ?", bot).toArray()) {
+      this.send(ws, { t: "setup", ability: a.ability, target: a.target, run: a.run === 1 });
+      asked.add(a.ability);
+    }
+    this.sql.exec("DELETE FROM setup_asks WHERE bot = ?", bot);
+    const heard = new Map(this.sql.exec<{ ability: string; at: number }>("SELECT ability, at FROM ability_setup WHERE bot = ?", bot).toArray().map((r) => [r.ability, r.at]));
+    for (const ability of this.versions.abilities(bot)) {
+      if (asked.has(ability) || (heard.get(ability) ?? 0) > now - SETUP_STALE_MS) continue;
+      this.send(ws, { t: "setup", ability, target: null, run: false });
+    }
+  }
+
+  /** The owner's Scan again (`run` false) or Set up (`run` true) on an ability's setup screen, for one target or all.
+   * A box asleep or too old for setup gets it when it next links with the `setup` cap. */
+  askSetup(bot: string, ability: string, target: string | null, run: boolean): { ok: true } | { error: string } {
+    const project = this.project(bot);
+    if (!project) return { error: "Bot not found." };
+    if (!this.versions.abilities(bot).includes(ability)) return { error: "That ability is not on this bot." };
+    const ws = this.socket(project.sprite);
+    if (ws && attachment(ws).setup) {
+      this.send(ws, { t: "setup", ability, target, run });
+      return { ok: true };
+    }
+    this.sql.exec("INSERT OR REPLACE INTO setup_asks (bot, ability, target, run, at) VALUES (?, ?, ?, ?, ?)", bot, ability, target, run ? 1 : 0, Date.now());
+    if (!ws) this.ctx.waitUntil(this.ring(project, null));
+    return { ok: true };
+  }
+
+  /** A box's setup report: kept for the setup screen, and a target it had not found before told to the owner. */
+  private setupOf(sprite: string, frame: Extract<BoxFrame, { t: "setup" }>, now: number): void {
+    const project = this.projectOfSprite(sprite);
+    if (!project || !this.versions.abilities(project.name).includes(frame.ability)) return;
+    const bot = project.name;
+    const before = this.versions.reports(bot).get(frame.ability) ?? null;
+    this.sql.exec("INSERT OR REPLACE INTO ability_setup (bot, ability, report, at) VALUES (?, ?, ?, ?)", bot, frame.ability, JSON.stringify(frame.report), now);
+    this.event(bot, { kind: "info", bot, rev: Number(this.projectRow(bot)?.rev ?? 0) }, now);
+    if (!before) return;
+    const known = new Set(Object.values(before.targets).flat().map((t) => t.id));
+    const found = Object.values(frame.report.targets).flat().filter((t) => !known.has(t.id));
+    if (found.length) {
+      const names = found.map((t) => t.label).join(", ");
+      this.notify(bot, `${catalog().get(frame.ability)?.name ?? frame.ability} found ${names}. Open its setup to set ${found.length === 1 ? "it" : "them"} up.`);
+    }
+  }
+
+  /** A setup step only the bot can do: a tab of its own, whose turn does the step. */
+  private setupTurn(sprite: string, frame: Extract<BoxFrame, { t: "setup-turn" }>, now: number): void {
+    const project = this.projectOfSprite(sprite);
+    if (!project || !this.versions.abilities(project.name).includes(frame.ability)) return;
+    const name = catalog().get(frame.ability)?.name ?? frame.ability;
+    const id = `setup:${frame.ability}:${frame.step}:${crypto.randomUUID()}`;
+    const opened = this.openRun(project, null, frame.title, `Setting up ${name}`, { id, text: frame.text, info: [] }, now);
+    this.turnChanged(id);
+    this.tabChanged(opened.tab);
+    this.dispatch(opened.session, now);
   }
 
   /** Every turn of the project waiting for its box (resendOnHello), sent over `ws`, then its due land work. */
@@ -1898,27 +1965,101 @@ export class Desk extends DurableObject<Env> {
     }
   }
 
-  /** An approval to give: a card in the chat of the bot whose session or Sprite asked. One from a machine that is no
-   * bot's gets none: its approve link is in the answer its caller got. Asked again while still open, the card moves
-   * below the bot's latest words; once decided, it stays where it is. */
+  /** An approval to give: a line in the chat of the bot whose session or Sprite asked, and a notification. One from a
+   * machine that is no bot's gets none: its approve link is in the answer its caller got. Asked again while it still
+   * waits, the line moves below the bot's latest words; once decided, it stays where it is. */
   private card(notice: Extract<Notice, { kind: "ticket" | "grant" }>, now: number): void {
     const id = notice.kind === "ticket" ? notice.ticket : notice.grant;
-    const shown = this.sql.exec("SELECT card FROM chat_messages WHERE card_id = ?", id).toArray()[0];
-    if (shown && json<CardView>(shown.card).state !== "open") return;
-    if (shown) this.sql.exec("DELETE FROM chat_messages WHERE card_id = ?", id);
+    const asked = this.sql.exec<{ message: number | null; decided: number }>("SELECT message, decided FROM asks WHERE id = ?", id).toArray()[0];
+    if (asked?.decided) return;
+    if (asked?.message != null) this.sql.exec("DELETE FROM chat_messages WHERE id = ?", asked.message);
     const session = notice.session ? this.session(notice.session) : null;
     const project = session ? this.project(session.project) : this.projectOfSprite(notice.machine);
     if (!project) return;
-    const card = clientCard(notice);
-    const shownIn = this.post({ bot: project.name, session: session?.id ?? null, role: "card", card }, now);
-    this.notify(project.name, `Needs your OK: ${card.detail.split("\n")[0]}`, shownIn.tab);
+    const line = askedLine(notice);
+    const shownIn = this.post({ bot: project.name, session: session?.id ?? null, role: "note", text: line }, now);
+    this.sql.exec("INSERT OR REPLACE INTO asks (id, bot, session, message, decided, at) VALUES (?, ?, ?, ?, 0, ?)", id, project.name, session?.id ?? null, shownIn.id, now);
+    this.notify(project.name, line.split("\n")[0]!, shownIn.tab);
+  }
+
+  /** The bot's `show_card` and `update_card` (spec/ability.md, Showing a card): only an ability this bot has, only
+   * the cards it declares, with data its fields allow. */
+  private cardTool(bot: string, session: SessionId, tool: "show_card" | "update_card", args: unknown): BuckyAnswer {
+    const a = (args && typeof args === "object" ? args : {}) as Record<string, unknown>;
+    const now = Date.now();
+    if (tool === "show_card") {
+      const ability = String(a.ability ?? "");
+      const m = catalog().get(ability);
+      if (!m || ability === BUILT_IN || !this.versions.abilities(bot).includes(ability)) return { ok: false, text: `Show only cards of an ability this bot has: ${this.versions.abilities(bot).join(", ") || "none"}.` };
+      const spec = m.cards?.[String(a.card ?? "")];
+      if (!spec) return { ok: false, text: `${m.name} has no card named ${String(a.card ?? "")}. Its cards: ${Object.keys(m.cards ?? {}).join(", ") || "none"}.` };
+      const data = cardData(spec.data, a.data);
+      if (typeof data === "string") return { ok: false, text: data };
+      const card: CardView = { id: `a:${crypto.randomUUID()}`, ability, card: String(a.card), data, state: "open", outcome: null };
+      const shown = this.post({ bot, session, role: "card", card }, now);
+      this.notify(bot, `${m.name}: ${spec.title}`, shown.tab);
+      return { ok: true, text: `Shown as card ${card.id}. Change it with update_card; close it with an outcome: ${(spec.outcomes ?? []).join(", ") || "none"}.` };
+    }
+    const id = String(a.card ?? "");
+    const row = this.sql.exec("SELECT * FROM chat_messages WHERE card_id = ? AND bot = ?", id, bot).toArray()[0];
+    const card = row ? storedCard(json<unknown>(row.card)) : null;
+    if (!row || !card || "note" in card || card.ability === BUILT_IN) return { ok: false, text: `There is no card ${id} of yours in this chat.` };
+    if (card.state !== "open") return { ok: false, text: `Card ${id} is closed already.` };
+    const spec = catalog().get(card.ability)?.cards?.[card.card];
+    if (!spec) return { ok: false, text: `Card ${id} is of a card its ability no longer has.` };
+    if (a.data !== undefined) {
+      const data = cardData(spec.data, { ...card.data, ...(a.data && typeof a.data === "object" ? (a.data as object) : {}) });
+      if (typeof data === "string") return { ok: false, text: data };
+      const updated = JSON.stringify({ ...card, data });
+      this.sql.exec("UPDATE chat_messages SET card = ? WHERE id = ?", updated, row.id);
+      this.event(bot, { kind: "message", message: toMessageView({ ...row, card: updated }) }, now);
+    }
+    if (a.outcome !== undefined) {
+      const outcome = String(a.outcome);
+      if (!(spec.outcomes ?? []).includes(outcome)) return { ok: false, text: `${outcome} is not one of this card's outcomes: ${(spec.outcomes ?? []).join(", ") || "none"}.` };
+      this.settleCard(id, "closed", outcomeWords(outcome), now);
+    }
+    return { ok: true, text: `Card ${id} updated.` };
+  }
+
+  /** The owner's tap on a card's button that only the Desk can carry out (spec/ability.md, Effects). `approved` is
+   * what an approve that succeeded through the owner's connector closes a card with. */
+  cardAction(id: string, action: string, params: Record<string, unknown>): { ok: true } | { error: string } {
+    const row = this.sql.exec("SELECT * FROM chat_messages WHERE card_id = ?", id).toArray()[0];
+    const card = row ? storedCard(json<unknown>(row.card)) : null;
+    if (!row || !card || "note" in card) return { error: "That card is not in this chat." };
+    if (card.state !== "open") return { error: "That card is closed already." };
+    const bot = String(row.bot);
+    const now = Date.now();
+    if (action === "bucky.undo" || action === "bucky.decide") {
+      if (card.ability !== BUILT_IN || card.card !== "change") return { error: "That card does not change a setting." };
+      const version = Number(card.data.version);
+      const done = action === "bucky.decide" ? this.decideChange(bot, version, params.decide === "allow") : this.configure(bot, `undo:${id}:${now}`, { op: "undo", id: version }, "user");
+      return done.error ? { error: done.error } : { ok: true };
+    }
+    if (action !== "bucky.resolve" && action !== "approved") return { error: "That button does nothing here." };
+    const outcome = action === "approved" ? "approved" : String(params.resolve ?? "");
+    const spec = catalog().get(card.ability)?.cards?.[card.card];
+    if (!spec || !(spec.outcomes ?? []).includes(outcome)) return { error: `A ${spec?.title ?? "card"} cannot end as ${outcome}.` };
+    const note = typeof params.note === "string" && params.note.trim() ? cut(params.note.trim(), 1000) : null;
+    this.settleCard(id, "closed", note ? `${outcomeWords(outcome)}: ${note}` : outcomeWords(outcome), now);
+    const session = row.session === null ? null : this.session(String(row.session));
+    if (session && !busy(this.turnsOf(session.id))) {
+      const turn = `card:${id}:${outcome}`;
+      if (!this.turn(turn)) {
+        this.insertTurn({ id: turn, session: session.id, project: session.project, text: `[bot] The owner closed the ${spec.title} card ${id} as ${outcome}${note ? `: ${note}` : "."}` }, now);
+        this.dispatch(session.id, now);
+      }
+    }
+    return { ok: true };
   }
 
   /** The card's message shows how it ended, on every device. */
   private settleCard(id: string, state: CardView["state"], outcome: string, now: number): string | null {
     const row = this.sql.exec("SELECT * FROM chat_messages WHERE card_id = ?", id).toArray()[0];
-    if (!row || json<CardView>(row.card).state !== "open") return null;
-    const card: CardView = { ...json<CardView>(row.card), state, outcome };
+    const stored = row ? storedCard(json<unknown>(row.card)) : null;
+    if (!row || !stored || "note" in stored || stored.state !== "open") return null;
+    const card: CardView = { ...stored, state, outcome };
     this.sql.exec("UPDATE chat_messages SET card = ? WHERE id = ?", JSON.stringify(card), row.id);
     this.event(String(row.bot), { kind: "message", message: toMessageView({ ...row, card: JSON.stringify(card) }) }, now);
     return String(row.bot);
@@ -2029,12 +2170,11 @@ export class Desk extends DurableObject<Env> {
         if (bot && r.state !== "closed") this.notify(bot, `${r.repo}#${r.number} ${r.state === "merged" ? "merged" : "is parked and needs you"}`);
         continue;
       }
-      const links = [...(r.preview ? [{ label: "Preview", url: r.preview }] : []), { label: "Pull request", url: r.url }];
       const shown = this.sql.exec("SELECT * FROM chat_messages WHERE card_id = ?", id).toArray()[0];
       if (shown) {
-        const card = json<CardView>(shown.card);
-        if (card.state !== "open" || JSON.stringify(card.links) === JSON.stringify(links)) continue;
-        const updated = JSON.stringify({ ...card, links });
+        const card = storedCard(json<unknown>(shown.card));
+        if (!card || "note" in card || card.state !== "open" || (card.data.preview ?? null) === (r.preview ?? null)) continue;
+        const updated = JSON.stringify({ ...card, data: { ...card.data, preview: r.preview ?? null } });
         this.sql.exec("UPDATE chat_messages SET card = ? WHERE id = ?", updated, shown.id);
         this.event(String(shown.bot), { kind: "message", message: toMessageView({ ...shown, card: updated }) }, now);
         continue;
@@ -2044,7 +2184,14 @@ export class Desk extends DurableObject<Env> {
         .toArray()
         .find((p) => json<string[]>(p.repos).includes(r.repo.toLowerCase()) && this.lands(String(p.name)));
       if (!project) continue;
-      const card: CardView = { id, kind: "review", title: `Review ${r.repo}#${r.number}`, detail: r.title, state: "open", outcome: null, links };
+      const card: CardView = {
+        id,
+        ability: "coding",
+        card: "change-ready",
+        data: { repo: r.repo, number: r.number, title: r.title, summary: r.title, url: r.url, preview: r.preview ?? null },
+        state: "open",
+        outcome: null,
+      };
       this.post({ bot: String(project.name), role: "card", card }, now);
       this.notify(String(project.name), `Review ${r.repo}#${r.number}: ${r.title}`);
     }
@@ -2055,11 +2202,18 @@ export class Desk extends DurableObject<Env> {
    * on"; the decision itself is that message. A session still working (blocked in tools' resume) is left alone: it
    * sees the decision there. */
   private decided(notice: Extract<Notice, { kind: "decided" }>, now: number): void {
-    const row = this.sql.exec("SELECT session FROM chat_messages WHERE card_id = ?", notice.id).toArray()[0];
-    if (!row) return;
-    const [state, outcome] = DECIDED_CARD[notice.status];
-    this.settleCard(notice.id, state, outcome, now);
-    const session = row.session === null ? null : this.session(String(row.session));
+    const asked = this.sql.exec<{ session: string | null; message: number | null; decided: number }>("SELECT session, message, decided FROM asks WHERE id = ?", notice.id).toArray()[0];
+    if (!asked) return;
+    if (!asked.decided) {
+      this.sql.exec("UPDATE asks SET decided = 1 WHERE id = ?", notice.id);
+      const row = asked.message === null ? undefined : this.sql.exec("SELECT * FROM chat_messages WHERE id = ?", asked.message).toArray()[0];
+      if (row) {
+        const text = `${String(row.text)}\n${DECIDED_WORD[notice.status]}`;
+        this.sql.exec("UPDATE chat_messages SET text = ? WHERE id = ?", text, row.id);
+        this.event(String(row.bot), { kind: "message", message: toMessageView({ ...row, text }) }, now);
+      }
+    }
+    const session = asked.session === null ? null : this.session(asked.session);
     if (!session || notice.status === "ended" || busy(this.turnsOf(session.id))) return;
     const id = `notice:${notice.id}`;
     if (this.turn(id)) return;
@@ -2604,25 +2758,29 @@ function finishedLine(reply: string, outcome: Outcome): string {
   return words || { stopped: "Stopped.", interrupted: "Interrupted.", error: "Stopped with an error.", limited: "Paused: the usage limit was reached.", "in-terminal": "That session is open in a terminal." }[outcome.kind as string] || "Finished.";
 }
 
-const DECIDED_CARD: Record<Extract<Notice, { kind: "decided" }>["status"], [CardView["state"], string]> = {
-  approved: ["approved", "Approved"],
-  active: ["approved", "Allowed"],
-  denied: ["declined", "Denied"],
-  ended: ["declined", "Ended"],
-};
+
+const DECIDED_WORD: Record<Extract<Notice, { kind: "decided" }>["status"], string> = { approved: "Approved", active: "Allowed", denied: "Denied", ended: "Ended" };
+
+/** An outcome as the owner reads it: "changes-asked" as "Changes asked". */
+function outcomeWords(outcome: string): string {
+  const words = outcome.replaceAll("-", " ");
+  return words.charAt(0).toUpperCase() + words.slice(1);
+}
 
 function toMessageView(r: Row): MessageView {
+  const card = r.card === null || r.card === undefined ? null : storedCard(json<unknown>(r.card));
+  const note = card && "note" in card ? card.note : null;
   return {
     id: Number(r.id),
     bot: String(r.bot),
     tab: r.tab === null || r.tab === undefined ? mainTab(String(r.bot)) : String(r.tab),
-    role: String(r.role) as Role,
-    text: String(r.text),
+    role: (note === null ? String(r.role) : "note") as Role,
+    text: note ?? String(r.text),
     turn: r.turn === null ? null : String(r.turn),
     outcome: r.outcome === null ? null : json<Outcome>(r.outcome),
     clientId: r.client_id === null ? null : String(r.client_id),
     attachments: r.attachments === null || r.attachments === undefined ? [] : json<AttachmentRef[]>(r.attachments),
-    card: r.card === null || r.card === undefined ? null : json<CardView>(r.card),
+    card: card && !("note" in card) ? card : null,
     process: r.process === null || r.process === undefined ? null : json<Process>(r.process),
     at: Number(r.at),
   };

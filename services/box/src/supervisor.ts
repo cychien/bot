@@ -14,6 +14,9 @@ import { harnesses } from "./harness/index.ts";
 import { withHandoff } from "./harness/handoff.ts";
 import { withInformation } from "./harness/information.ts";
 import { route } from "./harness/route.ts";
+import { homedir } from "node:os";
+import { type BotHome, botHome } from "./home.ts";
+import { withManualSkill } from "./manual.ts";
 
 /** Where frames go: the link numbers durable ones and journals them before it sends whatever it can. A turn is finished
  * in the journal by its `finished` frame alone. */
@@ -64,6 +67,7 @@ export class Supervisor {
   private quietSince: number;
   private owner: OwnerChannel | null = null;
   private machine: () => MachineAuth | null = () => null;
+  private readonly home: BotHome;
 
   constructor(
     config: BoxConfig,
@@ -78,6 +82,7 @@ export class Supervisor {
     this.out = out;
     this.now = now;
     this.harnesses = harnesses(config, spawner, now, env);
+    this.home = botHome(env.HOME ?? homedir());
     this.quietSince = now();
   }
 
@@ -297,7 +302,8 @@ export class Supervisor {
     this.record(hot, frame.turn, this.now());
     this.out.emit({ t: "accepted", turn: frame.turn });
     hot.inflight = frame.turn;
-    hot.process.send({ turn: frame.turn, content: withHandoff(withInformation(frame.content ?? frame.text, frame.info ?? []), frame.handoff ?? null), choice: frame.choice ?? null });
+    const content = withManualSkill(frame.content ?? frame.text, this.home);
+    hot.process.send({ turn: frame.turn, content: withHandoff(withInformation(content, frame.info ?? []), frame.handoff ?? null), choice: frame.choice ?? null });
   }
 
   /** Close the session's process so it can move to another harness; the turns waiting on it go there once it is gone. */

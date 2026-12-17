@@ -1,4 +1,5 @@
-import { type AbilityInstall, type AbilityView, catalog, installOf } from "./abilities.ts";
+import { BUILT_IN, type ConfigValue } from "./abilityFormat.ts";
+import { type AbilityInstall, type AbilityView, catalog, installOf, parseConfig } from "./abilities.ts";
 import { type AutomationBody, type AutomationRun, parseAutomation } from "./automations.ts";
 
 export type SkillFile = { path: string; text: string };
@@ -9,7 +10,7 @@ export type Item =
   | { kind: "soul" | "instructions"; key: ""; body: { text: string } }
   | { kind: "skill"; key: string; body: Skill }
   | { kind: "automation"; key: string; body: AutomationBody }
-  | { kind: "ability"; key: string; body: { version: string } };
+  | { kind: "ability"; key: string; body: { version: string; config?: Record<string, ConfigValue> } };
 
 export type Change =
   | { op: "put"; item: Item }
@@ -58,6 +59,8 @@ export interface ConnectionInfo {
 export interface BotBundle {
   rev: number;
   profile: Profile;
+  /** The bot's soul, which every harness reads before its instructions. */
+  soul: string;
   instructions: string;
   skills: (Skill & { name: string })[];
   /** The abilities installed, for the machine to put on and take off: their skills, hooks, setup, and features. */
@@ -87,7 +90,10 @@ export function parseChange(scope: string, input: unknown): Change | string {
   if (kind === "ability") {
     const manifest = typeof key === "string" ? catalog().get(key) : undefined;
     if (!manifest) return `There is no ability named ${String(key)}.`;
-    return { op: "put", item: { kind, key: manifest.id, body: { version: manifest.version } } };
+    if (manifest.id === BUILT_IN) return "Bucky's own ability is on every bot already.";
+    const config = parseConfig(manifest, body.config);
+    if (typeof config === "string") return config;
+    return { op: "put", item: { kind, key: manifest.id, body: { version: manifest.version, ...(Object.keys(config).length ? { config } : {}) } } };
   }
   if (kind === "automation") {
     const automation = parseAutomation(String(key), body);
@@ -128,6 +134,7 @@ export function parseChange(scope: string, input: unknown): Change | string {
 export function bundle(shared: Settings, own: Settings): BotBundle {
   const skills = new Map<string, Skill & { name: string }>();
   const instructions: string[] = [];
+  const souls: string[] = [];
   const abilities: AbilityInstall[] = [];
   let profile = { name: own.scope, job: "" };
   for (const item of [...shared.items, ...own.items]) {
@@ -136,10 +143,11 @@ export function bundle(shared: Settings, own: Settings): BotBundle {
     else if (item.kind === "ability") {
       const manifest = catalog().get(item.key);
       if (manifest) {
-        abilities.push(installOf(manifest));
-        instructions.push(manifest.instructions);
+        abilities.push(installOf(manifest, item.body.config ?? {}));
+        if (manifest.instructions) instructions.push(manifest.instructions);
       }
-    } else if (item.kind !== "automation") instructions.push(item.body.text);
+    } else if (item.kind === "soul") souls.push(item.body.text);
+    else if (item.kind !== "automation") instructions.push(item.body.text);
   }
-  return { rev: own.rev, profile, instructions: [profile.job, ...instructions].filter(Boolean).join("\n\n"), skills: [...skills.values()], abilities };
+  return { rev: own.rev, profile, soul: souls.join("\n\n"), instructions: [profile.job, ...instructions].filter(Boolean).join("\n\n"), skills: [...skills.values()], abilities };
 }

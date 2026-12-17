@@ -240,6 +240,13 @@ export async function clientRoute(request: Request, env: Env, path: string): Pro
     return answered(await env.GATEWAY.setCap(token, typeof cap === "number" ? cap : null));
   }
   if (path === "/v1/client/plan/billing" && method === "POST") return answered(await env.GATEWAY.billingLink(token, `${site.origin}/settings`));
+  const setup = /^\/v1\/client\/bots\/([^/]+)\/abilities\/([a-z0-9-]+)\/setup$/.exec(path);
+  if (setup && method === "POST") {
+    const b = await body(request);
+    const target = typeof b.target === "string" && b.target.length > 0 && b.target.length <= 400 ? b.target : null;
+    const asked = await desk().askSetup(decodeURIComponent(setup[1]!), setup[2]!, target, b.run === true);
+    return "error" in asked ? json(asked, 400) : json(asked);
+  }
   const info = /^\/v1\/client\/bots\/([^/]+)\/info$/.exec(path);
   if (info && (method === "GET" || method === "POST")) {
     const scope = decodeURIComponent(info[1]!);
@@ -357,10 +364,27 @@ export async function clientRoute(request: Request, env: Env, path: string): Pro
     const steps = await desk().transcript(decodeURIComponent(turn[1]!));
     return steps === null ? json({ error: "not_found" }, 404) : json({ steps });
   }
-  const card = /^\/v1\/client\/cards\/([tg]_[A-Za-z0-9_-]+)\/decide$/.exec(path);
+  if (path === "/v1/client/github/owner" && method === "GET") {
+    const owner = await env.GATEWAY.githubOwner(token);
+    return owner && "error" in owner ? json(owner, 400) : json({ login: owner?.login ?? null });
+  }
+  const ownerLink = /^\/v1\/client\/bots\/([^/]+)\/github\/owner$/.exec(path);
+  if (ownerLink && method === "POST") return answered(await env.GATEWAY.githubOwnerLink(token, decodeURIComponent(ownerLink[1]!)));
+  const card = /^\/v1\/client\/cards\/([^/]{1,300})$/.exec(path);
   if (card && method === "POST") {
-    const answer = await env.GATEWAY.decide(token, card[1]!, String((await body(request)).decision ?? ""));
-    return "error" in answer ? json(answer, 400) : json(answer);
+    const id = decodeURIComponent(card[1]!);
+    const b = await body(request);
+    const action = String(b.action ?? "");
+    const params = (b.params && typeof b.params === "object" ? b.params : {}) as Record<string, unknown>;
+    if (action === "bucky.connector") {
+      if (params.connector !== "github" || params.op !== "approve") return json({ error: "Only a GitHub approve is a connector button yet." }, 400);
+      const approved = await env.GATEWAY.githubApprove(token, String(params.repo ?? ""), Number(params.number));
+      if ("error" in approved) return json(approved, 400);
+      const closed = await desk().cardAction(id, "approved", {});
+      return "error" in closed ? json(closed, 400) : json(closed);
+    }
+    const done = await desk().cardAction(id, action, params);
+    return "error" in done ? json(done, 400) : json(done);
   }
   if (path === "/v1/client/push" && method === "GET") return json({ key: env.VAPID_PUBLIC_KEY ?? null });
   if (path === "/v1/client/push" && method === "POST") {

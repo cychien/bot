@@ -51,7 +51,15 @@ describe("parseChange", () => {
     const skill = (description: string) => ({ kind: "skill" as const, key: "report", body: { description, files: [] } });
     const shared = { scope: "*", rev: 3, synced: true, detail: null, history: [], runs: [], items: [skill("shared"), { kind: "instructions" as const, key: "" as const, body: { text: "Account rule." } }] };
     const own = { scope: "brew-site", rev: 5, synced: true, detail: null, history: [], runs: [], items: [{ kind: "profile" as const, key: "" as const, body: { name: "Brew", job: "Runs the site." } }, skill("own")] };
-    expect(bundle(shared, own)).toEqual({ rev: 5, profile: { name: "Brew", job: "Runs the site." }, instructions: "Runs the site.\n\nAccount rule.", skills: [{ name: "report", description: "own", files: [] }], abilities: [] });
+    expect(bundle(shared, own)).toEqual({ rev: 5, profile: { name: "Brew", job: "Runs the site." }, soul: "", instructions: "Runs the site.\n\nAccount rule.", skills: [{ name: "report", description: "own", files: [] }], abilities: [] });
+  });
+
+  it("gives the soul apart from the instructions, so every harness reads it first", () => {
+    const shared = { scope: "*", rev: 3, synced: true, detail: null, history: [], runs: [], items: [{ kind: "instructions" as const, key: "" as const, body: { text: "Account rule." } }] };
+    const own = { scope: "brew-site", rev: 5, synced: true, detail: null, history: [], runs: [], items: [{ kind: "soul" as const, key: "" as const, body: { text: "Calm and brief." } }, { kind: "instructions" as const, key: "" as const, body: { text: "Bot rule." } }] };
+    const made = bundle(shared, own);
+    expect(made.soul).toBe("Calm and brief.");
+    expect(made.instructions).toBe("Account rule.\n\nBot rule.");
   });
 });
 
@@ -109,6 +117,7 @@ describe("the info route", () => {
     expect(pulled).toEqual({
       rev: (await info("brew-site")).rev,
       profile: { name: "brew-site", job: "" },
+      soul: "",
       instructions: "Answer in English.",
       skills: [{ name: "weekly", description: "Sum up the week", files: [{ path: "SKILL.md", text: SKILL("Sum up the week") }] }],
       abilities: [],

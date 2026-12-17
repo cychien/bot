@@ -65,7 +65,7 @@ describe("the bot's own settings", () => {
     expect(await cards()).toEqual([
       {
         tab,
-        card: { id: `v:${id}`, kind: "change", title: 'Added routine "Morning brief"', detail: "Every day at 01:05, UTC\nSummarize the inbox", state: "open", outcome: null, links: [], change: { id } },
+        card: { id: `v:${id}`, ability: "bucky", card: "change", data: { title: 'Added routine "Morning brief"', detail: "Every day at 01:05, UTC\nSummarize the inbox", version: id, pending: false }, state: "open", outcome: null },
       },
     ]);
     expect((await info("brew-site")).history.map((v) => [v.kind, v.key, v.author, v.rule, v.added])).toEqual([["automation", "morning", "bot", undefined, true]]);
@@ -101,13 +101,14 @@ describe("the bot's own settings", () => {
     await owner({ op: "put", item: { kind: "soul", key: "", body: { text: "Calm and brief." } } }, (await info("brew-site")).rev);
     await bucky({ id: "1", tool: "change_setting", args: { change: { op: "put", item: { kind: "soul", key: "", body: { text: "Cheerful, with an emoji now and then." } } } } });
     const [{ card }] = await cards();
-    expect(card).toMatchObject({ title: "Changed soul", detail: "Cheerful, with an emoji now and then.", state: "open" });
+    expect(card).toMatchObject({ ability: "bucky", card: "change", data: { title: "Changed soul", detail: "Cheerful, with an emoji now and then.", pending: false }, state: "open" });
+    const version = Number(card!.data.version);
 
-    const undone = await owner({ op: "undo", id: card!.change!.id });
+    const undone = await owner({ op: "undo", id: version });
     expect(undone.error).toBeUndefined();
     expect(undone.items.find((i) => i.kind === "soul")!.body).toEqual({ text: "Calm and brief." });
     expect((await cards())[0]!.card).toMatchObject({ state: "closed", outcome: "Undone" });
-    const again = await owner({ op: "undo", id: card!.change!.id });
+    const again = await owner({ op: "undo", id: version });
     expect(again.history.map((v) => v.id)).toEqual(undone.history.map((v) => v.id));
   });
 
@@ -186,13 +187,16 @@ describe("a rule the bot makes that others set off", () => {
         tab,
         card: {
           id: `v:${id}`,
-          kind: "change",
-          title: 'Added rule "Triage"',
-          detail: "Anyone posts in Slack, in C1\nSort the report into bug or question.",
+          ability: "bucky",
+          card: "change",
+          data: {
+            title: 'Added rule "Triage"',
+            detail: "Anyone posts in Slack, in C1\nSort the report into bug or question.\n\nWaiting for you: it lets people other than you set this bot off.",
+            version: id,
+            pending: true,
+          },
           state: "open",
-          outcome: "Waiting for you: it lets people other than you set this bot off.",
-          links: [],
-          change: { id, pending: true },
+          outcome: null,
         },
       },
     ]);
@@ -202,7 +206,7 @@ describe("a rule the bot makes that others set off", () => {
     expect(await decide(id!, true)).toEqual({ status: 200, body: { ok: true } });
     expect(await decide(id!, true)).toEqual({ status: 200, body: { ok: true } });
     expect((await info("brew-site")).history.map((v) => [v.id, v.key, v.author, v.rule])).toEqual([[id, "triage", "bot", true]]);
-    expect((await cards()).map(({ card }) => [card.state, card.outcome])).toEqual([["approved", "Allowed"]]);
+    expect((await cards()).map(({ card }) => [card.state, card.outcome])).toEqual([["closed", "Allowed"]]);
     expect(await rows("SELECT id, connection, event FROM automations")).toEqual([{ id: "triage", connection: "slack", event: "slack.message" }]);
     expect(await decide(id!, false)).toEqual({ status: 409, body: { error: "This change was already decided." } });
   });
@@ -225,14 +229,14 @@ describe("a rule the bot makes that others set off", () => {
     await bucky({ id: "1", tool: "change_setting", args: { change: triage() } });
     const [first] = await pending();
     expect(await decide(first!, false)).toEqual({ status: 200, body: { ok: true } });
-    expect((await cards()).map(({ card }) => [card.state, card.outcome])).toEqual([["declined", "Declined"]]);
+    expect((await cards()).map(({ card }) => [card.state, card.outcome])).toEqual([["closed", "Declined"]]);
     expect(await rows("SELECT COUNT(*) AS n FROM automations")).toEqual([{ n: 0 }]);
 
     await bucky({ id: "2", tool: "change_setting", args: { change: triage() } });
     const [second] = await pending();
     const base = (await info("brew-site")).rev;
     expect((await owner(triage({ from: "owner" }), base)).error).toBeUndefined();
-    expect((await cards()).map(({ card }) => [card.state, card.outcome])).toEqual([["declined", "Declined"], ["closed", "Changed again since"]]);
+    expect((await cards()).map(({ card }) => [card.state, card.outcome])).toEqual([["closed", "Declined"], ["closed", "Changed again since"]]);
     expect(await decide(second!, true)).toEqual({ status: 409, body: { error: "This setting changed again since, so this change no longer applies." } });
     expect(await rows("SELECT json_extract(body, '$.trigger.from') AS from_ FROM automations")).toEqual([{ from_: "owner" }]);
   });
@@ -243,7 +247,7 @@ describe("a rule the bot makes that others set off", () => {
     const mine = await bucky({ id: "1", tool: "change_setting", args: { change: triage({ from: "owner" }) } });
     expect(mine.text).toMatch(/^Done: Added rule "Triage" \(change \d+\)\. The owner sees it in this chat with an Undo\.$/);
     expect(await pending()).toEqual([]);
-    expect((await cards()).map(({ card }) => card.detail)).toEqual(["You post in Slack, in C1\nSort the report into bug or question."]);
+    expect((await cards()).map(({ card }) => card.data.detail)).toEqual(["You post in Slack, in C1\nSort the report into bug or question."]);
     expect(await bucky({ id: "2", tool: "change_setting", args: { change: triage({ event: "mention" }) } })).toEqual({
       ok: false,
       text: 'Slack has no event "mention". Use one of: slack.mention, slack.message.',

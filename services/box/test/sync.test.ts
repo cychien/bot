@@ -1,8 +1,10 @@
-// The bot's settings on its machine: the bundle written where Claude Code reads it, what the last one wrote removed,
-// the library's own skills left alone, and the Desk told which revision the box holds.
+// The bot's settings on its machine: the bundle written into the bot's home, which every harness reads, with links
+// for Claude Code's skills; what the last one wrote removed, the library's and the owner's own skills left alone, and
+// the Desk told which revision the box holds.
 import { BUCKY_RULES } from "../src/bucky.ts";
+import { MEMORY_RULES } from "../src/home.ts";
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, test } from "node:test";
@@ -10,48 +12,88 @@ import type { BotBundle } from "../../chat/src/config.ts";
 import { ConfigSync, type SyncedReport, applyBundle, configUrl, syncPaths } from "../src/sync.ts";
 
 const skill = (name: string, text = `---\ndescription: ${name}\n---\n`, extra: { path: string; text: string }[] = []) => ({ name, description: name, files: [{ path: "SKILL.md", text }, ...extra] });
-const bundle = (rev: number, skills: BotBundle["skills"], instructions = "Be brief."): BotBundle => ({ rev, profile: { name: "Brew", job: "" }, instructions, skills, abilities: [] });
+const bundle = (rev: number, skills: BotBundle["skills"], instructions = "Be brief.", soul = ""): BotBundle => ({ rev, profile: { name: "Brew", job: "" }, soul, instructions, skills, abilities: [] });
 
 function machine() {
   const home = mkdtempSync(join(tmpdir(), "box-sync-"));
-  return { home, paths: syncPaths(home, join(home, ".agents", "box")) };
+  const paths = syncPaths(home, join(home, ".agents", "box"));
+  return { home, paths, skills: paths.home.skills, claude: paths.claudeSkills };
 }
 
 describe("applyBundle", () => {
-  test("writes the instructions and skills, and removes what the previous bundle wrote", () => {
-    const { home, paths } = machine();
-    assert.equal(applyBundle(paths, bundle(3, [skill("weekly", undefined, [{ path: "references/notes.md", text: "n" }]), skill("draft")])), null);
-    assert.equal(readFileSync(join(home, ".claude", "rules", "bucky.md"), "utf8"), `# Brew\n\nBe brief.\n\n${BUCKY_RULES}\n`);
-    assert.equal(readFileSync(join(paths.skills, "weekly", "references", "notes.md"), "utf8"), "n");
-    assert.deepEqual(JSON.parse(readFileSync(paths.manifest, "utf8")), { rev: 3, skills: ["weekly", "draft"], abilities: { abilities: [], targets: [], skit: false } });
+  test("writes the soul, the instructions, and the skills into the bot's home, and removes what the previous bundle wrote", () => {
+    const { home, paths, skills, claude } = machine();
+    assert.equal(applyBundle(paths, bundle(3, [skill("weekly", undefined, [{ path: "references/notes.md", text: "n" }]), skill("draft")], "Be brief.", "Calm.")), null);
+    assert.equal(readFileSync(join(home, ".agents", "AGENTS.md"), "utf8"), `# Brew\n\nBe brief.\n\n${BUCKY_RULES}\n\n${MEMORY_RULES}\n`);
+    assert.equal(readFileSync(join(home, ".agents", "SOUL.md"), "utf8"), "Calm.\n");
+    assert.equal(readFileSync(join(skills, "weekly", "references", "notes.md"), "utf8"), "n");
+    assert.equal(readlinkSync(join(claude, "weekly")), join(skills, "weekly"));
+    assert.equal(readFileSync(join(claude, "weekly", "SKILL.md"), "utf8"), "---\ndescription: weekly\n---\n");
+    assert.deepEqual(JSON.parse(readFileSync(paths.manifest, "utf8")), { rev: 3, skills: ["weekly", "draft"], abilities: { abilities: [], targets: [], skit: false }, installs: [] });
 
     applyBundle(paths, bundle(4, [skill("weekly")], ""));
-    assert.equal(existsSync(join(paths.skills, "draft")), false);
-    assert.equal(existsSync(join(paths.skills, "weekly", "references")), false);
-    assert.equal(readFileSync(join(home, ".claude", "rules", "bucky.md"), "utf8"), `# Brew\n\n${BUCKY_RULES}\n`);
+    assert.equal(existsSync(join(skills, "draft")), false);
+    assert.equal(existsSync(join(claude, "draft")), false);
+    assert.equal(existsSync(join(skills, "weekly", "references")), false);
+    assert.equal(readFileSync(join(home, ".agents", "AGENTS.md"), "utf8"), `# Brew\n\n${BUCKY_RULES}\n\n${MEMORY_RULES}\n`);
+    assert.equal(readFileSync(join(home, ".agents", "SOUL.md"), "utf8"), "");
+  });
+
+  test("makes the memory store once and never writes over what the bot remembered", () => {
+    const { home, paths } = machine();
+    applyBundle(paths, bundle(1, []));
+    const index = join(home, ".agents", "memory", "MEMORY.md");
+    assert.equal(readFileSync(index, "utf8"), "# Memory\n");
+    writeFileSync(index, "# Memory\n- [Owner](owner.md): prefers Chinese\n");
+    applyBundle(paths, bundle(2, []));
+    assert.equal(readFileSync(index, "utf8"), "# Memory\n- [Owner](owner.md): prefers Chinese\n");
+  });
+
+  test("moves what an earlier box wrote for Claude Code alone into the home", () => {
+    const { home, paths, skills, claude } = machine();
+    const rules = join(home, ".claude", "rules", "bucky.md");
+    mkdirSync(join(home, ".claude", "rules"), { recursive: true });
+    writeFileSync(rules, "# Brew\n");
+    mkdirSync(join(claude, "weekly"), { recursive: true });
+    writeFileSync(join(claude, "weekly", "SKILL.md"), "old");
+    mkdirSync(join(home, ".agents", "box"), { recursive: true });
+    writeFileSync(paths.manifest, JSON.stringify({ rev: 1, skills: ["weekly"], abilities: { abilities: [], targets: [], skit: false } }));
+    applyBundle(paths, bundle(2, [skill("weekly")]));
+    assert.equal(existsSync(rules), false);
+    assert.equal(lstatSync(join(claude, "weekly")).isSymbolicLink(), true);
+    assert.equal(readFileSync(join(skills, "weekly", "SKILL.md"), "utf8"), "---\ndescription: weekly\n---\n");
   });
 
   test("leaves a skill the library installed and says so", () => {
-    const { paths } = machine();
-    mkdirSync(join(paths.skills, "land"), { recursive: true });
-    writeFileSync(join(paths.skills, "land", "SKILL.md"), "library");
+    const { paths, skills } = machine();
+    mkdirSync(join(skills, "land"), { recursive: true });
+    writeFileSync(join(skills, "land", "SKILL.md"), "library");
     assert.equal(applyBundle(paths, bundle(2, [skill("land"), skill("weekly")])), "Skipped skills the library already installs: land.");
-    assert.equal(readFileSync(join(paths.skills, "land", "SKILL.md"), "utf8"), "library");
+    assert.equal(readFileSync(join(skills, "land", "SKILL.md"), "utf8"), "library");
     applyBundle(paths, bundle(3, []));
-    assert.equal(readFileSync(join(paths.skills, "land", "SKILL.md"), "utf8"), "library");
-    assert.equal(existsSync(join(paths.skills, "weekly")), false);
+    assert.equal(readFileSync(join(skills, "land", "SKILL.md"), "utf8"), "library");
+    assert.equal(existsSync(join(skills, "weekly")), false);
+  });
+
+  test("leaves a skill of the owner's own in Claude Code's folder alone", () => {
+    const { paths, skills, claude } = machine();
+    mkdirSync(join(claude, "notes"), { recursive: true });
+    writeFileSync(join(claude, "notes", "SKILL.md"), "mine");
+    assert.equal(applyBundle(paths, bundle(2, [skill("notes")])), "Skipped skills the library already installs: notes.");
+    assert.equal(readFileSync(join(claude, "notes", "SKILL.md"), "utf8"), "mine");
+    assert.equal(existsSync(join(skills, "notes")), false);
   });
 
   test("says nothing of a library skill that holds the same files as the bundle's", () => {
-    const { paths } = machine();
-    mkdirSync(join(paths.skills, "teach", "scripts"), { recursive: true });
-    writeFileSync(join(paths.skills, "teach", "SKILL.md"), "---\ndescription: teach\n---\n");
-    writeFileSync(join(paths.skills, "teach", "scripts", "docs.py"), "print(1)\n");
+    const { paths, skills } = machine();
+    mkdirSync(join(skills, "teach", "scripts"), { recursive: true });
+    writeFileSync(join(skills, "teach", "SKILL.md"), "---\ndescription: teach\n---\n");
+    writeFileSync(join(skills, "teach", "scripts", "docs.py"), "print(1)\n");
     const teach = skill("teach", undefined, [{ path: "scripts/docs.py", text: "print(1)\n" }]);
     assert.equal(applyBundle(paths, bundle(2, [teach])), null);
     assert.equal(applyBundle(paths, bundle(3, [skill("teach", undefined, [{ path: "scripts/docs.py", text: "print(2)\n" }])])),
       "Skipped skills the library already installs: teach.");
-    assert.equal(readFileSync(join(paths.skills, "teach", "scripts", "docs.py"), "utf8"), "print(1)\n");
+    assert.equal(readFileSync(join(skills, "teach", "scripts", "docs.py"), "utf8"), "print(1)\n");
   });
 });
 
@@ -84,23 +126,26 @@ describe("ConfigSync", () => {
     const { home, paths } = machine();
     const calls: string[][] = [];
     let setup = { code: 1, output: "no network" };
-    const host = { skit: ["skit"], skitState: join(home, "state.json"), checkout: "/repo", run: async (argv: string[]) => (calls.push(argv), argv[0] === "make" ? setup : { code: 0, output: "" }) };
-    const coding = { id: "coding", version: "1", skills: ["eng"], setup: [{ id: "previews", install: ["make", "install"], remove: ["make", "remove"] }] };
+    const repo = join(home, "repo");
+    mkdirSync(join(repo, "skills", "eng", "verify"), { recursive: true });
+    writeFileSync(join(repo, "skills", "eng", "verify", "SKILL.md"), "---\nname: verify\n---\n");
+    const host = { skit: ["skit"], skitState: join(home, "state.json"), checkout: repo, run: async (argv: string[]) => (calls.push(argv), argv[0] === "make" ? setup : { code: 0, output: "" }) };
+    const coding = { id: "coding", version: "1", package: "abilities/coding", skills: [{ use: "eng" }], machine: [{ id: "previews", run: ["make", "install"], undo: ["make", "remove"] }], steps: [], targets: {} };
     const fetcher = (async () => Response.json({ ...bundle(4, []), abilities: [coding] })) as typeof fetch;
     const reports: SyncedReport[] = [];
     const sync = new ConfigSync(paths, { url: new URL("https://app.example.com/v1/box/config"), token: "t" }, (r) => reports.push(r), () => {}, fetcher, host);
     sync.need(4);
     while (sync.busy()) await new Promise((r) => setTimeout(r, 1));
     assert.deepEqual(reports, [{ t: "synced", rev: 4, ok: false, detail: "Could not apply settings: make install exited with 1: no network" }]);
-    assert.deepEqual(JSON.parse(readFileSync(paths.manifest, "utf8")), { rev: 0, skills: [], abilities: { abilities: [], targets: ["eng"], skit: true } });
+    assert.deepEqual(JSON.parse(readFileSync(paths.manifest, "utf8")), { rev: 0, skills: [], abilities: { abilities: [], targets: ["verify"], skit: true }, installs: [] });
 
     setup = { code: 0, output: "" };
-    writeFileSync(host.skitState, JSON.stringify({ source: { kind: "git" }, selections: ["eng"], instructions_on: false }));
+    writeFileSync(host.skitState, JSON.stringify({ source: { kind: "git" }, selections: ["verify"], instructions_on: false }));
     sync.need(4);
     while (sync.busy()) await new Promise((r) => setTimeout(r, 1));
     assert.deepEqual(reports.at(-1), { t: "synced", rev: 4, ok: true, detail: null });
-    assert.deepEqual(calls, [["skit", "install", "eng", "--no-instructions", "--source", "/repo"], ["make", "install"], ["make", "install"]]);
-    assert.deepEqual(JSON.parse(readFileSync(paths.manifest, "utf8")).abilities, { abilities: [{ id: "coding", version: "1", remove: [["make", "remove"]] }], targets: ["eng"], skit: true });
+    assert.deepEqual(calls, [["skit", "install", "verify", "--no-instructions", "--source", repo], ["make", "install"], ["make", "install"]]);
+    assert.deepEqual(JSON.parse(readFileSync(paths.manifest, "utf8")).abilities, { abilities: [{ id: "coding", version: "1", remove: [["make", "remove"]], package: "abilities/coding", manual: {} }], targets: ["verify"], skit: true });
   });
 
   test("reports a failed pull with the Desk's status", async () => {

@@ -30,6 +30,33 @@ export const BUCKY_TOOLS: readonly { name: BuckyTool; description: string; input
     inputSchema: { type: "object", properties: { change: { type: "object" } }, required: ["change"] },
   },
   {
+    name: "show_card",
+    description:
+      "Show the owner one of your abilities' cards in this chat, such as Coding's change-ready card when a change waits for them: ability is the ability's id, card the card's name, and data its fields, which the answer checks. The answer gives the card's id and the outcomes that close it. Use a card only for what the owner acts on or should see at a glance; say everything else in words.",
+    inputSchema: {
+      type: "object",
+      properties: { ability: { type: "string" }, card: { type: "string" }, data: { type: "object" } },
+      required: ["ability", "card", "data"],
+    },
+  },
+  {
+    name: "update_card",
+    description: "Change a card you showed while it is open: data replaces the fields you give, and outcome, one of the card's outcomes, closes it, such as when the change it shows merged.",
+    inputSchema: { type: "object", properties: { card: { type: "string" }, data: { type: "object" }, outcome: { type: "string" } }, required: ["card"] },
+  },
+  {
+    name: "setup",
+    description:
+      "Set up one of your abilities on this machine, as its setup screen's Set up does: find what it works on (such as the repositories here), and run every setup step that can run now, in order. Call it after you clone or create a repository, or when you start work in one that is not set up, with target its folder. The answer lists each step's state; a step only you can do opens a tab of its own, and one only the owner can do says what they need to do.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        ability: { type: "string", description: "The ability's id, such as 'coding'. Leave it out when you have one ability." },
+        target: { type: "string", description: "One target to set up, such as a repository's folder. Leave it out to set up everything." },
+      },
+    },
+  },
+  {
     name: "undo_change",
     description: "Undo one change to this bot's settings by the change number change_setting answered with. Only a setting's latest change can be undone.",
     inputSchema: { type: "object", properties: { change: { type: "number" } }, required: ["change"] },

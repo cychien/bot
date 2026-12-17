@@ -1,6 +1,6 @@
 // The lines the Desk writes into a bot's chat itself, each written out by hand.
 import { describe, expect, it } from "vitest";
-import { clientCard, clock, dollars, limitedLine } from "../src/render";
+import { askedLine, clock, dollars, limitedLine } from "../src/render";
 
 const TPE = "Asia/Taipei";
 
@@ -10,22 +10,16 @@ describe("the Desk's own lines", () => {
     expect(clock(Date.UTC(2026, 11, 7, 1, 5), TPE)).toBe("Dec 7 09:05");
   });
 
-  it("approval cards for a ticket and a grant", () => {
-    expect(clientCard({ kind: "ticket", ticket: "t_1", machine: "brew-site", session: null, operation: "dfs.kw", priceUsd: 0.005, detail: "", approveUrl: "https://gw/t" })).toEqual({
-      id: "t_1",
-      kind: "ticket",
-      title: "Approve a paid call?",
-      detail: "dfs.kw · $0.0050\nfrom brew-site",
-      state: "open",
-      outcome: null,
-      links: [],
-    });
-    const grant = (capUsd: number, commands: number) => clientCard({ kind: "grant", grant: "g_1", machine: "seo", session: null, label: "Deploy", capUsd, commands, approveUrl: "u" }).detail;
+  it("an approval the gateway holds, as a line with where to decide it", () => {
+    expect(askedLine({ kind: "ticket", ticket: "t_1", machine: "brew-site", session: null, operation: "dfs.kw", priceUsd: 0.005, detail: "", approveUrl: "https://gw/t" })).toBe(
+      "Needs your OK: dfs.kw · $0.0050\nfrom brew-site. Decide it at https://gw/t",
+    );
+    const grant = (capUsd: number, commands: number) => askedLine({ kind: "grant", grant: "g_1", machine: "seo", session: null, label: "Deploy", capUsd, commands, approveUrl: "u" });
     expect([grant(5, 0), grant(0, 1), grant(0, 2), grant(2.5, 1)]).toEqual([
-      "Deploy · up to $5.00\nfrom seo",
-      "Deploy · 1 command\nfrom seo",
-      "Deploy · 2 commands\nfrom seo",
-      "Deploy · up to $2.50 and 1 command\nfrom seo",
+      "Needs your OK: a run budget, Deploy · up to $5.00\nfrom seo. Decide it at u",
+      "Needs your OK: a run budget, Deploy · 1 command\nfrom seo. Decide it at u",
+      "Needs your OK: a run budget, Deploy · 2 commands\nfrom seo. Decide it at u",
+      "Needs your OK: a run budget, Deploy · up to $2.50 and 1 command\nfrom seo. Decide it at u",
     ]);
   });
 

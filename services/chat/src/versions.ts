@@ -1,4 +1,4 @@
-import { abilityViews, catalog, missingConnectors } from "./abilities";
+import { type SetupReport, abilityViews, catalog } from "./abilities";
 import { type Automation, type AutomationBody, type AutomationRun, type BotConnection, automationProblems, needsOwner, nextDue } from "./automations";
 import type { Applied } from "./bucky";
 import { bundle, parseChange, type Item, type Settings, type Version } from "./config";
@@ -20,10 +20,14 @@ export class Versions {
   /** The bot's connections, as the Desk holds them. */
   private readonly connections: (bot: string) => BotConnection[];
 
-  constructor(storage: DurableObjectStorage, connections: (bot: string) => BotConnection[] = () => []) {
+  /** The connectors the account owner signed in to as themselves. */
+  private readonly owner: () => string[];
+
+  constructor(storage: DurableObjectStorage, connections: (bot: string) => BotConnection[] = () => [], owner: () => string[] = () => []) {
     this.storage = storage;
     this.sql = storage.sql;
     this.connections = connections;
+    this.owner = owner;
   }
 
   sharedRev() {
@@ -58,8 +62,8 @@ export class Versions {
     const runs = this.sql.exec("SELECT id, next_due, last_run_at, tab FROM automations WHERE bot = ? ORDER BY id", scope).toArray().map((row): AutomationRun => ({
       id: String(row.id), nextRunAt: row.next_due === null ? null : Number(row.next_due), lastRunAt: row.last_run_at === null ? null : Number(row.last_run_at), tab: row.tab === null ? null : String(row.tab),
     }));
-    const installed = new Map(items.flatMap((item) => (item.kind === "ability" ? [[item.key, item.body.version] as const] : [])));
-    const abilities = project && scope !== "*" ? { abilities: abilityViews(installed, this.connections(scope).map((c) => c.provider)) } : {};
+    const installed = new Map(items.flatMap((item) => (item.kind === "ability" ? [[item.key, { version: item.body.version, config: item.body.config ?? {} }] as const] : [])));
+    const abilities = project && scope !== "*" ? { abilities: abilityViews(installed, this.connections(scope).map((c) => c.provider), this.reports(scope), this.owner()) } : {};
     return { scope, rev, synced: !project || !rev || project.synced_rev === rev, detail: project?.synced_detail as string ?? null, items, history, runs, ...abilities };
   }
 
@@ -89,11 +93,7 @@ export class Versions {
       if (change.op === "undo" && latest?.undoes === change.id) return { id: latest.id, duplicate: true };
       if (base !== undefined && base !== current.rev) return { error: "Settings changed on another device. Reload before saving." };
       if (change.op === "remove" && !latest?.body) return { error: kind === "automation" ? `There is no routine named ${key}.` : "Skill not found." };
-      if (kind === "ability" && author === "bot") return { error: "Only the owner adds or removes abilities." };
-      if (change.op === "put" && change.item.kind === "ability") {
-        const blocked = missingConnectors(catalog().get(key)!, this.connections(scope).map((c) => c.provider));
-        if (blocked && latest?.body == null) return { error: blocked };
-      }
+      if (kind === "ability" && author === "bot" && !(change.op === "put" && latest?.body != null)) return { error: "Only the owner adds or removes abilities." };
       if (change.op === "put" && change.item.kind === "automation") {
         const others = Number(this.sql.exec("SELECT COUNT(*) AS n FROM automations WHERE bot = ? AND id != ?", scope, key).one().n);
         const problems = automationProblems({ id: key, ...change.item.body }, this.connections(scope), others);
@@ -128,18 +128,63 @@ export class Versions {
     });
   }
 
+  /** What each ability's setup last found on the bot's machine. */
+  reports(bot: string): Map<string, SetupReport> {
+    return new Map(this.sql.exec<{ ability: string; report: string }>("SELECT ability, report FROM ability_setup WHERE bot = ?", bot).toArray().map((r) => [r.ability, JSON.parse(r.report) as SetupReport]));
+  }
+
   /** The abilities installed on the bot. */
   abilities(bot: string): string[] {
     return (this.settings(bot)?.items ?? []).flatMap((item) => (item.kind === "ability" ? [item.key] : []));
   }
 
-  /** Lands a setting as Bucky with no check: Coding for bots made before abilities, the library for the founder once skit
-   * stopped placing it, and an installed ability moved to the version the catalog now has. */
+  /** Lands a setting as Bucky with no check: Coding for bots made before abilities, and an installed ability moved to the
+   * version the catalog now has. */
   give(scope: string, item: Item, at: number): void {
     this.storage.transactionSync(() => {
-      const version = Number(this.sql.exec("SELECT max(version) AS v FROM config_versions WHERE scope = ? AND kind = ? AND key = ?", scope, item.kind, item.key).one().v ?? 0) + 1;
+      const version = this.nextVersion(scope, item.kind, item.key);
       this.land(scope, item.kind, item.key, version, JSON.stringify(item.body), "bucky", null, `give:${scope}:${item.kind}:${item.key}:${version}`, at);
     });
+  }
+
+  /** Takes back the instructions and skills Bucky gave the shared settings: a skill goes unless the owner changed it
+   * since, and the instructions lose the text Bucky added, keeping what the owner wrote around it. */
+  takeBackShared(at: number): void {
+    this.storage.transactionSync(() => {
+      const gifts = this.sql.exec<Stored>(
+        "SELECT * FROM config_versions WHERE scope = '*' AND author = 'bucky' AND state = 'applied' AND kind IN ('instructions', 'skill') AND body IS NOT NULL ORDER BY id",
+      ).toArray();
+      for (const gift of gifts) {
+        const current = this.newest("*", gift.kind, gift.key)?.body;
+        if (!current) continue;
+        const body = gift.kind === "skill" ? (current === gift.body ? null : current) : this.instructionsWithout(gift, current);
+        if (body === current) continue;
+        const version = this.nextVersion("*", gift.kind, gift.key);
+        this.land("*", gift.kind, gift.key, version, body, "bucky", null, `take:*:${gift.kind}:${gift.key}:${version}`, at);
+      }
+    });
+  }
+
+  private instructionsWithout(gift: Stored, current: string): string | null {
+    const text = (body: string | null | undefined) => (body ? (JSON.parse(body) as { text: string }).text : "");
+    const written = text(this.newest("*", gift.kind, gift.key, gift.version)?.body).trimEnd();
+    const given = text(gift.body);
+    const added = (written && given.startsWith(`${written}\n\n`) ? given.slice(written.length + 2) : given).trim();
+    if (!text(current).includes(added)) return current;
+    const kept = text(current).replace(added, "").replace(/\n{3,}/g, "\n\n").trim();
+    return kept ? JSON.stringify({ text: `${kept}\n` }) : null;
+  }
+
+  /** The newest applied version of a setting, or the newest below version `below`. */
+  private newest(scope: string, kind: Item["kind"], key: string, below = Number.MAX_SAFE_INTEGER): Stored | undefined {
+    return this.sql.exec<Stored>(
+      "SELECT * FROM config_versions WHERE scope = ? AND kind = ? AND key = ? AND state = 'applied' AND version < ? ORDER BY version DESC LIMIT 1",
+      scope, kind, key, below,
+    ).toArray()[0];
+  }
+
+  private nextVersion(scope: string, kind: Item["kind"], key: string): number {
+    return Number(this.sql.exec("SELECT max(version) AS v FROM config_versions WHERE scope = ? AND kind = ? AND key = ?", scope, kind, key).one().v ?? 0) + 1;
   }
 
   /** The owner's Allow or Decline of a change the bot left waiting. Allow applies it on top of the setting as it is now,

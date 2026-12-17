@@ -5,15 +5,18 @@
   "scripts": {
     "deploy": "npm run build && wrangler deploy",
     "dev": "wrangler dev",
-    "test": "vitest run",
+    "test": "vitest run && node --test scripts/*.test.ts && node scripts/check-ability.ts ../../abilities/*",
     "typecheck": "tsc --noEmit && tsc --noEmit -p web",
     "types": "wrangler types",
     "build": "vite build web",
     "dev:web": "vite web"
   },
   "devDependencies": {
+    "@cfworker/json-schema": "4.1.8",
     "@cloudflare/vitest-plugin": "1.10.1",
     "@cloudflare/workers-types": "5.20261129.1",
+    "@json-render/core": "0.24.0",
+    "@json-render/react": "0.24.0",
     "@simplewebauthn/browser": "^14.2.0",
     "@types/react": "^19.3.3",
     "@types/react-dom": "^19.3.0",
@@ -27,7 +30,8 @@
     "typescript": "7.0.2",
     "vite": "^8.4.2",
     "vitest": "4.1.12",
-    "wrangler": "4.169.1"
+    "wrangler": "4.169.1",
+    "zod": "4.6.7"
   },
   "allowScripts": {
     "workerd@1.20260815.1": true,

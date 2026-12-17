@@ -9,7 +9,7 @@ import { Routines, Rules } from "./Routines";
 import { GitHub } from "./GitHub";
 import { Google } from "./Google";
 import { Slack } from "./Slack";
-import { Abilities } from "./Abilities";
+import { Abilities, AbilitySkills } from "./Abilities";
 
 type Editing =
   | { kind: "profile"; name: string; job: string }
@@ -181,6 +181,7 @@ export function BotInfo({
                   ))}
                 </ul>
               )}
+              {!shared && <AbilitySkills info={info} />}
             </section>
             {info.history.length > 0 && (
               <section className="info-section">

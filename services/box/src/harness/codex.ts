@@ -10,6 +10,7 @@ import { AuthError, summary, telemetryEnv } from "../claude.ts";
 import type { BoxConfig } from "../config.ts";
 import type { MachineAuth } from "../machineauth.ts";
 import { type OwnerChannel, SECRET_ENV } from "../owner.ts";
+import { botHome, codexOverrides } from "../home.ts";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import type { BackfillMessage } from "../../../chat/src/wire.ts";
@@ -52,9 +53,9 @@ export function codexEnv(base: NodeJS.ProcessEnv, config: BoxConfig, machine: Ma
 
 const toml = (value: string) => JSON.stringify(value);
 
-/** `-c` overrides: the gateway's provider settings, then this session's MCP servers. Header values are read by Codex
- * from the environment, so no secret is written to an argument. */
-export function codexArgs(config: BoxConfig, session: string, machine: MachineAuth | null, owner: OwnerChannel | null): string[] {
+/** `-c` overrides: the gateway's provider settings, this session's MCP servers, then the bot's home (home.ts). Header
+ * values are read by Codex from the environment, so no secret is written to an argument. */
+export function codexArgs(config: BoxConfig, session: string, machine: MachineAuth | null, owner: OwnerChannel | null, home: string): string[] {
   const overrides: string[] = [];
   for (const [key, value] of Object.entries(machine?.codex?.config ?? {})) overrides.push(`${key}=${value}`);
   overrides.push(`mcp_servers.tools.url=${toml(config.tools.href)}`, `mcp_servers.tools.bearer_token_env_var=${toml("BOT_TOKEN")}`, `mcp_servers.tools.http_headers={ "X-Session" = ${toml(session)} }`);
@@ -62,6 +63,7 @@ export function codexArgs(config: BoxConfig, session: string, machine: MachineAu
     overrides.push(`mcp_servers.chat.url=${toml(`${owner.url}/mcp/${session}`)}`, `mcp_servers.chat.bearer_token_env_var=${toml(SECRET_ENV)}`);
     overrides.push(`mcp_servers.bucky.url=${toml(`${owner.url}/bucky/${session}`)}`, `mcp_servers.bucky.bearer_token_env_var=${toml(SECRET_ENV)}`);
   }
+  overrides.push(...codexOverrides(botHome(home)));
   overrides.push("check_for_update_on_startup=false");
   return ["app-server", ...overrides.flatMap((o) => ["-c", o])];
 }
@@ -106,10 +108,14 @@ export class CodexHarness implements Harness {
 
   /** `codex resume <thread>` with the app-server's own overrides, so the TUI signs in and reaches tools as turns do. */
   terminal(spec: TerminalOpen): TerminalSpec {
-    const overrides = codexArgs(this.config, spec.session.id, spec.machine, spec.owner).slice(1);
+    const overrides = codexArgs(this.config, spec.session.id, spec.machine, spec.owner, this.home()).slice(1);
     if (spec.choice.model !== null) overrides.push("-c", `model=${toml(spec.choice.model)}`);
     if (spec.choice.effort !== null) overrides.push("-c", `model_reasoning_effort=${toml(spec.choice.effort)}`);
     return { argv: [this.config.codex, "resume", ...overrides, spec.native], env: codexEnv(this.env, this.config, spec.machine, spec.owner), cwd: this.config.project.dir };
+  }
+
+  private home(): string {
+    return this.env.HOME ?? homedir();
   }
 
   transcript(native: string): BackfillMessage[] {
@@ -135,7 +141,7 @@ export class CodexHarness implements Harness {
     } catch {
       return null;
     }
-    const child = this.spawner(this.config.codex, codexArgs(this.config, "catalog", machine, null), { cwd: this.config.project.dir, env, stdio: ["pipe", "pipe", "pipe"] });
+    const child = this.spawner(this.config.codex, codexArgs(this.config, "catalog", machine, null, this.home()), { cwd: this.config.project.dir, env, stdio: ["pipe", "pipe", "pipe"] });
     const answers = new Map<number, (result: Record<string, unknown> | null) => void>();
     child.stdin?.on("error", () => {});
     child.on("error", () => {
@@ -172,7 +178,7 @@ export class CodexHarness implements Harness {
 
   open(spec: OpenSpec, on: (event: HarnessEvent) => void): HarnessSession {
     const env = codexEnv(this.env, this.config, spec.machine, spec.owner);
-    const argv = codexArgs(this.config, spec.session.id, spec.machine, spec.owner);
+    const argv = codexArgs(this.config, spec.session.id, spec.machine, spec.owner, this.home());
     const askCatalog = !this.catalogKnown;
     return new CodexSession(this.spawner(this.config.codex, argv, { cwd: this.config.project.dir, env, detached: true, stdio: ["pipe", "pipe", "pipe"] }), spec, this.config.project.dir, this.now, askCatalog, (event) => {
       if (event.t === "catalog") {

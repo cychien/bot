@@ -1,4 +1,7 @@
 import assert from "node:assert/strict";
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { test } from "node:test";
 import type { BuckyAnswer, BuckyCall } from "../../chat/src/wire.ts";
 import { changeUrl, forward } from "../src/bucky.ts";
@@ -39,7 +42,7 @@ test("tells the model nothing changed when the Desk cannot be reached or answers
   assert.deepEqual(await forward(DESK, "bot-1", CALL, down), { ok: false, text: `Bucky could not be reached (no connection), ${refused}` });
 });
 
-test("lists bucky's three tools and relays a call with the session's running turn", async () => {
+test("lists bucky's tools and relays a call with the session's running turn", async () => {
   const sent: BuckyCall[] = [];
   const send = async (call: BuckyCall): Promise<BuckyAnswer> => {
     sent.push(call);
@@ -51,7 +54,7 @@ test("lists bucky's three tools and relays a call with the session's running tur
   const hello = (await ask({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-06-18" } })) as { result: { serverInfo: object } };
   assert.deepEqual(hello.result.serverInfo, { name: "bucky", version: "1" });
   const listed = (await ask({ jsonrpc: "2.0", id: 2, method: "tools/list" })) as { result: { tools: { name: string }[] } };
-  assert.deepEqual(listed.result.tools.map((t) => t.name), ["list_settings", "change_setting", "undo_change"]);
+  assert.deepEqual(listed.result.tools.map((t) => t.name), ["list_settings", "change_setting", "show_card", "update_card", "setup", "undo_change"]);
 
   assert.deepEqual(await ask({ jsonrpc: "2.0", id: 7, method: "tools/call", params: { name: "change_setting", arguments: CALL.args } }), {
     jsonrpc: "2.0",
@@ -94,7 +97,7 @@ test("serves bucky beside chat, behind the same secret", async () => {
 
 test("offers bucky to Codex beside chat", () => {
   const config = { tools: new URL("https://tools.example.workers.dev/mcp") } as BoxConfig;
-  const args = codexArgs(config, S, null, { url: "http://127.0.0.1:4100", secret: "s3cret" });
+  const args = codexArgs(config, S, null, { url: "http://127.0.0.1:4100", secret: "s3cret" }, mkdtempSync(join(tmpdir(), "box-home-")));
   assert.deepEqual(args.filter((a) => a.startsWith("mcp_servers.bucky")), [
     `mcp_servers.bucky.url="http://127.0.0.1:4100/bucky/${S}"`,
     'mcp_servers.bucky.bearer_token_env_var="BOX_CHAT_SECRET"',

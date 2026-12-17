@@ -142,7 +142,9 @@ export function gateway(): {
   restore(): Promise<void>;
   poolSeen(): Promise<{ op: string; machine: { origin: string }; warm: string | null }[]>;
   refuseBots(keys: string[]): Promise<void>;
-  bots(): Promise<(string | null)[][]>;
+  bots(): Promise<(string | number | null)[][]>;
+  /** The account owner signed in to GitHub as `login`, or not at all. */
+  signOwnerIn(login: string | null): Promise<void>;
   permits(): Promise<[string, string][]>;
   /** The replies the Desk posted; `fail` makes that many of the next ones fail. */
   replies(fail?: number): Promise<{ account: string; bot: string; target: { connection: string; ref: string }; text: string; handle: string | null }[]>;
@@ -173,7 +175,7 @@ export async function reset(): Promise<void> {
     vi.spyOn(state, "getWebSocketAutoResponseTimestamp").mockImplementation((ws) => new Date(quietSince.get(state.getTags(ws)[0] ?? "") ?? clock));
     for (const ws of state.getWebSockets()) ws.close(1000, "reset");
     await state.storage.deleteAlarm();
-    for (const t of ["projects", "sessions", "turns", "settings", "land_events", "push_subs", "chat_messages", "events", "tabs", "config_versions", "harness_sessions", "automations", "connections", "outbox"]) {
+    for (const t of ["projects", "sessions", "turns", "settings", "land_events", "push_subs", "chat_messages", "events", "tabs", "config_versions", "harness_sessions", "automations", "connections", "outbox", "ability_setup", "setup_asks", "asks"]) {
       state.storage.sql.exec(`DELETE FROM ${t}`);
     }
   });

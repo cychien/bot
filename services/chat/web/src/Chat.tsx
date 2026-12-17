@@ -1,15 +1,16 @@
 import { Suspense, lazy, useEffect, useLayoutEffect, useRef, useState } from "react";
 import Markdown from "react-markdown";
 import remarkGfm from "remark-gfm";
-import { type AttachmentRef, type BotView, type CardView, type Catalogs, type Command, type MessageView, type Outcome, type ProcessStep, type TabView, BOT_NAME_LIMIT, TAB_TITLE_LIMIT, attachmentProblem } from "../../src/clientwire";
+import { type AttachmentRef, type BotView, type Catalogs, type Command, type MessageView, type Outcome, type ProcessStep, type TabView, BOT_NAME_LIMIT, TAB_TITLE_LIMIT, attachmentProblem } from "../../src/clientwire";
 import { leadingCommand, suggest } from "./commands";
 import type { HarnessId } from "../../src/wire";
 import { ModelPicker } from "./ModelPicker";
 
 const TerminalView = lazy(() => import("./Terminal").then((m) => ({ default: m.TerminalView })));
 import { effortLabel, modelCommand, modelName } from "./models";
-import { botInfo, decideCard, decideChange, explain, undoChange } from "./api";
-import type { AbilityAction } from "../../src/abilities";
+import { botInfo } from "./api";
+import { AbilityCard } from "./Cards";
+import type { ActionView, ManualSkill } from "../../src/abilities";
 import type { LinkState } from "./socket";
 import { Process } from "./Process";
 import type { Live, Mark, Pending } from "./store";
@@ -377,7 +378,7 @@ export function Chat(props: Props) {
           <p className="muted center">{tab.main ? `Say hello to ${bot.name}.` : `A new line of work for ${bot.name}.`}</p>
         )}
         {messages.map((m) => (
-          <Message key={m.id} message={m} onAnswer={(text) => props.onSend(text, [])} />
+          <Message key={m.id} message={m} onAnswer={(text) => props.onSend(text, [])} offline={link !== "open"} />
         ))}
         {pending.map((p) => (
           <div key={p.clientId} className="row owner">
@@ -447,10 +448,28 @@ function tabName(tab: TabView): string {
   return tab.main ? "Main" : tab.title || "New tab";
 }
 
-function Message({ message, onAnswer }: { message: MessageView; onAnswer: (text: string) => void }) {
+/** A note's text with its https links made links, such as where the owner decides an approval. */
+function linked(text: string) {
+  return text.split(/(https:\/\/[^\s]+)/).map((part, i) =>
+    i % 2 ? (
+      <a key={i} href={part} target="_blank" rel="noreferrer">
+        {part}
+      </a>
+    ) : (
+      part
+    ),
+  );
+}
+
+/** A card's button puts text in the composer of the chat on screen for the owner to finish. */
+const COMPOSE = "bucky:compose";
+
+function Message({ message, onAnswer, offline }: { message: MessageView; onAnswer: (text: string) => void; offline: boolean }) {
   if (message.role === "divider") return <p className="divider">New conversation</p>;
-  if (message.role === "note") return <p className="note">{message.text}</p>;
-  if (message.role === "card" && message.card) return message.card.kind === "question" ? <Question card={message.card} onAnswer={onAnswer} /> : <Card card={message.card} bot={message.bot} />;
+  if (message.role === "note") return <p className="note">{linked(message.text)}</p>;
+  if (message.role === "card" && message.card) {
+    return <AbilityCard card={message.card} host={{ send: onAnswer, compose: (text) => window.dispatchEvent(new CustomEvent(COMPOSE, { detail: text })), offline }} />;
+  }
   if (message.role === "owner")
     return (
       <div className="row owner">
@@ -524,99 +543,6 @@ function withDraft(steps: ProcessStep[], draft: string): ProcessStep[] {
   return [...settled, { kind: "text", text: draft }];
 }
 
-const CHOICES: Record<CardView["kind"], [string, string, string][]> = {
-  ticket: [["approve", "Approve", "primary"], ["deny", "Deny", "quiet"]],
-  grant: [["allow", "Allow", "primary"], ["decline", "Decline", "quiet"]],
-  review: [],
-  question: [],
-  change: [["undo", "Undo", "quiet"]],
-};
-
-const PENDING_CHANGE: [string, string, string][] = [["allow", "Allow", "primary"], ["decline", "Decline", "quiet"]];
-
-/** The bot's question: tap an option to answer with it, pick several and send them, or type an answer instead. */
-function Question({ card, onAnswer }: { card: CardView; onAnswer: (text: string) => void }) {
-  const [picked, setPicked] = useState<string[]>([]);
-  const open = card.state === "open";
-  const options = card.options ?? [];
-  return (
-    <article className={`card question${open ? "" : " settled"}`} aria-label="Question">
-      <p className="card-detail">{card.detail}</p>
-      {open && options.length > 0 && (
-        <div className="card-options">
-          {options.map((o) =>
-            card.multi ? (
-              <label key={o} className={`option${picked.includes(o) ? " picked" : ""}`}>
-                <input type="checkbox" checked={picked.includes(o)} onChange={() => setPicked(picked.includes(o) ? picked.filter((x) => x !== o) : [...picked, o])} />
-                {o}
-              </label>
-            ) : (
-              <button key={o} className="option" onClick={() => onAnswer(o)}>
-                {o}
-              </button>
-            ),
-          )}
-          {card.multi && (
-            <button className="primary" disabled={picked.length === 0} onClick={() => onAnswer(picked.join(", "))}>
-              Send
-            </button>
-          )}
-        </div>
-      )}
-      {open && <p className="card-hint muted">{options.length ? "Or type your own answer." : "Type your answer below."}</p>}
-      {card.outcome && <p className={`card-outcome ${card.state}`}>{card.outcome}</p>}
-    </article>
-  );
-}
-
-function Card({ card, bot }: { card: CardView; bot: string }) {
-  const [busy, setBusy] = useState<string | null>(null);
-  const [problem, setProblem] = useState<string | null>(null);
-  const open = card.state === "open";
-  const choices = card.change?.pending ? PENDING_CHANGE : CHOICES[card.kind];
-
-  async function choose(decision: string) {
-    setBusy(decision);
-    setProblem(null);
-    try {
-      if (card.change?.pending) await decideChange(bot, card.change.id, decision === "allow");
-      else if (card.kind === "change" && card.change) await undoChange(bot, card.change.id);
-      else await decideCard(card.id, decision);
-    } catch (error) {
-      setProblem(explain(error));
-    } finally {
-      setBusy(null);
-    }
-  }
-
-  return (
-    <article className={`card ${card.kind}${open ? "" : " settled"}`} aria-label={card.title}>
-      <h3>{card.title}</h3>
-      <p className="card-detail">{card.detail}</p>
-      {card.links.length > 0 && (
-        <p className="card-links">
-          {card.links.map((l) => (
-            <a key={l.url} href={l.url} target="_blank" rel="noreferrer">
-              {l.label}
-            </a>
-          ))}
-        </p>
-      )}
-      {open && choices.length > 0 && (
-        <div className="card-actions">
-          {choices.map(([decision, label, style]) => (
-            <button key={decision} className={style} disabled={busy !== null} onClick={() => choose(decision)}>
-              {busy === decision ? "Sending…" : label}
-            </button>
-          ))}
-        </div>
-      )}
-      {problem && <p className="card-problem">{problem}</p>}
-      {card.outcome && <p className={`card-outcome ${card.state}`}>{card.outcome}</p>}
-    </article>
-  );
-}
-
 function Attachments({ items }: { items: AttachmentRef[] | undefined }) {
   if (!items?.length) return null;
   return (
@@ -647,12 +573,22 @@ function FileIcon() {
 }
 
 /** The actions of the abilities installed on `bot`, read again whenever its settings change. */
-function useAbilityActions(bot: string, seq: number | undefined): AbilityAction[] {
-  const [actions, setActions] = useState<AbilityAction[]>([]);
+/** The composer's chips from the bot's installed abilities, and their manual skills, whose questions the composer asks. */
+interface AbilityOffer {
+  actions: ActionView[];
+  skills: ManualSkill[];
+}
+
+function useAbilityActions(bot: string, seq: number | undefined): AbilityOffer {
+  const [actions, setActions] = useState<AbilityOffer>({ actions: [], skills: [] });
   useEffect(() => {
     let live = true;
     botInfo(bot).then(
-      (info) => live && setActions((info.abilities ?? []).filter((a) => a.installed !== null).flatMap((a) => a.ui.actions)),
+      (info) => {
+        if (!live) return;
+        const installed = (info.abilities ?? []).filter((a) => a.installed !== null);
+        setActions({ actions: installed.flatMap((a) => a.actions.filter((x) => x.where.includes("composer"))), skills: installed.flatMap((a) => a.skills) });
+      },
       () => {},
     );
     return () => {
@@ -670,8 +606,8 @@ function Composer(props: {
   /** The tab whose draft this is. */
   draft: string;
   commands: Command[];
-  /** The installed abilities' actions, each offered while the composer is empty. */
-  actions: AbilityAction[];
+  /** The installed abilities' actions, each offered while the composer is empty, and their manual skills. */
+  actions: AbilityOffer;
   /** Acts on a message the chat handles itself, and says whether it did. */
   onCommand: (text: string) => boolean;
   offline: boolean;
@@ -681,6 +617,7 @@ function Composer(props: {
 }) {
   const { offline, busy } = props;
   const [text, setText] = useState(() => drafts.get(props.draft) ?? "");
+  const [question, setQuestion] = useState<string | null>(null);
   const [active, setActive] = useState(0);
   const [dismissed, setDismissed] = useState<string | null>(null);
   const offered = dismissed === text ? null : suggest(props.commands, text);
@@ -692,6 +629,15 @@ function Composer(props: {
   const touch = typeof window !== "undefined" && window.matchMedia("(pointer: coarse)").matches;
   const uploading = uploads.some((u) => u.ref === null && u.error === null);
   const ready = !offline && !uploading && uploads.every((u) => u.ref) && (text.trim() !== "" || uploads.length > 0);
+
+  useEffect(() => {
+    const onCompose = (event: Event) => {
+      setText(String((event as CustomEvent<string>).detail));
+      area.current?.focus();
+    };
+    window.addEventListener(COMPOSE, onCompose);
+    return () => window.removeEventListener(COMPOSE, onCompose);
+  }, []);
 
   useLayoutEffect(() => {
     const el = area.current;
@@ -741,10 +687,12 @@ function Composer(props: {
     if (!ready) return;
     if (uploads.length === 0 && props.onCommand(text.trim())) {
       setText("");
+    setQuestion(null);
       return;
     }
     props.onSend(text.trim(), uploads.map((u) => u.ref!));
     setText("");
+    setQuestion(null);
     setUploads([]);
     setProblem(null);
   }
@@ -775,16 +723,24 @@ function Composer(props: {
           ))}
         </div>
       )}
-      {!offering && text === "" && uploads.length === 0 && props.actions.length > 0 && (
+      {question !== null && text.startsWith("/") && <p className="composer-question">{question}</p>}
+      {!offering && text === "" && uploads.length === 0 && props.actions.actions.length > 0 && (
         <div className="composer-actions" role="group" aria-label="Actions">
-          {props.actions.map((a) => (
+          {props.actions.actions.map((a) => (
             <button
               key={a.id}
               type="button"
               className="action-chip"
               disabled={offline}
               onClick={() => {
-                setText(a.prompt);
+                const effect = a.do;
+                if ("send" in effect) return props.onSend(effect.send, []);
+                if ("open" in effect) return void window.open(effect.open, "_blank", "noopener");
+                if ("skill" in effect) {
+                  if (effect.input) return props.onSend(`/${effect.skill} ${effect.input}`, []);
+                  setText(`/${effect.skill} `);
+                  setQuestion(props.actions.skills.find((s) => s.name === effect.skill)?.ask ?? null);
+                } else setText(effect.compose);
                 area.current?.focus();
               }}
             >

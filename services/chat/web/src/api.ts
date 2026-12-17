@@ -59,9 +59,9 @@ export async function enroll(code: string): Promise<void> {
   await call("POST", "/v1/client/enroll", { challengeId, response, device: deviceName() });
 }
 
-/** The owner's decision on a card, made by this signed-in device. */
-export async function decideCard(id: string, decision: string): Promise<void> {
-  await call("POST", `/v1/client/cards/${encodeURIComponent(id)}/decide`, { decision });
+/** The owner's tap on a card button the Desk carries out (spec/ability.md, Effects). */
+export async function cardAction(id: string, action: string, params: Record<string, unknown>): Promise<void> {
+  await call("POST", `/v1/client/cards/${encodeURIComponent(id)}`, { action, params });
 }
 
 export function signOut(): Promise<unknown> {
@@ -106,6 +106,11 @@ export function changeInfo(scope: string, base: number, change: Change): Promise
   return call("POST", `/v1/client/bots/${encodeURIComponent(scope)}/info`, { request: crypto.randomUUID(), base, change });
 }
 
+/** An ability's Scan again (`run` false) or Set up (`run` true) on the bot's machine, for one target or all. */
+export async function askSetup(bot: string, ability: string, run: boolean, target: string | null = null): Promise<void> {
+  await call("POST", `/v1/client/bots/${encodeURIComponent(bot)}/abilities/${encodeURIComponent(ability)}/setup`, { run, ...(target === null ? {} : { target }) });
+}
+
 /** Takes back one change of a bot's settings; the Desk refuses it once a later change of the same setting exists. */
 export async function undoChange(bot: string, id: number): Promise<void> {
   await call("POST", `/v1/client/bots/${encodeURIComponent(bot)}/info`, { request: crypto.randomUUID(), change: { op: "undo", id } });
@@ -140,6 +145,16 @@ export type GithubSettings = {
 
 export function githubSettings(bot: string): Promise<GithubSettings> {
   return call("GET", `/v1/client/bots/${encodeURIComponent(bot)}/github`);
+}
+
+/** The owner's own GitHub sign-in: their login, or null when a card's approval could not be theirs yet. */
+export function githubOwner(): Promise<{ login: string | null }> {
+  return call("GET", "/v1/client/github/owner");
+}
+
+/** Where the owner signs in to GitHub as themselves, coming back to this bot's settings. */
+export function githubOwnerLink(bot: string): Promise<{ url: string }> {
+  return call("POST", `/v1/client/bots/${encodeURIComponent(bot)}/github/owner`, {});
 }
 
 export function githubRepos(installation: number): Promise<{ id: number; slug: string; private: boolean }[]> {

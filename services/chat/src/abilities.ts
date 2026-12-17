@@ -1,49 +1,111 @@
-// An ability: skills, instructions, required connectors, machine setup, and actions, packaged and installed on a bot
-// from a catalog. It is data, not code: installing one is a setting of kind `ability`, versioned and undone like any
-// other, and the bot's bundle expands it, so uninstalling removes exactly what installing added.
+// An ability: a package installed on one bot (spec/ability.md). It is data, not code: installing one is a setting of
+// kind `ability`, versioned and undone like any other, and the bot's bundle expands it, so uninstalling removes exactly
+// what installing added.
 //
-// The catalog is this repository: `abilities/<id>/ability.json`, built into the Worker. Coding is the first.
-import coding from "../../../abilities/coding/ability.json" with { type: "json" };
+// The catalog is this repository: `abilities/<id>/ability.json`, built into the Worker, which checks every package as
+// it loads (abilityCheck.ts).
+import { type AbilityManifest, BUILT_IN, type ConfigValue, type Field, type SkillEntry, type Step, configValues, holds, skillName } from "./abilityFormat.ts";
+import { PACKAGES } from "./catalog.ts";
+import type { SetupReport, StepState } from "./wire.ts";
 
-const CONNECTOR_IDS = ["slack", "github", "google"] as const;
-type ConnectorId = (typeof CONNECTOR_IDS)[number];
-const FEATURES = ["land"] as const;
-const ID = /^[a-z0-9][a-z0-9-]{0,39}$/;
+export type { AbilityManifest } from "./abilityFormat.ts";
+export { abilityTitle } from "./catalog.ts";
+export type { SetupReport, SetupRow, StepState } from "./wire.ts";
 
-export interface AbilityAction {
+/** A command as the box runs it: its argv, with `{name}` words for its parameters. */
+export interface BoxCommand {
+  run: string[];
+  params: string[];
+  timeoutS: number;
+}
+
+/** A setup step the machine judges and runs (spec/ability.md, Setup): every kind but `connect` and `form`, which the
+ * Desk judges itself. `active` is its `when`, already decided on the bot's config. */
+export interface BoxStep {
+  id: string;
+  kind: "command" | "agent" | "external";
+  per: string | null;
+  optional: boolean;
+  auto: boolean;
+  active: boolean;
+  command: BoxCommand | null;
+  undo: BoxCommand | null;
+  check: BoxCommand | null;
+  /** What an agent step asks the bot: its prompt, or its skill, which gets the target as its input. */
+  prompt: string | null;
+  skill: string | null;
+}
+
+/** What the box needs to put an installed ability on the machine, set it up, and take it off again. */
+export interface AbilityInstall {
+  id: string;
+  version: string;
+  /** The package's folder in the box's checkout, where its commands run. */
+  package: string;
+  /** In order; a later entry overrides how an earlier bundle's skill is invoked. */
+  skills: SkillEntry[];
+  /** The setup steps that only prepare the machine (`command`, `auto`, not per target): run on install, undone on
+   * removal. */
+  machine: { id: string; run: string[]; undo: string[] | null }[];
+  /** Every setup step the machine judges, in order, among the Desk's own (each named, for order). */
+  steps: (BoxStep | { id: string; kind: "connect" | "form" })[];
+  /** How to find each kind of target. */
+  targets: Record<string, BoxCommand>;
+}
+
+/** A config field as the settings form draws it. */
+export interface FieldView {
+  key: string;
+  type: Field["type"];
+  title: string;
+  description: string;
+  required: boolean;
+  options: { value: string | number | boolean; label: string; description: string }[];
+  min: number | null;
+  max: number | null;
+  placeholder: string;
+}
+
+/** A setup step as the setup screen draws it, with a row per target when it runs per target. */
+export interface StepView {
+  id: string;
+  kind: Step["kind"];
+  title: string;
+  why: string;
+  optional: boolean;
+  per: string | null;
+  connector: string | null;
+  fields: string[];
+  body: string | null;
+  link: string | null;
+  rows: { target: string | null; label: string | null; state: StepState; detail: string | null }[];
+}
+
+export interface SetupView {
+  /** Every step without a target is done or skipped. */
+  ready: boolean;
+  steps: StepView[];
+  /** Each kind of target, with what the machine last found. */
+  targets: { kind: string; title: string; found: { id: string; label: string }[] }[];
+  /** When the machine last reported, or null when it never has. */
+  checkedAt: number | null;
+}
+
+/** An action as a device draws it: its condition already decided on this bot. */
+export interface ActionView {
   id: string;
   label: string;
-  /** Put in the composer for the owner to send. */
-  prompt: string;
+  where: ("composer" | "menu")[];
+  do: { send: string } | { compose: string } | { skill: string; input?: string } | { open: string };
 }
 
-export interface AbilityUi {
-  actions: AbilityAction[];
-}
-
-export interface AbilityManifest {
-  id: string;
+/** A manual skill as the composer offers it. */
+export interface ManualSkill {
   name: string;
-  summary: string;
-  /** Changes whenever what it installs changes. */
-  version: string;
-  /** skit targets of this repository's library (a bundle, such as `eng`, or one skill), installed on the machine with
-   * skit, which always adds the shared bundle and registers the hooks its skills bring. */
-  skills: string[];
-  /** Added to the bot's instructions while installed. */
-  instructions: string;
-  /** The bot must have each before the ability installs. */
-  connectors: ConnectorId[];
-  /** Commands (argv, no shell) the box runs from its repository checkout: `install` after the skills, `remove` before
-   * they go. Each must be safe to run again. */
-  setup: { id: string; install: string[]; remove: string[] }[];
-  /** `land`: the bot takes land work for its repositories. */
-  features: (typeof FEATURES)[number][];
-  ui: AbilityUi;
+  label: string;
+  hint: string;
+  ask: string | null;
 }
-
-/** What the box needs to put an installed ability on the machine, and to take it off again. */
-export type AbilityInstall = Pick<AbilityManifest, "id" | "version" | "skills" | "setup">;
 
 export interface AbilityView {
   id: string;
@@ -52,81 +114,240 @@ export interface AbilityView {
   /** The version on this bot, or null when it is only offered. */
   installed: string | null;
   latest: string;
-  /** What to add before it can install, or null. */
-  blocked: string | null;
-  ui: AbilityUi;
+  /** What the ability needs, for its tile: each connector with why. */
+  needs: { connector: string; why: string }[];
+  actions: ActionView[];
+  skills: ManualSkill[];
+  /** What it puts in the bot's skills, as bot info credits them to it: a skill or a whole bundle, and who starts it. */
+  uses: { use: string; invoke: "manual" | "auto" | null }[];
+  /** Its settings form and setup screen, once installed. */
+  config: { fields: FieldView[]; values: Record<string, ConfigValue> } | null;
+  setup: SetupView | null;
 }
 
-const object = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v);
-const text = (v: unknown, max: number): v is string => typeof v === "string" && v.trim().length > 0 && v.length <= max;
-const strings = (v: unknown): v is string[] => Array.isArray(v) && v.every((s) => typeof s === "string" && s.length > 0 && s.length <= 400);
-
-/** A manifest, or every reason it is not one. Every manifest in the catalog passes it in CI. */
-export function parseManifest(value: unknown): AbilityManifest | string[] {
-  if (!object(value)) return ["The manifest is not an object."];
-  const problems: string[] = [];
-  const v = value;
-  if (typeof v.id !== "string" || !ID.test(v.id)) problems.push("id: up to 40 lowercase letters, numbers, and dashes.");
-  if (!text(v.name, 40)) problems.push("name: up to 40 characters.");
-  if (!text(v.summary, 200)) problems.push("summary: up to 200 characters.");
-  if (!text(v.version, 40)) problems.push("version: up to 40 characters.");
-  if (!strings(v.skills) || !v.skills.length || !v.skills.every((s) => ID.test(s))) problems.push("skills: skit targets, such as eng or quick-feature.");
-  if (typeof v.instructions !== "string" || v.instructions.length > 16_000) problems.push("instructions: up to 16,000 characters.");
-  if (!Array.isArray(v.connectors) || !v.connectors.every((c) => (CONNECTOR_IDS as readonly unknown[]).includes(c))) problems.push(`connectors: any of ${CONNECTOR_IDS.join(", ")}.`);
-  if (!Array.isArray(v.setup) || !v.setup.every((s) => object(s) && typeof s.id === "string" && ID.test(s.id) && strings(s.install) && strings(s.remove))) {
-    problems.push("setup: steps of {id, install, remove}, each command a list of words.");
-  }
-  if (!Array.isArray(v.features) || !v.features.every((f) => (FEATURES as readonly unknown[]).includes(f))) problems.push(`features: any of ${FEATURES.join(", ")}.`);
-  const ui = object(v.ui) ? v.ui : null;
-  if (!ui || !Array.isArray(ui.actions) || !ui.actions.every((a) => object(a) && typeof a.id === "string" && ID.test(a.id) && text(a.label, 40) && text(a.prompt, 4000) && Object.keys(a).length === 3)) {
-    problems.push("ui: actions of {id, label, prompt}.");
-  }
-  const unknown = Object.keys(v).filter((k) => !KEYS.includes(k));
-  if (unknown.length) problems.push(`Unknown fields: ${unknown.join(", ")}.`);
-  if (problems.length) return problems;
-  const m = v as unknown as AbilityManifest;
-  return { id: m.id, name: m.name, summary: m.summary, version: m.version, skills: m.skills, instructions: m.instructions, connectors: m.connectors, setup: m.setup, features: m.features, ui: { actions: m.ui.actions } };
+function built(): ReadonlyMap<string, AbilityManifest> {
+  return new Map(PACKAGES.map(({ manifest }) => [(manifest as AbilityManifest).id, manifest as AbilityManifest]));
 }
 
-const KEYS = ["id", "name", "summary", "version", "skills", "instructions", "connectors", "setup", "features", "ui"];
-
-function built(values: unknown[]): ReadonlyMap<string, AbilityManifest> {
-  const found = new Map<string, AbilityManifest>();
-  for (const value of values) {
-    const manifest = parseManifest(value);
-    if (Array.isArray(manifest)) throw new Error(`An ability in the catalog is invalid: ${manifest.join(" ")}`);
-    found.set(manifest.id, manifest);
-  }
-  return found;
-}
-
-const CATALOG = built([coding]);
+const CATALOG = built();
 
 export function catalog(): ReadonlyMap<string, AbilityManifest> {
   return CATALOG;
 }
 
-export const installOf = (m: AbilityManifest): AbilityInstall => ({ id: m.id, version: m.version, skills: m.skills, setup: m.setup });
+const DEFAULT_TIMEOUT_S = 120;
 
-/** How a change to an ability reads: "the Coding ability". */
-export const abilityTitle = (id: string) => `the ${CATALOG.get(id)?.name ?? id} ability`;
+function boxCommand(m: AbilityManifest, id: string | undefined): BoxCommand | null {
+  const c = id === undefined ? undefined : m.commands?.[id];
+  return c ? { run: c.run, params: Object.keys(c.params ?? {}), timeoutS: c.timeout_s ?? DEFAULT_TIMEOUT_S } : null;
+}
 
-const PROVIDER_NAMES: Record<ConnectorId, string> = { slack: "Slack", github: "GitHub", google: "Google" };
+/** `config` is what the owner set on this bot; each step's `when` is decided on it here. */
+export function installOf(m: AbilityManifest, config: Readonly<Record<string, ConfigValue>> = {}): AbilityInstall {
+  const commands = m.commands ?? {};
+  const state = { config: configValues(m, config) };
+  const machine = m.setup.flatMap((step) =>
+    step.kind === "command" && step.auto && step.per === undefined && step.when === undefined
+      ? [{ id: step.id, run: commands[step.command]!.run, undo: step.undo ? commands[step.undo]!.run : null }]
+      : [],
+  );
+  const steps = m.setup.map((step): AbilityInstall["steps"][number] => {
+    if (step.kind === "connect" || step.kind === "form") return { id: step.id, kind: step.kind };
+    return {
+      id: step.id,
+      kind: step.kind,
+      per: step.per ?? null,
+      optional: step.optional === true,
+      auto: step.auto === true,
+      active: holds(step.when, state),
+      command: step.kind === "command" ? boxCommand(m, step.command) : null,
+      undo: step.kind === "command" ? boxCommand(m, step.undo) : null,
+      check: step.kind === "command" ? null : boxCommand(m, step.check),
+      prompt: step.kind === "agent" ? (step.prompt ?? null) : null,
+      skill: step.kind === "agent" ? (step.skill ?? null) : null,
+    };
+  });
+  const targets = Object.fromEntries(Object.entries(m.targets ?? {}).map(([name, t]) => [name, boxCommand(m, t.find)!]));
+  return { id: m.id, version: m.version, package: `abilities/${m.id}`, skills: m.skills, machine, steps, targets };
+}
+
+/** A config field's value, checked against its type, or why it cannot be one. */
+function fieldValue(field: Field, value: unknown): unknown {
+  if (value === null) return null;
+  if (field.type === "text" || field.type === "longtext") {
+    if (typeof value !== "string" || (field.max !== undefined && value.length > field.max)) return undefined;
+    return field.pattern && !new RegExp(field.pattern).test(value) ? undefined : value;
+  }
+  if (field.type === "number") return typeof value === "number" && Number.isFinite(value) && (field.min ?? -Infinity) <= value && value <= (field.max ?? Infinity) ? value : undefined;
+  if (field.type === "toggle") return typeof value === "boolean" ? value : undefined;
+  const allowed = Array.isArray(field.options) ? field.options.map((o) => o.value) : null;
+  if (field.type === "choice") return allowed === null || allowed.includes(value as string) ? value : undefined;
+  if (field.type === "list") {
+    if (!Array.isArray(value) || value.length > 200) return undefined;
+    return value.every((v) => (allowed === null ? typeof v === "string" && v.length <= 400 : allowed.includes(v))) ? value : undefined;
+  }
+  return undefined;
+}
+
+/** The config an owner saves, checked against the ability's fields, or why it cannot be saved. */
+export function parseConfig(m: AbilityManifest, value: unknown): Record<string, ConfigValue> | string {
+  if (value === undefined) return {};
+  if (!value || typeof value !== "object" || Array.isArray(value)) return "The settings are not an object.";
+  const fields = m.config ?? {};
+  const config: Record<string, ConfigValue> = {};
+  for (const [key, given] of Object.entries(value)) {
+    const field = fields[key];
+    if (!field) return `${m.name} has no setting named ${key}.`;
+    if (field.type === "secret") return `${field.title ?? key} cannot be saved here yet.`;
+    const checked = fieldValue(field, given);
+    if (checked === undefined) return `${field.title ?? key} is not a valid value.`;
+    config[key] = checked as ConfigValue;
+  }
+  return config;
+}
+
+const CARD_DATA_LIMIT = 32_000;
+
+/** A card's data as the bot gave it, checked against the card's fields, or why it cannot be shown. */
+export function cardData(fields: Readonly<Record<string, Field>>, value: unknown): Record<string, ConfigValue> | string {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return "data must be an object of the card's fields.";
+  const given = value as Record<string, unknown>;
+  const extra = Object.keys(given).find((key) => !fields[key]);
+  if (extra) return `The card has no field named ${extra}.`;
+  const data: Record<string, ConfigValue> = {};
+  for (const [key, field] of Object.entries(fields)) {
+    const v = given[key];
+    if (v === undefined || v === null) {
+      if (field.required ?? field.default === undefined) return `data.${key} is required.`;
+      data[key] = null;
+      continue;
+    }
+    const checked = fieldValue(field, v);
+    if (checked === undefined) return `data.${key} is not a valid ${field.type}.`;
+    data[key] = checked as ConfigValue;
+  }
+  return JSON.stringify(data).length > CARD_DATA_LIMIT ? "The card's data is over 32 KB." : data;
+}
+
+/** Whether a form step has what it asks for: every field it names that is required has a value. */
+function formDone(m: AbilityManifest, fields: readonly string[], values: Readonly<Record<string, ConfigValue>>): boolean {
+  return fields.every((key) => {
+    const field = m.config?.[key];
+    const required = field?.required ?? field?.default === undefined;
+    const v = values[key];
+    return !required || (v !== null && v !== undefined && v !== "" && !(Array.isArray(v) && v.length === 0));
+  });
+}
+
+function fieldView(key: string, f: Field): FieldView {
+  return {
+    key,
+    type: f.type,
+    title: f.title ?? key,
+    description: f.description ?? "",
+    required: f.required ?? f.default === undefined,
+    options: Array.isArray(f.options) ? f.options.map((o) => ({ value: o.value, label: o.label, description: o.description ?? "" })) : [],
+    min: f.min ?? null,
+    max: f.max ?? null,
+    placeholder: f.placeholder ?? "",
+  };
+}
+
+/** The setup screen for one bot: the Desk's own steps judged here, the machine's from its last report. Steps run in
+ * order: one waits while an earlier step it needs is not done. */
+export function setupView(m: AbilityManifest, config: Readonly<Record<string, ConfigValue>>, providers: readonly string[], report: SetupReport | null, owners: readonly string[] = []): SetupView {
+  const values = configValues(m, config);
+  const state = { config: values };
+  const reported = new Map((report?.rows ?? []).map((r) => [`${r.step}\u0000${r.target ?? ""}`, r]));
+  const labels = new Map(Object.values(report?.targets ?? {}).flat().map((t) => [t.id, t.label]));
+  let blocked = false;
+  const steps = m.setup.map((step): StepView => {
+    const active = holds(step.when, state);
+    const base = {
+      id: step.id, kind: step.kind, title: step.title, why: step.why, optional: step.optional === true, per: step.per ?? null,
+      connector: step.kind === "connect" ? step.connector : null, fields: step.kind === "form" ? step.fields : [],
+      body: step.kind === "external" ? step.body : null, link: step.kind === "external" ? (step.link ?? null) : null,
+    };
+    const own = (done: boolean): StepState => (!active ? "skipped" : done ? "done" : blocked ? "waiting" : "todo");
+    if (step.kind === "connect" || step.kind === "form") {
+      const asOwner = step.kind === "connect" && (m.requires.connectors ?? []).some((c) => c.id === step.connector && c.as === "owner");
+      const connected = step.kind === "connect" && providers.includes(step.connector) && (!asOwner || owners.includes(step.connector));
+      const s = own(step.kind === "connect" ? connected : formDone(m, step.fields, values));
+      if (s !== "done" && s !== "skipped" && !step.optional) blocked = true;
+      const detail = step.kind === "connect" && asOwner && providers.includes(step.connector) && !owners.includes(step.connector) ? "Sign in to it as yourself too, so an approval from a card is yours." : null;
+      return { ...base, rows: [{ target: null, label: null, state: s, detail }] };
+    }
+    const machine = (target: string | null): { state: StepState; detail: string | null } => {
+      if (!active) return { state: "skipped", detail: null };
+      const row = reported.get(`${step.id}\u0000${target ?? ""}`);
+      if (blocked && (!row || row.state !== "done")) return { state: "waiting", detail: null };
+      return row ? { state: row.state, detail: row.detail } : { state: "todo", detail: report ? null : "Not checked yet." };
+    };
+    if (step.per !== undefined) {
+      const found = report?.targets[step.per] ?? [];
+      return { ...base, rows: found.map((t) => ({ target: t.id, label: labels.get(t.id) ?? t.id, ...machine(t.id) })) };
+    }
+    const row = machine(null);
+    if (row.state !== "done" && row.state !== "skipped" && !step.optional) blocked = true;
+    return { ...base, rows: [{ target: null, label: null, ...row }] };
+  });
+  const ready = steps.filter((s) => s.per === null && !s.optional).every((s) => s.rows.every((r) => r.state === "done" || r.state === "skipped"));
+  const targets = Object.entries(m.targets ?? {}).map(([kind, t]) => ({ kind, title: t.title, found: report?.targets[kind] ?? [] }));
+  return { ready, steps, targets, checkedAt: report?.at ?? null };
+}
+
+/** The settings form: every config field but secrets, and the values on this bot. */
+export function configView(m: AbilityManifest, config: Readonly<Record<string, ConfigValue>>): { fields: FieldView[]; values: Record<string, ConfigValue> } {
+  const fields = Object.entries(m.config ?? {}).filter(([, f]) => f.type !== "secret").map(([key, f]) => fieldView(key, f));
+  return { fields, values: configValues(m, config) };
+}
+
+/** Whether an installed ability turns a Bucky feature on for its bot. */
+export const hostFeature = (m: AbilityManifest, feature: "land") => (m.requires.host ?? []).includes(feature);
+
+const PROVIDER_NAMES: Record<string, string> = { slack: "Slack", github: "GitHub", google: "Google" };
 
 /** Why the bot cannot take the ability yet, naming each connector it lacks, or null. */
 export function missingConnectors(manifest: AbilityManifest, providers: readonly string[]): string | null {
-  const missing = manifest.connectors.filter((c) => !providers.includes(c));
-  return missing.length ? `${manifest.name} needs ${missing.map((c) => PROVIDER_NAMES[c]).join(" and ")}. Add it to this bot first.` : null;
+  const missing = (manifest.requires.connectors ?? []).filter((c) => !providers.includes(c.id));
+  return missing.length ? `${manifest.name} needs ${missing.map((c) => PROVIDER_NAMES[c.id]).join(" and ")}. Add it to this bot first.` : null;
 }
 
-export function abilityViews(installed: ReadonlyMap<string, string>, providers: readonly string[]): AbilityView[] {
-  return [...CATALOG.values()].map((m) => ({
-    id: m.id,
-    name: m.name,
-    summary: m.summary,
-    installed: installed.get(m.id) ?? null,
-    latest: m.version,
-    blocked: installed.has(m.id) ? null : missingConnectors(m, providers),
-    ui: m.ui,
-  }));
+/** The manual skills an ability names with a label. A bundle's skills are known only on the machine, which offers
+ * them in the composer's / menu with every other skill it holds. */
+const manualSkills = (m: AbilityManifest): ManualSkill[] =>
+  m.skills
+    .filter((s) => s.invoke === "manual" && s.label !== undefined)
+    .map((s) => ({ name: skillName(s.use), label: s.label!, hint: s.hint ?? "", ask: s.ask ?? null }));
+
+/** The actions whose condition holds on the bot's config, in the shapes a device can carry out. */
+function actionViews(m: AbilityManifest, config: Readonly<Record<string, ConfigValue>>): ActionView[] {
+  const state = { config: configValues(m, config) };
+  return (m.actions ?? []).flatMap((a) =>
+    holds(a.when, state) && ("send" in a.do || "compose" in a.do || "skill" in a.do || "open" in a.do) ? [{ id: a.id, label: a.label, where: a.where, do: a.do as ActionView["do"] }] : [],
+  );
+}
+
+export interface Installed {
+  version: string;
+  config: Record<string, ConfigValue>;
+}
+
+export function abilityViews(installed: ReadonlyMap<string, Installed>, providers: readonly string[], reports: ReadonlyMap<string, SetupReport> = new Map(), owners: readonly string[] = []): AbilityView[] {
+  return [...CATALOG.values()].filter((m) => m.id !== BUILT_IN).map((m) => {
+    const own = installed.get(m.id);
+    return {
+      id: m.id,
+      name: m.name,
+      summary: m.summary,
+      installed: own?.version ?? null,
+      latest: m.version,
+      needs: (m.requires.connectors ?? []).map((c) => ({ connector: c.id, why: c.why })),
+      actions: actionViews(m, own?.config ?? {}),
+      skills: manualSkills(m),
+      uses: m.skills.map((s) => ({ use: s.use, invoke: s.invoke ?? null })),
+      config: own ? configView(m, own.config) : null,
+      setup: own ? setupView(m, own.config, providers, reports.get(m.id) ?? null, owners) : null,
+    };
+  });
 }
