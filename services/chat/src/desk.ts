@@ -1265,7 +1265,8 @@ export class Desk extends DurableObject<Env> {
       clientId,
       provider,
     );
-    this.sql.exec("UPDATE projects SET rev = ? WHERE name = ?", this.versions.sharedRev(), id);
+    // Never 0, which names nothing to sync: a made bot's machine needs its name, job, and Bucky's rules from the start.
+    this.sql.exec("UPDATE projects SET rev = ? WHERE name = ?", Math.max(1, this.versions.sharedRev()), id);
     this.ensureMain(id, null, now);
     send(ws, { t: "made", clientId, bot: botView(this.project(id)!, false) });
     this.tabChanged(mainTab(id));
@@ -1330,7 +1331,7 @@ export class Desk extends DurableObject<Env> {
     if (!placed.machine) return { error: "The queued machine is unavailable." };
     this.poolAnswers();
     this.sql.exec("UPDATE projects SET sprite = ?, url = ?, cell = ? WHERE name = ?", placed.machine.name, placed.machine.origin, placed.machine.cell, project.name);
-    const made = await this.env.GATEWAY.makeMachine(this.account(), project.name as BotId, placed.machine, { name: project.label ?? project.name, job: project.job ?? "", warm: null }, session);
+    const made = await this.env.GATEWAY.makeMachine(this.account(), project.name as BotId, placed.machine, { name: project.label ?? project.name, warm: null }, session);
     if ("error" in made) return { error: made.message };
     if (made.kind === "waiting") this.post({ bot: project.name, role: "note", text: startsLater(project.label ?? project.name, made) }, Date.now());
     else this.woke(project.name, { kind: "waking", generation: made.generation });

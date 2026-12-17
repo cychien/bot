@@ -685,25 +685,31 @@ describe("bots of their own", () => {
     await phone.send({ t: "make", clientId: "k1", name: "Garden Site!", job: "Keep the garden site fresh." });
     await vi.waitFor(() => expect(phone.frames.some((f) => f.t === "made")).toBe(true));
     expect(phone.frames.find((f) => f.t === "made")).toEqual({ t: "made", clientId: "k1", bot: { id: "garden-site", name: "Garden Site!", online: false, state: "making", paused: false, job: "Keep the garden site fresh.", model: null, efforts: {}, harness: "claude", harnesses: ["claude"] } });
-    expect(await gateway().bots()).toEqual([["make", "garden-site", "Keep the garden site fresh."]]);
+    expect(await gateway().bots()).toEqual([["make", "garden-site"]]);
     await phone.send({ t: "make", clientId: "k1", name: "Garden Site!", job: "Keep the garden site fresh." });
     expect(await gateway().bots()).toHaveLength(1);
 
-    await phone.send({ t: "make", clientId: "k2", name: "garden", job: "" });
-    const box = await Box.connect("bot-garden-token", GARDEN);
+    await phone.send({ t: "make", clientId: "k2", name: "garden", job: "Water the garden." });
+    const box = await Box.connect("bot-garden-token", { ...GARDEN, caps: ["config"] });
     await vi.waitFor(() => expect(views(phone.frames).at(-1)).toEqual(["garden", "ready", true]));
     expect(box.received[0]).toMatchObject({ t: "welcome" });
     expect(await notes("garden")).toEqual(["garden is ready."]);
+    // The job reaches the machine in its bundle alone, so a bot with no setting changed yet is still told to pull one.
+    expect(box.received.filter((f) => f.t === "sync")).toEqual([{ t: "sync", rev: 1 }]);
+    const bundle = await (await call("/v1/box/config", { headers: { authorization: "Bearer bot-garden-token" }, origin: null })).json();
+    expect(bundle).toMatchObject({ rev: 1, profile: { name: "garden", job: "Water the garden." }, instructions: "Water the garden." });
   });
 
-  it("holds a message to a bot being made until its box says hello, ringing no doorbell", async () => {
+  it("holds a message to a bot being made until its box says hello and holds its settings, ringing no doorbell", async () => {
     const phone = await device();
     await phone.send({ t: "make", clientId: "k1", name: "garden", job: "" });
     await phone.send({ t: "send", bot: "garden", clientId: "m1", text: "hello garden" });
     for (let i = 0; i < 5; i++) await tick(15_000);
     expect(world.rings).toEqual([]);
     expect(await notes("garden")).toEqual([]);
-    const box = await Box.connect("bot-garden-token", GARDEN);
+    const box = await Box.connect("bot-garden-token", { ...GARDEN, caps: ["config"] });
+    expect(box.turns()).toEqual([]);
+    await box.send({ t: "synced", rev: 1, ok: true, detail: null });
     await vi.waitFor(() => expect(box.turns().map((t) => t.text)).toEqual(["hello garden"]));
     expect("attachments" in box.turns()[0]!).toBe(false);
   });
@@ -717,7 +723,7 @@ describe("bots of their own", () => {
     await gateway().refuseBots([]);
     await phone.send({ t: "retry", bot: "garden" });
     await vi.waitFor(() => expect(views(phone.frames).at(-1)).toEqual(["garden", "making", false]));
-    expect(await gateway().bots()).toEqual([["make", "garden", ""], ["make", "garden", ""]]);
+    expect(await gateway().bots()).toEqual([["make", "garden"], ["make", "garden"]]);
   });
 
   it("deletes a bot: its Sprite through the gateway, its link, chat, and history, and every device hears it is gone", async () => {
@@ -731,7 +737,7 @@ describe("bots of their own", () => {
     });
     await phone.send({ t: "delete", bot: "garden" });
     await vi.waitFor(() => expect(phone.events().at(-1)).toMatchObject({ kind: "gone", id: "garden" }));
-    expect(await gateway().bots()).toEqual([["make", "garden", ""], ["delete", "bot-garden"]]);
+    expect(await gateway().bots()).toEqual([["make", "garden"], ["delete", "bot-garden"]]);
     await vi.waitFor(() => expect(box.closed).toMatchObject({ code: 1000 }));
     for (const table of ["projects", "sessions", "turns", "chat_messages", "automations", "connections"]) expect(await rows(`SELECT * FROM ${table}`), table).toEqual([]);
     expect((await rows("SELECT body FROM events")).map((r) => JSON.parse(String(r.body)).kind)).toEqual(["gone"]);

@@ -1031,13 +1031,14 @@ class RemoteSteps(unittest.TestCase):
         self.fake_skit(0)
         args = ["bot", "--sprite", "bot-garden", "--url", "https://http--bot-garden--default--acme.sprites.app", "--project", "garden"]
         given = {"BOT_TOKEN": "bot-t", "CLAUDE_CODE_OAUTH_TOKEN": "sk-ant-oat", "BOT_JOB": " Keep the garden fresh.\n"}
-        # A gateway still on an older template passes the Claude token; the fork never keeps it.
+        # A gateway from before either change passes the Claude token and the job; the fork keeps neither: the job
+        # reaches the bot in its profile.
         self.assertEqual(self.step(*args, env=given), (0, "bot: garden on bot-garden, the box started\n", ""))
         secrets = self.sprite.home / ".agents" / "secrets"
         self.assertEqual(oct(secrets.stat().st_mode & 0o777), "0o700")
         self.assertEqual({f.name: (f.read_text(), oct(f.stat().st_mode & 0o777)) for f in secrets.iterdir()},
                          {"BOT_TOKEN": ("bot-t\n", "0o600")})
-        self.assertEqual((self.sprite.home / "work" / "CLAUDE.md").read_text(), "# garden\n\nKeep the garden fresh.\n")
+        self.assertEqual(list((self.sprite.home / "work").iterdir()), [])
         self.assertEqual(json.loads(config.read_text()), {
             "sprite": "bot-garden", "url": "https://http--bot-garden--default--acme.sprites.app",
             "project": {"name": "garden", "dir": str(self.sprite.home / "work")}, "desk": "wss://d", "hold": {"graceS": 60}})

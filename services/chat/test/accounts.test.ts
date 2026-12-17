@@ -32,7 +32,8 @@ async function bGarden() {
   await phone.send({ t: "make", clientId: "kb", name: "garden", job: "" });
   await vi.waitFor(async () => expect((await fake().poolSeen()).some((c) => c.op === "make")).toBe(true));
   const sprite = (await fake().poolSeen()).find((c) => c.op === "place")!.preferred as string;
-  const box = await Box.connect(bk1("garden"), { project: "garden", sprite, url: `https://http--${sprite}--default--bot-979.sprites.app` });
+  const box = await Box.connect(bk1("garden"), { project: "garden", sprite, url: `https://http--${sprite}--default--bot-979.sprites.app`, caps: ["config"] });
+  await box.send({ t: "synced", rev: 1, ok: true, detail: null });
   await vi.waitFor(() => expect(phone.frames.some((f) => f.t === "event" && f.kind === "bot" && f.bot.id === "garden" && f.bot.online)).toBe(true));
   return { phone, box, sprite };
 }
@@ -140,7 +141,7 @@ describe("a second account (A10)", () => {
   it("deletes its bot through the gateway under its own account", async () => {
     const { phone, sprite } = await bGarden();
     await phone.send({ t: "delete", bot: "garden" });
-    await vi.waitFor(async () => expect(await gateway().bots()).toEqual([["make", "garden", ""], ["delete", sprite, B, "garden"]]));
+    await vi.waitFor(async () => expect(await gateway().bots()).toEqual([["make", "garden"], ["delete", sprite, B, "garden"]]));
   });
 });
 

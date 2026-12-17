@@ -261,8 +261,8 @@ export interface GatewayContract extends SlackContract, GithubContract, GoogleCo
    * the repository up for the next hour (`setup.ts`), and the repository is answered; otherwise null. Only the Desk calls
    * this, because only it sees what the owner typed. */
   permitSetup(machine: string, text: string): Promise<{ repo: string } | null>;
-  /** Forks the template into the Sprite `bot-<id>`, with its own bot token and `job` as its CLAUDE.md, and starts its
-   * box, whose hello tells chat the bot is ready. Safe to call again after a failure. */
+  /** Forks the template into the Sprite `bot-<id>`, with its own bot token, and starts its box, whose hello tells chat
+   * the bot is ready. Safe to call again after a failure. */
   /** A Desk's wake of one of its bots' machines, through the one pool that decides every slot. */
   wakeMachine(account: AccountId, bot: BotId, machine: MachineRef, why: WakeReason, warm: string | null): Promise<WakeAnswer>;
   /** A Desk's facts about one bot; the pool answers whether it now holds the machine's keep-awake lease. */

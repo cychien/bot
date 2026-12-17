@@ -93,9 +93,9 @@ and prints it: set the gateway's `BOT_TEMPLATE` var to it and deploy the gateway
 into the template; the next build carries it, and bots already forked keep theirs.
 
 The gateway makes a bot (`services/gateway/src/bots.ts`) over the Sprites HTTP API with the organization's token: it
-issues the bot's token, forks the template, writes `BOT_TOKEN` and `~/work/CLAUDE.md` with what the bot is for, then
-runs `remote.py bot`, which names the bot in the box's config and starts the box. Deleting a bot revokes its token and
-deletes its Sprite. While `BOT_TEMPLATE` names a checkpoint built before the model proxy, whose kept `remote.py bot`
+issues the bot's token, forks the template, then runs `remote.py bot` with `BOT_TOKEN`, which keeps the token, names
+the bot in the box's config, and starts the box. What the bot is for is its profile, which reaches the machine with its
+settings on the box's first sync. Deleting a bot revokes its token and deletes its Sprite. While `BOT_TEMPLATE` names a checkpoint built before the model proxy, whose kept `remote.py bot`
 still requires `CLAUDE_CODE_OAUTH_TOKEN`, the gateway passes its own copy of that secret; the new `remote.py bot`
 ignores it.
 
