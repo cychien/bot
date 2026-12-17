@@ -788,7 +788,7 @@ describe("the machine pool", () => {
     const calls = (await pool().poolSeen()).filter((c) => c.op === "place" || c.op === "make");
     expect(calls.map((c) => c.op)).toEqual(["place", "make"]);
     expect(calls[0]).toEqual({ op: "place", account: "owner", bot: "fern", preferred: "bot-fern", provider: "sprites" });
-    expect(calls[1]!.spec).toEqual({ name: "Fern", job: "Tend the ferns.", warm: null });
+    expect(calls[1]!.spec).toEqual({ name: "Fern", warm: null });
     expect(await rows("SELECT name, sprite, state, generation FROM projects")).toEqual([{ name: "fern", sprite: "bot-fern", state: "making", generation: 1 }]);
     expect(await rows("SELECT value FROM settings WHERE key = 'pool_ok'")).toEqual([{ value: "1" }]);
   });

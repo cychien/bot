@@ -40,7 +40,7 @@ async function machineOptions(account) {
 
 async function makeMachine(account, bot, machine, spec, session) {
   if (session !== null && (await this.signedIn(session))?.account !== account) return { error: "provider", message: "Signed out" };
-  botCalls.push(["make", bot, spec.job]);
+  botCalls.push(["make", bot]);
   if (refuse.has(`make:${bot}`)) return { error: "provider", message: "forking the template: quota_exceeded" };
   poolCalls.push({ op: "make", account, bot, machine, spec });
   return pool.make ?? { kind: "made", machine, generation: 1 };

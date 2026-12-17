@@ -7,7 +7,7 @@ The template holds what every bot shares and no secret: our Claude Code settings
 checkout of this repository with nothing selected, the shell environment, and the box registered as its `http` service
 but stopped, with ~/work as its folder. A new bot is plain: skills, hooks, land, and previews come with the abilities its
 owner installs (the Coding ability selects them in skit and prepares previews).
-The gateway forks a new bot from the checkpoint this prints (`BOT_TEMPLATE`), writes the bot's secrets and job, and
+The gateway forks a new bot from the checkpoint this prints (`BOT_TEMPLATE`), writes the bot's secrets, and
 runs the kept `remote.py bot` there, which names the bot in the box's config and starts it. Anything every bot should
 have goes into the template; the next build carries it. Building again replaces nothing a bot already forked.
 """

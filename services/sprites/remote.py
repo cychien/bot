@@ -496,7 +496,7 @@ def update_skills():
 
 
 def bot(a):
-    """Make a fork of the template this bot: its secrets and job from the environment, its box's config naming the
+    """Make a fork of the template this bot: its secrets from the environment, its box's config naming the
     bot's Sprite, URL, and id, and the box started."""
     config_file = agents() / "box" / "config.json"
     config = read_json(config_file)
@@ -510,7 +510,6 @@ def bot(a):
         write(private_dir(agents() / "secrets") / name, value + "\n", 0o600)
     work = home() / "work"
     work.mkdir(exist_ok=True)
-    write(work / "CLAUDE.md", f"# {a.project}\n\n{os.environ.get('BOT_JOB', '').strip()}\n")
     config.update({"sprite": a.sprite, "url": a.url, "project": {"name": a.project, "dir": str(work)}})
     write_json(config_file, config)
     no_attribution()

@@ -93,7 +93,7 @@ it("shares one cold epoch read and refreshes it after sixty seconds", async () =
 
 describe("a second account's bots and approvals (A10, A12)", () => {
   const second = accountId("accccccccccccccc");
-  const spec = { name: "Garden", job: "", warm: null };
+  const spec = { name: "Garden", warm: null };
   const machine = (name: string) => ({ provider: "sprites", cell: "org", name, origin: `https://http--${name}--default--org.sprites.app` });
 
   beforeEach(async () => {

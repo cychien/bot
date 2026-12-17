@@ -145,7 +145,7 @@ describe("machine RPC authorization", () => {
   beforeEach(async () => sellAll(0, 1));
   const rpc = exports.GatewayRpc;
   const garden = who("garden");
-  const spec = { name: "Garden", job: "tend", warm: null };
+  const spec = { name: "Garden", warm: null };
 
   it("requires a live session and an exact placement before minting, revoking or destroying", async () => {
     const session = await ledger(env).createClientSession("owner phone");
@@ -397,14 +397,14 @@ describe("the machine pool against Sprites", () => {
     expect(fly.log).toEqual(["fork bot-fern"]);
   });
 
-  it("starts a placed machine through admission, with its token and job only on the machine", async () => {
+  it("starts a placed machine through admission, with its token only on the machine", async () => {
     await sellAll();
     await pool().placeMachine(who("fern"), "bot-fern");
     const start = { argv: ["python3", "-I", "remote.py", "bot"], env: { BOT_GIT_NAME: "owner" }, timeoutMs: 60_000 };
-    expect(await pool().makeMachine(who("fern"), ref("fern"), { name: "Fern", job: "tend", warm: null }, "sg_token", start)).toEqual({ kind: "made", machine: ref("fern"), generation: 1 });
-    expect(fly.execs).toEqual([{ name: "bot-fern", argv: ["python3", "-I", "remote.py", "bot"], env: { BOT_GIT_NAME: "owner", BOT_TOKEN: "sg_token", BOT_JOB: "tend" } }]);
+    expect(await pool().makeMachine(who("fern"), ref("fern"), { name: "Fern", warm: null }, "sg_token", start)).toEqual({ kind: "made", machine: ref("fern"), generation: 1 });
+    expect(fly.execs).toEqual([{ name: "bot-fern", argv: ["python3", "-I", "remote.py", "bot"], env: { BOT_GIT_NAME: "owner", BOT_TOKEN: "sg_token" } }]);
     expect(fly.log).toEqual(["fork bot-fern", "hold bot-fern", "exec bot-fern python3"]);
-    expect(await pool().makeMachine(who("other"), ref("fern"), { name: "x", job: "", warm: null }, "t", start)).toEqual({ error: "provider", message: "bot-fern is not this bot's machine." });
+    expect(await pool().makeMachine(who("other"), ref("fern"), { name: "x", warm: null }, "t", start)).toEqual({ error: "provider", message: "bot-fern is not this bot's machine." });
   });
 
   it("keeps a spare ready in the cell, booted once and asleep, and gives it to the next new bot", async () => {
@@ -429,7 +429,7 @@ describe("the machine pool against Sprites", () => {
     }
     await pool().placeMachine(who("fern"), "bot-fern");
     const start = { argv: ["true"], env: {}, timeoutMs: 1000 };
-    expect(await pool().makeMachine(who("fern"), ref("fern"), { name: "Fern", job: "", warm: null }, "t", start)).toEqual({ kind: "waiting", ahead: 0, behind: "account", share: 2 });
+    expect(await pool().makeMachine(who("fern"), ref("fern"), { name: "Fern", warm: null }, "t", start)).toEqual({ kind: "waiting", ahead: 0, behind: "account", share: 2 });
     expect(fly.execs).toEqual([]);
   });
 
@@ -441,16 +441,15 @@ describe("the machine pool against Sprites", () => {
     }
     await pool().placeMachine(who("fern"), "bot-fern");
     const start = { argv: ["true"], env: {}, timeoutMs: 1000 };
-    await pool().makeMachine(who("fern"), ref("fern"), { name: "Fern", job: "", warm: null }, "t", start);
+    await pool().makeMachine(who("fern"), ref("fern"), { name: "Fern", warm: null }, "t", start);
     told.length = 0;
     fly.log.length = 0;
     await pool().report(who("a"), ref("a"), report(1, 2, { busy: [] }));
     await pool().leave(ref("a"));
     expect(told).toEqual([{ account: "owner", bot: "fern", state: { kind: "admitted", generation: 1, why: "create" } }]);
     expect(fly.log.filter((l) => l.includes("bot-fern"))).toEqual(["hold bot-fern"]);
-    const resume = () => exports.GatewayRpc.makeMachine(FOUNDER, who("fern").bot, ref("fern"), { name: "Fern", job: "changed", warm: null }, null);
+    const resume = () => exports.GatewayRpc.makeMachine(FOUNDER, who("fern").bot, ref("fern"), { name: "Fern", warm: null }, null);
     expect(await resume()).toMatchObject({ kind: "made", machine: ref("fern"), generation: 1 });
-    expect(fly.execs.at(-1)?.env.BOT_JOB).toBe("");
     expect(await resume()).toHaveProperty("error");
     expect(fly.execs.map((e) => e.name)).toEqual(["bot-fern"]);
     expect(fly.log.filter((l) => l.includes("bot-fern"))).toEqual(["hold bot-fern", "exec bot-fern python3"]);

@@ -58,7 +58,7 @@ interface Cell {
   reconciledAt: number;
 }
 
-/** How a provider's machine starts the box: the command, the environment besides the token and job, and how long. */
+/** How a provider's machine starts the box: the command, the environment besides the token, and how long. */
 export interface BoxStart {
   argv: string[];
   env: Record<string, string>;
@@ -541,7 +541,7 @@ export class MachinePool extends DurableObject<Env> {
     try {
       if (admission.kind === "go" && admission.evict) await this.evict(cell, admission.evict);
       if (!held) await p.keepAwake(ref, now + HOLD_MS);
-      const done = await p.exec(ref, start.argv, { ...start.env, BOT_TOKEN: token, BOT_JOB: spec.job }, start.timeoutMs);
+      const done = await p.exec(ref, start.argv, { ...start.env, BOT_TOKEN: token }, start.timeoutMs);
       if (done.exit !== 0) return { error: "provider", message: `Starting its box exited ${done.exit}: ${(done.stderr || done.stdout).trim().slice(-300)}` };
     } catch (error) {
       return { error: "provider", message: (error as Error).message };

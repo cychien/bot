@@ -163,7 +163,6 @@ export interface Hold {
 /** What a new bot's machine starts with. */
 export interface MachineSpec {
   name: string;
-  job: string;
   /** The session of the bot's first words, which its box opens as it boots (A1). */
   warm: string | null;
 }

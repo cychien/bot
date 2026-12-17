@@ -9,7 +9,7 @@ const REMOTE = `${HOME}/.agents/sprites/remote.py`;
 const STEP_TIMEOUT_MS = 120_000;
 
 /** How a bot's Sprite starts its box: `remote.py bot` writes the config and the secrets as the Sprite's own user (the
- * Sprites file API would write them as root). The pool adds BOT_TOKEN and BOT_JOB. */
+ * Sprites file API would write them as root). The pool adds BOT_TOKEN. */
 export function boxStart(env: Env, sprite: string, url: string, bot: string): BoxStart {
   return {
     argv: ["python3", "-I", REMOTE, "bot", "--sprite", sprite, "--url", url, "--project", bot],
