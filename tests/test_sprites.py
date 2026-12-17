@@ -783,6 +783,7 @@ class Template(Harness):
             ([*SCP, str(SPRITES / "remote.py"), "bot-template--default--acme@sprites.dev:/tmp/sprites-remote.py"], None),
             (self.tstep("keep"), None),
             (self.tstep("claude", "--tools", urls["tools"]), None),
+            ([*self.TGUEST, shlex.join(["sh", "-c", template.SKIT_UNINSTALL])], None),
             ([*SCP, str(ROOT / "install.py"), "bot-template--default--acme@sprites.dev:/tmp/bot-install.py"], None),
             ([*self.TGUEST, shlex.join(["python3", "-I", "/tmp/bot-install.py", "--agent", "claude", "--no-instructions", "--ref", "main"])], None),
             ([*self.TGUEST, shlex.join(["sh", "-c", project.SKIT_UPDATE])], None),

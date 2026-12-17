@@ -20,6 +20,8 @@ import remote
 import sprites2
 
 SPRITE = "bot-template"
+# The Sprite is built on again and again, and `skit install` only ever adds to what is selected.
+SKIT_UNINSTALL = '[ ! -f "$HOME/.agents/skit/state.json" ] || exec python3 "$HOME/.agents/skit/source/skit/skit.py" uninstall'
 CHECKPOINT = re.compile(r"t([0-9]+)")
 
 
@@ -37,6 +39,7 @@ class Template:
         step("keeping the provisioning steps", SPRITE, "keep")
         self.say(f"{SPRITE}: Claude Code configuration and skit, with nothing selected")
         step("replacing the image's Claude Code configuration", SPRITE, "claude", "--tools", urls["tools"])
+        self.sprites.guest("removing what an earlier build selected", SPRITE, ["sh", "-c", SKIT_UNINSTALL])
         self.sprites.upload("uploading the installer", SPRITE, project.ROOT / "install.py", project.INSTALLER)
         self.sprites.guest("installing skit", SPRITE, ["python3", "-I", project.INSTALLER, "--agent", "claude", "--no-instructions", "--ref", ref])
         self.sprites.guest("updating the checkout", SPRITE, ["sh", "-c", project.SKIT_UPDATE])
