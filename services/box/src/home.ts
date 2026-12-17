@@ -13,12 +13,14 @@ export interface BotHome {
   memoryIndex: string;
   /** Skills every harness may reach for on its own. */
   skills: string;
+  /** Skills only the owner starts (manual.ts). */
+  manual: string;
 }
 
 export function botHome(home: string): BotHome {
   const root = join(home, ".agents");
   const memory = join(root, "memory");
-  return { root, agents: join(root, "AGENTS.md"), soul: join(root, "SOUL.md"), memory, memoryIndex: join(memory, "MEMORY.md"), skills: join(root, "skills") };
+  return { root, agents: join(root, "AGENTS.md"), soul: join(root, "SOUL.md"), memory, memoryIndex: join(memory, "MEMORY.md"), skills: join(root, "skills"), manual: join(root, "manual") };
 }
 
 export const MEMORY_RULES = `## Memory

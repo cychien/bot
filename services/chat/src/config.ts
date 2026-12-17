@@ -140,7 +140,7 @@ export function bundle(shared: Settings, own: Settings): BotBundle {
       const manifest = catalog().get(item.key);
       if (manifest) {
         abilities.push(installOf(manifest));
-        instructions.push(manifest.instructions);
+        if (manifest.instructions) instructions.push(manifest.instructions);
       }
     } else if (item.kind === "soul") souls.push(item.body.text);
     else if (item.kind !== "automation") instructions.push(item.body.text);

@@ -1,12 +1,12 @@
 # Ability spec, format 1
 
-Status: proposed. Nothing below is implemented yet: the catalog still reads the older `abilities/coding/ability.json`, and `show_card`, the setup screen, and `skit ability check` are still to be built. Where an ability's files live on a machine, and how every harness reads them, is `home.md`.
+Status: the manifest, its check, the catalog, and skills are built; setup steps other than the machine's own, targets, and cards are still to be built. Where an ability's files live on a machine, and how every harness reads them, is `home.md`.
 
 An ability is a package a bot owner installs on one bot. It brings skills, instructions, and machine setup, like a skill bundle does, and it extends what the chat can show: its own setup steps, settings, buttons, and cards. Bucky renders all of that from the manifest. An ability ships no UI code, so an agent can write one, and the owner's app draws it the same way on every device.
 
 It is written for any way of working. An owner adds repositories, folders, and projects however they like, and the bot may make new ones itself, so nothing here waits for Bucky to notice a change. Every step can run at any time, from any trigger, as often as it is asked, and decides what to do from what is on the machine now, not from what Bucky remembers.
 
-This document is normative. `ability.schema.json` beside it checks the shape of a manifest; the rules below that a schema cannot express are checked by `skit ability check <folder>`, which CI runs on every ability in the catalog.
+This document is normative. `ability.schema.json` beside it checks the shape of a manifest; the rules below that a schema cannot express are checked by the package checker, which CI runs on every ability in the catalog (Checking an ability, below).
 
 ## A package
 
@@ -197,9 +197,9 @@ A step that changes a target the owner may care about (a commit to their reposit
 ]
 ```
 
-- `use` names a skill of the library (`feature`), a whole library bundle (`eng`), or a folder of this package (`./skills/<name>`). A bundle puts every skill in it; a later entry for one of its skills overrides that skill's `invoke`.
-- `invoke: "manual"` means only the owner starts it. Bucky puts it where no harness looks for skills (`~/.agents/manual/<name>/`, `home.md`), so no agent on any harness picks it on its own, and offers it in the composer's `/` menu and as an action. When the owner starts it, Bucky sends "Follow the skill in `~/.agents/manual/<name>/SKILL.md` for this: <input>", which every harness can do. `invoke: "auto"` puts it with the bot's other skills, where the agent reaches for it whenever it fits. When `invoke` is left out, a library skill whose frontmatter says `disable-model-invocation: true` is manual and any other is auto.
-- `label`, `hint`, and `ask` are for manual skills: the name in the `/` menu, one line under it, and the question the composer asks before it sends (`/feature <answer>`). Without `ask` it sends at once.
+- `use` names a skill of the library (`feature`), a whole library bundle (`eng`), or a folder of this package (`./skills/<name>`). A bundle puts every skill in it; a later entry for one of its skills overrides that skill's `invoke`. The bot's machine resolves the list against the library it holds, so the Desk never needs to know what a bundle contains. A package's own skill is manual for now, because skit places only the library's.
+- `invoke: "manual"` means only the owner starts it. Bucky puts it where no harness looks for skills (`~/.agents/manual/<name>/`, `home.md`), beside a link to every other skill so its `../<sibling>/` paths resolve as they would among the others, so no agent on any harness picks it on its own, and offers it in the composer's `/` menu and as an action. When the owner starts it, Bucky sends "Follow the skill in `~/.agents/manual/<name>/SKILL.md` for this: <input>", which every harness can do. `invoke: "auto"` puts it with the bot's other skills, where the agent reaches for it whenever it fits. When `invoke` is left out, a library skill whose frontmatter says `disable-model-invocation: true` is manual and any other is auto.
+- `label`, `hint`, and `ask` are for manual skills: the name the app shows for it, one line under it, and the question the composer asks before it sends (`/feature <answer>`). Without `ask` it sends at once. Every manual skill on the machine, a bundle's included, is in the composer's `/` menu; one with a `label` can also be an action's `skill`.
 - Bot info lists each installed skill with "from <ability name>". The owner cannot edit or remove it there; they can copy it into a skill of their own, which then wins over the ability's.
 
 ## Commands
@@ -380,13 +380,15 @@ A manifest, with its views, is at most 256 KB. At most 20 setup steps, 40 config
 
 ## Checking an ability
 
-`skit ability check abilities/<id>` validates the manifest against `ability.schema.json`, then checks what a schema cannot:
+`node services/chat/scripts/check-ability.ts abilities/<id>` (after `npm ci` in `services/chat`) checks a package; the chat service's `npm test`, which CI runs, checks every package in `abilities/`. It validates the manifest against `ability.schema.json`, then checks what a schema cannot:
 
-- every command, check, undo, field, skill, card, and outcome a manifest names exists;
+- every command, check, undo, field, skill, card, target, and outcome a manifest names exists, and a command a `per` step runs declares that target's parameter;
 - every `use` resolves to a library skill or bundle, or to a folder of the package with a SKILL.md;
-- every view's element types and props are in the catalog, every `$state` path starts at a state root above, and every event names a `bucky.*` action;
-- every `{name}` in a command's `run` is a declared parameter, and every `{path}` in an effect's text is under `data`, `config`, or `card`;
-- every path stays inside the package.
+- every view's children exist, every `$state` path starts at a state root above, and every `resolve` names its card's outcome;
+- every `{name}` in a command's `run` is a declared parameter and a whole word, and every `{path}` in an effect's text is under `data`, `config`, or `card`;
+- every script a command runs, and every view file, is in the package.
+
+The Desk runs the same checks, less the ones that read files, when it loads the catalog, and refuses to start with a package that fails.
 
 It prints one line per problem, naming the field and the fix, and exits 1 when there is any.
 
@@ -398,7 +400,7 @@ It prints one line per problem, naming the field and the fix, and exits 1 when t
 4. Say in the instructions what the bot does in a target that is not set up yet: call `setup`, or work without what setup brings and tell the owner.
 5. Mark a skill `manual` when running it unasked would cost the owner time or surprise them, such as a long build for a one-word change; `auto` when the agent should reach for it whenever it fits.
 6. Give a card only to what the owner acts on or should see at a glance. Everything else is a chat message.
-7. Run `skit ability check` until it prints nothing.
+7. Run the check above until it prints nothing.
 
 ## Changes from the current manifest
 

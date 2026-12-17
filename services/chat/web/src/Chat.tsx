@@ -9,7 +9,7 @@ import { ModelPicker } from "./ModelPicker";
 const TerminalView = lazy(() => import("./Terminal").then((m) => ({ default: m.TerminalView })));
 import { effortLabel, modelCommand, modelName } from "./models";
 import { botInfo, decideCard, decideChange, explain, undoChange } from "./api";
-import type { AbilityAction } from "../../src/abilities";
+import type { ActionView, ManualSkill } from "../../src/abilities";
 import type { LinkState } from "./socket";
 import { Process } from "./Process";
 import type { Live, Mark, Pending } from "./store";
@@ -647,12 +647,22 @@ function FileIcon() {
 }
 
 /** The actions of the abilities installed on `bot`, read again whenever its settings change. */
-function useAbilityActions(bot: string, seq: number | undefined): AbilityAction[] {
-  const [actions, setActions] = useState<AbilityAction[]>([]);
+/** The composer's chips from the bot's installed abilities, and their manual skills, whose questions the composer asks. */
+interface AbilityOffer {
+  actions: ActionView[];
+  skills: ManualSkill[];
+}
+
+function useAbilityActions(bot: string, seq: number | undefined): AbilityOffer {
+  const [actions, setActions] = useState<AbilityOffer>({ actions: [], skills: [] });
   useEffect(() => {
     let live = true;
     botInfo(bot).then(
-      (info) => live && setActions((info.abilities ?? []).filter((a) => a.installed !== null).flatMap((a) => a.ui.actions)),
+      (info) => {
+        if (!live) return;
+        const installed = (info.abilities ?? []).filter((a) => a.installed !== null);
+        setActions({ actions: installed.flatMap((a) => a.actions.filter((x) => x.where.includes("composer"))), skills: installed.flatMap((a) => a.skills) });
+      },
       () => {},
     );
     return () => {
@@ -670,8 +680,8 @@ function Composer(props: {
   /** The tab whose draft this is. */
   draft: string;
   commands: Command[];
-  /** The installed abilities' actions, each offered while the composer is empty. */
-  actions: AbilityAction[];
+  /** The installed abilities' actions, each offered while the composer is empty, and their manual skills. */
+  actions: AbilityOffer;
   /** Acts on a message the chat handles itself, and says whether it did. */
   onCommand: (text: string) => boolean;
   offline: boolean;
@@ -681,6 +691,7 @@ function Composer(props: {
 }) {
   const { offline, busy } = props;
   const [text, setText] = useState(() => drafts.get(props.draft) ?? "");
+  const [question, setQuestion] = useState<string | null>(null);
   const [active, setActive] = useState(0);
   const [dismissed, setDismissed] = useState<string | null>(null);
   const offered = dismissed === text ? null : suggest(props.commands, text);
@@ -741,10 +752,12 @@ function Composer(props: {
     if (!ready) return;
     if (uploads.length === 0 && props.onCommand(text.trim())) {
       setText("");
+    setQuestion(null);
       return;
     }
     props.onSend(text.trim(), uploads.map((u) => u.ref!));
     setText("");
+    setQuestion(null);
     setUploads([]);
     setProblem(null);
   }
@@ -775,16 +788,24 @@ function Composer(props: {
           ))}
         </div>
       )}
-      {!offering && text === "" && uploads.length === 0 && props.actions.length > 0 && (
+      {question !== null && text.startsWith("/") && <p className="composer-question">{question}</p>}
+      {!offering && text === "" && uploads.length === 0 && props.actions.actions.length > 0 && (
         <div className="composer-actions" role="group" aria-label="Actions">
-          {props.actions.map((a) => (
+          {props.actions.actions.map((a) => (
             <button
               key={a.id}
               type="button"
               className="action-chip"
               disabled={offline}
               onClick={() => {
-                setText(a.prompt);
+                const effect = a.do;
+                if ("send" in effect) return props.onSend(effect.send, []);
+                if ("open" in effect) return void window.open(effect.open, "_blank", "noopener");
+                if ("skill" in effect) {
+                  if (effect.input) return props.onSend(`/${effect.skill} ${effect.input}`, []);
+                  setText(`/${effect.skill} `);
+                  setQuestion(props.actions.skills.find((s) => s.name === effect.skill)?.ask ?? null);
+                } else setText(effect.compose);
                 area.current?.focus();
               }}
             >

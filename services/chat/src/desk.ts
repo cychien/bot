@@ -20,7 +20,7 @@ import { isBotAttachment } from "./attachments";
 import { type Generation, type Hold, type LivenessReport, type MachineRef, SPRITES, type WakeAnswer, type WakeReason } from "../../gateway/src/machine";
 import { type DeskFacts, confirmIdle, interacted, livenessReport } from "./liveness";
 import { type ConfigOutcome, Versions } from "./versions";
-import { catalog } from "./abilities";
+import { catalog, hostFeature } from "./abilities";
 import { type Item, type Settings } from "./config";
 import { directAsk, eventRunKey, fired, runInput, standing, type Standing } from "./rules";
 import { type Outbox, nextPost, posted, replyChanged } from "./replies";
@@ -397,7 +397,10 @@ export class Desk extends DurableObject<Env> {
 
   /** Whether the bot takes land work: an ability it has turns it on. */
   private lands(bot: string): boolean {
-    return this.versions.abilities(bot).some((id) => catalog().get(id)?.features.includes("land"));
+    return this.versions.abilities(bot).some((id) => {
+      const m = catalog().get(id);
+      return m !== undefined && hostFeature(m, "land");
+    });
   }
 
   private giveContextPositions(): void {

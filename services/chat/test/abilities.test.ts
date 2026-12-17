@@ -3,7 +3,8 @@
 // and undone, expanded into the bundle its box pulls, and Coding given to every bot made before abilities.
 import { env, runInDurableObject } from "cloudflare:test";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { catalog, parseManifest } from "../src/abilities";
+import { catalog } from "../src/abilities";
+import { checkManifest } from "../src/abilityCheck";
 import { summarize } from "../src/bucky";
 import { parseChange, type Settings } from "../src/config";
 import { Desk, desk } from "../src/desk";
@@ -11,13 +12,55 @@ import { Box, call, fakeWorld, reset, tick } from "./harness";
 
 const CODING_INSTALL = {
   id: "coding",
-  version: "2",
-  skills: ["eng"],
-  setup: [
-    { id: "previews", install: ["python3", "services/sprites/remote.py", "preview"], remove: ["python3", "services/sprites/remote.py", "preview", "--remove"] },
-    { id: "gh", install: ["python3", "abilities/coding/gh.py", "install"], remove: ["python3", "abilities/coding/gh.py", "uninstall"] },
+  version: "3.0.0",
+  package: "abilities/coding",
+  skills: catalog().get("coding")!.skills,
+  machine: [
+    { id: "gh", run: ["python3", "gh.py", "install"], undo: ["python3", "gh.py", "uninstall"] },
+    { id: "machine-previews", run: ["python3", "scripts/machine_previews.py"], undo: ["python3", "scripts/machine_previews.py", "--remove"] },
   ],
 };
+
+const CODING_VIEW = {
+  id: "coding",
+  name: "Coding",
+  summary: "Builds, fixes, and ships changes in your repositories.",
+  installed: null,
+  latest: "3.0.0",
+  blocked: "Coding needs GitHub. Add it to this bot first.",
+  actions: [
+    { id: "feature", label: "Build a feature", where: ["composer"], do: { skill: "feature" } },
+    { id: "quick", label: "Quick change", where: ["composer"], do: { skill: "quick-feature" } },
+    { id: "bug", label: "Fix a bug", where: ["composer"], do: { skill: "bug-fix" } },
+    { id: "land", label: "Open a pull request", where: ["composer"], do: { compose: "Land the work in this conversation: commit it on its own branch and open its pull request with the land skill." } },
+    { id: "review", label: "What needs my review?", where: ["composer", "menu"], do: { compose: "List the changes waiting for my review, one line each: what it changes and why it waits." } },
+  ],
+  skills: [
+    { name: "feature", label: "Build a feature", hint: "Something new, planned, built, and tested end to end", ask: "What should it do?" },
+    { name: "plan-feature", label: "Plan a big feature", hint: "A spec and phases before any code", ask: "What do you want to build?" },
+    { name: "quick-feature", label: "Quick change", hint: "A small edit, done fast", ask: "What should change?" },
+    { name: "bug-fix", label: "Fix a bug", hint: "Reproduce it, find the cause, fix it", ask: "What goes wrong?" },
+    { name: "architect", label: "Design the structure", hint: "Types and modules before building", ask: null },
+    { name: "make-preview", label: "Set up previews", hint: "", ask: null },
+  ],
+};
+
+/** A small valid manifest to break one part of at a time. */
+const minimal = () => ({
+  format: 1,
+  id: "notes",
+  version: "1.0.0",
+  name: "Notes",
+  summary: "Keeps notes.",
+  requires: { connectors: [{ id: "slack", why: "To read the channel." }] },
+  config: { channel: { type: "text", title: "Channel" } },
+  setup: [{ id: "slack", kind: "connect", connector: "slack", title: "Connect Slack", why: "To read it." }],
+  targets: {},
+  skills: [{ use: "teach", invoke: "manual" }],
+  commands: { list: { run: ["python3", "list.py"] } },
+  actions: [] as unknown[],
+  cards: {} as Record<string, unknown>,
+});
 
 beforeEach(async () => {
   await reset();
@@ -52,30 +95,73 @@ async function giveGitHub() {
 const install = { op: "put", item: { kind: "ability", key: "coding", body: {} } };
 
 describe("the catalog", () => {
-  it("holds every manifest in abilities/, each valid and naming skit targets the library has", () => {
+  it("holds every package in abilities/, each passing the check, and naming only skills and bundles the library has", () => {
     const manifests = import.meta.glob("../../../abilities/*/ability.json", { eager: true, import: "default" });
     const library = Object.keys(import.meta.glob("../../../skills/*/*/SKILL.md", { query: "?raw" })).map((p) => p.split("/").slice(-3, -1));
-    const targets = new Set(library.flat());
+    const known = new Set(library.flat());
     expect(Object.keys(manifests)).toEqual(["../../../abilities/coding/ability.json"]);
     for (const value of Object.values(manifests)) {
-      const manifest = parseManifest(value);
-      expect(Array.isArray(manifest) ? manifest : []).toEqual([]);
-      if (Array.isArray(manifest)) continue;
+      expect(checkManifest(value)).toEqual([]);
+      const manifest = value as { id: string; skills: { use: string }[] };
       expect(catalog().get(manifest.id)).toEqual(manifest);
-      expect(manifest.skills.filter((t) => !targets.has(t))).toEqual([]);
+      expect(manifest.skills.map((s) => s.use).filter((use) => !known.has(use))).toEqual([]);
     }
   });
 
-  it("names every problem of a manifest that is not one", () => {
-    expect(parseManifest({ id: "Coding", name: "", summary: "s", version: "1", skills: [], instructions: "", connectors: ["jira"], setup: [{ id: "x", install: "make" }], features: ["deploy"], ui: { actions: [{ id: "a", label: "A", where: "header", prompt: "p" }] }, panels: [] })).toEqual([
-      "id: up to 40 lowercase letters, numbers, and dashes.",
-      "name: up to 40 characters.",
-      "skills: skit targets, such as eng or quick-feature.",
-      "connectors: any of slack, github, google.",
-      "setup: steps of {id, install, remove}, each command a list of words.",
-      "features: any of land.",
-      "ui: actions of {id, label, prompt}.",
-      "Unknown fields: panels.",
+  it("names the shape a manifest breaks, from the spec's schema", () => {
+    expect(checkManifest({ ...minimal(), id: "Notes" })).toEqual(["id: String does not match pattern."]);
+    expect(checkManifest({ ...minimal(), panels: [] })).toEqual(["panels: not a field here; remove it"]);
+    expect(checkManifest({ ...minimal(), setup: [{ id: "s", kind: "connect", title: "S", why: "w" }] })).toContain("setup.0: Instance does not have required property \"connector\".");
+  });
+
+  it("names every part a manifest refers to but lacks", () => {
+    const m = minimal();
+    m.setup.push(
+      { id: "fill", kind: "form", fields: ["nope"], title: "Fill", why: "w" } as never,
+      { id: "run", kind: "command", command: "missing", title: "Run", why: "w" } as never,
+      { id: "each", kind: "agent", per: "repo", prompt: "p", check: "list", title: "Each", why: "w" } as never,
+      { id: "gh", kind: "connect", connector: "github", title: "GitHub", why: "w" } as never,
+    );
+    m.commands = { list: { run: ["python3", "list.py", "{repo}", "x{y}"] } } as never;
+    m.actions = [{ id: "a", label: "A", where: ["composer"], do: { skill: "nope" } }, { id: "b", label: "B", where: ["menu"], do: { compose: "Hi {secret.x}" } }];
+    expect(checkManifest(m)).toEqual([
+      "setup[1] (fill): no config field \"nope\"",
+      "setup[2] (run): no command \"missing\"; declare it under commands",
+      "setup[3] (each): no target \"repo\"; declare it under targets",
+      "setup[3] (each) check: command \"list\" runs once per target, so it must declare the parameter \"repo\"",
+      "setup[4] (gh): github is not in requires.connectors",
+      "commands.list: {repo} is not a declared parameter",
+      "commands.list: \"x{y}\" puts a parameter inside other text; a parameter must be a whole word",
+      "actions[0] (a): \"nope\" is not a manual skill of this ability",
+      "actions[1] (b): {secret.x} must start at data, config, or card",
+    ]);
+  });
+
+  it("checks a card's view: its elements, the state it reads, and the outcomes it closes with", () => {
+    const m = minimal();
+    m.cards = {
+      done: {
+        title: "Done",
+        data: { title: { type: "text" } },
+        outcomes: ["ok"],
+        view: {
+          root: "card",
+          elements: {
+            card: { type: "Stack", props: {}, children: ["head", "gone"] },
+            head: { type: "Heading", props: { text: { $state: "/secrets/key" } } },
+            yes: { type: "Button", props: { label: "Yes" }, on: { press: { action: "bucky.resolve", params: { resolve: "maybe" } } } },
+            undo: { type: "Button", props: { label: "Undo" }, on: { press: { action: "bucky.undo", params: { undo: 1 } } } },
+          },
+        },
+      },
+      file: { title: "File", data: {}, view: "views/file.json" },
+    };
+    expect(checkManifest(m)).toEqual([
+      "cards.done.view.elements.card: child \"gone\" is not an element",
+      "cards.done.view.elements.head: /secrets/key must start at /data, /config, /card, /result, /ui",
+      "cards.done.view.elements.yes.on.press: resolve \"maybe\" is not an outcome of its card",
+      "cards.done.view.elements.undo.on.press: only Bucky's own ability may undo a change to the settings",
+      "cards.file.view: views/file.json is not in the package",
     ]);
   });
 
@@ -83,7 +169,7 @@ describe("the catalog", () => {
     expect(parseChange("*", install)).toBe("Only instructions and skills can be shared.");
     expect(parseChange("*", { op: "remove", kind: "ability", key: "coding" })).toBe("Abilities belong to one bot.");
     expect(parseChange("brew-site", { ...install, item: { ...install.item, key: "design" } })).toBe("There is no ability named design.");
-    expect(parseChange("brew-site", install)).toEqual({ op: "put", item: { kind: "ability", key: "coding", body: { version: "2" } } });
+    expect(parseChange("brew-site", install)).toEqual({ op: "put", item: { kind: "ability", key: "coding", body: { version: "3.0.0" } } });
   });
 });
 
@@ -92,24 +178,14 @@ describe("installing an ability", () => {
     await Box.connect("bot-brew", { caps: ["config"] });
     await tick(0);
     const start = await info();
-    expect(start.abilities).toEqual([
-      {
-        id: "coding",
-        name: "Coding",
-        summary: "Works in the repositories you give it: plans, builds, tests, and opens pull requests that land on their own.",
-        installed: null,
-        latest: "2",
-        blocked: "Coding needs GitHub. Add it to this bot first.",
-        ui: catalog().get("coding")!.ui,
-      },
-    ]);
+    expect(start.abilities).toEqual([CODING_VIEW]);
     expect(await change(install)).toEqual({ status: 400, body: { error: "Coding needs GitHub. Add it to this bot first." } });
 
     await giveGitHub();
     const added = await change(install);
     expect(added.status).toBe(200);
     expect(added.body.rev).toBeGreaterThan(start.rev);
-    expect(added.body.abilities!.map((a) => [a.id, a.installed, a.blocked])).toEqual([["coding", "2", null]]);
+    expect(added.body.abilities!.map((a) => [a.id, a.installed, a.blocked])).toEqual([["coding", "3.0.0", null]]);
     expect(added.body.history[0]).toMatchObject({ kind: "ability", key: "coding", added: true, author: "user" });
     const bundle = await pulled();
     expect(bundle.abilities).toEqual([CODING_INSTALL]);
@@ -120,7 +196,7 @@ describe("installing an ability", () => {
     expect(await pulled()).toMatchObject({ instructions: "", abilities: [] });
 
     const undone = await change({ op: "undo", id: removed.body.history[0]!.id });
-    expect(undone.body.abilities!.map((a) => a.installed)).toEqual(["2"]);
+    expect(undone.body.abilities!.map((a) => a.installed)).toEqual(["3.0.0"]);
     expect((await pulled()).abilities).toEqual([CODING_INSTALL]);
   });
 
@@ -156,7 +232,7 @@ describe("a release that changes an ability", () => {
     await runInDurableObject(desk(env), (_, state) => void new Desk(state, env));
     expect(await rows()).toEqual([
       { version: 1, body: '{"version":"1"}', author: "user" },
-      { version: 2, body: '{"version":"2"}', author: "bucky" },
+      { version: 2, body: '{"version":"3.0.0"}', author: "bucky" },
     ]);
     expect((await pulled() as unknown as { rev: number }).rev).toBe(before + 1);
     const { id, at, ...entry } = (await info()).history[0]!;
@@ -175,11 +251,11 @@ describe("bots made before abilities", () => {
       expect(state.storage.sql.exec("SELECT 1 FROM settings WHERE key = 'coding_given'").toArray()).toEqual([]);
       new Desk(state, env);
     });
-    expect(await given()).toEqual([{ key: "coding", body: '{"version":"2"}', author: "bucky" }]);
+    expect(await given()).toEqual([{ key: "coding", body: '{"version":"3.0.0"}', author: "bucky" }]);
     expect((await pulled()).abilities).toEqual([CODING_INSTALL]);
 
     await change({ op: "remove", kind: "ability", key: "coding" });
     await runInDurableObject(desk(env), (_, state) => void new Desk(state, env));
-    expect((await given()).map((r) => r.body)).toEqual(['{"version":"2"}', null]);
+    expect((await given()).map((r) => r.body)).toEqual(['{"version":"3.0.0"}', null]);
   });
 });
