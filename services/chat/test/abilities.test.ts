@@ -149,7 +149,6 @@ describe("a release that changes an ability", () => {
     const rows = () => runInDurableObject(desk(env), (_, state) => state.storage.sql.exec("SELECT version, body, author FROM config_versions WHERE kind = 'ability' ORDER BY id").toArray());
     await runInDurableObject(desk(env), (_, state) => {
       state.storage.sql.exec("UPDATE config_versions SET body = '{\"version\":\"1\"}' WHERE kind = 'ability'");
-      state.storage.sql.exec("INSERT INTO settings (key, value) VALUES ('library_given', '1')");
     });
     const before = (await pulled() as unknown as { rev: number }).rev;
 
