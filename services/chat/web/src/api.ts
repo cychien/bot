@@ -59,9 +59,9 @@ export async function enroll(code: string): Promise<void> {
   await call("POST", "/v1/client/enroll", { challengeId, response, device: deviceName() });
 }
 
-/** The owner's decision on a card, made by this signed-in device. */
-export async function decideCard(id: string, decision: string): Promise<void> {
-  await call("POST", `/v1/client/cards/${encodeURIComponent(id)}/decide`, { decision });
+/** The owner's tap on a card button the Desk carries out (spec/ability.md, Effects). */
+export async function cardAction(id: string, action: string, params: Record<string, unknown>): Promise<void> {
+  await call("POST", `/v1/client/cards/${encodeURIComponent(id)}`, { action, params });
 }
 
 export function signOut(): Promise<unknown> {
@@ -145,6 +145,16 @@ export type GithubSettings = {
 
 export function githubSettings(bot: string): Promise<GithubSettings> {
   return call("GET", `/v1/client/bots/${encodeURIComponent(bot)}/github`);
+}
+
+/** The owner's own GitHub sign-in: their login, or null when a card's approval could not be theirs yet. */
+export function githubOwner(): Promise<{ login: string | null }> {
+  return call("GET", "/v1/client/github/owner");
+}
+
+/** Where the owner signs in to GitHub as themselves, coming back to this bot's settings. */
+export function githubOwnerLink(bot: string): Promise<{ url: string }> {
+  return call("POST", `/v1/client/bots/${encodeURIComponent(bot)}/github/owner`, {});
 }
 
 export function githubRepos(installation: number): Promise<{ id: number; slug: string; private: boolean }[]> {

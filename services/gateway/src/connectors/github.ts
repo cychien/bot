@@ -49,9 +49,28 @@ export function installUrl(env: Env, state: string): string | null {
   return `${env.GITHUB_WEB || GITHUB_WEB}/apps/${env.GITHUB_APP_SLUG}/installations/new?state=${encodeURIComponent(state)}`;
 }
 
-/** Whether the person who came back from installing can see `installation`, by the user token their install's
- * authorization `code` buys: the installation's owner (a user or an organization) as its label, or why not. */
-export async function installationOwned(env: Env, code: string, installation: number): Promise<{ label: string; installer: string } | { error: string }> {
+/** The account owner's own GitHub sign-in, kept so a card's approve is a real review by them (spec/ability.md,
+ * Requires `as: "owner"`). GitHub App user tokens expire; `refresh` buys the next one. */
+export interface OwnerToken {
+  login: string;
+  access: string;
+  refresh: string | null;
+  /** When `access` stops working, or null for a token that does not expire. */
+  expiresAt: number | null;
+}
+
+export const GITHUB_SIGNED_IN = "/hooks/github/signed-in";
+export const signOwnerState = (env: Env, state: LinkState) => signState(env, "github-owner", state);
+export const readOwnerState = (env: Env, value: string, now: number) => readState(env, "github-owner", value, now);
+
+/** GitHub's own sign-in page for the App, coming back to GITHUB_SIGNED_IN with `state`. */
+export function ownerSignInUrl(env: Env, origin: string, state: string): string | null {
+  if (!env.GITHUB_CLIENT_ID) return null;
+  const query = new URLSearchParams({ client_id: env.GITHUB_CLIENT_ID, state, redirect_uri: `${origin}${GITHUB_SIGNED_IN}` });
+  return `${env.GITHUB_WEB || GITHUB_WEB}/login/oauth/authorize?${query}`;
+}
+
+async function tokenCall(env: Env, grant: Record<string, string>, now: number): Promise<Omit<OwnerToken, "login"> | { error: string }> {
   if (!env.GITHUB_CLIENT_ID || !env.GITHUB_CLIENT_SECRET) return { error: "This Bucky has no GitHub sign-in (GITHUB_CLIENT_ID)." };
   aim(env);
   let response: Response;
@@ -59,21 +78,44 @@ export async function installationOwned(env: Env, code: string, installation: nu
     response = await fetch(`${env.GITHUB_WEB || GITHUB_WEB}/login/oauth/access_token`, {
       method: "POST",
       headers: { accept: "application/json", "content-type": "application/json", "user-agent": "gateway" },
-      body: JSON.stringify({ client_id: env.GITHUB_CLIENT_ID, client_secret: env.GITHUB_CLIENT_SECRET, code }),
+      body: JSON.stringify({ client_id: env.GITHUB_CLIENT_ID, client_secret: env.GITHUB_CLIENT_SECRET, ...grant }),
     });
   } catch {
     return { error: "GitHub did not answer. Try again." };
   }
-  const answer = (await response.json().catch(() => ({}))) as { access_token?: string; error?: string };
-  if (!answer.access_token) return { error: "GitHub did not confirm who installed the App. Connect GitHub again." };
-  const me = await expect<{ login: string }>(await github("/user", answer.access_token), "your GitHub account");
+  const answer = (await response.json().catch(() => ({}))) as { access_token?: string; refresh_token?: string; expires_in?: number };
+  if (!answer.access_token) return { error: "GitHub did not sign you in. Try again." };
+  return { access: answer.access_token, refresh: answer.refresh_token ?? null, expiresAt: typeof answer.expires_in === "number" ? now + answer.expires_in * 1000 : null };
+}
+
+/** The signed-in person's token for an authorization `code`, with who they are. */
+export async function ownerToken(env: Env, code: string, now: number): Promise<OwnerToken | { error: string }> {
+  const token = await tokenCall(env, { code }, now);
+  if ("error" in token) return token;
+  const me = await expect<{ login: string }>(await github("/user", token.access), "your GitHub account").catch((e: unknown) => ({ error: e instanceof Error ? e.message : String(e) }));
+  return "error" in me ? me : { login: me.login, ...token };
+}
+
+/** The next token for one about to expire, or why it cannot be had (the owner signs in again). */
+export async function refreshedOwner(env: Env, t: OwnerToken, now: number): Promise<OwnerToken | { error: string }> {
+  if (!t.refresh) return { error: "Your GitHub sign-in expired. Sign in to GitHub as yourself again from the bot's settings." };
+  const next = await tokenCall(env, { grant_type: "refresh_token", refresh_token: t.refresh }, now);
+  return "error" in next ? { error: "Your GitHub sign-in expired. Sign in to GitHub as yourself again from the bot's settings." } : { login: t.login, ...next };
+}
+
+/** Whether the person who came back from installing can see `installation`, by the user token their install's
+ * authorization `code` buys: the installation's owner (a user or an organization) as its label, or why not. The token
+ * itself is the installer's sign-in, kept as the account owner's. */
+export async function installationOwned(env: Env, code: string, installation: number): Promise<{ label: string; installer: string; owner: OwnerToken } | { error: string }> {
+  const owner = await ownerToken(env, code, Date.now());
+  if ("error" in owner) return owner.error === "GitHub did not sign you in. Try again." ? { error: "GitHub did not confirm who installed the App. Connect GitHub again." } : owner;
   for (let page = 1; page <= PAGES; page++) {
     const list = await expect<{ installations: { id: number; account?: { login?: string } }[] }>(
-      await github(`/user/installations?per_page=100&page=${page}`, answer.access_token),
+      await github(`/user/installations?per_page=100&page=${page}`, owner.access),
       "your installations",
     );
     const found = list.installations.find((i) => i.id === installation);
-    if (found) return { label: found.account?.login ?? `installation ${installation}`, installer: me.login };
+    if (found) return { label: found.account?.login ?? `installation ${installation}`, installer: owner.login, owner };
     if (list.installations.length < 100) break;
   }
   return { error: "Your GitHub account cannot see that installation, so it was not connected." };

@@ -1,0 +1,158 @@
+// An ability's cards in a bot's chat (spec/ability.md, Cards): the bot shows one of an ability it has, with data its
+// fields allow; the owner's buttons close it, undo or decide a change, or approve as themselves; the bot hears how it
+// ended; and a card stored before abilities drew cards still reads.
+import { env, runInDurableObject } from "cloudflare:test";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { type CardView, storedCard } from "../src/clientwire";
+import { desk } from "../src/desk";
+import type { BuckyAnswer } from "../src/wire";
+import { Box, call, device, fakeWorld, gateway, now, reset, rows, withCoding } from "./harness";
+
+beforeEach(async () => {
+  await reset();
+  fakeWorld();
+});
+
+afterEach(() => {
+  vi.restoreAllMocks();
+});
+
+async function bucky(tool: string, args: unknown, id = crypto.randomUUID()): Promise<BuckyAnswer> {
+  const res = await call("/v1/box/change", { method: "POST", origin: null, headers: { authorization: "Bearer bot-brew" }, body: JSON.stringify({ id, turn: "c:c1", tool, args }) });
+  return res.json();
+}
+
+/** A bot with Coding, mid-turn in its main tab. */
+async function working() {
+  const box = await Box.connect("bot-brew", { caps: ["config"], repos: ["cychien/brew-site"] });
+  await withCoding();
+  const sync = box.received.filter((f) => f.t === "sync").at(-1)!;
+  await box.send({ t: "synced", rev: sync.rev, ok: true, detail: null });
+  const phone = await device();
+  await phone.send({ t: "send", bot: "brew-site", clientId: "c1", text: "make the hero blue" });
+  await box.durable({ t: "accepted", turn: "c:c1" });
+  await box.durable({ t: "started", turn: "c:c1", session: box.turns()[0]!.session.id, at: now() });
+  return { box, phone, session: box.turns()[0]!.session.id };
+}
+
+const shown = async (): Promise<CardView[]> => (await rows("SELECT card FROM chat_messages WHERE role = 'card' ORDER BY id")).map((r) => JSON.parse(String(r.card)));
+const press = (id: string, action: string, params: Record<string, unknown> = {}) =>
+  call(`/v1/client/cards/${encodeURIComponent(id)}`, { session: "cs_phone", method: "POST", body: JSON.stringify({ action, params }) });
+
+const READY = { repo: "cychien/brew-site", number: 12, title: "Make the hero blue", summary: "The hero is blue now.", url: "https://github.com/cychien/brew-site/pull/12" };
+
+describe("the bot's show_card", () => {
+  it("shows a card of an ability the bot has, with the data its fields allow, in the turn's tab", async () => {
+    await working();
+    const answer = await bucky("show_card", { ability: "coding", card: "change-ready", data: READY });
+    const [card] = await shown();
+    expect(answer).toEqual({ ok: true, text: `Shown as card ${card!.id}. Change it with update_card; close it with an outcome: approved, changes-asked, closed.` });
+    expect(card).toEqual({ id: card!.id, ability: "coding", card: "change-ready", data: { ...READY, preview: null, shots: null }, state: "open", outcome: null });
+    expect(card!.id).toMatch(/^a:[0-9a-f-]{36}$/);
+  });
+
+  it("refuses an ability the bot does not have, Bucky's own cards, a card the ability lacks, and data that does not fit", async () => {
+    await working();
+    expect(await bucky("show_card", { ability: "design", card: "x", data: {} })).toEqual({ ok: false, text: "Show only cards of an ability this bot has: coding." });
+    expect(await bucky("show_card", { ability: "bucky", card: "question", data: { question: "?" } })).toEqual({ ok: false, text: "Show only cards of an ability this bot has: coding." });
+    expect(await bucky("show_card", { ability: "coding", card: "nope", data: {} })).toEqual({ ok: false, text: "Coding has no card named nope. Its cards: change-ready." });
+    expect(await bucky("show_card", { ability: "coding", card: "change-ready", data: { ...READY, number: "twelve" } })).toEqual({ ok: false, text: "data.number is not a valid number." });
+    expect(await bucky("show_card", { ability: "coding", card: "change-ready", data: { repo: "cychien/brew-site" } })).toEqual({ ok: false, text: "data.number is required." });
+    expect(await bucky("show_card", { ability: "coding", card: "change-ready", data: { ...READY, colour: "blue" } })).toEqual({ ok: false, text: "The card has no field named colour." });
+    expect(await shown()).toEqual([]);
+  });
+
+  it("update_card changes an open card's data and closes it with one of its outcomes, once", async () => {
+    await working();
+    await bucky("show_card", { ability: "coding", card: "change-ready", data: READY });
+    const id = (await shown())[0]!.id;
+    expect(await bucky("update_card", { card: id, data: { preview: "https://pr-12.preview.example" } })).toEqual({ ok: true, text: `Card ${id} updated.` });
+    expect((await shown())[0]!.data).toMatchObject({ title: "Make the hero blue", preview: "https://pr-12.preview.example" });
+    expect(await bucky("update_card", { card: id, outcome: "shipped" })).toEqual({ ok: false, text: "shipped is not one of this card's outcomes: approved, changes-asked, closed." });
+    expect(await bucky("update_card", { card: id, outcome: "closed" })).toEqual({ ok: true, text: `Card ${id} updated.` });
+    expect((await shown())[0]).toMatchObject({ state: "closed", outcome: "Closed" });
+    expect(await bucky("update_card", { card: id, outcome: "closed" })).toEqual({ ok: false, text: `Card ${id} is closed already.` });
+    expect(await bucky("update_card", { card: "a:nope" })).toEqual({ ok: false, text: "There is no card a:nope of yours in this chat." });
+  });
+});
+
+describe("the owner's buttons", () => {
+  it("resolve closes the card with one of its outcomes, and tells the bot once its session is idle", async () => {
+    const { box, session } = await working();
+    await bucky("show_card", { ability: "coding", card: "change-ready", data: READY });
+    const id = (await shown())[0]!.id;
+    await box.durable({ t: "finished", turn: "c:c1", outcome: { kind: "done" }, reply: "It waits for you.", usage: null, at: now() });
+
+    expect(await (await press(id, "bucky.resolve", { resolve: "merged" })).json()).toEqual({ error: "A A change is ready cannot end as merged." });
+    expect((await press(id, "bucky.resolve", { resolve: "changes-asked", note: "Make it darker" })).status).toBe(200);
+    expect((await shown())[0]).toMatchObject({ state: "closed", outcome: "Changes asked: Make it darker" });
+    expect(box.turns().at(-1)).toMatchObject({ turn: `card:${id}:changes-asked`, session: { id: session }, text: `[bot] The owner closed the A change is ready card ${id} as changes-asked: Make it darker` });
+    expect(await (await press(id, "bucky.resolve", { resolve: "closed" })).json()).toEqual({ error: "That card is closed already." });
+  });
+
+  it("a GitHub approve goes out as the owner, and closes the card as approved; without the owner's sign-in it says so and stays open", async () => {
+    await working();
+    await bucky("show_card", { ability: "coding", card: "change-ready", data: READY });
+    const id = (await shown())[0]!.id;
+    const approve = () => press(id, "bucky.connector", { connector: "github", op: "approve", repo: "cychien/brew-site", number: 12 });
+    expect(await (await approve()).json()).toEqual({ error: "Sign in to GitHub as yourself first, from the bot's settings, so an approval is yours." });
+    expect((await shown())[0]!.state).toBe("open");
+
+    await gateway().signOwnerIn("cychien");
+    expect((await approve()).status).toBe(200);
+    expect((await gateway().bots()).filter((c) => c[0] === "githubApprove")).toEqual([["githubApprove", "cychien/brew-site", 12], ["githubApprove", "cychien/brew-site", 12]]);
+    expect((await shown())[0]).toMatchObject({ state: "closed", outcome: "Approved" });
+    expect(await (await press(id, "bucky.connector", { connector: "slack", op: "post" })).json()).toEqual({ error: "Only a GitHub approve is a connector button yet." });
+  });
+
+  it("undo takes back the change its card shows, and only a change card can", async () => {
+    await working();
+    await bucky("change_setting", { change: { op: "put", item: { kind: "soul", key: "", body: { text: "Cheerful." } } } });
+    const [change] = await shown();
+    expect(change).toMatchObject({ ability: "bucky", card: "change", state: "open" });
+    expect((await press(change!.id, "bucky.undo", { undo: change!.data.version })).status).toBe(200);
+    expect((await shown())[0]).toMatchObject({ state: "closed", outcome: "Undone" });
+
+    await bucky("show_card", { ability: "coding", card: "change-ready", data: READY });
+    const ready = (await shown())[1]!;
+    expect(await (await press(ready.id, "bucky.undo", { undo: 1 })).json()).toEqual({ error: "That card does not change a setting." });
+    expect(await (await press("a:none", "bucky.resolve", { resolve: "closed" })).json()).toEqual({ error: "That card is not in this chat." });
+    expect((await call(`/v1/client/cards/${ready.id}`, { method: "POST", body: "{}" })).status).toBe(401);
+  });
+});
+
+describe("a card stored before abilities drew cards", () => {
+  it("reads as today's: a question, a change, a review as Coding's change-ready, and an approval as the line it said", () => {
+    expect(storedCard({ id: "q:1", kind: "question", title: "Question", detail: "Which one?", state: "open", outcome: null, links: [], options: ["A", "B"], multi: true })).toEqual({
+      id: "q:1", ability: "bucky", card: "question", data: { question: "Which one?", options: ["A", "B"], multi: true }, state: "open", outcome: null,
+    });
+    expect(storedCard({ id: "v:7", kind: "change", title: "Changed soul", detail: "Calm.", state: "closed", outcome: "Undone", links: [], change: { id: 7 } })).toEqual({
+      id: "v:7", ability: "bucky", card: "change", data: { title: "Changed soul", detail: "Calm.", version: 7, pending: false }, state: "closed", outcome: "Undone",
+    });
+    expect(
+      storedCard({ id: "review:cychien/brew-site#12", kind: "review", title: "Review cychien/brew-site#12", detail: "Make the hero blue", state: "open", outcome: null, links: [{ label: "Preview", url: "https://p" }, { label: "Pull request", url: "https://github.com/cychien/brew-site/pull/12" }] }),
+    ).toEqual({
+      id: "review:cychien/brew-site#12", ability: "coding", card: "change-ready",
+      data: { repo: "cychien/brew-site", number: 12, title: "Make the hero blue", summary: "Make the hero blue", url: "https://github.com/cychien/brew-site/pull/12", preview: "https://p" },
+      state: "open", outcome: null,
+    });
+    expect(storedCard({ id: "t_1", kind: "ticket", title: "Approve a paid call?", detail: "dfs.kw · $0.09", state: "approved", outcome: "Approved", links: [] })).toEqual({ note: "Approve a paid call?: dfs.kw · $0.09 (Approved)" });
+  });
+
+  it("is served as a note when it was an approval, and settles like any card when it was a review", async () => {
+    await Box.connect("bot-brew", { caps: ["config"], repos: ["cychien/brew-site"] });
+    await withCoding();
+    await runInDurableObject(desk(env), (_, state) => {
+      const add = (card: Record<string, unknown>) =>
+        state.storage.sql.exec("INSERT INTO chat_messages (bot, tab, role, text, card, card_id, at) VALUES ('brew-site', 'main:brew-site', 'card', '', ?, ?, 0)", JSON.stringify(card), card.id);
+      add({ id: "t_1", kind: "ticket", title: "Approve a paid call?", detail: "dfs.kw · $0.09", state: "open", outcome: null, links: [] });
+      add({ id: "review:cychien/brew-site#12", kind: "review", title: "Review cychien/brew-site#12", detail: "Make the hero blue", state: "open", outcome: null, links: [{ label: "Pull request", url: "https://github.com/cychien/brew-site/pull/12" }] });
+    });
+    const history = await (await call("/v1/client/bots/brew-site/messages", { session: "cs_phone" })).json<{ messages: { role: string; text: string; card: CardView | null }[] }>();
+    const old = history.messages.filter((m) => m.text.startsWith("Approve a paid call") || m.card);
+    expect(old.map((m) => [m.role, m.text, m.card?.card ?? null])).toEqual([["note", "Approve a paid call?: dfs.kw · $0.09", null], ["card", "", "change-ready"]]);
+
+    await desk(env).landReview([{ repo: "cychien/brew-site", number: 12, title: "Make the hero blue", url: "https://github.com/cychien/brew-site/pull/12", preview: null, state: "merged" }]);
+    expect((await shown()).at(-1)).toMatchObject({ ability: "coding", card: "change-ready", state: "closed", outcome: "Merged" });
+  });
+});

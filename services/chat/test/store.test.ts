@@ -37,7 +37,7 @@ describe("tabs in the client", () => {
   });
 
   it("marks a tab that asks something, then one that runs, waits, or said something the owner has not seen", () => {
-    const question = message(4, "q", { role: "card", card: { id: "q:1", kind: "question", title: "Question", detail: "?", state: "open", outcome: null, links: [] } });
+    const question = message(4, "q", { role: "card", card: { id: "q:1", ability: "bucky", card: "question", data: { question: "?" }, state: "open", outcome: null } });
     let state = snapshot([tab("q", { running: true }), tab("r", { running: true }), tab("w", { queued: true }), tab("u"), tab("s")], [question, message(5, "u"), message(6, "s"), message(7, "s", { role: "owner" })]);
     state = reduce(state, { kind: "seen", tab: "s" });
     expect(state.tabs.map((t) => markOf(state, t))).toEqual(["question", "running", "queued", "unread", null]);

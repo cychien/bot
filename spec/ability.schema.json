@@ -723,16 +723,13 @@
           }
         },
         {
-          "additionalProperties": false,
+          "additionalProperties": {},
           "required": [
             "command"
           ],
           "properties": {
             "command": {
               "$ref": "#/$defs/id"
-            },
-            "params": {
-              "type": "object"
             }
           }
         },
@@ -749,7 +746,7 @@
           }
         },
         {
-          "additionalProperties": false,
+          "additionalProperties": {},
           "required": [
             "connector",
             "op"
@@ -763,9 +760,6 @@
                 "approve",
                 "comment"
               ]
-            },
-            "params": {
-              "type": "object"
             }
           }
         },
@@ -791,6 +785,27 @@
           ],
           "properties": {
             "undo": {
+              "type": [
+                "integer",
+                "object"
+              ]
+            }
+          }
+        },
+        {
+          "additionalProperties": false,
+          "required": [
+            "decide",
+            "version"
+          ],
+          "properties": {
+            "decide": {
+              "enum": [
+                "allow",
+                "decline"
+              ]
+            },
+            "version": {
               "type": [
                 "integer",
                 "object"
@@ -920,7 +935,8 @@
                   "Button",
                   "TextInput",
                   "Select",
-                  "Toggle"
+                  "Toggle",
+                  "Choices"
                 ]
               },
               "props": {
@@ -991,6 +1007,7 @@
             "bucky.connector",
             "bucky.resolve",
             "bucky.undo",
+            "bucky.decide",
             "setState"
           ]
         },

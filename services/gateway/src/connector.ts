@@ -76,6 +76,8 @@ export interface ConnectionView {
 /** Implemented by chat's `ChatRpc`: the gateway tells the Desk a bot's connection was made or removed. */
 export interface ConnectionSink {
   connectionChanged(account: AccountId, bot: BotId, connection: ConnectionView | null, id: ConnectionId): Promise<void>;
+  /** The account owner signed in to `provider` as themselves (login), or that sign-in was forgotten (null). */
+  ownerSignedIn(account: AccountId, provider: ConnectorId, login: string | null): Promise<void>;
 }
 
 /** A Slack workspace the account linked, as the owner sees it. */
@@ -125,6 +127,10 @@ export interface GithubContract {
   githubAttach(token: string, bot: string, installation: number, repos: { id: number; access: "read" | "write" }[]): Promise<{ label: string; repos: GithubRepoInfo[] } | { error: string }>;
   githubConnection(token: string, bot: string): Promise<{ installation: number; label: string; repos: GithubRepoInfo[] } | null | { error: string }>;
   githubDetach(token: string, bot: string): Promise<{ ok: true } | { error: string }>;
+  /** The owner's own GitHub sign-in (their login, or null), where they sign in, and an approval made as them. */
+  githubOwner(token: string): Promise<{ login: string } | null | { error: string }>;
+  githubOwnerLink(token: string, bot: string): Promise<{ url: string } | { error: string }>;
+  githubApprove(token: string, repo: string, number: number): Promise<{ ok: true } | { error: string }>;
   /** A webhook the relay verified with GITHUB_WEBHOOK_SECRET, by its `X-GitHub-Event` name, the digest of its signed
    * body, and the body. Handed to every bot whose connection grants the repository; how many it reached. */
   githubEvent(event: string, delivery: string, body: string): Promise<{ bots: number }>;

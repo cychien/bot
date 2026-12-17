@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import type { Settings } from "../../src/config";
-import { ApiError, type GithubSettings, githubRepos, githubSettings, removeGithub, setGithub } from "./api";
+import { ApiError, type GithubSettings, explain, githubOwner, githubOwnerLink, githubRepos, githubSettings, removeGithub, setGithub } from "./api";
 import { NeededBy } from "./Abilities";
 
 type Access = "read" | "write";
@@ -111,6 +111,7 @@ export function GitHub({ bot, info, offline, onInfo }: { bot: string; info: Sett
         )}
       </div>
       <NeededBy info={info} connector="github" />
+      {connected && <OwnerSignIn bot={bot} offline={offline} />}
       {problem && !dialog && (
         <p className="error" role="alert">
           {problem}
@@ -214,5 +215,41 @@ export function GitHub({ bot, info, offline, onInfo }: { bot: string; info: Sett
         )}
       </dialog>
     </section>
+  );
+}
+
+/** Whether the owner is signed in to GitHub as themselves, which makes an approval from a card theirs. */
+function OwnerSignIn({ bot, offline }: { bot: string; offline: boolean }) {
+  const [login, setLogin] = useState<string | null | undefined>(undefined);
+  const [problem, setProblem] = useState<string | null>(null);
+  useEffect(() => {
+    let live = true;
+    githubOwner().then(
+      (owner) => live && setLogin(owner.login),
+      () => live && setLogin(null),
+    );
+    return () => {
+      live = false;
+    };
+  }, [bot]);
+  if (login === undefined) return null;
+  if (login) return <p className="info-needed">Signed in as {login}: approvals from a card are yours.</p>;
+  return (
+    <p className="info-needed">
+      Not signed in as yourself, so a card cannot approve for you.{" "}
+      <button
+        className="quiet small-link"
+        disabled={offline}
+        onClick={() =>
+          githubOwnerLink(bot).then(
+            ({ url }) => window.location.assign(url),
+            (error) => setProblem(explain(error)),
+          )
+        }
+      >
+        Sign in
+      </button>
+      {problem && <span className="warn"> {problem}</span>}
+    </p>
   );
 }

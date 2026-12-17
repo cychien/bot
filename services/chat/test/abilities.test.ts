@@ -93,7 +93,7 @@ describe("the catalog", () => {
     const manifests = import.meta.glob("../../../abilities/*/ability.json", { eager: true, import: "default" });
     const library = Object.keys(import.meta.glob("../../../skills/*/*/SKILL.md", { query: "?raw" })).map((p) => p.split("/").slice(-3, -1));
     const known = new Set(library.flat());
-    expect(Object.keys(manifests)).toEqual(["../../../abilities/coding/ability.json"]);
+    expect(Object.keys(manifests)).toEqual(["../../../abilities/bucky/ability.json", "../../../abilities/coding/ability.json"]);
     for (const value of Object.values(manifests)) {
       expect(checkManifest(value)).toEqual([]);
       const manifest = value as { id: string; skills: { use: string }[] };

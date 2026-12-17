@@ -4,7 +4,7 @@
 //
 // The catalog is this repository: `abilities/<id>/ability.json`, built into the Worker, which checks every package as
 // it loads (abilityCheck.ts).
-import { type AbilityManifest, type ConfigValue, type Field, type SkillEntry, type Step, configValues, holds, skillName } from "./abilityFormat.ts";
+import { type AbilityManifest, BUILT_IN, type ConfigValue, type Field, type SkillEntry, type Step, configValues, holds, skillName } from "./abilityFormat.ts";
 import { PACKAGES } from "./catalog.ts";
 import type { SetupReport, StepState } from "./wire.ts";
 
@@ -206,6 +206,29 @@ export function parseConfig(m: AbilityManifest, value: unknown): Record<string, 
   return config;
 }
 
+const CARD_DATA_LIMIT = 32_000;
+
+/** A card's data as the bot gave it, checked against the card's fields, or why it cannot be shown. */
+export function cardData(fields: Readonly<Record<string, Field>>, value: unknown): Record<string, ConfigValue> | string {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return "data must be an object of the card's fields.";
+  const given = value as Record<string, unknown>;
+  const extra = Object.keys(given).find((key) => !fields[key]);
+  if (extra) return `The card has no field named ${extra}.`;
+  const data: Record<string, ConfigValue> = {};
+  for (const [key, field] of Object.entries(fields)) {
+    const v = given[key];
+    if (v === undefined || v === null) {
+      if (field.required ?? field.default === undefined) return `data.${key} is required.`;
+      data[key] = null;
+      continue;
+    }
+    const checked = fieldValue(field, v);
+    if (checked === undefined) return `data.${key} is not a valid ${field.type}.`;
+    data[key] = checked as ConfigValue;
+  }
+  return JSON.stringify(data).length > CARD_DATA_LIMIT ? "The card's data is over 32 KB." : data;
+}
+
 /** Whether a form step has what it asks for: every field it names that is required has a value. */
 function formDone(m: AbilityManifest, fields: readonly string[], values: Readonly<Record<string, ConfigValue>>): boolean {
   return fields.every((key) => {
@@ -232,7 +255,7 @@ function fieldView(key: string, f: Field): FieldView {
 
 /** The setup screen for one bot: the Desk's own steps judged here, the machine's from its last report. Steps run in
  * order: one waits while an earlier step it needs is not done. */
-export function setupView(m: AbilityManifest, config: Readonly<Record<string, ConfigValue>>, providers: readonly string[], report: SetupReport | null): SetupView {
+export function setupView(m: AbilityManifest, config: Readonly<Record<string, ConfigValue>>, providers: readonly string[], report: SetupReport | null, owners: readonly string[] = []): SetupView {
   const values = configValues(m, config);
   const state = { config: values };
   const reported = new Map((report?.rows ?? []).map((r) => [`${r.step}\u0000${r.target ?? ""}`, r]));
@@ -247,9 +270,12 @@ export function setupView(m: AbilityManifest, config: Readonly<Record<string, Co
     };
     const own = (done: boolean): StepState => (!active ? "skipped" : done ? "done" : blocked ? "waiting" : "todo");
     if (step.kind === "connect" || step.kind === "form") {
-      const s = own(step.kind === "connect" ? providers.includes(step.connector) : formDone(m, step.fields, values));
+      const asOwner = step.kind === "connect" && (m.requires.connectors ?? []).some((c) => c.id === step.connector && c.as === "owner");
+      const connected = step.kind === "connect" && providers.includes(step.connector) && (!asOwner || owners.includes(step.connector));
+      const s = own(step.kind === "connect" ? connected : formDone(m, step.fields, values));
       if (s !== "done" && s !== "skipped" && !step.optional) blocked = true;
-      return { ...base, rows: [{ target: null, label: null, state: s, detail: null }] };
+      const detail = step.kind === "connect" && asOwner && providers.includes(step.connector) && !owners.includes(step.connector) ? "Sign in to it as yourself too, so an approval from a card is yours." : null;
+      return { ...base, rows: [{ target: null, label: null, state: s, detail }] };
     }
     const machine = (target: string | null): { state: StepState; detail: string | null } => {
       if (!active) return { state: "skipped", detail: null };
@@ -307,8 +333,8 @@ export interface Installed {
   config: Record<string, ConfigValue>;
 }
 
-export function abilityViews(installed: ReadonlyMap<string, Installed>, providers: readonly string[], reports: ReadonlyMap<string, SetupReport> = new Map()): AbilityView[] {
-  return [...CATALOG.values()].map((m) => {
+export function abilityViews(installed: ReadonlyMap<string, Installed>, providers: readonly string[], reports: ReadonlyMap<string, SetupReport> = new Map(), owners: readonly string[] = []): AbilityView[] {
+  return [...CATALOG.values()].filter((m) => m.id !== BUILT_IN).map((m) => {
     const own = installed.get(m.id);
     return {
       id: m.id,
@@ -321,7 +347,7 @@ export function abilityViews(installed: ReadonlyMap<string, Installed>, provider
       skills: manualSkills(m),
       uses: m.skills.map((s) => ({ use: s.use, invoke: s.invoke ?? null })),
       config: own ? configView(m, own.config) : null,
-      setup: own ? setupView(m, own.config, providers, reports.get(m.id) ?? null) : null,
+      setup: own ? setupView(m, own.config, providers, reports.get(m.id) ?? null, owners) : null,
     };
   });
 }

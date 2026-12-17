@@ -846,36 +846,26 @@ describe("cards that need the owner's OK", () => {
   const TICKET = { kind: "ticket", ticket: "t_1", machine: "brew-site", session: null, operation: "dataforseo.search-volume", priceUsd: 0.09, detail: "2 keywords (a, b)", approveUrl: "https://gw/approve/t_1" } as const;
   const cards = (frames: Record<string, any>[]) => frames.filter((f) => f.t === "event" && f.kind === "message" && f.message.role === "card").map((f) => f.message.card);
 
-  it("opens a paid call's card in the asking bot's chat, decided in the app with a tap, settled on every device", async () => {
+  const ASKED = "Needs your OK: dataforseo.search-volume · $0.09\n2 keywords (a, b)\nfrom brew-site. Decide it at https://gw/approve/t_1";
+  const notes = (frames: Record<string, any>[]) => frames.filter((f) => f.t === "event" && f.kind === "message" && f.message.role === "note").map((f) => f.message.text as string);
+
+  it("says a paid call waits in the asking bot's chat, with where to decide it and no card, and says how it was decided on every device", async () => {
     await Box.connect();
     const phone = await device();
     const laptop = await signedInDevice("Mac Chrome");
     await desk(env).notice(TICKET);
-    await vi.waitFor(() => expect(cards(laptop.frames)).toHaveLength(1));
-    expect(cards(laptop.frames)[0]).toEqual({
-      id: "t_1",
-      kind: "ticket",
-      title: "Approve a paid call?",
-      detail: "dataforseo.search-volume · $0.09\n2 keywords (a, b)\nfrom brew-site",
-      state: "open",
-      outcome: null,
-      links: [],
-    });
-
-    const post = (path: string, body: unknown) => call(path, { method: "POST", session: "cs_phone", body: JSON.stringify(body) });
-    expect(await (await post("/v1/client/cards/t_1/decide", { decision: "approve" })).json()).toEqual({ status: "approved" });
-    expect(await (await post("/v1/client/cards/g_9/decide", { decision: "decline" })).json()).toEqual({ status: "denied" });
-    expect((await call("/v1/client/cards/t_1/decide", { method: "POST", session: "cs_phone", origin: "https://evil.example", body: "{}" })).status).toBe(403);
-    expect((await call("/v1/client/cards/t_1/decide", { method: "POST", body: "{}" })).status).toBe(401);
+    await vi.waitFor(() => expect(notes(laptop.frames)).toContain(ASKED));
+    expect(cards(laptop.frames)).toEqual([]);
+    expect((await call("/v1/client/cards/t_1/decide", { method: "POST", session: "cs_phone", body: JSON.stringify({ decision: "approve" }) })).status).toBe(404);
 
     await desk(env).notice({ kind: "decided", id: "t_1", status: "approved", session: null });
-    for (const d of [phone, laptop]) await vi.waitFor(() => expect(cards(d.frames).at(-1)).toMatchObject({ id: "t_1", state: "approved", outcome: "Approved" }));
+    for (const d of [phone, laptop]) await vi.waitFor(() => expect(notes(d.frames).at(-1)).toBe(`${ASKED}\nApproved`));
     await desk(env).notice(TICKET);
-    const history = await (await call("/v1/client/bots/brew-site/messages", { session: "cs_phone" })).json<{ messages: { role: string; card: unknown }[] }>();
-    expect(history.messages.filter((m) => m.role === "card").map((m) => m.card)).toEqual([expect.objectContaining({ id: "t_1", state: "approved" })]);
+    const history = await (await call("/v1/client/bots/brew-site/messages", { session: "cs_phone" })).json<{ messages: { role: string; text: string }[] }>();
+    expect(history.messages.filter((m) => m.text.startsWith("Needs your OK")).map((m) => m.text)).toEqual([`${ASKED}\nApproved`]);
   });
 
-  it("opens a review card in the bot with Coding whose box holds the repository, with its preview, and closes it when it merges", async () => {
+  it("shows a held pull request as Coding's change-ready card in the bot whose box holds the repository, with its preview, and closes it when it merges", async () => {
     await Box.connect(undefined, { repos: ["cychien/brew-site"] });
     const phone = await device();
     const held = { repo: "cychien/brew-site", number: 12, title: "Make the hero blue", url: "https://github.com/cychien/brew-site/pull/12", preview: "https://pr-12.preview.example", state: "held" } as const;
@@ -886,18 +876,14 @@ describe("cards that need the owner's OK", () => {
     await vi.waitFor(() => expect(cards(phone.frames)).toHaveLength(1));
     expect(cards(phone.frames)[0]).toEqual({
       id: "review:cychien/brew-site#12",
-      kind: "review",
-      title: "Review cychien/brew-site#12",
-      detail: "Make the hero blue",
+      ability: "coding",
+      card: "change-ready",
+      data: { repo: "cychien/brew-site", number: 12, title: "Make the hero blue", summary: "Make the hero blue", url: "https://github.com/cychien/brew-site/pull/12", preview: "https://pr-12.preview.example" },
       state: "open",
       outcome: null,
-      links: [
-        { label: "Preview", url: "https://pr-12.preview.example" },
-        { label: "Pull request", url: "https://github.com/cychien/brew-site/pull/12" },
-      ],
     });
     await desk(env).landReview([{ ...held, preview: "https://pr-12b.preview.example" }]);
-    await vi.waitFor(() => expect(cards(phone.frames).at(-1)!.links[0]).toEqual({ label: "Preview", url: "https://pr-12b.preview.example" }));
+    await vi.waitFor(() => expect(cards(phone.frames).at(-1)!.data.preview).toBe("https://pr-12b.preview.example"));
     await desk(env).landReview([{ ...held, state: "merged" }]);
     await vi.waitFor(() => expect(cards(phone.frames).at(-1)).toMatchObject({ state: "closed", outcome: "Merged" }));
     await desk(env).landReview([held]);
@@ -957,7 +943,7 @@ describe("push", () => {
     await vi.waitFor(async () => expect(await rows("SELECT endpoint FROM push_subs")).toEqual([{ endpoint: "https://push.example/phone" }]));
   });
 
-  it("moves a card still waiting below the bot's latest words when the bot asks for it again, and pushes it again", async () => {
+  it("moves an approval still waiting below the bot's latest words when the bot asks for it again, and pushes it again", async () => {
     const ticket = { kind: "ticket", ticket: "t_1", machine: "brew-site", session: null, operation: "dataforseo.search-volume", priceUsd: 0.09, detail: "2 keywords (a, b)", approveUrl: "https://gw/approve/t_1" } as const;
     const { sub } = await subscriber("https://push.example/phone");
     await subscribe(sub);
@@ -967,11 +953,12 @@ describe("push", () => {
     await laptop.send({ t: "send", bot: "brew-site", clientId: "m1", text: "how much was it?" });
     await finishTurn(box, 1);
     await desk(env).notice(ticket);
-    await vi.waitFor(() => expect(laptop.frames.filter((f) => f.t === "event" && f.kind === "message" && f.message.role === "card").map((f) => f.message.card).map((c) => c.id)).toEqual(["t_1", "t_1"]));
+    const asked = (frames: Record<string, any>[]) => frames.filter((f) => f.t === "event" && f.kind === "message" && String(f.message.text).startsWith("Needs your OK"));
+    await vi.waitFor(() => expect(asked(laptop.frames)).toHaveLength(2));
     await vi.waitFor(() => expect(world.pushes.filter((p) => p.endpoint === sub.endpoint)).toHaveLength(3));
-    const history = await (await call("/v1/client/bots/brew-site/messages", { session: "cs_phone" })).json<{ messages: { id: number; role: string; card: { id: string } | null }[] }>();
-    expect(history.messages.filter((m) => m.role === "card").map((m) => m.card!.id)).toEqual(["t_1"]);
-    expect(history.messages.at(-1)).toMatchObject({ role: "card", card: { id: "t_1", state: "open" } });
+    const history = await (await call("/v1/client/bots/brew-site/messages", { session: "cs_phone" })).json<{ messages: { id: number; role: string; text: string }[] }>();
+    expect(history.messages.filter((m) => m.text.startsWith("Needs your OK"))).toHaveLength(1);
+    expect(history.messages.at(-1)).toMatchObject({ role: "note", text: expect.stringContaining("Decide it at https://gw/approve/t_1") });
   });
 
   it("pushes a card that needs the owner's OK, and a pull request that merged", async () => {
@@ -1010,7 +997,7 @@ describe("push", () => {
     ]);
     const cards = () => phone.frames.filter((f) => f.t === "event" && f.kind === "message" && f.message.role === "card").map((f) => f.message.card);
     expect(cards()).toEqual([
-      { id: `q:${t.turn}:${seq}`, kind: "question", title: "Question", detail: "Which market should I research?\nThe site sells in both.", state: "open", outcome: null, links: [], options: ["Taiwan", "Japan"], multi: false },
+      { id: `q:${t.turn}:${seq}`, ability: "bucky", card: "question", data: { question: "Which market should I research?\nThe site sells in both.", options: ["Taiwan", "Japan"], multi: false }, state: "open", outcome: null },
     ]);
     expect(phone.frames.some((f) => f.t === "event" && f.kind === "message" && f.message.role === "note" && f.message.text === "PR #12 is ready for your review.")).toBe(true);
 

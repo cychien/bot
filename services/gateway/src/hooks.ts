@@ -5,7 +5,7 @@ import { ACCOUNT_ID, type AccountId } from "./identity";
 import type { Env } from "./env";
 import { connectorEvent, slackEvent, verified, type SlackEvent } from "./connectors/slack";
 import type { SlackHook } from "./connectors/slackstore";
-import { githubHappening, installationOwned, readLinkState } from "./connectors/github";
+import { githubHappening, installationOwned, ownerToken, readLinkState, readOwnerState } from "./connectors/github";
 import { exchangeCode, PRODUCT_NAMES, pushedMail, readGoogleState, verifyPush } from "./connectors/google";
 import type { ConnectorEvent } from "./connector";
 import type { BotId } from "./identity";
@@ -93,12 +93,29 @@ export async function githubInstalled(env: Env, url: URL): Promise<Response> {
   const owned = await installationOwned(env, code, installation).catch((e: unknown) => ({ error: e instanceof Error ? e.message : String(e) }));
   if ("error" in owned) return page("GitHub was not connected", owned.error);
   await vault(env, state.account).githubLinked(installation, owned.label, owned.installer);
+  await vault(env, state.account).ownerGithubSet(state.account, owned.owner);
+  await env.NOTICES?.ownerSignedIn?.(state.account, "github", owned.owner.login);
   await env.DIRECTORY.prepare("INSERT OR IGNORE INTO routes (provider, external, account, grant_id) VALUES ('github', ?, ?, ?)")
     .bind(String(installation), state.account, String(installation))
     .run();
   console.log(JSON.stringify({ "event.name": "gateway.github_linked", "gateway.ok": true }));
   const back = env.APP_ORIGIN ? `${env.APP_ORIGIN}/bots/${encodeURIComponent(state.bot)}/info?github=${installation}` : null;
   return back ? Response.redirect(back, 302) : page("GitHub is connected", `${owned.label} is linked. Pick the bot's repositories in its settings.`);
+}
+
+/** GitHub's redirect after the owner signed in as themselves from a bot's settings: their sign-in is kept, so a card's
+ * approve is a real review by them. */
+export async function githubSignedIn(env: Env, url: URL): Promise<Response> {
+  const state = await readOwnerState(env, url.searchParams.get("state") ?? "", Date.now());
+  if (!state) return page("GitHub was not signed in", "This link is not one Bucky made, or it expired. Sign in again from the bot's settings.");
+  const code = url.searchParams.get("code");
+  if (!code) return page("GitHub was not signed in", "GitHub did not finish. Sign in again from the bot's settings when you are ready.");
+  const owner = await ownerToken(env, code, Date.now());
+  if ("error" in owner) return page("GitHub was not signed in", owner.error);
+  await vault(env, state.account).ownerGithubSet(state.account, owner);
+  await env.NOTICES?.ownerSignedIn?.(state.account, "github", owner.login);
+  const back = env.APP_ORIGIN ? `${env.APP_ORIGIN}/bots/${encodeURIComponent(state.bot)}/info` : null;
+  return back ? Response.redirect(back, 302) : page("Signed in to GitHub", `Approvals from your cards are now yours, as ${owner.login}.`);
 }
 
 /** Google's redirect after consent: the grant joins the account the signed state names, and the owner goes back to the

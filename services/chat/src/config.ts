@@ -1,4 +1,4 @@
-import type { ConfigValue } from "./abilityFormat.ts";
+import { BUILT_IN, type ConfigValue } from "./abilityFormat.ts";
 import { type AbilityInstall, type AbilityView, catalog, installOf, parseConfig } from "./abilities.ts";
 import { type AutomationBody, type AutomationRun, parseAutomation } from "./automations.ts";
 
@@ -90,6 +90,7 @@ export function parseChange(scope: string, input: unknown): Change | string {
   if (kind === "ability") {
     const manifest = typeof key === "string" ? catalog().get(key) : undefined;
     if (!manifest) return `There is no ability named ${String(key)}.`;
+    if (manifest.id === BUILT_IN) return "Bucky's own ability is on every bot already.";
     const config = parseConfig(manifest, body.config);
     if (typeof config === "string") return config;
     return { op: "put", item: { kind, key: manifest.id, body: { version: manifest.version, ...(Object.keys(config).length ? { config } : {}) } } };

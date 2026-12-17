@@ -19,7 +19,8 @@ import { invites, issueInvite, revokeInvite } from "./directory";
 import { spriteTokenRoute, urlAuthRoute } from "./sprites";
 import { forwardLogs } from "./telemetry";
 import { AGENT_HEADER, SESSION_HEADER, json, sha256, unauthorized } from "./util";
-import { GITHUB_INSTALLED, githubInstalled, googleConnected, googlePushed, isSlackHook, slackHooks } from "./hooks";
+import { GITHUB_INSTALLED, githubInstalled, githubSignedIn, googleConnected, googlePushed, isSlackHook, slackHooks } from "./hooks";
+import { GITHUB_SIGNED_IN } from "./connectors/github";
 import { polarWebhook } from "./polar";
 import { GOOGLE_CONNECTED } from "./connectors/google";
 
@@ -301,6 +302,7 @@ export default {
     const path = url.pathname;
     if (isSlackHook(path)) return slackHooks(request, env, ctx);
     if (path === GITHUB_INSTALLED && request.method === "GET") return githubInstalled(env, new URL(request.url));
+    if (path === GITHUB_SIGNED_IN && request.method === "GET") return githubSignedIn(env, new URL(request.url));
     if (path === GOOGLE_CONNECTED && request.method === "GET") return googleConnected(env, new URL(request.url));
     if (path === "/hooks/google" && request.method === "POST") return googlePushed(env, request, ctx);
     if (path === "/hooks/polar" && request.method === "POST") return polarWebhook(env, request);

@@ -292,7 +292,7 @@
         }
       },
       "outcomes": [
-        "shipped",
+        "approved",
         "changes-asked",
         "closed"
       ],
@@ -396,13 +396,11 @@
                 "params": {
                   "connector": "github",
                   "op": "approve",
-                  "params": {
-                    "repo": {
-                      "$state": "/data/repo"
-                    },
-                    "number": {
-                      "$state": "/data/number"
-                    }
+                  "repo": {
+                    "$state": "/data/repo"
+                  },
+                  "number": {
+                    "$state": "/data/number"
                   }
                 }
               }
@@ -435,13 +433,11 @@
                 "action": "bucky.command",
                 "params": {
                   "command": "rerun-preview",
-                  "params": {
-                    "repo": {
-                      "$state": "/data/repo"
-                    },
-                    "number": {
-                      "$state": "/data/number"
-                    }
+                  "repo": {
+                    "$state": "/data/repo"
+                  },
+                  "number": {
+                    "$state": "/data/number"
                   }
                 }
               }

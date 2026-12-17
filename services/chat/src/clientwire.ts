@@ -87,21 +87,45 @@ export function tabTitle(text: string): string {
 
 export type Role = "owner" | "bot" | "divider" | "note" | "card";
 
-/** Something waiting on the owner in a bot's chat: a paid call (`ticket`) or a run's budget (`grant`) to decide, a pull
- * request held for review, or the bot's question with its `options` (any number of them when `multi`), answered by the
- * owner's next message. `outcome` says how it ended once `state` is no longer open. */
+/** A value in a card's data, as an ability's card fields hold it. */
+export type CardValue = string | number | boolean | null | (string | number | boolean)[];
+
+/** Something an ability shows in a bot's chat (spec/ability.md, Cards): which of its cards, the data it was shown with,
+ * and, once closed, how it ended in words. Bucky's own cards (the bot's question, a change to its settings) are the
+ * built-in `bucky` ability's. A device draws it from the card's view in the catalog. */
 export interface CardView {
   id: string;
-  /** `change`: the bot changed its own settings; open while Undo can still take it back. */
-  kind: "ticket" | "grant" | "review" | "question" | "change";
-  change?: { id: number; pending?: true };
-  options?: string[];
-  multi?: boolean;
-  title: string;
-  detail: string;
-  state: "open" | "approved" | "declined" | "closed";
+  ability: string;
+  card: string;
+  data: Record<string, CardValue>;
+  state: "open" | "closed";
   outcome: string | null;
-  links: { label: string; url: string }[];
+}
+
+/** A card as a Desk stored it before abilities drew cards, read into today's shape; a paid call's or a run budget's,
+ * which no longer has a card, as the line of text it said. */
+export function storedCard(value: unknown): CardView | { note: string } | null {
+  if (!value || typeof value !== "object") return null;
+  const c = value as Record<string, unknown>;
+  if (typeof c.ability === "string") return c as unknown as CardView;
+  const state: CardView["state"] = c.state === "open" ? "open" : "closed";
+  const outcome = typeof c.outcome === "string" ? c.outcome : null;
+  const detail = typeof c.detail === "string" ? c.detail : "";
+  const title = typeof c.title === "string" ? c.title : "";
+  const links = Array.isArray(c.links) ? (c.links as { label: string; url: string }[]) : [];
+  const id = String(c.id);
+  if (c.kind === "question") return { id, ability: "bucky", card: "question", data: { question: detail, options: (c.options as string[]) ?? [], multi: c.multi === true }, state, outcome };
+  if (c.kind === "change") {
+    const change = (c.change ?? {}) as { id?: number; pending?: boolean };
+    return { id, ability: "bucky", card: "change", data: { title, detail, version: change.id ?? 0, pending: change.pending === true }, state, outcome };
+  }
+  if (c.kind === "review") {
+    const [, repo = "", number = "0"] = /^Review (.+)#(\d+)$/.exec(title) ?? [];
+    const url = links.find((l) => l.label === "Pull request")?.url ?? "";
+    const preview = links.find((l) => l.label === "Preview")?.url ?? null;
+    return { id, ability: "coding", card: "change-ready", data: { repo, number: Number(number), title: detail, summary: detail, url, preview }, state, outcome };
+  }
+  return { note: [title, detail].filter(Boolean).join(": ") + (outcome ? ` (${outcome})` : "") };
 }
 
 /** A turn's process as a device draws it: the bot's words between tool calls, and each tool call with whether it

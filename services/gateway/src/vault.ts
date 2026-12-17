@@ -29,7 +29,8 @@ import { randomToken } from "./util";
 import { slackCall } from "./connectors/slack";
 import type { SlackLinkView } from "./connector";
 import { type SlackHook, SlackStore } from "./connectors/slackstore";
-import { installationRepos, type GithubScope } from "./connectors/github";
+import { installationRepos, refreshedOwner, type GithubScope, type OwnerToken } from "./connectors/github";
+import { github } from "./github";
 import { type GithubConnectionView, type GithubLinkView, GithubStore, type RepoPick } from "./connectors/githubstore";
 import {
   type CalendarEvent,
@@ -77,6 +78,43 @@ export class Vault extends DurableObject<Env> {
     );
     sql.exec("CREATE TABLE IF NOT EXISTS model_use (bot TEXT NOT NULL, provider TEXT NOT NULL, login TEXT NOT NULL, PRIMARY KEY (bot, provider))");
     sql.exec("CREATE TABLE IF NOT EXISTS model_pending (id TEXT PRIMARY KEY, sealed TEXT NOT NULL, expires_at INTEGER NOT NULL)");
+    sql.exec("CREATE TABLE IF NOT EXISTS owner_signins (provider TEXT PRIMARY KEY, login TEXT NOT NULL, sealed TEXT NOT NULL, at INTEGER NOT NULL)");
+  }
+
+  /** The account owner's own GitHub sign-in, sealed like a model sign-in. */
+  async ownerGithubSet(account: AccountId, token: OwnerToken): Promise<void> {
+    const sealed = await seal(await kek(this.env), `${account}:owner_signins:github`, JSON.stringify(token));
+    this.ctx.storage.sql.exec("INSERT OR REPLACE INTO owner_signins (provider, login, sealed, at) VALUES ('github', ?, ?, ?)", token.login, sealed, Date.now());
+  }
+
+  async ownerGithub(): Promise<{ login: string } | null> {
+    const row = this.ctx.storage.sql.exec<{ login: string }>("SELECT login FROM owner_signins WHERE provider = 'github'").toArray()[0];
+    return row ? { login: row.login } : null;
+  }
+
+  async ownerGithubForget(): Promise<void> {
+    this.ctx.storage.sql.exec("DELETE FROM owner_signins WHERE provider = 'github'");
+  }
+
+  /** Approves a pull request as the account owner, from the owner's own tap on a card. The token is refreshed first
+   * when it is about to expire. */
+  async githubApproveAsOwner(account: AccountId, repo: string, number: number): Promise<{ ok: true } | { error: string }> {
+    const row = this.ctx.storage.sql.exec<{ sealed: string }>("SELECT sealed FROM owner_signins WHERE provider = 'github'").toArray()[0];
+    if (!row) return { error: "Sign in to GitHub as yourself first, from the bot's settings, so an approval is yours." };
+    const key = `${account}:owner_signins:github`;
+    let token = JSON.parse(await unseal(await kek(this.env), key, row.sealed)) as OwnerToken;
+    const now = Date.now();
+    if (token.expiresAt !== null && token.expiresAt - OWNER_REFRESH_AHEAD_MS < now) {
+      const next = await refreshedOwner(this.env, token, now);
+      if ("error" in next) return next;
+      token = next;
+      await this.ownerGithubSet(account, token);
+    }
+    const response = await github(`/repos/${repo}/pulls/${number}/reviews`, token.access, { method: "POST", body: { event: "APPROVE" } });
+    if (response.ok) return { ok: true };
+    if (response.status === 401) return { error: "GitHub no longer takes your sign-in. Sign in to GitHub as yourself again from the bot's settings." };
+    const said = (await response.json().catch(() => ({}))) as { message?: string };
+    return { error: `GitHub did not take the approval: ${said.message ?? response.status}.` };
   }
 
   async epochs(): Promise<Record<string, number>> {
@@ -556,6 +594,9 @@ export class Vault extends DurableObject<Env> {
     return { value: { ...next, login: row.id }, until: lendUntil(next), state: "ok" };
   }
 }
+
+/** A GitHub token this close to expiring is refreshed before it is used. */
+const OWNER_REFRESH_AHEAD_MS = 5 * 60_000;
 
 function where(account: AccountId, id: string): string {
   return `${account}:model_logins:${id}`;

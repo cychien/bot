@@ -62,11 +62,12 @@ export type Effect =
   | { send: string }
   | { compose: string }
   | { skill: string; input?: string }
-  | { command: string; params?: Record<string, unknown> }
+  | ({ command: string } & Record<string, unknown>)
   | { open: string }
-  | { connector: ConnectorId; op: "approve" | "comment"; params?: Record<string, unknown> }
+  | ({ connector: ConnectorId; op: "approve" | "comment" } & Record<string, unknown>)
   | { resolve: string; note?: string }
-  | { undo: number | Record<string, unknown> };
+  | { undo: number | Record<string, unknown> }
+  | { decide: "allow" | "decline"; version: number | Record<string, unknown> };
 
 export interface Action {
   id: string;

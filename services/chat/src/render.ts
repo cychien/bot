@@ -1,6 +1,5 @@
 // The lines the Desk writes into a bot's chat itself, as pure functions, so each is tested as a string.
 import type { Notice } from "../../gateway/src/contract";
-import type { CardView } from "./clientwire";
 import { cut } from "./wire";
 
 export function dollars(usd: number): string {
@@ -14,14 +13,14 @@ export function clock(at: number, timezone: string): string {
     .replace(",", "");
 }
 
-/** An approval as a card: what is asked, for how much, and by whom. The gateway decides it, on the owner's tap. */
-export function clientCard(notice: Extract<Notice, { kind: "ticket" | "grant" }>): CardView {
+/** An approval the gateway holds, as a line in the bot's chat: what is asked, for how much, by whom, and where the owner
+ * decides it. Paid calls and run budgets have no card (spec/ability.md, Bucky's own cards). */
+export function askedLine(notice: Extract<Notice, { kind: "ticket" | "grant" }>): string {
   if (notice.kind === "ticket") {
-    const detail = [`${notice.operation} · ${dollars(notice.priceUsd)}`, cut(notice.detail, 600), `from ${notice.machine}`].filter(Boolean).join("\n");
-    return { id: notice.ticket, kind: "ticket", title: "Approve a paid call?", detail, state: "open", outcome: null, links: [] };
+    return [`Needs your OK: ${notice.operation} · ${dollars(notice.priceUsd)}`, cut(notice.detail, 600), `from ${notice.machine}. Decide it at ${notice.approveUrl}`].filter(Boolean).join("\n");
   }
   const asks = [notice.capUsd > 0 ? `up to ${dollars(notice.capUsd)}` : "", notice.commands ? `${notice.commands} command${notice.commands === 1 ? "" : "s"}` : ""].filter(Boolean).join(" and ");
-  return { id: notice.grant, kind: "grant", title: "Allow a run budget?", detail: `${notice.label} · ${asks}\nfrom ${notice.machine}`, state: "open", outcome: null, links: [] };
+  return `Needs your OK: a run budget, ${notice.label} · ${asks}\nfrom ${notice.machine}. Decide it at ${notice.approveUrl}`;
 }
 
 /** Said once when a message waits on the subscription's usage limit. */

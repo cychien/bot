@@ -1,6 +1,6 @@
 # Ability spec, format 1
 
-Status: the manifest, its check, the catalog, skills, config, and setup with its targets are built; cards and secrets are still to be built. Where an ability's files live on a machine, and how every harness reads them, is `home.md`.
+Status: built, but for a card's `command` effect, the `github` `comment` operation, views kept in files, and `secret` settings, which are still to be built. Where an ability's files live on a machine, and how every harness reads them, is `home.md`.
 
 An ability is a package a bot owner installs on one bot. It brings skills, instructions, and machine setup, like a skill bundle does, and it extends what the chat can show: its own setup steps, settings, buttons, and cards. Bucky renders all of that from the manifest. An ability ships no UI code, so an agent can write one, and the owner's app draws it the same way on every device.
 
@@ -242,11 +242,12 @@ What a button does, in an action, a card, or a setup step. Exactly one key:
 | `{ "send": "<text>" }` | Sends the text as the owner's message in the current tab. |
 | `{ "compose": "<text>" }` | Puts the text in the composer for the owner to finish and send. |
 | `{ "skill": "<name>", "input": "<text>"? }` | Starts a manual skill of this ability: asks its `ask` unless `input` is given, then sends `/<name> <input>`. |
-| `{ "command": "<id>", "params": { } }` | Runs one of the ability's commands on the bot's machine. On a card, its result is written to the card's state (below). |
+| `{ "command": "<id>", ...params }` | Runs one of the ability's commands on the bot's machine, with its parameters beside `command`. On a card, its result is written to the card's state (below). |
 | `{ "open": "<url>" }` | Opens an `https` link. |
-| `{ "connector": "<id>", "op": "<operation>", "params": { } }` | Does something as the owner through a connector, from the owner's own click only: `github.approve` (approve a pull request), `github.comment`. The bot can never do these, because they are the owner's acts. |
+| `{ "connector": "<id>", "op": "<operation>", ...params }` | Does something as the owner through a connector, from the owner's own click only, with the operation's parameters beside `op`: `github` `approve` (`repo`, `number`: approve a pull request), `github` `comment` (`repo`, `number`, `body`). It needs the owner signed in to that service as themselves (Requires, `as: "owner"`). An approve that succeeds closes its card with the outcome `approved`. The bot can never do these, because they are the owner's acts. |
 | `{ "resolve": "<outcome>", "note": "<text>"? }` | Closes the card it is on with that outcome, and tells the bot (below). |
-| `{ "undo": "<version id>" }` | Takes back one change to the bot's settings. Only Bucky's own ability (below) may use it. |
+| `{ "undo": <version> }` | Takes back one change to the bot's settings. Only Bucky's own ability (below) may use it. |
+| `{ "decide": "allow" \| "decline", "version": <version> }` | The owner's Allow or Decline of a change the bot left waiting. Only Bucky's own ability may use it. |
 
 Text in an effect may contain `{path}` placeholders, filled from the card's state when it runs, such as `{data.number}` or `{config.review}`.
 
@@ -265,7 +266,7 @@ Cards are how an ability shows something in the chat: a change ready to ship, a 
       "preview": { "type": "text", "required": false },
       "shots": { "type": "list", "required": false }
     },
-    "outcomes": ["shipped", "changes-asked", "closed"],
+    "outcomes": ["approved", "changes-asked", "closed"],
     "view": "views/change-ready.json"
   }
 }
@@ -277,14 +278,14 @@ Cards are how an ability shows something in the chat: a change ready to ship, a 
 
 ### Showing a card
 
-- **The bot**: the `bucky` MCP server, which every harness the bot runs on gets, has the `show_card` tool, `{ ability, card, data }`, answers with the card's id; `update_card` with `{ id, data }` replaces its data while it is open. The tools only offer the cards of abilities the bot has.
-- **A command**: `bucky card show <ability> <card> --data <json>` and `bucky card update <id> --data <json>` on the machine, for scripts that report on their own, such as land when a pull request is held.
+- **The bot**: the `bucky` MCP server, which every harness the bot runs on gets, has the `show_card` tool, `{ ability, card, data }`, answers with the card's id; `update_card` with `{ card, data?, outcome? }` replaces the fields it gives while the card is open, and closes it with one of its outcomes. The tools only offer the cards of abilities the bot has.
+- **Bucky**: a pull request land holds for the owner shows as Coding's `change-ready` on its own, and closes when it merges, closes, or parks.
 
 A card belongs to the tab it was shown in, appears on every device, and sends the owner a notification when it is the first open card of that bot.
 
 ### Closing a card
 
-A `resolve` effect, or a `connector` effect that succeeds, closes the card with an outcome. Bucky then tells the bot, like any decision: a session still waiting on the card sees the outcome at once, and an idle one gets a turn that says "<card title>: <outcome>" with the card's id and `note`. A card left open stays open; the bot can close it with `update_card` and `{ "outcome": "..." }`.
+A `resolve` effect, or a `connector` effect that succeeds, closes the card with an outcome. Bucky then tells the bot, like any decision: a session still waiting on the card sees the outcome at once, and an idle one gets a turn that says "<card title>: <outcome>" with the card's id and `note`. A card left open stays open; the bot can close it with `update_card` and `{ "card": "<id>", "outcome": "..." }`.
 
 ## Views
 
@@ -299,7 +300,7 @@ A view is a [json-render](https://github.com/vercel-labs/json-render) spec: a fl
     "shots": { "type": "Gallery", "props": { "images": { "$state": "/data/shots" } }, "visible": { "$state": "/data/shots" } },
     "buttons": { "type": "Row", "props": {}, "children": ["ship", "change", "look"], "visible": { "$state": "/card/open" } },
     "ship": { "type": "Button", "props": { "label": "Ship it", "tone": "primary" },
-      "on": { "press": { "action": "bucky.connector", "params": { "connector": "github", "op": "approve", "params": { "repo": { "$state": "/data/repo" }, "number": { "$state": "/data/number" } } } } } },
+      "on": { "press": { "action": "bucky.connector", "params": { "connector": "github", "op": "approve", "repo": { "$state": "/data/repo" }, "number": { "$state": "/data/number" } } } } },
     "change": { "type": "Button", "props": { "label": "I want changes" },
       "on": { "press": { "action": "bucky.compose", "params": { "compose": "On {data.repo}#{data.number}: " } } } },
     "look": { "type": "Link", "props": { "label": "Open the preview", "href": { "$state": "/data/preview" } }, "visible": { "$state": "/data/preview" } }
@@ -317,7 +318,7 @@ The state a view reads:
 | `/result/<command>` | The last result of that command run from this card: `{ ok, output, at }`. |
 | `/ui` | Scratch state the view's own inputs write with `$bindState`; it is kept per card. |
 
-A view uses json-render's `$state`, `$item`, `$index`, `$bindState`, `repeat`, and `visible` conditions. Its events call these actions, one per effect: `bucky.send`, `bucky.compose`, `bucky.skill`, `bucky.command`, `bucky.open`, `bucky.connector`, `bucky.resolve`, `bucky.undo`, with the effect's keys as `params`. json-render's `confirm` on a binding asks before it runs.
+A view uses json-render's `$state`, `$item`, `$index`, `$bindState`, `repeat`, and `visible` conditions. Its events call these actions, one per effect: `bucky.send`, `bucky.compose`, `bucky.skill`, `bucky.command`, `bucky.open`, `bucky.connector`, `bucky.resolve`, `bucky.undo`, `bucky.decide`, with the effect's keys as `params`. json-render resolves each param's top level (`$state`, `$item`) when the event fires, so every value an effect reads is a top-level param. `bucky.send` takes a list as well as text, and sends its items joined by commas. json-render's `confirm` on a binding asks before it runs.
 
 ### The component catalog
 
@@ -342,6 +343,9 @@ Only these types render. Their props are the whole vocabulary; Bucky's styles de
 | `TextInput` | `label`, `value` (`$bindState` into `/ui`), `placeholder?`, `multiline?` | |
 | `Select` | `label`, `value`, `options: { value, label }[]` | |
 | `Toggle` | `label`, `value` | |
+| `Choices` | `options: string[]`, `multi?`, `value` (`$bindState`) | |
+
+`Choices` lets the owner pick one option, or several and then Send: it writes the pick to `value` and emits `choose`, so a binding like `{ "choose": { "action": "bucky.send", "params": { "send": { "$state": "/ui/answer" } } } }` sends it.
 
 Buttons and inputs are disabled while the app is offline, while the card is closed, and on any device that is not the owner's.
 
@@ -351,8 +355,8 @@ Every card in the chat is an ability's card. What Bucky shows on its own comes f
 
 | Card | Data | Replaces |
 |---|---|---|
-| `question` | `question`, `options` (list), `multi` (toggle) | the question card: each option a button that `send`s it, and a text box for any other answer |
-| `change` | `summary`, `version` (number) | the card for a change the bot made to its own settings, with Undo (`undo`) while it can still be taken back |
+| `question` | `question`, `options` (list), `multi` (toggle) | the question card: the options as `Choices`, whose pick it `send`s; any other answer is the owner's next message |
+| `change` | `title`, `detail`, `version` (number), `pending` (toggle) | the card for a change the bot made to its own settings, with Undo (`undo`) while it can still be taken back, or Allow and Decline (`decide`) while it waits for the owner |
 
 The pull request review card becomes Coding's `change-ready`. Paid calls and run budgets have no card: the gateway's own approve page, reached from its notification, is where the owner decides them.
 

@@ -20,10 +20,14 @@ export class Versions {
   /** The bot's connections, as the Desk holds them. */
   private readonly connections: (bot: string) => BotConnection[];
 
-  constructor(storage: DurableObjectStorage, connections: (bot: string) => BotConnection[] = () => []) {
+  /** The connectors the account owner signed in to as themselves. */
+  private readonly owner: () => string[];
+
+  constructor(storage: DurableObjectStorage, connections: (bot: string) => BotConnection[] = () => [], owner: () => string[] = () => []) {
     this.storage = storage;
     this.sql = storage.sql;
     this.connections = connections;
+    this.owner = owner;
   }
 
   sharedRev() {
@@ -59,7 +63,7 @@ export class Versions {
       id: String(row.id), nextRunAt: row.next_due === null ? null : Number(row.next_due), lastRunAt: row.last_run_at === null ? null : Number(row.last_run_at), tab: row.tab === null ? null : String(row.tab),
     }));
     const installed = new Map(items.flatMap((item) => (item.kind === "ability" ? [[item.key, { version: item.body.version, config: item.body.config ?? {} }] as const] : [])));
-    const abilities = project && scope !== "*" ? { abilities: abilityViews(installed, this.connections(scope).map((c) => c.provider), this.reports(scope)) } : {};
+    const abilities = project && scope !== "*" ? { abilities: abilityViews(installed, this.connections(scope).map((c) => c.provider), this.reports(scope), this.owner()) } : {};
     return { scope, rev, synced: !project || !rev || project.synced_rev === rev, detail: project?.synced_detail as string ?? null, items, history, runs, ...abilities };
   }
 
