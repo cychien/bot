@@ -102,6 +102,10 @@ export function Chat(props: Props) {
                 ? `Waiting: ${props.running} tabs are running`
                 : bot.paused && !bot.online
                 ? "Paused"
+                : bot.waiting !== undefined && !bot.online
+                ? bot.waiting === 1
+                  ? "Waiting for your other bot"
+                  : `Waiting for ${bot.waiting} other bots`
                 : bot.online
                 ? "Starting…"
                 : "Waking…";

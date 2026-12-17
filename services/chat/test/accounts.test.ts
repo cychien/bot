@@ -144,6 +144,37 @@ describe("a second account (A10)", () => {
   });
 });
 
+describe("a computer out of stock", () => {
+  const SOLD_OUT = { provider: "sprites", name: "Fly Sprites", perAccount: 10, available: false };
+
+  it("refuses a new bot on a computer with no room for it, saying why, and makes nothing", async () => {
+    await fake().usePool({ options: [SOLD_OUT] });
+    const phone = await device(B_PHONE);
+    await phone.send({ t: "make", clientId: "k1", name: "garden", job: "", provider: "sprites" });
+    await vi.waitFor(() => expect(phone.frames.at(-1)).toEqual({ t: "refused", clientId: "k1", reason: "Fly Sprites is out of stock right now, so a new bot cannot be made there." }));
+    expect((await fake().poolSeen()).map((c) => c.op)).toEqual(["options"]);
+    expect(await runInDurableObject(deskOf(env, B), (_, state) => state.storage.sql.exec("SELECT COUNT(*) AS n FROM projects").one().n)).toBe(0);
+  });
+
+  it("refuses a computer it does not offer", async () => {
+    await fake().usePool({});
+    const phone = await device(B_PHONE);
+    await phone.send({ t: "make", clientId: "k1", name: "garden", job: "", provider: "elsewhere" });
+    await vi.waitFor(() => expect(phone.frames.at(-1)).toEqual({ t: "refused", clientId: "k1", reason: "That computer is not offered here. Reload the page and pick another." }));
+  });
+
+  it("places the bot on the computer picked, and fails it with the pool's words when the last slot went first", async () => {
+    await fake().usePool({ place: { error: "Fly Sprites is out of stock right now, so this bot cannot be made there.", code: "out_of_stock" } });
+    const phone = await device(B_PHONE);
+    await phone.send({ t: "make", clientId: "k1", name: "garden", job: "", provider: "sprites" });
+    await vi.waitFor(async () => expect((await fake().poolSeen()).find((c) => c.op === "place")).toMatchObject({ account: B, bot: "garden", provider: "sprites" }));
+    await vi.waitFor(() => expect(phone.frames.some((f) => f.t === "event" && f.kind === "bot" && f.bot.state === "failed")).toBe(true));
+    expect(await runInDurableObject(deskOf(env, B), (_, state) => state.storage.sql.exec("SELECT text FROM chat_messages WHERE role = 'note'").toArray())).toEqual([
+      { text: "Could not set up garden: Fly Sprites is out of stock right now, so this bot cannot be made there." },
+    ]);
+  });
+});
+
 describe("the plan's bot limit (A12)", () => {
   async function holding(n: number) {
     await runInDurableObject(deskOf(env, B), (_, state) => {

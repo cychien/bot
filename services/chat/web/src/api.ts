@@ -4,6 +4,7 @@ import type { Change, Settings } from "../../src/config";
 import type { SlackLinkView } from "../../../gateway/src/connector";
 import type { ModelLoginView, ModelProvider, ModelSettings, SignInAnswer, SignInStep } from "../../../gateway/src/modelauth";
 import type { PlanView } from "../../../gateway/src/meter";
+import type { MachineOption } from "../../../gateway/src/machine";
 
 export class ApiError extends Error {
   constructor(
@@ -194,6 +195,11 @@ export function pickModelLogin(bot: string | null, provider: ModelProvider, logi
 
 export function removeModelLogin(id: string): Promise<{ ok: true }> {
   return call("DELETE", `/v1/client/models/${encodeURIComponent(id)}`);
+}
+
+/** The computers a new bot can live on, each out of stock when it has no room for one more of this account's bots. */
+export function machineOptions(): Promise<MachineOption[]> {
+  return call("GET", "/v1/client/machines");
 }
 
 export function plan(): Promise<PlanView> {

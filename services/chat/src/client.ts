@@ -233,6 +233,7 @@ export async function clientRoute(request: Request, env: Env, path: string): Pro
     return library(request, env, site, token, path);
   }
   if (path.startsWith("/v1/client/models")) return models(request, env, token, path);
+  if (path === "/v1/client/machines" && method === "GET") return answered(await env.GATEWAY.clientMachineOptions(token));
   if (path === "/v1/client/plan" && method === "GET") return answered(await env.GATEWAY.plan(token));
   if (path === "/v1/client/plan/cap" && method === "POST") {
     const cap = (await body(request)).capUsd;

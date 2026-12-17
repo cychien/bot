@@ -1,26 +1,32 @@
 // The pool's rules, all pure: the runtime settings, where a new bot goes, who gets a running slot, who gives one up,
-// when a bot sleeps, and when the pool must grow. machinepool.ts holds the state and calls these; nothing here does
-// I/O, so A26's specs run against a fake provider with a limit of 2 and no Durable Object.
+// when a bot sleeps, and what to tell the owner. machinepool.ts holds the state and calls these; nothing here does
+// I/O, so the specs run against a fake provider with a limit of 2 and no Durable Object.
 //
-// No overcommit (plan.md Decisions): a cell holds at most as many bots as it can run at once. Its bots and its spares
-// never exceed its running limit, so in normal operation every wake finds a slot and nothing is evicted. A template
-// takes no slot: forking from it does not wake it (research.md, template prototype); only a rebuild of the template
-// (a checkpoint wakes it) takes one, for its length, through `admit` like any wake. Eviction below is the safety net for a fill line set above the limit or a
-// provider whose soft limit misbehaves.
+// No overcommit (plan.md Decisions): each account holds a share of a cell's running slots, its bots there up to the
+// provider's per-account limit, and the shares of every account never exceed what the cell can run less its reserve.
+// So a wake never waits on another account's bots: it runs at once, or waits behind the account's own running bots.
+// A new bot that would need a share the cell no longer has is refused as out of stock before it is made. A template
+// takes no slot (forking does not wake it, research.md); its rebuild, a spare's first boot, and machines outside the
+// pool come out of the cell's reserve. Eviction below stays the safety net for a provider whose soft limit misbehaves.
 import type { AccountId, BotId } from "./identity";
 import type { CellId, Generation, LivenessReport, MachineName, Occupancy, ProviderId, WakeReason } from "./machine";
 
-/** One cell's numbers, each changed from the admin page at runtime with no deploy. When the provider raises a limit
- * the owner edits `runningLimit` and `fillLine`, and placement follows at once. */
+/** One cell's numbers, each changed from the admin page at runtime with no deploy. Its running limit is the
+ * provider's own, read at every reconcile, so a limit Fly raises is sold at once. */
 export interface CellSettings {
-  /** What the provider lets run at once (measured: 10 for a Fly organization, though Fly documents 100). */
-  runningLimit: number;
-  /** The most bots the cell takes; spares count against it. Equal to `runningLimit` by default, never above it. */
-  fillLine: number;
+  /** Running slots no account's share may use: a template rebuild, a spare's first boot, and machines started
+   * outside the pool take them. */
+  reserve: number;
   /** Forked, booted-once, suspended machines kept ready for the next Create, so a new bot skips the fork (A1). */
   spares: number;
   /** `draining` takes no new bots and keeps its residents; `retired` once it has none. */
   state: "open" | "draining" | "retired";
+}
+
+/** A provider's numbers, the same for every account whatever its plan. */
+export interface ProviderSettings {
+  /** How many of one account's bots in a cell may run at once; the rest wait their turn behind them. */
+  perAccount: number;
 }
 
 /** The pool's own numbers. */
@@ -28,12 +34,8 @@ export interface PoolSettings {
   /** Free slots each cell keeps: when fewer are free, the idlest bot is suspended ahead of need, because suspending at
    * the moment of a wake measured 4-5 s against 1.9 s with a slot free (A2, A26). */
   freeSlotMargin: number;
-  /** Registered cells with no bots, kept so passing every fill line moves new bots there at once. */
-  standby: number;
-  /** Pool-wide share of running slots in use at peak that alerts the owner (the pool keeps 30% headroom). */
+  /** Share of a cell's sellable slots reserved, or of its running limit in use at peak, that alerts the owner. */
   alertAt: number;
-  /** Fly's Linked Organizations per billing organization; the pool alerts before a billing parent runs out. */
-  linkedCap: number;
 }
 
 /** When a bot sleeps. */
@@ -49,102 +51,136 @@ export interface SleepSettings {
 export interface Settings {
   pool: PoolSettings;
   sleep: SleepSettings;
+  providers: Record<ProviderId, ProviderSettings>;
   /** A cell registered without settings of its own starts from these. */
   cellDefaults: CellSettings;
 }
 
-/** From what was measured (research.md; plan.md Decisions): limit 10, fill line 10, margin 1, one standby, alert at
- * 70%, cap 100, idle 10 s, watch 5 minutes. */
+/** From what was measured and decided (research.md; plan.md Decisions): 10 bots of an account on Fly Sprites run at
+ * once, 2 slots held back per cell, margin 1, alert at 70%, idle 10 s, watch 5 minutes. */
 export const DEFAULT_SETTINGS: Settings = {
-  pool: { freeSlotMargin: 1, standby: 1, alertAt: 0.7, linkedCap: 100 },
+  pool: { freeSlotMargin: 1, alertAt: 0.7 },
   sleep: { idleTimeoutMs: 10_000, watchWindowMs: 5 * 60_000, prewakeMs: 15_000 },
-  cellDefaults: { runningLimit: 10, fillLine: 10, spares: 1, state: "open" },
+  providers: { sprites: { perAccount: 10 } },
+  cellDefaults: { reserve: 2, spares: 1, state: "open" },
 };
 
-/** Why a settings change is refused, or []: a fill line above `runningLimit` (that would be overcommit), a negative number, a margin at or above a cell's limit, a watch window under a minute. */
+/** Settings as stored by any version: numbers this version dropped are ignored and new ones take their defaults. */
+export function storedSettings(raw: unknown): Settings {
+  const s = (raw ?? {}) as Partial<Record<keyof Settings, Record<string, unknown>>>;
+  const pick = <T extends object>(defaults: T, from: Record<string, unknown> | undefined): T =>
+    Object.fromEntries(Object.entries(defaults).map(([k, v]) => [k, from !== undefined && typeof from[k] === typeof v ? from[k] : v])) as T;
+  const providers: Record<ProviderId, ProviderSettings> = { ...DEFAULT_SETTINGS.providers };
+  for (const [id, p] of Object.entries((s.providers ?? {}) as Record<string, Record<string, unknown>>)) providers[id] = pick(DEFAULT_SETTINGS.providers[id] ?? { perAccount: 1 }, p);
+  return {
+    pool: pick(DEFAULT_SETTINGS.pool, s.pool),
+    sleep: pick(DEFAULT_SETTINGS.sleep, s.sleep),
+    providers,
+    cellDefaults: storedCellSettings(s.cellDefaults),
+  };
+}
+
+/** A cell's settings as stored by any version. */
+export function storedCellSettings(raw: unknown): CellSettings {
+  const c = (raw ?? {}) as Record<string, unknown>;
+  const d = DEFAULT_SETTINGS.cellDefaults;
+  return {
+    reserve: typeof c.reserve === "number" ? c.reserve : d.reserve,
+    spares: typeof c.spares === "number" ? c.spares : d.spares,
+    state: c.state === "draining" || c.state === "retired" ? c.state : "open",
+  };
+}
+
+/** A provider's per-account limit; a provider with no setting lets one bot of an account run at a time. */
+export function perAccount(settings: Settings, provider: ProviderId): number {
+  return settings.providers[provider]?.perAccount ?? 1;
+}
+
+/** Why a settings change is refused, or []: a negative number, a per-account limit under one, a share above 1, a watch window under a minute. */
 export function settingsProblems(settings: Settings, cells: readonly { cell: CellId; settings: CellSettings }[]): string[] {
   const problems: string[] = [];
   const numbers: [string, number][] = [
     ...Object.entries(settings.pool).map(([k, v]) => [`pool.${k}`, v] as [string, number]),
     ...Object.entries(settings.sleep).map(([k, v]) => [`sleep.${k}`, v] as [string, number]),
   ];
-  const all = [{ cell: "defaults", settings: settings.cellDefaults }, ...cells];
-  for (const { cell, settings: c } of all) {
-    numbers.push([`${cell}.runningLimit`, c.runningLimit], [`${cell}.fillLine`, c.fillLine], [`${cell}.spares`, c.spares]);
-    if (c.fillLine > c.runningLimit) problems.push(`${cell}: the fill line ${c.fillLine} is above the running limit ${c.runningLimit}, which would overcommit.`);
-    if (settings.pool.freeSlotMargin >= c.runningLimit) problems.push(`${cell}: a free-slot margin of ${settings.pool.freeSlotMargin} leaves no slot to run in (limit ${c.runningLimit}).`);
+  for (const { cell, settings: c } of [{ cell: "defaults", settings: settings.cellDefaults }, ...cells]) {
+    numbers.push([`${cell}.reserve`, c.reserve], [`${cell}.spares`, c.spares]);
   }
   for (const [name, value] of numbers) if (!Number.isFinite(value) || value < 0) problems.push(`${name} must be a number of 0 or more.`);
+  for (const [id, p] of Object.entries(settings.providers)) {
+    if (!Number.isInteger(p.perAccount) || p.perAccount < 1) problems.push(`${id}: bots of one account running at once must be a whole number of 1 or more.`);
+  }
+  if (settings.pool.alertAt > 1) problems.push("The alert share must be at most 1.");
   if (settings.sleep.watchWindowMs < 60_000) problems.push("The watch window must be at least a minute.");
   return problems;
 }
 
-/** The most machines (bots and spares) a cell may hold: its fill line, never more than it can run at once.
+/** A cell's running slots as accounts hold them.
  *
- *   min(fillLine, runningLimit) */
-export function room(settings: CellSettings): number {
-  return Math.min(settings.fillLine, settings.runningLimit);
+ *   sellable = max(0, runningLimit - reserve)
+ *   reserved = Σ over accounts  min(that account's bots in the cell, perAccount)
+ *   free     = max(0, sellable - reserved) */
+export interface Stock {
+  sellable: number;
+  reserved: number;
+  free: number;
 }
 
-/** One cell as placement sees it. `residents` counts the bots that live there whether they run or sleep, so an empty
- * cell and one whose bots all sleep are told apart; `running` counts machines holding a slot now. */
+export function stock(state: CellState, perAccountLimit: number): Stock {
+  const bots = new Map<AccountId, number>();
+  for (const r of state.residents.values()) if (r.owner) bots.set(r.owner.account, (bots.get(r.owner.account) ?? 0) + 1);
+  const reserved = [...bots.values()].reduce((sum, n) => sum + Math.min(n, perAccountLimit), 0);
+  const sellable = Math.max(0, runningLimit(state) - state.settings.reserve);
+  return { sellable, reserved, free: Math.max(0, sellable - reserved) };
+}
+
+/** One cell as placement sees it, for the account placing a bot. */
 export interface CellLoad {
   provider: ProviderId;
   cell: CellId;
   settings: CellSettings;
-  residents: number;
+  stock: Stock;
+  /** The placing account's bots already in this cell. */
+  accountBots: number;
+  perAccount: number;
   spares: number;
-  running: number;
-  /** Highest running count over the last 7 days. */
+  /** Highest running count over the last 7 days, and the running limit it is measured against. */
   peakRunning: number;
-  billedBy: string;
-  registeredAt: number;
+  runningLimit: number;
 }
 
-/** A cell with no bots, held back for when every other cell is full. Derived, never stored, so it cannot disagree
- * with the residents it is computed from. */
-export function isStandby(cell: CellLoad): boolean {
-  return cell.settings.state === "open" && cell.residents === 0;
+/** Whether the account can put one more bot in the cell: it needs no new slot once it holds its whole share there,
+ * and otherwise takes a free one. */
+export function hasRoomFor(cell: CellLoad): boolean {
+  return cell.settings.state === "open" && (cell.accountBots >= cell.perAccount || cell.stock.free >= 1);
 }
 
 /** The cell a new bot goes to. One decider calls this (the pool object), synchronously, and records the claim before
- * any await, so two creates at once can never both take a cell's last place.
+ * any await, so two creates at once can never both take a cell's last slot.
  *
- *   open, not standby, residents + spares (less a spare it would claim) < room   -> the most headroom, ties by name
- *   else an open standby                                                         -> the oldest registered
- *   else                                                                         -> null: the create waits in line
- *                                                                                   ("starting in a moment") */
+ *   an open cell where the account already has bots and room   -> it (an account's share stays in one cell)
+ *   else an open cell with a free slot                         -> the most free, ties by name
+ *   else                                                       -> null: out of stock, the create is refused */
 export function place(cells: readonly CellLoad[]): CellLoad | null {
-  const open = cells.filter((c) => c.settings.state === "open");
-  const headroom = (c: CellLoad) => room(c.settings) - (c.residents + c.spares - (c.spares > 0 ? 1 : 0));
-  const fits = open.filter((c) => !isStandby(c) && headroom(c) > 0);
-  if (fits.length) return [...fits].sort((a, b) => headroom(b) - headroom(a) || a.cell.localeCompare(b.cell))[0]!;
-  const standbys = open.filter(isStandby).sort((a, b) => a.registeredAt - b.registeredAt || a.cell.localeCompare(b.cell));
-  return standbys[0] ?? null;
+  const fits = cells.filter(hasRoomFor);
+  const home = fits.filter((c) => c.accountBots > 0).sort((a, b) => b.accountBots - a.accountBots || a.cell.localeCompare(b.cell));
+  if (home.length) return home[0]!;
+  return [...fits].sort((a, b) => b.stock.free - a.stock.free || a.cell.localeCompare(b.cell))[0] ?? null;
 }
 
-/** What the pool must do to keep growing ahead of need, and what to tell the owner.
- *
- *   standby cells < settings.standby        -> grow: ask the provider (`MachineProvider.grow`); Sprites answers
- *                                              `owner`, so the alert asks the owner to register the next standby
- *   pool-wide peakRunning / Σ runningLimit >= alertAt -> alert with the numbers
- *   cells billed by one parent >= linkedCap - standby -> alert: that billing organization is nearly out of links
- * The same alert is not repeated within a day (the caller keeps the last one sent). */
-export function expansion(cells: readonly CellLoad[], settings: PoolSettings): { grow: number; alerts: string[] } {
-  const alerts: string[] = [];
-  const live = cells.filter((c) => c.settings.state !== "retired");
-  const grow = Math.max(0, settings.standby - live.filter(isStandby).length);
-  const limit = live.reduce((sum, c) => sum + c.settings.runningLimit, 0);
-  const peak = live.reduce((sum, c) => sum + c.peakRunning, 0);
-  if (limit > 0 && peak / limit >= settings.alertAt) {
-    alerts.push(`Peak running was ${peak} of ${limit} slots (${Math.round((peak / limit) * 100)}%), at or above the ${Math.round(settings.alertAt * 100)}% alert line.`);
+/** What to tell the owner, cell by cell: a share of its slots sold or in use at or above the alert line, or none left
+ * to sell. The cure is a higher running limit from the provider, or a smaller reserve. */
+export function alerts(cells: readonly CellLoad[], settings: PoolSettings): string[] {
+  const out: string[] = [];
+  for (const c of cells) {
+    if (c.settings.state === "retired") continue;
+    const { sellable, reserved, free } = c.stock;
+    if (sellable > 0 && free === 0) out.push(`${c.cell} is out of stock: all ${sellable} slots it can sell are reserved, so new accounts cannot make bots there. Ask the provider to raise its running limit, or hold less in reserve.`);
+    else if (sellable > 0 && reserved / sellable >= settings.alertAt) out.push(`${c.cell} has ${reserved} of ${sellable} slots reserved (${Math.round((reserved / sellable) * 100)}%), at or above the ${Math.round(settings.alertAt * 100)}% alert line.`);
+    else if (sellable === 0 && c.runningLimit > 0) out.push(`${c.cell} keeps all ${c.runningLimit} of its slots in reserve, so it sells none.`);
+    if (c.runningLimit > 0 && c.peakRunning / c.runningLimit >= settings.alertAt) out.push(`${c.cell} ran ${c.peakRunning} of ${c.runningLimit} at peak (${Math.round((c.peakRunning / c.runningLimit) * 100)}%).`);
   }
-  const byParent = new Map<string, number>();
-  for (const c of live) byParent.set(c.billedBy, (byParent.get(c.billedBy) ?? 0) + 1);
-  for (const [parent, count] of [...byParent].sort()) {
-    if (count >= settings.linkedCap - settings.standby) alerts.push(`${parent} bills ${count} cells of its ${settings.linkedCap} linked organizations.`);
-  }
-  return { grow, alerts };
+  return out;
 }
 
 /** How a running bot stands, as the pool decides it from the Desk's last report and its own settings. */
@@ -189,20 +225,27 @@ export interface Resident {
 export interface CellState {
   settings: CellSettings;
   residents: ReadonlyMap<MachineName, Resident>;
-  /** Wakes waiting for a slot, in order: a turn or an event ahead of an intent, else first come first served. A
-   * machine is in it at most once; a later, more urgent reason moves it up, never back. */
+  /** Wakes waiting, in order: a turn or an event ahead of an intent, else first come first served. A machine is in it
+   * at most once; a later, more urgent reason moves it up, never back. One waits for its account's share (its own
+   * running bots), another for a slot of the cell; neither waits behind another account's share. */
   waiting: readonly { machine: MachineName; why: WakeReason; warm: string | null; at: number }[];
   /** Machines the provider ran here at the last reconcile that the pool does not hold as running (a stray, or one
    * started outside the pool): they take slots all the same. */
   strays?: number;
-  /** The provider's own running limit at the last reconcile, which caps the setting: a cell set above what its
-   * provider allows would otherwise be overcommitted. */
+  /** The provider's own running limit at the last reconcile. Until the provider has answered once, nothing runs. */
   providerLimit?: number;
 }
 
-/** How many of the cell's machines may run at once. */
+/** How many of the cell's machines may run at once: the provider's own limit. */
 export function runningLimit(state: CellState): number {
-  return Math.min(state.settings.runningLimit, state.providerLimit ?? Number.POSITIVE_INFINITY);
+  return state.providerLimit ?? 0;
+}
+
+/** The account's machines in the cell holding a slot now. */
+export function accountAwake(state: CellState, account: AccountId): number {
+  let count = 0;
+  for (const r of state.residents.values()) if (r.owner?.account === account && r.phase !== "asleep") count++;
+  return count;
 }
 
 /** Slots in use: every resident waking, running, or suspending (a suspend frees its slot only when it completes). */
@@ -218,45 +261,70 @@ export type Admission =
   /** A slot is its own, and its generation rises. `evict` names an idle bot to fence and suspend first when no slot
    * was free: that bot's slot is given to the waker now, so two wakes cannot both be promised it. */
   | { kind: "go"; generation: Generation; evict: MachineName | null }
-  /** Every slot is busy, watched, waking, or suspending. */
-  | { kind: "wait"; ahead: number };
+  /** `account`: the account's share is running. `cell`: every slot of the cell is busy, watched, waking, or suspending. */
+  | { kind: "wait"; ahead: number; behind: "account" | "cell" };
 
 /** Decide one wake. The only function that hands out a slot.
  *
- *   resident waking or running            -> already
- *   others waiting ahead of it            -> wait            (a wake never overtakes the line)
- *   occupied < runningLimit               -> go              (phase := waking, generation + 1)
- *   else victim(state) exists             -> go, evict       (victim := suspending; it is still fenced at its Desk)
- *   else                                  -> wait            (into `waiting`, by urgency, unless already there)
+ *   resident waking or running                -> already
+ *   it, or a wake of its account, is waiting  -> wait     (an account's wakes never overtake each other)
+ *   its account's share is running            -> go, evicting one of the account's own bots that is idle (or, for
+ *                                                anything but an intent, watched only because someone looked at it),
+ *                                                whose slot it takes; else wait behind the account
+ *   occupied < runningLimit                   -> go       (phase := waking, generation + 1)
+ *   another wake waits for a slot of the cell -> wait     (a wake never overtakes the cell's line)
+ *   else victim(state) exists                 -> go, evict (victim := suspending; it is still fenced at its Desk)
+ *   else                                      -> wait
  *
  * Calling it again for the same machine returns `already` or its unchanged place in line. */
-export function admit(state: CellState, machine: MachineName, why: WakeReason, warm: string | null, sleep: SleepSettings, now: number): { state: CellState; admission: Admission } {
+export function admit(state: CellState, machine: MachineName, why: WakeReason, warm: string | null, sleep: SleepSettings, perAccountLimit: number, now: number): { state: CellState; admission: Admission } {
   const resident = state.residents.get(machine);
   if (!resident) throw new Error(`${machine} is not a resident of this cell`);
   if (resident.phase === "waking" || resident.phase === "running") return { state, admission: { kind: "already" } };
-  const queued = state.waiting.findIndex((w) => w.machine === machine);
-  if (queued >= 0 || state.waiting.length || resident.phase === "suspending") return line(state, machine, why, warm, now);
-  if (occupied(state) < runningLimit(state)) {
-    const generation = resident.generation + 1;
-    return { state: withResident(state, { ...resident, phase: "waking", generation, report: null, idleSince: null, since: now }), admission: { kind: "go", generation, evict: null } };
+  const account = resident.owner?.account ?? null;
+  const atShare = account !== null && accountAwake(state, account) >= perAccountLimit;
+  const behind = atShare ? "account" : "cell";
+  const own = (w: { machine: MachineName }) => w.machine === machine || (account !== null && state.residents.get(w.machine)?.owner?.account === account);
+  if (resident.phase === "suspending" || state.waiting.some(own)) return line(state, machine, why, warm, behind, now);
+  let evict: MachineName | null = null;
+  if (atShare) {
+    evict = victim(state, sleep, now, { account, watched: urgent(why) });
+    if (evict === null) return line(state, machine, why, warm, "account", now);
+  } else if (occupied(state) >= runningLimit(state)) {
+    if (state.waiting.some((w) => waitsForCell(state, w, perAccountLimit))) return line(state, machine, why, warm, "cell", now);
+    evict = victim(state, sleep, now);
+    if (evict === null) return line(state, machine, why, warm, "cell", now);
   }
-  const evict = victim(state, sleep, now);
-  if (evict === null) return line(state, machine, why, warm, now);
-  const fenced = state.residents.get(evict)!;
   const generation = resident.generation + 1;
-  const next = withResident(withResident(state, { ...fenced, phase: "suspending", since: now }), { ...resident, phase: "waking", generation, report: null, idleSince: null, since: now });
+  const fenced = evict === null ? state : withResident(state, { ...state.residents.get(evict)!, phase: "suspending", since: now });
+  const next = withResident(fenced, { ...resident, phase: "waking", generation, report: null, idleSince: null, since: now });
   return { state: next, admission: { kind: "go", generation, evict } };
 }
 
+/** A waiting wake held by the cell, not by its account's share: a spare, or a bot whose account is below its share. */
+function waitsForCell(state: CellState, waiter: { machine: MachineName }, perAccountLimit: number): boolean {
+  const owner = state.residents.get(waiter.machine)?.owner ?? null;
+  return owner === null || accountAwake(state, owner.account) < perAccountLimit;
+}
+
 /** The bot that matters least right now: idle, the longest so. Never busy, watched, waking, suspending, or one with
- * no report yet. Null when there is none. */
-export function victim(state: CellState, sleep: SleepSettings, now: number): MachineName | null {
-  let best: Resident | null = null;
+ * no report yet. With `of`, only that account's bots, and when `of.watched` also one watched only because someone
+ * looked at it (never one with work due), the least recently looked at, after every idle one. Null when there is none. */
+export function victim(state: CellState, sleep: SleepSettings, now: number, of?: { account: AccountId; watched: boolean }): MachineName | null {
+  let best: { r: Resident; rank: number; at: number } | null = null;
   for (const r of state.residents.values()) {
-    if (r.phase !== "running" || !r.owner || standing(r.report, sleep, now) !== "idle") continue;
-    if (!best || idleAt(r) < idleAt(best) || (idleAt(r) === idleAt(best) && r.machine < best.machine)) best = r;
+    if (r.phase !== "running" || !r.owner || (of && r.owner.account !== of.account)) continue;
+    const s = standing(r.report, sleep, now);
+    const lookedAt = s === "watched" && of?.watched && !dueSoon(r.report!, sleep, now);
+    if (s !== "idle" && !lookedAt) continue;
+    const candidate = { r, rank: s === "idle" ? 0 : 1, at: s === "idle" ? idleAt(r) : r.report!.interactedAt ?? 0 };
+    if (!best || candidate.rank < best.rank || (candidate.rank === best.rank && (candidate.at < best.at || (candidate.at === best.at && r.machine < best.r.machine)))) best = candidate;
   }
-  return best?.machine ?? null;
+  return best?.r.machine ?? null;
+}
+
+function dueSoon(report: LivenessReport, sleep: SleepSettings, now: number): boolean {
+  return report.workDueAt !== null && report.workDueAt - now <= sleep.prewakeMs;
 }
 
 /** Apply a Desk's report. Dropped when its generation is not the resident's or its seq is not above the last.
@@ -296,7 +364,6 @@ export function toSuspend(state: CellState, sleep: SleepSettings, margin: number
   return idle.map((r) => r.machine).filter((m) => chosen.includes(m));
 }
 
-/** A suspend completed: the slot frees and goes to the head of `waiting`, whose machine the caller wakes. */
 /** A wake let out of the line, with what it was asked for. */
 export interface Admitted {
   machine: MachineName;
@@ -305,21 +372,23 @@ export interface Admitted {
   warm: string | null;
 }
 
-export function suspended(state: CellState, machine: MachineName, now: number): { state: CellState; admitted: Admitted | null } {
+/** A suspend completed: the slot frees and goes to the first in line it can take (`admitWaiters`), whose machine the
+ * caller wakes. */
+export function suspended(state: CellState, machine: MachineName, perAccountLimit: number, now: number): { state: CellState; admitted: Admitted[] } {
   const resident = state.residents.get(machine);
-  if (!resident) return { state, admitted: null };
+  if (!resident) return { state, admitted: [] };
   const asleep = withResident(state, { ...resident, phase: "asleep", report: null, idleSince: null, since: now });
-  const [next, admitted] = admitWaiters(asleep, occupied(asleep), now);
-  return { state: next, admitted: admitted[0] ?? null };
+  const [next, admitted] = admitWaiters(asleep, perAccountLimit, now);
+  return { state: next, admitted };
 }
 
 /** A machine gone from the cell for good (its bot deleted): its slot and its place in line free, and the line moves up. */
-export function left(state: CellState, machine: MachineName, now: number): { state: CellState; admitted: Admitted[] } {
+export function left(state: CellState, machine: MachineName, perAccountLimit: number, now: number): { state: CellState; admitted: Admitted[] } {
   if (!state.residents.has(machine)) return { state, admitted: [] };
   const residents = new Map(state.residents);
   residents.delete(machine);
   const gone = { ...state, residents, waiting: state.waiting.filter((w) => w.machine !== machine) };
-  const [next, admitted] = admitWaiters(gone, occupied(gone), now);
+  const [next, admitted] = admitWaiters(gone, perAccountLimit, now);
   return { state: next, admitted };
 }
 
@@ -328,7 +397,7 @@ export function left(state: CellState, machine: MachineName, now: number): { sta
  * asleep (freeing slots, admitting waiters in order); machines running that it thought asleep become running with
  * no report (counted busy until their Desk reports). A `waking` resident younger than WAKE_SETTLE_MS is left alone.
  * `observed` is what the meter records: each machine seen running, and each awake stretch that ended. */
-export function reconcile(state: CellState, occupancy: Occupancy, now: number): {
+export function reconcile(state: CellState, occupancy: Occupancy, perAccountLimit: number, now: number): {
   state: CellState;
   admitted: Admitted[];
   ended: { machine: MachineName; generation: Generation; at: number }[];
@@ -348,7 +417,7 @@ export function reconcile(state: CellState, occupancy: Occupancy, now: number): 
   }
   const own = occupied({ ...next, strays: 0 });
   next = { ...next, strays: Math.max(0, occupancy.running - own), providerLimit: occupancy.runningLimit > 0 ? occupancy.runningLimit : next.providerLimit };
-  const [admittedState, admitted] = admitWaiters(next, occupied(next), now);
+  const [admittedState, admitted] = admitWaiters(next, perAccountLimit, now);
   return { state: admittedState, admitted, ended, drift: occupancy.running - own };
 }
 
@@ -370,11 +439,11 @@ export function reconcileEveryMs(state: CellState): number {
   return RECONCILE_ASLEEP_MS;
 }
 
-/** Spares to fork now: the cell's `spares` setting, while residents + spares stay within `room`. None in a standby
- * cell, which holds nothing until placement moves into it. */
+/** Spares to fork now: the cell's `spares` setting, no more than it has free slots to sell, since a spare is only
+ * claimed by a bot that takes one. */
 export function sparesToMake(cell: CellLoad): number {
-  if (cell.settings.state !== "open" || isStandby(cell)) return 0;
-  return Math.max(0, Math.min(cell.settings.spares - cell.spares, room(cell.settings) - cell.residents - cell.spares));
+  if (cell.settings.state !== "open") return 0;
+  return Math.max(0, Math.min(cell.settings.spares - cell.spares, cell.stock.free - cell.spares));
 }
 
 /** How far ahead the keep-awake lease is set for a busy or watched bot; the pool renews it before it lapses. */
@@ -397,35 +466,52 @@ function urgent(why: WakeReason): boolean {
   return why !== "intent";
 }
 
-function line(state: CellState, machine: MachineName, why: WakeReason, warm: string | null, now: number): { state: CellState; admission: Admission } {
+function line(state: CellState, machine: MachineName, why: WakeReason, warm: string | null, behind: "account" | "cell", now: number): { state: CellState; admission: Admission } {
   const at = state.waiting.findIndex((w) => w.machine === machine);
   const existing = at >= 0 ? state.waiting[at]! : null;
-  if (existing && (urgent(existing.why) || !urgent(why))) return { state, admission: { kind: "wait", ahead: at } };
+  if (existing && (urgent(existing.why) || !urgent(why))) return { state, admission: { kind: "wait", ahead: aheadOf(state, at), behind } };
   const rest = state.waiting.filter((w) => w.machine !== machine);
   const entry = { machine, why, warm: warm ?? existing?.warm ?? null, at: existing?.at ?? now };
   const place = urgent(why) ? rest.findIndex((w) => !urgent(w.why)) : -1;
   const waiting = place < 0 ? [...rest, entry] : [...rest.slice(0, place), entry, ...rest.slice(place)];
-  return { state: { ...state, waiting }, admission: { kind: "wait", ahead: waiting.indexOf(entry) } };
+  const next = { ...state, waiting };
+  return { state: next, admission: { kind: "wait", ahead: aheadOf(next, waiting.indexOf(entry)), behind } };
 }
 
-/** Admit the head of the line into each free slot, `inUse` counting the slots taken now. */
-function admitWaiters(state: CellState, inUse: number, now: number): [CellState, Admitted[]] {
+/** How many wakes go before the one at `index`: those before it that it must not overtake. */
+function aheadOf(state: CellState, index: number): number {
+  const owner = state.residents.get(state.waiting[index]!.machine)?.owner ?? null;
+  return state.waiting.slice(0, index).filter((w) => {
+    const o = state.residents.get(w.machine)?.owner ?? null;
+    return owner === null || o === null || o.account === owner.account;
+  }).length;
+}
+
+/** Let out of the line, in order, every wake that can run now: its account below its share and a slot of the cell
+ * free. One that cannot stays in place, and those behind it of other accounts go on past it; one of the same account
+ * never overtakes it. A machine still suspending waits behind its own suspend. */
+function admitWaiters(state: CellState, perAccountLimit: number, now: number): [CellState, Admitted[]] {
   const admitted: Admitted[] = [];
+  const kept: CellState["waiting"][number][] = [];
+  const held = new Set<AccountId | null>();
   let next = state;
-  let used = inUse;
-  while (used < runningLimit(next) && next.waiting.length) {
-    const [head, ...rest] = next.waiting;
-    next = { ...next, waiting: rest };
-    const r = next.residents.get(head!.machine);
+  for (const w of state.waiting) {
+    const r = next.residents.get(w.machine);
     if (!r || r.phase === "running" || r.phase === "waking") continue;
-    if (r.phase === "suspending") {
-      next = { ...next, waiting: [head!, ...rest] };
-      break;
+    const account = r.owner?.account ?? null;
+    const canRun =
+      r.phase !== "suspending" &&
+      !(account !== null && held.has(account)) &&
+      !(account !== null && accountAwake(next, account) >= perAccountLimit) &&
+      occupied(next) < runningLimit(next);
+    if (!canRun) {
+      kept.push(w);
+      if (account !== null) held.add(account);
+      continue;
     }
     const generation = r.generation + 1;
     next = withResident(next, { ...r, phase: "waking", generation, report: null, idleSince: null, since: now });
-    admitted.push({ machine: r.machine, generation, why: head!.why, warm: head!.warm });
-    used++;
+    admitted.push({ machine: r.machine, generation, why: w.why, warm: w.warm });
   }
-  return [next, admitted];
+  return [{ ...next, waiting: kept }, admitted];
 }

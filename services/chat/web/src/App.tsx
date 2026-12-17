@@ -300,7 +300,7 @@ function Home({ library, onSignedOut }: { library: boolean; onSignedOut: () => v
     if (!state.messages[tab.id]) void older(tab.bot, tab.id);
   }
 
-  function make(name: string, job: string): Promise<string | null> {
+  function make(name: string, job: string, provider: string | null): Promise<string | null> {
     const clientId = crypto.randomUUID();
     return new Promise((resolve) => {
       waiting.current.set(clientId, (frame) => {
@@ -310,7 +310,7 @@ function Home({ library, onSignedOut }: { library: boolean; onSignedOut: () => v
           resolve(null);
         } else if (frame.t === "refused") resolve(frame.reason);
       });
-      if (!linkRef.current?.send({ t: "make", clientId, name, job })) {
+      if (!linkRef.current?.send(provider === null ? { t: "make", clientId, name, job } : { t: "make", clientId, name, job, provider })) {
         waiting.current.delete(clientId);
         resolve("Offline: the bot was not created.");
       }
@@ -626,6 +626,8 @@ function lastLine(bot: BotView, working: number | boolean, last: MessageView | u
   if (bot.state === "making") return "Setting up…";
   if (bot.state === "failed") return "Setup failed";
   if (bot.state === "deleting") return "Deleting…";
+  if (working && !bot.online && bot.paused) return "Paused";
+  if (working && !bot.online && bot.waiting !== undefined) return "Waiting…";
   if (typeof working === "number" && working > 1) return `${working} tabs working…`;
   return working ? "Working…" : preview(last);
 }

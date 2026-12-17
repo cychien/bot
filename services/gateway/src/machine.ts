@@ -51,12 +51,10 @@ export interface CellFull {
 export interface CellInfo {
   cell: CellId;
   /** Every cell has its own template: checkpoints, forks and images are scoped to one Fly organization. */
-  /** What the provider lets run at once, as its API reports it; null for no limit. The pool's own setting for the
-   * cell wins (Fly's value was measured wrong once); this is only the default a newly registered cell starts with. */
+  /** What the provider lets run at once, as its API reports it; null when it does not say. The pool sells this, less
+   * the cell's reserve, and reads it again at every reconcile. */
   runningLimit: number | null;
   template: string;
-  /** The account the provider bills this cell to (a Fly billing organization), for the linked-organization cap. */
-  billedBy: string;
 }
 
 /** What a cell is running now, as the provider counts it (for Sprites `GET /v1/sprites` answers
@@ -66,10 +64,6 @@ export interface Occupancy {
   running: number;
   runningLimit: number;
 }
-
-/** What the provider's add-a-cell step did. Fly can create an organization but not fund it, so for Sprites this is
- * always `owner`: the pool alerts the owner with `step`, and the registered standby takes new bots meanwhile. */
-export type Grown = { added: CellInfo } | { owner: true; step: string };
 
 /** One machine provider. Every verb is safe to repeat: a create of an existing name returns it, a wake of a running
  * machine is a no-op, a suspend or destroy of one already there succeeds. One contract suite proves an implementation. */
@@ -97,9 +91,26 @@ export interface MachineProvider {
   /** Every machine running in the cell now and the provider's own count: what the pool's count is reconciled
    * against, and the meter's evidence. */
   occupancy(cell: CellId): Promise<Occupancy>;
-  /** The add-a-cell step: the one place automation waits on the provider. Its fallback is the standby and the alert. */
-  grow(): Promise<Grown>;
 }
+
+/** A provider as the Create form offers it to one account. */
+export interface MachineOption {
+  provider: ProviderId;
+  name: string;
+  /** How many of the account's bots there run at once. */
+  perAccount: number;
+  /** False when a new bot would need a slot no cell of the provider has left: out of stock. */
+  available: boolean;
+}
+
+/** Fly Sprites, the first machine provider. */
+export const SPRITES = "sprites";
+
+/** A create refused because no cell of the provider can sell the account another slot. */
+export const OUT_OF_STOCK = "out_of_stock";
+
+/** Where a new bot's machine went, or why it went nowhere. */
+export type Placed = { machine: MachineRef } | { error: string; code?: typeof OUT_OF_STOCK };
 
 /** Why a wake is asked; decides the line's order (a turn outranks an intent) and the log line. */
 export type WakeReason = "message" | "intent" | "automation" | "event" | "terminal" | "create";
@@ -108,15 +119,16 @@ export type WakeReason = "message" | "intent" | "automation" | "event" | "termin
  * generation it is about, so a report about an earlier awake stretch can never hold or free a later one. */
 export type Generation = number;
 
-/** What the Desk shows for a wake. There is no error for capacity: `queued` is "starting in a moment". */
+/** What the Desk shows for a wake. There is no error for capacity: `queued` starts on its own once it can run. */
 export type WakeAnswer =
   /** It was running; the doorbell was rung so its box dials the Desk. */
   | { kind: "awake"; generation: Generation }
   /** A slot was taken and the doorbell rung; its box dials the Desk next. */
   | { kind: "waking"; generation: Generation }
-  /** Every slot of its cell is held by a bot with work or a watcher: it wakes at the first free slot, in order, with
-   * no further call; the Desk hears `admitted` on its `MachineSink`. */
-  | { kind: "queued"; ahead: number }
+  /** It wakes at the first slot it can take, in order, with no further call; the Desk hears `admitted` on its
+   * `MachineSink`. `behind: "account"`: `share` of the account's own bots are running, and one of them must sleep
+   * first. `cell` (or absent, from an older pool): every slot of its cell is held by a bot with work or a watcher. */
+  | { kind: "queued"; ahead: number; behind?: "account" | "cell"; share?: number }
   /** The account's plan or its own monthly cap has no awake time left to reserve: the bot stays asleep (A20). */
   | { kind: "paused"; reason: "plan_limit" | "monthly_cap"; message: string }
   | { kind: "failed"; message: string };
@@ -159,10 +171,10 @@ export interface MachineSpec {
 export type MadeMachine =
   /** Placed, with the bot token on it and its box started; its hello tells the Desk it is ready. */
   | { kind: "made"; machine: MachineRef; generation: Generation }
-  /** No cell has room right now (every one at its fill line and no standby left): "starting in a moment". The pool
-   * keeps the request in line and makes the machine when a cell is registered or a fill line raised; the Desk hears
-   * `made` on its `MachineSink`. Creation is never refused for capacity. */
-  | { kind: "waiting"; ahead: number }
+  /** Placed, but its first start waits in line for a slot, as a wake would (the account's share is running); the Desk
+   * hears `admitted` on its `MachineSink` and calls again. A cell with no slot left to sell refuses at placement
+   * instead (`out_of_stock`), so this never waits on another account. */
+  | { kind: "waiting"; ahead: number; behind?: "account" | "cell"; share?: number }
   | { error: "bot_limit" | "provider"; message: string };
 
 export interface MachineContract {

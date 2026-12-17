@@ -1,5 +1,5 @@
 import type { PlanView } from "./meter";
-import type { Hold, LivenessReport, MachineRef, MachineSpec, MadeMachine, WakeAnswer, WakeReason } from "./machine";
+import type { Hold, LivenessReport, MachineOption, MachineRef, MachineSpec, MadeMachine, Placed, ProviderId, WakeAnswer, WakeReason } from "./machine";
 import type { AccountId, BotId, Identity, SignedIn } from "./identity";
 import type { GithubContract, GoogleContract, SlackContract } from "./connector";
 import type { SignInRefusal } from "./signinText";
@@ -268,8 +268,11 @@ export interface GatewayContract extends SlackContract, GithubContract, GoogleCo
   /** A Desk's facts about one bot; the pool answers whether it now holds the machine's keep-awake lease. */
   reportMachine(account: AccountId, bot: BotId, machine: MachineRef, report: LivenessReport): Promise<Hold>;
   leaveMachine(machine: MachineRef): Promise<void>;
-  /** Where a new bot's machine goes, answered before its box starts so the Desk records its name first. */
-  placeMachine(account: AccountId, bot: BotId, preferred: string): Promise<{ machine: MachineRef } | { error: string }>;
+  /** Where a new bot's machine goes, on `provider` (Fly Sprites when absent), answered before its box starts so the
+   * Desk records its name first. Refused with `out_of_stock` when no cell of the provider can sell the account a slot. */
+  placeMachine(account: AccountId, bot: BotId, preferred: string, provider?: ProviderId): Promise<Placed>;
+  /** The providers a new bot of the account can go to, and which are out of stock. */
+  machineOptions(account: AccountId): Promise<MachineOption[]>;
   /** The placed machine's first start: its slot, its bot token, and its box. */
   makeMachine(account: AccountId, bot: BotId, machine: MachineRef, spec: MachineSpec): Promise<MadeMachine>;
   makeBot(id: string, job: string): Promise<BotAnswer>;
@@ -288,6 +291,8 @@ export interface GatewayContract extends SlackContract, GithubContract, GoogleCo
   /** Which login a bot, or with `bot` null every bot without its own pick, runs a provider on, from its next request. */
   useModelLogin(token: string, bot: string | null, provider: ModelProvider, login: string | null): Promise<{ ok: true } | ClientRefusal>;
   removeModelLogin(token: string, id: string): Promise<{ ok: true } | ClientRefusal>;
+  /** `machineOptions` for a device whose live session `token` is, for the Create form. */
+  clientMachineOptions(token: string): Promise<MachineOption[] | ClientRefusal>;
   /** The account's plan and this period's awake time, for the Plan section in Shared settings. */
   plan(token: string): Promise<PlanView | ClientRefusal>;
   /** The most extra hours may cost a period on Plus; null allows none, so the bots pause at the included hours. */

@@ -1,4 +1,5 @@
 import type { PoolView } from "./machinepool";
+import { providerName } from "./machines";
 import type { ClientSession, GrantStatus, Passkey, Ticket } from "./ledger";
 import type { Invite } from "./directory";
 import type { menu } from "./operations";
@@ -219,41 +220,42 @@ function machinesSection(pool: PoolView): string {
   const field = (name: string, label: string, value: number | string, step = "1") =>
     `<label class="setting"><span>${e(label)}</span><input name="${name}" inputmode="decimal" step="${step}" value="${e(String(value))}"></label>`;
   const cells = table(
-    ["Cell", "Running limit", "Fill line", "Spares", "State", "Bots", "Awake", "In line"],
+    ["Cell", "Limit", "Reserve", "Reserved", "Spares", "State", "Bots", "Awake", "In line"],
     pool.cells.map((c) => [
       e(c.cell),
-      `<span class="with-cap">${field(`cell.${c.provider}.${c.cell}.runningLimit`, "", c.settings.runningLimit)}${
-        c.providerLimit !== null && c.providerLimit < c.settings.runningLimit ? `<span class="muted cap">Fly allows ${c.providerLimit}</span>` : ""
-      }</span>`,
-      field(`cell.${c.provider}.${c.cell}.fillLine`, "", c.settings.fillLine),
+      c.providerLimit === null ? `<span class="muted">not read yet</span>` : String(c.providerLimit),
+      field(`cell.${c.provider}.${c.cell}.reserve`, "", c.settings.reserve),
+      c.stock.free === 0 ? `<strong>${c.stock.reserved} of ${c.stock.sellable}</strong>` : `${c.stock.reserved} of ${c.stock.sellable}`,
       field(`cell.${c.provider}.${c.cell}.spares`, "", c.settings.spares),
       e(c.settings.state) +
         (c.settings.state === "open"
           ? ` <button class="danger" formaction="/admin/machines/state" name="cellState" value="${e(`${c.provider}:${c.cell}:draining`)}">Retire</button>`
           : ` <button formaction="/admin/machines/state" name="cellState" value="${e(`${c.provider}:${c.cell}:open`)}">Reopen</button>`),
-      String(c.residents.length),
+      String(c.residents.filter((r) => r.bot !== null).length),
       `<span class="wrap">${e(c.residents.filter((r) => r.phase !== "asleep").map((r) => `${r.bot ?? r.machine} (${r.standing ?? r.phase})`).join(", ") || "none")}</span>`,
       String(c.waiting),
     ]),
-    "No cell yet. The gateway's own Sprites organization becomes the first one when a bot first wakes through the pool.",
+    "No cell yet. The gateway's own Sprites organization becomes the first one when a bot is first made or woken through the pool.",
   );
+  const providers = Object.entries(s.providers)
+    .map(([id, p]) => field(`provider.${id}.perAccount`, `Bots of one account running at once on ${providerName(id)}`, p.perAccount))
+    .join("");
   const alerts = pool.alerts.length ? `<ul class="alerts">${pool.alerts.map((a) => `<li>${e(a)}</li>`).join("")}</ul>` : "";
   return `<h2>Machines</h2>
      ${alerts}
      <form method="post" action="/admin/machines/settings" class="settings">
        ${cells}
        <div class="setting-grid">
+         ${providers}
          ${field("idleTimeoutS", "Idle timeout, seconds", seconds(s.sleep.idleTimeoutMs))}
          ${field("watchWindowS", "Watch window, seconds", seconds(s.sleep.watchWindowMs))}
          ${field("prewakeS", "Prewake, seconds", seconds(s.sleep.prewakeMs))}
          ${field("freeSlotMargin", "Free slots per cell", s.pool.freeSlotMargin)}
-         ${field("standby", "Standby cells", s.pool.standby)}
          ${field("alertAt", "Alert at share of slots", s.pool.alertAt, "0.05")}
-         ${field("linkedCap", "Linked organizations cap", s.pool.linkedCap)}
        </div>
        <button>Save machine settings</button>
      </form>
-     <p class="muted">Changes apply on the pool's next decision. A fill line above a cell's running limit is refused, because it would overcommit. A retired cell takes no new bots and keeps the ones it has; it is retired for good once its last bot is deleted, and Reopen undoes it.</p>
+     <p class="muted">Each account holds a share of a cell's running limit, less its reserve: its bots there, up to the number above. Reserved counts the slots those shares hold of the ones the cell can sell, in bold once none is left. A new bot that needs a share no cell has left is refused as out of stock, so no account ever waits for another's bots. The running limit is the provider's own, read at every reconcile; ask the provider to raise it. A retired cell takes no new bots and keeps the ones it has; it is retired for good once its last bot is deleted, and Reopen undoes it.</p>
      <form method="post" action="/admin/machines/cells" class="inline" style="margin-top:12px">
        <input name="cell" placeholder="Fly organization slug" required pattern="[a-z0-9-]{1,40}">
        <input name="token" type="password" placeholder="its Sprites token" required autocomplete="off">

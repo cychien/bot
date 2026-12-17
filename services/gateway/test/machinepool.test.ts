@@ -247,7 +247,7 @@ describe("the machine pool against Sprites", () => {
   });
 
   it("at a limit of 2, keeps a free slot by suspending the idle bot, never a busy or watched one (A26)", async () => {
-    await pool().setSettings(DEFAULT_SETTINGS, [{ provider: "sprites", cell: ORG, settings: { runningLimit: 2, fillLine: 2, spares: 0, state: "open" } }]);
+    await pool().setSettings(DEFAULT_SETTINGS, [{ provider: "sprites", cell: ORG, settings: { reserve: 0, spares: 0, state: "open" } }]);
     await pool().wake(who("busy"), ref("busy"), "message", null);
     await pool().report(who("busy"), ref("busy"), report(1, 1, { busy: ["turn"] }));
     await pool().wake(who("idle"), ref("idle"), "message", null);
@@ -257,12 +257,12 @@ describe("the machine pool against Sprites", () => {
   });
 
   it("at a limit of 2 with both bots busy, queues a third and starts it at the first free slot (A26)", async () => {
-    await pool().setSettings(DEFAULT_SETTINGS, [{ provider: "sprites", cell: ORG, settings: { runningLimit: 2, fillLine: 2, spares: 0, state: "open" } }]);
+    await pool().setSettings(DEFAULT_SETTINGS, [{ provider: "sprites", cell: ORG, settings: { reserve: 0, spares: 0, state: "open" } }]);
     for (const bot of ["a", "b"]) {
       await pool().wake(who(bot), ref(bot), "message", null);
       await pool().report(who(bot), ref(bot), report(1, 1, { busy: ["turn"] }));
     }
-    expect(await pool().wake(who("c"), ref("c"), "message", "s9")).toEqual({ kind: "queued", ahead: 0 });
+    expect(await pool().wake(who("c"), ref("c"), "message", "s9")).toEqual({ kind: "queued", ahead: 0, behind: "cell" });
     expect(fly.status.has("bot-c")).toBe(false);
     await pool().report(who("a"), ref("a"), report(1, 2));
     await withPool((instance) => (instance as unknown as { sql: SqlStorage }).sql.exec("UPDATE residents SET idle_since = idle_since - 60000 WHERE machine = 'bot-a'"));
@@ -274,10 +274,10 @@ describe("the machine pool against Sprites", () => {
   });
 
   it("counts a Sprite running that the pool thought asleep, so it never overcommits", async () => {
-    await pool().setSettings(DEFAULT_SETTINGS, [{ provider: "sprites", cell: ORG, settings: { runningLimit: 2, fillLine: 2, spares: 0, state: "open" } }]);
+    await pool().setSettings(DEFAULT_SETTINGS, [{ provider: "sprites", cell: ORG, settings: { reserve: 0, spares: 0, state: "open" } }]);
     fly.status.set("bot-stray", "running");
     fly.status.set("bot-other", "running");
-    expect(await pool().wake(who("garden"), ref("garden"), "message", null)).toEqual({ kind: "queued", ahead: 0 });
+    expect(await pool().wake(who("garden"), ref("garden"), "message", null)).toEqual({ kind: "queued", ahead: 0, behind: "cell" });
     expect(fly.status.has("bot-garden")).toBe(false);
   });
 
@@ -288,7 +288,7 @@ describe("the machine pool against Sprites", () => {
     }
     await reload();
     fly.log.length = 0;
-    expect(await pool().wake(who("c"), ref("c"), "message", null)).toEqual({ kind: "queued", ahead: 0 });
+    expect(await pool().wake(who("c"), ref("c"), "message", null)).toEqual({ kind: "queued", ahead: 0, behind: "cell" });
     expect(fly.log).toEqual([]);
   });
 
@@ -296,15 +296,16 @@ describe("the machine pool against Sprites", () => {
     await pool().wake(who("a"), ref("a"), "message", null);
     fly.status.set("bot-late", "running");
     fly.unlisted.add("bot-late");
-    expect(await pool().wake(who("b"), ref("b"), "message", "s2")).toEqual({ kind: "queued", ahead: 0 });
+    expect(await pool().wake(who("b"), ref("b"), "message", "s2")).toEqual({ kind: "queued", ahead: 0, behind: "cell" });
     expect(fly.status.has("bot-b")).toBe(false);
     expect(fly.log.slice(2)).toEqual(["hold bot-b", "doorbell bot-b", "release bot-b", "hold bot-b", "doorbell bot-b", "release bot-b"]);
   });
 
   it("registers a cell its token reads, at Fly's own limit, keeping the token only sealed", async () => {
     expect(await pool().registerCell("sprites", ORG, "cell-token-1", null)).toEqual({ ok: true, runningLimit: 2 });
-    const row = await withPool((_, state) => state.storage.sql.exec("SELECT settings, sealed_token FROM cells WHERE cell = ?", ORG).toArray()[0]!);
-    expect(JSON.parse(String(row.settings))).toEqual({ runningLimit: 2, fillLine: 2, spares: 1, state: "open" });
+    const row = await withPool((_, state) => state.storage.sql.exec("SELECT settings, sealed_token, provider_limit FROM cells WHERE cell = ?", ORG).toArray()[0]!);
+    expect(JSON.parse(String(row.settings))).toEqual({ reserve: 2, spares: 1, state: "open" });
+    expect(row.provider_limit).toBe(2);
     expect(String(row.sealed_token)).not.toContain("cell-token-1");
   });
 
@@ -320,12 +321,14 @@ describe("the machine pool against Sprites", () => {
   });
 
   it("places a new bot by forking its machine under the name its Desk proposed, once", async () => {
+    await sellAll();
     expect(await pool().placeMachine(who("fern"), "bot-fern")).toEqual({ machine: ref("fern") });
     expect(await pool().placeMachine(who("fern"), "bot-fern")).toEqual({ machine: ref("fern") });
     expect(fly.log).toEqual(["fork bot-fern"]);
   });
 
   it("starts a placed machine through admission, with its token and job only on the machine", async () => {
+    await sellAll();
     await pool().placeMachine(who("fern"), "bot-fern");
     const start = { argv: ["python3", "-I", "remote.py", "bot"], env: { BOT_GIT_NAME: "owner" }, timeoutMs: 60_000 };
     expect(await pool().makeMachine(who("fern"), ref("fern"), { name: "Fern", job: "tend", warm: null }, "sg_token", start)).toEqual({ kind: "made", machine: ref("fern"), generation: 1 });
@@ -335,7 +338,7 @@ describe("the machine pool against Sprites", () => {
   });
 
   it("keeps a spare ready in the cell, booted once and asleep, and gives it to the next new bot", async () => {
-    await pool().setSettings(DEFAULT_SETTINGS, [{ provider: "sprites", cell: ORG, settings: { runningLimit: 2, fillLine: 2, spares: 1, state: "open" } }]);
+    await pool().setSettings(DEFAULT_SETTINGS, [{ provider: "sprites", cell: ORG, settings: { reserve: 0, spares: 1, state: "open" } }]);
     await pool().placeMachine(who("fern"), "bot-fern");
     await runDurableObjectAlarm(pool());
     const spare = [...fly.status.keys()].find((n) => n.startsWith("spare-"))!;
@@ -346,18 +349,20 @@ describe("the machine pool against Sprites", () => {
     expect(fly.log.filter((l) => l === "fork bot-moss")).toEqual([]);
   });
 
-  it("answers a create at a full cell with every bot busy as waiting, never past the limit", async () => {
+  it("answers a create past the account's busy share as waiting, never past the limit", async () => {
+    await sellAll(0, 2);
     for (const bot of ["a", "b"]) {
       await pool().wake(who(bot), ref(bot), "message", null);
       await pool().report(who(bot), ref(bot), report(1, 1, { busy: ["turn"] }));
     }
     await pool().placeMachine(who("fern"), "bot-fern");
     const start = { argv: ["true"], env: {}, timeoutMs: 1000 };
-    expect(await pool().makeMachine(who("fern"), ref("fern"), { name: "Fern", job: "", warm: null }, "t", start)).toEqual({ kind: "waiting", ahead: 0 });
+    expect(await pool().makeMachine(who("fern"), ref("fern"), { name: "Fern", job: "", warm: null }, "t", start)).toEqual({ kind: "waiting", ahead: 0, behind: "account", share: 2 });
     expect(fly.execs).toEqual([]);
   });
 
   it("hands a queued create back to its Desk once a slot frees, without ringing a box that is not set up yet", async () => {
+    await sellAll(0, 2);
     for (const bot of ["a", "b"]) {
       await pool().wake(who(bot), ref(bot), "message", null);
       await pool().report(who(bot), ref(bot), report(1, 1, { busy: ["turn"] }));
@@ -376,22 +381,15 @@ describe("the machine pool against Sprites", () => {
     expect(fly.log.filter((l) => l.includes("bot-fern"))).toEqual(["hold bot-fern", "exec bot-fern true"]);
   });
 
-  it("refuses settings that overcommit a cell", async () => {
+  it("refuses a share of no bots and a negative reserve", async () => {
     await pool().wake(who("garden"), ref("garden"), "message", null);
-    expect(await pool().setSettings(DEFAULT_SETTINGS, [{ provider: "sprites", cell: ORG, settings: { runningLimit: 2, fillLine: 3, spares: 0, state: "open" } }])).toEqual({
-      problems: ["bot-979: the fill line 3 is above the running limit 2, which would overcommit."],
+    expect(await pool().setSettings({ ...DEFAULT_SETTINGS, providers: { sprites: { perAccount: 0 } } }, [{ provider: "sprites", cell: ORG, settings: { reserve: -1, spares: 0, state: "open" } }])).toEqual({
+      problems: ["bot-979.reserve must be a number of 0 or more.", "sprites: bots of one account running at once must be a whole number of 1 or more."],
     });
   });
 
-  it("asks the owner for a standby cell until one is registered", async () => {
-    await pool().wake(who("garden"), ref("garden"), "message", null);
-    expect((await pool().view()).alerts).toEqual(["Register another Fly organization as a standby cell: the pool keeps 1 ready."]);
-    await addCell("bot-standby");
-    expect((await pool().view()).alerts).toEqual([]);
-  });
-
   it("retires a cell: no spares, its spare destroyed, retired once its last bot leaves, and Reopen undoes it, never the last open cell", async () => {
-    await pool().setSettings(DEFAULT_SETTINGS, [{ provider: "sprites", cell: ORG, settings: { runningLimit: 2, fillLine: 2, spares: 1, state: "open" } }]);
+    await pool().setSettings(DEFAULT_SETTINGS, [{ provider: "sprites", cell: ORG, settings: { reserve: 0, spares: 1, state: "open" } }]);
     await pool().wake(who("garden"), ref("garden"), "message", null);
     await runDurableObjectAlarm(pool());
     const spare = [...fly.status.keys()].find((n) => n.startsWith("spare-"))!;
@@ -420,6 +418,86 @@ describe("the machine pool against Sprites", () => {
     expect((await ledger(env as unknown as Env).awakeSeconds(0, Date.now() + 1)).map((s) => s.bot)).toEqual(["garden"]);
   });
 });
+
+describe("each account's share of what a cell sells", () => {
+  const ZOE = accountId("abbbbbbbbbbbbbbb");
+  const zoe = (bot: string): Identity => ({ account: ZOE, bot: bot as BotId });
+
+  /** Fly runs `limit` here; each account's bots there run `perAccount` at once, and nothing is held in reserve. */
+  async function shares(limit: number, perAccount: number): Promise<void> {
+    fly.limit = limit;
+    await pool().setSettings({ ...DEFAULT_SETTINGS, providers: { sprites: { perAccount } } }, [{ provider: "sprites", cell: ORG, settings: { reserve: 0, spares: 0, state: "open" } }]);
+  }
+
+  it("sells each account its bots up to its share, then refuses a new account's bot as out of stock", async () => {
+    await shares(4, 2);
+    for (const bot of ["a", "b"]) expect(await pool().placeMachine(dana(bot), `bot-${bot}`)).toEqual({ machine: ref(bot) });
+    for (const bot of ["c", "d"]) expect(await pool().placeMachine(who(bot), `bot-${bot}`)).toEqual({ machine: ref(bot) });
+    expect(await pool().placeMachine(zoe("e"), "bot-e")).toEqual({ error: "Fly Sprites is out of stock right now, so this bot cannot be made there.", code: "out_of_stock" });
+    expect(fly.status.has("bot-e")).toBe(false);
+    expect(await pool().options(ZOE)).toEqual([{ provider: "sprites", name: "Fly Sprites", perAccount: 2, available: false }]);
+    expect(await pool().options(DANA)).toEqual([{ provider: "sprites", name: "Fly Sprites", perAccount: 2, available: true }]);
+    expect(await pool().placeMachine(dana("f"), "bot-f")).toEqual({ machine: ref("f") });
+    expect((await pool().view()).cells[0]!.stock).toEqual({ sellable: 4, reserved: 4, free: 0 });
+    expect((await pool().view()).alerts[0]).toBe("bot-979 is out of stock: all 4 slots it can sell are reserved, so new accounts cannot make bots there. Ask the provider to raise its running limit, or hold less in reserve.");
+  });
+
+  it("gives one of two creates at once the last slot, and the other out of stock", async () => {
+    await shares(1, 1);
+    const answers = await Promise.all([pool().placeMachine(dana("a"), "bot-a"), pool().placeMachine(zoe("b"), "bot-b")]);
+    expect(answers.filter((a) => "machine" in a)).toHaveLength(1);
+    expect(answers.filter((a) => "error" in a && a.code === "out_of_stock")).toHaveLength(1);
+  });
+
+  it("frees the slot of a create whose fork failed", async () => {
+    await shares(1, 1);
+    const handle = fly.handle.bind(fly);
+    fly.handle = (url, init) => (url.endsWith("/sprites/bot-template/fork") ? Response.json({ error: "boom" }, { status: 500 }) : handle(url, init));
+    expect(await pool().placeMachine(dana("a"), "bot-a")).toMatchObject({ error: expect.stringContaining("Could not make its machine") });
+    fly.handle = handle;
+    expect(await pool().placeMachine(zoe("b"), "bot-b")).toEqual({ machine: ref("b") });
+  });
+
+  it("queues an account's wake behind its own running share while another account's wake runs at once", async () => {
+    await danaOn("plus", null, 0);
+    await shares(4, 1);
+    await pool().wake(dana("a"), ref("a"), "message", null);
+    await pool().report(dana("a"), ref("a"), report(1, 1, { busy: ["turn"] }));
+    expect(await pool().wake(dana("b"), ref("b"), "automation", null)).toEqual({ kind: "queued", ahead: 0, behind: "account", share: 1 });
+    expect(await pool().wake(who("c"), ref("c"), "message", null)).toEqual({ kind: "waking", generation: 1 });
+    await pool().report(dana("a"), ref("a"), report(1, 2));
+    await withPool((instance) => (instance as unknown as { sql: SqlStorage }).sql.exec("UPDATE residents SET idle_since = idle_since - 60000 WHERE machine = 'bot-a'"));
+    await reload();
+    await runDurableObjectAlarm(pool());
+    expect(fly.status.get("bot-a")).toBe("suspended");
+    expect(fly.status.get("bot-b")).toBe("running");
+    expect(told).toContainEqual({ account: DANA, bot: "b", state: { kind: "admitted", generation: 1 } });
+  });
+
+  it("reads the limit again before turning an account away, at most once a minute, so a raise shows while every bot sleeps", async () => {
+    await shares(1, 1);
+    expect(await pool().placeMachine(dana("a"), "bot-a")).toEqual({ machine: ref("a") });
+    fly.limit = 2;
+    expect(await pool().options(ZOE)).toEqual([{ provider: "sprites", name: "Fly Sprites", perAccount: 1, available: false }]);
+    await withPool((instance) => {
+      for (const cell of (instance as unknown as { cells: Map<string, { reconciledAt: number }> }).cells.values()) cell.reconciledAt -= 60_000;
+    });
+    expect(await pool().options(ZOE)).toEqual([{ provider: "sprites", name: "Fly Sprites", perAccount: 1, available: true }]);
+    expect(await pool().placeMachine(zoe("b"), "bot-b")).toEqual({ machine: ref("b") });
+  });
+
+  it("reads the cell's limit from the provider before it says what is in stock, and keeps it across a restart", async () => {
+    fly.limit = 3;
+    expect(await pool().options(DANA)).toEqual([{ provider: "sprites", name: "Fly Sprites", perAccount: 10, available: true }]);
+    await reload();
+    expect((await pool().view()).cells[0]!.providerLimit).toBe(3);
+  });
+});
+
+/** Every slot of the founder's cell for sale: Fly's limit of 2 with nothing held back, and each account's share. */
+async function sellAll(spares = 0, perAccount = DEFAULT_SETTINGS.providers.sprites!.perAccount): Promise<void> {
+  await pool().setSettings({ ...DEFAULT_SETTINGS, providers: { sprites: { perAccount } } }, [{ provider: "sprites", cell: ORG, settings: { reserve: 0, spares, state: "open" } }]);
+}
 
 /** A second cell of the pool, registered with the founder cell's sealed token. */
 async function addCell(cell: string): Promise<void> {
