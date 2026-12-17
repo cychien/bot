@@ -2361,7 +2361,7 @@ class Capacity(unittest.TestCase):
 
     def capacity(self, load, table, *, native=False, cores=10, env=None):
         with mock.patch.object(verify, "process_table", return_value=table), mock.patch.object(verify.leftovers, "process_table", return_value=table), \
-                mock.patch.object(verify.leftovers, "process_cwds", return_value={}), \
+                mock.patch.object(verify.leftovers, "process_cwds", return_value={}), mock.patch.object(verify.leftovers, "launchd_jobs", return_value=set()), \
                 mock.patch.object(verify.os, "getloadavg", return_value=(load, load, load)), mock.patch.object(verify.os, "cpu_count", return_value=cores), \
                 mock.patch.dict(os.environ):
             os.environ.pop("VERIFY_MAX_LOAD_RATIO", None)
