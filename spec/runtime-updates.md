@@ -5,18 +5,18 @@
 ## 如何發布
 
 1. 等 `main` 上要發布的 commit 通過 [validate](../.github/workflows/validate.yml)。既有的 Worker deploy 與 skills 更新照常執行。Merge 不會發布 runtime。
-2. 在 Linux x64 的乾淨 checkout 確認 HEAD 與通過測試的 main SHA 一致。使用 Node 24，透過 secret manager 注入下方的三個發布變數，再執行 `GITHUB_SHA=$(git rev-parse HEAD) INCLUDE_BOX=true node scripts/release-runtime.mjs`。
-3. 需要更新 Claude Code 或 Codex 時設定 `CLAUDE_VERSION` 或 `CODEX_VERSION` 為完整版本號。只更新 CLI 時使用 `INCLUDE_BOX=false`。第一次必須包含 box。未指定的欄位沿用上次發布的版本。從未指定過的 CLI 會保留 machine 原本的安裝。相同內容重發不會增加 revision。
+2. 到 GitHub Actions 選 [Release runtime](../.github/workflows/release-runtime.yml) 的 **Run workflow**，選 `main`。第一次保留 **box** 勾選。要統一 Claude Code 或 Codex 版本，就填入該 CLI 的完整版本號，例如 `2.1.352` 或 `0.178.0`。這些數字只示範格式。
+3. 以後要單獨升級某個 harness，取消勾選 **box**，只填該 CLI。空白欄位沿用上次發布的版本。從未指定過的 CLI 會保留 machine 原本的安裝。相同內容重發不會增加 revision。
 4. 在 Gateway 的 [Runtime updates](https://gateway.hirebucky.com/admin#runtime) 查看目標版本、每台 machine 正在執行的 box commit、Claude Code 與 Codex 版本、狀態和最後回報時間。重新整理取得最新資料。
 
-一次只執行一個發布工作。[發布腳本](../scripts/release-runtime.mjs) 會打包 box、檢查 import、從官方 npm registry 解析 Linux x64 套件、驗證 digest，在隔離的 HOME 核對版本和 CLI 初始化協定。這些檢查不送 model prompt。
+Workflow 透過 [GitHub Actions API](https://docs.github.com/en/rest/actions/workflow-runs#list-workflow-runs-for-a-workflow) 查驗這次選定 SHA 的 `main` push CI。只有成功才會進入 production job。[發布腳本](../scripts/release-runtime.mjs) 會打包 box、檢查 import、從官方 npm registry 解析 Linux x64 套件、驗證 digest，在隔離的 HOME 核對版本和 CLI 初始化協定。這些檢查不送 model prompt。
 
-發布者用 Ed25519 簽署 revision 和三個元件的版本與 digest。先存 box 和簽過的歷史紀錄，最後才更新 R2 的 `runtime/current.json`。因此發布中途失敗時，machine 仍能取得原目標。
+發布者用 Ed25519 簽署 revision 和三個元件的版本與 digest。先存 box 和簽過的歷史紀錄，最後才更新 R2 的 `runtime/current.json`。因此發布中途失敗時，machine 仍能取得原目標。發布工作在 GitHub Actions 串行執行。
 
 ## 首次啟用
 
 - 在受控環境建立一組 Ed25519 金鑰。可用 `openssl genpkey -algorithm ED25519` 產生 PKCS#8 PEM，由 secret manager 保存私鑰。從私鑰檔匯出公鑰可用 `openssl pkey -in <私鑰檔> -pubout -outform DER | openssl base64 -A`。
-- 在 production 發布環境設定 `RUNTIME_SIGNING_KEY`，內容為 PEM。設定 `CLOUDFLARE_ACCOUNT_ID` 與具備目標 R2 bucket object 讀寫權限的 `CLOUDFLARE_API_TOKEN`。
+- GitHub production environment 設定 `RUNTIME_SIGNING_KEY`，內容為 PEM。設定 `CLOUDFLARE_ACCOUNT_ID` 與具備目標 R2 bucket object 讀寫權限的 `CLOUDFLARE_API_TOKEN`。將 environment 的 deployment branch 限制在 `main`。
 - Gateway 設定 `RUNTIME_PUBLIC_KEY` 為上面的 base64 公鑰，部署 [Gateway](../services/gateway/src/runtime.ts) 與 [Chat](../services/chat/src/desk.ts)。Gateway 的 `RUNTIME` binding 使用既有 `chat-files` bucket 中獨立的 `runtime/` 前綴。保留這個前綴，不套用附件的到期規則。
 - 從核准的 commit 建立一次 [新 template](../services/sprites/README.md#the-bot-template)，將 Gateway 的 `BOT_TEMPLATE` 指到新 checkpoint。新 machine 從 template 的基準版本啟動，再向 Gateway 查詢目標。
 - 舊 machine 沒有 launcher。從同一個 commit 執行 `python3 services/sprites/bootstrap.py bot-garden project-blog`，將範例名稱換成實際機器。它只在醒著的 machine 放入基準版本並備份與更新 wrapper。休眠時顯示 deferred，下次醒來再執行。既有工作繼續跑，等 service 下次啟動才接管。單純從 suspend 恢復舊 process 不會重新讀取 wrapper。之後每次發布都不需要 SSH 或重建 template。
