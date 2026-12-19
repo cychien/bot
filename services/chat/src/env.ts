@@ -1,3 +1,4 @@
+import type { TelemetryContract } from "../../telemetry/src/contract";
 import type { GatewayContract } from "../../gateway/src/contract";
 import type { Desk } from "./desk";
 import type { Terminal } from "./terminal";
@@ -8,6 +9,7 @@ export interface Env {
   TERMINALS: DurableObjectNamespace<Terminal>;
   /** The gateway's `GatewayRpc`: bot tokens, client sign-in, bots' Sprites, and card decisions. */
   GATEWAY: GatewayContract;
+  TELEMETRY?: Pick<TelemetryContract, "recordLatency">;
   /** The owner's Sprites organization, as in `https://http--<sprite>--default--<SPRITES_ORG>.sprites.app`, the only
    * host a doorbell rings. Unset, no box is accepted. */
   SPRITES_ORG?: string;

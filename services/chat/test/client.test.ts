@@ -489,7 +489,7 @@ describe("tabs", () => {
   });
 
   it("closes any tab, Main too, but never a bot's last open one, and a note from the bot itself reopens Main", async () => {
-    const box = await Box.connect();
+    const box = await Box.connect("bot-brew", { caps: ["config"] });
     await tick(0);
     const phone = await device();
     await phone.send({ t: "tab", op: "open", bot: "brew-site", tab: "tab-a" });
@@ -503,6 +503,7 @@ describe("tabs", () => {
       { id: "tab-a", open: 1 },
     ]);
 
+    await withCoding();
     await box.durable({ t: "landed", id: "e-1", pr: "cychien/brew#3", text: "cychien/brew#3 merged." });
     await vi.waitFor(() => expect(lastTab(phone, "main:brew-site")).toMatchObject({ closedAt: null }));
     expect(await rows("SELECT tab, text FROM chat_messages WHERE role = 'note'")).toEqual([{ tab: "main:brew-site", text: "cychien/brew#3 merged." }]);

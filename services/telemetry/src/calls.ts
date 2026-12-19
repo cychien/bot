@@ -14,6 +14,13 @@ export async function insertCall(db: D1Database, call: CallRecord): Promise<void
     via: call.via,
     estimate_usd: call.estimateUsd,
     status: call.status,
+    ...(call.modelTiming ? {
+      credential_source: call.modelTiming.source,
+      transport: call.modelTiming.transport,
+      relay_id: call.modelTiming.relayId,
+      gateway_ms: call.modelTiming.gatewayMs,
+      upstream_headers_ms: call.modelTiming.upstreamHeadersMs,
+    } : {}),
     ...(call.subject ? { subject: call.subject.slice(0, MAX_TEXT) } : {}),
     ...(call.relayedBy ? { relayed_by: call.relayedBy } : {}),
   };

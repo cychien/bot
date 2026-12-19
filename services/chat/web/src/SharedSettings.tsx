@@ -3,6 +3,7 @@ import type { Change, Item, Settings, Skill } from "../../src/config";
 import { ApiError, botInfo, changeInfo } from "./api";
 import { LABEL, describe, latestVersions } from "./history";
 import { ModelSignIns } from "./ModelSignIns";
+import { Toggle } from "./ui/panel";
 import { Plan } from "./Plan";
 
 type Editing = { kind: "instructions"; text: string } | { kind: "skill"; key: string; fresh: boolean; text: string; files: Skill["files"] };
@@ -56,7 +57,7 @@ export function SharedSettings({ seq, offline, botName, onBack }: { seq: number 
     if (!editing) return;
     const item: Item =
       editing.kind === "skill"
-        ? { kind: "skill", key: editing.key, body: { description: "", files: [{ path: "SKILL.md", text: editing.text }, ...editing.files.filter((f) => f.path !== "SKILL.md")] } }
+        ? { kind: "skill", key: editing.key, body: { enabled: skills.find((s) => s.key === editing.key)?.body.enabled, description: "", files: [{ path: "SKILL.md", text: editing.text }, ...editing.files.filter((f) => f.path !== "SKILL.md")] } }
         : { kind: "instructions", key: "", body: { text: editing.text } };
     if (await apply({ op: "put", item })) setEditing(null);
   }
@@ -105,7 +106,7 @@ export function SharedSettings({ seq, offline, botName, onBack }: { seq: number 
               ) : (
                 <ul className="library-list">
                   {skills.map((s) => (
-                    <li key={s.key}>
+                    <li key={s.key} className="flex items-center gap-2 pr-3">
                       <button
                         className="library-row"
                         disabled={offline}
@@ -119,6 +120,7 @@ export function SharedSettings({ seq, offline, botName, onBack }: { seq: number 
                           ›
                         </span>
                       </button>
+                      <Toggle on={s.body.enabled !== false} label={`Enable ${s.key}`} disabled={offline || busy} onChange={(enabled) => void apply({ op: "put", item: { ...s, body: { ...s.body, enabled } } })} />
                     </li>
                   ))}
                 </ul>

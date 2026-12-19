@@ -57,6 +57,83 @@ async function asked(text: string) {
 }
 
 describe("the bot's own settings", () => {
+  it("discovers only its own connectors and their events from a running chat", async () => {
+    await asked("What can you use?");
+    await desk(env).connectionChanged("brew-site", { id: "slack", provider: "slack", label: "Slack Work" }, "slack");
+    const reply = await bucky({ id: "ls", tool: "list_settings", args: { kind: "connector" } });
+    expect(reply.ok).toBe(true);
+    expect(JSON.parse(reply.text)).toMatchObject([{ key: "slack", body: { enabled: true, events: ["slack.mention", "slack.message"] } }]);
+    expect((await bucky({ id: "other", tool: "list_settings", args: { kind: "connector" } }, "bot-seo")).text).not.toContain("Slack Work");
+  });
+
+  it("keeps a warm session ready when only a schedule changes", async () => {
+    const { box } = await asked("every morning");
+    await bucky({ id: "1", tool: "change_setting", args: { change: morning() } });
+    await tick(0);
+    expect(box.received.filter((f) => f.t === "sync")).toEqual([]);
+    expect((await info("brew-site")).synced).toBe(true);
+  });
+
+  it("requests a grant, then uses it in the same turn without seeing the credential", async () => {
+    const { box } = await asked("Check my Meta Ads campaigns.");
+    const args = { provider: "meta", id: "ads", operations: ["campaigns"], reason: "List active campaigns." };
+    const request = () => bucky({ id: "new", tool: "request_connector", args });
+    const use = () => bucky({ id: "read", tool: "call_connector", args: { id: "ads", operation: "campaigns", input: { account: "42" }, bot: "seo" } });
+    const edit = (body: unknown, session: string | undefined = "cs_phone") => call("/v1/client/bots/brew-site/connectors/ads", { session, method: "POST", body: JSON.stringify(body) });
+    expect((await request()).ok).toBe(true);
+    expect((await request()).ok).toBe(true);
+    expect((await info("brew-site")).connections).toMatchObject([{ id: "ads", pending: true, enabled: false }]);
+    expect((await use()).ok).toBe(false);
+    const grant = { op: "connect", provider: "meta", operations: ["campaigns"], secret: "private-access-token" };
+    expect((await edit(grant, "bot-brew")).status).toBe(401);
+    expect((await edit({ ...grant, operations: ["accounts"] })).status).toBe(400);
+    const granted = await edit(grant);
+    expect(granted.status).toBe(200);
+    expect(await granted.text()).not.toContain(grant.secret);
+    expect(JSON.parse((await use()).text)).toEqual({ account: "owner", bot: "brew-site", id: "ads", operation: "campaigns", input: { account: "42" } });
+    expect((await edit({ op: "toggle", enabled: false })).ok).toBe(true);
+    expect((await use()).ok).toBe(false);
+    expect((await edit({ op: "toggle", enabled: true })).ok).toBe(true);
+    expect((await use()).ok).toBe(true);
+    expect((await edit({ op: "remove" })).ok).toBe(true);
+    expect((await use()).ok).toBe(false);
+    expect(box.received.filter((f) => f.t === "sync")).toEqual([]);
+    expect(JSON.stringify(await rows("SELECT * FROM chat_messages"))).not.toContain(grant.secret);
+  });
+
+  it("only runs catalog abilities installed by the owner", async () => {
+    await asked("Set up morning reports");
+    const change = (key: string, body: object) => ({ op: "put", item: { kind: "ability", key, body } });
+    const submit = (id: string, input: object) => bucky({ id, tool: "change_setting", args: { change: input } });
+    for (const key of ["briefs", "coding"]) {
+      const inline = change(key, { package: { name: "Briefs", summary: "Reports", items: [morning().item] } });
+      expect((await submit(key, inline)).ok).toBe(false);
+      expect((await owner(inline, (await info("brew-site")).rev)).error).toContain("catalog");
+    }
+    expect((await info("brew-site")).runs).toEqual([]);
+    const install = change("coding", {});
+    expect((await submit("install", install)).ok).toBe(false);
+    const installed = await owner(install, (await info("brew-site")).rev);
+    const discover = async () => JSON.parse((await bucky({ id: "read", tool: "list_settings", args: { kind: "ability", key: "coding" } })).text);
+    expect(await discover()).toMatchObject([{ cards: { "change-ready": { data: { repo: { type: "text" } } } } }]);
+    const log = () => bucky({ id: "event", tool: "log_activity", args: { ability: "coding", text: "Reviewed changes" } });
+    expect((await log()).ok).toBe(true);
+    await log();
+    expect((await info("brew-site")).activity).toMatchObject([{ text: "Reviewed changes" }]);
+    const pause = change("coding", { enabled: false });
+    expect((await submit("pause", pause)).ok).toBe(false);
+    const off = await owner(pause, installed.rev);
+    expect((await discover())[0]).not.toHaveProperty("cards");
+    expect(off.history[0]!.toggle).toEqual({ enabled: false, name: "Coding" });
+    expect(off.abilities?.find((a) => a.id === "coding")).toMatchObject({ actions: [], skills: [], uses: [], setup: null });
+    expect(await (await call("/v1/client/bots/brew-site/composer", { session: "cs_phone" })).json()).toEqual({ active: [], actions: [], skills: [] });
+    expect(await desk(env).bundleFor("brew-site")).toMatchObject({ abilities: [], instructions: "" });
+    expect((await log()).ok).toBe(false);
+    expect((await submit("resume", install)).ok).toBe(false);
+    await owner({ op: "undo", id: off.history[0]!.id });
+    expect((await desk(env).bundleFor("brew-site"))?.abilities).toMatchObject([{ id: "coding" }]);
+  });
+
   it("sets up a routine the owner asked for in chat, shows it as a card in that tab, and runs it", async () => {
     const { box, phone, tab } = await asked("every morning at 01:05 UTC, summarize my inbox");
     const answer = await bucky({ id: "1", tool: "change_setting", args: { change: morning() } });
@@ -74,7 +151,7 @@ describe("the bot's own settings", () => {
     expect((await info("brew-site")).history).toHaveLength(1);
     expect(await cards()).toHaveLength(1);
 
-    await box.send({ t: "synced", rev: (await info("brew-site")).rev, ok: true, detail: null });
+    expect((await info("brew-site")).synced).toBe(true);
     await tick(DUE - T0);
     expect(box.turns().map((t) => t.turn)).toEqual(["c:c1", `r:brew-site:morning:${DUE}`]);
     const opened = phone.frames.filter((f) => f.t === "event" && f.kind === "tab").map((f) => (f as { tab: { automation?: string; openedBy?: string } }).tab);
@@ -145,7 +222,7 @@ describe("the bot's own settings", () => {
       { kind: "skill", key: "brief", body: { description: "How to write a brief", files: [{ path: "SKILL.md" }] } },
     ]);
     expect(JSON.parse((await list({ kind: "skill", key: "brief" })).text)[0].body.files[0].text).toBe("---\ndescription: How to write a brief\n---\nShort.");
-    expect(await list({ kind: "rule" })).toEqual({ ok: false, text: 'There is no kind "rule". Use one of: profile, soul, instructions, skill, automation, ability.' });
+    expect(await list({ kind: "rule" })).toEqual({ ok: false, text: 'There is no kind "rule". Use one of: profile, soul, instructions, skill, automation, ability, connector.' });
     expect(await list({ kind: "skill", key: "nope" })).toEqual({ ok: false, text: "There is no skill named nope." });
   });
 });
@@ -172,6 +249,15 @@ describe("a rule the bot makes that others set off", () => {
   };
 
   const pending = async () => (await rows("SELECT id FROM config_versions WHERE state = 'pending'")).map((r) => Number(r.id));
+
+  it("rejects a trigger in an inline package before asking for approval", async () => {
+    await asked("make triage");
+    await connectSlack();
+    const change = { op: "put", item: { kind: "ability", key: "bugs", body: { package: { name: "Bugs", summary: "Triage", items: [{ ...triage().item, key: "bugs-triage" }] } } } };
+    expect((await bucky({ id: "p", tool: "change_setting", args: { change } })).ok).toBe(false);
+    expect(await pending()).toEqual([]);
+    expect((await info("brew-site")).runs).toEqual([]);
+  });
 
   it("waits for the owner's Allow, then runs on the next event", async () => {
     const { tab } = await asked("triage what people post in #bugs");

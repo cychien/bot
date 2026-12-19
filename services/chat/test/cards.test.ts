@@ -51,6 +51,23 @@ describe("the bot's show_card", () => {
     expect(card!.id).toMatch(/^a:[0-9a-f-]{36}$/);
   });
 
+  it("blocks a historical card while its ability is off, then allows it in the same conversation", async () => {
+    await working();
+    await bucky("show_card", { ability: "coding", card: "change-ready", data: READY });
+    const id = (await shown())[0]!.id;
+    const toggle = async (enabled: boolean) => {
+      const path = "/v1/client/bots/brew-site/info";
+      const { rev } = await (await call(path, { session: "cs_phone" })).json() as { rev: number };
+      const change = { op: "put", item: { kind: "ability", key: "coding", body: { enabled } } };
+      expect((await call(path, { session: "cs_phone", method: "POST", body: JSON.stringify({ request: crypto.randomUUID(), base: rev, change }) })).status).toBe(200);
+    };
+    await toggle(false);
+    expect((await bucky("show_card", { ability: "coding", card: "change-ready", data: READY })).ok).toBe(false);
+    expect(await (await press(id, "bucky.resolve", { resolve: "closed" })).json()).toEqual({ error: "That ability is off." });
+    await toggle(true);
+    expect((await press(id, "bucky.resolve", { resolve: "closed" })).status).toBe(200);
+  });
+
   it("refuses an ability the bot does not have, Bucky's own cards, a card the ability lacks, and data that does not fit", async () => {
     await working();
     expect(await bucky("show_card", { ability: "design", card: "x", data: {} })).toEqual({ ok: false, text: "Show only cards of an ability this bot has: coding." });
@@ -94,13 +111,15 @@ describe("the owner's buttons", () => {
     await working();
     await bucky("show_card", { ability: "coding", card: "change-ready", data: READY });
     const id = (await shown())[0]!.id;
+    expect((await press(id, "approved", {})).status).toBe(400);
+    expect((await press(id, "bucky.connector", { connector: "github", op: "approve", repo: "cychien/other", number: 12 })).status).toBe(400);
     const approve = () => press(id, "bucky.connector", { connector: "github", op: "approve", repo: "cychien/brew-site", number: 12 });
     expect(await (await approve()).json()).toEqual({ error: "Sign in to GitHub as yourself first, from the bot's settings, so an approval is yours." });
     expect((await shown())[0]!.state).toBe("open");
 
     await gateway().signOwnerIn("cychien");
     expect((await approve()).status).toBe(200);
-    expect((await gateway().bots()).filter((c) => c[0] === "githubApprove")).toEqual([["githubApprove", "cychien/brew-site", 12], ["githubApprove", "cychien/brew-site", 12]]);
+    expect((await gateway().bots()).filter((c) => c[0] === "githubApprove")).toEqual([["githubApprove", "cychien/brew-site", 12, "brew-site"], ["githubApprove", "cychien/brew-site", 12, "brew-site"]]);
     expect((await shown())[0]).toMatchObject({ state: "closed", outcome: "Approved" });
     expect(await (await press(id, "bucky.connector", { connector: "slack", op: "post" })).json()).toEqual({ error: "Only a GitHub approve is a connector button yet." });
   });

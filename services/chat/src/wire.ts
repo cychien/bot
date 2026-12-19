@@ -9,6 +9,12 @@
 
 export const WIRE_VERSION = 1;
 
+export const CODEX_SIGN_IN = "Codex could not verify the ChatGPT sign-in. Try again. If it keeps failing, reconnect ChatGPT in Shared settings and select the new sign-in in Bot info.";
+
+export function workspaceUnauthorized(message: string): boolean {
+  return /workspace routing discovery unauthorized \(401\)/i.test(message);
+}
+
 /** The longest text one step a frame carries may hold. */
 export const TEXT_LIMIT = 4096;
 /** The longest reply a turn may carry. */
@@ -88,7 +94,8 @@ export type DeskFrame =
    * `attachments` is absent when there are none, so a box that predates them reads every other turn as before. `choice`
    * is the model the session runs the turn with: the box switches a live process to it before the turn. `handoff` is
    * what the turn's harness has not seen of the conversation, absent in the common case. */
-  | { t: "turn"; turn: TurnId; session: SessionRef; text: string; attachments?: AttachmentRef[]; choice?: ModelChoice; handoff?: Handoff; info?: Information[]; rev?: number }
+  | { t: "turn"; turn: TurnId; session: SessionRef; text: string; attachments?: AttachmentRef[]; choice?: ModelChoice; handoff?: Handoff; info?: Information[]; connectors?: string[]; rev?: number }
+  | { t: "warm"; session: SessionRef }
   | { t: "sync"; rev: number }
   /** Stop the session's running turn now (the owner's Stop): its process is ended; the transcript stays resumable. */
   | { t: "stop"; session: SessionId }
@@ -174,6 +181,25 @@ export interface TurnUsage {
   durationMs: number;
 }
 
+export interface BoxTiming {
+  process: "cold" | "prewarmed" | "reused";
+  intakeMs: number;
+  startedMs: number | null;
+  firstTextMs: number | null;
+  firstToolMs: number | null;
+  completeMs: number;
+}
+
+function boxTiming(value: unknown): BoxTiming | null {
+  const t = object(value);
+  if (!t || (t.process !== "cold" && t.process !== "prewarmed" && t.process !== "reused")) return null;
+  const { intakeMs, startedMs, firstTextMs, firstToolMs, completeMs } = t;
+  if (!count(completeMs) || completeMs > 86_400_000 || !count(intakeMs) || intakeMs > completeMs) return null;
+  const phase = (ms: unknown): ms is number | null => ms === null || (count(ms) && ms >= intakeMs && ms <= completeMs);
+  if (!phase(startedMs) || !phase(firstTextMs) || !phase(firstToolMs)) return null;
+  return { process: t.process, intakeMs, startedMs, firstTextMs, firstToolMs, completeMs };
+}
+
 /** What keeps a box at work: a session's turn or background task, the land drain, a library or settings sync. */
 export const BUSY_REASONS = ["session", "land", "library", "settings"] as const;
 export type BusyReason = (typeof BUSY_REASONS)[number];
@@ -228,7 +254,7 @@ export type BoxFrame =
   | { t: "progress"; turn: TurnId; steps: Step[] }
   /** Not durable: the reply being written, the whole of the current assistant message so far, at most every 100 ms. */
   | { t: "delta"; turn: TurnId; text: string }
-  | { t: "finished"; seq: number; turn: TurnId; outcome: Outcome; reply: string; usage: TurnUsage | null; at: number }
+  | { t: "finished"; seq: number; turn: TurnId; outcome: Outcome; reply: string; usage: TurnUsage | null; at: number; timing?: BoxTiming }
   /** The box closes the link on purpose (its hold policy), so the Desk rings the doorbell next time instead of waiting. */
   | { t: "leaving" }
   /** Not durable: what the box is doing now, empty when nothing; sent to a Desk whose welcome named `pool`, on every
@@ -348,7 +374,7 @@ export type TurnFrame = Extract<DurableBoxFrame, { t: "accepted" | "started" | "
 export const QUESTION_LIMIT = 2000;
 export const OPTIONS_LIMIT = 8;
 
-export const BUCKY_TOOLS = ["list_settings", "change_setting", "undo_change", "setup", "show_card", "update_card"] as const;
+export const BUCKY_TOOLS = ["list_settings", "change_setting", "undo_change", "setup", "show_card", "update_card", "request_connector", "call_connector", "log_activity"] as const;
 export type BuckyTool = (typeof BUCKY_TOOLS)[number];
 
 /** One call of the bot's own `bucky` tools, as its box relays it to `POST /v1/box/change`. `id` is the MCP call's id,
@@ -555,6 +581,10 @@ export function commitId(value: unknown): value is string {
 export function parseDeskFrame(data: string): DeskFrame | null {
   const f = record(data);
   switch (f?.t) {
+    case "warm": {
+      const session = sessionRef(f.session);
+      return session ? { t: "warm", session } : null;
+    }
     case "turn": {
       const session = sessionRef(f.session);
       if (!id(f.turn) || !session || typeof f.text !== "string") return null;
@@ -572,6 +602,7 @@ export function parseDeskFrame(data: string): DeskFrame | null {
         ...(choice ? { choice } : {}),
         ...(passed ? { handoff: passed } : {}),
         ...(info.length ? { info } : {}),
+        ...(Array.isArray(f.connectors) && f.connectors.every((c) => typeof c === "string" && /^[a-z0-9-]+(:[a-z0-9-]+)?$/.test(c)) ? { connectors: f.connectors } : {}),
         ...(count(f.rev) ? { rev: f.rev } : {}),
       };
     }
@@ -630,7 +661,7 @@ export function parseBoxFrame(data: string): BoxFrame | null {
         url: f.url,
         hot: f.hot as string[],
         repos: slugs,
-        ...(Array.isArray(f.caps) ? { caps: f.caps.filter((c): c is string => c === "config" || c === "terminal" || c === "info" || c === "setup") } : {}),
+        ...(Array.isArray(f.caps) ? { caps: f.caps.filter((c): c is string => c === "config" || c === "terminal" || c === "info" || c === "setup" || c === "warm") } : {}),
         ...(harnesses ? { harnesses } : {}),
       };
     }
@@ -675,7 +706,8 @@ export function parseBoxFrame(data: string): BoxFrame | null {
       const o = outcome(f.outcome);
       const u = usage(f.usage);
       if (!count(f.seq) || !id(f.turn) || !o || typeof f.reply !== "string" || u === undefined || !finite(f.at)) return null;
-      return { t: "finished", seq: f.seq, turn: f.turn, outcome: o, reply: cut(f.reply, REPLY_LIMIT), usage: u, at: f.at };
+      const timing = boxTiming(f.timing);
+      return { t: "finished", seq: f.seq, turn: f.turn, outcome: o, reply: cut(f.reply, REPLY_LIMIT), usage: u, at: f.at, ...(timing ? { timing } : {}) };
     }
     case "leaving":
       return { t: "leaving" };

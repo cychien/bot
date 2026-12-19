@@ -102,6 +102,18 @@ async function answer(message) {
     out({ type: "assistant", message: { content: [{ type: "tool_use", id: "t1", name: "Bash", input: { command: "git status\ngit log" } }] } });
     out({ type: "user", message: { role: "user", content: [{ type: "tool_result", tool_use_id: "t1", content: "clean" }] } });
   }
+  if (text === "bucky:list") {
+    const server = JSON.parse(flag("--mcp-config")).mcpServers.bucky;
+    const authorization = server.headers.Authorization.replace("${BOX_CHAT_SECRET}", process.env.BOX_CHAT_SECRET ?? "");
+    const started = performance.now();
+    const call = { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "list_settings", arguments: {} } };
+    const res = await fetch(server.url, { method: "POST", headers: { "content-type": "application/json", authorization }, body: JSON.stringify(call) });
+    const reply = await res.json();
+    const items = JSON.parse(reply.result.content[0].text);
+    if (!items.some((item) => item.kind === "profile")) throw new Error("Missing bot profile");
+    result("list_settings " + (performance.now() - started));
+    return;
+  }
   if (text.startsWith("ask:")) {
     const chat = JSON.parse(flag("--mcp-config")).mcpServers.chat;
     const authorization = chat.headers.Authorization.replace("${BOX_CHAT_SECRET}", process.env.BOX_CHAT_SECRET ?? "");

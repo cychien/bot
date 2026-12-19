@@ -3,9 +3,10 @@
   "private": true,
   "type": "module",
   "scripts": {
+    "latency": "node scripts/latency.mjs",
     "deploy": "wrangler deploy",
     "dev": "wrangler dev",
-    "test": "vitest run",
+    "test": "vitest run && node --test scripts/check-latency.mjs",
     "typecheck": "tsc --noEmit",
     "types": "wrangler types"
   },

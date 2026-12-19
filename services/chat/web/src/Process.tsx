@@ -1,7 +1,6 @@
 import { ArrowRight01Icon } from "@hugeicons/core-free-icons";
 import { useState } from "react";
-import Markdown from "react-markdown";
-import remarkGfm from "remark-gfm";
+import { MessageText } from "./MessageText";
 import type { Process as ProcessView, ProcessStep, TranscriptStep } from "../../src/clientwire";
 import { explain, transcriptOf } from "./api";
 import { Spinner } from "./ui/spinner";
@@ -51,7 +50,7 @@ export function Process({ turn, process, live = false }: { turn: string; process
       {shown.map((part, i) =>
         part.kind === "text" ? (
           <div key={i} className="process-text">
-            <Markdown remarkPlugins={[remarkGfm]}>{part.text}</Markdown>
+            <MessageText>{part.text}</MessageText>
           </div>
         ) : (
           <Tools key={i} tools={part.tools} live={live} details={details} loaded={loaded} onOpen={load} />

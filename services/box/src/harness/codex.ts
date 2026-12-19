@@ -5,7 +5,7 @@ import { randomUUID } from "node:crypto";
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { basename } from "node:path";
 import { createInterface } from "node:readline";
-import { DETAIL_LIMIT, type ModelChoice, type Outcome, type Step, type TurnId, type TurnUsage, cut, effortValue, models } from "../../../chat/src/wire.ts";
+import { CODEX_SIGN_IN, DETAIL_LIMIT, workspaceUnauthorized, type ModelChoice, type Outcome, type Step, type TurnId, type TurnUsage, cut, effortValue, models } from "../../../chat/src/wire.ts";
 import type { UserBlock } from "../attachments.ts";
 import { AuthError, summary, telemetryEnv } from "../claude.ts";
 import type { BoxConfig } from "../config.ts";
@@ -438,9 +438,10 @@ class CodexSession implements HarnessSession {
       }
       case "error": {
         const message = String((p.error as { message?: unknown } | undefined)?.message ?? "");
-        if (this.inflight !== null && upstreamBlocked(message)) {
+        const denied = this.machine?.codex?.chatgpt && workspaceUnauthorized(message);
+        if (this.inflight !== null && (denied || upstreamBlocked(message))) {
           if (this.thread && this.codexTurn) void this.call("turn/interrupt", { threadId: this.thread, turnId: this.codexTurn }).catch(() => {});
-          this.finish({ kind: "error", message: UPSTREAM_BLOCKED });
+          this.finish({ kind: "error", message: denied ? CODEX_SIGN_IN : UPSTREAM_BLOCKED });
         }
         return;
       }
@@ -451,7 +452,8 @@ class CodexSession implements HarnessSession {
         if (turn.status === "completed") return this.finish({ kind: "done" }, this.reply);
         if (turn.status === "interrupted") return this.finish(this.ending === "stop" ? { kind: "stopped" } : { kind: "interrupted" });
         if (turn.error?.codexErrorInfo === "usageLimitExceeded") return this.finish({ kind: "limited", until: null });
-        return this.finish({ kind: "error", message: turn.error?.message || "Codex reported an error." });
+        const message = turn.error?.message || "Codex reported an error.";
+        return this.finish({ kind: "error", message: this.machine?.codex?.chatgpt && workspaceUnauthorized(message) ? CODEX_SIGN_IN : message });
       }
     }
   }

@@ -6,9 +6,9 @@ import { abilityUses } from "./counts";
 import { Button } from "./ui/button";
 import { Dialog } from "./ui/dialog";
 import { Field, Input, Textarea } from "./ui/field";
-import { Empty, Group, GroupAction, Hint, List, Pill, Row, RowIcon } from "./ui/panel";
+import { Empty, Group, GroupAction, Hint, List, Row, RowIcon, Toggle } from "./ui/panel";
 
-type Editing = { key: string; fresh: boolean; text: string; files: Skill["files"] };
+type Editing = { enabled?: boolean; key: string; fresh: boolean; text: string; files: Skill["files"] };
 type OwnSkill = Extract<Item, { kind: "skill" }>;
 
 const NEW_SKILL = "---\nname: \ndescription: \n---\n\n";
@@ -27,30 +27,27 @@ export function Skills({ info, offline, busy, apply }: { info: Settings; offline
         <Group title="Abilities">
           <List>
             {abilities.map((a) => {
-              const installed = a.installed !== null;
+              const item = info.items.find((i): i is Extract<Item, { kind: "ability" }> => i.kind === "ability" && i.key === a.id);
+              const installed = !!item;
+              const enabled = item?.body.enabled !== false;
               const behind = installed && a.installed !== a.latest;
               return (
                 <div key={a.id}>
-                  <Row
-                    lead={<RowIcon icon={SourceCodeIcon} />}
-                    title={a.name}
-                    detail={a.summary}
-                    onClick={installed ? () => setOpen(open === a.id ? null : a.id) : undefined}
-                    trail={
-                      !installed ? (
-                        <Button size="sm" disabled={offline || busy} onClick={() => void apply({ op: "put", item: { kind: "ability", key: a.id, body: { version: a.latest } } })}>
-                          Install
-                        </Button>
-                      ) : behind ? (
-                        <Pill tone="wash">v{a.latest} ready</Pill>
-                      ) : (
-                        <Pill tone={a.setup?.ready ? "ok" : "quiet"}>{a.setup?.ready ? "Ready" : "Setting up"}</Pill>
-                      )
-                    }
-                  />
+                  <div className="flex items-center pr-3.5">
+                    <div className="min-w-0 flex-1">
+                      <Row lead={<RowIcon icon={SourceCodeIcon} />} title={a.name}
+                        detail={!enabled ? "Paused" : a.setup && !a.setup.ready ? "Finish setup" : a.summary}
+                        onClick={installed ? () => setOpen(open === a.id ? null : a.id) : undefined} trail={<span />} />
+                    </div>
+                    {item ? (
+                      <Toggle on={enabled} label={`Enable ${a.name}`} disabled={offline || busy} onChange={(enabled) => void apply({ op: "put", item: { ...item, body: { ...item.body, enabled } } })} />
+                    ) : (
+                      <Button size="sm" disabled={offline || busy} onClick={() => void apply({ op: "put", item: { kind: "ability", key: a.id, body: { version: a.latest } } })}>Install</Button>
+                    )}
+                  </div>
                   {installed && open === a.id && (
                     <div className="border-0 border-t border-solid border-line bg-canvas px-3.5 py-3 text-13">
-                      {behind && (
+                      {behind && enabled && (
                         <p className="m-0 mb-3 flex items-center gap-3 text-ink-2">
                           <span className="flex-1">
                             Version {a.latest} is ready; it runs {a.installed}.
@@ -60,7 +57,7 @@ export function Skills({ info, offline, busy, apply }: { info: Settings; offline
                           </Button>
                         </p>
                       )}
-                      <Installed bot={info.scope} ability={a} offline={offline} busy={busy} apply={apply} />
+                      {enabled && <Installed bot={info.scope} ability={a} offline={offline} busy={busy} apply={apply} />}
                       <Button size="sm" variant="ghost" className="mt-2 -ml-3 text-bad! hover:text-bad!" disabled={offline || busy} onClick={() => void apply({ op: "remove", kind: "ability", key: a.id })}>
                         Remove {a.name}
                       </Button>
@@ -86,14 +83,14 @@ export function Skills({ info, offline, busy, apply }: { info: Settings; offline
         ) : (
           <List>
             {skills.map((s) => (
-              <Row
-                key={s.key}
-                lead={<RowIcon icon={SparklesIcon} />}
-                title={s.key}
-                detail={s.body.description}
-                disabled={offline}
-                onClick={() => setEditing({ key: s.key, fresh: false, text: s.body.files.find((f) => f.path === "SKILL.md")?.text ?? "", files: s.body.files })}
-              />
+              <div key={s.key} className="flex items-center pr-3.5">
+                <div className="min-w-0 flex-1">
+                  <Row lead={<RowIcon icon={SparklesIcon} />} title={s.key} detail={s.body.enabled === false ? "Paused" : s.body.description}
+                    disabled={offline} trail={<span />}
+                    onClick={() => setEditing({ key: s.key, fresh: false, enabled: s.body.enabled, text: s.body.files.find((f) => f.path === "SKILL.md")?.text ?? "", files: s.body.files })} />
+                </div>
+                <Toggle on={s.body.enabled !== false} label={`Enable ${s.key}`} disabled={offline || busy} onChange={(enabled) => void apply({ op: "put", item: { ...s, body: { ...s.body, enabled } } })} />
+              </div>
             ))}
             {uses.map((u) => (
               <Row
@@ -158,7 +155,7 @@ function SkillEditor({ editing, offline, busy, apply, onChange }: { editing: Edi
             if (busy) return;
             void act({
               op: "put",
-              item: { kind: "skill", key: editing.key, body: { description: "", files: [{ path: "SKILL.md", text: editing.text }, ...editing.files.filter((f) => f.path !== "SKILL.md")] } },
+              item: { kind: "skill", key: editing.key, body: { enabled: editing.enabled, description: "", files: [{ path: "SKILL.md", text: editing.text }, ...editing.files.filter((f) => f.path !== "SKILL.md")] } },
             });
           }}
         >
@@ -184,7 +181,7 @@ function SkillEditor({ editing, offline, busy, apply, onChange }: { editing: Edi
               autoCapitalize="off"
               autoCorrect="off"
               spellCheck={false}
-              className="font-mono! text-13!"
+              className="text-14!"
               onChange={(e) => onChange({ ...editing, text: e.target.value })}
             />
           </Field>

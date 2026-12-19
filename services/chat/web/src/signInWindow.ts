@@ -1,3 +1,4 @@
+export const INVITE = "invite";
 export const SIGNED_IN = "bucky-signed-in";
 export const WINDOW_SIGN_IN = "/?signin=window";
 

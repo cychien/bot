@@ -15,6 +15,7 @@ import type { Change, Settings, Version } from "../../src/config";
 import { HARNESSES, HARNESS_NAMES, type HarnessId } from "../../src/wire";
 import { ApiError, botInfo, changeInfo, plan } from "./api";
 import { Automations } from "./Automations";
+import { ApiConnections } from "./ConnectorAccess";
 import { sectionCounts } from "./counts";
 import { GitHub } from "./GitHub";
 import { Google } from "./Google";
@@ -162,6 +163,7 @@ export function BotPanel(props: BotPanelProps) {
           <Automations info={info} offline={offline} busy={busy} apply={apply} />
         ) : section === "connections" ? (
           <div>
+            <ApiConnections info={info} offline={offline} onInfo={setInfo} />
             <GitHub bot={bot.id} info={info} offline={offline} onInfo={setInfo} />
             <Slack bot={bot.id} info={info} offline={offline} onInfo={setInfo} />
             <Google bot={bot.id} info={info} offline={offline} onInfo={setInfo} />
@@ -253,9 +255,9 @@ function About({ bot, sessions, offline, info, busy, applyAll, onOpenTab, onClos
         </ul>
       </Group>
 
-      {info.history.length > 0 && (
+      {(info.history.length > 0 || !!info.activity?.length) && (
         <Group title="Activity" className="mt-6.5">
-          <Activity history={info.history} botName={bot.name} offline={offline} busy={busy} onUndo={(id) => void applyAll([{ op: "undo", id }])} />
+          <Activity info={info} botName={bot.name} offline={offline} busy={busy} onUndo={(id) => void applyAll([{ op: "undo", id }])} />
         </Group>
       )}
 
@@ -301,12 +303,22 @@ function About({ bot, sessions, offline, info, busy, applyAll, onOpenTab, onClos
 const CHIP = "inline-flex h-6 items-center gap-1.5 rounded-full bg-subtle px-2.25 text-12 text-ink-2";
 
 /** The settings' history as a timeline, newest first, with Undo on each setting's latest change. */
-function Activity({ history, botName, offline, busy, onUndo }: { history: Version[]; botName: string; offline: boolean; busy: boolean; onUndo: (id: number) => void }) {
-  const undoable = latestVersions(history);
-  const shown = history.slice(0, 20);
+function Activity({ info, botName, offline, busy, onUndo }: { info: Settings; botName: string; offline: boolean; busy: boolean; onUndo: (id: number) => void }) {
+  const undoable = latestVersions(info.history);
+  const shown = [...(info.activity ?? []), ...info.history].sort((a, b) => b.at - a.at).slice(0, 20);
   return (
     <ol className="m-0 grid list-none p-0">
       {shown.map((v, i) => {
+        if ("ability" in v) {
+          const name = info.abilities?.find((a) => a.id === v.ability)?.name ?? v.ability;
+          return (
+            <li key={v.id} className="flex items-start gap-3 pt-1.25 pb-2.25 text-13 leading-[1.45] text-ink-3">
+              <span className="grid h-4.75 w-4.25 place-items-center"><Icon icon={PuzzleIcon} size={14} /></span>
+              <span className="min-w-0 flex-1 [overflow-wrap:anywhere]"><b className="font-medium text-ink">{name}</b> · {v.text}</span>
+              <span className="text-12 leading-[19px] whitespace-nowrap tabular-nums">{when(v.at)}</span>
+            </li>
+          );
+        }
         const { verb, what } = changeWords(v);
         const who = v.author === "user" ? "You" : v.author === "bot" ? botName : v.author === "bucky" ? "Bucky" : v.author;
         return (

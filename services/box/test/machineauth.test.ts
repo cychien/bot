@@ -30,3 +30,25 @@ test("asks the gateway with the bot token, holds the answer while fresh, and kee
   await auth.ready();
   assert.deepEqual(auth.current(), AUTH);
 });
+
+test("only a fresh sign-in for the requested harness avoids a lookup", async () => {
+  let now = 1_000;
+  let calls = 0;
+  const codex = { env: {}, config: {}, chatgpt: null };
+  const auth = new GatewayAuth(new URL("https://gw.example.com/"), "bk1.token", async () => {
+    calls++;
+    return Response.json({ ...AUTH, codex: calls === 1 ? null : codex });
+  }, () => now);
+  await auth.ready();
+  await auth.ready("claude");
+  assert.equal(calls, 1);
+  await Promise.all([auth.ready("codex"), auth.ready("codex")]);
+  assert.equal(calls, 2);
+  assert.deepEqual(auth.current()?.codex, codex);
+  now += FRESH_MS - 1;
+  await auth.ready("codex");
+  assert.equal(calls, 2);
+  now++;
+  await auth.ready("codex");
+  assert.equal(calls, 3);
+});

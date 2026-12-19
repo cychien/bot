@@ -47,6 +47,10 @@ async function run(turnId, text, model, effort) {
     notify("turn/completed", { threadId: thread, turn: { id: turnId, status, items: [], error, durationMs: 42 } });
   };
   if (text === "limit") return done("failed", { message: "You've hit your usage limit. Try again later.", codexErrorInfo: "usageLimitExceeded", additionalDetails: null });
+  if (text === "workspace-401") {
+    notify("error", { threadId: thread, turnId, willRetry: true, error: { message: "workspace routing discovery unauthorized (401)" } });
+    return;
+  }
   if (text === "blocked") {
     notify("error", { threadId: thread, turnId, willRetry: true, error: { message: "unexpected status 403 Forbidden: <html><head><title>Unable to load site</title></head></html>", codexErrorInfo: null, additionalDetails: null } });
     return;

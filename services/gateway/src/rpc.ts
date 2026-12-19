@@ -1,3 +1,4 @@
+import type { ConnectorEdit, Outcome as ConnectorOutcome } from "./connectors/recipes";
 import type { Hold, LivenessReport, MachineOption, MachineRef, MachineSpec, MadeMachine, Placed, ProviderId, WakeAnswer, WakeReason } from "./machine";
 import { SPRITES, isTemplateSprite } from "./machines/sprites";
 import { machinePool } from "./machinepool";
@@ -305,8 +306,10 @@ export class GatewayRpc extends WorkerEntrypoint<Env> implements GatewayContract
     const ref = await pool.ownedMachine({ account, bot }, sprite, true);
     if (!ref) return { error: "This machine does not belong to this bot.", unplaced: true };
     if (!/^(bot|project|spare)-/.test(sprite) || isTemplateSprite(this.env, sprite)) return { error: "Invalid machine." };
-    if (account === FOUNDER) await ledger(this.env).revokeToken(sprite);
-    else await revokeBot(this.env, { account, bot });
+    if (account === FOUNDER) {
+      await ledger(this.env).revokeToken(sprite);
+      await vault(this.env, account).endBot(bot, account);
+    } else await revokeBot(this.env, { account, bot });
     await pool.destroyOwned({ account, bot }, sprite);
     return { ok: true };
   }
@@ -376,6 +379,17 @@ export class GatewayRpc extends WorkerEntrypoint<Env> implements GatewayContract
     return vault(this.env, who.account).useModelLogin(bot === null ? DEFAULT_BOT : (bot as BotId), provider, login === null ? null : String(login));
   }
 
+  async editConnector(token: string, bot: string, id: string, edit: ConnectorEdit) {
+    const who = await this.signedIn(token);
+    if (!who) return SIGNED_OUT;
+    if (!BOT_ID.test(bot)) return { error: "No such bot." };
+    return vault(this.env, who.account).editConnector(who.account, bot as BotId, id, edit);
+  }
+
+  async callConnector(account: AccountId, bot: BotId, id: string, operation: string, input: Record<string, unknown>): Promise<ConnectorOutcome> {
+    return vault(this.env, account).callConnector(account, bot, id, operation, input);
+  }
+
   async slackLinks(token: string): Promise<SlackLinkView[] | ClientRefusal> {
     const who = await this.signedIn(token);
     return who ? vault(this.env, who.account).slackLinks(who.account) : SIGNED_OUT;
@@ -433,11 +447,12 @@ export class GatewayRpc extends WorkerEntrypoint<Env> implements GatewayContract
   }
 
   /** Approves a pull request as the owner, from their own tap on a card. */
-  async githubApprove(token: string, repo: string, number: number): Promise<{ ok: true } | ClientRefusal> {
+  async githubApprove(token: string, repo: string, number: number, bot: string): Promise<{ ok: true } | ClientRefusal> {
     const who = await this.signedIn(token);
     if (!who) return SIGNED_OUT;
     if (!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repo) || !Number.isSafeInteger(number) || number <= 0) return { error: "That is not a pull request." };
-    return vault(this.env, who.account).githubApproveAsOwner(who.account, repo, number);
+    if (typeof bot !== "string" || !BOT_ID.test(bot)) return { error: "No such bot." };
+    return vault(this.env, who.account).githubApproveAsOwner(who.account, bot as BotId, repo, number);
   }
 
   async githubRepos(token: string, installation: number): Promise<{ id: number; slug: string; private: boolean }[] | ClientRefusal> {

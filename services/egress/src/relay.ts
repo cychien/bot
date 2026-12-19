@@ -16,7 +16,16 @@ export const UPSTREAM = "https://chatgpt.com";
 const HOP = new Set(["connection", "keep-alive", "proxy-connection", "transfer-encoding", "te", "trailer", "upgrade", "host"]);
 const STAMPED = /^(?:x-relay-|fly-|x-forwarded-|cf-|via$|cdn-loop$)/;
 
+export interface RelayTiming {
+  event: "egress.response";
+  relay_id: string;
+  transport: "http" | "websocket";
+  connected_ms: number | null;
+  first_response_ms: number;
+}
+
 export interface RelayOptions {
+  timing?: (value: RelayTiming) => void;
   secret: string;
   upstream?: string;
   now?: () => number;
@@ -59,17 +68,37 @@ export function relay(options: RelayOptions): Server {
   const port = Number(upstream.port) || (secure ? 443 : 80);
   const now = options.now ?? Date.now;
 
+  const observe = (request: IncomingMessage, transport: RelayTiming["transport"]) => {
+    const id = request.headers["x-relay-id"];
+    if (!options.timing || typeof id !== "string" || !/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/.test(id)) return;
+    const started = performance.now();
+    let connected: number | null = null;
+    const elapsed = () => Math.round(performance.now() - started);
+    return {
+      connected() { connected = elapsed(); },
+      responded() {
+        const first = elapsed();
+        setImmediate(() => options.timing?.({ event: "egress.response", relay_id: id, transport, connected_ms: connected, first_response_ms: first }));
+      },
+    };
+  };
+
   const server = createServer((request, response) => {
     if (request.url === "/healthz" && request.method === "GET") {
       response.writeHead(200, { "content-type": "text/plain" }).end("ok\n");
       return;
     }
     const refused = refusal(request, options.secret, now());
-    if (refused) return answer(response, 401, refused);
+    if (refused) {
+      response.setHeader("x-relay-error", "authentication");
+      return answer(response, 401, refused);
+    }
+    const timing = observe(request, "http");
     const send = secure ? httpsRequest : httpRequest;
     const outgoing = send(
       { host: upstream.hostname, port, method: request.method, path: request.url, headers: forwardedHeaders(request.headers, upstream.host), servername: upstream.hostname },
       (incoming) => {
+        timing?.responded();
         const status = incoming.statusCode ?? 502;
         if (status >= 300 && status < 400) {
           incoming.resume();
@@ -81,6 +110,9 @@ export function relay(options: RelayOptions): Server {
         incoming.pipe(response);
       },
     );
+    if (timing) outgoing.once("socket", (socket) => {
+      if (socket.connecting) socket.once(secure ? "secureConnect" : "connect", timing.connected);
+    });
     outgoing.on("error", () => {
       if (!response.headersSent) answer(response, 502, "The upstream did not answer.");
       else response.destroy();
@@ -96,11 +128,14 @@ export function relay(options: RelayOptions): Server {
   server.on("upgrade", (request: IncomingMessage, client: Duplex, head: Buffer) => {
     const refused = refusal(request, options.secret, now());
     if (refused) {
-      client.end(`HTTP/1.1 401 Unauthorized\r\ncontent-type: text/plain\r\nconnection: close\r\n\r\n${refused}\n`);
+      client.end(`HTTP/1.1 401 Unauthorized\r\nx-relay-error: authentication\r\ncontent-type: text/plain\r\nconnection: close\r\n\r\n${refused}\n`);
       return;
     }
+    const timing = observe(request, "websocket");
     const target: Socket = secure ? tlsConnect({ host: upstream.hostname, port, servername: upstream.hostname }) : netConnect({ host: upstream.hostname, port });
     target.once(secure ? "secureConnect" : "connect", () => {
+      timing?.connected();
+      target.setNoDelay(true);
       const lines = [`${request.method} ${request.url} HTTP/1.1`];
       for (const [name, value] of Object.entries(forwardedHeaders(request.headers, upstream.host))) {
         for (const one of Array.isArray(value) ? value : [value]) lines.push(`${name}: ${one}`);
@@ -108,6 +143,7 @@ export function relay(options: RelayOptions): Server {
       lines.push("connection: Upgrade", `upgrade: ${request.headers.upgrade ?? "websocket"}`);
       target.write(lines.join("\r\n") + "\r\n\r\n");
       if (head.length) target.write(head);
+      if (timing) target.once("data", timing.responded);
       target.pipe(client);
       client.pipe(target);
     });

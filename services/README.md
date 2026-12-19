@@ -1,7 +1,7 @@
 # Services
 
-Everything the personal assistant deploys. Claude Code is the only orchestrator; each service here is a tool it calls
-or a transport that carries words to it. The architecture and its evidence are in `docs/features/chat-bot/plan.md`.
+Bucky runs Claude Code and Codex sessions through Desk and box. The Gateway holds provider credentials and enforces access.
+See [primitives and session behavior](../spec/primitives.md) for the current execution model.
 
 ## What each one is
 

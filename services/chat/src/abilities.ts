@@ -5,11 +5,11 @@
 // The catalog is this repository: `abilities/<id>/ability.json`, built into the Worker, which checks every package as
 // it loads (abilityCheck.ts).
 import { type AbilityManifest, BUILT_IN, type ConfigValue, type Field, type SkillEntry, type Step, configValues, holds, skillName } from "./abilityFormat.ts";
-import { PACKAGES } from "./catalog.ts";
+import { catalog } from "./catalog.ts";
 import type { SetupReport, StepState } from "./wire.ts";
 
 export type { AbilityManifest } from "./abilityFormat.ts";
-export { abilityTitle } from "./catalog.ts";
+export { abilityTitle, catalog } from "./catalog.ts";
 export type { SetupReport, SetupRow, StepState } from "./wire.ts";
 
 /** A command as the box runs it: its argv, with `{name}` words for its parameters. */
@@ -107,6 +107,12 @@ export interface ManualSkill {
   ask: string | null;
 }
 
+export interface ComposerOffers {
+  active: string[];
+  actions: ActionView[];
+  skills: ManualSkill[];
+}
+
 export interface AbilityView {
   id: string;
   name: string;
@@ -123,16 +129,6 @@ export interface AbilityView {
   /** Its settings form and setup screen, once installed. */
   config: { fields: FieldView[]; values: Record<string, ConfigValue> } | null;
   setup: SetupView | null;
-}
-
-function built(): ReadonlyMap<string, AbilityManifest> {
-  return new Map(PACKAGES.map(({ manifest }) => [(manifest as AbilityManifest).id, manifest as AbilityManifest]));
-}
-
-const CATALOG = built();
-
-export function catalog(): ReadonlyMap<string, AbilityManifest> {
-  return CATALOG;
 }
 
 const DEFAULT_TIMEOUT_S = 120;
@@ -330,11 +326,29 @@ function actionViews(m: AbilityManifest, config: Readonly<Record<string, ConfigV
 
 export interface Installed {
   version: string;
-  config: Record<string, ConfigValue>;
+  enabled?: boolean;
+  config?: Record<string, ConfigValue>;
+}
+
+export function activeManifest(id: string, installation: Installed): AbilityManifest | undefined {
+  if (id === BUILT_IN || installation.enabled === false) return;
+  return catalog().get(id);
+}
+
+export function composerFor(installed: ReadonlyMap<string, Installed>): ComposerOffers {
+  const offers: ComposerOffers = { active: [], actions: [], skills: [] };
+  for (const [id, item] of installed) {
+    const m = activeManifest(id, item);
+    if (!m) continue;
+    offers.active.push(id);
+    offers.actions.push(...actionViews(m, item.config ?? {}).filter((a) => a.where.includes("composer")));
+    offers.skills.push(...manualSkills(m));
+  }
+  return offers;
 }
 
 export function abilityViews(installed: ReadonlyMap<string, Installed>, providers: readonly string[], reports: ReadonlyMap<string, SetupReport> = new Map(), owners: readonly string[] = []): AbilityView[] {
-  return [...CATALOG.values()].filter((m) => m.id !== BUILT_IN).map((m) => {
+  return [...catalog().values()].filter((m) => m.id !== BUILT_IN).map((m) => {
     const own = installed.get(m.id);
     return {
       id: m.id,
@@ -343,11 +357,11 @@ export function abilityViews(installed: ReadonlyMap<string, Installed>, provider
       installed: own?.version ?? null,
       latest: m.version,
       needs: (m.requires.connectors ?? []).map((c) => ({ connector: c.id, why: c.why })),
-      actions: actionViews(m, own?.config ?? {}),
-      skills: manualSkills(m),
-      uses: m.skills.map((s) => ({ use: s.use, invoke: s.invoke ?? null })),
-      config: own ? configView(m, own.config) : null,
-      setup: own ? setupView(m, own.config, providers, reports.get(m.id) ?? null, owners) : null,
+      actions: own?.enabled === false ? [] : actionViews(m, own?.config ?? {}),
+      skills: own?.enabled === false ? [] : manualSkills(m),
+      uses: own?.enabled === false ? [] : m.skills.map((s) => ({ use: s.use, invoke: s.invoke ?? null })),
+      config: own ? configView(m, own.config ?? {}) : null,
+      setup: own && own.enabled !== false ? setupView(m, own.config ?? {}, providers, reports.get(m.id) ?? null, owners) : null,
     };
   });
 }

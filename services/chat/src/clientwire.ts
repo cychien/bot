@@ -231,7 +231,27 @@ export type EventBody =
   | { kind: "catalog"; bot: string; harness: HarnessId; models: ModelOption[] }
   | { kind: "gone"; id: string };
 
+export interface BrowserTiming {
+  ack: number;
+  accepted: number;
+  started: number;
+  first_text: number | null;
+  first_tool: number | null;
+  complete: number;
+}
+
+function browserTiming(value: unknown): BrowserTiming | null {
+  if (!value || typeof value !== "object") return null;
+  const { ack, accepted, started, first_text, first_tool, complete } = value as Record<string, unknown>;
+  const valid = (ms: unknown): ms is number => typeof ms === "number" && Number.isInteger(ms) && ms >= 0 && ms <= 86_400_000;
+  if (!valid(ack) || !valid(accepted) || !valid(started) || !valid(complete) || ack > accepted || accepted > started || started > complete) return null;
+  const phase = (ms: unknown): ms is number | null => ms === null || (valid(ms) && ms >= started && ms <= complete);
+  if (!phase(first_text) || !phase(first_tool)) return null;
+  return { ack, accepted, started, first_text, first_tool, complete };
+}
+
 export type ClientFrame =
+  | { t: "timing"; clientId: string; timing: BrowserTiming }
   | { t: "hello"; since: number | null; caps?: string[] }
   /** The tab this device shows while it is in front of the owner, or null when it shows none or is hidden: a tab a
    * device focuses gets no push. `tab` null means the bot's main tab, as an older page says it. */
@@ -350,6 +370,11 @@ export function parseClientFrame(data: string): ClientFrame | null {
       return frame.bot === null ? { t: "focus", bot: null, tab: null } : typeof frame.bot === "string" && frame.bot.length <= 64 ? { t: "focus", bot: frame.bot, tab } : null;
     case "active":
       return typeof frame.bot === "string" && frame.bot.length <= 64 ? { t: "active", bot: frame.bot } : null;
+    case "timing": {
+      const clientId = text(frame.clientId, 64);
+      const timing = browserTiming(frame.timing);
+      return clientId && timing ? { t: "timing", clientId, timing } : null;
+    }
     case "send": {
       const clientId = text(frame.clientId, 64);
       const body = text(frame.text, MESSAGE_LIMIT);

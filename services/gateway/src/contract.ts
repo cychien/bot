@@ -1,3 +1,4 @@
+import type { ConnectorEdit, Outcome as ConnectorOutcome } from "./connectors/recipes";
 import type { PlanView } from "./meter";
 import type { Hold, LivenessReport, MachineOption, MachineRef, MachineSpec, MadeMachine, Placed, ProviderId, WakeAnswer, WakeReason } from "./machine";
 import type { AccountId, BotId, Identity, SignedIn } from "./identity";
@@ -210,6 +211,8 @@ export interface ClientDevice {
 }
 
 export interface GatewayContract extends SlackContract, GithubContract, GoogleContract {
+  editConnector(token: string, bot: string, id: string, edit: ConnectorEdit): Promise<{ ok: true } | { error: string }>;
+  callConnector(account: AccountId, bot: BotId, id: string, operation: string, input: Record<string, unknown>): Promise<ConnectorOutcome>;
   /** One installation token for one repository, decided exactly as `POST /v1/github/installation-token` decides it:
    * the same request check, the same two permission sets, the same gate check on every write. */
   installationToken(repo: string, access: Access, caller: RpcCaller): Promise<Minted | Refusal>;

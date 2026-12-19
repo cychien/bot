@@ -11,6 +11,7 @@
   // The owner's attachments. Its lifecycle rule (att/ after 30 days) is set once on the bucket, as the README says.
   "r2_buckets": [{ "binding": "FILES", "bucket_name": "chat-files" }],
   "services": [
+    { "binding": "TELEMETRY", "service": "telemetry", "entrypoint": "TelemetryRpc" },
     { "binding": "GATEWAY", "service": "gateway", "entrypoint": "GatewayRpc" }
   ],
   // SPRITES_ORG: the owner's Sprites organization, as in https://http--<sprite>--default--<SPRITES_ORG>.sprites.app;

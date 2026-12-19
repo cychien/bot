@@ -67,7 +67,7 @@ export function Automations({ info, offline, busy, apply }: { info: Settings; of
 
   return (
     <>
-      <Group title="On a schedule">
+      <Group title="Routines">
         {routines.length === 0 ? (
           <Empty>Nothing runs on a schedule yet.</Empty>
         ) : (
@@ -98,11 +98,11 @@ export function Automations({ info, offline, busy, apply }: { info: Settings; of
         )}
       </Group>
       {rules.length > 0 && (
-        <Group title="When something happens">
+        <Group title="Triggers">
           <List>
             {rules.map((r) => (
+              <div key={r.key}>
               <Row
-                key={r.key}
                 lead={<RowIcon icon={FlashIcon} />}
                 title={r.body.title}
                 detail={describeRule(r.body.trigger as Extract<AutomationBody["trigger"], { on: "event" }>)}
@@ -122,6 +122,12 @@ export function Automations({ info, offline, busy, apply }: { info: Settings; of
                   </span>
                 }
               />
+              <details className="px-3.5 pb-3 text-12 leading-relaxed text-ink-2">
+                <summary className="cursor-pointer">Trigger and prompt</summary>
+                <p className="my-1">{describeRule(r.body.trigger as Extract<AutomationBody["trigger"], { on: "event" }>)}</p>
+                <p className="m-0 whitespace-pre-wrap [overflow-wrap:anywhere]">{r.body.prompt}</p>
+              </details>
+              </div>
             ))}
           </List>
         </Group>
@@ -132,7 +138,7 @@ export function Automations({ info, offline, busy, apply }: { info: Settings; of
       }}>
         New automation
       </BigButton>
-      <Hint center>A routine runs on its own schedule. You can ask the bot in chat to make a rule that runs when something happens.</Hint>
+      <Hint center>A routine runs on its own schedule. You can ask the bot in chat to make a trigger that runs when something happens.</Hint>
 
       <Dialog
         open={draft !== null}

@@ -1,7 +1,7 @@
 // What a bound Worker may ask of telemetry: the gateway records its calls and forwards OTLP, chat reads usage for
 // `/usage`. Only the account's owner can deploy a binding to this entrypoint.
 import { FOUNDER, legacyIdentity, type Identity } from "../../gateway/src/identity";
-import type { Scope, EventQuery } from "./contract";
+import type { Scope, EventQuery, LatencyRecord } from "./contract";
 import { events } from "./query";
 import { WorkerEntrypoint } from "cloudflare:workers";
 import { insertCall } from "./calls";
@@ -11,6 +11,12 @@ import { ingest } from "./ingest";
 import { usage } from "./usage";
 
 export class TelemetryRpc extends WorkerEntrypoint<Env> implements TelemetryContract {
+  async recordLatency(record: LatencyRecord): Promise<void> {
+    await this.env.EVENTS.prepare(
+      "INSERT INTO events (ts, received, account, bot, machine, source, event, model, duration_ms, success, attrs) VALUES (?, ?, ?, ?, ?, 'desk', ?, ?, ?, ?, ?)",
+    ).bind(record.ts, Date.now(), record.account, record.bot, record.machine, record.event, record.model, record.durationMs, record.success ? 1 : 0, JSON.stringify(record.attrs)).run();
+  }
+
   async recordCall(call: CallRecord): Promise<void> {
     try {
       await insertCall(this.env.EVENTS, call);

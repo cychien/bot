@@ -1,5 +1,6 @@
 import { startAuthentication, startRegistration } from "@simplewebauthn/browser";
 import type { LibraryChange, LibraryFile, LibrarySync, LibraryTree, TranscriptStep } from "../../src/clientwire";
+import type { ComposerOffers } from "../../src/abilities";
 import type { Change, Settings } from "../../src/config";
 import type { SlackLinkView } from "../../../gateway/src/connector";
 import type { ModelLoginView, ModelProvider, ModelSettings, SignInAnswer, SignInStep } from "../../../gateway/src/modelauth";
@@ -98,6 +99,10 @@ export async function transcriptOf(turn: string): Promise<TranscriptStep[]> {
   return (await call<{ steps: TranscriptStep[] }>("GET", `/v1/client/turns/${encodeURIComponent(turn)}/transcript`)).steps;
 }
 
+export function composerOffers(bot: string): Promise<ComposerOffers> {
+  return call("GET", `/v1/client/bots/${encodeURIComponent(bot)}/composer`);
+}
+
 export function botInfo(scope: string): Promise<Settings> {
   return call("GET", `/v1/client/bots/${encodeURIComponent(scope)}/info`);
 }
@@ -114,6 +119,10 @@ export async function askSetup(bot: string, ability: string, run: boolean, targe
 /** Takes back one change of a bot's settings; the Desk refuses it once a later change of the same setting exists. */
 export async function undoChange(bot: string, id: number): Promise<void> {
   await call("POST", `/v1/client/bots/${encodeURIComponent(bot)}/info`, { request: crypto.randomUUID(), change: { op: "undo", id } });
+}
+
+export function editConnector(bot: string, id: string, change: { op: "toggle"; enabled: boolean } | { op: "remove" } | { op: "connect"; provider: string; operations: string[]; secret: string }): Promise<Settings> {
+  return call("POST", `/v1/client/bots/${encodeURIComponent(bot)}/connectors/${encodeURIComponent(id)}`, change);
 }
 
 export function slackLinks(): Promise<SlackLinkView[]> {

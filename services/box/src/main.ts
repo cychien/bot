@@ -34,7 +34,7 @@ import { Terminals } from "./terminal.ts";
 import type { OwnerChannel } from "./owner.ts";
 import { GatewayAuth } from "./machineauth.ts";
 import { turnContent } from "./attachments.ts";
-import type { BuckyAnswer, BusyReason, DeskFrame, HarnessId, ModelOption, SetupReport } from "../../chat/src/wire.ts";
+import type { BuckyAnswer, BusyReason, DeskFrame, HarnessId, ModelOption, SessionRef, SetupReport } from "../../chat/src/wire.ts";
 import { busyWhy, sameWhy } from "./sleep.ts";
 
 export const TICK_MS = 1000;
@@ -111,14 +111,18 @@ export async function start(config: BoxConfig, env: NodeJS.ProcessEnv = process.
   let poolHolds = false;
   let toldWhy: BusyReason[] | null = null;
   const gatewayAuth = config.modelAuth.kind === "gateway" ? new GatewayAuth(config.gateway, config.botToken) : null;
-  if (gatewayAuth) {
-    supervisor.useMachineAuth(() => gatewayAuth.current());
-    void gatewayAuth.ready();
-  }
+  if (gatewayAuth) supervisor.useMachineAuth(() => gatewayAuth.current());
+  const prepare = (session: SessionRef) => gatewayAuth?.ready(session.harness ?? "claude") ?? Promise.resolve();
   const take = async (frame: TurnFrame) => {
-    await gatewayAuth?.ready();
-    if (!frame.attachments?.length || journal.turn(frame.turn) !== null) return supervisor.turn(frame);
-    supervisor.turn({ ...frame, content: await turnContent(config, frame.text, frame.attachments) });
+    if (journal.turn(frame.turn) !== null) return;
+    if (!frame.attachments?.length && supervisor.canReuse(frame.session)) return supervisor.turn(frame);
+    const content = frame.attachments?.length ? turnContent(config, frame.text, frame.attachments) : null;
+    const [, ready] = await Promise.all([prepare(frame.session), content]);
+    supervisor.turn(ready ? { ...frame, content: ready } : frame);
+  };
+  const prewarm = (session: SessionRef) => {
+    if (supervisor.canReuse(session)) return;
+    void prepare(session).then(() => supervisor.warm(session)).catch((error) => console.error("box: warm:", error));
   };
   let ownerChannel: OwnerChannel | null = null;
   const terminals = new Terminals({
@@ -130,12 +134,15 @@ export async function start(config: BoxConfig, env: NodeJS.ProcessEnv = process.
     context: () => ({ owner: ownerChannel, machine: gatewayAuth?.current() ?? null }),
   });
   const attach = (frame: Extract<DeskFrame, { t: "attach" }>) =>
-    void (gatewayAuth?.ready() ?? Promise.resolve()).then(() => terminals.attach(frame)).catch((error) => console.error(`box: terminal ${frame.session.id}:`, error));
+    void prepare(frame.session).then(() => terminals.attach(frame)).catch((error) => console.error(`box: terminal ${frame.session.id}:`, error));
   const link: DeskLink = new DeskLink(config, journal, () => supervisor.sessions(), {
     harnesses: () => supervisor.harnessIds(),
     acked: (seq) => terminals.acked(seq),
     frame: (frame) => {
-      if (frame.t === "turn") intake = intake.then(() => take(frame)).catch((error) => console.error(`box: turn ${frame.turn}:`, error));
+      if (frame.t === "turn") {
+        const turn = { ...frame, receivedAt: Date.now() };
+        intake = intake.then(() => take(turn)).catch((error) => console.error(`box: turn ${frame.turn}:`, error));
+      } else if (frame.t === "warm") prewarm(frame.session);
       else if (frame.t === "attach") attach(frame);
       else if (frame.t === "detach") void terminals.detach(frame).catch((error) => console.error(`box: terminal ${frame.session}:`, error));
       else if (frame.t === "resend") terminals.resend(frame);
@@ -194,8 +201,9 @@ export async function start(config: BoxConfig, env: NodeJS.ProcessEnv = process.
   const doorbell = new Doorbell(config.hold.doorbellPort, (warm) => {
     rangAt = Date.now();
     link.resetBackoff();
+    link.keepalive();
     link.dial();
-    if (warm) void (gatewayAuth?.ready() ?? Promise.resolve()).then(() => supervisor.warm(warm));
+    if (warm) prewarm(warm);
   });
   const port = await doorbell.listen();
   const owner = new OwnerTools((session) => supervisor.inflight(session), (frame) => link.emit(frame), (call) => (call.tool === "setup" ? setupTool((call.args ?? {}) as Record<string, unknown>) : forward(config.desk, config.botToken, call)));

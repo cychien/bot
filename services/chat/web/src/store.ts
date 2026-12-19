@@ -44,6 +44,11 @@ export interface State {
 
 export const EMPTY: State = { seq: null, bots: [], tabs: [], messages: {}, live: {}, pending: [], complete: {}, commands: {}, models: {}, catalogs: {}, seen: {}, library: null, infoSeq: {} };
 
+export function cacheChanged(previous: State | null, state: State): boolean {
+  if (!previous) return true;
+  return (Object.keys(state) as (keyof State)[]).some((key) => key !== "live" && state[key] !== previous[key]);
+}
+
 export type Action =
   | { kind: "frame"; frame: ServerFrame }
   | { kind: "pending"; pending: Pending }

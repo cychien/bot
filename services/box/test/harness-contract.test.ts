@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, wri
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, it } from "node:test";
+import { CODEX_SIGN_IN } from "../../chat/src/wire.ts";
 import type { BoxConfig } from "../src/config.ts";
 import { ClaudeHarness } from "../src/harness/claude.ts";
 import { CodexHarness, UPSTREAM_BLOCKED, catalogOf } from "../src/harness/codex.ts";
@@ -100,8 +101,8 @@ const HARNESSES: [string, Case][] = [
 class Run {
   readonly events: HarnessEvent[] = [];
   readonly session: HarnessSession;
-  constructor(harness: Harness, resume = false, native: string | null = null) {
-    this.session = harness.open({ session: { id: SESSION, fresh: !resume }, resume, native, choice: { model: null, effort: null }, owner: null, machine: null }, (e) => this.events.push(e));
+  constructor(harness: Harness, resume = false, native: string | null = null, machine: MachineAuth | null = null) {
+    this.session = harness.open({ session: { id: SESSION, fresh: !resume }, resume, native, choice: { model: null, effort: null }, owner: null, machine }, (e) => this.events.push(e));
   }
   native(): string | null {
     return (this.events.find((e) => e.t === "native") as { id: string } | undefined)?.id ?? null;
@@ -313,6 +314,20 @@ describe("the codex harness", () => {
     await run.session.close("now");
     assert.deepEqual(run.finished("t1").map((e) => e.outcome), [{ kind: "error", message: UPSTREAM_BLOCKED }]);
     assert.ok(Date.now() - sent < 3000);
+  });
+
+  it("ends a refused workspace lookup without waiting through Codex retries", async () => {
+    const machine = {
+      claude: null,
+      codex: { env: {}, config: {}, chatgpt: { accessToken: "placeholder.jwt.bucky", accountId: "acct-7", planType: "plus" } },
+      git: {},
+    };
+    const harness = new CodexHarness({ ...config(), modelAuth: { kind: "gateway" } }, undefined, undefined, env());
+    const run = new Run(harness, false, null, machine);
+    run.session.send({ turn: "t1", content: "workspace-401", choice: null });
+    await run.until("t1", () => run.finished("t1").length === 1);
+    await run.session.close("now");
+    assert.deepEqual(run.finished("t1").map((e) => e.outcome), [{ kind: "error", message: CODEX_SIGN_IN }]);
   });
 
   it("signs in with the gateway's ChatGPT placeholder login, both for a conversation and for the catalog", async () => {

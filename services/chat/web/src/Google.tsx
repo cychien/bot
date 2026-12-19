@@ -1,3 +1,4 @@
+import { ConnectorToggle } from "./ConnectorAccess";
 import { useEffect, useRef, useState } from "react";
 import type { Settings } from "../../src/config";
 import { ApiError, type GoogleProduct, type GoogleSettings, googleSettings, removeGoogle, setGoogle } from "./api";
@@ -133,7 +134,7 @@ export function Google({ bot, info, offline, onInfo }: { bot: string; info: Sett
   }
 
   return (
-    <Group title="Google">
+    <Group title="Google" action={<ConnectorToggle info={info} id="google" offline={offline || busy} onInfo={onInfo} />}>
       {problem && !dialog && <Problem>{problem}</Problem>}
       <List>
         {connection ? (

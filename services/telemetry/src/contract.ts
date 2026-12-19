@@ -29,6 +29,7 @@ export interface CallRecord {
   started: number;
   /** The Worker that relayed the call over RPC ("tools"), kept in attrs; absent for a machine's own HTTP call. */
   relayedBy?: string;
+  modelTiming?: { source: "cached" | "shared" | "vault"; gatewayMs: number; upstreamHeadersMs: number; transport?: "websocket" | "http"; relayId?: string | null };
 }
 
 export interface UsageRange {
@@ -83,7 +84,20 @@ export interface EventPage {
   next: string | null;
 }
 
+export interface LatencyRecord {
+  account: AccountId;
+  bot: string;
+  machine: string;
+  ts: number;
+  event: "chat.turn" | "chat.browser";
+  model: string | null;
+  success: boolean;
+  durationMs: number;
+  attrs: Record<string, string | number | boolean | null>;
+}
+
 export interface TelemetryContract {
+  recordLatency(record: LatencyRecord): Promise<void>;
   recordCall(call: CallRecord): Promise<void>;
   usage(range: UsageRange, scope?: Scope): Promise<UsageSummary>;
   events(scope: Scope, query: EventQuery): Promise<EventPage>;

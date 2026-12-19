@@ -1,11 +1,11 @@
-import { applyD1Migrations, env, reset } from "cloudflare:test";
+import { applyD1Migrations, createExecutionContext, env, reset, waitOnExecutionContext } from "cloudflare:test";
 import { exports } from "cloudflare:workers";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { parseApiPath, parseGitPath } from "../src/gitproxy";
 import { FOUNDER, accountId, type BotId } from "../src/identity";
 import { ledger } from "../src/ledger";
 import { DEFAULT_BOT, parsePasted } from "../src/modelauth";
-import { allowed, relayMac, relayRequest, routeOf } from "../src/modelproxy";
+import { allowed, modelProxy, relayMac, relayRequest, routeOf } from "../src/modelproxy";
 import { kek, seal, unseal } from "../src/seal";
 import { issueBotToken, placeholder, presentedToken } from "../src/tokens";
 import { vault } from "../src/vault";
@@ -175,6 +175,35 @@ describe("the Vault's model sign-ins", () => {
 });
 
 describe("the model proxy", () => {
+  it("shares a concurrent credential lookup only within the same bot and keeps both upstream requests", async () => {
+    const first = await bot("parallel-one");
+    const second = await bot("parallel-two");
+    const box = vault(env, account);
+    await box.putModelLogin(account, { provider: "anthropic", kind: "subscription", token: CLAUDE }, "Claude");
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    const lendModel = vi.fn(async (...args: Parameters<typeof box.lendModel>) => {
+      await gate;
+      return box.lendModel(...args);
+    });
+    const scoped = { ...env, VAULT: { getByName: () => ({ epochs: () => box.epochs(), lendModel }) } } as unknown as typeof env;
+    const ctx = createExecutionContext();
+    const send = (token: string) => modelProxy(new Request(ORIGIN + "/model/anthropic/v1/messages", {
+      method: "POST", body: "{}", headers: { authorization: "Bearer " + placeholder("anthropic-subscription", token) },
+    }), scoped, ctx, "anthropic", "/v1/messages");
+    const calls = [send(first), send(first), send(second)];
+    try {
+      await vi.waitFor(() => expect(lendModel).toHaveBeenCalledTimes(2));
+    } finally {
+      release();
+    }
+    expect((await Promise.all(calls)).map((r) => r.status)).toEqual([200, 200, 200]);
+    expect((await send(first)).status).toBe(200);
+    await waitOnExecutionContext(ctx);
+    expect(lendModel.mock.calls.map(([, id]) => id).sort()).toEqual(["parallel-one", "parallel-two"]);
+    expect(sent).toHaveLength(4);
+  });
+
   it("swaps the placeholder for the subscription token and keeps the machine's own routing headers out", async () => {
     const token = await bot("talker");
     await vault(env, account).putModelLogin(account, { provider: "anthropic", kind: "subscription", token: CLAUDE }, "Claude");
@@ -259,7 +288,105 @@ describe("the model proxy", () => {
     expect(url).toBe("https://relay.example.com/backend-api/codex/models?client_version=1");
     expect(headers.authorization).toBe("Bearer at-real");
     expect(headers["chatgpt-account-id"]).toBe("acct-7");
+    expect(headers["x-relay-id"]).toMatch(/^[a-f0-9-]{36}$/);
     expect(headers["x-relay-mac"]).toBe(await relayMac("relay-secret", headers["x-relay-at"], "GET", "/backend-api/codex/models?client_version=1"));
+  });
+
+  describe("ChatGPT workspace discovery", () => {
+    const path = "/model/chatgpt/backend-api/wham/accounts/check?timezone_offset_min=-480";
+    const ask = (token: string) => gateway(path, { headers: { authorization: `Bearer ${token}` } });
+    async function setup(name: string) {
+      Object.assign(env, { EGRESS_RELAY_URL: "https://relay.example.com", EGRESS_RELAY_SECRET: "relay-secret" });
+      const token = await bot(name);
+      const box = vault(env, account);
+      const expiresAt = Date.now() + 86_400_000;
+      const login = await box.putModelLogin(account, { provider: "openai", kind: "subscription", accessToken: "rejected", refreshToken: "rt-1", accountId: "acct-7", expiresAt }, "ChatGPT");
+      return { token, box, login, fresh: jwt({ exp: Math.floor(expiresAt / 1000) }) };
+    }
+
+    it("renews the selected login once on a 401 before expiry and retries only the failed reads", async () => {
+      const { box, token, login, fresh } = await setup("workspace");
+      const other = await bot("also-workspace");
+      await box.markModelLogin(login.id, "expired");
+      answer = ({ url, headers }) => {
+        if (url.endsWith("/oauth/token")) return Response.json({ access_token: fresh, refresh_token: "rt-2" });
+        if (headers.authorization === "Bearer rejected") return Response.json({ error: { code: "token_invalidated" } }, { status: 401 });
+        return Response.json({ ok: true });
+      };
+      const replies = await Promise.all([ask(token), ask(other)]);
+      expect(replies.map((r) => r.status)).toEqual([200, 200]);
+      expect((await ask(token)).status).toBe(200);
+      const renewals = sent.filter((s) => s.url.endsWith("/oauth/token"));
+      expect(renewals).toHaveLength(1);
+      expect(JSON.parse(renewals[0].body)).toMatchObject({ grant_type: "refresh_token", refresh_token: "rt-1" });
+      const retried = sent.filter((s) => s.headers.authorization === "Bearer " + fresh);
+      expect(retried).toHaveLength(3);
+      for (const { url, headers } of retried) {
+        expect(url).toBe("https://relay.example.com" + path.slice("/model/chatgpt".length));
+        expect(headers["chatgpt-account-id"]).toBe("acct-7");
+      }
+      expect((await box.modelSettings()).logins[0].state).toBe("ok");
+    });
+
+    it("stops after a revoked refresh token without ever picking a different login", async () => {
+      const { token, box, login } = await setup("revoked-login");
+      await box.putModelLogin(account, { provider: "openai", kind: "api-key", key: OPENAI }, "Other");
+      answer = ({ url }) => url.endsWith("/oauth/token")
+        ? Response.json({ error: "invalid_grant" }, { status: 400 })
+        : Response.json({}, { status: 401 });
+      for (let i = 0; i < 2; i++) {
+        const res = await ask(token);
+        expect(res.status).toBe(401);
+        expect(await res.text()).toContain("Sign in again");
+      }
+      expect(sent).toHaveLength(2);
+      expect(await box.modelSettings()).toMatchObject({ defaults: { openai: login.id }, logins: [{ state: "expired" }, { state: "ok" }] });
+    });
+
+    it("does not replay an inference POST or refresh in a loop when even the new token is refused", async () => {
+      const { token, fresh } = await setup("no-replay");
+      answer = ({ url }) => url.endsWith("/oauth/token")
+        ? Response.json({ access_token: fresh, refresh_token: "rt-2" })
+        : Response.json({}, { status: 401 });
+      const post = await gateway("/model/chatgpt/backend-api/codex/responses", { method: "POST", body: "{}", headers: { authorization: `Bearer ${token}` } });
+      expect(post.status).toBe(401);
+      expect((await ask(token)).status).toBe(401);
+      expect(sent.filter((s) => s.url.endsWith("/codex/responses"))).toHaveLength(1);
+      expect(sent.filter((s) => s.url.endsWith("/oauth/token"))).toHaveLength(1);
+    });
+
+    it("backs off on a temporary OAuth outage and keeps the selected login", async () => {
+      const { token, box, login } = await setup("auth-unavailable");
+      answer = ({ url }) => Response.json({}, { status: url.endsWith("/oauth/token") ? 503 : 401 });
+      expect((await ask(token)).status).toBe(503);
+      expect((await ask(token)).status).toBe(503);
+      expect(sent).toHaveLength(2);
+      expect(await box.modelSettings()).toMatchObject({ defaults: { openai: login.id }, logins: [{ state: "ok" }] });
+    });
+
+    it("does not rotate a different workspace or let a late 401 consume the replacement", async () => {
+      const { token, box, login, fresh } = await setup("late-denial");
+      answer = ({ url }) => url.endsWith("/oauth/token")
+        ? Response.json({ access_token: fresh, refresh_token: "rt-2" })
+        : Response.json({}, { status: 401 });
+      const rejected = { login: login.id, accessToken: "rejected" };
+      const renew = () => box.lendModel(account, "late-denial" as BotId, null, "openai", rejected);
+      expect(await renew()).toMatchObject({ value: { accessToken: fresh } });
+      expect(await renew()).toMatchObject({ value: { accessToken: fresh } });
+      const other = await box.putModelLogin(account, { provider: "openai", kind: "api-key", key: OPENAI }, "Other");
+      await box.useModelLogin("late-denial" as BotId, "openai", other.id);
+      expect(await renew()).toMatchObject({ refused: "none" });
+      expect(sent).toHaveLength(1);
+      expect((await ask(token)).status).toBe(403);
+    });
+
+    it("distinguishes the relay refusing the gateway from ChatGPT refusing the owner", async () => {
+      const { token, box } = await setup("bad-relay");
+      answer = () => Response.json({ error: { message: "bad x-relay-mac" } }, { status: 401, headers: { "x-relay-error": "authentication" } });
+      expect((await ask(token)).status).toBe(502);
+      expect(sent).toHaveLength(1);
+      expect((await box.modelSettings()).logins[0].state).toBe("ok");
+    });
   });
 
   it("decides routes, paths and relay signatures by fixed rules", async () => {

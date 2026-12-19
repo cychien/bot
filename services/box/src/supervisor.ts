@@ -2,7 +2,7 @@
 // It decides nothing about the work. It opens, feeds, and ends sessions through their harness, and reports each turn's
 // life to the Desk as durable frames through the journal.
 import { spawn } from "node:child_process";
-import { type DeskFrame, HARNESS_NAMES, type HarnessId, type ModelChoice, type ModelOption, type Outcome, type SessionId, type SessionRef, type TurnId } from "../../chat/src/wire.ts";
+import { type BoxTiming, type DeskFrame, HARNESS_NAMES, type HarnessId, type ModelChoice, type ModelOption, type Outcome, type SessionId, type SessionRef, type TurnId } from "../../chat/src/wire.ts";
 import type { OwnerChannel } from "./owner.ts";
 import type { MachineAuth } from "./machineauth.ts";
 import { AuthError, type Emit, NO_CHOICE } from "./claude.ts";
@@ -31,12 +31,14 @@ export interface Outbound {
 }
 
 /** A turn from the Desk, with its attachments already turned into content blocks when it had any. */
-export type TurnFrame = Extract<DeskFrame, { t: "turn" }> & { content?: UserBlock[] };
+export type TurnFrame = Extract<DeskFrame, { t: "turn" }> & { content?: UserBlock[]; receivedAt?: number };
 
 /** One session's live process. `inflight` is the turn it runs now; turns that arrive meanwhile wait in order. */
 interface Hot {
   session: SessionId;
   process: HarnessSession;
+  used: boolean;
+  timing?: BoxTiming & { receivedAt: number };
   inflight: TurnId | null;
   waiting: TurnFrame[];
   /** Started with --session-id and not yet given a turn: the journal learns of the session at its first turn, so a
@@ -133,7 +135,7 @@ export class Supervisor {
           this.refuse(frame, error.message);
           return;
         }
-        this.send(opened, frame);
+        this.send(opened, frame, true);
       }
     }
   }
@@ -218,6 +220,11 @@ export class Supervisor {
     }
   }
 
+  canReuse(session: SessionRef): boolean {
+    const hot = this.hot.get(session.id);
+    return !!hot && hot.process.harness === (session.harness ?? "claude") && hot.ending === null && !hot.stale && hot.inflight === null && hot.waiting.length === 0;
+  }
+
   /** Sessions with a live process, for hello. */
   sessions(): SessionId[] {
     return [...this.hot.keys()];
@@ -298,12 +305,23 @@ export class Supervisor {
     this.journal.record({ k: "accepted", turn, session: hot.session, at: now });
   }
 
-  private send(hot: Hot, frame: TurnFrame): void {
-    this.record(hot, frame.turn, this.now());
+  private send(hot: Hot, frame: TurnFrame, cold = false): void {
+    const now = this.now();
+    const receivedAt = frame.receivedAt ?? now;
+    hot.timing = {
+      process: cold ? "cold" : hot.used ? "reused" : "prewarmed",
+      receivedAt, intakeMs: Math.max(0, now - receivedAt),
+      startedMs: null, firstTextMs: null, firstToolMs: null, completeMs: 0,
+    };
+    hot.used = true;
+    this.record(hot, frame.turn, now);
     this.out.emit({ t: "accepted", turn: frame.turn });
     hot.inflight = frame.turn;
     const content = withManualSkill(frame.content ?? frame.text, this.home);
-    hot.process.send({ turn: frame.turn, content: withHandoff(withInformation(content, frame.info ?? []), frame.handoff ?? null), choice: frame.choice ?? null });
+    const input = withHandoff(withInformation(content, frame.info ?? []), frame.handoff ?? null);
+    const hint = frame.connectors?.length ? "[Bucky] Enabled connectors: " + frame.connectors.join(", ") + ". Use list_settings for current access." : "";
+    const enriched = !hint ? input : typeof input === "string" ? hint + "\n\n" + input : [{ type: "text" as const, text: hint }, ...input];
+    hot.process.send({ turn: frame.turn, content: enriched, choice: frame.choice ?? null });
   }
 
   /** Close the session's process so it can move to another harness; the turns waiting on it go there once it is gone. */
@@ -314,7 +332,7 @@ export class Supervisor {
 
   private open(session: SessionRef, resume: boolean, harness: HarnessId, choice: ModelChoice = NO_CHOICE): Hot {
     this.makeRoom();
-    const hot = { session: session.id, inflight: null, waiting: [], unrecorded: !resume, ending: null, stale: false, gone: false } as Omit<Hot, "process"> as Hot;
+    const hot = { session: session.id, used: false, inflight: null, waiting: [], unrecorded: !resume, ending: null, stale: false, gone: false } as Omit<Hot, "process"> as Hot;
     const native = this.journal.native(session.id, harness);
     hot.process = this.harnesses.get(harness)!.open({ session, resume, native, choice, owner: this.owner, machine: this.machine() }, (event) => this.heard(hot, event));
     this.hot.set(session.id, hot);
@@ -322,6 +340,12 @@ export class Supervisor {
   }
 
   private heard(hot: Hot, event: HarnessEvent): void {
+    const timing = hot.timing;
+    if (timing && "turn" in event && event.turn === hot.inflight) {
+      if (event.t === "started") timing.startedMs ??= this.now() - timing.receivedAt;
+      if (event.t === "delta" && event.text) timing.firstTextMs ??= this.now() - timing.receivedAt;
+      if (event.t === "progress" && timing.firstToolMs === null && event.steps.some((s) => s.kind === "tool")) timing.firstToolMs = this.now() - timing.receivedAt;
+    }
     switch (event.t) {
       case "native":
         this.journal.record({ k: "native", session: hot.session, harness: hot.process.harness, native: event.id, at: this.now() });
@@ -351,11 +375,16 @@ export class Supervisor {
   /** A turn's result: send it (its durable frame is the journal's record of the finish), and give the process the next
    * waiting turn. */
   private settle(hot: Hot, finished: Extract<HarnessEvent, { t: "finished" }>): void {
-    this.out.emit(finished);
+    if (hot.timing && hot.inflight === finished.turn) {
+      const { receivedAt, ...timing } = hot.timing;
+      timing.completeMs = this.now() - receivedAt;
+      this.out.emit({ ...finished, timing });
+    } else this.out.emit(finished);
+    hot.timing = undefined;
     hot.inflight = null;
     if (hot.gone || hot.ending !== null) return;
     const next = hot.waiting[0];
-    if (next && (next.session.harness ?? "claude") !== hot.process.harness) this.switchAway(hot);
+    if (next && (hot.stale || (next.session.harness ?? "claude") !== hot.process.harness)) this.switchAway(hot);
     else if (next) this.send(hot, hot.waiting.shift()!);
     else if (hot.stale) this.retire(hot);
   }

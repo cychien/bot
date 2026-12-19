@@ -5,12 +5,25 @@ const DB = "bots";
 const STORE = "state";
 const KEY = "last";
 
+let connection: Promise<IDBDatabase> | undefined;
+
 function open(): Promise<IDBDatabase> {
-  return new Promise((resolve, reject) => {
+  return connection ??= new Promise<IDBDatabase>((resolve, reject) => {
     const req = indexedDB.open(DB, 1);
     req.onupgradeneeded = () => req.result.createObjectStore(STORE);
-    req.onsuccess = () => resolve(req.result);
-    req.onerror = () => reject(req.error);
+    req.onsuccess = () => {
+      const db = req.result;
+      db.onclose = () => { connection = undefined; };
+      db.onversionchange = () => {
+        db.close();
+        connection = undefined;
+      };
+      resolve(db);
+    };
+    req.onerror = () => {
+      connection = undefined;
+      reject(req.error);
+    };
   });
 }
 
@@ -30,7 +43,8 @@ export async function load(): Promise<State | null> {
 export async function save(state: State): Promise<void> {
   try {
     const db = await open();
-    db.transaction(STORE, "readwrite").objectStore(STORE).put(state, KEY);
+    const live = Object.fromEntries(Object.entries(state.live).map(([id, turn]) => [id, { ...turn, draft: "" }]));
+    db.transaction(STORE, "readwrite").objectStore(STORE).put({ ...state, live }, KEY);
   } catch {
     // a private window without storage: the app still works, it only opens slower
   }
