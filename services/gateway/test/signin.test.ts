@@ -130,7 +130,7 @@ describe("Google sign-in", () => {
     expect(await env.DIRECTORY.prepare("SELECT email, name FROM accounts WHERE id = 'owner'").first()).toEqual({ email: "Owner@Example.com", name: "The Owner" });
 
     expect(await finish("again")).toMatchObject({ session: expect.stringMatching(/^cs2\.owner\./) });
-    expect(await finish("second")).toEqual({ reason: "invite_required", error: "Bots is invite-only for now. Sign in with the link from your invite." });
+    expect(await finish("second")).toEqual({ reason: "invite_required", error: "Bucky is invite-only for now. Sign in with the link from your invite." });
     expect((await env.DIRECTORY.prepare("SELECT subject FROM identities WHERE account = 'owner'").all()).results).toEqual([{ subject: "owner-sub" }]);
 
     await rpc.clientSignOut(first.session);

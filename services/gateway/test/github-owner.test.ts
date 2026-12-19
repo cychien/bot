@@ -76,7 +76,7 @@ describe("signing in to GitHub as yourself", () => {
     expect([link.searchParams.get("client_id"), link.searchParams.get("redirect_uri")]).toEqual(["Iv1.client", `${ORIGIN}/hooks/github/signed-in`]);
 
     const back = await signIn();
-    expect([back.status, back.headers.get("location")]).toEqual([302, "https://app.example.com/bots/garden/info"]);
+    expect([back.status, back.headers.get("location")]).toEqual([302, "https://app.example.com/bots/garden/info?section=connections"]);
     expect(await rpc.githubOwner(s)).toEqual({ login: "Cychien" });
     expect(signedIn).toEqual([[FOUNDER, "github", "Cychien"]]);
     expect(await rpc.githubOwner("cs_wrong")).toEqual({ error: expect.stringContaining("Sign in again") });

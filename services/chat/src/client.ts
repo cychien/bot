@@ -39,6 +39,18 @@ const CLEARED = `${SESSION_COOKIE}=; Path=/; Secure; HttpOnly; SameSite=Strict; 
 export const SIGN_IN_COOKIE = "__Host-signin";
 const SIGN_IN_COOKIE_S = 600;
 const SIGN_IN_CLEARED = `${SIGN_IN_COOKIE}=; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=0`;
+const RETURN_COOKIE = "__Host-signin-return";
+const RETURN_CLEARED = `${RETURN_COOKIE}=; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=0`;
+
+/** The origin a sign-in started from when it is not the client's own but one SIGNIN_RETURN_ORIGINS trusts, else null. */
+function returnOrigin(env: Env, site: ClientSite, value: string | null): string | null {
+  if (!value || !URL.canParse(value)) return null;
+  const url = new URL(value);
+  if (url.origin === site.origin) return null;
+  const anyPort = `${url.protocol}//${url.hostname}:*`;
+  const trusted = (env.SIGNIN_RETURN_ORIGINS ?? "").split(",").map((origin) => origin.trim());
+  return trusted.includes(url.origin) || (url.port !== "" && trusted.includes(anyPort)) ? url.origin : null;
+}
 
 function cookie(request: Request, name: string): string | null {
   for (const part of (request.headers.get("cookie") ?? "").split(";")) {
@@ -59,6 +71,7 @@ function redirect(location: string, cookies: string[]): Response {
 async function google(request: Request, env: Env, site: ClientSite, path: string): Promise<Response> {
   const url = new URL(request.url);
   if (path === "/v1/client/signin") {
+    const from = returnOrigin(env, site, url.searchParams.get("from"));
     const nonce = crypto.randomUUID();
     const started = await env.GATEWAY.googleStart(site, {
       nonce,
@@ -66,17 +79,21 @@ async function google(request: Request, env: Env, site: ClientSite, path: string
       device: device(url.searchParams.get("device")),
       next: url.searchParams.get("next") ?? "/",
     });
-    if ("reason" in started) return redirect(`/?signin_error=${started.reason}`, []);
-    return redirect(started.url, [`${SIGN_IN_COOKIE}=${nonce}; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=${SIGN_IN_COOKIE_S}`]);
+    if ("reason" in started) return redirect(`${from ?? ""}/?signin_error=${started.reason}`, []);
+    const cookies = [`${SIGN_IN_COOKIE}=${nonce}; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=${SIGN_IN_COOKIE_S}`];
+    if (from) cookies.push(`${RETURN_COOKIE}=${from}; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=${SIGN_IN_COOKIE_S}`);
+    return redirect(started.url, cookies);
   }
-  if (url.searchParams.has("error") && !url.searchParams.has("code")) return redirect("/", [SIGN_IN_CLEARED]);
+  const back = returnOrigin(env, site, cookie(request, RETURN_COOKIE));
+  const cleared = back ? [SIGN_IN_CLEARED, RETURN_CLEARED] : [SIGN_IN_CLEARED];
+  if (url.searchParams.has("error") && !url.searchParams.has("code")) return redirect(`${back ?? ""}/`, cleared);
   const finished = await env.GATEWAY.googleFinish(site, {
     code: url.searchParams.get("code") ?? "",
     state: url.searchParams.get("state") ?? "",
     nonce: cookie(request, SIGN_IN_COOKIE) ?? "",
   });
-  if ("reason" in finished) return redirect(`/?signin_error=${finished.reason}`, [SIGN_IN_CLEARED]);
-  return redirect(finished.next, [SIGN_IN_CLEARED, sessionCookie(finished.session)]);
+  if ("reason" in finished) return redirect(`${back ?? ""}/?signin_error=${finished.reason}`, cleared);
+  return redirect(`${back ?? ""}${finished.next}`, [...cleared, sessionCookie(finished.session)]);
 }
 
 async function body(request: Request): Promise<Record<string, unknown>> {
@@ -135,6 +152,20 @@ async function attachment(env: Env, key: string, session: SignedIn): Promise<Res
       "content-type": INLINE.has(type) ? type : "application/octet-stream",
       "content-disposition": `${INLINE.has(type) ? "inline" : "attachment"}; filename*=UTF-8''${encodeURIComponent(name)}`,
       "content-length": String(object.size),
+      "cache-control": "private, max-age=31536000, immutable",
+      "x-content-type-options": "nosniff",
+      "content-security-policy": "sandbox; default-src 'none'",
+    },
+  });
+}
+
+/** A bot's picture. Its URL names the picture's hash, so it is cached for good and a replaced one 404s. */
+async function botAvatar(env: Env, session: SignedIn, bot: string, hash: string): Promise<Response> {
+  const picture = await deskOf(env, session.account).avatar(bot, hash);
+  if (!picture) return json({ error: "not_found" }, 404);
+  return new Response(picture.image, {
+    headers: {
+      "content-type": picture.type,
       "cache-control": "private, max-age=31536000, immutable",
       "x-content-type-options": "nosniff",
       "content-security-policy": "sandbox; default-src 'none'",
@@ -296,7 +327,8 @@ export async function clientRoute(request: Request, env: Env, path: string): Pro
     const object = desk();
     if (bot === "*" || !(await object.info(bot))) return json({ error: "Bot not found." }, 404);
     if (method === "GET") {
-      const [links, connection] = await Promise.all([env.GATEWAY.googleLinks(token, bot), env.GATEWAY.googleConnection(token, bot)]);
+      const products = new URL(request.url).searchParams.get("products")?.split(",");
+      const [links, connection] = await Promise.all([env.GATEWAY.googleLinks(token, bot, products), env.GATEWAY.googleConnection(token, bot)]);
       if ("error" in links) return json(links, 400);
       if (connection && "error" in connection) return json(connection, 400);
       return json({ ...links, connection });
@@ -399,6 +431,8 @@ export async function clientRoute(request: Request, env: Env, path: string): Pro
   }
   if (path === "/v1/client/uploads" && method === "PUT") return upload(request, env, session);
   if (path.startsWith("/v1/client/attachments/") && method === "GET") return attachment(env, decodeURIComponent(path.slice("/v1/client/attachments/".length)), session);
+  const avatar = /^\/v1\/client\/bots\/([^/]+)\/avatar\/([0-9a-f]{24})$/.exec(path);
+  if (avatar && method === "GET") return botAvatar(env, session, decodeURIComponent(avatar[1]!), avatar[2]!);
   const ticket = /^\/v1\/client\/terminal\/(tt_[A-Za-z0-9_-]{22})$/.exec(path)?.[1];
   if (ticket && method === "GET") {
     if (request.headers.get("upgrade")?.toLowerCase() !== "websocket") return new Response(null, { status: 426 });

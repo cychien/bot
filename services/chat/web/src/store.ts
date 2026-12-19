@@ -220,3 +220,8 @@ export function markOf(state: State, tab: TabView): Mark {
 export function runningCount(state: State, bot: string): number {
   return state.tabs.filter((t) => t.bot === bot && t.running).length;
 }
+
+/** Whether a tab holds a conversation: anything but the Desk's notes, such as "X is ready.". */
+export function conversationStarted(messages: readonly MessageView[]): boolean {
+  return messages.some((m) => m.role !== "note");
+}

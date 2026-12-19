@@ -57,7 +57,8 @@ const slackLinks = [];
 const githubConnections = new Map();
 const googleConnections = new Map();
 
-const modelLogins = [{ id: "ml_1", provider: "anthropic", kind: "subscription", label: "Claude subscription", state: "ok", createdAt: 1 }];
+const CLAUDE_LOGIN = { id: "ml_1", provider: "anthropic", kind: "subscription", label: "Claude subscription", state: "ok", createdAt: 1 };
+const modelLogins = [CLAUDE_LOGIN];
 
 export class GatewayRpc extends WorkerEntrypoint {
   /** `bk1.<kid>.<account>.<bot>.<epoch>.<mac>` names its account and bot, unchecked: chat trusts identify's answer. */
@@ -80,6 +81,11 @@ export class GatewayRpc extends WorkerEntrypoint {
   }
 
   /** Spec control: the account's plan limit. */
+  /** Spec control: the account's model sign-ins. */
+  async useModelLogins(logins) {
+    modelLogins.splice(0, modelLogins.length, ...logins);
+  }
+
   async setBotLimit(account, limit) {
     limits.set(account, limit);
   }
@@ -333,9 +339,10 @@ export class GatewayRpc extends WorkerEntrypoint {
     return { ok: true };
   }
 
-  async googleLinks(token, bot) {
+  async googleLinks(token, bot, products) {
     if (!sessions.has(token)) return { error: "Sign in again: this device's session ended." };
-    return { links: [{ subject: "g-1", label: "ana@example.com", products: ["gmail", "calendar"] }], connectUrl: `https://accounts.google.com/o/oauth2/v2/auth?state=${bot}` };
+    const scope = products ? `&products=${products.join(",")}` : "";
+    return { links: [{ subject: "g-1", label: "ana@example.com", products: ["gmail", "calendar"] }], connectUrl: `https://accounts.google.com/o/oauth2/v2/auth?state=${bot}${scope}` };
   }
 
   async googleAttach(token, bot, subject, products) {
@@ -383,7 +390,7 @@ export class GatewayRpc extends WorkerEntrypoint {
     refuse.clear();
     botCalls.length = 0;
     setupPermits.length = 0;
-    modelLogins.length = 1;
+    modelLogins.splice(0, modelLogins.length, CLAUDE_LOGIN);
     revoked.clear();
     limits.clear();
     sessions.clear();

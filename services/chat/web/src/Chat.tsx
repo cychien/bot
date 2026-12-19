@@ -1,7 +1,20 @@
+import {
+  ArrowDown01Icon,
+  ArrowLeft01Icon,
+  ArrowUp02Icon,
+  Cancel01Icon,
+  Clock01Icon,
+  ComputerIcon,
+  FlashIcon,
+  InformationCircleIcon,
+  MessageAdd01Icon,
+  PencilEdit02Icon,
+  PlusSignIcon,
+} from "@hugeicons/core-free-icons";
 import { Suspense, lazy, useEffect, useLayoutEffect, useRef, useState } from "react";
 import Markdown from "react-markdown";
 import remarkGfm from "remark-gfm";
-import { type AttachmentRef, type BotView, type Catalogs, type Command, type MessageView, type Outcome, type ProcessStep, type TabView, BOT_NAME_LIMIT, TAB_TITLE_LIMIT, attachmentProblem } from "../../src/clientwire";
+import { type AttachmentRef, type BotView, type Catalogs, type Command, type MessageView, type Outcome, type ProcessStep, type TabView, TAB_TITLE_LIMIT, attachmentProblem } from "../../src/clientwire";
 import { leadingCommand, suggest } from "./commands";
 import type { HarnessId } from "../../src/wire";
 import { ModelPicker } from "./ModelPicker";
@@ -13,7 +26,16 @@ import { AbilityCard } from "./Cards";
 import type { ActionView, ManualSkill } from "../../src/abilities";
 import type { LinkState } from "./socket";
 import { Process } from "./Process";
-import type { Live, Mark, Pending } from "./store";
+import { Spinner } from "./ui/spinner";
+import { BotFace } from "./ui/avatar";
+import { Button } from "./ui/button";
+import { cx } from "./ui/cx";
+import { Dialog } from "./ui/dialog";
+import { Input } from "./ui/field";
+import { Icon, type IconData } from "./ui/icon";
+import { HarnessLogo } from "./ui/logos";
+import { Menu, MenuItem, MenuSeparator } from "./ui/menu";
+import { type Live, type Mark, type Pending, conversationStarted } from "./store";
 import { type Upload, attachmentUrl, fileSize, newUpload, uploadFile } from "./uploads";
 
 /** Turns of this many of a bot's tabs run at once; the Desk holds the rest. */
@@ -24,7 +46,6 @@ interface Props {
   tab: TabView;
   /** The bot's open tabs, each with what its mark in the tab bar says. */
   tabs: { tab: TabView; mark: Mark }[];
-  closed: TabView[];
   /** How many of the bot's tabs run now. */
   running: number;
   commands: Command[];
@@ -44,7 +65,6 @@ interface Props {
   onNewTab: () => void;
   onRename: (title: string) => void;
   onClose: () => void;
-  onReopen: (tab: TabView) => void;
   onModel: (model: string, effort: string | null, harness: HarnessId) => void;
   /** Open the tab's conversation in a terminal, or bring it back to the chat. */
   onView: (view: "chat" | "terminal") => void;
@@ -56,8 +76,6 @@ interface Props {
   onStop: () => void;
   onFresh: () => void;
   onRetry: () => void;
-  onRenameBot: (name: string) => void;
-  onDelete: () => void;
   onOlder: () => Promise<void>;
 }
 
@@ -72,46 +90,29 @@ export function Chat(props: Props) {
   const busy = live !== null;
   const terminal = tab.view === "terminal" && !!tab.ticket;
   const actions = useAbilityActions(bot.id, props.infoSeq);
-  const [menu, setMenu] = useState(false);
   const tabBar = useRef<HTMLElement>(null);
   useEffect(() => {
     tabBar.current?.querySelector('[aria-selected="true"]')?.scrollIntoView({ block: "nearest", inline: "nearest" });
   }, [tab.id, props.tabs.length]);
-  const confirm = useRef<HTMLDialogElement>(null);
-  const renaming = useRef<HTMLDialogElement>(null);
-  const reopening = useRef<HTMLDialogElement>(null);
-  const naming = useRef<HTMLDialogElement>(null);
-  const [title, setTitle] = useState("");
-  const [name, setName] = useState("");
+  const [renaming, setRenaming] = useState<string | null>(null);
   const [picking, setPicking] = useState(false);
-  const status =
-    bot.state === "making"
-      ? "Setting up its computer…"
-      : bot.state === "failed"
-        ? "Setup failed"
-        : bot.state === "deleting"
-          ? "Deleting…"
-          : !busy
-            ? bot.online
-              ? "Online"
-              : bot.paused
-                ? "Paused"
-                : "Asleep"
-            : live.turn.state === "started"
-              ? "Working…"
-              : live.turn.state === "queued" && props.running >= RUNNING_TABS
-                ? `Waiting: ${props.running} tabs are running`
-                : bot.paused && !bot.online
-                ? "Paused"
-                : bot.waiting !== undefined && !bot.online
-                ? bot.waiting === 1
-                  ? "Waiting for your other bot"
-                  : `Waiting for ${bot.waiting} other bots`
-                : bot.online
-                ? "Starting…"
-                : "Waking…";
   const waitsPaused = busy && bot.paused && !bot.online && live.turn.state === "queued";
-  const working = (busy && !waitsPaused) || bot.state === "making" || bot.state === "deleting";
+  const progress = !busy
+    ? ""
+    : live.turn.state === "started"
+      ? "Working…"
+      : live.turn.state === "queued" && props.running >= RUNNING_TABS
+        ? `Waiting: ${props.running} tabs are running`
+        : bot.waiting !== undefined && !bot.online
+          ? bot.waiting === 1
+            ? "Waiting for your other bot"
+            : `Waiting for ${bot.waiting} other bots`
+          : bot.online
+            ? "Starting…"
+            : "Waking…";
+  const offline = link !== "open";
+  const making = bot.state === "making";
+  const empty = bot.state !== "failed" && !conversationStarted(messages) && pending.length === 0 && !busy;
 
   /** `/model` and `/effort` act here, as in Claude Code, so the Desk knows the model the tab runs on. */
   function command(text: string): boolean {
@@ -126,7 +127,6 @@ export function Chat(props: Props) {
     const el = scroller.current;
     if (el && stuck.current) el.scrollTop = el.scrollHeight;
   });
-
 
   useEffect(() => {
     const el = scroller.current;
@@ -154,127 +154,68 @@ export function Chat(props: Props) {
     return () => observer.disconnect();
   }, [props, loadingOlder]);
 
+  const modelButton = (
+    <button
+      type="button"
+      aria-label={`Model: ${modelName(models, tab.model)}${tab.effort ? `, ${effortLabel(tab.effort)} effort` : ""}`}
+      onClick={() => setPicking(true)}
+      disabled={offline}
+      className="m-0 flex h-7.5 min-w-0 cursor-pointer items-center gap-1.5 rounded-md border-0 bg-transparent px-2 font-sans text-13 text-ink-2 outline-none hover:bg-subtle hover:text-ink focus-visible:shadow-focus disabled:cursor-default disabled:opacity-45"
+    >
+      <HarnessLogo harness={tab.harness} size={14} />
+      <span className="truncate">{modelName(models, tab.model)}</span>
+      {tab.effort && <span className="text-ink-3">{effortLabel(tab.effort)}</span>}
+      <Icon icon={ArrowDown01Icon} size={14} className="text-ink-3" />
+    </button>
+  );
+
   return (
-    <section className="chat" aria-label={`Chat with ${bot.name}`}>
-      <header className="chat-head">
-        <button className="quiet back" onClick={props.onBack} aria-label="All bots">
-          ‹
-        </button>
-        <span className="avatar" aria-hidden="true">
-          {bot.name.slice(0, 1).toUpperCase()}
-        </span>
-        <div className="chat-title">
-          <h2>{bot.name}</h2>
-          <p className={`status${working ? " busy" : bot.state === "failed" || waitsPaused ? " warn" : ""}`}>{status}</p>
-        </div>
-        <button className="quiet model-pick" aria-label={`Model: ${modelName(models, tab.model)}${tab.effort ? `, ${effortLabel(tab.effort)} effort` : ""}`} onClick={() => setPicking(true)} disabled={link !== "open"}>
-          <span className="model-pick-name">{modelName(models, tab.model)}</span>
-          {tab.effort && <span className="model-pick-effort">{effortLabel(tab.effort)}</span>}
-          <svg viewBox="0 0 12 12" width="10" height="10" aria-hidden="true">
-            <path d="M2.5 4.5 6 8l3.5-3.5" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
-          </svg>
-        </button>
-        <button
-          className={`quiet icon${tab.view === "terminal" ? " on" : ""}`}
-          aria-label={tab.view === "terminal" ? "Back to chat" : "Open in terminal"}
-          aria-pressed={tab.view === "terminal"}
-          title={tab.view === "terminal" ? "Back to chat" : "Open in terminal"}
-          onClick={() => props.onView(tab.view === "terminal" ? "chat" : "terminal")}
-          disabled={link !== "open" || bot.state !== "ready" || tab.view === "returning" || (tab.view !== "terminal" && busy)}
-        >
-          <svg viewBox="0 0 20 20" width="20" height="20" aria-hidden="true">
-            <rect x="2.75" y="3.75" width="14.5" height="12.5" rx="2.25" fill="none" stroke="currentColor" strokeWidth="1.5" />
-            <path d="m6 8 2.5 2L6 12M10.5 12.5h3.5" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
-          </svg>
-        </button>
-        <button className="quiet icon" aria-label="New tab" title="New tab" onClick={props.onNewTab} disabled={link !== "open" || bot.state === "deleting"}>
-          <svg viewBox="0 0 20 20" width="20" height="20" aria-hidden="true">
-            <rect x="2.75" y="4.75" width="14.5" height="11.5" rx="2.25" fill="none" stroke="currentColor" strokeWidth="1.5" />
-            <path d="M10 7.75v5.5M7.25 10.5h5.5" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
-          </svg>
-        </button>
-        <button className={`quiet icon${props.info ? " on" : ""}`} aria-label="Bot info" aria-pressed={props.info} title="Bot info" onClick={props.onInfo}>
-          <svg viewBox="0 0 20 20" width="20" height="20" aria-hidden="true">
-            <circle cx="10" cy="10" r="7.25" fill="none" stroke="currentColor" strokeWidth="1.5" />
-            <path d="M10 9v4.5" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" />
-            <circle cx="10" cy="6.4" r="0.95" fill="currentColor" />
-          </svg>
-        </button>
-        <div className="menu-anchor">
-          <button className="quiet more" aria-label="More" aria-haspopup="menu" aria-expanded={menu} onClick={() => setMenu(!menu)}>
-            ⋯
-          </button>
-          {menu && (
-            <div className="menu" role="menu" onClick={() => setMenu(false)}>
-              <button role="menuitem" onClick={props.onFresh} disabled={busy || bot.state !== "ready"}>
-                New conversation
-              </button>
-              {!tab.main && (
-                <button
-                  role="menuitem"
-                  onClick={() => {
-                    setTitle(tab.title);
-                    renaming.current?.showModal();
-                  }}
-                >
-                  Rename tab
-                </button>
-              )}
-              {props.tabs.length > 1 && (
-                <button role="menuitem" onClick={props.onClose} disabled={link !== "open"}>
-                  Close tab
-                </button>
-              )}
-              {props.closed.length > 0 && (
-                <button role="menuitem" onClick={() => reopening.current?.showModal()}>
-                  Closed tabs
-                </button>
-              )}
-              <button
-                role="menuitem"
-                onClick={() => {
-                  setName(bot.name);
-                  naming.current?.showModal();
-                }}
-                disabled={link !== "open" || bot.state === "deleting"}
+    <section className="chat flex h-full min-h-0 flex-col bg-white font-sans text-15 text-ink antialiased" aria-label={`Chat with ${bot.name}`}>
+      <header className="flex h-12.25 shrink-0 items-end gap-0.5 border-0 border-b border-solid border-line pr-2.5 pl-3 pt-[env(safe-area-inset-top)] max-md:pl-1.5">
+        <HeadButton icon={ArrowLeft01Icon} label="All bots" onClick={props.onBack} className="mb-2 md:hidden" />
+        <nav ref={tabBar} role="tablist" aria-label="Tabs" className="flex min-w-0 items-end gap-0.5 overflow-x-auto [scrollbar-width:none]">
+          {props.tabs.map(({ tab: t, mark: tabMark }) => {
+            const mark = making && t.main ? "running" : t.id === tab.id && tabMark === "unread" ? null : tabMark;
+            return t.id === tab.id ? (
+              <Menu
+                key={t.id}
+                width={210}
+                trigger={<TabButton tab={t} mark={mark} selected />}
               >
-                Rename bot
-              </button>
-              <button role="menuitem" className="danger" onClick={() => confirm.current?.showModal()} disabled={bot.state === "deleting"}>
-                Delete bot
-              </button>
-            </div>
-          )}
-        </div>
-      </header>
-      {props.tabs.length > 1 && (
-        <nav ref={tabBar} className="tab-bar" role="tablist" aria-label="Tabs">
-          {props.tabs.map(({ tab: t, mark }) => (
-            <button
-              key={t.id}
-              role="tab"
-              aria-selected={t.id === tab.id}
-              className={`tab${t.id === tab.id ? " selected" : ""}`}
-              onClick={() => t.id !== tab.id && props.onTab(t.id)}
-              title={tabName(t)}
-            >
-              {t.automation && t.openedBy === "rule" ? (
-                <svg className="tab-routine" viewBox="0 0 16 16" width="12" height="12" aria-label="Opened by a rule">
-                  <path d="M9 1.75 3.5 9h4l-1 5.25L12.5 7h-4z" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinejoin="round" />
-                </svg>
-              ) : t.automation ? (
-                <svg className="tab-routine" viewBox="0 0 16 16" width="12" height="12" aria-label="Opened by a routine">
-                  <circle cx="8" cy="8" r="6.25" fill="none" stroke="currentColor" strokeWidth="1.5" />
-                  <path d="M8 4.5V8l2.25 1.5" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
-                </svg>
-              ) : null}
-              <span className="tab-name">{tabName(t)}</span>
-              {mark && <span className={`tab-mark ${mark}`} aria-label={MARK_LABEL[mark]} />}
-            </button>
-          ))}
+                {!t.main && (
+                  <MenuItem icon={PencilEdit02Icon} onSelect={() => setRenaming(t.title)} disabled={offline}>
+                    Rename tab
+                  </MenuItem>
+                )}
+                <MenuItem icon={MessageAdd01Icon} onSelect={props.onFresh} disabled={busy || bot.state !== "ready"}>
+                  New conversation
+                </MenuItem>
+                {!t.main && (
+                  <>
+                    <MenuSeparator />
+                    <MenuItem icon={Cancel01Icon} onSelect={props.onClose} disabled={offline}>
+                      Close tab
+                    </MenuItem>
+                  </>
+                )}
+              </Menu>
+            ) : (
+              <TabButton key={t.id} tab={t} mark={mark} selected={false} onClick={() => props.onTab(t.id)} />
+            );
+          })}
+          <HeadButton icon={PlusSignIcon} label="New tab" size={16} onClick={props.onNewTab} disabled={offline || bot.state === "deleting"} className="mb-1.5" />
         </nav>
-      )}
-      {menu && <div className="menu-scrim" onClick={() => setMenu(false)} />}
+        <span className="flex-1" />
+        <HeadButton
+          icon={ComputerIcon}
+          label={tab.view === "terminal" ? "Back to chat" : "Open in terminal"}
+          pressed={tab.view === "terminal"}
+          onClick={() => props.onView(tab.view === "terminal" ? "chat" : "terminal")}
+          disabled={offline || bot.state !== "ready" || tab.view === "returning" || (tab.view !== "terminal" && busy)}
+          className="mb-2"
+        />
+        <HeadButton icon={InformationCircleIcon} label="Bot info" pressed={props.info} onClick={props.onInfo} className="mb-2" />
+      </header>
       <ModelPicker
         open={picking}
         catalogs={props.catalogs}
@@ -288,142 +229,183 @@ export function Chat(props: Props) {
         onPick={props.onModel}
         onClose={() => setPicking(false)}
       />
-      <dialog ref={renaming} className="confirm" aria-labelledby="rename-title">
+      <Dialog
+        open={renaming !== null}
+        onOpenChange={(open) => !open && setRenaming(null)}
+        title="Rename tab"
+        footer={
+          <>
+            <Button variant="ghost" onClick={() => setRenaming(null)}>
+              Cancel
+            </Button>
+            <Button variant="primary" type="submit" form="rename-tab" disabled={!renaming?.trim()}>
+              Rename
+            </Button>
+          </>
+        }
+      >
         <form
-          method="dialog"
-          onSubmit={() => {
-            if (title.trim()) props.onRename(title.trim());
+          id="rename-tab"
+          onSubmit={(e) => {
+            e.preventDefault();
+            if (renaming?.trim()) props.onRename(renaming.trim());
+            setRenaming(null);
           }}
         >
-          <h3 id="rename-title">Rename tab</h3>
-          <input className="field" value={title} maxLength={TAB_TITLE_LIMIT} onChange={(e) => setTitle(e.target.value)} aria-label="Tab name" autoFocus />
-          <div className="confirm-actions">
-            <button type="button" className="quiet" onClick={() => renaming.current?.close()}>
-              Cancel
-            </button>
-            <button className="primary" disabled={!title.trim()}>
-              Rename
-            </button>
-          </div>
+          <Input value={renaming ?? ""} maxLength={TAB_TITLE_LIMIT} onChange={(e) => setRenaming(e.target.value)} aria-label="Tab name" autoFocus />
         </form>
-      </dialog>
-      <dialog ref={naming} className="confirm" aria-labelledby="name-title">
-        <form
-          method="dialog"
-          onSubmit={() => {
-            if (name.trim() && name.trim() !== bot.name) props.onRenameBot(name.trim());
-          }}
-        >
-          <h3 id="name-title">Rename bot</h3>
-          <input className="field" value={name} maxLength={BOT_NAME_LIMIT} onChange={(e) => setName(e.target.value)} aria-label="Bot name" autoFocus />
-          <div className="confirm-actions">
-            <button type="button" className="quiet" onClick={() => naming.current?.close()}>
-              Cancel
-            </button>
-            <button className="primary" disabled={!name.trim()}>
-              Rename
-            </button>
-          </div>
-        </form>
-      </dialog>
-      <dialog ref={reopening} className="confirm closed-tabs" aria-labelledby="closed-title">
-        <h3 id="closed-title">Closed tabs</h3>
-        <ul>
-          {props.closed.map((t) => (
-            <li key={t.id}>
-              <span className="closed-text">
-                <span className="closed-name">{tabName(t)}</span>
-                <span className="closed-at muted">Closed {ago(t.closedAt!)}</span>
-              </span>
-              <button
-                className="quiet strong"
-                onClick={() => {
-                  reopening.current?.close();
-                  props.onReopen(t);
-                }}
-                disabled={link !== "open"}
-              >
-                Reopen
-              </button>
-            </li>
-          ))}
-        </ul>
-        <form method="dialog" className="confirm-actions">
-          <button className="quiet">Done</button>
-        </form>
-      </dialog>
-      <dialog ref={confirm} className="confirm" aria-labelledby="confirm-title">
-        <h3 id="confirm-title">Delete {bot.name}?</h3>
-        <p>Its computer, its files, and this chat are deleted. This cannot be undone.</p>
-        <form method="dialog" className="confirm-actions">
-          <button className="quiet">Cancel</button>
-          <button className="primary danger" onClick={props.onDelete}>
-            Delete
-          </button>
-        </form>
-      </dialog>
+      </Dialog>
       <div
         hidden={terminal}
-        className="messages"
         ref={scroller}
+        className="min-h-0 flex-1 overflow-y-auto overscroll-contain"
         onScroll={(e) => {
           const el = e.currentTarget;
           stuck.current = el.scrollHeight - el.scrollTop - el.clientHeight < 48;
         }}
       >
-        <div ref={top} className="older">
-          {!props.complete && messages.length > 0 && <span className="muted">{loadingOlder ? "Loading…" : ""}</span>}
-        </div>
-        {messages.length === 0 && pending.length === 0 && !busy && (
-          <p className="muted center">{tab.main ? `Say hello to ${bot.name}.` : `A new line of work for ${bot.name}.`}</p>
-        )}
-        {messages.map((m) => (
-          <Message key={m.id} message={m} onAnswer={(text) => props.onSend(text, [])} offline={link !== "open"} />
-        ))}
-        {pending.map((p) => (
-          <div key={p.clientId} className="row owner">
-            <Attachments items={p.attachments} />
-            {p.text && <div className={`bubble owner${p.failed ? " failed" : " sending"}`}>{p.text}</div>}
-            <p className="meta">
-              {p.failed ? (
-                <>
-                  {p.failed}{" "}
-                  <button className="link inline" onClick={() => props.onResend(p)}>
-                    Retry
-                  </button>
-                </>
-              ) : (
-                "Sending…"
-              )}
-            </p>
+        <div className={cx("mx-auto flex w-full max-w-[820px] flex-col gap-4.5 px-7 pt-7 pb-2 max-md:px-4 max-md:pt-5", empty && "h-full")}>
+          <div ref={top} className="min-h-px text-center text-13 text-ink-3">
+            {!props.complete && messages.length > 0 && loadingOlder ? "Loading…" : null}
           </div>
-        ))}
-        {live && !waitsPaused && <LiveTurn live={live} />}
+          {empty && <Empty bot={bot} main={tab.main} />}
+          {!empty && messages.map((m) => (
+            <Message key={m.id} message={m} bot={bot} onAnswer={(text) => props.onSend(text, [])} offline={offline} />
+          ))}
+          {pending.map((p) => (
+            <div key={p.clientId} className="flex max-w-[520px] flex-col items-end gap-1.5 self-end">
+              <Attachments items={p.attachments} />
+              {p.text && <div className={cx(OWNER_BUBBLE, p.failed ? "shadow-[inset_0_0_0_1px_var(--color-bad)]" : "opacity-70")}>{p.text}</div>}
+              <p className="m-0 text-12 text-ink-3">
+                {p.failed ? (
+                  <>
+                    <span className="text-bad">{p.failed}</span>{" "}
+                    <button type="button" className="m-0 cursor-pointer border-0 bg-transparent p-0 font-sans text-12 font-medium text-ink underline underline-offset-3" onClick={() => props.onResend(p)}>
+                      Retry
+                    </button>
+                  </>
+                ) : (
+                  "Sending…"
+                )}
+              </p>
+            </div>
+          ))}
+          {live && !waitsPaused && <LiveTurn live={live} label={progress} />}
+        </div>
       </div>
       {bot.state === "failed" && (
-        <div className="banner setup-failed">
-          <span>Its computer could not be set up.</span>
-          <button className="quiet" onClick={props.onRetry}>
-            Try again
-          </button>
-        </div>
+        <Banner tone="bad" action={<Button size="sm" onClick={props.onRetry}>Try again</Button>}>
+          Its computer could not be set up.
+        </Banner>
       )}
       {terminal && (
         <Suspense fallback={<div className="terminal-view" />}>
           <TerminalView ticket={tab.ticket!} harness={tab.harness} onBack={() => props.onView("chat")} />
         </Suspense>
       )}
-      {tab.view === "returning" && <p className="banner hint returning">Bringing what was said in the terminal into the chat…</p>}
+      {tab.view === "returning" && <Banner>Bringing what was said in the terminal into the chat…</Banner>}
       {props.notice && (
-        <div className="banner notice" role="status">
-          <span>{props.notice}</span>
-          <button className="quiet" onClick={props.onNotice}>
-            OK
-          </button>
-        </div>
+        <Banner action={<Button size="sm" variant="ghost" onClick={props.onNotice}>OK</Button>}>
+          {props.notice}
+        </Banner>
       )}
-      {!terminal && <Composer bot={bot.id} draft={tab.id} commands={props.commands} actions={actions} onCommand={command} offline={link !== "open" || bot.state === "deleting"} busy={busy} onSend={props.onSend} onStop={props.onStop} />}
+      {!terminal && (
+        <Composer
+          bot={bot.id}
+          draft={tab.id}
+          commands={props.commands}
+          actions={actions}
+          onCommand={command}
+          offline={offline || bot.state === "deleting"}
+          placeholder={making ? `${bot.name} is setting up…` : link === "offline" ? "Offline. Reconnecting…" : "Ask anything, / for commands"}
+          locked={making}
+          busy={busy}
+          model={modelButton}
+          onSend={props.onSend}
+          onStop={props.onStop}
+        />
+      )}
     </section>
+  );
+}
+
+const OWNER_BUBBLE = "rounded-xl bg-subtle px-4 py-2.5 text-15 leading-[1.6] whitespace-pre-wrap [overflow-wrap:anywhere]";
+
+/** What an empty tab shows: the computer being set up, a new bot ready for its first message, or a new line of work. */
+function Empty({ bot, main }: { bot: BotView; main: boolean }) {
+  const [title, body] =
+    bot.state === "making"
+      ? ["Setting up its computer", `This takes about half a minute. You can leave this page; ${bot.name} keeps going.`]
+      : main
+        ? [`${bot.name} is ready`, "Tell it what to do. It works on its own computer and reports back here."]
+        : ["A new line of work", `${bot.name} starts a fresh conversation here, beside its others.`];
+  return (
+    <div className="grid flex-1 place-items-center p-6">
+      <div className="flex max-w-95 flex-col items-center text-center">
+        <span aria-hidden="true" className="grid size-12 place-items-center overflow-hidden rounded-[14px] border border-solid border-line bg-subtle text-18 font-semibold text-ink-2">
+          <BotFace name={bot.name} image={bot.avatar} />
+        </span>
+        <h3 className="m-0 mt-4 text-18 font-semibold tracking-[-0.01em]">{title}</h3>
+        <p className="m-0 mt-1.5 text-14 text-ink-2">{body}</p>
+        {bot.state === "making" && (
+          <div role="progressbar" aria-label="Setting up" className="mt-5 h-1 w-55 overflow-hidden rounded-full bg-subtle">
+            <i className="block h-full w-[42%] animate-[setup_1.6s_ease-in-out_infinite] rounded-full bg-hat motion-reduce:animate-none" />
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
+function TabButton({ tab, mark, selected, ...props }: React.ButtonHTMLAttributes<HTMLButtonElement> & { tab: TabView; mark: Mark; selected: boolean }) {
+  return (
+    <button
+      type="button"
+      role="tab"
+      aria-selected={selected}
+      title={tabName(tab)}
+      className={cx(
+        "-mb-px m-0 flex max-w-50 shrink-0 cursor-pointer items-center gap-2 border-0 border-b-2 border-solid bg-transparent px-3 pt-2 pb-2.5 font-sans text-13 outline-none focus-visible:text-ink",
+        selected ? "border-ink font-medium text-ink" : "border-transparent text-ink-3 hover:text-ink-2",
+      )}
+      {...props}
+    >
+      {mark === "running" ? (
+        <Spinner />
+      ) : tab.automation ? (
+        <Icon icon={tab.openedBy === "rule" ? FlashIcon : Clock01Icon} size={12} label={tab.openedBy === "rule" ? "Opened by a rule" : "Opened by a routine"} />
+      ) : null}
+      <span className="truncate">{tabName(tab)}</span>
+      {mark && mark !== "running" && <span aria-label={MARK_LABEL[mark]} className={cx("size-1.75 shrink-0 rounded-full", mark === "question" ? "bg-attn" : mark === "unread" ? "bg-ink" : "shadow-[inset_0_0_0_1.5px_var(--color-ink-3)]")} />}
+    </button>
+  );
+}
+
+function HeadButton({ icon, label, pressed, size = 18, className, ...props }: React.ButtonHTMLAttributes<HTMLButtonElement> & { icon: IconData; label: string; pressed?: boolean; size?: number }) {
+  return (
+    <button
+      type="button"
+      aria-label={label}
+      title={label}
+      aria-pressed={pressed}
+      className={cx(
+        "m-0 grid size-7.5 shrink-0 cursor-pointer place-items-center rounded-md border-0 p-0 outline-none hover:bg-subtle hover:text-ink focus-visible:shadow-focus disabled:cursor-default disabled:bg-transparent disabled:opacity-45",
+        pressed ? "bg-subtle text-ink" : "bg-transparent text-ink-2",
+        className,
+      )}
+      {...props}
+    >
+      <Icon icon={icon} size={size} />
+    </button>
+  );
+}
+
+function Banner({ tone = "quiet", action, children }: { tone?: "quiet" | "bad"; action?: React.ReactNode; children: React.ReactNode }) {
+  return (
+    <div role="status" className={cx("mx-auto mt-2 flex w-[calc(100%-56px)] max-w-[820px] items-center gap-3 rounded-field px-3.5 py-2 text-13 max-md:w-[calc(100%-32px)]", tone === "bad" ? "bg-bad-soft text-bad-ink" : "bg-subtle text-ink-2")}>
+      <span className="min-w-0 flex-1">{children}</span>
+      {action}
+    </div>
   );
 }
 
@@ -433,16 +415,6 @@ const MARK_LABEL: Record<NonNullable<Mark>, string> = {
   queued: "Waiting to run",
   unread: "New reply",
 };
-
-/** How long ago `at` was, as a person says it. */
-function ago(at: number): string {
-  const minutes = Math.round((Date.now() - at) / 60_000);
-  if (minutes < 1) return "just now";
-  if (minutes < 60) return `${minutes} min ago`;
-  const hours = Math.round(minutes / 60);
-  if (hours < 24) return `${hours} h ago`;
-  return new Date(at).toLocaleDateString([], { month: "short", day: "numeric" });
-}
 
 function tabName(tab: TabView): string {
   return tab.main ? "Main" : tab.title || "New tab";
@@ -464,7 +436,7 @@ function linked(text: string) {
 /** A card's button puts text in the composer of the chat on screen for the owner to finish. */
 const COMPOSE = "bucky:compose";
 
-function Message({ message, onAnswer, offline }: { message: MessageView; onAnswer: (text: string) => void; offline: boolean }) {
+function Message({ message, bot, onAnswer, offline }: { message: MessageView; bot: BotView; onAnswer: (text: string) => void; offline: boolean }) {
   if (message.role === "divider") return <p className="divider">New conversation</p>;
   if (message.role === "note") return <p className="note">{linked(message.text)}</p>;
   if (message.role === "card" && message.card) {
@@ -472,21 +444,36 @@ function Message({ message, onAnswer, offline }: { message: MessageView; onAnswe
   }
   if (message.role === "owner")
     return (
-      <div className="row owner">
+      <div className="flex max-w-[520px] flex-col items-end gap-1.5 self-end">
         <Attachments items={message.attachments} />
-        {message.text && <div className="bubble owner">{<OwnerText text={message.text} />}</div>}
+        {message.text && (
+          <div className={OWNER_BUBBLE}>
+            <OwnerText text={message.text} />
+          </div>
+        )}
       </div>
     );
   const note = outcomeNote(message.outcome);
   return (
-    <div className="row bot">
+    <div className="flex flex-col gap-3">
       {message.process && message.turn && <Process turn={message.turn} process={message.process} />}
       {message.text && (
-        <div className="bubble bot">
-          <Markdown remarkPlugins={[remarkGfm]}>{message.text}</Markdown>
+        <div className="flex gap-3">
+          <span aria-hidden="true" className="grid size-7 shrink-0 place-items-center overflow-hidden rounded-md border border-solid border-line bg-subtle text-12 font-semibold text-ink-2">
+            <BotFace name={bot.name} image={bot.avatar} />
+          </span>
+          <div className="min-w-0 flex-1">
+            <div className="text-14 leading-[1.6] font-medium">
+              {bot.name}
+              <span className="ml-1.5 text-13 font-normal text-ink-3">{new Date(message.at).toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit" })}</span>
+            </div>
+            <div className="reply mt-0.5">
+              <Markdown remarkPlugins={[remarkGfm]}>{message.text}</Markdown>
+            </div>
+          </div>
         </div>
       )}
-      {note && <p className={`meta${message.outcome?.kind === "done" ? "" : " warn"}`}>{note}</p>}
+      {note && <p className={cx("m-0 text-13", message.outcome?.kind === "done" ? "text-ink-3" : "text-bad")}>{note}</p>}
     </div>
   );
 }
@@ -523,16 +510,17 @@ function outcomeNote(outcome: Outcome | null): string | null {
 
 /** A running turn: what it said and did so far, the text streaming in last, all as narration. Only its final reply,
  * once the turn ends, takes a bubble, because until then no text is known to be the reply. */
-function LiveTurn({ live }: { live: Live }) {
+function LiveTurn({ live, label }: { live: Live; label: string }) {
   const steps = withDraft(live.steps, live.draft);
   return (
-    <div className="row bot" aria-live="polite">
+    <div className="flex flex-col gap-1.5" aria-live="polite">
       {steps.length > 0 && <Process turn={live.turn.id} process={{ steps, omitted: 0 }} live />}
-      <span className="typing" aria-label="Working">
-        <i />
-        <i />
-        <i />
-      </span>
+      {steps.at(-1)?.kind !== "tool" && (
+        <span className="flex items-center gap-2 text-14 text-ink-3">
+          <Spinner />
+          {label}
+        </span>
+      )}
     </div>
   );
 }
@@ -611,11 +599,18 @@ function Composer(props: {
   /** Acts on a message the chat handles itself, and says whether it did. */
   onCommand: (text: string) => boolean;
   offline: boolean;
+  /** Shown in the empty box. */
+  placeholder: string;
+  /** The bot cannot take a message yet, such as while its computer is set up. */
+  locked: boolean;
   busy: boolean;
+  /** The model picker, in the box's bottom bar. */
+  model: React.ReactNode;
   onSend: (text: string, attachments: AttachmentRef[]) => void;
   onStop: () => void;
 }) {
-  const { offline, busy } = props;
+  const { busy } = props;
+  const offline = props.offline || props.locked;
   const [text, setText] = useState(() => drafts.get(props.draft) ?? "");
   const [question, setQuestion] = useState<string | null>(null);
   const [active, setActive] = useState(0);
@@ -699,7 +694,7 @@ function Composer(props: {
 
   return (
     <form
-      className="composer"
+      className={cx("composer mx-auto mt-3 mb-[calc(--spacing(5)+env(safe-area-inset-bottom))] flex w-[calc(100%-56px)] max-w-[820px] flex-col gap-2 rounded-xl border border-solid border-line bg-white pt-3.5 pr-3.5 pb-2.5 pl-4 shadow-[0_1px_2px_rgb(28_25_23/0.04)] max-md:mb-[calc(--spacing(3)+env(safe-area-inset-bottom))] max-md:w-[calc(100%-24px)]", props.locked && "opacity-55")}
       onSubmit={(e) => {
         e.preventDefault();
         submit();
@@ -769,7 +764,53 @@ function Composer(props: {
           ))}
         </ul>
       )}
-      <div className="composer-row">
+      <textarea
+        ref={area}
+        rows={1}
+        value={text}
+        disabled={offline}
+        placeholder={props.placeholder}
+        aria-label="Message"
+        className="m-0 block max-h-50 min-h-6 w-full resize-none border-0 bg-transparent px-0.5 py-0.5 font-sans text-15 leading-[1.6] text-ink outline-none placeholder:text-ink-3 disabled:bg-transparent max-sm:text-16"
+        onChange={(e) => {
+          setText(e.target.value);
+          setActive(0);
+        }}
+        onPaste={(e) => {
+          const files = [...e.clipboardData.files];
+          if (files.length) {
+            e.preventDefault();
+            add(files);
+          }
+        }}
+        onKeyDown={(e) => {
+          if (offering && !e.nativeEvent.isComposing) {
+            const move = e.key === "ArrowDown" ? 1 : e.key === "ArrowUp" ? -1 : 0;
+            if (move) {
+              e.preventDefault();
+              setActive((active + move + offered.length) % offered.length);
+              return;
+            }
+            const chosen = offered[Math.min(active, offered.length - 1)]!;
+            const complete = text === `/${chosen.name}`;
+            if (e.key === "Tab" || (e.key === "Enter" && !e.shiftKey && !complete)) {
+              e.preventDefault();
+              pick(chosen);
+              return;
+            }
+            if (e.key === "Escape") {
+              e.preventDefault();
+              setDismissed(text);
+              return;
+            }
+          }
+          if (e.key === "Enter" && !e.shiftKey && !touch && !e.nativeEvent.isComposing) {
+            e.preventDefault();
+            submit();
+          }
+        }}
+      />
+      <div className="mt-2 flex items-center gap-1.5 text-ink-2">
         <input
           ref={picker}
           type="file"
@@ -780,71 +821,27 @@ function Composer(props: {
             e.target.value = "";
           }}
         />
-        <button type="button" className="attach" aria-label="Attach files" disabled={offline} onClick={() => picker.current?.click()}>
-          <svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true">
-            <path
-              d="M20.5 11.5 12.4 19.6a5 5 0 0 1-7.1-7.1l8.5-8.5a3.3 3.3 0 0 1 4.7 4.7l-8.5 8.5a1.7 1.7 0 0 1-2.4-2.4l7.8-7.8"
-              fill="none"
-              stroke="currentColor"
-              strokeWidth="1.7"
-              strokeLinecap="round"
-              strokeLinejoin="round"
-            />
-          </svg>
-        </button>
-        <textarea
-          ref={area}
-          rows={1}
-          value={text}
+        <button
+          type="button"
+          aria-label="Attach files"
+          title="Attach files"
           disabled={offline}
-          placeholder={offline ? "Offline. Reconnecting…" : "Message"}
-          aria-label="Message"
-          onChange={(e) => {
-            setText(e.target.value);
-            setActive(0);
-          }}
-          onPaste={(e) => {
-            const files = [...e.clipboardData.files];
-            if (files.length) {
-              e.preventDefault();
-              add(files);
-            }
-          }}
-          onKeyDown={(e) => {
-            if (offering && !e.nativeEvent.isComposing) {
-              const move = e.key === "ArrowDown" ? 1 : e.key === "ArrowUp" ? -1 : 0;
-              if (move) {
-                e.preventDefault();
-                setActive((active + move + offered.length) % offered.length);
-                return;
-              }
-              const chosen = offered[Math.min(active, offered.length - 1)]!;
-              const complete = text === `/${chosen.name}`;
-              if (e.key === "Tab" || (e.key === "Enter" && !e.shiftKey && !complete)) {
-                e.preventDefault();
-                pick(chosen);
-                return;
-              }
-              if (e.key === "Escape") {
-                e.preventDefault();
-                setDismissed(text);
-                return;
-              }
-            }
-            if (e.key === "Enter" && !e.shiftKey && !touch && !e.nativeEvent.isComposing) {
-              e.preventDefault();
-              submit();
-            }
-          }}
-        />
-        {busy && (
-          <button type="button" className="stop" onClick={props.onStop} aria-label="Stop">
-            ■
+          onClick={() => picker.current?.click()}
+          className="m-0 -ml-1.5 grid size-7.5 cursor-pointer place-items-center rounded-md border-0 bg-transparent p-0 text-ink-2 outline-none hover:bg-subtle hover:text-ink focus-visible:shadow-focus disabled:cursor-default disabled:opacity-45"
+        >
+          <Icon icon={PlusSignIcon} size={18} />
+        </button>
+        <span className="flex-1" />
+        {props.model}
+        {busy ? (
+          <button type="button" onClick={props.onStop} aria-label="Stop" title="Stop" className="m-0 grid size-8 cursor-pointer place-items-center rounded-full border-0 bg-ink p-0 text-white outline-none hover:bg-ink/90 focus-visible:shadow-focus">
+            <span className="block size-2.5 rounded-[2px] bg-white" />
+          </button>
+        ) : (
+          <button aria-label="Send" title="Send" disabled={!ready} className="m-0 grid size-8 cursor-pointer place-items-center rounded-full border-0 bg-ink p-0 text-white outline-none hover:bg-ink/90 focus-visible:shadow-focus disabled:cursor-default disabled:bg-ink/45">
+            <Icon icon={ArrowUp02Icon} size={16} strokeWidth={2} />
           </button>
         )}
-        <button className="send" disabled={!ready} aria-label="Send">
-          ↑
-        </button>
       </div>
     </form>
   );

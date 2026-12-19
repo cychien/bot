@@ -343,6 +343,9 @@ describe("the owner's Google settings for a bot", () => {
       connectUrl: "https://accounts.google.com/o/oauth2/v2/auth?state=brew-site",
       connection: null,
     });
+    expect(((await (await call("/v1/client/bots/brew-site/google?products=gmail,drive", { session: "cs_phone" })).json()) as { connectUrl: string }).connectUrl).toBe(
+      "https://accounts.google.com/o/oauth2/v2/auth?state=brew-site&products=gmail,drive",
+    );
     expect(await (await send("/v1/client/bots/brew-site/google", { subject: "g-1", products: ["drive"] }, "PUT")).json()).toEqual({
       error: "ana@example.com did not give Bucky Google Drive. Connect Google again and allow it.",
     });

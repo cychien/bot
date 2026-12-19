@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, it } from "node:test";
@@ -7,6 +7,7 @@ import type { BoxConfig } from "../src/config.ts";
 import { ClaudeHarness } from "../src/harness/claude.ts";
 import { CodexHarness, UPSTREAM_BLOCKED, catalogOf } from "../src/harness/codex.ts";
 import type { Harness, HarnessEvent, HarnessSession } from "../src/harness/harness.ts";
+import type { MachineAuth } from "../src/machineauth.ts";
 
 const FAKE = new URL("./fake-claude.mjs", import.meta.url).pathname;
 const FAKE_CODEX = new URL("./fake-codex.mjs", import.meta.url).pathname;
@@ -268,6 +269,30 @@ describe("the codex harness", () => {
     assert.ok(argv.join(" ").includes('-c model="gpt-6.2-astra" -c model_reasoning_effort="low"'));
     assert.equal(argv.at(-1), SESSION);
     assert.equal(tui(harness, null, null).some((a) => a.startsWith("model")), false);
+  });
+
+  it("signs the owner's TUI in with the gateway's ChatGPT placeholder, and signs it out on any other sign-in", () => {
+    const harness = new CodexHarness({ ...config(), modelAuth: { kind: "gateway" } }, undefined, () => Date.UTC(2026, 11, 19), env());
+    const open = (codex: NonNullable<MachineAuth["codex"]>) =>
+      harness.terminal({ session: { id: SESSION, fresh: false }, native: SESSION, choice: { model: null, effort: null }, owner: null, machine: { claude: null, codex, git: {} } });
+    const file = join(root, ".codex", "auth.json");
+    open({ env: {}, config: {}, chatgpt: { accessToken: "placeholder.jwt.bucky", accountId: "acct-1", planType: "plus" } });
+    assert.deepEqual(JSON.parse(readFileSync(file, "utf8")), {
+      auth_mode: "chatgpt",
+      OPENAI_API_KEY: null,
+      tokens: { id_token: "placeholder.jwt.bucky", access_token: "placeholder.jwt.bucky", refresh_token: "", account_id: "acct-1" },
+      last_refresh: "2026-12-19T00:00:00.000Z",
+    });
+    assert.equal(statSync(file).mode & 0o777, 0o600);
+    open({ env: { BUCKY_OPENAI_KEY: "placeholder" }, config: {}, chatgpt: null });
+    assert.equal(existsSync(file), false);
+  });
+
+  it("leaves the TUI's own sign-in alone off the gateway", () => {
+    mkdirSync(join(root, ".codex"), { recursive: true });
+    writeFileSync(join(root, ".codex", "auth.json"), "mine");
+    tui(HARNESSES[1]![1].make(), null, null);
+    assert.equal(readFileSync(join(root, ".codex", "auth.json"), "utf8"), "mine");
   });
 
   it("runs each turn on the model and effort the owner chose", async () => {

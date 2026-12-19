@@ -1,6 +1,7 @@
 import type { ClientFrame, ServerFrame } from "../../src/clientwire";
+import { LinkStatus, type LinkState } from "./linkStatus";
 
-export type LinkState = "connecting" | "open" | "offline" | "signed-out";
+export type { LinkState };
 
 /** The client's one WebSocket to the Desk: it says hello on every open and reconnects with backoff until closed. */
 export class Link {
@@ -8,12 +9,15 @@ export class Link {
   private retry = 0;
   private stopped = false;
   private timer: ReturnType<typeof setTimeout> | null = null;
+  private readonly status: LinkStatus;
 
   constructor(
     private readonly onFrame: (frame: ServerFrame) => void,
-    private readonly onState: (state: LinkState) => void,
+    onState: (state: LinkState) => void,
     private readonly since: () => number | null,
-  ) {}
+  ) {
+    this.status = new LinkStatus(onState);
+  }
 
   start(): void {
     this.stopped = false;
@@ -25,6 +29,7 @@ export class Link {
     this.stopped = true;
     window.removeEventListener("online", this.reconnectNow);
     if (this.timer) clearTimeout(this.timer);
+    this.status.settle();
     this.ws?.close(1000, "bye");
     this.ws = null;
   }
@@ -43,12 +48,12 @@ export class Link {
   };
 
   private open(): void {
-    this.onState("connecting");
+    this.status.connecting();
     const ws = new WebSocket(`${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/v1/client/connect`);
     this.ws = ws;
     ws.onopen = () => {
       this.retry = 0;
-      this.onState("open");
+      this.status.opened();
       this.send({ t: "hello", since: this.since(), caps: ["info"] });
     };
     ws.onmessage = (event) => {
@@ -67,10 +72,10 @@ export class Link {
       this.ws = null;
       // A refused upgrade tells the page nothing; the session route says whether it was the sign-in.
       if (event.code === 1008 || (!opened && (await signedOut()))) {
-        this.onState("signed-out");
+        this.status.signedOut();
         return;
       }
-      this.onState("offline");
+      this.status.dropped();
       const wait = Math.min(15_000, 500 * 2 ** this.retry++);
       this.timer = setTimeout(() => this.open(), wait);
     };

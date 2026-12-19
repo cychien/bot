@@ -14,6 +14,7 @@ export const RELAY_SKEW_MS = 30_000;
 export const UPSTREAM = "https://chatgpt.com";
 
 const HOP = new Set(["connection", "keep-alive", "proxy-connection", "transfer-encoding", "te", "trailer", "upgrade", "host"]);
+const STAMPED = /^(?:x-relay-|fly-|x-forwarded-|cf-|via$|cdn-loop$)/;
 
 export interface RelayOptions {
   secret: string;
@@ -36,11 +37,12 @@ export function refusal(request: IncomingMessage, secret: string, now: number): 
   return expected.length === actual.length && timingSafeEqual(expected, actual) ? null : "bad x-relay-mac";
 }
 
-/** The headers the upstream gets: the gateway's, less the relay's own, hop-by-hop ones, and the client's host. */
+/** The headers the upstream gets: the gateway's, less the relay's own, hop-by-hop ones, the client's host, and what
+ * Cloudflare stamped on the way in, since chatgpt.com refuses a request that `cf-worker` marks as a Worker's. */
 export function forwardedHeaders(headers: IncomingMessage["headers"], upstreamHost: string): Record<string, string | string[]> {
   const out: Record<string, string | string[]> = {};
   for (const [name, value] of Object.entries(headers)) {
-    if (value === undefined || HOP.has(name) || name.startsWith("x-relay-") || name.startsWith("fly-") || name === "via" || name.startsWith("x-forwarded-")) continue;
+    if (value === undefined || HOP.has(name) || STAMPED.test(name)) continue;
     out[name] = value;
   }
   out.host = upstreamHost;

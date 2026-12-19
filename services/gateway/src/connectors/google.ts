@@ -36,9 +36,9 @@ export function googleEndpoints(env: Env) {
 export const signGoogleState = (env: Env, state: LinkState) => signState(env, "google-link", state);
 export const readGoogleState = (env: Env, value: string, now: number) => readState(env, "google-link", value, now);
 
-export function connectUrl(env: Env, gatewayOrigin: string, state: string): string | null {
+export function connectUrl(env: Env, gatewayOrigin: string, state: string, products: readonly GoogleProduct[] = GOOGLE_PRODUCTS): string | null {
   if (!env.GOOGLE_CLIENT_ID || !env.GOOGLE_CLIENT_SECRET) return null;
-  const scope = [...IDENTITY_SCOPES, ...GOOGLE_PRODUCTS.flatMap((p) => PRODUCT_SCOPES[p])].join(" ");
+  const scope = [...IDENTITY_SCOPES, ...GOOGLE_PRODUCTS.filter((p) => products.includes(p)).flatMap((p) => PRODUCT_SCOPES[p])].join(" ");
   const query = new URLSearchParams({
     client_id: env.GOOGLE_CLIENT_ID,
     redirect_uri: `${gatewayOrigin}${GOOGLE_CONNECTED}`,

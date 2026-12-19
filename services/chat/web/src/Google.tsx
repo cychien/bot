@@ -2,6 +2,9 @@ import { useEffect, useRef, useState } from "react";
 import type { Settings } from "../../src/config";
 import { ApiError, type GoogleProduct, type GoogleSettings, googleSettings, removeGoogle, setGoogle } from "./api";
 import { NeededBy } from "./Abilities";
+import { cx } from "./ui/cx";
+import { GoogleLogo } from "./ui/logos";
+import { BigButton, Group, List, Problem, Row, RowButton, RowIcon } from "./ui/panel";
 
 const PRODUCTS: { id: GoogleProduct; name: string; does: string; given: (account: string) => string }[] = [
   { id: "gmail", name: "Gmail", does: "Search and read mail, and send mail as you", given: (a) => `Searches, reads, and sends mail as ${a}` },
@@ -9,6 +12,21 @@ const PRODUCTS: { id: GoogleProduct; name: string; does: string; given: (account
   { id: "drive", name: "Drive", does: "Find and read your files", given: (a) => `Finds and reads the files of ${a}` },
 ];
 const RETURNED = "google";
+const ALL: GoogleProduct[] = PRODUCTS.map((p) => p.id);
+/** What the owner picked before going to Google, kept for when consent comes back. */
+const pickedKey = (bot: string) => `google-picked:${bot}`;
+
+function takePicked(bot: string): GoogleProduct[] | null {
+  const saved = sessionStorage.getItem(pickedKey(bot));
+  sessionStorage.removeItem(pickedKey(bot));
+  if (!saved) return null;
+  try {
+    const products: unknown = JSON.parse(saved);
+    return Array.isArray(products) ? ALL.filter((p) => products.includes(p)) : null;
+  } catch {
+    return null;
+  }
+}
 
 type Picking = { subject: string; chosen: Set<GoogleProduct> };
 type Dialog = { kind: "pick"; picking: Picking } | { kind: "remove" };
@@ -23,6 +41,7 @@ export function Google({ bot, info, offline, onInfo }: { bot: string; info: Sett
   const [dialog, setDialog] = useState<Dialog | null>(null);
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
+  const [chosen, setChosen] = useState<Set<GoogleProduct> | null>(null);
   const ref = useRef<HTMLDialogElement>(null);
   const connected = info.connections?.some((c) => c.provider === "google") ?? false;
 
@@ -38,7 +57,10 @@ export function Google({ bot, info, offline, onInfo }: { bot: string; info: Sett
         if (returned) {
           query.delete(RETURNED);
           history.replaceState(history.state, "", `${location.pathname}${query.size ? `?${query}` : ""}`);
-          if (s.links.some((l) => l.subject === returned)) pick(returned, s);
+          const link = s.links.find((l) => l.subject === returned);
+          const granted = takePicked(bot)?.filter((p) => link?.products.includes(p)) ?? [];
+          if (granted.length > 0) void act(() => setGoogle(bot, returned, granted));
+          else if (link) pick(returned, s);
         }
       },
       (e) => live && setProblem(problemOf(e)),
@@ -90,44 +112,70 @@ export function Google({ bot, info, offline, onInfo }: { bot: string; info: Sett
 
   const connection = connected ? settings?.connection : null;
   const linkOf = (subject: string) => settings?.links.find((l) => l.subject === subject);
+  const link = settings?.links[0] ?? null;
+  const picks = chosen ?? new Set(link?.products ?? ALL);
+  const picked = ALL.filter((p) => picks.has(p));
+
+  async function connect() {
+    if (link) return act(() => setGoogle(bot, link.subject, picked));
+    setBusy(true);
+    setProblem(null);
+    try {
+      const { connectUrl } = await googleSettings(bot, picked);
+      if (!connectUrl) return setProblem("This Bucky cannot reach Google yet.");
+      sessionStorage.setItem(pickedKey(bot), JSON.stringify(picked));
+      location.assign(connectUrl);
+    } catch (error) {
+      setProblem(problemOf(error));
+    } finally {
+      setBusy(false);
+    }
+  }
 
   return (
-    <section className="info-section">
-      <div className="info-section-head">
-        <h3>Google</h3>
-        {settings && (
-          <span className="head-actions">
-            {connected && (
-              <button className="quiet small-link" disabled={offline || busy} onClick={() => setDialog({ kind: "remove" })}>
-                Remove
-              </button>
-            )}
-            <button className="quiet small-link" disabled={offline || busy} onClick={add}>
-              {connected ? "Edit" : "Add"}
-            </button>
-          </span>
+    <Group title="Google">
+      {problem && !dialog && <Problem>{problem}</Problem>}
+      <List>
+        {connection ? (
+          <Row
+            lead={<RowIcon><GoogleLogo size={15} /></RowIcon>}
+            title={connection.label}
+            detail={PRODUCTS.filter((p) => connection.products.includes(p.id)).map((p) => p.name).join(", ")}
+            trail={<RowButton disabled={offline || busy} onClick={add}>Edit</RowButton>}
+          />
+        ) : (
+          <>
+            <Row lead={<RowIcon><GoogleLogo size={15} /></RowIcon>} title="Not connected" detail={settings ? "Pick what it may use" : "Loading…"} />
+            {settings &&
+              PRODUCTS.map((p) => {
+                const granted = link?.products.includes(p.id) ?? true;
+                return (
+                  <label key={p.id} className={cx("flex items-center gap-2.5 px-3.5 py-2.25 text-13", granted ? "cursor-pointer text-ink-2" : "text-ink-3")} title={granted ? p.does : "Not allowed on Google"}>
+                    <input
+                      type="checkbox"
+                      disabled={!granted || offline || busy}
+                      checked={granted && picks.has(p.id)}
+                      onChange={(e) => {
+                        const next = new Set(picks);
+                        if (e.target.checked) next.add(p.id);
+                        else next.delete(p.id);
+                        setChosen(next);
+                      }}
+                      className="m-0 size-4 shrink-0 accent-[var(--color-ink)]"
+                    />
+                    {p.name}
+                  </label>
+                );
+              })}
+          </>
         )}
-      </div>
+      </List>
+      {!connection && settings && (
+        <BigButton primary lead={<GoogleLogo size={16} />} disabled={offline || busy || picked.length === 0} onClick={() => void connect()}>
+          Connect Google
+        </BigButton>
+      )}
       <NeededBy info={info} connector="google" />
-      {problem && !dialog && (
-        <p className="error" role="alert">
-          {problem}
-        </p>
-      )}
-      {connection ? (
-        <ul className="library-list">
-          {PRODUCTS.filter((p) => connection.products.includes(p.id)).map((p) => (
-            <li key={p.id} className="library-row">
-              <span className="library-text">
-                <span className="library-name">{p.name}</span>
-                <span className="library-detail">{p.given(connection.label)}</span>
-              </span>
-            </li>
-          ))}
-        </ul>
-      ) : (
-        !problem && <p className="muted info-empty">{settings ? "No Google yet. Add Gmail, Calendar, or Drive for it to use." : "Loading…"}</p>
-      )}
 
       <dialog ref={ref} className="confirm library-dialog info-dialog" aria-labelledby="google-title" onClose={() => setDialog(null)}>
         {dialog?.kind === "pick" && (
@@ -164,6 +212,11 @@ export function Google({ bot, info, offline, onInfo }: { bot: string; info: Sett
               </p>
             )}
             <div className="confirm-actions">
+              {connected && (
+                <button type="button" className="quiet danger-text" disabled={busy} onClick={() => setDialog({ kind: "remove" })}>
+                  Remove access
+                </button>
+              )}
               <button type="button" className="quiet" onClick={() => setDialog(null)}>
                 Cancel
               </button>
@@ -198,6 +251,6 @@ export function Google({ bot, info, offline, onInfo }: { bot: string; info: Sett
           </form>
         )}
       </dialog>
-    </section>
+    </Group>
   );
 }

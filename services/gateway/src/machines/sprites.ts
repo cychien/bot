@@ -1,12 +1,21 @@
 // The Sprites provider: one Fly organization per cell. It only translates MachineProvider's verbs to the Sprites API
 // with the cell's own token; placement, slots, the line, the lease's timing, and the settings are the pool's.
 import type { Env } from "../env";
-import { type CellFull, type CellId, type CellInfo, type ExecResult, type MachineName, type MachineProvider, type MachineRef, type MachineStatus, type Occupancy, SPRITES } from "../machine";
+import { type CellFull, type CellId, type CellInfo, type ExecResult, MachineNameTaken, type MachineName, type MachineProvider, type MachineRef, type MachineStatus, type Occupancy, SPRITES } from "../machine";
 import { SPRITES_API, SPRITES_API_BETA } from "../sprites";
 
 export { SPRITES } from "../machine";
 /** The Sprite a cell's machines fork from, one per organization (checkpoints and forks are organization-scoped). */
 export const TEMPLATE_SPRITE = "bot-template";
+
+export function templateSprite(env: Env): string {
+  return env.BOT_TEMPLATE_SPRITE || TEMPLATE_SPRITE;
+}
+
+/** Either template a shared organization holds: no bot may take, act on, or delete one. */
+export function isTemplateSprite(env: Env, name: string): boolean {
+  return name === TEMPLATE_SPRITE || name === templateSprite(env);
+}
 /** The minimum idle timeout: the backstop under the pool's own, so a released Sprite sleeps even if a suspend never comes. */
 export const SPRITE_IDLE_TIMEOUT_S = 10;
 const CALL_TIMEOUT_MS = 30_000;
@@ -28,6 +37,13 @@ export class SpritesError extends Error {}
 /** A cell's token, kept where the pool keeps it; never logged or returned. */
 export type CellToken = (cell: CellId) => Promise<string>;
 
+/** Workers cannot fetch with `redirect: "error"`, so a redirect is refused here: the cell's token never follows one. */
+async function refuseRedirect(response: Response, what: string): Promise<Response> {
+  if (response.status < 300 || response.status >= 400) return response;
+  await response.body?.cancel();
+  throw new SpritesError(`${what} with a redirect (${response.status})`);
+}
+
 export class SpriteProvider implements MachineProvider {
   readonly id = SPRITES;
   private readonly env: Env;
@@ -39,10 +55,11 @@ export class SpriteProvider implements MachineProvider {
   }
 
   private async call(cell: CellId, method: string, path: string, body?: unknown, timeoutMs = CALL_TIMEOUT_MS): Promise<Response> {
+    let response: Response;
     try {
-      return await fetch(`${this.env.SPRITES_API ?? SPRITES_API}${path}`, {
+      response = await fetch(`${this.env.SPRITES_API ?? SPRITES_API}${path}`, {
         method,
-        redirect: "error",
+        redirect: "manual",
         headers: { authorization: `Bearer ${await this.token(cell)}`, "content-type": "application/json", "sprites-api-beta": SPRITES_API_BETA },
         body: body === undefined ? undefined : JSON.stringify(body),
         signal: AbortSignal.timeout(timeoutMs),
@@ -50,6 +67,7 @@ export class SpriteProvider implements MachineProvider {
     } catch (error) {
       throw new SpritesError(`Sprites did not answer ${method} ${path}: ${String(error)}`);
     }
+    return refuseRedirect(response, `Sprites answered ${method} ${path}`);
   }
 
   private async json(cell: CellId, method: string, path: string, body?: unknown): Promise<Record<string, unknown>> {
@@ -74,16 +92,16 @@ export class SpriteProvider implements MachineProvider {
     const org = (listed.org ?? {}) as Record<string, unknown>;
     if (org.name !== undefined && org.name !== cell) throw new SpritesError(`This token reads ${String(org.name)}, not ${cell}`);
     const limit = typeof org.running_limit === "number" ? org.running_limit : null;
-    return { cell, runningLimit: limit, template: TEMPLATE_SPRITE };
+    return { cell, runningLimit: limit, template: templateSprite(this.env) };
   }
 
   async create(cell: CellId, name: MachineName): Promise<MachineRef> {
     const ref = this.ref(cell, name);
     const found = await this.call(cell, "GET", `/sprites/${name}`);
     await found.body?.cancel();
-    if (found.ok) throw new SpritesError("Machine name already in use.");
+    if (found.ok) throw new MachineNameTaken(name);
     if (found.status !== 404) throw new SpritesError(`Sprites answered GET /sprites/${name} with ${found.status}`);
-    await this.json(cell, "POST", `/sprites/${TEMPLATE_SPRITE}/fork`, { ...(this.env.BOT_TEMPLATE ? { id: this.env.BOT_TEMPLATE } : {}), new_sprite_name: name, url_settings: { auth: "sprite" } });
+    await this.json(cell, "POST", `/sprites/${templateSprite(this.env)}/fork`, { ...(this.env.BOT_TEMPLATE ? { id: this.env.BOT_TEMPLATE } : {}), new_sprite_name: name, url_settings: { auth: "sprite" } });
     const made = (await (await this.call(cell, "GET", `/sprites/${name}`)).json()) as Record<string, unknown>;
     if (made.organization !== undefined && made.organization !== cell) {
       await this.destroy({ ...ref, cell: String(made.organization) }).catch(() => {});
@@ -93,20 +111,21 @@ export class SpriteProvider implements MachineProvider {
   }
 
   async rebuildTemplate(cell: CellId): Promise<CellInfo> {
-    await this.json(cell, "POST", `/sprites/${TEMPLATE_SPRITE}/checkpoint`, {});
+    await this.json(cell, "POST", `/sprites/${templateSprite(this.env)}/checkpoint`, {});
     return this.cell(cell);
   }
 
   async wake(machine: MachineRef, body: string): Promise<{ woke: true } | CellFull> {
     const response = await fetch(`${machine.origin}/doorbell`, {
       method: "POST",
-      redirect: "error",
+      redirect: "manual",
       headers: { authorization: `Bearer ${await this.token(machine.cell)}`, "content-type": "application/json" },
       body,
       signal: AbortSignal.timeout(DOORBELL_TIMEOUT_MS),
     }).catch((error: unknown) => {
       throw new SpritesError(`The doorbell of ${machine.name} did not answer: ${String(error)}`);
     });
+    await refuseRedirect(response, `The doorbell of ${machine.name} answered`);
     const text = await response.text();
     if (response.status === 202 || response.ok) return { woke: true };
     if (response.status === 502 && /unavailable/i.test(text)) return { full: true, limit: 0 };

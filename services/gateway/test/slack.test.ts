@@ -113,7 +113,7 @@ describe("linking a workspace and giving a bot its own Slack app", () => {
     const refused = await gateway(`/hooks/slack/installed?code=bad&state=${back.searchParams.get("state")}`);
     expect(await refused.text()).toContain("Slack did not accept the install. Try connecting again.");
     const done = await gateway(`/hooks/slack/installed?code=good&state=${back.searchParams.get("state")}`);
-    expect([done.status, done.headers.get("location")]).toEqual([302, "https://app.example.com/bots/garden/info"]);
+    expect([done.status, done.headers.get("location")]).toEqual([302, "https://app.example.com/bots/garden/info?section=connections"]);
     expect(told).toEqual([[FOUNDER, "garden", { id: "slack", provider: "slack", label: "Garden Co" }, "slack"]]);
     expect(await rpc.slackLinks(session)).toEqual([{ team: "T1", label: "Garden Co", createdAt: clock }]);
     const again = await gateway(`/hooks/slack/installed?code=good&state=${back.searchParams.get("state")}`);

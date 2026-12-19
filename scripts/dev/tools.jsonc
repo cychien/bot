@@ -1,0 +1,12 @@
+// The tools Worker in the dev stack (stack.mjs): a dev bot's MCP server, reached through the tunnel as dev-tools.
+{
+  "$schema": "../../services/tools/node_modules/wrangler/config-schema.json",
+  "name": "bucky-dev-tools",
+  "main": "../../services/tools/src/index.ts",
+  "compatibility_date": "2026-11-01",
+  "compatibility_flags": ["nodejs_compat"],
+  "durable_objects": { "bindings": [{ "name": "SESSIONS", "class_name": "ToolSession" }] },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["ToolSession"] }],
+  "worker_loaders": [{ "binding": "LOADER" }],
+  "services": [{ "binding": "GATEWAY", "service": "bucky-dev-gateway", "entrypoint": "GatewayRpc" }]
+}

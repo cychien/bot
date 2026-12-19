@@ -3,6 +3,8 @@ import type { Settings } from "../../src/config";
 import type { SlackLinkView } from "../../../gateway/src/connector";
 import { ApiError, attachSlack, detachSlack, linkSlack, setSlackCanAsk, slackLinks } from "./api";
 import { NeededBy } from "./Abilities";
+import { SlackLogo } from "./ui/logos";
+import { Group, List, Problem, Row, RowButton, RowIcon } from "./ui/panel";
 
 type Person = { id: string; name: string };
 type Dialog = { kind: "link"; token: string } | { kind: "people"; people: Person[] } | { kind: "remove" };
@@ -82,39 +84,34 @@ export function Slack({ bot, info, offline, onInfo }: { bot: string; info: Setti
   const allowed = connection?.canAsk ?? [];
 
   return (
-    <section className="info-section">
-      <div className="info-section-head">
-        <h3>Slack</h3>
-        {!connection && (
-          <button className="quiet small-link" disabled={offline || busy || links === null} onClick={() => (workspace ? void install(workspace.team) : setDialog({ kind: "link", token: "" }))}>
-            {busy && !dialog ? "Opening Slack…" : "Add"}
-          </button>
+    <Group title="Slack">
+      {problem && !dialog && <Problem>{problem}</Problem>}
+      <List>
+        {connection ? (
+          <Row
+            lead={<RowIcon><SlackLogo size={15} /></RowIcon>}
+            title={connection.label}
+            detail={allowed.length === 0 ? "Answers only you" : `Answers you, ${names(allowed.map((p) => p.name))}`}
+            trail={
+              <RowButton disabled={offline || busy} onClick={() => setDialog({ kind: "people", people: allowed.length ? allowed : [{ id: "", name: "" }] })}>
+                Edit
+              </RowButton>
+            }
+          />
+        ) : (
+          <Row
+            lead={<RowIcon><SlackLogo size={15} /></RowIcon>}
+            title="Not connected"
+            detail={workspace ? `Mention it in ${workspace.label}` : "Mention it in your workspace"}
+            trail={
+              <RowButton disabled={offline || busy || links === null} onClick={() => (workspace ? void install(workspace.team) : setDialog({ kind: "link", token: "" }))}>
+                {busy && !dialog ? "Opening…" : "Connect"}
+              </RowButton>
+            }
+          />
         )}
-      </div>
+      </List>
       <NeededBy info={info} connector="slack" />
-      {problem && !dialog && (
-        <p className="error" role="alert">
-          {problem}
-        </p>
-      )}
-      {connection ? (
-        <ul className="library-list">
-          <li className="library-row">
-            <span className="library-text">
-              <span className="library-name">{connection.label}</span>
-              <span className="library-detail">{allowed.length === 0 ? "Answers only you" : `Answers you, ${names(allowed.map((p) => p.name))}`}</span>
-            </span>
-            <button className="quiet small-link" disabled={offline || busy} onClick={() => setDialog({ kind: "people", people: allowed.length ? allowed : [{ id: "", name: "" }] })}>
-              People
-            </button>
-            <button className="quiet small-link" disabled={offline || busy} onClick={() => setDialog({ kind: "remove" })}>
-              Remove
-            </button>
-          </li>
-        </ul>
-      ) : (
-        <p className="muted info-empty">{workspace ? `Not in Slack yet. Add it to ${workspace.label} to mention it there.` : "Not in Slack yet. Add it to mention it in your workspace."}</p>
-      )}
 
       <dialog ref={ref} className="confirm library-dialog info-dialog" aria-labelledby="slack-title" onClose={() => setDialog(null)}>
         {dialog?.kind === "link" && (
@@ -211,6 +208,9 @@ export function Slack({ bot, info, offline, onInfo }: { bot: string; info: Setti
               </p>
             )}
             <div className="confirm-actions">
+              <button type="button" className="quiet danger-text" disabled={busy} onClick={() => setDialog({ kind: "remove" })}>
+                Remove from Slack
+              </button>
               <button type="button" className="quiet" onClick={() => setDialog(null)}>
                 Cancel
               </button>
@@ -245,7 +245,7 @@ export function Slack({ bot, info, offline, onInfo }: { bot: string; info: Setti
           </form>
         )}
       </dialog>
-    </section>
+    </Group>
   );
 }
 

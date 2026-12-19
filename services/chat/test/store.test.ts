@@ -1,9 +1,11 @@
 // The client's state as frames arrive: messages per tab, the tab bar's marks, and a cache saved before tabs.
 import { describe, expect, it } from "vitest";
 import type { MessageView, ServerFrame, TabView } from "../src/clientwire";
-import type { Version } from "../src/config";
-import { describe as describe_, latestVersions } from "../web/src/history";
-import { EMPTY, type State, closedTabs, markOf, openTabs, reduce, runningCount } from "../web/src/store";
+import type { AbilityView } from "../src/abilities";
+import type { Settings, Version } from "../src/config";
+import { sectionCounts } from "../web/src/counts";
+import { change, describe as describe_, latestVersions } from "../web/src/history";
+import { EMPTY, type State, closedTabs, conversationStarted, markOf, openTabs, reduce, runningCount } from "../web/src/store";
 
 const tab = (id: string, extra: Partial<TabView> = {}): TabView => ({ id, bot: "brew", title: id, main: false, closedAt: null, running: false, queued: false, lastActivityAt: 0, model: null, effort: null, harness: "claude", ...extra });
 const message = (id: number, tabId: string, extra: Partial<MessageView> = {}): MessageView => ({
@@ -22,7 +24,7 @@ const message = (id: number, tabId: string, extra: Partial<MessageView> = {}): M
   ...extra,
 });
 const snapshot = (tabs: TabView[], messages: MessageView[]): State =>
-  reduce(EMPTY, { kind: "frame", frame: { t: "snapshot", seq: 1, bots: [{ id: "brew", name: "brew", online: true, state: "ready", paused: false, job: null, model: null, efforts: {}, harness: "claude", harnesses: ["claude"] }], tabs, messages, turns: [], commands: {}, models: {} } });
+  reduce(EMPTY, { kind: "frame", frame: { t: "snapshot", seq: 1, bots: [{ id: "brew", name: "brew", online: true, state: "ready", paused: false, job: null, model: null, efforts: {}, harness: "claude", harnesses: ["claude"], provider: "sprites", avatar: null }], tabs, messages, turns: [], commands: {}, models: {} } });
 
 describe("tabs in the client", () => {
   it("keeps each tab's messages apart, and lists open tabs Main first and closed ones last closed first", () => {
@@ -121,5 +123,50 @@ describe("the info column's history", () => {
     expect(describe_(version(1, "skill", "weekly", { removed: true }))).toBe("Removed skill weekly");
     expect(describe_(version(2, "soul", "", { undoes: 1 }))).toBe("Undid a change to soul");
     expect(describe_(version(3, "profile"))).toBe("Changed profile");
+  });
+
+  it("splits each version into a verb and what it touched, for the activity timeline", () => {
+    expect(change(version(1, "skill", "weekly", { added: true }))).toEqual({ verb: "added", what: "skill weekly" });
+    expect(change(version(2, "automation", "triage", { rule: true, removed: true }))).toEqual({ verb: "removed", what: "rule triage" });
+    expect(change(version(3, "soul", "", { undoes: 1 }))).toEqual({ verb: "undid a change to", what: "soul" });
+    expect(change(version(4, "instructions"))).toEqual({ verb: "changed", what: "instructions" });
+  });
+});
+
+describe("a bot's info sections", () => {
+  const settings = (extra: Partial<Settings>): Settings => ({ scope: "brew", rev: 1, synced: true, detail: null, items: [], history: [], runs: [], ...extra });
+  const ability = (name: string, installed: string | null, uses: string[]): AbilityView =>
+    ({ id: name.toLowerCase(), name, summary: "", installed, latest: "3", needs: [], actions: [], skills: [], uses: uses.map((use) => ({ use, invoke: null })), config: null, setup: null }) as AbilityView;
+
+  it("counts automations, connections, and skills, crediting installed abilities' skills", () => {
+    const info = settings({
+      items: [
+        { kind: "skill", key: "threat-model", body: { description: "", files: [] } },
+        { kind: "skill", key: "secret-scan", body: { description: "", files: [] } },
+        { kind: "automation", key: "digest", body: { title: "Digest", prompt: "", trigger: { on: "schedule", cron: "0 9 * * 1", timezone: "Asia/Taipei" }, conversation: "new", harness: null, model: null, effort: null, enabled: true } },
+        { kind: "soul", key: "", body: { text: "Calm." } },
+      ],
+      connections: [{ id: "c1", provider: "github", label: "acme", canAsk: [] }],
+      abilities: [ability("Coding", "3", ["./skills/eng"]), ability("Writing", null, ["./skills/draft"])],
+    });
+    expect(sectionCounts(info)).toEqual({ automations: 1, connections: 1, skills: 3 });
+  });
+
+  it("counts nothing for a bot with no settings yet", () => {
+    expect(sectionCounts(settings({}))).toEqual({ automations: 0, connections: 0, skills: 0 });
+  });
+});
+
+describe("a tab's conversation", () => {
+  const message = (id: number, role: MessageView["role"]): MessageView => ({ id, bot: "brew", tab: "main:brew", role, text: "", turn: null, outcome: null, clientId: null, attachments: [], card: null, process: null, at: 0 });
+
+  it("has not started while the tab holds only the Desk's notes", () => {
+    expect(conversationStarted([])).toBe(false);
+    expect(conversationStarted([message(1, "note")])).toBe(false);
+  });
+
+  it("has started once the owner or the bot said something", () => {
+    expect(conversationStarted([message(1, "note"), message(2, "owner")])).toBe(true);
+    expect(conversationStarted([message(1, "bot")])).toBe(true);
   });
 });

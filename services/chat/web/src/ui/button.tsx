@@ -1,0 +1,79 @@
+import { Loading03Icon } from "@hugeicons/core-free-icons";
+import { type AnchorHTMLAttributes, type ButtonHTMLAttributes, forwardRef, type ReactNode } from "react";
+import { cx } from "./cx";
+import { Icon, type IconData } from "./icon";
+
+export type ButtonVariant = "primary" | "secondary" | "ghost";
+export type ButtonSize = "sm" | "md" | "lg";
+
+const BASE =
+  "m-0 inline-flex shrink-0 cursor-pointer items-center justify-center gap-2 border-0 py-0 font-sans font-medium whitespace-nowrap no-underline transition-[background-color,box-shadow,color,opacity,scale] select-none active:scale-[0.98] disabled:pointer-events-none disabled:opacity-45 aria-disabled:pointer-events-none aria-disabled:opacity-45 outline-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ink/40";
+
+const VARIANTS: Record<ButtonVariant, string> = {
+  primary: "bg-ink text-white hover:bg-ink/90",
+  secondary: "bg-white text-ink shadow-button hover:shadow-button-hover hover:bg-canvas",
+  ghost: "bg-transparent text-ink-2 hover:bg-subtle hover:text-ink",
+};
+
+const SIZES: Record<ButtonSize, string> = {
+  sm: "h-7.5 rounded-sm px-3 text-13",
+  md: "h-9 rounded-md px-3.5 text-14",
+  lg: "h-10.5 rounded-lg px-4 text-14",
+};
+
+export function buttonClass({ variant = "secondary", size = "md", className }: { readonly variant?: ButtonVariant | undefined; readonly size?: ButtonSize | undefined; readonly className?: string | undefined } = {}): string {
+  return cx(BASE, VARIANTS[variant], SIZES[size], className);
+}
+
+interface OwnProps {
+  readonly variant?: ButtonVariant | undefined;
+  readonly size?: ButtonSize | undefined;
+  readonly icon?: IconData | undefined;
+  /** A leading mark that is not a Hugeicon, such as a brand logo. */
+  readonly lead?: ReactNode;
+  readonly children?: ReactNode;
+}
+
+/** `loading` keeps the label, swaps the leading icon for a spinner, and disables the button meanwhile. */
+export const Button = forwardRef<HTMLButtonElement, ButtonHTMLAttributes<HTMLButtonElement> & OwnProps & { readonly loading?: boolean | undefined }>(function Button(
+  { variant, size, icon, lead, loading = false, disabled, className, type = "button", children, ...props },
+  ref,
+) {
+  return (
+    <button ref={ref} type={type} disabled={disabled || loading} aria-busy={loading || undefined} className={buttonClass({ variant, size, className })} {...props}>
+      {loading ? <Icon icon={Loading03Icon} size={size === "sm" ? 16 : 18} className="animate-spin" /> : icon ? <Icon icon={icon} size={size === "sm" ? 16 : 18} /> : lead}
+      {children}
+    </button>
+  );
+});
+
+export const ButtonAnchor = forwardRef<HTMLAnchorElement, AnchorHTMLAttributes<HTMLAnchorElement> & OwnProps>(function ButtonAnchor({ variant, size, icon, lead, className, children, ...props }, ref) {
+  return (
+    <a ref={ref} className={buttonClass({ variant, size, className })} {...props}>
+      {icon ? <Icon icon={icon} size={size === "sm" ? 16 : 18} /> : lead}
+      {children}
+    </a>
+  );
+});
+
+/** A square button holding one icon; `label` is its accessible name and tooltip. */
+export const IconButton = forwardRef<HTMLButtonElement, ButtonHTMLAttributes<HTMLButtonElement> & { readonly icon: IconData; readonly label: string; readonly size?: "sm" | "md"; readonly iconSize?: number }>(
+  function IconButton({ icon, label, size = "md", iconSize, className, type = "button", ...props }, ref) {
+    return (
+      <button
+        ref={ref}
+        type={type}
+        aria-label={label}
+        title={label}
+        className={cx(
+          "m-0 grid shrink-0 cursor-pointer place-items-center rounded-md border-0 bg-transparent p-0 text-ink-3 outline-none transition-colors focus-visible:shadow-focus hover:bg-subtle hover:text-ink disabled:pointer-events-none disabled:opacity-40",
+          size === "sm" ? "size-7" : "size-8",
+          className,
+        )}
+        {...props}
+      >
+        <Icon icon={icon} size={iconSize ?? (size === "sm" ? 15 : 18)} />
+      </button>
+    );
+  },
+);

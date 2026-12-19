@@ -190,14 +190,28 @@ describe("machine RPC authorization", () => {
     expect(await rpc.identify(token)).toBeNull();
   });
 
-  it("never takes over a machine outside the pool, or one assigned to another account", async () => {
-    fly.status.set("bot-existing", "suspended");
-    expect(await pool().placeMachine(garden, "bot-existing")).toHaveProperty("error");
-    expect(await pool().placeMachine(garden, "bot-garden")).toEqual({ machine: ref("garden") });
-    expect(await pool().placeMachine(dana("garden"), "bot-garden")).toHaveProperty("error");
-    expect(await rpc.wakeMachine(DANA, garden.bot, ref("garden"), "message", null)).toHaveProperty("kind", "failed");
-    expect(await rpc.reportMachine(DANA, garden.bot, ref("garden"), report(1, 1))).toMatchObject({ held: false });
-    expect(fly.log).toEqual(["fork bot-garden"]);
+  it("never takes over a machine outside the pool, or one assigned to another account, and forks beside it instead", async () => {
+    fly.status.set("bot-garden", "suspended");
+    const beside = await pool().placeMachine(garden, "bot-garden");
+    const name = "machine" in beside ? beside.machine.name : "";
+    expect(name).toMatch(/^bot-garden-[a-z2-7]{6}$/);
+    expect(beside).toEqual({ machine: { provider: "sprites", cell: ORG, name, origin: spriteUrl(ORG, name) } });
+    expect(await pool().placeMachine(garden, "bot-garden")).toEqual(beside);
+    const other = await pool().placeMachine(dana("garden"), name);
+    expect("machine" in other && other.machine.name).toMatch(new RegExp(`^${name}-[a-z2-7]{6}$`));
+    const theirs = (beside as { machine: MachineRef }).machine;
+    expect(await rpc.wakeMachine(DANA, garden.bot, theirs, "message", null)).toHaveProperty("kind", "failed");
+    expect(await rpc.reportMachine(DANA, garden.bot, theirs, report(1, 1))).toMatchObject({ held: false });
+    expect(fly.log).toEqual([`fork ${name}`, `fork ${(other as { machine: MachineRef }).machine.name}`]);
+  });
+
+  it("gives up on a new bot whose every name another machine has, and frees its claim", async () => {
+    const handle = fly.handle.bind(fly);
+    fly.handle = (url, init) => (/\/sprites\/bot-fern[a-z2-7-]*$/.test(url) && (init?.method ?? "GET") === "GET" ? Response.json({ name: "taken", status: "suspended" }) : handle(url, init));
+    expect(await pool().placeMachine(who("fern"), "bot-fern")).toEqual({ error: expect.stringMatching(/^Could not make its machine: A machine named bot-fern-[a-z2-7]{6} already exists\.$/) });
+    fly.handle = handle;
+    expect(fly.log).toEqual([]);
+    expect(await pool().placeMachine(who("fern"), "bot-fern")).toEqual({ machine: ref("fern") });
   });
 
   it("only adopts a legacy project with its Ledger identity", async () => {

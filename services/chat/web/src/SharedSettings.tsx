@@ -2,62 +2,35 @@ import { useEffect, useRef, useState } from "react";
 import type { Change, Item, Settings, Skill } from "../../src/config";
 import { ApiError, botInfo, changeInfo } from "./api";
 import { LABEL, describe, latestVersions } from "./history";
-import { HARNESSES, HARNESS_NAMES, type HarnessId } from "../../src/wire";
 import { ModelSignIns } from "./ModelSignIns";
 import { Plan } from "./Plan";
-import { Routines, Rules } from "./Routines";
-import { GitHub } from "./GitHub";
-import { Google } from "./Google";
-import { Slack } from "./Slack";
-import { Abilities, AbilitySkills } from "./Abilities";
 
-type Editing =
-  | { kind: "profile"; name: string; job: string }
-  | { kind: "soul" | "instructions"; text: string }
-  | { kind: "skill"; key: string; fresh: boolean; text: string; files: Skill["files"] };
+type Editing = { kind: "instructions"; text: string } | { kind: "skill"; key: string; fresh: boolean; text: string; files: Skill["files"] };
+
+const SCOPE = "*";
 
 
 const NEW_SKILL = "---\nname: \ndescription: \n---\n\n";
 
-/** One scope's settings: a bot's, or `*` for what every bot of the account shares. Reloads whenever `seq` moves. */
-export function BotInfo({
-  scope,
-  title,
-  seq,
-  offline,
-  wide,
-  runs,
-  botName,
-  onBack,
-}: {
-  scope: string;
-  title: string;
-  seq: number | undefined;
-  offline: boolean;
-  wide: boolean;
-  /** The bot's harness and the ones its machine has, with how to pick one; none for the shared scope. */
-  runs?: { harness: HarnessId; harnesses: HarnessId[]; pick: (harness: HarnessId) => void };
-  /** The name the owner gave a bot, for the shared scope's Plan section. */
-  botName?: (id: string) => string | null;
-  onBack: () => void;
-}) {
+/** What every bot of the account shares: the plan, model sign-ins, instructions, and skills. Reloads whenever `seq`
+ * moves. */
+export function SharedSettings({ seq, offline, botName, onBack }: { seq: number | undefined; offline: boolean; botName: (id: string) => string | null; onBack: () => void }) {
   const [info, setInfo] = useState<Settings | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
   const [editing, setEditing] = useState<Editing | null>(null);
   const [busy, setBusy] = useState(false);
   const dialog = useRef<HTMLDialogElement>(null);
-  const shared = scope === "*";
 
   useEffect(() => {
     let live = true;
-    botInfo(scope).then(
+    botInfo(SCOPE).then(
       (next) => live && setInfo(next),
       (error: Error) => live && setProblem(error.message),
     );
     return () => {
       live = false;
     };
-  }, [scope, seq]);
+  }, [seq]);
 
   useEffect(() => {
     if (editing) dialog.current?.showModal();
@@ -69,7 +42,7 @@ export function BotInfo({
     setBusy(true);
     setProblem(null);
     try {
-      setInfo(await changeInfo(scope, info.rev, change));
+      setInfo(await changeInfo(SCOPE, info.rev, change));
       return true;
     } catch (error) {
       setProblem(error instanceof ApiError ? error.message : "Could not save. Check the connection and try again.");
@@ -82,38 +55,26 @@ export function BotInfo({
   async function save() {
     if (!editing) return;
     const item: Item =
-      editing.kind === "profile"
-        ? { kind: "profile", key: "", body: { name: editing.name, job: editing.job } }
-        : editing.kind === "skill"
-          ? { kind: "skill", key: editing.key, body: { description: "", files: [{ path: "SKILL.md", text: editing.text }, ...editing.files.filter((f) => f.path !== "SKILL.md")] } }
-          : { kind: editing.kind, key: "", body: { text: editing.text } };
+      editing.kind === "skill"
+        ? { kind: "skill", key: editing.key, body: { description: "", files: [{ path: "SKILL.md", text: editing.text }, ...editing.files.filter((f) => f.path !== "SKILL.md")] } }
+        : { kind: "instructions", key: "", body: { text: editing.text } };
     if (await apply({ op: "put", item })) setEditing(null);
   }
 
   const items = info?.items ?? [];
-  const profile = items.find((i) => i.kind === "profile")?.body as { name: string; job: string } | undefined;
-  const text = (kind: "soul" | "instructions") => (items.find((i) => i.kind === kind)?.body as { text: string } | undefined)?.text ?? "";
+  const instructions = (items.find((i) => i.kind === "instructions")?.body as { text: string } | undefined)?.text ?? "";
   const skills = items.filter((i): i is Extract<Item, { kind: "skill" }> => i.kind === "skill");
   const undoable = latestVersions(info?.history ?? []);
 
   return (
-    <section className="info" aria-label={shared ? "Shared settings" : `About ${title}`}>
+    <section className="info" aria-label="Shared settings">
       <header className="chat-head">
-        {wide ? (
-          <button className="quiet icon info-close" onClick={onBack} aria-label="Close bot info" title="Close">
-            <svg viewBox="0 0 20 20" width="18" height="18" aria-hidden="true">
-              <path d="M5 5l10 10M15 5L5 15" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" />
-            </svg>
-          </button>
-        ) : (
-          <button className="quiet back" onClick={onBack} aria-label="Back">
-            ‹
-          </button>
-        )}
+        <button className="quiet back" onClick={onBack} aria-label="Back">
+          ‹
+        </button>
         <div className="chat-title">
-          <h2>{shared ? "Shared settings" : "Bot info"}</h2>
-          {info && !shared && <p className={`status${info.synced ? "" : " busy"}`}>{info.synced ? "Up to date on the bot" : "Reaches the bot by its next message"}</p>}
-          {shared && <p className="status">Every bot reads these</p>}
+          <h2>Shared settings</h2>
+          <p className="status">Every bot reads these</p>
         </div>
       </header>
       <div className="info-body">
@@ -127,30 +88,11 @@ export function BotInfo({
           !problem && <p className="muted pad">Loading…</p>
         ) : (
           <>
-            {!shared && profile && (
-              <Section title="Profile" onEdit={() => setEditing({ kind: "profile", name: profile.name, job: profile.job })} disabled={offline}>
-                <p className="info-name">{profile.name}</p>
-                <Text value={profile.job} empty="No job description." />
-              </Section>
-            )}
-            {!shared && (
-              <Section title="Soul" onEdit={() => setEditing({ kind: "soul", text: text("soul") })} disabled={offline}>
-                <Text value={text("soul")} empty="How the bot speaks and behaves. Not set." />
-              </Section>
-            )}
-            {shared && <Plan offline={offline} botName={botName ?? (() => null)} />}
-            {shared && <ModelSignIns bot={null} offline={offline} />}
-            <Section title="Instructions" onEdit={() => setEditing({ kind: "instructions", text: text("instructions") })} disabled={offline}>
-              <Text value={text("instructions")} empty={shared ? "Instructions every bot follows. Not set." : "Instructions for this bot. Not set."} />
+            <Plan offline={offline} botName={botName} />
+            <ModelSignIns bot={null} offline={offline} />
+            <Section title="Instructions" onEdit={() => setEditing({ kind: "instructions", text: instructions })} disabled={offline}>
+              <Text value={instructions} empty="Instructions every bot follows. Not set." />
             </Section>
-            {runs && <AgentPicker {...runs} offline={offline} />}
-            {!shared && <ModelSignIns bot={scope} offline={offline} />}
-            {!shared && <Routines info={info} offline={offline} busy={busy} problem={editing ? null : problem} apply={apply} />}
-            {!shared && <Rules info={info} offline={offline} busy={busy} apply={apply} />}
-            {!shared && <Slack bot={scope} info={info} offline={offline} onInfo={setInfo} />}
-            {!shared && <GitHub bot={scope} info={info} offline={offline} onInfo={setInfo} />}
-            {!shared && <Google bot={scope} info={info} offline={offline} onInfo={setInfo} />}
-            {!shared && <Abilities info={info} offline={offline} busy={busy} apply={apply} />}
             <section className="info-section">
               <div className="info-section-head">
                 <h3>Skills</h3>
@@ -159,7 +101,7 @@ export function BotInfo({
                 </button>
               </div>
               {skills.length === 0 ? (
-                <p className="muted info-empty">No skills{shared ? " shared yet" : " of its own"}.</p>
+                <p className="muted info-empty">No skills shared yet.</p>
               ) : (
                 <ul className="library-list">
                   {skills.map((s) => (
@@ -181,7 +123,6 @@ export function BotInfo({
                   ))}
                 </ul>
               )}
-              {!shared && <AbilitySkills info={info} />}
             </section>
             {info.history.length > 0 && (
               <section className="info-section">
@@ -194,7 +135,7 @@ export function BotInfo({
                       <span className="library-text">
                         <span className="library-name">{describe(v)}</span>
                         <span className="library-detail">
-                          {when(v.at)} · {v.author === "user" ? "you" : v.author === "bot" ? info.items.find((i) => i.kind === "profile")?.body.name ?? "the bot" : v.author === "bucky" ? "Bucky" : v.author}
+                          {when(v.at)} · {v.author === "user" ? "you" : v.author === "bucky" ? "Bucky" : v.author}
                         </span>
                       </span>
                       {undoable.has(v.id) && !v.fixed && (
@@ -219,19 +160,7 @@ export function BotInfo({
             }}
           >
             <h3 id="info-edit-title">{editing.kind === "skill" ? (editing.fresh ? "New skill" : editing.key) : LABEL[editing.kind]}</h3>
-            {editing.kind === "profile" && (
-              <>
-                <label className="field-label">
-                  Name
-                  <input className="field" value={editing.name} maxLength={40} required onChange={(e) => setEditing({ ...editing, name: e.target.value })} />
-                </label>
-                <label className="field-label">
-                  Job
-                  <textarea className="field" rows={6} value={editing.job} onChange={(e) => setEditing({ ...editing, job: e.target.value })} />
-                </label>
-              </>
-            )}
-            {(editing.kind === "soul" || editing.kind === "instructions") && (
+            {editing.kind === "instructions" && (
               <textarea className="field" rows={12} value={editing.text} aria-label={LABEL[editing.kind]} autoFocus onChange={(e) => setEditing({ ...editing, text: e.target.value })} />
             )}
             {editing.kind === "skill" && (
@@ -318,30 +247,4 @@ function when(at: number): string {
   if (minutes < 1) return "just now";
   if (minutes < 60) return `${minutes} min ago`;
   return new Date(at).toLocaleString(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
-}
-
-/** Which harness the bot's new conversations start on. A conversation already going keeps its own. */
-function AgentPicker({ harness, harnesses, pick, offline }: { harness: HarnessId; harnesses: HarnessId[]; pick: (harness: HarnessId) => void; offline: boolean }) {
-  const missing = !harnesses.includes(harness);
-  return (
-    <section className="info-section">
-      <div className="info-section-head">
-        <h3 id="bot-agent">Agent</h3>
-      </div>
-      <div className="info-card agent-pick">
-        <div className="effort-options" role="radiogroup" aria-labelledby="bot-agent">
-          {HARNESSES.map((h) => (
-            <button key={h} type="button" role="radio" aria-checked={h === harness} className="effort-option" disabled={offline} onClick={() => h !== harness && pick(h)}>
-              {HARNESS_NAMES[h]}
-            </button>
-          ))}
-        </div>
-        <span className={`library-detail${missing ? " warn" : ""}`}>
-          {missing
-            ? `Its machine does not have ${HARNESS_NAMES[harness]} yet. New conversations wait until it does.`
-            : "New conversations start on this agent. One already going keeps its own."}
-        </span>
-      </div>
-    </section>
-  );
 }

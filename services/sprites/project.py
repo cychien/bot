@@ -113,6 +113,17 @@ def endpoints(workers):
     }
 
 
+def dev_endpoints():
+    """The dev stack's (scripts/dev/stack.mjs): its Workers run on the owner's machine, behind the bucky-dev tunnel."""
+    return {
+        "desk": f"wss://dev-app.{DOMAIN}/v1/box/connect",
+        "tools": f"https://dev-tools.{DOMAIN}/mcp",
+        "telemetry": f"https://dev-telemetry.{DOMAIN}/otlp/v1/logs",
+        "gateway": f"https://dev-gateway.{DOMAIN}",
+        "relay": f"https://land-relay.{WORKERS}",
+    }
+
+
 def secret_file(flag, path):
     try:
         st = path.stat()

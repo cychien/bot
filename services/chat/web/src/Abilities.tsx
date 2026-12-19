@@ -4,6 +4,7 @@ import type { ConfigValue } from "../../src/abilityFormat";
 import type { Change, Settings } from "../../src/config";
 import type { StepState } from "../../src/wire";
 import { askSetup, explain } from "./api";
+import { Hint } from "./ui/panel";
 
 const STATE: Record<StepState, string> = {
   done: "Done",
@@ -16,44 +17,8 @@ const STATE: Record<StepState, string> = {
 
 const CONNECTORS: Record<string, string> = { github: "GitHub", slack: "Slack", google: "Google" };
 
-/** The catalog's abilities for one bot: each offered with what it needs, or installed with its settings and the
- * setup that gets it ready, rendered from its manifest. */
-export function Abilities({ info, offline, busy, apply }: { info: Settings; offline: boolean; busy: boolean; apply: (change: Change) => Promise<boolean> }) {
-  const abilities = info.abilities ?? [];
-  if (abilities.length === 0) return null;
-  return (
-    <section className="info-section">
-      <div className="info-section-head">
-        <h3>Abilities</h3>
-      </div>
-      <ul className="library-list">
-        {abilities.map((a) => (
-          <li key={a.id}>
-            <div className="library-row">
-              <span className="library-text">
-                <span className="library-name">{a.name}</span>
-                <span className="library-detail">{a.summary}</span>
-                {a.installed === null && a.needs.length > 0 && <span className="library-detail">Needs {a.needs.map((n) => CONNECTORS[n.connector] ?? n.connector).join(" and ")}, which setup connects.</span>}
-              </span>
-              {a.installed === null ? (
-                <button className="quiet small-link" disabled={offline || busy} onClick={() => void apply({ op: "put", item: { kind: "ability", key: a.id, body: { version: a.latest } } })}>
-                  Install
-                </button>
-              ) : (
-                <button className="quiet small-link" disabled={offline || busy} onClick={() => void apply({ op: "remove", kind: "ability", key: a.id })}>
-                  Remove
-                </button>
-              )}
-            </div>
-            {a.installed !== null && <Installed bot={info.scope} ability={a} offline={offline} busy={busy} apply={apply} />}
-          </li>
-        ))}
-      </ul>
-    </section>
-  );
-}
-
-function Installed({ bot, ability, offline, busy, apply }: { bot: string; ability: AbilityView; offline: boolean; busy: boolean; apply: (change: Change) => Promise<boolean> }) {
+/** An installed ability's setup, rendered from its manifest: whether it is ready, and each step that gets it there. */
+export function Installed({ bot, ability, offline, busy, apply }: { bot: string; ability: AbilityView; offline: boolean; busy: boolean; apply: (change: Change) => Promise<boolean> }) {
   const [problem, setProblem] = useState<string | null>(null);
   const [asking, setAsking] = useState(false);
   const setup = ability.setup;
@@ -108,7 +73,7 @@ function Step({ step, ability, offline, busy, onRun, onSave }: { step: StepView;
         {step.optional ? " Optional." : ""}
       </span>
       {single?.detail && <span className={single.state === "failed" ? "library-detail warn" : "library-detail"}>{single.detail}</span>}
-      {step.kind === "connect" && single?.state === "todo" && <span className="library-detail">Add {CONNECTORS[step.connector ?? ""] ?? step.connector} to this bot above.</span>}
+      {step.kind === "connect" && single?.state === "todo" && <span className="library-detail">Add {CONNECTORS[step.connector ?? ""] ?? step.connector} in Connections.</span>}
       {step.kind === "external" && single && single.state !== "done" && (
         <span className="library-detail">
           {step.body}
@@ -251,28 +216,7 @@ function Input({ field, value, onChange }: { field: FieldView; value: ConfigValu
 /** Under a connector's heading: the installed abilities that need it. */
 export function NeededBy({ info, connector }: { info: Settings; connector: string }) {
   const names = (info.abilities ?? []).filter((a) => a.installed !== null && a.needs.some((n) => n.connector === connector)).map((a) => a.name);
-  return names.length ? <p className="info-needed">Needed by {names.join(" and ")}</p> : null;
-}
-
-/** In the bot's skills: what each installed ability brings, credited to it. The owner's own skills are listed apart. */
-export function AbilitySkills({ info }: { info: Settings }) {
-  const rows = (info.abilities ?? []).filter((a) => a.installed !== null).flatMap((a) => a.uses.map((u) => ({ ...u, ability: a.name })));
-  if (rows.length === 0) return null;
-  return (
-    <ul className="library-list ability-skills">
-      {rows.map((r) => (
-        <li key={`${r.ability}:${r.use}`} className="library-row">
-          <span className="library-text">
-            <span className="library-name">{r.use.replace(/^\.\/skills\//, "")}</span>
-            <span className="library-detail">
-              From {r.ability}
-              {r.invoke === "manual" ? ", started by you" : r.invoke === "auto" ? ", used when it fits" : ""}
-            </span>
-          </span>
-        </li>
-      ))}
-    </ul>
-  );
+  return names.length ? <Hint>Needed by {names.join(" and ")}.</Hint> : null;
 }
 
 function ago(at: number): string {

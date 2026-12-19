@@ -112,8 +112,9 @@ export interface GithubRepoInfo {
 
 /** The owner's Google actions, made with their client session; the account is the session's. */
 export interface GoogleContract {
-  /** The account's Google grants, and where to grant one more (consent comes back to `bot`'s settings). */
-  googleLinks(token: string, bot: string): Promise<{ links: { subject: string; label: string; products: string[] }[]; connectUrl: string | null } | { error: string }>;
+  /** The account's Google grants, and where to grant one more for `products`, all of them unless named (consent comes
+   * back to `bot`'s settings). */
+  googleLinks(token: string, bot: string, products?: string[]): Promise<{ links: { subject: string; label: string; products: string[] }[]; connectUrl: string | null } | { error: string }>;
   googleAttach(token: string, bot: string, subject: string, products: string[]): Promise<{ subject: string; label: string; products: string[] } | { error: string }>;
   googleConnection(token: string, bot: string): Promise<{ subject: string; label: string; products: string[] } | null | { error: string }>;
   googleDetach(token: string, bot: string): Promise<{ ok: true } | { error: string }>;

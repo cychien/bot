@@ -32,6 +32,8 @@ export interface Project {
   cell?: string | null;
   /** The account's share on its provider while its wake waits behind the account's own running bots, else null. */
   waitingShare: number | null;
+  /** The hash of its picture, which names the picture's URL; null without one. */
+  avatar: string | null;
 }
 
 export type BotState = "making" | "ready" | "failed" | "deleting";

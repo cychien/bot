@@ -56,10 +56,11 @@ async function send(method: string, path: string, headers: Record<string, string
   return { status: response.status, headers: response.headers, text: await response.text() };
 }
 
-test("forwards a signed request to its one upstream, streamed, without the relay's own headers", async () => {
+test("forwards a signed request to its one upstream, streamed, without the relay's own headers or Cloudflare's", async () => {
   seen = [];
   const path = "/backend-api/codex/responses?stream=1";
-  const answer = await send("POST", path, { ...signed("POST", path), authorization: "Bearer at", "chatgpt-account-id": "acct", "content-type": "application/json" }, '{"x":1}');
+  const stamped = { "cf-worker": "hirebucky.com", "cf-connecting-ip": "203.0.113.9", "cdn-loop": "cloudflare; loops=1", via: "1.1 fly.io", "x-forwarded-for": "203.0.113.9" };
+  const answer = await send("POST", path, { ...signed("POST", path), ...stamped, authorization: "Bearer at", "chatgpt-account-id": "acct", "content-type": "application/json" }, '{"x":1}');
   assert.equal(answer.status, 200);
   assert.equal(answer.text, "data: one\n\ndata: two\n\n");
   assert.equal(seen.length, 1);
@@ -69,6 +70,7 @@ test("forwards a signed request to its one upstream, streamed, without the relay
   assert.equal(seen[0].headers["chatgpt-account-id"], "acct");
   assert.equal(seen[0].headers["x-relay-mac"], undefined);
   assert.equal(seen[0].headers["x-relay-at"], undefined);
+  for (const name of Object.keys(stamped)) assert.equal(seen[0].headers[name], undefined, name);
 });
 
 test("refuses an unsigned, stale, or re-aimed request and never reaches the upstream", async () => {

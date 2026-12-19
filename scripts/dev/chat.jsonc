@@ -1,0 +1,12 @@
+// The chat Worker in the dev stack (stack.mjs). Vite serves the client and proxies /v1 here, so it has no assets.
+{
+  "$schema": "../../services/chat/node_modules/wrangler/config-schema.json",
+  "name": "bucky-dev-chat",
+  "main": "../../services/chat/src/index.ts",
+  "compatibility_date": "2026-11-01",
+  "durable_objects": { "bindings": [{ "name": "DESK", "class_name": "Desk" }, { "name": "TERMINALS", "class_name": "Terminal" }] },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Desk"] }, { "tag": "v2", "new_sqlite_classes": ["Terminal"] }],
+  "r2_buckets": [{ "binding": "FILES", "bucket_name": "chat-files" }],
+  "services": [{ "binding": "GATEWAY", "service": "bucky-dev-gateway", "entrypoint": "GatewayRpc" }],
+  "vars": { "TIMEZONE": "Asia/Taipei", "RP_ID": "127.0.0.1" }
+}

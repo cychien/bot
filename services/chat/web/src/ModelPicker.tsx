@@ -1,7 +1,9 @@
+import { CheckIcon } from "@hugeicons/core-free-icons";
 import { useEffect, useRef, useState } from "react";
 import { type Catalogs, DEFAULT_MODEL, type ModelOption } from "../../src/clientwire";
 import { HARNESS_NAMES, type HarnessId } from "../../src/wire";
 import { effortLabel, optionOf, rememberedEffort } from "./models";
+import { Icon } from "./ui/icon";
 
 /** The `/model` picker for one tab: the agent its conversation runs on, a model from that agent's list, and its
  * reasoning effort. Another agent moves the conversation, which keeps what was said. */
@@ -95,7 +97,7 @@ export function ModelPicker(props: {
                   {m.description && <span className="model-description">{m.description}</span>}
                 </span>
                 <span className="model-check" aria-hidden="true">
-                  {m.value === model ? "✓" : ""}
+                  {m.value === model && <Icon icon={CheckIcon} size={16} />}
                 </span>
               </button>
             ))}

@@ -65,13 +65,14 @@ export interface Occupancy {
   runningLimit: number;
 }
 
-/** One machine provider. Every verb is safe to repeat: a create of an existing name returns it, a wake of a running
- * machine is a no-op, a suspend or destroy of one already there succeeds. One contract suite proves an implementation. */
+/** One machine provider. Every verb is safe to repeat: a wake of a running machine is a no-op, a suspend or destroy of
+ * one already there succeeds. One contract suite proves an implementation. */
 export interface MachineProvider {
   readonly id: ProviderId;
   cell(cell: CellId): Promise<CellInfo>;
   /** A new machine from the cell's own template. Takes no running slot and does not wake the template; the machine
-   * comes back cold, so its first wake pays a cold boot. Refused when the provider placed it in another cell. */
+   * comes back cold, so its first wake pays a cold boot. Refused when the provider placed it in another cell, and with
+   * MachineNameTaken when a machine already has the name. */
   create(cell: CellId, name: MachineName): Promise<MachineRef>;
   /** Rebuild the cell's template (a new checkpoint). Wakes the template, so the pool admits it like a wake first and
    * frees the slot when this returns. */
@@ -105,6 +106,13 @@ export interface MachineOption {
 
 /** Fly Sprites, the first machine provider. */
 export const SPRITES = "sprites";
+
+/** A create refused because a machine the pool may not take over already has the name. */
+export class MachineNameTaken extends Error {
+  constructor(name: MachineName) {
+    super(`A machine named ${name} already exists.`);
+  }
+}
 
 /** A create refused because no cell of the provider can sell the account another slot. */
 export const OUT_OF_STOCK = "out_of_stock";

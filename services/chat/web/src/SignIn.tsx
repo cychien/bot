@@ -1,0 +1,174 @@
+import { AlertCircleIcon, Mail01Icon } from "@hugeicons/core-free-icons";
+import { type ReactNode, useEffect, useRef, useState } from "react";
+import { signInRefusal } from "../../../gateway/src/signinText";
+import { enroll, explain, googleSignInUrl, signIn, signInMethods } from "./api";
+import { Button, ButtonAnchor } from "./ui/button";
+import { Input } from "./ui/field";
+import { Icon } from "./ui/icon";
+import { GoogleLogo } from "./ui/logos";
+import { SIGNED_IN, WINDOW_SIGN_IN, framed } from "./signInWindow";
+import { BuckyMark, Lockup, warmHero } from "./ui/mark";
+
+export const INVITE = "invite";
+const SPENT_INVITE = new Set(["invite_unknown", "invite_used", "invite_expired"]);
+
+interface Arrival {
+  invite: string | null;
+  refused: string | null;
+  /** The refusal was for signing up without an invite. */
+  uninvited: boolean;
+}
+
+/** What the sign-in page was opened with: an invite link's code, and why the last sign-in did not happen. Both are
+ * dropped from the address bar; the invite stays in this tab until it signs in, so a reload or a cancelled Google
+ * sign-in keeps it. */
+function arrival(): Arrival {
+  const query = new URLSearchParams(location.search);
+  const linked = query.get("invite")?.trim();
+  const reason = query.get("signin_error");
+  if (linked) sessionStorage.setItem(INVITE, linked);
+  if (reason && SPENT_INVITE.has(reason)) sessionStorage.removeItem(INVITE);
+  if (query.has("invite") || query.has("signin_error")) {
+    query.delete("invite");
+    query.delete("signin_error");
+    history.replaceState(null, "", `${location.pathname}${query.size ? `?${query}` : ""}`);
+  }
+  return { invite: sessionStorage.getItem(INVITE), refused: signInRefusal(reason), uninvited: reason === "invite_required" };
+}
+
+/** One way in: Google, which also makes the account. A passkey and an enroll code remain only where Google sign-in is
+ * not set up. */
+export function SignIn({ onSignedIn }: { onSignedIn: () => void }) {
+  const [{ invite, refused, uninvited }] = useState(arrival);
+  const [google, setGoogle] = useState<boolean | null>(null);
+  const [enrolling, setEnrolling] = useState(false);
+  const [code, setCode] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState(refused ?? "");
+
+  useEffect(warmHero, []);
+
+  const signedIn = useRef(onSignedIn);
+  signedIn.current = onSignedIn;
+  useEffect(() => {
+    const channel = new BroadcastChannel(SIGNED_IN);
+    channel.onmessage = () => signedIn.current();
+    return () => channel.close();
+  }, []);
+
+  useEffect(() => {
+    signInMethods().then(
+      (m) => setGoogle(m.google),
+      () => setGoogle(false),
+    );
+  }, []);
+
+  async function run(work: () => Promise<void>) {
+    setBusy(true);
+    setError("");
+    try {
+      await work();
+      onSignedIn();
+    } catch (e) {
+      setError(explain(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const invited = invite !== null && !error;
+  const next = location.pathname + location.search;
+  return (
+    <div className="flex min-h-full flex-col bg-white font-sans text-15 text-ink antialiased [color-scheme:light]">
+      <header className="flex items-center justify-between px-5 pt-[max(--spacing(5),env(safe-area-inset-top))] pb-5 sm:px-8 sm:py-6">
+        <Lockup />
+        <span className="text-13 text-ink-3 max-sm:hidden">Invite-only beta</span>
+      </header>
+      <main className="grid flex-1 place-items-center px-6 pb-18">
+        <div className="flex w-full max-w-85 flex-col items-center text-center">
+          <BuckyMark size={64} className="max-sm:size-14 max-sm:h-auto" />
+          <h1 className="m-0 mt-6 text-28 font-semibold tracking-[-0.025em] text-ink">{invited ? "You’re invited" : "Sign in to Bucky"}</h1>
+          <p className="m-0 mt-2 text-ink-2">{invited ? "Sign up with Google to make your first bot." : "Your bots, each on its own computer."}</p>
+          {error ? (
+            <Notice tone="error">{error}</Notice>
+          ) : invited ? (
+            <Notice tone="invite">You have an invite. It works once and stays in this tab until you finish.</Notice>
+          ) : null}
+          <div className={`w-full ${error || invited ? "mt-7" : "mt-8"}`}>
+            {google === null ? (
+              <div className="h-11" aria-busy="true" />
+            ) : google ? (
+              <ButtonAnchor
+                href={googleSignInUrl(invite, next)}
+                onClick={(event) => {
+                  if (!framed()) return;
+                  event.preventDefault();
+                  window.open(googleSignInUrl(invite, WINDOW_SIGN_IN), "bucky-signin", "popup,width=520,height=680");
+                }}
+                variant="secondary"
+                lead={<GoogleLogo size={18} />}
+                className="h-11 w-full gap-2.5 rounded-lg text-15 shadow-google hover:shadow-google"
+              >
+                Continue with Google
+              </ButtonAnchor>
+            ) : enrolling ? (
+              <form
+                className="grid gap-2.5 text-left"
+                onSubmit={(event) => {
+                  event.preventDefault();
+                  void run(() => enroll(code));
+                }}
+              >
+                <label htmlFor="code" className="text-13 font-medium text-ink">
+                  Code from the gateway’s admin page
+                </label>
+                <Input
+                  id="code"
+                  value={code}
+                  onChange={(e) => setCode(e.target.value)}
+                  autoComplete="one-time-code"
+                  autoCapitalize="characters"
+                  spellCheck={false}
+                  placeholder="ABCD2345"
+                  required
+                  className="h-11"
+                  controlClassName="tracking-[0.12em] uppercase"
+                />
+                <Button type="submit" variant="primary" size="lg" loading={busy} disabled={code.trim().length < 8} className="w-full">
+                  Set up a passkey
+                </Button>
+                <Button variant="ghost" size="sm" className="justify-self-center" onClick={() => setEnrolling(false)}>
+                  I already have a passkey here
+                </Button>
+              </form>
+            ) : (
+              <div className="grid gap-2.5">
+                <Button variant="primary" size="lg" loading={busy} className="w-full" onClick={() => void run(signIn)}>
+                  Sign in with passkey
+                </Button>
+                <Button variant="ghost" size="sm" className="justify-self-center" onClick={() => setEnrolling(true)}>
+                  First time on this device?
+                </Button>
+              </div>
+            )}
+          </div>
+          {import.meta.env.DEV && (
+            <ButtonAnchor href="/__dev/signin" variant="ghost" size="sm" className="mt-3">
+              Dev: sign in as the owner
+            </ButtonAnchor>
+          )}
+          {google && <p className="m-0 mt-4 text-12 text-ink-3">{uninvited ? "Have an invite? Open the link from your email." : "New here? The same button creates your account."}</p>}
+        </div>
+      </main>
+    </div>
+  );
+}
+
+function Notice({ tone, children }: { tone: "invite" | "error"; children: ReactNode }) {
+  return (
+    <p role={tone === "error" ? "alert" : undefined} className={`m-0 mt-4 flex w-full gap-2.5 rounded-lg px-3.5 py-3 text-left text-13 ${tone === "error" ? "bg-bad-soft text-bad-ink" : "bg-wash text-wash-ink"}`}>
+      <Icon icon={tone === "error" ? AlertCircleIcon : Mail01Icon} size={16} className="mt-0.5" />
+      <span>{children}</span>
+    </p>
+  );
+}

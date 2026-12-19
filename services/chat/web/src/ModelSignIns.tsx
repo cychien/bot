@@ -1,6 +1,10 @@
 import { useEffect, useRef, useState } from "react";
 import type { ModelLoginView, ModelProvider, ModelSettings } from "../../../gateway/src/modelauth";
-import { ApiError, addModelKey, addModelSignIn, modelSettings, pickModelLogin, removeModelLogin } from "./api";
+import { ApiError, addModelKey, modelSettings, pickModelLogin, removeModelLogin } from "./api";
+import { signInWithChatgpt } from "./chatgptSignIn";
+import { ClaudeLogo, OpenAILogo } from "./ui/logos";
+import { Menu, MenuItem } from "./ui/menu";
+import { Empty, Group, List, Problem, Row, RowButton, RowIcon } from "./ui/panel";
 
 const PROVIDER: Record<ModelProvider, string> = { anthropic: "Claude", openai: "OpenAI" };
 const KIND: Record<ModelLoginView["kind"], string> = { subscription: "Subscription", "api-key": "API key" };
@@ -69,23 +73,14 @@ export function ModelSignIns({ bot, offline, title = "Model sign-ins", onLogins 
     }
   }
 
-  async function signInWithChatgpt() {
+  async function startChatgpt() {
     const run = ++polling.current;
     setProblem(null);
     try {
-      const started = await addModelSignIn("openai", { start: true });
-      if (!("pending" in started)) throw new ApiError("The sign-in did not start. Try again.", 502);
-      const { code, url, poll, interval } = started.pending;
-      setAdding((a) => (a ? { ...a, code: { code, url } } : a));
-      while (polling.current === run) {
-        await new Promise((r) => setTimeout(r, Math.max(interval, 2) * 1000));
-        if (polling.current !== run) return;
-        const answer = await addModelSignIn("openai", { finish: poll });
-        if ("waiting" in answer) continue;
-        await reload();
-        setAdding(null);
-        return;
-      }
+      await signInWithChatgpt((code) => setAdding((a) => (a ? { ...a, code } : a)), () => polling.current !== run);
+      if (polling.current !== run) return;
+      await reload();
+      setAdding(null);
     } catch (error) {
       if (polling.current !== run) return;
       setProblem(problemOf(error));
@@ -100,48 +95,43 @@ export function ModelSignIns({ bot, offline, title = "Model sign-ins", onLogins 
 
   if (bot) {
     return (
-      <section className="info-section">
-        <div className="info-section-head">
-          <h3>Model sign-in</h3>
-        </div>
-        {problem && (
-          <p className="error" role="alert">
-            {problem}
-          </p>
-        )}
+      <Group title="Model sign-in">
+        {problem && <Problem>{problem}</Problem>}
         {!settings ? (
-          !problem && <p className="muted info-empty">Loading…</p>
+          !problem && <p className="m-0 text-13 text-ink-3">Loading…</p>
         ) : providers.length === 0 ? (
-          <p className="muted info-empty">No model sign-in yet. Add one in Shared settings.</p>
+          <Empty>No model sign-in yet. Add one in Shared settings.</Empty>
         ) : (
-          <div className="info-card model-picks">
+          <List>
             {providers.map((p) => {
               const running = logins.find((l) => l.id === (own[p] ?? defaults[p]));
               return (
-                <label key={p} className="field-label">
-                  {PROVIDER[p]}
-                  <select
-                    className="field"
-                    value={own[p] ?? ""}
-                    disabled={busy || offline}
-                    onChange={(e) => void act(() => pickModelLogin(bot, p, e.target.value || null))}
-                  >
-                    <option value="">Account default</option>
-                    {logins
-                      .filter((l) => l.provider === p)
-                      .map((l) => (
-                        <option key={l.id} value={l.id}>
-                          {l.label}
-                        </option>
-                      ))}
-                  </select>
-                  {running && <span className={`library-detail${running.state === "expired" ? " warn" : ""}`}>Runs on {running.label}{running.state === "expired" ? ", which expired" : ""}</span>}
-                </label>
+                <Row
+                  key={p}
+                  lead={<RowIcon>{p === "anthropic" ? <ClaudeLogo size={15} /> : <OpenAILogo size={15} />}</RowIcon>}
+                  title={PROVIDER[p]}
+                  detail={running ? `${own[p] ? "" : "Account default: "}${running.label}${running.state === "expired" ? ", which expired" : ""}` : "None picked"}
+                  warn={running?.state === "expired"}
+                  trail={
+                    <Menu align="end" width={240} trigger={<RowButton disabled={busy || offline}>Change</RowButton>}>
+                      <MenuItem checked={!own[p]} onSelect={() => void act(() => pickModelLogin(bot, p, null))}>
+                        Account default
+                      </MenuItem>
+                      {logins
+                        .filter((l) => l.provider === p)
+                        .map((l) => (
+                          <MenuItem key={l.id} checked={own[p] === l.id} onSelect={() => void act(() => pickModelLogin(bot, p, l.id))}>
+                            {l.label}
+                          </MenuItem>
+                        ))}
+                    </Menu>
+                  }
+                />
               );
             })}
-          </div>
+          </List>
         )}
-      </section>
+      </Group>
     );
   }
 
@@ -223,7 +213,7 @@ export function ModelSignIns({ bot, offline, title = "Model sign-ins", onLogins 
                     <p className="muted device-step">Waiting for ChatGPT…</p>
                   </>
                 ) : (
-                  <button type="button" className="primary" disabled={offline} onClick={() => void signInWithChatgpt()}>
+                  <button type="button" className="primary" disabled={offline} onClick={() => void startChatgpt()}>
                     Sign in with ChatGPT
                   </button>
                 )}

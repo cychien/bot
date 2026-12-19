@@ -43,6 +43,15 @@ The egress relay is not a Worker: `fly deploy --ha=true` from `services/egress`,
 the gateway's `EGRESS_RELAY_SECRET`. The gateway's `EGRESS_RELAY_URL` names it; while either is unset, a ChatGPT
 request answers 503.
 
+## Run it locally
+
+`npm run dev` at the repo root runs the gateway, chat, tools and telemetry Workers under wrangler and the client on Vite
+(`http://127.0.0.1:5173`), against the real services: Google sign-in, Sprites, ChatGPT and Claude, and Polar's
+sandbox when `.dev.vars` names it. Bots on Sprites reach the local Workers through the `bucky-dev` Cloudflare tunnel, as
+`dev-app`, `dev-gateway`, `dev-tools` and `dev-telemetry.hirebucky.com`, so they fork from `bot-template-dev`, built
+with `template.py build --dev` beside production's `bot-template`. `.dev.vars.example` lists what `.dev.vars` needs; local state and logs live in
+`.wrangler/dev`.
+
 ## Staging
 
 `chat-staging` is chat with its own Desk, files, and `workers.dev` origin, for measuring and developing against a Desk
