@@ -138,6 +138,38 @@ describe("a signed-in device", () => {
     void box;
   });
 
+  it("delivers the snapshot on upgrade and suppresses just the matching compatibility hello", async () => {
+    expect((await socket("cs_made-up", "?hello=info")).status).toBe(401);
+    await Box.connect();
+    const phone = await socket("cs_phone", "?hello=info");
+    await vi.waitFor(() => expect(phone.frames).toMatchObject([{ t: "snapshot", bots: [{ id: "brew-site" }] }]));
+    const hello = JSON.stringify({ t: "hello", since: null, caps: ["info"] });
+    phone.ws!.send(hello);
+    await tick(0);
+    expect(phone.frames).toHaveLength(1);
+    phone.ws!.send(hello);
+    await tick(0);
+    expect(phone.frames).toHaveLength(2);
+  });
+
+  it("replays missed events on upgrade and recovers a cursor ahead of the Desk", async () => {
+    await Box.connect();
+    const first = await device();
+    const cursor = first.frames[0]!.seq;
+    await first.send({ t: "tab", bot: "brew-site", tab: "new-tab", op: "open" });
+    const phone = await socket("cs_phone", "?hello=info&since=" + cursor);
+    await vi.waitFor(() => expect(phone.frames.at(-1)).toMatchObject({ t: "ready" }));
+    expect(phone.frames[0]).toMatchObject({ t: "event", seq: cursor + 1 });
+    const { seq } = phone.frames.at(-1) as { seq: number };
+    const back = await socket("cs_phone", "?hello=info&since=" + seq);
+    await vi.waitFor(() => expect(back.frames).toEqual([{ t: "ready", seq }]));
+    back.ws!.send(JSON.stringify({ t: "hello", since: null, caps: ["info"] }));
+    await tick(0);
+    expect(back.frames.at(-1)).toMatchObject({ t: "snapshot", seq });
+    const stale = await socket("cs_phone", "?hello=info&since=" + (seq + 1));
+    await vi.waitFor(() => expect(stale.frames).toMatchObject([{ t: "snapshot", seq }]));
+  });
+
   it("is signed out everywhere by signing out, and its socket closes once the session is rechecked", async () => {
     const phone = await socket("cs_phone");
     let closed: number | null = null;

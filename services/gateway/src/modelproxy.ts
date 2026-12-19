@@ -7,7 +7,7 @@
 // is handed the finished request and holds nothing at rest.
 import type { Env } from "./env";
 import type { Identity } from "./identity";
-import { LEND_MS, type MachineAuth, type ModelCredential, type ModelLoginKind, type ModelProvider } from "./modelauth";
+import { LEND_MS, type MachineAuth, type MachineLogins, type ModelCredential, type ModelProvider } from "./modelauth";
 import { recordCall } from "./telemetry";
 import { chatgptPlaceholder, dropEpochs, machineCaller, placeholder, presentedToken, type MachineCaller } from "./tokens";
 import { base64url } from "./util";
@@ -280,19 +280,19 @@ export function machineGitConfig(gatewayOrigin: string, token: string): Record<s
 /** The routes and placeholders for one bot's machine. The only secret-like value in it is the machine's own bot token,
  * which the machine already holds. Answers `GET /v1/machine/auth`. */
 export async function machineAuth(env: Env, who: Identity, token: string, gatewayOrigin: string): Promise<MachineAuth> {
-  const kinds = await vault(env, who.account).modelKinds(who.bot);
-  const claude = kinds.anthropic
+  const logins = await vault(env, who.account).machineLogins(who.account, who.bot);
+  const claude = logins.anthropic
     ? {
         env: {
           ANTHROPIC_BASE_URL: `${gatewayOrigin}/model/anthropic`,
           CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1",
-          ...(kinds.anthropic === "api-key"
+          ...(logins.anthropic === "api-key"
             ? { ANTHROPIC_API_KEY: placeholder("anthropic-key", token) }
             : { CLAUDE_CODE_OAUTH_TOKEN: placeholder("anthropic-subscription", token) }),
         },
       }
     : null;
-  return { claude, codex: await codexAuth(env, who, kinds.openai, token, gatewayOrigin), git: machineGitConfig(gatewayOrigin, token) };
+  return { claude, codex: codexAuth(logins.openai, token, gatewayOrigin), git: machineGitConfig(gatewayOrigin, token) };
 }
 
 const toml = (value: string) => JSON.stringify(value);
@@ -300,8 +300,9 @@ const toml = (value: string) => JSON.stringify(value);
 /** Codex's routes: an API key through a provider of the gateway's, keyed by the placeholder; a ChatGPT sign-in through
  * the gateway's ChatGPT route, signed in with a placeholder login whose account id is the real one, since ChatGPT
  * routes by it. */
-async function codexAuth(env: Env, who: Identity, kind: ModelLoginKind | undefined, token: string, gatewayOrigin: string): Promise<MachineAuth["codex"]> {
-  if (kind === "api-key") {
+function codexAuth(account: MachineLogins["openai"], token: string, gatewayOrigin: string): MachineAuth["codex"] {
+  if (!account) return null;
+  if (account.kind === "api-key") {
     return {
       env: { BUCKY_OPENAI_KEY: placeholder("openai-key", token) },
       config: {
@@ -314,9 +315,6 @@ async function codexAuth(env: Env, who: Identity, kind: ModelLoginKind | undefin
       chatgpt: null,
     };
   }
-  if (kind !== "subscription") return null;
-  const account = await vault(env, who.account).chatgptIdentity(who.account, who.bot);
-  if (!account) return null;
   return {
     env: {},
     config: { chatgpt_base_url: toml(`${gatewayOrigin}/model/chatgpt/backend-api/`), openai_base_url: toml(`${gatewayOrigin}/model/chatgpt/backend-api/codex`) },

@@ -443,6 +443,21 @@ describe("waking a Sprite", () => {
     expect(connecting.turns().map((f) => f.turn)).toEqual([t.turn]);
   });
 
+  it("streams text and steps without rewriting the watchdog, which still detects a silent box", async () => {
+    const box = await project();
+    const t = await ask(box, "hello");
+    await box.durable({ t: "started", turn: t.turn, session: t.session, at: now() });
+    fallSilent();
+    const alarms = await runInDurableObject(desk(env), (_, state) => vi.spyOn(state.storage, "setAlarm"));
+    await box.send({ t: "delta", turn: t.turn, text: "Hi" });
+    await box.send({ t: "progress", turn: t.turn, steps: [{ kind: "text", text: "Hi" }] });
+    expect(phone.frames.some((f) => f.t === "delta" && f.text === "Hi")).toBe(true);
+    expect(phone.frames.some((f) => f.t === "step")).toBe(true);
+    expect(alarms).not.toHaveBeenCalled();
+    await tick(90_001);
+    expect(box.closed?.code).toBe(4000);
+  });
+
   it("drops a link silent past 90 s, as a Sprite suspended mid-turn leaves it, and rings for the turn its box held", async () => {
     const box = await project();
     const t = await ask(box, "hi");
@@ -484,6 +499,36 @@ describe("waking a Sprite", () => {
     expect(box.turns()).toEqual([]);
     expect(await wakes()).toEqual([]);
     expect((await ask(box, "hello")).session).toEqual(hint!.session.id);
+  });
+
+  it("warms a still focused tab once when configuration catches up, even with two devices", async () => {
+    const box = await Box.connect("bot-brew", { caps: ["config", "warm"] });
+    await rows("UPDATE projects SET rev = 1 WHERE name = 'brew-site'");
+    phone = await device();
+    const other = await device();
+    for (const client of [phone, other]) await client.send({ t: "focus", bot: "brew-site" });
+    const hints = () => box.received.filter((f) => f.t === "warm");
+    await box.send({ t: "synced", rev: 1, ok: false, detail: "retry" });
+    expect(hints()).toEqual([]);
+    await box.send({ t: "synced", rev: 1, ok: true, detail: null });
+    await box.send({ t: "synced", rev: 1, ok: true, detail: null });
+    expect(hints()).toHaveLength(1);
+    expect(box.turns()).toEqual([]);
+    expect((await ask(box, "hello")).session).toEqual(hints()[0]!.session.id);
+  });
+
+  it("does not prewarm a tab left or sent to while config was catching up", async () => {
+    const box = await Box.connect("bot-brew", { caps: ["config", "warm"] });
+    phone = await device();
+    for (const rev of [1, 2]) {
+      await rows("UPDATE projects SET rev = " + rev + " WHERE name = 'brew-site'");
+      await phone.send({ t: "focus", bot: "brew-site" });
+      if (rev === 1) await phone.send({ t: "focus", bot: null });
+      else await ask(box, "hello");
+      await box.send({ t: "synced", rev, ok: true, detail: null });
+    }
+    expect(box.received.filter((f) => f.t === "warm")).toEqual([]);
+    expect(box.turns()).toHaveLength(1);
   });
 
   it("sends the first session with the wake and reuses it for the first message", async () => {

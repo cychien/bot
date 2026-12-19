@@ -1,5 +1,6 @@
 import { env, runInDurableObject } from "cloudflare:test";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { legacyIdentity } from "../../gateway/src/identity";
 import type { CardView } from "../src/clientwire";
 import { desk } from "../src/desk";
 import type { Settings } from "../src/config";
@@ -127,11 +128,11 @@ describe("the bot's own settings", () => {
     expect(off.history[0]!.toggle).toEqual({ enabled: false, name: "Coding" });
     expect(off.abilities?.find((a) => a.id === "coding")).toMatchObject({ actions: [], skills: [], uses: [], setup: null });
     expect(await (await call("/v1/client/bots/brew-site/composer", { session: "cs_phone" })).json()).toEqual({ active: [], actions: [], skills: [] });
-    expect(await desk(env).bundleFor("brew-site")).toMatchObject({ abilities: [], instructions: "" });
+    expect(await desk(env).bundleFor(legacyIdentity("brew-site"))).toMatchObject({ abilities: [], instructions: "" });
     expect((await log()).ok).toBe(false);
     expect((await submit("resume", install)).ok).toBe(false);
     await owner({ op: "undo", id: off.history[0]!.id });
-    expect((await desk(env).bundleFor("brew-site"))?.abilities).toMatchObject([{ id: "coding" }]);
+    expect((await desk(env).bundleFor(legacyIdentity("brew-site")))?.abilities).toMatchObject([{ id: "coding" }]);
   });
 
   it("sets up a routine the owner asked for in chat, shows it as a card in that tab, and runs it", async () => {

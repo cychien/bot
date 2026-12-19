@@ -110,11 +110,12 @@ const NO_TERMINAL = "This bot's machine cannot open a terminal yet. It can once 
 /** A signed-in client device's socket: its session token, checked with the gateway as a box's bot token is. */
 interface ClientAttachment {
   info?: boolean;
+  initialSince?: number | null;
   client: true;
   token: string;
   checkedAt: number;
   /** The tab this device shows; a bare bot name is what a device said before tabs, meaning its main tab. */
-  focus?: { bot: string; tab: TabId } | string | null;
+  focus?: { bot: string; tab: TabId; pendingWarm?: boolean } | string | null;
 }
 
 const CLIENT_TAG = "client";
@@ -262,13 +263,13 @@ export class Desk extends DurableObject<Env> {
     return this.env.TIMEZONE ?? "UTC";
   }
 
-  /** A box's WebSocket, after the Worker checked its bot token (`x-bot-token`) and named its Sprite (`x-sprite`). Any
-   * of the owner's Sprites may connect: its first hello makes it a project. An older socket of the same Sprite is
-   * closed (1000, "replaced"): one link per Sprite. */
+  /** Only legacy tokens name a machine directly. Resolve a bot before replacing any existing link. */
   async fetch(request: Request): Promise<Response> {
     const client = request.headers.get("x-client-session");
     if (client) return this.clientSocket(request, client);
-    const sprite = request.headers.get("x-sprite");
+    const bot = request.headers.get("x-bot-id");
+    const sprite = bot === null ? request.headers.get("x-sprite") : this.spriteOfBot(bot);
+    if (bot !== null && !sprite) return new Response(null, { status: 401 });
     const token = request.headers.get("x-bot-token");
     if (!sprite || !token) return new Response(null, { status: 403 });
     if (request.headers.get("upgrade")?.toLowerCase() !== "websocket") return new Response(null, { status: 426 });
@@ -283,9 +284,18 @@ export class Desk extends DurableObject<Env> {
   /** A client device's socket, after the Worker found its session live. Every device of the owner holds one. */
   private clientSocket(request: Request, token: string): Response {
     if (request.headers.get("upgrade")?.toLowerCase() !== "websocket") return new Response(null, { status: 426 });
+    const params = new URL(request.url).searchParams;
+    const client: ClientAttachment = { client: true, token, checkedAt: Date.now() };
+    if (params.get("hello") === "info") {
+      const cursor = params.get("since");
+      client.info = true;
+      client.initialSince = cursor && /^\d{1,16}$/.test(cursor) && Number.isSafeInteger(Number(cursor)) ? Number(cursor) : null;
+      this.dropSilent(client.checkedAt);
+    }
     const pair = new WebSocketPair();
     this.ctx.acceptWebSocket(pair[1], [CLIENT_TAG]);
-    pair[1].serializeAttachment({ client: true, token, checkedAt: Date.now() } satisfies ClientAttachment);
+    pair[1].serializeAttachment(client);
+    if (client.initialSince !== undefined) this.catchUp(pair[1], client.initialSince);
     return new Response(null, { status: 101, webSocket: pair[0] });
   }
 
@@ -296,13 +306,17 @@ export class Desk extends DurableObject<Env> {
     const now = Date.now();
     this.dropSilent(now);
     switch (frame.t) {
-      case "hello":
-        ws.serializeAttachment({ ...ws.deserializeAttachment(), info: !!frame.caps?.includes("info") });
+      case "hello": {
+        const { initialSince, ...client } = ws.deserializeAttachment() as ClientAttachment;
+        const info = !!frame.caps?.includes("info");
+        ws.serializeAttachment({ ...client, info });
+        if (info && initialSince === frame.since) return;
         return this.catchUp(ws, frame.since);
+      }
       case "focus": {
-        const focus = frame.bot === null ? null : { bot: frame.bot, tab: frame.tab ?? mainTab(frame.bot) };
+        const focus = frame.bot === null ? null : { bot: frame.bot, tab: frame.tab ?? mainTab(frame.bot), pendingWarm: false };
+        if (focus) focus.pendingWarm = this.prewake(focus.bot, focus.tab, now) === "sync";
         ws.serializeAttachment({ ...(ws.deserializeAttachment() as ClientAttachment), focus } satisfies ClientAttachment);
-        if (focus !== null) this.prewake(focus.bot, focus.tab, now);
         break;
       }
       case "timing":
@@ -637,7 +651,7 @@ export class Desk extends DurableObject<Env> {
     for (const r of shown) this.tabChanged(String(r.id));
   }
 
-  private prewake(bot: string, tabId: TabId, now: number): void {
+  private prewake(bot: string, tabId: TabId, now: number): "sync" | void {
     const project = this.project(bot);
     if (!project || !reachable(project) || this.limitedUntil(now) !== null) return;
     const tab = this.tab(tabId);
@@ -646,7 +660,9 @@ export class Desk extends DurableObject<Env> {
     const row = this.projectRow(project.name)!;
     if (socket) {
       const caps = attachment(socket);
-      if (!caps.warm || (row.rev && caps.synced !== row.rev)) return;
+      if (!caps.warm) return;
+      if (row.rev && caps.synced !== row.rev) return "sync";
+      if (tab.current && this.sql.exec("SELECT 1 FROM turns WHERE session = ? AND state != 'finished' LIMIT 1", tab.current).toArray().length) return;
     } else {
       const rangAt = num(row.rang_at);
       if (rangAt !== null && now - rangAt < RING_AGAIN_MS) return;
@@ -658,6 +674,19 @@ export class Desk extends DurableObject<Env> {
       this.sql.exec("UPDATE tabs SET current = ? WHERE id = ?", p.session.id, tab.id);
     }
     this.warm(project, this.ref(p.session), now, "intent");
+  }
+
+  private resumePrewake(project: Project, ws: WebSocket, now: number): void {
+    if (this.socket(project.sprite) !== ws) return;
+    const tabs = new Set<TabId>();
+    for (const client of this.links(CLIENT_TAG)) {
+      const state = client.deserializeAttachment() as ClientAttachment;
+      const focus = state.focus;
+      if (!focus || typeof focus === "string" || !focus.pendingWarm || focus.bot !== project.name) continue;
+      client.serializeAttachment({ ...state, focus: { ...focus, pendingWarm: false } });
+      if (now - state.checkedAt < TOKEN_RECHECK_MS) tabs.add(focus.tab);
+    }
+    for (const tab of tabs) this.prewake(project.name, tab, now);
   }
 
   /** Ring the doorbell to start `session`'s process ahead of its first turn. A ring that wakes the Sprite paces the
@@ -731,8 +760,8 @@ export class Desk extends DurableObject<Env> {
     return { ...settings, ...(activity.length ? { activity } : {}), connections: this.connections(scope).map(({ events, ...c }) => c) };
   }
 
-  bundleFor(sprite: string) {
-    const bot = this.botOfSprite(sprite);
+  bundleFor(who: Identity) {
+    const bot = this.botForBox(who);
     return bot ? this.versions.bundle(bot) : null;
   }
 
@@ -904,11 +933,11 @@ export class Desk extends DurableObject<Env> {
 
   /** The bot's own `bucky` tools, relayed by its box. A change is the bot's, made as the info column's are, and shows
    * in the tab of the turn that made it as a card with Undo. */
-  async boxChange(sprite: string, input: unknown): Promise<BuckyAnswer> {
-    const project = this.projectOfSprite(sprite);
+  async boxChange(who: Identity, input: unknown): Promise<BuckyAnswer | null> {
+    const bot = this.botForBox(who);
+    if (!bot && !who.legacyMachine) return null;
     const call = parseBuckyCall(input);
-    if (!project || !call) return { ok: false, text: "Bucky could not read this call." };
-    const bot = project.name;
+    if (!bot || !call) return { ok: false, text: "Bucky could not read this call." };
     const args = (call.args ?? {}) as Record<string, unknown>;
     if (call.tool === "list_settings") {
       if (args.kind === "connector") return { ok: true, text: JSON.stringify(connectorList(this.connections(bot), args.key ?? null)) };
@@ -1224,9 +1253,10 @@ export class Desk extends DurableObject<Env> {
     ack();
   }
 
-  /** The bot a project Sprite's box speaks for, so the chat Worker serves it only that bot's attachments. */
-  botOfSprite(sprite: string): string | null {
-    return this.projectOfSprite(sprite)?.name ?? null;
+  botForBox(who: Identity): string | null {
+    if (who.account !== this.account()) return null;
+    if (who.legacyMachine) return this.projectOfSprite(who.legacyMachine)?.name ?? null;
+    return this.spriteOfBot(who.bot) ? who.bot : null;
   }
 
   spriteOfBot(bot: string): string | null {
@@ -1553,7 +1583,8 @@ export class Desk extends DurableObject<Env> {
     const frame = parseBoxFrame(data);
     if (!frame) return;
     this.apply(attachment(ws).sprite, ws, frame, Date.now());
-    await this.reschedule();
+    const needsAlarmReschedule = frame.t !== "delta" && frame.t !== "progress";
+    if (needsAlarmReschedule) await this.reschedule();
   }
 
   /** Whether the box on `ws` is still served: only while its bot token names its Sprite, asked of the gateway again
@@ -1578,7 +1609,7 @@ export class Desk extends DurableObject<Env> {
       hangUp(ws, 1011, "cannot check the bot token");
       return false;
     }
-    const sprite = who?.account === this.account() ? who.legacyMachine ?? this.project(who.bot)?.sprite : null;
+    const sprite = who?.account === this.account() ? who.legacyMachine ?? this.spriteOfBot(who.bot) : null;
     if (sprite !== a.sprite) {
       hangUp(ws, 1008, "bot token revoked");
       return false;
@@ -1744,6 +1775,7 @@ export class Desk extends DurableObject<Env> {
       if (frame.ok && attachment(ws).synced !== frame.rev) {
         ws.serializeAttachment({ ...attachment(ws), synced: frame.rev });
         if (this.limitedUntil(now) === null) this.deliver(project.name, ws);
+        this.resumePrewake(project, ws, now);
       }
       return;
     }

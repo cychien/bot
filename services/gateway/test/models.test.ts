@@ -109,8 +109,8 @@ describe("the Vault's model sign-ins", () => {
     });
     expect(await box.useModelLogin("writer" as BotId, "anthropic", second.id)).toEqual({ ok: true });
     expect(await box.useModelLogin("writer" as BotId, "openai", second.id)).toEqual({ error: "That sign-in is not for openai." });
-    expect(await box.modelKinds("writer" as BotId)).toEqual({ anthropic: "api-key" });
-    expect(await box.modelKinds("other" as BotId)).toEqual({ anthropic: "subscription" });
+    expect(await box.machineLogins(account, "writer" as BotId)).toEqual({ anthropic: "api-key" });
+    expect(await box.machineLogins(account, "other" as BotId)).toEqual({ anthropic: "subscription" });
     expect(await box.removeModelLogin(first.id)).toBe(true);
     expect((await box.modelSettings()).defaults).toEqual({ anthropic: second.id });
     expect(await box.useModelLogin(DEFAULT_BOT, "anthropic", null)).toEqual({ error: expect.stringContaining("default") });
@@ -476,6 +476,19 @@ describe("what a machine is given", () => {
     expect(presentedToken(new Request("https://gw/model/chatgpt/x", { headers: { authorization: `Bearer ${auth.codex.chatgpt.accessToken}` } }))).toBe(token);
     expect(JSON.stringify(auth)).not.toContain(real);
     expect(JSON.stringify(auth)).not.toContain("rt-real");
+  });
+
+  it("returns only routing metadata for the selected bot login and drops it on a switch to an API key", async () => {
+    const box = vault(env, account);
+    const bot = "writer" as BotId;
+    await box.putModelLogin(account, { provider: "anthropic", kind: "api-key", key: ANTHROPIC }, "Claude");
+    await box.putModelLogin(account, { provider: "openai", kind: "subscription", accessToken: jwt({}), refreshToken: "private", accountId: "acct-1", expiresAt: Date.now() + 3600000 }, "ChatGPT");
+    const key = await box.putModelLogin(account, { provider: "openai", kind: "api-key", key: OPENAI }, "OpenAI");
+    const defaults = { anthropic: "api-key", openai: { kind: "subscription", accountId: "acct-1", planType: null } };
+    expect(await box.machineLogins(account, bot)).toEqual(defaults);
+    await box.useModelLogin(bot, "openai", key.id);
+    expect(await box.machineLogins(account, bot)).toEqual({ anthropic: "api-key", openai: { kind: "api-key" } });
+    expect(await box.machineLogins(account, "other" as BotId)).toEqual(defaults);
   });
 
   it("serves a founder's legacy token too", async () => {

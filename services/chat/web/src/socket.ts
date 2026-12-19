@@ -49,12 +49,18 @@ export class Link {
 
   private open(): void {
     this.status.connecting();
-    const ws = new WebSocket(`${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/v1/client/connect`);
+    const since = this.since();
+    const url = new URL("/v1/client/connect", location.href);
+    url.protocol = location.protocol === "https:" ? "wss:" : "ws:";
+    url.searchParams.set("hello", "info");
+    if (since !== null) url.searchParams.set("since", String(since));
+    const ws = new WebSocket(url);
     this.ws = ws;
     ws.onopen = () => {
       this.retry = 0;
       this.status.opened();
-      this.send({ t: "hello", since: this.since(), caps: ["info"] });
+      const legacyHello: ClientFrame = { t: "hello", since, caps: ["info"] };
+      this.send(legacyHello);
     };
     ws.onmessage = (event) => {
       try {

@@ -16,7 +16,7 @@ import {
   jwtClaims,
   labelOf,
   type ModelCredential,
-  type ModelLoginKind,
+  type MachineLogins,
   type ModelLoginState,
   type ModelLoginView,
   type ModelProvider,
@@ -505,28 +505,21 @@ export class Vault extends DurableObject<Env> {
     this.ctx.storage.sql.exec("UPDATE model_logins SET state = ? WHERE id = ?", state, id);
   }
 
-  /** The kind of login a bot runs each provider on, with no secret: what its machine's placeholders must look like. */
-  async modelKinds(bot: BotId): Promise<Partial<Record<ModelProvider, ModelLoginKind>>> {
-    const kinds: Partial<Record<ModelProvider, ModelLoginKind>> = {};
-    for (const provider of MODEL_PROVIDERS) {
-      const row = this.loginFor(bot, provider);
-      if (row) kinds[provider] = row.kind;
-    }
-    return kinds;
-  }
-
-  /** Who a bot's ChatGPT sign-in is, without its tokens: the account id routes a request and the plan type shapes what
-   * Codex offers, and neither is a secret. Null when the bot runs OpenAI on anything else. */
-  async chatgptIdentity(account: AccountId, bot: BotId): Promise<{ accountId: string; planType: string | null } | null> {
+  /** Only the metadata needed for the machine's placeholders, from one selection of each login. */
+  async machineLogins(account: AccountId, bot: BotId): Promise<MachineLogins> {
+    const logins: MachineLogins = {};
+    const claude = this.loginFor(bot, "anthropic");
+    if (claude) logins.anthropic = claude.kind;
     const row = this.loginFor(bot, "openai");
-    if (!row || row.kind !== "subscription") return null;
+    if (!row) return logins;
+    if (row.kind === "api-key") return { ...logins, openai: { kind: "api-key" } };
     try {
       const secret = JSON.parse(await unseal(await kek(this.env), where(account, row.id), row.sealed)) as ModelSecret;
-      if (!("accountId" in secret)) return null;
+      if (!("accountId" in secret)) return logins;
       const plan = (jwtClaims(secret.accessToken)["https://api.openai.com/auth"] as { chatgpt_plan_type?: unknown } | undefined)?.chatgpt_plan_type;
-      return { accountId: secret.accountId, planType: typeof plan === "string" ? plan : null };
+      return { ...logins, openai: { kind: "subscription", accountId: secret.accountId, planType: typeof plan === "string" ? plan : null } };
     } catch {
-      return null;
+      return logins;
     }
   }
 

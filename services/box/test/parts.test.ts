@@ -205,6 +205,8 @@ describe("hold policy", () => {
 
   test("the doorbell's body names a session to warm, or nothing", () => {
     assert.deepEqual(warmHint(JSON.stringify({ warm: { id: S, fresh: true } })), { id: S, fresh: true });
+    assert.deepEqual(warmHint(JSON.stringify({ warm: { id: S, fresh: false, harness: "codex" } })), { id: S, fresh: false, harness: "codex" });
+    assert.equal(warmHint(JSON.stringify({ warm: { id: S, fresh: true, harness: "unknown" } })), null);
     assert.equal(warmHint(JSON.stringify({ warm: null })), null);
     assert.equal(warmHint(""), null);
     assert.equal(warmHint(JSON.stringify({ warm: { id: S } })), null);

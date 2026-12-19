@@ -204,8 +204,8 @@ export function call(path: string, init: RequestInit & { session?: string; origi
   return exports.default.fetch(new Request(`${APP}${path}`, { ...init, headers }));
 }
 
-export async function socket(session: string) {
-  const res = await call("/v1/client/connect", { session, headers: { upgrade: "websocket" } });
+export async function socket(session: string, query = "") {
+  const res = await call("/v1/client/connect" + query, { session, headers: { upgrade: "websocket" } });
   if (res.status !== 101 || !res.webSocket) return { status: res.status, frames: [] as unknown[], ws: null };
   res.webSocket.accept();
   ours.add(res.webSocket);
