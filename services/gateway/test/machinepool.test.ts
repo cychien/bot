@@ -9,6 +9,8 @@ import { ledger } from "../src/ledger";
 import { spriteUrl } from "../src/machines/sprites";
 import { DEFAULT_SETTINGS } from "../src/pool";
 import { monthOf } from "../src/meter";
+import { runtimeRoute } from "../src/runtime";
+import { runtimeSection } from "../src/pages";
 
 const ORG = "bot-979";
 const API = "https://api.sprites.dev/v1";
@@ -127,7 +129,7 @@ beforeEach(async () => {
     await runInDurableObject(ledger(env as unknown as Env, account), (_, state) => void state.storage.sql.exec("DELETE FROM awake; DELETE FROM permits"));
   }
   await withPool((instance, state) => {
-    for (const table of ["settings", "cells", "residents", "waiting", "pending_starts", "pending_forks"]) state.storage.sql.exec(`DELETE FROM ${table}`);
+    for (const table of ["settings", "cells", "residents", "waiting", "pending_starts", "pending_forks", "runtime_reports"]) state.storage.sql.exec(`DELETE FROM ${table}`);
     (instance as unknown as { load(): void }).load();
     const e = (instance as unknown as { env: Env }).env as { SPRITES_TOKEN?: string; NOTICES?: unknown };
     e.SPRITES_TOKEN = "org-token";
@@ -140,6 +142,48 @@ beforeEach(async () => {
 });
 
 afterEach(() => vi.restoreAllMocks());
+
+it("serves only the signed runtime to its machine and records a scoped, validated report", async () => {
+  const machine = "bot-runtime";
+  const token = await ledger(env).createToken(machine, "runtime");
+  const keys = await crypto.subtle.generateKey("Ed25519", true, ["sign", "verify"]) as CryptoKeyPair;
+  const base64 = (data: ArrayBuffer) => btoa(String.fromCharCode(...new Uint8Array(data)));
+  const runtime = { ...env, RUNTIME_PUBLIC_KEY: base64(await crypto.subtle.exportKey("spki", keys.publicKey) as ArrayBuffer) };
+  const route = (name: string, body?: unknown, suffix = "") => {
+    const path = "/v1/machine/runtime" + suffix;
+    const request = new Request("https://gw.example.com" + path, {
+      method: body ? "POST" : "GET", headers: { authorization: "Bearer " + token, "X-Machine": name },
+      body: body ? JSON.stringify(body) : undefined,
+    });
+    return runtimeRoute(request, runtime, path);
+  };
+  const box = { version: "a".repeat(40), digest: "b".repeat(64) };
+  const target = { revision: 1, box, claude: null, codex: null };
+  const signature = base64(await crypto.subtle.sign("Ed25519", keys.privateKey, new TextEncoder().encode(JSON.stringify(target))));
+  const current = "runtime/current.json";
+  const artifact = "runtime/box/" + box.digest;
+  const report = { revision: 1, phase: "waiting", box: "c".repeat(40), claude: "2.1.352", codex: "0.178.0" };
+  try {
+    await env.RUNTIME.put(current, JSON.stringify({ target, signature }));
+    await env.RUNTIME.put(artifact, "bundle");
+    expect((await route("bot-wrong")).status).toBe(401);
+    expect(await (await route(machine)).json()).toEqual(target);
+    expect(new TextDecoder().decode(await (await route(machine, undefined, "/" + box.digest)).arrayBuffer())).toBe("bundle");
+    expect((await route(machine, undefined, "/" + "0".repeat(64))).status).toBe(404);
+    expect((await route("bot-wrong", report)).status).toBe(401);
+    expect((await route(machine, { ...report, phase: "<script>" })).status).toBe(400);
+    expect((await route(machine, report)).status).toBe(204);
+    const poolView = await pool().view();
+    expect(runtimeSection(poolView, target)).toContain("Waiting for idle");
+    expect(runtimeSection(poolView, target)).toContain("2.1.352");
+    expect(runtimeSection(poolView, { ...target, revision: 2 })).toContain("Pending");
+    await env.RUNTIME.put(current, JSON.stringify({ target: { ...target, revision: 2 }, signature }));
+    expect((await route(machine)).status).toBe(503);
+  } finally {
+    await env.RUNTIME.delete([current, artifact]);
+    await ledger(env).revokeToken(machine);
+  }
+});
 
 describe("machine RPC authorization", () => {
   beforeEach(async () => sellAll(0, 1));

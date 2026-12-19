@@ -6,6 +6,7 @@
   "observability": { "enabled": true },
   "durable_objects": { "bindings": [{ "name": "LEDGER", "class_name": "Ledger" }, { "name": "VAULT", "class_name": "Vault" }, { "name": "POOL", "class_name": "MachinePool" }] },
   "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Ledger"] }, { "tag": "v2", "new_sqlite_classes": ["Vault"] }, { "tag": "v3", "new_sqlite_classes": ["MachinePool"] }],
+  "r2_buckets": [{ "binding": "RUNTIME", "bucket_name": "chat-files" }],
   "d1_databases": [{ "binding": "DIRECTORY", "database_name": "directory", "database_id": "ae5d1b3d-12d5-4fa7-be45-81315d392936", "migrations_dir": "migrations" }],
   // The owner's domain: approve links and the passkey pages live here, and RP_ID makes these pages' passkeys and the
   // client's at app.hirebucky.com one set. The workers.dev name still takes machines' API calls.

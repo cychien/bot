@@ -99,6 +99,22 @@ export function catalogOf(data: unknown): Catalog | null {
   return { models: [...first, ...offered.filter((m) => m.value !== preferred)], defaultModel: typeof preferred === "string" ? preferred : null };
 }
 
+async function listCatalog(page: (params: Record<string, unknown>) => Promise<Record<string, unknown> | null>): Promise<Catalog | null> {
+  const data: unknown[] = [];
+  const seen = new Set<string>();
+  let params = {};
+  for (;;) {
+    const result = await page(params);
+    if (!Array.isArray(result?.data)) return null;
+    data.push(...result.data);
+    const cursor = result.nextCursor;
+    if (!cursor) return catalogOf(data);
+    if (typeof cursor !== "string" || seen.has(cursor) || seen.size >= 100) return null;
+    seen.add(cursor);
+    params = { cursor };
+  }
+}
+
 type Input = { type: "text"; text: string; text_elements: [] } | { type: "image"; url: string };
 
 function input(content: string | UserBlock[]): Input[] {
@@ -184,7 +200,7 @@ export class CodexHarness implements Harness {
       child.stdin?.write(JSON.stringify({ method: "initialized" }) + "\n");
       const chatgpt = machine?.codex?.chatgpt;
       if (chatgpt && !(await call("account/login/start", { type: "chatgptAuthTokens", accessToken: chatgpt.accessToken, chatgptAccountId: chatgpt.accountId, chatgptPlanType: chatgpt.planType }))) return null;
-      return catalogOf((await call("model/list", {}))?.data);
+      return listCatalog((params) => call("model/list", params));
     })();
     const timeout = new Promise<null>((resolve) => setTimeout(() => resolve(null), CATALOG_MS).unref());
     const catalog = await Promise.race([asked, timeout]);
@@ -285,8 +301,7 @@ class CodexSession implements HarnessSession {
   }
 
   private async listModels(): Promise<void> {
-    const listed = await this.call("model/list", {}).catch(() => null);
-    const catalog = catalogOf(listed?.data);
+    const catalog = await listCatalog((params) => this.call("model/list", params)).catch(() => null);
     if (catalog) this.on({ t: "catalog", catalog });
   }
 
@@ -330,7 +345,7 @@ class CodexSession implements HarnessSession {
     return this.active;
   }
 
-  async close(mode: "wait" | "now"): Promise<void> {
+  async close(mode: "wait" | "now" | "idle"): Promise<void> {
     if (this.gone) return;
     if (mode === "now") {
       if (this.inflight !== null) this.finish({ kind: "interrupted" });
@@ -339,7 +354,7 @@ class CodexSession implements HarnessSession {
     } else if (this.ending === null || this.ending === "stop") {
       this.ending = "wait";
       this.child.stdin?.end();
-      this.killLater();
+      if (mode !== "idle") this.killLater();
     }
     return this.closed;
   }

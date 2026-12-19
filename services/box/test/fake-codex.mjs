@@ -83,7 +83,7 @@ async function handle(m) {
       return answer(m.id, { userAgent: "fake-codex/0.178.0" });
     case "model/list":
       if (process.env.FAKE_CODEX_CATALOG_MS) await sleep(Number(process.env.FAKE_CODEX_CATALOG_MS));
-      return answer(m.id, { data: MODELS, nextCursor: null });
+      return answer(m.id, p.cursor === "second" ? { data: MODELS.slice(1), nextCursor: null } : { data: MODELS.slice(0, 1), nextCursor: "second" });
     case "account/login/start":
       if (p.type === "chatgptAuthTokens" && !experimental) return refuse(m.id, -32600, "account/login/start.chatgptAuthTokens requires experimentalApi capability");
       login = p;

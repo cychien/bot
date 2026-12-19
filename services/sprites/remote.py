@@ -23,6 +23,7 @@ import shutil
 import subprocess
 import sys
 import re
+import tarfile
 import tempfile
 import time
 import urllib.error
@@ -337,6 +338,57 @@ def trust(folder):
         write(codex, (text.rstrip("\n") + "\n\n" if text.strip() else "") + f'{table}\ntrust_level = "trusted"\n')
 
 
+LAUNCHER = "services/box/src/runtime/launcher.ts"
+RUNTIME_FILES = ("services/box/package.json", "services/box/src", "services/chat/src/wire.ts")
+
+
+def runtime_base(commit, stream):
+    folder = private_dir(agents() / "box" / "runtime")
+    base = folder / "base"
+    if base.exists():
+        return base / LAUNCHER
+    if not re.fullmatch("[0-9a-f]{40}", commit):
+        raise Failed("invalid runtime commit")
+    with tempfile.TemporaryDirectory(dir=folder) as tmp:
+        stage = pathlib.Path(tmp) / "base"
+        with tarfile.open(fileobj=stream, mode="r|") as archive:
+            for item in archive:
+                if not item.isfile():
+                    continue
+                if ".." in pathlib.PurePosixPath(item.name).parts or not (
+                        item.name in RUNTIME_FILES or item.name.startswith("services/box/src/")):
+                    raise Failed("invalid runtime file")
+                write(stage / item.name, archive.extractfile(item).read().decode(), 0o700 if item.name.endswith(".sh") else 0o600)
+        required = (LAUNCHER, "services/box/src/main.ts", "services/box/package.json", "services/chat/src/wire.ts")
+        if not all((stage / name).is_file() for name in required):
+            raise Failed("incomplete runtime archive")
+        write(stage / "commit", commit + "\n")
+        stage.rename(base)
+    return base / LAUNCHER
+
+
+def runtime_command(node, launcher):
+    return [f"export BOX_LIBRARY_ROOT={shlex.quote(str(skit_checkout()))}",
+            f"exec {shlex.quote(node)} {shlex.quote(str(launcher))}"]
+
+
+def adopt_runtime(commit):
+    wrapper = agents() / "box" / "run"
+    if not wrapper.is_file():
+        raise Failed("this machine has no box service wrapper")
+    lines = wrapper.read_text().splitlines()
+    command = shlex.split(lines[-1])
+    if len(command) == 3 and command[-1].endswith("/runtime/base/" + LAUNCHER):
+        print("runtime: already installed")
+        return
+    if len(command) != 4 or command[0] != "exec" or command[2:] != [str(skit_checkout() / "services/box/src/main.ts"), "run"]:
+        raise Failed("unrecognized box wrapper")
+    launcher = runtime_base(commit, sys.stdin.buffer)
+    write(wrapper.with_suffix(".before-runtime"), wrapper.read_text(), 0o700)
+    write(wrapper, "\n".join([*lines[:-1], *runtime_command(command[1], launcher)]) + "\n", 0o700)
+    print("runtime: installed for the next service start, running box untouched")
+
+
 def box(a):
     checkout = skit_checkout()
     main = checkout / "services" / "box" / "src" / "main.ts"
@@ -366,6 +418,18 @@ def box(a):
         "spriteEnv": sprite_env,
     })
     wrapper = folder / "run"
+    commit = run(["git", "-C", str(checkout), "rev-parse", "HEAD"]).strip()
+    managed = (checkout / LAUNCHER).is_file() or (folder / "runtime/base" / LAUNCHER).is_file()
+    if managed:
+        launcher = folder / "runtime/base" / LAUNCHER
+        if not launcher.is_file():
+            with tempfile.TemporaryFile() as archive:
+                subprocess.run(["git", "-C", str(checkout), "archive", commit, *RUNTIME_FILES], stdout=archive, check=True)
+                archive.seek(0)
+                runtime_base(commit, archive)
+        command = runtime_command(node, launcher)
+    else:
+        command = [f"exec {shlex.quote(node)} {shlex.quote(str(main))} run"]
     stamp = shlex.quote(str(skills_updated()))
     daily = [f'[ -n "$(find {stamp} -mmin -1440 2>/dev/null)" ] || '
              f'(python3 {shlex.quote(str(skit_checkout() / "skit" / "skit.py"))} update >/dev/null 2>&1 && touch {stamp}) &'
@@ -376,13 +440,12 @@ def box(a):
         f". {shlex.quote(str(agents() / 'env.sh'))}",
         *daily,
         f"cd {shlex.quote(str(project_dir))}",
-        f"exec {shlex.quote(node)} {shlex.quote(str(main))} run",
+        *command,
     ]) + "\n", 0o700)
     if a.daily_skills_update:
         write(skills_updated(), "")
     reads = [folder / "config.json", wrapper, agents() / "env.sh", runner_json(), *(agents() / "secrets" / n for n in SECRETS)]
-    commit = run(["git", "-C", str(checkout), "rev-parse", "HEAD"]).strip()
-    service("http", [str(wrapper)], a.doorbell_port, reads=reads, revision=commit)
+    service("http", [str(wrapper)], a.doorbell_port, reads=reads, revision="managed" if managed else commit)
 
 
 def jail_script():
@@ -479,8 +542,6 @@ SKILLS_UPDATE_TIMEOUT_S = 90  # inside the gateway's 120 s step
 
 
 def update_skills():
-    """Bring a fork's skills and box from the template's commit to the newest, before its box starts. A failure leaves
-    the template's and is not fatal: the box's daily update tries again."""
     try:
         updated = subprocess.run(["python3", str(skit_checkout() / "skit" / "skit.py"), "update"], capture_output=True,
                                  text=True, timeout=SKILLS_UPDATE_TIMEOUT_S)
@@ -622,6 +683,7 @@ def main(argv):
     steps.add_parser("preview").add_argument("--remove", action="store_true")
     steps.add_parser("keep")
     steps.add_parser("park")
+    steps.add_parser("runtime").add_argument("commit")
     steps.add_parser("gateway")
     p = steps.add_parser("bot")
     for flag in ("sprite", "url", "project"):
@@ -650,6 +712,8 @@ def main(argv):
             preview(a.remove)
         elif a.step == "keep":
             keep()
+        elif a.step == "runtime":
+            adopt_runtime(a.commit)
         elif a.step == "park":
             park()
         elif a.step == "gateway":

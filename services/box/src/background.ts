@@ -50,6 +50,7 @@ export class Background {
   private readonly commands = new Map<string, string>();
   private readonly sentinels = new Set<string>();
   private running: string[] = [];
+  private awaitingResult = false;
   private progressAt: number;
   private ticks: number | null = null;
   private sampledAt = -Infinity;
@@ -72,11 +73,18 @@ export class Background {
     } else if (message?.type === "task") {
       if (message.toolUseId && SENTINEL.test(this.commands.get(message.toolUseId) ?? "")) this.sentinels.add(message.id);
     } else if (message?.type === "tasks") {
+      if (this.running.some((id) => !message.tasks.includes(id))) this.awaitingResult = true;
       this.running = message.tasks;
+    } else if (message?.type === "result") {
+      this.awaitingResult = false;
     }
   }
 
-  /** Whether a task that is not a sentinel runs, whatever its progress: such a process is never reaped. */
+  /** Sleep may suspend a sentinel. A restart would lose it or its final result. */
+  pending(): boolean {
+    return this.awaitingResult || this.running.length > 0;
+  }
+
   working(): boolean {
     return this.running.some((task) => !this.sentinels.has(task));
   }

@@ -35,6 +35,7 @@ import type { OwnerChannel } from "./owner.ts";
 import { GatewayAuth } from "./machineauth.ts";
 import { turnContent } from "./attachments.ts";
 import type { BuckyAnswer, BusyReason, DeskFrame, HarnessId, ModelOption, SessionRef, SetupReport } from "../../chat/src/wire.ts";
+import { SWITCH_EXIT, type Command, type Answer, type Offer } from "./runtime/control.ts";
 import { busyWhy, sameWhy } from "./sleep.ts";
 
 export const TICK_MS = 1000;
@@ -54,7 +55,20 @@ export interface Daemon {
 /** The parts of the daemon, wired and started: the journal replayed, cut-off turns finished, the doorbell listening,
  * the link dialed, and the hold policy ticking. Booting counts as a ring: a Sprite service starts when the Sprite
  * wakes, and a wake is usually the Desk's doorbell. */
-export async function start(config: BoxConfig, env: NodeJS.ProcessEnv = process.env): Promise<Daemon> {
+export async function start(config: BoxConfig, env: NodeJS.ProcessEnv = process.env, retire?: () => void): Promise<Daemon> {
+  const trial = !!retire && env.BOX_TRIAL === "1";
+  const tell = (message: Answer) => {
+    if (retire && process.connected) process.send?.(message);
+  };
+  let pending = 0;
+  const track = <T>(promise: Promise<T>): Promise<T> => {
+    pending++;
+    return promise.finally(() => { pending--; });
+  };
+  let offer: Offer | null = null;
+  let approvedUntil = 0;
+  let nextRequest = 0;
+  let retiring = false;
   mkdirSync(config.home, { recursive: true });
   const journal = Journal.open(join(config.home, "journal.jsonl"));
   let rangAt: number | null = Date.now();
@@ -104,7 +118,7 @@ export async function start(config: BoxConfig, env: NodeJS.ProcessEnv = process.
     { skit: config.skit, skitState, checkout: config.checkout, run: spawnRun },
   );
   const runners = new LibraryWatch(config.land.runnerJson, () => link.redial());
-  land.sweep();
+  if (!trial) land.sweep();
   const awake = new AwakeLease(config.spriteEnv);
   // Turns reach the supervisor in the order the Desk sent them, each after its attachments are on disk.
   let intake = Promise.resolve();
@@ -122,7 +136,7 @@ export async function start(config: BoxConfig, env: NodeJS.ProcessEnv = process.
   };
   const prewarm = (session: SessionRef) => {
     if (supervisor.canReuse(session)) return;
-    void prepare(session).then(() => supervisor.warm(session)).catch((error) => console.error("box: warm:", error));
+    void track(prepare(session).then(() => supervisor.warm(session))).catch((error) => console.error("box: warm:", error));
   };
   let ownerChannel: OwnerChannel | null = null;
   const terminals = new Terminals({
@@ -134,17 +148,28 @@ export async function start(config: BoxConfig, env: NodeJS.ProcessEnv = process.
     context: () => ({ owner: ownerChannel, machine: gatewayAuth?.current() ?? null }),
   });
   const attach = (frame: Extract<DeskFrame, { t: "attach" }>) =>
-    void prepare(frame.session).then(() => terminals.attach(frame)).catch((error) => console.error(`box: terminal ${frame.session.id}:`, error));
+    void track(prepare(frame.session).then(() => terminals.attach(frame))).catch((error) => console.error(`box: terminal ${frame.session.id}:`, error));
   const link: DeskLink = new DeskLink(config, journal, () => supervisor.sessions(), {
+    trialReady: trial ? () => tell({ t: "ready" }) : undefined,
+    retired: () => {
+      if (offer?.box && Date.now() < approvedUntil && safe(offer) && retire) {
+        retiring = true;
+        tell({ t: "drained", revision: offer.revision });
+        retire();
+      } else {
+        rangAt = Date.now();
+        link.resetBackoff();
+      }
+    },
     harnesses: () => supervisor.harnessIds(),
     acked: (seq) => terminals.acked(seq),
     frame: (frame) => {
       if (frame.t === "turn") {
         const turn = { ...frame, receivedAt: Date.now() };
-        intake = intake.then(() => take(turn)).catch((error) => console.error(`box: turn ${frame.turn}:`, error));
+        intake = track(intake.then(() => take(turn))).catch((error) => console.error(`box: turn ${frame.turn}:`, error));
       } else if (frame.t === "warm") prewarm(frame.session);
       else if (frame.t === "attach") attach(frame);
-      else if (frame.t === "detach") void terminals.detach(frame).catch((error) => console.error(`box: terminal ${frame.session}:`, error));
+      else if (frame.t === "detach") void track(terminals.detach(frame)).catch((error) => console.error(`box: terminal ${frame.session}:`, error));
       else if (frame.t === "resend") terminals.resend(frame);
       else if (frame.t === "stop") supervisor.stop(frame.session);
       else if (frame.t === "land") land.run();
@@ -153,6 +178,7 @@ export async function start(config: BoxConfig, env: NodeJS.ProcessEnv = process.
       else if (frame.t === "sync") settings.need(frame.rev);
       else if (frame.t === "setup") void checkSetup(frame.ability, { run: frame.run, target: frame.target });
       else if (frame.t === "welcome") {
+        tell({ t: "online" });
         const forgotten = (frame.open ?? []).filter((turn) => journal.turn(turn) === null);
         if (forgotten.length) link.sendOffer({ t: "forgotten", turns: forgotten });
         poolHolds = frame.caps?.includes("pool") ?? false;
@@ -186,7 +212,7 @@ export async function start(config: BoxConfig, env: NodeJS.ProcessEnv = process.
       return report;
     });
     setups = done.then(() => undefined, (error) => console.error(`box: setup ${ability}:`, error));
-    return done;
+    return track(done);
   };
   const setupTool = async (args: Record<string, unknown>): Promise<BuckyAnswer> => {
     const held = installedAbilities(syncPaths(home, config.home).manifest);
@@ -196,25 +222,80 @@ export async function start(config: BoxConfig, env: NodeJS.ProcessEnv = process.
     return report ? { ok: true, text: setupSummary(report) } : { ok: false, text: `${ability} is not installed on this bot.` };
   };
   supervisor.recover();
-  void (gatewayAuth?.ready() ?? Promise.resolve()).then(() => supervisor.catalogs());
+  const catalogs = () => track((gatewayAuth?.ready() ?? Promise.resolve()).then(() => supervisor.catalogs()));
+  if (!trial) void catalogs();
   commands.rescan();
-  const doorbell = new Doorbell(config.hold.doorbellPort, (warm) => {
+  const ring = (warm: SessionRef | null) => {
+    if (retiring) return;
     rangAt = Date.now();
     link.resetBackoff();
     link.keepalive();
     link.dial();
     if (warm) prewarm(warm);
-  });
-  const port = await doorbell.listen();
-  const owner = new OwnerTools((session) => supervisor.inflight(session), (frame) => link.emit(frame), (call) => (call.tool === "setup" ? setupTool((call.args ?? {}) as Record<string, unknown>) : forward(config.desk, config.botToken, call)));
+  };
+  const doorbell = new Doorbell(config.hold.doorbellPort, ring);
+  const port = retire ? config.hold.doorbellPort : await doorbell.listen();
+  const owner = new OwnerTools((session) => supervisor.inflight(session), (frame) => link.emit(frame), (call) => track(call.tool === "setup" ? setupTool((call.args ?? {}) as Record<string, unknown>) : forward(config.desk, config.botToken, call)));
   ownerChannel = await owner.listen();
   supervisor.offer(ownerChannel);
+  function safe(update: Offer): boolean {
+    const ids = update.box ? supervisor.harnessIds() : update.changed;
+    if (pending || land.busy() || library.busy() || settings.busy()) return false;
+    if (journal.openTerminals().some((held) => ids.includes(held.harness))) return false;
+    if (update.box && (terminals.busy() || journal.unfinished().length || journal.unacked().length)) return false;
+    return supervisor.drain(ids);
+  }
+  function update(now: number) {
+    if (!offer || !link.open || !safe(offer)) return;
+    if (now >= approvedUntil) {
+      if (now >= nextRequest) {
+        nextRequest = now + 15_000;
+        tell({ t: "confirm", revision: offer.revision });
+      }
+    } else if (offer.box) {
+      link.sendOffer({ t: "retire" });
+    } else {
+      const before = supervisor.harnessIds().join();
+      try {
+        supervisor.replace(offer.changed, offer.paths);
+      } catch (error) {
+        console.error("box: could not activate harness", error);
+        tell({ t: "rejected", revision: offer.revision });
+        offer = null;
+        return;
+      }
+      for (const id of offer.changed) models.delete(id);
+      tell({ t: "applied", revision: offer.revision });
+      offer = null;
+      if (before !== supervisor.harnessIds().join()) link.redial();
+      void catalogs();
+    }
+  }
+  function command(msg: Command) {
+    if (retiring) return;
+    if (msg.t === "ring") ring(msg.warm);
+    if (msg.t === "serve") {
+      link.serve();
+      land.sweep();
+      void catalogs();
+    }
+    if (msg.t === "offer") {
+      offer = msg.offer;
+      if (offer && !link.open) ring(null);
+      approvedUntil = nextRequest = 0;
+    }
+    if (msg.t === "approve" && offer?.revision === msg.revision) approvedUntil = Date.now() + 10_000;
+    update(Date.now());
+  }
+  if (retire) process.on("message", command);
   let lastTick = Date.now();
   const tick = () => {
     const now = Date.now();
     if (now - lastTick > WOKE_AFTER_MS) link.resetBackoff();
     lastTick = now;
+    if (retiring) return;
     supervisor.reap();
+    update(now);
     link.keepalive();
     const why = busyWhy({ session: supervisor.busy() || terminals.busy(), land: land.busy(), library: library.busy(), settings: settings.busy() });
     const busy = why.length > 0;
@@ -248,6 +329,7 @@ export async function start(config: BoxConfig, env: NodeJS.ProcessEnv = process.
     port,
     async stop() {
       clearInterval(timer);
+      if (retire) process.off("message", command);
       watch.close();
       runners.close();
       const drained = land.shutdown();
@@ -292,14 +374,20 @@ function alive(pid: number): boolean {
 export async function run(home: string): Promise<never> {
   const config = loadConfig(process.env, home);
   const unlock = lock(home);
-  const daemon = await start(config);
+  const managed = process.send && process.env.BOX_MANAGED === "1";
+  if (managed) {
+    config.claude = process.env.BOX_CLAUDE || config.claude;
+    config.codex = process.env.BOX_CODEX || config.codex;
+  }
+  let finish!: (code: number) => void;
+  const done = new Promise<number>((resolve) => { finish = resolve; });
+  const daemon = await start(config, process.env, managed ? () => finish(SWITCH_EXIT) : undefined);
   console.log(`box: ${config.project.name} on ${config.sprite}, doorbell on port ${daemon.port}, dialing ${config.desk.host}`);
-  await new Promise<void>((resolve) => {
-    for (const signal of ["SIGTERM", "SIGINT"] as const) process.once(signal, () => resolve());
-  });
+  for (const signal of ["SIGTERM", "SIGINT"] as const) process.once(signal, () => finish(0));
+  const exit = await done;
   await daemon.stop();
   unlock();
-  process.exit(0);
+  process.exit(exit);
 }
 
 function status(home: string): string {

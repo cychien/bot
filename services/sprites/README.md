@@ -50,7 +50,8 @@ In order, each step safe to run again:
    repositories to the Desk, which sends it their land work.
 9. Writes the box's `~/.agents/box/config.json` and registers it as the Sprite's `http` service on port 8080, whose
    private URL `https://http--<sprite>--default--<org>.sprites.app` is the Desk's doorbell. A changed configuration,
-   secret, runner.json, or skills commit restarts it. While a turn runs (the Desk's, or one Claude Code starts when a
+   secret, or runner.json restarts it. A managed box runs from its own snapshot, independent of skills updates.
+   While a turn runs (the Desk's, or one Claude Code starts when a
    background task ends), a land drain runs, or a background subagent or shell that is not a sentinel made progress in
    the last `hold.stuckS` (30 minutes), the box holds the Sprite's keep-awake lease, since only inbound traffic keeps a
    Sprite awake.
@@ -60,6 +61,17 @@ In order, each step safe to run again:
     private service beside previews the jail starts, and the guest API answering.
 
 Then it writes the SSH entry below.
+
+## Runtime updates
+
+The [runtime release guide](../../spec/runtime-updates.md) covers signing keys, CI, manual releases and rollback.
+Build the bot template once with the launcher, then point `BOT_TEMPLATE` at its checkpoint. Future box and
+harness releases reach existing managed machines through the gateway. No template rebuild is needed per release.
+
+For legacy machines, run `python3 services/sprites/bootstrap.py bot-garden project-blog` from the approved
+commit, substituting the actual machine names. It stages the launcher on running machines and backs up the
+old wrapper. It leaves live processes alone. Deferred machines need the same step when awake. A staged
+machine joins on its next service start. Check the last report under `/admin#runtime`.
 
 ## Reaching a project
 

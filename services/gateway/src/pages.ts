@@ -1,3 +1,4 @@
+import type { Release } from "../../box/src/runtime/release";
 import type { PoolView } from "./machinepool";
 import { providerName } from "./machines";
 import type { ClientSession, GrantStatus, Passkey, Ticket } from "./ledger";
@@ -33,6 +34,21 @@ form.settings th, form.settings td { white-space: nowrap; } form.settings td .wr
 .setting { display: flex; flex-direction: column; gap: 4px; font-size: 0.9rem; } .setting span:empty { display: none; } .setting span { color: var(--muted); }
 details { margin-top: 24px; } summary { cursor: pointer; color: var(--muted); } details table { margin-top: 8px; }
 .copy { display: flex; gap: 6px; } .copy input { min-width: 0; flex: 1; font-size: 0.85rem; } .copy button { padding: 4px 10px; font-size: 0.85rem; }
+.runtime td:first-child { overflow-wrap: anywhere; }
+.runtime .failed { color: var(--danger); }
+.runtime .current { color: var(--accent); }
+@media (max-width: 640px) {
+  .runtime table, .runtime tbody { display: block; }
+  .runtime tr:first-child { display: none; }
+  .runtime tr { display: grid; grid-template-columns: 1.2fr 1fr 1fr; gap: 10px; border-bottom: 1px solid var(--line); padding: 12px 0; }
+  .runtime td { padding: 0; border: none; }
+  .runtime td:first-child { grid-column: 1 / 3; }
+  .runtime td:last-child { grid-row: 1; grid-column: 3; text-align: right; }
+  .runtime td:nth-child(2)::before, .runtime td:nth-child(3)::before, .runtime td:nth-child(4)::before { display: block; color: var(--muted); }
+  .runtime td:nth-child(2)::before { content: "Box"; }
+  .runtime td:nth-child(3)::before { content: "Claude Code"; }
+  .runtime td:nth-child(4)::before { content: "Codex"; }
+}
 .banner { padding: 12px 14px; border: 1px solid var(--line); border-radius: 8px; margin: 16px 0; }
 #status:empty { display: none; } #status { color: var(--danger); }
 `;
@@ -188,6 +204,7 @@ interface AdminData {
   ceiling: number | null;
   clientDevices: ClientSession[];
   pool: PoolView;
+  target?: Release | null;
   invites: Invite[] | { error: string };
   appOrigin: string | null;
   now: number;
@@ -214,6 +231,28 @@ function invitesSection(invites: Invite[] | { error: string }, appOrigin: string
 }
 
 const seconds = (ms: number) => String(ms / 1000);
+
+export function runtimeSection(pool: PoolView, target?: Release | null): string {
+  const desired = target === undefined ? "Release unavailable" : target === null ? "No release published"
+    : [`Release ${target.revision}`, `box ${target.box.version.slice(0, 10)}`, target.claude && `Claude Code ${target.claude.version}`, target.codex && `Codex ${target.codex.version}`].filter(Boolean).join(" · ");
+  const rows = pool.cells.flatMap((cell) => cell.residents.map(({ machine, bot, phase, runtime }) => {
+    const stale = target && runtime && runtime.revision < target.revision;
+    const tone = stale || !runtime ? "" : ["failed", "rolled-back"].includes(runtime.phase) ? "failed" : target && runtime.phase === "current" ? "current" : "";
+    const status = !bot ? "Spare" : !runtime ? "Awaiting setup" : stale ? "Pending" : ({
+      current: target ? "Up to date" : "Installed", downloading: "Downloading", waiting: "Waiting for idle",
+      switching: "Starting", "rolled-back": "Rolled back", failed: "Update failed",
+    })[runtime.phase];
+    return [
+      `<strong>${e(bot ?? machine)}</strong><br><span class="muted">${e(bot ? machine + " · " : "")}${e(phase)}</span>`,
+      runtime ? e(runtime.box.slice(0, 10)) : "-",
+      e(runtime?.claude ?? "-"),
+      e(runtime?.codex ?? "-"),
+      `<strong class="${tone}">${status}</strong>${runtime ? `<br><span class="muted">${when(runtime.at)}</span>` : ""}`,
+    ];
+  }));
+  return `<h2 id="runtime">Runtime updates</h2><p class="muted">${e(desired)}</p>
+    <div class="runtime">${table(["Machine", "Box", "Claude Code", "Codex", "Last report"], rows, "No machines yet.")}</div>`;
+}
 
 function machinesSection(pool: PoolView): string {
   const s = pool.settings;
@@ -342,6 +381,7 @@ export function adminPage(data: AdminData): Response {
      <p>${data.ceiling === null ? "No daily limit: each run is held only by the amount you allowed it." : `Runs may spend at most ${usd(data.ceiling)} a day in all; past that, each call asks you again.`}</p>
      <form method="post" action="/admin/ceiling" class="inline"><input name="usd" inputmode="decimal" placeholder="dollars a day, empty for none" value="${data.ceiling === null ? "" : data.ceiling}"><button>Set the daily limit</button></form>
      ${machinesSection(data.pool)}
+     ${runtimeSection(data.pool, data.target)}
      <h2>Tickets</h2>${tickets}
      <h2>Machine tokens</h2>${tokens}
      <form method="post" action="/admin/tokens" class="inline" style="margin-top:12px"><input name="name" placeholder="name, e.g. macbook" required pattern="[A-Za-z0-9._-]{1,64}"><button>Create token</button></form>

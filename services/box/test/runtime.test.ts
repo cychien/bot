@@ -1,0 +1,248 @@
+import assert from "node:assert/strict";
+import { execFileSync, fork } from "node:child_process";
+import { createHash, generateKeyPairSync, randomUUID, verify } from "node:crypto";
+import { once } from "node:events";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { test, type TestContext } from "node:test";
+import { gunzipSync, gzipSync } from "node:zlib";
+import { MAIN, REGISTRY, tarball } from "../src/runtime/artifacts.ts";
+import type { Answer } from "../src/runtime/control.ts";
+import type { Release, Report } from "../src/runtime/release.ts";
+import { FakeDesk } from "./fake-desk.ts";
+
+const publisher = "../../../scripts/release-runtime.mjs";
+const { packBox, publish } = await import(publisher);
+const base = "a".repeat(40);
+const version = "b".repeat(40);
+const packed = packBox(version);
+
+test("publish validates the bundle, signs the target and moves current last", async () => {
+  const { privateKey, publicKey } = generateKeyPairSync("ed25519");
+  const env = { RUNTIME_SIGNING_KEY: privateKey.export({ format: "pem", type: "pkcs8" }), INCLUDE_BOX: "true", GITHUB_SHA: version };
+  const records = new Map();
+  const objects = {
+    current: () => records.has("current.json") ? JSON.parse(records.get("current.json")) : null,
+    put: (name: string, value: unknown) => records.set(name, value),
+  };
+  await assert.rejects(publish({ ...env, INCLUDE_BOX: "false" }, objects), /first release/);
+  await publish(env, objects);
+  assert.deepEqual([...records.keys()], ["box/" + packed.pin.digest, "releases/1.json", "current.json"]);
+  const { target, signature } = objects.current();
+  assert.equal(target.box.version, version);
+  assert(verify(null, Buffer.from(JSON.stringify(target)), publicKey, Buffer.from(signature, "base64")));
+  await publish(env, objects);
+  assert.equal(objects.current().target.revision, 1);
+  await assert.rejects(publish({ ...env, CODEX_VERSION: "latest" }, objects), /exact version/);
+  records.set("current.json", JSON.stringify({ target: { ...target, revision: 2 }, signature }));
+  await assert.rejects(publish(env, objects), /verify previous/);
+  assert.equal(records.size, 3);
+});
+
+test("a CLI-only release verifies the pinned npm package and never promotes a failed initialization", async (t) => {
+  const home = mkdtempSync(join(tmpdir(), "runtime-publish-"));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  const pkg = join(home, "package");
+  mkdirSync(pkg);
+  const { privateKey } = generateKeyPairSync("ed25519");
+  const env = { RUNTIME_SIGNING_KEY: privateKey.export({ format: "pem", type: "pkcs8" }), INCLUDE_BOX: "true", GITHUB_SHA: version };
+  const records = new Map();
+  const objects = {
+    current: () => records.has("current.json") ? JSON.parse(records.get("current.json")) : null,
+    put: (name: string, value: unknown) => records.set(name, value),
+  };
+  await publish(env, objects);
+  let cli = "2.1.352";
+  let archive: Buffer;
+  t.mock.method(globalThis, "fetch", async (url: string) => {
+    if (url === tarball("claude", cli)) return new Response(Uint8Array.from(archive));
+    assert.equal(url, REGISTRY + "@anthropic-ai/claude-code-linux-x64/" + cli);
+    const digest = createHash("sha512").update(archive).digest("base64");
+    return Response.json({ dist: { tarball: tarball("claude", cli), integrity: "sha512-" + digest } });
+  });
+  const bundle = (success: boolean) => {
+    writeFileSync(join(pkg, "claude"), `#!/usr/bin/env node
+if (process.argv[2] === "--version") console.log("${cli}");
+else if (!${success}) process.exit(1);
+else process.stdin.once("data", () => console.log(JSON.stringify({ type: "control_response", response: { request_id: "probe", subtype: "success" } })));
+`, { mode: 0o755 });
+    return execFileSync("tar", ["-czf", "-", "-C", home, "package"], { env: { ...process.env, COPYFILE_DISABLE: "1" } });
+  };
+  archive = bundle(true);
+  await publish({ ...env, INCLUDE_BOX: "false", CLAUDE_VERSION: cli }, objects);
+  const previous = objects.current();
+  assert.equal(previous.target.revision, 2);
+  assert.equal(previous.target.claude.version, cli);
+  assert.deepEqual(previous.target.box, packed.pin);
+  cli = "2.1.353";
+  archive = bundle(false);
+  await assert.rejects(publish({ ...env, INCLUDE_BOX: "false", CLAUDE_VERSION: cli }, objects), /did not initialize/);
+  assert.deepEqual(objects.current(), previous);
+  assert(!records.has("releases/3.json"));
+});
+
+async function machine(t: TestContext, mode: "update" | "broken" | "corrupt" | "harness") {
+  const home = mkdtempSync(join(tmpdir(), "runtime-"));
+  const box = join(home, ".agents/box");
+  const root = join(box, "runtime/base");
+  const project = join(home, "project");
+  for (const dir of [root, project]) mkdirSync(dir, { recursive: true });
+  const files = JSON.parse(gunzipSync(packed.bytes).toString());
+  for (const [file, text] of Object.entries<string>(files)) {
+    mkdirSync(join(root, file, ".."), { recursive: true });
+    writeFileSync(join(root, file), text);
+  }
+  writeFileSync(join(root, "commit"), base);
+  if (mode === "broken") files[MAIN] = "if (import.meta.main) process.exit(12);";
+  const bytes = gzipSync(JSON.stringify(files));
+  const pin = { version, digest: createHash("sha256").update(bytes).digest("hex") };
+  const target: Release = { revision: 1, box: pin, claude: null, codex: null };
+  const reports: Report[] = [];
+  const token = "test";
+  const desk = await FakeDesk.start(token);
+  const gateway = createServer(async (req, res) => {
+    const path = "/v1/machine/runtime";
+    if (req.headers.authorization !== "Bearer " + token || req.headers["x-machine"] !== "test") return res.writeHead(401).end();
+    if (req.method === "POST") {
+      let body = "";
+      for await (const chunk of req) body += chunk;
+      reports.push(JSON.parse(body));
+      return res.writeHead(204).end();
+    }
+    if (req.url === path) return res.end(JSON.stringify(target));
+    if (req.url === path + "/" + pin.digest) return res.end(mode === "corrupt" ? "corrupt" : bytes);
+    res.writeHead(404).end();
+  }).listen(0, "127.0.0.1");
+  await once(gateway, "listening");
+  const url = "http://127.0.0.1:" + (gateway.address() as AddressInfo).port;
+  const socket = createServer().listen(0, "127.0.0.1");
+  await once(socket, "listening");
+  const doorbellPort = (socket.address() as AddressInfo).port;
+  socket.close();
+  const claude = join(import.meta.dirname, "fake-claude.mjs");
+  const codex = join(import.meta.dirname, "fake-codex.mjs");
+  const config = { sprite: "test", url, project: { name: "test", dir: project }, desk: desk.url, tools: url, telemetry: url,
+    gateway: url, claude, codex, modelAuth: { kind: "subscription" }, hold: { doorbellPort } };
+  writeFileSync(join(box, "config.json"), JSON.stringify(config));
+  const env = {
+    PATH: process.env.PATH, HOME: home, BOT_TOKEN: token, CLAUDE_CODE_OAUTH_TOKEN: "fake",
+    FAKE_CLAUDE_LOG: join(home, "claude.log"), FAKE_CLAUDE_STATE: home,
+    FAKE_CODEX_LOG: join(home, "codex.log"), FAKE_CODEX_STATE: home,
+    BOX_MANAGED: "1",
+  };
+  const sessions = { claude: randomUUID(), codex: randomUUID() };
+  function turn(key: string, text: string, fresh = false, harness: "claude" | "codex" = "claude") {
+    desk.send({ t: "turn", turn: key, session: { id: sessions[harness], harness, fresh }, text });
+  }
+  desk.onHello = () => {
+    if (desk.connections === 1) turn("one", mode === "update" ? "bg:1800" : mode === "harness" ? "slow:3500" : "slow:1800", true);
+    else turn("two", "follow-up");
+  };
+  const direct = mode === "harness";
+  const child = fork(join(root, direct ? MAIN : "services/box/src/runtime/launcher.ts"), direct ? ["run"] : [], { env, silent: true });
+  let log = "";
+  child.stderr!.on("data", (buf) => { log += buf; });
+  t.after(async () => {
+    if (child.exitCode === null && !child.signalCode) {
+      const exit = once(child, "exit");
+      child.kill();
+      await exit;
+    }
+    if (!t.passed) t.diagnostic(log);
+    gateway.closeAllConnections();
+    gateway.close();
+    await desk.close();
+    rmSync(home, { recursive: true, force: true });
+  });
+  const until = (phase: Report["phase"]) => desk.until(phase, () => reports.some((r) => r.phase === phase));
+  await desk.until("started", () => desk.of("one").some((f) => f.t === "started"));
+  return { desk, reports, until, turn, home, child, codex, claude, box, target };
+}
+
+test("box downloads during work and switches only after the autonomous result and journal acks", async (t) => {
+  const { desk, until, reports, box } = await machine(t, "update");
+  await until("waiting");
+  assert.equal(desk.connections, 1);
+  await desk.until("foreground", () => !!desk.finished("one"));
+  desk.ack = false;
+  await desk.until("background", () => desk.frames.some((f) => f.t === "finished" && f.turn.startsWith("own:")));
+  assert(!desk.frames.some((f) => f.t === "retire"));
+  desk.ack = true;
+  const seq = Math.max(...desk.frames.map((f) => "seq" in f ? f.seq : 0));
+  desk.send({ t: "ack", seq });
+  await until("current");
+  await desk.until("follow-up", () => !!desk.finished("two"));
+  assert.equal(desk.connections, 2);
+  assert.equal(desk.finished("one")!.outcome.kind, "done");
+  assert.equal(desk.finished("two")!.outcome.kind, "done");
+  assert.match(desk.finished("two")!.reply, /[23] in session/);
+  assert.equal(reports.at(-1)!.box, version);
+  assert.equal(JSON.parse(readFileSync(join(box, "runtime/state.json"), "utf8")).previous.box, base);
+});
+
+test("a superseded release is discarded before the box retires", async (t) => {
+  const { desk, until, reports, target, turn } = await machine(t, "broken");
+  await until("waiting");
+  target.revision = 2;
+  target.box = { version: base, digest: "0".repeat(64) };
+  await until("current");
+  assert.equal(desk.connections, 1);
+  assert.equal(reports.at(-1)!.revision, 2);
+  assert(!reports.some((r) => r.phase === "switching"));
+  turn("two", "same box");
+  await desk.until("follow-up", () => !!desk.finished("two"));
+  assert.match(desk.finished("two")!.reply, /2 in session/);
+});
+
+test("a broken trial rolls back before accepting a queued follow-up", async (t) => {
+  const { desk, until, reports, box } = await machine(t, "broken");
+  await until("rolled-back");
+  await desk.until("follow-up", () => !!desk.finished("two"));
+  assert.equal(desk.finished("one")!.outcome.kind, "done");
+  assert.match(desk.finished("two")!.reply, /2 in session/);
+  assert.equal(reports.at(-1)!.box, base);
+  assert.equal(JSON.parse(readFileSync(join(box, "runtime/state.json"), "utf8")).rejected, 1);
+});
+
+test("a bad checksum never stops the active box", async (t) => {
+  const { desk, until, turn } = await machine(t, "corrupt");
+  await until("failed");
+  await desk.until("done", () => !!desk.finished("one"));
+  turn("two", "still here");
+  await desk.until("follow-up", () => !!desk.finished("two"));
+  assert.match(desk.finished("two")!.reply, /2 in session/);
+  assert.equal(desk.connections, 1);
+});
+
+test("a Codex-only update refreshes the catalog and resumes the thread while Claude works", async (t) => {
+  const { desk, child, codex, claude, home, turn } = await machine(t, "harness");
+  turn("first", "hello", true, "codex");
+  await desk.until("codex", () => !!desk.finished("first"));
+  const path = join(home, "replacement.mjs");
+  writeFileSync(path, readFileSync(codex, "utf8").replaceAll("gpt-6.3-astra", "new-model"), { mode: 0o700 });
+  let applied = false;
+  child.on("message", (msg: Answer) => {
+    if (msg.t === "confirm") child.send({ t: "approve", revision: msg.revision });
+    if (msg.t === "applied") applied = true;
+  });
+  child.send({ t: "offer", offer: { box: false, changed: ["codex"], paths: { claude, codex: path }, revision: 2 } });
+  await desk.until("catalog", () => applied && desk.frames.some((f) => f.t === "models" && JSON.stringify(f).includes("new-model")));
+  assert(!desk.finished("one"));
+  turn("next", "again", false, "codex");
+  await desk.until("resumed", () => !!desk.finished("next"));
+  assert.match(desk.finished("next")!.reply, /turn 2/);
+  await desk.until("claude", () => !!desk.finished("one"));
+  assert.equal(desk.finished("one")!.outcome.kind, "done");
+  const second = join(home, "claude.mjs");
+  writeFileSync(second, readFileSync(claude, "utf8").replaceAll("Sonnet 5.5", "New Sonnet"), { mode: 0o700 });
+  applied = false;
+  child.send({ t: "offer", offer: { box: false, changed: ["claude"], paths: { claude: second, codex: path }, revision: 3 } });
+  await desk.until("Claude catalog", () => applied && desk.frames.some((f) => f.t === "models" && JSON.stringify(f).includes("New Sonnet")));
+  turn("other", "follow-up");
+  await desk.until("Claude resumed", () => !!desk.finished("other"));
+  assert.match(desk.finished("other")!.reply, /2 in session/);
+  assert.equal(desk.connections, 1);
+});

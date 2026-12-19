@@ -70,7 +70,7 @@ export interface HarnessSession {
   lastActivity(): number;
   /** End the process, leaving the session resumable: `wait` lets it finish cleanly, `now` signals at once. A turn in
    * flight under `now` finishes `interrupted`. Resolves once the process is gone. */
-  close(mode: "wait" | "now"): Promise<void>;
+  close(mode: "wait" | "now" | "idle"): Promise<void>;
 }
 
 export interface Harness {

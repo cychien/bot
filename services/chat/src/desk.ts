@@ -66,7 +66,7 @@ import type { LandReview } from "../../relay/src/env";
 import { type PushSubscription, type Vapid, sendPush } from "./webpush";
 import { type BackfillState, type HarnessSession, type LogMessage, SEED_MESSAGES, accepted as consumedTurn, commitPage, planSwitch, prepareTurn, switchedTo, takeForTerminal, wrote } from "./context";
 import { newTicket, terminal } from "./terminal";
-import { type AttachmentRef, type BoxFrame, type BuckyAnswer, type Information, type Command, type DeskFrame, HANDOFF_BUDGET_CHARS, HARNESS_NAMES, type HarnessId, harnessId, type ModelChoice, type ModelOption, OPEN_TURNS_LIMIT, type Outcome, type TurnFrame, type TurnId, type SessionId, type SessionRef, type Step, type TurnUsage, WIRE_VERSION, cut, parseBoxFrame } from "./wire";
+import { type AttachmentRef, type BoxFrame, type BuckyAnswer, type Information, type Command, type DeskFrame, HANDOFF_BUDGET_CHARS, HARNESS_NAMES, type HarnessId, harnessId, type ModelChoice, type ModelOption, OPEN_TURNS_LIMIT, type Outcome, type TurnFrame, type TurnId, type SessionId, type SessionRef, type Step, type TurnUsage, UPDATE_CLOSE, WIRE_VERSION, cut, parseBoxFrame } from "./wire";
 import { connectionOf } from "./harnessLogins";
 
 /** Outbox rows with something the thread does not show yet. */
@@ -1750,6 +1750,14 @@ export class Desk extends DurableObject<Env> {
   /** One frame from `sprite`. Durable frames are acked back by seq once they are stored. */
   private apply(sprite: string, ws: WebSocket, frame: BoxFrame, now: number): void {
     if (frame.t === "hello") return this.hello(sprite, ws, frame, now);
+    if (frame.t === "retire") {
+      const project = this.projectOfSprite(sprite);
+      if (project && ws === this.socket(sprite) && !this.inFlight(project.name)
+        && !this.sql.exec("SELECT 1 FROM sessions WHERE project = ? AND writer = 'terminal' LIMIT 1", project.name).toArray().length) {
+        hangUp(ws, UPDATE_CLOSE, "runtime update");
+      }
+      return;
+    }
     if (frame.t === "leaving") {
       const project = this.projectOfSprite(sprite);
       if (project) this.botChanged(project.name, ws);

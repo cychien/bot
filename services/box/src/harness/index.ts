@@ -24,7 +24,7 @@ export function installed(command: string, env: NodeJS.ProcessEnv): boolean {
 }
 
 /** Claude Code always, since every bot has run on it; Codex only where its binary is installed. */
-export function harnesses(config: BoxConfig, spawner: typeof spawn = spawn, now: () => number = Date.now, env: NodeJS.ProcessEnv = process.env): ReadonlyMap<HarnessId, Harness> {
+export function harnesses(config: BoxConfig, spawner: typeof spawn = spawn, now: () => number = Date.now, env: NodeJS.ProcessEnv = process.env): Map<HarnessId, Harness> {
   const found = new Map<HarnessId, Harness>([["claude", new ClaudeHarness(config, spawner, now, env)]]);
   if (installed(config.codex, env)) found.set("codex", new CodexHarness(config, spawner, now, env));
   return found;

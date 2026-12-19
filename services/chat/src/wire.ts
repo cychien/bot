@@ -8,6 +8,7 @@
 // after a reconnect; the Desk applies frames idempotently (turn states only move forward), so a resent frame is a no-op.
 
 export const WIRE_VERSION = 1;
+export const UPDATE_CLOSE = 4010;
 
 export const CODEX_SIGN_IN = "Codex could not verify the ChatGPT sign-in. Try again. If it keeps failing, reconnect ChatGPT in Shared settings and select the new sign-in in Bot info.";
 
@@ -257,6 +258,7 @@ export type BoxFrame =
   | { t: "finished"; seq: number; turn: TurnId; outcome: Outcome; reply: string; usage: TurnUsage | null; at: number; timing?: BoxTiming }
   /** The box closes the link on purpose (its hold policy), so the Desk rings the doorbell next time instead of waiting. */
   | { t: "leaving" }
+  | { t: "retire" }
   /** Not durable: what the box is doing now, empty when nothing; sent to a Desk whose welcome named `pool`, on every
    * change and after every welcome. The Desk folds it into its liveness report. */
   | { t: "busy"; why: BusyReason[] }
@@ -709,6 +711,8 @@ export function parseBoxFrame(data: string): BoxFrame | null {
       const timing = boxTiming(f.timing);
       return { t: "finished", seq: f.seq, turn: f.turn, outcome: o, reply: cut(f.reply, REPLY_LIMIT), usage: u, at: f.at, ...(timing ? { timing } : {}) };
     }
+    case "retire":
+      return { t: "retire" };
     case "leaving":
       return { t: "leaving" };
     case "busy":

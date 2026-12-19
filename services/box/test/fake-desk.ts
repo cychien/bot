@@ -5,7 +5,7 @@ import { once } from "node:events";
 import { type Server, createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { WebSocketServer, type WebSocket } from "ws";
-import { type BoxFrame, type DeskFrame, parseBoxFrame } from "../../chat/src/wire.ts";
+import { type BoxFrame, type DeskFrame, UPDATE_CLOSE, parseBoxFrame } from "../../chat/src/wire.ts";
 
 export class FakeDesk {
   readonly frames: BoxFrame[] = [];
@@ -46,6 +46,7 @@ export class FakeDesk {
         const frame = parseBoxFrame(text);
         if (!frame) throw new Error(`the box sent a frame the wire does not parse: ${text}`);
         this.frames.push(frame);
+        if (frame.t === "retire") socket.close(UPDATE_CLOSE, "runtime update");
         if (frame.t === "hello") {
           this.send({ t: "welcome", limitedUntil: null, ...(this.caps ? { caps: this.caps } : {}), ...(this.open ? { open: this.open } : {}) });
           this.onHello(this);
