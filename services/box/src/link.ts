@@ -3,7 +3,7 @@
 // the link like every other. A keep-warm ring from the Desk is the same request with no session.
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
-import { type BoxFrame, type DeskFrame, type HarnessId, type SessionRef, WIRE_VERSION, parseDeskFrame } from "../../chat/src/wire.ts";
+import { type BoxFrame, type DeskFrame, type HarnessId, type SessionRef, WIRE_VERSION, parseDeskFrame, sessionRef } from "../../chat/src/wire.ts";
 import type { Emit } from "./claude.ts";
 import type { BoxConfig, Hold } from "./config.ts";
 import type { Journal } from "./journal.ts";
@@ -257,14 +257,10 @@ export class Doorbell {
 /** The session named in a doorbell body, or null for a keep-warm ring or anything malformed. */
 export function warmHint(body: string): SessionRef | null {
   try {
-    const warm = (JSON.parse(body) as { warm?: unknown }).warm as Partial<SessionRef> | null | undefined;
-    if (warm && typeof warm.id === "string" && warm.id.length > 0 && warm.id.length <= 200 && typeof warm.fresh === "boolean") {
-      return { id: warm.id, fresh: warm.fresh };
-    }
+    return sessionRef((JSON.parse(body) as { warm?: unknown } | null)?.warm);
   } catch {
     return null;
   }
-  return null;
 }
 
 /** What the link should do now, from the hold policy and the box's state:

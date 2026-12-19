@@ -15,6 +15,7 @@ import { Suspense, lazy, memo, useCallback, useEffect, useLayoutEffect, useRef, 
 import { MessageText } from "./MessageText";
 import { type AttachmentRef, type BotView, type Catalogs, type Command, type MessageView, type Outcome, type ProcessStep, type TabView, TAB_TITLE_LIMIT, attachmentProblem } from "../../src/clientwire";
 import { leadingCommand, suggest } from "./commands";
+import { RING_AGAIN_MS, RUNNING_TABS } from "../../src/model";
 import { CODEX_SIGN_IN, type HarnessId, workspaceUnauthorized } from "../../src/wire";
 import { ModelPicker } from "./ModelPicker";
 
@@ -36,9 +37,6 @@ import { HarnessLogo } from "./ui/logos";
 import { Menu, MenuItem, MenuSeparator } from "./ui/menu";
 import { type Live, type Mark, type Pending, conversationStarted } from "./store";
 import { type Upload, attachmentUrl, fileSize, newUpload, uploadFile } from "./uploads";
-
-/** Turns of this many of a bot's tabs run at once; the Desk holds the rest. */
-const RUNNING_TABS = 4;
 
 interface Props {
   bot: BotView;
@@ -70,6 +68,7 @@ interface Props {
   /** Why the terminal did not open, until dismissed. */
   notice: string | null;
   onNotice: () => void;
+  onWake: () => void;
   onSend: (text: string, attachments: AttachmentRef[]) => void;
   onResend: (pending: Pending) => void;
   onStop: () => void;
@@ -88,6 +87,19 @@ export function Chat(props: Props) {
   const [loadingOlder, setLoadingOlder] = useState(false);
 
   const busy = live !== null;
+  const lastWake = useRef(0);
+  useEffect(() => {
+    if (bot.online) lastWake.current = 0;
+  }, [bot.online]);
+
+  function composing() {
+    if (bot.online || bot.paused || bot.waiting !== undefined || bot.state !== "ready" || busy || link !== "open" || document.hidden) return;
+    const now = Date.now();
+    if (now - lastWake.current < RING_AGAIN_MS) return;
+    lastWake.current = now;
+    props.onWake();
+  }
+
   const terminal = tab.view === "terminal" && !!tab.ticket;
   const actions = useAbilityActions(bot.id, props.infoSeq);
   const tabBar = useRef<HTMLElement>(null);
@@ -314,6 +326,7 @@ export function Chat(props: Props) {
           commands={props.commands}
           actions={actions}
           onCommand={command}
+          onCompose={composing}
           offline={offline || bot.state === "deleting"}
           placeholder={making ? `${bot.name} is setting up…` : link === "offline" ? "Offline. Reconnecting…" : "Ask anything, / for commands"}
           locked={making}
@@ -595,6 +608,7 @@ function Composer(props: {
   actions: ComposerOffers;
   /** Acts on a message the chat handles itself, and says whether it did. */
   onCommand: (text: string) => boolean;
+  onCompose: () => void;
   offline: boolean;
   /** Shown in the empty box. */
   placeholder: string;
@@ -654,6 +668,7 @@ function Composer(props: {
     const why = attachmentProblem([...uploads.map((u) => u.file), ...files]);
     setProblem(why);
     if (why) return;
+    props.onCompose();
     const added = files.map(newUpload);
     setUploads((all) => [...all, ...added]);
     for (const u of added) {
@@ -771,6 +786,7 @@ function Composer(props: {
         aria-label="Message"
         className="m-0 block max-h-50 min-h-6 w-full resize-none border-0 bg-transparent px-0.5 py-0.5 font-sans text-15 leading-[1.6] text-ink outline-none placeholder:text-ink-3 disabled:bg-transparent max-sm:text-16"
         onChange={(e) => {
+          if (e.target.value) props.onCompose();
           setText(e.target.value);
           setActive(0);
         }}

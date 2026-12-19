@@ -657,6 +657,22 @@ describe("box against a fake Desk", () => {
     assert.equal(starts().length, 1);
   });
 
+  test("a warm hint during a config refresh starts one replacement after the old process exits", async () => {
+    const { supervisor } = await boot();
+    await desk.until("hello", () => desk.connected && desk.frames.length > 0);
+    const session = { id: S1, fresh: true };
+    desk.send({ t: "warm", session });
+    await desk.until("first warm process", () => starts().length === 1);
+    supervisor.refresh();
+    supervisor.warm(session);
+    supervisor.warm(session);
+    await desk.until("warm replacement", () => starts().length === 2);
+    desk.send({ t: "turn", turn: "c:refreshed", session, text: "hi" });
+    await desk.until("finished", () => desk.finished("c:refreshed") !== undefined);
+    assert.equal(desk.finished("c:refreshed")!.timing!.process, "prewarmed");
+    assert.equal(starts().length, 2);
+  });
+
   test("a Sprite that slept during the WebSocket upgrade retries without waiting for TCP to close", async () => {
     const stalled = createServer();
     const sockets = new Set<import("node:stream").Duplex>();
@@ -684,6 +700,20 @@ describe("box against a fake Desk", () => {
       for (const socket of sockets) socket.destroy();
       stalled.close();
     }
+  });
+
+  test("the doorbell prewarms Codex after idle without opening Claude", async () => {
+    const daemon = await boot(config(1));
+    await desk.until("hang-up after the grace", () => desk.frames.some((f) => f.t === "leaving") && !desk.connected, 5000);
+    const session = { id: S1, fresh: true, harness: "codex" } as const;
+    const rang = await fetch(`http://127.0.0.1:${daemon.port}/doorbell`, { method: "POST", body: JSON.stringify({ warm: session }) });
+    assert.equal(rang.status, 202);
+    await desk.until("the redial", () => desk.connected && desk.connections === 2);
+    desk.send({ t: "turn", turn: "c:wake", session, text: "hi" });
+    await desk.until("finished", () => desk.finished("c:wake") !== undefined);
+    assert.equal(reply("c:wake"), "echo: hi (turn 1 of this process)");
+    assert.equal(desk.finished("c:wake")!.timing!.process, "prewarmed");
+    assert.equal(starts().length, 0);
   });
 
   test("the doorbell answers 202, dials, and warms the hinted session so its turn needs no spawn", async () => {

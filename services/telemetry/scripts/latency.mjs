@@ -7,7 +7,7 @@ export function reportSql(account, bot, hours) {
     throw new Error("Specify --account ACCOUNT --bot BOT and a window of 1 to 168 hours");
   }
   return `WITH scoped AS (
-    SELECT event, success, duration_ms, attrs,
+    SELECT event, success, duration_ms, attrs, machine, ts, attrs->>'sample' AS sample,
       CASE WHEN source = 'gateway' THEN tool ELSE COALESCE(model, 'default') END AS model,
       CASE WHEN source = 'gateway' THEN COALESCE(attrs->>'transport', 'unknown') ELSE attrs->>'harness' END AS harness,
       CASE WHEN source = 'gateway' THEN attrs->>'credential_source' ELSE COALESCE(attrs->>'effort','auto') END AS effort,
@@ -21,6 +21,15 @@ export function reportSql(account, bot, hours) {
       AND ts BETWEEN (unixepoch() - ${hours * 3600}) * 1000 AND (unixepoch()+1)*1000
       AND ((source = 'desk' AND event IN ('chat.turn','chat.browser'))
         OR (source = 'gateway' AND event = 'gateway.call' AND tool LIKE 'model.%' AND attrs->>'gateway_ms' IS NOT NULL))
+  ), paired AS (
+    SELECT model, harness, effort, mode, success,
+      MAX(CASE WHEN event = 'chat.turn' THEN attrs END) AS turn,
+      MAX(CASE WHEN event = 'chat.browser' THEN attrs END) AS browser
+    FROM scoped
+    WHERE event IN ('chat.turn', 'chat.browser') AND success = 1 AND mode <> 'replayed'
+      AND typeof(sample) = 'text' AND sample <> ''
+    GROUP BY sample, machine, ts, model, harness, effort, mode, success
+    HAVING COUNT(*) = 2 AND MIN(event) <> MAX(event)
   ), measures AS (
     SELECT event, model, harness, effort, mode, success, metric.key AS phase, metric.value AS ms
     FROM scoped, json_each(json_object(
@@ -31,6 +40,13 @@ export function reportSql(account, bot, hours) {
       'box_intake', attrs->>'box_intake_ms', 'box_started', attrs->>'box_started_ms',
       'box_first_text', attrs->>'box_first_text_ms', 'box_total', attrs->>'box_complete_ms',
       'gateway', attrs->>'gateway_ms', 'headers', attrs->>'upstream_headers_ms'
+    )) AS metric WHERE metric.type IN ('integer', 'real') AND metric.value >= 0
+    UNION ALL
+    SELECT 'chat.path', model, harness, effort, mode, success, metric.key, metric.value
+    FROM paired, json_each(json_object(
+      'browser_desk_start', (browser->>'started_ms') - (turn->>'started_ms'),
+      'desk_box_start', (turn->>'started_ms') - (turn->>'sent_ms') - (turn->>'box_started_ms'),
+      'outside_box_first_text', (browser->>'first_text_ms') - (turn->>'box_first_text_ms')
     )) AS metric WHERE metric.type IN ('integer', 'real') AND metric.value >= 0
   ), ranked AS (
     SELECT *, ROW_NUMBER() OVER (PARTITION BY event, model, harness, effort, mode, success, phase ORDER BY ms) AS n,

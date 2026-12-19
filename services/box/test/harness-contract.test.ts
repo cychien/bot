@@ -264,6 +264,15 @@ describe("the claude harness", () => {
 });
 
 describe("the codex harness", () => {
+  it("answers the first turn while a slow model list is still pending", async () => {
+    const run = new Run(new CodexHarness(config(), undefined, undefined, { ...env(), FAKE_CODEX_CATALOG_MS: "250" }));
+    run.session.send({ turn: "t1", content: "hello", choice: null });
+    await run.until("reply and model list", () => run.finished("t1").length === 1 && run.events.some((e) => e.t === "catalog"));
+    await run.session.close("wait");
+    assert.deepEqual(run.events.filter((e) => e.t === "finished" || e.t === "catalog").map((e) => e.t), ["finished", "catalog"]);
+    assert.equal(run.finished("t1")[0]!.outcome.kind, "done");
+  });
+
   it("opens the owner's TUI on the model and effort the conversation runs on in the chat", () => {
     const harness = HARNESSES[1]![1].make();
     const argv = tui(harness, "gpt-6.2-astra", "low");

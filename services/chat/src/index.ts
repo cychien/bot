@@ -26,26 +26,22 @@ interface Box {
   who: Identity;
   token: string;
   desk: DurableObjectStub<Desk>;
-  sprite: string;
 }
 
-/** The bot a box's token names, in its account's Desk, and that bot's machine. A founder's `sg_` token names the
- * machine itself; any other token names the bot, whose machine its Desk knows. */
 async function boxOf(request: Request, env: Env): Promise<Box | null> {
   const token = /^Bearer\s+(\S+)$/i.exec(request.headers.get("authorization") ?? "")?.[1];
   if (!token) return null;
   const who = await resolveBot(env.GATEWAY, token);
-  if (!who) return null;
-  const desk = deskOf(env, who.account);
-  const sprite = who.legacyMachine ?? (await desk.spriteOfBot(who.bot));
-  return sprite ? { who, token, desk, sprite } : null;
+  return who ? { who, token, desk: deskOf(env, who.account) } : null;
 }
 
 async function boxConnect(request: Request, env: Env): Promise<Response> {
   if (request.headers.get("upgrade")?.toLowerCase() !== "websocket") return new Response(null, { status: 426 });
   const box = await boxOf(request, env);
   if (!box) return new Response(null, { status: 401 });
-  const headers = new Headers({ upgrade: "websocket", "x-sprite": box.sprite, "x-bot-token": box.token });
+  const headers = new Headers({ upgrade: "websocket", "x-bot-token": box.token });
+  if (box.who.legacyMachine) headers.set("x-sprite", box.who.legacyMachine);
+  else headers.set("x-bot-id", box.who.bot);
   return box.desk.fetch(new Request(request, { headers }));
 }
 
@@ -53,15 +49,18 @@ async function boxTerminal(request: Request, env: Env, ticket: string): Promise<
   if (request.headers.get("upgrade")?.toLowerCase() !== "websocket") return new Response(null, { status: 426 });
   const box = await boxOf(request, env);
   if (!box) return new Response(null, { status: 401 });
-  const headers = new Headers({ upgrade: "websocket", "x-side": "box", "x-sprite": box.sprite });
+  const sprite = box.who.legacyMachine ?? (await box.desk.spriteOfBot(box.who.bot));
+  if (!sprite) return new Response(null, { status: 401 });
+  const headers = new Headers({ upgrade: "websocket", "x-side": "box", "x-sprite": sprite });
   return terminal(env, ticket).fetch(new Request(request, { headers }));
 }
 
 async function boxAttachment(request: Request, env: Env, key: string): Promise<Response> {
   const box = await boxOf(request, env);
   if (!box) return new Response(null, { status: 401 });
-  const bot = await box.desk.botOfSprite(box.sprite);
-  if (bot === null || !isBotAttachment(key, box.who.account, bot)) return new Response(null, { status: 403 });
+  const bot = await box.desk.botForBox(box.who);
+  if (!bot) return new Response(null, { status: box.who.legacyMachine ? 403 : 401 });
+  if (!isBotAttachment(key, box.who.account, bot)) return new Response(null, { status: 403 });
   const object = await env.FILES?.get(key);
   if (!object) return new Response(null, { status: 404 });
   return new Response(object.body, { headers: { "content-type": object.httpMetadata?.contentType ?? "application/octet-stream", "content-length": String(object.size) } });
@@ -73,15 +72,16 @@ export default {
     if (path === "/v1/box/config" && request.method === "GET") {
       const box = await boxOf(request, env);
       if (!box) return new Response(null, { status: 401 });
-      const bundle = await box.desk.bundleFor(box.sprite);
-      if (!bundle) return new Response(null, { status: 403 });
+      const bundle = await box.desk.bundleFor(box.who);
+      if (!bundle) return new Response(null, { status: box.who.legacyMachine ? 403 : 401 });
       return Response.json(bundle, { headers: { "cache-control": "no-store" } });
     }
     if (path === "/v1/box/change" && request.method === "POST") {
       const box = await boxOf(request, env);
       if (!box) return new Response(null, { status: 401 });
       const call = await request.json().catch(() => null);
-      return Response.json(await box.desk.boxChange(box.sprite, call));
+      const answer = await box.desk.boxChange(box.who, call);
+      return answer ? Response.json(answer) : new Response(null, { status: 401 });
     }
     if (path === "/v1/box/connect" && request.method === "GET") return boxConnect(request, env);
     const ticket = /^\/v1\/box\/terminal\/(tt_[A-Za-z0-9_-]{22})$/.exec(path)?.[1];

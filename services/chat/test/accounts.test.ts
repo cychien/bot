@@ -127,6 +127,27 @@ describe("a second account (A10)", () => {
     own.webSocket!.close(1000, "done");
   });
 
+  it("resolves a box from the authenticated bot, including during deletion, before replacing its link", async () => {
+    const { box, sprite } = await bGarden();
+    const read = (path: string, bot: string) => call("/v1/box/" + path, {
+      origin: null,
+      headers: { authorization: `Bearer ${bk1(bot)}`, "x-sprite": sprite, "x-bot-id": "garden", ...(path === "connect" ? { upgrade: "websocket" } : {}) },
+      ...(path === "change" ? { method: "POST", body: JSON.stringify({ id: "read", turn: null, tool: "list_settings", args: { kind: "connector" } }) } : {}),
+    });
+    expect((await read("config", "garden")).status).toBe(200);
+    expect(await (await read("change", "garden")).json()).toMatchObject({ ok: true });
+    const refused = async (bot: string) => {
+      for (const path of ["connect", "config", "change", "attachments/missing"]) expect((await read(path, bot)).status, path).toBe(401);
+      await tick(0);
+      expect(box.closed).toBeNull();
+    };
+    await refused("unknown");
+    await runInDurableObject(deskOf(env, B), (_, state) => {
+      state.storage.sql.exec("UPDATE projects SET state = 'deleting' WHERE name = 'garden'");
+    });
+    await refused("garden");
+  });
+
   it("drops a device socket whose session moved to another account's Desk", async () => {
     const b = await socket(B_PHONE);
     expect(b.status).toBe(101);

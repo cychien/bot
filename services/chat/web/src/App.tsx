@@ -411,6 +411,7 @@ function Home({ library, onSignedOut }: { library: boolean; onSignedOut: () => v
             }}
             notice={notice?.tab === tab.id ? notice.text : null}
             onNotice={() => setNotice(null)}
+            onWake={() => linkRef.current?.send({ t: "focus", bot: bot.id, tab: tab.id })}
             onSend={sendHere}
             onResend={(p) => send(p.bot, p.tab ?? mainTabOf(p.bot), p.text, p.attachments ?? [], p.clientId)}
             onRetry={() => linkRef.current?.send({ t: "retry", bot: bot.id })}

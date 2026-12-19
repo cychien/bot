@@ -62,6 +62,45 @@ npm run latency -- --series --samples 160 --output /tmp/bucky-series.json
 | 長對話 Codex 首字 | 160 | 36.0 / 40.6 | 29.9 / 33.9 |
 | 長對話 Codex 完成 | 160 | 40.0 / 44.7 | 33.9 / 37.9 |
 
+## 連線與預熱
+
+2026-12-19 的 production 基線使用 GPT-6-Luna、Low effort。10 輪同 process 的瀏覽器首字中位數為 1,256 ms，每輪扣掉 box 內首字耗時後的差值中位數為 290 ms。另開 Chrome 連線，不呼叫模型，連續 10 次 WebSocket `ping` 到 `pong` 的中位數為 212 ms，`hello` 到 `ready` 為 213.5 ms。兩次測試的時間和路徑可能不同，不能把 290 減去 212 當作伺服器處理時間。
+
+以下為本機 Miniflare 和測試 CLI 的對照，單位為 ms。各列的等待有重疊，不能相加推算正式站的首字。
+
+| 情境 | 調整前 | 調整後 | 量測方式 |
+| --- | ---: | ---: | --- |
+| WebSocket 開啟到收到 snapshot | 216.2 | 0.3 | 在 open 後延遲 212 ms 送相容用的 hello，各 12 次取中位數 |
+| 同頁閒置斷線後，送出到首字 | 363 | 39 | Chrome，模擬 300 ms 喚醒，輸入後等超過 600 ms 再送出。改前 1 次，改後連續 5 次取中位數 |
+| 100 個連續 delta 從 box socket 轉送到 client | 9.3 | 4.8 | 每個約 1 KiB，各 13 批取中位數，測 Desk 吞吐量 |
+| 同 process 的 Codex 首字 | 28.0 | 28.0 | `npm run latency -- --samples 20` 的 hot 組，nearest-rank p50 |
+
+重連時，瀏覽器用 `?hello=info` 和可選的 `since` 提前要求同步。Desk 驗證 session 後立即回傳 snapshot 或缺漏事件，僅略過第一個相符的 hello。驗收時分別檢查空快取、有效游標、過期游標，以及舊 Desk 收到相容 hello 的情況，每次連線只應完成一次同步。
+
+測試休眠時，讓 box 閒置到 WebSocket 中斷，保持聊天頁在前景。捲動應不觸發喚醒。開始輸入或選擇有效附件後，檢查 Gateway 收到 `intent` 且 doorbell 保留 session 的 harness。若立即送出，預熱可能尚未完成。另測設定同步期間切換 tab、關閉頁面或先送出，確認不會為失效的預熱請求開新 process。
+
+## 跨 machine provider 的路徑
+
+一般文字 turn 沿著兩條既有 WebSocket 從 browser 經 Desk 抵達 box，回覆原路送回。Desk 保有同帳號各 bot 的佇列、工作階段和多裝置同步。box 上的 CLI 另經 Gateway 連到模型服務，使用 ChatGPT 登入時還會經過 egress relay。這段耗時已包含在 box 首字時間裡。MachinePool 處理喚醒與容量，已連線時不用等它轉送每條訊息。
+
+2026-12-19 從同一台電腦測試，app、gateway 與相應的 workers.dev 網址在 IPv4 和 IPv6 都回傳 SJC，首次 TCP 連線約 132 到 136 ms。兩個 Cloudflare 公開站點則回傳 TPE，約 8 到 11 ms。[Cf-Ray](https://developers.cloudflare.com/fundamentals/reference/http-headers/#cf-ray) 反映處理該 HTTP 請求的資料中心，無法據此判斷 Desk 的實際位置。已建立的 WebSocket 不會每輪重做 TCP 握手。
+
+目前 Desk 的 `enam` 是帳號層級的初始偏好。[Cloudflare 只在第一次取得該 Durable Object 時考慮 locationHint](https://developers.cloudflare.com/durable-objects/reference/data-location/#provide-a-location-hint)。同一帳號可以有不同地點的 machine。先保留目前 placement，將來用隔離的新帳號交錯比較 browser 和 machine 近端、遠端及混用時的整體首字與工具往返。不要從 provider 名稱、cell 或單次登入位置推測距離。現行 Desk 的 hello 和喚醒仍依賴 Sprites 的 origin 格式，接新 provider 時需改用受信任的 machine 註冊資料。
+
+### 減少重複查詢
+
+在本機 workerd 以測試用 bot 身分呼叫實際 Worker 路由，對每次 Desk 或 Vault RPC 加入 40 ms 等待。每種各 7 次，表中為整條本機請求的中位數，單位為 ms。這些路徑分別使用，不能相加估算一輪的改善。
+
+| 請求 | 調整前 | 調整後 | 省下的查詢 |
+| --- | ---: | ---: | --- |
+| box WebSocket upgrade | 91 | 43 | Desk 在接受連線時確認 bot 和 machine |
+| 讀設定 | 86 | 44 | Desk 在讀取設定時確認 bot |
+| 內建工具 list_settings | 89 | 43 | Desk 在執行工具時確認 bot |
+| 附件權限檢查 | 89 | 44 | Desk 一次解析 bot 身分，未計入檔案傳輸 |
+| ChatGPT 啟動設定 | 88 | 44 | Vault 一次回傳登入類型和帳號路由資訊 |
+
+前四項針對一般帳號的 `bk1` token。Founder 的舊 token 原本就帶有 machine 對應，這四條路徑維持一次 Desk RPC。ChatGPT 的設定查詢適用兩者。登入授權、token 檢查及實際模型請求仍由 Gateway 處理。
+
 ## 在 dev 或 staging 追蹤
 
 每個裝置只追蹤自己送出的 turn。在 Chrome DevTools 的 Performance 面板檢查 `bucky.turn.ack`、`bucky.turn.accepted`、`bucky.turn.started`、`bucky.turn.first_text`、`bucky.turn.first_tool` 和 `bucky.turn.complete`。這些是 WebSocket 收到訊息的時間，沒有串流時以完整回覆作為第一段文字。Performance entries 的名稱不含 prompt、account 或 bot id。連線中斷或網頁切到背景會清除尚未完成的計時，避免把 replay 或背景分頁節流當成前景等待。
@@ -90,6 +129,18 @@ npm run latency -- --account "$ACCOUNT" --bot "$BOT" --hours 24 --remote
 ```
 
 報表分開顯示成功和失敗，並區分重送、附件、工具及 process 狀態。每個欄位附有效樣本數。p50 和 p95 採 nearest rank。小樣本的 p95 很容易等於最大值。先看 `chat.browser` 中成功且 `reused` 的 `started`、`first_text` 和 `total`，再核對 `chat.turn` 和 `box_*`。若只有舊版 box 的 `unknown`，先更新測試 bot。
+
+### 解讀 chat.path
+
+報表用既有的 `sample`、machine、時間和分組欄位配對同一輪成功且未重送的 `chat.browser` 與 `chat.turn`，逐輪相減再算分位數。缺少配對、重複記錄或負差值不計入相應欄位。
+
+| 欄位 | 計算方式 | Production GPT-6-Luna Low，10 輪 reused 的 p50 |
+| --- | --- | ---: |
+| browser_desk_start | 瀏覽器收到 started 的耗時減去 Desk 收到 started 的耗時 | 250 ms |
+| desk_box_start | Desk 從派送到收到 started 的耗時減去 box 啟動 turn 的耗時 | 68 ms |
+| outside_box_first_text | 瀏覽器首字耗時減去 box 首字耗時 | 290 ms |
+
+前兩項包含轉送和事件處理，無法直接換算成單向網路時間。首字和 started 是不同事件，兩者的分段耗時也可能不同。cold 時先檢查 `chat.turn` 的 `dispatch`，它包含等待 machine、可用執行名額和設定同步等派送前等待。
 
 ### 驗收方式
 

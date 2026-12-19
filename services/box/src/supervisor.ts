@@ -41,6 +41,7 @@ interface Hot {
   timing?: BoxTiming & { receivedAt: number };
   inflight: TurnId | null;
   waiting: TurnFrame[];
+  warmAfterExit?: SessionRef;
   /** Started with --session-id and not yet given a turn: the journal learns of the session at its first turn, so a
    * warmed process that dies unused is started fresh again rather than resumed from a transcript that never existed. */
   unrecorded: boolean;
@@ -148,7 +149,12 @@ export class Supervisor {
     const target = session.harness ?? "claude";
     const hot = this.hot.get(session.id);
     if (hot) {
-      if (hot.process.harness !== target && hot.ending === null && hot.inflight === null && hot.waiting.length === 0) this.switchAway(hot);
+      if (hot.inflight !== null || hot.waiting.length) return;
+      if (hot.ending === "reap" || hot.ending === "switch") hot.warmAfterExit = session;
+      else if (hot.process.harness !== target && hot.ending === null) {
+        hot.warmAfterExit = session;
+        this.switchAway(hot);
+      }
       return;
     }
     const natives = this.journal.nativesOf(session.id);
@@ -397,6 +403,7 @@ export class Supervisor {
     const waiting = hot.waiting;
     hot.waiting = [];
     for (const frame of waiting) this.turn(frame);
+    if (!waiting.length && hot.warmAfterExit && hot.ending !== "shutdown") this.warm(hot.warmAfterExit);
   }
 
   private finish(turn: TurnId, outcome: Outcome): void {

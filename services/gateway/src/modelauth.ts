@@ -36,6 +36,11 @@ export type ModelCredential = ModelSecret & { login: string };
 export type SignInStep = { start: true } | { finish: string };
 export type SignInAnswer = ModelLoginView | { pending: { code: string; url: string; poll: string; interval: number } } | { waiting: true } | { error: string };
 
+export interface MachineLogins {
+  anthropic?: ModelLoginKind;
+  openai?: { kind: "api-key" } | { kind: "subscription"; accountId: string; planType: string | null };
+}
+
 export interface MachineAuth {
   claude: { env: Record<string, string> } | null;
   codex: { env: Record<string, string>; config: Record<string, string>; chatgpt: { accessToken: string; accountId: string; planType: string | null } | null } | null;

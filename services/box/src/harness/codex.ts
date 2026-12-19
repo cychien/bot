@@ -273,11 +273,6 @@ class CodexSession implements HarnessSession {
     this.write({ method: "initialized" });
     const chatgpt = this.machine?.codex?.chatgpt;
     if (chatgpt) await this.call("account/login/start", { type: "chatgptAuthTokens", accessToken: chatgpt.accessToken, chatgptAccountId: chatgpt.accountId, chatgptPlanType: chatgpt.planType });
-    if (askCatalog) {
-      const listed = await this.call("model/list", {}).catch(() => null);
-      const catalog = catalogOf(listed?.data);
-      if (catalog) this.on({ t: "catalog", catalog });
-    }
     const settings = { cwd, approvalPolicy: "never", sandbox: "danger-full-access", model: spec.choice.model };
     const opened = spec.native ? await this.call("thread/resume", { threadId: spec.native, ...settings }) : await this.call("thread/start", settings);
     this.thread = String((opened.thread as { id?: unknown } | undefined)?.id ?? spec.native);
@@ -286,6 +281,13 @@ class CodexSession implements HarnessSession {
     const queued = this.queued;
     this.queued = null;
     if (queued) this.start(queued);
+    if (askCatalog) void this.listModels();
+  }
+
+  private async listModels(): Promise<void> {
+    const listed = await this.call("model/list", {}).catch(() => null);
+    const catalog = catalogOf(listed?.data);
+    if (catalog) this.on({ t: "catalog", catalog });
   }
 
   send(turn: TurnInput): void {

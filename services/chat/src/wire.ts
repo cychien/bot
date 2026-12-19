@@ -491,7 +491,7 @@ export function harnessId(value: unknown): value is HarnessId {
   return (HARNESSES as readonly unknown[]).includes(value);
 }
 
-function sessionRef(value: unknown): SessionRef | null {
+export function sessionRef(value: unknown): SessionRef | null {
   const v = object(value);
   if (!v || !id(v.id) || typeof v.fresh !== "boolean") return null;
   if (v.harness !== undefined && !harnessId(v.harness)) return null;
