@@ -2,6 +2,7 @@
 // app-server releases a thread's writer lock only when its process ends.
 import { type ChildProcess, spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
+import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { basename } from "node:path";
 import { createInterface } from "node:readline";
 import { DETAIL_LIMIT, type ModelChoice, type Outcome, type Step, type TurnId, type TurnUsage, cut, effortValue, models } from "../../../chat/src/wire.ts";
@@ -52,6 +53,20 @@ export function codexEnv(base: NodeJS.ProcessEnv, config: BoxConfig, machine: Ma
 }
 
 const toml = (value: string) => JSON.stringify(value);
+
+type ChatgptLogin = NonNullable<NonNullable<MachineAuth["codex"]>["chatgpt"]>;
+
+/** The TUI has no `chatgptAuthTokens` login like the app-server's, so a ChatGPT sign-in reaches it as `auth.json`:
+ * the gateway's placeholder, which carries only the bot token this machine already holds. Any other sign-in removes
+ * it, so the TUI never runs on a ChatGPT login the owner switched away from. */
+export function signTerminalIn(home: string, chatgpt: ChatgptLogin | null, now: number): void {
+  const dir = join(home, ".codex");
+  const file = join(dir, "auth.json");
+  if (!chatgpt) return rmSync(file, { force: true });
+  const tokens = { id_token: chatgpt.accessToken, access_token: chatgpt.accessToken, refresh_token: "", account_id: chatgpt.accountId };
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  writeFileSync(file, `${JSON.stringify({ auth_mode: "chatgpt", OPENAI_API_KEY: null, tokens, last_refresh: new Date(now).toISOString() })}\n`, { mode: 0o600 });
+}
 
 /** `-c` overrides: the gateway's provider settings, this session's MCP servers, then the bot's home (home.ts). Header
  * values are read by Codex from the environment, so no secret is written to an argument. */
@@ -111,7 +126,9 @@ export class CodexHarness implements Harness {
     const overrides = codexArgs(this.config, spec.session.id, spec.machine, spec.owner, this.home()).slice(1);
     if (spec.choice.model !== null) overrides.push("-c", `model=${toml(spec.choice.model)}`);
     if (spec.choice.effort !== null) overrides.push("-c", `model_reasoning_effort=${toml(spec.choice.effort)}`);
-    return { argv: [this.config.codex, "resume", ...overrides, spec.native], env: codexEnv(this.env, this.config, spec.machine, spec.owner), cwd: this.config.project.dir };
+    const env = codexEnv(this.env, this.config, spec.machine, spec.owner);
+    if (this.config.modelAuth.kind === "gateway") signTerminalIn(this.home(), spec.machine?.codex?.chatgpt ?? null, this.now());
+    return { argv: [this.config.codex, "resume", ...overrides, spec.native], env, cwd: this.config.project.dir };
   }
 
   private home(): string {

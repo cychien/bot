@@ -57,8 +57,10 @@ export interface Env {
   SPRITES_TOKEN?: string;
   /** The Sprites API's base URL; unset in production. A local run points it at a fake. */
   SPRITES_API?: string;
-  /** The checkpoint of `bot-template` a new bot forks from, as `services/sprites/template.py build` prints it. */
+  /** The checkpoint of the template Sprite a new bot forks from, as `services/sprites/template.py build` prints it. */
   BOT_TEMPLATE?: string;
+  /** The template Sprite itself; unset, `bot-template`. The dev stack's is `bot-template-dev`, in the same organization. */
+  BOT_TEMPLATE_SPRITE?: string;
   /** The owner's git name and email: a bot's commits are the owner's, and the bot only lands them. */
   OWNER_GIT_NAME?: string;
   OWNER_GIT_EMAIL?: string;

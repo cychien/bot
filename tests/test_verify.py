@@ -1237,7 +1237,8 @@ class RepoFixture(unittest.TestCase):
         self.commit("Add mul")
 
     def verify(self, command, *args, ok=True, env=None):
-        env = {**os.environ, "VERIFY_HOME": str(pathlib.Path(self.tmp.name) / "home"), **(env or {})}
+        # git's messages, which verify quotes, in English whatever this machine's locale.
+        env = {**os.environ, "LC_ALL": "C", "VERIFY_HOME": str(pathlib.Path(self.tmp.name) / "home"), **(env or {})}
         r = subprocess.run([sys.executable, "-I", str(VERIFY), command, *args], cwd=self.repo, capture_output=True, text=True, env=env)
         self.assertEqual(r.returncode == 0, ok, r.stdout + r.stderr)
         return r.stdout

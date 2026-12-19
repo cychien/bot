@@ -16,9 +16,15 @@ export function latestVersions(history: Version[]): Set<number> {
   return latest;
 }
 
-export function describe(v: Version): string {
+/** A version as words: what was done, and to what. */
+export function change(v: Version): { verb: string; what: string } {
   const what =
     v.kind === "skill" ? `skill ${v.key}` : v.kind === "ability" ? abilityTitle(v.key) : v.kind === "automation" ? `${v.rule ? "rule" : "routine"} ${v.key}` : LABEL[v.kind].toLowerCase();
-  if (v.undoes !== null) return `Undid a change to ${what}`;
-  return v.removed ? `Removed ${what}` : v.added ? `Added ${what}` : `Changed ${what}`;
+  if (v.undoes !== null) return { verb: "undid a change to", what };
+  return { verb: v.removed ? "removed" : v.added ? "added" : "changed", what };
+}
+
+export function describe(v: Version): string {
+  const { verb, what } = change(v);
+  return `${verb[0]!.toUpperCase()}${verb.slice(1)} ${what}`;
 }

@@ -85,6 +85,35 @@ describe("a browser that is not signed in", () => {
     expect([cancelled.status, cancelled.headers.get("location")]).toEqual([302, "/"]);
   });
 
+  it("comes back to a trusted page it started from, and ignores any other", async () => {
+    const back = async (from: string) => {
+      const start = await call(`/v1/client/signin?next=/bots/brew&from=${encodeURIComponent(from)}`, { origin: null, redirect: "manual" });
+      const nonce = /^__Host-signin=([^;]+);/.exec(start.headers.getSetCookie()[0]!)![1]!;
+      const state = new URL(start.headers.get("location")!).searchParams.get("state")!;
+      const kept = start.headers.getSetCookie()[1];
+      const signed = await call(`/v1/client/signin/callback?code=g-owner&state=${encodeURIComponent(state)}`, {
+        origin: null,
+        redirect: "manual",
+        headers: { cookie: [`__Host-signin=${nonce}`, ...(kept ? [kept.split(";")[0]!] : [])].join("; ") },
+      });
+      return { kept: kept ?? null, location: signed.headers.get("location"), cleared: signed.headers.getSetCookie().slice(0, -1) };
+    };
+    expect(await back("http://127.0.0.1:59905")).toEqual({
+      kept: "__Host-signin-return=http://127.0.0.1:59905; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=600",
+      location: "http://127.0.0.1:59905/bots/brew",
+      cleared: ["__Host-signin=; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=0", "__Host-signin-return=; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=0"],
+    });
+    expect((await back("https://review.example.com/bots")).location).toBe("https://review.example.com/bots/brew");
+    for (const from of [APP, "https://evil.example.net", "http://127.0.0.1", "http://127.0.0.2:5173", "not a url"]) {
+      expect(await back(from), from).toEqual({ kept: null, location: "/bots/brew", cleared: ["__Host-signin=; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=0"] });
+    }
+
+    const forged = await call("/v1/client/signin/callback?error=access_denied", { origin: null, redirect: "manual", headers: { cookie: "__Host-signin-return=https://evil.example.net" } });
+    expect(forged.headers.get("location")).toBe("/");
+    const cancelled = await call("/v1/client/signin/callback?error=access_denied", { origin: null, redirect: "manual", headers: { cookie: "__Host-signin-return=http://127.0.0.1:59905" } });
+    expect(cancelled.headers.get("location")).toBe("http://127.0.0.1:59905/");
+  });
+
   it("enrolls a first passkey only with the owner's code", async () => {
     const wrong = await call("/v1/client/enroll/options", { method: "POST", body: JSON.stringify({ code: "NOPE" }) });
     expect(wrong.status).toBe(400);
@@ -684,7 +713,7 @@ describe("bots of their own", () => {
     const phone = await device();
     await phone.send({ t: "make", clientId: "k1", name: "Garden Site!", job: "Keep the garden site fresh." });
     await vi.waitFor(() => expect(phone.frames.some((f) => f.t === "made")).toBe(true));
-    expect(phone.frames.find((f) => f.t === "made")).toEqual({ t: "made", clientId: "k1", bot: { id: "garden-site", name: "Garden Site!", online: false, state: "making", paused: false, job: "Keep the garden site fresh.", model: null, efforts: {}, harness: "claude", harnesses: ["claude"] } });
+    expect(phone.frames.find((f) => f.t === "made")).toEqual({ t: "made", clientId: "k1", bot: { id: "garden-site", name: "Garden Site!", online: false, state: "making", paused: false, job: "Keep the garden site fresh.", model: null, efforts: {}, harness: "claude", harnesses: ["claude"], provider: "sprites", avatar: null } });
     expect(await gateway().bots()).toEqual([["make", "garden-site"]]);
     await phone.send({ t: "make", clientId: "k1", name: "Garden Site!", job: "Keep the garden site fresh." });
     expect(await gateway().bots()).toHaveLength(1);
@@ -698,6 +727,63 @@ describe("bots of their own", () => {
     expect(box.received.filter((f) => f.t === "sync")).toEqual([{ t: "sync", rev: 1 }]);
     const bundle = await (await call("/v1/box/config", { headers: { authorization: "Bearer bot-garden-token" }, origin: null })).json();
     expect(bundle).toMatchObject({ rev: 1, profile: { name: "garden", job: "Water the garden." }, instructions: "Water the garden." });
+  });
+
+  it("makes a bot on the agent the owner picked, and refuses one it does not know", async () => {
+    const phone = await device();
+    await (env.GATEWAY as unknown as { useModelLogins(logins: unknown[]): Promise<void> }).useModelLogins([{ id: "ml_3", provider: "openai", kind: "subscription", label: "ChatGPT", state: "ok", createdAt: 1 }]);
+    await phone.send({ t: "make", clientId: "k1", name: "garden", job: "", harness: "codex" });
+    await vi.waitFor(() => expect(phone.frames.some((f) => f.t === "made")).toBe(true));
+    expect(phone.frames.find((f) => f.t === "made")!.bot).toMatchObject({ id: "garden", harness: "codex" });
+    expect(await rows("SELECT harness FROM projects WHERE name = 'garden'")).toEqual([{ harness: "codex" }]);
+
+    await phone.send({ t: "make", clientId: "k2", name: "orchard", job: "", harness: "gemini" });
+    await tick(1_000);
+    expect(phone.frames.filter((f) => f.t === "made").map((f) => f.bot.id)).toEqual(["garden"]);
+  });
+
+  it("refuses a bot on an agent the account has not connected, or whose sign-in expired, so no bot is an empty shell", async () => {
+    const phone = await device();
+    const logins = (env.GATEWAY as unknown as { useModelLogins(logins: unknown[]): Promise<void> }).useModelLogins;
+    await logins([]);
+    await phone.send({ t: "make", clientId: "k1", name: "garden", job: "" });
+    await vi.waitFor(() => expect(phone.frames.at(-1)).toEqual({ t: "refused", clientId: "k1", reason: "Connect Claude Code first, so the bot has something to think with." }));
+    await logins([{ id: "ml_1", provider: "anthropic", kind: "subscription", label: "Claude", state: "expired", createdAt: 1 }]);
+    await phone.send({ t: "make", clientId: "k2", name: "garden", job: "" });
+    await vi.waitFor(() => expect(phone.frames.at(-1)).toEqual({ t: "refused", clientId: "k2", reason: "Reconnect Claude Code first, so the bot has something to think with." }));
+    expect(await rows("SELECT COUNT(*) AS n FROM projects WHERE name = 'garden'")).toEqual([{ n: 0 }]);
+    expect(await gateway().bots()).toEqual([]);
+  });
+
+  it("makes a bot with its picture, serves it to the account under its hash, and replaces and removes it", async () => {
+    const webp = (fill: number) => {
+      const bytes = new Uint8Array(64).fill(fill);
+      bytes.set([..."RIFF"].map((c) => c.charCodeAt(0)), 0);
+      bytes.set([..."WEBP"].map((c) => c.charCodeAt(0)), 8);
+      return { bytes, url: `data:image/webp;base64,${btoa(String.fromCharCode(...bytes))}` };
+    };
+    const first = webp(1);
+    const phone = await device();
+    await phone.send({ t: "make", clientId: "k1", name: "garden", job: "", avatar: "data:image/webp;base64,PHN2Zz48L3N2Zz4=" });
+    await phone.send({ t: "make", clientId: "k2", name: "garden", job: "", avatar: first.url });
+    await vi.waitFor(() => expect(phone.frames.some((f) => f.t === "made")).toBe(true));
+    const made = phone.frames.find((f) => f.t === "made")!;
+    expect(made.clientId).toBe("k2");
+    expect(made.bot.avatar).toMatch(/^\/v1\/client\/bots\/garden\/avatar\/[0-9a-f]{24}$/);
+    const served = await call(made.bot.avatar, { session: "cs_phone" });
+    expect([served.status, served.headers.get("content-type"), served.headers.get("cache-control")]).toEqual([200, "image/webp", "private, max-age=31536000, immutable"]);
+    expect(new Uint8Array(await served.arrayBuffer())).toEqual(first.bytes);
+    expect((await call(made.bot.avatar)).status).toBe(401);
+
+    await phone.send({ t: "avatar", bot: "garden", image: webp(2).url });
+    const avatars = () => phone.frames.filter((f) => f.t === "event" && f.kind === "bot" && f.bot.id === "garden").map((f) => f.bot.avatar);
+    await vi.waitFor(() => expect(avatars().at(-1)).not.toBe(made.bot.avatar));
+    expect((await call(made.bot.avatar, { session: "cs_phone" })).status).toBe(404);
+    expect((await call(avatars().at(-1), { session: "cs_phone" })).status).toBe(200);
+
+    await phone.send({ t: "avatar", bot: "garden", image: null });
+    await vi.waitFor(() => expect(avatars().at(-1)).toBeNull());
+    expect(await rows("SELECT COUNT(*) AS n FROM avatars")).toEqual([{ n: 0 }]);
   });
 
   it("holds a message to a bot being made until its box says hello and holds its settings, ringing no doorbell", async () => {

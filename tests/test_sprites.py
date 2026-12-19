@@ -765,10 +765,10 @@ class Template(Harness):
     def tstep(self, *words):
         return [*self.TGUEST, shlex.join(["python3", "-I", "/tmp/sprites-remote.py", *words])]
 
-    def build(self, plane, *extra):
+    def build(self, plane, *extra, options=()):
         out, err = io.StringIO(), io.StringIO()
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
-            code = template.main(["--org", "acme", *extra, "build"], runner=plane, home=self.home, say=self.said.append)
+            code = template.main(["--org", "acme", *extra, "build", *options], runner=plane, home=self.home, say=self.said.append)
         return code, "\n".join(self.said), err.getvalue()
 
     def test_a_fresh_build_holds_no_secret_parks_the_box_and_checkpoints_the_next_number(self):
@@ -798,7 +798,20 @@ class Template(Harness):
             (control("checkpoint bot-template t3"), None),
         ])
         self.assertFalse(any("secret" in shlex.join(argv) for argv, _ in plane.calls))
-        self.assertIn("bot-template: checkpoint t3. Set the gateway's BOT_TEMPLATE var to t3", out)
+        self.assertIn("bot-template: checkpoint t3. Set the gateway's BOT_TEMPLATE var to it and deploy the gateway", out)
+
+    def test_a_dev_build_points_its_bots_at_the_dev_tunnel(self):
+        plane = TemplatePlane(checkpoints=["t1"])
+        code, out, err = self.build(plane, options=["--dev"])
+        self.assertEqual((code, err), (0, ""))
+        box = next(argv for argv, _ in plane.calls if "sprites-remote.py box " in argv[-1])
+        self.assertIn("bot-template-dev--default--acme@sprites.dev", box)
+        self.assertIn((control("checkpoint bot-template-dev t2"), None), plane.calls)
+        self.assertFalse(any("bot-template--" in shlex.join(argv) or "bot-template " in shlex.join(argv) for argv, _ in plane.calls))
+        self.assertIn(shlex.join(["--desk", "wss://dev-app.hirebucky.com/v1/box/connect", "--tools", "https://dev-tools.hirebucky.com/mcp",
+                                  "--telemetry", "https://dev-telemetry.hirebucky.com/otlp/v1/logs", "--gateway", "https://dev-gateway.hirebucky.com"]),
+                      shlex.join(box))
+        self.assertIn("bot-template-dev: checkpoint t2. Set BOT_TEMPLATE in .dev.vars to it and restart npm run dev", out)
 
     def test_a_failed_step_checkpoints_nothing(self):
         plane = TemplatePlane(fail_on="check")

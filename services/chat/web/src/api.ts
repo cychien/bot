@@ -42,7 +42,7 @@ export function signInMethods(): Promise<{ google: boolean }> {
 
 /** Where the browser goes to sign in with Google; the Worker sends it on to Google and back. */
 export function googleSignInUrl(invite: string | null, next: string): string {
-  const query = new URLSearchParams({ next, device: deviceName() });
+  const query = new URLSearchParams({ next, device: deviceName(), from: location.origin });
   if (invite) query.set("invite", invite);
   return `/v1/client/signin?${query}`;
 }
@@ -176,8 +176,10 @@ export type GoogleSettings = {
   connection: { subject: string; label: string; products: GoogleProduct[] } | null;
 };
 
-export function googleSettings(bot: string): Promise<GoogleSettings> {
-  return call("GET", `/v1/client/bots/${encodeURIComponent(bot)}/google`);
+/** With `products`, its `connectUrl` asks Google for only those. */
+export function googleSettings(bot: string, products?: GoogleProduct[]): Promise<GoogleSettings> {
+  const query = products ? `?products=${products.join(",")}` : "";
+  return call("GET", `/v1/client/bots/${encodeURIComponent(bot)}/google${query}`);
 }
 
 export function setGoogle(bot: string, subject: string, products: GoogleProduct[]): Promise<Settings> {

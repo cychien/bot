@@ -280,6 +280,20 @@ describe("the model proxy", () => {
 });
 
 describe("what a machine is given", () => {
+  it("names the HTTPS origin a tunnel says the machine reached, never a downgrade", async () => {
+    const token = await bot("tunneled");
+    const reached = async (forwarded: string | null) => {
+      const headers: Record<string, string> = { authorization: `Bearer ${token}` };
+      if (forwarded) headers["x-forwarded-proto"] = forwarded;
+      const answer = (await (await exports.default.fetch(new Request("http://dev-gw.example.com/v1/machine/auth", { headers }))).json()) as { git: Record<string, string> };
+      return answer.git.GIT_CONFIG_KEY_0;
+    };
+    expect(await reached("https")).toBe("url.https://dev-gw.example.com/git/.insteadOf");
+    expect(await reached(null)).toBe("url.http://dev-gw.example.com/git/.insteadOf");
+    const secure = (await (await gateway("/v1/machine/auth", { headers: { authorization: `Bearer ${token}`, "x-forwarded-proto": "http" } })).json()) as { git: Record<string, string> };
+    expect(secure.git.GIT_CONFIG_KEY_0).toBe(`url.${ORIGIN}/git/.insteadOf`);
+  });
+
   it("answers placeholders that carry only the bot token, shaped by the bot's login", async () => {
     const token = await bot("given");
     const auth = () => gateway("/v1/machine/auth", { headers: { authorization: `Bearer ${token}` } });

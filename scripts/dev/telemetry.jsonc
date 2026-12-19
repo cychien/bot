@@ -1,0 +1,9 @@
+// The telemetry Worker in the dev stack (stack.mjs): dev bots' logs, reached through the tunnel as dev-telemetry.
+{
+  "$schema": "../../services/telemetry/node_modules/wrangler/config-schema.json",
+  "name": "bucky-dev-telemetry",
+  "main": "../../services/telemetry/src/index.ts",
+  "compatibility_date": "2026-11-01",
+  "services": [{ "binding": "GATEWAY", "service": "bucky-dev-gateway", "entrypoint": "GatewayRpc" }],
+  "d1_databases": [{ "binding": "EVENTS", "database_name": "telemetry", "database_id": "bucky-dev-telemetry", "migrations_dir": "../../services/telemetry/migrations" }]
+}

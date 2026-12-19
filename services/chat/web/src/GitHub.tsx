@@ -2,6 +2,8 @@ import { useEffect, useRef, useState } from "react";
 import type { Settings } from "../../src/config";
 import { ApiError, type GithubSettings, explain, githubOwner, githubOwnerLink, githubRepos, githubSettings, removeGithub, setGithub } from "./api";
 import { NeededBy } from "./Abilities";
+import { GitHubLogo } from "./ui/logos";
+import { Group, Hint, List, Pill, Problem, Row, RowButton, RowIcon } from "./ui/panel";
 
 type Access = "read" | "write";
 type Picking = { installation: number; repos: { id: number; slug: string; private: boolean }[] | null; chosen: Map<number, Access> };
@@ -93,44 +95,35 @@ export function GitHub({ bot, info, offline, onInfo }: { bot: string; info: Sett
 
   const repos = settings?.connection?.repos ?? [];
 
+  const label = settings?.connection ? (settings.links.find((l) => l.installation === settings.connection!.installation)?.label ?? "GitHub") : "GitHub";
+
   return (
-    <section className="info-section">
-      <div className="info-section-head">
-        <h3>GitHub</h3>
-        {settings && (
-          <span className="head-actions">
-            {connected && (
-              <button className="quiet small-link" disabled={offline || busy} onClick={() => setDialog({ kind: "remove" })}>
-                Remove
-              </button>
-            )}
-            <button className="quiet small-link" disabled={offline || busy} onClick={add}>
-              {connected ? "Edit" : "Add"}
-            </button>
-          </span>
+    <Group title="GitHub">
+      {problem && !dialog && <Problem>{problem}</Problem>}
+      <List>
+        {connected ? (
+          <>
+            <Row
+              lead={<RowIcon><GitHubLogo size={15} /></RowIcon>}
+              title={label}
+              detail={`GitHub App · ${repos.length} ${repos.length === 1 ? "repository" : "repositories"}`}
+              trail={settings && <RowButton disabled={offline || busy} onClick={add}>Edit</RowButton>}
+            />
+            {repos.map((r) => (
+              <Row key={r.id} compact title={r.slug} trail={<Pill tone={r.access === "write" ? "ok" : "quiet"}>{r.access === "write" ? "Push" : "Read"}</Pill>} />
+            ))}
+          </>
+        ) : (
+          <Row
+            lead={<RowIcon><GitHubLogo size={15} /></RowIcon>}
+            title="Not connected"
+            detail={settings ? "Pick repositories it may use" : "Loading…"}
+            trail={settings && <RowButton disabled={offline || busy} onClick={add}>Connect</RowButton>}
+          />
         )}
-      </div>
+      </List>
       <NeededBy info={info} connector="github" />
       {connected && <OwnerSignIn bot={bot} offline={offline} />}
-      {problem && !dialog && (
-        <p className="error" role="alert">
-          {problem}
-        </p>
-      )}
-      {connected && repos.length > 0 ? (
-        <ul className="library-list">
-          {repos.map((r) => (
-            <li key={r.id} className="library-row">
-              <span className="library-text">
-                <span className="library-name">{r.slug}</span>
-                <span className="library-detail">{r.access === "write" ? "Can push branches and open pull requests" : "Read only"}</span>
-              </span>
-            </li>
-          ))}
-        </ul>
-      ) : (
-        !problem && <p className="muted info-empty">{settings ? "No repositories yet. Add the ones it may work on." : "Loading…"}</p>
-      )}
 
       <dialog ref={ref} className="confirm library-dialog info-dialog" aria-labelledby="github-title" onClose={() => setDialog(null)}>
         {dialog?.kind === "pick" && (
@@ -180,6 +173,11 @@ export function GitHub({ bot, info, offline, onInfo }: { bot: string; info: Sett
               </p>
             )}
             <div className="confirm-actions">
+              {connected && (
+                <button type="button" className="quiet danger-text" disabled={busy} onClick={() => setDialog({ kind: "remove" })}>
+                  Remove access
+                </button>
+              )}
               <button type="button" className="quiet" onClick={() => setDialog(null)}>
                 Cancel
               </button>
@@ -214,7 +212,7 @@ export function GitHub({ bot, info, offline, onInfo }: { bot: string; info: Sett
           </form>
         )}
       </dialog>
-    </section>
+    </Group>
   );
 }
 
@@ -233,12 +231,12 @@ function OwnerSignIn({ bot, offline }: { bot: string; offline: boolean }) {
     };
   }, [bot]);
   if (login === undefined) return null;
-  if (login) return <p className="info-needed">Signed in as {login}: approvals from a card are yours.</p>;
+  if (login) return <Hint>Signed in as {login}: approvals from a card are yours.</Hint>;
   return (
-    <p className="info-needed">
+    <Hint>
       Not signed in as yourself, so a card cannot approve for you.{" "}
       <button
-        className="quiet small-link"
+        className="m-0 cursor-pointer border-0 bg-transparent p-0 font-sans text-12 font-medium text-ink-2 underline decoration-line underline-offset-3 hover:text-ink disabled:cursor-default"
         disabled={offline}
         onClick={() =>
           githubOwnerLink(bot).then(
@@ -249,7 +247,7 @@ function OwnerSignIn({ bot, offline }: { bot: string; offline: boolean }) {
       >
         Sign in
       </button>
-      {problem && <span className="warn"> {problem}</span>}
-    </p>
+      {problem && <span className="text-bad"> {problem}</span>}
+    </Hint>
   );
 }

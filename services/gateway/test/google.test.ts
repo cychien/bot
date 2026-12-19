@@ -125,6 +125,14 @@ describe("granting Google", () => {
     expect(grantedProducts(`openid ${AUTH}/gmail.readonly ${AUTH}/calendar.readonly`)).toEqual(["calendar"]);
   });
 
+  it("asks only for the products the owner picked before going to Google", async () => {
+    const session = await ledger(env).createClientSession("phone");
+    const { connectUrl: url } = (await rpc.googleLinks(session, "garden", ["drive", "gmail"])) as { connectUrl: string };
+    expect(new URL(url).searchParams.get("scope")).toBe(`openid email ${AUTH}/gmail.readonly ${AUTH}/gmail.send ${AUTH}/drive.readonly`);
+    expect(await rpc.googleLinks(session, "garden", [])).toEqual({ error: "Pick Gmail, Calendar, or Drive." });
+    expect(await rpc.googleLinks(session, "garden", ["photos"])).toEqual({ error: "Pick Gmail, Calendar, or Drive." });
+  });
+
   it("links the account the person granted, keeps its refresh token sealed, and sends them back to pick", async () => {
     expect(await (await gateway("/hooks/google/connected?code=good&state=abc.def")).text()).toContain("This link is not one Bucky made");
     expect(await (await connected("bad")).text()).toContain("Google did not accept the sign-in.");
@@ -132,7 +140,7 @@ describe("granting Google", () => {
 
     grantedScope = `openid email ${AUTH}/gmail.readonly ${AUTH}/gmail.send ${AUTH}/calendar.readonly`;
     const done = await connected();
-    expect([done.status, done.headers.get("location")]).toEqual([302, "https://app.example.com/bots/garden/info?google=1077"]);
+    expect([done.status, done.headers.get("location")]).toEqual([302, "https://app.example.com/bots/garden/info?section=connections&google=1077"]);
     const session = await ledger(env).createClientSession("phone");
     expect(((await rpc.googleLinks(session, "garden")) as { links: unknown[] }).links).toEqual([{ subject: "1077", label: "ana@example.com", products: ["gmail", "calendar"] }]);
     const stored = await runInDurableObject(vault(env, FOUNDER), (_, state) => state.storage.sql.exec("SELECT sealed FROM google_links").toArray());

@@ -17,6 +17,9 @@ export interface Env {
   APP_ORIGIN?: string;
   /** The RP ID of the client's passkeys; unset, APP_ORIGIN's host. On the owner's domain, the domain itself. */
   RP_ID?: string;
+  /** Other origins a Google sign-in may come back to, comma-separated, any port as `:*` (`http://127.0.0.1:*`): a dev
+   * proxy in front of the client. Unset, only APP_ORIGIN. */
+  SIGNIN_RETURN_ORIGINS?: string;
   /** Attachments, under `att/<bot>/<uuid>/<name>` for the founder and `files/<account>/<bot>/...` for any other account; a lifecycle rule deletes them after 30 days. */
   FILES?: R2Bucket;
   /** The app server's VAPID key pair for Web Push (see webpush.ts); without both, nothing is pushed. */

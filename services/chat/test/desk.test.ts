@@ -192,6 +192,7 @@ describe("boxes", () => {
         "automations",
         "automations_due",
         "automations_event",
+        "avatars",
         "chat_messages",
         "chat_messages_bot",
         "chat_messages_context",

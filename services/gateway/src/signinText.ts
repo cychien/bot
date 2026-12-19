@@ -4,7 +4,7 @@ export const SIGN_IN_REFUSALS = {
   not_configured: "Google sign-in is not set up yet.",
   signin_expired: "That sign-in expired or was started in another browser. Sign in again.",
   google_rejected: "Google did not confirm this sign-in. Try again.",
-  invite_required: "Bots is invite-only for now. Sign in with the link from your invite.",
+  invite_required: "Bucky is invite-only for now. Sign in with the link from your invite.",
   invite_unknown: "That invite code is not one we issued. Check the link in your invite.",
   invite_used: "That invite was already used. Ask for a new one.",
   invite_expired: "That invite expired. Ask for a new one.",

@@ -1,0 +1,56 @@
+import { forwardRef, type InputHTMLAttributes, type ReactNode, type TextareaHTMLAttributes } from "react";
+import { cx } from "./cx";
+
+const CONTROL =
+  "flex h-10 min-w-0 items-center rounded-field bg-white px-3 text-14 text-ink shadow-field transition-shadow focus-within:shadow-focus has-[:disabled]:bg-canvas has-[:disabled]:text-ink-3";
+
+export function Field({ label, required = false, hint, error, htmlFor, children, className }: { readonly label: ReactNode; readonly required?: boolean; readonly hint?: ReactNode; readonly error?: ReactNode; readonly htmlFor?: string | undefined; readonly children: ReactNode; readonly className?: string | undefined }) {
+  return (
+    <div className={cx("grid min-w-0 content-start gap-1.5", className)}>
+      <label htmlFor={htmlFor} className="text-13 font-medium text-ink">
+        {label}
+        {required ? (
+          <span aria-hidden="true" className="ml-0.5 text-bad">
+            *
+          </span>
+        ) : null}
+      </label>
+      {children}
+      {error ? (
+        <p role="alert" className="m-0 text-12 text-bad">
+          {error}
+        </p>
+      ) : hint ? (
+        <p className="m-0 text-12 text-ink-3">{hint}</p>
+      ) : null}
+    </div>
+  );
+}
+
+export const Input = forwardRef<HTMLInputElement, Omit<InputHTMLAttributes<HTMLInputElement>, "prefix"> & { readonly mono?: boolean; readonly controlClassName?: string | undefined }>(function Input(
+  { mono = false, className, controlClassName, ...props },
+  ref,
+) {
+  return (
+    <div className={cx(CONTROL, className)}>
+      <input
+        ref={ref}
+        className={cx("m-0 h-full min-w-0 flex-1 border-0 bg-transparent p-0 text-ink outline-none placeholder:text-ink-3", mono ? "font-mono text-13" : "font-sans text-14", "max-sm:text-16", controlClassName)}
+        {...props}
+      />
+    </div>
+  );
+});
+
+export const Textarea = forwardRef<HTMLTextAreaElement, TextareaHTMLAttributes<HTMLTextAreaElement>>(function Textarea({ className, ...props }, ref) {
+  return (
+    <textarea
+      ref={ref}
+      className={cx(
+        "m-0 block min-h-24 w-full resize-y rounded-field border-0 bg-white px-3 py-2.5 font-sans text-14 leading-[1.55] max-sm:text-16 text-ink shadow-field outline-none transition-shadow placeholder:text-ink-3 focus:shadow-focus",
+        className,
+      )}
+      {...props}
+    />
+  );
+});

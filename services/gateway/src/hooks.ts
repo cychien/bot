@@ -71,7 +71,7 @@ async function installed(env: Env, url: URL): Promise<Response> {
   const done = await vault(env, account as AccountId).slackInstalled(account as AccountId, nonce, code, origin);
   if ("error" in done) return page("Slack was not connected", done.error);
   await env.NOTICES?.connectionChanged?.(account as AccountId, done.bot, { id: "slack", provider: "slack", label: done.label }, "slack");
-  const back = env.APP_ORIGIN ? `${env.APP_ORIGIN}/bots/${encodeURIComponent(done.bot)}/info` : null;
+  const back = env.APP_ORIGIN ? `${env.APP_ORIGIN}/bots/${encodeURIComponent(done.bot)}/info?section=connections` : null;
   return back ? Response.redirect(back, 302) : page("Slack is connected", `The bot is in ${done.label}. Invite it to a channel to use it there.`);
 }
 
@@ -99,7 +99,7 @@ export async function githubInstalled(env: Env, url: URL): Promise<Response> {
     .bind(String(installation), state.account, String(installation))
     .run();
   console.log(JSON.stringify({ "event.name": "gateway.github_linked", "gateway.ok": true }));
-  const back = env.APP_ORIGIN ? `${env.APP_ORIGIN}/bots/${encodeURIComponent(state.bot)}/info?github=${installation}` : null;
+  const back = env.APP_ORIGIN ? `${env.APP_ORIGIN}/bots/${encodeURIComponent(state.bot)}/info?section=connections&github=${installation}` : null;
   return back ? Response.redirect(back, 302) : page("GitHub is connected", `${owned.label} is linked. Pick the bot's repositories in its settings.`);
 }
 
@@ -114,7 +114,7 @@ export async function githubSignedIn(env: Env, url: URL): Promise<Response> {
   if ("error" in owner) return page("GitHub was not signed in", owner.error);
   await vault(env, state.account).ownerGithubSet(state.account, owner);
   await env.NOTICES?.ownerSignedIn?.(state.account, "github", owner.login);
-  const back = env.APP_ORIGIN ? `${env.APP_ORIGIN}/bots/${encodeURIComponent(state.bot)}/info` : null;
+  const back = env.APP_ORIGIN ? `${env.APP_ORIGIN}/bots/${encodeURIComponent(state.bot)}/info?section=connections` : null;
   return back ? Response.redirect(back, 302) : page("Signed in to GitHub", `Approvals from your cards are now yours, as ${owner.login}.`);
 }
 
@@ -132,7 +132,7 @@ export async function googleConnected(env: Env, url: URL): Promise<Response> {
     .bind(grant.email.toLowerCase(), state.account, grant.subject)
     .run();
   console.log(JSON.stringify({ "event.name": "gateway.google_linked", "gateway.products": grant.products.join(",") }));
-  const back = env.APP_ORIGIN ? `${env.APP_ORIGIN}/bots/${encodeURIComponent(state.bot)}/info?google=${encodeURIComponent(grant.subject)}` : null;
+  const back = env.APP_ORIGIN ? `${env.APP_ORIGIN}/bots/${encodeURIComponent(state.bot)}/info?section=connections&google=${encodeURIComponent(grant.subject)}` : null;
   return back ? Response.redirect(back, 302) : page("Google is connected", `${grant.email} is linked with ${grant.products.map((p) => PRODUCT_NAMES[p]).join(", ")}.`);
 }
 

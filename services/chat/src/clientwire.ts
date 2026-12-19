@@ -34,6 +34,10 @@ export interface BotView {
   /** The harness its new conversations start on, and the ones its machine runs. */
   harness: HarnessId;
   harnesses: HarnessId[];
+  /** The machine provider its computer runs on, such as `sprites`. */
+  provider: string;
+  /** Where its picture loads from, a URL that changes with the picture; null shows its initial. */
+  avatar: string | null;
 }
 
 /** One line of work in a bot's chat: its own Claude Code conversation, running beside the bot's other tabs. Every bot
@@ -251,10 +255,13 @@ export type ClientFrame =
   | { t: "harness"; bot: string; harness: HarnessId }
   /** Open the tab's conversation in a terminal of `cols` by `rows`, or bring it back to the chat. */
   | { t: "view"; bot: string; tab: string | null; view: "chat" | "terminal"; cols: number; rows: number }
-  /** `provider`: the computer it lives on, one the Create form offered; absent from an app built before the choice. */
-  | { t: "make"; clientId: string; name: string; job: string; provider?: string }
+  /** `provider`: the computer it lives on, one the Create form offered; absent from an app built before the choice.
+   * `harness`: the agent its conversations start on; absent means Claude Code. */
+  | { t: "make"; clientId: string; name: string; job: string; provider?: string; harness?: HarnessId; avatar?: string }
   | { t: "retry"; bot: string }
   | { t: "rename"; bot: string; name: string }
+  /** A bot's picture as an `AVATAR_TYPES` data URL, or null to remove it. */
+  | { t: "avatar"; bot: string; image: string | null }
   | { t: "delete"; bot: string };
 
 export type ServerFrame =
@@ -289,6 +296,30 @@ export interface LibrarySync {
 export const MESSAGE_LIMIT = 16_000;
 export const BOT_NAME_LIMIT = 40;
 export const BOT_JOB_LIMIT = 4_000;
+/** The page sends a 256px WebP; the limit leaves room for a PNG or JPEG of that size. */
+export const AVATAR_LIMIT = 100 * 1024;
+
+const AVATAR_DATA_URL = /^data:image\/(png|jpeg|webp);base64,([A-Za-z0-9+/]+={0,2})$/;
+
+const AVATAR_SIGNATURES: Record<string, (bytes: Uint8Array) => boolean> = {
+  png: (b) => [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a].every((byte, i) => b[i] === byte),
+  jpeg: (b) => b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff,
+  webp: (b) => String.fromCharCode(...b.subarray(0, 4)) === "RIFF" && String.fromCharCode(...b.subarray(8, 12)) === "WEBP",
+};
+
+/** A bot's picture from its data URL, or null unless it is a PNG, JPEG or WebP whose bytes are that image. */
+export function avatarImage(value: unknown): { type: string; bytes: Uint8Array } | null {
+  if (typeof value !== "string" || value.length > AVATAR_LIMIT) return null;
+  const match = AVATAR_DATA_URL.exec(value);
+  if (!match) return null;
+  let bytes: Uint8Array;
+  try {
+    bytes = Uint8Array.from(atob(match[2]!), (c) => c.charCodeAt(0));
+  } catch {
+    return null;
+  }
+  return bytes.length >= 12 && AVATAR_SIGNATURES[match[1]!]!(bytes) ? { type: `image/${match[1]}`, bytes } : null;
+}
 /** How many of a bot's messages a snapshot carries; older ones load on scroll. */
 export const SNAPSHOT_MESSAGES = 50;
 
@@ -350,7 +381,17 @@ export function parseClientFrame(data: string): ClientFrame | null {
       const job = text(frame.job, BOT_JOB_LIMIT);
       const provider = frame.provider === undefined ? undefined : text(frame.provider, 40);
       if (!clientId || name === null || job === null || provider === null) return null;
-      return provider === undefined ? { t: "make", clientId, name, job } : { t: "make", clientId, name, job, provider };
+      if (frame.harness !== undefined && !harnessId(frame.harness)) return null;
+      if (frame.avatar !== undefined && !avatarImage(frame.avatar)) return null;
+      return {
+        t: "make",
+        clientId,
+        name,
+        job,
+        ...(provider === undefined ? {} : { provider }),
+        ...(frame.harness === undefined ? {} : { harness: frame.harness }),
+        ...(frame.avatar === undefined ? {} : { avatar: frame.avatar as string }),
+      };
     }
     case "retry":
       return bot ? { t: "retry", bot } : null;
@@ -358,6 +399,8 @@ export function parseClientFrame(data: string): ClientFrame | null {
       const name = text(frame.name, BOT_NAME_LIMIT)?.trim();
       return bot && name ? { t: "rename", bot, name } : null;
     }
+    case "avatar":
+      return bot && (frame.image === null || avatarImage(frame.image)) ? { t: "avatar", bot, image: frame.image as string | null } : null;
     case "delete":
       return bot ? { t: "delete", bot } : null;
     default:

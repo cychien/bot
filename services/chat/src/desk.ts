@@ -31,7 +31,7 @@ import { type Automation, type AutomationRow, type BotConnection, type Scheduled
 import { migrateDesk } from "./tables";
 import { DurableObject } from "cloudflare:workers";
 import type { Notice } from "../../gateway/src/contract";
-import { type BotView, type CardView, type Catalogs, storedCard, type ClientFrame, DEFAULT_MODEL, type EventBody, type LibrarySync, type TabView, tabTitle, type MessageView, type Process, type Role, SNAPSHOT_MESSAGES, type ServerFrame, type TranscriptStep, type TurnView, fold, light, parseClientFrame, transcript } from "./clientwire";
+import { type BotView, type CardView, type Catalogs, storedCard, type ClientFrame, avatarImage, DEFAULT_MODEL, type EventBody, type LibrarySync, type TabView, tabTitle, type MessageView, type Process, type Role, SNAPSHOT_MESSAGES, type ServerFrame, type TranscriptStep, type TurnView, fold, light, parseClientFrame, transcript } from "./clientwire";
 import type { Env } from "./env";
 import {
   type BotState,
@@ -64,6 +64,7 @@ import { type PushSubscription, type Vapid, sendPush } from "./webpush";
 import { type BackfillState, type HarnessSession, type LogMessage, SEED_MESSAGES, accepted as consumedTurn, commitPage, planSwitch, prepareTurn, switchedTo, takeForTerminal, wrote } from "./context";
 import { newTicket, terminal } from "./terminal";
 import { type AttachmentRef, type BoxFrame, type BuckyAnswer, type Information, type Command, type DeskFrame, HANDOFF_BUDGET_CHARS, HARNESS_NAMES, type HarnessId, harnessId, type ModelChoice, type ModelOption, OPEN_TURNS_LIMIT, type Outcome, type TurnFrame, type TurnId, type SessionId, type SessionRef, type Step, type TurnUsage, WIRE_VERSION, cut, parseBoxFrame } from "./wire";
+import { connectionOf } from "./harnessLogins";
 
 /** Outbox rows with something the thread does not show yet. */
 const UNSENT = "state != 'settled' AND (handle IS NULL OR state = 'final' OR posted IS NOT text)";
@@ -148,6 +149,7 @@ const SCHEMA = [
   `CREATE TABLE IF NOT EXISTS tabs (id TEXT PRIMARY KEY, bot TEXT NOT NULL, title TEXT NOT NULL, current TEXT, main INTEGER NOT NULL,
      created_at INTEGER NOT NULL, last_activity_at INTEGER NOT NULL, closed_at INTEGER)`,
   `CREATE INDEX IF NOT EXISTS tabs_bot ON tabs (bot)`,
+  `CREATE TABLE IF NOT EXISTS avatars (bot TEXT PRIMARY KEY, hash TEXT NOT NULL, type TEXT NOT NULL, image BLOB NOT NULL)`,
 ];
 
 /** Columns added after a table first shipped; each is added once, to an object made before it. */
@@ -182,6 +184,7 @@ const ADDED_COLUMNS = [
   ["turns", "reseed", "INTEGER NOT NULL DEFAULT 0"],
   ["projects", "provider", "TEXT"],
   ["projects", "cell", "TEXT"],
+  ["projects", "avatar", "TEXT"],
 ] as const;
 
 /** A message some harness consumed, as the upgrade to context positions reads the log: the owner's and the bot's words,
@@ -319,13 +322,16 @@ export class Desk extends DurableObject<Env> {
         await this.clientView(ws, frame.bot, frame.tab ?? mainTab(frame.bot), frame.view, frame.cols, frame.rows, now);
         break;
       case "make":
-        await this.clientMake(ws, frame.clientId, frame.name, frame.job, frame.provider ?? SPRITES, now);
+        await this.clientMake(ws, frame.clientId, frame.name, frame.job, frame.provider ?? SPRITES, frame.harness ?? "claude", frame.avatar ?? null, now);
         break;
       case "retry":
         await this.clientRetry(ws, frame.bot);
         break;
       case "rename":
         this.clientRename(frame.bot, frame.name);
+        break;
+      case "avatar":
+        await this.clientAvatar(frame.bot, frame.image);
         break;
       case "delete":
         await this.clientDelete(ws, frame.bot);
@@ -1243,19 +1249,21 @@ export class Desk extends DurableObject<Env> {
 
   /** A new bot with its own Sprite: listed at once as making, then set up by the gateway; its box's hello makes it
    * ready. Idempotent on the device's client id, so a resent `make` makes one bot. */
-  private async clientMake(ws: WebSocket, clientId: string, name: string, job: string, provider: string, now: number): Promise<void> {
+  private async clientMake(ws: WebSocket, clientId: string, name: string, job: string, provider: string, harness: HarnessId, avatar: string | null, now: number): Promise<void> {
     const label = name.trim();
     if (!label) return send(ws, { t: "refused", clientId, reason: "A bot needs a name." });
     const known = this.sql.exec("SELECT * FROM projects WHERE made_by = ?", clientId).toArray()[0];
     if (known) return send(ws, { t: "made", clientId, bot: botView(toProject(known), false) });
-    const full = (await this.atBotLimit()) ?? (await this.outOfStock(provider));
+    const token = (ws.deserializeAttachment() as ClientAttachment).token;
+    const full = (await this.atBotLimit()) ?? (await this.outOfStock(provider)) ?? (await this.unconnected(token, harness));
     if (full) return send(ws, { t: "refused", clientId, reason: full });
+    const picture = avatar === null ? null : await avatarRecord(avatar);
     const id = botId(label, (id) => this.sql.exec("SELECT 1 FROM projects WHERE name = ? OR sprite = ?", id, `bot-${id}`).toArray().length > 0);
     if (id === null) return send(ws, { t: "refused", clientId, reason: "Too many bots have that name; pick another." });
     const sprite = this.account() === FOUNDER ? `bot-${id}` : machineName();
     this.sql.exec(
-      `INSERT INTO projects (name, sprite, url, created_at, repos, label, job, state, made_by, provider)
-         VALUES (?, ?, ?, ?, '[]', ?, ?, 'making', ?, ?)`,
+      `INSERT INTO projects (name, sprite, url, created_at, repos, label, job, state, made_by, provider, harness)
+         VALUES (?, ?, ?, ?, '[]', ?, ?, 'making', ?, ?, ?)`,
       id,
       sprite,
       doorbellUrl(sprite, this.env.SPRITES_ORG ?? "") ?? "",
@@ -1264,14 +1272,26 @@ export class Desk extends DurableObject<Env> {
       job.trim(),
       clientId,
       provider,
+      harness === "claude" ? null : harness,
     );
     // Never 0, which names nothing to sync: a made bot's machine needs its name, job, and Bucky's rules from the start.
     this.sql.exec("UPDATE projects SET rev = ? WHERE name = ?", Math.max(1, this.versions.sharedRev()), id);
+    this.storeAvatar(id, picture);
     this.ensureMain(id, null, now);
     send(ws, { t: "made", clientId, bot: botView(this.project(id)!, false) });
     this.tabChanged(mainTab(id));
     this.botChanged(id);
-    await this.provision(id, (ws.deserializeAttachment() as ClientAttachment).token);
+    await this.provision(id, token);
+  }
+
+  /** Why the harness cannot think for a new bot, or null: a bot made without its sign-in would be an empty shell. A
+   * gateway that cannot say leaves it to the bot's first turn. */
+  private async unconnected(token: string, harness: HarnessId): Promise<string | null> {
+    const settings = await this.env.GATEWAY.modelSettings(token).catch(() => null);
+    if (settings === null || "error" in settings) return null;
+    const connection = connectionOf(settings.logins, harness);
+    if (connection === "connected") return null;
+    return `${connection === "expired" ? "Reconnect" : "Connect"} ${HARNESS_NAMES[harness]} first, so the bot has something to think with.`;
   }
 
   /** Why the provider cannot take the account's new bot, or null. An older gateway that cannot say leaves it to the
@@ -1319,6 +1339,30 @@ export class Desk extends DurableObject<Env> {
     this.configure(bot, crypto.randomUUID(), { op: "put", item: { kind: "profile", key: "", body: { name, job: project.job ?? "" } } }, "user");
   }
 
+  private async clientAvatar(bot: string, image: string | null): Promise<void> {
+    const picture = image === null ? null : await avatarRecord(image);
+    const project = this.project(bot);
+    if (!project || project.state === "deleting") return;
+    this.storeAvatar(bot, picture);
+    this.botChanged(bot);
+  }
+
+  private storeAvatar(bot: string, picture: AvatarRecord | null): void {
+    if (picture === null) {
+      this.sql.exec("DELETE FROM avatars WHERE bot = ?", bot);
+      this.sql.exec("UPDATE projects SET avatar = NULL WHERE name = ?", bot);
+      return;
+    }
+    this.sql.exec("INSERT OR REPLACE INTO avatars (bot, hash, type, image) VALUES (?, ?, ?, ?)", bot, picture.hash, picture.type, picture.bytes);
+    this.sql.exec("UPDATE projects SET avatar = ? WHERE name = ?", picture.hash, bot);
+  }
+
+  /** A bot's picture, only while `hash` names the one it has now. */
+  avatar(bot: string, hash: string): { type: string; image: ArrayBuffer } | null {
+    const row = this.sql.exec("SELECT type, image FROM avatars WHERE bot = ? AND hash = ?", bot, hash).toArray()[0];
+    return row ? { type: String(row.type), image: row.image as ArrayBuffer } : null;
+  }
+
   private poolAnswers(): void {
     if (this.setting("pool_ok") !== "1") this.sql.exec("INSERT OR REPLACE INTO settings (key, value) VALUES ('pool_ok', '1')");
   }
@@ -1358,6 +1402,7 @@ export class Desk extends DurableObject<Env> {
     for (const table of ["turns", "sessions"]) this.sql.exec(`DELETE FROM ${table} WHERE project = ?`, bot);
     this.sql.exec("DELETE FROM chat_messages WHERE bot = ?", bot);
     this.sql.exec("DELETE FROM tabs WHERE bot = ?", bot);
+    this.sql.exec("DELETE FROM avatars WHERE bot = ?", bot);
     this.sql.exec("DELETE FROM events WHERE bot = ?", bot);
     this.sql.exec("DELETE FROM config_versions WHERE scope = ?", bot);
     for (const table of ["automations", "connections", "outbox", "ability_setup", "setup_asks", "asks"]) this.sql.exec(`DELETE FROM ${table} WHERE bot = ?`, bot);
@@ -2612,6 +2657,7 @@ function toProject(r: Row): Project {
     cell: r.cell == null ? null : String(r.cell),
     provider: r.provider == null ? SPRITES : String(r.provider),
     waitingShare: waitingShare(r.wake),
+    avatar: r.avatar == null ? null : String(r.avatar),
   };
 }
 
@@ -2745,10 +2791,25 @@ interface Post {
   process?: Process | null;
 }
 
+interface AvatarRecord {
+  hash: string;
+  type: string;
+  bytes: Uint8Array;
+}
+
+/** A picture the frame parser already checked, with the hash that gives each picture a URL of its own. */
+async function avatarRecord(image: string): Promise<AvatarRecord | null> {
+  const parsed = avatarImage(image);
+  if (!parsed) return null;
+  const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", parsed.bytes));
+  return { ...parsed, hash: Array.from(digest.subarray(0, 12), (b) => b.toString(16).padStart(2, "0")).join("") };
+}
+
 function botView(project: Project, online: boolean): BotView {
   return {
     id: project.name, name: project.label ?? project.name, online, state: project.state ?? "ready", paused: project.paused, job: project.job, model: project.model,
-    efforts: project.efforts, harness: project.harness, harnesses: project.harnesses, ...(project.waitingShare === null ? {} : { waiting: project.waitingShare }),
+    efforts: project.efforts, harness: project.harness, harnesses: project.harnesses, provider: project.provider, ...(project.waitingShare === null ? {} : { waiting: project.waitingShare }),
+    avatar: project.avatar === null ? null : `/v1/client/bots/${encodeURIComponent(project.name)}/avatar/${project.avatar}`,
   };
 }
 

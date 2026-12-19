@@ -1,5 +1,5 @@
 import type { Hold, LivenessReport, MachineOption, MachineRef, MachineSpec, MadeMachine, Placed, ProviderId, WakeAnswer, WakeReason } from "./machine";
-import { SPRITES, TEMPLATE_SPRITE } from "./machines/sprites";
+import { SPRITES, isTemplateSprite } from "./machines/sprites";
 import { machinePool } from "./machinepool";
 // The gateway's service-binding entrypoint: what another of the owner's Workers may ask it, with no public route.
 // A Worker reaches it only by naming this class in its own wrangler config (`services: [{ binding, service:
@@ -249,7 +249,7 @@ export class GatewayRpc extends WorkerEntrypoint<Env> implements GatewayContract
       const machine = await machinePool(this.env).ownedMachine({ account, bot }, preferred);
       return machine ? { machine } : { error: "Invalid machine." };
     }
-    if (name === TEMPLATE_SPRITE || (account !== FOUNDER && !/^bot-[a-z2-7]{12}$/.test(name))) return { error: "Invalid machine." };
+    if (isTemplateSprite(this.env, name) || (account !== FOUNDER && !/^bot-[a-z2-7]{12}$/.test(name))) return { error: "Invalid machine." };
     return machinePool(this.env).placeMachine({ account, bot }, name, provider, await this.botLimit(account));
   }
 
@@ -304,7 +304,7 @@ export class GatewayRpc extends WorkerEntrypoint<Env> implements GatewayContract
     const pool = machinePool(this.env);
     const ref = await pool.ownedMachine({ account, bot }, sprite, true);
     if (!ref) return { error: "This machine does not belong to this bot.", unplaced: true };
-    if (!/^(bot|project|spare)-/.test(sprite) || sprite === TEMPLATE_SPRITE) return { error: "Invalid machine." };
+    if (!/^(bot|project|spare)-/.test(sprite) || isTemplateSprite(this.env, sprite)) return { error: "Invalid machine." };
     if (account === FOUNDER) await ledger(this.env).revokeToken(sprite);
     else await revokeBot(this.env, { account, bot });
     await pool.destroyOwned({ account, bot }, sprite);
@@ -472,24 +472,23 @@ export class GatewayRpc extends WorkerEntrypoint<Env> implements GatewayContract
     return vault(this.env, who.account).githubDetach(bot as BotId);
   }
 
-  async googleLinks(token: string, bot: string): Promise<{ links: { subject: string; label: string; products: string[] }[]; connectUrl: string | null } | ClientRefusal> {
+  async googleLinks(token: string, bot: string, products: string[] = [...GOOGLE_PRODUCTS]): Promise<{ links: { subject: string; label: string; products: string[] }[]; connectUrl: string | null } | ClientRefusal> {
     const who = await this.signedIn(token);
     if (!who) return SIGNED_OUT;
     if (!BOT_ID.test(bot)) return { error: "No such bot." };
+    if (!isProducts(products) || products.length === 0) return { error: "Pick Gmail, Calendar, or Drive." };
     const links = await vault(this.env, who.account).googleLinks(who.account);
     if (!this.env.STATE_KEY || !this.env.GATEWAY_ORIGIN) return { links, connectUrl: null };
     const state = await signGoogleState(this.env, { account: who.account, bot: bot as BotId, expiresAt: Date.now() + LINK_TTL_MS });
-    return { links, connectUrl: connectUrl(this.env, this.env.GATEWAY_ORIGIN, state) };
+    return { links, connectUrl: connectUrl(this.env, this.env.GATEWAY_ORIGIN, state, products) };
   }
 
   async googleAttach(token: string, bot: string, subject: string, products: string[]) {
     const who = await this.signedIn(token);
     if (!who) return SIGNED_OUT;
     if (!BOT_ID.test(bot)) return { error: "No such bot." };
-    if (typeof subject !== "string" || !Array.isArray(products) || !products.every((p) => GOOGLE_PRODUCTS.includes(p as GoogleProduct))) {
-      return { error: "Pick Gmail, Calendar, or Drive." };
-    }
-    return vault(this.env, who.account).googleAttach(who.account, bot as BotId, subject, products as GoogleProduct[]);
+    if (typeof subject !== "string" || !isProducts(products)) return { error: "Pick Gmail, Calendar, or Drive." };
+    return vault(this.env, who.account).googleAttach(who.account, bot as BotId, subject, products);
   }
 
   async googleConnection(token: string, bot: string) {
@@ -532,4 +531,8 @@ async function refusing<T>(run: () => Promise<T>): Promise<T | ClientRefusal> {
     if (error instanceof PasskeyError || error instanceof DecisionError) return { error: error.message };
     throw error;
   }
+}
+
+function isProducts(products: unknown): products is GoogleProduct[] {
+  return Array.isArray(products) && products.every((p) => GOOGLE_PRODUCTS.includes(p as GoogleProduct));
 }

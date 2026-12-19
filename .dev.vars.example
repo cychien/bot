@@ -1,0 +1,30 @@
+# Copy to .dev.vars (git ignores it) for `npm run dev`, which runs Bucky on this machine against the real services.
+# The stack refuses to start until every required name below has a value.
+
+# Google sign-in (required): an OAuth web client with the authorized redirect URI
+# http://127.0.0.1:5173/v1/client/signin/callback. ADMIN_EMAILS is your Google address: its first sign-in owns the stack.
+GOOGLE_SIGNIN_CLIENT_ID=
+GOOGLE_SIGNIN_CLIENT_SECRET=
+ADMIN_EMAILS=
+
+# Sprites (required): the organization and its token (`fly sprites api -o <org> /v1/sprites` caches one in
+# ~/.fly/sprites.json). Bots fork from bot-template-dev, never production's bot-template; BOT_TEMPLATE is the checkpoint
+# `python3 services/sprites/template.py --org <org> build --dev` prints, and its bots dial the dev-*.hirebucky.com tunnel.
+SPRITES_ORG=
+SPRITES_TOKEN=
+BOT_TEMPLATE=
+
+# Polar sandbox (optional; without POLAR_TOKEN billing is off): an organization token from sandbox.polar.sh, its Plus
+# product, and the secret of a webhook endpoint at https://dev-gateway.hirebucky.com/hooks/polar.
+POLAR_API=https://sandbox-api.polar.sh
+POLAR_TOKEN=
+POLAR_PLUS_PRODUCT=
+POLAR_WEBHOOK_SECRET=
+
+# Cloudflare tunnel (required): the bucky-dev tunnel's token, which routes dev-app, dev-gateway, dev-tools and
+# dev-telemetry.hirebucky.com to this machine's Workers.
+CLOUDFLARE_TUNNEL_TOKEN=
+
+# Optional: any other gateway variable (services/gateway/src/env.ts) goes to the gateway as is, for example a
+# connector's credentials (GITHUB_APP_ID, SLACK_API, DATAFORSEO_LOGIN, ...). VAPID_PUBLIC_KEY and VAPID_PRIVATE_KEY go
+# to chat for Web Push.

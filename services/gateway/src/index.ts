@@ -316,7 +316,7 @@ export default {
     if (path === "/v1/machine/auth" && request.method === "GET") {
       const token = presentedToken(request);
       const caller = await machineCaller(env, token, Date.now());
-      return caller && token ? json(await machineAuth(env, caller.who, token, url.origin), 200, { "cache-control": "no-store" }) : unauthorized();
+      return caller && token ? json(await machineAuth(env, caller.who, token, reachedAt(request, url)), 200, { "cache-control": "no-store" }) : unauthorized();
     }
     if (path === "/v1/operations") {
       const machine = await client(request, env);
@@ -368,3 +368,9 @@ export default {
     return json({ error: "not_found" }, 404);
   },
 } satisfies ExportedHandler<Env>;
+
+/** The origin a caller reached the gateway at. A tunnel (the dev stack's) hands requests on over plain HTTP, naming the
+ * HTTPS they arrived on in `x-forwarded-proto`; only that upgrade is taken, never a downgrade. */
+function reachedAt(request: Request, url: URL): string {
+  return url.protocol === "http:" && request.headers.get("x-forwarded-proto") === "https" ? `https://${url.host}` : url.origin;
+}

@@ -1,9 +1,12 @@
+import { ArrowRight01Icon } from "@hugeicons/core-free-icons";
 import { useState } from "react";
 import Markdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import type { Process as ProcessView, ProcessStep, TranscriptStep } from "../../src/clientwire";
 import { explain, transcriptOf } from "./api";
+import { Spinner } from "./ui/spinner";
 import { type Tool, parts, phrase, running } from "./toolGroups";
+import { Icon } from "./ui/icon";
 
 /** Parts shown before "Show N more" on a long process. */
 const FIRST_SHOWN = 6;
@@ -68,18 +71,18 @@ function Tools({ tools, live, details, loaded, onOpen }: { tools: Tool[]; live: 
   const now = live ? running(tools) : null;
   const failed = tools.filter((t) => t.failed).length;
   return (
-    <details className="tools" onToggle={(e) => (e.currentTarget as HTMLDetailsElement).open && onOpen()}>
+    <details className="tools group" onToggle={(e) => (e.currentTarget as HTMLDetailsElement).open && onOpen()}>
       <summary>
-        <span className={`dot${now ? " busy" : failed ? " warn" : ""}`} aria-hidden="true" />
-        <span>
+        {now ? <Spinner /> : <Icon icon={ArrowRight01Icon} size={14} className="transition-transform group-open:rotate-90" />}
+        <span className="min-w-0">
           {now ? (
             <>
-              {now.name} <span className="muted">{now.summary}</span>
+              <span className="text-ink-2">{now.name}</span> {now.summary}
             </>
           ) : (
             phrase(tools)
           )}
-          {failed > 0 && <span className="warn"> · {failed} failed</span>}
+          {failed > 0 && <span className="text-bad"> · {failed} failed</span>}
         </span>
       </summary>
       <ol>

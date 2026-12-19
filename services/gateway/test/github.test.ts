@@ -144,7 +144,7 @@ describe("linking an installation", () => {
     expect(((await rpc.githubLinks(session, "garden")) as { links: unknown[] }).links).toEqual([]);
 
     const done = await installed();
-    expect([done.status, done.headers.get("location")]).toEqual([302, "https://app.example.com/bots/garden/info?github=77"]);
+    expect([done.status, done.headers.get("location")]).toEqual([302, "https://app.example.com/bots/garden/info?section=connections&github=77"]);
     expect(sent.find((s) => s.url.startsWith("https://api.github.com/user/installations"))?.auth).toBe("Bearer ghu_user");
     expect(((await rpc.githubLinks(session, "garden")) as { links: unknown[] }).links).toEqual([{ installation: 77, label: "cychien" }]);
     expect(await env.DIRECTORY.prepare("SELECT provider, external, account FROM routes").all().then((r) => r.results)).toEqual([{ provider: "github", external: "77", account: FOUNDER }]);

@@ -7,7 +7,7 @@ import type { Env } from "./env";
 import { FOUNDER, legacyIdentity, type AccountId, type BotId, type Identity } from "./identity";
 import { ledger } from "./ledger";
 import { RENEW_BEFORE_MS, type Refusal } from "./meter";
-import { type CellId, type Generation, type Hold, type LivenessReport, type MachineName, type MachineOption, type MachineProvider, type MachineRef, type MachineSink, type MachineSpec, type MadeMachine, OUT_OF_STOCK, type Placed, type ProviderId, type WakeAnswer, type WakeReason } from "./machine";
+import { type CellId, type Generation, type Hold, type LivenessReport, MachineNameTaken, type MachineName, type MachineOption, type MachineProvider, type MachineRef, type MachineSink, type MachineSpec, type MadeMachine, OUT_OF_STOCK, type Placed, type ProviderId, type WakeAnswer, type WakeReason } from "./machine";
 import { provider, providerName } from "./machines";
 import { SPRITES, spriteUrl } from "./machines/sprites";
 import {
@@ -46,6 +46,8 @@ import { kek, seal, unseal } from "./seal";
 
 const SPARE_RETRY_MS = 10 * 60_000;
 const LIMIT_RECHECK_MS = 60_000;
+/** How many names a new bot's fork tries: its own, then fresh ones beside machines the pool does not own. */
+const NAME_TRIES = 3;
 
 /** A lease is renewed once less than this is left of it. */
 const RENEW_LEASE_MS = 2 * 60_000;
@@ -85,6 +87,11 @@ export interface PoolView {
 const key = (provider: ProviderId, cell: CellId) => `${provider}:${cell}`;
 
 /** The doorbell's body: `warm` is the Desk's session reference as JSON, passed through to the box unread. */
+function renamed(preferred: MachineName): MachineName {
+  const alphabet = "abcdefghijklmnopqrstuvwxyz234567";
+  return `${preferred}-${Array.from(crypto.getRandomValues(new Uint8Array(6)), (b) => alphabet[b & 31]).join("")}`;
+}
+
 function doorbellBody(warm: string | null): string {
   if (warm === null) return JSON.stringify({ warm: null });
   try {
@@ -465,8 +472,8 @@ export class MachinePool extends DurableObject<Env> {
     });
   }
 
-  /** Where a new bot's machine goes: a spare claimed in the chosen cell, else a fork named `preferred`, of the provider
-   * the account chose. Answered before its box starts, so the Desk records the machine's name before the box can say
+  /** Where a new bot's machine goes: a spare claimed in the chosen cell, else a fork named `preferred` (or a fresh name
+   * beside it when another machine has it), of the provider the account chose. Answered before its box starts, so the Desk records the machine's name before the box can say
    * hello. Idempotent on `who`. The claim is recorded before the fork, so two creates at once never share a last slot. */
   async placeMachine(who: Identity, preferred: MachineName, providerId: ProviderId = SPRITES, limit = Infinity): Promise<Placed> {
     this.founderCell();
@@ -483,37 +490,46 @@ export class MachinePool extends DurableObject<Env> {
       }
     }
     if (count >= limit) return { error: "This account has reached its bot limit." };
-    if (this.refs.has(preferred)) return { error: "Machine name already in use." };
     const chosen = place(this.loads(who.account).filter((l) => l.provider === providerId));
     if (chosen === null) return { error: `${providerName(providerId)} is out of stock right now, so this bot cannot be made there.`, code: OUT_OF_STOCK };
     const cell = this.cells.get(key(chosen.provider, chosen.cell))!;
     const spare = [...cell.state.residents.values()].find((r) => r.owner === null && r.phase === "asleep");
-    const now = Date.now();
     if (spare) {
-      cell.state = { ...cell.state, residents: new Map(cell.state.residents).set(spare.machine, { ...spare, owner: { account: who.account, bot: who.bot }, since: now }) };
+      cell.state = { ...cell.state, residents: new Map(cell.state.residents).set(spare.machine, { ...spare, owner: { account: who.account, bot: who.bot }, since: Date.now() }) };
       this.save(cell);
       await this.schedule();
       return { machine: this.refs.get(spare.machine)! };
     }
-    const origin = cell.provider === SPRITES ? spriteUrl(cell.cell, preferred) : null;
-    if (origin === null) return { error: `${preferred} cannot name a machine in ${cell.cell}.` };
-    const ref: MachineRef = { provider: cell.provider, cell: cell.cell, name: preferred, origin };
-    const resident: Resident = { machine: preferred, owner: { account: who.account, bot: who.bot }, phase: "asleep", generation: 0, report: null, idleSince: null, since: now };
-    cell.state = { ...cell.state, residents: new Map(cell.state.residents).set(preferred, resident) };
-    this.sql.exec("INSERT INTO pending_forks VALUES (?)", preferred);
-    this.refs.set(preferred, ref);
+    let name = this.refs.has(preferred) ? renamed(preferred) : preferred;
+    for (let tries = 1; ; tries++) {
+      const forked = await this.fork(cell, who, name);
+      if (!(forked instanceof MachineNameTaken)) return forked;
+      if (tries === NAME_TRIES) return { error: `Could not make its machine: ${forked.message}` };
+      name = renamed(preferred);
+    }
+  }
+
+  /** Forks `name` for `who`, its claim recorded first and dropped again if the fork fails. */
+  private async fork(cell: Cell, who: Identity, name: MachineName): Promise<Placed | MachineNameTaken> {
+    const origin = cell.provider === SPRITES ? spriteUrl(cell.cell, name) : null;
+    if (origin === null) return { error: `${name} cannot name a machine in ${cell.cell}.` };
+    const ref: MachineRef = { provider: cell.provider, cell: cell.cell, name, origin };
+    const resident: Resident = { machine: name, owner: { account: who.account, bot: who.bot }, phase: "asleep", generation: 0, report: null, idleSince: null, since: Date.now() };
+    cell.state = { ...cell.state, residents: new Map(cell.state.residents).set(name, resident) };
+    this.sql.exec("INSERT INTO pending_forks VALUES (?)", name);
+    this.refs.set(name, ref);
     this.save(cell);
     try {
-      await this.provider(cell).create(cell.cell, preferred);
+      await this.provider(cell).create(cell.cell, name);
     } catch (error) {
       const residents = new Map(cell.state.residents);
-      residents.delete(preferred);
+      residents.delete(name);
       cell.state = { ...cell.state, residents };
-      this.refs.delete(preferred);
-      this.sql.exec("DELETE FROM residents WHERE machine = ?", preferred);
-      return { error: `Could not make its machine: ${(error as Error).message}` };
+      this.refs.delete(name);
+      this.sql.exec("DELETE FROM residents WHERE machine = ?", name);
+      return error instanceof MachineNameTaken ? error : { error: `Could not make its machine: ${(error as Error).message}` };
     } finally {
-      this.sql.exec("DELETE FROM pending_forks WHERE machine = ?", preferred);
+      this.sql.exec("DELETE FROM pending_forks WHERE machine = ?", name);
     }
     await this.schedule();
     return { machine: ref };
