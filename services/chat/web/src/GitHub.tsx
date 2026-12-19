@@ -1,8 +1,9 @@
-import { ConnectorToggle } from "./ConnectorAccess";
 import { useEffect, useRef, useState } from "react";
 import type { Settings } from "../../src/config";
 import { ApiError, type GithubSettings, explain, githubOwner, githubOwnerLink, githubRepos, githubSettings, removeGithub, setGithub } from "./api";
 import { NeededBy } from "./Abilities";
+import { type AppProps, ConnectForm, ConnectorToggle } from "./ConnectorAccess";
+import { Checkbox } from "./ui/field";
 import { GitHubLogo } from "./ui/logos";
 import { Group, Hint, List, Pill, Problem, Row, RowButton, RowIcon } from "./ui/panel";
 
@@ -17,13 +18,12 @@ function problemOf(error: unknown): string {
 }
 
 /** The repositories a bot may work on through the account's GitHub installations, each read only or with push. */
-export function GitHub({ bot, info, offline, onInfo }: { bot: string; info: Settings; offline: boolean; onInfo: (info: Settings) => void }) {
+export function GitHub({ bot, info, offline, onInfo, connection: connected }: AppProps) {
   const [settings, setSettings] = useState<GithubSettings | null>(null);
   const [dialog, setDialog] = useState<Dialog | null>(null);
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
   const ref = useRef<HTMLDialogElement>(null);
-  const connected = info.connections?.some((c) => c.provider === "github") ?? false;
 
   useEffect(() => {
     if (offline) return;
@@ -38,6 +38,8 @@ export function GitHub({ bot, info, offline, onInfo }: { bot: string; info: Sett
           query.delete(RETURNED);
           history.replaceState(history.state, "", `${location.pathname}${query.size ? `?${query}` : ""}`);
           void pick(returned, s);
+        } else if (!connected && s.links[0]) {
+          void pick(s.links[0].installation, s);
         }
       },
       (e) => live && setProblem(problemOf(e)),
@@ -45,7 +47,7 @@ export function GitHub({ bot, info, offline, onInfo }: { bot: string; info: Sett
     return () => {
       live = false;
     };
-  }, [bot, offline, connected]);
+  }, [bot, offline]);
 
   useEffect(() => {
     if (dialog) ref.current?.showModal();
@@ -78,8 +80,10 @@ export function GitHub({ bot, info, offline, onInfo }: { bot: string; info: Sett
     try {
       const next = await work();
       onInfo(next);
-      setSettings(await githubSettings(bot));
-      setDialog(null);
+      if (connected) {
+        setSettings(await githubSettings(bot));
+        setDialog(null);
+      }
     } catch (error) {
       setProblem(problemOf(error));
     } finally {
@@ -94,95 +98,102 @@ export function GitHub({ bot, info, offline, onInfo }: { bot: string; info: Sett
     setDialog({ kind: "pick", picking: { ...picking, chosen } });
   }
 
+  const picking = dialog?.kind === "pick" ? dialog.picking : null;
+  function save() {
+    if (busy || offline || !picking?.chosen.size) return;
+    const picks = [...picking.chosen].map(([id, access]) => ({ id, access }));
+    void act(() => setGithub(bot, picking.installation, picks));
+  }
+
+  const picker = picking && (
+    <>
+      <p className="m-0 text-14 text-ink-2">
+        Choose repositories from {settings?.links.find((l) => l.installation === picking.installation)?.label ?? "GitHub"}. With push access, your bot can push branches and open pull requests. Repository rules still decide what merges.
+      </p>
+      {picking.repos === null ? (
+        !problem && <p className="muted">Loading repositories…</p>
+      ) : picking.repos.length === 0 ? (
+        <p className="muted">The App can see no repositories there yet.</p>
+      ) : (
+        <ul className="repo-list">
+          {picking.repos.map((r) => {
+            const access = picking.chosen.get(r.id) ?? null;
+            return (
+              <li key={r.id} className="repo-row">
+                <label className="repo-name cursor-pointer text-14">
+                  <Checkbox checked={access !== null} onChange={(e) => choose(picking, r.id, e.target.checked ? "read" : null)} />
+                  <span className="truncate" title={r.slug}>{r.slug}</span>
+                  {r.private && <span className="shrink-0 text-12 text-ink-3">Private</span>}
+                </label>
+                <select className="field repo-access rounded-md border-0 bg-canvas p-1.5 font-sans text-13 text-ink shadow-field" aria-label={`Access to ${r.slug}`} disabled={access === null} value={access ?? "read"} onChange={(e) => choose(picking, r.id, e.target.value as Access)}>
+                  <option value="read">Read only</option>
+                  <option value="write">Can push</option>
+                </select>
+              </li>
+            );
+          })}
+        </ul>
+      )}
+      {settings?.installUrl && (
+        <a className="small-link more-repos" href={settings.installUrl}>
+          Add repositories on GitHub
+        </a>
+      )}
+    </>
+  );
+
+  if (!connected) {
+    return (
+      <ConnectForm
+        onSubmit={picking ? save : add}
+        label={picking ? "Connect GitHub" : "Continue to GitHub"}
+        busy={busy}
+        loading={!settings}
+        disabled={offline || picking?.chosen.size === 0}
+        problem={problem}
+      >
+        {picker ?? <p className="m-0 text-14 text-ink-2">Install the GitHub App, then choose which repositories your bot can read or push to.</p>}
+        <NeededBy info={info} connector="github" />
+      </ConnectForm>
+    );
+  }
+
   const repos = settings?.connection?.repos ?? [];
-
-  const label = settings?.connection ? (settings.links.find((l) => l.installation === settings.connection!.installation)?.label ?? "GitHub") : "GitHub";
-
+  const label = settings?.links.find((l) => l.installation === settings.connection?.installation)?.label ?? connected.label;
   return (
     <Group title="GitHub" action={<ConnectorToggle info={info} id="github" offline={offline || busy} onInfo={onInfo} />}>
       {problem && !dialog && <Problem>{problem}</Problem>}
       <List>
-        {connected ? (
-          <>
-            <Row
-              lead={<RowIcon><GitHubLogo size={15} /></RowIcon>}
-              title={label}
-              detail={`GitHub App · ${repos.length} ${repos.length === 1 ? "repository" : "repositories"}`}
-              trail={settings && <RowButton disabled={offline || busy} onClick={add}>Edit</RowButton>}
-            />
-            {repos.map((r) => (
-              <Row key={r.id} compact title={r.slug} trail={<Pill tone={r.access === "write" ? "ok" : "quiet"}>{r.access === "write" ? "Push" : "Read"}</Pill>} />
-            ))}
-          </>
-        ) : (
-          <Row
-            lead={<RowIcon><GitHubLogo size={15} /></RowIcon>}
-            title="Not connected"
-            detail={settings ? "Pick repositories it may use" : "Loading…"}
-            trail={settings && <RowButton disabled={offline || busy} onClick={add}>Connect</RowButton>}
-          />
-        )}
+        <Row
+          lead={<RowIcon><GitHubLogo size={15} /></RowIcon>}
+          title={label}
+          detail={settings && `GitHub App · ${repos.length} ${repos.length === 1 ? "repository" : "repositories"}`}
+          trail={settings && <RowButton disabled={offline || busy} onClick={add}>Edit</RowButton>}
+        />
+        {repos.map((r) => (
+          <Row key={r.id} compact title={r.slug} trail={<Pill tone={r.access === "write" ? "ok" : "quiet"}>{r.access === "write" ? "Push" : "Read"}</Pill>} />
+        ))}
       </List>
       <NeededBy info={info} connector="github" />
-      {connected && <OwnerSignIn bot={bot} offline={offline} />}
+      <OwnerSignIn bot={bot} offline={offline} />
 
       <dialog ref={ref} className="confirm library-dialog info-dialog" aria-labelledby="github-title" onClose={() => setDialog(null)}>
-        {dialog?.kind === "pick" && (
-          <form
-            onSubmit={(e) => {
-              e.preventDefault();
-              const picks = [...dialog.picking.chosen].map(([id, access]) => ({ id, access }));
-              if (!busy) void act(() => setGithub(bot, dialog.picking.installation, picks));
-            }}
-          >
+        {picking && (
+          <form onSubmit={(e) => {
+            e.preventDefault();
+            save();
+          }}>
             <h3 id="github-title">Repositories it may work on</h3>
-            <p className="field-note muted">
-              From {settings?.links.find((l) => l.installation === dialog.picking.installation)?.label ?? "GitHub"}. With push, it can push branches and open pull requests; the repository's rules still decide what merges.
-            </p>
-            {dialog.picking.repos === null ? (
-              !problem && <p className="muted">Loading repositories…</p>
-            ) : dialog.picking.repos.length === 0 ? (
-              <p className="muted">The App can see no repositories there yet.</p>
-            ) : (
-              <ul className="repo-list">
-                {dialog.picking.repos.map((r) => {
-                  const access = dialog.picking.chosen.get(r.id) ?? null;
-                  return (
-                    <li key={r.id} className="repo-row">
-                      <label className="repo-name">
-                        <input type="checkbox" checked={access !== null} onChange={(e) => choose(dialog.picking, r.id, e.target.checked ? "read" : null)} />
-                        <span>{r.slug}</span>
-                        {r.private && <span className="muted repo-private">Private</span>}
-                      </label>
-                      <select className="field repo-access" aria-label={`Access to ${r.slug}`} disabled={access === null} value={access ?? "read"} onChange={(e) => choose(dialog.picking, r.id, e.target.value as Access)}>
-                        <option value="read">Read only</option>
-                        <option value="write">Can push</option>
-                      </select>
-                    </li>
-                  );
-                })}
-              </ul>
-            )}
-            {settings?.installUrl && (
-              <a className="small-link more-repos" href={settings.installUrl}>
-                Add repositories on GitHub
-              </a>
-            )}
-            {problem && (
-              <p className="error" role="alert">
-                {problem}
-              </p>
-            )}
+            {picker}
+            {problem && <Problem>{problem}</Problem>}
             <div className="confirm-actions">
-              {connected && (
-                <button type="button" className="quiet danger-text" disabled={busy} onClick={() => setDialog({ kind: "remove" })}>
-                  Remove access
-                </button>
-              )}
+              <button type="button" className="quiet danger-text" disabled={busy} onClick={() => setDialog({ kind: "remove" })}>
+                Remove access
+              </button>
               <button type="button" className="quiet" onClick={() => setDialog(null)}>
                 Cancel
               </button>
-              <button className="primary" disabled={busy || offline || dialog.picking.chosen.size === 0}>
+              <button className="primary" disabled={busy || offline || picking.chosen.size === 0}>
                 Save
               </button>
             </div>

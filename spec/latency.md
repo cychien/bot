@@ -42,7 +42,7 @@ npm run latency -- --samples 30 --output /tmp/bucky-latency.json
 npm run latency -- --series --samples 160 --output /tmp/bucky-series.json
 ```
 
-- 第一組每個 harness 交替使用新 tab、提前 150 ms focus 的新 tab、該 tab 的後續訊息、該 tab 的 tool 模擬。冷啟動指 CLI process，box 已在線。預熱等待不計入送出後的時間。
+- 第一組每個 harness 交替使用新 tab、提前 150 ms 開始輸入的新 tab、該 tab 的後續訊息、該 tab 的 tool 模擬。冷啟動指 CLI process，box 已在線。預熱等待不計入送出後的時間。
 - 第二組每個 harness 各有一個 session，捨去第一個冷啟動樣本。Claude fixture 透過實際的 box MCP server 和 Worker 回查 Desk。Codex fixture 在相同 session 多次串流短回覆。
 - `ack` 是送達確認，`firstText` 是第一個非空的 delta，`firstTool` 是第一次 tool step 通知，`complete` 是 bot 訊息。以上均從 client 送出時計時。`mcp` 是 fixture 內部從送出 list_settings 到拿回並驗證結果。不含外部 provider。
 - 比較修改 Desk 訊息路徑前後的本機 p50 / p95，單位為 ms。桌面背景負載、CLI 啟動及 process 回收均會造成波動。Codex 預熱首字中位數在本輪增加 0.3 ms，未觀察到改善。
@@ -78,6 +78,12 @@ npm run latency -- --series --samples 160 --output /tmp/bucky-series.json
 重連時，瀏覽器用 `?hello=info` 和可選的 `since` 提前要求同步。Desk 驗證 session 後立即回傳 snapshot 或缺漏事件，僅略過第一個相符的 hello。驗收時分別檢查空快取、有效游標、過期游標，以及舊 Desk 收到相容 hello 的情況，每次連線只應完成一次同步。
 
 測試休眠時，讓 box 閒置到 WebSocket 中斷，保持聊天頁在前景。捲動應不觸發喚醒。開始輸入或選擇有效附件後，檢查 Gateway 收到 `intent` 且 doorbell 保留 session 的 harness。若立即送出，預熱可能尚未完成。另測設定同步期間切換 tab、關閉頁面或先送出，確認不會為失效的預熱請求開新 process。
+
+### 工作時間與休眠
+
+從 Desk 派送任務開始計時。最後一個任務、背景工作或 terminal 結束時停止。同一個 bot 同時跑多個任務，重疊時間只算一次。排隊、預熱、設定同步和閒置不計入額度。預設在工作結束且停止輸入都滿 10 秒後休眠，兩段等待可以重疊。休眠後立刻送出下一則訊息可能需要等候喚醒。
+
+本機用 Miniflare、實際 box daemon、測試 CLI 和模擬 Sprite 重現。讓 CLI 延遲 10 秒回覆，調整前從喚醒、重連到休眠共計入 302 秒。調整後首次連線即可回報狀態，完成時累計 10 秒，約 10 秒後休眠，仍只計入 10 秒。另在 Chrome 驗證草稿不增加用量，連續四輪分別執行 3、2、3、2 秒，合計顯示 10 秒。這組數字未包含遠端 Sprite 的啟動和休眠延遲。
 
 ## 跨 machine provider 的路徑
 

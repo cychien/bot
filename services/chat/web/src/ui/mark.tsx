@@ -1,5 +1,6 @@
 import heroUrl from "../assets/bucky-hero.webp";
 import markUrl from "../assets/bucky-mark.webp";
+import wordmarkUrl from "../assets/bucky-wordmark.svg";
 import { cx } from "./cx";
 
 const MARK_ASPECT = 336 / 320;
@@ -20,11 +21,11 @@ export function warmHero(): void {
   new Image().src = heroUrl;
 }
 
-export function Lockup({ size = 26 }: { readonly size?: number }) {
+export function Lockup() {
   return (
     <span className="flex items-center gap-2">
-      <BuckyMark size={size} />
-      <b className="text-17 font-semibold tracking-[-0.03em] text-ink">Bucky</b>
+      <BuckyMark size={22} />
+      <img src={wordmarkUrl} alt="Bucky" width={44} height={14} draggable={false} className="block translate-y-px select-none" />
     </span>
   );
 }

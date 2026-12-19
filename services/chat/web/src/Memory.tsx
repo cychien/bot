@@ -1,0 +1,111 @@
+import { Delete02Icon, MoreHorizontalIcon, PencilEdit02Icon } from "@hugeicons/core-free-icons";
+import { useId, useState } from "react";
+import type { Change, Item, Settings } from "../../src/config";
+import { MEMORY_TEXT_LIMIT, MEMORY_TITLE_LIMIT } from "../../src/wire";
+import { Button, IconButton } from "./ui/button";
+import { Dialog } from "./ui/dialog";
+import { Field, Input, Textarea } from "./ui/field";
+import { Menu, MenuItem, MenuSeparator } from "./ui/menu";
+import { CHIP, Group, Hint, List, Problem } from "./ui/panel";
+
+type Entry = Extract<Item, { kind: "memory" }>;
+type Props = {
+  info: Settings;
+  offline: boolean;
+  busy: boolean;
+  problem: string | null;
+  apply: (change: Change) => Promise<boolean>;
+};
+
+export function Memory({ info, offline, busy, problem, apply }: Props) {
+  const id = useId();
+  const [selected, setSelected] = useState<Entry | null>(null);
+  const [draft, setDraft] = useState({ title: "", text: "", deleting: false });
+  const [failed, setFailed] = useState(false);
+  const recent = new Map(info.history.filter((v) => v.kind === "memory").reverse().map((v) => [v.key, v.id]));
+  const entries = info.items.filter((i) => i.kind === "memory").sort((a, b) => (recent.get(b.key) ?? 0) - (recent.get(a.key) ?? 0));
+  const original = selected?.body;
+  const current = entries.find((entry) => entry.key === selected?.key)?.body;
+  const stale = !!original && (original.title !== current?.title || original.text !== current?.text);
+  const { deleting } = draft;
+  const title = draft.title.trim();
+  const text = draft.text.trim();
+  const unchanged = title === original?.title && text === original?.text;
+  const disabled = offline || busy || stale || (!deleting && (!title || !text || unchanged));
+
+  function open(entry: Entry, mode: "edit" | "delete") {
+    setFailed(false);
+    setDraft({ ...entry.body, deleting: mode === "delete" });
+    setSelected(entry);
+  }
+
+  async function submit() {
+    if (!selected || disabled) return;
+    const { key } = selected;
+    setFailed(false);
+    const saved = await apply(deleting
+      ? { op: "remove", kind: "memory", key }
+      : { op: "put", item: { kind: "memory", key, body: { title, text } } });
+    if (saved) setSelected(null);
+    else setFailed(true);
+  }
+
+  return (
+    <Group title="Saved memories" compact>
+      {entries.length === 0 ? (
+        <span className={CHIP}>empty</span>
+      ) : (
+        <>
+          <List>
+            {entries.map((entry) => (
+              <article key={entry.key} className="px-3.5 py-3 [overflow-wrap:anywhere]">
+                <div className="flex items-start gap-2">
+                  <h4 className="m-0 min-w-0 flex-1 text-14 leading-5 font-medium">{entry.body.title}</h4>
+                  <Menu align="end" width={148} trigger={
+                    <IconButton size="sm" icon={MoreHorizontalIcon} label={`Options for ${entry.body.title}`} disabled={offline || busy} className="-my-0.5 -mr-1 data-[popup-open]:bg-subtle pointer-coarse:-my-1.5 pointer-coarse:-mr-2 pointer-coarse:size-8" />
+                  }>
+                    <MenuItem icon={PencilEdit02Icon} onSelect={() => open(entry, "edit")}>Edit</MenuItem>
+                    <MenuSeparator />
+                    <MenuItem icon={Delete02Icon} tone="danger" onSelect={() => open(entry, "delete")}>Delete</MenuItem>
+                  </Menu>
+                </div>
+                <p className="m-0 mt-1 text-13 leading-[1.55] whitespace-pre-wrap text-ink-2">{entry.body.text}</p>
+              </article>
+            ))}
+          </List>
+          <Hint>Only this bot uses these memories. Changes take effect on the next message.</Hint>
+        </>
+      )}
+      <Dialog
+        open={!!selected}
+        onOpenChange={(next) => !next && !busy && setSelected(null)}
+        title={deleting ? "Delete memory?" : "Edit memory"}
+        footer={
+          <>
+            <Button variant="ghost" disabled={busy} onClick={() => setSelected(null)}>Cancel</Button>
+            <Button variant={deleting ? "danger" : "primary"} type="submit" form={id} loading={busy} disabled={disabled}>
+              {deleting ? "Delete" : "Save"}
+            </Button>
+          </>
+        }
+      >
+        <form id={id} className="grid min-w-0 gap-4" onSubmit={(e) => { e.preventDefault(); void submit(); }}>
+          {deleting ? (
+            <p className="m-0 text-14 text-ink-2 [overflow-wrap:anywhere]">This bot will stop using “{draft.title}” as a saved memory. Past messages will stay in the chat.</p>
+          ) : (
+            <>
+              <Field label="Title" htmlFor={`${id}-title`}>
+                <Input id={`${id}-title`} required maxLength={MEMORY_TITLE_LIMIT} value={draft.title} disabled={busy} onChange={(e) => setDraft({ ...draft, title: e.target.value })} />
+              </Field>
+              <Field label="Memory" htmlFor={`${id}-text`}>
+                <Textarea id={`${id}-text`} rows={5} required maxLength={MEMORY_TEXT_LIMIT} value={draft.text} disabled={busy} onChange={(e) => setDraft({ ...draft, text: e.target.value })} />
+              </Field>
+            </>
+          )}
+          {stale ? <Problem>This memory changed. Close this window to see the latest version.</Problem>
+            : failed && problem ? <Problem>{problem}</Problem> : null}
+        </form>
+      </Dialog>
+    </Group>
+  );
+}

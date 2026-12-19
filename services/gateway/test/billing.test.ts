@@ -52,7 +52,7 @@ beforeEach(async () => {
   await applyD1Migrations(env.DIRECTORY, env.TEST_MIGRATIONS);
   await env.DIRECTORY.prepare("DELETE FROM accounts WHERE id = ?").bind(DANA).run();
   await env.DIRECTORY.prepare("INSERT INTO accounts (id, email, name, created_at) VALUES (?, 'dana@example.com', 'Dana', 1)").bind(DANA).run();
-  await runInDurableObject(ledger(env as unknown as Env, DANA), (_, state) => void state.storage.sql.exec("DELETE FROM awake; DELETE FROM permits; DELETE FROM awake_sent; DELETE FROM settings"));
+  await runInDurableObject(ledger(env as unknown as Env, DANA), (_, state) => void state.storage.sql.exec("DELETE FROM awake; DELETE FROM work; DELETE FROM permits; DELETE FROM awake_sent; DELETE FROM settings"));
   Object.assign(env, POLAR);
   sent = [];
   polarDown = false;
@@ -93,21 +93,42 @@ describe("Polar's webhook", () => {
 });
 
 describe("the hourly awake minutes", () => {
-  // Ahead of the clock: observed() sets an alarm for the hour's end, and one already due sends before the spec asks.
+  // Ahead of the clock: recordWork() sets an alarm for the hour's end, and one already due sends before the spec asks.
   const base = Math.floor(Date.now() / H) * H + 24 * H;
   const closes = (hour: number) => new Date((hour + 1) * H - 1000).toISOString();
   async function onPlus(at = base) {
     await env.DIRECTORY.prepare("UPDATE accounts SET plan = 'plus', period_start = ?, period_end = ? WHERE id = ?").bind(at - 7 * 24 * H, at + 23 * 24 * H, DANA).run();
     await ledger(env as unknown as Env, DANA).permit(DANA, "garden", at);
   }
+  const work = (bot: string, fromMs: number, toMs: number | null, seq = 1) =>
+    ledger(env as unknown as Env, DANA).recordWork({ bot, generation: 1, seq, fromMs, toMs });
   const send = (now: number) => ledger(env as unknown as Env, DANA).sendAwake(DANA, now);
   const events = () => sent.filter((s) => s.url.endsWith("/v1/events/ingest")).flatMap((s) => s.body.events as Record<string, unknown>[]);
 
+  it("keeps historical usage, counts only work on new wakes and never rounds up each turn for Polar", async () => {
+    await onPlus();
+    const accountLedger = ledger(env as unknown as Env, DANA);
+    await runInDurableObject(accountLedger, (_, state) => {
+      state.storage.sql.exec("INSERT INTO awake (bot, generation, from_ms, to_ms) VALUES ('earlier', 1, ?, ?)", base, base + 15_000);
+    });
+    await work("garden", base + 20_000, base + 30_000);
+    await work("garden", base + 20_000, null);
+    await work("garden", base + 20_000, base + 30_000);
+    await work("garden", base + 60_000, base + 95_100, 3);
+    await accountLedger.observed("garden", 1, base, base + 300_000);
+    expect(await accountLedger.meterState(DANA, base + 600_000)).toMatchObject({
+      usedSeconds: 60, heldSeconds: 0, runningSeconds: 0, byBot: [{ bot: "garden", seconds: 45 }, { bot: "earlier", seconds: 15 }],
+    });
+    expect(await send(base + H)).toEqual([{ hour: base / H, minutes: 1 }]);
+    expect(await send(base + 2 * H)).toEqual([]);
+    expect(events()).toHaveLength(1);
+  });
+
   it("sends each closed hour once, and carries a stretch recorded after its hour went out into the next one", async () => {
     await onPlus();
-    await ledger(env as unknown as Env, DANA).observed("garden", 1, base, base + 90 * 60_000);
+    await work("garden", base, base + 90 * 60_000);
     expect(await send(base + 2 * H + 60_000)).toEqual([{ hour: base / H, minutes: 60 }, { hour: base / H + 1, minutes: 30 }]);
-    await ledger(env as unknown as Env, DANA).observed("notes", 1, base + 10 * 60_000, base + 40 * 60_000);
+    await work("notes", base + 10 * 60_000, base + 40 * 60_000);
     expect(await send(base + 2 * H + 120_000)).toEqual([]);
     expect(await send(base + 3 * H + 60_000)).toEqual([{ hour: base / H + 2, minutes: 30 }]);
     expect(events()).toEqual([
@@ -121,10 +142,10 @@ describe("the hourly awake minutes", () => {
   it("sends nothing for a Free account, and keeps an hour Polar did not take for the alarm to try again", async () => {
     const hourAgo = Math.floor(Date.now() / H) * H - 2 * H;
     await ledger(env as unknown as Env, DANA).permit(DANA, "garden", hourAgo);
-    await ledger(env as unknown as Env, DANA).observed("garden", 1, hourAgo, hourAgo + 30 * 60_000);
+    await work("garden", hourAgo, hourAgo + 30 * 60_000);
     expect(await send(Date.now())).toEqual([]);
     expect(sent).toEqual([]);
-    // Down before the account turns Plus: the alarm observed() set is already due, and it may run at any moment.
+    // Down before the account turns Plus: the alarm recordWork() set is already due, and it may run at any moment.
     polarDown = true;
     await onPlus(hourAgo);
     await runInDurableObject(ledger(env as unknown as Env, DANA), (_, state) => state.storage.setAlarm(Date.now() + 60_000));

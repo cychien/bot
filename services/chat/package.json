@@ -31,6 +31,7 @@
     "@xterm/addon-fit": "^0.11.0",
     "@xterm/xterm": "^6.0.0",
     "esbuild": "0.28.2",
+    "fflate": "0.8.4",
     "miniflare": "5.20261127.1-beta",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",

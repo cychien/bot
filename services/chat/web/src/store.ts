@@ -1,4 +1,5 @@
 import { type AttachmentRef, type BotView, type Catalogs, type Command, type LibrarySync, type MessageView, type ModelOption, type ProcessStep, type ServerFrame, type TabView, type TurnView, fold } from "../../src/clientwire";
+import { isClippedStep } from "../../src/wire";
 
 /** A message this device sent that the Desk has not confirmed yet. */
 export interface Pending {
@@ -17,6 +18,23 @@ export interface Live {
   draft: string;
 }
 
+export function liveReply({ steps, draft }: Live) {
+  const last = steps.at(-1);
+  // A throttled delta can arrive after the matching text block and a tool call.
+  const settled = draft ? steps.findLast((s) => s.kind === "text") : undefined;
+  if (settled && isClippedStep(settled.text, draft)) {
+    return settled === last ? { steps: steps.slice(0, -1), text: draft } : { steps, text: "" };
+  }
+  const writing = draft && !settled?.text.startsWith(draft) ? draft : "";
+  if (!writing && last?.kind === "text") return { steps: steps.slice(0, -1), text: last.text };
+  return { steps, text: writing };
+}
+
+interface TabLayout {
+  open: string[];
+  active: string | null;
+}
+
 export interface State {
   /** The seq of each scope's last `info` event: a panel showing that scope reloads when it moves. */
   infoSeq: Record<string, number>;
@@ -24,6 +42,7 @@ export interface State {
   bots: BotView[];
   /** Every bot's tabs, closed ones included, in the order they opened. */
   tabs: TabView[];
+  layouts: Record<string, TabLayout>;
   /** Each tab's loaded messages, by tab id. */
   messages: Record<string, MessageView[]>;
   live: Record<string, Live>;
@@ -42,7 +61,7 @@ export interface State {
   library: LibrarySync | null;
 }
 
-export const EMPTY: State = { seq: null, bots: [], tabs: [], messages: {}, live: {}, pending: [], complete: {}, commands: {}, models: {}, catalogs: {}, seen: {}, library: null, infoSeq: {} };
+export const EMPTY: State = { seq: null, bots: [], tabs: [], layouts: {}, messages: {}, live: {}, pending: [], complete: {}, commands: {}, models: {}, catalogs: {}, seen: {}, library: null, infoSeq: {} };
 
 export function cacheChanged(previous: State | null, state: State): boolean {
   if (!previous) return true;
@@ -55,6 +74,7 @@ export type Action =
   | { kind: "older"; tab: string; messages: MessageView[]; complete: boolean }
   | { kind: "seen"; tab: string }
   | { kind: "tab"; tab: TabView }
+  | { kind: "select-tab" | "close-tab"; bot: string; id: string }
   | { kind: "bot"; bot: BotView }
   | { kind: "restore"; state: State };
 
@@ -86,22 +106,74 @@ function withBot(state: State, bot: BotView): State {
 
 function withTab(state: State, tab: TabView): State {
   const tabs = state.tabs.some((t) => t.id === tab.id) ? state.tabs.map((t) => (t.id === tab.id ? tab : t)) : [...state.tabs, tab];
-  return { ...state, tabs };
+  const next = { ...state, tabs };
+  if (tab.closedAt !== null) return closeTab(next, tab.bot, tab.id);
+  if (tab.main && !Object.hasOwn(state.layouts, tab.bot)) return selectTab(next, tab.bot, tab.id);
+  return next;
 }
 
-function without(state: State, id: string): State {
-  const gone = new Set(state.tabs.filter((t) => t.bot === id).map((t) => t.id));
+function layoutsFor({ bots, tabs }: Pick<State, "bots" | "tabs">, saved: State["layouts"] = {}): State["layouts"] {
+  const groups = new Map<string, string[]>(bots.map((b) => [b.id, []]));
+  for (const tab of tabs) {
+    const ids = groups.get(tab.bot) ?? [];
+    if (tab.closedAt === null) {
+      if (tab.main) ids.unshift(tab.id);
+      else ids.push(tab.id);
+    }
+    groups.set(tab.bot, ids);
+  }
+  return Object.fromEntries(Array.from(groups, ([bot, ids]) => {
+    const previous = Object.hasOwn(saved, bot) ? saved[bot] : undefined;
+    const visible = previous && new Set(previous.open);
+    const open = visible ? ids.filter((id) => visible.has(id)) : ids;
+    const active = previous?.active && open.includes(previous.active) ? previous.active : open[0] ?? null;
+    return [bot, { open, active }];
+  }));
+}
+
+export function tabLayout(state: State, bot: string): TabLayout {
+  if (Object.hasOwn(state.layouts, bot)) return state.layouts[bot]!;
+  const open = openTabs(state, bot).map((t) => t.id);
+  return { open, active: open[0] ?? null };
+}
+
+function selectTab(state: State, bot: string, id: string): State {
+  const current = tabLayout(state, bot);
+  if (current.active === id && Object.hasOwn(state.layouts, bot)) return state;
+  if (!state.tabs.some((t) => t.bot === bot && t.id === id && t.closedAt === null)) return state;
+  let open = current.open;
+  if (!open.includes(id)) {
+    const visible = new Set([...open, id]);
+    open = openTabs(state, bot).map((t) => t.id).filter((id) => visible.has(id));
+  }
+  return { ...state, layouts: { ...state.layouts, [bot]: { open, active: id } } };
+}
+
+function closeTab(state: State, bot: string, id: string): State {
+  const current = tabLayout(state, bot);
+  const at = current.open.indexOf(id);
+  if (at < 0) return state;
+  const open = current.open.filter((t) => t !== id);
+  const active = current.active !== id ? current.active : open[at] ?? open[at - 1] ?? null;
+  return { ...state, layouts: { ...state.layouts, [bot]: { open, active } } };
+}
+
+function without(state: State, bot: string, tab?: string): State {
+  const gone = new Set(state.tabs.filter((t) => t.bot === bot && (tab === undefined || t.id === tab)).map((t) => t.id));
   const keep = <T,>(record: Record<string, T>) => Object.fromEntries(Object.entries(record).filter(([tab]) => !gone.has(tab)));
-  const live = Object.fromEntries(Object.entries(state.live).filter(([, l]) => l.turn.bot !== id));
+  const live = Object.fromEntries(Object.entries(state.live).filter(([, l]) => tab === undefined ? l.turn.bot !== bot : l.turn.tab !== tab));
+  const layouts = { ...state.layouts };
+  if (tab === undefined) delete layouts[bot];
   return {
     ...state,
-    bots: state.bots.filter((b) => b.id !== id),
-    tabs: state.tabs.filter((t) => t.bot !== id),
+    bots: tab === undefined ? state.bots.filter((b) => b.id !== bot) : state.bots,
+    tabs: state.tabs.filter((t) => !gone.has(t.id)),
+    layouts,
     messages: keep(state.messages),
     complete: keep(state.complete),
     seen: keep(state.seen),
     live,
-    pending: state.pending.filter((p) => p.bot !== id),
+    pending: state.pending.filter((p) => tab === undefined ? p.bot !== bot : p.tab !== tab),
   };
 }
 
@@ -114,6 +186,8 @@ export function reduce(state: State, action: Action): State {
       if (!Array.isArray(action.state.tabs) || action.state.catalogs === undefined) return state;
       return {
         ...action.state,
+        seq: action.state.bots.some((bot) => !bot.avatarSeed) ? null : action.state.seq,
+        layouts: layoutsFor(action.state, action.state.layouts),
         models: action.state.models ?? {},
         library: null,
         infoSeq: {},
@@ -125,6 +199,7 @@ export function reduce(state: State, action: Action): State {
     case "pending":
       return { ...state, pending: [...state.pending.filter((p) => p.clientId !== action.pending.clientId), action.pending] };
     case "older":
+      if (!state.tabs.some((t) => t.id === action.tab)) return state;
       return {
         ...state,
         messages: { ...state.messages, [action.tab]: merge(state.messages[action.tab] ?? [], action.messages) },
@@ -132,6 +207,10 @@ export function reduce(state: State, action: Action): State {
       };
     case "tab":
       return withTab(state, action.tab);
+    case "select-tab":
+      return selectTab(state, action.bot, action.id);
+    case "close-tab":
+      return closeTab(state, action.bot, action.id);
     case "bot":
       return withBot(state, action.bot);
     case "seen": {
@@ -148,7 +227,7 @@ function frame(state: State, f: ServerFrame): State {
     case "snapshot": {
       const messages: Record<string, MessageView[]> = {};
       for (const m of f.messages) (messages[m.tab] ??= []).push(m);
-      let next: State = { ...state, seq: f.seq, bots: f.bots, tabs: f.tabs, messages, live: {}, complete: {}, commands: f.commands ?? {}, models: f.models ?? {}, catalogs: f.catalogs ?? {} };
+      let next: State = { ...state, seq: f.seq, bots: f.bots, tabs: f.tabs, layouts: layoutsFor(f, state.layouts), messages, live: {}, complete: {}, commands: f.commands ?? {}, models: f.models ?? {}, catalogs: f.catalogs ?? {} };
       for (const t of f.turns) next = withTurn(next, t);
       const known = new Set(f.messages.map((m) => m.clientId));
       return { ...next, pending: state.pending.filter((p) => !known.has(p.clientId)) };
@@ -158,6 +237,7 @@ function frame(state: State, f: ServerFrame): State {
       if (f.kind === "message") return withMessage(next, f.message);
       if (f.kind === "turn") return withTurn(next, f.turn);
       if (f.kind === "gone") return without(next, f.id);
+      if (f.kind === "tab-gone") return without(closeTab(next, f.bot, f.id), f.bot, f.id);
       if (f.kind === "commands") return { ...next, commands: { ...next.commands, [f.bot]: f.commands } };
       if (f.kind === "models") return { ...next, models: { ...next.models, [f.bot]: f.models } };
       if (f.kind === "catalog") return { ...next, catalogs: { ...next.catalogs, [f.bot]: { ...next.catalogs[f.bot], [f.harness]: f.models } } };
@@ -168,13 +248,21 @@ function frame(state: State, f: ServerFrame): State {
     }
     case "made":
       return withBot(state, f.bot);
-    case "ready":
-      return { ...state, seq: f.seq };
+    case "ready": {
+      let next: State = { ...state, seq: f.seq };
+      for (const turn of f.turns ?? []) next = withTurn(next, turn);
+      return next;
+    }
     case "sent":
       return withMessage(state, f.message);
     case "step": {
       const live = state.live[f.turn];
-      return live ? { ...state, live: { ...state.live, [f.turn]: { ...live, steps: fold(live.steps, f.steps) } } } : state;
+      if (!live) return state;
+      const steps = fold(live.steps, f.steps);
+      const last = steps.at(-1);
+      const clipped = last?.kind === "text" && isClippedStep(last.text, live.draft);
+      const draft = !clipped && f.steps.some((s) => s.kind === "text") ? "" : live.draft;
+      return { ...state, live: { ...state.live, [f.turn]: { ...live, steps, draft } } };
     }
     case "delta": {
       const live = state.live[f.turn];

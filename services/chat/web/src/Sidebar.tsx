@@ -1,16 +1,17 @@
-import { BookOpen01Icon, Logout01Icon, Notification01Icon, PlusSignIcon, Settings01Icon, SidebarLeftIcon, UserGroupIcon } from "@hugeicons/core-free-icons";
-import { forwardRef, type ButtonHTMLAttributes, type ReactNode, useEffect, useState } from "react";
+import { BubbleChatQuestionIcon, GitPullRequestIcon, Logout01Icon, Notification01Icon, Settings01Icon, SidebarLeftIcon, UserGroupIcon } from "@hugeicons/core-free-icons";
+import { type ReactNode, useEffect, useState } from "react";
 import type { BotView, MessageView } from "../../src/clientwire";
 import { cardLine } from "../../src/catalog";
 import { ago } from "./ago";
 import type { LinkState } from "./socket";
 import { type State, liveTurn, markOf, openTabs, runningCount } from "./store";
 import type { Setup } from "./setup";
-import { Welcome } from "./Welcome";
+import { NoBots, Welcome } from "./Welcome";
 import { cx } from "./ui/cx";
 import { BotFace } from "./ui/avatar";
-import { Icon, type IconData } from "./ui/icon";
-import { BuckyMark } from "./ui/mark";
+import { AddButton, IconButton } from "./ui/button";
+import { Icon } from "./ui/icon";
+import { Lockup } from "./ui/mark";
 import { Menu, MenuItem, MenuSeparator } from "./ui/menu";
 
 export interface SidebarProps {
@@ -18,120 +19,138 @@ export interface SidebarProps {
   loaded: boolean;
   link: LinkState;
   narrow: boolean;
-  library: boolean;
   selected: string | null;
+  collapsed: boolean;
   sharing: boolean;
   setup: Setup;
   /** The account has no harness yet: every page but its Welcome page is shut. */
   locked: boolean;
   onHome: () => void;
-  onOpen: (bot: string) => void;
+  onOpen: (bot: string, tab?: string) => void;
   onShared: () => void;
-  onLibrary: () => void;
   onNew: () => void;
   onCollapse: () => void;
   onSignOut: () => void;
 }
 
 /** The bots, and the way to everything else: Shared settings, a new bot, and the account's settings menu. */
-export function Sidebar({ state, loaded, link, narrow, library, selected, sharing, setup, locked, onHome, onOpen, onShared, onLibrary, onNew, onCollapse, onSignOut }: SidebarProps) {
+export function Sidebar({ state, loaded, link, narrow, selected, collapsed, sharing, setup, locked, onHome, onOpen, onShared, onNew, onCollapse, onSignOut }: SidebarProps) {
   const notifications = useNotifications();
+  const now = useNow();
   const settings = (
-    <Menu side={narrow ? "bottom" : "top"} align={narrow ? "end" : "start"} trigger={<SideIconButton icon={Settings01Icon} label="Settings" />}>
-      {library && !locked && (
-        <MenuItem icon={BookOpen01Icon} onSelect={onLibrary}>
-          Skills & instructions
-        </MenuItem>
-      )}
+    <Menu
+      side="top"
+      width={226}
+      trigger={
+        <button
+          type="button"
+          className={cx(ROW, "text-13 text-ink-2 data-[popup-open]:bg-ink/[0.06]", sharing ? "bg-ink/[0.06]" : "bg-transparent hover:bg-ink/[0.04]")}
+        >
+          <Icon icon={Settings01Icon} size={17} />
+          Settings
+        </button>
+      }
+    >
+      <MenuItem icon={UserGroupIcon} onSelect={onShared} disabled={locked}>
+        Shared settings
+      </MenuItem>
       {notifications.offer && (
         <MenuItem icon={Notification01Icon} onSelect={notifications.turnOn}>
           Turn on notifications
         </MenuItem>
       )}
-      {((library && !locked) || notifications.offer) && <MenuSeparator />}
+      <MenuSeparator />
       <MenuItem icon={Logout01Icon} onSelect={onSignOut}>
         Sign out
       </MenuItem>
     </Menu>
   );
 
+  const toggle = (
+    <IconButton
+      icon={SidebarLeftIcon}
+      label={collapsed ? "Show sidebar" : "Hide sidebar"}
+      iconSize={15}
+      onClick={onCollapse}
+      className={cx(SIDE_ICON, "not-hover:text-ink-3/70", collapsed && "fixed left-4 z-20", collapsed && (selected ? "top-2" : "top-3.5"))}
+    />
+  );
+  if (collapsed) return toggle;
+
   return (
-    <aside className="sidebar flex min-h-0 flex-col overflow-hidden border-0 border-r border-solid border-line bg-canvas px-2 pt-2 pb-2 font-sans text-15 text-ink antialiased [color-scheme:light] max-md:border-r-0 max-md:p-0">
-      {narrow ? (
-        <header className="flex items-center gap-2 pt-[calc(--spacing(3)+env(safe-area-inset-top))] pr-3.5 pb-3 pl-3">
-          <Brand size={26} className="text-18" onClick={onHome} />
-          <span className="flex-1" />
-          <SideIconButton icon={UserGroupIcon} label="Shared settings" onClick={onShared} disabled={locked} />
-          {settings}
-        </header>
-      ) : (
-        <>
-          <header className="flex items-center gap-2 pb-4">
-            <Brand size={22} className="text-16" onClick={onHome} />
-            <span className="flex-1" />
-            <SideIconButton icon={SidebarLeftIcon} label="Hide sidebar" iconSize={16} onClick={onCollapse} />
-          </header>
-          <nav className="grid gap-0.5">
-            <button
-              type="button"
-              aria-current={sharing ? "page" : undefined}
-              onClick={onShared}
-              disabled={locked}
-              className={cx(
-                "m-0 flex cursor-pointer items-center gap-2.5 rounded-field border-0 px-2 py-2 text-left font-sans text-14 outline-none focus-visible:shadow-focus disabled:cursor-default disabled:bg-transparent disabled:opacity-100 disabled:text-ink-2",
-                sharing ? "bg-white text-ink shadow-[0_0_0_1px_var(--color-line)]" : "bg-transparent text-ink-2 hover:bg-ink/[0.04] hover:text-ink",
-              )}
-            >
-              <Icon icon={UserGroupIcon} />
-              Shared settings
-            </button>
-          </nav>
-        </>
-      )}
-      {link === "offline" && <SideNote>Offline. Showing what was loaded.</SideNote>}
-      {notifications.problem && <SideNote>{notifications.problem}</SideNote>}
-      <InstallHint />
-      <div className={cx("flex items-center justify-between px-2 pb-1.5 text-12 font-medium text-ink-3", narrow ? "mx-2.5 pt-2" : "pt-5")}>
-        Bots
-        <button
-          type="button"
-          aria-label="New bot"
-          title={locked ? "Connect a harness first" : "New bot"}
-          onClick={onNew}
-          disabled={locked}
-          className="m-0 -mr-1 grid size-6 cursor-pointer place-items-center rounded-sm border-0 bg-transparent p-0 text-ink-3 outline-none hover:bg-ink/[0.05] hover:text-ink focus-visible:shadow-focus disabled:cursor-default disabled:bg-transparent disabled:opacity-100 disabled:text-ink-3"
-        >
-          <Icon icon={PlusSignIcon} size={16} strokeWidth={1.8} />
+    <aside className="sidebar flex min-h-0 min-w-0 flex-col border-0 border-r border-solid border-line bg-surface font-sans text-15 text-ink antialiased max-md:border-r-0">
+      <header className="flex h-[calc(--spacing(10)+env(safe-area-inset-top))] shrink-0 items-center justify-between pr-2.5 pl-4 pt-[env(safe-area-inset-top)]">
+        <button type="button" aria-label="Bucky home" onClick={onHome} className="rounded-md border-0 bg-transparent p-0.5 outline-none focus-visible:shadow-focus">
+          <Lockup />
         </button>
-      </div>
-      <nav aria-label="Bots" className={cx("min-h-0 flex-1 overflow-y-auto", narrow && "px-2.5")}>
-        {!loaded || (state.seq === null && state.bots.length === 0) ? (
-          <p className="m-0 px-2 py-2 text-13 text-ink-3">Loading…</p>
-        ) : state.bots.length === 0 || (narrow && locked) ? (
-          narrow ? (
+        {!narrow && toggle}
+      </header>
+      <div className="min-h-0 flex-1 overflow-y-auto px-2.5 pb-[calc(--spacing(4)+env(safe-area-inset-bottom))]">
+        {link === "offline" && <SideNote>Offline. Showing what was loaded.</SideNote>}
+        {notifications.problem && <SideNote>{notifications.problem}</SideNote>}
+        <InstallHint />
+        <SidebarSection title="Bots" action={<AddButton label="New bot" onClick={onNew} disabled={locked} className={SIDE_ICON} />}>
+          {!loaded || (state.seq === null && state.bots.length === 0) ? (
+            <p role="status" className="shimmer m-0 w-fit px-2.5 py-2 text-14 text-ink-3">Loading bots</p>
+          ) : narrow && locked ? (
             <Welcome offline={link !== "open"} setup={setup} onMake={onNew} />
+          ) : narrow && state.bots.length === 0 ? (
+            <NoBots onMake={onNew} />
+          ) : locked && state.bots.length === 0 ? (
+            <p className="mx-2.5 my-2 text-14 text-ink-3">Create your first bot</p>
           ) : (
-            <p className="m-2 rounded-card border border-dashed border-line-2 p-3.5 text-center text-13 text-ink-3">Create your first bot</p>
-          )
-        ) : (
-          <ul className="m-0 grid list-none gap-0.5 p-0">
-            {state.bots.map((bot) => (
-              <li key={bot.id} className="min-w-0">
-                <BotRow state={state} bot={bot} selected={bot.id === selected} disabled={locked} onOpen={() => onOpen(bot.id)} />
-              </li>
-            ))}
-          </ul>
-        )}
-      </nav>
-      {!narrow && <footer className="flex items-center gap-1.5 border-0 border-t border-solid border-line px-1 pt-2.5 pb-0.5">{settings}</footer>}
+            state.bots.map((b) => (
+              <BotRow key={b.id} now={now} state={state} bot={b} selected={b.id === selected} disabled={locked} onOpen={() => onOpen(b.id)} />
+            ))
+          )}
+        </SidebarSection>
+        {!locked && <NeedsYou state={state} onOpen={onOpen} />}
+      </div>
+      <footer className="px-2.5 pt-2 pb-[calc(--spacing(2.5)+env(safe-area-inset-bottom))]">{settings}</footer>
     </aside>
+  );
+}
+
+const SIDE_ICON = "mr-1 enabled:hover:bg-ink/[0.05]";
+const ROW = "m-0 flex h-9 w-full items-center gap-2 rounded-md border-0 px-2.5 text-left text-ink outline-none focus-visible:shadow-focus";
+
+function SidebarSection({ title, count, action, children }: { title: string; count?: number; action?: ReactNode; children: ReactNode }) {
+  return (
+    <nav aria-label={title} className="mt-5 first:mt-2">
+      <div className="mb-1 flex h-8 items-center gap-1.5 pl-2.5">
+        <h2 className="m-0 text-13 font-medium text-ink-2">{title}</h2>
+        {count !== undefined && <span className="text-13 text-ink-3">{count}</span>}
+        {action && <div className="ml-auto">{action}</div>}
+      </div>
+      <div className="grid gap-1">{children}</div>
+    </nav>
+  );
+}
+
+function NeedsYou({ state, onOpen }: Pick<SidebarProps, "state" | "onOpen">) {
+  const waiting = state.tabs.flatMap((tab) => {
+    if (tab.closedAt !== null) return [];
+    const card = state.messages[tab.id]?.findLast((m) => m.card?.state === "open" && (
+      (m.card.ability === "bucky" && m.card.card === "question") || (m.card.ability === "coding" && m.card.card === "change-ready")
+    ))?.card;
+    return card ? [{ tab, card }] : [];
+  });
+  if (!waiting.length) return null;
+  return (
+    <SidebarSection title="Needs you" count={waiting.length}>
+      {waiting.map(({ tab, card }) => (
+        <button key={tab.id} type="button" className={cx(ROW, "bg-transparent text-14 hover:bg-subtle")} onClick={() => onOpen(tab.bot, tab.id)} title={cardLine(card)}>
+          {card.card === "question" ? <Icon icon={BubbleChatQuestionIcon} size={16} className="text-hat-ink" /> : <Icon icon={GitPullRequestIcon} size={16} className="text-ok" />}
+          <span className="truncate">{cardLine(card)}</span>
+        </button>
+      ))}
+    </SidebarSection>
   );
 }
 
 type Status = "working" | "question" | "asleep" | null;
 
-function BotRow({ state, bot, selected, disabled, onOpen }: { state: State; bot: BotView; selected: boolean; disabled: boolean; onOpen: () => void }) {
-  const now = useNow();
+function BotRow({ state, bot, selected, disabled, onOpen, now }: { now: number; state: State; bot: BotView; selected: boolean; disabled: boolean; onOpen: () => void }) {
   const tabs = openTabs(state, bot.id);
   const last = latest(state, bot.id);
   const working = runningCount(state, bot.id) || tabs.some((t) => liveTurn(state, t.id) !== null);
@@ -142,6 +161,7 @@ function BotRow({ state, bot, selected, disabled, onOpen }: { state: State; bot:
       : bot.state === "ready" && !bot.online
         ? "asleep"
         : null;
+  const summary = lastLine(bot, working, last);
   const at = Math.max(last?.at ?? 0, ...tabs.map((t) => t.lastActivityAt));
   return (
     <button
@@ -150,23 +170,25 @@ function BotRow({ state, bot, selected, disabled, onOpen }: { state: State; bot:
       onClick={onOpen}
       disabled={disabled}
       className={cx(
-        "m-0 flex w-full cursor-pointer items-center gap-2.5 rounded-field border-0 p-2 text-left font-sans outline-none focus-visible:shadow-focus disabled:cursor-default disabled:bg-transparent disabled:opacity-100",
-        selected ? "bg-white shadow-[0_0_0_1px_var(--color-line),0_1px_2px_rgb(28_25_23/0.04)]" : "bg-transparent hover:bg-ink/[0.04]",
+        "m-0 flex min-w-0 w-full cursor-pointer items-center gap-3 rounded-md border-0 px-2.5 py-2 text-left font-sans outline-none focus-visible:shadow-focus disabled:cursor-default disabled:bg-transparent disabled:opacity-100",
+        selected ? "bg-ink/[0.065]" : "bg-transparent hover:bg-ink/[0.035]",
       )}
     >
-      <span aria-hidden="true" className="relative grid size-8 shrink-0 place-items-center rounded-md border border-solid border-line bg-subtle text-13 font-semibold text-ink-2">
-        <BotFace name={bot.name} image={bot.avatar} />
+      <span aria-hidden="true" className="relative grid size-9 shrink-0 place-items-center rounded-md">
+        <BotFace seed={bot.avatarSeed} image={bot.avatar} />
         {status && (
-          <span className="absolute -right-1 -bottom-1 grid rounded-full bg-canvas p-0.5">
+          <span className="absolute -right-0.5 -bottom-0.5 grid rounded-full bg-surface p-0.5">
             <StatusBadge status={status} />
           </span>
         )}
       </span>
       <span className="min-w-0 flex-1">
-        <span className="block truncate text-14 leading-[1.3] font-medium text-ink">{bot.name}</span>
-        <span className="block truncate text-13 leading-[1.4] text-ink-3">{lastLine(bot, working, last)}</span>
+        <span className="flex items-center gap-2">
+          <span className="flex-1 truncate text-14 leading-5 font-medium text-ink">{bot.name}</span>
+          {at > 0 && <span className="text-11 text-ink-3">{ago(at, now)}</span>}
+        </span>
+        {summary && <span className="mt-0.5 block truncate text-13 leading-4.5 text-ink-3">{summary}</span>}
       </span>
-      {at > 0 && <span className="mt-0.5 self-start text-12 text-ink-3">{ago(at, now)}</span>}
     </button>
   );
 }
@@ -191,43 +213,6 @@ function StatusBadge({ status }: { status: Exclude<Status, null> }) {
       <circle cx="7" cy="7" r="4" fill="none" stroke="var(--color-ink-3)" strokeWidth="1.6" />
     </svg>
   );
-}
-
-const SideIconButton = forwardRef<HTMLButtonElement, ButtonHTMLAttributes<HTMLButtonElement> & { icon: IconData; label: string; iconSize?: number }>(function SideIconButton({ icon, label, iconSize = 18, className, ...props }, ref) {
-  return (
-    <button
-      ref={ref}
-      type="button"
-      aria-label={label}
-      title={label}
-      className={cx(
-        "m-0 grid size-7.5 shrink-0 cursor-pointer place-items-center rounded-md border-0 bg-transparent p-0 text-ink-3 outline-none hover:bg-ink/[0.05] hover:text-ink focus-visible:shadow-focus disabled:cursor-default disabled:bg-transparent disabled:opacity-100 disabled:text-ink-3 data-[popup-open]:bg-ink/[0.05] data-[popup-open]:text-ink",
-        className,
-      )}
-      {...props}
-    >
-      <Icon icon={icon} size={iconSize} />
-    </button>
-  );
-});
-
-/** The mark and name, which lead back to the home page. */
-function Brand({ size, className, onClick }: { size: number; className: string; onClick: () => void }) {
-  return (
-    <button
-      type="button"
-      onClick={onClick}
-      className={cx("m-0 flex cursor-pointer items-center gap-2 rounded-md border-0 bg-transparent px-2 py-1 font-sans leading-none font-semibold tracking-[-0.03em] text-ink outline-none focus-visible:shadow-focus", className)}
-    >
-      <BuckyMark size={size} />
-      Bucky
-    </button>
-  );
-}
-
-/** The button that brings a hidden sidebar back, where its own hide button sat. */
-export function ShowSidebar({ onClick }: { onClick: () => void }) {
-  return <SideIconButton icon={SidebarLeftIcon} label="Show sidebar" iconSize={16} onClick={onClick} className="fixed top-2 left-3 z-20" />;
 }
 
 function SideNote({ children }: { children: ReactNode }) {
@@ -257,7 +242,7 @@ function lastLine(bot: BotView, working: number | boolean, last: MessageView | u
   if (bot.state === "deleting") return "Deleting…";
   if (working && !bot.online && bot.paused) return "Paused";
   if (working && !bot.online && bot.waiting !== undefined) return "Waiting…";
-  if (typeof working === "number" && working > 1) return `${working} tabs working…`;
+  if (typeof working === "number" && working > 1) return `${working} sessions working…`;
   return working ? "Working…" : preview(last);
 }
 
@@ -267,6 +252,7 @@ function preview(message: MessageView | undefined): string {
   if (message.role === "card") return message.card ? `${cardLine(message.card)}${message.card.outcome ? ` · ${message.card.outcome}` : ""}` : "";
   const words = message.text.replace(/[#*_`>]/g, "").replace(/\s+/g, " ").trim();
   const files = message.attachments?.length ?? 0;
+  if (!words && message.outcome?.kind === "stopped") return "Stopped";
   const text = words || (files === 1 ? (message.attachments[0]!.mime.startsWith("image/") ? "Photo" : message.attachments[0]!.name) : files > 1 ? `${files} files` : "");
   return message.role === "owner" ? `You: ${text}` : text;
 }

@@ -3,7 +3,7 @@
 // Durable Object; desk.ts only loads rows, calls these, and stores what they return.
 import type { DispatchTiming } from "./latency";
 import { PROCESS_SHOWN, type Process, fold } from "./clientwire";
-import type { HarnessId, Outcome, TurnFrame, SessionId, Step, TurnId, TurnUsage } from "./wire";
+import { type HarnessId, type Outcome, type TurnFrame, type SessionId, type Step, type TurnId, type TurnUsage, isClippedStep } from "./wire";
 
 /** One bot: one chat in the client, and one Sprite that holds its repositories and runs its Claude Code sessions. A
  * bot made in the client is a row from the start; a Sprite services/sprites provisioned becomes one on its box's first
@@ -35,6 +35,7 @@ export interface Project {
   waitingShare: number | null;
   /** The hash of its picture, which names the picture's URL; null without one. */
   avatar: string | null;
+  avatarSeed: string;
 }
 
 export type BotState = "making" | "ready" | "failed" | "deleting";
@@ -237,7 +238,9 @@ export function keepSteps(had: readonly Step[], arrived: readonly Step[]): Step[
 export function processOf(steps: readonly Step[], reply: string): Process | null {
   const all = fold([], steps);
   const last = all.at(-1);
-  if (last?.kind === "text" && last.text.trim() === reply.trim()) all.pop();
+  if (last?.kind === "text" && (last.text.trim() === reply.trim() || isClippedStep(last.text, reply))) all.pop();
   if (all.length === 0) return null;
-  return { steps: all.slice(-PROCESS_SHOWN), omitted: Math.max(0, all.length - PROCESS_SHOWN) };
+  const omitted = Math.max(0, all.length - PROCESS_SHOWN);
+  const omittedFailures = all.slice(0, omitted).filter((s) => s.kind === "tool" && s.failed).length;
+  return { steps: all.slice(omitted), omitted, ...(omittedFailures && { omittedFailures }) };
 }

@@ -3,7 +3,8 @@
 import { env, exports } from "cloudflare:workers";
 import { runInDurableObject } from "cloudflare:test";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { desk } from "../src/desk";
+import { Desk, desk } from "../src/desk";
+import type { Env } from "../src/env";
 import { APP, Box, type Device, type World, call, device, fakeWorld, gateway, now, reset, rows, socket, tick, withCoding } from "./harness";
 import { subscriber } from "./push";
 
@@ -234,7 +235,8 @@ describe("chatting with a bot", () => {
     await phone.send({ t: "send", bot: "brew-site", clientId: "m1", text: "Fix the build" });
     await vi.waitFor(() => expect(box.turns()).toHaveLength(1));
     await box.durable({ t: "accepted", turn: "c:m1" });
-    await box.durable({ t: "started", turn: "c:m1", session: box.turns()[0]!.session.id, at: now() });
+    const startedAt = now();
+    await box.durable({ t: "started", turn: "c:m1", session: box.turns()[0]!.session.id, at: startedAt });
     await box.send({
       t: "progress",
       turn: "c:m1",
@@ -258,6 +260,7 @@ describe("chatting with a bot", () => {
         bot: "brew-site",
         tab: "main:brew-site",
         state: "started",
+        startedAt,
         steps: [
           { kind: "text", text: "Running the tests." },
           { kind: "tool", id: "tu1", name: "Bash", summary: "npm test", failed: true },
@@ -266,9 +269,10 @@ describe("chatting with a bot", () => {
       },
     ]);
     await box.send({ t: "progress", turn: "c:m1", steps: [{ kind: "result", id: "tu2", text: "ok", failed: false }, { kind: "text", text: "Fixed: the hero is blue." }] });
-    await box.durable({ t: "finished", turn: "c:m1", outcome: { kind: "done" }, reply: "Fixed: the hero is blue.", usage: null, at: now() });
+    await box.durable({ t: "finished", turn: "c:m1", outcome: { kind: "done" }, reply: "Fixed: the hero is blue.", usage: null, at: startedAt + 4200 });
     await vi.waitFor(() => expect(phone.events().some((e) => e.kind === "message" && e.message.role === "bot")).toBe(true));
     expect(phone.events().find((e) => e.kind === "message" && e.message.role === "bot")!.message.process).toEqual({
+      durationMs: 4200,
       steps: [
         { kind: "text", text: "Running the tests." },
         { kind: "tool", id: "tu1", name: "Bash", summary: "npm test", failed: true },
@@ -364,6 +368,7 @@ describe("chatting with a bot", () => {
     expect(back.frames.every((f, i, all) => i === 0 || f.t === "ready" || f.seq > all[i - 1]!.seq)).toBe(true);
 
     const fresh = await device("cs_phone", null);
+    expect(back.frames.at(-1)!.turns).toEqual(fresh.frames[0]!.turns);
     expect(fresh.frames[0]).toMatchObject({
       t: "snapshot",
       bots: [{ id: "brew-site", online: true }],
@@ -520,7 +525,7 @@ describe("tabs", () => {
     ]);
   });
 
-  it("closes any tab, Main too, but never a bot's last open one, and a note from the bot itself reopens Main", async () => {
+  it("accepts legacy close for the last tab, and a note from the bot itself reopens Main", async () => {
     const box = await Box.connect("bot-brew", { caps: ["config"] });
     await tick(0);
     const phone = await device();
@@ -528,17 +533,46 @@ describe("tabs", () => {
     await phone.send({ t: "tab", op: "close", bot: "brew-site", tab: "main:brew-site" });
     await vi.waitFor(() => expect(lastTab(phone, "main:brew-site")).toMatchObject({ closedAt: expect.any(Number) }));
     await phone.send({ t: "tab", op: "close", bot: "brew-site", tab: "tab-a" });
-    await phone.send({ t: "send", bot: "brew-site", tab: "tab-a", clientId: "m1", text: "still here?" });
-    await vi.waitFor(() => expect(box.turns().map((t) => t.text)).toEqual(["still here?"]));
+    await vi.waitFor(() => expect(lastTab(phone, "tab-a")).toMatchObject({ closedAt: expect.any(Number) }));
     expect(await rows("SELECT id, closed_at IS NULL AS open FROM tabs ORDER BY created_at, id")).toEqual([
       { id: "main:brew-site", open: 0 },
-      { id: "tab-a", open: 1 },
+      { id: "tab-a", open: 0 },
     ]);
 
     await withCoding();
     await box.durable({ t: "landed", id: "e-1", pr: "cychien/brew#3", text: "cychien/brew#3 merged." });
     await vi.waitFor(() => expect(lastTab(phone, "main:brew-site")).toMatchObject({ closedAt: null }));
     expect(await rows("SELECT tab, text FROM chat_messages WHERE role = 'note'")).toEqual([{ tab: "main:brew-site", text: "cychien/brew#3 merged." }]);
+  });
+
+  it("deletes the only session, including its history and running work, and stays empty after a restart", async () => {
+    await runInDurableObject(desk(env), (_, state) => { new Desk(state, env as unknown as Env); });
+    const box = await Box.connect();
+    await tick(0);
+    const phone = await device();
+    const bot = "brew-site";
+    const tab = "main:brew-site";
+    await phone.send({ t: "send", bot, tab, clientId: "m1", text: "long job" });
+    const t = await start(box, 1);
+    await phone.send({ t: "send", bot, tab, clientId: "m2", text: "waiting" });
+    await phone.send({ t: "tab", op: "delete", bot, tab });
+    await vi.waitFor(() => expect(phone.frames).toContainEqual(expect.objectContaining({ kind: "tab-gone", bot, id: tab })));
+    expect(box.received).toContainEqual({ t: "stop", session: t.session.id });
+    await finish(box, t.turn);
+    await runInDurableObject(desk(env), (_, state) => {
+      new Desk(state, env as unknown as Env);
+      for (const table of ["tabs", "sessions", "turns", "chat_messages"]) {
+        expect(state.storage.sql.exec(`SELECT * FROM ${table}`).toArray()).toEqual([]);
+      }
+    });
+    const later = await signedInDevice("Mac Chrome");
+    expect(later.frames[0]).toMatchObject({ tabs: [], messages: [], turns: [] });
+    await phone.send({ t: "tab", op: "open", bot, tab: "next" });
+    await phone.send({ t: "send", bot, tab: "next", clientId: "m3", text: "next job" });
+    await vi.waitFor(() => expect(box.turns().at(-1)?.text).toBe("next job"));
+    await phone.send({ t: "tab", op: "delete", bot, tab: "next" });
+    await vi.waitFor(() => expect(phone.frames).toContainEqual(expect.objectContaining({ kind: "tab-gone", id: "next" })));
+    expect(await rows("SELECT id FROM tabs")).toEqual([]);
   });
 });
 
@@ -548,6 +582,8 @@ describe("renaming a bot", () => {
     await tick(0);
     const phone = await device("cs_phone");
     const laptop = await signedInDevice("Mac Chrome");
+    const seed = phone.frames[0]!.bots[0].avatarSeed;
+    expect(seed).toBe(String(now()));
     await phone.send({ t: "rename", bot: "brew-site", name: "   " });
     await phone.send({ t: "rename", bot: "nobody", name: "Ghost" });
     await phone.send({ t: "rename", bot: "brew-site", name: "  Engineer  " });
@@ -555,7 +591,7 @@ describe("renaming a bot", () => {
     await vi.waitFor(() => expect(names(laptop.frames)).toEqual([["brew-site", "Engineer"]]));
     expect(names(phone.frames)).toEqual([["brew-site", "Engineer"]]);
     const later = await signedInDevice("iPad Safari");
-    expect(later.frames).toMatchObject([{ t: "snapshot", bots: [{ id: "brew-site", name: "Engineer" }] }]);
+    expect(later.frames).toMatchObject([{ t: "snapshot", bots: [{ id: "brew-site", name: "Engineer", avatarSeed: seed }] }]);
     expect(await rows("SELECT name, label FROM projects")).toEqual([{ name: "brew-site", label: "Engineer" }]);
   });
 });
@@ -746,7 +782,7 @@ describe("bots of their own", () => {
     const phone = await device();
     await phone.send({ t: "make", clientId: "k1", name: "Garden Site!", job: "Keep the garden site fresh." });
     await vi.waitFor(() => expect(phone.frames.some((f) => f.t === "made")).toBe(true));
-    expect(phone.frames.find((f) => f.t === "made")).toEqual({ t: "made", clientId: "k1", bot: { id: "garden-site", name: "Garden Site!", online: false, state: "making", paused: false, job: "Keep the garden site fresh.", model: null, efforts: {}, harness: "claude", harnesses: ["claude"], provider: "sprites", avatar: null } });
+    expect(phone.frames.find((f) => f.t === "made")).toEqual({ t: "made", clientId: "k1", bot: { id: "garden-site", name: "Garden Site!", online: false, state: "making", paused: false, job: "Keep the garden site fresh.", model: null, efforts: {}, harness: "claude", harnesses: ["claude"], provider: "sprites", avatar: null, avatarSeed: "k1" } });
     expect(await gateway().bots()).toEqual([["make", "garden-site"]]);
     await phone.send({ t: "make", clientId: "k1", name: "Garden Site!", job: "Keep the garden site fresh." });
     expect(await gateway().bots()).toHaveLength(1);
@@ -788,6 +824,21 @@ describe("bots of their own", () => {
     expect(await gateway().bots()).toEqual([]);
   });
 
+  it("keeps distinct avatar seeds for bots created with the same name at the same time, even after renaming", async () => {
+    const phone = await device();
+    for (const clientId of ["k1", "k2"]) {
+      await phone.send({ t: "make", clientId, name: "Fern", job: "" });
+      await vi.waitFor(() => expect(phone.frames).toContainEqual(expect.objectContaining({ t: "made", clientId })));
+    }
+    await phone.send({ t: "rename", bot: "fern", name: "Ivy" });
+    await vi.waitFor(() => expect(phone.events().find((f) => f.kind === "bot" && f.bot.name === "Ivy")?.bot.avatarSeed).toBe("k1"));
+    const laptop = await signedInDevice("Mac Chrome");
+    expect(laptop.frames[0]!.bots).toMatchObject([
+      { name: "Ivy", avatarSeed: "k1", avatar: null },
+      { name: "Fern", avatarSeed: "k2", avatar: null },
+    ]);
+  });
+
   it("makes a bot with its picture, serves it to the account under its hash, and replaces and removes it", async () => {
     const webp = (fill: number) => {
       const bytes = new Uint8Array(64).fill(fill);
@@ -816,6 +867,7 @@ describe("bots of their own", () => {
 
     await phone.send({ t: "avatar", bot: "garden", image: null });
     await vi.waitFor(() => expect(avatars().at(-1)).toBeNull());
+    expect(phone.events().findLast((f) => f.kind === "bot")?.bot.avatarSeed).toBe("k2");
     expect(await rows("SELECT COUNT(*) AS n FROM avatars")).toEqual([{ n: 0 }]);
   });
 

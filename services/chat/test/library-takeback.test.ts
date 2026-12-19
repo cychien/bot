@@ -28,8 +28,8 @@ async function share(change: unknown) {
 const giveLibrary = () =>
   runInDurableObject(desk(env), (_, state) => {
     const versions = new Versions(state.storage);
-    const written = versions.settings("*")!.items.flatMap((i) => (i.kind === "instructions" ? [i.body.text.trimEnd()] : []))[0];
-    versions.give("*", { kind: "instructions", key: "", body: { text: written ? `${written}\n\n${LIBRARY}` : LIBRARY } }, Date.now());
+    const written = versions.settings("*")!.items.flatMap((i) => (i.kind === "role" ? [i.body.text.trimEnd()] : []))[0];
+    versions.give("*", { kind: "role", key: "", body: { text: written ? `${written}\n\n${LIBRARY}` : LIBRARY } }, Date.now());
     versions.give("*", { kind: "skill", key: "teach", body: skill("teach", "Explain plainly.") }, Date.now());
     versions.give("*", { kind: "skill", key: "rewrite", body: skill("rewrite", "Rewrite a draft.") }, Date.now());
     state.storage.sql.exec("INSERT OR REPLACE INTO settings (key, value) VALUES ('library_given', '1')");
@@ -62,15 +62,15 @@ describe("the library given to the founder", () => {
     expect((await shared()).rev).toBe(after.rev);
   });
 
-  it("keeps what the owner wrote: their instructions around the library, and a given skill they changed", async () => {
-    await share({ op: "put", item: { kind: "instructions", key: "", body: { text: "Be brief.\n" } } });
+  it("keeps what the owner wrote: their role around the library, and a given skill they changed", async () => {
+    await share({ op: "put", item: { kind: "role", key: "", body: { text: "Be brief.\n" } } });
     await giveLibrary();
-    await share({ op: "put", item: { kind: "instructions", key: "", body: { text: `Be brief.\n\n${LIBRARY}\nReply in Chinese.\n` } } });
+    await share({ op: "put", item: { kind: "role", key: "", body: { text: `Be brief.\n\n${LIBRARY}\nReply in Chinese.\n` } } });
     await share({ op: "put", item: { kind: "skill", key: "rewrite", body: skill("rewrite", "Mine now.") } });
 
     await restart();
     expect((await shared()).items).toEqual([
-      ["instructions", "", { text: "Be brief.\n\nReply in Chinese.\n" }],
+      ["role", "", { text: "Be brief.\n\nReply in Chinese.\n" }],
       ["skill", "rewrite", skill("rewrite", "Mine now.")],
     ]);
   });

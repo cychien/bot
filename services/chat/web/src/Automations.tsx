@@ -1,13 +1,13 @@
-import { Clock01Icon, Delete02Icon, FlashIcon, PlusSignIcon } from "@hugeicons/core-free-icons";
+import { Clock01Icon, Delete02Icon, FlashIcon } from "@hugeicons/core-free-icons";
 import { useId, useState } from "react";
 import type { Change, Item, Settings } from "../../src/config";
 import { type AutomationBody, describeRule, describeSchedule } from "../../src/automations";
-import { Button } from "./ui/button";
+import { AddButton, Button, IconButton } from "./ui/button";
 import { Dialog } from "./ui/dialog";
-import { Field, Input, Textarea } from "./ui/field";
-import { Icon } from "./ui/icon";
-import { BigButton, Empty, Group, Hint, List, Row, RowIcon, Toggle } from "./ui/panel";
+import { Checkbox, Field, Input, Textarea } from "./ui/field";
+import { CHIP, Group, List, Row, RowIcon, Toggle } from "./ui/panel";
 import { Select } from "./ui/select";
+import { TimePicker } from "./ui/time-picker";
 
 type Frequency = "day" | "weekdays" | "week" | "hour" | "custom";
 
@@ -67,9 +67,23 @@ export function Automations({ info, offline, busy, apply }: { info: Settings; of
 
   return (
     <>
-      <Group title="Routines">
+      <Group
+        title="Routines"
+        compact
+        action={
+          <AddButton
+            size="sm"
+            label="New routine"
+            disabled={offline}
+            onClick={() => {
+              setProblem(null);
+              setDraft(blank());
+            }}
+          />
+        }
+      >
         {routines.length === 0 ? (
-          <Empty>Nothing runs on a schedule yet.</Empty>
+          <span className={CHIP}>empty</span>
         ) : (
           <List>
             {routines.map((r) => {
@@ -97,48 +111,46 @@ export function Automations({ info, offline, busy, apply }: { info: Settings; of
           </List>
         )}
       </Group>
-      {rules.length > 0 && (
-        <Group title="Triggers">
+      <Group title="Triggers" compact>
+        {rules.length > 0 && (
           <List>
             {rules.map((r) => (
               <div key={r.key}>
-              <Row
-                lead={<RowIcon icon={FlashIcon} />}
-                title={r.body.title}
-                detail={describeRule(r.body.trigger as Extract<AutomationBody["trigger"], { on: "event" }>)}
-                trail={
-                  <span className="flex items-center gap-2">
-                    <button
-                      type="button"
-                      aria-label={`Remove ${r.body.title}`}
-                      title="Remove"
-                      disabled={offline || busy}
-                      onClick={() => void apply({ op: "remove", kind: "automation", key: r.key })}
-                      className="m-0 grid size-7 cursor-pointer place-items-center rounded-md border-0 bg-transparent p-0 text-ink-3 outline-none hover:bg-subtle hover:text-ink focus-visible:shadow-focus disabled:cursor-default disabled:opacity-45"
-                    >
-                      <Icon icon={Delete02Icon} size={15} />
-                    </button>
-                    <Toggle on={r.body.enabled} label={`${r.body.title} runs`} disabled={offline || busy} onChange={(on) => toggle(r, on)} />
-                  </span>
-                }
-              />
-              <details className="px-3.5 pb-3 text-12 leading-relaxed text-ink-2">
-                <summary className="cursor-pointer">Trigger and prompt</summary>
-                <p className="my-1">{describeRule(r.body.trigger as Extract<AutomationBody["trigger"], { on: "event" }>)}</p>
-                <p className="m-0 whitespace-pre-wrap [overflow-wrap:anywhere]">{r.body.prompt}</p>
-              </details>
+                <Row
+                  lead={<RowIcon icon={FlashIcon} />}
+                  title={r.body.title}
+                  detail={describeRule(r.body.trigger as Extract<AutomationBody["trigger"], { on: "event" }>)}
+                  trail={
+                    <span className="flex items-center gap-2">
+                      <IconButton
+                        icon={Delete02Icon}
+                        size="sm"
+                        className="enabled:hover:bg-bad-soft enabled:hover:text-bad-ink"
+                        label={`Remove ${r.body.title}`}
+                        title="Remove"
+                        disabled={offline || busy}
+                        onClick={() => void apply({ op: "remove", kind: "automation", key: r.key })}
+                      />
+                      <Toggle on={r.body.enabled} label={`${r.body.title} runs`} disabled={offline || busy} onChange={(on) => toggle(r, on)} />
+                    </span>
+                  }
+                />
+                <details className="px-3.5 pb-3 text-12 leading-relaxed text-ink-2">
+                  <summary className="cursor-pointer">Trigger and prompt</summary>
+                  <p className="my-1">{describeRule(r.body.trigger as Extract<AutomationBody["trigger"], { on: "event" }>)}</p>
+                  <p className="m-0 whitespace-pre-wrap [overflow-wrap:anywhere]">{r.body.prompt}</p>
+                </details>
               </div>
             ))}
           </List>
-        </Group>
-      )}
-      <BigButton icon={PlusSignIcon} disabled={offline} onClick={() => {
-        setProblem(null);
-        setDraft(blank());
-      }}>
-        New automation
-      </BigButton>
-      <Hint center>A routine runs on its own schedule. You can ask the bot in chat to make a trigger that runs when something happens.</Hint>
+        )}
+        <p className="m-0 mt-2 rounded-md bg-subtle px-3 py-2.5 text-12 leading-relaxed text-ink-2">
+          Ask your bot in chat to set up a trigger.
+          <q className="mt-2 block border-0 border-l-2 border-solid border-line-2 pl-2.5 text-balance text-ink">
+            When someone opens a GitHub issue, summarize it for me in two sentences.
+          </q>
+        </p>
+      </Group>
 
       <Dialog
         open={draft !== null}
@@ -149,7 +161,7 @@ export function Automations({ info, offline, busy, apply }: { info: Settings; of
           draft && (
             <>
               {draft.key && (
-                <Button variant="ghost" className="mr-auto text-bad! hover:text-bad!" disabled={busy} onClick={() => void act({ op: "remove", kind: "automation", key: draft.key! })}>
+                <Button variant="danger-ghost" className="mr-auto" disabled={busy} onClick={() => void act({ op: "remove", kind: "automation", key: draft.key! })}>
                   Remove
                 </Button>
               )}
@@ -176,9 +188,11 @@ export function Automations({ info, offline, busy, apply }: { info: Settings; of
               <Input id={`${id}-title`} value={draft.title} maxLength={80} required placeholder="Morning brief" onChange={(e) => setDraft({ ...draft, title: e.target.value })} />
             </Field>
             <div className="grid grid-cols-2 gap-3">
-              <Field label="Runs">
+              <Field label="Runs" required htmlFor={`${id}-frequency`}>
                 <Select<Frequency>
+                  id={`${id}-frequency`}
                   label="Runs"
+                  required
                   value={draft.frequency}
                   onChange={(frequency) => setDraft({ ...draft, frequency })}
                   options={[
@@ -191,23 +205,23 @@ export function Automations({ info, offline, busy, apply }: { info: Settings; of
                 />
               </Field>
               {draft.frequency === "week" && (
-                <Field label="On">
-                  <Select label="On" value={draft.weekday} onChange={(weekday) => setDraft({ ...draft, weekday })} options={WEEKDAYS.map((name, i) => ({ value: String(i), label: name }))} />
+                <Field label="On" required htmlFor={`${id}-weekday`}>
+                  <Select id={`${id}-weekday`} label="On" required value={draft.weekday} onChange={(weekday) => setDraft({ ...draft, weekday })} options={WEEKDAYS.map((name, i) => ({ value: String(i), label: name }))} />
                 </Field>
               )}
               {(draft.frequency === "day" || draft.frequency === "weekdays" || draft.frequency === "week") && (
-                <Field label="At" htmlFor={`${id}-time`}>
-                  <Input id={`${id}-time`} type="time" required value={draft.time} onChange={(e) => setDraft({ ...draft, time: e.target.value })} />
+                <Field label="At" required htmlFor={`${id}-time`}>
+                  <TimePicker id={`${id}-time`} value={draft.time} onChange={(time) => setDraft({ ...draft, time })} />
                 </Field>
               )}
               {draft.frequency === "hour" && (
-                <Field label="At minute" htmlFor={`${id}-minute`}>
+                <Field label="At minute" required htmlFor={`${id}-minute`}>
                   <Input id={`${id}-minute`} type="number" min={0} max={59} required value={draft.minute} onChange={(e) => setDraft({ ...draft, minute: e.target.value })} />
                 </Field>
               )}
               {draft.frequency === "custom" && (
-                <Field label="Cron" htmlFor={`${id}-cron`}>
-                  <Input id={`${id}-cron`} mono required value={draft.cron} placeholder="0 9 * * 1-5" autoCapitalize="off" autoCorrect="off" spellCheck={false} onChange={(e) => setDraft({ ...draft, cron: e.target.value })} />
+                <Field label="Cron" required htmlFor={`${id}-cron`}>
+                  <Input id={`${id}-cron`} required value={draft.cron} placeholder="0 9 * * 1-5" autoCapitalize="off" autoCorrect="off" spellCheck={false} onChange={(e) => setDraft({ ...draft, cron: e.target.value })} />
                 </Field>
               )}
             </div>
@@ -224,9 +238,10 @@ export function Automations({ info, offline, busy, apply }: { info: Settings; of
                 onChange={(e) => setDraft({ ...draft, prompt: e.target.value })}
               />
             </Field>
-            <Check checked={draft.continues} onChange={(continues) => setDraft({ ...draft, continues })}>
-              Keep one conversation across runs, so each run remembers the last
-            </Check>
+            <label className="flex cursor-pointer items-start gap-2.5 text-14 text-ink">
+              <Checkbox className="mt-1" checked={draft.continues} onChange={(e) => setDraft({ ...draft, continues: e.target.checked })} />
+              <span>Keep one conversation across runs, so each run remembers the last</span>
+            </label>
             {problem && (
               <p role="alert" className="m-0 text-13 text-bad">
                 {problem}
@@ -239,17 +254,8 @@ export function Automations({ info, offline, busy, apply }: { info: Settings; of
   );
 }
 
-function Check({ checked, onChange, children }: { checked: boolean; onChange: (checked: boolean) => void; children: React.ReactNode }) {
-  return (
-    <label className="flex cursor-pointer items-start gap-2.5 text-14 text-ink">
-      <input type="checkbox" checked={checked} onChange={(e) => onChange(e.target.checked)} className="m-0 mt-1 size-4 shrink-0 accent-[var(--color-ink)]" />
-      <span>{children}</span>
-    </label>
-  );
-}
-
 function blank(): Draft {
-  return { key: null, title: "", frequency: "day", time: "09:00", weekday: "1", minute: "0", cron: "0 9 * * *", timezone: HERE, prompt: "", continues: false, paused: false };
+  return { key: null, title: "", frequency: "day", time: "09:00", weekday: "1", minute: "0", cron: "0 9 * * *", timezone: HERE, prompt: "", continues: true, paused: false };
 }
 
 function draftOf(routine: Routine): Draft {

@@ -44,6 +44,7 @@ const COLUMNS = [
   ["projects", "box_busy", "TEXT"],
   ["projects", "report_seq", "INTEGER NOT NULL DEFAULT 0"],
   ["projects", "reported", "TEXT"],
+  ["projects", "report_retry_at", "INTEGER"],
   ["projects", "fenced", "INTEGER NOT NULL DEFAULT 0"],
   ["projects", "wake", "TEXT"],
   ["projects", "interacted_at", "INTEGER"],

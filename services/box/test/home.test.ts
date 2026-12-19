@@ -1,5 +1,3 @@
-// The bot's home read the same way by every harness: Claude Code and Codex start a session with the same soul and
-// instructions, from the same tree, and keep one memory.
 import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -10,10 +8,9 @@ import { spawnSpec } from "../src/claude.ts";
 import { codexArgs } from "../src/harness/codex.ts";
 import { botHome, claudeArgs, codexOverrides, sessionInstructions } from "../src/home.ts";
 
-function home(soul: string, agents: string, memory?: string) {
+function home(agents: string, memory?: string) {
   const dir = mkdtempSync(join(tmpdir(), "bot-home-"));
   mkdirSync(join(dir, ".agents", "memory"), { recursive: true });
-  writeFileSync(join(dir, ".agents", "SOUL.md"), soul);
   writeFileSync(join(dir, ".agents", "AGENTS.md"), agents);
   if (memory !== undefined) writeFileSync(join(dir, ".agents", "memory", "MEMORY.md"), memory);
   return dir;
@@ -22,46 +19,41 @@ function home(soul: string, agents: string, memory?: string) {
 const MEMORY = "# Memory\n- [Owner](owner.md): prefers Chinese\n";
 
 describe("sessionInstructions", () => {
-  test("puts the soul before the instructions, and the memory index last when asked", () => {
-    const h = botHome(home("Calm.\n", "# Brew\n\nBe brief.\n", MEMORY));
-    assert.equal(sessionInstructions(h, false), "Calm.\n\n# Brew\n\nBe brief.");
-    assert.equal(sessionInstructions(h, true), "Calm.\n\n# Brew\n\nBe brief.\n\n## What you remember\n\n# Memory\n- [Owner](owner.md): prefers Chinese");
-  });
-
-  test("leaves out an empty soul and an index with nothing in it", () => {
-    const h = botHome(home("", "# Brew\n", "# Memory\n"));
-    assert.equal(sessionInstructions(h, true), "# Brew");
+  test("omits obsolete machine-local memory and role files", () => {
+    const h = botHome(home("# Brew\n\nCalm.\n\nBe brief.\n", MEMORY));
+    writeFileSync(join(h.root, "SOUL.md"), "Obsolete.\n");
+    assert.equal(sessionInstructions(h), "# Brew\n\nCalm.\n\nBe brief.");
   });
 
   test("is empty on a machine the box has not synced yet", () => {
-    assert.equal(sessionInstructions(botHome(mkdtempSync(join(tmpdir(), "bot-home-"))), true), "");
+    assert.equal(sessionInstructions(botHome(mkdtempSync(join(tmpdir(), "bot-home-")))), "");
   });
 });
 
 describe("adapters", () => {
-  test("Claude Code gets the instructions as its system prompt and keeps its own memory in the shared store", () => {
-    const dir = home("Calm.\n", "# Brew\n", MEMORY);
+  test("Claude Code gets the instructions as its system prompt and disables its private auto memory", () => {
+    const dir = home("# Brew\n\nCalm.\n", MEMORY);
     assert.deepEqual(claudeArgs(botHome(dir)), [
       "--append-system-prompt",
-      "Calm.\n\n# Brew",
+      "# Brew\n\nCalm.",
       "--settings",
       JSON.stringify({
-        autoMemoryDirectory: join(dir, ".agents", "memory"),
+        autoMemoryEnabled: false,
         pluginConfigs: { "cc-plugin-agents-md@builtin": { options: { instructionFiles: "claude-md-and-agents-md" } } },
       }),
     ]);
   });
 
-  test("Codex gets the same instructions with the memory index, its own memory off, and CLAUDE.md as a fallback", () => {
-    assert.deepEqual(codexOverrides(botHome(home("Calm.\n", "# Brew\n", MEMORY))), [
-      `developer_instructions=${JSON.stringify("Calm.\n\n# Brew\n\n## What you remember\n\n# Memory\n- [Owner](owner.md): prefers Chinese")}`,
+  test("Codex gets the same instructions, its own memory off, and CLAUDE.md as a fallback", () => {
+    assert.deepEqual(codexOverrides(botHome(home("# Brew\n\nCalm.\n", MEMORY))), [
+      `developer_instructions=${JSON.stringify("# Brew\n\nCalm.")}`,
       "features.memories=false",
       'project_doc_fallback_filenames=["CLAUDE.md"]',
     ]);
   });
 
   test("each harness's session command carries its adapter", () => {
-    const dir = home("Calm.\n", "# Brew\n");
+    const dir = home("# Brew\n\nCalm.\n");
     const config: BoxConfig = {
       sprite: "brew-site",
       url: new URL("https://http--brew-site--default--bot-979.sprites.app/"),
@@ -82,9 +74,9 @@ describe("adapters", () => {
       checkout: dir,
     };
     const claude = spawnSpec(config, { id: "s1", fresh: true }, false, { HOME: dir }).argv;
-    assert.equal(claude[claude.indexOf("--append-system-prompt") + 1], "Calm.\n\n# Brew");
+    assert.equal(claude[claude.indexOf("--append-system-prompt") + 1], "# Brew\n\nCalm.");
     const codex = codexArgs(config, "s1", null, null, dir);
-    assert.ok(codex.includes(`developer_instructions=${JSON.stringify("Calm.\n\n# Brew")}`));
+    assert.ok(codex.includes(`developer_instructions=${JSON.stringify("# Brew\n\nCalm.")}`));
     assert.ok(codex.includes("features.memories=false"));
   });
 });

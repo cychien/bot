@@ -1,4 +1,4 @@
-import type { ProcessStep } from "../../src/clientwire";
+import type { Process, ProcessStep, TranscriptStep } from "../../src/clientwire";
 
 export type Tool = Extract<ProcessStep, { kind: "tool" }>;
 
@@ -17,6 +17,55 @@ export function parts(steps: readonly ProcessStep[]): Part[] {
 }
 
 const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
+
+const TARGETS = new Map([
+  ["Edit", "Edited"],
+  ["Write", "Wrote"],
+  ["WebFetch", "Visited"],
+  ["Read", "Read"],
+  ["Skill", "Used"],
+]);
+
+export function activitySummary({ steps, omitted, omittedFailures = 0 }: Process): { label: string; extra?: string; failed: number } {
+  const tools = steps.filter((s) => s.kind === "tool");
+  const failed = omittedFailures + tools.filter((t) => t.failed).length;
+  if (omitted) return { label: plural(steps.length + omitted, "step"), failed };
+  if (!tools.length) return { label: plural(steps.length, "progress update"), failed };
+  for (const [key, verb] of TARGETS) {
+    const matches = tools.filter((t) => t.failed === false && verbKey(t.name) === key && t.summary);
+    if (!matches.length) continue;
+    const targets = new Set(matches.map((t) => t.summary));
+    const names = [...targets].join(" and ");
+    const label = targets.size <= 2 && names.length <= 32 ? `${verb} ${names}`
+      : key === "Skill" ? `Used ${plural(targets.size, "skill")}` : phrase(matches);
+    const other = tools.length - matches.length;
+    return { label, extra: other ? plural(other, "other action") : undefined, failed };
+  }
+  const description = failed ? "" : phrase(tools);
+  const label = description && description.length <= 48 ? description : plural(tools.length, "tool call");
+  return { label, failed };
+}
+
+export function activitySteps(process: Process, transcript: TranscriptStep[]): ProcessStep[] {
+  // The transcript can end with the final answer. Only restore the missing prefix.
+  return [...transcript.slice(0, process.omitted), ...process.steps];
+}
+
+export function activeLabel(tool: Tool): string {
+  const target = tool.summary || "a file";
+  switch (verbKey(tool.name)) {
+    case "Read": return `Reading ${target}`;
+    case "Write": return `Writing ${target}`;
+    case "Edit": return `Editing ${target}`;
+    case "Search": return "Searching files";
+    case "WebSearch": return "Searching the web";
+    case "WebFetch": return `Reading ${tool.summary || "a page"}`;
+    case "Bash": return "Running a command";
+    case "Agent": return "Running an agent";
+    case "Skill": return `Using ${tool.summary || "a skill"}`;
+    default: return `Using ${tool.name}`;
+  }
+}
 
 /** What a group of tool calls did, the way Claude Code says it: "Ran 2 shell commands · Read 1 file". */
 export function phrase(tools: readonly Tool[]): string {
@@ -75,7 +124,7 @@ function say(key: string, n: number): string {
 }
 
 /** The tool call still running in a live turn: the group's last call, with no result yet. */
-export function running(tools: readonly Tool[]): Tool | null {
-  const last = tools.at(-1);
-  return last && last.failed === null ? last : null;
+export function running(steps: readonly ProcessStep[]): Tool | null {
+  const last = steps.at(-1);
+  return last?.kind === "tool" && last.failed === null ? last : null;
 }

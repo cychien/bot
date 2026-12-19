@@ -91,6 +91,10 @@ export class DeskLink implements Outbound {
       if (this.socket !== socket) return;
       this.socket = null;
       if (event.code === UPDATE_CLOSE) this.handlers.retired?.();
+      if (event.code === 1000 && event.reason === "sleeping") {
+        this.hungUpAt = this.now();
+        return;
+      }
       if (this.hungUp) return;
       this.attempt += 1;
       this.nextDialAt = this.now() + backoff(this.attempt);

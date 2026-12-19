@@ -1,37 +1,58 @@
 import { Menu as BaseMenu } from "@base-ui/react/menu";
-import { Tick02Icon } from "@hugeicons/core-free-icons";
+import { ArrowRight01Icon, Tick02Icon } from "@hugeicons/core-free-icons";
 import type { ReactElement, ReactNode } from "react";
 import { cx } from "./cx";
 import { Icon, type IconData } from "./icon";
 
-/** A menu that opens from `trigger`, a button element it renders as. */
-export function Menu({
-  trigger,
-  children,
-  side = "bottom",
-  align = "start",
-  width = 200,
-}: {
-  readonly trigger: ReactElement;
+const ITEM = "flex h-8.5 cursor-pointer items-center gap-2.5 rounded-md px-2.5 text-13 outline-none select-none data-disabled:cursor-default data-disabled:opacity-45";
+const DEFAULT_ITEM = "text-ink data-highlighted:bg-subtle";
+
+interface PopupProps {
   readonly children: ReactNode;
   readonly side?: "top" | "bottom" | "left" | "right";
   readonly align?: "start" | "center" | "end";
   readonly width?: number;
-}) {
+}
+
+function MenuPopup({ children, side, align = "start", width = 200 }: PopupProps) {
+  return (
+    <BaseMenu.Portal>
+      <BaseMenu.Positioner sideOffset={6} side={side} align={align} className="z-50 outline-none">
+        <BaseMenu.Popup
+          style={{ width }}
+          className="max-h-[var(--available-height)] origin-[var(--transform-origin)] overflow-y-auto rounded-lg bg-white p-1 font-sans shadow-pop outline-none transition-[opacity,scale] duration-100 data-ending-style:scale-[0.98] data-ending-style:opacity-0 data-starting-style:scale-[0.98] data-starting-style:opacity-0"
+        >
+          {children}
+        </BaseMenu.Popup>
+      </BaseMenu.Positioner>
+    </BaseMenu.Portal>
+  );
+}
+
+export function Menu({ trigger, side = "bottom", ...popup }: PopupProps & { readonly trigger: ReactElement }) {
   return (
     <BaseMenu.Root>
       <BaseMenu.Trigger render={trigger} />
-      <BaseMenu.Portal>
-        <BaseMenu.Positioner sideOffset={6} side={side} align={align} className="z-50 outline-none">
-          <BaseMenu.Popup
-            style={{ width }}
-            className="origin-[var(--transform-origin)] rounded-lg bg-white p-1 font-sans shadow-pop outline-none transition-[opacity,scale] duration-100 data-ending-style:scale-[0.98] data-ending-style:opacity-0 data-starting-style:scale-[0.98] data-starting-style:opacity-0"
-          >
-            {children}
-          </BaseMenu.Popup>
-        </BaseMenu.Positioner>
-      </BaseMenu.Portal>
+      <MenuPopup side={side} {...popup} />
     </BaseMenu.Root>
+  );
+}
+
+export function Submenu({ icon, label, children, width }: {
+  readonly icon: IconData;
+  readonly label: string;
+  readonly children: ReactNode;
+  readonly width?: number;
+}) {
+  return (
+    <BaseMenu.SubmenuRoot>
+      <BaseMenu.SubmenuTrigger className={cx(ITEM, DEFAULT_ITEM, "data-popup-open:bg-subtle")}>
+        <Icon icon={icon} size={16} className="text-ink-2" />
+        <span className="min-w-0 flex-1 truncate">{label}</span>
+        <Icon icon={ArrowRight01Icon} size={14} className="text-ink-3" />
+      </BaseMenu.SubmenuTrigger>
+      <MenuPopup width={width}>{children}</MenuPopup>
+    </BaseMenu.SubmenuRoot>
   );
 }
 
@@ -57,12 +78,9 @@ export function MenuItem({
     <BaseMenu.Item
       onClick={onSelect}
       disabled={disabled}
-      className={cx(
-        "flex h-8.5 cursor-pointer items-center gap-2.5 rounded-md px-2.5 text-13 outline-none select-none data-highlighted:bg-subtle data-disabled:cursor-default data-disabled:opacity-45",
-        tone === "danger" ? "text-bad" : "text-ink",
-      )}
+      className={cx(ITEM, tone === "danger" ? "text-bad data-highlighted:bg-bad-soft data-highlighted:text-bad-ink" : DEFAULT_ITEM)}
     >
-      {icon ? <Icon icon={icon} size={16} className={tone === "danger" ? "text-bad" : "text-ink-2"} /> : lead}
+      {icon ? <Icon icon={icon} size={16} className={tone === "danger" ? undefined : "text-ink-2"} /> : lead}
       <span className="min-w-0 flex-1 truncate">{children}</span>
       {checked ? <Icon icon={Tick02Icon} size={14} className="text-ink" /> : null}
     </BaseMenu.Item>

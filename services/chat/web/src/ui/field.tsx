@@ -1,5 +1,7 @@
+import { CheckIcon } from "@hugeicons/core-free-icons";
 import { forwardRef, type InputHTMLAttributes, type ReactNode, type TextareaHTMLAttributes } from "react";
 import { cx } from "./cx";
+import { Icon } from "./icon";
 
 const CONTROL =
   "flex h-10 min-w-0 items-center rounded-field bg-white px-3 text-14 text-ink shadow-field transition-shadow focus-within:shadow-focus has-[:disabled]:bg-canvas has-[:disabled]:text-ink-3";
@@ -24,6 +26,21 @@ export function Field({ label, required = false, hint, error, htmlFor, children,
         <p className="m-0 text-12 text-ink-3">{hint}</p>
       ) : null}
     </div>
+  );
+}
+
+export function Checkbox({ checked, disabled, onChange, className }: Pick<InputHTMLAttributes<HTMLInputElement>, "checked" | "disabled" | "onChange" | "className">) {
+  return (
+    <span className={cx("relative inline-flex size-4 shrink-0 align-[-0.125em] has-disabled:opacity-45", className)}>
+      <input
+        type="checkbox"
+        checked={checked}
+        disabled={disabled}
+        onChange={onChange}
+        className="m-0 size-full appearance-none rounded-[4px] border border-solid border-ink-3 bg-white checked:border-ink checked:bg-ink enabled:cursor-pointer forced-colors:appearance-auto"
+      />
+      {checked && <Icon icon={CheckIcon} size={16} className="pointer-events-none absolute inset-0 text-white forced-colors:hidden" />}
+    </span>
   );
 }
 

@@ -1,33 +1,27 @@
 import { useEffect, useRef, useState } from "react";
 import type { PlanView } from "../../../gateway/src/meter";
+import { activeTime } from "./activeTime";
 import { ApiError, billingLink, plan as readPlan, setCap } from "./api";
 
 function problemOf(error: unknown): string {
   return error instanceof ApiError ? error.message : "Could not reach the server. Check the connection and try again.";
 }
 
-export function hours(seconds: number): string {
-  const h = seconds / 3600;
-  if (h === 0) return "0";
-  if (h < 0.1) return "under 0.1";
-  return h < 10 ? h.toFixed(1).replace(/\.0$/, "") : String(Math.round(h));
-}
-
 const usd = (value: number) => (Number.isInteger(value) ? `$${value}` : `$${value.toFixed(2)}`);
 const day = (at: number) => new Date(at).toLocaleDateString("en-US", { month: "short", day: "numeric" });
 
-/** Each bot's awake hours, with the bots since deleted together. */
+/** Each bot's active hours, with the bots since deleted together. */
 function shares(all: PlanView["byBot"], botName: (id: string) => string | null): string {
   const byBot = all.filter((b) => b.seconds > 0);
   const named = byBot.flatMap((b) => {
     const name = botName(b.bot);
-    return name ? [`${name} ${hours(b.seconds)} h`] : [];
+    return name ? [`${name} ${activeTime(b.seconds)}`] : [];
   });
   const gone = byBot.filter((b) => !botName(b.bot)).reduce((sum, b) => sum + b.seconds, 0);
-  return [...named, ...(gone > 0 ? [`Deleted bots ${hours(gone)} h`] : [])].join(" · ");
+  return [...named, ...(gone > 0 ? [`Deleted bots ${activeTime(gone)}`] : [])].join(" · ");
 }
 
-/** The account's plan in Shared settings: this period's awake hours, each bot's share, the cap for Plus's extra hours,
+/** The account's plan in Shared settings: this period's active hours, each bot's share, the cap for Plus's extra hours,
  * and Polar's checkout or portal. Polar sets the plan by webhook, so the section reads it again when the page returns. */
 export function Plan({ offline, botName }: { offline: boolean; botName: (id: string) => string | null }) {
   const [view, setView] = useState<PlanView | null>(null);
@@ -108,24 +102,25 @@ export function Plan({ offline, botName }: { offline: boolean; botName: (id: str
         <div className="info-card plan">
           <p className="info-name">{view.name}</p>
           {included === null ? (
-            <p className="library-detail">Unmetered. {hours(view.usedSeconds)} awake hours this month.</p>
+            <p className="library-detail">Unmetered. {activeTime(view.usedSeconds)} active this month.</p>
           ) : (
             <>
-              <div className={`plan-meter${share >= 0.9 ? " full" : ""}`} role="meter" aria-label="Awake hours used" aria-valuemin={0} aria-valuemax={included / 3600} aria-valuenow={Math.round(view.usedSeconds / 360) / 10}>
+              <div className={`plan-meter${share >= 0.9 ? " full" : ""}`} role="meter" aria-label="Active time used" aria-valuemin={0} aria-valuemax={included} aria-valuenow={Math.min(view.usedSeconds, included)} aria-valuetext={`${activeTime(view.usedSeconds)} of ${activeTime(included)}`}>
                 <span style={{ width: `${share * 100}%` }} />
               </div>
               <p className="library-detail">
-                {hours(view.usedSeconds)} of {hours(included)} awake hours used · {view.plan === "plus" ? "renews" : "resets"} {day(view.periodEnd)}
+                {activeTime(view.usedSeconds)} of {activeTime(included)} used · {view.plan === "plus" ? "renews" : "resets"} {day(view.periodEnd)}
               </p>
               {view.overageUsd > 0 && <p className="library-detail">{usd(view.overageUsd)} in extra hours so far</p>}
             </>
           )}
           {view.byBot.some((b) => b.seconds > 0) && <p className="library-detail">{shares(view.byBot, botName)}</p>}
+          <p className="library-detail">Active time counts tasks, background work and open terminals. Reading chats, drafting messages and idle time are free.</p>
           {view.plan === "plus" && (
             <div className="plan-row">
               <span className="library-detail">
                 {view.capUsd === null
-                  ? `No cap for extra hours, so bots pause at ${hours(included ?? 0)} hours.`
+                  ? `No cap for extra hours, so bots pause at ${(included ?? 0) / 3600} hours.`
                   : `Extra hours up to ${usd(view.capUsd)} a month, at ${usd(view.overageUsdPerHour ?? 0)} an hour.`}
               </span>
               <button className="quiet small-link" disabled={offline} onClick={() => setCapText(view.capUsd === null ? "" : String(view.capUsd))}>
@@ -135,7 +130,7 @@ export function Plan({ offline, botName }: { offline: boolean; botName: (id: str
           )}
           {view.plan === "free" && view.billing && (
             <div className="plan-upgrade">
-              <p className="library-detail">Plus holds 15 bots and 150 awake hours a month, with extra hours up to a cap you set.</p>
+              <p className="library-detail">Plus holds 15 bots and 150 active hours a month, with extra hours up to a cap you set.</p>
               <button className="primary small" disabled={offline || busy} onClick={() => void openBilling()}>
                 Upgrade to Plus
               </button>
@@ -153,7 +148,7 @@ export function Plan({ offline, botName }: { offline: boolean; botName: (id: str
           >
             <h3 id="plan-cap-title">Cap for extra hours</h3>
             <p className="muted">
-              Past {hours(included ?? 0)} hours, each awake hour costs {usd(view?.overageUsdPerHour ?? 0)}. Bots pause when this month's extra hours reach the cap. Leave it empty for none.
+              Past {(included ?? 0) / 3600} hours, each active hour costs {usd(view?.overageUsdPerHour ?? 0)}. Bots pause when this month's extra hours reach the cap. Leave it empty for none.
             </p>
             <label className="field-label">
               Monthly cap in dollars

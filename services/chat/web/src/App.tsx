@@ -3,22 +3,21 @@ import { type AttachmentRef, type BotView, DEFAULT_MODEL, type MessageView, type
 import { ApiError, me, signOut } from "./api";
 import { TurnTimings } from "./latency";
 import { clear, load, save } from "./cache";
-import { Chat } from "./Chat";
 import { takeOpenIntent } from "./intent";
-import { ACTIVE_EVERY_MS } from "../../src/liveness";
 import type { Make } from "./NewBot";
 import { Spinner } from "./ui/spinner";
 import { INVITE, finishWindowSignIn } from "./signInWindow";
-import { ShowSidebar, Sidebar } from "./Sidebar";
+import { Sidebar } from "./Sidebar";
 import { warmHero } from "./ui/mark";
 import { useSetup } from "./setup";
-import { Welcome } from "./Welcome";
+import { NoBots, Welcome } from "./Welcome";
 import { Link, type LinkState } from "./socket";
 import { holdTerminal } from "./terminalHold";
 import { terminalSize } from "./terminalSize";
 import type { HarnessId } from "../../src/wire";
-import { EMPTY, cacheChanged, type State, liveTurn, mainTabOf, markOf, openTabs, reduce, runningCount } from "./store";
+import { EMPTY, cacheChanged, type State, closedTabs, liveTurn, mainTabOf, markOf, openTabs, reduce, runningCount, tabLayout } from "./store";
 
+const Chat = lazy(() => import("./Chat").then((m) => ({ default: m.Chat })));
 const SignIn = lazy(() => import("./SignIn").then((m) => ({ default: m.SignIn })));
 const NewBot = lazy(() => import("./NewBot").then((m) => ({ default: m.NewBot })));
 const SharedSettings = lazy(() => import("./SharedSettings").then((m) => ({ default: m.SharedSettings })));
@@ -31,15 +30,10 @@ type Auth = "checking" | "signed-out" | "signed-in";
 export function App() {
   // A device that was signed in opens straight to its last chats and connects at once; the check only signs it out.
   const [auth, setAuth] = useState<Auth>(() => (localStorage.getItem("signed-in") ? "signed-in" : "checking"));
-  const [library, setLibrary] = useState(() => localStorage.getItem("library") !== "0");
 
   useEffect(() => {
     me().then(
-      (who) => {
-        setLibrary(who.library);
-        localStorage.setItem("library", who.library ? "1" : "0");
-        setAuth("signed-in");
-      },
+      () => setAuth("signed-in"),
       (error) => setAuth(error instanceof ApiError && error.status === 401 ? "signed-out" : localStorage.getItem("signed-in") ? "signed-in" : "signed-out"),
     );
   }, []);
@@ -52,25 +46,21 @@ export function App() {
     }
     if (auth === "signed-out") {
       localStorage.removeItem("signed-in");
-      localStorage.removeItem("library");
     }
   }, [auth]);
 
   if (auth === "checking") return <div className="splash" aria-busy="true" />;
   if (auth === "signed-out") return <Suspense fallback={loading}><SignIn onSignedIn={() => setAuth("signed-in")} /></Suspense>;
-  return <Home library={library} onSignedOut={() => setAuth("signed-out")} />;
+  return <Home onSignedOut={() => setAuth("signed-out")} />;
 }
 
-/** `library`: whether this account has the skills library; only the owner's does for now. */
-function Home({ library, onSignedOut }: { library: boolean; onSignedOut: () => void }) {
+function Home({ onSignedOut }: { onSignedOut: () => void }) {
   const [state, dispatch] = useReducer(reduce, EMPTY);
   const [timings] = useState(() => new TurnTimings());
   const saved = useRef<State | null>(null);
   const [loaded, setLoaded] = useState(false);
   const [link, setLink] = useState<LinkState>("connecting");
   const [place, setPlace] = useState<Place | null>(() => placeInPath());
-  const selected = place?.bot ?? null;
-  const lastTab = useRef(new Map<string, string>());
   const [making, setDialog] = useState<boolean | null>(() => location.pathname === "/new" ? true : null);
   const setMaking = (open: boolean) => setDialog((previous) => previous === null && !open ? null : open);
   const [reading, setReading] = useState(() => location.pathname.startsWith("/library"));
@@ -79,7 +69,7 @@ function Home({ library, onSignedOut }: { library: boolean; onSignedOut: () => v
   const wide = useWide();
   const narrow = useNarrow();
   const [collapsed, setCollapsed] = useState(() => localStorage.getItem("sidebar") === "collapsed");
-  const [infoOpen, setInfoOpen] = useState(() => placeInPath()?.info === true || localStorage.getItem("infoOpen") !== "0");
+  const [infoOpen, setInfoOpen] = useState(() => placeInPath()?.info === true || localStorage.getItem("infoOpen") === "1");
   const waiting = useRef(new Map<string, (frame: ServerFrame) => void>());
   const linkRef = useRef<Link | null>(null);
   const [notice, setNotice] = useState<{ tab: string; text: string } | null>(null);
@@ -149,9 +139,8 @@ function Home({ library, onSignedOut }: { library: boolean; onSignedOut: () => v
     return () => window.removeEventListener("popstate", onPop);
   }, []);
 
-  /** Show a bot's tab: the one named, else the one last shown on this device, else its first open tab. */
-  function open(bot: string | null, replace = false, tab: string | null = bot ? (lastTab.current.get(bot) ?? null) : null, info = false) {
-    const next = bot ? { bot, tab: tab === mainTabOf(bot) ? null : tab, info } : null;
+  function open(bot: string | null, replace = false, tab: string | null = null, info = false) {
+    const next = bot ? { bot, tab, info } : null;
     history[replace ? "replaceState" : "pushState"](null, "", pathOf(next));
     setPlace(next);
     setMaking(false);
@@ -192,14 +181,6 @@ function Home({ library, onSignedOut }: { library: boolean; onSignedOut: () => v
     if (location.pathname === "/new") history.replaceState(null, "", "/");
   }, []);
 
-  function openLibrary() {
-    if (!location.pathname.startsWith("/library")) history.pushState(null, "", "/library");
-    setPlace(null);
-    setMaking(false);
-    setReading(true);
-    setSharing(false);
-  }
-
   function tabFrame(frame: Extract<Parameters<Link["send"]>[0], { t: "tab" }>): boolean {
     return linkRef.current?.send(frame) ?? false;
   }
@@ -213,13 +194,12 @@ function Home({ library, onSignedOut }: { library: boolean; onSignedOut: () => v
   }
 
   function closeTab(tab: TabView) {
-    if (!tabFrame({ t: "tab", op: "close", bot: tab.bot, tab: tab.id })) return;
-    const shown = openTabs(state, tab.bot);
-    const at = shown.findIndex((t) => t.id === tab.id);
-    const next = shown[at + 1] ?? shown[at - 1] ?? null;
-    dispatch({ kind: "tab", tab: { ...tab, closedAt: Date.now() } });
-    if (lastTab.current.get(tab.bot) === tab.id) lastTab.current.delete(tab.bot);
-    if (place?.bot === tab.bot && tabId === tab.id) open(tab.bot, true, next?.id ?? null, place.info);
+    dispatch({ kind: "close-tab", bot: tab.bot, id: tab.id });
+    if (place?.bot === tab.bot && tabId === tab.id) open(tab.bot, true, null, place.info);
+  }
+
+  function deleteTab(tab: TabView) {
+    tabFrame({ t: "tab", op: "delete", bot: tab.bot, tab: tab.id });
   }
 
   function pickModel(bot: BotView, tab: TabView, model: string, effort: string | null, harness: HarnessId) {
@@ -233,8 +213,7 @@ function Home({ library, onSignedOut }: { library: boolean; onSignedOut: () => v
     dispatch({ kind: "tab", tab: { ...tab, model, effort, harness } });
   }
 
-  const make: Make = ({ name, job, provider, harness, avatar }) => {
-    const clientId = crypto.randomUUID();
+  const make: Make = ({ clientId, name, job, provider, harness, avatar }) => {
     return new Promise((resolve) => {
       waiting.current.set(clientId, (frame) => {
         waiting.current.delete(clientId);
@@ -273,17 +252,33 @@ function Home({ library, onSignedOut }: { library: boolean; onSignedOut: () => v
     onSignedOut();
   }
 
-  const bot = state.bots.find((b) => b.id === selected) ?? null;
-  const tabs = bot ? withMain(openTabs(state, bot.id), state, bot) : [];
-  const tab = bot ? (place?.tab ? (tabs.find((t) => t.id === place.tab) ?? null) : (tabs[0] ?? null)) : null;
+  const locked = setup.done === false || (setup.done === null && state.bots.length === 0);
+  const elsewhere = !locked && (reading || sharing);
+  const homeBot = narrow || locked || elsewhere ? null : state.bots[0];
+  const bot = (place ? state.bots.find((b) => b.id === place.bot) : homeBot) ?? null;
+  const selected = bot?.id ?? null;
+  const layout = bot ? tabLayout(state, bot.id) : null;
+  const tabs = bot ? [...openTabs(state, bot.id), ...closedTabs(state, bot.id)] : [];
+  const requested = place?.tab ? tabs.find((t) => t.id === place.tab) : undefined;
+  const tab = (requested?.closedAt === null ? requested : tabs.find((t) => t.id === layout?.active)) ?? null;
   const tabId = tab?.id ?? null;
+  const visible = new Set(layout?.open);
+  if (tabId) visible.add(tabId);
+  const sessions = tabs.map((tab) => ({ tab, mark: markOf(state, tab), open: visible.has(tab.id) }));
   const sendHere = useCallback((text: string, attachments: AttachmentRef[]) => {
     if (selected && tabId) send(selected, tabId, text, attachments);
   }, [send, selected, tabId]);
 
   useEffect(() => {
-    if (bot && tabId) lastTab.current.set(bot.id, tabId);
-  }, [bot, tabId]);
+    if (requested && requested.closedAt !== null && link === "open") {
+      const { bot, id } = requested;
+      if (!tabFrame({ t: "tab", op: "reopen", bot, tab: id })) return;
+      dispatch({ kind: "tab", tab: { ...requested, closedAt: null } });
+      if (!state.messages[id]?.length) void older(bot, id);
+    } else if (selected && tabId && tabId !== layout?.active) {
+      dispatch({ kind: "select-tab", bot: selected, id: tabId });
+    }
+  }, [selected, requested, tabId, layout?.active, link]);
 
   useEffect(() => {
     if (tabId && document.visibilityState === "visible") dispatch({ kind: "seen", tab: tabId });
@@ -292,7 +287,7 @@ function Home({ library, onSignedOut }: { library: boolean; onSignedOut: () => v
   // The Desk pushes nothing about the tab a device has in front of the owner.
   useEffect(() => {
     const tell = () => {
-      const visible = document.visibilityState === "visible" && selected !== null;
+      const visible = document.visibilityState === "visible" && tabId !== null;
       linkRef.current?.send({ t: "focus", bot: visible ? selected : null, tab: visible ? tabId : null });
     };
     if (link === "open") tell();
@@ -300,28 +295,14 @@ function Home({ library, onSignedOut }: { library: boolean; onSignedOut: () => v
     return () => document.removeEventListener("visibilitychange", tell);
   }, [selected, tabId, link]);
 
-  // A person working in a bot keeps it watched, so the pool keeps it awake for its watch window.
-  useEffect(() => {
-    if (selected === null || link !== "open") return;
-    let toldAt = 0;
-    const tell = () => {
-      const now = Date.now();
-      if (document.visibilityState !== "visible" || now - toldAt < ACTIVE_EVERY_MS) return;
-      toldAt = now;
-      linkRef.current?.send({ t: "active", bot: selected });
-    };
-    const events = ["keydown", "pointerdown", "wheel", "touchstart"] as const;
-    for (const e of events) window.addEventListener(e, tell, { passive: true, capture: true });
-    return () => {
-      for (const e of events) window.removeEventListener(e, tell, { capture: true });
-    };
-  }, [selected, link]);
-
   useEffect(() => {
     const go = (url: string) => {
       if (location.pathname !== url) history.pushState(null, "", url);
-      setPlace(placeInPath());
+      const next = placeInPath();
+      setPlace(next && { ...next, tab: next.tab ?? mainTabOf(next.bot) });
       setMaking(false);
+      setReading(false);
+      setSharing(false);
     };
     const onMessage = (e: MessageEvent) => {
       const url = (e.data as { open?: unknown } | null)?.open;
@@ -342,16 +323,23 @@ function Home({ library, onSignedOut }: { library: boolean; onSignedOut: () => v
   }, []);
 
   useEffect(() => {
-    if (selected === null || state.seq === null) return;
-    if (!state.bots.some((b) => b.id === selected)) open(null, true);
-    else if (place?.tab && tabId === null && state.tabs.some((t) => t.id === mainTabOf(selected))) open(selected, true, null);
-  }, [selected, place, tabId, state.bots, state.tabs, state.seq]);
+    if (!place || state.seq === null) return;
+    if (!selected) open(null, true);
+    else if (place.tab && !requested && link === "open") open(selected, true, null, place.info);
+  }, [selected, place, requested, link, state.seq]);
 
   const showInfo = bot !== null && (wide ? infoOpen : place?.info === true);
-  const locked = setup.done === false || (setup.done === null && state.bots.length === 0);
-  const elsewhere = !locked && (reading || sharing);
   const chatting = !locked && bot !== null;
-  const welcoming = !narrow && (locked || (loaded && state.seq !== null && state.bots.length === 0));
+  const chat = bot && {
+    bot,
+    sessions,
+    link,
+    info: showInfo,
+    onBack: () => open(null),
+    onInfo: () => toggleInfo(bot.id),
+    onOpenTab: (id: string) => open(bot.id, false, id),
+    onNewTab: () => newTab(bot.id),
+  };
   return (
     <div className={`home${chatting || elsewhere ? " has-chat" : ""}${showInfo ? (wide ? " with-info" : " info-only") : ""}${collapsed && !narrow ? " sidebar-collapsed" : ""}`}>
       <Sidebar
@@ -359,21 +347,19 @@ function Home({ library, onSignedOut }: { library: boolean; onSignedOut: () => v
         loaded={loaded}
         link={link}
         narrow={narrow}
-        library={library}
         selected={selected}
+        collapsed={collapsed && !narrow}
         sharing={sharing && !locked}
         setup={setup}
         locked={locked}
         onHome={() => open(null)}
-        onOpen={(b) => open(b)}
+        onOpen={(b, t) => open(b, false, t)}
         onShared={openShared}
-        onLibrary={openLibrary}
         onNew={startMaking}
-        onCollapse={() => setCollapsed(true)}
+        onCollapse={() => setCollapsed(!collapsed)}
         onSignOut={() => void leave()}
       />
-      {collapsed && !narrow && <ShowSidebar onClick={() => setCollapsed(false)} />}
-      <main className={`pane${chatting || elsewhere || welcoming ? "" : " empty"}`}>
+      <main className={`pane${chatting || elsewhere || locked ? "" : " empty"}`}>
         {locked ? (
           <Welcome offline={link !== "open"} setup={setup} onMake={startMaking} />
         ) : sharing ? (
@@ -384,52 +370,52 @@ function Home({ library, onSignedOut }: { library: boolean; onSignedOut: () => v
           <Suspense fallback={loading}>
             <Library sync={state.library} onSync={(sync) => dispatch({ kind: "frame", frame: { t: "library", sync } })} onBack={() => open(null)} />
           </Suspense>
-        ) : bot && tab ? (
-          <Chat
-            key={tab.id}
-            bot={bot}
-            tab={tab}
-            tabs={tabs.map((t) => ({ tab: t, mark: markOf(state, t) }))}
-            running={runningCount(state, bot.id)}
-            commands={state.commands[bot.id] ?? []}
-            infoSeq={state.infoSeq[bot.id]}
-            catalogs={state.catalogs[bot.id] ?? {}}
-            messages={state.messages[tab.id] ?? []}
-            pending={state.pending.filter((p) => (p.tab ?? mainTabOf(p.bot)) === tab.id)}
-            live={liveTurn(state, tab.id)}
-            link={link}
-            complete={state.complete[tab.id] ?? false}
-            onBack={() => open(null)}
-            onTab={(id) => open(bot.id, false, id)}
-            onNewTab={() => newTab(bot.id)}
-            onRename={(title) => tabFrame({ t: "tab", op: "rename", bot: bot.id, tab: tab.id, title })}
-            onClose={() => closeTab(tab)}
-            onModel={(model, effort, harness) => pickModel(bot, tab, model, effort, harness)}
-            onView={(view) => {
-              setNotice(null);
-              linkRef.current?.send({ t: "view", bot: bot.id, tab: tab.id, view, ...terminalSize(window.innerWidth, window.innerHeight - 120) });
-            }}
-            notice={notice?.tab === tab.id ? notice.text : null}
-            onNotice={() => setNotice(null)}
-            onWake={() => linkRef.current?.send({ t: "focus", bot: bot.id, tab: tab.id })}
-            onSend={sendHere}
-            onResend={(p) => send(p.bot, p.tab ?? mainTabOf(p.bot), p.text, p.attachments ?? [], p.clientId)}
-            onRetry={() => linkRef.current?.send({ t: "retry", bot: bot.id })}
-            info={showInfo}
-            onInfo={() => toggleInfo(bot.id)}
-            onStop={() => linkRef.current?.send({ t: "stop", bot: bot.id, tab: tab.id })}
-            onFresh={() => linkRef.current?.send({ t: "fresh", bot: bot.id, tab: tab.id })}
-            onOlder={() => older(bot.id, tab.id)}
-          />
-        ) : welcoming ? (
-          <Welcome offline={link !== "open"} setup={setup} onMake={startMaking} />
+        ) : bot && chat ? (
+          <Suspense fallback={loading}>
+            {tab ? (
+              <Chat
+                key={bot.id}
+                {...chat}
+                tab={tab}
+                onDeleteTab={deleteTab}
+                running={runningCount(state, bot.id)}
+                commands={state.commands[bot.id] ?? []}
+                infoSeq={state.infoSeq[bot.id]}
+                catalogs={state.catalogs[bot.id] ?? {}}
+                messages={state.messages[tab.id] ?? []}
+                pending={state.pending.filter((p) => (p.tab ?? mainTabOf(p.bot)) === tab.id)}
+                live={liveTurn(state, tab.id)}
+                complete={state.complete[tab.id] ?? false}
+                onRename={(title) => tabFrame({ t: "tab", op: "rename", bot: bot.id, tab: tab.id, title })}
+                onCloseTab={closeTab}
+                onModel={(model, effort, harness) => pickModel(bot, tab, model, effort, harness)}
+                onView={(view) => {
+                  setNotice(null);
+                  linkRef.current?.send({ t: "view", bot: bot.id, tab: tab.id, view, ...terminalSize(window.innerWidth, window.innerHeight - 120) });
+                }}
+                notice={notice?.tab === tab.id ? notice.text : null}
+                onNotice={() => setNotice(null)}
+                onWake={() => linkRef.current?.send({ t: "focus", bot: bot.id, tab: tab.id, composing: true })}
+                onSend={sendHere}
+                onResend={(p) => send(p.bot, p.tab ?? mainTabOf(p.bot), p.text, p.attachments ?? [], p.clientId)}
+                onRetry={() => linkRef.current?.send({ t: "retry", bot: bot.id })}
+                onStop={() => linkRef.current?.send({ t: "stop", bot: bot.id, tab: tab.id })}
+                onFresh={() => linkRef.current?.send({ t: "fresh", bot: bot.id, tab: tab.id })}
+                onOlder={() => older(bot.id, tab.id)}
+              />
+            ) : (
+              <Chat key={bot.id} {...chat} tab={null} />
+            )}
+          </Suspense>
+        ) : !narrow && loaded && state.seq !== null && state.bots.length === 0 ? (
+          <NoBots onMake={startMaking} />
         ) : (
-          <p className="muted">Choose a bot to chat with.</p>
+          loading
         )}
       </main>
       {making !== null && (
         <Suspense fallback={null}>
-          <NewBot open={making && !locked} offline={link !== "open"} onClose={() => setMaking(false)} onMake={make} />
+          <NewBot open={making && !locked} offline={link !== "open"} avatarSeeds={state.bots.map((b) => b.avatarSeed)} onClose={() => setMaking(false)} onMake={make} />
         </Suspense>
       )}
       {showInfo && chatting && bot && (
@@ -439,13 +425,16 @@ function Home({ library, onSignedOut }: { library: boolean; onSignedOut: () => v
               key={bot.id}
               bot={bot}
               seq={state.infoSeq[bot.id]}
-              sessions={tabs.map((t) => ({ tab: t, mark: markOf(state, t) }))}
+              currentTab={tabId}
+              onNewTab={() => newTab(bot.id)}
+              sessions={sessions}
               offline={link !== "open"}
               wide={wide}
               onBack={() => toggleInfo(bot.id)}
               onOpenTab={(id) => open(bot.id, false, id)}
               onCloseTab={closeTab}
-              onHarness={(harness) => linkRef.current?.send({ t: "harness", bot: bot.id, harness })}
+              onDeleteTab={deleteTab}
+              onHarness={(harness) => linkRef.current?.send({ t: "harness", bot: bot.id, harness }) ?? false}
               onAvatar={(image) => linkRef.current?.send({ t: "avatar", bot: bot.id, image })}
               onDelete={() => linkRef.current?.send({ t: "delete", bot: bot.id })}
             />
@@ -456,7 +445,7 @@ function Home({ library, onSignedOut }: { library: boolean; onSignedOut: () => v
   );
 }
 
-/** Where the app is: a bot, and one of its tabs (null for its Main tab). */
+/** A null tab uses this device’s selection for the bot. */
 interface Place {
   bot: string;
   tab: string | null;
@@ -495,14 +484,8 @@ function useMedia(media: string): boolean {
 function pathOf(place: Place | null): string {
   if (!place) return "/";
   const bot = `/bots/${encodeURIComponent(place.bot)}`;
-  const at = place.tab ? `${bot}/tabs/${encodeURIComponent(place.tab)}` : bot;
+  const at = place.tab && place.tab !== mainTabOf(place.bot) ? `${bot}/tabs/${encodeURIComponent(place.tab)}` : bot;
   return place.info ? `${at}/info` : at;
-}
-
-/** A bot's open tabs, with its Main tab drawn before the Desk has told this device of it. */
-function withMain(tabs: TabView[], state: State, bot: BotView): TabView[] {
-  if (state.tabs.some((t) => t.bot === bot.id && t.main)) return tabs;
-  return [{ id: mainTabOf(bot.id), bot: bot.id, title: "Main", main: true, closedAt: null, running: false, queued: false, lastActivityAt: 0, ...defaultChoice(bot) }, ...tabs];
 }
 
 /** What a tab with no conversation yet runs on: the bot's agent and default model, with the effort last picked for it. */

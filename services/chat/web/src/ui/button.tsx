@@ -1,9 +1,9 @@
-import { Loading03Icon } from "@hugeicons/core-free-icons";
+import { Loading03Icon, PlusIcon } from "@hugeicons/core-free-icons";
 import { type AnchorHTMLAttributes, type ButtonHTMLAttributes, forwardRef, type ReactNode } from "react";
 import { cx } from "./cx";
 import { Icon, type IconData } from "./icon";
 
-export type ButtonVariant = "primary" | "secondary" | "ghost";
+export type ButtonVariant = "primary" | "secondary" | "ghost" | "danger" | "danger-ghost";
 export type ButtonSize = "sm" | "md" | "lg";
 
 const BASE =
@@ -13,6 +13,8 @@ const VARIANTS: Record<ButtonVariant, string> = {
   primary: "bg-ink text-white hover:bg-ink/90",
   secondary: "bg-white text-ink shadow-button hover:shadow-button-hover hover:bg-canvas",
   ghost: "bg-transparent text-ink-2 hover:bg-subtle hover:text-ink",
+  danger: "bg-bad text-white hover:bg-bad-hover",
+  "danger-ghost": "bg-transparent text-bad hover:bg-bad-soft hover:text-bad-ink",
 };
 
 const SIZES: Record<ButtonSize, string> = {
@@ -56,9 +58,17 @@ export const ButtonAnchor = forwardRef<HTMLAnchorElement, AnchorHTMLAttributes<H
   );
 });
 
+interface IconButtonProps extends ButtonHTMLAttributes<HTMLButtonElement> {
+  readonly icon: IconData;
+  readonly label: string;
+  readonly size?: "sm" | "md";
+  readonly iconSize?: number;
+  readonly strokeWidth?: number;
+}
+
 /** A square button holding one icon; `label` is its accessible name and tooltip. */
-export const IconButton = forwardRef<HTMLButtonElement, ButtonHTMLAttributes<HTMLButtonElement> & { readonly icon: IconData; readonly label: string; readonly size?: "sm" | "md"; readonly iconSize?: number }>(
-  function IconButton({ icon, label, size = "md", iconSize, className, type = "button", ...props }, ref) {
+export const IconButton = forwardRef<HTMLButtonElement, IconButtonProps>(
+  function IconButton({ icon, label, size = "md", iconSize = size === "sm" ? 15 : 18, strokeWidth, className, type = "button", ...props }, ref) {
     return (
       <button
         ref={ref}
@@ -66,14 +76,18 @@ export const IconButton = forwardRef<HTMLButtonElement, ButtonHTMLAttributes<HTM
         aria-label={label}
         title={label}
         className={cx(
-          "m-0 grid shrink-0 cursor-pointer place-items-center rounded-md border-0 bg-transparent p-0 text-ink-3 outline-none transition-colors focus-visible:shadow-focus hover:bg-subtle hover:text-ink disabled:pointer-events-none disabled:opacity-40",
-          size === "sm" ? "size-7" : "size-8",
+          "m-0 grid shrink-0 cursor-pointer place-items-center rounded-sm border-0 bg-transparent p-0 text-ink-3 outline-none transition-colors focus-visible:shadow-focus hover:bg-subtle hover:text-ink aria-pressed:bg-subtle aria-pressed:text-ink disabled:pointer-events-none disabled:opacity-40",
+          iconSize <= 16 ? "size-6" : "size-6.5",
           className,
         )}
         {...props}
       >
-        <Icon icon={icon} size={iconSize ?? (size === "sm" ? 15 : 18)} />
+        <Icon icon={icon} size={iconSize} strokeWidth={strokeWidth} />
       </button>
     );
   },
 );
+
+export function AddButton({ className, ...props }: Omit<IconButtonProps, "icon" | "iconSize">) {
+  return <IconButton icon={PlusIcon} iconSize={props.size === "sm" ? 14 : 15} className={cx("not-hover:text-ink-3/60", className)} {...props} />;
+}

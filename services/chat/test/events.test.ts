@@ -156,6 +156,11 @@ describe("events reaching the Desk", () => {
     expect(box.turns().map((t) => [t.turn, t.text, t.info])).toEqual([["e:brew-site:ask:Ev1", "water the tomatoes today?", undefined]]);
     expect(await rows("SELECT title, automation FROM tabs WHERE main = 0")).toEqual([{ title: "water the tomatoes today?", automation: null }]);
     expect(phone.lines("brew-site").filter(([role]) => role === "note")).toEqual([["note", "Asked in Slack #garden by Justin"]]);
+    const tab = (await rows("SELECT id FROM tabs WHERE main = 0"))[0]!.id;
+    await phone.send({ t: "tab", op: "delete", bot: "brew-site", tab });
+    expect(await rows("SELECT id FROM turns")).toEqual([]);
+    expect(await trigger([event()])).toEqual([{ event: "Ev1", runs: 0, privateNote: null }]);
+    expect(await rows("SELECT id FROM tabs")).toEqual([{ id: "main:brew-site" }]);
   });
 
   it("does not run a stranger's mention, and gives the gateway a note for them alone", async () => {

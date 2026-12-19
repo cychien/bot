@@ -1,0 +1,30 @@
+import { describe, expect, it } from "vitest";
+import { newStoneSeed, stoneDesign } from "../web/src/stoneDesign";
+
+describe("river stone avatars", () => {
+  it("varies the body color, outline and markings independently of specks and eye position", () => {
+    const designs = Array.from({ length: 512 }, (_, i) => stoneDesign(`reference-${i}`));
+    expect(new Set(designs.map((s) => s.body)).size).toBeGreaterThan(480);
+    expect(new Set(designs.map((s) => s.path)).size).toBeGreaterThan(480);
+    expect(new Set(designs.map((s) => JSON.stringify(s.markings))).size).toBeGreaterThan(480);
+  });
+
+  it("prefers a distinct candidate even when the first seed repeats", () => {
+    const existing = "first";
+    const candidates = [existing, "second"];
+    expect(newStoneSeed([existing], () => candidates.shift() ?? existing)).toBe("second");
+  });
+
+  it("keeps previews stable and includes both upright and flat stones in a group", () => {
+    const seeds: string[] = [];
+    let candidate = 0;
+    const first = stoneDesign("0");
+    for (let i = 0; i < 8; i++) seeds.push(newStoneSeed(seeds, () => String(candidate++)));
+    const stones = seeds.map(stoneDesign);
+    expect(stones[0]).toEqual(first);
+    expect(stones.some((s) => s.width > s.height * 1.4)).toBe(true);
+    expect(stones.some((s) => s.height > s.width * 1.15)).toBe(true);
+    expect(new Set(stones.map((s) => s.body)).size).toBe(stones.length);
+    expect(new Set(stones.map((s) => s.path)).size).toBe(stones.length);
+  });
+});

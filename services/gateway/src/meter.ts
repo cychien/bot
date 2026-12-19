@@ -1,6 +1,10 @@
-// The awake meter (A20): what billing counts, and the reservations that keep an account's bots from spending past its
-// plan or cap together. Awake time is what the machine pool observed, never what a machine says. The rows live in
-// the account's Ledger, the one writer of the account's money; everything here is pure.
+export type WorkInterval = {
+  bot: string;
+  generation: number;
+  seq: number;
+  fromMs: number;
+  toMs: number | null;
+};
 
 export type PlanId = "free" | "plus" | "founder";
 
@@ -8,9 +12,9 @@ export interface PlanLimits {
   plan: PlanId;
   name: string;
   bots: number;
-  /** Awake seconds a period includes; null is unmetered. */
+  /** Active seconds a period includes; null is unmetered. */
   includedSeconds: number | null;
-  /** What an awake hour past the included ones costs; null when the plan has no overage. */
+  /** What an active hour past the included ones costs; null when the plan has no overage. */
   overageUsdPerHour: number | null;
 }
 
@@ -34,8 +38,7 @@ export interface MeterState {
   periodStart: number;
   periodEnd: number;
   usedSeconds: number;
-  /** Awake time running bots hold: each one's whole stretch so far and the rest of its permit, since a stretch is
-   * recorded only once it ends. */
+  /** Unfinished work plus the unused part of each permit. */
   heldSeconds: number;
   /** What running bots used so far in their stretches, recorded only once they end; `byBot` includes it. */
   runningSeconds: number;
@@ -75,7 +78,7 @@ export type Reservation = { ok: true; seconds: number } | ({ ok: false } & Refus
 /** A permit the Ledger recorded: the bot may stay awake until `until` before the pool asks again. */
 export type PermitAnswer = { ok: true; until: number } | ({ ok: false } & Refusal);
 
-const hours = (seconds: number) => `${Math.round(seconds / 3600)} awake hours`;
+const hours = (seconds: number) => `${Math.round(seconds / 3600)} active hours`;
 const usd = (value: number) => `$${Number.isInteger(value) ? value : value.toFixed(2)}`;
 
 /** The seconds an account may use this period: its included time, and its cap's worth of overage. */
@@ -100,9 +103,9 @@ export function refusal(limits: PlanLimits, capUsd: number | null): Refusal {
     return { reason: "plan_limit", message: `This month's ${included} on ${limits.name} are used. Upgrade to Plus for 150 hours a month, or your bots wake again when the month turns.` };
   }
   if (!capUsd) {
-    return { reason: "monthly_cap", message: `This month's ${included} on ${limits.name} are used. Set a monthly cap for extra hours, at ${usd(limits.overageUsdPerHour)} an hour, to keep your bots awake.` };
+    return { reason: "monthly_cap", message: `This month's ${included} on ${limits.name} are used. Set a monthly cap for extra hours, at ${usd(limits.overageUsdPerHour)} an hour, to keep your bots working.` };
   }
-  return { reason: "monthly_cap", message: `This month's use reached the ${usd(capUsd)} cap you set. Raise the cap to keep your bots awake.` };
+  return { reason: "monthly_cap", message: `This month's use reached the ${usd(capUsd)} cap you set. Raise the cap to keep your bots working.` };
 }
 
 export function overageUsd(limits: PlanLimits, usedSeconds: number): number {
@@ -129,12 +132,12 @@ export function periodOf(plan: PlanId, period: { start: number; end: number } | 
 
 export const HOUR_MS = 3_600_000;
 
-/** The awake minutes to send Polar for each hour that ended since the last one sent, one event per account per hour,
+/** The active minutes to send Polar for each hour that ended since the last one sent, one event per account per hour,
  * so a resend is the same event. Each hour carries the whole minutes recorded through its end less those already
  * sent, so a stretch recorded after its hour was sent, and the seconds short of a minute, go into the next hour sent. */
 export function closedHours(stretches: readonly { from: number; to: number }[], lastSentHour: number | null, sentMinutes: number, now: number): { hour: number; minutes: number }[] {
   if (!stretches.length) return [];
-  const first = lastSentHour === null ? Math.floor(Math.min(...stretches.map((s) => s.from)) / HOUR_MS) : lastSentHour + 1;
+  const first = lastSentHour === null ? Math.floor(stretches.reduce((first, s) => Math.min(first, s.from), Infinity) / HOUR_MS) : lastSentHour + 1;
   const out: { hour: number; minutes: number }[] = [];
   let sent = sentMinutes;
   for (let hour = first; (hour + 1) * HOUR_MS <= now; hour++) {

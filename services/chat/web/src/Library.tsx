@@ -74,8 +74,8 @@ export function Library({ sync, onSync, onBack }: Props) {
   const back = place.kind === "index" ? onBack : () => history.back();
   if (!tree) {
     return (
-      <section className="library" aria-label="Skills and instructions">
-        <Head title="Skills & instructions" onBack={onBack} top />
+      <section className="library" aria-label="Role and skills">
+        <Head title="Role & skills" onBack={onBack} top />
         <div className="library-body">
           {loadProblem ? (
             <p className="error" role="alert">
@@ -195,22 +195,22 @@ function Index({
   const taken = skills.some((s) => s.name === name);
   const valid = SKILL_NAME.test(name) && !taken && description.trim() !== "" && bundle !== "";
   return (
-    <section className="library" aria-label="Skills and instructions">
-      <Head title="Skills & instructions" subtitle={`${tree.repo} at ${tree.commit.slice(0, 7)}`} onBack={onBack} top>
+    <section className="library" aria-label="Role and skills">
+      <Head title="Role & skills" subtitle={`${tree.repo} at ${tree.commit.slice(0, 7)}`} onBack={onBack} top>
         <button className="quiet strong" onClick={() => creating.current?.showModal()}>
           New skill
         </button>
       </Head>
       <div className="library-body">
         <SyncList sync={sync} />
-        <section className="library-group" aria-label="Instructions">
-          <h3>Instructions</h3>
+        <section className="library-group" aria-label="Role">
+          <h3>Role</h3>
           <ul className="library-list">
             <li>
               <button className="library-row" onClick={() => onOpen({ kind: "file", path: AGENTS_PATH, fresh: false })}>
                 <span className="library-text">
                   <span className="library-name">AGENTS.md</span>
-                  <span className="library-detail">What every bot is told in every session</span>
+                  <span className="library-detail">Shared guidance in this repository</span>
                 </span>
                 <span className="chevron" aria-hidden="true">
                   ›
@@ -362,7 +362,7 @@ function SkillView({ skill, onBack, onOpen, onDelete }: { skill: Skill; onBack: 
             Cancel
           </button>
           <button
-            className="primary danger"
+            className="primary danger enabled:hover:bg-bad-hover"
             disabled={busy}
             onClick={async () => {
               setBusy(true);
@@ -448,7 +448,7 @@ function Editor({
     <section className="library editor" aria-label={name}>
       <Head title={name} subtitle={isAgents ? "Every bot reads this in every session" : path.split("/").slice(1, 3).join(" / ")} onBack={() => (dirty ? leaving.current?.showModal() : onBack())}>
         {!isAgents && !isSkillMd && entry && (
-          <button className="quiet" onClick={() => deleting.current?.showModal()} disabled={busy}>
+          <button className="quiet danger-hover" onClick={() => deleting.current?.showModal()} disabled={busy}>
             Delete
           </button>
         )}
@@ -532,7 +532,7 @@ function Editor({
             Cancel
           </button>
           <button
-            className="primary danger"
+            className="primary danger enabled:hover:bg-bad-hover"
             disabled={busy}
             onClick={() =>
               void commit({ writes: [], deletes: [path] }, () => {

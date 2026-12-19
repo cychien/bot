@@ -126,7 +126,7 @@ describe("the owner's buttons", () => {
 
   it("undo takes back the change its card shows, and only a change card can", async () => {
     await working();
-    await bucky("change_setting", { change: { op: "put", item: { kind: "soul", key: "", body: { text: "Cheerful." } } } });
+    await bucky("change_setting", { change: { op: "put", item: { kind: "profile", key: "", body: { name: "brew-site", job: "Cheerful." } } } });
     const [change] = await shown();
     expect(change).toMatchObject({ ability: "bucky", card: "change", state: "open" });
     expect((await press(change!.id, "bucky.undo", { undo: change!.data.version })).status).toBe(200);
@@ -146,8 +146,10 @@ describe("a card stored before abilities drew cards", () => {
       id: "q:1", ability: "bucky", card: "question", data: { question: "Which one?", options: ["A", "B"], multi: true }, state: "open", outcome: null,
     });
     expect(storedCard({ id: "v:7", kind: "change", title: "Changed soul", detail: "Calm.", state: "closed", outcome: "Undone", links: [], change: { id: 7 } })).toEqual({
-      id: "v:7", ability: "bucky", card: "change", data: { title: "Changed soul", detail: "Calm.", version: 7, pending: false }, state: "closed", outcome: "Undone",
+      id: "v:7", ability: "bucky", card: "change", data: { title: "Changed role", detail: "Calm.", version: 7, pending: false }, state: "closed", outcome: "Undone",
     });
+    const previous = { id: "v:8", ability: "bucky", card: "change", data: { title: "Changed instructions", version: 8 }, state: "open", outcome: null };
+    expect(storedCard(previous)).toEqual({ ...previous, data: { title: "Changed role", version: 8 } });
     expect(
       storedCard({ id: "review:cychien/brew-site#12", kind: "review", title: "Review cychien/brew-site#12", detail: "Make the hero blue", state: "open", outcome: null, links: [{ label: "Preview", url: "https://p" }, { label: "Pull request", url: "https://github.com/cychien/brew-site/pull/12" }] }),
     ).toEqual({

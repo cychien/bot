@@ -10,6 +10,7 @@ import { z } from "zod";
 import { cardView } from "../../src/catalog";
 import type { CardView } from "../../src/clientwire";
 import { cardAction, explain } from "./api";
+import { Checkbox } from "./ui/field";
 
 const tone = z.enum(["normal", "muted", "warn", "good"]).nullish();
 const gap = z.enum(["s", "m", "l"]).nullish();
@@ -134,7 +135,7 @@ const { registry } = defineRegistry(catalog, {
       const [value, setValue] = useBoundProp<boolean>(props.value as boolean | undefined, bindings?.value);
       return (
         <label className="ability-option">
-          <input type="checkbox" checked={value === true} onChange={(e) => setValue(e.target.checked)} />
+          <Checkbox checked={value === true} onChange={(e) => setValue(e.target.checked)} />
           {shown(props.label)}
         </label>
       );
@@ -165,7 +166,7 @@ const { registry } = defineRegistry(catalog, {
         <div className="card-options">
           {options.map((o) => (
             <label key={o} className={`option${picked.includes(o) ? " picked" : ""}`}>
-              <input type="checkbox" checked={picked.includes(o)} onChange={() => setValue(picked.includes(o) ? picked.filter((x) => x !== o) : [...picked, o])} />
+              <Checkbox checked={picked.includes(o)} onChange={() => setValue(picked.includes(o) ? picked.filter((x) => x !== o) : [...picked, o])} />
               {o}
             </label>
           ))}

@@ -160,7 +160,7 @@ describe("the catalog", () => {
   });
 
   it("belongs to one bot: the shared scope takes no ability, and only a catalog ability installs", () => {
-    expect(parseChange("*", install)).toBe("Only instructions and skills can be shared.");
+    expect(parseChange("*", install)).toBe("Only the role and skills can be shared.");
     expect(parseChange("*", { op: "remove", kind: "ability", key: "coding" })).toBe("Abilities belong to one bot.");
     expect(parseChange("brew-site", { ...install, item: { ...install.item, key: "design" } })).toBe("There is no ability named design.");
     expect(parseChange("brew-site", install)).toEqual({ op: "put", item: { kind: "ability", key: "coding", body: { version: "3.0.0" } } });

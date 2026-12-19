@@ -1,24 +1,26 @@
+import { Tabs } from "@base-ui/react/tabs";
 import {
   ArrowDown01Icon,
+  ArrowDown02Icon,
   ArrowLeft01Icon,
   ArrowUp02Icon,
   Cancel01Icon,
-  Clock01Icon,
-  ComputerIcon,
-  FlashIcon,
+  ComputerTerminal01Icon,
   InformationCircleIcon,
   MessageAdd01Icon,
+  MessageMultiple01Icon,
+  MoreHorizontalIcon,
   PencilEdit02Icon,
-  PlusSignIcon,
+  PlusIcon,
 } from "@hugeicons/core-free-icons";
 import { Suspense, lazy, memo, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
-import { MessageText } from "./MessageText";
-import { type AttachmentRef, type BotView, type Catalogs, type Command, type MessageView, type Outcome, type ProcessStep, type TabView, TAB_TITLE_LIMIT, attachmentProblem } from "../../src/clientwire";
+import { type AttachmentRef, type BotView, type Catalogs, type Command, type MessageView, type Outcome, type Process as ProcessView, type TabView, TAB_TITLE_LIMIT, attachmentProblem } from "../../src/clientwire";
 import { leadingCommand, suggest } from "./commands";
+import { ConversationScroll, atBottom } from "./conversationScroll";
 import { RING_AGAIN_MS, RUNNING_TABS } from "../../src/model";
 import { CODEX_SIGN_IN, type HarnessId, workspaceUnauthorized } from "../../src/wire";
+import { type ReplyMotion, ReplyText, useReplyTransition } from "./MessageText";
 import { ModelPicker } from "./ModelPicker";
-
 import { effortLabel, modelCommand, modelName } from "./models";
 import { composerOffers } from "./api";
 import { cardLine } from "../../src/catalog";
@@ -26,23 +28,34 @@ import { BUILT_IN } from "../../src/abilityFormat";
 import type { ComposerOffers } from "../../src/abilities";
 import type { LinkState } from "./socket";
 import { Process } from "./Process";
-import { Spinner } from "./ui/spinner";
+import { type Session, SessionIcon, tabName } from "./SessionMark";
+import { SessionMenu } from "./SessionMenu";
 import { BotFace } from "./ui/avatar";
-import { Button } from "./ui/button";
+import { AddButton, Button, IconButton } from "./ui/button";
 import { cx } from "./ui/cx";
 import { Dialog } from "./ui/dialog";
 import { Input } from "./ui/field";
-import { Icon, type IconData } from "./ui/icon";
+import { Icon } from "./ui/icon";
 import { HarnessLogo } from "./ui/logos";
-import { Menu, MenuItem, MenuSeparator } from "./ui/menu";
-import { type Live, type Mark, type Pending, conversationStarted } from "./store";
+import { MenuItem, Submenu } from "./ui/menu";
+import { List, Row } from "./ui/panel";
+import { type Live, type Pending, conversationStarted, liveReply } from "./store";
 import { type Upload, attachmentUrl, fileSize, newUpload, uploadFile } from "./uploads";
 
-interface Props {
+interface SessionProps {
   bot: BotView;
+  sessions: Session[];
+  onOpenTab: (id: string) => void;
+  onNewTab: () => void;
+  link: LinkState;
+  onBack: () => void;
+  info: boolean;
+  onInfo: () => void;
+}
+
+interface Props extends SessionProps {
   tab: TabView;
-  /** The bot's open tabs, each with what its mark in the tab bar says. */
-  tabs: { tab: TabView; mark: Mark }[];
+  onDeleteTab: (tab: TabView) => void;
   /** How many of the bot's tabs run now. */
   running: number;
   commands: Command[];
@@ -53,15 +66,9 @@ interface Props {
   messages: MessageView[];
   pending: Pending[];
   live: Live | null;
-  link: LinkState;
   complete: boolean;
-  onBack: () => void;
-  info: boolean;
-  onInfo: () => void;
-  onTab: (id: string) => void;
-  onNewTab: () => void;
   onRename: (title: string) => void;
-  onClose: () => void;
+  onCloseTab: (tab: TabView) => void;
   onModel: (model: string, effort: string | null, harness: HarnessId) => void;
   /** Open the tab's conversation in a terminal, or bring it back to the chat. */
   onView: (view: "chat" | "terminal") => void;
@@ -77,172 +84,180 @@ interface Props {
   onOlder: () => Promise<void>;
 }
 
-export function Chat(props: Props) {
-  const { bot, tab, messages, pending, live, link, onSend } = props;
-  const answer = useCallback((text: string) => onSend(text, []), [onSend]);
-  const models = props.catalogs[tab.harness] ?? [];
-  const scroller = useRef<HTMLDivElement>(null);
-  const top = useRef<HTMLDivElement>(null);
-  const stuck = useRef(true);
-  const [loadingOlder, setLoadingOlder] = useState(false);
+const CHAT = "chat @container/chat flex h-full min-h-0 flex-col bg-white font-sans text-15 text-ink antialiased";
 
-  const busy = live !== null;
-  const lastWake = useRef(0);
-  useEffect(() => {
-    if (bot.online) lastWake.current = 0;
-  }, [bot.online]);
+export function Chat(props: Props | (SessionProps & { tab: null })) {
+  if (!props.tab) return <SessionPicker {...props} />;
+  const { bot, tab, onOpenTab } = props;
+  return (
+    <Tabs.Root render={<section />} className={CHAT} aria-label={`Chat with ${bot.name}`} value={tab.id} onValueChange={onOpenTab}>
+      <ChatHeader {...props}>
+        <SessionTabs {...props} />
+        <SessionActions key={tab.id} {...props} />
+      </ChatHeader>
+      <Tabs.Panel key={tab.id} value={tab.id} className="flex min-h-0 flex-1 flex-col">
+        <Conversation {...props} />
+      </Tabs.Panel>
+    </Tabs.Root>
+  );
+}
 
-  function composing() {
-    if (bot.online || bot.paused || bot.waiting !== undefined || bot.state !== "ready" || busy || link !== "open" || document.hidden) return;
-    const now = Date.now();
-    if (now - lastWake.current < RING_AGAIN_MS) return;
-    lastWake.current = now;
-    props.onWake();
-  }
+function ChatHeader({ bot, onBack, onInfo, children }: Pick<SessionProps, "bot" | "onBack" | "onInfo"> & { children: React.ReactNode }) {
+  return (
+    <header className="flex shrink-0 items-center gap-x-1 pt-[env(safe-area-inset-top)] pr-2.5 pl-[var(--chat-inset,10px)] shadow-[inset_0_-1px_var(--color-line)] max-md:gap-x-0.5 max-md:px-1 max-[540px]:flex-wrap">
+      <IconButton icon={ArrowLeft01Icon} label="All bots" onClick={onBack} className="md:hidden" />
+      <div className="mr-1.5 flex h-10 min-w-0 max-w-[min(32%,200px)] shrink-0 items-center max-[540px]:max-w-[42%]">
+        <button
+          type="button"
+          title="Bot info"
+          onClick={onInfo}
+          className="flex h-7 min-w-0 items-center gap-1.5 rounded-md border-0 bg-transparent px-2.5 py-0 text-left text-14 outline-none hover:bg-subtle focus-visible:shadow-focus"
+        >
+          <span className="grid size-5 shrink-0 rounded-sm"><BotFace seed={bot.avatarSeed} image={bot.avatar} variant="icon" /></span>
+          <span className="truncate font-medium">{bot.name}</span>
+        </button>
+      </div>
+      {children}
+    </header>
+  );
+}
 
-  const terminal = tab.view === "terminal" && !!tab.ticket;
-  const actions = useAbilityActions(bot.id, props.infoSeq);
-  const tabBar = useRef<HTMLElement>(null);
-  useEffect(() => {
-    tabBar.current?.querySelector('[aria-selected="true"]')?.scrollIntoView({ block: "nearest", inline: "nearest" });
-  }, [tab.id, props.tabs.length]);
-  const [renaming, setRenaming] = useState<string | null>(null);
-  const [picking, setPicking] = useState(false);
-  const waitsPaused = busy && bot.paused && !bot.online && live.turn.state === "queued";
-  const progress = !busy
-    ? ""
-    : live.turn.state === "queued" && props.running >= RUNNING_TABS
-      ? `Waiting: ${props.running} tabs are running`
-      : bot.online || live.turn.state === "started"
-        ? "Working…"
-        : bot.waiting === undefined
-          ? "Waking…"
-          : bot.waiting === 1
-            ? "Waiting for your other bot"
-            : `Waiting for ${bot.waiting} other bots`;
-  const offline = link !== "open";
-  const making = bot.state === "making";
-  const empty = bot.state !== "failed" && !conversationStarted(messages) && pending.length === 0 && !busy;
+function SessionPicker(props: SessionProps) {
+  const { bot, sessions, onOpenTab, onNewTab, link } = props;
+  const empty = sessions.length === 0;
+  return (
+    <section className={CHAT} aria-label={`Chat with ${bot.name}`}>
+      <ChatHeader {...props}>
+        <IconButton icon={InformationCircleIcon} label="Bot info" aria-pressed={props.info} onClick={props.onInfo} className="ml-auto" />
+      </ChatHeader>
+      <div className="flex min-h-0 flex-1 flex-col overflow-y-auto px-6 py-10">
+        <div className="m-auto flex w-full max-w-95 flex-col items-center gap-4">
+          <div className="flex flex-col items-center gap-4.5">
+            <BotFace seed={bot.avatarSeed} image={bot.avatar} variant="illustration" />
+            <h2 className="m-0 text-18 font-semibold tracking-[-0.01em]">{empty ? "No sessions yet" : "Open a session"}</h2>
+          </div>
+          {!empty && (
+            <div className="w-full">
+              <List>
+                {sessions.map(({ tab, mark }) => (
+                  <Row
+                    key={tab.id}
+                    lead={<SessionIcon tab={tab} mark={mark} />}
+                    title={tabName(tab)}
+                    onClick={() => onOpenTab(tab.id)}
+                    disabled={tab.closedAt !== null && link !== "open"}
+                  />
+                ))}
+              </List>
+            </div>
+          )}
+          <Button icon={PlusIcon} variant={empty ? "primary" : "secondary"} onClick={onNewTab} disabled={link !== "open" || bot.state === "deleting"}>
+            New session
+          </Button>
+        </div>
+      </div>
+    </section>
+  );
+}
 
-  /** `/model` and `/effort` act here, as in Claude Code, so the Desk knows the model the tab runs on. */
-  function command(text: string): boolean {
-    const asked = modelCommand(text, models, tab, bot.efforts);
-    if (asked === null) return false;
-    if (asked.kind === "pick") setPicking(true);
-    else props.onModel(asked.model, asked.effort, tab.harness);
-    return true;
-  }
+function SessionTabs({ bot, tab: current, sessions, onNewTab, onCloseTab, link }: Props) {
+  const visible = sessions.filter((session) => session.open);
+  const multiple = visible.length > 1;
+  const disabled = link !== "open" || bot.state === "deleting";
+  const rail = useRef<HTMLDivElement>(null);
+  const list = useRef<HTMLDivElement>(null);
 
   useLayoutEffect(() => {
-    const el = scroller.current;
-    if (el && stuck.current) el.scrollTop = el.scrollHeight;
-  });
-
-  useEffect(() => {
-    const el = scroller.current;
-    if (!el) return;
-    const observer = new ResizeObserver(() => {
-      if (stuck.current) el.scrollTop = el.scrollHeight;
-    });
-    observer.observe(el);
-    if (el.firstElementChild) observer.observe(el.firstElementChild);
+    const container = rail.current!;
+    const tabs = list.current!;
+    const showCurrent = () => {
+      tabs.querySelector('[aria-selected="true"]')?.scrollIntoView({ block: "nearest", inline: "nearest" });
+    };
+    showCurrent();
+    const observer = new ResizeObserver(showCurrent);
+    observer.observe(container);
+    observer.observe(tabs);
     return () => observer.disconnect();
-  }, []);
-
-  useEffect(() => {
-    const el = top.current;
-    if (!el || props.complete) return;
-    const observer = new IntersectionObserver(async ([entry]) => {
-      if (!entry?.isIntersecting || loadingOlder) return;
-      const box = scroller.current!;
-      const before = box.scrollHeight;
-      setLoadingOlder(true);
-      await props.onOlder().finally(() => setLoadingOlder(false));
-      requestAnimationFrame(() => (box.scrollTop += box.scrollHeight - before));
-    });
-    observer.observe(el);
-    return () => observer.disconnect();
-  }, [props, loadingOlder]);
-
-  const modelButton = (
-    <button
-      type="button"
-      aria-label={`Model: ${modelName(models, tab.model)}${tab.effort ? `, ${effortLabel(tab.effort)} effort` : ""}`}
-      onClick={() => setPicking(true)}
-      disabled={offline}
-      className="m-0 flex h-7.5 min-w-0 cursor-pointer items-center gap-1.5 rounded-md border-0 bg-transparent px-2 font-sans text-13 text-ink-2 outline-none hover:bg-subtle hover:text-ink focus-visible:shadow-focus disabled:cursor-default disabled:opacity-45"
-    >
-      <HarnessLogo harness={tab.harness} size={14} />
-      <span className="truncate">{modelName(models, tab.model)}</span>
-      {tab.effort && <span className="text-ink-3">{effortLabel(tab.effort)}</span>}
-      <Icon icon={ArrowDown01Icon} size={14} className="text-ink-3" />
-    </button>
-  );
+  }, [current.id]);
 
   return (
-    <section className="chat flex h-full min-h-0 flex-col bg-white font-sans text-15 text-ink antialiased" aria-label={`Chat with ${bot.name}`}>
-      <header className="flex h-12.25 shrink-0 items-end gap-0.5 border-0 border-b border-solid border-line pr-2.5 pl-3 pt-[env(safe-area-inset-top)] max-md:pl-1.5">
-        <HeadButton icon={ArrowLeft01Icon} label="All bots" onClick={props.onBack} className="mb-2 md:hidden" />
-        <nav ref={tabBar} role="tablist" aria-label="Tabs" className="flex min-w-0 items-end gap-0.5 overflow-x-auto [scrollbar-width:none]">
-          {props.tabs.map(({ tab: t, mark: tabMark }) => {
-            const mark = making && t.main ? "running" : t.id === tab.id && tabMark === "unread" ? null : tabMark;
-            return t.id === tab.id ? (
-              <Menu
-                key={t.id}
-                width={210}
-                trigger={<TabButton tab={t} mark={mark} selected />}
+    <div className={cx("flex h-10 min-w-0 items-center gap-1", multiple ? "max-[540px]:order-last max-[540px]:h-9 max-[540px]:w-full" : "max-[540px]:flex-1")}>
+      <div ref={rail} className={cx("h-full min-w-0 scroll-px-6 overflow-x-auto overscroll-x-contain [scrollbar-width:none]", multiple && "session-tabs")}>
+        <Tabs.List ref={list} aria-label="Sessions" className={cx("flex h-full w-max border-0 border-l border-solid border-line", !multiple && "max-[540px]:max-w-full")}>
+          {visible.map(({ tab, mark }) => (
+            <div key={tab.id} role="presentation" className="group/tab relative flex min-w-36 max-w-56 shrink-0 border-0 border-r border-solid border-line @max-[640px]/chat:min-w-24 @max-[640px]/chat:max-w-36 max-[540px]:only:min-w-0 max-[540px]:only:shrink">
+              <Tabs.Tab
+                value={tab.id}
+                title={tabName(tab)}
+                className="flex min-w-0 flex-1 items-center gap-1.5 border-0 bg-transparent py-0 pr-8 pl-3 text-13 text-ink-2 outline-none hover:bg-black/[0.025] focus-visible:-outline-offset-2 focus-visible:outline-2 focus-visible:outline-ink/40 aria-selected:bg-black/5 aria-selected:font-medium aria-selected:text-ink aria-selected:shadow-[inset_0_-2px_var(--color-ink)]"
               >
-                {!t.main && (
-                  <MenuItem icon={PencilEdit02Icon} onSelect={() => setRenaming(t.title)} disabled={offline}>
-                    Rename tab
-                  </MenuItem>
-                )}
-                <MenuItem icon={MessageAdd01Icon} onSelect={props.onFresh} disabled={busy || bot.state !== "ready"}>
-                  New conversation
-                </MenuItem>
-                {!t.main && (
-                  <>
-                    <MenuSeparator />
-                    <MenuItem icon={Cancel01Icon} onSelect={props.onClose} disabled={offline}>
-                      Close tab
-                    </MenuItem>
-                  </>
-                )}
-              </Menu>
-            ) : (
-              <TabButton key={t.id} tab={t} mark={mark} selected={false} onClick={() => props.onTab(t.id)} />
-            );
-          })}
-          <HeadButton icon={PlusSignIcon} label="New tab" size={16} onClick={props.onNewTab} disabled={offline || bot.state === "deleting"} className="mb-1.5" />
-        </nav>
-        <span className="flex-1" />
-        <HeadButton
-          icon={ComputerIcon}
+                {(tab.automation || mark) && <SessionIcon tab={tab} mark={mark} size={14} />}
+                <span className="truncate">{tabName(tab)}</span>
+              </Tabs.Tab>
+              <button
+                type="button"
+                aria-label={`Close ${tabName(tab)}`}
+                title="Close session"
+                tabIndex={tab.id === current.id ? 0 : -1}
+                onClick={() => onCloseTab(tab)}
+                className="pointer-events-none absolute top-1/2 right-1.75 grid size-4.5 -translate-y-1/2 place-items-center rounded-sm border-0 bg-transparent p-0 text-ink-3 opacity-0 outline-none after:absolute after:-inset-0.75 group-hover/tab:pointer-events-auto group-hover/tab:opacity-100 hover:text-ink focus-visible:opacity-100 focus-visible:shadow-focus"
+              >
+                <Icon icon={Cancel01Icon} size={13} />
+              </button>
+            </div>
+          ))}
+        </Tabs.List>
+      </div>
+      <AddButton size="sm" label="New session" onClick={onNewTab} disabled={disabled} />
+    </div>
+  );
+}
+
+function SessionActions(props: Props) {
+  const { bot, tab } = props;
+  const busy = props.live !== null;
+  const offline = props.link !== "open";
+  const [renaming, setRenaming] = useState<string | null>(null);
+  return (
+    <>
+      <div className="ml-auto flex shrink-0 items-center gap-0.5">
+        <SessionMenu
+          tab={tab}
+          disabled={offline || bot.state === "deleting"}
+          onDelete={props.onDeleteTab}
+          trigger={<IconButton icon={MoreHorizontalIcon} iconSize={22} label="Session actions" />}
+        >
+          {!tab.main && (
+            <MenuItem icon={PencilEdit02Icon} onSelect={() => setRenaming(tab.title)} disabled={offline}>Rename session</MenuItem>
+          )}
+          <MenuItem icon={MessageAdd01Icon} onSelect={props.onFresh} disabled={busy || bot.state !== "ready"}>New conversation</MenuItem>
+          <Submenu icon={MessageMultiple01Icon} label="All sessions" width={240}>
+            {props.sessions.map(({ tab: session, mark }) => (
+              <MenuItem
+                key={session.id}
+                disabled={session.closedAt !== null && offline}
+                checked={session.id === tab.id}
+                lead={<SessionIcon tab={session} mark={mark} />}
+                onSelect={() => session.id !== tab.id && props.onOpenTab(session.id)}
+              >
+                {tabName(session)}
+              </MenuItem>
+            ))}
+          </Submenu>
+        </SessionMenu>
+        <IconButton
+          icon={ComputerTerminal01Icon}
           label={tab.view === "terminal" ? "Back to chat" : "Open in terminal"}
-          pressed={tab.view === "terminal"}
+          aria-pressed={tab.view === "terminal"}
           onClick={() => props.onView(tab.view === "terminal" ? "chat" : "terminal")}
           disabled={offline || bot.state !== "ready" || tab.view === "returning" || (tab.view !== "terminal" && busy)}
-          className="mb-2"
         />
-        <HeadButton icon={InformationCircleIcon} label="Bot info" pressed={props.info} onClick={props.onInfo} className="mb-2" />
-      </header>
-      <ModelPicker
-        open={picking}
-        catalogs={props.catalogs}
-        harness={tab.harness}
-        harnesses={bot.harnesses ?? ["claude"]}
-        botHarness={bot.harness ?? "claude"}
-        running={tab.running}
-        model={tab.model}
-        effort={tab.effort}
-        efforts={bot.efforts}
-        onPick={props.onModel}
-        onClose={() => setPicking(false)}
-      />
+        <IconButton icon={InformationCircleIcon} label="Bot info" aria-pressed={props.info} onClick={props.onInfo} />
+      </div>
       <Dialog
         open={renaming !== null}
         onOpenChange={(open) => !open && setRenaming(null)}
-        title="Rename tab"
+        title="Rename session"
         footer={
           <>
             <Button variant="ghost" onClick={() => setRenaming(null)}>
@@ -262,28 +277,191 @@ export function Chat(props: Props) {
             setRenaming(null);
           }}
         >
-          <Input value={renaming ?? ""} maxLength={TAB_TITLE_LIMIT} onChange={(e) => setRenaming(e.target.value)} aria-label="Tab name" autoFocus />
+          <Input value={renaming ?? ""} maxLength={TAB_TITLE_LIMIT} onChange={(e) => setRenaming(e.target.value)} name="title" aria-label="Session name" autoFocus />
         </form>
       </Dialog>
+    </>
+  );
+}
+
+function updateScrollFade(el: HTMLDivElement) {
+  const bottom = el.scrollHeight - el.clientHeight - el.scrollTop;
+  const fade = (distance: number) => `${Math.max(0, Math.min(28, distance))}px`;
+  el.style.setProperty("--fade-top", fade(el.scrollTop));
+  el.style.setProperty("--fade-bottom", fade(bottom));
+}
+
+function followConversation(el: HTMLDivElement, reading: Element | null) {
+  if (!reading || !el.contains(reading)) {
+    el.scrollTop = el.scrollHeight;
+    return;
+  }
+  // Keep the disclosure in view while its transcript loads.
+  const offset = reading.getBoundingClientRect().top - el.getBoundingClientRect().top;
+  el.scrollTop += Math.max(0, offset - el.clientHeight / 3);
+}
+
+function Conversation(props: Props) {
+  const { bot, tab, messages, pending, live, link, onSend } = props;
+  const { closing, reveal } = useReplyTransition(live);
+  const writing = live ?? (closing && !messages.some((m) => m.role === "bot" && m.turn === closing.turn.id) ? closing : null);
+  const answer = useCallback((text: string) => onSend(text, []), [onSend]);
+  const models = props.catalogs[tab.harness] ?? [];
+  const scroller = useRef<HTMLDivElement>(null);
+  const top = useRef<HTMLDivElement>(null);
+  const scroll = useRef(new ConversationScroll());
+  const reading = useRef<Element | null>(null);
+  const [newContent, setNewContent] = useState(false);
+  const [loadingOlder, setLoadingOlder] = useState(false);
+
+  const busy = live !== null;
+  const lastWake = useRef(0);
+  useEffect(() => {
+    if (bot.online) lastWake.current = 0;
+  }, [bot.online]);
+
+  function composing() {
+    if (bot.paused || bot.waiting !== undefined || bot.state !== "ready" || busy || link !== "open" || document.hidden) return;
+    const now = Date.now();
+    if (now - lastWake.current < (bot.online ? 5_000 : RING_AGAIN_MS)) return;
+    lastWake.current = now;
+    props.onWake();
+  }
+
+  const terminal = tab.view === "terminal" && !!tab.ticket;
+  const actions = useAbilityActions(bot.id, props.infoSeq);
+  const [picking, setPicking] = useState(false);
+  const offline = link !== "open";
+  const making = bot.state === "making";
+  const empty = bot.state !== "failed" && !conversationStarted(messages) && pending.length === 0 && !busy;
+
+  /** `/model` and `/effort` act here, as in Claude Code, so the Desk knows the model the tab runs on. */
+  function command(text: string): boolean {
+    const asked = modelCommand(text, models, tab, bot.efforts);
+    if (asked === null) return false;
+    if (asked.kind === "pick") setPicking(true);
+    else props.onModel(asked.model, asked.effort, tab.harness);
+    return true;
+  }
+
+  const jumpToLatest = useCallback(() => {
+    scroll.current.following = true;
+    reading.current = null;
+    setNewContent(false);
+    const el = scroller.current;
+    if (!el) return;
+    el.scrollTop = el.scrollHeight;
+    scroll.current.measure(el);
+  }, []);
+
+  const latest = messages.at(-1);
+  useLayoutEffect(() => {
+    if (!scroll.current.following && latest?.role && latest.role !== "owner") setNewContent(true);
+  }, [latest?.id, latest?.role, latest?.text]);
+
+  useLayoutEffect(() => {
+    if (!scroll.current.following && (writing?.draft || writing?.steps.length)) setNewContent(true);
+  }, [writing?.draft, writing?.steps]);
+
+  useLayoutEffect(() => {
+    if (scroll.current.following) jumpToLatest();
+  }, [jumpToLatest, latest?.id, live?.turn.id, pending.length]);
+
+  useEffect(() => {
+    const el = scroller.current;
+    if (!el) return;
+    const observer = new ResizeObserver(() => {
+      if (scroll.current.following) {
+        followConversation(el, reading.current);
+        if (reading.current && !atBottom(el)) scroll.current.following = false;
+      } else if (atBottom(el)) {
+        jumpToLatest();
+      }
+      scroll.current.measure(el);
+      updateScrollFade(el);
+    });
+    observer.observe(el);
+    if (el.firstElementChild) observer.observe(el.firstElementChild);
+    return () => observer.disconnect();
+  }, [jumpToLatest]);
+
+  useEffect(() => {
+    const el = top.current;
+    if (!el || props.complete) return;
+    const observer = new IntersectionObserver(async ([entry]) => {
+      if (!entry?.isIntersecting || loadingOlder) return;
+      const box = scroller.current!;
+      const first = el.nextElementSibling;
+      const before = first?.getBoundingClientRect().top;
+      setLoadingOlder(true);
+      await props.onOlder().finally(() => setLoadingOlder(false));
+      requestAnimationFrame(() => {
+        if (first?.isConnected && first !== el.nextElementSibling && before !== undefined) {
+          box.scrollTop += first.getBoundingClientRect().top - before;
+        }
+      });
+    });
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [props, loadingOlder]);
+
+  const modelButton = (
+    <button
+      type="button"
+      aria-label={`Model: ${modelName(models, tab.model)}${tab.effort ? `, ${effortLabel(tab.effort)} effort` : ""}`}
+      onClick={() => setPicking(true)}
+      disabled={offline}
+      className="m-0 flex h-6.5 min-w-0 cursor-pointer items-center gap-1.5 rounded-md border-0 bg-transparent px-2.5 py-0 font-sans text-13 text-ink-2 outline-none hover:bg-subtle hover:text-ink focus-visible:shadow-focus disabled:cursor-default disabled:opacity-45"
+    >
+      <HarnessLogo harness={tab.harness} size={14} />
+      <span className="truncate">{modelName(models, tab.model)}</span>
+      {tab.effort && <span className="text-ink-3">{effortLabel(tab.effort)}</span>}
+      <Icon icon={ArrowDown01Icon} size={14} className="text-ink-3" />
+    </button>
+  );
+
+  return (
+    <>
+      <ModelPicker
+        open={picking}
+        catalogs={props.catalogs}
+        harness={tab.harness}
+        harnesses={bot.harnesses ?? ["claude"]}
+        botHarness={bot.harness ?? "claude"}
+        running={tab.running}
+        model={tab.model}
+        effort={tab.effort}
+        efforts={bot.efforts}
+        onPick={props.onModel}
+        onClose={() => setPicking(false)}
+      />
       <div
         hidden={terminal}
         ref={scroller}
-        className="min-h-0 flex-1 overflow-y-auto overscroll-contain"
+        data-new-content={newContent || undefined}
+        className="conversation-scroll min-h-0 flex-1 overflow-y-auto overscroll-contain"
+        onClickCapture={(e) => {
+          const target = e.target as Element;
+          reading.current = target.closest(".process summary") ?? target.closest(".process");
+        }}
         onScroll={(e) => {
           const el = e.currentTarget;
-          stuck.current = el.scrollHeight - el.scrollTop - el.clientHeight < 48;
+          const following = scroll.current.following;
+          scroll.current.scrolled(el);
+          if (!following && scroll.current.following) jumpToLatest();
+          updateScrollFade(el);
         }}
       >
-        <div className={cx("mx-auto flex w-full max-w-[820px] flex-col gap-4.5 px-7 pt-7 pb-2 max-md:px-4 max-md:pt-5", empty && "h-full")}>
+        <div className={cx("thread mx-auto flex flex-col gap-6 px-5 pt-2 pb-4 max-md:gap-5 max-md:px-1 max-md:pt-0", empty && "h-full")}>
           <div ref={top} className="min-h-px text-center text-13 text-ink-3">
             {!props.complete && messages.length > 0 && loadingOlder ? "Loading…" : null}
           </div>
           {empty && <Empty bot={bot} main={tab.main} />}
           {!empty && messages.map((m) => (
-            <Message key={m.id} message={m} bot={bot} onAnswer={answer} offline={offline} active={!m.card || m.card.ability === BUILT_IN || actions.active.includes(m.card.ability)} />
+            <Message key={m.id} message={m} reveal={m.role === "bot" && m.turn === reveal?.turn ? reveal : undefined} onAnswer={answer} offline={offline} active={!m.card || m.card.ability === BUILT_IN || actions.active.includes(m.card.ability)} />
           ))}
           {pending.map((p) => (
-            <div key={p.clientId} className="flex max-w-[520px] flex-col items-end gap-1.5 self-end">
+            <div key={p.clientId} className="owner flex max-w-[min(88%,560px)] flex-col items-end gap-1.5 self-end">
               <Attachments items={p.attachments} />
               {p.text && <div className={cx(OWNER_BUBBLE, p.failed ? "shadow-[inset_0_0_0_1px_var(--color-bad)]" : "opacity-70")}>{p.text}</div>}
               <p className="m-0 text-12 text-ink-3">
@@ -300,8 +478,20 @@ export function Chat(props: Props) {
               </p>
             </div>
           ))}
-          {live && !waitsPaused && <LiveTurn live={live} label={progress} />}
+          {writing && <LiveTurn key={writing.turn.id} bot={bot} live={writing} running={props.running} reveal={writing.turn.id === reveal?.turn ? reveal : undefined} />}
         </div>
+      </div>
+      <div hidden={terminal} className="relative z-10 h-0 shrink-0" aria-live="polite">
+        {newContent && (
+          <button
+            type="button"
+            onClick={jumpToLatest}
+            className="absolute bottom-3 left-1/2 inline-flex h-9 -translate-x-1/2 cursor-pointer items-center gap-1.5 rounded-full border-0 bg-white pr-4 pl-3 font-sans text-13 font-medium whitespace-nowrap text-ink shadow-[0_0_0_1px_var(--color-line),0_3px_12px_rgb(0_0_0/0.10)] outline-none hover:bg-canvas focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ink/40 motion-safe:transition-[translate,opacity] motion-safe:starting:translate-y-1 motion-safe:starting:opacity-0"
+          >
+            <Icon icon={ArrowDown02Icon} size={16} />
+            New content
+          </button>
+        )}
       </div>
       {bot.state === "failed" && (
         <Banner tone="bad" action={<Button size="sm" onClick={props.onRetry}>Try again</Button>}>
@@ -336,11 +526,11 @@ export function Chat(props: Props) {
           onStop={props.onStop}
         />
       )}
-    </section>
+    </>
   );
 }
 
-const OWNER_BUBBLE = "rounded-xl bg-subtle px-4 py-2.5 text-15 leading-[1.6] whitespace-pre-wrap [overflow-wrap:anywhere]";
+const OWNER_BUBBLE = "max-w-full rounded-[19px] bg-subtle px-4 py-2 text-15 leading-[1.5] whitespace-pre-wrap [overflow-wrap:anywhere]";
 
 /** What an empty tab shows: the computer being set up, a new bot ready for its first message, or a new line of work. */
 function Empty({ bot, main }: { bot: BotView; main: boolean }) {
@@ -353,9 +543,7 @@ function Empty({ bot, main }: { bot: BotView; main: boolean }) {
   return (
     <div className="grid flex-1 place-items-center p-6">
       <div className="flex max-w-95 flex-col items-center text-center">
-        <span aria-hidden="true" className="grid size-12 place-items-center overflow-hidden rounded-[14px] border border-solid border-line bg-subtle text-18 font-semibold text-ink-2">
-          <BotFace name={bot.name} image={bot.avatar} />
-        </span>
+        <BotFace seed={bot.avatarSeed} image={bot.avatar} variant="illustration" />
         <h3 className="m-0 mt-4 text-18 font-semibold tracking-[-0.01em]">{title}</h3>
         <p className="m-0 mt-1.5 text-14 text-ink-2">{body}</p>
         {bot.state === "making" && (
@@ -368,67 +556,13 @@ function Empty({ bot, main }: { bot: BotView; main: boolean }) {
   );
 }
 
-function TabButton({ tab, mark, selected, ...props }: React.ButtonHTMLAttributes<HTMLButtonElement> & { tab: TabView; mark: Mark; selected: boolean }) {
-  return (
-    <button
-      type="button"
-      role="tab"
-      aria-selected={selected}
-      title={tabName(tab)}
-      className={cx(
-        "-mb-px m-0 flex max-w-50 shrink-0 cursor-pointer items-center gap-2 border-0 border-b-2 border-solid bg-transparent px-3 pt-2 pb-2.5 font-sans text-13 outline-none focus-visible:text-ink",
-        selected ? "border-ink font-medium text-ink" : "border-transparent text-ink-3 hover:text-ink-2",
-      )}
-      {...props}
-    >
-      {mark === "running" ? (
-        <Spinner />
-      ) : tab.automation ? (
-        <Icon icon={tab.openedBy === "rule" ? FlashIcon : Clock01Icon} size={12} label={tab.openedBy === "rule" ? "Opened by a rule" : "Opened by a routine"} />
-      ) : null}
-      <span className="truncate">{tabName(tab)}</span>
-      {mark && mark !== "running" && <span aria-label={MARK_LABEL[mark]} className={cx("size-1.75 shrink-0 rounded-full", mark === "question" ? "bg-attn" : mark === "unread" ? "bg-ink" : "shadow-[inset_0_0_0_1.5px_var(--color-ink-3)]")} />}
-    </button>
-  );
-}
-
-function HeadButton({ icon, label, pressed, size = 18, className, ...props }: React.ButtonHTMLAttributes<HTMLButtonElement> & { icon: IconData; label: string; pressed?: boolean; size?: number }) {
-  return (
-    <button
-      type="button"
-      aria-label={label}
-      title={label}
-      aria-pressed={pressed}
-      className={cx(
-        "m-0 grid size-7.5 shrink-0 cursor-pointer place-items-center rounded-md border-0 p-0 outline-none hover:bg-subtle hover:text-ink focus-visible:shadow-focus disabled:cursor-default disabled:bg-transparent disabled:opacity-45",
-        pressed ? "bg-subtle text-ink" : "bg-transparent text-ink-2",
-        className,
-      )}
-      {...props}
-    >
-      <Icon icon={icon} size={size} />
-    </button>
-  );
-}
-
 function Banner({ tone = "quiet", action, children }: { tone?: "quiet" | "bad"; action?: React.ReactNode; children: React.ReactNode }) {
   return (
-    <div role="status" className={cx("mx-auto mt-2 flex w-[calc(100%-56px)] max-w-[820px] items-center gap-3 rounded-field px-3.5 py-2 text-13 max-md:w-[calc(100%-32px)]", tone === "bad" ? "bg-bad-soft text-bad-ink" : "bg-subtle text-ink-2")}>
+    <div role="status" className={cx("thread mx-auto mt-2 flex items-center gap-3 rounded-field px-3.5 py-2 text-13", tone === "bad" ? "bg-bad-soft text-bad-ink" : "bg-subtle text-ink-2")}>
       <span className="min-w-0 flex-1">{children}</span>
       {action}
     </div>
   );
-}
-
-const MARK_LABEL: Record<NonNullable<Mark>, string> = {
-  question: "Asks you something",
-  running: "Working",
-  queued: "Waiting to run",
-  unread: "New reply",
-};
-
-function tabName(tab: TabView): string {
-  return tab.main ? "Main" : tab.title || "New tab";
 }
 
 /** A note's text with its https links made links, such as where the owner decides an approval. */
@@ -451,7 +585,7 @@ const AbilityCard = lazy(() => import("./Cards").then((m) => ({ default: m.Abili
   default: ({ card }: { card: NonNullable<MessageView["card"]> }) => <p className="note">{cardLine(card)} · Reload to view card</p>,
 })));
 
-const Message = memo(function Message({ message, bot, onAnswer, offline, active }: { active: boolean; message: MessageView; bot: BotView; onAnswer: (text: string) => void; offline: boolean }) {
+const Message = memo(function Message({ message, reveal, onAnswer, offline, active }: { active: boolean; message: MessageView; reveal?: ReplyMotion; onAnswer: (text: string) => void; offline: boolean }) {
   if (message.role === "divider") return <p className="divider">New conversation</p>;
   if (message.role === "note") return <p className="note">{linked(message.text)}</p>;
   if (message.role === "card" && message.card) {
@@ -463,7 +597,7 @@ const Message = memo(function Message({ message, bot, onAnswer, offline, active 
   }
   if (message.role === "owner")
     return (
-      <div className="flex max-w-[520px] flex-col items-end gap-1.5 self-end">
+      <div className="owner flex max-w-[min(88%,560px)] flex-col items-end gap-1.5 self-end">
         <Attachments items={message.attachments} />
         {message.text && (
           <div className={OWNER_BUBBLE}>
@@ -472,30 +606,39 @@ const Message = memo(function Message({ message, bot, onAnswer, offline, active 
         )}
       </div>
     );
-  const note = outcomeNote(message.outcome);
   return (
-    <div className="flex flex-col gap-3">
-      {message.process && message.turn && <Process turn={message.turn} process={message.process} />}
-      {message.text && (
-        <div className="flex gap-3">
-          <span aria-hidden="true" className="grid size-7 shrink-0 place-items-center overflow-hidden rounded-md border border-solid border-line bg-subtle text-12 font-semibold text-ink-2">
-            <BotFace name={bot.name} image={bot.avatar} />
-          </span>
-          <div className="min-w-0 flex-1">
-            <div className="text-14 leading-[1.6] font-medium">
-              {bot.name}
-              <span className="ml-1.5 text-13 font-normal text-ink-3">{new Date(message.at).toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit" })}</span>
-            </div>
-            <div className="reply mt-0.5">
-              <MessageText>{message.text}</MessageText>
-            </div>
-          </div>
-        </div>
-      )}
-      {note && <p className={cx("m-0 text-13", message.outcome?.kind === "done" ? "text-ink-3" : "text-bad")}>{note}</p>}
-    </div>
+    <BotReply
+      turn={message.turn}
+      reveal={reveal}
+      process={message.process}
+      text={message.text}
+      outcome={message.outcome}
+    />
   );
 });
+
+function BotReply({ turn, process, text, status, startedAt, outcome, reveal }: {
+  turn: string | null;
+  reveal?: ReplyMotion;
+  process: ProcessView | null;
+  text: string;
+  status?: string;
+  startedAt?: number;
+  outcome?: Outcome | null;
+}) {
+  const note = outcomeNote(outcome ?? null);
+  const streaming = status !== undefined;
+  if (!streaming && !text && !note && !process) return null;
+  return (
+    <article className="flex min-w-0 flex-col gap-1.5">
+      {turn && (process || (streaming && !text)) && (
+        <Process turn={turn} process={process} status={status} startedAt={startedAt} hasReply={!!text.trim() || !!note} />
+      )}
+      {text && <ReplyText streaming={streaming} reveal={reveal}>{text}</ReplyText>}
+      {note && <p className={cx("m-0 text-13 [overflow-wrap:anywhere]", outcome?.kind === "stopped" ? "text-ink-3" : "text-bad")}>{note}</p>}
+    </article>
+  );
+}
 
 function OwnerText({ text }: { text: string }) {
   const c = leadingCommand(text);
@@ -528,27 +671,30 @@ function outcomeNote(outcome: Outcome | null): string | null {
   }
 }
 
-/** A running turn: what it said and did so far, the text streaming in last, all as narration. Only its final reply,
- * once the turn ends, takes a bubble, because until then no text is known to be the reply. */
-function LiveTurn({ live, label }: { live: Live; label: string }) {
-  const steps = withDraft(live.steps, live.draft);
-  return (
-    <div className="flex flex-col gap-1.5" aria-live="polite">
-      {steps.length > 0 && <Process turn={live.turn.id} process={{ steps, omitted: 0 }} live />}
-      {steps.at(-1)?.kind !== "tool" && (
-        <span className="flex items-center gap-2 text-14 text-ink-3">
-          <Spinner />
-          {label}
-        </span>
-      )}
-    </div>
-  );
+function progressLabel(bot: BotView, live: Live, running: number, writing: boolean): string {
+  if (writing) return "Writing";
+  if (live.steps.length) return "Working";
+  if (live.turn.state === "queued") {
+    if (bot.paused && !bot.online) return "Paused";
+    if (running >= RUNNING_TABS) return `Waiting for ${running} running sessions`;
+  }
+  if (bot.online || live.turn.state === "started") return "Thinking";
+  if (bot.waiting === undefined) return "Waking up";
+  return bot.waiting === 1 ? "Waiting for your other bot" : `Waiting for ${bot.waiting} other bots`;
 }
 
-function withDraft(steps: ProcessStep[], draft: string): ProcessStep[] {
-  if (!draft) return steps;
-  const settled = steps.at(-1)?.kind === "text" ? steps.slice(0, -1) : steps;
-  return [...settled, { kind: "text", text: draft }];
+function LiveTurn({ bot, live, running, reveal }: { bot: BotView; live: Live; running: number; reveal?: ReplyMotion }) {
+  const { steps, text } = liveReply(live);
+  return (
+    <BotReply
+      turn={live.turn.id}
+      reveal={reveal}
+      process={steps.length ? { steps, omitted: 0 } : null}
+      text={text}
+      status={progressLabel(bot, live, running, !!text)}
+      startedAt={live.turn.startedAt}
+    />
+  );
 }
 
 function Attachments({ items }: { items: AttachmentRef[] | undefined }) {
@@ -694,7 +840,7 @@ function Composer(props: {
     if (!ready) return;
     if (uploads.length === 0 && props.onCommand(text.trim())) {
       setText("");
-    setQuestion(null);
+      setQuestion(null);
       return;
     }
     props.onSend(text.trim(), uploads.map((u) => u.ref!));
@@ -706,7 +852,12 @@ function Composer(props: {
 
   return (
     <form
-      className={cx("composer mx-auto mt-3 mb-[calc(--spacing(5)+env(safe-area-inset-bottom))] flex w-[calc(100%-56px)] max-w-[820px] flex-col gap-2 rounded-xl border border-solid border-line bg-white pt-3.5 pr-3.5 pb-2.5 pl-4 shadow-[0_1px_2px_rgb(28_25_23/0.04)] max-md:mb-[calc(--spacing(3)+env(safe-area-inset-bottom))] max-md:w-[calc(100%-24px)]", props.locked && "opacity-55")}
+      className={cx(
+        "thread composer mx-auto mt-2 flex flex-col border-0 border-t border-solid border-line bg-white pt-3.5 transition-[border-color,box-shadow]",
+        "max-md:w-full max-md:gap-2 max-md:px-3 max-md:pb-[calc(--spacing(2.5)+env(safe-area-inset-bottom))]",
+        "md:mb-[calc(--spacing(5)+env(safe-area-inset-bottom))] md:gap-3 md:rounded-[22px] md:border md:border-line-2 md:px-3.5 md:pb-2.5 md:shadow-[0_2px_6px_rgb(0_0_0/0.025)] md:focus-within:border-ink/25 md:focus-within:shadow-[0_2px_10px_rgb(0_0_0/0.05)]",
+        props.locked && "opacity-55",
+      )}
       onSubmit={(e) => {
         e.preventDefault();
         submit();
@@ -784,7 +935,7 @@ function Composer(props: {
         placeholder={props.placeholder}
         name="message"
         aria-label="Message"
-        className="m-0 block max-h-50 min-h-6 w-full resize-none border-0 bg-transparent px-0.5 py-0.5 font-sans text-15 leading-[1.6] text-ink outline-none placeholder:text-ink-3 disabled:bg-transparent max-sm:text-16"
+        className="m-0 block max-h-50 min-h-6 w-full resize-none border-0 bg-transparent px-1 py-0.5 font-sans text-15 leading-[1.6] text-ink outline-none placeholder:text-ink-3 disabled:bg-transparent max-md:text-14"
         onChange={(e) => {
           if (e.target.value) props.onCompose();
           setText(e.target.value);
@@ -824,10 +975,11 @@ function Composer(props: {
           }
         }}
       />
-      <div className="mt-2 flex items-center gap-1.5 text-ink-2">
+      <div className="mt-3 flex items-center gap-1.5 text-ink-2 max-md:mt-1">
         <input
           ref={picker}
           type="file"
+          name="attachments"
           multiple
           hidden
           onChange={(e) => {
@@ -835,25 +987,24 @@ function Composer(props: {
             e.target.value = "";
           }}
         />
-        <button
-          type="button"
-          aria-label="Attach files"
-          title="Attach files"
+        <IconButton
+          icon={PlusIcon}
+          iconSize={17}
+          strokeWidth={2.25}
+          label="Attach files"
           disabled={offline}
           onClick={() => picker.current?.click()}
-          className="m-0 -ml-1.5 grid size-7.5 cursor-pointer place-items-center rounded-md border-0 bg-transparent p-0 text-ink-2 outline-none hover:bg-subtle hover:text-ink focus-visible:shadow-focus disabled:cursor-default disabled:opacity-45"
-        >
-          <Icon icon={PlusSignIcon} size={18} />
-        </button>
+          className="-ml-px not-hover:text-ink-3/80"
+        />
         <span className="flex-1" />
         {props.model}
         {busy ? (
-          <button type="button" onClick={props.onStop} aria-label="Stop" title="Stop" className="m-0 grid size-8 cursor-pointer place-items-center rounded-full border-0 bg-ink p-0 text-white outline-none hover:bg-ink/90 focus-visible:shadow-focus">
+          <button type="button" onClick={props.onStop} aria-label="Stop" title="Stop" className="m-0 grid size-7 shrink-0 cursor-pointer place-items-center rounded-full border-0 bg-ink p-0 text-white outline-none hover:bg-ink/90 focus-visible:shadow-focus">
             <span className="block size-2.5 rounded-[2px] bg-white" />
           </button>
         ) : (
-          <button aria-label="Send" title="Send" disabled={!ready} className="m-0 grid size-8 cursor-pointer place-items-center rounded-full border-0 bg-ink p-0 text-white outline-none hover:bg-ink/90 focus-visible:shadow-focus disabled:cursor-default disabled:bg-ink/45">
-            <Icon icon={ArrowUp02Icon} size={16} strokeWidth={2} />
+          <button aria-label="Send" title="Send" disabled={!ready} className="m-0 grid size-7 shrink-0 cursor-pointer place-items-center rounded-full border-0 bg-ink p-0 text-white outline-none hover:bg-ink/90 focus-visible:shadow-focus disabled:cursor-default disabled:bg-ink/65 disabled:opacity-100">
+            <Icon icon={ArrowUp02Icon} size={19} strokeWidth={2} />
           </button>
         )}
       </div>

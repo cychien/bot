@@ -125,7 +125,7 @@ async function run(ws) {
         const tab = crypto.randomUUID();
         await exchange(ws, { t: "tab", bot, tab, op: "open" }, (f) => f.kind === "tab" && f.tab.id === tab);
         if (mode === "focused") {
-          ws.send(JSON.stringify({ t: "focus", bot, tab }));
+          ws.send(JSON.stringify({ t: "focus", bot, tab, composing: true }));
           await sleep(150);
         }
         await measure(ws, harness, tab, mode);

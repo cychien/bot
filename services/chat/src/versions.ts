@@ -1,7 +1,7 @@
 import { type ComposerOffers, type SetupReport, type Installed, abilityViews, activeManifest, catalog, composerFor } from "./abilities";
 import { type Automation, type AutomationBody, type AutomationRun, type BotConnection, automationProblems, needsOwner, nextDue } from "./automations";
 import type { Applied } from "./bucky";
-import { bundle, parseChange, type Item, type Settings, type Version } from "./config";
+import { bundle, memoryContext, MEMORY_CONTEXT_LIMIT, parseChange, type Item, type Profile, type Settings, type Version } from "./config";
 
 interface Stored extends Record<string, SqlStorageValue> {
   id: number;
@@ -32,6 +32,48 @@ export class Versions {
 
   sharedRev() {
     return this.sql.exec<{ rev: number }>("SELECT coalesce(max(id),0) AS rev FROM config_versions WHERE scope = '*' AND state = 'applied'").one().rev;
+  }
+
+  mergeRoles() {
+    return this.storage.transactionSync(() => {
+      this.sql.exec("UPDATE config_versions SET kind = 'role' WHERE scope = '*' AND kind = 'instructions'");
+      const bots = this.sql.exec<{ name: string; label: string; job: string; created_at: number }>(
+        `SELECT name, coalesce(label, name) AS label, coalesce(job, '') AS job, created_at FROM projects
+         WHERE name IN (SELECT scope FROM config_versions WHERE kind IN ('soul', 'instructions') AND state = 'applied')`,
+      ).toArray();
+      const changed = new Map<string, number>();
+      for (const bot of bots) {
+        const initial = this.newest(bot.name, "profile", "", 1);
+        let profile: Profile = initial?.body ? JSON.parse(initial.body) : { name: bot.label, job: bot.job };
+        if (!initial) this.insertInitialProfile(bot.name, profile, bot.created_at);
+
+        // Free the version numbers while replaying all three histories in order, keeping card and Undo IDs intact.
+        this.sql.exec("UPDATE config_versions SET kind = 'old_profile' WHERE scope = ? AND kind = 'profile' AND version > 0", bot.name);
+        const rows = this.sql.exec<{ id: number; kind: "old_profile" | "soul" | "instructions"; body: string | null }>(
+          "SELECT id, kind, body FROM config_versions WHERE scope = ? AND kind IN ('old_profile', 'soul', 'instructions') AND state = 'applied' ORDER BY id", bot.name,
+        ).toArray();
+        const parts = { soul: "", instructions: "" };
+        let job = profile.job;
+        for (const [index, row] of rows.entries()) {
+          if (row.kind === "old_profile") profile = JSON.parse(row.body!);
+          else parts[row.kind] = row.body ? JSON.parse(row.body).text : "";
+          const paragraphs = [profile.job, parts.soul, parts.instructions].map((part) => part.trim()).filter(Boolean);
+          job = [...new Set(paragraphs)].join("\n\n");
+          this.sql.exec("UPDATE config_versions SET kind = 'profile', version = ?, body = ? WHERE id = ?", index + 1, JSON.stringify({ name: profile.name, job }), row.id);
+        }
+        this.sql.exec(
+          `UPDATE projects SET job = ?, rev = max(rev, settings_rev) + 1, settings_rev = max(rev, settings_rev) + 1,
+           synced_detail = NULL WHERE name = ?`, job, bot.name,
+        );
+        changed.set(bot.name, rows.at(-1)!.id);
+      }
+      this.sql.exec("INSERT INTO settings (key, value) VALUES ('roles_merged', '1')");
+      return changed;
+    });
+  }
+
+  private insertInitialProfile(scope: string, profile: Profile, at: number) {
+    this.sql.exec("INSERT INTO config_versions(scope, kind, key, version, body, author, state, at) VALUES (?, 'profile', '', 0, ?, 'initial', 'applied', ?)", scope, JSON.stringify(profile), at);
   }
 
   private snapshot(scope: string) {
@@ -66,6 +108,10 @@ export class Versions {
     const rev = Math.max(runtimeRev, Number(project?.settings_rev ?? 0));
     const history = this.sql.exec(
       `SELECT id, kind, key, version, body IS NULL AS removed, author, undoes, at, toggle,
+         CASE WHEN kind = 'profile' THEN json_extract(body, '$.name') = (SELECT json_extract(p.body, '$.name') FROM config_versions p
+           WHERE p.scope = v.scope AND p.kind = 'profile' AND p.key = '' AND p.version = v.version - 1) END AS role_only,
+         CASE WHEN kind = 'memory' THEN json_extract(coalesce(body, (SELECT p.body FROM config_versions p
+           WHERE p.scope = v.scope AND p.kind = 'memory' AND p.key = v.key AND p.version = v.version - 1)), '$.title') END AS memory_title,
          (SELECT json_extract(p.body, '$.trigger.on') FROM config_versions p WHERE p.scope = v.scope AND p.kind = v.kind AND p.key = v.key
             AND p.state = 'applied' AND p.body IS NOT NULL AND p.version <= v.version ORDER BY p.version DESC LIMIT 1) AS trigger_on,
          (SELECT p.body IS NOT NULL FROM config_versions p WHERE p.scope = v.scope AND p.kind = v.kind AND p.key = v.key
@@ -75,8 +121,10 @@ export class Versions {
       id: Number(row.id), kind: row.kind as Item["kind"], key: String(row.key), version: Number(row.version), at: Number(row.at),
       removed: Boolean(row.removed), undoes: row.undoes === null ? null : Number(row.undoes), author: String(row.author),
       ...(row.toggle ? { toggle: JSON.parse(String(row.toggle)) } : {}),
+      ...(row.role_only ? { roleOnly: true as const } : {}),
+      ...(row.memory_title ? { memoryTitle: String(row.memory_title) } : {}),
       ...(row.trigger_on === "event" ? { rule: true as const } : {}),
-      ...(!row.removed && !row.existed && (row.kind === "skill" || row.kind === "automation" || row.kind === "ability") ? { added: true as const } : {}),
+      ...(!row.removed && !row.existed && row.kind !== "profile" && row.kind !== "role" ? { added: true as const } : {}),
       ...(row.existed && row.kind === "ability" && row.author === "bucky" ? { fixed: true as const } : {}),
     }));
     const runs = this.runs(scope);
@@ -112,6 +160,7 @@ export class Versions {
       if (change.op === "undo" && latest?.undoes === change.id) return { id: latest.id, duplicate: true };
       if (base !== undefined && base !== current.rev) return { error: "Settings changed on another device. Reload before saving." };
       if (change.op === "remove" && !latest?.body) {
+        if (kind === "memory") return { error: "Memory not found." };
         if (kind === "ability") return { error: "This ability is not installed." };
         return { error: kind === "automation" ? `There is no routine named ${key}.` : "Skill not found." };
       }
@@ -126,7 +175,7 @@ export class Versions {
       const at = Date.now();
       if (kind === "profile" && !latest) {
         const original = current.items.find(item => item.kind === "profile")!;
-        this.sql.exec("INSERT INTO config_versions(scope, kind, key, version, body, author, state, at) VALUES (?, 'profile', '', 0, ?, 'initial', 'applied', ?)", scope, JSON.stringify(original.body), at);
+        this.insertInitialProfile(scope, original.body, at);
       }
       let body = change.op === "put" ? JSON.stringify(change.item.body) : null;
       if (change.op === "undo") {
@@ -141,6 +190,11 @@ export class Versions {
           if (typeof parsed === "string") return { error: parsed };
           if (restored.version !== catalog().get(key)?.version) return { error: `${catalog().get(key)?.name ?? key} runs its newest version. Remove it to take it off.` };
         }
+      }
+      if (kind === "memory" && body !== null) {
+        const next = current.items.filter((i) => i.kind !== "memory" || i.key !== key);
+        next.push({ kind, key, body: JSON.parse(body) });
+        if (memoryContext(next).length > MEMORY_CONTEXT_LIMIT) return { error: "Memory is full. Shorten or remove an existing memory first." };
       }
       const undoes = change.op === "undo" ? change.id : null;
       const review = kind === "automation" && needsOwner(automationOf(key, latest?.body ?? null), automationOf(key, body));
@@ -207,17 +261,15 @@ export class Versions {
     });
   }
 
-  /** Takes back the instructions and skills Bucky gave the shared settings: a skill goes unless the owner changed it
-   * since, and the instructions lose the text Bucky added, keeping what the owner wrote around it. */
   takeBackShared(at: number): void {
     this.storage.transactionSync(() => {
       const gifts = this.sql.exec<Stored>(
-        "SELECT * FROM config_versions WHERE scope = '*' AND author = 'bucky' AND state = 'applied' AND kind IN ('instructions', 'skill') AND body IS NOT NULL ORDER BY id",
+        "SELECT * FROM config_versions WHERE scope = '*' AND author = 'bucky' AND state = 'applied' AND kind IN ('role', 'skill') AND body IS NOT NULL ORDER BY id",
       ).toArray();
       for (const gift of gifts) {
         const current = this.newest("*", gift.kind, gift.key)?.body;
         if (!current) continue;
-        const body = gift.kind === "skill" ? (current === gift.body ? null : current) : this.instructionsWithout(gift, current);
+        const body = gift.kind === "skill" ? (current === gift.body ? null : current) : this.roleWithout(gift, current);
         if (body === current) continue;
         const version = this.nextVersion("*", gift.kind, gift.key);
         this.land("*", gift.kind, gift.key, version, body, "bucky", null, `take:*:${gift.kind}:${gift.key}:${version}`, at);
@@ -225,7 +277,7 @@ export class Versions {
     });
   }
 
-  private instructionsWithout(gift: Stored, current: string): string | null {
+  private roleWithout(gift: Stored, current: string): string | null {
     const text = (body: string | null | undefined) => (body ? (JSON.parse(body) as { text: string }).text : "");
     const written = text(this.newest("*", gift.kind, gift.key, gift.version)?.body).trimEnd();
     const given = text(gift.body);

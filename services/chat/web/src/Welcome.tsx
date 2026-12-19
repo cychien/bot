@@ -1,7 +1,6 @@
-import { CheckIcon, CheckmarkCircle02Icon, PlusSignIcon } from "@hugeicons/core-free-icons";
-import { type ReactNode, useState } from "react";
+import { CheckIcon, CheckmarkCircle02Icon, PlusIcon } from "@hugeicons/core-free-icons";
+import { lazy, type ReactNode, Suspense, useState } from "react";
 import type { HarnessId } from "../../src/wire";
-import { ConnectHarness } from "./ConnectHarness";
 import type { Setup } from "./setup";
 import { HARNESSES, HARNESS_NAMES, connectionOf } from "./harnesses";
 import { HarnessLogo } from "./ui/logos";
@@ -9,6 +8,17 @@ import { Button } from "./ui/button";
 import { cx } from "./ui/cx";
 import { Icon } from "./ui/icon";
 import { BuckyHero } from "./ui/mark";
+
+const ConnectHarness = lazy(() => import("./ConnectHarness").then((m) => ({ default: m.ConnectHarness })));
+
+export function NoBots({ onMake }: { onMake: () => void }) {
+  return (
+    <div className="flex flex-col items-center gap-4 px-5 py-10 text-center">
+      <p className="m-0 text-15 text-ink-2">You don’t have any bots yet.</p>
+      <Button variant="primary" onClick={onMake}>Create bot</Button>
+    </div>
+  );
+}
 
 /** A new account's first steps: connect a harness for its bots to think with, then make its first bot. */
 export function Welcome({ offline, setup, onMake }: { offline: boolean; setup: Setup; onMake: () => void }) {
@@ -57,21 +67,23 @@ export function Welcome({ offline, setup, onMake }: { offline: boolean; setup: S
           </WelcomeStep>
           <WelcomeStep n={2} state={connected ? "now" : "later"} title="Make your first bot">
             <p className="m-0 mt-1 text-14 text-ink-2">Give it a name and say what it does. It is ready in about half a minute.</p>
-            <Button variant="primary" lead={<Icon icon={PlusSignIcon} size={16} strokeWidth={1.8} />} disabled={!connected || offline} onClick={onMake} className={cx("mt-4", !connected && "disabled:bg-subtle disabled:text-ink-3 disabled:opacity-100")}>
+            <Button variant="primary" lead={<Icon icon={PlusIcon} size={15} />} disabled={!connected || offline} onClick={onMake} className={cx("mt-4", !connected && "disabled:bg-subtle disabled:text-ink-3 disabled:opacity-100")}>
               New bot
             </Button>
           </WelcomeStep>
         </ol>
       </div>
-      <ConnectHarness
-        harness={connecting}
-        offline={offline}
-        onClose={() => setConnecting(null)}
-        onConnected={() => {
-          setConnecting(null);
-          reload();
-        }}
-      />
+      <Suspense fallback={null}>
+        <ConnectHarness
+          harness={connecting}
+          offline={offline}
+          onClose={() => setConnecting(null)}
+          onConnected={() => {
+            setConnecting(null);
+            reload();
+          }}
+        />
+      </Suspense>
     </div>
   );
 }

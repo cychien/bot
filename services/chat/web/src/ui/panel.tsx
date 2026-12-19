@@ -3,11 +3,13 @@ import type { ButtonHTMLAttributes, ReactNode } from "react";
 import { cx } from "./cx";
 import { Icon, type IconData } from "./icon";
 
+export const CHIP = "inline-flex h-5 items-center gap-1.5 rounded-full bg-subtle px-2.5 py-0 text-12 leading-none text-ink-2";
+
 /** A titled part of a side panel: a quiet heading, an optional action beside it, then its content. */
-export function Group({ title, count, action, children, className }: { readonly title: ReactNode; readonly count?: number | undefined; readonly action?: ReactNode; readonly children: ReactNode; readonly className?: string }) {
+export function Group({ title, count, action, children, compact = false, className }: { readonly title: ReactNode; readonly count?: number | undefined; readonly action?: ReactNode; readonly children: ReactNode; readonly compact?: boolean; readonly className?: string }) {
   return (
-    <section className={cx("mt-5.5 first:mt-0", className)}>
-      <div className="mb-2 flex min-h-5 items-center gap-1.5 text-12 font-medium text-ink-3">
+    <section className={cx("first:mt-0", compact ? "mt-4" : "mt-5.5", className)}>
+      <div className={cx("flex min-h-5 items-center gap-1.5 text-12 font-medium text-ink-3", compact ? "mb-1" : "mb-2")}>
         <h3 className="m-0 text-12 font-medium">{title}</h3>
         {count !== undefined ? <span className="font-normal">{count}</span> : null}
         <span className="flex-1" />
@@ -37,8 +39,12 @@ export function List({ children }: { readonly children: ReactNode }) {
 }
 
 /** A tile for a row's leading icon or brand mark. */
-export function RowIcon({ icon, children }: { readonly icon?: IconData; readonly children?: ReactNode }) {
-  return <span className="grid size-7 shrink-0 place-items-center rounded-md bg-canvas text-ink-2 shadow-tile">{icon ? <Icon icon={icon} size={15} /> : children}</span>;
+export function RowIcon({ icon, children, size = "md" }: { readonly icon?: IconData; readonly children?: ReactNode; readonly size?: "md" | "lg" }) {
+  return (
+    <span className={cx("grid shrink-0 place-items-center rounded-md bg-canvas text-ink-2 shadow-tile", size === "lg" ? "size-8" : "size-7")}>
+      {icon ? <Icon icon={icon} size={size === "lg" ? 18 : 15} /> : children}
+    </span>
+  );
 }
 
 /** One line of a list: a leading tile, a title over a detail, and what trails it. With `onClick` the row is a button
@@ -116,7 +122,7 @@ export function Pill({ tone = "quiet", children }: { readonly tone?: "quiet" | "
   );
 }
 
-/** A full-width button under a list, such as New automation. */
+/** A full-width button under a list. */
 export function BigButton({ icon, lead, primary = false, children, ...props }: ButtonHTMLAttributes<HTMLButtonElement> & { readonly icon?: IconData; readonly lead?: ReactNode; readonly primary?: boolean; readonly children: ReactNode }) {
   return (
     <button

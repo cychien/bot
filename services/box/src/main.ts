@@ -85,7 +85,10 @@ export async function start(config: BoxConfig, env: NodeJS.ProcessEnv = process.
     config,
     journal,
     {
-      emit: (frame) => link.emit(frame),
+      emit: (frame) => {
+        link.emit(frame);
+        if (frame.t === "finished") queueMicrotask(reportBusy);
+      },
       commands: (names, skills) => commands.report(names, skills),
       models: (list, harness) => {
         models.set(harness, list);
@@ -122,7 +125,6 @@ export async function start(config: BoxConfig, env: NodeJS.ProcessEnv = process.
   const awake = new AwakeLease(config.spriteEnv);
   // Turns reach the supervisor in the order the Desk sent them, each after its attachments are on disk.
   let intake = Promise.resolve();
-  let poolHolds = false;
   let toldWhy: BusyReason[] | null = null;
   const gatewayAuth = config.modelAuth.kind === "gateway" ? new GatewayAuth(config.gateway, config.botToken) : null;
   if (gatewayAuth) supervisor.useMachineAuth(() => gatewayAuth.current());
@@ -181,8 +183,7 @@ export async function start(config: BoxConfig, env: NodeJS.ProcessEnv = process.
         tell({ t: "online" });
         const forgotten = (frame.open ?? []).filter((turn) => journal.turn(turn) === null);
         if (forgotten.length) link.sendOffer({ t: "forgotten", turns: forgotten });
-        poolHolds = frame.caps?.includes("pool") ?? false;
-        awake.decide(poolHolds);
+        awake.decide(frame.caps?.includes("pool") ?? false);
         toldWhy = null;
         queueMicrotask(tick);
       }
@@ -288,6 +289,12 @@ export async function start(config: BoxConfig, env: NodeJS.ProcessEnv = process.
     update(Date.now());
   }
   if (retire) process.on("message", command);
+  function reportBusy(): boolean {
+    const why = busyWhy({ session: supervisor.busy() || terminals.busy(), land: land.busy(), library: library.busy(), settings: settings.busy() });
+    if (!sameWhy(toldWhy, why) && link.sendOffer({ t: "busy", why })) toldWhy = why;
+    return why.length > 0;
+  }
+
   let lastTick = Date.now();
   const tick = () => {
     const now = Date.now();
@@ -297,13 +304,8 @@ export async function start(config: BoxConfig, env: NodeJS.ProcessEnv = process.
     supervisor.reap();
     update(now);
     link.keepalive();
-    const why = busyWhy({ session: supervisor.busy() || terminals.busy(), land: land.busy(), library: library.busy(), settings: settings.busy() });
-    const busy = why.length > 0;
+    const busy = reportBusy();
     awake.update(busy);
-    if (poolHolds && link.open && !sameWhy(toldWhy, why)) {
-      link.sendOffer({ t: "busy", why });
-      toldWhy = why;
-    }
     const action = holdAction(
       config.hold,
       {

@@ -6,10 +6,11 @@ export function abilityUses(info: Settings): { use: string; invoke: "manual" | "
 }
 
 /** How many things each section of a bot's info lists. */
-export function sectionCounts(info: Settings): { automations: number; connections: number; skills: number } {
+export function sectionCounts(info: Settings) {
   return {
     automations: info.items.filter((i) => i.kind === "automation").length,
     connections: info.connections?.length ?? 0,
     skills: info.items.filter((i) => i.kind === "skill").length + abilityUses(info).length,
+    memory: info.items.filter((i) => i.kind === "memory").length,
   };
 }

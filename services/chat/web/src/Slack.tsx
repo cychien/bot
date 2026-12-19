@@ -1,22 +1,24 @@
-import { ConnectorToggle } from "./ConnectorAccess";
-import { useEffect, useRef, useState } from "react";
-import type { Settings } from "../../src/config";
+import { useEffect, useId, useRef, useState } from "react";
 import type { SlackLinkView } from "../../../gateway/src/connector";
 import { ApiError, attachSlack, detachSlack, linkSlack, setSlackCanAsk, slackLinks } from "./api";
 import { NeededBy } from "./Abilities";
+import { type AppProps, ConnectForm, ConnectorToggle } from "./ConnectorAccess";
+import { Step, Steps } from "./ui/dialog";
+import { Field, Input } from "./ui/field";
 import { SlackLogo } from "./ui/logos";
 import { Group, List, Problem, Row, RowButton, RowIcon } from "./ui/panel";
 
 type Person = { id: string; name: string };
-type Dialog = { kind: "link"; token: string } | { kind: "people"; people: Person[] } | { kind: "remove" };
+type Dialog = { kind: "people"; people: Person[] } | { kind: "remove" };
 
 function problemOf(error: unknown): string {
   return error instanceof ApiError ? error.message : "Could not reach the server. Check the connection and try again.";
 }
 
 /** The bot's Slack: its own app in a workspace the account linked, and who besides the owner may ask it there. */
-export function Slack({ bot, info, offline, onInfo }: { bot: string; info: Settings; offline: boolean; onInfo: (info: Settings) => void }) {
-  const connection = info.connections?.find((c) => c.provider === "slack") ?? null;
+export function Slack({ bot, info, offline, onInfo, connection }: AppProps) {
+  const field = useId();
+  const [token, setToken] = useState("");
   const [links, setLinks] = useState<SlackLinkView[] | null>(null);
   const [dialog, setDialog] = useState<Dialog | null>(null);
   const [busy, setBusy] = useState(false);
@@ -61,6 +63,7 @@ export function Slack({ bot, info, offline, onInfo }: { bot: string; info: Setti
   async function link(token: string) {
     const made = await act(() => linkSlack(token));
     if (!made) return;
+    setToken("");
     setLinks([made]);
     await install(made.team);
   }
@@ -84,86 +87,57 @@ export function Slack({ bot, info, offline, onInfo }: { bot: string; info: Setti
   const workspace = links?.[0] ?? null;
   const allowed = connection?.canAsk ?? [];
 
+  if (!connection) {
+    return (
+      <ConnectForm
+        onSubmit={() => workspace ? install(workspace.team) : link(token.trim())}
+        label="Continue to Slack"
+        busy={busy}
+        loading={!links}
+        disabled={offline || (!workspace && !token.trim())}
+        problem={problem}
+      >
+        {workspace ? (
+          <p className="m-0 text-14 text-ink-2">Add your bot to {workspace.label} so you can mention it in Slack.</p>
+        ) : (
+          <>
+            <Steps>
+              <Step n={1}>
+                Sign in to your workspace at{" "}
+                <a className="text-ink underline underline-offset-3" href="https://api.slack.com/apps" target="_blank" rel="noreferrer">api.slack.com/apps</a>.
+              </Step>
+              <Step n={2}>Under Your App Configuration Tokens, choose Generate Token and pick your workspace.</Step>
+              <Step n={3}>Copy the Refresh Token and paste it below.</Step>
+            </Steps>
+            <Field label="Refresh Token" htmlFor={field} hint="Bucky uses this token to create one Slack app per bot. It stays on the server and is never shared with your bots.">
+              <Input id={field} type="password" value={token} placeholder="xoxe-…" autoComplete="off" autoCapitalize="off" autoCorrect="off" spellCheck={false}
+                onChange={(e) => setToken(e.target.value)} />
+            </Field>
+          </>
+        )}
+        <NeededBy info={info} connector="slack" />
+      </ConnectForm>
+    );
+  }
+
   return (
     <Group title="Slack" action={<ConnectorToggle info={info} id="slack" offline={offline || busy} onInfo={onInfo} />}>
       {problem && !dialog && <Problem>{problem}</Problem>}
       <List>
-        {connection ? (
-          <Row
-            lead={<RowIcon><SlackLogo size={15} /></RowIcon>}
-            title={connection.label}
-            detail={allowed.length === 0 ? "Answers only you" : `Answers you, ${names(allowed.map((p) => p.name))}`}
-            trail={
-              <RowButton disabled={offline || busy} onClick={() => setDialog({ kind: "people", people: allowed.length ? allowed : [{ id: "", name: "" }] })}>
-                Edit
-              </RowButton>
-            }
-          />
-        ) : (
-          <Row
-            lead={<RowIcon><SlackLogo size={15} /></RowIcon>}
-            title="Not connected"
-            detail={workspace ? `Mention it in ${workspace.label}` : "Mention it in your workspace"}
-            trail={
-              <RowButton disabled={offline || busy || links === null} onClick={() => (workspace ? void install(workspace.team) : setDialog({ kind: "link", token: "" }))}>
-                {busy && !dialog ? "Opening…" : "Connect"}
-              </RowButton>
-            }
-          />
-        )}
+        <Row
+          lead={<RowIcon><SlackLogo size={15} /></RowIcon>}
+          title={connection.label}
+          detail={allowed.length === 0 ? "Answers only you" : `Answers you, ${names(allowed.map((p) => p.name))}`}
+          trail={
+            <RowButton disabled={offline || busy} onClick={() => setDialog({ kind: "people", people: allowed.length ? allowed : [{ id: "", name: "" }] })}>
+              Edit
+            </RowButton>
+          }
+        />
       </List>
       <NeededBy info={info} connector="slack" />
 
       <dialog ref={ref} className="confirm library-dialog info-dialog" aria-labelledby="slack-title" onClose={() => setDialog(null)}>
-        {dialog?.kind === "link" && (
-          <form
-            onSubmit={(e) => {
-              e.preventDefault();
-              if (!busy && dialog.token.trim()) void link(dialog.token.trim());
-            }}
-          >
-            <h3 id="slack-title">Link your Slack workspace</h3>
-            <ol className="field-note steps">
-              <li>
-                Open{" "}
-                <a href="https://api.slack.com/apps" target="_blank" rel="noreferrer">
-                  api.slack.com/apps
-                </a>{" "}
-                signed in to the workspace.
-              </li>
-              <li>Under Your App Configuration Tokens, choose Generate Token and pick the workspace.</li>
-              <li>Copy the Refresh Token and paste it here.</li>
-            </ol>
-            <label className="field-label">
-              Refresh Token
-              <input
-                className="field"
-                type="password"
-                value={dialog.token}
-                placeholder="xoxe-…"
-                autoComplete="off"
-                autoCapitalize="off"
-                autoCorrect="off"
-                spellCheck={false}
-                onChange={(e) => setDialog({ kind: "link", token: e.target.value })}
-              />
-            </label>
-            <p className="field-note muted">Bucky uses it to make one Slack app per bot. It stays sealed on the server; bots never see it. You do this once per workspace.</p>
-            {problem && (
-              <p className="error" role="alert">
-                {problem}
-              </p>
-            )}
-            <div className="confirm-actions">
-              <button type="button" className="quiet" onClick={() => setDialog(null)}>
-                Cancel
-              </button>
-              <button className="primary" disabled={busy || offline || !dialog.token.trim()}>
-                {busy ? "Opening Slack…" : "Continue"}
-              </button>
-            </div>
-          </form>
-        )}
         {dialog?.kind === "people" && (
           <form
             onSubmit={(e) => {

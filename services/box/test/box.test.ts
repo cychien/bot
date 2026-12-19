@@ -401,6 +401,18 @@ describe("box against a fake Desk", () => {
     assert.deepEqual(lines(), ["keep-awake --release", "keep-awake --for 15m", "keep-awake --release"]);
   });
 
+  test("reports idle on the first connection and stays disconnected after sleep until the next doorbell", async () => {
+    const daemon = await boot();
+    await desk.until("idle", () => desk.frames.some((f) => f.t === "busy" && !f.why.length));
+    desk.sleep();
+    await desk.until("asleep", () => !desk.connected && daemon.link.hungUpAt !== null);
+    await new Promise((resolve) => setTimeout(resolve, 2_100));
+    assert.equal(desk.connections, 1);
+    const response = await fetch(`http://127.0.0.1:${daemon.port}/doorbell`, { method: "POST", body: "{}" });
+    assert.equal(response.status, 202);
+    await desk.until("awake", () => desk.connections === 2);
+  });
+
   test("under a Desk whose pool holds the lease, the box never touches it and tells the Desk what it is doing instead", async () => {
     const spriteEnv = join(root, "sprite-env");
     const log = join(root, "sprite-env.log");
