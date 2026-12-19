@@ -48,7 +48,7 @@ async function linked(): Promise<Box> {
 }
 
 async function holds(box: Box, settings: Settings): Promise<void> {
-  await box.send({ t: "synced", rev: settings.rev, ok: true, detail: null });
+  if (!settings.synced) await box.send({ t: "synced", rev: settings.rev, ok: true, detail: null });
 }
 
 describe("routines", () => {

@@ -110,7 +110,7 @@ export async function ingest(request: Request, db: D1Database, who: Identity): P
         const bodyName = plain(record.body);
         const fallback = typeof bodyName === "string" && /^(claude_code|codex|bot)\./.test(bodyName) ? bodyName : null;
         const event = attrs.get("event.name") ?? attrs.get("event_name") ?? fallback;
-        if (typeof event !== "string" || !NAME.test(event) || event === CALL_EVENT) continue;
+        if (typeof event !== "string" || !NAME.test(event) || event === CALL_EVENT || event === "chat.turn" || event === "chat.browser") continue;
         const column = (name: keyof typeof COLUMNS) => first(attrs, COLUMNS[name]);
         const rest = Object.fromEntries([...attrs].filter(([key]) => !CLAIMED.has(key)));
         rows.push([

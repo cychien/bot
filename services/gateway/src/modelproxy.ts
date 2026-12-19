@@ -11,7 +11,7 @@ import { LEND_MS, type MachineAuth, type ModelCredential, type ModelLoginKind, t
 import { recordCall } from "./telemetry";
 import { chatgptPlaceholder, dropEpochs, machineCaller, placeholder, presentedToken, type MachineCaller } from "./tokens";
 import { base64url } from "./util";
-import { vault, type Lent } from "./vault";
+import { vault, type Lent, type NotLent } from "./vault";
 
 export const MODEL_ROUTES = ["anthropic", "openai", "chatgpt"] as const;
 export type ModelRoute = (typeof MODEL_ROUTES)[number];
@@ -84,6 +84,7 @@ export async function relayRequest(relay: EgressRelay, upstream: Request, now: n
   const pathAndQuery = url.pathname + url.search;
   const at = String(now);
   const headers = new Headers(upstream.headers);
+  headers.set("x-relay-id", crypto.randomUUID());
   headers.set("x-relay-at", at);
   headers.set("x-relay-mac", await relayMac(relay.secret, at, upstream.method, pathAndQuery));
   return new Request(relay.url + pathAndQuery, { method: upstream.method, headers, body: upstream.body, redirect: "manual" });
@@ -116,6 +117,7 @@ export function swap(request: Request, route: ModelRoute, upstreamPath: string, 
 }
 
 const lent = new Map<string, Lent>();
+const borrowing = new Map<string, Promise<Lent | NotLent>>();
 
 function lentKey(caller: MachineCaller, provider: ModelProvider): string {
   return `${caller.who.account}:${caller.who.bot}:${caller.epoch ?? "legacy"}:${provider}`;
@@ -124,6 +126,33 @@ function lentKey(caller: MachineCaller, provider: ModelProvider): string {
 function forget(caller: MachineCaller): void {
   const prefix = `${caller.who.account}:${caller.who.bot}:`;
   for (const key of lent.keys()) if (key.startsWith(prefix)) lent.delete(key);
+  for (const key of borrowing.keys()) if (key.startsWith(prefix)) borrowing.delete(key);
+}
+
+async function borrowModel(env: Env, caller: MachineCaller, provider: ModelProvider, started: number) {
+  const key = lentKey(caller, provider);
+  const cached = lent.get(key);
+  if (cached && cached.until > started) return { key, source: "cached", answer: cached } as const;
+  lent.delete(key);
+  const pending = borrowing.get(key);
+  if (pending) return { key, source: "shared", answer: await pending } as const;
+
+  const { account, bot } = caller.who;
+  const request = vault(env, account).lendModel(account, bot, caller.epoch, provider).then((answer) => {
+    if ("refused" in answer) return answer;
+    return { ...answer, until: Math.min(answer.until, started + LEND_MS) };
+  });
+  borrowing.set(key, request);
+  try {
+    const answer = await request;
+    if (!("refused" in answer) && borrowing.get(key) === request) {
+      lent.set(key, answer);
+      if (lent.size > 5000) lent.delete(lent.keys().next().value!);
+    }
+    return { key, source: "vault", answer } as const;
+  } finally {
+    if (borrowing.get(key) === request) borrowing.delete(key);
+  }
 }
 
 /** An error in the shape each provider's client reads, so a harness shows its own "sign in" message, not a retry. */
@@ -139,32 +168,65 @@ export async function modelProxy(request: Request, env: Env, ctx: ExecutionConte
   const caller = await machineCaller(env, presentedToken(request), started);
   if (!caller) return providerError(route, 401, "This machine's bot token is not valid. Ask the owner to restart the bot.");
   const provider = providerOf(route);
-  const key = lentKey(caller, provider);
-  let credential = lent.get(key);
-  if (!credential || credential.until <= started) {
-    lent.delete(key);
-    const answer = await vault(env, caller.who.account).lendModel(caller.who.account, caller.who.bot, caller.epoch, provider);
-    if ("refused" in answer) {
-      if (answer.refused === "stale") {
-        dropEpochs(caller.who.account);
-        forget(caller);
-      }
-      return providerError(route, 401, answer.message);
+  const { key, source, answer } = await borrowModel(env, caller, provider, started);
+  if ("refused" in answer) {
+    if (answer.refused === "stale") {
+      dropEpochs(caller.who.account);
+      forget(caller);
     }
-    credential = { ...answer, until: Math.min(answer.until, started + LEND_MS) };
-    lent.set(key, credential);
-    if (lent.size > 5000) lent.delete(lent.keys().next().value!);
+    return providerError(route, answer.refused === "broken" ? 503 : 401, answer.message);
   }
+  const credential = answer;
   if (routeOf(credential.value) !== route) {
     return providerError(route, 403, `This bot runs ${provider === "openai" ? "OpenAI" : "Anthropic"} on ${routeOf(credential.value) === "chatgpt" ? "a ChatGPT sign-in" : "an API key"}, not through /model/${route}.`);
   }
   if (!allowed(route, request.method, path)) return providerError(route, 404, `${request.method} ${path} is not proxied.`);
+  let response = await forwardModel(request, env, ctx, caller, route, path, credential, source, started);
+  if (response.status === 401) {
+    if (lent.get(key) === credential) lent.delete(key);
+    const login = credential.value.login;
+    if (credential.value.provider === "openai" && credential.value.kind === "subscription") {
+      await response.body?.cancel();
+      const { account, bot } = caller.who;
+      const again = Date.now();
+      const renewed = await vault(env, account).lendModel(account, bot, caller.epoch, provider, { login, accessToken: credential.value.accessToken });
+      if ("refused" in renewed) {
+        if (renewed.refused === "stale") {
+          dropEpochs(account);
+          forget(caller);
+        }
+        return providerError(route, renewed.refused === "broken" ? 503 : 401, renewed.message);
+      }
+      if (renewed.value.login !== login || routeOf(renewed.value) !== route) return providerError(route, 401, "The model sign-in changed. Try again.");
+      // A streaming inference body cannot be safely replayed. Codex can issue its own next request.
+      if (request.method !== "GET") return providerError(route, 401, "ChatGPT sign-in refreshed. Retry the request.");
+      response = await forwardModel(request, env, ctx, caller, route, path, renewed, "vault", again);
+      if (response.status === 401) {
+        await response.body?.cancel();
+        await vault(env, account).markModelLogin(login, "expired");
+        return providerError(route, 401, "ChatGPT refused the refreshed sign-in. Sign in again from Shared settings > Model sign-ins.");
+      }
+    } else {
+      ctx.waitUntil(vault(env, caller.who.account).markModelLogin(login, "expired"));
+    }
+  } else if (response.ok && credential.state !== "ok") {
+    credential.state = "ok";
+    ctx.waitUntil(vault(env, caller.who.account).markModelLogin(credential.value.login, "ok"));
+  }
+  if (response.status === 101) return response;
+  const headers = new Headers(response.headers);
+  for (const name of ["set-cookie", "cf-ray", "server"]) headers.delete(name);
+  return new Response(response.body, { status: response.status, statusText: response.statusText, headers });
+}
+
+async function forwardModel(request: Request, env: Env, ctx: ExecutionContext, caller: MachineCaller, route: ModelRoute, path: string, credential: Lent, source: "cached" | "shared" | "vault", started: number): Promise<Response> {
   let upstream = swap(request, route, path, credential.value);
   if (egressOf(credential.value) === "relay") {
     const relay = egressRelay(env);
     if (!relay) return providerError(route, 503, "ChatGPT sign-in is not available right now.");
-    upstream = await relayRequest(relay, upstream, started);
+    upstream = await relayRequest(relay, upstream, Date.now());
   }
+  const dispatched = Date.now();
   let response: Response;
   try {
     response = await fetch(upstream);
@@ -178,6 +240,11 @@ export async function modelProxy(request: Request, env: Env, ctx: ExecutionConte
       session: null,
       agent: null,
       operation: `model.${route}`,
+      modelTiming: {
+        source, gatewayMs: dispatched - started, upstreamHeadersMs: Date.now() - dispatched,
+        relayId: upstream.headers.get("x-relay-id"),
+        transport: upstream.headers.get("upgrade")?.toLowerCase() === "websocket" ? "websocket" : "http",
+      },
       provider: route,
       subject: path,
       via: egressOf(credential.value),
@@ -192,17 +259,11 @@ export async function modelProxy(request: Request, env: Env, ctx: ExecutionConte
     await response.body?.cancel();
     return providerError(route, 502, "The model provider answered with a redirect, which is never followed.");
   }
-  if (response.status === 401) {
-    lent.delete(key);
-    ctx.waitUntil(vault(env, caller.who.account).markModelLogin(credential.value.login, "expired"));
-  } else if (response.ok && credential.state !== "ok") {
-    credential.state = "ok";
-    ctx.waitUntil(vault(env, caller.who.account).markModelLogin(credential.value.login, "ok"));
+  if (response.status === 401 && response.headers.get("x-relay-error") === "authentication") {
+    await response.body?.cancel();
+    return providerError(route, 502, "The ChatGPT relay refused the gateway. Try again later.");
   }
-  if (response.status === 101) return response;
-  const headers = new Headers(response.headers);
-  for (const name of ["set-cookie", "cf-ray", "server"]) headers.delete(name);
-  return new Response(response.body, { status: response.status, statusText: response.statusText, headers });
+  return response;
 }
 
 /** The git configuration a machine gets so plain `git clone https://github.com/o/r` goes through the git proxy. */

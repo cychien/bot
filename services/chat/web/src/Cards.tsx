@@ -5,11 +5,9 @@ import { defineCatalog } from "@json-render/core";
 import { JSONUIProvider, Renderer, type Spec, defineRegistry, useBoundProp } from "@json-render/react";
 import { schema } from "@json-render/react/schema";
 import { useMemo, useState } from "react";
-import ReactMarkdown from "react-markdown";
-import remarkGfm from "remark-gfm";
+import RichText from "./RichText";
 import { z } from "zod";
-import type { View } from "../../src/abilityFormat";
-import { PACKAGES } from "../../src/catalog";
+import { cardView } from "../../src/catalog";
 import type { CardView } from "../../src/clientwire";
 import { cardAction, explain } from "./api";
 
@@ -52,9 +50,7 @@ const { registry } = defineRegistry(catalog, {
     Text: ({ props }) => <p className={`card-detail jr-tone-${props.tone ?? "normal"}`}>{shown(props.text)}</p>,
     Markdown: ({ props }) => (
       <div className="card-detail jr-markdown">
-        <ReactMarkdown remarkPlugins={[remarkGfm]} disallowedElements={["img"]} unwrapDisallowed>
-          {shown(props.text)}
-        </ReactMarkdown>
+        <RichText card>{shown(props.text)}</RichText>
       </div>
     ),
     Badge: ({ props }) => <span className={`jr-badge jr-tone-${props.tone ?? "normal"}`}>{shown(props.text)}</span>,
@@ -182,15 +178,6 @@ const { registry } = defineRegistry(catalog, {
   },
 });
 
-const VIEWS = new Map<string, { title: string; view: View }>();
-for (const { manifest, views } of PACKAGES) {
-  const m = manifest as { id: string; cards?: Record<string, { title: string; view: string | View }> };
-  for (const [name, card] of Object.entries(m.cards ?? {})) {
-    const view = typeof card.view === "string" ? (views[card.view] as View | undefined) : card.view;
-    if (view) VIEWS.set(`${m.id}/${name}`, { title: card.title, view });
-  }
-}
-
 /** `{data.x}` in an effect's text, from the card's state. */
 function filled(template: string, state: Record<string, unknown>): string {
   return template.replace(/\{([^{}]+)\}/g, (_, path: string) => {
@@ -201,6 +188,7 @@ function filled(template: string, state: Record<string, unknown>): string {
 }
 
 export interface CardHost {
+  active: boolean;
   /** Sends text as the owner's message in the card's tab. */
   send: (text: string) => void;
   /** Puts text in the composer for the owner to finish. */
@@ -210,8 +198,8 @@ export interface CardHost {
 
 export function AbilityCard({ card, host }: { card: CardView; host: CardHost }) {
   const [problem, setProblem] = useState<string | null>(null);
-  const found = VIEWS.get(`${card.ability}/${card.card}`);
-  const open = card.state === "open";
+  const found = cardView(card.ability, card.card);
+  const open = host.active && card.state === "open";
   const state = useMemo(() => ({ data: card.data, config: {}, card: { id: card.id, open, outcome: card.outcome }, result: {}, ui: {} }), [card, open]);
   const handlers = useMemo(() => {
     const remote = (action: string) => async (params: Record<string, unknown>) => {
@@ -241,12 +229,13 @@ export function AbilityCard({ card, host }: { card: CardView; host: CardHost }) 
     };
   }, [card.id, host, state]);
 
-  if (!found) return null;
+  if (!found) return <p className="note">{card.data.title ? shown(card.data.title) : "This card is no longer available."}</p>;
   return (
-    <article className={`card ability-card${open ? "" : " settled"}`} aria-label={found.title} inert={host.offline && open ? true : undefined}>
+    <article className={`card ability-card${open ? "" : " settled"}`} aria-label={found.title} inert={!host.active || (host.offline && open) ? true : undefined}>
       <JSONUIProvider key={JSON.stringify(card)} registry={registry} initialState={state} handlers={handlers}>
         <Renderer spec={found.view as unknown as Spec} registry={registry} />
       </JSONUIProvider>
+      {!host.active && card.state === "open" && <p className="card-outcome">This ability is off.</p>}
       {problem && <p className="card-problem">{problem}</p>}
       {card.outcome && <p className={`card-outcome ${card.state}`}>{card.outcome}</p>}
     </article>

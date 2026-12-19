@@ -1,16 +1,17 @@
-import { BUILT_IN, type ConfigValue } from "./abilityFormat.ts";
-import { type AbilityInstall, type AbilityView, catalog, installOf, parseConfig } from "./abilities.ts";
+import { BUILT_IN } from "./abilityFormat.ts";
+import { type AbilityInstall, type AbilityView, type Installed, activeManifest, catalog, installOf, parseConfig } from "./abilities.ts";
 import { type AutomationBody, type AutomationRun, parseAutomation } from "./automations.ts";
 
 export type SkillFile = { path: string; text: string };
-export type Skill = { description: string; files: SkillFile[] };
+export type Skill = { enabled?: boolean; description: string; files: SkillFile[] };
 export type Profile = { name: string; job: string };
+export type AbilityBody = Installed;
 export type Item =
   | { kind: "profile"; key: ""; body: Profile }
   | { kind: "soul" | "instructions"; key: ""; body: { text: string } }
   | { kind: "skill"; key: string; body: Skill }
   | { kind: "automation"; key: string; body: AutomationBody }
-  | { kind: "ability"; key: string; body: { version: string; config?: Record<string, ConfigValue> } };
+  | { kind: "ability"; key: string; body: AbilityBody };
 
 export type Change =
   | { op: "put"; item: Item }
@@ -28,9 +29,10 @@ export interface Version {
   author: string;
   /** An automation set off by events rather than a schedule. */
   rule?: true;
+  toggle?: { name: string; enabled: boolean };
   /** A skill or automation this version brought into being, or back after a removal. */
   added?: true;
-  /** An installed ability moved to another version, which Undo cannot take back: the machine always runs the newest. */
+  /** The catalog moved or retired this installation. Undo cannot restore the old manifest. */
   fixed?: true;
 }
 
@@ -41,6 +43,7 @@ export interface Settings {
   detail: string | null;
   items: Item[];
   history: Version[];
+  activity?: { id: string; ability: string; text: string; at: number }[];
   /** When each of the bot's automations runs next and last ran; none for the shared scope. */
   runs: AutomationRun[];
   /** The bot's connectors and who besides the owner may ask through each; absent for the shared scope. */
@@ -50,6 +53,9 @@ export interface Settings {
 }
 
 export interface ConnectionInfo {
+  enabled?: boolean;
+  pending?: boolean;
+  proposal?: import("../../gateway/src/connectors/recipes.ts").Proposal;
   id: string;
   provider: string;
   label: string;
@@ -81,19 +87,23 @@ export function parseChange(scope: string, input: unknown): Change | string {
   if (input.op === "remove" && (input.kind === "skill" || input.kind === "automation" || input.kind === "ability") && typeof input.key === "string" && name.test(input.key)) {
     if (scope === "*" && input.kind === "automation") return "Routines belong to one bot.";
     if (scope === "*" && input.kind === "ability") return "Abilities belong to one bot.";
+    if (input.kind === "ability" && (input.key === BUILT_IN || !catalog().has(input.key))) return "Only installed catalog abilities can be removed.";
     return { op: "remove", kind: input.kind, key: input.key };
   }
   if (input.op !== "put" || !object(input.item) || !object(input.item.body)) return "Invalid setting.";
   const { kind, key } = input.item;
   const body = input.item.body;
   if (scope === "*" && kind !== "instructions" && kind !== "skill") return "Only instructions and skills can be shared.";
+  if (body.enabled !== undefined && typeof body.enabled !== "boolean") return "Use true or false for enabled.";
+  const status = body.enabled === false ? { enabled: false } : {};
   if (kind === "ability") {
+    if (Object.keys(body).some((field) => !["enabled", "version", "config"].includes(field))) return "Only catalog abilities can be installed. Supply version, config and enabled only.";
     const manifest = typeof key === "string" ? catalog().get(key) : undefined;
     if (!manifest) return `There is no ability named ${String(key)}.`;
     if (manifest.id === BUILT_IN) return "Bucky's own ability is on every bot already.";
     const config = parseConfig(manifest, body.config);
     if (typeof config === "string") return config;
-    return { op: "put", item: { kind, key: manifest.id, body: { version: manifest.version, ...(Object.keys(config).length ? { config } : {}) } } };
+    return { op: "put", item: { kind, key: manifest.id, body: { version: manifest.version, ...status, ...(Object.keys(config).length ? { config } : {}) } } };
   }
   if (kind === "automation") {
     const automation = parseAutomation(String(key), body);
@@ -117,7 +127,7 @@ export function parseChange(scope: string, input: unknown): Change | string {
     const front = source?.match(/^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/)?.[1];
     const description = front?.match(/^description:[ \t]*(.+)$/m)?.[1]?.trim().replace(/^["']|["']$/g, "");
     if (!description) return "Add a description to the SKILL.md frontmatter.";
-    return { op: "put", item: { kind, key, body: { files, description } } };
+    return { op: "put", item: { kind, key, body: { files, description, ...status } } };
   }
   if (key !== "") return "Invalid setting key.";
   if (kind === "profile") {
@@ -131,17 +141,19 @@ export function parseChange(scope: string, input: unknown): Change | string {
   return "Unknown setting.";
 }
 
-export function bundle(shared: Settings, own: Settings): BotBundle {
+export function bundle(shared: Pick<Settings, "items">, own: Pick<Settings, "items" | "rev" | "scope">): BotBundle {
   const skills = new Map<string, Skill & { name: string }>();
   const instructions: string[] = [];
   const souls: string[] = [];
   const abilities: AbilityInstall[] = [];
   let profile = { name: own.scope, job: "" };
   for (const item of [...shared.items, ...own.items]) {
-    if (item.kind === "skill") skills.set(item.key, { ...item.body, name: item.key });
-    else if (item.kind === "profile") profile = item.body;
+    if (item.kind === "skill") {
+      if (item.body.enabled === false) skills.delete(item.key);
+      else skills.set(item.key, { ...item.body, name: item.key });
+    } else if (item.kind === "profile") profile = item.body;
     else if (item.kind === "ability") {
-      const manifest = catalog().get(item.key);
+      const manifest = activeManifest(item.key, item.body);
       if (manifest) {
         abilities.push(installOf(manifest, item.body.config ?? {}));
         if (manifest.instructions) instructions.push(manifest.instructions);

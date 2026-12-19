@@ -3,6 +3,7 @@
 import assert from "node:assert/strict";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { randomUUID } from "node:crypto";
+import { once } from "node:events";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
@@ -113,7 +114,7 @@ describe("box against a fake Desk", () => {
   test("dials with the bot token and says hello with its project, Sprite, URL, and no hot sessions", async () => {
     await boot();
     await desk.until("hello", () => desk.frames.length > 0);
-    assert.deepEqual(desk.frames[0], { t: "hello", v: 1, project: "brew-site", sprite: "brew-site", url: "http://127.0.0.1:9/", hot: [], repos: [], caps: ["config", "terminal", "info", "setup"], harnesses: ["claude", "codex"] });
+    assert.deepEqual(desk.frames[0], { t: "hello", v: 1, project: "brew-site", sprite: "brew-site", url: "http://127.0.0.1:9/", hot: [], repos: [], caps: ["config", "terminal", "info", "setup", "warm"], harnesses: ["claude", "codex"] });
   });
 
   test("Codex's models reach the Desk before any conversation, from a short-lived app-server that opens no thread", async () => {
@@ -179,6 +180,35 @@ describe("box against a fake Desk", () => {
     }
   });
 
+  test("a Codex-only login warms and serves consecutive turns without another machine auth request", async () => {
+    let requests = 0;
+    const gateway = createServer((_request, response) => {
+      requests++;
+      response.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ claude: null, codex: { env: {}, config: {}, chatgpt: null }, git: {} }));
+    });
+    await new Promise<void>((resolve) => gateway.listen(0, "127.0.0.1", resolve));
+    try {
+      const gatewayUrl = new URL(`http://127.0.0.1:${(gateway.address() as AddressInfo).port}/`);
+      await boot({ ...config(), gateway: gatewayUrl, modelAuth: { kind: "gateway" } });
+      await desk.until("Codex catalog", () => desk.frames.some((f) => f.t === "models" && f.harness === "codex"));
+      const session = { id: S1, fresh: true, harness: "codex" } as const;
+      desk.send({ t: "warm", session });
+      for (let i = 1; i <= 3; i++) {
+        const turn = `c:codex-${i}`;
+        desk.send({ t: "turn", turn, session: { ...session, fresh: i === 1 }, text: "hi" });
+        await desk.until("finished", () => desk.finished(turn) !== undefined);
+        assert.equal(reply(turn), `echo: hi (turn ${i} of this process)`);
+        const timing = desk.finished(turn)!.timing!;
+        assert.equal(timing.process, i === 1 ? "prewarmed" : "reused");
+        assert.ok(timing.startedMs !== null && timing.startedMs >= timing.intakeMs);
+        assert.ok(timing.firstTextMs !== null && timing.firstTextMs <= timing.completeMs);
+      }
+      assert.equal(requests, 1);
+    } finally {
+      gateway.close();
+    }
+  });
+
   test("a turn runs once: accepted, started, progress, finished with the reply and the turn's usage", async () => {
     await boot();
     await desk.until("hello", () => desk.connected && desk.frames.length > 0);
@@ -187,6 +217,7 @@ describe("box against a fake Desk", () => {
     const frames = desk.of("tg:1:1").map((f) => f.t);
     assert.deepEqual(frames, ["accepted", "started", "progress", "finished"]);
     const finished = desk.finished("tg:1:1")!;
+    assert.equal(finished.timing?.process, "cold");
     assert.deepEqual(finished.outcome, { kind: "done" });
     assert.equal(finished.reply, "echo: hi (turn 1 of this process, 1 in session)");
     assert.deepEqual(finished.usage, { apiEquivalentUsd: 0.0125, inputTokens: 100, outputTokens: 20, cacheReadTokens: 0, cacheCreationTokens: 0, durationMs: 42 });
@@ -259,9 +290,9 @@ describe("box against a fake Desk", () => {
     await desk.until("the turn to start", () => desk.frames.some((f) => f.t === "started"));
     desk.send({ t: "library", commit: "c".repeat(40) });
     await desk.until("the report", () => desk.frames.some((f) => f.t === "library"));
+    desk.send({ t: "turn", turn: "b:2", session: { id: S1, fresh: false }, text: "after" });
     await desk.until("the slow turn", () => desk.finished("b:1") !== undefined);
     assert.equal(desk.finished("b:1")!.outcome.kind, "done");
-    desk.send({ t: "turn", turn: "b:2", session: { id: S1, fresh: false }, text: "after" });
     await desk.until("the next turn", () => desk.finished("b:2") !== undefined);
     assert.equal(starts().length, 2);
   });
@@ -341,6 +372,7 @@ describe("box against a fake Desk", () => {
     const frames = desk.of("c:1");
     const drafts = frames.filter((f) => f.t === "delta").map((f) => (f as { text: string }).text);
     const all = Array.from({ length: 20 }, (_, i) => `${i + 1} `).join("");
+    assert.equal(drafts[0], "1 ");
     assert.ok(drafts.length >= 3 && drafts.length <= 9, `${drafts.length} delta frames for 20 chunks over 600 ms`);
     assert.ok(drafts.every((d, i) => all.startsWith(d) && (i === 0 || d.length > drafts[i - 1]!.length)), drafts.join(" | "));
     assert.equal(frames.findIndex((f) => f.t === "finished"), frames.length - 1);
@@ -610,6 +642,48 @@ describe("box against a fake Desk", () => {
     assert.deepEqual(asked.map(({ seq: _seq, ...f }) => f), [{ t: "ask", turn: "tg:1:16", question: "Ship it now?", options: ["Yes", "No"], multi: false }]);
     const commands = desk.frames.filter((f) => f.t === "commands");
     assert.deepEqual(commands, [{ t: "commands", commands: [{ name: "compact", description: "Summarize the conversation so far to free up context" }, { name: "seo-data", description: "Search data for SEO." }] }]);
+  });
+
+  test("a linked Desk warms a session once without sending any prompt", async () => {
+    await boot(config());
+    await desk.until("hello", () => desk.connected && desk.frames.length > 0);
+    const session = { id: S1, fresh: true };
+    desk.send({ t: "warm", session });
+    desk.send({ t: "warm", session });
+    await desk.until("the warmed process", () => starts().length === 1);
+    desk.send({ t: "turn", turn: "tg:1:16", session, text: "warm" });
+    await desk.until("finished", () => desk.finished("tg:1:16") !== undefined);
+    assert.equal(reply("tg:1:16"), "echo: warm (turn 1 of this process, 1 in session)");
+    assert.equal(starts().length, 1);
+  });
+
+  test("a Sprite that slept during the WebSocket upgrade retries without waiting for TCP to close", async () => {
+    const stalled = createServer();
+    const sockets = new Set<import("node:stream").Duplex>();
+    stalled.on("upgrade", (_request, socket) => sockets.add(socket));
+    await new Promise<void>((resolve) => stalled.listen(0, "127.0.0.1", resolve));
+    const c = config();
+    const journal = Journal.open(join(c.home, "journal.jsonl"));
+    let now = 0;
+    let opened = 0;
+    const link = new DeskLink(c, journal, () => [], { frame() {}, opened() { opened++; } }, () => now);
+    try {
+      c.desk = new URL(`ws://127.0.0.1:${(stalled.address() as AddressInfo).port}/`);
+      const pending = once(stalled, "upgrade");
+      link.dial();
+      await pending;
+      c.desk = new URL(desk.url);
+      now += 15_000;
+      link.keepalive();
+      link.dial();
+      await desk.until("fresh hello", () => desk.frames.some((f) => f.t === "hello"), 2000);
+      assert.equal(opened, 1);
+    } finally {
+      link.hangUp();
+      journal.close();
+      for (const socket of sockets) socket.destroy();
+      stalled.close();
+    }
   });
 
   test("the doorbell answers 202, dials, and warms the hinted session so its turn needs no spawn", async () => {

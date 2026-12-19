@@ -116,7 +116,7 @@ export function Sidebar({ state, loaded, link, narrow, library, selected, sharin
         ) : (
           <ul className="m-0 grid list-none gap-0.5 p-0">
             {state.bots.map((bot) => (
-              <li key={bot.id}>
+              <li key={bot.id} className="min-w-0">
                 <BotRow state={state} bot={bot} selected={bot.id === selected} disabled={locked} onOpen={() => onOpen(bot.id)} />
               </li>
             ))}

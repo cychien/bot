@@ -198,6 +198,20 @@ describe("events reaching the Desk", () => {
     expect(phone.lines("brew-site").filter(([, text]) => text === note)).toHaveLength(1);
   });
 
+  it("pauses and resumes direct mentions and triggers together without losing the allowlist", async () => {
+    const box = await Box.connect("bot-brew", { caps: ["config", "info"] });
+    await connectSlack();
+    await addRule(rule());
+    const messages = [event({ actor: ANA }), event({ id: "msg", kind: "slack.message", actor: STRANGER })];
+    const toggle = (enabled: boolean) => call("/v1/client/bots/brew-site/connectors/slack", { session: "cs_phone", method: "POST", body: JSON.stringify({ op: "toggle", enabled }) });
+    expect((await toggle(false)).status).toBe(200);
+    expect((await trigger(messages)).map((r) => r.runs)).toEqual([0, 0]);
+    expect((await toggle(true)).status).toBe(200);
+    expect((await trigger(messages)).map((r) => r.runs)).toEqual([1, 1]);
+    await tick(0);
+    expect(box.turns().map((t) => t.connectors)).toEqual([["slack"], ["slack"]]);
+  });
+
   it("acts on nothing for a connection the bot does not have", async () => {
     const box = await Box.connect("bot-brew", { caps: ["config", "info"] });
     expect(await trigger([event()])).toEqual([{ event: "Ev1", runs: 0, privateNote: null }]);

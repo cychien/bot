@@ -87,6 +87,7 @@ describe("OTLP logs", () => {
     await send(logs("gateway", [
       { timeUnixNano: "1764570003000000000", attributes: [str("event.name", "gateway.call"), str("tool", "serp"), str("cost_usd", "9")] },
       { timeUnixNano: "1764570004000000000", attributes: [str("event.name", "bot.tool_end")] },
+      ...["chat.turn", "chat.browser"].map((name) => ({ attributes: [str("event.name", name)] })),
     ]));
     expect((await rows()).map((r) => r.event)).toEqual(["bot.tool_end"]);
   });
@@ -138,6 +139,24 @@ describe("gateway.call rows", () => {
     expect(found.every((r) => r.duration_ms >= 50)).toBe(true);
     expect(JSON.parse(found[0].attrs)).toEqual({ provider: "dataforseo", via: "ticket", estimate_usd: 0.09, status: 200 });
     expect(JSON.parse(found[4].attrs)).toEqual({ provider: "dataforseo", via: "ticket", estimate_usd: 0.09, status: null, relayed_by: "tools" });
+  });
+
+  it("scopes both latency views to the bot and leaves usage and billing untouched", async () => {
+    const ts = Date.now();
+    const account = "owner" as import("../../gateway/src/identity").AccountId;
+    for (const event of ["chat.turn", "chat.browser"] as const) {
+      await rpc.recordLatency({ account, bot: "laptop", machine: "laptop", ts, event, model: "gpt-6-luna", durationMs: 1250, success: true, attrs: { started_ms: 103, process: "reused" } });
+    }
+    const query = { since: ts, until: ts + 1, session: null, event: null, before: null };
+    expect((await rpc.events({ account, bot: "laptop" as import("../../gateway/src/identity").BotId }, query)).rows).toHaveLength(2);
+    expect((await rpc.events({ account, bot: "other" as import("../../gateway/src/identity").BotId }, query)).rows).toEqual([]);
+    expect(await rpc.usage(query)).toMatchObject({ model: { requests: 0 }, calls: { total: 0 } });
+  });
+
+  it("separates model proxy preparation from the upstream wait for headers", async () => {
+    await rpc.recordCall(call({ operation: "model.chatgpt", modelTiming: { source: "shared", gatewayMs: 8, upstreamHeadersMs: 239 } }));
+    const { attrs } = (await env.EVENTS.prepare("SELECT attrs FROM events").first<{ attrs: string }>())!;
+    expect(JSON.parse(attrs)).toMatchObject({ gateway_ms: 8, upstream_headers_ms: 239, credential_source: "shared" });
   });
 
   it("keep a subject and cut long text to 200 characters", async () => {

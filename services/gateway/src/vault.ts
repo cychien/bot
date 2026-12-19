@@ -26,11 +26,13 @@ import {
 } from "./modelauth";
 import { kek, seal, unseal } from "./seal";
 import { randomToken } from "./util";
+import { ConnectorStore } from "./connectors/api";
+import type { ConnectorEdit } from "./connectors/recipes";
 import { slackCall } from "./connectors/slack";
 import type { SlackLinkView } from "./connector";
 import { type SlackHook, SlackStore } from "./connectors/slackstore";
-import { installationRepos, refreshedOwner, type GithubScope, type OwnerToken } from "./connectors/github";
-import { github } from "./github";
+import { gitAccess, installationRepos, refreshedOwner, type GithubScope, type OwnerToken } from "./connectors/github";
+import { github, repoName } from "./github";
 import { type GithubConnectionView, type GithubLinkView, GithubStore, type RepoPick } from "./connectors/githubstore";
 import {
   type CalendarEvent,
@@ -58,6 +60,9 @@ export interface Lent {
 
 export type NotLent = { refused: "stale" | "none" | "broken"; message: string };
 
+const RECONNECT_CHATGPT: NotLent = { refused: "none", message: "The ChatGPT sign-in expired. Sign in again from Shared settings > Model sign-ins." };
+const REFRESH_UNAVAILABLE: NotLent = { refused: "broken", message: "ChatGPT sign-in could not be refreshed. Try again in a minute." };
+
 const DEVICE_PENDING = "deviceauth_authorization_pending";
 const DEVICE_TTL_MS = 15 * 60_000;
 
@@ -66,17 +71,23 @@ type LoginRow = { id: string; provider: ModelProvider; kind: ModelLoginView["kin
 const view = (row: LoginRow): ModelLoginView => ({ id: row.id, provider: row.provider, kind: row.kind, label: row.label, state: row.state, createdAt: row.created_at });
 
 export class Vault extends DurableObject<Env> {
+  private connectors: ConnectorStore;
   private refreshing = new Map<string, Promise<Lent | NotLent>>();
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
     const sql = ctx.storage.sql;
+    this.connectors = new ConnectorStore(sql, env);
     sql.exec("CREATE TABLE IF NOT EXISTS bots (bot TEXT PRIMARY KEY, epoch INTEGER NOT NULL, ended_at INTEGER)");
     sql.exec(
       `CREATE TABLE IF NOT EXISTS model_logins (id TEXT PRIMARY KEY, provider TEXT NOT NULL, kind TEXT NOT NULL, label TEXT NOT NULL,
          sealed TEXT NOT NULL, state TEXT NOT NULL DEFAULT 'ok', expires_at INTEGER, created_at INTEGER NOT NULL)`,
     );
     sql.exec("CREATE TABLE IF NOT EXISTS model_use (bot TEXT NOT NULL, provider TEXT NOT NULL, login TEXT NOT NULL, PRIMARY KEY (bot, provider))");
+    sql.exec("CREATE TABLE IF NOT EXISTS model_recovery (login TEXT PRIMARY KEY, retry_at INTEGER, transient INTEGER NOT NULL DEFAULT 0)");
+    if (!sql.exec("SELECT 1 FROM pragma_table_info('model_recovery') WHERE name = 'transient'").toArray().length) {
+      sql.exec("ALTER TABLE model_recovery ADD COLUMN transient INTEGER NOT NULL DEFAULT 0");
+    }
     sql.exec("CREATE TABLE IF NOT EXISTS model_pending (id TEXT PRIMARY KEY, sealed TEXT NOT NULL, expires_at INTEGER NOT NULL)");
     sql.exec("CREATE TABLE IF NOT EXISTS owner_signins (provider TEXT PRIMARY KEY, login TEXT NOT NULL, sealed TEXT NOT NULL, at INTEGER NOT NULL)");
   }
@@ -98,7 +109,7 @@ export class Vault extends DurableObject<Env> {
 
   /** Approves a pull request as the account owner, from the owner's own tap on a card. The token is refreshed first
    * when it is about to expire. */
-  async githubApproveAsOwner(account: AccountId, repo: string, number: number): Promise<{ ok: true } | { error: string }> {
+  async githubApproveAsOwner(account: AccountId, bot: BotId, repo: string, number: number): Promise<{ ok: true } | { error: string }> {
     const row = this.ctx.storage.sql.exec<{ sealed: string }>("SELECT sealed FROM owner_signins WHERE provider = 'github'").toArray()[0];
     if (!row) return { error: "Sign in to GitHub as yourself first, from the bot's settings, so an approval is yours." };
     const key = `${account}:owner_signins:github`;
@@ -110,6 +121,10 @@ export class Vault extends DurableObject<Env> {
       token = next;
       await this.ownerGithubSet(account, token);
     }
+    const target = repoName(repo);
+    if (!target) return { error: "That is not a pull request." };
+    const access = gitAccess(await this.githubScope(bot), target, "write");
+    if ("status" in access) return { error: access.message };
     const response = await github(`/repos/${repo}/pulls/${number}/reviews`, token.access, { method: "POST", body: { event: "APPROVE" } });
     if (response.ok) return { ok: true };
     if (response.status === 401) return { error: "GitHub no longer takes your sign-in. Sign in to GitHub as yourself again from the bot's settings." };
@@ -134,7 +149,16 @@ export class Vault extends DurableObject<Env> {
     return row ?? { error: "bot_limit" as const, message: `This plan allows ${maxBots} ${maxBots === 1 ? "bot" : "bots"}.` };
   }
 
+  async editConnector(account: AccountId, bot: BotId, id: string, edit: ConnectorEdit) {
+    return this.connectors.edit(account, bot, id, edit);
+  }
+
+  async callConnector(account: AccountId, bot: BotId, id: string, operation: string, input: Record<string, unknown>) {
+    return this.connectors.call(account, bot, id, operation, input);
+  }
+
   async endBot(bot: BotId, account?: AccountId): Promise<void> {
+    this.connectors.clear(bot);
     this.ctx.storage.sql.exec("UPDATE bots SET ended_at = ? WHERE bot = ? AND ended_at IS NULL", Date.now(), bot);
     if (account) await this.slack(account).detach(bot, Date.now());
     this.github().detach(bot);
@@ -161,22 +185,27 @@ export class Vault extends DurableObject<Env> {
   }
 
   async slackHook(account: AccountId, hook: string): Promise<SlackHook | null> {
-    return this.slack(account).hook(hook);
+    const found = await this.slack(account).hook(hook);
+    return found && this.connectors.enabled(found.bot, "slack") ? found : null;
   }
 
   async slackNames(account: AccountId, bot: BotId, user: string, channel: string): Promise<{ user: string; channel: string }> {
+    if (!this.connectors.enabled(bot, "slack")) return { user, channel };
     return this.slack(account).names(bot, user, channel);
   }
 
   async slackNote(account: AccountId, bot: BotId, channel: string, user: string, thread: string | null, text: string): Promise<boolean> {
+    if (!this.connectors.enabled(bot, "slack")) return false;
     return this.slack(account).note(bot, channel, user, thread, text);
   }
 
   async slackReply(account: AccountId, bot: BotId, ref: string, text: string, handle: string | null): Promise<{ handle: string } | { error: string }> {
+    if (!this.connectors.enabled(bot, "slack")) return { error: "Slack is paused." };
     return this.slack(account).reply(bot, ref, text, handle);
   }
 
   async slackDetach(account: AccountId, bot: BotId): Promise<{ ok: true } | { error: string }> {
+    this.connectors.clear(bot, "slack");
     return this.slack(account).detach(bot, Date.now());
   }
 
@@ -190,7 +219,8 @@ export class Vault extends DurableObject<Env> {
   }
 
   async githubAudience(installation: number, repoId: number): Promise<{ installer: string | null; bots: BotId[] }> {
-    return this.github().audience(installation, repoId);
+    const audience = this.github().audience(installation, repoId);
+    return { ...audience, bots: audience.bots.filter((bot) => this.connectors.enabled(bot, "github")) };
   }
 
   async githubRepos(installation: number): Promise<{ id: number; slug: string; private: boolean }[] | { error: string }> {
@@ -210,11 +240,13 @@ export class Vault extends DurableObject<Env> {
   }
 
   async githubScope(bot: BotId): Promise<GithubScope | null> {
+    if (!this.connectors.enabled(bot, "github")) return null;
     const found = this.github().connection(bot);
     return found && this.github().linked(found.installation) ? { installation: found.installation, repos: found.repos } : null;
   }
 
   async githubDetach(bot: BotId): Promise<{ ok: true }> {
+    this.connectors.clear(bot, "github");
     this.github().detach(bot);
     return { ok: true };
   }
@@ -240,6 +272,7 @@ export class Vault extends DurableObject<Env> {
   }
 
   async googleDetach(account: AccountId, bot: BotId): Promise<{ ok: true }> {
+    this.connectors.clear(bot, "google");
     this.google(account).detach(bot);
     await this.googleSoon();
     return { ok: true };
@@ -248,6 +281,7 @@ export class Vault extends DurableObject<Env> {
   /** An access token for `bot`'s use of `product`, minted from its link's sealed refresh token and kept here until a
    * minute before it expires; or why the bot may not use it. */
   async googleAccess(account: AccountId, bot: BotId, product: GoogleProduct): Promise<{ token: string } | { error: string }> {
+    if (!this.connectors.enabled(bot, "google")) return { error: "Google is paused." };
     const store = this.google(account);
     const connection = store.connection(bot);
     if (!connection) return { error: `This bot has no Google connector. The owner adds one in its settings to give it ${PRODUCT_NAMES[product]}.` };
@@ -294,7 +328,7 @@ export class Vault extends DurableObject<Env> {
       .filter((m): m is MailMessage => m !== null && typeof m.id === "string" && inboxMail(m.labelIds))
       .flatMap((m) => {
         const h = mailHappening(m, mailbox);
-        return link.gmail.map((bot): ConnectorEvent => ({ id: `gmail:${link.subject}:${m.id}`, kind: "google.mail", bot, connection: "google", ...h, reply: null, at: now }));
+        return link.gmail.filter((bot) => this.connectors.enabled(bot, "google")).map((bot): ConnectorEvent => ({ id: `gmail:${link.subject}:${m.id}`, kind: "google.mail", bot, connection: "google", ...h, reply: null, at: now }));
       });
   }
 
@@ -348,7 +382,7 @@ export class Vault extends DurableObject<Env> {
       const soon = soonHappening(item, link.mailbox, now);
       if (!soon || !store.announce(link.subject, soon.key, now)) continue;
       const { key, ...h } = soon;
-      for (const bot of link.calendar) events.push({ id: `calendar:${link.subject}:${key}`, kind: "google.event_soon", bot, connection: "google", ...h, reply: null, at: now });
+      for (const bot of link.calendar) if (this.connectors.enabled(bot, "google")) events.push({ id: `calendar:${link.subject}:${key}`, kind: "google.event_soon", bot, connection: "google", ...h, reply: null, at: now });
     }
     if (events.length === 0) return;
     const triggered = (await this.env.NOTICES?.trigger?.(account, events).catch(() => null)) ?? null;
@@ -444,6 +478,7 @@ export class Vault extends DurableObject<Env> {
     if (!row) return false;
     sql.exec("DELETE FROM model_logins WHERE id = ?", id);
     sql.exec("DELETE FROM model_use WHERE login = ?", id);
+    sql.exec("DELETE FROM model_recovery WHERE login = ?", id);
     const next = sql.exec<{ id: string }>("SELECT id FROM model_logins WHERE provider = ? ORDER BY created_at DESC LIMIT 1", row.provider).toArray()[0];
     if (next) sql.exec("INSERT OR IGNORE INTO model_use (bot, provider, login) VALUES (?, ?, ?)", DEFAULT_BOT, row.provider, next.id);
     return true;
@@ -497,29 +532,48 @@ export class Vault extends DurableObject<Env> {
 
   /** The credential a live bot runs `provider` on. `epoch` is the token's, checked here at the source, so a revoked
    * token gets nothing however warm the caller's caches are; null only for the founder's legacy tokens, which the
-   * founder Ledger already checked. A ChatGPT sign-in near expiry is refreshed first, and its rotated refresh token
+   * founder Ledger already checked. A ChatGPT token near expiry or refused before expiry is refreshed once, and its replacement
    * stored before the answer, so one refresh token is never spent twice. */
-  async lendModel(account: AccountId, bot: BotId, epoch: number | null, provider: ModelProvider): Promise<Lent | NotLent> {
+  async lendModel(account: AccountId, bot: BotId, epoch: number | null, provider: ModelProvider, rejected?: { login: string; accessToken: string }): Promise<Lent | NotLent> {
     const sql = this.ctx.storage.sql;
-    if (epoch !== null) {
-      const live = sql.exec<{ epoch: number }>("SELECT epoch FROM bots WHERE bot = ? AND ended_at IS NULL", bot).toArray()[0];
-      if (live?.epoch !== epoch) return { refused: "stale", message: "This bot token was replaced or revoked." };
-    }
+    const live = () => epoch === null || sql.exec<{ epoch: number }>("SELECT epoch FROM bots WHERE bot = ? AND ended_at IS NULL", bot).toArray()[0]?.epoch === epoch;
+    const stale: NotLent = { refused: "stale", message: "This bot token was replaced or revoked." };
+    if (!live()) return stale;
     const row = this.loginFor(bot, provider);
     if (!row) return { refused: "none", message: `No ${provider === "anthropic" ? "Claude" : "OpenAI"} sign-in for this bot. Sign in from the app's account settings.` };
+    if (rejected && rejected.login !== row.id) return { refused: "none", message: "The selected model sign-in changed. Try again." };
     let secret: ModelSecret;
     try {
       secret = JSON.parse(await unseal(await kek(this.env), where(account, row.id), row.sealed)) as ModelSecret;
     } catch {
       return { refused: "broken", message: "This sign-in can no longer be read. Sign in again from the app." };
     }
-    if (secret.provider === "openai" && secret.kind === "subscription" && secret.expiresAt - REFRESH_AHEAD_MS <= Date.now()) {
+    if (secret.provider === "openai" && secret.kind === "subscription") {
+      if (this.loginFor(bot, provider)?.sealed !== row.sealed) return this.lendModel(account, bot, epoch, provider, rejected);
       let pending = this.refreshing.get(row.id);
       if (!pending) {
-        pending = this.refreshChatgpt(account, row, secret).finally(() => this.refreshing.delete(row.id));
-        this.refreshing.set(row.id, pending);
+        const recovery = sql.exec<{ retry_at: number | null; transient: number }>(
+          "SELECT retry_at, transient FROM model_recovery WHERE login = ?", row.id,
+        ).toArray()[0];
+        if (recovery?.retry_at === null) return RECONNECT_CHATGPT;
+        const now = Date.now();
+        const cooling = recovery && recovery.retry_at > now;
+        if (cooling && recovery.transient) return REFRESH_UNAVAILABLE;
+        if (rejected?.accessToken === secret.accessToken || secret.expiresAt - REFRESH_AHEAD_MS <= now || row.state === "expired") {
+          if (cooling) {
+            sql.exec("UPDATE model_logins SET state = 'expired' WHERE id = ?", row.id);
+            return RECONNECT_CHATGPT;
+          }
+          pending = this.refreshChatgpt(account, row, secret).finally(() => this.refreshing.delete(row.id));
+          this.refreshing.set(row.id, pending);
+        }
       }
-      return pending;
+      if (pending) {
+        const answer = await pending;
+        if (!live()) return stale;
+        if (this.loginFor(bot, provider)?.id !== row.id) return { refused: "none", message: "The selected model sign-in changed. Try again." };
+        return answer;
+      }
     }
     return { value: { ...secret, login: row.id }, until: lendUntil(secret), state: row.state };
   }
@@ -583,14 +637,22 @@ export class Vault extends DurableObject<Env> {
       refresh_token: secret.refreshToken,
       scope: "openid profile email",
     });
+    const sql = this.ctx.storage.sql;
     const tokens = answer.ok ? chatgptTokens(answer.body, secret) : null;
-    if (!tokens) {
-      this.ctx.storage.sql.exec("UPDATE model_logins SET state = 'expired' WHERE id = ?", row.id);
-      return { refused: "none", message: "The ChatGPT sign-in expired. Sign in again from the app's account settings." };
+    if (!tokens || tokens.accountId !== secret.accountId || tokens.expiresAt <= Date.now()) {
+      const terminal = answer.status === 400 || answer.status === 401 || !!(tokens && tokens.accountId !== secret.accountId);
+      if (sql.exec("SELECT 1 FROM model_logins WHERE id = ? AND sealed = ?", row.id, row.sealed).toArray().length) {
+        if (terminal) sql.exec("UPDATE model_logins SET state = 'expired' WHERE id = ?", row.id);
+        sql.exec("INSERT OR REPLACE INTO model_recovery (login, retry_at, transient) VALUES (?, ?, ?)", row.id, terminal ? null : Date.now() + LEND_MS, terminal ? 0 : 1);
+      }
+      console.log(JSON.stringify({ event: "model.refresh_failed", status: answer.status, reconnect: terminal }));
+      return terminal ? RECONNECT_CHATGPT : REFRESH_UNAVAILABLE;
     }
     const next: ModelSecret = { ...secret, accessToken: tokens.accessToken, refreshToken: tokens.refreshToken, expiresAt: tokens.expiresAt };
     const sealed = await seal(await kek(this.env), where(account, row.id), JSON.stringify(next));
-    this.ctx.storage.sql.exec("UPDATE model_logins SET sealed = ?, expires_at = ?, state = 'ok' WHERE id = ?", sealed, next.expiresAt, row.id);
+    const changed = sql.exec("UPDATE model_logins SET sealed = ?, expires_at = ?, state = 'ok' WHERE id = ? AND sealed = ?", sealed, next.expiresAt, row.id, row.sealed);
+    if (!changed.rowsWritten) return RECONNECT_CHATGPT;
+    sql.exec("INSERT OR REPLACE INTO model_recovery (login, retry_at) VALUES (?, ?)", row.id, Date.now() + LEND_MS);
     return { value: { ...next, login: row.id }, until: lendUntil(next), state: "ok" };
   }
 }
@@ -607,20 +669,20 @@ function lendUntil(secret: ModelSecret): number {
   return secret.provider === "openai" && secret.kind === "subscription" ? Math.min(now + LEND_MS, secret.expiresAt - REFRESH_AHEAD_MS) : now + LEND_MS;
 }
 
-async function openaiJson(url: string, body: Record<string, string>): Promise<{ ok: boolean; body: Record<string, unknown> }> {
+async function openaiJson(url: string, body: Record<string, string>): Promise<{ ok: boolean; status: number; body: Record<string, unknown> }> {
   return openai(url, { "content-type": "application/json" }, JSON.stringify(body));
 }
 
-async function openaiForm(url: string, body: Record<string, string>): Promise<{ ok: boolean; body: Record<string, unknown> }> {
+async function openaiForm(url: string, body: Record<string, string>): Promise<{ ok: boolean; status: number; body: Record<string, unknown> }> {
   return openai(url, { "content-type": "application/x-www-form-urlencoded" }, new URLSearchParams(body).toString());
 }
 
-async function openai(url: string, headers: Record<string, string>, body: string): Promise<{ ok: boolean; body: Record<string, unknown> }> {
+async function openai(url: string, headers: Record<string, string>, body: string): Promise<{ ok: boolean; status: number; body: Record<string, unknown> }> {
   try {
     const response = await fetch(url, { method: "POST", headers, body, signal: AbortSignal.timeout(15_000) });
-    return { ok: response.ok, body: ((await response.json().catch(() => ({}))) ?? {}) as Record<string, unknown> };
+    return { ok: response.ok, status: response.status, body: ((await response.json().catch(() => ({}))) ?? {}) as Record<string, unknown> };
   } catch {
-    return { ok: false, body: {} };
+    return { ok: false, status: 0, body: {} };
   }
 }
 

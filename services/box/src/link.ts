@@ -28,6 +28,7 @@ export class DeskLink implements Outbound {
   private attempt = 0;
   private nextDialAt = 0;
   private hungUp = false;
+  private welcomeBy: number | null = null;
   private lastHeard = 0;
   private lastPing = 0;
   /** When the box last hung up on purpose: a ring after it is a reason to dial again. */
@@ -58,7 +59,9 @@ export class DeskLink implements Outbound {
     this.hungUp = false;
     const socket = new WebSocket(this.config.desk, { headers: { Authorization: `Bearer ${this.config.botToken}` } } as WebSocketInit);
     this.socket = socket;
+    this.welcomeBy = this.now() + HANDSHAKE_MS;
     socket.onopen = () => {
+      if (this.socket !== socket) return;
       this.attempt = 0;
       this.lastHeard = this.lastPing = this.now();
       this.send({
@@ -69,13 +72,14 @@ export class DeskLink implements Outbound {
         url: this.config.url.href,
         hot: this.hot(),
         repos: landRepos(this.config.land.runnerJson),
-        caps: ["config", "terminal", "info", "setup"],
+        caps: ["config", "terminal", "info", "setup", "warm"],
         harnesses: this.handlers.harnesses?.() ?? ["claude"],
       });
       for (const frame of this.journal.unacked()) this.send(frame);
       this.handlers.opened();
     };
     socket.onmessage = (event) => {
+      if (this.socket !== socket) return;
       this.lastHeard = this.now();
       if (typeof event.data === "string") this.receive(event.data);
     };
@@ -89,20 +93,20 @@ export class DeskLink implements Outbound {
     socket.onerror = () => {};
   }
 
-  /** A link can die without a close (a Sprite paused mid-connection, a half-open TCP): ping every PING_MS, which the
-   * Desk answers without waking, and drop the link when nothing was heard for SILENT_MS, so the next tick redials. */
   keepalive(): void {
-    if (!this.open || this.socket === null) return;
+    const socket = this.socket;
+    if (!socket) return;
     const now = this.now();
-    if (now - this.lastHeard >= SILENT_MS) {
-      const socket = this.socket;
+    const timedOut = this.welcomeBy !== null ? now >= this.welcomeBy : now - this.lastHeard >= SILENT_MS;
+    if (timedOut || socket.readyState === WebSocket.CLOSING) {
       this.socket = null;
       socket.close(4000, "silent");
       return;
     }
+    if (!this.open) return;
     if (now - this.lastPing >= PING_MS) {
       this.lastPing = now;
-      this.socket.send("ping");
+      socket.send("ping");
     }
   }
 
@@ -144,20 +148,26 @@ export class DeskLink implements Outbound {
       this.draft(frame);
       return null;
     }
-    if (frame.t === "finished") this.drafts.delete(frame.turn);
+    if (frame.t === "finished") {
+      this.drafts.delete(frame.turn);
+      this.streaming.delete(frame.turn);
+    }
     const durable = { ...frame, seq: this.journal.nextSeq() } as Extract<BoxFrame, { seq: number }>;
     this.journal.record({ k: "frame", frame: durable });
     if (this.open) this.send(durable);
     return durable.seq;
   }
 
+  private streaming = new Set<string>();
   private drafts = new Map<string, Extract<Emit, { t: "delta" }>>();
   private draftTimer: ReturnType<typeof setTimeout> | null = null;
 
-  /** Drafts are coalesced: each turn's latest goes out at most every DRAFT_MS, and none is kept for a closed link. */
   private draft(frame: Extract<Emit, { t: "delta" }>): void {
     if (!this.open) return;
-    this.drafts.set(frame.turn, frame);
+    if (!this.streaming.has(frame.turn)) {
+      this.streaming.add(frame.turn);
+      this.send(frame);
+    } else this.drafts.set(frame.turn, frame);
     this.draftTimer ??= setTimeout(() => {
       this.draftTimer = null;
       const due = [...this.drafts.values()];
@@ -169,6 +179,7 @@ export class DeskLink implements Outbound {
   private receive(data: string): void {
     const frame = parseDeskFrame(data);
     if (!frame) return;
+    if (frame.t === "welcome") this.welcomeBy = null;
     if (frame.t === "ack") {
       this.journal.record({ k: "acked", seq: frame.seq });
       this.handlers.acked?.(frame.seq);
@@ -187,6 +198,7 @@ export class DeskLink implements Outbound {
   }
 }
 
+export const HANDSHAKE_MS = 10_000;
 export const PING_MS = 30_000;
 export const DRAFT_MS = 100;
 export const SILENT_MS = 75_000;

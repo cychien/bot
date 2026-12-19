@@ -5,7 +5,7 @@ import type { AbilityView } from "../src/abilities";
 import type { Settings, Version } from "../src/config";
 import { sectionCounts } from "../web/src/counts";
 import { change, describe as describe_, latestVersions } from "../web/src/history";
-import { EMPTY, type State, closedTabs, conversationStarted, markOf, openTabs, reduce, runningCount } from "../web/src/store";
+import { EMPTY, cacheChanged, type State, closedTabs, conversationStarted, markOf, openTabs, reduce, runningCount } from "../web/src/store";
 
 const tab = (id: string, extra: Partial<TabView> = {}): TabView => ({ id, bot: "brew", title: id, main: false, closedAt: null, running: false, queued: false, lastActivityAt: 0, model: null, effort: null, harness: "claude", ...extra });
 const message = (id: number, tabId: string, extra: Partial<MessageView> = {}): MessageView => ({
@@ -169,4 +169,13 @@ describe("a tab's conversation", () => {
     expect(conversationStarted([message(1, "note"), message(2, "owner")])).toBe(true);
     expect(conversationStarted([message(1, "bot")])).toBe(true);
   });
+});
+
+it("skips IndexedDB for live updates without skipping the durable event or a pending send", () => {
+  const live = { ...EMPTY, live: {} };
+  expect(cacheChanged(null, live)).toBe(true);
+  expect(cacheChanged(EMPTY, live)).toBe(false);
+  expect(cacheChanged(EMPTY, { ...live, seq: 1 })).toBe(true);
+  expect(cacheChanged(EMPTY, { ...live, pending: [...live.pending] })).toBe(true);
+  expect(cacheChanged(EMPTY, { ...live, seen: { main: 4 } })).toBe(true);
 });

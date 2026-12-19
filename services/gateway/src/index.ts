@@ -334,21 +334,14 @@ export default {
       const who = token ? await identify(env, token, Date.now()) : null;
       return who ? forwardLogs(request, env, who) : unauthorized();
     }
-    if (path === "/v1/github/installation-token" && request.method === "POST") {
+    if (path.startsWith("/v1/github/") && request.method === "POST") {
       const machine = await client(request, env);
-      return machine instanceof Response ? machine : installationTokenRoute(request, env, ctx, machine.name);
-    }
-    if (path === "/v1/github/setup-token" && request.method === "POST") {
-      const machine = await client(request, env);
-      return machine instanceof Response ? machine : setupTokenRoute(request, env, ctx, machine.name);
-    }
-    if (path === "/v1/github/deploy-secrets" && request.method === "POST") {
-      const machine = await client(request, env);
-      return machine instanceof Response ? machine : deploySecretsRoute(request, env, ctx, machine.name);
-    }
-    if (path === "/v1/github/preview-boot" && request.method === "POST") {
-      const machine = await client(request, env);
-      return machine instanceof Response ? machine : previewBootRoute(request, env, ctx, machine.name);
+      if (machine instanceof Response) return machine;
+      if (machine.name.startsWith("bot-")) return json({ message: "Use the bot's GitHub connector through the proxy." }, 403);
+      if (path === "/v1/github/installation-token") return installationTokenRoute(request, env, ctx, machine.name);
+      if (path === "/v1/github/setup-token") return setupTokenRoute(request, env, ctx, machine.name);
+      if (path === "/v1/github/deploy-secrets") return deploySecretsRoute(request, env, ctx, machine.name);
+      if (path === "/v1/github/preview-boot") return previewBootRoute(request, env, ctx, machine.name);
     }
     if (path === "/v1/sprites/url-auth" && request.method === "POST") {
       const machine = await client(request, env);

@@ -23,7 +23,10 @@ export default defineConfig({
           VAPID_PUBLIC_KEY: "BErPnDphQZLtJKz5Jynd0OaUzWCBFJodbU77GQxj7ZT-t87eVikl-_94hpz0d1bWEaq3bI4tz14_iijizMv2hQw",
           VAPID_PRIVATE_KEY: "4_5F7xJi2_iqjgEhB-3xMrE9Q341_U3F17fnNEiMsKE",
         },
-        workers: [{ name: "gateway", modules: true, scriptPath: here("./test/fakes/gateway.js"), compatibilityDate: "2026-11-01" }],
+        workers: [
+          { name: "gateway", modules: true, scriptPath: here("./test/fakes/gateway.js"), compatibilityDate: "2026-11-01" },
+          { name: "telemetry", modules: true, scriptPath: here("./test/fakes/telemetry.js"), compatibilityDate: "2026-11-01" },
+        ],
       },
     }),
   ],

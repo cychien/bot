@@ -11,19 +11,18 @@ import {
   PencilEdit02Icon,
   PlusSignIcon,
 } from "@hugeicons/core-free-icons";
-import { Suspense, lazy, useEffect, useLayoutEffect, useRef, useState } from "react";
-import Markdown from "react-markdown";
-import remarkGfm from "remark-gfm";
+import { Suspense, lazy, memo, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { MessageText } from "./MessageText";
 import { type AttachmentRef, type BotView, type Catalogs, type Command, type MessageView, type Outcome, type ProcessStep, type TabView, TAB_TITLE_LIMIT, attachmentProblem } from "../../src/clientwire";
 import { leadingCommand, suggest } from "./commands";
-import type { HarnessId } from "../../src/wire";
+import { CODEX_SIGN_IN, type HarnessId, workspaceUnauthorized } from "../../src/wire";
 import { ModelPicker } from "./ModelPicker";
 
-const TerminalView = lazy(() => import("./Terminal").then((m) => ({ default: m.TerminalView })));
 import { effortLabel, modelCommand, modelName } from "./models";
-import { botInfo } from "./api";
-import { AbilityCard } from "./Cards";
-import type { ActionView, ManualSkill } from "../../src/abilities";
+import { composerOffers } from "./api";
+import { cardLine } from "../../src/catalog";
+import { BUILT_IN } from "../../src/abilityFormat";
+import type { ComposerOffers } from "../../src/abilities";
 import type { LinkState } from "./socket";
 import { Process } from "./Process";
 import { Spinner } from "./ui/spinner";
@@ -80,7 +79,8 @@ interface Props {
 }
 
 export function Chat(props: Props) {
-  const { bot, tab, messages, pending, live, link } = props;
+  const { bot, tab, messages, pending, live, link, onSend } = props;
+  const answer = useCallback((text: string) => onSend(text, []), [onSend]);
   const models = props.catalogs[tab.harness] ?? [];
   const scroller = useRef<HTMLDivElement>(null);
   const top = useRef<HTMLDivElement>(null);
@@ -99,17 +99,15 @@ export function Chat(props: Props) {
   const waitsPaused = busy && bot.paused && !bot.online && live.turn.state === "queued";
   const progress = !busy
     ? ""
-    : live.turn.state === "started"
-      ? "Working…"
-      : live.turn.state === "queued" && props.running >= RUNNING_TABS
-        ? `Waiting: ${props.running} tabs are running`
-        : bot.waiting !== undefined && !bot.online
-          ? bot.waiting === 1
+    : live.turn.state === "queued" && props.running >= RUNNING_TABS
+      ? `Waiting: ${props.running} tabs are running`
+      : bot.online || live.turn.state === "started"
+        ? "Working…"
+        : bot.waiting === undefined
+          ? "Waking…"
+          : bot.waiting === 1
             ? "Waiting for your other bot"
-            : `Waiting for ${bot.waiting} other bots`
-          : bot.online
-            ? "Starting…"
-            : "Waking…";
+            : `Waiting for ${bot.waiting} other bots`;
   const offline = link !== "open";
   const making = bot.state === "making";
   const empty = bot.state !== "failed" && !conversationStarted(messages) && pending.length === 0 && !busy;
@@ -131,12 +129,12 @@ export function Chat(props: Props) {
   useEffect(() => {
     const el = scroller.current;
     if (!el) return;
-    // An image that finishes loading grows the chat without a scroll event; load does not bubble, so listen in capture.
-    const keepBottom = () => {
+    const observer = new ResizeObserver(() => {
       if (stuck.current) el.scrollTop = el.scrollHeight;
-    };
-    el.addEventListener("load", keepBottom, true);
-    return () => el.removeEventListener("load", keepBottom, true);
+    });
+    observer.observe(el);
+    if (el.firstElementChild) observer.observe(el.firstElementChild);
+    return () => observer.disconnect();
   }, []);
 
   useEffect(() => {
@@ -270,7 +268,7 @@ export function Chat(props: Props) {
           </div>
           {empty && <Empty bot={bot} main={tab.main} />}
           {!empty && messages.map((m) => (
-            <Message key={m.id} message={m} bot={bot} onAnswer={(text) => props.onSend(text, [])} offline={offline} />
+            <Message key={m.id} message={m} bot={bot} onAnswer={answer} offline={offline} active={!m.card || m.card.ability === BUILT_IN || actions.active.includes(m.card.ability)} />
           ))}
           {pending.map((p) => (
             <div key={p.clientId} className="flex max-w-[520px] flex-col items-end gap-1.5 self-end">
@@ -435,12 +433,20 @@ function linked(text: string) {
 
 /** A card's button puts text in the composer of the chat on screen for the owner to finish. */
 const COMPOSE = "bucky:compose";
+const TerminalView = lazy(() => import("./Terminal").then((m) => ({ default: m.TerminalView })));
+const AbilityCard = lazy(() => import("./Cards").then((m) => ({ default: m.AbilityCard })).catch(() => ({
+  default: ({ card }: { card: NonNullable<MessageView["card"]> }) => <p className="note">{cardLine(card)} · Reload to view card</p>,
+})));
 
-function Message({ message, bot, onAnswer, offline }: { message: MessageView; bot: BotView; onAnswer: (text: string) => void; offline: boolean }) {
+const Message = memo(function Message({ message, bot, onAnswer, offline, active }: { active: boolean; message: MessageView; bot: BotView; onAnswer: (text: string) => void; offline: boolean }) {
   if (message.role === "divider") return <p className="divider">New conversation</p>;
   if (message.role === "note") return <p className="note">{linked(message.text)}</p>;
   if (message.role === "card" && message.card) {
-    return <AbilityCard card={message.card} host={{ send: onAnswer, compose: (text) => window.dispatchEvent(new CustomEvent(COMPOSE, { detail: text })), offline }} />;
+    return (
+      <Suspense fallback={<p className="note">{cardLine(message.card)}</p>}>
+        <AbilityCard card={message.card} host={{ active, send: onAnswer, compose: (text) => window.dispatchEvent(new CustomEvent(COMPOSE, { detail: text })), offline }} />
+      </Suspense>
+    );
   }
   if (message.role === "owner")
     return (
@@ -468,7 +474,7 @@ function Message({ message, bot, onAnswer, offline }: { message: MessageView; bo
               <span className="ml-1.5 text-13 font-normal text-ink-3">{new Date(message.at).toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit" })}</span>
             </div>
             <div className="reply mt-0.5">
-              <Markdown remarkPlugins={[remarkGfm]}>{message.text}</Markdown>
+              <MessageText>{message.text}</MessageText>
             </div>
           </div>
         </div>
@@ -476,7 +482,7 @@ function Message({ message, bot, onAnswer, offline }: { message: MessageView; bo
       {note && <p className={cx("m-0 text-13", message.outcome?.kind === "done" ? "text-ink-3" : "text-bad")}>{note}</p>}
     </div>
   );
-}
+});
 
 function OwnerText({ text }: { text: string }) {
   const c = leadingCommand(text);
@@ -498,6 +504,7 @@ function outcomeNote(outcome: Outcome | null): string | null {
     case "stopped":
       return "Stopped.";
     case "error":
+      if (workspaceUnauthorized(outcome.message) || outcome.message === CODEX_SIGN_IN) return CODEX_SIGN_IN;
       return `Error: ${outcome.message}`;
     case "interrupted":
       return outcome.lost ? "Interrupted: the bot's computer lost this message before it finished. Send it again if it still matters." : "Interrupted: the bot restarted before it finished.";
@@ -561,29 +568,19 @@ function FileIcon() {
 }
 
 /** The actions of the abilities installed on `bot`, read again whenever its settings change. */
-/** The composer's chips from the bot's installed abilities, and their manual skills, whose questions the composer asks. */
-interface AbilityOffer {
-  actions: ActionView[];
-  skills: ManualSkill[];
-}
+const noOffers: ComposerOffers = { active: [], actions: [], skills: [] };
 
-function useAbilityActions(bot: string, seq: number | undefined): AbilityOffer {
-  const [actions, setActions] = useState<AbilityOffer>({ actions: [], skills: [] });
+function useAbilityActions(bot: string, seq: number | undefined): ComposerOffers {
+  const [cached, setCached] = useState<{ bot: string; seq: number | undefined; offers: ComposerOffers } | null>(null);
   useEffect(() => {
     let live = true;
-    botInfo(bot).then(
-      (info) => {
-        if (!live) return;
-        const installed = (info.abilities ?? []).filter((a) => a.installed !== null);
-        setActions({ actions: installed.flatMap((a) => a.actions.filter((x) => x.where.includes("composer"))), skills: installed.flatMap((a) => a.skills) });
-      },
-      () => {},
+    composerOffers(bot).then(
+      (offers) => { if (live) setCached({ bot, seq, offers: { ...offers, active: offers.active ?? [] } }); },
+      () => { if (live) setCached(null); },
     );
-    return () => {
-      live = false;
-    };
+    return () => { live = false; };
   }, [bot, seq]);
-  return actions;
+  return cached?.bot === bot && cached.seq === seq ? cached.offers : noOffers;
 }
 
 /** What the owner typed in each tab and has not sent, kept while the app runs. */
@@ -595,7 +592,7 @@ function Composer(props: {
   draft: string;
   commands: Command[];
   /** The installed abilities' actions, each offered while the composer is empty, and their manual skills. */
-  actions: AbilityOffer;
+  actions: ComposerOffers;
   /** Acts on a message the chat handles itself, and says whether it did. */
   onCommand: (text: string) => boolean;
   offline: boolean;
@@ -770,6 +767,7 @@ function Composer(props: {
         value={text}
         disabled={offline}
         placeholder={props.placeholder}
+        name="message"
         aria-label="Message"
         className="m-0 block max-h-50 min-h-6 w-full resize-none border-0 bg-transparent px-0.5 py-0.5 font-sans text-15 leading-[1.6] text-ink outline-none placeholder:text-ink-3 disabled:bg-transparent max-sm:text-16"
         onChange={(e) => {

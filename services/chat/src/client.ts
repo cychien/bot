@@ -278,6 +278,30 @@ export async function clientRoute(request: Request, env: Env, path: string): Pro
     const asked = await desk().askSetup(decodeURIComponent(setup[1]!), setup[2]!, target, b.run === true);
     return "error" in asked ? json(asked, 400) : json(asked);
   }
+  const connector = /^\/v1\/client\/bots\/([^/]+)\/connectors\/([a-z][a-z0-9-]{0,39})$/.exec(path);
+  if (connector && method === "POST") {
+    const bot = decodeURIComponent(connector[1]!);
+    const id = connector[2]!;
+    const object = desk();
+    const c = (await object.info(bot))?.connections?.find((c) => c.id === id);
+    if (!c) return json({ error: "Connector not found." }, 404);
+    const b = await body(request);
+    let edit: import("../../gateway/src/connectors/recipes").ConnectorEdit;
+    if (b.op === "connect" && c.proposal && typeof b.secret === "string" && b.provider === c.provider && JSON.stringify(b.operations) === JSON.stringify(c.proposal.operations)) {
+      edit = { op: "connect", recipe: { provider: c.proposal.provider, operations: c.proposal.operations }, secret: b.secret };
+    } else if (b.op === "remove" && c.proposal) edit = { op: "remove" };
+    else if (b.op === "toggle" && !c.pending && typeof b.enabled === "boolean") edit = { op: "toggle", enabled: b.enabled };
+    else return json({ error: "Check this connector's settings and try again." }, 400);
+    const result = await env.GATEWAY.editConnector(token, bot, id, edit);
+    if ("error" in result) return json(result, 400);
+    await object.connectorEdited(bot, id, edit.op, edit.op === "connect" || (edit.op === "toggle" && edit.enabled));
+    return json(await object.info(bot));
+  }
+  const composer = /^\/v1\/client\/bots\/([^/]+)\/composer$/.exec(path);
+  if (composer && method === "GET") {
+    const offers = await desk().composer(decodeURIComponent(composer[1]!));
+    return offers ? json(offers) : json({ error: "Bot not found." }, 404);
+  }
   const info = /^\/v1\/client\/bots\/([^/]+)\/info$/.exec(path);
   if (info && (method === "GET" || method === "POST")) {
     const scope = decodeURIComponent(info[1]!);
@@ -408,9 +432,12 @@ export async function clientRoute(request: Request, env: Env, path: string): Pro
     const b = await body(request);
     const action = String(b.action ?? "");
     const params = (b.params && typeof b.params === "object" ? b.params : {}) as Record<string, unknown>;
+    if (action === "approved") return json({ error: "Only GitHub can confirm approval." }, 400);
     if (action === "bucky.connector") {
       if (params.connector !== "github" || params.op !== "approve") return json({ error: "Only a GitHub approve is a connector button yet." }, 400);
-      const approved = await env.GATEWAY.githubApprove(token, String(params.repo ?? ""), Number(params.number));
+      const bot = await desk().approvalBot(id, params.repo, params.number);
+      if (!bot) return json({ error: "This card cannot approve that pull request." }, 400);
+      const approved = await env.GATEWAY.githubApprove(token, String(params.repo ?? ""), Number(params.number), bot);
       if ("error" in approved) return json(approved, 400);
       const closed = await desk().cardAction(id, "approved", {});
       return "error" in closed ? json(closed, 400) : json(closed);

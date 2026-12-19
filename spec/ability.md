@@ -1,8 +1,10 @@
 # Ability spec, format 1
 
+The product ships one reviewed catalog. Desk and the web client use the same format 1 manifest for setup, skills, actions and cards. An installation stores the catalog id, version, enabled state and config. Only the owner can install, pause, resume or remove one. A bot can update config on an active installation. Credentials stay in Gateway. See [primitives](./primitives.md) and the [future authoring model](../backlog/agent-created-abilities.md).
+
 Status: built, but for a card's `command` effect, the `github` `comment` operation, views kept in files, and `secret` settings, which are still to be built. Where an ability's files live on a machine, and how every harness reads them, is `home.md`.
 
-An ability is a package a bot owner installs on one bot. It brings skills, instructions, and machine setup, like a skill bundle does, and it extends what the chat can show: its own setup steps, settings, buttons, and cards. Bucky renders all of that from the manifest. An ability ships no UI code, so an agent can write one, and the owner's app draws it the same way on every device.
+An ability is a package a bot owner installs on one bot. It brings skills, instructions, and machine setup, like a skill bundle does, and it extends what the chat can show: its own setup steps, settings, buttons, and cards. Bucky renders all of that from the manifest. The host renders declarative views on every device.
 
 It is written for any way of working. An owner adds repositories, folders, and projects however they like, and the bot may make new ones itself, so nothing here waits for Bucky to notice a change. Every step can run at any time, from any trigger, as often as it is asked, and decides what to do from what is on the machine now, not from what Bucky remembers.
 
@@ -10,7 +12,7 @@ This document is normative. `ability.schema.json` beside it checks the shape of 
 
 ## A package
 
-An ability is installed on one bot: the owner installs it per bot, and what it brings (skills, instructions, setup, cards) belongs to that bot. Its package comes from Bucky's catalog, or from the owner's own library, where an ability the owner or one of their bots wrote is kept for any of their bots to install. Bucky checks it the same way wherever it comes from.
+The owner installs each ability per bot. Product authors maintain its files under `abilities/<id>/` and register the manifest in `services/chat/src/catalog.ts`. The API accepts an installation reference only. No owner or bot can upload a manifest through settings.
 
 What an ability's skills keep about one repository, such as land's `.github/land.json` or a preview's `.preview/app.json`, is theirs: it lives in that repository, and Bucky never models it. Bucky learns whether a repository is set up only from the ability's checks (below).
 

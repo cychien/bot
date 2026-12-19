@@ -93,7 +93,7 @@ describe("the catalog", () => {
     const manifests = import.meta.glob("../../../abilities/*/ability.json", { eager: true, import: "default" });
     const library = Object.keys(import.meta.glob("../../../skills/*/*/SKILL.md", { query: "?raw" })).map((p) => p.split("/").slice(-3, -1));
     const known = new Set(library.flat());
-    expect(Object.keys(manifests)).toEqual(["../../../abilities/bucky/ability.json", "../../../abilities/coding/ability.json"]);
+    expect(Object.keys(manifests).sort()).toEqual([...catalog().keys()].map((id) => `../../../abilities/${id}/ability.json`).sort());
     for (const value of Object.values(manifests)) {
       expect(checkManifest(value)).toEqual([]);
       const manifest = value as { id: string; skills: { use: string }[] };
@@ -230,6 +230,30 @@ describe("a release that changes an ability", () => {
     const { id, at, ...entry } = (await info()).history[0]!;
     expect(entry).toEqual({ kind: "ability", key: "coding", version: 2, removed: false, undoes: null, author: "bucky", fixed: true });
     expect(await change({ op: "undo", id })).toMatchObject({ status: 400, body: { error: "Coding runs its newest version. Remove it to take it off." } });
+  });
+});
+
+describe("retiring inline packages", () => {
+  it("keeps history but removes the scheduled jobs, invalidates pending packages and refuses Undo", async () => {
+    await Box.connect("bot-brew", { caps: ["config"] });
+    await tick(0);
+    const old = { version: "1", package: { items: [{ kind: "automation", key: "old-daily" }], instructions: "retired" } };
+    await runInDurableObject(desk(env), (_, state) => {
+      const sql = state.storage.sql;
+      sql.exec("DELETE FROM settings WHERE key = 'catalog_only'");
+      sql.exec("INSERT OR REPLACE INTO settings (key, value) VALUES ('coding_given', '1')");
+      sql.exec("INSERT INTO config_versions(scope,kind,key,version,body,author,state,at) VALUES ('brew-site','ability','old',1,?,'bot','applied',0),('brew-site','ability','old',-1,?,'bot','pending',1)", JSON.stringify(old), JSON.stringify(old));
+      sql.exec("INSERT INTO automations(bot,id,body,trigger_on,enabled,next_due) VALUES ('brew-site','old-daily','{}','schedule',1,1234)");
+      new Desk(state, env);
+      new Desk(state, env);
+      expect(sql.exec("SELECT state FROM config_versions WHERE key = 'old' ORDER BY id").toArray().map((r) => r.state)).toEqual(["applied", "superseded", "applied"]);
+    });
+    const settings = await info();
+    expect(settings.runs).toEqual([]);
+    expect(settings.items.some((i) => i.kind === "ability")).toBe(false);
+    expect(settings.history[0]).toMatchObject({ removed: true, fixed: true });
+    expect(await pulled()).toMatchObject({ abilities: [], instructions: "" });
+    expect((await change({ op: "undo", id: settings.history[0]!.id })).status).toBe(400);
   });
 });
 

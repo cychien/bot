@@ -1,4 +1,7 @@
 const SCHEMA = [
+  `CREATE TABLE IF NOT EXISTS ability_activity (bot TEXT NOT NULL, id TEXT NOT NULL, ability TEXT NOT NULL,
+    text TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY(bot, id))`,
+  `CREATE INDEX IF NOT EXISTS recent_activity ON ability_activity(bot, at DESC)`,
   `CREATE TABLE IF NOT EXISTS config_versions (id INTEGER PRIMARY KEY AUTOINCREMENT, scope TEXT NOT NULL, kind TEXT NOT NULL,
      key TEXT NOT NULL, version INTEGER NOT NULL, body TEXT, author TEXT NOT NULL, undoes INTEGER, state TEXT NOT NULL,
      request TEXT UNIQUE, at INTEGER NOT NULL, UNIQUE (scope, kind, key, version))`,
@@ -26,7 +29,12 @@ const SCHEMA = [
 ] as const;
 
 const COLUMNS = [
+  ["config_versions", "toggle", "TEXT"],
+  ["connections", "enabled", "INTEGER NOT NULL DEFAULT 1"],
+  ["connections", "proposal", "TEXT"],
+  ["connections", "pending", "INTEGER NOT NULL DEFAULT 0"],
   ["projects", "machine", "TEXT"],
+  ["projects", "settings_rev", "INTEGER NOT NULL DEFAULT 0"],
   ["projects", "rev", "INTEGER NOT NULL DEFAULT 0"],
   ["projects", "synced_rev", "INTEGER"],
   ["projects", "synced_detail", "TEXT"],

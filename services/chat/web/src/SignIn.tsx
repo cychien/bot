@@ -6,10 +6,9 @@ import { Button, ButtonAnchor } from "./ui/button";
 import { Input } from "./ui/field";
 import { Icon } from "./ui/icon";
 import { GoogleLogo } from "./ui/logos";
-import { SIGNED_IN, WINDOW_SIGN_IN, framed } from "./signInWindow";
+import { INVITE, SIGNED_IN, WINDOW_SIGN_IN, framed } from "./signInWindow";
 import { BuckyMark, Lockup, warmHero } from "./ui/mark";
 
-export const INVITE = "invite";
 const SPENT_INVITE = new Set(["invite_unknown", "invite_used", "invite_expired"]);
 
 interface Arrival {

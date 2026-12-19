@@ -1,6 +1,4 @@
-// What the gateway gives this machine instead of model credentials (`GET /v1/machine/auth`): placeholders carrying only
-// the bot token, shaped by the login each harness runs on. Held in memory, never written to disk, and asked for again
-// before a turn once it is older than FRESH_MS, so a sign-in the owner switches takes effect on the next process.
+import type { HarnessId } from "../../chat/src/wire.ts";
 import type { MachineAuth } from "../../gateway/src/modelauth.ts";
 
 export type { MachineAuth };
@@ -31,10 +29,8 @@ export class GatewayAuth {
     return this.held;
   }
 
-  /** Asks again when what is held is stale, or names no Claude sign-in yet so one the owner just added counts at once;
-   * a failed ask keeps the last answer. */
-  async ready(): Promise<void> {
-    if (this.held?.claude && this.now() - this.at < FRESH_MS) return;
+  async ready(harness?: HarnessId): Promise<void> {
+    if (this.held && (!harness || this.held[harness]) && this.now() - this.at < FRESH_MS) return;
     this.asking ??= this.ask().finally(() => {
       this.asking = null;
     });

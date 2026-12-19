@@ -1,3 +1,4 @@
+import { ConnectorToggle } from "./ConnectorAccess";
 import { useEffect, useRef, useState } from "react";
 import type { Settings } from "../../src/config";
 import { ApiError, type GithubSettings, explain, githubOwner, githubOwnerLink, githubRepos, githubSettings, removeGithub, setGithub } from "./api";
@@ -98,7 +99,7 @@ export function GitHub({ bot, info, offline, onInfo }: { bot: string; info: Sett
   const label = settings?.connection ? (settings.links.find((l) => l.installation === settings.connection!.installation)?.label ?? "GitHub") : "GitHub";
 
   return (
-    <Group title="GitHub">
+    <Group title="GitHub" action={<ConnectorToggle info={info} id="github" offline={offline || busy} onInfo={onInfo} />}>
       {problem && !dialog && <Problem>{problem}</Problem>}
       <List>
         {connected ? (

@@ -54,7 +54,7 @@ const unauthorized = () =>
 
 /** An installation token for one repository and access, or the answer that refuses it. */
 async function tokenFor(env: Env, caller: MachineCaller, repo: RepoName, need: "read" | "write"): Promise<string | Response> {
-  if (!caller.who.legacyMachine) {
+  if (!caller.who.legacyMachine || caller.who.legacyMachine.startsWith("bot-")) {
     const allowed = gitAccess(await vault(env, caller.who.account).githubScope(caller.who.bot), repo, need);
     if ("status" in allowed) return json({ message: allowed.message }, allowed.status);
     const token = await connectionToken(env, allowed.installation, repo, allowed.id, need, Date.now());

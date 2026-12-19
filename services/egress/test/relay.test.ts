@@ -3,9 +3,10 @@ import { once } from "node:events";
 import { type IncomingMessage, type Server, createServer, request } from "node:http";
 import type { AddressInfo } from "node:net";
 import { after, before, test } from "node:test";
-import { mac, relay } from "../src/relay.ts";
+import { type RelayTiming, mac, relay } from "../src/relay.ts";
 
 const SECRET = "s".repeat(40);
+const timings: RelayTiming[] = [];
 let upstream: Server;
 let server: Server;
 let base: string;
@@ -35,7 +36,7 @@ before(async () => {
     socket.on("data", (chunk) => socket.write(`echo:${chunk}`));
   });
   const up = await listen(upstream);
-  server = relay({ secret: SECRET, upstream: `http://127.0.0.1:${up}` });
+  server = relay({ timing: (sample) => timings.push(sample), secret: SECRET, upstream: `http://127.0.0.1:${up}` });
   base = `http://127.0.0.1:${await listen(server)}`;
 });
 
@@ -48,7 +49,7 @@ after(() => {
 });
 
 function signed(method: string, path: string, at = Date.now()): Record<string, string> {
-  return { "x-relay-at": String(at), "x-relay-mac": mac(SECRET, String(at), method, path) };
+  return { "x-relay-id": "31cfcae9-1abd-4f50-a34b-3d94e809ce71", "x-relay-at": String(at), "x-relay-mac": mac(SECRET, String(at), method, path) };
 }
 
 async function send(method: string, path: string, headers: Record<string, string>, body?: string) {
@@ -70,12 +71,17 @@ test("forwards a signed request to its one upstream, streamed, without the relay
   assert.equal(seen[0].headers["chatgpt-account-id"], "acct");
   assert.equal(seen[0].headers["x-relay-mac"], undefined);
   assert.equal(seen[0].headers["x-relay-at"], undefined);
+  assert.equal(seen[0].headers["x-relay-id"], undefined);
+  assert.equal(timings.at(-1)?.transport, "http");
+  assert.ok(timings.at(-1)!.first_response_ms >= 0);
   for (const name of Object.keys(stamped)) assert.equal(seen[0].headers[name], undefined, name);
 });
 
 test("refuses an unsigned, stale, or re-aimed request and never reaches the upstream", async () => {
   seen = [];
-  assert.equal((await send("GET", "/backend-api/codex/models", {})).status, 401);
+  const unsigned = await send("GET", "/backend-api/codex/models", {});
+  assert.equal(unsigned.status, 401);
+  assert.equal(unsigned.headers.get("x-relay-error"), "authentication");
   assert.equal((await send("GET", "/backend-api/codex/models", signed("GET", "/backend-api/codex/models", Date.now() - 31_000))).status, 401);
   assert.equal((await send("GET", "/backend-api/codex/models", signed("GET", "/backend-api/other"))).status, 401);
   assert.equal((await send("POST", "/backend-api/codex/models", signed("GET", "/backend-api/codex/models"))).status, 401);
@@ -100,6 +106,12 @@ test("relays a signed WebSocket upgrade both ways, and refuses an unsigned one",
   assert.equal(echo.toString(), "echo:hello");
   assert.equal(seen[0].headers.authorization, "Bearer at");
   assert.equal(seen[0].headers["x-relay-mac"], undefined);
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  const timing = timings.at(-1)!;
+  assert.equal(timing.transport, "websocket");
+  assert.equal(timing.relay_id, "31cfcae9-1abd-4f50-a34b-3d94e809ce71");
+  assert.ok(timing.connected_ms !== null && timing.first_response_ms >= timing.connected_ms);
+  assert.equal(seen[0].headers["x-relay-id"], undefined);
   socket.destroy();
   const refused = request(base + path, { agent: false, headers: { connection: "Upgrade", upgrade: "websocket" } });
   refused.end();

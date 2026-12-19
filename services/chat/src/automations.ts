@@ -138,6 +138,7 @@ export function automationProblems(automation: Automation, connections: readonly
 
 /** One of the bot's connections, with the events its provider sends. */
 export interface BotConnection {
+  enabled?: boolean;
   id: string;
   provider: string;
   events: readonly string[];

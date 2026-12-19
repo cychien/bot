@@ -1,4 +1,4 @@
-import { type SetupReport, abilityViews, catalog } from "./abilities";
+import { type ComposerOffers, type SetupReport, type Installed, abilityViews, activeManifest, catalog, composerFor } from "./abilities";
 import { type Automation, type AutomationBody, type AutomationRun, type BotConnection, automationProblems, needsOwner, nextDue } from "./automations";
 import type { Applied } from "./bucky";
 import { bundle, parseChange, type Item, type Settings, type Version } from "./config";
@@ -34,10 +34,9 @@ export class Versions {
     return this.sql.exec<{ rev: number }>("SELECT coalesce(max(id),0) AS rev FROM config_versions WHERE scope = '*' AND state = 'applied'").one().rev;
   }
 
-  settings(scope: string): Settings | null {
-    const project = this.sql.exec("SELECT label, job, rev, synced_rev, synced_detail FROM projects WHERE name = ?", scope).toArray()[0];
+  private snapshot(scope: string) {
+    const project = this.sql.exec("SELECT label, job, rev, settings_rev, synced_rev, synced_detail FROM projects WHERE name = ?", scope).toArray()[0];
     if (scope !== "*" && !project) return null;
-    const rev = project ? Math.max(Number(project.rev), this.sharedRev()) : this.sharedRev();
     const items = this.sql.exec<Stored>(
       `SELECT kind, key, body, max(version) FROM config_versions WHERE scope = ? AND state = 'applied'
        GROUP BY kind, key HAVING body IS NOT NULL ORDER BY kind, key`, scope,
@@ -45,8 +44,28 @@ export class Versions {
     if (project && !items.some(item => item.kind === "profile")) {
       items.unshift({ kind: "profile", key: "", body: { name: String(project.label ?? scope), job: String(project.job ?? "") } });
     }
+    return { project, items };
+  }
+
+  private runs(scope: string): AutomationRun[] {
+    return this.sql.exec("SELECT id, next_due, last_run_at, tab FROM automations WHERE bot = ? ORDER BY id", scope).toArray().map((row): AutomationRun => ({
+      id: String(row.id), nextRunAt: row.next_due === null ? null : Number(row.next_due), lastRunAt: row.last_run_at === null ? null : Number(row.last_run_at), tab: row.tab === null ? null : String(row.tab),
+    }));
+  }
+
+  forAgent(bot: string) {
+    const { items } = this.snapshot(bot)!;
+    return { items, runs: this.runs(bot) };
+  }
+
+  settings(scope: string): Settings | null {
+    const snapshot = this.snapshot(scope);
+    if (!snapshot) return null;
+    const { project, items } = snapshot;
+    const runtimeRev = Math.max(Number(project?.rev ?? 0), this.sharedRev());
+    const rev = Math.max(runtimeRev, Number(project?.settings_rev ?? 0));
     const history = this.sql.exec(
-      `SELECT id, kind, key, version, body IS NULL AS removed, author, undoes, at,
+      `SELECT id, kind, key, version, body IS NULL AS removed, author, undoes, at, toggle,
          (SELECT json_extract(p.body, '$.trigger.on') FROM config_versions p WHERE p.scope = v.scope AND p.kind = v.kind AND p.key = v.key
             AND p.state = 'applied' AND p.body IS NOT NULL AND p.version <= v.version ORDER BY p.version DESC LIMIT 1) AS trigger_on,
          (SELECT p.body IS NOT NULL FROM config_versions p WHERE p.scope = v.scope AND p.kind = v.kind AND p.key = v.key
@@ -55,21 +74,21 @@ export class Versions {
     ).toArray().map((row): Version => ({
       id: Number(row.id), kind: row.kind as Item["kind"], key: String(row.key), version: Number(row.version), at: Number(row.at),
       removed: Boolean(row.removed), undoes: row.undoes === null ? null : Number(row.undoes), author: String(row.author),
+      ...(row.toggle ? { toggle: JSON.parse(String(row.toggle)) } : {}),
       ...(row.trigger_on === "event" ? { rule: true as const } : {}),
       ...(!row.removed && !row.existed && (row.kind === "skill" || row.kind === "automation" || row.kind === "ability") ? { added: true as const } : {}),
-      ...(!row.removed && row.existed && row.kind === "ability" ? { fixed: true as const } : {}),
+      ...(row.existed && row.kind === "ability" && row.author === "bucky" ? { fixed: true as const } : {}),
     }));
-    const runs = this.sql.exec("SELECT id, next_due, last_run_at, tab FROM automations WHERE bot = ? ORDER BY id", scope).toArray().map((row): AutomationRun => ({
-      id: String(row.id), nextRunAt: row.next_due === null ? null : Number(row.next_due), lastRunAt: row.last_run_at === null ? null : Number(row.last_run_at), tab: row.tab === null ? null : String(row.tab),
-    }));
-    const installed = new Map(items.flatMap((item) => (item.kind === "ability" ? [[item.key, { version: item.body.version, config: item.body.config ?? {} }] as const] : [])));
-    const abilities = project && scope !== "*" ? { abilities: abilityViews(installed, this.connections(scope).map((c) => c.provider), this.reports(scope), this.owner()) } : {};
-    return { scope, rev, synced: !project || !rev || project.synced_rev === rev, detail: project?.synced_detail as string ?? null, items, history, runs, ...abilities };
+    const runs = this.runs(scope);
+    const installed = new Map(items.flatMap((item) => (item.kind === "ability" ? [[item.key, item.body] as const] : [])));
+    const abilities = project && scope !== "*" ? { abilities: abilityViews(installed, this.connections(scope).filter((c) => c.enabled !== false).map((c) => c.provider), this.reports(scope), this.owner()) } : {};
+    return { scope, rev, synced: !project || !runtimeRev || project.synced_rev === runtimeRev, detail: project?.synced_detail as string ?? null, items, history, runs, ...abilities };
   }
 
   bundle(bot: string) {
-    const own = this.settings(bot);
-    return own && bundle(this.settings("*")!, own);
+    const own = this.snapshot(bot);
+    if (!own?.project) return null;
+    return bundle(this.snapshot("*")!, { scope: bot, items: own.items, rev: Number(own.project.rev) });
   }
 
   apply(scope: string, request: string, input: unknown, author: string, base?: number): ConfigOutcome {
@@ -92,8 +111,13 @@ export class Versions {
       ).toArray()[0];
       if (change.op === "undo" && latest?.undoes === change.id) return { id: latest.id, duplicate: true };
       if (base !== undefined && base !== current.rev) return { error: "Settings changed on another device. Reload before saving." };
-      if (change.op === "remove" && !latest?.body) return { error: kind === "automation" ? `There is no routine named ${key}.` : "Skill not found." };
+      if (change.op === "remove" && !latest?.body) {
+        if (kind === "ability") return { error: "This ability is not installed." };
+        return { error: kind === "automation" ? `There is no routine named ${key}.` : "Skill not found." };
+      }
+      if (author === "bot" && latest?.body && JSON.parse(latest.body).enabled === false) return { error: "The owner must enable this first." };
       if (kind === "ability" && author === "bot" && !(change.op === "put" && latest?.body != null)) return { error: "Only the owner adds or removes abilities." };
+      if (author === "bot" && change.op === "put" && change.item.kind === "ability" && change.item.body.enabled === false) return { error: "Only the owner can pause an ability." };
       if (change.op === "put" && change.item.kind === "automation") {
         const others = Number(this.sql.exec("SELECT COUNT(*) AS n FROM automations WHERE bot = ? AND id != ?", scope, key).one().n);
         const problems = automationProblems({ id: key, ...change.item.body }, this.connections(scope), others);
@@ -111,10 +135,16 @@ export class Versions {
           "SELECT body FROM config_versions WHERE scope = ? AND kind = ? AND key = ? AND state = 'applied' AND version < ? ORDER BY version DESC LIMIT 1",
           scope, kind, key, latest.version,
         ).toArray()[0]?.body ?? null;
-        if (kind === "ability" && body !== null && latest.body !== null) return { error: `${catalog().get(key)?.name ?? key} runs its newest version. Remove it to take it off.` };
+        if (kind === "ability" && body !== null) {
+          const restored = JSON.parse(body);
+          const parsed = parseChange(scope, { op: "put", item: { kind, key, body: restored } });
+          if (typeof parsed === "string") return { error: parsed };
+          if (restored.version !== catalog().get(key)?.version) return { error: `${catalog().get(key)?.name ?? key} runs its newest version. Remove it to take it off.` };
+        }
       }
       const undoes = change.op === "undo" ? change.id : null;
-      if (kind === "automation" && author === "bot" && needsOwner(automationOf(key, latest?.body ?? null), automationOf(key, body))) {
+      const review = kind === "automation" && needsOwner(automationOf(key, latest?.body ?? null), automationOf(key, body));
+      if (author === "bot" && review) {
         const waiting = Number(this.sql.exec("SELECT COUNT(*) AS n FROM config_versions WHERE scope = ? AND kind = ? AND key = ? AND state != 'applied'", scope, kind, key).one().n);
         const id = this.sql.exec<{ id: number }>(
           `INSERT INTO config_versions(scope,kind,key,version,body,author,undoes,state,request,at)
@@ -128,14 +158,44 @@ export class Versions {
     });
   }
 
+  retireInlineAbilities(at: number): void {
+    this.storage.transactionSync(() => {
+      const retired = this.sql.exec<{ scope: string; key: string; version: number; body: string }>(
+        `SELECT scope, key, max(version) AS version, body FROM config_versions
+         WHERE state = 'applied' AND kind = 'ability'
+         GROUP BY scope, key HAVING json_type(body, '$.package') IS NOT NULL`,
+      ).toArray();
+      for (const { scope, key, version, body } of retired) {
+        for (const item of JSON.parse(body).package?.items ?? []) {
+          if (item.kind === "automation" && !this.newest(scope, "automation", item.key)?.body) this.automationChanged(scope, item.key, null, at);
+        }
+        this.land(scope, "ability", key, version + 1, null, "bucky", null, `retire:${scope}:${key}:${version}`, at);
+      }
+      this.sql.exec("UPDATE config_versions SET state = 'superseded' WHERE kind = 'ability' AND state = 'pending'");
+      this.sql.exec("INSERT OR REPLACE INTO settings (key, value) VALUES ('catalog_only', '1')");
+    });
+  }
+
   /** What each ability's setup last found on the bot's machine. */
   reports(bot: string): Map<string, SetupReport> {
     return new Map(this.sql.exec<{ ability: string; report: string }>("SELECT ability, report FROM ability_setup WHERE bot = ?", bot).toArray().map((r) => [r.ability, JSON.parse(r.report) as SetupReport]));
   }
 
-  /** The abilities installed on the bot. */
+  installations(bot: string): ReadonlyMap<string, Installed> {
+    const rows = this.sql.exec<{ key: string; body: string }>(
+      `SELECT key, max(version), body FROM config_versions
+       WHERE scope = ? AND state = 'applied' AND kind = 'ability'
+       GROUP BY key HAVING body IS NOT NULL ORDER BY key`, bot,
+    ).toArray();
+    return new Map(rows.map(({ key, body }) => [key, JSON.parse(body) as Installed]));
+  }
+
   abilities(bot: string): string[] {
-    return (this.settings(bot)?.items ?? []).flatMap((item) => (item.kind === "ability" ? [item.key] : []));
+    return [...this.installations(bot)].flatMap(([id, item]) => activeManifest(id, item) ? [id] : []);
+  }
+
+  composer(bot: string): ComposerOffers {
+    return composerFor(this.installations(bot));
   }
 
   /** Lands a setting as Bucky with no check: Coding for bots made before abilities, and an installed ability moved to the
@@ -201,6 +261,7 @@ export class Versions {
         this.sql.exec("UPDATE config_versions SET state = 'declined' WHERE id = ?", id);
         return { id, duplicate: false };
       }
+      if (row.kind !== "automation") return { error: "Only automations can be approved here." };
       const automation = automationOf(row.key, row.body);
       if (automation) {
         const others = Number(this.sql.exec("SELECT COUNT(*) AS n FROM automations WHERE bot = ? AND id != ?", scope, row.key).one().n);
@@ -218,20 +279,24 @@ export class Versions {
   /** Append an applied version and make it live: the automation row, the profile's columns, and the bots' revision. A
    * change still waiting on the same setting no longer applies. */
   private land(scope: string, kind: Item["kind"], key: string, version: number, body: string | null, author: string, undoes: number | null, request: string, at: number, id?: number): number {
+    const previous = version > 1 ? this.newest(scope, kind, key, version)?.body ?? null : null;
+    const toggle = previous && body ? toggled(kind, key, JSON.parse(previous), JSON.parse(body)) : null;
     const landed = this.sql.exec<{ id: number }>(
-      `INSERT INTO config_versions(id,scope,kind,key,version,body,author,undoes,state,request,at)
-       VALUES (?,?,?,?,?,?,?,?,'applied',?,?) RETURNING id`,
-      id ?? null, scope, kind, key, version, body, author, undoes, request, at,
+      `INSERT INTO config_versions(id,scope,kind,key,version,body,author,undoes,state,request,at,toggle)
+       VALUES (?,?,?,?,?,?,?,?,'applied',?,?,?) RETURNING id`,
+      id ?? null, scope, kind, key, version, body, author, undoes, request, at, toggle ? JSON.stringify(toggle) : null,
     ).one().id;
     this.sql.exec("UPDATE config_versions SET state = 'superseded' WHERE scope = ? AND kind = ? AND key = ? AND state = 'pending'", scope, kind, key);
     if (kind === "automation") this.automationChanged(scope, key, body, at);
+    if (kind === "ability") {
+      if (!body || JSON.parse(body).enabled === false) this.sql.exec("DELETE FROM setup_asks WHERE bot = ? AND ability = ?", scope, key);
+    }
     if (kind === "profile" && body) {
       const { name, job } = JSON.parse(body);
       this.sql.exec("UPDATE projects SET label = ?, job = ? WHERE name = ?", name, job, scope);
     }
-    // An Allow lands a waiting change under its own earlier id, so the revision only ever moves forward from it: the
-    // box applies a bundle only when its revision is newer than the one it holds.
-    this.sql.exec("UPDATE projects SET rev = max(coalesce(rev, 0) + 1, ?), synced_detail = NULL WHERE name = ? OR ? = '*'", landed, scope, scope);
+    this.sql.exec("UPDATE projects SET settings_rev = max(settings_rev + 1, rev + 1, ?) WHERE name = ? OR ? = '*'", landed, scope, scope);
+    if (kind !== "automation") this.sql.exec("UPDATE projects SET rev = settings_rev, synced_detail = NULL WHERE name = ? OR ? = '*'", scope, scope);
     return landed;
   }
 
@@ -265,6 +330,13 @@ export class Versions {
       JSON.stringify(automation), nextDue(bot, automation, at),
     );
   }
+}
+
+type ToggleBody = { enabled?: boolean; title?: string };
+
+function toggled(kind: Item["kind"], key: string, before: ToggleBody, after: ToggleBody): Version["toggle"] | null {
+  if ((before.enabled !== false) === (after.enabled !== false)) return null;
+  return { name: kind === "ability" ? catalog().get(key)?.name ?? key : after.title ?? key, enabled: after.enabled !== false };
 }
 
 function automationOf(id: string, body: string | null): Automation | null {

@@ -1,6 +1,7 @@
 // The Desk's domain: bots (projects) and their Sprites, the Claude Code sessions in each bot's chat, the turns sent to
 // boxes, and the rules that move them. Every rule is a pure function here, so routing and delivery are tested without a
 // Durable Object; desk.ts only loads rows, calls these, and stores what they return.
+import type { DispatchTiming } from "./latency";
 import { PROCESS_SHOWN, type Process, fold } from "./clientwire";
 import type { HarnessId, Outcome, TurnFrame, SessionId, Step, TurnId, TurnUsage } from "./wire";
 
@@ -81,6 +82,7 @@ export type TurnState = "queued" | "sent" | "accepted" | "started" | "finished";
 export const RANK: Readonly<Record<TurnState, number>> = { queued: 0, sent: 1, accepted: 2, started: 3, finished: 4 };
 
 export interface Turn {
+  timing?: DispatchTiming;
   id: TurnId;
   session: SessionId;
   project: string;

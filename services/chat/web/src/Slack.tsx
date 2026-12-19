@@ -1,3 +1,4 @@
+import { ConnectorToggle } from "./ConnectorAccess";
 import { useEffect, useRef, useState } from "react";
 import type { Settings } from "../../src/config";
 import type { SlackLinkView } from "../../../gateway/src/connector";
@@ -84,7 +85,7 @@ export function Slack({ bot, info, offline, onInfo }: { bot: string; info: Setti
   const allowed = connection?.canAsk ?? [];
 
   return (
-    <Group title="Slack">
+    <Group title="Slack" action={<ConnectorToggle info={info} id="slack" offline={offline || busy} onInfo={onInfo} />}>
       {problem && !dialog && <Problem>{problem}</Problem>}
       <List>
         {connection ? (

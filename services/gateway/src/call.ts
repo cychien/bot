@@ -8,7 +8,7 @@ import { type GrantStatus, ledger } from "./ledger";
 import { announce } from "./notices";
 import { type GoogleApi, type Operation, OPERATIONS, type Provider, type Task, validate, WORKSPACE, type WorkspaceProduct } from "./operations";
 import { googleEndpoints, rawMail } from "./connectors/google";
-import { FOUNDER, type BotId } from "./identity";
+import { FOUNDER, legacyIdentity, type BotId } from "./identity";
 import { vault } from "./vault";
 import { recordCall } from "./telemetry";
 import { canonical, json, sha256, unauthorized, usd } from "./util";
@@ -163,9 +163,10 @@ export async function runCall(
   if (problems.length) return refused("invalid_params", `${operation} does not take this task.`, problems);
   const { label, secrets } = PROVIDERS[op.provider];
   if (secrets.some((secret) => !env[secret])) return refused("not_configured", `The gateway has no ${label} credentials; set ${secrets.join(", ")}.`);
+  const workspaceBot = (onBehalf.account ?? FOUNDER) === FOUNDER ? legacyIdentity(onBehalf.machine).bot : onBehalf.machine as BotId;
   let workspaceToken: string | null = null;
   if (WORKSPACE.includes(op.provider)) {
-    const lent = await vault(env, onBehalf.account ?? FOUNDER).googleAccess(onBehalf.account ?? FOUNDER, onBehalf.machine as BotId, op.provider as WorkspaceProduct);
+    const lent = await vault(env, onBehalf.account ?? FOUNDER).googleAccess(onBehalf.account ?? FOUNDER, workspaceBot, op.provider as WorkspaceProduct);
     if ("error" in lent) return refused("not_connected", lent.error);
     workspaceToken = lent.token;
   }
@@ -220,7 +221,7 @@ export async function runCall(
   try {
     upstream = await send(op, task, env, workspaceToken);
     text = await upstream.text();
-    if (upstream.status === 401 && workspaceToken !== null) ctx.waitUntil(vault(env, onBehalf.account ?? FOUNDER).googleRefused(onBehalf.account ?? FOUNDER, onBehalf.machine as BotId));
+    if (upstream.status === 401 && workspaceToken !== null) ctx.waitUntil(vault(env, onBehalf.account ?? FOUNDER).googleRefused(onBehalf.account ?? FOUNDER, workspaceBot));
   } catch (error) {
     const reason = error instanceof Error ? error.message : String(error);
     if (error instanceof NotSent) {

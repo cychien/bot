@@ -187,6 +187,7 @@ describe("boxes", () => {
       new Desk(state, env as unknown as Env);
       const tables = sql.exec("SELECT name FROM sqlite_master WHERE type IN ('table', 'index') AND name NOT LIKE 'sqlite_%' AND name NOT LIKE '_cf_%' ORDER BY name").toArray().map((r) => r.name);
       expect(tables).toEqual([
+        "ability_activity",
         "ability_setup",
         "asks",
         "automations",
@@ -206,8 +207,11 @@ describe("boxes", () => {
         "native_messages",
         "outbox",
         "outbox_due",
+        "pending_by_project",
+        "pending_by_session",
         "projects",
         "push_subs",
+        "recent_activity",
         "sessions",
         "sessions_tab",
         "settings",
@@ -220,10 +224,64 @@ describe("boxes", () => {
       const columns = (table: string) => sql.exec(`SELECT name FROM pragma_table_info('${table}')`).toArray().map((r) => r.name);
       expect(columns("projects")).not.toContain("chat");
       expect(columns("projects")).not.toContain("topic");
-      expect(columns("turns")).toEqual(["id", "session", "project", "text", "state", "outcome", "reply", "usage", "queued_at", "started_at", "finished_at", "steps", "attachments", "reseed", "harness", "handoff_through", "writer_epoch", "info", "info_told", "reply_to"]);
+      expect(columns("turns")).toEqual(["id", "session", "project", "text", "state", "outcome", "reply", "usage", "queued_at", "started_at", "finished_at", "steps", "timing", "attachments", "reseed", "harness", "handoff_through", "writer_epoch", "info", "info_told", "reply_to"]);
       expect(sql.exec("SELECT id, session, state FROM turns").toArray()).toEqual([{ id: t.turn, session: t.session, state: "sent" }]);
       expect(sql.exec("SELECT name FROM projects").toArray()).toEqual([{ name: "brew-site" }]);
     });
+  });
+});
+
+describe("turn latency", () => {
+  const telemetry = () => env.TELEMETRY as unknown as { drain(): Promise<import("../../telemetry/src/contract").LatencyRecord[]>; failNext(): Promise<void> };
+
+  it("uses separate clocks, receives one sample from the sender and omits prompts and identifiers", async () => {
+    const box = await project();
+    const other = await device();
+    await telemetry().drain();
+    const { turn, session } = await ask(box, "private question");
+    await tick(100);
+    await box.durable({ t: "accepted", turn });
+    await tick(15);
+    await box.durable({ t: "started", turn, session, at: now() + 5000 });
+    await tick(990);
+    const timing = { process: "reused", intakeMs: 1, startedMs: 16, firstTextMs: 900, firstToolMs: null, completeMs: 1007 };
+    await box.durable({ t: "finished", turn, outcome: { kind: "done" }, reply: "private answer", at: now() + 5000, usage: null, timing });
+    const frame = { t: "timing", clientId: turn.slice(2), timing: { ack: 24, accepted: 122, started: 137, first_text: 1035, first_tool: null, complete: 1127, secret: "ignored extra" } };
+    await other.send(frame);
+    await phone.send({ ...frame, timing: { ...frame.timing, started: -1 } });
+    await phone.send(frame);
+    await phone.send(frame);
+    const samples = await telemetry().drain();
+    expect(samples).toHaveLength(2);
+    const server = samples.find((s) => s.event === "chat.turn")!;
+    expect(server).toMatchObject({ account: "owner", bot: "brew-site", durationMs: 1105, success: true, attrs: {
+      process: "reused", sent_ms: 0, accepted_ms: 100, started_ms: 115, box_started_ms: 16, box_first_text_ms: 900,
+    } });
+    expect(samples.find((s) => s.event === "chat.browser")).toMatchObject({ durationMs: 1127, attrs: { sample: server.attrs.sample, started_ms: 137, first_text_ms: 1035 } });
+    for (const fragment of [session, turn, "private", "ignored extra"]) expect(JSON.stringify(samples)).not.toContain(fragment);
+    expect(await rows("SELECT timing FROM turns WHERE id = ?", turn)).toEqual([{ timing: null }]);
+  });
+
+  it("finishes and acknowledges the reply even when the telemetry write fails", async () => {
+    const box = await project();
+    await telemetry().failNext();
+    const { turn } = await ask(box, "question");
+    const seq = await box.durable({ t: "finished", turn, outcome: { kind: "done" }, reply: "answer", at: now(), usage: null });
+    expect(phone.lines("brew-site").at(-1)).toEqual(["bot", "answer"]);
+    expect(box.received).toContainEqual({ t: "ack", seq });
+  });
+
+  it("keeps the original dispatch time across retries and accepts legacy or malformed optional timings", async () => {
+    const box = await project();
+    await telemetry().drain();
+    const { turn } = await ask(box, "question");
+    await box.leave(1000, "retry");
+    await tick(90);
+    const again = await Box.connect();
+    await tick(25);
+    await again.durable({ t: "finished", turn, outcome: { kind: "done" }, reply: "answer", at: now(), usage: null, timing: { process: "reused", intakeMs: -1 } });
+    expect(phone.lines("brew-site").at(-1)).toEqual(["bot", "answer"]);
+    expect(await telemetry().drain()).toMatchObject([{ durationMs: 115, attrs: { replayed: true, process: "unknown", sent_ms: 0, started_ms: null } }]);
   });
 });
 
@@ -369,6 +427,22 @@ describe("turns", () => {
 });
 
 describe("waking a Sprite", () => {
+  it("wakes a sleeping box while its new socket still owes a hello, then waits for sync and sends once", async () => {
+    const first = await project();
+    await first.leave(1000, "asleep");
+    await rows("UPDATE projects SET rev = 1 WHERE name = 'brew-site'");
+    const connecting = await Box.connect("bot-brew", null);
+    const t = await ask(connecting, "hello");
+    expect(notes()).toEqual([]);
+    expect(connecting.received).toEqual([]);
+    expect((await wakes()).map((w) => w.warm)).toEqual([{ id: t.session, fresh: true }]);
+    await connecting.send({ t: "hello", v: 1, project: "brew-site", sprite: "brew-site", url: "https://http--brew-site--default--bot-979.sprites.app", hot: [], repos: [], caps: ["config", "warm"] });
+    expect(connecting.received).toContainEqual({ t: "sync", rev: 1 });
+    expect(connecting.turns()).toEqual([]);
+    await connecting.send({ t: "synced", rev: 1, ok: true, detail: null });
+    expect(connecting.turns().map((f) => f.turn)).toEqual([t.turn]);
+  });
+
   it("drops a link silent past 90 s, as a Sprite suspended mid-turn leaves it, and rings for the turn its box held", async () => {
     const box = await project();
     const t = await ask(box, "hi");
@@ -399,6 +473,32 @@ describe("waking a Sprite", () => {
     const b = await ask(box, "two");
     expect(box.turns().map((t) => t.turn)).toEqual([a.turn]);
     expect((await wakes()).map(({ warm }) => ({ warm }))).toEqual([{ warm: { id: b.session, fresh: false } }]);
+  });
+
+  it("warms the first session over a capable link on focus without starting a turn", async () => {
+    const box = await Box.connect("bot-brew", { caps: ["config", "warm"] });
+    phone = await device();
+    await phone.send({ t: "focus", bot: "brew-site" });
+    const hint = box.received.find((f) => f.t === "warm");
+    expect(hint).toMatchObject({ session: { fresh: true } });
+    expect(box.turns()).toEqual([]);
+    expect(await wakes()).toEqual([]);
+    expect((await ask(box, "hello")).session).toEqual(hint!.session.id);
+  });
+
+  it("sends the first session with the wake and reuses it for the first message", async () => {
+    const box = await project();
+    await box.leave(1000, "asleep");
+    await tick(1000);
+    await phone.send({ t: "focus", bot: "brew-site" });
+    await phone.send({ t: "focus", bot: "brew-site" });
+    const warm = (await wakes())[0]!.warm;
+    expect(warm).toEqual({ id: expect.any(String), fresh: true });
+    expect(await rows("SELECT id FROM turns")).toEqual([]);
+    expect((await ask(box, "hello")).session).toBe(warm.id);
+    expect(await wakes()).toHaveLength(1);
+    const back = await Box.connect();
+    expect(back.turns()[0]?.session).toEqual(warm);
   });
 
   it("opening a bot's chat wakes its Sprite and warms its session, at most every 15 s, and not while linked", async () => {
@@ -582,7 +682,9 @@ describe("land work", () => {
   });
 
   it("each land event is a note in the bot's chat, once however often its frame is sent, and is acked each time", async () => {
-    const box = await project([SANDBOX]);
+    const box = await Box.connect("bot-brew", { repos: [SANDBOX], caps: ["config"] });
+    phone = await device();
+    await withCoding();
     const event = { t: "landed", id: "e-1", pr: "cychien/land-sandbox#12", text: "cychien/land-sandbox#12: CI failed; an agent is fixing it <attempt 1 of 2>." };
     const first = await box.durable(event);
     const again = await box.durable(event);
@@ -592,20 +694,28 @@ describe("land work", () => {
   });
 
   it("a merge a session landed is a note in its tab and one turn for it, queued behind a running turn; an unknown session gets the note alone", async () => {
-    const box = await project([SANDBOX]);
+    const box = await Box.connect("bot-brew", { repos: [SANDBOX], caps: ["config"] });
+    phone = await device();
+    await withCoding();
+    const sync = box.received.find((f) => f.t === "sync")!;
+    await box.send({ t: "synced", rev: sync.rev, ok: true, detail: null });
     const t = await ask(box, "land it");
     await box.durable({ t: "finished", turn: t.turn, outcome: { kind: "done" }, reply: "Waiting on CI.", usage: null, at: now() });
     const text = `${SANDBOX}#12 merged: https://github.com/${SANDBOX}/pull/12. Carry on with what waited on it.`;
     const merged = { t: "landed", id: `merged:${SANDBOX}#12:${t.session}`, pr: `${SANDBOX}#12`, session: t.session, text };
     await box.durable(merged);
     await box.durable(merged);
-    const resumed = { t: "turn", turn: `landed:brew-site:${merged.id}`, session: { id: t.session, fresh: false }, text: `[bot] ${text}`, choice: { model: null, effort: null } };
+    const resumed = { t: "turn", connectors: ["github"], rev: sync.rev, turn: `landed:brew-site:${merged.id}`, session: { id: t.session, fresh: false }, text: `[bot] ${text}`, choice: { model: null, effort: null } };
     expect(box.turns().slice(1)).toEqual([resumed]);
     await box.durable({ ...merged, id: "merged:again" });
     await box.durable({ ...merged, id: "merged:nobody", session: "nobody" });
     expect(box.turns().slice(1)).toEqual([resumed]);
     await box.durable({ t: "finished", turn: resumed.turn, outcome: { kind: "done" }, reply: "On it.", usage: null, at: now() });
     expect(box.turns().slice(2)).toEqual([{ ...resumed, turn: "landed:brew-site:merged:again" }]);
+    expect(notes()).toEqual([text, text, text]);
+    expect((await desk(env).info("brew-site"))?.activity).toHaveLength(3);
+    await desk(env).configure("brew-site", "off", { op: "put", item: { kind: "ability", key: "coding", body: { enabled: false } } }, "user");
+    await box.durable({ ...merged, id: "merged:off" });
     expect(notes()).toEqual([text, text, text]);
     const tab = (await rows("SELECT tab FROM sessions WHERE id = ?", t.session))[0]!.tab;
     expect(await rows("SELECT tab FROM chat_messages WHERE role = 'note' ORDER BY rowid")).toEqual([{ tab }, { tab }, { tab: mainTab("brew-site") }]);
@@ -714,9 +824,8 @@ describe("the machine pool", () => {
     expect(await reports()).toEqual([
       { generation: 0, seq: 1, busy: ["box"], interactedAt: null, workDueAt: null },
       { generation: 0, seq: 2, busy: [], interactedAt: null, workDueAt: null },
-      { generation: 0, seq: 3, busy: [], interactedAt: T0, workDueAt: null },
-      { generation: 0, seq: 4, busy: ["turn"], interactedAt: T0, workDueAt: null },
-      { generation: 0, seq: 5, busy: [], interactedAt: T0, workDueAt: null },
+      { generation: 0, seq: 3, busy: ["turn"], interactedAt: T0, workDueAt: null },
+      { generation: 0, seq: 4, busy: [], interactedAt: T0, workDueAt: null },
     ]);
   });
 

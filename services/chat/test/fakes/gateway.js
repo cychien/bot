@@ -61,6 +61,15 @@ const CLAUDE_LOGIN = { id: "ml_1", provider: "anthropic", kind: "subscription", 
 const modelLogins = [CLAUDE_LOGIN];
 
 export class GatewayRpc extends WorkerEntrypoint {
+  async editConnector(token, bot, id, edit) {
+    if (!(await this.signedIn(token))) return { error: "Signed out" };
+    return { ok: true };
+  }
+
+  async callConnector(account, bot, id, operation, input) {
+    return { ok: true, text: JSON.stringify({ account, bot, id, operation, input }) };
+  }
+
   /** `bk1.<kid>.<account>.<bot>.<epoch>.<mac>` names its account and bot, unchecked: chat trusts identify's answer. */
   async identify(token) {
     if (token.startsWith("bk1.")) {
@@ -324,8 +333,8 @@ export class GatewayRpc extends WorkerEntrypoint {
     return { url: `https://github.com/login/oauth/authorize?state=${bot}` };
   }
 
-  async githubApprove(token, repo, number) {
-    botCalls.push(["githubApprove", repo, number]);
+  async githubApprove(token, repo, number, bot) {
+    botCalls.push(["githubApprove", repo, number, bot]);
     return ownerLogin === null ? { error: "Sign in to GitHub as yourself first, from the bot's settings, so an approval is yours." } : { ok: true };
   }
 

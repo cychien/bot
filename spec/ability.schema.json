@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://hirebucky.com/schemas/ability/1.json",
   "title": "Bucky ability manifest, format 1",
-  "description": "See abilities/SPEC.md. Rules a schema cannot express are checked by `skit ability check`.",
+  "description": "See spec/ability.md. The catalog checker also validates references and effects.",
   "type": "object",
   "additionalProperties": false,
   "required": [
