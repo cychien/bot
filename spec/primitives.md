@@ -88,6 +88,8 @@ Shared instructions、bot 的 role、instructions 和啟用中的 ability instru
 
 ## 延遲與驗證
 
+[box 與 harness 更新設計](./runtime-updates.md) 說明如何發布指定版本、保留執行中的工作，以及在原 session 接續新版 CLI。
+
 [測試方法和實測結果](./latency.md) 包含低成本真實模型樣本、可重跑的本機 benchmark 和 Gateway 分段計時。
 
 - 主路徑是 browser、Desk、box 既有 WebSocket 和原生 CLI。已連線的 box 宣告 warm capability 後，focus 可預先啟動該 session 的 process。未連線的 Sprite 沿用按頻率限制的 doorbell。預熱不發送模型訊息，仍佔用 CLI process 資源。

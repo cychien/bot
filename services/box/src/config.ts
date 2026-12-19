@@ -71,22 +71,26 @@ export interface BoxConfig {
   spriteEnv: string | null;
   /** ~/.agents/box: journal, logs. */
   home: string;
-  /** The land CLI of the skills checkout this box runs from, so the box and the runner are one commit. */
+  /** The land CLI of the skills checkout. */
   land: LandSpec;
   /** skit's command line, which brings the library this Sprite installed up to a saved commit. */
   skit: string[];
-  /** The skills repository checkout this box runs from. */
+  /** The skills checkout, independent of the installed box. */
   checkout: string;
 }
 
-/** The skit of the checkout this box runs from; BOX_SKIT names another for a local run. */
+function libraryRoot(env: NodeJS.ProcessEnv): string {
+  return env.BOX_LIBRARY_ROOT || fileURLToPath(new URL("../../../", import.meta.url));
+}
+
+/** The skit of the skills checkout; BOX_SKIT names another for a local run. */
 export function skitCommand(env: NodeJS.ProcessEnv): string[] {
   if (env.BOX_SKIT?.trim()) return [env.BOX_SKIT.trim()];
-  return ["python3", fileURLToPath(new URL("../../../skit/skit.py", import.meta.url))];
+  return ["python3", join(libraryRoot(env), "skit/skit.py")];
 }
 
 export function landSpec(env: NodeJS.ProcessEnv, home: string): LandSpec {
-  const script = fileURLToPath(new URL("../../../skills/shared/land/scripts/land.py", import.meta.url));
+  const script = join(libraryRoot(env), "skills/shared/land/scripts/land.py");
   const landHome = env.LAND_HOME?.trim() || join(home, "..", "land");
   return { command: ["python3", script], runnerJson: join(landHome, "runner.json") };
 }
@@ -206,6 +210,6 @@ export function loadConfig(env: NodeJS.ProcessEnv, home: string): BoxConfig {
     home: resolve(home),
     land: landSpec(env, resolve(home)),
     skit: skitCommand(env),
-    checkout: fileURLToPath(new URL("../../../", import.meta.url)),
+    checkout: libraryRoot(env),
   };
 }

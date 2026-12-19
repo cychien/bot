@@ -21,6 +21,7 @@ ROOT = pathlib.Path(__file__).resolve().parents[1]
 SPRITES = ROOT / "services" / "sprites"
 sys.path.insert(0, str(SPRITES))
 
+import bootstrap  # noqa: E402
 import project  # noqa: E402
 import template  # noqa: E402
 import remote  # noqa: E402
@@ -458,6 +459,19 @@ class OwnerIdentity(unittest.TestCase):
 
 
 class ControlPlaneAnswers(unittest.TestCase):
+    def test_bootstrap_only_stages_named_running_machines(self):
+        sprites = mock.Mock(spec=sprites2.Sprites)
+        sprites.get.side_effect = [{"status": "running"}, {"status": "suspended"}, None]
+        commit = "a" * 40
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            bootstrap.bootstrap(sprites, ["bot-a", "bot-b", "project-c"], commit, "archive.tar")
+        self.assertIn("bot-b: deferred", out.getvalue())
+        self.assertIn("project-c: deferred", out.getvalue())
+        sprites.upload.assert_called_once_with("uploading installer", "bot-a", SPRITES / "remote.py", project.REMOTE)
+        sprites.guest.assert_called_once_with("installing runtime", "bot-a", ["python3", "-I", project.REMOTE, "runtime", commit], stdin="archive.tar")
+        with self.assertRaises(sprites2.Failed):
+            bootstrap.bootstrap(sprites, ["bot-template"], commit, "archive.tar")
+
     def test_every_line_is_an_event_and_an_error_line_raises_wherever_it_is(self):
         self.assertEqual(sprites2.events('{"type":"a"}\n\n{"type":"b"}\n', "s"), [{"type": "a"}, {"type": "b"}])
         failures = {
@@ -1181,6 +1195,54 @@ class RemoteSteps(unittest.TestCase):
         self.assertEqual(config.read_text(), written)
         self.assertEqual(box(), (0, "service http: unchanged\n", ""))
         self.assertEqual([c[1] for c in self.sprite.services_calls()], ["get", "create", "get", "restart", "get"])
+
+    def managed_checkout(self):
+        source = self.sprite.home / ".agents/skit/source"
+        for name in ("services/box/package.json", "services/chat/src/wire.ts", remote.LAUNCHER):
+            path = source / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text("snapshot")
+        self.sprite.commit_box("new")
+        return source
+
+    def test_a_fresh_service_installs_the_launcher_and_keeps_the_box_on_its_original_commit(self):
+        source = self.managed_checkout()
+        args = ("box", "--sprite", "project-blog", "--url", URL, "--project", "blog", "--dir-name", "blog",
+                "--desk", "wss://d", "--tools", "https://t", "--telemetry", "https://o", "--gateway",
+                "https://g", "--doorbell-port", str(self.listening()))
+        self.assertEqual(self.step(*args), (0, "service http: created\n", ""))
+        folder = self.sprite.home / ".agents/box"
+        self.assertIn(f"BOX_LIBRARY_ROOT={source}", (folder / "run").read_text())
+        self.assertIn("runtime/base/" + remote.LAUNCHER, (folder / "run").read_text())
+        self.sprite.commit_box("unpublished")
+        self.assertEqual(self.step(*args), (0, "service http: unchanged\n", ""))
+        self.assertEqual((folder / "runtime/base/services/box/src/main.ts").read_text(), "new")
+
+    def test_managed_box_keeps_its_snapshot_across_skill_updates_and_migrates_without_restart(self):
+        self.sprite.commit_box("old")
+        port = str(self.listening())
+        args = ("box", "--sprite", "project-blog", "--url", URL, "--project", "blog", "--dir-name", "blog",
+                "--desk", "wss://d", "--tools", "https://t", "--telemetry", "https://o", "--gateway",
+                "https://g", "--doorbell-port", port)
+        self.assertEqual(self.step(*args), (0, "service http: created\n", ""))
+        agents = self.sprite.home / ".agents"
+        source = self.managed_checkout()
+        git = ["git", "-C", str(source)]
+        commit = subprocess.check_output([*git, "rev-parse", "HEAD"], text=True).strip()
+        archive = subprocess.check_output([*git, "archive", commit, *remote.RUNTIME_FILES])
+
+        def adopt():
+            return subprocess.run([sys.executable, str(SPRITES / "remote.py"), "runtime", commit],
+                                  input=archive, env=self.sprite.env, cwd=self.sprite.home, capture_output=True)
+        self.assertIn(b"installed for the next service start", adopt().stdout)
+        self.assertIn(b"already installed", adopt().stdout)
+        self.assertIn("runtime/base/", (agents / "box/run").read_text())
+        self.assertIn("src/main.ts run", (agents / "box/run.before-runtime").read_text())
+        self.assertEqual([c[1] for c in self.sprite.services_calls()], ["get", "create"])
+        self.assertEqual(self.step(*args)[0], 0)
+        self.sprite.commit_box("unpublished")
+        self.assertEqual(self.step(*args), (0, "service http: unchanged\n", ""))
+        self.assertEqual((agents / "box/runtime/base/services/box/src/main.ts").read_text(), "new")
 
     def test_a_restart_that_failed_is_done_by_the_next_run(self):
         self.sprite.commit_box("")

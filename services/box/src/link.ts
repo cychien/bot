@@ -3,7 +3,7 @@
 // the link like every other. A keep-warm ring from the Desk is the same request with no session.
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
-import { type BoxFrame, type DeskFrame, type HarnessId, type SessionRef, WIRE_VERSION, parseDeskFrame, sessionRef } from "../../chat/src/wire.ts";
+import { type BoxFrame, type DeskFrame, type HarnessId, type SessionRef, UPDATE_CLOSE, WIRE_VERSION, parseDeskFrame, sessionRef } from "../../chat/src/wire.ts";
 import type { Emit } from "./claude.ts";
 import type { BoxConfig, Hold } from "./config.ts";
 import type { Journal } from "./journal.ts";
@@ -18,6 +18,8 @@ export interface LinkHandlers {
   harnesses?(): HarnessId[];
   /** The Desk acked durable frames through `seq`. */
   acked?(seq: number): void;
+  retired?(): void;
+  trialReady?(): void;
 }
 
 /** A terminal's backfill page, before the link numbers it. */
@@ -37,6 +39,7 @@ export class DeskLink implements Outbound {
   private readonly journal: Journal;
   private readonly hot: () => string[];
   private readonly handlers: LinkHandlers;
+  private buffered: DeskFrame[] | null = null;
   private readonly now: () => number;
 
   constructor(config: BoxConfig, journal: Journal, hot: () => string[], handlers: LinkHandlers, now: () => number = Date.now) {
@@ -44,6 +47,7 @@ export class DeskLink implements Outbound {
     this.journal = journal;
     this.hot = hot;
     this.handlers = handlers;
+    if (handlers.trialReady) this.buffered = [];
     this.now = now;
   }
 
@@ -83,9 +87,10 @@ export class DeskLink implements Outbound {
       this.lastHeard = this.now();
       if (typeof event.data === "string") this.receive(event.data);
     };
-    socket.onclose = () => {
+    socket.onclose = (event) => {
       if (this.socket !== socket) return;
       this.socket = null;
+      if (event.code === UPDATE_CLOSE) this.handlers.retired?.();
       if (this.hungUp) return;
       this.attempt += 1;
       this.nextDialAt = this.now() + backoff(this.attempt);
@@ -179,6 +184,21 @@ export class DeskLink implements Outbound {
   private receive(data: string): void {
     const frame = parseDeskFrame(data);
     if (!frame) return;
+    if (this.buffered) {
+      this.buffered.push(frame);
+      if (frame.t === "welcome") this.handlers.trialReady?.();
+      return;
+    }
+    this.apply(frame);
+  }
+
+  serve(): void {
+    const frames = this.buffered;
+    this.buffered = null;
+    for (const frame of frames ?? []) this.apply(frame);
+  }
+
+  private apply(frame: DeskFrame): void {
     if (frame.t === "welcome") this.welcomeBy = null;
     if (frame.t === "ack") {
       this.journal.record({ k: "acked", seq: frame.seq });
@@ -188,7 +208,7 @@ export class DeskLink implements Outbound {
 
   /** A frame that is not durable, if the link is open: what the bot offers (its slash commands, its models), which the
    * next open sends again, or a request the Desk repeats until it is answered. Says whether it went. */
-  sendOffer(frame: Extract<BoxFrame, { t: "commands" | "models" | "library" | "synced" | "busy" | "reseed" | "view" | "switched" | "forgotten" | "setup" | "setup-turn" }>): boolean {
+  sendOffer(frame: Extract<BoxFrame, { t: "retire" | "commands" | "models" | "library" | "synced" | "busy" | "reseed" | "view" | "switched" | "forgotten" | "setup" | "setup-turn" }>): boolean {
     if (this.open) this.send(frame);
     return this.open;
   }

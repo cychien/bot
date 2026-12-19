@@ -47,6 +47,22 @@ async function ask(box: Box, text: string): Promise<{ turn: string; session: str
 const notes = () => phone.lines("brew-site").filter(([role]) => role === "note").map(([, text]) => text);
 
 describe("boxes", () => {
+  it("holds retirement until the dispatched turn finishes, then queues work across the switch", async () => {
+    const box = await project();
+    const { turn } = await ask(box, "first");
+    expect(box.turns()).toHaveLength(1);
+    await box.send({ t: "retire" });
+    expect(box.closed).toBeNull();
+    await box.durable({ t: "finished", turn, outcome: { kind: "done" }, reply: "answer", at: now(), usage: null });
+    await box.send({ t: "retire" });
+    await vi.waitFor(() => expect(box.closed?.code).toBe(4010));
+    const next = await ask(box, "second");
+    const successor = await Box.connect();
+    await tick(0);
+    expect(successor.turns().map((f) => f.turn)).toEqual([next.turn]);
+    expect(notes()).toEqual([]);
+  });
+
   it("connect only with a bot token, as a WebSocket", async () => {
     const connect = (headers: Record<string, string>) => exports.default.fetch(new Request("https://chat.example/v1/box/connect", { headers }));
     expect((await connect({ upgrade: "websocket" })).status).toBe(401);

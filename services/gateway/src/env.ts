@@ -13,6 +13,8 @@ export interface Env {
   VAULT: DurableObjectNamespace<Vault>;
   POOL: DurableObjectNamespace<MachinePool>;
   DIRECTORY: D1Database;
+  RUNTIME: R2Bucket;
+  RUNTIME_PUBLIC_KEY?: string;
   TOKEN_KEYS?: string;
   /** AES-256 key, base64url, sealing every secret the Vault keeps. */
   KEK?: string;

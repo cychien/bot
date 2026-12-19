@@ -1,3 +1,4 @@
+import { runtimeRoute, runtimeTarget } from "./runtime";
 import { identify, machineCaller, presentedToken } from "./tokens";
 import { machineAuth, modelProxy, type ModelRoute } from "./modelproxy";
 import { gitProxy, githubApiProxy, parseGitPath } from "./gitproxy";
@@ -209,6 +210,7 @@ async function owner(request: Request, env: Env, ctx: ExecutionContext, path: st
         ceiling: await book.dailyGrantCeiling(),
         clientDevices: await book.clientSessions(),
         pool: await machinePool(env).view(),
+        target: await runtimeTarget(env).catch(() => undefined),
         invites: await invites(env).catch((error: unknown) => ({ error: error instanceof Error ? error.message : String(error) })),
         appOrigin: env.APP_ORIGIN ?? null,
         now: Date.now(),
@@ -313,6 +315,7 @@ export default {
       return git ? gitProxy(request, env, ctx, git) : json({ message: "Only git's smart-HTTP paths are proxied." }, 404);
     }
     if (path.startsWith("/github/api/")) return githubApiProxy(request, env, ctx, path, url.search);
+    if (/^\/v1\/machine\/runtime(?:\/[0-9a-f]{64})?$/.test(path)) return runtimeRoute(request, env, path);
     if (path === "/v1/machine/auth" && request.method === "GET") {
       const token = presentedToken(request);
       const caller = await machineCaller(env, token, Date.now());

@@ -66,7 +66,8 @@ export class Supervisor {
   private readonly journal: Journal;
   private readonly out: Outbound;
   private readonly now: () => number;
-  private readonly harnesses: ReadonlyMap<HarnessId, Harness>;
+  private readonly harnesses: Map<HarnessId, Harness>;
+  private readonly env: NodeJS.ProcessEnv;
   private quietSince: number;
   private owner: OwnerChannel | null = null;
   private machine: () => MachineAuth | null = () => null;
@@ -81,6 +82,7 @@ export class Supervisor {
     env: NodeJS.ProcessEnv = process.env,
   ) {
     this.config = config;
+    this.env = env;
     this.journal = journal;
     this.out = out;
     this.now = now;
@@ -220,15 +222,35 @@ export class Supervisor {
   /** Each harness that can say its models without a conversation says them now, so a bot's model picker is not empty
    * before its first conversation on that harness. */
   async catalogs(): Promise<void> {
-    for (const harness of this.harnesses.values()) {
+    await Promise.all([...this.harnesses.values()].map(async (harness) => {
       const catalog = await harness.catalog(this.machine()).catch(() => null);
       if (catalog) this.out.models?.(catalog.models, harness.id);
-    }
+    }));
   }
 
   canReuse(session: SessionRef): boolean {
     const hot = this.hot.get(session.id);
     return !!hot && hot.process.harness === (session.harness ?? "claude") && hot.ending === null && !hot.stale && hot.inflight === null && hot.waiting.length === 0;
+  }
+
+  drain(ids: readonly HarnessId[]): boolean {
+    const affected = [...this.hot.values()].filter((h) => ids.includes(h.process.harness));
+    if (affected.some((h) => !this.idle(h))) return false;
+    for (const hot of affected) {
+      hot.ending = "reap";
+      void hot.process.close("idle");
+    }
+    return affected.length === 0;
+  }
+
+  replace(ids: readonly HarnessId[], paths: Record<HarnessId, string>): void {
+    const next = harnesses({ ...this.config, ...paths }, spawn, this.now, this.env);
+    for (const id of ids) if (!next.has(id)) throw new Error("Missing " + id);
+    for (const id of ids) this.harnesses.set(id, next.get(id)!);
+  }
+
+  private idle(hot: Hot): boolean {
+    return hot.inflight === null && hot.waiting.length === 0 && hot.ending === null && !hot.process.background(this.config.hold.stuckS * 1000).working;
   }
 
   /** Sessions with a live process, for hello. */
@@ -265,7 +287,7 @@ export class Supervisor {
   refresh(): void {
     for (const hot of this.hot.values()) {
       if (hot.ending !== null) continue;
-      if (hot.inflight === null && hot.waiting.length === 0) this.retire(hot);
+      if (this.idle(hot)) this.retire(hot);
       else hot.stale = true;
     }
   }
@@ -286,7 +308,7 @@ export class Supervisor {
   private makeRoom(): void {
     const live = [...this.hot.values()].filter((h) => h.ending === null);
     if (live.length < HOT_LIMIT) return;
-    const idle = live.filter((h) => h.inflight === null && h.waiting.length === 0).sort((a, b) => a.process.lastActivity() - b.process.lastActivity())[0];
+    const idle = live.filter((h) => this.idle(h)).sort((a, b) => a.process.lastActivity() - b.process.lastActivity())[0];
     if (idle) this.retire(idle);
   }
 
@@ -390,9 +412,9 @@ export class Supervisor {
     hot.inflight = null;
     if (hot.gone || hot.ending !== null) return;
     const next = hot.waiting[0];
-    if (next && (hot.stale || (next.session.harness ?? "claude") !== hot.process.harness)) this.switchAway(hot);
+    if (next && ((hot.stale && !hot.process.background(this.config.hold.stuckS * 1000).working) || (next.session.harness ?? "claude") !== hot.process.harness)) this.switchAway(hot);
     else if (next) this.send(hot, hot.waiting.shift()!);
-    else if (hot.stale) this.retire(hot);
+    else if (hot.stale && this.idle(hot)) this.retire(hot);
   }
 
   private exited(hot: Hot): void {

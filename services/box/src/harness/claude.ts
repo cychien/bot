@@ -12,6 +12,7 @@ import { SECRET_ENV } from "../owner.ts";
 import { botHome, claudeArgs } from "../home.ts";
 import { claudeMessages, claudeModel, claudeProjectDir, readText } from "./transcripts.ts";
 import type { BoxConfig } from "../config.ts";
+import type { MachineAuth } from "../machineauth.ts";
 import type { BackfillMessage } from "../../../chat/src/wire.ts";
 import type { Background, Catalog, Harness, HarnessEvent, HarnessSession, OpenSpec, TerminalOpen, TerminalSpec, TurnInput } from "./harness.ts";
 
@@ -33,8 +34,28 @@ export class ClaudeHarness implements Harness {
     this.env = env;
   }
 
-  async catalog(): Promise<Catalog | null> {
-    return null;
+  async catalog(machine: MachineAuth | null): Promise<Catalog | null> {
+    if (this.catalogKnown || this.env.BOX_MANAGED !== "1") return null;
+    const env = childEnv(this.env, this.config.modelAuth, this.config, machine);
+    const child = this.spawner(this.config.claude, [
+      "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
+      "--no-session-persistence", "--session-id", randomUUID(),
+    ], { cwd: this.config.project.dir, env, stdio: ["pipe", "pipe", "ignore"] });
+    const found = await new Promise<Catalog | null>((resolve) => {
+      child.once("error", () => resolve(null));
+      child.once("close", () => resolve(null));
+      child.stdin?.on("error", () => {});
+      createInterface({ input: child.stdout! }).on("line", (line) => {
+        const message = parseLine(line);
+        if (message?.type === "models") resolve({ models: pickable(message.models, unsetModel(this.config)), defaultModel: null });
+      });
+      const timeout = setTimeout(() => resolve(null), 15_000);
+      child.once("close", () => clearTimeout(timeout));
+      child.stdin?.write(INITIALIZE_LINE);
+    });
+    child.kill("SIGTERM");
+    if (found) this.catalogKnown = true;
+    return found;
   }
 
   terminal(spec: TerminalOpen): TerminalSpec {
@@ -139,14 +160,14 @@ class ClaudeSession implements HarnessSession {
   }
 
   background(stuckMs: number): Background {
-    return { working: this.tasks.working(), holds: this.tasks.holds(this.child.pid, stuckMs) };
+    return { working: this.tasks.pending(), holds: this.tasks.holds(this.child.pid, stuckMs) };
   }
 
   lastActivity(): number {
     return this.active;
   }
 
-  close(mode: "wait" | "now"): Promise<void> {
+  close(mode: "wait" | "now" | "idle"): Promise<void> {
     if (this.gone) return Promise.resolve();
     if (mode === "now") {
       if (this.inflight !== null) this.finish(this.inflight, { kind: "interrupted" });
@@ -155,7 +176,7 @@ class ClaudeSession implements HarnessSession {
     } else if (this.ending === null) {
       this.ending = "wait";
       this.child.stdin?.end();
-      this.killLater();
+      if (mode !== "idle") this.killLater();
     }
     return this.closed;
   }

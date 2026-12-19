@@ -4,6 +4,7 @@
 // the machine. Every decision is a pool.ts rule applied before any await; the provider call follows.
 import { DurableObject } from "cloudflare:workers";
 import type { Env } from "./env";
+import type { Report } from "../../box/src/runtime/release";
 import { FOUNDER, legacyIdentity, type AccountId, type BotId, type Identity } from "./identity";
 import { ledger } from "./ledger";
 import { RENEW_BEFORE_MS, type Refusal } from "./meter";
@@ -77,7 +78,7 @@ export interface PoolView {
     settings: CellSettings;
     providerLimit: number | null;
     stock: Stock;
-    residents: { machine: MachineName; bot: string | null; phase: Resident["phase"]; standing: string | null }[];
+    residents: { machine: MachineName; bot: string | null; phase: Resident["phase"]; standing: string | null; runtime?: Report & { at: number } }[];
     waiting: number;
   }[];
 }
@@ -126,6 +127,7 @@ export class MachinePool extends DurableObject<Env> {
           account TEXT, bot TEXT, phase TEXT NOT NULL, generation INTEGER NOT NULL, report TEXT, idle_since INTEGER, since INTEGER NOT NULL,
           lease_until INTEGER, awake_from INTEGER);
         CREATE UNIQUE INDEX IF NOT EXISTS residents_owner ON residents (account, bot) WHERE account IS NOT NULL;
+        CREATE TABLE IF NOT EXISTS runtime_reports (machine TEXT PRIMARY KEY, body TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS pending_forks (machine TEXT PRIMARY KEY);
         CREATE TABLE IF NOT EXISTS pending_starts (machine TEXT PRIMARY KEY, spec TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS waiting (machine TEXT PRIMARY KEY, why TEXT NOT NULL, warm TEXT, at INTEGER NOT NULL, place INTEGER NOT NULL);
@@ -298,10 +300,19 @@ export class MachinePool extends DurableObject<Env> {
     return { cell, resident };
   }
 
+  async runtimeReport(who: Identity, machine: string, state: Report): Promise<boolean> {
+    const ref = await this.ownedMachine(who, machine, true);
+    if (!ref || this.refs.get(machine) !== ref) return false;
+    this.sql.exec("INSERT OR REPLACE INTO runtime_reports VALUES (?, ?)", machine, JSON.stringify({ ...state, at: Date.now() }));
+    return true;
+  }
+
   async view(): Promise<PoolView> {
     this.founderCell();
     await this.readLimits(null, null);
     const now = Date.now();
+    const reports = new Map(this.sql.exec<{ machine: string; body: string }>("SELECT * FROM runtime_reports").toArray()
+      .map((row) => [row.machine, JSON.parse(row.body) as Report & { at: number }]));
     return {
       settings: this.config,
       alerts: alerts(this.loads(null), this.config.pool),
@@ -313,6 +324,7 @@ export class MachinePool extends DurableObject<Env> {
         stock: stock(c.state, perAccount(this.config, c.provider)),
         residents: [...c.state.residents.values()].map((r) => ({
           machine: r.machine,
+          runtime: reports.get(r.machine),
           bot: r.owner?.bot ?? null,
           phase: r.phase,
           standing: r.phase === "running" ? standing(r.report, this.config.sleep, now) : null,
@@ -665,6 +677,7 @@ export class MachinePool extends DurableObject<Env> {
     await this.endStretch(resident, Date.now());
     const done = left(cell.state, ref.name, this.share(cell), Date.now());
     cell.state = done.state;
+    this.sql.exec("DELETE FROM runtime_reports WHERE machine = ?", ref.name);
     this.sql.exec("DELETE FROM residents WHERE machine = ?", ref.name);
     this.sql.exec("DELETE FROM waiting WHERE machine = ?", ref.name);
     this.sql.exec("DELETE FROM pending_starts WHERE machine = ?", ref.name);
