@@ -48,6 +48,7 @@ async function makeMachine(account, bot, machine, spec, session) {
 
 async function reportMachine(account, bot, machine, report) {
   poolCalls.push({ op: "report", account, bot, report });
+  if (pool.failReport) throw new Error("report unavailable");
   return pool.hold ?? { generation: report.generation, held: report.busy.length > 0 || report.interactedAt !== null };
 }
 // Slack: the replies the Desk posted, how many more to fail, and the workspaces linked.

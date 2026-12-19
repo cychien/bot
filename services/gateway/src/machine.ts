@@ -145,15 +145,15 @@ export type WakeAnswer =
  * the pool turns these into busy, watched, or idle with its own runtime settings, so the watch window and the idle
  * timeout are one number each, in one place.
  *
- *   busy          why the bot has work: a turn queued or running, background tasks the box reports, a terminal open,
- *                 a config sync, the land drain. Non-empty means busy; the strings are for the log only.
- *   interactedAt  the last time a person actually did something with this bot (typed, sent, clicked, scrolled in its
- *                 view), as devices told the Desk. Watched = within the pool's watch window of it. A tab merely open
- *                 or focused is not an interaction.
+ *   busy          turn, session (including background tasks and terminals) and land count as work. Startup and
+ *                 maintenance can also keep a machine awake.
+ *   interactedAt  last send or composer activity. A tab merely open or focused is not an interaction.
  *   workDueAt     the next time the Desk knows work will start (a routine's due time); the pool wakes the machine its
  *                 prewake ahead of it. Null for none. */
 export interface LivenessReport {
   generation: Generation;
+  /** On retry, when the Desk first tried to send this change. */
+  firstAttemptAt?: number;
   /** Rises with every report of a bot; a report not above the last one seen is dropped. */
   seq: number;
   busy: readonly string[];

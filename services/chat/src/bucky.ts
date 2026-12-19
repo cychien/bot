@@ -4,10 +4,10 @@ import { type AutomationBody, type AutomationRun, describeRule, describeSchedule
 import { EVENT_KINDS } from "../../gateway/src/connector";
 import { API_PROVIDERS } from "../../gateway/src/connectors/recipes";
 import { abilityTitle, activeManifest } from "./abilities";
-import type { AbilityBody, Item, Settings } from "./config";
+import type { AbilityBody, Item, Profile, Settings } from "./config";
 import { BUCKY_TOOLS, type BuckyAnswer, type BuckyCall, type BuckyTool } from "./wire";
 
-const KINDS: Item["kind"][] = ["profile", "soul", "instructions", "skill", "automation", "ability"];
+const KINDS: Item["kind"][] = ["profile", "skill", "memory", "automation", "ability"];
 const DETAIL_LIMIT = 280;
 
 const object = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v);
@@ -91,10 +91,15 @@ export interface Applied {
 
 /** A change in the owner's words: the card's title, and what it now says. */
 export function summarize(v: Applied): { title: string; detail: string } {
+  const verb = v.undoes !== null ? "Undid a change to" : v.body === null ? "Removed" : v.before === null && v.kind !== "profile" && v.kind !== "role" ? "Added" : "Changed";
+  if (v.kind === "profile" && v.body) {
+    const profile = v.body as Profile;
+    if (profile.name === (v.before as Profile | null)?.name) return { title: `${verb} role`, detail: cut(profile.job) };
+  }
   const title = (v.body ?? v.before) as { title?: string } | null;
+  if (v.kind === "memory") return { title: `${verb} memory "${title?.title ?? v.key}"`, detail: v.body === null ? "" : detailOf(v.kind, v.body) };
   const rule = v.kind === "automation" && ((v.body ?? v.before) as AutomationBody | null)?.trigger.on === "event";
   const name = v.kind === "automation" ? `${rule ? "rule" : "routine"} "${title?.title ?? v.key}"` : v.kind === "skill" ? `skill ${v.key}` : v.kind === "ability" ? abilityTitle(v.key) : v.kind;
-  const verb = v.undoes !== null ? "Undid a change to" : v.body === null ? "Removed" : v.before === null && (v.kind === "skill" || v.kind === "automation" || v.kind === "ability") ? "Added" : "Changed";
   return { title: `${verb} ${name}`, detail: v.body === null ? "" : detailOf(v.kind, v.body) };
 }
 
@@ -107,8 +112,8 @@ function detailOf(kind: Item["kind"], body: unknown): string {
   if (kind === "skill") return cut((body as { description: string }).description);
   if (kind === "ability") return `Version ${(body as AbilityBody).version}`;
   if (kind === "profile") {
-    const p = body as { name: string; job: string };
-    return p.job ? `${p.name} · ${p.job}` : p.name;
+    const p = body as Profile;
+    return p.job ? cut(`${p.name} · ${p.job}`) : p.name;
   }
   return cut((body as { text: string }).text);
 }

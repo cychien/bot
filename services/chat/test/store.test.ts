@@ -3,9 +3,10 @@ import { describe, expect, it } from "vitest";
 import type { MessageView, ServerFrame, TabView } from "../src/clientwire";
 import type { AbilityView } from "../src/abilities";
 import type { Settings, Version } from "../src/config";
+import { TEXT_LIMIT, cut } from "../src/wire";
 import { sectionCounts } from "../web/src/counts";
 import { change, describe as describe_, latestVersions } from "../web/src/history";
-import { EMPTY, cacheChanged, type State, closedTabs, conversationStarted, markOf, openTabs, reduce, runningCount } from "../web/src/store";
+import { EMPTY, cacheChanged, type State, closedTabs, conversationStarted, liveReply, markOf, openTabs, reduce, runningCount, tabLayout } from "../web/src/store";
 
 const tab = (id: string, extra: Partial<TabView> = {}): TabView => ({ id, bot: "brew", title: id, main: false, closedAt: null, running: false, queued: false, lastActivityAt: 0, model: null, effort: null, harness: "claude", ...extra });
 const message = (id: number, tabId: string, extra: Partial<MessageView> = {}): MessageView => ({
@@ -24,9 +25,57 @@ const message = (id: number, tabId: string, extra: Partial<MessageView> = {}): M
   ...extra,
 });
 const snapshot = (tabs: TabView[], messages: MessageView[]): State =>
-  reduce(EMPTY, { kind: "frame", frame: { t: "snapshot", seq: 1, bots: [{ id: "brew", name: "brew", online: true, state: "ready", paused: false, job: null, model: null, efforts: {}, harness: "claude", harnesses: ["claude"], provider: "sprites", avatar: null }], tabs, messages, turns: [], commands: {}, models: {} } });
+  reduce(EMPTY, { kind: "frame", frame: { t: "snapshot", seq: 1, bots: [{ id: "brew", name: "brew", online: true, state: "ready", paused: false, job: null, model: null, efforts: {}, harness: "claude", harnesses: ["claude"], provider: "sprites", avatar: null, avatarSeed: "k1" }], tabs, messages, turns: [], commands: {}, models: {} } });
 
 describe("tabs in the client", () => {
+  it("keeps open tabs and the selected session per bot on this device, including an empty tab bar", () => {
+    const tabs = [tab("main:brew", { main: true }), tab("a"), tab("b"), tab("main:seo", { main: true, bot: "seo" })];
+    const original = snapshot(tabs, [message(1, "a")]);
+    let state = reduce(original, { kind: "select-tab", bot: "brew", id: "a" });
+    state = reduce(state, { kind: "close-tab", bot: "brew", id: "main:brew" });
+    state = reduce(state, { kind: "close-tab", bot: "seo", id: "main:seo" });
+    expect(cacheChanged(original, state)).toBe(true);
+    expect(state.tabs).toBe(original.tabs);
+    expect(state.messages).toBe(original.messages);
+    state = reduce(EMPTY, { kind: "restore", state: structuredClone(state) });
+    expect(tabLayout(state, "brew")).toEqual({ open: ["a", "b"], active: "a" });
+    expect(tabLayout(state, "seo")).toEqual({ open: [], active: null });
+    expect(tabLayout(original, "seo")).toEqual({ open: ["main:seo"], active: "main:seo" });
+    state = reduce(state, { kind: "close-tab", bot: "brew", id: "a" });
+    expect(tabLayout(state, "brew")).toEqual({ open: ["b"], active: "b" });
+    state = reduce(state, { kind: "close-tab", bot: "brew", id: "b" });
+    expect(tabLayout(state, "brew")).toEqual({ open: [], active: null });
+    state = reduce(state, { kind: "select-tab", bot: "brew", id: "a" });
+    expect(tabLayout(state, "brew")).toEqual({ open: ["a"], active: "a" });
+    expect(state.messages.a).toEqual([message(1, "a")]);
+  });
+
+  it("keeps the local selection across incoming sessions and snapshots, pruning sessions that disappeared", () => {
+    let state = snapshot([tab("a"), tab("b")], []);
+    state = reduce(state, { kind: "select-tab", bot: "brew", id: "b" });
+    state = reduce(state, { kind: "frame", frame: { t: "event", seq: 2, kind: "tab", tab: tab("elsewhere") } });
+    expect(tabLayout(state, "brew")).toEqual({ open: ["a", "b"], active: "b" });
+    state = reduce(state, { kind: "frame", frame: { t: "snapshot", seq: 3, bots: state.bots, tabs: [tab("a"), tab("elsewhere")], messages: [], turns: [], commands: {}, models: {} } });
+    expect(tabLayout(state, "brew")).toEqual({ open: ["a"], active: "a" });
+    state = reduce(state, { kind: "close-tab", bot: "brew", id: "a" });
+    state = reduce(state, { kind: "frame", frame: { t: "snapshot", seq: 4, bots: state.bots, tabs: [tab("a"), tab("elsewhere")], messages: [], turns: [], commands: {}, models: {} } });
+    expect(tabLayout(state, "brew")).toEqual({ open: [], active: null });
+  });
+
+  it("removes a deleted tab and its cached data, ignoring a page of history that arrives late", () => {
+    let state = snapshot([tab("a"), tab("b")], [message(1, "a"), message(2, "b")]);
+    state = reduce(state, { kind: "seen", tab: "a" });
+    state = reduce(state, { kind: "frame", frame: { t: "event", seq: 2, kind: "tab-gone", bot: "brew", id: "a" } });
+    state = reduce(state, { kind: "older", tab: "a", messages: [message(1, "a")], complete: true });
+    expect(tabLayout(state, "brew")).toEqual({ open: ["b"], active: "b" });
+    expect(state.messages).toEqual({ b: [message(2, "b")] });
+    expect(state.seen).toEqual({});
+    expect(state.complete).toEqual({});
+    state = reduce(state, { kind: "frame", frame: { t: "event", seq: 3, kind: "tab-gone", bot: "brew", id: "b" } });
+    expect(tabLayout(state, "brew")).toEqual({ open: [], active: null });
+    expect(state.tabs).toEqual([]);
+  });
+
   it("keeps each tab's messages apart, and lists open tabs Main first and closed ones last closed first", () => {
     const state = snapshot(
       [tab("a"), tab("main:brew", { main: true, title: "Main" }), tab("old", { closedAt: 5 }), tab("older", { closedAt: 2 }), tab("b", { running: true })],
@@ -67,11 +116,75 @@ describe("tabs in the client", () => {
     expect(reduce(EMPTY, { kind: "restore", state: old })).toBe(EMPTY);
   });
 
+  it("requests a snapshot for cached bots missing their avatar seeds without dropping local tabs", () => {
+    const saved = snapshot([tab("a")], []);
+    expect(reduce(EMPTY, { kind: "restore", state: saved }).seq).toBe(1);
+    delete (saved.bots[0] as Partial<typeof saved.bots[number]>).avatarSeed;
+    const restored = reduce(EMPTY, { kind: "restore", state: saved });
+    expect(restored.seq).toBeNull();
+    expect(restored.tabs).toEqual(saved.tabs);
+  });
+
   it("drops a state saved before each agent's models were kept, which events alone never fill, and keeps a newer one", () => {
     const old = { ...EMPTY, seq: 4, tabs: [tab("main:brew", { main: true })] } as unknown as State;
     delete (old as Partial<State>).catalogs;
     expect(reduce(EMPTY, { kind: "restore", state: old })).toBe(EMPTY);
     expect(reduce(EMPTY, { kind: "restore", state: { ...old, catalogs: { brew: { codex: [] } } } }).catalogs).toEqual({ brew: { codex: [] } });
+  });
+});
+
+describe("streamed replies", () => {
+  const route = { bot: "brew", tab: "main:brew", turn: "t1" };
+  const started = { id: route.turn, bot: route.bot, tab: route.tab, state: "started" as const, steps: [] };
+  const text = { kind: "text" as const, text: "I’ll check the repo." };
+  const tool = { kind: "tool" as const, id: "read", name: "Read", summary: "README.md" };
+  const send = (state: State, frame: ServerFrame) => reduce(state, { kind: "frame", frame });
+  const initial = send(EMPTY, { t: "event", seq: 1, kind: "turn", turn: started });
+  const reply = (state: State) => liveReply(state.live[route.turn]!);
+
+  it("refreshes missed progress on reconnect without replaying tools or discarding loaded messages", () => {
+    const before = send(initial, { t: "step", ...route, steps: [tool] });
+    const steps = [{ ...tool, failed: false }, { ...tool, id: "second", failed: null }];
+    const after = send(before, { t: "ready", seq: 1, turns: [{ ...started, startedAt: 1234, steps }] });
+    expect(reply(after)).toEqual({ steps, text: "" });
+    expect(after.live.t1!.turn.startedAt).toBe(1234);
+    expect(after.messages).toBe(before.messages);
+  });
+
+  it("moves narration into the process once, including when a buffered delta lands after the tool", () => {
+    const writing = send(initial, { t: "delta", ...route, text: "I’ll" });
+    expect(reply(writing)).toEqual({ steps: [], text: "I’ll" });
+    const running = send(writing, { t: "step", ...route, steps: [text, tool] });
+    const steps = [text, { ...tool, failed: null }];
+    expect(reply(running)).toEqual({ steps, text: "" });
+    const late = send(running, { t: "delta", ...route, text: text.text });
+    expect(reply(late)).toEqual({ steps, text: "" });
+    const done = send(late, { t: "step", ...route, steps: [{ kind: "result", id: tool.id, failed: false, text: "" }] });
+    const answer = send(done, { t: "delta", ...route, text: "查完了" });
+    expect(reply(answer)).toEqual({ steps: [text, { ...tool, failed: false }], text: "查完了" });
+    const settled = send(answer, { t: "step", ...route, steps: [{ kind: "text", text: "查完了。" }] });
+    expect(reply(settled)).toEqual({ steps: reply(answer).steps, text: "查完了。" });
+  });
+
+  it("keeps the full draft when a clipped step arrives, until the next tool", () => {
+    const draft = "字".repeat(TEXT_LIMIT + 100);
+    const clipped = { ...text, text: cut(draft, TEXT_LIMIT) };
+    const writing = send(initial, { t: "delta", ...route, text: draft });
+    const settled = send(writing, { t: "step", ...route, steps: [clipped] });
+    expect(reply(settled)).toEqual({ steps: [], text: draft });
+    const running = send(settled, { t: "step", ...route, steps: [tool] });
+    const late = send(running, { t: "delta", ...route, text: draft });
+    expect(reply(late)).toEqual({ steps: [clipped, { ...tool, failed: null }], text: "" });
+    expect(reply(send(late, { t: "delta", ...route, text: "New answer" })).text).toBe("New answer");
+  });
+
+  it("preserves consecutive text blocks, replaces a partial draft, and clears it on stop", () => {
+    const first = send(initial, { t: "step", ...route, steps: [text] });
+    const partial = send(first, { t: "delta", ...route, text: "Draft" });
+    const replacement = send(partial, { t: "delta", ...route, text: "Answer" });
+    expect(reply(replacement)).toEqual({ steps: [text], text: "Answer" });
+    const stopped = send(replacement, { t: "event", seq: 2, kind: "turn", turn: { ...started, state: "finished" } });
+    expect(stopped.live).toEqual({});
   });
 });
 
@@ -116,20 +229,21 @@ describe("the info column's history", () => {
   const version = (id: number, kind: Version["kind"], key = "", extra: Partial<Version> = {}): Version => ({ id, kind, key, version: 1, at: 0, removed: false, undoes: null, author: "user", ...extra });
 
   it("offers Undo only on each setting's newest version", () => {
-    expect([...latestVersions([version(5, "soul"), version(4, "skill", "a"), version(3, "soul"), version(2, "skill", "b"), version(1, "skill", "a")])]).toEqual([5, 4, 2]);
+    expect([...latestVersions([version(5, "profile"), version(4, "skill", "a"), version(3, "profile"), version(2, "skill", "b"), version(1, "skill", "a")])]).toEqual([5, 4, 2]);
   });
 
   it("names what each version did", () => {
     expect(describe_(version(1, "skill", "weekly", { removed: true }))).toBe("Removed skill weekly");
-    expect(describe_(version(2, "soul", "", { undoes: 1 }))).toBe("Undid a change to soul");
+    expect(describe_(version(2, "profile", "", { roleOnly: true, undoes: 1 }))).toBe("Undid a change to role");
     expect(describe_(version(3, "profile"))).toBe("Changed profile");
   });
 
   it("splits each version into a verb and what it touched, for the activity timeline", () => {
+    expect(change(version(1, "memory", "tone", { added: true, memoryTitle: "Writing style" }))).toEqual({ verb: "added", what: "memory “Writing style”" });
     expect(change(version(1, "skill", "weekly", { added: true }))).toEqual({ verb: "added", what: "skill weekly" });
     expect(change(version(2, "automation", "triage", { rule: true, removed: true }))).toEqual({ verb: "removed", what: "rule triage" });
-    expect(change(version(3, "soul", "", { undoes: 1 }))).toEqual({ verb: "undid a change to", what: "soul" });
-    expect(change(version(4, "instructions"))).toEqual({ verb: "changed", what: "instructions" });
+    expect(change(version(3, "profile", "", { roleOnly: true, undoes: 1 }))).toEqual({ verb: "undid a change to", what: "role" });
+    expect(change(version(4, "role"))).toEqual({ verb: "changed", what: "role" });
   });
 });
 
@@ -138,22 +252,23 @@ describe("a bot's info sections", () => {
   const ability = (name: string, installed: string | null, uses: string[]): AbilityView =>
     ({ id: name.toLowerCase(), name, summary: "", installed, latest: "3", needs: [], actions: [], skills: [], uses: uses.map((use) => ({ use, invoke: null })), config: null, setup: null }) as AbilityView;
 
-  it("counts automations, connections, and skills, crediting installed abilities' skills", () => {
+  it("counts memories, automations, connections, and skills, crediting installed abilities' skills", () => {
     const info = settings({
       items: [
+        { kind: "memory", key: "tone", body: { title: "Tone", text: "Be concise." } },
         { kind: "skill", key: "threat-model", body: { description: "", files: [] } },
         { kind: "skill", key: "secret-scan", body: { description: "", files: [] } },
         { kind: "automation", key: "digest", body: { title: "Digest", prompt: "", trigger: { on: "schedule", cron: "0 9 * * 1", timezone: "Asia/Taipei" }, conversation: "new", harness: null, model: null, effort: null, enabled: true } },
-        { kind: "soul", key: "", body: { text: "Calm." } },
+        { kind: "profile", key: "", body: { name: "brew-site", job: "Calm." } },
       ],
       connections: [{ id: "c1", provider: "github", label: "acme", canAsk: [] }],
       abilities: [ability("Coding", "3", ["./skills/eng"]), ability("Writing", null, ["./skills/draft"])],
     });
-    expect(sectionCounts(info)).toEqual({ automations: 1, connections: 1, skills: 3 });
+    expect(sectionCounts(info)).toEqual({ automations: 1, connections: 1, skills: 3, memory: 1 });
   });
 
   it("counts nothing for a bot with no settings yet", () => {
-    expect(sectionCounts(settings({}))).toEqual({ automations: 0, connections: 0, skills: 0 });
+    expect(sectionCounts(settings({}))).toEqual({ automations: 0, connections: 0, skills: 0, memory: 0 });
   });
 });
 

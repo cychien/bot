@@ -88,6 +88,10 @@ export class FakeDesk {
     this.socket = null;
   }
 
+  sleep(): void {
+    this.socket?.close(1000, "sleeping");
+  }
+
   /** Frames about one turn, each durable one once however often it was resent. */
   of(turn: string): BoxFrame[] {
     const seen = new Set<number>();

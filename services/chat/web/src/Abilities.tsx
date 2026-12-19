@@ -4,6 +4,7 @@ import type { ConfigValue } from "../../src/abilityFormat";
 import type { Change, Settings } from "../../src/config";
 import type { StepState } from "../../src/wire";
 import { askSetup, explain } from "./api";
+import { Checkbox } from "./ui/field";
 import { Hint } from "./ui/panel";
 
 const STATE: Record<StepState, string> = {
@@ -170,7 +171,7 @@ function Input({ field, value, onChange }: { field: FieldView; value: ConfigValu
         <legend>{label}</legend>
         {field.options.map((o) => (
           <label key={String(o.value)} className="ability-option">
-            <input type="checkbox" checked={chosen.includes(o.value)} onChange={(e) => onChange(e.target.checked ? [...chosen, o.value] : chosen.filter((c) => c !== o.value))} />
+            <Checkbox checked={chosen.includes(o.value)} onChange={(e) => onChange(e.target.checked ? [...chosen, o.value] : chosen.filter((c) => c !== o.value))} />
             <span>{o.label}</span>
           </label>
         ))}
@@ -180,7 +181,7 @@ function Input({ field, value, onChange }: { field: FieldView; value: ConfigValu
   if (field.type === "toggle") {
     return (
       <label className="ability-option">
-        <input type="checkbox" checked={value === true} onChange={(e) => onChange(e.target.checked)} />
+        <Checkbox checked={value === true} onChange={(e) => onChange(e.target.checked)} />
         {label}
       </label>
     );

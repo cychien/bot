@@ -1,5 +1,5 @@
 // Polar, the merchant of record: checkout and the customer portal for Plus, the subscription webhooks that set an
-// account's plan, and the hourly awake minutes its meter bills past the included hours. Polar never blocks overage,
+// account's plan, and the active minutes its meter bills past the included hours. Polar never blocks overage,
 // so the Ledger's permits are what keep an account within its cap.
 import type { Env } from "./env";
 import { setPlan } from "./directory";

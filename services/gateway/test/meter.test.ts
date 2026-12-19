@@ -15,7 +15,7 @@ describe("reserve", () => {
     expect(reserve(state(15 * H - 300), PLANS.free, 900)).toEqual({ ok: true, seconds: 300 });
     expect(reserve(state(15 * H), PLANS.free, 900)).toEqual({
       ok: false, reason: "plan_limit",
-      message: "This month's 15 awake hours on Free are used. Upgrade to Plus for 150 hours a month, or your bots wake again when the month turns.",
+      message: "This month's 15 active hours on Free are used. Upgrade to Plus for 150 hours a month, or your bots wake again when the month turns.",
     });
   });
 
@@ -29,11 +29,11 @@ describe("reserve", () => {
     expect(allowance(PLANS.plus, 3)).toBe(170 * H);
     expect(reserve(state(150 * H, 0, null, "plus"), PLANS.plus, 900)).toEqual({
       ok: false, reason: "monthly_cap",
-      message: "This month's 150 awake hours on Plus are used. Set a monthly cap for extra hours, at $0.15 an hour, to keep your bots awake.",
+      message: "This month's 150 active hours on Plus are used. Set a monthly cap for extra hours, at $0.15 an hour, to keep your bots working.",
     });
     expect(reserve(state(150 * H, 0, 3, "plus"), PLANS.plus, 900)).toEqual({ ok: true, seconds: 900 });
     expect(reserve(state(170 * H, 0, 3, "plus"), PLANS.plus, 900)).toEqual({
-      ok: false, reason: "monthly_cap", message: "This month's use reached the $3 cap you set. Raise the cap to keep your bots awake.",
+      ok: false, reason: "monthly_cap", message: "This month's use reached the $3 cap you set. Raise the cap to keep your bots working.",
     });
     expect(overageUsd(PLANS.plus, 170 * H)).toBe(3);
     expect(overageUsd(PLANS.plus, 100 * H)).toBe(0);

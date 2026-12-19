@@ -68,7 +68,7 @@ describe("spawning", () => {
       "--replay-user-messages", "--include-partial-messages", "--session-id", S, "--mcp-config",
       `{"mcpServers":{"tools":{"type":"http","url":"https://tools.example.workers.dev/mcp","headers":{"Authorization":"Bearer \${BOT_TOKEN}","X-Session":"${S}"}}}}`,
       "--settings",
-      '{"autoMemoryDirectory":"/home/sprite/.agents/memory","pluginConfigs":{"cc-plugin-agents-md@builtin":{"options":{"instructionFiles":"claude-md-and-agents-md"}}}}',
+      '{"autoMemoryEnabled":false,"pluginConfigs":{"cc-plugin-agents-md@builtin":{"options":{"instructionFiles":"claude-md-and-agents-md"}}}}',
     ]);
     assert.equal(fresh.cwd, "/home/sprite/brew-site");
     assert.deepEqual(spawnSpec(config, { id: S, fresh: false }, true, {}).argv.slice(9, 11), ["--resume", S]);

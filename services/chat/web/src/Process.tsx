@@ -1,22 +1,62 @@
-import { ArrowRight01Icon } from "@hugeicons/core-free-icons";
-import { useState } from "react";
+import { ArrowRight01Icon, PauseIcon } from "@hugeicons/core-free-icons";
+import { useEffect, useState } from "react";
+import type { Process as ProcessView, TranscriptStep } from "../../src/clientwire";
 import { MessageText } from "./MessageText";
-import type { Process as ProcessView, ProcessStep, TranscriptStep } from "../../src/clientwire";
+import { activeTime } from "./activeTime";
 import { explain, transcriptOf } from "./api";
-import { Spinner } from "./ui/spinner";
-import { type Tool, parts, phrase, running } from "./toolGroups";
+import { type Tool, activeLabel, activitySteps, activitySummary, parts, phrase, running } from "./toolGroups";
+import { cx } from "./ui/cx";
 import { Icon } from "./ui/icon";
-
-/** Parts shown before "Show N more" on a long process. */
-const FIRST_SHOWN = 6;
 
 type Loaded = { kind: "idle" } | { kind: "loading" } | { kind: "ready"; steps: TranscriptStep[] } | { kind: "failed"; error: string };
 
-/** How a turn got to its reply, the way Claude Code shows it: the bot's words between steps, and each run of tool calls
- * as one line that opens to every call's input and output. `live` turns load their transcript again on each open. */
-export function Process({ turn, process, live = false }: { turn: string; process: ProcessView; live?: boolean }) {
+interface Props {
+  turn: string;
+  process: ProcessView | null;
+  status?: string;
+  startedAt?: number;
+  hasReply: boolean;
+}
+
+function Elapsed({ startedAt, durationMs }: { startedAt?: number; durationMs?: number }) {
+  const [now, setNow] = useState(Date.now);
+  useEffect(() => {
+    if (startedAt === undefined) return;
+    const timer = window.setInterval(() => setNow(Date.now()), 1000);
+    return () => window.clearInterval(timer);
+  }, [startedAt]);
+  const ms = startedAt === undefined ? durationMs : now - startedAt;
+  if (ms === undefined || ms < 1000) return null;
+  return <span className="process-time shrink-0 text-13 text-ink-3 tabular-nums">{activeTime(Math.floor(ms / 1000))}</span>;
+}
+
+function WorkMark({ paused }: { paused: boolean }) {
+  if (paused) return <Icon icon={PauseIcon} size={14} />;
+  return (
+    <span className="work-mark" aria-hidden="true">
+      {Array.from({ length: 9 }, (_, i) => <span key={i} />)}
+    </span>
+  );
+}
+
+export function Process({ turn, process, status, startedAt, hasReply }: Props) {
+  const live = status !== undefined;
+  const [open, setOpen] = useState(live || !hasReply);
   const [loaded, setLoaded] = useState<Loaded>({ kind: "idle" });
   const [all, setAll] = useState(false);
+  const paused = status === "Paused";
+  const mark = live && <WorkMark paused={paused} />;
+  const time = <Elapsed startedAt={startedAt} durationMs={process?.durationMs} />;
+
+  if (!process) {
+    return (
+      <div className="process-head">
+        {mark}
+        <span role="status" className={paused ? undefined : "shimmer"}>{status}</span>
+        {time}
+      </div>
+    );
+  }
 
   function load() {
     if (loaded.kind === "loading" || (loaded.kind === "ready" && !live)) return;
@@ -27,80 +67,109 @@ export function Process({ turn, process, live = false }: { turn: string; process
     );
   }
 
-  const full = all && loaded.kind === "ready" && process.omitted > 0;
-  const steps: ProcessStep[] = full ? (loaded as { steps: TranscriptStep[] }).steps : process.steps;
-  const every = parts(steps);
-  const hidden = all ? 0 : Math.max(0, every.length - FIRST_SHOWN);
-  const shown = every.slice(hidden);
-  const details = loaded.kind === "ready" ? byId(loaded.steps) : null;
+  const { label, extra, failed } = activitySummary(process);
+  const active = live && !hasReply ? running(process.steps) : null;
+  const current = active ? activeLabel(active) : status;
+  const headline = open ? status : current;
+  const full = all && process.omitted > 0 && loaded.kind === "ready" ? activitySteps(process, loaded.steps) : null;
+  const groups = open ? parts(full ?? process.steps) : [];
+  const hidden = all ? 0 : Math.max(0, groups.length - (live ? 3 : 6));
+  const earlier = hidden > 0 || (!full && process.omitted > 0);
+  const details = open && loaded.kind === "ready" ? byId(loaded.steps) : null;
 
   return (
     <div className="process">
-      {(hidden > 0 || (!all && process.omitted > 0)) && (
-        <button
-          className="link process-more"
-          onClick={() => {
-            setAll(true);
-            if (process.omitted > 0) load();
-          }}
-        >
-          Show {hidden + process.omitted} earlier {hidden + process.omitted === 1 ? "step" : "steps"}
-        </button>
-      )}
-      {shown.map((part, i) =>
-        part.kind === "text" ? (
-          <div key={i} className="process-text">
-            <MessageText>{part.text}</MessageText>
-          </div>
-        ) : (
-          <Tools key={i} tools={part.tools} live={live} details={details} loaded={loaded} onOpen={load} />
-        ),
+      <button type="button" className="process-head" aria-expanded={open} onClick={() => setOpen(!open)}>
+        {mark || <Icon icon={ArrowRight01Icon} size={15} className="process-chevron" />}
+        <span className={cx("min-w-0 truncate", live && !paused && "shimmer")}>
+          {headline ?? label}
+          {!live && extra && <span className="@max-[520px]/chat:hidden"> · {extra}</span>}
+        </span>
+        {failed > 0 && <span className="shrink-0 text-bad">· {failed} failed</span>}
+        {time}
+        {live && <Icon icon={ArrowRight01Icon} size={14} className="process-chevron" />}
+      </button>
+      {live && <span role="status" className="sr-only">{current}</span>}
+      {open && (
+        <div className="process-steps">
+          {earlier && (
+            <button
+              type="button"
+              className="link process-more"
+              disabled={loaded.kind === "loading"}
+              onClick={() => {
+                setAll(true);
+                if (process.omitted) load();
+              }}
+            >
+              Show earlier steps
+            </button>
+          )}
+          {groups.slice(hidden).map((part, i) =>
+            part.kind === "text" ? (
+              <div key={hidden + i} className="process-update reply">
+                <MessageText>{part.text}</MessageText>
+              </div>
+            ) : (
+              <Tools
+                key={`tools-${part.tools[0]?.id ?? hidden + i}`}
+                tools={part.tools}
+                activity={part.tools.at(-1) === active ? current : undefined}
+                details={details}
+                onOpen={load}
+              />
+            ),
+          )}
+          {loaded.kind === "loading" && <span role="status" className="text-13">Loading details…</span>}
+          {loaded.kind === "ready" && !loaded.steps.length && <span role="status" className="text-13">Transcript details are no longer available.</span>}
+          {loaded.kind === "failed" && (
+            <span role="alert" className="text-13 text-bad">
+              {loaded.error} <button type="button" className="link p-0 text-inherit underline" onClick={load}>Retry</button>
+            </span>
+          )}
+        </div>
       )}
     </div>
   );
 }
 
-function byId(steps: TranscriptStep[]): Map<string, Extract<TranscriptStep, { kind: "tool" }>> {
+function byId(steps: TranscriptStep[]) {
   const map = new Map<string, Extract<TranscriptStep, { kind: "tool" }>>();
   for (const s of steps) if (s.kind === "tool" && s.id) map.set(s.id, s);
   return map;
 }
 
-function Tools({ tools, live, details, loaded, onOpen }: { tools: Tool[]; live: boolean; details: ReturnType<typeof byId> | null; loaded: Loaded; onOpen: () => void }) {
-  const now = live ? running(tools) : null;
+function Tools({ tools, activity, details, onOpen }: { tools: Tool[]; activity?: string; details: ReturnType<typeof byId> | null; onOpen: () => void }) {
   const failed = tools.filter((t) => t.failed).length;
+  const [open, setOpen] = useState(false);
   return (
-    <details className="tools group" onToggle={(e) => (e.currentTarget as HTMLDetailsElement).open && onOpen()}>
-      <summary>
-        {now ? <Spinner /> : <Icon icon={ArrowRight01Icon} size={14} className="transition-transform group-open:rotate-90" />}
+    <details className="tools" onToggle={(e) => {
+      setOpen(e.currentTarget.open);
+      if (e.currentTarget.open && tools.some((t) => t.id)) onOpen();
+    }}>
+      <summary className={activity ? "active" : undefined}>
         <span className="min-w-0">
-          {now ? (
-            <>
-              <span className="text-ink-2">{now.name}</span> {now.summary}
-            </>
-          ) : (
-            phrase(tools)
-          )}
+          {activity ?? phrase(tools)}
           {failed > 0 && <span className="text-bad"> · {failed} failed</span>}
         </span>
+        <Icon icon={ArrowRight01Icon} size={13} className="process-chevron" />
       </summary>
-      <ol>
+      {open && <ol>
         {tools.map((t, i) => {
           const d = t.id ? details?.get(t.id) : undefined;
+          const code = t.name === "Bash" || t.name === "Edit" || t.name === "Write";
           return (
             <li key={t.id ?? i}>
               <p className="tool-line">
-                <strong>{t.name}</strong> <span className="muted">{t.summary}</span>
+                <strong>{t.name}</strong>{t.summary && t.summary !== d?.detail && <span className="muted"> {t.summary}</span>}
                 {t.failed && <span className="warn"> failed</span>}
               </p>
-              {d?.detail && <pre className="tool-in">{d.detail}</pre>}
-              {d?.output && <pre className={`tool-out${d.failed ? " failed" : ""}`}>{d.output}</pre>}
+              {d?.detail && <pre className={cx("tool-in", code && "tool-code")}>{d.detail}</pre>}
+              {d?.output && <pre className={cx("tool-out", d.failed && "failed")}>{d.output}</pre>}
             </li>
           );
         })}
-      </ol>
-      {loaded.kind === "loading" && <p className="muted tool-note">Loading…</p>}
-      {loaded.kind === "failed" && <p className="warn tool-note">{loaded.error}</p>}
+      </ol>}
     </details>
   );
 }

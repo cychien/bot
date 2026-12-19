@@ -1,4 +1,4 @@
-// The bot's settings from the Desk (its profile, soul, the account's and its own instructions and skills): pulled as one
+// The bot's settings from the Desk (its profile, shared role, abilities, memories, and skills): pulled as one
 // bundle whenever the Desk names a newer revision, and written into the bot's home, ~/.agents, which every harness
 // reads (home.ts). Claude Code finds the skills through links in ~/.claude/skills.
 import { existsSync, lstatSync, mkdirSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
@@ -8,7 +8,7 @@ import type { BotBundle } from "../../chat/src/config.ts";
 import type { BoxFrame } from "../../chat/src/wire.ts";
 import { type AbilityHost, type AbilityRecord, NO_ABILITIES, applyAbilities, manualSkills } from "./abilities.ts";
 import { BUCKY_RULES } from "./bucky.ts";
-import { type BotHome, MEMORY_RULES, botHome, ensureMemory } from "./home.ts";
+import { type BotHome, MEMORY_RULES, botHome } from "./home.ts";
 import { mirrorManual } from "./manual.ts";
 
 export type SyncedReport = Extract<BoxFrame, { t: "synced" }>;
@@ -23,7 +23,10 @@ export interface SyncPaths {
   oldRules: string;
 }
 
+const HOME_VERSION = 2;
+
 interface Manifest {
+  homeVersion: number;
   rev: number;
   skills: string[];
   abilities: AbilityRecord;
@@ -48,12 +51,13 @@ function readManifest(path: string): Manifest {
     const value = JSON.parse(readFileSync(path, "utf8")) as Partial<Manifest>;
     return {
       rev: Number.isSafeInteger(value.rev) ? value.rev! : 0,
+      homeVersion: value.homeVersion ?? 0,
       skills: Array.isArray(value.skills) ? value.skills.filter((s) => typeof s === "string") : [],
       abilities: value.abilities && Array.isArray(value.abilities.abilities) && Array.isArray(value.abilities.targets) ? { ...value.abilities, skit: value.abilities.skit === true } : NO_ABILITIES,
       installs: Array.isArray(value.installs) ? value.installs : [],
     };
   } catch {
-    return { rev: 0, skills: [], abilities: NO_ABILITIES, installs: [] };
+    return { homeVersion: 0, rev: 0, skills: [], abilities: NO_ABILITIES, installs: [] };
   }
 }
 
@@ -94,11 +98,10 @@ export function applyBundle(paths: SyncPaths, bundle: BotBundle): string | null 
   }
   const instructions = [`# ${bundle.profile.name}`, bundle.instructions, BUCKY_RULES, MEMORY_RULES].filter(Boolean).join("\n\n");
   writeAtomic(paths.home.agents, `${instructions}\n`);
-  writeAtomic(paths.home.soul, bundle.soul ? `${bundle.soul.trim()}\n` : "");
-  ensureMemory(paths.home);
+  rmSync(join(paths.home.root, "SOUL.md"), { force: true });
   mirrorManual(paths.home, manualSkills(before.abilities));
   rmSync(paths.oldRules, { force: true });
-  writeAtomic(paths.manifest, JSON.stringify({ rev: bundle.rev, skills: written, abilities: before.abilities, installs: bundle.abilities ?? [] } satisfies Manifest));
+  writeAtomic(paths.manifest, JSON.stringify({ homeVersion: HOME_VERSION, rev: bundle.rev, skills: written, abilities: before.abilities, installs: bundle.abilities ?? [] } satisfies Manifest));
   return skipped.length ? `Skipped skills the library already installs: ${skipped.join(", ")}.` : null;
 }
 
@@ -158,7 +161,8 @@ export class ConfigSync {
     this.applied = applied;
     this.fetcher = fetcher;
     this.abilities = abilities;
-    this.held = readManifest(paths.manifest).rev;
+    const manifest = readManifest(paths.manifest);
+    this.held = manifest.homeVersion === HOME_VERSION ? manifest.rev : 0;
   }
 
   busy(): boolean {

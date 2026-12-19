@@ -176,6 +176,7 @@ describe("boxes", () => {
       const sql = state.storage.sql;
       sql.exec("UPDATE sessions SET tab = NULL");
       sql.exec("UPDATE chat_messages SET tab = NULL");
+      sql.exec("DELETE FROM settings WHERE key = 'tabs_migrated'");
       sql.exec("DELETE FROM tabs");
       sql.exec("UPDATE projects SET current = ?", t.session);
       new Desk(state, env as unknown as Env);
@@ -217,6 +218,7 @@ describe("boxes", () => {
         "config_current",
         "config_versions",
         "connections",
+        "deleted_event_runs",
         "events",
         "harness_sessions",
         "land_events",
@@ -506,10 +508,21 @@ describe("waking a Sprite", () => {
     expect((await wakes()).map(({ warm }) => ({ warm }))).toEqual([{ warm: { id: b.session, fresh: false } }]);
   });
 
-  it("warms the first session over a capable link on focus without starting a turn", async () => {
+  it("reading a chat neither wakes a sleeping bot nor warms a process", async () => {
     const box = await Box.connect("bot-brew", { caps: ["config", "warm"] });
     phone = await device();
     await phone.send({ t: "focus", bot: "brew-site" });
+    expect(box.received.some((f) => f.t === "warm")).toBe(false);
+    await box.leave(1000, "leaving");
+    await tick(1000);
+    await phone.send({ t: "focus", bot: "brew-site" });
+    expect(await wakes()).toEqual([]);
+  });
+
+  it("warms the first session over a capable link when composing without starting a turn", async () => {
+    const box = await Box.connect("bot-brew", { caps: ["config", "warm"] });
+    phone = await device();
+    await phone.send({ t: "focus", bot: "brew-site", composing: true });
     const hint = box.received.find((f) => f.t === "warm");
     expect(hint).toMatchObject({ session: { fresh: true } });
     expect(box.turns()).toEqual([]);
@@ -522,7 +535,7 @@ describe("waking a Sprite", () => {
     await rows("UPDATE projects SET rev = 1 WHERE name = 'brew-site'");
     phone = await device();
     const other = await device();
-    for (const client of [phone, other]) await client.send({ t: "focus", bot: "brew-site" });
+    for (const client of [phone, other]) await client.send({ t: "focus", bot: "brew-site", composing: true });
     const hints = () => box.received.filter((f) => f.t === "warm");
     await box.send({ t: "synced", rev: 1, ok: false, detail: "retry" });
     expect(hints()).toEqual([]);
@@ -538,7 +551,7 @@ describe("waking a Sprite", () => {
     phone = await device();
     for (const rev of [1, 2]) {
       await rows("UPDATE projects SET rev = " + rev + " WHERE name = 'brew-site'");
-      await phone.send({ t: "focus", bot: "brew-site" });
+      await phone.send({ t: "focus", bot: "brew-site", composing: true });
       if (rev === 1) await phone.send({ t: "focus", bot: null });
       else await ask(box, "hello");
       await box.send({ t: "synced", rev, ok: true, detail: null });
@@ -551,8 +564,8 @@ describe("waking a Sprite", () => {
     const box = await project();
     await box.leave(1000, "asleep");
     await tick(1000);
-    await phone.send({ t: "focus", bot: "brew-site" });
-    await phone.send({ t: "focus", bot: "brew-site" });
+    await phone.send({ t: "focus", bot: "brew-site", composing: true });
+    await phone.send({ t: "focus", bot: "brew-site", composing: true });
     const warm = (await wakes())[0]!.warm;
     expect(warm).toEqual({ id: expect.any(String), fresh: true });
     expect(await rows("SELECT id FROM turns")).toEqual([]);
@@ -562,21 +575,21 @@ describe("waking a Sprite", () => {
     expect(back.turns()[0]?.session).toEqual(warm);
   });
 
-  it("opening a bot's chat wakes its Sprite and warms its session, at most every 15 s, and not while linked", async () => {
+  it("composing a message wakes its Sprite and warms its session, at most every 15 s, and not while linked", async () => {
     const box = await project();
     const t = await ask(box, "hi");
     await box.durable({ t: "finished", turn: t.turn, outcome: { kind: "done" }, reply: "ok", usage: null, at: now() });
-    await phone.send({ t: "focus", bot: "brew-site" });
+    await phone.send({ t: "focus", bot: "brew-site", composing: true });
     expect(await wakes()).toEqual([]);
     await box.leave(1000, "leaving");
     await tick(1000);
-    await phone.send({ t: "focus", bot: "brew-site" });
+    await phone.send({ t: "focus", bot: "brew-site", composing: true });
     await phone.send({ t: "focus", bot: null });
     await tick(14_999);
-    await phone.send({ t: "focus", bot: "brew-site" });
+    await phone.send({ t: "focus", bot: "brew-site", composing: true });
     expect(await wakes()).toHaveLength(1);
     await tick(1);
-    await phone.send({ t: "focus", bot: "brew-site" });
+    await phone.send({ t: "focus", bot: "brew-site", composing: true });
     expect((await wakes()).map((r) => r.warm)).toEqual([
       { id: t.session, fresh: false },
       { id: t.session, fresh: false },
@@ -821,7 +834,7 @@ describe("the machine pool", () => {
   });
 
   it("says once that a bot is paused when its account has no awake time left, rings no more, and tries again on the next message (A20)", async () => {
-    const message = "This month's 15 awake hours on Free are used. Upgrade to Plus for 150 hours a month, or your bots wake again when the month turns.";
+    const message = "This month's 15 active hours on Free are used. Upgrade to Plus for 150 hours a month, or your bots wake again when the month turns.";
     await pool().usePool({ wake: { kind: "paused", reason: "plan_limit", message } });
     const box = await project();
     await box.leave(1000, "leaving");
@@ -860,7 +873,7 @@ describe("the machine pool", () => {
   });
 
   it("says so when the pool pauses a running bot at its cap (A20)", async () => {
-    const message = "This month's use reached the $3 cap you set. Raise the cap to keep your bots awake.";
+    const message = "This month's use reached the $3 cap you set. Raise the cap to keep your bots working.";
     await project();
     await runInDurableObject(desk(env), (instance: Desk) => instance.machineState("brew-site", { kind: "paused", message }));
     expect(notes()).toEqual([`brew-site is paused. ${message}`]);
@@ -897,6 +910,21 @@ describe("the machine pool", () => {
     await box.leave(1000, "leaving");
     await tick(1000);
     await vi.waitFor(async () => expect((await reports()).map((r) => r.busy)).toEqual([["box"], []]));
+  });
+
+  it("retries a lost idle report with its original stop time even if the chat stays silent", async () => {
+    const wake = { kind: "waking", generation: 1 };
+    await pool().usePool({ wake });
+    const box = await current();
+    const t = await ask(box, "hi");
+    await tick(10_000);
+    await pool().usePool({ wake, failReport: true });
+    await box.durable({ t: "finished", turn: t.turn, outcome: { kind: "done" }, reply: "hello", usage: null, at: now() });
+    const last = (await reports()).at(-1)!;
+    await pool().usePool({ wake });
+    await tick(5_000);
+    expect((await reports()).at(-1)).toEqual({ ...last, firstAttemptAt: T0 + 10_000 });
+    expect(await rows("SELECT report_retry_at FROM projects")).toEqual([{ report_retry_at: null }]);
   });
 
   it("folds the box's own busy frames in, and drops them when its link closes", async () => {

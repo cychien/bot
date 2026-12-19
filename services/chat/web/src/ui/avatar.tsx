@@ -1,29 +1,35 @@
-import { Camera01Icon, Cancel01Icon, ImageAdd02Icon } from "@hugeicons/core-free-icons";
+import { Camera01Icon, Cancel01Icon } from "@hugeicons/core-free-icons";
 import { type ChangeEvent, useRef, useState } from "react";
 import { resizeImage } from "../image";
 import { cx } from "./cx";
 import { Icon } from "./icon";
+import { RiverStone, type StoneVariant } from "./riverStone";
 
-/** What fills a bot's avatar frame: its picture, else (also when the picture cannot load) its initial. */
-export function BotFace({ name, image }: { readonly name: string; readonly image: string | null }) {
+export function BotFace({ seed, image, variant = "avatar" }: { readonly seed: string; readonly image: string | null; readonly variant?: StoneVariant }) {
   const [broken, setBroken] = useState<string | null>(null);
   if (image && image !== broken) {
-    return <img src={image} alt="" draggable={false} onError={() => setBroken(image)} className="block size-full rounded-[inherit] object-cover" />;
+    return (
+      <img
+        src={image}
+        alt=""
+        draggable={false}
+        onError={() => setBroken(image)}
+        className={cx("block object-cover outline-1 -outline-offset-1 outline-[rgb(28_25_23/0.08)]", variant === "illustration" ? "size-14 rounded-[14px]" : "size-full rounded-[inherit]")}
+      />
+    );
   }
-  return <>{name.trim().slice(0, 1).toUpperCase()}</>;
+  return <RiverStone seed={seed} variant={variant} />;
 }
 
-/** A bot's picture to pick: the frame opens the file picker, and the picked image is cropped to a 256px WebP data URL.
- * `image` is a data URL or the saved picture's URL; null shows the initial. */
 export function AvatarPicker({
-  name,
+  seed,
   image,
   disabled = false,
   onChange,
   onProblem,
   className,
 }: {
-  readonly name: string;
+  readonly seed: string;
   readonly image: string | null;
   readonly disabled?: boolean;
   readonly onChange: (image: string | null) => void;
@@ -52,9 +58,12 @@ export function AvatarPicker({
         title={image ? "Change picture" : "Add a picture"}
         disabled={disabled}
         onClick={() => input.current?.click()}
-        className="group m-0 grid size-full cursor-pointer place-items-center overflow-hidden rounded-xl border border-solid border-line bg-subtle p-0 font-sans text-20 font-semibold text-ink-2 outline-none focus-visible:shadow-focus disabled:cursor-default"
+        className={cx(
+          "group m-0 grid size-full cursor-pointer place-items-center overflow-hidden rounded-xl border-0 p-0 font-sans text-20 font-semibold text-ink-2 outline-none focus-visible:shadow-focus disabled:cursor-default",
+          image ? "bg-subtle" : "bg-transparent",
+        )}
       >
-        {image || name.trim() ? <BotFace name={name} image={image} /> : <Icon icon={ImageAdd02Icon} size={20} className="text-ink-3" />}
+        <BotFace seed={seed} image={image} />
         <span aria-hidden="true" className="absolute inset-0 grid place-items-center rounded-[inherit] bg-ink/40 text-white opacity-0 transition-opacity group-hover:opacity-100 group-focus-visible:opacity-100 group-disabled:hidden">
           <Icon icon={Camera01Icon} size={20} />
         </span>
@@ -66,15 +75,15 @@ export function AvatarPicker({
           title="Remove picture"
           disabled={disabled}
           onClick={() => onChange(null)}
-          className="absolute -top-1.5 -right-1.5 m-0 grid size-5 cursor-pointer place-items-center rounded-full border-0 bg-white p-0 text-ink-2 shadow-[0_0_0_1px_var(--color-line),0_1px_2px_rgb(28_25_23/0.08)] outline-none hover:text-ink focus-visible:shadow-focus"
+          className="absolute -top-1.25 -right-1.25 m-0 grid size-4.5 cursor-pointer place-items-center rounded-full border-0 bg-white p-0 text-ink-2 shadow-[0_0_0_1px_var(--color-line),0_1px_2px_rgb(28_25_23/0.08)] outline-none after:absolute after:-inset-0.75 hover:text-ink focus-visible:shadow-focus"
         >
           <Icon icon={Cancel01Icon} size={12} strokeWidth={2} />
         </button>
-      ) : name.trim() ? (
+      ) : (
         <span aria-hidden="true" className="pointer-events-none absolute -right-1 -bottom-1 grid size-5.5 place-items-center rounded-full bg-white text-ink-2 shadow-[0_0_0_1px_var(--color-line),0_1px_2px_rgb(28_25_23/0.08)]">
           <Icon icon={Camera01Icon} size={12} />
         </span>
-      ) : null}
+      )}
       <input ref={input} type="file" accept="image/png,image/jpeg,image/webp,image/gif,image/svg+xml" tabIndex={-1} className="hidden" onChange={(event) => void pick(event)} />
     </div>
   );

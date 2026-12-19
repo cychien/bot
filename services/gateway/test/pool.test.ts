@@ -58,7 +58,7 @@ const busyReport = (generation: number): LivenessReport => ({ ...idleReport(gene
 const phases = (s: CellState) => Object.fromEntries([...s.residents.values()].map((r) => [r.machine, `${r.phase}/${r.generation}`]));
 
 describe("settings", () => {
-  it("refuses negatives, a share under one bot, an alert share above 1, and a watch window under a minute", () => {
+  it("refuses negatives, a share under one bot and an alert share above 1", () => {
     expect(settingsProblems(DEFAULT_SETTINGS, [])).toEqual([]);
     const bad = {
       ...DEFAULT_SETTINGS,
@@ -71,8 +71,12 @@ describe("settings", () => {
       "bot-979.reserve must be a number of 0 or more.",
       "sprites: bots of one account running at once must be a whole number of 1 or more.",
       "The alert share must be at most 1.",
-      "The watch window must be at least a minute.",
     ]);
+  });
+
+  it("shortens only the old default watch window and keeps explicit overrides", () => {
+    expect(storedSettings({ sleep: { watchWindowMs: 90_000 } }).sleep.watchWindowMs).toBe(90_000);
+    expect(storedSettings({ version: 2, sleep: { watchWindowMs: 300_000 } }).sleep.watchWindowMs).toBe(300_000);
   });
 
   it("reads settings stored before shares: the dropped numbers go, the new ones take their defaults", () => {
@@ -83,7 +87,7 @@ describe("settings", () => {
     };
     expect(storedSettings(old)).toEqual({
       pool: { freeSlotMargin: 2, alertAt: 0.8 },
-      sleep: { idleTimeoutMs: 20_000, watchWindowMs: 300_000, prewakeMs: 15_000 },
+      sleep: { idleTimeoutMs: 20_000, watchWindowMs: 10_000, prewakeMs: 15_000 },
       providers: { sprites: { perAccount: 10 } },
       cellDefaults: { reserve: 2, spares: 1, state: "open" },
     });
@@ -144,14 +148,14 @@ describe("standing", () => {
   it("is busy with work or no report, watched within the window or before due work, else idle", () => {
     expect(standing(null, SLEEP, T)).toBe("busy");
     expect(standing({ ...idleReport(1), busy: ["turn"] }, SLEEP, T)).toBe("busy");
-    expect(standing({ ...idleReport(1), interactedAt: T - 299_999 }, SLEEP, T)).toBe("watched");
-    expect(standing({ ...idleReport(1), interactedAt: T - 300_000 }, SLEEP, T)).toBe("idle");
+    expect(standing({ ...idleReport(1), interactedAt: T - 9_999 }, SLEEP, T)).toBe("watched");
+    expect(standing({ ...idleReport(1), interactedAt: T - 10_000 }, SLEEP, T)).toBe("idle");
     expect(standing({ ...idleReport(1), workDueAt: T + 15_000 }, SLEEP, T)).toBe("watched");
     expect(standing({ ...idleReport(1), workDueAt: T + 15_001 }, SLEEP, T)).toBe("idle");
   });
 
   it("names when time alone changes the standing", () => {
-    expect(standingChangesAt({ ...idleReport(1), interactedAt: T - 60_000, workDueAt: T + 600_000 }, SLEEP, T)).toBe(T + 240_000);
+    expect(standingChangesAt({ ...idleReport(1), interactedAt: T - 5_000, workDueAt: T + 600_000 }, SLEEP, T)).toBe(T + 5_000);
     expect(standingChangesAt({ ...idleReport(1), workDueAt: T + 60_000 }, SLEEP, T)).toBe(T + 45_000);
     expect(standingChangesAt({ ...idleReport(1), busy: ["turn"] }, SLEEP, T)).toBe(null);
     expect(standingChangesAt(idleReport(1), SLEEP, T)).toBe(null);
@@ -250,6 +254,15 @@ describe("reports and sleep", () => {
     expect(reported(idle.state, "m1", idleReport(3, 7), SLEEP, T + 20).state.residents.get("m1")!.idleSince).toBe(T + 10);
   });
 
+  it("overlaps the watch and idle windows after a quick reply and protects new work", () => {
+    const start = cell([resident("m1", { phase: "running", generation: 1, report: busyReport(1), since: T })]);
+    const done = reported(start, "m1", { ...idleReport(1, 2), interactedAt: T }, SLEEP, T + 2_000).state;
+    expect(toSuspend(done, SLEEP, 0, T + 11_999)).toEqual([]);
+    expect(toSuspend(done, SLEEP, 0, T + 12_000)).toEqual(["m1"]);
+    const more = reported(done, "m1", { ...busyReport(1), seq: 3 }, SLEEP, T + 9_000).state;
+    expect(toSuspend(more, SLEEP, 0, T + 60_000)).toEqual([]);
+  });
+
   it("suspends each bot idle past the timeout, and the idlest others while the margin is short", () => {
     const s = cell(
       [
@@ -334,7 +347,7 @@ describe("an account's share: its bots wait only behind its own", () => {
   });
 
   it("takes the slot of the account's own idle bot, and for a turn or a routine one only looked at, never one with work due", () => {
-    const watched = { ...idleReport(1), interactedAt: T - 60_000 };
+    const watched = { ...idleReport(1), interactedAt: T - 5_000 };
     const due = { ...idleReport(1), workDueAt: T + 5_000 };
     const s = cell([running("a1", "a", watched), running("a2", "a", due), resident("a3", {}, "a"), running("b1", "b", idleReport(1), { idleSince: T - 60_000 })], 4);
     expect(admit(s, "a3", "intent", null, SLEEP, 2, T).admission).toEqual({ kind: "wait", ahead: 0, behind: "account" });

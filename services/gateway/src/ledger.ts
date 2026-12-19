@@ -3,7 +3,7 @@ import { DurableObject } from "cloudflare:workers";
 import type { Env } from "./env";
 import { dayIn, randomToken, sha256 } from "./util";
 import { accountPlan } from "./directory";
-import { HOUR_MS, type MeterState, type PermitAnswer, PERMIT_WINDOW_MS, closedHours, overageUsd, periodOf, planOf, reserve as fit } from "./meter";
+import { HOUR_MS, type MeterState, type PermitAnswer, type WorkInterval, PERMIT_WINDOW_MS, closedHours, overageUsd, periodOf, planOf, reserve as fit } from "./meter";
 import { ingestAwake, polarConfigured } from "./polar";
 
 const AWAKE_RETRY_MS = 10 * 60_000;
@@ -153,12 +153,22 @@ export class Ledger extends DurableObject<Env> {
         PRIMARY KEY (machine, repo));
       CREATE TABLE IF NOT EXISTS awake (bot TEXT NOT NULL, generation INTEGER NOT NULL, from_ms INTEGER NOT NULL, to_ms INTEGER NOT NULL,
         PRIMARY KEY (bot, generation));
+      CREATE TABLE IF NOT EXISTS work (bot TEXT NOT NULL, generation INTEGER NOT NULL, seq INTEGER NOT NULL, from_ms INTEGER NOT NULL, to_ms INTEGER,
+        PRIMARY KEY (bot, generation, seq));
+      CREATE INDEX IF NOT EXISTS work_end ON work (to_ms);
       CREATE TABLE IF NOT EXISTS permits (bot TEXT PRIMARY KEY, from_ms INTEGER NOT NULL, until_ms INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS awake_sent (hour INTEGER PRIMARY KEY, minutes INTEGER NOT NULL, sent_at INTEGER NOT NULL);
       CREATE INDEX IF NOT EXISTS charges_day ON charges (day);
       CREATE INDEX IF NOT EXISTS tickets_request ON tickets (request_hash, status);
       CREATE INDEX IF NOT EXISTS tickets_machine_request ON tickets (token, request_hash, status);
     `);
+    if (!this.sql.exec<{ name: string }>("PRAGMA table_info(awake)").toArray().some((c) => c.name === "legacy")) {
+      this.sql.exec("ALTER TABLE awake ADD COLUMN legacy INTEGER NOT NULL DEFAULT 1");
+    }
+    this.sql.exec("CREATE INDEX IF NOT EXISTS awake_legacy ON awake (to_ms) WHERE legacy = 1");
+    this.sql.exec(`CREATE VIEW IF NOT EXISTS usage_intervals AS
+      SELECT bot, from_ms, to_ms FROM awake WHERE legacy = 1
+      UNION ALL SELECT bot, from_ms, to_ms FROM work WHERE to_ms IS NOT NULL`);
     if (!this.sql.exec<{ name: string }>("PRAGMA table_info(passkeys)").toArray().some((c) => c.name === "rp_id")) {
       // Every passkey before RP IDs were kept was registered on the gateway's own pages.
       this.sql.exec("ALTER TABLE passkeys ADD COLUMN rp_id TEXT NOT NULL DEFAULT ''");
@@ -613,18 +623,25 @@ export class Ledger extends DurableObject<Env> {
     this.sql.exec("UPDATE client_sessions SET revoked_at = ? WHERE id = ? AND revoked_at IS NULL", Date.now(), id);
   }
 
-  /** One awake stretch as the machine pool observed it, once it ended; a resend of the same (bot, generation)
-   * replaces it. The bot's permit for that stretch ends with it. */
+  /** Physical uptime is separate from usage. Only rows predating work intervals count toward the plan. */
   async observed(bot: string, generation: number, fromMs: number, toMs: number): Promise<void> {
     this.sql.exec(
-      "INSERT INTO awake (bot, generation, from_ms, to_ms) VALUES (?, ?, ?, ?) ON CONFLICT (bot, generation) DO UPDATE SET from_ms = excluded.from_ms, to_ms = excluded.to_ms",
+      "INSERT INTO awake (bot, generation, from_ms, to_ms, legacy) VALUES (?, ?, ?, ?, 0) ON CONFLICT (bot, generation) DO NOTHING",
       bot, generation, fromMs, toMs,
     );
     this.sql.exec("DELETE FROM permits WHERE bot = ? AND from_ms <= ?", bot, toMs);
-    if ((await this.ctx.storage.getAlarm()) === null) await this.ctx.storage.setAlarm(nextHour(toMs));
   }
 
-  /** Sends Polar the awake minutes of each hour that closed, for a Plus account; a failure is tried again later. */
+  async recordWork({ bot, generation, seq, fromMs, toMs }: WorkInterval): Promise<void> {
+    this.sql.exec(
+      `INSERT INTO work (bot, generation, seq, from_ms, to_ms) VALUES (?, ?, ?, ?, ?)
+       ON CONFLICT (bot, generation, seq) DO UPDATE SET to_ms = excluded.to_ms WHERE work.to_ms IS NULL`,
+      bot, generation, seq, fromMs, toMs,
+    );
+    if (toMs !== null && (await this.ctx.storage.getAlarm()) === null) await this.ctx.storage.setAlarm(nextHour(toMs));
+  }
+
+  /** Sends Polar completed active minutes for Plus accounts. */
   async alarm(): Promise<void> {
     const account = this.sql.exec<{ value: string }>("SELECT value FROM settings WHERE key = 'account'").toArray()[0]?.value;
     if (!account) return;
@@ -643,7 +660,7 @@ export class Ledger extends DurableObject<Env> {
     if (plan?.plan !== "plus" || !polarConfigured(this.env)) return [];
     const { start, end } = periodOf(plan.plan, plan.period, now);
     const stretches = this.sql
-      .exec<{ from: number; to: number }>('SELECT MAX(from_ms, ?1) AS "from", MIN(to_ms, ?2) AS "to" FROM awake WHERE to_ms > ?1 AND from_ms < ?2', start, end)
+      .exec<{ from: number; to: number }>('SELECT MAX(from_ms, ?1) AS "from", MIN(to_ms, ?2) AS "to" FROM usage_intervals WHERE to_ms > ?1 AND from_ms < ?2', start, end)
       .toArray();
     const sent = this.sql
       .exec<{ hour: number | null; minutes: number | null }>("SELECT MAX(hour) AS hour, SUM(minutes) AS minutes FROM awake_sent WHERE hour >= ?", Math.floor(start / HOUR_MS))
@@ -654,26 +671,29 @@ export class Ledger extends DurableObject<Env> {
     return hours;
   }
 
-  /** This period's use: stretches recorded, and what running bots hold from their stretch's start to their permit's
-   * end, since a stretch is recorded only once it ends. */
   async meterState(account: AccountId, now: number): Promise<MeterState> {
     const row = await accountPlan(this.env, account);
     const limits = planOf(row?.plan ?? "free");
     const { start, end } = periodOf(limits.plan, row?.period ?? null, now);
-    const recorded = await this.awakeSeconds(start, end);
-    const usedSeconds = recorded.reduce((sum, b) => sum + b.seconds, 0);
-    const held = this.sql.exec<{ ms: number | null }>("SELECT SUM(MAX(0, until_ms - MAX(from_ms, ?))) AS ms FROM permits", start).one().ms ?? 0;
-    const running = this.sql
-      .exec<{ bot: string; ms: number }>("SELECT bot, MAX(0, MIN(?2, until_ms) - MAX(from_ms, ?1)) AS ms FROM permits", start, now)
-      .toArray()
-      .map((r) => ({ bot: r.bot, seconds: Math.round(r.ms / 1000) }));
-    const byBot = new Map(recorded.map((b) => [b.bot, b.seconds]));
-    for (const r of running) byBot.set(r.bot, (byBot.get(r.bot) ?? 0) + r.seconds);
+    const remaining = this.sql.exec<{ ms: number }>(
+      "SELECT COALESCE(SUM(MAX(0, MIN(until_ms, ?2) - MAX(from_ms, ?1))), 0) AS ms FROM permits", now, end,
+    ).one().ms;
+    const rows = this.sql.exec<{ bot: string; closed: number; live: number }>(
+      `SELECT bot, SUM(closed) AS closed, SUM(live) AS live FROM (
+         SELECT bot, MIN(to_ms, ?2) - MAX(from_ms, ?1) AS closed, 0 AS live FROM usage_intervals WHERE to_ms > ?1 AND from_ms < ?2
+         UNION ALL
+         SELECT w.bot, 0, MAX(0, MIN(?3, COALESCE(p.until_ms, ?3)) - MAX(w.from_ms, ?1))
+         FROM work w LEFT JOIN permits p ON w.bot = p.bot WHERE w.to_ms IS NULL
+       ) GROUP BY bot`, start, end, now,
+    ).toArray();
+    const usedSeconds = rows.reduce((sum, r) => sum + Math.round(r.closed / 1000), 0);
+    const byBot = rows.map((r) => ({ bot: r.bot, seconds: Math.round((r.closed + r.live) / 1000) }));
+    const runningSeconds = byBot.reduce((sum, b) => sum + b.seconds, 0) - usedSeconds;
     return {
-      plan: limits.plan, periodStart: start, periodEnd: end, usedSeconds, heldSeconds: Math.ceil(held / 1000),
-      runningSeconds: running.reduce((sum, r) => sum + r.seconds, 0), includedSeconds: limits.includedSeconds,
+      plan: limits.plan, periodStart: start, periodEnd: end, usedSeconds, heldSeconds: runningSeconds + Math.ceil(remaining / 1000),
+      runningSeconds, includedSeconds: limits.includedSeconds,
       overageUsd: overageUsd(limits, usedSeconds), capUsd: row?.capUsd ?? null,
-      byBot: [...byBot].map(([bot, seconds]) => ({ bot, seconds })).sort((a, b) => b.seconds - a.seconds || a.bot.localeCompare(b.bot)),
+      byBot: byBot.sort((a, b) => b.seconds - a.seconds || a.bot.localeCompare(b.bot)),
     };
   }
 

@@ -148,6 +148,6 @@ describe("routines", () => {
     const rule = { op: "put", item: { kind: "automation", key: "triage", body: { title: "Triage", prompt: "Sort it", trigger: { on: "event", event: "mention", connection: "slack" } } } };
     expect(await change("brew-site", rule)).toMatchObject({ status: 400, body: { error: "This bot has no Slack connector. Add one in its settings first." } });
     expect((await change("brew-site", morning({ trigger: { on: "schedule", cron: "*/2 * * * *", timezone: "UTC" } }))).body.error).toBe("A routine runs at most every 5 minutes.");
-    expect((await change("*", morning())).body.error).toBe("Only instructions and skills can be shared.");
+    expect((await change("*", morning())).body.error).toBe("Only the role and skills can be shared.");
   });
 });

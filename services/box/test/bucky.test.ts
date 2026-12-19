@@ -53,7 +53,9 @@ test("lists bucky's tools and relays a call with the session's running turn", as
 
   const hello = (await ask({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-06-18" } })) as { result: { serverInfo: object } };
   assert.deepEqual(hello.result.serverInfo, { name: "bucky", version: "1" });
-  const listed = (await ask({ jsonrpc: "2.0", id: 2, method: "tools/list" })) as { result: { tools: { name: string }[] } };
+  const listed = (await ask({ jsonrpc: "2.0", id: 2, method: "tools/list" })) as { result: { tools: { name: string; description: string; inputSchema: object }[] } };
+  assert.match(JSON.stringify(listed.result.tools.find((t) => t.name === "list_settings")?.inputSchema), /"memory"/);
+  assert.match(listed.result.tools.find((t) => t.name === "change_setting")!.description, /kind 'memory'/);
   assert.deepEqual(listed.result.tools.map((t) => t.name), ["list_settings", "change_setting", "request_connector", "call_connector", "log_activity", "show_card", "update_card", "setup", "undo_change"]);
 
   assert.deepEqual(await ask({ jsonrpc: "2.0", id: 7, method: "tools/call", params: { name: "change_setting", arguments: CALL.args } }), {

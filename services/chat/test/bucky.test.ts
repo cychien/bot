@@ -58,13 +58,62 @@ async function asked(text: string) {
 }
 
 describe("the bot's own settings", () => {
+  it("syncs only this bot's live memories through tool calls, owner edits, deletion and Undo", async () => {
+    const { box } = await asked("Remember that I prefer short reports.");
+    await Box.connect("bot-seo", { project: "seo", sprite: "seo", url: "https://http--seo--default--bot-979.sprites.app" });
+    const key = "reports";
+    const put = (text: string) => ({ op: "put", item: { kind: "memory", key, body: { title: "Report format", text } } });
+    const list = async (token = "bot-brew") => {
+      const answer = await bucky({ id: "read", tool: "list_settings", args: { kind: "memory" } }, token);
+      expect(answer.ok).toBe(true);
+      return JSON.parse(answer.text);
+    };
+    const instructions = async () => {
+      const res = await call("/v1/box/config", { headers: { authorization: "Bearer bot-brew" }, origin: null });
+      return (await res.json<{ instructions: string }>()).instructions;
+    };
+    const save = { id: "remember", tool: "change_setting" as const, args: { change: put("Keep reports short.") } };
+    const answer = await bucky(save);
+    expect(answer.ok).toBe(true);
+    expect(await bucky(save)).toEqual(answer);
+    expect(await list()).toEqual([save.args.change.item]);
+    expect(await list("bot-seo")).toEqual([]);
+    const saved = await info("brew-site");
+    expect(saved.items).toContainEqual(save.args.change.item);
+    expect(saved.history).toMatchObject([{ kind: "memory", key, added: true, author: "bot" }]);
+    expect(await cards()).toMatchObject([{ card: { data: { title: 'Added memory "Report format"', detail: "Keep reports short." } } }]);
+    expect(await instructions()).toContain("Keep reports short.");
+    await tick(0);
+    expect(box.received).toContainEqual({ t: "sync", rev: saved.rev });
+
+    const edit = put("Start with the totals.\nUse euros.");
+    const edited = await owner(edit, saved.rev);
+    expect(await list()).toEqual([edit.item]);
+    expect(await instructions()).toContain("Start with the totals.\\nUse euros.");
+    expect(await instructions()).not.toContain("Keep reports short.");
+    expect((await cards())[0]?.card.state).toBe("closed");
+    const deleted = await owner({ op: "remove", kind: "memory", key }, edited.rev);
+    expect(deleted.items.some((i) => i.kind === "memory")).toBe(false);
+    expect(await list()).toEqual([]);
+    expect(await instructions()).not.toContain("Saved memories");
+    expect(deleted.history[0]).toMatchObject({ kind: "memory", key, memoryTitle: "Report format", removed: true, author: "user" });
+    await owner({ op: "undo", id: deleted.history[0]!.id }, deleted.rev);
+    expect(await list()).toEqual([edit.item]);
+    expect(await instructions()).toContain("Use euros.");
+    const remove = { op: "remove", kind: "memory", key };
+    expect((await bucky({ id: "forget", tool: "change_setting", args: { change: remove } })).ok).toBe(true);
+    expect(await list()).toEqual([]);
+    expect(await instructions()).not.toContain("Use euros.");
+  });
+
   it("discovers only its own connectors and their events from a running chat", async () => {
     await asked("What can you use?");
+    await Box.connect("bot-seo", { project: "seo", sprite: "seo", url: "https://http--seo--default--bot-979.sprites.app" });
     await desk(env).connectionChanged("brew-site", { id: "slack", provider: "slack", label: "Slack Work" }, "slack");
     const reply = await bucky({ id: "ls", tool: "list_settings", args: { kind: "connector" } });
     expect(reply.ok).toBe(true);
     expect(JSON.parse(reply.text)).toMatchObject([{ key: "slack", body: { enabled: true, events: ["slack.mention", "slack.message"] } }]);
-    expect((await bucky({ id: "other", tool: "list_settings", args: { kind: "connector" } }, "bot-seo")).text).not.toContain("Slack Work");
+    expect(await bucky({ id: "other", tool: "list_settings", args: { kind: "connector" } }, "bot-seo")).toEqual({ ok: true, text: "[]" });
   });
 
   it("keeps a warm session ready when only a schedule changes", async () => {
@@ -176,15 +225,15 @@ describe("the bot's own settings", () => {
 
   it("puts back the previous version when the owner taps Undo, and closes the card", async () => {
     await asked("be more cheerful from now on");
-    await owner({ op: "put", item: { kind: "soul", key: "", body: { text: "Calm and brief." } } }, (await info("brew-site")).rev);
-    await bucky({ id: "1", tool: "change_setting", args: { change: { op: "put", item: { kind: "soul", key: "", body: { text: "Cheerful, with an emoji now and then." } } } } });
+    await owner({ op: "put", item: { kind: "profile", key: "", body: { name: "brew-site", job: "Calm and brief." } } }, (await info("brew-site")).rev);
+    await bucky({ id: "1", tool: "change_setting", args: { change: { op: "put", item: { kind: "profile", key: "", body: { name: "brew-site", job: "Cheerful, with an emoji now and then." } } } } });
     const [{ card }] = await cards();
-    expect(card).toMatchObject({ ability: "bucky", card: "change", data: { title: "Changed soul", detail: "Cheerful, with an emoji now and then.", pending: false }, state: "open" });
+    expect(card).toMatchObject({ ability: "bucky", card: "change", data: { title: "Changed role", detail: "Cheerful, with an emoji now and then.", pending: false }, state: "open" });
     const version = Number(card!.data.version);
 
     const undone = await owner({ op: "undo", id: version });
     expect(undone.error).toBeUndefined();
-    expect(undone.items.find((i) => i.kind === "soul")!.body).toEqual({ text: "Calm and brief." });
+    expect(undone.items.find((i) => i.kind === "profile")!.body).toEqual({ name: "brew-site", job: "Calm and brief." });
     expect((await cards())[0]!.card).toMatchObject({ state: "closed", outcome: "Undone" });
     const again = await owner({ op: "undo", id: version });
     expect(again.history.map((v) => v.id)).toEqual(undone.history.map((v) => v.id));
@@ -223,7 +272,7 @@ describe("the bot's own settings", () => {
       { kind: "skill", key: "brief", body: { description: "How to write a brief", files: [{ path: "SKILL.md" }] } },
     ]);
     expect(JSON.parse((await list({ kind: "skill", key: "brief" })).text)[0].body.files[0].text).toBe("---\ndescription: How to write a brief\n---\nShort.");
-    expect(await list({ kind: "rule" })).toEqual({ ok: false, text: 'There is no kind "rule". Use one of: profile, soul, instructions, skill, automation, ability, connector.' });
+    expect(await list({ kind: "rule" })).toEqual({ ok: false, text: 'There is no kind "rule". Use one of: profile, skill, memory, automation, ability, connector.' });
     expect(await list({ kind: "skill", key: "nope" })).toEqual({ ok: false, text: "There is no skill named nope." });
   });
 });
@@ -303,7 +352,7 @@ describe("a rule the bot makes that others set off", () => {
     await connectSlack();
     await bucky({ id: "1", tool: "change_setting", args: { change: triage() } });
     const [id] = await pending();
-    await bucky({ id: "2", tool: "change_setting", args: { change: { op: "put", item: { kind: "soul", key: "", body: { text: "Calm." } } } } });
+    await bucky({ id: "2", tool: "change_setting", args: { change: { op: "put", item: { kind: "profile", key: "", body: { name: "brew-site", job: "Calm." } } } } });
     const before = (await info("brew-site")).rev;
     expect(before).toBeGreaterThan(id!);
     expect(await decide(id!, true)).toEqual({ status: 200, body: { ok: true } });

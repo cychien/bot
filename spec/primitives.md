@@ -1,6 +1,6 @@
 # Bucky 的 primitives 與執行架構
 
-使用者描述希望完成的事。Bot 先查已有的權限與設定，能直接做就執行。需要重複使用的方法才建立 skill，需要自動啟動才建立 automation。需要預先設計的 chat 操作入口時，owner 可以安裝 catalog 裡的 ability。每項設定都屬於一個 bot，只有使用者刻意設為 Shared 的 instructions 和 skills 跨 bot 共用。
+使用者描述希望完成的事。Bot 先查已有的權限與設定，能直接做就執行。需要重複使用的方法才建立 skill，需要自動啟動才建立 automation。需要預先設計的 chat 操作入口時，owner 可以安裝 catalog 裡的 ability。每項設定都屬於一個 bot，只有使用者刻意設為 Shared 的 Role 和 skills 跨 bot 共用。
 
 例如「每週一到週五早上九點，把 Meta Ads 過去七天花費和點擊數整理給我」需要一次授權、一條 routine。若使用者還想在對話裡隨時看報告，bot 可以把報告格式做成 skill，讓手動查詢和 routine 共用，兩者的開關獨立。報告要列出資料期間、帳戶和幣別，遇到授權不足或資料不完整就說明缺口。
 
@@ -22,13 +22,14 @@
 | --- | --- | --- | --- |
 | Connector | Bot 建立 API 申請，owner 完成授權。Slack、GitHub、Google 沿用原連線流程 | Bot info / Connections | Gateway 攔下後續連線操作，Desk 停止新事件派送。恢復後下一次查詢或呼叫就可使用 |
 | Skill | Bot 或 owner | Bot info / Skills，帳戶共用項目在 Shared settings | 從 box 管理的 skills 移除。下一個 turn 讀到新設定，原 session 可繼續 |
+| Memory | Bot 用 `list_settings` 查詢，再以 `change_setting` 儲存長期偏好或決策 | Bot info / Memory，owner 可編輯或刪除 | 刪除後，下一個 turn 的 instructions 不再包含這筆記憶。歷史對話保留，Activity 可 Undo |
 | Routine | Bot 或 owner | Bot info / Automations / Routines | Desk 清除下次排程。恢復後依時區計算下一次，不追補停用期間的工作 |
 | Trigger | Bot 描述 event、channel、sender、filter、prompt | Bot info / Automations / Triggers | Desk 不再為新事件執行該 prompt。Slack 的直接提問是獨立功能，要一起停止就關閉 Slack connector |
 | Ability | 產品預先定義，owner 安裝、開關及移除 | Bot info / Skills / Abilities | 移除 composer 操作，擋下新 card、activity 和 setup，更新 box 的 instructions 和 skills。保留設定與歷史 |
 
 開關的界線是下一次授權檢查、下一個排程或事件，或下一個讀入設定的 turn。停用無法收回已送出的請求，也不會抹除模型已讀過的文字、聊天紀錄、原生 CLI 既有的 context 或機器上由第三方 setup 安裝的軟體。正在運行的 turn 可用 Stop 中止。持有原生 terminal 的使用者可能要退出並重新進入 terminal 才會載入新的 CLI 設定。
 
-Shared instructions、bot 的 role、instructions 和啟用中的 ability instructions 組成 bot home 的 AGENTS.md。SOUL.md、memory 與 skills 由既有 Claude Code 和 Codex adapter 載入。每個帳戶都有自己的 Shared scope，部署者電腦上的私人規則不會被分發給其他帳戶。同名 bot skill 優先，暫停該 skill 會遮蔽同名 Shared skill。另行安裝的 library 檔案由原 library 管理。
+每個 bot 只有一個 Role，包含工作內容、語氣和行為規則。Box 依序將 bot 的 Role、帳戶的 Shared Role、啟用中的 ability instructions、這個 bot 的記憶和 Bucky 的規則寫入 bot home 的 AGENTS.md。Claude Code 和 Codex adapter 載入同一份 AGENTS.md、memory 與 skills。每個帳戶都有自己的 Shared scope，部署者電腦上的私人規則不會被分發給其他帳戶。同名 bot skill 優先，暫停該 skill 會遮蔽同名 Shared skill。另行安裝的 library 檔案由原 library 管理。
 
 ## 誰知道什麼
 

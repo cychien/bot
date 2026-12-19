@@ -3,12 +3,9 @@
 // and the pool alone decides who stays awake, with its own settings.
 import type { Generation, LivenessReport } from "../../gateway/src/machine";
 
-/** How often a device's `active` frame may move a bot's last interaction; the pool's watch window is minutes. */
-export const ACTIVE_EVERY_MS = 60_000;
-
 /** The facts only the Desk has about one bot. */
 export interface DeskFacts {
-  /** Turns of the bot queued, sent, or running. */
+  /** Turns sent to the box and still in flight. */
   turns: number;
   /** The box's last `busy` frame while its link is open (`box` for a linked box that sends none); empty once closed. */
   box: readonly string[];

@@ -2,7 +2,7 @@ import { Dialog as BaseDialog } from "@base-ui/react/dialog";
 import { Cancel01Icon } from "@hugeicons/core-free-icons";
 import type { ReactNode } from "react";
 import { cx } from "./cx";
-import { Icon } from "./icon";
+import { IconButton } from "./button";
 
 const MOTION = "transition-[opacity,scale,translate] duration-150 data-ending-style:opacity-0 data-starting-style:opacity-0 sm:data-ending-style:scale-[0.98] sm:data-starting-style:scale-[0.98] max-sm:data-ending-style:translate-y-4 max-sm:data-starting-style:translate-y-4";
 
@@ -47,9 +47,7 @@ export function Dialog({
                 <BaseDialog.Title className="m-0 text-17 font-semibold tracking-[-0.01em] text-ink">{title}</BaseDialog.Title>
                 {description ? <BaseDialog.Description className="m-0 text-13 text-ink-3">{description}</BaseDialog.Description> : null}
               </div>
-              <BaseDialog.Close aria-label="Close" className="m-0 ml-auto grid size-7.5 shrink-0 cursor-pointer place-items-center self-start rounded-md border-0 bg-transparent p-0 text-ink-3 outline-none hover:bg-subtle hover:text-ink focus-visible:shadow-focus">
-                <Icon icon={Cancel01Icon} size={14} />
-              </BaseDialog.Close>
+              <BaseDialog.Close render={<IconButton icon={Cancel01Icon} label="Close" iconSize={14} className="ml-auto -translate-y-1 self-start" />} />
             </div>
             {children ? <div className="mt-5 grid gap-4">{children}</div> : null}
             {footer ? <div className="mt-4 flex items-center justify-end gap-2">{footer}</div> : null}

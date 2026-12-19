@@ -1,5 +1,5 @@
 import { Plug01Icon } from "@hugeicons/core-free-icons";
-import { useId, useState } from "react";
+import { type ReactNode, useId, useState } from "react";
 import { API_PROVIDERS } from "../../../gateway/src/connectors/recipes";
 import type { ConnectionInfo, Settings } from "../../src/config";
 import { editConnector, explain } from "./api";
@@ -8,9 +8,32 @@ import { Dialog } from "./ui/dialog";
 import { Field, Input } from "./ui/field";
 import { Group, Hint, List, Problem, Row, RowIcon, Toggle } from "./ui/panel";
 
-type Props = { info: Settings; offline: boolean; onInfo: (next: Settings) => void };
+export type ConnectionProps = { info: Settings; offline: boolean; onInfo: (next: Settings) => void };
+export type AppProps = ConnectionProps & { bot: string; connection?: ConnectionInfo };
 
-export function ConnectorToggle({ info, id, offline, onInfo }: Props & { id: string }) {
+export function ConnectForm({ onSubmit, label, busy, loading, disabled, problem, children }: {
+  onSubmit: () => void;
+  label: string;
+  busy: boolean;
+  loading: boolean;
+  disabled: boolean;
+  problem: string | null;
+  children: ReactNode;
+}) {
+  const blocked = loading || busy || disabled;
+  return (
+    <form className="grid min-w-0 gap-4 [overflow-wrap:anywhere]" onSubmit={(e) => {
+      e.preventDefault();
+      if (!blocked) onSubmit();
+    }}>
+      {loading ? !problem && <p role="status" className="m-0 text-13 text-ink-3">Loading…</p> : children}
+      {problem && <Problem>{problem}</Problem>}
+      <Button className="justify-self-end" variant="primary" type="submit" loading={busy} disabled={blocked}>{label}</Button>
+    </form>
+  );
+}
+
+export function ConnectorToggle({ info, id, offline, onInfo }: ConnectionProps & { id: string }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const c = info.connections?.find((c) => c.id === id);
@@ -33,7 +56,7 @@ export function ConnectorToggle({ info, id, offline, onInfo }: Props & { id: str
   );
 }
 
-export function ApiConnections(props: Props) {
+export function ApiConnections(props: ConnectionProps) {
   const connections = props.info.connections?.filter((c) => c.proposal);
   if (!connections?.length) return null;
   return (
@@ -46,7 +69,7 @@ export function ApiConnections(props: Props) {
   );
 }
 
-function Access({ connection: c, ...props }: Props & { connection: ConnectionInfo }) {
+function Access({ connection: c, ...props }: ConnectionProps & { connection: ConnectionInfo }) {
   const [dialog, setDialog] = useState<"edit" | "remove" | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -81,9 +104,9 @@ function Access({ connection: c, ...props }: Props & { connection: ConnectionInf
         title={dialog === "remove" ? "Remove " + title + "?" : title}
         footer={
           <>
-            {dialog === "edit" && <Button className="mr-auto text-bad!" variant="ghost" disabled={busy} onClick={() => setDialog("remove")}>{c.pending ? "Decline" : "Remove"}</Button>}
+            {dialog === "edit" && <Button className="mr-auto" variant="danger-ghost" disabled={busy} onClick={() => setDialog("remove")}>{c.pending ? "Decline" : "Remove"}</Button>}
             <Button variant="ghost" disabled={busy} onClick={() => setDialog(null)}>Cancel</Button>
-            {dialog === "remove" ? <Button variant="primary" loading={busy} onClick={() => void save()}>Remove</Button> :
+            {dialog === "remove" ? <Button variant="primary" className="enabled:hover:bg-bad-hover" loading={busy} onClick={() => void save()}>Remove</Button> :
               <Button form={field + "-form"} type="submit" loading={busy} disabled={props.offline} variant="primary">{c.pending ? "Connect" : "Replace key"}</Button>}
           </>
         }>

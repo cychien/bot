@@ -6,19 +6,20 @@
 @import "@fontsource-variable/inter" layer(base);
 @import "./styles.css" layer(legacy);
 
-/* Bucky's look, from its brand guideline: light, warm stone neutrals, the hat's yellow as the one accent. */
+/* Bucky's look, from its brand guideline: light neutrals, the hat's yellow as the one accent. */
 @theme {
   --color-*: initial;
   --color-white: #ffffff;
   --color-black: #000000;
 
-  --color-ink: #1c1917;
-  --color-ink-2: #57534e;
-  --color-ink-3: #a8a29e;
-  --color-line: #ebe9e6;
-  --color-line-2: #dedbd7;
-  --color-subtle: #f5f4f2;
-  --color-canvas: #fafaf9;
+  --color-ink: #1d1d1f;
+  --color-ink-2: #58585c;
+  --color-ink-3: #737377;
+  --color-line: #ececef;
+  --color-line-2: #dedee1;
+  --color-subtle: #f5f5f6;
+  --color-canvas: #f8f8f9;
+  --color-surface: #fbfbfb;
 
   --color-attn: #ea7a1f;
   --color-hat: #f4c539;
@@ -30,6 +31,7 @@
   --color-ok-soft: #dcfce7;
   --color-ok-ink: #15803d;
   --color-bad: #dc2626;
+  --color-bad-hover: #b91c1c;
   --color-bad-soft: #fef2f2;
   --color-bad-ink: #991b1b;
 

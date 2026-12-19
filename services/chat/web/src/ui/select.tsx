@@ -15,10 +15,10 @@ export interface SelectOption<V extends string> {
 }
 
 /** The one dropdown for picking a value in a form, the height of an input. */
-export function Select<V extends string>({ id, value, onChange, options, label, placeholder, disabled }: { readonly id?: string | undefined; readonly value: V | null; readonly onChange: (value: V) => void; readonly options: readonly SelectOption<V>[]; readonly label: string; readonly placeholder?: string; readonly disabled?: boolean }) {
+export function Select<V extends string>({ id, value, onChange, options, label, placeholder, disabled, required }: { readonly id?: string | undefined; readonly value: V | null; readonly onChange: (value: V) => void; readonly options: readonly SelectOption<V>[]; readonly label: string; readonly placeholder?: string; readonly disabled?: boolean; readonly required?: boolean }) {
   const selected = options.find((option) => option.value === value);
   return (
-    <BaseSelect.Root<V> value={value} onValueChange={(next) => next !== null && onChange(next)} disabled={disabled}>
+    <BaseSelect.Root<V> value={value} onValueChange={(next) => next !== null && onChange(next)} disabled={disabled} required={required}>
       <BaseSelect.Trigger
         id={id}
         aria-label={label}

@@ -6,14 +6,14 @@ import { ModelSignIns } from "./ModelSignIns";
 import { Toggle } from "./ui/panel";
 import { Plan } from "./Plan";
 
-type Editing = { kind: "instructions"; text: string } | { kind: "skill"; key: string; fresh: boolean; text: string; files: Skill["files"] };
+type Editing = { kind: "role"; text: string } | { kind: "skill"; key: string; fresh: boolean; text: string; files: Skill["files"] };
 
 const SCOPE = "*";
 
 
 const NEW_SKILL = "---\nname: \ndescription: \n---\n\n";
 
-/** What every bot of the account shares: the plan, model sign-ins, instructions, and skills. Reloads whenever `seq`
+/** What every bot of the account shares: the plan, model sign-ins, role, and skills. Reloads whenever `seq`
  * moves. */
 export function SharedSettings({ seq, offline, botName, onBack }: { seq: number | undefined; offline: boolean; botName: (id: string) => string | null; onBack: () => void }) {
   const [info, setInfo] = useState<Settings | null>(null);
@@ -58,12 +58,12 @@ export function SharedSettings({ seq, offline, botName, onBack }: { seq: number 
     const item: Item =
       editing.kind === "skill"
         ? { kind: "skill", key: editing.key, body: { enabled: skills.find((s) => s.key === editing.key)?.body.enabled, description: "", files: [{ path: "SKILL.md", text: editing.text }, ...editing.files.filter((f) => f.path !== "SKILL.md")] } }
-        : { kind: "instructions", key: "", body: { text: editing.text } };
+        : { kind: "role", key: "", body: { text: editing.text } };
     if (await apply({ op: "put", item })) setEditing(null);
   }
 
   const items = info?.items ?? [];
-  const instructions = (items.find((i) => i.kind === "instructions")?.body as { text: string } | undefined)?.text ?? "";
+  const role = items.find((i) => i.kind === "role")?.body.text ?? "";
   const skills = items.filter((i): i is Extract<Item, { kind: "skill" }> => i.kind === "skill");
   const undoable = latestVersions(info?.history ?? []);
 
@@ -91,8 +91,8 @@ export function SharedSettings({ seq, offline, botName, onBack }: { seq: number 
           <>
             <Plan offline={offline} botName={botName} />
             <ModelSignIns bot={null} offline={offline} />
-            <Section title="Instructions" onEdit={() => setEditing({ kind: "instructions", text: instructions })} disabled={offline}>
-              <Text value={instructions} empty="Instructions every bot follows. Not set." />
+            <Section title="Role" onEdit={() => setEditing({ kind: "role", text: role })} disabled={offline}>
+              <Text value={role} empty="No role shared across bots yet." />
             </Section>
             <section className="info-section">
               <div className="info-section-head">
@@ -162,7 +162,7 @@ export function SharedSettings({ seq, offline, botName, onBack }: { seq: number 
             }}
           >
             <h3 id="info-edit-title">{editing.kind === "skill" ? (editing.fresh ? "New skill" : editing.key) : LABEL[editing.kind]}</h3>
-            {editing.kind === "instructions" && (
+            {editing.kind === "role" && (
               <textarea className="field" rows={12} value={editing.text} aria-label={LABEL[editing.kind]} autoFocus onChange={(e) => setEditing({ ...editing, text: e.target.value })} />
             )}
             {editing.kind === "skill" && (

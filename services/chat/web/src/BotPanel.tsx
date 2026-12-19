@@ -1,43 +1,43 @@
 import {
   ArrowLeft01Icon,
+  Bookmark02Icon,
   Clock01Icon,
   Delete02Icon,
   MoreHorizontalIcon,
   PencilEdit02Icon,
-  PlusSignIcon,
+  PlusIcon,
   PuzzleIcon,
   SparklesIcon,
   Undo02Icon,
 } from "@hugeicons/core-free-icons";
-import { type ReactNode, useEffect, useId, useState } from "react";
+import { type ReactNode, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { BOT_NAME_LIMIT, type BotView, type TabView } from "../../src/clientwire";
-import type { Change, Settings, Version } from "../../src/config";
+import type { Change, Profile, Settings, Version } from "../../src/config";
 import { HARNESSES, HARNESS_NAMES, type HarnessId } from "../../src/wire";
 import { ApiError, botInfo, changeInfo, plan } from "./api";
 import { Automations } from "./Automations";
-import { ApiConnections } from "./ConnectorAccess";
+import { Connections } from "./Connections";
 import { sectionCounts } from "./counts";
-import { GitHub } from "./GitHub";
-import { Google } from "./Google";
+import { DefaultAgentField, useDefaultAgent } from "./DefaultAgentField";
 import { change as changeWords, latestVersions } from "./history";
-import { ModelSignIns } from "./ModelSignIns";
-import { hours } from "./Plan";
+import { activeTime } from "./activeTime";
+import { Memory } from "./Memory";
+import { type Session, SessionIcon, tabName } from "./SessionMark";
+import { SessionMenu } from "./SessionMenu";
+import { RoleField } from "./RoleField";
 import { Skills } from "./Skills";
-import { Slack } from "./Slack";
-import type { Mark } from "./store";
 import { AvatarPicker, BotFace } from "./ui/avatar";
-import { Button } from "./ui/button";
+import { AddButton, Button, IconButton } from "./ui/button";
 import { cx } from "./ui/cx";
 import { Dialog } from "./ui/dialog";
-import { Field, Input, Textarea } from "./ui/field";
+import { Field, Input } from "./ui/field";
 import { Icon, type IconData } from "./ui/icon";
 import { FlyLogo, HarnessLogo } from "./ui/logos";
 import { Menu, MenuItem, MenuSeparator } from "./ui/menu";
-import { Group, Hint, Problem } from "./ui/panel";
-import { Spinner } from "./ui/spinner";
+import { CHIP, Group, Hint, Problem } from "./ui/panel";
 
-type Section = "about" | "automations" | "connections" | "skills";
-const SECTIONS: readonly Section[] = ["about", "automations", "connections", "skills"];
+const SECTIONS = ["about", "automations", "connections", "skills", "memory"] as const;
+type Section = typeof SECTIONS[number];
 /** The query a link into the panel names its section with, such as a connector's redirect back from its consent. */
 const SECTION_QUERY = "section";
 
@@ -46,33 +46,55 @@ function linkedSection(): Section {
   return SECTIONS.find((s) => s === named) ?? "about";
 }
 
+function updateTabFades(rail: HTMLElement) {
+  const end = rail.scrollWidth - rail.clientWidth;
+  const left = Math.round(rail.scrollLeft);
+  rail.toggleAttribute("data-fade-left", end > 0 && left > 0);
+  rail.toggleAttribute("data-fade-right", end > 0 && left < end);
+}
+
 const PROVIDERS: Record<string, { name: string; logo: ReactNode }> = { sprites: { name: "Fly Sprites", logo: <FlyLogo size={14} /> } };
 
 export interface BotPanelProps {
   bot: BotView;
   /** Moves whenever the bot's settings change, so they are read again. */
   seq: number | undefined;
-  /** The bot's open tabs, each with its mark. */
-  sessions: { tab: TabView; mark: Mark }[];
+  currentTab: string | null;
+  onNewTab: () => void;
+  sessions: Session[];
   offline: boolean;
   /** Beside the chat; otherwise it is the whole screen and leads back to the chat. */
   wide: boolean;
   onBack: () => void;
   onOpenTab: (tab: string) => void;
   onCloseTab: (tab: TabView) => void;
-  onHarness: (harness: HarnessId) => void;
+  onDeleteTab: (tab: TabView) => void;
+  onHarness: (harness: HarnessId) => boolean;
   /** A new picture as a data URL, or null to remove it. */
   onAvatar: (image: string | null) => void;
   onDelete: () => void;
 }
 
-/** A bot's info beside its chat: who it is and what it did, its automations, its connections, and its skills. */
 export function BotPanel(props: BotPanelProps) {
   const { bot, seq, offline } = props;
   const [section, setSection] = useState(linkedSection);
   const [info, setInfo] = useState<Settings | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const tabList = useRef<HTMLElement>(null);
+
+  useLayoutEffect(() => {
+    const rail = tabList.current!;
+    const showCurrent = () => {
+      rail.querySelector('[aria-selected="true"]')?.scrollIntoView({ block: "nearest", inline: "nearest" });
+      updateTabFades(rail);
+    };
+    showCurrent();
+    const observer = new ResizeObserver(showCurrent);
+    observer.observe(rail);
+    for (const tab of rail.children) observer.observe(tab);
+    return () => observer.disconnect();
+  }, [section]);
 
   useEffect(() => {
     const query = new URLSearchParams(location.search);
@@ -84,7 +106,7 @@ export function BotPanel(props: BotPanelProps) {
   useEffect(() => {
     let live = true;
     botInfo(bot.id).then(
-      (next) => live && setInfo(next),
+      (next) => live && receive(next),
       (error: Error) => live && setProblem(error.message),
     );
     return () => {
@@ -92,19 +114,16 @@ export function BotPanel(props: BotPanelProps) {
     };
   }, [bot.id, seq]);
 
-  async function apply(change: Change): Promise<boolean> {
-    return applyAll([change]);
+  function receive(next: Settings) {
+    setInfo((current) => current && current.rev > next.rev ? current : next);
   }
 
-  /** Each change in turn, each on the revision the one before made. */
-  async function applyAll(changes: Change[]): Promise<boolean> {
+  async function apply(change: Change): Promise<boolean> {
     if (!info) return false;
     setBusy(true);
     setProblem(null);
     try {
-      let next = info;
-      for (const c of changes) next = await changeInfo(bot.id, next.rev, c);
-      setInfo(next);
+      receive(await changeInfo(bot.id, info.rev, change));
       return true;
     } catch (error) {
       setProblem(error instanceof ApiError ? error.message : "Could not save. Check the connection and try again.");
@@ -120,55 +139,57 @@ export function BotPanel(props: BotPanelProps) {
     { id: "automations", label: "Automations", count: counts?.automations },
     { id: "connections", label: "Connections", count: counts?.connections },
     { id: "skills", label: "Skills", count: counts?.skills },
+    { id: "memory", label: "Memory", count: counts?.memory },
   ];
 
   return (
     <section aria-label={`About ${bot.name}`} className="flex h-full min-h-0 flex-col bg-white font-sans text-15 text-ink antialiased [color-scheme:light]">
-      <nav role="tablist" aria-label="Bot info" className="flex h-12.25 shrink-0 items-end gap-0.5 overflow-x-auto border-0 border-b border-solid border-line px-3 pt-[env(safe-area-inset-top)] [scrollbar-width:none]">
+      <header className="flex h-[calc(--spacing(10)+env(safe-area-inset-top))] shrink-0 items-center gap-0.5 pr-2.5 pl-[var(--chat-inset,10px)] pt-[env(safe-area-inset-top)] shadow-[inset_0_-1px_var(--color-line)] max-md:pl-1">
         {!props.wide && (
-          <button
-            type="button"
-            aria-label="Back to the chat"
-            onClick={props.onBack}
-            className="m-0 mr-1 grid size-7.5 shrink-0 cursor-pointer place-items-center self-center rounded-md border-0 bg-transparent p-0 text-ink-2 outline-none hover:bg-subtle hover:text-ink focus-visible:shadow-focus"
-          >
-            <Icon icon={ArrowLeft01Icon} size={18} />
-          </button>
+          <IconButton icon={ArrowLeft01Icon} label="Back to the chat" onClick={props.onBack} className="md:mr-1 md:text-ink-2" />
         )}
-        {tabs.map((t) => (
-          <button
-            key={t.id}
-            type="button"
-            role="tab"
-            aria-selected={section === t.id}
-            onClick={() => setSection(t.id)}
-            className={cx(
-              "-mb-px m-0 shrink-0 cursor-pointer border-0 border-b-2 border-solid bg-transparent px-2 pt-0 pb-3.25 font-sans text-13 leading-5 whitespace-nowrap outline-none focus-visible:text-ink",
-              section === t.id ? "border-ink font-medium text-ink" : "border-transparent text-ink-3 hover:text-ink-2",
-            )}
-          >
-            {t.label}
-            {t.count ? <span className="ml-1 text-11 leading-none font-normal text-ink-3">{t.count}</span> : null}
-          </button>
-        ))}
-      </nav>
-      <div className="min-h-0 flex-1 overflow-y-auto px-5 pt-5 pb-[calc(--spacing(6)+env(safe-area-inset-bottom))]">
+        <nav
+          ref={tabList}
+          role="tablist"
+          aria-label="Bot info"
+          onScroll={(e) => updateTabFades(e.currentTarget)}
+          className="bot-info-tabs flex h-full min-w-0 flex-1 scroll-px-6 items-center gap-0.5 overflow-x-auto overscroll-x-contain [scrollbar-width:none]"
+        >
+          {tabs.map((t) => (
+            <button
+              key={t.id}
+              type="button"
+              role="tab"
+              aria-label={t.count ? `${t.label} (${t.count})` : t.label}
+              aria-selected={section === t.id}
+              onClick={() => setSection(t.id)}
+              className={cx(
+                "m-0 shrink-0 cursor-pointer rounded-md border-0 px-2 py-1 font-sans text-13 leading-5 whitespace-nowrap outline-none focus-visible:shadow-focus",
+                section === t.id ? "bg-subtle font-medium text-ink" : "bg-transparent text-ink-3 hover:bg-canvas hover:text-ink",
+              )}
+            >
+              {t.label}
+              {t.count ? <span className="ml-1 text-11 leading-none font-normal text-ink-3">{t.count}</span> : null}
+            </button>
+          ))}
+        </nav>
+      </header>
+      <div className="min-h-0 flex-1 overflow-y-auto px-5 pt-3 pb-[calc(--spacing(4)+env(safe-area-inset-bottom))]">
         {problem && <Problem>{problem}</Problem>}
         {info?.detail && <p className="m-0 mb-4 rounded-field bg-subtle px-3 py-2 text-13 text-ink-2">{info.detail}</p>}
         {!info ? (
-          !problem && <p className="m-0 text-13 text-ink-3">Loading…</p>
+          <>
+            {!problem && <p role="status" className="shimmer m-0 w-fit text-13 text-ink-3">Loading</p>}
+            {section === "about" && <Sessions {...props} />}
+          </>
         ) : section === "about" ? (
-          <About {...props} info={info} busy={busy} applyAll={applyAll} />
+          <About {...props} info={info} busy={busy} apply={apply} />
         ) : section === "automations" ? (
           <Automations info={info} offline={offline} busy={busy} apply={apply} />
         ) : section === "connections" ? (
-          <div>
-            <ApiConnections info={info} offline={offline} onInfo={setInfo} />
-            <GitHub bot={bot.id} info={info} offline={offline} onInfo={setInfo} />
-            <Slack bot={bot.id} info={info} offline={offline} onInfo={setInfo} />
-            <Google bot={bot.id} info={info} offline={offline} onInfo={setInfo} />
-            <ModelSignIns bot={bot.id} offline={offline} />
-          </div>
+          <Connections bot={bot.id} info={info} offline={offline} onInfo={receive} />
+        ) : section === "memory" ? (
+          <Memory info={info} offline={offline} busy={busy} problem={problem} apply={apply} />
         ) : (
           <Skills info={info} offline={offline} busy={busy} apply={apply} />
         )}
@@ -177,23 +198,68 @@ export function BotPanel(props: BotPanelProps) {
   );
 }
 
-function About({ bot, sessions, offline, info, busy, applyAll, onOpenTab, onCloseTab, onHarness, onAvatar, onDelete }: BotPanelProps & { info: Settings; busy: boolean; applyAll: (changes: Change[]) => Promise<boolean> }) {
+function Sessions({ bot, sessions, currentTab, onNewTab, offline, onOpenTab, onCloseTab, onDeleteTab }: BotPanelProps) {
+  const disabled = offline || bot.state === "deleting";
+  return (
+    <Group
+      title="Sessions"
+      compact
+      action={<AddButton size="sm" label="New session" onClick={onNewTab} disabled={disabled} />}
+    >
+      <ul className="-mx-2 my-0 grid list-none p-0">
+        {sessions.map(({ tab, open, mark }) => (
+          <li key={tab.id} className="relative flex min-w-0 items-center rounded-md pr-2 hover:bg-canvas not-last:after:absolute not-last:after:inset-x-2 not-last:after:bottom-0 not-last:after:h-px not-last:after:bg-line">
+            <button
+              type="button"
+              onClick={() => onOpenTab(tab.id)}
+              disabled={tab.closedAt !== null && offline}
+              title={tabName(tab)}
+              aria-current={tab.id === currentTab ? "page" : undefined}
+              className="flex h-8 min-w-0 flex-1 cursor-pointer items-center gap-2 rounded-md border-0 bg-transparent px-2 text-left text-13 outline-none focus-visible:shadow-focus"
+            >
+              <SessionIcon tab={tab} mark={mark} size={15} />
+              <span className="truncate">{tabName(tab)}</span>
+            </button>
+            <SessionMenu
+              tab={tab}
+              trigger={<MoreButton label={`More options for ${tabName(tab)}`} />}
+              disabled={disabled}
+              onClose={open ? onCloseTab : undefined}
+              onDelete={onDeleteTab}
+            />
+          </li>
+        ))}
+      </ul>
+    </Group>
+  );
+}
+
+function About(props: BotPanelProps & { info: Settings; busy: boolean; apply: (change: Change) => Promise<boolean> }) {
+  const { bot, sessions, offline, info, busy, apply, onHarness, onAvatar, onDelete } = props;
   const [editing, setEditing] = useState(false);
   const [deleting, setDeleting] = useState(false);
-  const awake = useAwakeSeconds(bot.id);
-  const profile = info.items.find((i) => i.kind === "profile")?.body as { name: string; job: string } | undefined;
-  const job = profile?.job ?? bot.job ?? "";
+  const working = sessions.some(({ tab }) => tab.running || tab.view === "terminal" || tab.view === "returning");
+  const activeSeconds = useActiveSeconds(bot.id, bot.online, working);
+  const profile = info.items.find((i) => i.kind === "profile")?.body ?? { name: bot.name, job: bot.job ?? "" };
+  const role = profile.job.trim();
   const missing = bot.state === "ready" && !bot.harnesses.includes(bot.harness);
   const computer = PROVIDERS[bot.provider];
 
   return (
     <>
-      <div className="flex items-center gap-3.5">
-        <span aria-hidden="true" className="grid size-12 shrink-0 place-items-center rounded-[14px] border border-solid border-line bg-subtle text-18 font-semibold text-ink-2">
-          <BotFace name={bot.name} image={bot.avatar} />
+      <div className="flex items-center gap-2.5">
+        <span aria-hidden="true" className="grid size-8 shrink-0 place-items-center rounded-md">
+          <BotFace seed={bot.avatarSeed} image={bot.avatar} />
         </span>
-        <h2 className="m-0 min-w-0 flex-1 truncate text-17 leading-[1.3] font-semibold tracking-[-0.01em]">{bot.name}</h2>
-        <Menu align="end" trigger={<QuietIcon icon={MoreHorizontalIcon} label="More" />}>
+        <div className="min-w-0 flex-1">
+          <h2 className="m-0 truncate text-15 leading-5 font-semibold tracking-[-0.01em]">{bot.name}</h2>
+          {activeSeconds !== null && (
+            <p className="m-0 text-12 leading-4 text-ink-3">
+              <time dateTime={`PT${activeSeconds}S`} className="whitespace-nowrap tabular-nums">{activeTime(activeSeconds)}</time> active this month
+            </p>
+          )}
+        </div>
+        <Menu align="end" trigger={<MoreButton label="More" />}>
           <MenuItem icon={PencilEdit02Icon} onSelect={() => setEditing(true)} disabled={offline || bot.state === "deleting"}>
             Edit bot
           </MenuItem>
@@ -203,12 +269,12 @@ function About({ bot, sessions, offline, info, busy, applyAll, onOpenTab, onClos
           </MenuItem>
         </Menu>
       </div>
-      <div className="mt-3.5 flex flex-wrap gap-1.5">
+      <div className="mt-2 flex flex-wrap gap-1.5">
         <Menu
           trigger={
-            <button type="button" aria-label={`Agent: ${HARNESS_NAMES[bot.harness]}`} disabled={offline} className={cx(CHIP, "m-0 cursor-pointer border-0 font-sans outline-none hover:bg-line focus-visible:shadow-focus disabled:cursor-default disabled:hover:bg-subtle")}>
+            <button type="button" disabled={offline} className={cx(CHIP, "m-0 cursor-pointer border-0 font-sans outline-none hover:bg-line focus-visible:shadow-focus disabled:cursor-default disabled:hover:bg-subtle")}>
               <HarnessLogo harness={bot.harness} size={13} />
-              {HARNESS_NAMES[bot.harness]}
+              Default {HARNESS_NAMES[bot.harness]}
             </button>
           }
           width={220}
@@ -225,7 +291,6 @@ function About({ bot, sessions, offline, info, busy, applyAll, onOpenTab, onClos
             {computer.name}
           </span>
         )}
-        {awake !== null && <span className={CHIP}>{hours(awake)}h awake this month</span>}
       </div>
       {missing ? (
         <Hint warn>Its computer does not have {HARNESS_NAMES[bot.harness]} yet. New conversations wait until it does.</Hint>
@@ -233,44 +298,35 @@ function About({ bot, sessions, offline, info, busy, applyAll, onOpenTab, onClos
         <Hint>The latest change reaches the bot by its next message.</Hint>
       ) : null}
 
-      <Group title="Role" className="mt-6.5">
-        <p className={cx("m-0 text-14 leading-[1.6] whitespace-pre-wrap [overflow-wrap:anywhere]", job.trim() ? "text-ink" : "text-ink-3")}>{job.trim() || "No role yet. Say what it is for in Edit bot."}</p>
+      <Group title="Role" compact>
+        {role ? (
+          <p className="m-0 text-14 leading-[1.6] whitespace-pre-wrap [overflow-wrap:anywhere]">{role}</p>
+        ) : (
+          <span className={CHIP}>empty</span>
+        )}
       </Group>
 
-      <Group title="Sessions" count={sessions.length} className="mt-6.5">
-        <ul className="m-0 grid list-none p-0">
-          {sessions.map(({ tab, mark }) => (
-            <li key={tab.id} className="flex items-center gap-2.5 border-0 border-t border-solid border-line py-1.5 first:border-t-0 first:pt-0">
-              <button
-                type="button"
-                onClick={() => onOpenTab(tab.id)}
-                className="m-0 flex min-w-0 flex-1 cursor-pointer items-center gap-1.5 rounded-sm border-0 bg-transparent px-0 py-1 text-left font-sans text-14 leading-[1.4] font-medium text-ink outline-none hover:text-ink-2 focus-visible:shadow-focus"
-              >
-                {mark === "running" ? <Spinner /> : mark === "question" ? <span aria-label="Asks you something" className="size-2 shrink-0 rounded-full bg-attn" /> : null}
-                <span className="truncate">{tab.main ? "Main" : tab.title || "New tab"}</span>
-              </button>
-              {!tab.main && <QuietIcon icon={Delete02Icon} label="Close session" size={15} onClick={() => onCloseTab(tab)} disabled={offline} />}
-            </li>
-          ))}
-        </ul>
-      </Group>
+      <Sessions {...props} />
 
       {(info.history.length > 0 || !!info.activity?.length) && (
-        <Group title="Activity" className="mt-6.5">
-          <Activity info={info} botName={bot.name} offline={offline} busy={busy} onUndo={(id) => void applyAll([{ op: "undo", id }])} />
+        <Group title="Activity" compact>
+          <Activity info={info} botName={bot.name} offline={offline} busy={busy} onUndo={(id) => void apply({ op: "undo", id })} />
         </Group>
       )}
 
       <EditBot
         open={editing}
         bot={bot}
-        info={info}
+        profile={profile}
         busy={busy}
         offline={offline}
         onClose={() => setEditing(false)}
-        onSave={async (changes, picture) => {
+        onSave={async (next, harness, picture) => {
+          const changed = next.name !== profile.name || next.job !== profile.job;
+          if (changed && !(await apply({ op: "put", item: { kind: "profile", key: "", body: next } }))) return;
+          if (harness !== bot.harness && !onHarness(harness)) return;
           if (picture) onAvatar(picture.image);
-          if (changes.length === 0 || (await applyAll(changes))) setEditing(false);
+          setEditing(false);
         }}
       />
       <Dialog
@@ -284,8 +340,7 @@ function About({ bot, sessions, offline, info, busy, applyAll, onOpenTab, onClos
               Cancel
             </Button>
             <Button
-              variant="primary"
-              className="bg-bad! hover:bg-bad/90!"
+              variant="danger"
               onClick={() => {
                 setDeleting(false);
                 onDelete();
@@ -299,8 +354,6 @@ function About({ bot, sessions, offline, info, busy, applyAll, onOpenTab, onClos
     </>
   );
 }
-
-const CHIP = "inline-flex h-6 items-center gap-1.5 rounded-full bg-subtle px-2.25 text-12 text-ink-2";
 
 /** The settings' history as a timeline, newest first, with Undo on each setting's latest change. */
 function Activity({ info, botName, offline, busy, onUndo }: { info: Settings; botName: string; offline: boolean; busy: boolean; onUndo: (id: number) => void }) {
@@ -327,7 +380,7 @@ function Activity({ info, botName, offline, busy, onUndo }: { info: Settings; bo
             <span className="grid h-4.75 w-4.25 shrink-0 place-items-center text-ink-3">
               <Icon icon={glyph(v)} size={14} />
             </span>
-            <span className="min-w-0 flex-1 text-ink-3">
+            <span className="min-w-0 flex-1 text-ink-3 [overflow-wrap:anywhere]">
               <b className="font-medium text-ink">{who}</b> {verb} <b className="font-medium text-ink">{what}</b>
               {undoable.has(v.id) && !v.fixed && (
                 <button
@@ -353,7 +406,8 @@ function glyph(v: Version): IconData {
   if (v.removed) return Delete02Icon;
   if (v.kind === "automation") return Clock01Icon;
   if (v.kind === "ability") return PuzzleIcon;
-  if (v.kind === "skill") return v.added ? PlusSignIcon : SparklesIcon;
+  if (v.kind === "memory") return Bookmark02Icon;
+  if (v.kind === "skill") return v.added ? PlusIcon : SparklesIcon;
   return PencilEdit02Icon;
 }
 
@@ -364,11 +418,10 @@ function when(at: number): string {
     : date.toLocaleDateString("en-US", { month: "short", day: "numeric" });
 }
 
-/** The bot's name, picture, role, soul, and instructions, saved together. */
 function EditBot({
   open,
   bot,
-  info,
+  profile,
   busy,
   offline,
   onClose,
@@ -376,34 +429,25 @@ function EditBot({
 }: {
   open: boolean;
   bot: BotView;
-  info: Settings;
+  profile: Profile;
   busy: boolean;
   offline: boolean;
   onClose: () => void;
-  onSave: (changes: Change[], picture: { image: string | null } | null) => Promise<void>;
+  onSave: (profile: Profile, harness: HarnessId, picture: { image: string | null } | null) => Promise<void>;
 }) {
   const id = useId();
-  const text = (kind: "soul" | "instructions") => (info.items.find((i) => i.kind === kind)?.body as { text: string } | undefined)?.text ?? "";
-  const profile = info.items.find((i) => i.kind === "profile")?.body as { name: string; job: string } | undefined;
-  const saved = { name: profile?.name ?? bot.name, job: profile?.job ?? bot.job ?? "", soul: text("soul"), instructions: text("instructions") };
-  const [draft, setDraft] = useState(saved);
+  const [draft, setDraft] = useState(profile);
+  const agent = useDefaultAgent(open, bot.harness);
+  const blocked = offline || !draft.name.trim() || agent.blocked;
   const [picture, setPicture] = useState<{ image: string | null } | null>(null);
   const [pictureProblem, setPictureProblem] = useState<string | null>(null);
 
   useEffect(() => {
     if (!open) return;
-    setDraft(saved);
+    setDraft(profile);
     setPicture(null);
     setPictureProblem(null);
   }, [open]);
-
-  function changes(): Change[] {
-    const out: Change[] = [];
-    const name = draft.name.trim();
-    if (name !== saved.name || draft.job !== saved.job) out.push({ op: "put", item: { kind: "profile", key: "", body: { name, job: draft.job } } });
-    for (const kind of ["soul", "instructions"] as const) if (draft[kind] !== saved[kind]) out.push({ op: "put", item: { kind, key: "", body: { text: draft[kind] } } });
-    return out;
-  }
 
   return (
     <Dialog
@@ -416,7 +460,7 @@ function EditBot({
           <Button variant="ghost" onClick={onClose}>
             Cancel
           </Button>
-          <Button variant="primary" type="submit" form={`${id}-form`} loading={busy} disabled={offline || !draft.name.trim()}>
+          <Button variant="primary" type="submit" form={`${id}-form`} loading={busy} disabled={blocked}>
             Save
           </Button>
         </>
@@ -427,56 +471,47 @@ function EditBot({
         className="grid gap-4"
         onSubmit={(e) => {
           e.preventDefault();
-          void onSave(changes(), picture);
+          if (busy || blocked || !agent.value) return;
+          void onSave({ name: draft.name.trim(), job: draft.job.trim() }, agent.value, picture);
         }}
       >
         <div className="flex items-end gap-3.5">
-          <AvatarPicker name={draft.name} image={picture ? picture.image : bot.avatar} onChange={(image) => setPicture({ image })} onProblem={setPictureProblem} />
+          <AvatarPicker seed={bot.avatarSeed} image={picture ? picture.image : bot.avatar} onChange={(image) => setPicture({ image })} onProblem={setPictureProblem} />
           <Field label="Name" required htmlFor={`${id}-name`} className="flex-1">
             <Input id={`${id}-name`} required value={draft.name} maxLength={BOT_NAME_LIMIT} autoComplete="off" onChange={(e) => setDraft({ ...draft, name: e.target.value })} />
           </Field>
         </div>
         {pictureProblem && <p className="m-0 text-12 text-bad">{pictureProblem}</p>}
-        <Field label="Role" htmlFor={`${id}-job`} hint="What it is for. It reads this before each conversation.">
-          <Textarea id={`${id}-job`} rows={3} value={draft.job} onChange={(e) => setDraft({ ...draft, job: e.target.value })} />
-        </Field>
-        <Field label="Soul" htmlFor={`${id}-soul`} hint="How it speaks and behaves.">
-          <Textarea id={`${id}-soul`} rows={3} value={draft.soul} onChange={(e) => setDraft({ ...draft, soul: e.target.value })} />
-        </Field>
-        <Field label="Instructions" htmlFor={`${id}-instructions`} hint="Rules it follows in every conversation.">
-          <Textarea id={`${id}-instructions`} rows={4} value={draft.instructions} onChange={(e) => setDraft({ ...draft, instructions: e.target.value })} />
-        </Field>
+        <RoleField value={draft.job} onChange={(job) => setDraft({ ...draft, job })} />
+        <DefaultAgentField agent={agent} disabled={busy || offline} hint="New sessions start with this agent." />
       </form>
     </Dialog>
   );
 }
 
-/** This month's awake seconds of `bot`, or null until the plan is read or when it cannot be. */
-function useAwakeSeconds(bot: string): number | null {
+/** This month's active seconds of `bot`, or null until the plan is read or when it cannot be. */
+function useActiveSeconds(bot: string, online: boolean, working: boolean): number | null {
   const [seconds, setSeconds] = useState<number | null>(null);
+  const previous = useRef<{ online: boolean; working: boolean } | null>(null);
   useEffect(() => {
     let live = true;
-    plan().then(
+    const refresh = () => plan().then(
       (view) => live && setSeconds(view.byBot.find((b) => b.bot === bot)?.seconds ?? 0),
       () => live && setSeconds(null),
     );
+    const visible = () => document.visibilityState === "visible" && void refresh();
+    const last = previous.current;
+    previous.current = { online, working };
+    if (seconds === null || !last || (last.working && !working) || (last.online && !online)) visible();
+    document.addEventListener("visibilitychange", visible);
     return () => {
       live = false;
+      document.removeEventListener("visibilitychange", visible);
     };
-  }, [bot]);
+  }, [bot, online, working]);
   return seconds;
 }
 
-function QuietIcon({ icon, label, size = 18, ...props }: React.ButtonHTMLAttributes<HTMLButtonElement> & { icon: IconData; label: string; size?: number }) {
-  return (
-    <button
-      type="button"
-      aria-label={label}
-      title={label}
-      className="m-0 grid size-7 shrink-0 cursor-pointer place-items-center rounded-md border-0 bg-transparent p-0 text-ink-3 outline-none hover:bg-subtle hover:text-ink focus-visible:shadow-focus disabled:cursor-default disabled:opacity-45 data-[popup-open]:bg-subtle data-[popup-open]:text-ink"
-      {...props}
-    >
-      <Icon icon={icon} size={size} />
-    </button>
-  );
+function MoreButton(props: Omit<React.ComponentProps<typeof IconButton>, "icon">) {
+  return <IconButton icon={MoreHorizontalIcon} className="data-[popup-open]:bg-subtle data-[popup-open]:text-ink" {...props} />;
 }

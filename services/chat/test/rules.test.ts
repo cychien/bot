@@ -19,14 +19,14 @@ import {
   resendOnHello,
 } from "../src/model";
 import { attachmentProblem, tabTitle, transcript } from "../src/clientwire";
-import { type Step, parseBoxFrame, parseDeskFrame } from "../src/wire";
+import { TEXT_LIMIT, type Step, cut, parseBoxFrame, parseDeskFrame } from "../src/wire";
 import { leadingCommand, suggest } from "../web/src/commands";
-import { parts, phrase, running } from "../web/src/toolGroups";
+import { activeLabel, activitySteps, activitySummary, parts, phrase, running } from "../web/src/toolGroups";
 
 const TPE = "Asia/Taipei";
 const T0 = Date.UTC(2026, 11, 7, 1, 0);
 
-const project: Project = { name: "brew-site", sprite: "brew-site", lastActivityAt: null, label: null, job: null, state: null, model: null, efforts: {}, harness: "claude", harnesses: ["claude"], paused: false, provider: "sprites", waitingShare: null, avatar: null };
+const project: Project = { name: "brew-site", sprite: "brew-site", lastActivityAt: null, label: null, job: null, state: null, model: null, efforts: {}, harness: "claude", harnesses: ["claude"], paused: false, provider: "sprites", waitingShare: null, avatar: null, avatarSeed: "k1" };
 const tab: Tab = { id: "t1", bot: "brew-site", title: "", main: false, current: null, createdAt: 0, lastActivityAt: 0, closedAt: null, automation: null };
 const session = (id: string, tabId = "t1"): Session => ({ id, project: "brew-site", tab: tabId, createdAt: 0, lastTurnAt: 0, fresh: false, writer: "chat", writerEpoch: 0 });
 const turn = (id: string, s: string, state: Turn["state"], queuedAt: number): Turn => ({
@@ -172,6 +172,13 @@ describe("routing and delivery", () => {
     expect([kept[0], kept.at(-1)].map((s) => s!.kind === "tool" && s!.name)).toEqual(["T1", "T300"]);
   });
 
+  it("does not repeat a clipped copy of a long reply in its process", () => {
+    const reply = "長".repeat(TEXT_LIMIT + 50);
+    const step = { kind: "text" as const, text: cut(reply, TEXT_LIMIT) };
+    expect(processOf([step], reply)).toBeNull();
+    expect(processOf([step], "Other " + reply)?.steps).toEqual([step]);
+  });
+
   it("folds each result into its tool call, and drops the closing words the reply shows", () => {
     const steps: Step[] = [
       { kind: "text", text: "Checking the build." },
@@ -198,6 +205,38 @@ describe("routing and delivery", () => {
 
 describe("a process as the client reads it", () => {
   const tool = (name: string, summary = "", failed: boolean | null = false) => ({ kind: "tool" as const, id: null, name, summary, failed });
+
+  it("summarizes the whole turn without showing commentary or command arguments", () => {
+    const note = { kind: "text" as const, text: "Checking the build." };
+    const steps = [tool("Grep"), tool("Read", "other.ts"), note, tool("Glob"), tool("Edit", "a.ts"), tool("MultiEdit", "b.ts"), tool("Bash", "npm test", true)];
+    expect(activitySummary({ steps, omitted: 0 })).toEqual({ label: "Edited a.ts and b.ts", extra: "4 other actions", failed: 1 });
+    expect(activitySummary({ steps: [note], omitted: 0 })).toEqual({ label: "1 progress update", failed: 0 });
+    expect(activitySummary({ steps: [tool("Bash", "npm test")], omitted: 0 }).label).toBe("Ran 1 shell command");
+    expect(activitySummary({ steps: [tool("Edit", "a.ts", true)], omitted: 0 })).toEqual({ label: "1 tool call", failed: 1 });
+    expect(activitySummary({ steps: [tool("WebFetch", "example.org")], omitted: 0 }).label).toBe("Visited example.org");
+  });
+
+  it("keeps earlier failures visible and restores only the prefix, never the final reply", () => {
+    const steps: Step[] = [
+      { kind: "tool", name: "Bash", id: "first", summary: "npm test" },
+      { kind: "result", id: "first", failed: true, text: "failed" },
+      ...Array.from({ length: 100 }, () => ({ kind: "tool" as const, name: "Read", summary: "source.ts" })),
+      { kind: "text", text: "Finished." },
+    ];
+    const process = processOf(steps, "Finished.")!;
+    expect(activitySummary(process)).toEqual({ label: "101 steps", failed: 1 });
+    const all = activitySteps(process, transcript(steps));
+    expect(all).toHaveLength(101);
+    expect(all[0]).toMatchObject({ name: "Bash", failed: true });
+    expect(all.at(-1)).toMatchObject({ name: "Read" });
+  });
+
+  it("describes current activity with file names, keeping the command in details", () => {
+    expect(activeLabel(tool("Read", "settings.ts"))).toBe("Reading settings.ts");
+    expect(activeLabel(tool("Bash", "npm test"))).toBe("Running a command");
+    expect(activeLabel(tool("WebSearch", "query"))).toBe("Searching the web");
+    expect(running([tool("Bash", "ls", null), { kind: "text", text: "Done" }])).toBeNull();
+  });
 
   it("groups each run of tool calls between the bot's words", () => {
     expect(parts([{ kind: "text", text: "a" }, tool("Bash"), tool("Read"), { kind: "text", text: "b" }, tool("Edit")])).toEqual([

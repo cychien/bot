@@ -10,6 +10,12 @@
 export const WIRE_VERSION = 1;
 export const UPDATE_CLOSE = 4010;
 
+export const BOT_NAME_LIMIT = 40;
+// A role can hold all three former fields and the two paragraph breaks between them.
+export const BOT_ROLE_LIMIT = 4_000 + 2 * (64_000 + 2);
+export const MEMORY_TITLE_LIMIT = 80;
+export const MEMORY_TEXT_LIMIT = 1_000;
+
 export const CODEX_SIGN_IN = "Codex could not verify the ChatGPT sign-in. Try again. If it keeps failing, reconnect ChatGPT in Shared settings and select the new sign-in in Bot info.";
 
 export function workspaceUnauthorized(message: string): boolean {
@@ -104,7 +110,7 @@ export type DeskFrame =
   | { t: "ack"; seq: number }
   /** The answer to `hello`: the Desk's view of the plan's usage limit, so a box does not start turns into it. `caps`
    * names what this Desk does: `pool` when the gateway's machine pool holds the Sprite's keep-awake lease from the
-   * Desk's reports, so the box stops holding its own and tells the Desk what it is doing in `busy` frames. `open`: the
+   * Desk's reports, so the box stops holding its own. `open`: the
    * turns the Desk holds as accepted or started here, so a box that never journaled one (its Sprite replaced, or its
    * disk lost) can say so with `forgotten`. */
   | { t: "welcome"; limitedUntil: number | null; caps?: string[]; open?: TurnId[] }
@@ -259,8 +265,7 @@ export type BoxFrame =
   /** The box closes the link on purpose (its hold policy), so the Desk rings the doorbell next time instead of waiting. */
   | { t: "leaving" }
   | { t: "retire" }
-  /** Not durable: what the box is doing now, empty when nothing; sent to a Desk whose welcome named `pool`, on every
-   * change and after every welcome. The Desk folds it into its liveness report. */
+  /** Current work on every change and after each welcome, including before the pool takes over the lease. */
   | { t: "busy"; why: BusyReason[] }
   /** Not durable: the slash commands Claude Code offers on this Sprite, its skills with their descriptions, sent when
    * they change and on every link open. */
@@ -487,6 +492,10 @@ function finite(value: unknown): value is number {
 
 export function cut(text: string, limit: number): string {
   return text.length <= limit ? text : text.slice(0, limit - 1) + "…";
+}
+
+export function isClippedStep(text: string, reply: string): boolean {
+  return text.length === TEXT_LIMIT && reply.length > TEXT_LIMIT && text === cut(reply, TEXT_LIMIT);
 }
 
 export function harnessId(value: unknown): value is HarnessId {

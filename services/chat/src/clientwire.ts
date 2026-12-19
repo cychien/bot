@@ -1,11 +1,11 @@
 // The client's WebSocket protocol, JSON both ways. The PWA (web/) imports these types, so a frame changed here fails
 // the other side's typecheck.
 import type { BotState, TurnState } from "./model";
-import { ATTACHMENTS_PER_MESSAGE, ATTACHMENT_MAX_BYTES, type AttachmentRef, type Command, type ModelOption, type Outcome, type Step, type HarnessId, TERMINAL_SIZE_LIMIT, attachmentRefs, effortValue, harnessId, modelValue } from "./wire";
+import { ATTACHMENTS_PER_MESSAGE, ATTACHMENT_MAX_BYTES, BOT_NAME_LIMIT, BOT_ROLE_LIMIT, type AttachmentRef, type Command, type ModelOption, type Outcome, type Step, type HarnessId, TERMINAL_SIZE_LIMIT, attachmentRefs, effortValue, harnessId, modelValue } from "./wire";
 
 export type { AttachmentRef, BotState, Command, ModelOption, Outcome, Step, TurnState };
 export type { LibraryChange, LibraryEntry, LibraryFile, LibraryTree } from "../../gateway/src/contract";
-export { ATTACHMENTS_PER_MESSAGE, ATTACHMENT_MAX_BYTES };
+export { ATTACHMENTS_PER_MESSAGE, ATTACHMENT_MAX_BYTES, BOT_NAME_LIMIT, BOT_ROLE_LIMIT };
 
 /** Why these files cannot go with one message, said before any is uploaded, or null when they can. */
 export function attachmentProblem(files: { name: string; size: number }[]): string | null {
@@ -36,12 +36,11 @@ export interface BotView {
   harnesses: HarnessId[];
   /** The machine provider its computer runs on, such as `sprites`. */
   provider: string;
-  /** Where its picture loads from, a URL that changes with the picture; null shows its initial. */
+  /** Where its picture loads from, or null for the generated avatar. */
   avatar: string | null;
+  avatarSeed: string;
 }
 
-/** One line of work in a bot's chat: its own Claude Code conversation, running beside the bot's other tabs. Every bot
- * has a `main` tab, which holds what belongs to no conversation and cannot be closed. */
 /** The models each of a bot's agents offers. */
 export type Catalogs = Partial<Record<HarnessId, ModelOption[]>>;
 
@@ -51,7 +50,7 @@ export interface TabView {
   /** Empty until the tab's first message names it. */
   title: string;
   main: boolean;
-  /** When the owner closed it; null while it is open. */
+  /** Older clients closed sessions on the Desk. Current clients keep tab visibility on the device. */
   closedAt: number | null;
   /** A turn of it is on its way to the bot or running. */
   running: boolean;
@@ -106,12 +105,22 @@ export interface CardView {
   outcome: string | null;
 }
 
+function changeTitle(title: string) {
+  return title.replace(/^(Changed|Removed|Undid a change to) (soul|instructions)$/, "$1 role");
+}
+
 /** A card as a Desk stored it before abilities drew cards, read into today's shape; a paid call's or a run budget's,
  * which no longer has a card, as the line of text it said. */
 export function storedCard(value: unknown): CardView | { note: string } | null {
   if (!value || typeof value !== "object") return null;
   const c = value as Record<string, unknown>;
-  if (typeof c.ability === "string") return c as unknown as CardView;
+  if (typeof c.ability === "string") {
+    const card = c as unknown as CardView;
+    if (card.ability === "bucky" && card.card === "change" && typeof card.data.title === "string") {
+      return { ...card, data: { ...card.data, title: changeTitle(card.data.title) } };
+    }
+    return card;
+  }
   const state: CardView["state"] = c.state === "open" ? "open" : "closed";
   const outcome = typeof c.outcome === "string" ? c.outcome : null;
   const detail = typeof c.detail === "string" ? c.detail : "";
@@ -121,7 +130,7 @@ export function storedCard(value: unknown): CardView | { note: string } | null {
   if (c.kind === "question") return { id, ability: "bucky", card: "question", data: { question: detail, options: (c.options as string[]) ?? [], multi: c.multi === true }, state, outcome };
   if (c.kind === "change") {
     const change = (c.change ?? {}) as { id?: number; pending?: boolean };
-    return { id, ability: "bucky", card: "change", data: { title, detail, version: change.id ?? 0, pending: change.pending === true }, state, outcome };
+    return { id, ability: "bucky", card: "change", data: { title: changeTitle(title), detail, version: change.id ?? 0, pending: change.pending === true }, state, outcome };
   }
   if (c.kind === "review") {
     const [, repo = "", number = "0"] = /^Review (.+)#(\d+)$/.exec(title) ?? [];
@@ -140,6 +149,8 @@ export type ProcessStep = { kind: "text"; text: string } | { kind: "tool"; id: s
 export interface Process {
   steps: ProcessStep[];
   omitted: number;
+  omittedFailures?: number;
+  durationMs?: number;
 }
 
 export const PROCESS_SHOWN = 100;
@@ -213,6 +224,7 @@ export interface TurnView {
   bot: string;
   tab: string;
   state: TurnState;
+  startedAt?: number;
   steps: ProcessStep[];
 }
 
@@ -223,6 +235,7 @@ export type EventBody =
   | { kind: "bot"; bot: BotView }
   /** A tab opened, was renamed, closed, reopened, or started or stopped running. */
   | { kind: "tab"; tab: TabView }
+  | { kind: "tab-gone"; bot: string; id: string }
   /** The slash commands the owner can type to a bot. */
   | { kind: "commands"; bot: string; commands: Command[] }
   /** The models the owner can pick for a bot, as Claude Code's `/model` lists them on its Sprite. */
@@ -255,9 +268,8 @@ export type ClientFrame =
   | { t: "hello"; since: number | null; caps?: string[] }
   /** The tab this device shows while it is in front of the owner, or null when it shows none or is hidden: a tab a
    * device focuses gets no push. `tab` null means the bot's main tab, as an older page says it. */
-  | { t: "focus"; bot: string | null; tab: string | null }
-  /** A person did something in the bot's view (typed, clicked, scrolled), at most once per ACTIVE_EVERY_MS: it keeps
-   * the bot watched, so it stays awake for the pool's watch window. */
+  | { t: "focus"; bot: string | null; tab: string | null; composing?: true }
+  /** Interaction reported by older clients. */
   | { t: "active"; bot: string }
   /** `tab` null means the bot's main tab, as an older page sends it. */
   | { t: "send"; bot: string; tab: string | null; clientId: string; text: string; attachments: AttachmentRef[] }
@@ -266,7 +278,7 @@ export type ClientFrame =
   /** The device names a new tab's id itself, so it can show the tab at once and a resent `open` makes one tab. */
   | { t: "tab"; op: "open"; bot: string; tab: string }
   | { t: "tab"; op: "rename"; bot: string; tab: string; title: string }
-  | { t: "tab"; op: "close" | "reopen"; bot: string; tab: string }
+  | { t: "tab"; op: "close" | "reopen" | "delete"; bot: string; tab: string }
   /** The owner picked a model and effort in a tab, as `/model` does: its conversation runs its next turn with them, and
    * every new tab of the bot starts on them. */
   /** `harness`: the agent the model is one of, which moves the tab's conversation to it; none means the one it is on. */
@@ -289,14 +301,13 @@ export type ServerFrame =
   | { t: "snapshot"; seq: number; bots: BotView[]; tabs: TabView[]; messages: MessageView[]; turns: TurnView[]; commands: Record<string, Command[]>; models: Record<string, ModelOption[]>; catalogs?: Record<string, Catalogs> }
   /** One durable change, in order. A device keeps the last `seq` and says it in its next hello. */
   | ({ t: "event"; seq: number } & EventBody)
-  /** The hello's catch-up is done: every event up to `seq` was sent. */
-  | { t: "ready"; seq: number }
+  /** Steps aren't in the event log, so catch-up also refreshes unfinished turns. */
+  | { t: "ready"; seq: number; turns?: TurnView[] }
   /** The owner's message is stored; the device swaps its pending copy for `message`. */
   | { t: "sent"; clientId: string; message: MessageView }
   /** The bot a `make` asked for is being set up; the device opens its chat. */
   | { t: "made"; clientId: string; bot: BotView }
-  /** Not durable: the steps a running turn took since the last, `light`, which a device folds into its process. A device
-   * that missed one gets the turn's process with its finished message. */
+  /** The steps a running turn took since the last, `light`, which a device folds into its process. */
   | { t: "step"; turn: string; bot: string; tab: string; steps: Step[] }
   | { t: "delta"; turn: string; bot: string; tab: string; text: string }
   /** Not durable: which bots hold the library at its last saved commit, on every change. */
@@ -314,8 +325,6 @@ export interface LibrarySync {
 }
 
 export const MESSAGE_LIMIT = 16_000;
-export const BOT_NAME_LIMIT = 40;
-export const BOT_JOB_LIMIT = 4_000;
 /** The page sends a 256px WebP; the limit leaves room for a PNG or JPEG of that size. */
 export const AVATAR_LIMIT = 100 * 1024;
 
@@ -367,7 +376,7 @@ export function parseClientFrame(data: string): ClientFrame | null {
     case "hello":
       return { t: "hello", ...(Array.isArray(frame.caps) && frame.caps.includes("info") ? { caps: ["info"] } : {}), since: typeof frame.since === "number" && Number.isSafeInteger(frame.since) ? frame.since : null };
     case "focus":
-      return frame.bot === null ? { t: "focus", bot: null, tab: null } : typeof frame.bot === "string" && frame.bot.length <= 64 ? { t: "focus", bot: frame.bot, tab } : null;
+      return frame.bot === null ? { t: "focus", bot: null, tab: null } : typeof frame.bot === "string" && frame.bot.length <= 64 ? { t: "focus", bot: frame.bot, tab, ...(frame.composing === true ? { composing: true } : {}) } : null;
     case "active":
       return typeof frame.bot === "string" && frame.bot.length <= 64 ? { t: "active", bot: frame.bot } : null;
     case "timing": {
@@ -387,7 +396,7 @@ export function parseClientFrame(data: string): ClientFrame | null {
       return bot ? { t: "fresh", bot, tab } : null;
     case "tab": {
       if (!bot || tab === null) return null;
-      if (frame.op === "open" || frame.op === "close" || frame.op === "reopen") return { t: "tab", op: frame.op, bot, tab };
+      if (frame.op === "open" || frame.op === "close" || frame.op === "reopen" || frame.op === "delete") return { t: "tab", op: frame.op, bot, tab };
       const title = frame.op === "rename" ? text(frame.title, TAB_TITLE_LIMIT) : null;
       return title !== null && title.trim() !== "" ? { t: "tab", op: "rename", bot, tab, title: title.trim() } : null;
     }
@@ -403,7 +412,7 @@ export function parseClientFrame(data: string): ClientFrame | null {
     case "make": {
       const clientId = text(frame.clientId, 64);
       const name = text(frame.name, BOT_NAME_LIMIT);
-      const job = text(frame.job, BOT_JOB_LIMIT);
+      const job = text(frame.job, BOT_ROLE_LIMIT);
       const provider = frame.provider === undefined ? undefined : text(frame.provider, 40);
       if (!clientId || name === null || job === null || provider === null) return null;
       if (frame.harness !== undefined && !harnessId(frame.harness)) return null;

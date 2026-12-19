@@ -40,7 +40,7 @@ export interface PoolSettings {
 
 /** When a bot sleeps. */
 export interface SleepSettings {
-  /** How long a bot stays awake after it became idle (no work, not watched) before the pool suspends it. */
+  /** How long to keep a bot after work ends, overlapping any watch window. */
   idleTimeoutMs: number;
   /** A bot a person interacted with this recently is watched: kept awake and never evicted. */
   watchWindowMs: number;
@@ -56,25 +56,25 @@ export interface Settings {
   cellDefaults: CellSettings;
 }
 
-/** From what was measured and decided (research.md; plan.md Decisions): 10 bots of an account on Fly Sprites run at
- * once, 2 slots held back per cell, margin 1, alert at 70%, idle 10 s, watch 5 minutes. */
 export const DEFAULT_SETTINGS: Settings = {
   pool: { freeSlotMargin: 1, alertAt: 0.7 },
-  sleep: { idleTimeoutMs: 10_000, watchWindowMs: 5 * 60_000, prewakeMs: 15_000 },
+  sleep: { idleTimeoutMs: 10_000, watchWindowMs: 10_000, prewakeMs: 15_000 },
   providers: { sprites: { perAccount: 10 } },
   cellDefaults: { reserve: 2, spares: 1, state: "open" },
 };
 
 /** Settings as stored by any version: numbers this version dropped are ignored and new ones take their defaults. */
 export function storedSettings(raw: unknown): Settings {
-  const s = (raw ?? {}) as Partial<Record<keyof Settings, Record<string, unknown>>>;
+  const s = (raw ?? {}) as Partial<Record<keyof Settings, Record<string, unknown>>> & { version?: number };
   const pick = <T extends object>(defaults: T, from: Record<string, unknown> | undefined): T =>
     Object.fromEntries(Object.entries(defaults).map(([k, v]) => [k, from !== undefined && typeof from[k] === typeof v ? from[k] : v])) as T;
   const providers: Record<ProviderId, ProviderSettings> = { ...DEFAULT_SETTINGS.providers };
   for (const [id, p] of Object.entries((s.providers ?? {}) as Record<string, Record<string, unknown>>)) providers[id] = pick(DEFAULT_SETTINGS.providers[id] ?? { perAccount: 1 }, p);
+  const sleep = pick(DEFAULT_SETTINGS.sleep, s.sleep);
+  if (!s.version && sleep.watchWindowMs === 300_000) sleep.watchWindowMs = DEFAULT_SETTINGS.sleep.watchWindowMs;
   return {
     pool: pick(DEFAULT_SETTINGS.pool, s.pool),
-    sleep: pick(DEFAULT_SETTINGS.sleep, s.sleep),
+    sleep,
     providers,
     cellDefaults: storedCellSettings(s.cellDefaults),
   };
@@ -96,7 +96,6 @@ export function perAccount(settings: Settings, provider: ProviderId): number {
   return settings.providers[provider]?.perAccount ?? 1;
 }
 
-/** Why a settings change is refused, or []: a negative number, a per-account limit under one, a share above 1, a watch window under a minute. */
 export function settingsProblems(settings: Settings, cells: readonly { cell: CellId; settings: CellSettings }[]): string[] {
   const problems: string[] = [];
   const numbers: [string, number][] = [
@@ -111,7 +110,6 @@ export function settingsProblems(settings: Settings, cells: readonly { cell: Cel
     if (!Number.isInteger(p.perAccount) || p.perAccount < 1) problems.push(`${id}: bots of one account running at once must be a whole number of 1 or more.`);
   }
   if (settings.pool.alertAt > 1) problems.push("The alert share must be at most 1.");
-  if (settings.sleep.watchWindowMs < 60_000) problems.push("The watch window must be at least a minute.");
   return problems;
 }
 
@@ -217,7 +215,7 @@ export interface Resident {
   generation: Generation;
   /** The Desk's last report for this generation; null until the first. A running bot with none counts as busy. */
   report: LivenessReport | null;
-  /** When it last became idle, for the victim order and the idle timeout; null while busy or watched. */
+  /** Time without work includes the watch window, so the two grace periods overlap. */
   idleSince: number | null;
   since: number;
 }
@@ -331,7 +329,7 @@ function dueSoon(report: LivenessReport, sleep: SleepSettings, now: number): boo
  * `hold` is the keep-awake lease to set: until a while ahead for busy or watched, null to release for idle. */
 export function reported(state: CellState, machine: MachineName, report: LivenessReport, sleep: SleepSettings, now: number): { state: CellState; hold: number | null; dropped: boolean } {
   const resident = state.residents.get(machine);
-  if (!resident || report.generation !== resident.generation || (resident.report && report.seq <= resident.report.seq) || resident.phase === "asleep") {
+  if (!resident || report.generation !== resident.generation || (resident.report && report.seq <= resident.report.seq) || resident.phase === "asleep" || resident.phase === "suspending") {
     return { state, hold: null, dropped: true };
   }
   const standingNow = standing(report, sleep, now);
@@ -340,7 +338,7 @@ export function reported(state: CellState, machine: MachineName, report: Livenes
     ...resident,
     phase: resident.phase === "waking" ? "running" : resident.phase,
     report,
-    idleSince: idle ? (resident.idleSince ?? now) : null,
+    idleSince: report.busy.length ? null : (resident.idleSince ?? now),
   };
   return { state: withResident(state, next), hold: idle ? null : now + HOLD_MS, dropped: false };
 }

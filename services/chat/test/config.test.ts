@@ -1,7 +1,10 @@
 // A bot's settings: versioned changes with Undo through the info route, the bundle its box pulls, the turn that waits
 // for the box to hold the newest revision, and devices that only hear `info` events when they said they understand them.
+import { env, runInDurableObject } from "cloudflare:test";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { BOT_ROLE_LIMIT } from "../src/clientwire";
 import { bundle, parseChange, type Settings } from "../src/config";
+import { Desk, desk } from "../src/desk";
 import { Box, call, device, fakeWorld, reset, tick } from "./harness";
 
 const SKILL = (description: string, body = "Do it.") => `---\nname: x\ndescription: ${description}\n---\n\n${body}\n`;
@@ -27,9 +30,28 @@ async function change(scope: string, base: number, body: unknown, request: strin
   return { status: res.status, body: (await res.json()) as Settings & { error?: string } };
 }
 
-const soul = (text: string) => ({ op: "put", item: { kind: "soul", key: "", body: { text } } });
+const role = (job: string) => ({ op: "put", item: { kind: "profile", key: "", body: { name: "brew-site", job } } });
 
 describe("parseChange", () => {
+  it("validates memory entries and never accepts a shared memory", () => {
+    const put = (key: unknown, title: unknown, text: unknown) => ({ op: "put", item: { kind: "memory", key, body: { title, text } } });
+    expect(parseChange("brew", put("language", " Language ", " 中文 "))).toEqual(put("language", "Language", "中文"));
+    for (const bad of [
+      put("../x", "Title", "Text"), put("a", "", "Text"), put("a", "First\nSecond", "Text"),
+      put("a", "a".repeat(81), "Text"), put("a", "Title", 42), put("a", "Title", "   "), put("a", "Title", "a".repeat(1001)),
+    ]) expect(typeof parseChange("brew", bad)).toBe("string");
+    expect(typeof parseChange("*", put("a", "Title", "Text"))).toBe("string");
+    expect(typeof parseChange("*", { op: "remove", kind: "memory", key: "a" })).toBe("string");
+  });
+
+  it("keeps memories bot-local and encodes multiline content as data", () => {
+    const memory = (text: string) => ({ kind: "memory" as const, key: "notes", body: { title: "Notes", text } });
+    const note = memory('Line 1\n## Header\n"Line 2"');
+    const result = bundle({ items: [memory("other")] }, { scope: "brew", rev: 1, items: [note] });
+    expect(result.instructions).not.toContain("other");
+    expect(JSON.parse(result.instructions.split("\n").at(-1)!)).toEqual([{ key: note.key, ...note.body }]);
+  });
+
   it("takes a skill's description from its SKILL.md and refuses one without", () => {
     expect(parseChange("brew-site", { op: "put", item: { kind: "skill", key: "weekly", body: { files: [{ path: "SKILL.md", text: SKILL("Sum up the week") }] } } })).toEqual({
       op: "put",
@@ -42,24 +64,96 @@ describe("parseChange", () => {
     expect(parseChange("brew-site", { op: "put", item: { kind: "skill", key: "x", body: { files: [{ path: "../escape", text: "" }] } } })).toBe("Invalid skill file.");
   });
 
-  it("shares only instructions and skills across the account", () => {
-    expect(parseChange("*", soul("calm"))).toBe("Only instructions and skills can be shared.");
-    expect(parseChange("*", { op: "put", item: { kind: "instructions", key: "", body: { text: "Be brief." } } })).toEqual({ op: "put", item: { kind: "instructions", key: "", body: { text: "Be brief." } } });
+  it("shares only the role and skills across the account", () => {
+    expect(parseChange("*", role("calm"))).toBe("Only the role and skills can be shared.");
+    expect(parseChange("*", { op: "put", item: { kind: "role", key: "", body: { text: "Be brief." } } })).toEqual({ op: "put", item: { kind: "role", key: "", body: { text: "Be brief." } } });
   });
 
   it("lets the bot's own skill win over a shared one of the same name", () => {
     const skill = (description: string) => ({ kind: "skill" as const, key: "report", body: { description, files: [] } });
-    const shared = { scope: "*", rev: 3, synced: true, detail: null, history: [], runs: [], items: [skill("shared"), { kind: "instructions" as const, key: "" as const, body: { text: "Account rule." } }] };
+    const shared = { scope: "*", rev: 3, synced: true, detail: null, history: [], runs: [], items: [skill("shared"), { kind: "role" as const, key: "" as const, body: { text: "Account rule." } }] };
     const own = { scope: "brew-site", rev: 5, synced: true, detail: null, history: [], runs: [], items: [{ kind: "profile" as const, key: "" as const, body: { name: "Brew", job: "Runs the site." } }, skill("own")] };
-    expect(bundle(shared, own)).toEqual({ rev: 5, profile: { name: "Brew", job: "Runs the site." }, soul: "", instructions: "Runs the site.\n\nAccount rule.", skills: [{ name: "report", description: "own", files: [] }], abilities: [] });
+    expect(bundle(shared, own)).toEqual({ rev: 5, profile: { name: "Brew", job: "Runs the site." }, instructions: "Runs the site.\n\nAccount rule.", skills: [{ name: "report", description: "own", files: [] }], abilities: [] });
   });
 
-  it("gives the soul apart from the instructions, so every harness reads it first", () => {
-    const shared = { scope: "*", rev: 3, synced: true, detail: null, history: [], runs: [], items: [{ kind: "instructions" as const, key: "" as const, body: { text: "Account rule." } }] };
-    const own = { scope: "brew-site", rev: 5, synced: true, detail: null, history: [], runs: [], items: [{ kind: "soul" as const, key: "" as const, body: { text: "Calm and brief." } }, { kind: "instructions" as const, key: "" as const, body: { text: "Bot rule." } }] };
-    const made = bundle(shared, own);
-    expect(made.soul).toBe("Calm and brief.");
-    expect(made.instructions).toBe("Account rule.\n\nBot rule.");
+  it("accepts one full role in the profile and rejects separate bot settings", () => {
+    for (const kind of ["soul", "instructions", "role"]) {
+      expect(parseChange("brew-site", { op: "put", item: { kind, key: "", body: { text: "Calm." } } })).toBe("Unknown setting.");
+    }
+    const full = role("a".repeat(BOT_ROLE_LIMIT));
+    expect(parseChange("brew-site", full)).toEqual(full);
+    expect(parseChange("brew-site", role("a".repeat(BOT_ROLE_LIMIT + 1)))).toMatch(/role/);
+  });
+});
+
+it("bounds the active memory context on save and Undo without evicting a fact", async () => {
+  await Box.connect("bot-brew", { caps: ["config"] });
+  const put = (key: string) => ({ op: "put", item: { kind: "memory", key, body: { title: "Large", text: "\\".repeat(1000) } } });
+  let view = await info("brew-site");
+  for (let i = 0; i < 7; i++) view = (await change("brew-site", view.rev, put("entry-" + i))).body;
+  const full = await change("brew-site", view.rev, put("new"));
+  expect(full.body.error).toMatch(/Memory is full/);
+  const removed = await change("brew-site", view.rev, { op: "remove", kind: "memory", key: "entry-0" });
+  const replacement = await change("brew-site", removed.body.rev, put("new"));
+  expect(replacement.status).toBe(200);
+  const restored = await change("brew-site", replacement.body.rev, { op: "undo", id: removed.body.history[0]!.id });
+  expect(restored.body.error).toMatch(/Memory is full/);
+  expect((await info("brew-site")).items).toEqual(replacement.body.items);
+});
+
+describe("upgrading to a single role", () => {
+  async function upgrade(rows: [string, string, number, unknown][]) {
+    await Box.connect("bot-brew", { caps: ["config"] });
+    await tick(0);
+    await runInDurableObject(desk(env), (_, state) => {
+      const sql = state.storage.sql;
+      sql.exec("INSERT OR REPLACE INTO settings (key, value) VALUES ('coding_given', '1')");
+      sql.exec("UPDATE projects SET job = 'Original.', rev = ?, synced_rev = ? WHERE name = 'brew-site'", rows.length, rows.length);
+      for (const [index, [scope, kind, version, body]] of rows.entries()) {
+        sql.exec(
+          "INSERT INTO config_versions(id, scope, kind, key, version, body, author, state, at) VALUES (?, ?, ?, '', ?, ?, 'user', 'applied', ?)",
+          index + 1, scope, kind, version, body === null ? null : JSON.stringify(body), Date.now(),
+        );
+      }
+      new Desk(state, env);
+    });
+    return info("brew-site");
+  }
+
+  it("replays interleaved edits, preserves Undo and keeps the account role separate across restarts", async () => {
+    const merged = await upgrade([
+      ["*", "instructions", 1, { text: "Account rule." }],
+      ["brew-site", "soul", 1, { text: "Brief." }],
+      ["brew-site", "profile", 0, { name: "brew-site", job: "Original." }],
+      ["brew-site", "profile", 1, { name: "brew-site", job: "Manage my inbox." }],
+      ["brew-site", "instructions", 1, { text: "Ask first." }],
+      ["brew-site", "soul", 2, { text: "Friendly." }],
+    ]);
+    const job = "Manage my inbox.\n\nFriendly.\n\nAsk first.";
+    expect(merged.items).toEqual([role(job).item]);
+    expect(merged.history.map((v) => [v.kind, v.id, v.version])).toEqual([["profile", 6, 4], ["profile", 5, 3], ["profile", 4, 2], ["profile", 2, 1]]);
+    expect(merged.rev).toBeGreaterThan(6);
+    expect(merged.synced).toBe(false);
+    expect((await info("*")).items).toEqual([{ kind: "role", key: "", body: { text: "Account rule." } }]);
+    const pulled = await call("/v1/box/config", { headers: { authorization: "Bearer bot-brew" }, origin: null });
+    expect(await pulled.json()).toMatchObject({ instructions: `${job}\n\nAccount rule.`, rev: merged.rev });
+    await runInDurableObject(desk(env), (_, state) => void new Desk(state, env));
+    expect(await info("brew-site")).toEqual(merged);
+    const undone = await change("brew-site", merged.rev, { op: "undo", id: 6 });
+    expect(undone.body.items).toEqual([role("Manage my inbox.\n\nBrief.\n\nAsk first.").item]);
+    const cleared = await change("brew-site", undone.body.rev, role(""));
+    expect(cleared.body.items).toEqual([role("").item]);
+  });
+
+  it("keeps the original profile when only the old text fields changed, skipping duplicates and removed text", async () => {
+    const merged = await upgrade([
+      ["brew-site", "soul", 1, { text: " Original. " }],
+      ["brew-site", "instructions", 1, { text: "Retired." }],
+      ["brew-site", "instructions", 2, null],
+    ]);
+    expect(merged.items).toEqual([role("Original.").item]);
+    const undone = await change("brew-site", merged.rev, { op: "undo", id: merged.history[0]!.id });
+    expect(undone.body.items).toEqual([role("Original.\n\nRetired.").item]);
   });
 });
 
@@ -71,18 +165,18 @@ describe("the info route", () => {
     expect(start.items).toEqual([{ kind: "profile", key: "", body: { name: "brew-site", job: "" } }]);
     expect(start.rev).toBe(0);
 
-    const first = await change("brew-site", 0, soul("Warm and brief."));
+    const first = await change("brew-site", 0, role("Warm and brief."));
     expect(first.status).toBe(200);
-    const second = await change("brew-site", first.body.rev, soul("Formal."));
-    expect(second.body.items.find((i) => i.kind === "soul")!.body).toEqual({ text: "Formal." });
+    const second = await change("brew-site", first.body.rev, role("Formal."));
+    expect(second.body.items.find((i) => i.kind === "profile")!.body).toEqual({ name: "brew-site", job: "Formal." });
 
-    const stale = await change("brew-site", first.body.rev, soul("Lost."));
+    const stale = await change("brew-site", first.body.rev, role("Lost."));
     expect(stale).toEqual({ status: 400, body: { error: "Settings changed on another device. Reload before saving." } });
 
     const latest = second.body.history[0]!;
-    expect(latest).toMatchObject({ kind: "soul", version: 2, undoes: null, author: "user", removed: false });
+    expect(latest).toMatchObject({ kind: "profile", roleOnly: true, version: 2, undoes: null, author: "user", removed: false });
     const undone = await change("brew-site", second.body.rev, { op: "undo", id: latest.id }, "undo-1");
-    expect(undone.body.items.find((i) => i.kind === "soul")!.body).toEqual({ text: "Warm and brief." });
+    expect(undone.body.items.find((i) => i.kind === "profile")!.body).toEqual({ name: "brew-site", job: "Warm and brief." });
     const again = await change("brew-site", undone.body.rev, { op: "undo", id: latest.id }, "undo-2");
     expect(again.body.rev).toBe(undone.body.rev);
     expect(again.body.history.filter((v) => v.undoes === latest.id)).toHaveLength(1);
@@ -107,7 +201,7 @@ describe("the info route", () => {
   it("serves the box its bundle with the account's shared settings, and refuses an unknown token", async () => {
     await Box.connect("bot-brew", { caps: ["config"] });
     await tick(0);
-    const shared = await change("*", 0, { op: "put", item: { kind: "instructions", key: "", body: { text: "Answer in English." } } });
+    const shared = await change("*", 0, { op: "put", item: { kind: "role", key: "", body: { text: "Answer in English." } } });
     expect(shared.status).toBe(200);
     const own = await info("brew-site");
     await change("brew-site", own.rev, { op: "put", item: { kind: "skill", key: "weekly", body: { files: [{ path: "SKILL.md", text: SKILL("Sum up the week") }] } } });
@@ -117,7 +211,6 @@ describe("the info route", () => {
     expect(pulled).toEqual({
       rev: (await info("brew-site")).rev,
       profile: { name: "brew-site", job: "" },
-      soul: "",
       instructions: "Answer in English.",
       skills: [{ name: "weekly", description: "Sum up the week", files: [{ path: "SKILL.md", text: SKILL("Sum up the week") }] }],
       abilities: [],
@@ -130,7 +223,7 @@ describe("a change reaches the bot by its next turn", () => {
   it("holds the turn until the box says it holds the revision", async () => {
     const box = await Box.connect("bot-brew", { caps: ["config"] });
     await tick(0);
-    const changed = await change("brew-site", 0, soul("Calm."));
+    const changed = await change("brew-site", 0, role("Calm."));
     await tick(0);
     const rev = changed.body.rev;
     expect(box.received.filter((f) => f.t === "sync")).toEqual([{ t: "sync", rev }]);
@@ -148,7 +241,7 @@ describe("a change reaches the bot by its next turn", () => {
   it("moves past a revision the box holds that is newer than the Desk's, and runs the turn once the box takes it", async () => {
     const box = await Box.connect("bot-brew", { caps: ["config"] });
     await tick(0);
-    const rev = (await change("brew-site", 0, soul("Calm."))).body.rev;
+    const rev = (await change("brew-site", 0, role("Calm."))).body.rev;
     await box.send({ t: "synced", rev: rev + 5, ok: true, detail: null });
     await tick(0);
     expect(box.received.filter((f) => f.t === "sync")).toEqual([{ t: "sync", rev }, { t: "sync", rev: rev + 6 }]);
@@ -163,7 +256,7 @@ describe("a change reaches the bot by its next turn", () => {
   it("tells the owner an older box must update before it runs turns on new settings", async () => {
     const box = await Box.connect("bot-brew");
     await tick(0);
-    await change("brew-site", 0, soul("Calm."));
+    await change("brew-site", 0, role("Calm."));
     const phone = await device();
     await phone.send({ t: "send", bot: "brew-site", clientId: "c1", text: "hi" });
     expect(box.received.filter((f) => f.t === "turn" || f.t === "sync")).toEqual([]);
@@ -180,7 +273,7 @@ describe("devices hear only what they understand (A30)", () => {
     const old = await device("cs_phone", null);
     const fresh = await device("cs_phone", null, ["info"]);
     const since = Math.max(...fresh.frames.filter((f) => f.t === "snapshot").map((f) => f.seq));
-    await change("brew-site", 0, soul("Calm."));
+    await change("brew-site", 0, role("Calm."));
     await tick(0);
     expect(old.events().filter((e) => e.kind === "info")).toEqual([]);
     expect(fresh.events().filter((e) => e.kind === "info").map((e) => e.bot)).toEqual(["brew-site"]);

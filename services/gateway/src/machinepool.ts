@@ -7,7 +7,7 @@ import type { Env } from "./env";
 import type { Report } from "../../box/src/runtime/release";
 import { FOUNDER, legacyIdentity, type AccountId, type BotId, type Identity } from "./identity";
 import { ledger } from "./ledger";
-import { RENEW_BEFORE_MS, type Refusal } from "./meter";
+import { RENEW_BEFORE_MS, type Refusal, type WorkInterval } from "./meter";
 import { type CellId, type Generation, type Hold, type LivenessReport, MachineNameTaken, type MachineName, type MachineOption, type MachineProvider, type MachineRef, type MachineSink, type MachineSpec, type MadeMachine, OUT_OF_STOCK, type Placed, type ProviderId, type WakeAnswer, type WakeReason } from "./machine";
 import { provider, providerName } from "./machines";
 import { SPRITES, spriteUrl } from "./machines/sprites";
@@ -47,6 +47,8 @@ import { kek, seal, unseal } from "./seal";
 
 const SPARE_RETRY_MS = 10 * 60_000;
 const LIMIT_RECHECK_MS = 60_000;
+const METER_RETRY_MS = 10_000;
+type PendingWork = WorkInterval & { account: AccountId; machine: MachineName };
 /** How many names a new bot's fork tries: its own, then fresh ones beside machines the pool does not own. */
 const NAME_TRIES = 3;
 
@@ -112,6 +114,7 @@ export class MachinePool extends DurableObject<Env> {
   private readonly awakeFrom = new Map<MachineName, number>();
   /** Until when each running bot may stay awake before the pool asks its account's Ledger for more. */
   private readonly permits = new Map<MachineName, number>();
+  private readonly finalPermits = new Set<MachineName>();
   /** After a spare could not be made, the next try waits this long, so a failing provider is not called every second. */
   private sparesRetryAt = 0;
 
@@ -128,6 +131,9 @@ export class MachinePool extends DurableObject<Env> {
           lease_until INTEGER, awake_from INTEGER);
         CREATE UNIQUE INDEX IF NOT EXISTS residents_owner ON residents (account, bot) WHERE account IS NOT NULL;
         CREATE TABLE IF NOT EXISTS runtime_reports (machine TEXT PRIMARY KEY, body TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS pending_work (machine TEXT, account TEXT, bot TEXT, generation INTEGER, seq INTEGER,
+          fromMs INTEGER NOT NULL, toMs INTEGER, retryAt INTEGER, PRIMARY KEY (machine, generation, seq));
+        CREATE UNIQUE INDEX IF NOT EXISTS open_work ON pending_work (machine, generation) WHERE toMs IS NULL;
         CREATE TABLE IF NOT EXISTS pending_forks (machine TEXT PRIMARY KEY);
         CREATE TABLE IF NOT EXISTS pending_starts (machine TEXT PRIMARY KEY, spec TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS waiting (machine TEXT PRIMARY KEY, why TEXT NOT NULL, warm TEXT, at INTEGER NOT NULL, place INTEGER NOT NULL);
@@ -146,6 +152,7 @@ export class MachinePool extends DurableObject<Env> {
 
   private load(): void {
     for (const map of [this.cells, this.refs, this.leases, this.awakeFrom, this.permits]) map.clear();
+    this.finalPermits.clear();
     const body = this.sql.exec("SELECT body FROM settings WHERE id = 1").toArray()[0]?.body;
     this.config = body ? storedSettings(JSON.parse(String(body))) : DEFAULT_SETTINGS;
     for (const c of this.sql.exec("SELECT * FROM cells").toArray()) {
@@ -353,7 +360,7 @@ export class MachinePool extends DurableObject<Env> {
     const problems = settingsProblems(next, merged.map(({ c, settings }) => ({ cell: c.cell, settings })));
     if (problems.length) return { problems };
     this.config = next;
-    this.sql.exec("INSERT INTO settings (id, body) VALUES (1, ?) ON CONFLICT (id) DO UPDATE SET body = excluded.body", JSON.stringify(next));
+    this.sql.exec("INSERT INTO settings (id, body) VALUES (1, ?) ON CONFLICT (id) DO UPDATE SET body = excluded.body", JSON.stringify({ ...next, version: 2 }));
     for (const { c, settings } of merged) {
       c.state = { ...c.state, settings };
       this.sql.exec("UPDATE cells SET settings = ? WHERE provider = ? AND cell = ?", JSON.stringify(settings), c.provider, c.cell);
@@ -625,6 +632,8 @@ export class MachinePool extends DurableObject<Env> {
     if (wantLease) this.leases.set(ref.name, applied.hold!);
     if (dropLease) this.leases.delete(ref.name);
     this.save(cell);
+    const working = report.busy.some((why) => why === "turn" || why === "session" || why === "land");
+    const usage = this.trackWork(resident, working, working ? now : Math.min(now, report.firstAttemptAt ?? now));
     if (wantLease || dropLease) {
       this.ctx.waitUntil(
         this.provider(cell)
@@ -633,7 +642,7 @@ export class MachinePool extends DurableObject<Env> {
       );
     }
     if (applied.hold === null) this.ctx.waitUntil(this.sleepPass(cell).then(() => this.schedule()));
-    await this.schedule();
+    await Promise.all([usage, this.schedule()]);
     return { generation: resident.generation, held: applied.hold !== null };
   }
 
@@ -686,10 +695,12 @@ export class MachinePool extends DurableObject<Env> {
     this.save(cell);
     for (const a of done.admitted) await this.started(cell, a);
     this.retireIfEmpty(cell);
+    await this.schedule();
   }
 
   async alarm(): Promise<void> {
     const now = Date.now();
+    for (const row of this.sql.exec<PendingWork>("SELECT * FROM pending_work WHERE retryAt <= ?", now).toArray()) await this.flushWork(row);
     for (const cell of this.cells.values()) {
       try {
         if (now - cell.reconciledAt >= reconcileEveryMs(cell.state)) await this.reconcileCell(cell, now, false);
@@ -755,16 +766,20 @@ export class MachinePool extends DurableObject<Env> {
     for (const machine of toSuspend(cell.state, this.config.sleep, this.config.pool.freeSlotMargin, now)) {
       const resident = cell.state.residents.get(machine);
       if (!resident || resident.phase !== "running") continue;
-      if (!(await this.confirmIdle(resident))) {
-        cell.state = { ...cell.state, residents: new Map(cell.state.residents).set(machine, { ...resident, report: null, idleSince: null }) };
-        this.save(cell);
-        continue;
-      }
-      cell.state = { ...cell.state, residents: new Map(cell.state.residents).set(machine, { ...resident, phase: "suspending", since: now }) };
+      if (standing(resident.report, this.config.sleep, Date.now()) !== "idle") continue;
+      const fenced = await this.confirmIdle(resident);
+      if (cell.state.residents.get(machine) !== resident) continue;
+      const next: Resident = fenced ? { ...resident, phase: "suspending", since: now } : { ...resident, idleSince: Date.now() };
+      cell.state = { ...cell.state, residents: new Map(cell.state.residents).set(machine, next) };
       this.save(cell);
+      if (!fenced) continue;
       try {
         await this.suspendOne(cell, machine);
       } catch (error) {
+        if (cell.state.residents.get(machine) === next) {
+          cell.state = { ...cell.state, residents: new Map(cell.state.residents).set(machine, { ...resident, idleSince: Date.now() }) };
+          this.save(cell);
+        }
         console.log(JSON.stringify({ event: "pool.suspend_failed", machine, message: (error as Error).message }));
       }
     }
@@ -836,8 +851,13 @@ export class MachinePool extends DurableObject<Env> {
       return null;
     });
     if (answer !== null && !answer.ok) return { reason: answer.reason, message: answer.message };
+    this.finalPermits.delete(machine);
     this.permits.set(machine, answer?.until ?? now + RENEW_BEFORE_MS + 60_000);
     return null;
+  }
+
+  private renewAt(machine: MachineName, until: number): number {
+    return this.finalPermits.has(machine) ? until : until - RENEW_BEFORE_MS;
   }
 
   /** Asks for more awake time for each running bot whose permit is about to end, or that runs without one (it woke
@@ -845,9 +865,13 @@ export class MachinePool extends DurableObject<Env> {
   private async renewPermits(cell: Cell, now: number): Promise<void> {
     for (const r of [...cell.state.residents.values()]) {
       const until = this.permits.get(r.machine);
-      if (r.phase !== "running" || !r.owner || (until !== undefined && until - now > RENEW_BEFORE_MS)) continue;
+      if (r.phase !== "running" || !r.owner || (until !== undefined && this.renewAt(r.machine, until) > now)) continue;
       const refusal = await this.permit(r.owner, r.machine, now);
       if (!refusal) continue;
+      if (until !== undefined && now < until) {
+        this.finalPermits.add(r.machine);
+        continue;
+      }
       console.log(JSON.stringify({ event: "pool.paused", machine: r.machine, reason: refusal.reason }));
       try {
         await this.suspendOne(cell, r.machine);
@@ -859,12 +883,44 @@ export class MachinePool extends DurableObject<Env> {
     this.save(cell);
   }
 
-  /** Records the awake stretch that just ended in the bot's account's meter, which ends its permit. */
+  private async trackWork(resident: Resident, working: boolean, now: number): Promise<void> {
+    const { machine, owner, generation, report } = resident;
+    if (!owner) return;
+    const row = working && report
+      ? this.sql.exec<PendingWork>(
+          `INSERT INTO pending_work (machine, account, bot, generation, seq, fromMs, retryAt) VALUES (?, ?, ?, ?, ?, ?, ?)
+           ON CONFLICT DO NOTHING RETURNING *`,
+          machine, owner.account, owner.bot, generation, report.seq, now, now + METER_RETRY_MS,
+        ).toArray()[0]
+      : this.sql.exec<PendingWork>(
+          "UPDATE pending_work SET toMs = MAX(fromMs, ?), retryAt = ? WHERE machine = ? AND generation = ? AND toMs IS NULL RETURNING *",
+          Math.min(now, this.permits.get(machine) ?? now), Date.now() + METER_RETRY_MS, machine, generation,
+        ).toArray()[0];
+    if (row) await this.flushWork(row);
+  }
+
+  private async flushWork({ machine, account, bot, generation, seq, fromMs, toMs }: PendingWork): Promise<void> {
+    try {
+      await ledger(this.env, account).recordWork({ bot, generation, seq, fromMs, toMs });
+      if (toMs === null) {
+        this.sql.exec("UPDATE pending_work SET retryAt = NULL WHERE machine = ? AND generation = ? AND seq = ? AND toMs IS NULL", machine, generation, seq);
+      } else {
+        this.sql.exec("DELETE FROM pending_work WHERE machine = ? AND generation = ? AND seq = ?", machine, generation, seq);
+      }
+    } catch (error) {
+      this.sql.exec("UPDATE pending_work SET retryAt = ? WHERE machine = ? AND generation = ? AND seq = ?", Date.now() + METER_RETRY_MS, machine, generation, seq);
+      console.log(JSON.stringify({ event: "pool.work_failed", machine, message: String(error) }));
+    }
+  }
+
   private async endStretch(resident: Resident, at: number): Promise<void> {
     const from = this.awakeFrom.get(resident.machine);
     this.awakeFrom.delete(resident.machine);
+    const usage = this.trackWork(resident, false, at);
     this.permits.delete(resident.machine);
-    if (from === undefined || !resident.owner || at <= from) return;
+    this.finalPermits.delete(resident.machine);
+    await usage;
+    if (from === undefined || !resident.owner) return;
     await ledger(this.env, resident.owner.account)
       .observed(resident.owner.bot, resident.generation, from, at)
       .catch((error: unknown) => console.log(JSON.stringify({ event: "pool.meter_failed", machine: resident.machine, message: String(error) })));
@@ -874,6 +930,8 @@ export class MachinePool extends DurableObject<Env> {
   private async schedule(): Promise<void> {
     const now = Date.now();
     const due: number[] = [];
+    const retry = this.sql.exec<{ at: number | null }>("SELECT MIN(retryAt) AS at FROM pending_work").one().at;
+    if (retry !== null) due.push(retry);
     for (const cell of this.cells.values()) {
       if ([...cell.state.residents.values()].some((r) => r.phase !== "asleep")) due.push(cell.reconciledAt + reconcileEveryMs(cell.state));
       for (const r of cell.state.residents.values()) {
@@ -881,10 +939,10 @@ export class MachinePool extends DurableObject<Env> {
         const lease = this.leases.get(r.machine);
         if (lease !== undefined) due.push(lease - RENEW_LEASE_MS);
         const permit = this.permits.get(r.machine);
-        if (permit !== undefined) due.push(permit - RENEW_BEFORE_MS);
+        if (permit !== undefined) due.push(this.renewAt(r.machine, permit));
         const change = standingChangesAt(r.report, this.config.sleep, now);
         if (change !== null) due.push(change);
-        if (r.idleSince !== null) due.push(r.idleSince + this.config.sleep.idleTimeoutMs);
+        if (standing(r.report, this.config.sleep, now) === "idle") due.push((r.idleSince ?? r.since) + this.config.sleep.idleTimeoutMs);
       }
     }
     if (this.loads(null).some((load) => sparesToMake(load) > 0)) due.push(Math.max(now, this.sparesRetryAt));
