@@ -366,7 +366,7 @@ function Activity({ info }: { info: Settings }) {
               <strong className={cx("truncate font-medium text-ink", isLog && "max-w-1/2 shrink-0")}>{title}</strong>
               <span className={cx("truncate", !isLog && "shrink-0")}> {detail}</span>
             </span>
-            <time dateTime={new Date(v.at).toISOString()} className="ml-auto shrink-0 whitespace-nowrap tabular-nums">{when(v.at)}</time>
+            <time dateTime={new Date(v.at).toISOString()} className="ml-auto shrink-0 whitespace-nowrap text-ink-3/80 tabular-nums">{when(v.at)}</time>
           </li>
         );
       })}
