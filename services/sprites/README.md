@@ -68,6 +68,11 @@ The [runtime release guide](../../spec/runtime-updates.md) covers signing keys, 
 Build the bot template once with the launcher, then point `BOT_TEMPLATE` at its checkpoint. Future box and
 harness releases reach existing managed machines through the gateway. No template rebuild is needed per release.
 
+The Codex model list depends on both the CLI version and the bot's sign-in. Template builds install
+`CODEX_VERSION` from [template.py](template.py) with the runtime installer. New bots use that binary until
+a runtime release specifies a Codex version. To update existing managed bots, publish a Codex release.
+To update the initial version for new bots, change the pin and rebuild the template.
+
 For legacy machines, run `python3 services/sprites/bootstrap.py bot-garden project-blog` from the approved
 commit, substituting the actual machine names. It stages the launcher on running machines and backs up the
 old wrapper. It leaves live processes alone. Deferred machines need the same step when awake. A staged

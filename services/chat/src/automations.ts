@@ -17,6 +17,7 @@ export type Trigger =
       /** Every pair must equal the event's field of that name. */
       filter: Record<string, string>;
       from: "owner" | "allowed" | "anyone";
+      reply?: "thread" | "silent";
     };
 
 export interface Automation {
@@ -114,9 +115,10 @@ function parseTrigger(input: unknown): Trigger | string {
     if (input.place !== undefined && input.place !== null && !short(input.place, 200)) return "Invalid place.";
     const filter = input.filter ?? {};
     if (!object(filter) || Object.keys(filter).length > 10 || !Object.values(filter).every((v) => short(v, 200))) return "A filter is up to 10 fields, each a text.";
+    if (input.reply !== undefined && input.reply !== "silent" && input.reply !== "thread") return "Choose silent or thread for reply.";
     const from = input.from ?? "owner";
     if (from !== "owner" && from !== "allowed" && from !== "anyone") return 'Say whose events start it: "owner", "allowed", or "anyone".';
-    return { on: "event", event: input.event, connection: input.connection, place: (input.place as string | null | undefined) ?? null, filter: filter as Record<string, string>, from };
+    return { on: "event", event: input.event, connection: input.connection, place: (input.place as string | null | undefined) ?? null, filter: filter as Record<string, string>, from, ...(input.reply ? { reply: input.reply } : {}) };
   }
   return 'Say when it runs: { on: "schedule", cron, timezone } or { on: "event", ... }.';
 }
@@ -128,7 +130,7 @@ export function automationProblems(automation: Automation, connections: readonly
   const trigger = automation.trigger;
   if (trigger.on === "event") {
     const connection = connections.find((c) => c.id === trigger.connection);
-    if (!connection) problems.push(`This bot has no ${capitalized(trigger.connection)} connector. Add one in its settings first.`);
+    if (!connection) problems.push(`This bot has no ${capitalized(trigger.connection)} connector. Connect it in Bot info > Connections first.`);
     else if (!connection.events.includes(trigger.event)) {
       problems.push(`${capitalized(connection.provider)} has no event "${trigger.event}". Use one of: ${connection.events.join(", ")}.`);
     }
@@ -157,31 +159,24 @@ const DOES: Record<string, [string, string]> = {
   "google.event_soon": ["has an event coming up on Google Calendar", "have an event coming up on Google Calendar"],
 };
 
-/** Who sets a rule off and where, as the owner reads it before allowing it. */
 export function describeRule(t: Extract<Trigger, { on: "event" }>): string {
   const [one, many] = DOES[t.event] ?? [`sets off ${t.event}`, `set off ${t.event}`];
+  const fields = { ...t.filter };
+  let channel = "";
+  let messages = "";
+  if (t.event === "slack.message" || t.event === "slack.mention") {
+    if (fields.channel_name) {
+      channel = ` #${fields.channel_name}`;
+      delete fields.channel_name;
+    }
+    if (fields.thread === "yes" || fields.thread === "no") {
+      messages = fields.thread === "yes" ? " · Thread replies only" : " · Top-level messages only";
+      delete fields.thread;
+    }
+  }
   const where = t.place === null ? "" : `, in ${t.place}`;
-  const filter = Object.entries(t.filter).map(([k, v]) => `${k} is ${v}`);
-  return `${WHO[t.from]} ${t.from === "anyone" ? one : many}${where}${filter.length ? `, where ${filter.join(" and ")}` : ""}`;
-}
-
-const REACH = { owner: 0, allowed: 1, anyone: 2 } as const;
-
-/** Whether a change the bot made waits for the owner: it leaves a rule that people other than the owner set off, and
- * that rule is new, reaches more events or people, or runs a different prompt on their trigger. Narrowing, pausing,
- * and removing apply at once. */
-export function needsOwner(before: Automation | null, after: Automation | null): boolean {
-  if (!after?.enabled || after.trigger.on !== "event" || after.trigger.from === "owner") return false;
-  if (!before?.enabled || before.trigger.on !== "event") return true;
-  const was = before.trigger;
-  const now = after.trigger;
-  const narrowerOrSame =
-    now.event === was.event &&
-    now.connection === was.connection &&
-    (was.place === null || now.place === was.place) &&
-    Object.entries(was.filter).every(([k, v]) => now.filter[k] === v) &&
-    REACH[now.from] <= REACH[was.from];
-  return !narrowerOrSame || after.prompt !== before.prompt;
+  const filter = Object.entries(fields).map(([k, v]) => `${k} is ${v}`);
+  return `${WHO[t.from]} ${t.from === "anyone" ? one : many}${channel}${where}${filter.length ? `, where ${filter.join(" and ")}` : ""}${messages}${t.reply === "silent" ? " · Silent" : ""}`;
 }
 
 /** Why a schedule cannot run: a cron that does not parse, an unknown zone, one more often than every 5 minutes, or

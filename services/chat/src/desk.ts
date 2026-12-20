@@ -21,15 +21,16 @@ import { FOUNDER, accountId, type AccountId, type BotId, type Identity } from ".
 import { isBotAttachment } from "./attachments";
 import { type Generation, type Hold, type LivenessReport, type MachineRef, SPRITES, type WakeAnswer, type WakeReason } from "../../gateway/src/machine";
 import { type DeskFacts, confirmIdle, interacted, livenessReport } from "./liveness";
-import { type ConfigOutcome, Versions } from "./versions";
+import { type ConfigOutcome, type ConfigSource, Versions } from "./versions";
 import { cardData, catalog, hostFeature } from "./abilities";
 import { BUILT_IN } from "./abilityFormat";
-import { API_PROVIDERS, proposal, type ConnectorEdit } from "../../gateway/src/connectors/recipes";
+import { storage } from "./storage";
+import { API_PROVIDERS, builtIn, proposal, type ConnectorEdit } from "../../gateway/src/connectors/recipes";
 import { type ConnectionInfo, type Item, type Settings } from "./config";
 import { directAsk, eventRunKey, fired, runInput, standing, type Standing } from "./rules";
 import { type Outbox, nextPost, posted, replyChanged } from "./replies";
 import { type ConnectionView, type ConnectorEvent, EVENT_KINDS, type Principal, type ReplyTarget, type Triggered } from "../../gateway/src/connector";
-import { type Applied, changedText, connectorList, listing, parseBuckyCall, requestOf, requestedChange, summarize } from "./bucky";
+import { type Applied, changedText, connectionLinks, connectionUrl, connectorList, listing, parseBuckyCall, requestOf, requestedChange } from "./bucky";
 import { type Automation, type AutomationRow, type BotConnection, type ScheduledRun, dueNow, runText } from "./automations";
 import { migrateDesk } from "./tables";
 import { DurableObject } from "cloudflare:workers";
@@ -252,6 +253,15 @@ export class Desk extends DurableObject<Env> {
       for (const [bot, id] of this.versions.mergeRoles()) this.changed(bot, id);
     }
     if (this.setting("catalog_only") === null) this.versions.retireInlineAbilities(Date.now());
+    if (this.setting("direct_rules") === null) this.versions.retireRuleApprovals();
+    if (this.setting("archived_runs") === null) {
+      this.ctx.storage.transactionSync(() => {
+        for (const { id } of this.sql.exec("SELECT id FROM tabs WHERE automation IS NOT NULL AND closed_at IS NULL").toArray()) {
+          if (this.archiveRun(String(id))) this.tabChanged(String(id));
+        }
+        this.sql.exec("INSERT INTO settings (key, value) VALUES ('archived_runs', '1')");
+      });
+    }
     if (this.setting("coding_given") === null) this.giveCoding();
     if (this.setting("library_given") !== null) this.takeLibraryBack();
     this.updateAbilities();
@@ -572,7 +582,18 @@ export class Desk extends DurableObject<Env> {
     if (reachable(project)) this.warm(project, this.ref(session), now);
   }
 
-  /** Only legacy clients close and reopen tabs on the Desk. */
+  private archiveRun(tab: TabId): boolean {
+    return this.sql.exec(
+      `UPDATE tabs SET closed_at = last_activity_at
+       WHERE id = ? AND automation IS NOT NULL AND main = 0 AND closed_at IS NULL AND view = 'chat'
+         AND NOT EXISTS (SELECT 1 FROM sessions s JOIN turns t ON t.session = s.id WHERE s.tab = tabs.id AND t.state != 'finished')
+         AND NOT EXISTS (SELECT 1 FROM chat_messages m WHERE m.tab = tabs.id AND
+           (m.role IN ('owner', 'divider') OR json_extract(m.card, '$.state') = 'open'))
+         AND (SELECT json_extract(m.outcome, '$.kind') FROM chat_messages m WHERE m.tab = tabs.id ORDER BY m.id DESC LIMIT 1) = 'done'`,
+      tab,
+    ).rowsWritten > 0;
+  }
+
   private clientTab(frame: Extract<ClientFrame, { t: "tab" }>, now: number): void {
     const project = this.project(frame.bot);
     if (!project) return;
@@ -795,19 +816,10 @@ export class Desk extends DurableObject<Env> {
     return bot ? this.versions.bundle(bot) : null;
   }
 
-  configure(scope: string, request: string, input: unknown, author: string, base?: number): ConfigOutcome {
-    const result = this.versions.apply(scope, request, input, author, base);
-    if (result.error !== undefined || result.duplicate || result.pending) return result;
-    this.changed(scope, result.id);
-    return result;
-  }
-
-  /** The owner's Allow or Decline on a change the bot left waiting; its card closes saying which. */
-  decideChange(scope: string, id: number, allow: boolean): ConfigOutcome {
-    const result = this.versions.settle(scope, id, allow);
+  configure(scope: string, request: string, input: unknown, source: ConfigSource, base?: number): ConfigOutcome {
+    const result = this.versions.apply(scope, request, input, source, base);
     if (result.error !== undefined || result.duplicate) return result;
-    if (allow) this.changed(scope, id);
-    this.settleCard(`v:${id}`, "closed", allow ? "Allowed" : "Declined", Date.now());
+    this.changed(scope, result.id);
     return result;
   }
 
@@ -909,26 +921,39 @@ export class Desk extends DurableObject<Env> {
   }
 
   private requestConnector(bot: string, session: string, args: Record<string, unknown>): BuckyAnswer {
+    if (typeof args.provider === "string" && builtIn(args.provider)) {
+      if (args.id !== args.provider || Object.keys(args).some((k) => !["id", "provider", "reason"].includes(k))) return { ok: false, text: "Use only the provider name as id, provider and a reason." };
+      const [item] = connectorList(this.connections(bot), args.provider, { bot, origin: this.env.APP_ORIGIN });
+      return { ok: true, text: JSON.stringify(item) };
+    }
     const asked = proposal(args);
-    if (!asked) return { ok: false, text: "Use a unique lowercase id, a short reason, a supported provider and its operations. Never include a credential." };
+    if (!asked) return { ok: false, text: "Use a lowercase id, short reason and supported provider. For api, provide definition with only a public hostname (host) and auth (bearer or x-api-key). Never include a credential." };
     const id = String(args.id);
     const connections = this.connections(bot);
     const existing = connections.find((c) => c.id === id);
+    if (asked.provider === "api") {
+      const match = connections.find((c) => c.proposal?.provider === "api" && c.proposal.definition.host === asked.definition.host && c.proposal.definition.auth === asked.definition.auth);
+      if (match) {
+        const [item] = connectorList(connections, match.id, { bot, origin: this.env.APP_ORIGIN });
+        return { ok: true, text: JSON.stringify(item) };
+      }
+    }
     if (existing && (!existing.pending || JSON.stringify(existing.proposal) !== JSON.stringify(asked))) return { ok: false, text: "That id is taken. Check list_settings before requesting another." };
     if (!existing) {
       if (connections.length >= 64) return { ok: false, text: "Remove an unused connection first." };
-      const name = API_PROVIDERS[asked.provider].name;
+      const name = asked.definition ? asked.definition.host : API_PROVIDERS[asked.provider].name;
       const now = Date.now();
       this.sql.exec("INSERT INTO connections (bot, id, provider, label, proposal, pending, enabled, at) VALUES (?, ?, ?, ?, ?, 1, 0, ?)", bot, id, asked.provider, name, JSON.stringify(asked), now);
       this.post({ bot, session, role: "note", text: `Connect ${name} in Bot info > Connections. ${asked.reason} Never paste a credential in chat.` }, now);
       this.event(bot, { kind: "info", bot, rev: Number(this.projectRow(bot)?.rev ?? 0) }, now);
     }
-    return { ok: true, text: "Waiting for the owner to connect in Bot info > Connections. Never ask for a credential in chat. Check list_settings before using it." };
+    return { ok: true, text: `Waiting for the owner to review in Bot info > Connections. Share ${connectionUrl(this.env.APP_ORIGIN, bot, id)} and check list_settings before using it. Never ask for a credential in chat.` };
   }
 
   connectorEdited(bot: string, id: string, op: ConnectorEdit["op"], enabled: boolean): void {
     if (op === "remove") this.sql.exec("DELETE FROM connections WHERE bot = ? AND id = ? AND proposal IS NOT NULL", bot, id);
-    else this.sql.exec("UPDATE connections SET enabled = ?, pending = 0 WHERE bot = ? AND id = ?", enabled ? 1 : 0, bot, id);
+    else if (op === "connect") this.sql.exec("UPDATE connections SET enabled = 1, pending = 0 WHERE bot = ? AND id = ? AND pending = 1", bot, id);
+    else this.sql.exec("UPDATE connections SET enabled = ? WHERE bot = ? AND id = ?", enabled ? 1 : 0, bot, id);
     this.event(bot, { kind: "info", bot, rev: Number(this.projectRow(bot)?.rev ?? 0) }, Date.now());
   }
 
@@ -961,8 +986,14 @@ export class Desk extends DurableObject<Env> {
     return this.sql.exec<{ key: string }>("SELECT key FROM settings WHERE key LIKE 'owner:%'").toArray().map((r) => r.key.slice("owner:".length));
   }
 
-  /** The bot's own `bucky` tools, relayed by its box. A change is the bot's, made as the info column's are, and shows
-   * in the tab of the turn that made it as a card with Undo. */
+  private isAutomationRun(turn: Turn): boolean {
+    if (turn.id.startsWith("r:")) return true;
+    if (!turn.id.startsWith("e:")) return false;
+    const tab = this.session(turn.session)?.tab;
+    return !!tab && !!this.tab(tab)?.automation;
+  }
+
+  /** The bot's own `bucky` tools, relayed by its box. */
   async boxChange(who: Identity, input: unknown): Promise<BuckyAnswer | null> {
     const bot = this.botForBox(who);
     if (!bot && !who.legacyMachine) return null;
@@ -970,33 +1001,44 @@ export class Desk extends DurableObject<Env> {
     if (!bot || !call) return { ok: false, text: "Bucky could not read this call." };
     const args = (call.args ?? {}) as Record<string, unknown>;
     if (call.tool === "list_settings") {
-      if (args.kind === "connector") return { ok: true, text: JSON.stringify(connectorList(this.connections(bot), args.key ?? null)) };
-      return listing({ ...this.versions.forAgent(bot), connections: this.connections(bot) }, args);
+      return listing({ ...this.versions.forAgent(bot), connections: this.connections(bot) }, args, { bot, origin: this.env.APP_ORIGIN });
     }
     if (call.tool === "setup") return { ok: false, text: "setup runs on the bot's own machine; this box is too old for it." };
+    const request = await requestOf(call);
     const turn = call.turn === null ? null : this.turn(call.turn);
     if (!turn || turn.project !== bot || turn.state === "finished" || turn.state === "queued") return { ok: false, text: "Settings can be changed only while a turn of this bot runs." };
+    if (call.tool === "finish_silently") {
+      if (!this.isAutomationRun(turn)) return { ok: false, text: "Only a routine or trigger run can finish silently." };
+      this.sql.exec("UPDATE turns SET silent_completion = 1 WHERE id = ?", turn.id);
+      return { ok: true, text: "This run will skip its Bucky completion notification on success. End the turn now." };
+    }
+    if (call.tool === "storage") {
+      return this.ctx.storage.transactionSync(() => storage(this.sql, bot, args, request));
+    }
     if (call.tool === "log_activity") {
       if (typeof args.ability !== "string" || typeof args.text !== "string" || !args.text.trim() || args.text.length > 240) return { ok: false, text: "Give an ability and up to 240 characters." };
-      const id = await requestOf(call);
       if (!this.versions.abilities(bot).includes(args.ability)) return { ok: false, text: "Enable this ability first." };
-      this.recordActivity(bot, args.ability, id, args.text.trim(), Date.now());
+      this.recordActivity(bot, args.ability, request, args.text.trim(), Date.now());
       return { ok: true, text: "Recorded in Activity." };
     }
     if (call.tool === "request_connector") return this.requestConnector(bot, turn.session, args);
     if (call.tool === "call_connector") {
-      const connection = this.connections(bot).find((c) => c.id === args.id && c.enabled !== false && c.proposal);
-      if (!connection || typeof args.operation !== "string") return { ok: false, text: "Connector unavailable. Check list_settings." };
+      const connection = this.connections(bot).find((c) => c.id === args.id);
+      if (!connection?.proposal || connection.enabled === false || connection.pending || typeof args.operation !== "string" || !connection.proposal.operations.includes(args.operation)) {
+        const id = typeof args.id === "string" && builtIn(args.id) ? args.id : connection?.id;
+        const url = connectionUrl(this.env.APP_ORIGIN, bot, id);
+        return { ok: false, text: "Connector or operation unavailable. Check list_settings and direct the owner to " + url };
+      }
       const input = args.input ?? {};
       if (typeof input !== "object" || Array.isArray(input)) return { ok: false, text: "input must be an object." };
       const result = await this.env.GATEWAY.callConnector(this.account(), bot as BotId, connection.id, args.operation, input as Record<string, unknown>);
       return "error" in result ? { ok: false, text: result.error } : { ok: true, text: result.text };
     }
     if (call.tool === "show_card" || call.tool === "update_card") return this.cardTool(bot, turn.session, call.tool, call.args);
-    const result = this.configure(bot, await requestOf(call), requestedChange(call), "bot");
+    const result = this.configure(bot, request, requestedChange(call), turn.id.startsWith("c:") ? "ownerChat" : "bot");
     if (result.error) return { ok: false, text: result.error };
+    if (result.unchanged) return { ok: true, text: "This setting already matches. Nothing changed." };
     const applied = this.versions.applied(result.id!)!;
-    if (!result.duplicate) this.changeCard(bot, turn.session, applied, Date.now());
     const next = applied.kind === "automation" && applied.body ? this.versions.settings(bot)!.runs.find((r) => r.id === applied.key)?.nextRunAt ?? null : null;
     return { ok: true, text: changedText(applied, next) };
   }
@@ -1006,21 +1048,6 @@ export class Desk extends DurableObject<Env> {
     this.event(bot, { kind: "info", bot, rev: Number(this.projectRow(bot)?.rev ?? 0) }, at);
   }
 
-  private changeCard(bot: string, session: SessionId, applied: Applied, now: number): void {
-    const said = summarize(applied);
-    const waiting = applied.pending ? "Waiting for you: it lets people other than you set this bot off." : "";
-    const card: CardView = {
-      id: `v:${applied.id}`,
-      ability: BUILT_IN,
-      card: "change",
-      data: { title: said.title, detail: [said.detail, waiting].filter(Boolean).join("\n\n"), version: applied.id, pending: applied.pending === true },
-      state: "open",
-      outcome: null,
-    };
-    this.post({ bot, session, role: "card", card }, now);
-  }
-
-  /** A bot's change card offers Undo only while its version is the setting's latest, as the Desk's Undo requires. */
   private supersede(bot: string, latest: Applied, now: number): void {
     const open = this.sql.exec(
       `SELECT m.card_id, v.id AS version FROM chat_messages m JOIN config_versions v ON v.id = coalesce(json_extract(m.card, '$.data.version'), json_extract(m.card, '$.change.id'))
@@ -1573,7 +1600,7 @@ export class Desk extends DurableObject<Env> {
     this.sql.exec("DELETE FROM avatars WHERE bot = ?", bot);
     this.sql.exec("DELETE FROM events WHERE bot = ?", bot);
     this.sql.exec("DELETE FROM config_versions WHERE scope = ?", bot);
-    for (const table of ["automations", "connections", "ability_activity", "outbox", "ability_setup", "setup_asks", "asks", "deleted_event_runs"]) this.sql.exec(`DELETE FROM ${table} WHERE bot = ?`, bot);
+    for (const table of ["automations", "connections", "bot_storage", "ability_activity", "outbox", "ability_setup", "setup_asks", "asks", "deleted_event_runs"]) this.sql.exec(`DELETE FROM ${table} WHERE bot = ?`, bot);
     this.sql.exec("DELETE FROM projects WHERE name = ?", bot);
     this.event(bot, { kind: "gone", id: bot }, Date.now());
   }
@@ -1849,8 +1876,9 @@ export class Desk extends DurableObject<Env> {
          WHERE t.id = ? AND p.sprite = ? AND t.state = 'started'`, frame.turn, sprite,
       ).toArray()[0];
       if (!route) return;
-      this.toClients({ t: "delta", turn: frame.turn, bot: route.bot, tab: route.tab ?? mainTab(route.bot), text: frame.text });
-      if (route.reply_to) this.mirror(frame.turn, frame.text, false, now);
+      const text = connectionLinks(frame.text, this.env.APP_ORIGIN, route.bot);
+      this.toClients({ t: "delta", turn: frame.turn, bot: route.bot, tab: route.tab ?? mainTab(route.bot), text });
+      if (route.reply_to) this.mirror(frame.turn, text, false, now);
       return;
     }
     const project = this.projectOfSprite(sprite);
@@ -1896,7 +1924,7 @@ export class Desk extends DurableObject<Env> {
   }
 
   private advanceTurn(turn: Turn, frame: TurnFrame, now: number): void {
-    const next = advance(turn, frame);
+    const next = advance(turn, frame.t === "finished" ? { ...frame, reply: connectionLinks(frame.reply, this.env.APP_ORIGIN, turn.project) } : frame);
     if (next === turn) return;
     if (next.timing && (next.state === "accepted" || next.state === "started")) next.timing = { ...next.timing, [next.state]: now };
     this.sql.exec(
@@ -1917,14 +1945,16 @@ export class Desk extends DurableObject<Env> {
     if (next.state === "started" && turn.state !== "started") this.mirror(turn.id, "", false, now);
     if (next.state !== "finished") return;
     this.mirror(turn.id, next.reply ?? "", true, now);
-    this.tabChanged(tab);
     const process = processOf(turn.steps, next.reply ?? "");
     if (process && next.startedAt !== null && next.finishedAt !== null && next.finishedAt >= next.startedAt) {
       process.durationMs = next.finishedAt - next.startedAt;
     }
     const reply = this.post({ bot: turn.project, tab, session: turn.session, role: "bot", text: next.reply ?? "", turn: turn.id, outcome: next.outcome, process }, now);
     if (reply.text.trim() !== "") this.written(turn.id, turn.session, reply.id, now);
-    this.notify(turn.project, finishedLine(next.reply ?? "", next.outcome!), tab);
+    const archived = (turn.id.startsWith("r:") || turn.id.startsWith("e:")) && this.archiveRun(tab);
+    this.tabChanged(tab);
+    const quiet = next.outcome?.kind === "done" && (turn.silentCompletion || (!next.reply?.trim() && this.isAutomationRun(turn)));
+    if (!quiet && (!archived || !turn.id.startsWith("e:"))) this.notify(turn.project, finishedLine(next.reply ?? "", next.outcome!), tab);
     this.sql.exec("UPDATE projects SET last_activity_at = ? WHERE name = ?", now, turn.project);
     if (next.timing && frame.t === "finished") {
       const project = this.project(next.project);
@@ -2294,10 +2324,10 @@ export class Desk extends DurableObject<Env> {
     const bot = String(row.bot);
     if (card.ability !== BUILT_IN && !this.versions.abilities(bot).includes(card.ability)) return { error: "That ability is off." };
     const now = Date.now();
-    if (action === "bucky.undo" || action === "bucky.decide") {
+    if (action === "bucky.undo") {
       if (card.ability !== BUILT_IN || card.card !== "change") return { error: "That card does not change a setting." };
       const version = Number(card.data.version);
-      const done = action === "bucky.decide" ? this.decideChange(bot, version, params.decide === "allow") : this.configure(bot, `undo:${id}:${now}`, { op: "undo", id: version }, "user");
+      const done = this.configure(bot, `undo:${id}:${now}`, { op: "undo", id: version }, "user");
       return done.error ? { error: done.error } : { ok: true };
     }
     if (action !== "bucky.resolve" && action !== "approved") return { error: "That button does nothing here." };
@@ -2754,7 +2784,7 @@ export class Desk extends DurableObject<Env> {
     const opened = this.ctx.storage.transactionSync(() => {
       if (this.turn(key) || this.sql.exec("SELECT 1 FROM deleted_event_runs WHERE id = ?", key).toArray().length) return null;
       const note = rule ? `${rule.title} · ${event.source}` : `Asked in ${event.source} by ${event.actor.name}`;
-      return this.openRun(project, rule, rule?.title ?? tabTitle(event.text || event.source), note, { id: key, ...runInput(event, rule, who), replyTo: event.reply }, now);
+      return this.openRun(project, rule, rule?.title ?? tabTitle(event.text || event.source), note, { id: key, ...runInput(event, rule, who), replyTo: rule?.trigger.on === "event" && rule.trigger.reply === "silent" ? null : event.reply }, now);
     });
     if (!opened) return false;
     this.turnChanged(key);
@@ -2941,6 +2971,7 @@ function toSession(r: Row): Session {
 function toTurn(r: Row): Turn {
   return {
     id: String(r.id),
+    ...(r.silent_completion === 1 && { silentCompletion: true }),
     session: String(r.session),
     project: String(r.project),
     text: String(r.text),

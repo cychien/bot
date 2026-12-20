@@ -1,7 +1,7 @@
 // The client's model picker: what `/model` and `/effort` typed as a message ask for, and how a tab's model reads.
 import { describe, expect, it } from "vitest";
 import type { ModelOption } from "../src/clientwire";
-import { modelCommand, modelName, rememberedEffort } from "../web/src/models";
+import { modelChoices, modelCommand, modelName, rememberedEffort } from "../web/src/models";
 import { EMPTY, reduce } from "../web/src/store";
 
 const EFFORTS = ["low", "medium", "high", "xhigh", "max"];
@@ -12,6 +12,22 @@ const MODELS: ModelOption[] = [
 ];
 
 describe("the model picker", () => {
+  it("lists installed agents' models together and keeps each choice tied to its agent and effort", () => {
+    const codex = { value: "sol", name: "GPT-6.1-Sol", description: "A fast model.", efforts: ["low", "medium"] };
+    const catalogs = { claude: MODELS, codex: [codex] };
+    const tab = { harness: "codex" as const, model: null, effort: null };
+    const efforts = { opus: "high", haiku: "high", sol: "medium" };
+    const choices = modelChoices(catalogs, ["claude", "codex"], tab, efforts);
+    expect(choices.map((c) => [c.harness, c.name, c.selected, c.effort])).toEqual([
+      ["claude", "Sonnet 5.5 (default)", false, null],
+      ["claude", "Opus 5.5", false, "high"],
+      ["claude", "Haiku 4.5", false, null],
+      ["codex", "GPT-6.1-Sol", true, null],
+    ]);
+    expect(modelChoices(catalogs, ["codex"], tab, efforts).map((c) => c.option)).toEqual([codex]);
+    expect(modelChoices({}, ["codex"], tab, efforts)).toEqual([]);
+  });
+
   it("names a tab's model as the model it is, the default included", () => {
     expect([null, "default", "opus", "haiku", "claude-fable-5-1"].map((m) => modelName(MODELS, m))).toEqual(["Sonnet 5.5", "Sonnet 5.5", "Opus 5.5", "Haiku 4.5", "claude-fable-5-1"]);
     expect(modelName([], null)).toBe("Default model");

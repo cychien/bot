@@ -2,6 +2,7 @@
   "$schema": "node_modules/wrangler/config-schema.json",
   "name": "gateway",
   "main": "src/index.ts",
+  "compatibility_flags": ["global_fetch_strictly_public"],
   "compatibility_date": "2026-11-01",
   "observability": { "enabled": true },
   "durable_objects": { "bindings": [{ "name": "LEDGER", "class_name": "Ledger" }, { "name": "VAULT", "class_name": "Vault" }, { "name": "POOL", "class_name": "MachinePool" }] },
@@ -15,7 +16,7 @@
   "routes": [{ "pattern": "gateway.hirebucky.com", "custom_domain": true }],
   // BOT_TEMPLATE is the bot template's checkpoint new bots fork from (services/sprites/template.py build prints it).
   // RUN_DAILY_BUDGET_USD is what autonomous runs may spend a day in all without review, unless /admin sets a limit.
-  "vars": { "GATEWAY_ORIGIN": "https://gateway.hirebucky.com", "APP_ORIGIN": "https://app.hirebucky.com", "RP_ID": "hirebucky.com", "SPRITES_ORG": "bot-979", "BOT_TEMPLATE": "t9", "OWNER_GIT_NAME": "cychien", "OWNER_GIT_EMAIL": "xyz030206@gmail.com", "LAND_RELAY_URL": "https://land-relay.xyz030206.workers.dev", "RUN_DAILY_BUDGET_USD": "5" },
+  "vars": { "CUSTOM_CONNECTOR_EGRESS": "public", "GATEWAY_ORIGIN": "https://gateway.hirebucky.com", "APP_ORIGIN": "https://app.hirebucky.com", "RP_ID": "hirebucky.com", "SPRITES_ORG": "bot-979", "BOT_TEMPLATE": "t9", "OWNER_GIT_NAME": "cychien", "OWNER_GIT_EMAIL": "xyz030206@gmail.com", "LAND_RELAY_URL": "https://land-relay.xyz030206.workers.dev", "RUN_DAILY_BUDGET_USD": "5" },
   // TELEMETRY takes every call's `gateway.call` row and the forwarded OTLP logs. NOTICES is chat's notice sink: every
   // approval request and decision becomes a card in the asking bot's chat.
   "services": [

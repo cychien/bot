@@ -1,5 +1,5 @@
 // An ability's cards in a bot's chat (spec/ability.md, Cards): the bot shows one of an ability it has, with data its
-// fields allow; the owner's buttons close it, undo or decide a change, or approve as themselves; the bot hears how it
+// fields allow; the owner's buttons close it, undo a change, or approve as themselves; the bot hears how it
 // ended; and a card stored before abilities drew cards still reads.
 import { env, runInDurableObject } from "cloudflare:test";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -124,12 +124,13 @@ describe("the owner's buttons", () => {
     expect(await (await press(id, "bucky.connector", { connector: "slack", op: "post" })).json()).toEqual({ error: "Only a GitHub approve is a connector button yet." });
   });
 
-  it("undo takes back the change its card shows, and only a change card can", async () => {
+  it("honors Undo on an older change card and refuses it on unrelated cards", async () => {
     await working();
     await bucky("change_setting", { change: { op: "put", item: { kind: "profile", key: "", body: { name: "brew-site", job: "Cheerful." } } } });
-    const [change] = await shown();
-    expect(change).toMatchObject({ ability: "bucky", card: "change", state: "open" });
-    expect((await press(change!.id, "bucky.undo", { undo: change!.data.version })).status).toBe(200);
+    const version = Number((await rows("SELECT id FROM config_versions WHERE kind = 'profile' ORDER BY id DESC LIMIT 1"))[0]!.id);
+    const card = { id: `v:${version}`, ability: "bucky", card: "change", data: { title: "Changed role", detail: "Cheerful.", version, pending: false }, state: "open", outcome: null };
+    await rows("INSERT INTO chat_messages (bot, tab, role, text, card, card_id, at) VALUES ('brew-site', 'main:brew-site', 'card', '', ?, ?, 0)", JSON.stringify(card), card.id);
+    expect((await press(card.id, "bucky.undo", { undo: version })).status).toBe(200);
     expect((await shown())[0]).toMatchObject({ state: "closed", outcome: "Undone" });
 
     await bucky("show_card", { ability: "coding", card: "change-ready", data: READY });

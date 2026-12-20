@@ -7,6 +7,7 @@
 //
 // Printed output names no URL but the client's: tools that open the dev server take the first one they see. The
 // other servers log to .wrangler/dev/logs.
+import { startConnectors } from "./connectors.mjs";
 import { spawn, spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { closeSync, existsSync, mkdirSync, openSync, readFileSync, writeFileSync } from "node:fs";
@@ -156,12 +157,17 @@ async function main() {
   mkdirSync(LOGS, { recursive: true });
 
   const { CLOUDFLARE_TUNNEL_TOKEN, ...gatewayVars } = local;
+  const connectors = await startConnectors();
   const relaySecret = randomBytes(32).toString("base64url");
   writeDotenv(join(STATE, "gateway.env"), {
     ...gatewayVars,
+    CUSTOM_CONNECTOR_EGRESS: "development",
+    CONNECTOR_DEV_PORT: connectors.port,
+    CONNECTOR_DEV_TOKEN: connectors.token,
     ...stackKeys(),
     APP_ORIGIN,
     GATEWAY_ORIGIN: `http://127.0.0.1:${WORKERS.gateway.port}`,
+    SLACK_CALLBACK_ORIGIN: "https://dev-gateway.hirebucky.com",
     BOT_TEMPLATE_SPRITE: "bot-template-dev",
     EGRESS_RELAY_URL: `http://127.0.0.1:${EGRESS_PORT}`,
     EGRESS_RELAY_SECRET: relaySecret,

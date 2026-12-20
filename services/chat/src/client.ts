@@ -287,8 +287,10 @@ export async function clientRoute(request: Request, env: Env, path: string): Pro
     if (!c) return json({ error: "Connector not found." }, 404);
     const b = await body(request);
     let edit: import("../../gateway/src/connectors/recipes").ConnectorEdit;
-    if (b.op === "connect" && c.proposal && typeof b.secret === "string" && b.provider === c.provider && JSON.stringify(b.operations) === JSON.stringify(c.proposal.operations)) {
-      edit = { op: "connect", recipe: { provider: c.proposal.provider, operations: c.proposal.operations }, secret: b.secret };
+    if (b.op === "connect" && c.proposal && typeof b.secret === "string" && b.provider === c.provider && JSON.stringify(b.operations) === JSON.stringify(c.proposal.operations)
+      && JSON.stringify(b.definition) === JSON.stringify(c.proposal.definition)) {
+      const { reason: _, ...recipe } = c.proposal;
+      edit = { op: "connect", recipe, secret: b.secret };
     } else if (b.op === "remove" && c.proposal) edit = { op: "remove" };
     else if (b.op === "toggle" && !c.pending && typeof b.enabled === "boolean") edit = { op: "toggle", enabled: b.enabled };
     else return json({ error: "Check this connector's settings and try again." }, 400);
@@ -383,6 +385,9 @@ export async function clientRoute(request: Request, env: Env, path: string): Pro
       const set = await object.setCanAsk(bot, "slack", canAsk);
       return "error" in set ? json(set, 409) : json(await object.info(bot));
     }
+    if (!slack[2] && method === "PUT") {
+      return answered(await env.GATEWAY.slackLink(token, String((await body(request)).refreshToken ?? ""), bot));
+    }
     if (!slack[2] && method === "POST") {
       const profile = settings.items.find((i) => i.kind === "profile")?.body as { name?: string } | undefined;
       return answered(await env.GATEWAY.slackAttach(token, bot, profile?.name ?? bot, String((await body(request)).team ?? "")));
@@ -393,13 +398,6 @@ export async function clientRoute(request: Request, env: Env, path: string): Pro
       await object.connectionChanged(bot, null, "slack");
       return json(await object.info(bot));
     }
-  }
-  const decided = /^\/v1\/client\/bots\/([^/]+)\/changes\/(\d+)$/.exec(path);
-  if (decided && method === "POST") {
-    const b = await body(request);
-    if (typeof b.allow !== "boolean") return json({ error: "Say whether to allow the change." }, 400);
-    const result = await desk().decideChange(decodeURIComponent(decided[1]!), Number(decided[2]), b.allow);
-    return result.error !== undefined ? json({ error: result.error }, 409) : json({ ok: true });
   }
   const history = /^\/v1\/client\/bots\/([^/]+)\/messages$/.exec(path);
   if (history && method === "GET") {

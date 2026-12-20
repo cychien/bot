@@ -18,7 +18,7 @@ let note: string | null = null;
 let clock = Date.UTC(2093, 11, 7, 1, 0, 0);
 
 const SLACK: Record<string, (p: Record<string, string>) => Record<string, unknown>> = {
-  "tooling.tokens.rotate": (p) => (p.refresh_token?.startsWith("xoxe-1-") ? { ok: true, token: `xoxe.xoxp-1-${p.refresh_token.slice(7)}`, refresh_token: `${p.refresh_token}r`, team_id: "T1", exp: clock / 1000 + 43200 } : { ok: false, error: "invalid_refresh_token" }),
+  "tooling.tokens.rotate": (p) => (p.refresh_token?.startsWith("xoxe-1-") ? { ok: true, token: `xoxe.xoxp-1-${p.refresh_token.slice(7)}`, refresh_token: `${p.refresh_token}r`, team_id: p.refresh_token === "xoxe-1-other" ? "T2" : "T1", exp: clock / 1000 + 43200 } : { ok: false, error: "invalid_refresh_token" }),
   "apps.manifest.create": () => ({ ok: true, app_id: "A1", credentials: { client_id: "C1", client_secret: "client-secret", signing_secret: SIGNING }, oauth_authorize_url: "https://slack.com/oauth/v2/authorize?client_id=C1&scope=chat%3Awrite" }),
   "oauth.v2.access": (p) => (p.code === "good" ? { ok: true, access_token: "xoxb-bot", bot_user_id: "UBOT", authed_user: { id: "UOWNER" }, team: { name: "Garden Co" } } : { ok: false, error: "invalid_code" }),
   "users.info": (p) => ({ ok: true, user: { real_name: p.user === "UOWNER" ? "Justin" : "Ana", profile: { display_name: "" } } }),
@@ -85,6 +85,29 @@ afterEach(async () => {
 });
 
 describe("linking a workspace and giving a bot its own Slack app", () => {
+  it("uses the dev tunnel for Slack events, authorization and code exchange while Bucky runs locally", async () => {
+    const tunnel = "https://dev-gateway.hirebucky.com";
+    const callback = tunnel + "/hooks/slack/installed";
+    const previous = env.GATEWAY_ORIGIN;
+    Object.assign(env, { GATEWAY_ORIGIN: "http://127.0.0.1:8786", SLACK_CALLBACK_ORIGIN: tunnel });
+    try {
+      const session = await ledger(env).createClientSession("phone");
+      await rpc.slackLink(session, "xoxe-1-AAA");
+      const result = await rpc.slackAttach(session, "garden", "Garden", "T1");
+      if ("error" in result) throw new Error(result.error);
+      const app = JSON.parse(calls.find((c) => c.method === "apps.manifest.create")!.params.manifest!);
+      expect(new URL(app.settings.event_subscriptions.request_url).origin).toBe(tunnel);
+      expect(app.oauth_config.redirect_urls).toEqual([callback]);
+      const auth = new URL(result.url);
+      expect(auth.searchParams.get("redirect_uri")).toBe(callback);
+      const done = await gateway(`/hooks/slack/installed?code=good&state=${auth.searchParams.get("state")}`);
+      expect(done.status).toBe(302);
+      expect(calls.find((c) => c.method === "oauth.v2.access")!.params.redirect_uri).toBe(callback);
+    } finally {
+      Object.assign(env, { GATEWAY_ORIGIN: previous, SLACK_CALLBACK_ORIGIN: undefined });
+    }
+  });
+
   it("links with the configuration token's refresh token, and refuses anything else", async () => {
     const session = await ledger(env).createClientSession("phone");
     expect(await rpc.slackLink(session, "xoxe.xoxp-1-AAA")).toEqual({ error: "Paste the Refresh Token: it starts with xoxe-, not xoxe.xoxp-." });
@@ -119,6 +142,19 @@ describe("linking a workspace and giving a bot its own Slack app", () => {
     const again = await gateway(`/hooks/slack/installed?code=good&state=${back.searchParams.get("state")}`);
     expect(await again.text()).toContain("This Slack install was already finished or replaced.");
     expect(await rpc.slackAttach(session, "garden", "Garden", "T1")).toEqual({ error: "This bot already has Slack. Remove it first." });
+  });
+
+  it("replaces only the connected workspace's token without reinstalling its app", async () => {
+    await connected();
+    const session = await ledger(env).createClientSession("phone");
+    expect(await rpc.slackLink(session, "xoxe-1-NEW", "other")).toHaveProperty("error");
+    expect(await rpc.slackLink(session, "xoxe-1-other", "garden")).toHaveProperty("error");
+    expect(await rpc.slackLinks(session)).toEqual([{ team: "T1", label: "Garden Co", createdAt: clock }]);
+    expect(await rpc.slackLink(session, "xoxe-1-NEW", "garden")).toMatchObject({ team: "T1" });
+    expect(calls.filter((c) => c.method === "apps.manifest.create")).toHaveLength(1);
+    expect(calls.filter((c) => c.method === "apps.manifest.delete")).toHaveLength(0);
+    await rpc.slackDetach(session, "garden");
+    expect(calls.find((c) => c.method === "apps.manifest.delete")?.auth).toBe("Bearer xoxe.xoxp-1-NEW");
   });
 
   it("rotates an expiring configuration token before it makes an app", async () => {
@@ -162,7 +198,7 @@ describe("events at a bot's hook", () => {
         place: "C9",
         source: "Slack #bugs",
         text: "water the tomatoes?",
-        fields: { thread: "no" },
+        fields: { thread: "no", ts: "1700000000.0002", thread_ts: "", channel_name: "bugs" },
         reply: { connection: "slack", ref: JSON.stringify({ channel: "C9", thread: "1700000000.0002" }) },
         at: clock,
       },

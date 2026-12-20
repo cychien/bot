@@ -1,132 +1,140 @@
-import { CheckIcon } from "@hugeicons/core-free-icons";
-import { useEffect, useRef, useState } from "react";
-import { type Catalogs, DEFAULT_MODEL, type ModelOption } from "../../src/clientwire";
-import { HARNESS_NAMES, type HarnessId } from "../../src/wire";
-import { effortLabel, optionOf, rememberedEffort } from "./models";
+import { Popover } from "@base-ui/react/popover";
+import { Toolbar } from "@base-ui/react/toolbar";
+import { ArrowDown01Icon, CheckIcon } from "@hugeicons/core-free-icons";
+import { useRef, useState } from "react";
+import type { Catalogs, TabView } from "../../src/clientwire";
+import type { HarnessId } from "../../src/wire";
+import { effortLabel, modelChoices, modelName } from "./models";
+import { cx } from "./ui/cx";
 import { Icon } from "./ui/icon";
+import { HarnessLogo } from "./ui/logos";
 
-/** The `/model` picker for one tab: the agent its conversation runs on, a model from that agent's list, and its
- * reasoning effort. Another agent moves the conversation, which keeps what was said. */
-export function ModelPicker(props: {
+interface Props {
   open: boolean;
+  onOpenChange: (open: boolean) => void;
+  disabled: boolean;
   catalogs: Catalogs;
-  /** The agent the tab's conversation runs on. */
-  harness: HarnessId;
-  /** The agents the bot's machine has; the row shows only when there is a choice. */
+  tab: TabView;
   harnesses: HarnessId[];
-  /** The agent new conversations start on, whose picks become the bot's default. */
-  botHarness: HarnessId;
-  /** A turn of the tab runs now, so a move waits for it. */
-  running: boolean;
-  model: string | null;
-  effort: string | null;
-  /** The effort last picked for each model, so a model starts on its own. */
   efforts: Record<string, string>;
   onPick: (model: string, effort: string | null, harness: HarnessId) => void;
-  onClose: () => void;
-}) {
-  const dialog = useRef<HTMLDialogElement>(null);
-  const start = (harness: HarnessId): { model: string; effort: string | null } => {
-    const list = props.catalogs[harness] ?? [];
-    if (harness === props.harness) return { model: props.model ?? optionOf(list, null)?.value ?? DEFAULT_MODEL, effort: props.effort };
-    const first = optionOf(list, null);
-    return { model: first?.value ?? DEFAULT_MODEL, effort: first ? rememberedEffort(first, props.efforts) : null };
-  };
-  const [agent, setAgent] = useState(props.harness);
-  const [model, setModel] = useState(() => start(props.harness).model);
-  const [effort, setEffort] = useState(props.effort);
-  const models: ModelOption[] = props.catalogs[agent] ?? [];
-  const option = optionOf(models, model);
-  const agents = props.harnesses.includes(props.harness) ? props.harnesses : [props.harness, ...props.harnesses];
+}
 
-  useEffect(() => {
-    const el = dialog.current;
-    if (!el) return;
-    if (props.open && !el.open) {
-      pickAgent(props.harness);
-      el.showModal();
-    }
-    if (!props.open && el.open) el.close();
-  }, [props.open, props.model, props.effort, props.harness, props.catalogs]);
-
-  function pickAgent(harness: HarnessId) {
-    const next = start(harness);
-    setAgent(harness);
-    setModel(next.model);
-    setEffort(next.effort);
-  }
-
-  function choose(next: ModelOption) {
-    setModel(next.value);
-    setEffort(next.value === model ? effort : rememberedEffort(next, props.efforts));
-  }
-
-  const note =
-    agent !== props.harness
-      ? `The conversation moves to ${HARNESS_NAMES[agent]} and keeps what was said${props.running ? ", once the reply in progress finishes" : ""}.`
-      : agent === props.botHarness
-        ? "This tab's next message runs on it, and so does every new tab."
-        : "This tab's next message runs on it.";
+export function ModelPicker(props: Props) {
+  const { tab, catalogs, open, onOpenChange, disabled } = props;
+  const name = modelName(catalogs[tab.harness] ?? [], tab.model);
+  const effort = tab.effort && effortLabel(tab.effort);
 
   return (
-    <dialog ref={dialog} className="confirm model-picker" aria-labelledby="model-title" onClose={props.onClose}>
-      <h3 id="model-title">Model</h3>
-      {agents.length > 1 && (
-        <div className="efforts">
-          <span id="agent-title" className="efforts-title">
-            Agent
-          </span>
-          <div className="effort-options" role="radiogroup" aria-labelledby="agent-title">
-            {agents.map((h) => (
-              <button key={h} type="button" role="radio" aria-checked={h === agent} className="effort-option" onClick={() => h !== agent && pickAgent(h)}>
-                {HARNESS_NAMES[h]}
-              </button>
+    <Popover.Root open={open} onOpenChange={onOpenChange}>
+      <Popover.Trigger
+        type="button"
+        aria-label={`Model: ${name}${effort ? `, ${effort} effort` : ""}`}
+        disabled={disabled}
+        className="m-0 flex h-6.5 min-w-0 cursor-pointer items-center gap-1.5 rounded-md border-0 bg-transparent px-2.5 py-0 font-sans text-13 text-ink-2 outline-none hover:bg-subtle hover:text-ink focus-visible:shadow-focus disabled:cursor-default disabled:opacity-45 data-[popup-open]:bg-subtle data-[popup-open]:text-ink"
+      >
+        <HarnessLogo harness={tab.harness} size={14} />
+        <span className="truncate">{name}</span>
+        {effort && <span className="shrink-0 text-ink-3">{effort}</span>}
+        <Icon icon={ArrowDown01Icon} size={14} className="text-ink-3" />
+      </Popover.Trigger>
+      <Popover.Portal>
+        <Popover.Positioner side="top" align="end" sideOffset={6} collisionPadding={8} className="z-50 max-w-(--available-width)">
+          <ModelList {...props} />
+        </Popover.Positioner>
+      </Popover.Portal>
+    </Popover.Root>
+  );
+}
+
+function ModelList({ catalogs, harnesses, tab, efforts, disabled, onPick, onOpenChange }: Props) {
+  const popup = useRef<HTMLDivElement>(null);
+  const choices = modelChoices(catalogs, harnesses, tab, efforts);
+  return (
+    <Popover.Popup
+      ref={popup}
+      initialFocus={(type) => type === "keyboard" ? true : popup.current}
+      aria-label="Model"
+      className="max-h-[min(var(--available-height),26rem)] w-88 max-w-full origin-(--transform-origin) overflow-y-auto overscroll-contain rounded-lg bg-white p-1 font-sans text-13 text-ink shadow-pop outline-none transition-[opacity,scale] duration-100 data-starting-style:scale-[0.98] data-starting-style:opacity-0 data-ending-style:opacity-0"
+    >
+      {choices.length === 0 && <p className="m-0 px-2.5 py-2 text-ink-2">Send this bot a message to load its models.</p>}
+      {choices.map((choice) => (
+        <ModelRow
+          key={`${choice.harness}:${choice.option.value}`}
+          choice={choice}
+          disabled={disabled}
+          onPick={(level) => {
+            onPick(choice.option.value, level, choice.harness);
+            onOpenChange(false);
+          }}
+        />
+      ))}
+    </Popover.Popup>
+  );
+}
+
+const PICK = "m-0 flex h-full cursor-pointer items-center rounded-sm border-0 bg-transparent p-0 font-sans outline-none focus-visible:shadow-focus";
+
+function ModelRow({ choice, disabled, onPick }: {
+  choice: ReturnType<typeof modelChoices>[number];
+  disabled: boolean;
+  onPick: (effort: string | null) => void;
+}) {
+  const { option, name, selected, effort } = choice;
+  const [preview, setPreview] = useState<string | null>();
+  const shown = preview === undefined ? effort : preview;
+  const level = shown ? option.efforts.indexOf(shown) : -1;
+
+  return (
+    <Toolbar.Root
+      aria-label={name}
+      disabled={disabled}
+      className={cx("flex h-9 items-center rounded-md pr-2 hover:bg-subtle pointer-coarse:h-11", selected && "bg-subtle")}
+    >
+      <Toolbar.Button
+        type="button"
+        aria-pressed={selected}
+        onClick={() => onPick(effort)}
+        className={cx(PICK, "min-w-0 flex-1 gap-1.5 pr-1 pl-2 text-left text-13 max-[360px]:pl-1", selected && "font-medium")}
+      >
+        <span className="truncate" title={name}>{name}</span>
+        {selected && <Icon icon={CheckIcon} size={15} />}
+      </Toolbar.Button>
+      {option.efforts.length > 0 && (
+        <div
+          className="flex h-full shrink-0 items-center"
+          onMouseLeave={() => setPreview(undefined)}
+          onBlur={() => setPreview(undefined)}
+        >
+          <Toolbar.Button
+            type="button"
+            aria-label="Auto effort"
+            aria-pressed={effort === null}
+            onMouseEnter={() => setPreview(null)}
+            onFocus={() => setPreview(null)}
+            onClick={() => onPick(null)}
+            className={cx(PICK, "w-16 justify-end pr-1.5 text-12 text-ink-3 hover:text-ink")}
+          >
+            {shown ? effortLabel(shown) : "Auto"}
+          </Toolbar.Button>
+          <div className="flex h-full w-26 items-center max-[360px]:w-23">
+            {option.efforts.map((value, index) => (
+              <Toolbar.Button
+                key={value}
+                type="button"
+                aria-label={`${effortLabel(value)} effort`}
+                aria-pressed={value === effort}
+                onMouseEnter={() => setPreview(value)}
+                onFocus={() => setPreview(value)}
+                onClick={() => onPick(value)}
+                className={cx(PICK, "flex-1 justify-center px-0.5")}
+              >
+                <span className={cx("h-2 w-full rounded-[2px]", index <= level ? "bg-ink" : "bg-line-2")} />
+              </Toolbar.Button>
             ))}
           </div>
         </div>
       )}
-      {models.length === 0 ? (
-        <p>This bot lists {HARNESS_NAMES[agent]}'s models once its computer has run a message. Send it one, then pick again.</p>
-      ) : (
-        <>
-          <div className="model-options" role="radiogroup" aria-label="Model">
-            {models.map((m) => (
-              <button key={m.value} type="button" role="radio" aria-checked={m.value === model} className="model-option" onClick={() => choose(m)}>
-                <span className="model-text">
-                  <span className="model-name">{m.name}</span>
-                  {m.description && <span className="model-description">{m.description}</span>}
-                </span>
-                <span className="model-check" aria-hidden="true">
-                  {m.value === model && <Icon icon={CheckIcon} size={16} />}
-                </span>
-              </button>
-            ))}
-          </div>
-          {option && option.efforts.length > 0 && (
-            <div className="efforts">
-              <span id="effort-title" className="efforts-title">
-                Effort
-              </span>
-              <div className="effort-options" role="radiogroup" aria-labelledby="effort-title">
-                {[null, ...option.efforts].map((e) => (
-                  <button key={e ?? "auto"} type="button" role="radio" aria-checked={e === effort} className="effort-option" onClick={() => setEffort(e)}>
-                    {e === null ? "Auto" : effortLabel(e)}
-                  </button>
-                ))}
-              </div>
-            </div>
-          )}
-          <p className="model-note">{note}</p>
-        </>
-      )}
-      <form method="dialog" className="confirm-actions">
-        <button className="quiet">Cancel</button>
-        {models.length > 0 && (
-          <button className="primary" onClick={() => props.onPick(model, option?.efforts.length ? effort : null, agent)}>
-            Done
-          </button>
-        )}
-      </form>
-    </dialog>
+    </Toolbar.Root>
   );
 }

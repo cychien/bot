@@ -386,6 +386,7 @@ export class Supervisor {
         hot.inflight = event.turn;
         return;
       case "progress":
+      case "ask":
       case "delta":
         return this.out.emit(event);
       case "offers":

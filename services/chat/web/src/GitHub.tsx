@@ -1,11 +1,10 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import type { Settings } from "../../src/config";
 import { ApiError, type GithubSettings, explain, githubOwner, githubOwnerLink, githubRepos, githubSettings, removeGithub, setGithub } from "./api";
 import { NeededBy } from "./Abilities";
-import { type AppProps, ConnectForm, ConnectorToggle } from "./ConnectorAccess";
+import { type AppProps, ConnectForm, ConnectedApp } from "./ConnectorAccess";
 import { Checkbox } from "./ui/field";
-import { GitHubLogo } from "./ui/logos";
-import { Group, Hint, List, Pill, Problem, Row, RowButton, RowIcon } from "./ui/panel";
+import { Hint } from "./ui/panel";
 
 type Access = "read" | "write";
 type Picking = { installation: number; repos: { id: number; slug: string; private: boolean }[] | null; chosen: Map<number, Access> };
@@ -18,12 +17,12 @@ function problemOf(error: unknown): string {
 }
 
 /** The repositories a bot may work on through the account's GitHub installations, each read only or with push. */
-export function GitHub({ bot, info, offline, onInfo, connection: connected }: AppProps) {
+export function GitHub(props: AppProps) {
+  const { bot, info, offline, onInfo, connection: connected } = props;
   const [settings, setSettings] = useState<GithubSettings | null>(null);
   const [dialog, setDialog] = useState<Dialog | null>(null);
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
-  const ref = useRef<HTMLDialogElement>(null);
 
   useEffect(() => {
     if (offline) return;
@@ -48,11 +47,6 @@ export function GitHub({ bot, info, offline, onInfo, connection: connected }: Ap
       live = false;
     };
   }, [bot, offline]);
-
-  useEffect(() => {
-    if (dialog) ref.current?.showModal();
-    else ref.current?.close();
-  }, [dialog]);
 
   async function pick(installation: number, from = settings) {
     const chosen = new Map<number, Access>();
@@ -158,73 +152,26 @@ export function GitHub({ bot, info, offline, onInfo, connection: connected }: Ap
     );
   }
 
-  const repos = settings?.connection?.repos ?? [];
-  const label = settings?.links.find((l) => l.installation === settings.connection?.installation)?.label ?? connected.label;
   return (
-    <Group title="GitHub" action={<ConnectorToggle info={info} id="github" offline={offline || busy} onInfo={onInfo} />}>
-      {problem && !dialog && <Problem>{problem}</Problem>}
-      <List>
-        <Row
-          lead={<RowIcon><GitHubLogo size={15} /></RowIcon>}
-          title={label}
-          detail={settings && `GitHub App · ${repos.length} ${repos.length === 1 ? "repository" : "repositories"}`}
-          trail={settings && <RowButton disabled={offline || busy} onClick={add}>Edit</RowButton>}
-        />
-        {repos.map((r) => (
-          <Row key={r.id} compact title={r.slug} trail={<Pill tone={r.access === "write" ? "ok" : "quiet"}>{r.access === "write" ? "Push" : "Read"}</Pill>} />
-        ))}
-      </List>
+    <ConnectedApp
+      {...props}
+      connection={connected}
+      mode={dialog?.kind === "remove" ? "remove" : picking ? "edit" : null}
+      loading={!settings}
+      busy={busy}
+      problem={problem}
+      invalid={!picking?.chosen.size || !picking.repos}
+      onEdit={add}
+      onClose={() => { setProblem(null); setDialog(null); }}
+      onSave={save}
+      onRemove={() => { setProblem(null); setDialog({ kind: "remove" }); }}
+      onConfirm={() => void act(() => removeGithub(bot))}
+      removeHint="This bot will lose access to your repositories. The GitHub App stays installed for your other bots."
+    >
+      {picker}
       <NeededBy info={info} connector="github" />
       <OwnerSignIn bot={bot} offline={offline} />
-
-      <dialog ref={ref} className="confirm library-dialog info-dialog" aria-labelledby="github-title" onClose={() => setDialog(null)}>
-        {picking && (
-          <form onSubmit={(e) => {
-            e.preventDefault();
-            save();
-          }}>
-            <h3 id="github-title">Repositories it may work on</h3>
-            {picker}
-            {problem && <Problem>{problem}</Problem>}
-            <div className="confirm-actions">
-              <button type="button" className="quiet danger-text" disabled={busy} onClick={() => setDialog({ kind: "remove" })}>
-                Remove access
-              </button>
-              <button type="button" className="quiet" onClick={() => setDialog(null)}>
-                Cancel
-              </button>
-              <button className="primary" disabled={busy || offline || picking.chosen.size === 0}>
-                Save
-              </button>
-            </div>
-          </form>
-        )}
-        {dialog?.kind === "remove" && (
-          <form
-            onSubmit={(e) => {
-              e.preventDefault();
-              if (!busy) void act(() => removeGithub(bot));
-            }}
-          >
-            <h3 id="github-title">Remove its GitHub access?</h3>
-            <p className="muted">It can no longer clone or push any of these repositories. The App stays installed on GitHub for your other bots.</p>
-            {problem && (
-              <p className="error" role="alert">
-                {problem}
-              </p>
-            )}
-            <div className="confirm-actions">
-              <button type="button" className="quiet" onClick={() => setDialog(null)}>
-                Cancel
-              </button>
-              <button className="primary danger" disabled={busy || offline}>
-                Remove
-              </button>
-            </div>
-          </form>
-        )}
-      </dialog>
-    </Group>
+    </ConnectedApp>
   );
 }
 

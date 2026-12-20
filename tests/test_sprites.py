@@ -805,7 +805,7 @@ class Template(Harness):
             (self.tstep("box", "--sprite", "bot-template", "--url", "https://http--bot-template--default--acme.sprites.app",
                         "--project", "template", "--dir-name", "work", "--desk", urls["desk"], "--tools", urls["tools"],
                         "--telemetry", urls["telemetry"], "--gateway", urls["gateway"], "--doorbell-port", "8080",
-                        "--daily-skills-update"), None),
+                        "--daily-skills-update", "--codex-version", template.CODEX_VERSION), None),
             (self.tstep("park"), None),
             (self.tstep("check", "--user", "sprite", "--parked", "--plain"), None),
             (control("checkpoint list bot-template"), None),
@@ -820,6 +820,7 @@ class Template(Harness):
         self.assertEqual((code, err), (0, ""))
         box = next(argv for argv, _ in plane.calls if "sprites-remote.py box " in argv[-1])
         self.assertIn("bot-template-dev--default--acme@sprites.dev", box)
+        self.assertIn("--codex-version " + template.CODEX_VERSION, box[-1])
         self.assertIn((control("checkpoint bot-template-dev t2"), None), plane.calls)
         self.assertFalse(any("bot-template--" in shlex.join(argv) or "bot-template " in shlex.join(argv) for argv, _ in plane.calls))
         self.assertIn(shlex.join(["--desk", "wss://dev-app.hirebucky.com/v1/box/connect", "--tools", "https://dev-tools.hirebucky.com/mcp",
@@ -1143,6 +1144,32 @@ class RemoteSteps(unittest.TestCase):
         self.assertIn(f"update >/dev/null 2>&1 && touch {stamp}) &\n", wrapper)
         self.assertTrue(stamp.is_file())
         self.assertTrue((self.sprite.home / "work").is_dir())
+
+    def test_template_forks_use_the_verified_codex_even_with_an_older_one_on_path(self):
+        source = self.managed_checkout()
+        self.sprite.tool("node", f'#!/bin/sh\nexec {shlex.quote(shutil.which("node"))} "$@"\n')
+        self.sprite.tool("codex", "#!/bin/sh\nexit 1\n")
+        (source / "scripts").mkdir()
+        (source / "scripts/release-runtime.mjs").write_text(
+            'export async function pinCli(id, version) { return { version, digest: id + "-" + version }; }\n')
+        installer = "services/box/src/runtime/artifacts.ts"
+        (source / installer).symlink_to(ROOT / installer)
+        folder = self.sprite.home / ".agents/box"
+        binary = folder / "runtime/baseline" / f"codex-codex-{template.CODEX_VERSION}" / "codex"
+        binary.parent.mkdir(parents=True)
+        binary.write_text("#!/bin/sh\n")
+        args = ("box", "--sprite", "bot-template", "--url", URL, "--project", "template", "--dir-name", "work",
+                "--desk", "wss://d", "--tools", "https://t", "--telemetry", "https://o", "--gateway", "https://g",
+                "--doorbell-port", "8080", "--codex-version", template.CODEX_VERSION)
+        self.assertEqual(self.step(*args)[0], 1)
+        self.assertFalse((folder / "config.json").exists())
+        self.assertEqual(self.sprite.services_calls(), [])
+
+        binary.chmod(0o755)
+        self.assertEqual(self.step(*args), (0, "service http: created\n", ""))
+        self.fake_skit(0)
+        self.assertEqual(self.step("bot", "--sprite", "bot-garden", "--url", URL, "--project", "garden", env={"BOT_TOKEN": BOT})[0], 0)
+        self.assertEqual(json.loads((folder / "config.json").read_text())["codex"], str(binary))
 
     def test_box_needs_the_skills_checkout_to_hold_it(self):
         args = ["box", "--sprite", "project-blog", "--url", URL, "--project", "blog", "--dir-name", "blog", "--desk",

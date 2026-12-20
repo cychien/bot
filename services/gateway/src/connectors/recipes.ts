@@ -18,24 +18,65 @@ export const API_PROVIDERS = {
 } as const;
 
 export type ApiProvider = keyof typeof API_PROVIDERS;
-export type Recipe = { provider: ApiProvider; operations: string[] };
+export type Route = {
+  method: "GET" | "POST";
+  path: string;
+  inputs: Record<string, "string" | "number" | "boolean">;
+  rows?: string;
+  fields: string[];
+};
+export type ApiAccess = { host: string; auth: "bearer" | "x-api-key" };
+export type Definition = ApiAccess & { routes: Record<string, Route> };
+export type Recipe = { operations: string[] } & (
+  | { provider: ApiProvider; definition?: never }
+  | { provider: "api"; definition: ApiAccess }
+  | { provider: "custom"; definition: Definition }
+);
 export type Proposal = Recipe & { reason: string };
 export type ConnectorEdit = { op: "connect"; recipe: Recipe; secret: string } | { op: "toggle"; enabled: boolean } | { op: "remove" };
 export type Outcome = { ok: true; text: string } | { error: string };
 
-export function validRecipe(r: Recipe): boolean {
-  if (!r || typeof r.provider !== "string" || !Object.hasOwn(API_PROVIDERS, r.provider) || !Array.isArray(r.operations)) return false;
-  const allowed = API_PROVIDERS[r.provider].operations;
-  return !!r.operations.length && new Set(r.operations).size === r.operations.length && r.operations.every((op) => typeof op === "string" && Object.hasOwn(allowed, op));
+export const ID = /^[a-z][a-z0-9-]{0,39}$/;
+export const BUILT_INS = { slack: "Slack", github: "GitHub", google: "Google" } as const;
+export const builtIn = (id: string) => Object.hasOwn(BUILT_INS, id);
+
+const object = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v);
+const only = (v: object, keys: string[]) => Object.keys(v).every((k) => keys.includes(k));
+const field = (s: unknown): s is string => typeof s === "string" && /^[A-Za-z][A-Za-z0-9_-]{0,47}$/.test(s) && !/^(constructor|prototype|access_token|token|password|authorization|api[_-]?key|secret|cookie)$/i.test(s);
+
+function validHost(host: unknown): boolean {
+  if (typeof host !== "string" || host.length > 253 || !/^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/.test(host)) return false;
+  return !/(^|\.)(localhost|internal|home|local|arpa|lan|invalid|onion|fly\.io|sprites\.app|hirebucky\.com)$/.test(host) && !host.split(".").some((s) => s.startsWith("xn--"));
 }
 
-export const ID = /^[a-z][a-z0-9-]{0,39}$/;
-export const builtIn = (id: string) => ["github", "slack", "google"].includes(id);
+function validRoute(r: Route): boolean {
+  return object(r) && only(r, ["method", "path", "inputs", "rows", "fields"]) &&
+    (r.method === "GET" || r.method === "POST") &&
+    typeof r.path === "string" && r.path.length <= 200 && /^(?:\/[a-zA-Z0-9_-][a-zA-Z0-9._~-]*)+\/?$/.test(r.path) &&
+    object(r.inputs) && Object.keys(r.inputs).length <= 12 && Object.entries(r.inputs).every(([k, v]) => field(k) && (v === "string" || v === "number" || v === "boolean")) &&
+    (r.rows === undefined || (typeof r.rows === "string" && r.rows.split(".").length <= 4 && r.rows.split(".").every(field))) &&
+    Array.isArray(r.fields) && r.fields.length > 0 && r.fields.length <= 24 && r.fields.every(field) && new Set(r.fields).size === r.fields.length;
+}
+
+export function validRecipe(r: Recipe): boolean {
+  if (!object(r) || !only(r, ["provider", "operations", "definition"]) || typeof r.provider !== "string" || !Array.isArray(r.operations)) return false;
+  if (!r.operations.length || r.operations.length > 8 || new Set(r.operations).size !== r.operations.length || !r.operations.every((s) => typeof s === "string" && ID.test(s))) return false;
+  if (r.provider !== "custom" && r.provider !== "api") {
+    if (!Object.hasOwn(API_PROVIDERS, r.provider) || r.definition !== undefined) return false;
+    return r.operations.every((op) => Object.hasOwn(API_PROVIDERS[r.provider].operations, op));
+  }
+  const d = r.definition;
+  if (!object(d) || !validHost(d.host) || (d.auth !== "bearer" && d.auth !== "x-api-key")) return false;
+  if (r.provider === "api") return only(d, ["host", "auth"]) && r.operations.length === 1 && r.operations[0] === "request";
+  const routes = r.definition.routes;
+  return only(d, ["host", "auth", "routes"]) &&
+    object(routes) && Object.keys(routes).length === r.operations.length && r.operations.every((op) => Object.hasOwn(routes, op) && validRoute(routes[op]!));
+}
 
 export function proposal(args: Record<string, unknown>): Proposal | null {
-  if (Object.keys(args).some((k) => !["id", "provider", "operations", "reason"].includes(k))) return null;
-  const { id, provider, operations, reason } = args;
-  if (typeof id !== "string" || !ID.test(id) || builtIn(id) || typeof reason !== "string" || !reason.trim() || reason.length > 300) return null;
-  const r = { provider, operations } as Recipe;
+  const { id, reason, ...recipe } = args;
+  if (typeof id !== "string" || !ID.test(id) || builtIn(id) || typeof reason !== "string" || !reason.trim() || reason.length > 300 || /https?:\/\/|[\u0000-\u001f]/i.test(reason)) return null;
+  if (recipe.provider === "api" && recipe.operations === undefined) recipe.operations = ["request"];
+  const r = recipe as Recipe;
   return validRecipe(r) ? { ...r, reason: reason.trim() } : null;
 }

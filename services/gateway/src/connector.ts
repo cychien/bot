@@ -90,7 +90,7 @@ export interface SlackLinkView {
 /** Owner actions on Slack, made with the owner's client session; the account is the session's. */
 export interface SlackContract {
   slackLinks(token: string): Promise<SlackLinkView[] | { error: string }>;
-  slackLink(token: string, refreshToken: string): Promise<SlackLinkView | { error: string }>;
+  slackLink(token: string, refreshToken: string, replaceForBot?: string): Promise<SlackLinkView | { error: string }>;
   /** Makes the bot's Slack app and answers where the owner installs it. */
   slackAttach(token: string, bot: string, name: string, team: string): Promise<{ url: string } | { error: string }>;
   slackDetach(token: string, bot: string): Promise<{ ok: true } | { error: string }>;

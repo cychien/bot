@@ -43,7 +43,7 @@ export interface State {
   /** Every bot's tabs, closed ones included, in the order they opened. */
   tabs: TabView[];
   layouts: Record<string, TabLayout>;
-  /** Each tab's loaded messages, by tab id. */
+  /** Keep the latest divider so late history cannot bring an earlier conversation back. */
   messages: Record<string, MessageView[]>;
   live: Record<string, Live>;
   pending: Pending[];
@@ -63,25 +63,56 @@ export interface State {
 
 export const EMPTY: State = { seq: null, bots: [], tabs: [], layouts: {}, messages: {}, live: {}, pending: [], complete: {}, commands: {}, models: {}, catalogs: {}, seen: {}, library: null, infoSeq: {} };
 
-export function cacheChanged(previous: State | null, state: State): boolean {
-  if (!previous) return true;
-  return (Object.keys(state) as (keyof State)[]).some((key) => key !== "live" && state[key] !== previous[key]);
+export function cacheChanges(previous: State | null, state: State) {
+  return {
+    chat: !previous || (Object.keys(state) as (keyof State)[]).some((key) => key !== "live" && key !== "seen" && state[key] !== previous[key]),
+    seen: state.seen !== previous?.seen,
+  };
+}
+
+export function mergeSeen(current: State["seen"], incoming: State["seen"]): State["seen"] {
+  let next = current;
+  for (const [tab, id] of Object.entries(incoming)) {
+    if (id <= (current[tab] ?? 0)) continue;
+    if (next === current) next = { ...current };
+    next[tab] = id;
+  }
+  return next;
 }
 
 export type Action =
   | { kind: "frame"; frame: ServerFrame }
   | { kind: "pending"; pending: Pending }
   | { kind: "older"; tab: string; messages: MessageView[]; complete: boolean }
-  | { kind: "seen"; tab: string }
+  | { kind: "seen"; seen: State["seen"] }
   | { kind: "tab"; tab: TabView }
   | { kind: "select-tab" | "close-tab"; bot: string; id: string }
   | { kind: "bot"; bot: BotView }
   | { kind: "restore"; state: State };
 
+function fromLastDivider(messages: MessageView[]): MessageView[] {
+  const index = messages.findLastIndex((m) => m.role === "divider");
+  return index > 0 ? messages.slice(index) : messages;
+}
+
+function currentHistories(messages: State["messages"]): State["messages"] {
+  return Object.fromEntries(Object.entries(messages).map(([tab, list]) => [tab, fromLastDivider(list)]));
+}
+
+export function visibleInChat({ card }: MessageView): boolean {
+  return card?.ability !== "bucky" || card.card !== "change";
+}
+
+export function conversationOf(state: State, tab: string) {
+  const messages = state.messages[tab]?.filter(visibleInChat) ?? [];
+  if (messages[0]?.role === "divider") return { messages: messages.slice(1), complete: true };
+  return { messages, complete: state.complete[tab] ?? false };
+}
+
 function merge(list: MessageView[], add: MessageView[]): MessageView[] {
   const byId = new Map(list.map((m) => [m.id, m]));
   for (const m of add) byId.set(m.id, m);
-  return [...byId.values()].sort((a, b) => a.id - b.id);
+  return fromLastDivider([...byId.values()].sort((a, b) => a.id - b.id));
 }
 
 function withMessage(state: State, message: MessageView): State {
@@ -186,6 +217,8 @@ export function reduce(state: State, action: Action): State {
       if (!Array.isArray(action.state.tabs) || action.state.catalogs === undefined) return state;
       return {
         ...action.state,
+        messages: currentHistories(action.state.messages),
+        seen: mergeSeen(action.state.seen ?? {}, state.seen),
         seq: action.state.bots.some((bot) => !bot.avatarSeed) ? null : action.state.seq,
         layouts: layoutsFor(action.state, action.state.layouts),
         models: action.state.models ?? {},
@@ -214,8 +247,8 @@ export function reduce(state: State, action: Action): State {
     case "bot":
       return withBot(state, action.bot);
     case "seen": {
-      const last = state.messages[action.tab]?.at(-1)?.id ?? 0;
-      return last > (state.seen[action.tab] ?? 0) ? { ...state, seen: { ...state.seen, [action.tab]: last } } : state;
+      const seen = mergeSeen(state.seen, action.seen);
+      return seen === state.seen ? state : { ...state, seen };
     }
     case "frame":
       return frame(state, action.frame);
@@ -227,7 +260,7 @@ function frame(state: State, f: ServerFrame): State {
     case "snapshot": {
       const messages: Record<string, MessageView[]> = {};
       for (const m of f.messages) (messages[m.tab] ??= []).push(m);
-      let next: State = { ...state, seq: f.seq, bots: f.bots, tabs: f.tabs, layouts: layoutsFor(f, state.layouts), messages, live: {}, complete: {}, commands: f.commands ?? {}, models: f.models ?? {}, catalogs: f.catalogs ?? {} };
+      let next: State = { ...state, seq: f.seq, bots: f.bots, tabs: f.tabs, layouts: layoutsFor(f, state.layouts), messages: currentHistories(messages), live: {}, complete: {}, commands: f.commands ?? {}, models: f.models ?? {}, catalogs: f.catalogs ?? {} };
       for (const t of f.turns) next = withTurn(next, t);
       const known = new Set(f.messages.map((m) => m.clientId));
       return { ...next, pending: state.pending.filter((p) => !known.has(p.clientId)) };
@@ -305,7 +338,7 @@ export function markOf(state: State, tab: TabView): Mark {
   if (messages.some((m) => m.card?.ability === "bucky" && m.card.card === "question" && m.card.state === "open")) return "question";
   if (tab.running) return "running";
   if (tab.queued) return "queued";
-  const last = messages.filter((m) => m.role !== "owner").at(-1);
+  const last = messages.findLast((m) => m.role !== "owner" && m.role !== "divider" && visibleInChat(m));
   return last && last.id > (state.seen[tab.id] ?? 0) ? "unread" : null;
 }
 

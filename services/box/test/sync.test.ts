@@ -31,7 +31,7 @@ describe("applyBundle", () => {
     assert.equal(readFileSync(join(skills, "weekly", "references", "notes.md"), "utf8"), "n");
     assert.equal(readlinkSync(join(claude, "weekly")), join(skills, "weekly"));
     assert.equal(readFileSync(join(claude, "weekly", "SKILL.md"), "utf8"), "---\ndescription: weekly\n---\n");
-    assert.deepEqual(JSON.parse(readFileSync(paths.manifest, "utf8")), { homeVersion: 2, rev: 3, skills: ["weekly", "draft"], abilities: { abilities: [], targets: [], skit: false }, installs: [] });
+    assert.deepEqual(JSON.parse(readFileSync(paths.manifest, "utf8")), { homeVersion: 5, rev: 3, skills: ["weekly", "draft"], abilities: { abilities: [], targets: [], skit: false }, installs: [] });
 
     applyBundle(paths, bundle(4, [skill("weekly")], ""));
     assert.equal(existsSync(join(skills, "draft")), false);
@@ -109,15 +109,18 @@ describe("applyBundle", () => {
 });
 
 describe("ConfigSync", () => {
-  test("replaces old file-based memory guidance on a box upgrade even at the same revision", async () => {
+  test("refreshes task and memory guidance on a box upgrade even at the same revision", async () => {
     const { paths } = machine();
     mkdirSync(join(paths.home.root, "box"), { recursive: true });
-    writeFileSync(paths.manifest, JSON.stringify({ rev: 5, skills: [] }));
+    writeFileSync(paths.manifest, JSON.stringify({ homeVersion: 4, rev: 5, skills: [] }));
     writeFileSync(paths.home.agents, "Save memories in files.");
     const sync = new ConfigSync(paths, { url: new URL("https://app.example.com/v1/box/config"), token: "t" }, () => {}, () => {}, (async () => Response.json(bundle(5, []))) as typeof fetch);
     sync.need(5);
     while (sync.busy()) await new Promise((r) => setTimeout(r, 1));
-    assert.ok(readFileSync(paths.home.agents, "utf8").includes(MEMORY_RULES));
+    const instructions = readFileSync(paths.home.agents, "utf8");
+    assert.ok(instructions.includes(MEMORY_RULES));
+    assert.ok(instructions.includes(BUCKY_RULES));
+    assert.doesNotMatch(instructions, /Save memories in files/);
   });
 
   test("pulls the newest revision once, reports it, and answers a revision it holds at once", async () => {

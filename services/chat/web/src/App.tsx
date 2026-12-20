@@ -15,7 +15,7 @@ import { Link, type LinkState } from "./socket";
 import { holdTerminal } from "./terminalHold";
 import { terminalSize } from "./terminalSize";
 import type { HarnessId } from "../../src/wire";
-import { EMPTY, cacheChanged, type State, closedTabs, liveTurn, mainTabOf, markOf, openTabs, reduce, runningCount, tabLayout } from "./store";
+import { EMPTY, type State, closedTabs, conversationOf, liveTurn, mainTabOf, markOf, openTabs, reduce, runningCount, tabLayout } from "./store";
 
 const Chat = lazy(() => import("./Chat").then((m) => ({ default: m.Chat })));
 const SignIn = lazy(() => import("./SignIn").then((m) => ({ default: m.SignIn })));
@@ -84,10 +84,9 @@ function Home({ onSignedOut }: { onSignedOut: () => void }) {
   }, []);
 
   useEffect(() => {
-    if (loaded && cacheChanged(saved.current, state)) {
-      saved.current = state;
-      void save(state);
-    }
+    if (!loaded) return;
+    void save(state, saved.current);
+    saved.current = state;
   }, [state, loaded]);
 
   useEffect(() => {
@@ -264,7 +263,7 @@ function Home({ onSignedOut }: { onSignedOut: () => void }) {
   const tabId = tab?.id ?? null;
   const visible = new Set(layout?.open);
   if (tabId) visible.add(tabId);
-  const sessions = tabs.map((tab) => ({ tab, mark: markOf(state, tab), open: visible.has(tab.id) }));
+  const sessions = tabs.filter((tab) => !tab.automation || tab.closedAt === null).map((tab) => ({ tab, mark: markOf(state, tab), open: visible.has(tab.id) }));
   const sendHere = useCallback((text: string, attachments: AttachmentRef[]) => {
     if (selected && tabId) send(selected, tabId, text, attachments);
   }, [send, selected, tabId]);
@@ -280,9 +279,33 @@ function Home({ onSignedOut }: { onSignedOut: () => void }) {
     }
   }, [selected, requested, tabId, layout?.active, link]);
 
+  const reads = useRef<BroadcastChannel | null>(null);
   useEffect(() => {
-    if (tabId && document.visibilityState === "visible") dispatch({ kind: "seen", tab: tabId });
-  }, [tabId, state.messages]);
+    if (typeof BroadcastChannel === "undefined") return;
+    const channel = new BroadcastChannel("bucky-seen");
+    reads.current = channel;
+    channel.onmessage = ({ data }: MessageEvent<State["seen"]>) => dispatch({ kind: "seen", seen: data });
+    return () => channel.close();
+  }, []);
+
+  const latest = tabId ? state.messages[tabId]?.at(-1)?.id ?? 0 : 0;
+  const seen = tabId ? state.seen[tabId] ?? 0 : 0;
+  useEffect(() => {
+    if (!tabId || latest <= seen) return;
+    const markSeen = () => {
+      if (document.visibilityState !== "visible") return;
+      const update = { [tabId]: latest };
+      dispatch({ kind: "seen", seen: update });
+      reads.current?.postMessage(update);
+    };
+    if (document.visibilityState === "visible") return markSeen();
+    document.addEventListener("visibilitychange", markSeen);
+    window.addEventListener("focus", markSeen);
+    return () => {
+      document.removeEventListener("visibilitychange", markSeen);
+      window.removeEventListener("focus", markSeen);
+    };
+  }, [tabId, latest, seen]);
 
   // The Desk pushes nothing about the tab a device has in front of the owner.
   useEffect(() => {
@@ -382,10 +405,9 @@ function Home({ onSignedOut }: { onSignedOut: () => void }) {
                 commands={state.commands[bot.id] ?? []}
                 infoSeq={state.infoSeq[bot.id]}
                 catalogs={state.catalogs[bot.id] ?? {}}
-                messages={state.messages[tab.id] ?? []}
+                {...conversationOf(state, tab.id)}
                 pending={state.pending.filter((p) => (p.tab ?? mainTabOf(p.bot)) === tab.id)}
                 live={liveTurn(state, tab.id)}
-                complete={state.complete[tab.id] ?? false}
                 onRename={(title) => tabFrame({ t: "tab", op: "rename", bot: bot.id, tab: tab.id, title })}
                 onCloseTab={closeTab}
                 onModel={(model, effort, harness) => pickModel(bot, tab, model, effort, harness)}
@@ -428,11 +450,11 @@ function Home({ onSignedOut }: { onSignedOut: () => void }) {
               currentTab={tabId}
               onNewTab={() => newTab(bot.id)}
               sessions={sessions}
+              runs={tabs.filter((tab) => tab.automation)}
               offline={link !== "open"}
               wide={wide}
               onBack={() => toggleInfo(bot.id)}
               onOpenTab={(id) => open(bot.id, false, id)}
-              onCloseTab={closeTab}
               onDeleteTab={deleteTab}
               onHarness={(harness) => linkRef.current?.send({ t: "harness", bot: bot.id, harness }) ?? false}
               onAvatar={(image) => linkRef.current?.send({ t: "avatar", bot: bot.id, image })}

@@ -53,6 +53,75 @@ it("binds a reviewed operation to one bot in one Vault and sends a credential on
   expect(await call()).toHaveProperty("error");
 });
 
+const access = {
+  provider: "api" as const, operations: ["request"],
+  definition: { host: "orders.example.com", auth: "bearer" as const },
+};
+const request = (input: Record<string, unknown>) => call(garden, "request", input);
+
+it("uses a single sealed grant for different endpoints, methods and replacement keys", async () => {
+  const grant = { op: "connect" as const, recipe: access, secret };
+  expect(await rpc.editConnector(owner, garden, ads, grant)).toEqual({ ok: true });
+  const stored = await runInDurableObject(vault(env, FOUNDER), (_, state) => state.storage.sql.exec("SELECT * FROM connector_access").toArray());
+  expect(JSON.stringify(stored)).not.toContain(secret);
+  const sent = vi.spyOn(globalThis, "fetch").mockImplementation(async () => Response.json({ orders: [{ id: 7, access_token: "another-token", nested: { apiKey: secret, active: true } }] }));
+  const input = { method: "GET", path: "/orders", query: { tag: ["a & b", "c"], limit: 2 } };
+  expect(await call("neighbor" as BotId, "request", input)).toHaveProperty("error");
+  expect(await call(garden, "balance", input)).toHaveProperty("error");
+  expect(sent).not.toHaveBeenCalled();
+  expect(await request(input)).toEqual({ ok: true, text: JSON.stringify({ status: 200, data: { orders: [{ id: 7, nested: { active: true } }] } }) });
+  expect(sent.mock.calls[0]![0]).toBe("https://orders.example.com/orders?tag=a+%26+b&tag=c&limit=2");
+  const body = { labels: ["paid"], address: { city: "Taipei" } };
+  expect(await request({ method: "PATCH", path: "/v2/orders/7", body })).toHaveProperty("ok", true);
+  expect(sent.mock.calls[1]![0]).toBe("https://orders.example.com/v2/orders/7");
+  expect(sent.mock.calls[1]![1]).toMatchObject({ method: "PATCH", body: JSON.stringify(body), redirect: "manual" });
+  for (const [, init] of sent.mock.calls) expect(new Headers(init!.headers).get("authorization")).toBe("Bearer " + secret);
+  await rpc.editConnector(owner, garden, ads, { op: "toggle", enabled: false });
+  expect(await request(input)).toHaveProperty("error");
+  await rpc.editConnector(owner, garden, ads, { ...grant, secret: "new-test-key" });
+  expect(await request(input)).toHaveProperty("error");
+  await rpc.editConnector(owner, garden, ads, { op: "toggle", enabled: true });
+  sent.mockImplementationOnce(async () => new Response(null, { status: 204 }));
+  expect(await request({ method: "DELETE", path: "/orders/7" })).toEqual({ ok: true, text: '{"status":204}' });
+  expect(new Headers(sent.mock.calls[2]![1]!.headers).get("authorization")).toBe("Bearer new-test-key");
+  await rpc.editConnector(owner, garden, ads, { op: "remove" });
+  expect(await request(input)).toHaveProperty("error");
+  expect(sent).toHaveBeenCalledTimes(3);
+});
+
+it("rejects destination and header overrides, redirects, reflected keys and unsafe results", async () => {
+  const definition = { ...access.definition, auth: "x-api-key" as const };
+  const ask = { id: ads, reason: "Read orders", provider: "api", definition };
+  for (const change of [{ host: "127.0.0.1" }, { host: "api.example.com:443" }, { auth: "query" }, { routes: {} }, { secret }]) {
+    expect(proposal({ ...ask, definition: { ...definition, ...change } })).toBeNull();
+  }
+  expect(proposal({ ...ask, operations: ["anything"] })).toBeNull();
+  expect(await rpc.editConnector(owner, garden, ads, { op: "connect", recipe: { ...access, definition }, secret })).toEqual({ ok: true });
+  const sent = vi.spyOn(globalThis, "fetch").mockImplementation(async () => Response.json({ id: 1 }));
+  const input = { method: "GET", path: "/orders" };
+  for (const change of [
+    { host: "other.example.com" }, { url: "https://other.example.com" }, { method: "CONNECT" }, { headers: { host: "elsewhere" } },
+    { path: "//other.example.com" }, { path: "https://other.example.com" }, { path: "/\\other.example.com" }, { path: "/a/%2e%2e/b" },
+    { path: "/orders?token=a" }, { query: { token: "abc" } }, { query: { a: { b: 1 } } }, { body: {} }, { method: "PUT", body: { huge: "大".repeat(30000) } },
+  ]) expect(await request({ ...input, ...change })).toHaveProperty("error");
+  expect(sent).not.toHaveBeenCalled();
+  for (const response of [
+    Response.redirect("https://other.example.com"), new Response(secret, { status: 400 }), Response.json({ nested: [{ value: secret }] }),
+    Response.json({ [secret]: 1 }), Response.json({ value: btoa(secret) }), Response.json({ huge: "x".repeat(262144) }),
+  ]) {
+    sent.mockImplementationOnce(async () => response);
+    const result = await request(input);
+    expect(result).toHaveProperty("error");
+    expect(JSON.stringify(result)).not.toContain(secret);
+  }
+  expect(sent).toHaveBeenCalledTimes(6);
+  for (const [url, init] of sent.mock.calls) {
+    expect(url).toBe("https://orders.example.com/orders");
+    expect(init!.redirect).toBe("manual");
+    expect(new Headers(init!.headers).get("x-api-key")).toBe(secret);
+  }
+});
+
 it("limits Meta reports to supported date ranges and returns aggregates without paging links", async () => {
   await rpc.editConnector(owner, garden, ads, { op: "connect", recipe: { provider: "meta", operations: ["insights"] }, secret });
   const sent = vi.spyOn(globalThis, "fetch").mockImplementation(async () => Response.json({ data: [{ spend: "9.00", clicks: "4", token: secret }], paging: { next: secret } }));
@@ -91,4 +160,89 @@ it("checks paused built-in connectors before minting or posting", async () => {
   expect(await store.githubScope(garden)).toBeNull();
   await rpc.editConnector(owner, garden, "google", { op: "toggle", enabled: true });
   expect(await store.googleAccess(FOUNDER, garden, "gmail")).toMatchObject({ error: expect.stringContaining("no Google connector") });
+});
+
+const search = { method: "GET" as const, path: "/v1/issues", inputs: { page: "number" as const }, rows: "data.items", fields: ["id", "title"] };
+const custom = {
+  provider: "custom" as const, operations: ["issues"],
+  definition: { host: "api.example.com", auth: "bearer" as const, routes: { issues: search } },
+};
+
+it("restricts a new API to the approved host, operation, inputs and response fields through revocation", async () => {
+  const grant = { op: "connect" as const, recipe: custom, secret };
+  const use = () => call(garden, "issues", { page: 1 });
+  expect(await rpc.editConnector(owner, garden, ads, grant)).toEqual({ ok: true });
+  const sent = vi.spyOn(globalThis, "fetch").mockImplementation(async () => Response.json({ data: { items: [{ id: 1, title: "Report", debug: secret }] } }));
+  expect(await call("neighbor" as BotId, "issues", { page: 1 })).toHaveProperty("error");
+  expect(await call(garden, "write", {})).toHaveProperty("error");
+  for (const input of [{}, { page: "1" }, { page: 1, host: "other.example.com" }, { page: 1, method: "POST" }]) {
+    expect(await call(garden, "issues", input)).toHaveProperty("error");
+  }
+  expect(sent).not.toHaveBeenCalled();
+  expect(await use()).toEqual({ ok: true, text: JSON.stringify({ values: [{ id: 1, title: "Report" }], more: false }) });
+  const [url, init] = sent.mock.calls[0]!;
+  expect(url).toBe("https://api.example.com/v1/issues?page=1");
+  expect(init).toMatchObject({ method: "GET", redirect: "manual", cache: "no-store" });
+  expect(new Headers(init!.headers).get("authorization")).toBe("Bearer " + secret);
+  await rpc.editConnector(owner, garden, ads, { op: "toggle", enabled: false });
+  expect(await use()).toHaveProperty("error");
+  expect(sent).toHaveBeenCalledTimes(1);
+  await rpc.editConnector(owner, garden, ads, { op: "toggle", enabled: true });
+  expect(await use()).toHaveProperty("ok", true);
+  for (const response of [
+    () => Response.redirect("https://other.example.com"),
+    () => Response.json({ data: { items: [{ title: secret }] } }),
+    () => Response.json({ data: { items: [{ title: { nested: secret } }] } }),
+    () => Response.json({ data: { items: [{ id: 1 }], unused: "x".repeat(262144) } }),
+    () => new Response(secret, { status: 403 }),
+  ]) {
+    sent.mockImplementationOnce(async () => response());
+    const result = await use();
+    expect(result).toHaveProperty("error");
+    expect(JSON.stringify(result)).not.toContain(secret);
+  }
+  await rpc.editConnector(owner, garden, ads, { op: "remove" });
+  expect(await use()).toHaveProperty("error");
+  expect(sent).toHaveBeenCalledTimes(7);
+});
+
+it("only POSTs declared typed fields to the exact owner-approved path", async () => {
+  const route = { method: "POST" as const, path: "/tickets", inputs: { title: "string" as const }, fields: ["id"] };
+  const definition = { host: "support.example.com", auth: "x-api-key" as const, routes: { ticket: route } };
+  const recipe = { provider: "custom" as const, operations: ["ticket"], definition };
+  expect(await rpc.editConnector(owner, garden, ads, { op: "connect", recipe, secret })).toEqual({ ok: true });
+  const sent = vi.spyOn(globalThis, "fetch").mockImplementation(async () => Response.json({ id: "t1", customer: secret }));
+  expect(await call(garden, "ticket", { title: "Login" })).toEqual({ ok: true, text: JSON.stringify({ values: [{ id: "t1" }], more: false }) });
+  const [url, init] = sent.mock.calls[0]!;
+  expect(url).toBe("https://support.example.com/tickets");
+  expect(init).toMatchObject({ method: "POST", body: JSON.stringify({ title: "Login" }) });
+  expect(new Headers(init!.headers).get("x-api-key")).toBe(secret);
+});
+
+it("rejects private destinations, redirects in paths, credentials, and undeclared routes", async () => {
+  const ask = { id: ads, reason: "Get feedback", ...custom };
+  expect(proposal(ask)).toEqual({ reason: ask.reason, ...custom });
+  for (const host of ["127.0.0.1", "localhost", "private.local", "169.254.169.254", "api.internal", "[::1]", "0x7f000001", "https://other.com", "example.com:8443", "a@other.com", "example.com/path", "fly.io"]) {
+    expect(proposal({ ...ask, definition: { ...custom.definition, host } }), host).toBeNull();
+  }
+  for (const change of [{ path: "//other.com" }, { path: "/v1/../me" }, { path: "/v1?key=x" }, { path: "/%2e%2e" }, { method: "DELETE" }, { headers: {} }, { fields: ["token"] }, { inputs: { secret: "string" } }]) {
+    expect(proposal({ ...ask, definition: { ...custom.definition, routes: { issues: { ...search, ...change } } } })).toBeNull();
+  }
+  const bad = { ...custom, definition: { ...custom.definition, routes: { issues: search, extra: search } } };
+  expect(await rpc.editConnector(owner, garden, ads, { op: "connect", recipe: bad, secret })).toHaveProperty("error");
+});
+
+it("routes development calls only to the authenticated loopback service and never follows redirects", async () => {
+  const sent = vi.spyOn(globalThis, "fetch").mockImplementation(async () => Response.redirect("https://other.example.com"));
+  await runInDurableObject(vault(env, FOUNDER), async (_, state) => {
+    const { ConnectorStore } = await import("../src/connectors/api");
+    const store = new ConnectorStore(state.storage.sql, { ...env, CUSTOM_CONNECTOR_EGRESS: "development", CONNECTOR_DEV_PORT: "52431", CONNECTOR_DEV_TOKEN: "demo-only" });
+    expect(await store.edit(FOUNDER, garden, ads, { op: "connect", recipe: custom, secret })).toEqual({ ok: true });
+    expect(await store.call(FOUNDER, garden, ads, "issues", { page: 1 })).toEqual({ error: "The provider returned HTTP 302." });
+  });
+  expect(sent).toHaveBeenCalledTimes(1);
+  const [url, init] = sent.mock.calls[0]!;
+  expect(url).toBe("http://127.0.0.1:52431");
+  expect(new Headers(init!.headers).get("x-dev-target")).toBe("https://api.example.com/v1/issues?page=1");
+  expect(new Headers(init!.headers).get("x-dev-token")).toBe("demo-only");
 });

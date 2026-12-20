@@ -1,29 +1,31 @@
-import { useEffect, useId, useRef, useState } from "react";
+import { Delete02Icon } from "@hugeicons/core-free-icons";
+import { useEffect, useId, useState } from "react";
 import type { SlackLinkView } from "../../../gateway/src/connector";
-import { ApiError, attachSlack, detachSlack, linkSlack, setSlackCanAsk, slackLinks } from "./api";
+import { ApiError, attachSlack, detachSlack, linkSlack, replaceSlackToken, setSlackCanAsk, slackLinks } from "./api";
 import { NeededBy } from "./Abilities";
-import { type AppProps, ConnectForm, ConnectorToggle } from "./ConnectorAccess";
+import { type AppProps, ConnectForm, ConnectedApp } from "./ConnectorAccess";
+import { Button, IconButton } from "./ui/button";
 import { Step, Steps } from "./ui/dialog";
 import { Field, Input } from "./ui/field";
-import { SlackLogo } from "./ui/logos";
-import { Group, List, Problem, Row, RowButton, RowIcon } from "./ui/panel";
+import { Hint } from "./ui/panel";
 
 type Person = { id: string; name: string };
-type Dialog = { kind: "people"; people: Person[] } | { kind: "remove" };
+type Mode = "edit" | "token" | "remove";
 
 function problemOf(error: unknown): string {
   return error instanceof ApiError ? error.message : "Could not reach the server. Check the connection and try again.";
 }
 
 /** The bot's Slack: its own app in a workspace the account linked, and who besides the owner may ask it there. */
-export function Slack({ bot, info, offline, onInfo, connection }: AppProps) {
+export function Slack(props: AppProps) {
+  const { bot, info, offline, onInfo, connection } = props;
   const field = useId();
   const [token, setToken] = useState("");
   const [links, setLinks] = useState<SlackLinkView[] | null>(null);
-  const [dialog, setDialog] = useState<Dialog | null>(null);
+  const [mode, setMode] = useState<Mode | null>(null);
+  const [people, setPeople] = useState<Person[]>([]);
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
-  const ref = useRef<HTMLDialogElement>(null);
 
   useEffect(() => {
     if (connection || offline) return;
@@ -37,10 +39,11 @@ export function Slack({ bot, info, offline, onInfo, connection }: AppProps) {
     };
   }, [connection, offline]);
 
-  useEffect(() => {
-    if (dialog) ref.current?.showModal();
-    else ref.current?.close();
-  }, [dialog]);
+  function show(next: Mode | null) {
+    setProblem(null);
+    setToken("");
+    setMode(next);
+  }
 
   async function act<T>(work: () => Promise<T>): Promise<T | null> {
     setBusy(true);
@@ -68,11 +71,18 @@ export function Slack({ bot, info, offline, onInfo, connection }: AppProps) {
     await install(made.team);
   }
 
-  async function savePeople(people: Person[]) {
-    const next = await act(() => setSlackCanAsk(bot, people.map((p) => ({ id: p.id.trim(), name: p.name.trim() })).filter((p) => p.id || p.name)));
+  const members = people.map((p) => ({ id: p.id.trim(), name: p.name.trim() })).filter((p) => p.id || p.name);
+  const peopleChanged = members.length !== connection?.canAsk.length || members.some((p, i) => p.id !== connection?.canAsk[i]?.id || p.name !== connection?.canAsk[i]?.name);
+
+  async function save() {
+    if (mode === "token") {
+      if (await act(() => replaceSlackToken(bot, token.trim()))) show(null);
+      return;
+    }
+    const next = await act(() => setSlackCanAsk(bot, members));
     if (next) {
       onInfo(next);
-      setDialog(null);
+      show(null);
     }
   }
 
@@ -80,12 +90,11 @@ export function Slack({ bot, info, offline, onInfo, connection }: AppProps) {
     const next = await act(() => detachSlack(bot));
     if (next) {
       onInfo(next);
-      setDialog(null);
+      show(null);
     }
   }
 
-  const workspace = links?.[0] ?? null;
-  const allowed = connection?.canAsk ?? [];
+  const workspace = links?.find((l) => !import.meta.env.DEV || l.team !== "TBUCKYLOCAL");
 
   if (!connection) {
     return (
@@ -120,111 +129,51 @@ export function Slack({ bot, info, offline, onInfo, connection }: AppProps) {
     );
   }
 
+  function update(index: number, patch: Partial<Person>) {
+    setPeople((list) => list.map((p, i) => i === index ? { ...p, ...patch } : p));
+  }
+
   return (
-    <Group title="Slack" action={<ConnectorToggle info={info} id="slack" offline={offline || busy} onInfo={onInfo} />}>
-      {problem && !dialog && <Problem>{problem}</Problem>}
-      <List>
-        <Row
-          lead={<RowIcon><SlackLogo size={15} /></RowIcon>}
-          title={connection.label}
-          detail={allowed.length === 0 ? "Answers only you" : `Answers you, ${names(allowed.map((p) => p.name))}`}
-          trail={
-            <RowButton disabled={offline || busy} onClick={() => setDialog({ kind: "people", people: allowed.length ? allowed : [{ id: "", name: "" }] })}>
-              Edit
-            </RowButton>
-          }
-        />
-      </List>
-      <NeededBy info={info} connector="slack" />
-
-      <dialog ref={ref} className="confirm library-dialog info-dialog" aria-labelledby="slack-title" onClose={() => setDialog(null)}>
-        {dialog?.kind === "people" && (
-          <form
-            onSubmit={(e) => {
-              e.preventDefault();
-              if (!busy) void savePeople(dialog.people);
-            }}
-          >
-            <h3 id="slack-title">Who may ask it in Slack</h3>
-            <p className="field-note muted">
-              It always answers you. Add the people it should also answer, by their Slack member ID (in their profile, under the ⋯ menu, Copy member ID). Anyone else gets a private note that it answers only you.
-            </p>
-            <ul className="people-list">
-              {dialog.people.map((p, i) => (
-                <li key={i} className="people-row">
-                  <input
-                    className="field"
-                    aria-label="Name"
-                    placeholder="Name"
-                    value={p.name}
-                    onChange={(e) => setDialog({ kind: "people", people: dialog.people.map((q, j) => (j === i ? { ...q, name: e.target.value } : q)) })}
-                  />
-                  <input
-                    className="field"
-                    aria-label="Member ID"
-                    placeholder="U0123ABCD"
-                    value={p.id}
-                    autoCapitalize="characters"
-                    spellCheck={false}
-                    onChange={(e) => setDialog({ kind: "people", people: dialog.people.map((q, j) => (j === i ? { ...q, id: e.target.value.toUpperCase() } : q)) })}
-                  />
-                  <button type="button" className="quiet small-link" aria-label={`Remove ${p.name || "this person"}`} onClick={() => setDialog({ kind: "people", people: dialog.people.filter((_, j) => j !== i) })}>
-                    Remove
-                  </button>
-                </li>
-              ))}
-            </ul>
-            <button type="button" className="quiet small-link add-person" onClick={() => setDialog({ kind: "people", people: [...dialog.people, { id: "", name: "" }] })}>
-              Add a person
-            </button>
-            {problem && (
-              <p className="error" role="alert">
-                {problem}
-              </p>
-            )}
-            <div className="confirm-actions">
-              <button type="button" className="quiet danger-text" disabled={busy} onClick={() => setDialog({ kind: "remove" })}>
-                Remove from Slack
-              </button>
-              <button type="button" className="quiet" onClick={() => setDialog(null)}>
-                Cancel
-              </button>
-              <button className="primary" disabled={busy || offline}>
-                Save
-              </button>
-            </div>
-          </form>
-        )}
-        {dialog?.kind === "remove" && (
-          <form
-            onSubmit={(e) => {
-              e.preventDefault();
-              if (!busy) void remove();
-            }}
-          >
-            <h3 id="slack-title">Remove it from Slack?</h3>
-            <p className="muted">This deletes the bot's Slack app from {connection?.label ?? "the workspace"}. Its rules that run on Slack stay, and wait until you add it again.</p>
-            {problem && (
-              <p className="error" role="alert">
-                {problem}
-              </p>
-            )}
-            <div className="confirm-actions">
-              <button type="button" className="quiet" onClick={() => setDialog(null)}>
-                Cancel
-              </button>
-              <button className="primary danger" disabled={busy || offline}>
-                Remove
-              </button>
-            </div>
-          </form>
-        )}
-      </dialog>
-    </Group>
+    <ConnectedApp
+      {...props}
+      connection={connection}
+      busy={busy}
+      mode={mode}
+      problem={problem}
+      onEdit={() => { setPeople(connection.canAsk); show("edit"); }}
+      onClose={() => show(null)}
+      onSave={save}
+      onRemove={() => show("remove")}
+      onConfirm={remove}
+      invalid={mode === "token" ? !token.trim() : !peopleChanged}
+      saveLabel={mode === "token" ? "Replace token" : "Save"}
+      removeHint={`This deletes the bot’s app from ${connection.label}. Slack triggers will wait until you reconnect.`}
+    >
+      {mode === "token" ? (
+        <Field htmlFor={field} label="New Refresh Token" required hint="Use a Slack app configuration token from this workspace. This updates the token for all your bots in the workspace.">
+          <Input id={field} value={token} type="password" autoComplete="new-password" placeholder="xoxe-…" autoCapitalize="off" autoCorrect="off" spellCheck={false} required onChange={(e) => setToken(e.target.value)} />
+        </Field>
+      ) : mode === "edit" && (
+        <>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="text-14 font-medium">Refresh Token</span>
+            <Button size="sm" disabled={busy || peopleChanged} onClick={() => show("token")}>Replace token</Button>
+          </div>
+          <div className="grid min-w-0 gap-2 border-0 border-t border-solid border-line pt-4">
+            <h3 className="m-0 text-14 font-medium">Who can ask in Slack</h3>
+            <Hint>Your bot always answers you. Add others by copying their member ID from their Slack profile.</Hint>
+            {people.map((person, index) => (
+              <div key={index} className="grid grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto] items-center gap-2">
+                <Input aria-label="Name" placeholder="Name" value={person.name} onChange={(e) => update(index, { name: e.target.value })} />
+                <Input aria-label="Member ID" placeholder="Member ID" value={person.id} spellCheck={false} onChange={(e) => update(index, { id: e.target.value.toUpperCase() })} />
+                <IconButton icon={Delete02Icon} label={`Remove ${person.name || "this person"}`} onClick={() => setPeople(people.filter((_, i) => i !== index))} />
+              </div>
+            ))}
+            <Button className="mt-1 justify-self-start" size="sm" disabled={busy} onClick={() => setPeople([...people, { name: "", id: "" }])}>Add a person</Button>
+          </div>
+          <NeededBy info={info} connector="slack" />
+        </>
+      )}
+    </ConnectedApp>
   );
-}
-
-/** "Ana", "Ana and Chen", "Ana, Chen and Lee". */
-function names(list: string[]): string {
-  return list.length < 2 ? list.join("") : `${list.slice(0, -1).join(", ")} and ${list.at(-1)}`;
 }

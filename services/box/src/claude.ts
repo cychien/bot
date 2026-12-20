@@ -51,7 +51,7 @@ export function spawnSpec(
       session.id,
       "--mcp-config",
       mcpConfig(config, session.id, owner),
-      ...claudeArgs(botHome(base.HOME ?? homedir())),
+      ...claudeArgs(botHome(base.HOME ?? homedir()), !!owner),
       ...choiceArgs(config, choice),
     ],
     env: { ...childEnv(base, config.modelAuth, config, machine), ...(owner ? { [SECRET_ENV]: owner.secret } : {}) },

@@ -225,7 +225,6 @@ export function AbilityCard({ card, host }: { card: CardView; host: CardHost }) 
       "bucky.connector": remote("bucky.connector"),
       "bucky.resolve": remote("bucky.resolve"),
       "bucky.undo": remote("bucky.undo"),
-      "bucky.decide": remote("bucky.decide"),
       "bucky.command": async () => setProblem("This button is not available yet."),
     };
   }, [card.id, host, state]);

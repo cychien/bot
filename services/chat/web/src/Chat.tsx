@@ -1,6 +1,5 @@
 import { Tabs } from "@base-ui/react/tabs";
 import {
-  ArrowDown01Icon,
   ArrowDown02Icon,
   ArrowLeft01Icon,
   ArrowUp02Icon,
@@ -21,7 +20,7 @@ import { RING_AGAIN_MS, RUNNING_TABS } from "../../src/model";
 import { CODEX_SIGN_IN, type HarnessId, workspaceUnauthorized } from "../../src/wire";
 import { type ReplyMotion, ReplyText, useReplyTransition } from "./MessageText";
 import { ModelPicker } from "./ModelPicker";
-import { effortLabel, modelCommand, modelName } from "./models";
+import { modelCommand } from "./models";
 import { composerOffers } from "./api";
 import { cardLine } from "../../src/catalog";
 import { BUILT_IN } from "../../src/abilityFormat";
@@ -36,7 +35,6 @@ import { cx } from "./ui/cx";
 import { Dialog } from "./ui/dialog";
 import { Input } from "./ui/field";
 import { Icon } from "./ui/icon";
-import { HarnessLogo } from "./ui/logos";
 import { MenuItem, Submenu } from "./ui/menu";
 import { List, Row } from "./ui/panel";
 import { type Live, type Pending, conversationStarted, liveReply } from "./store";
@@ -142,7 +140,7 @@ function SessionPicker(props: SessionProps) {
                 {sessions.map(({ tab, mark }) => (
                   <Row
                     key={tab.id}
-                    lead={<SessionIcon tab={tab} mark={mark} />}
+                    lead={<SessionIcon mark={mark} />}
                     title={tabName(tab)}
                     onClick={() => onOpenTab(tab.id)}
                     disabled={tab.closedAt !== null && link !== "open"}
@@ -191,7 +189,7 @@ function SessionTabs({ bot, tab: current, sessions, onNewTab, onCloseTab, link }
                 title={tabName(tab)}
                 className="flex min-w-0 flex-1 items-center gap-1.5 border-0 bg-transparent py-0 pr-8 pl-3 text-13 text-ink-2 outline-none hover:bg-black/[0.025] focus-visible:-outline-offset-2 focus-visible:outline-2 focus-visible:outline-ink/40 aria-selected:bg-black/5 aria-selected:font-medium aria-selected:text-ink aria-selected:shadow-[inset_0_-2px_var(--color-ink)]"
               >
-                {(tab.automation || mark) && <SessionIcon tab={tab} mark={mark} size={14} />}
+                <SessionIcon mark={mark} size={14} />
                 <span className="truncate">{tabName(tab)}</span>
               </Tabs.Tab>
               <button
@@ -237,7 +235,7 @@ function SessionActions(props: Props) {
                 key={session.id}
                 disabled={session.closedAt !== null && offline}
                 checked={session.id === tab.id}
-                lead={<SessionIcon tab={session} mark={mark} />}
+                lead={<SessionIcon mark={mark} />}
                 onSelect={() => session.id !== tab.id && props.onOpenTab(session.id)}
               >
                 {tabName(session)}
@@ -405,36 +403,8 @@ function Conversation(props: Props) {
     return () => observer.disconnect();
   }, [props, loadingOlder]);
 
-  const modelButton = (
-    <button
-      type="button"
-      aria-label={`Model: ${modelName(models, tab.model)}${tab.effort ? `, ${effortLabel(tab.effort)} effort` : ""}`}
-      onClick={() => setPicking(true)}
-      disabled={offline}
-      className="m-0 flex h-6.5 min-w-0 cursor-pointer items-center gap-1.5 rounded-md border-0 bg-transparent px-2.5 py-0 font-sans text-13 text-ink-2 outline-none hover:bg-subtle hover:text-ink focus-visible:shadow-focus disabled:cursor-default disabled:opacity-45"
-    >
-      <HarnessLogo harness={tab.harness} size={14} />
-      <span className="truncate">{modelName(models, tab.model)}</span>
-      {tab.effort && <span className="text-ink-3">{effortLabel(tab.effort)}</span>}
-      <Icon icon={ArrowDown01Icon} size={14} className="text-ink-3" />
-    </button>
-  );
-
   return (
     <>
-      <ModelPicker
-        open={picking}
-        catalogs={props.catalogs}
-        harness={tab.harness}
-        harnesses={bot.harnesses ?? ["claude"]}
-        botHarness={bot.harness ?? "claude"}
-        running={tab.running}
-        model={tab.model}
-        effort={tab.effort}
-        efforts={bot.efforts}
-        onPick={props.onModel}
-        onClose={() => setPicking(false)}
-      />
       <div
         hidden={terminal}
         ref={scroller}
@@ -478,7 +448,7 @@ function Conversation(props: Props) {
               </p>
             </div>
           ))}
-          {writing && <LiveTurn key={writing.turn.id} bot={bot} live={writing} running={props.running} reveal={writing.turn.id === reveal?.turn ? reveal : undefined} />}
+          {!empty && writing && <LiveTurn key={writing.turn.id} bot={bot} live={writing} running={props.running} reveal={writing.turn.id === reveal?.turn ? reveal : undefined} />}
         </div>
       </div>
       <div hidden={terminal} className="relative z-10 h-0 shrink-0" aria-live="polite">
@@ -521,7 +491,18 @@ function Conversation(props: Props) {
           placeholder={making ? `${bot.name} is setting up…` : link === "offline" ? "Offline. Reconnecting…" : "Ask anything, / for commands"}
           locked={making}
           busy={busy}
-          model={modelButton}
+          model={
+            <ModelPicker
+              open={picking}
+              onOpenChange={setPicking}
+              disabled={offline}
+              catalogs={props.catalogs}
+              tab={tab}
+              harnesses={bot.harnesses ?? ["claude"]}
+              efforts={bot.efforts}
+              onPick={props.onModel}
+            />
+          }
           onSend={props.onSend}
           onStop={props.onStop}
         />
@@ -586,7 +567,6 @@ const AbilityCard = lazy(() => import("./Cards").then((m) => ({ default: m.Abili
 })));
 
 const Message = memo(function Message({ message, reveal, onAnswer, offline, active }: { active: boolean; message: MessageView; reveal?: ReplyMotion; onAnswer: (text: string) => void; offline: boolean }) {
-  if (message.role === "divider") return <p className="divider">New conversation</p>;
   if (message.role === "note") return <p className="note">{linked(message.text)}</p>;
   if (message.role === "card" && message.card) {
     return (

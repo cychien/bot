@@ -66,7 +66,6 @@ export function checkManifest(value: unknown, views: Readonly<Record<string, unk
     if ("command" in e && typeof e.command === "string") command(where, e.command);
     if ("resolve" in e && typeof e.resolve === "string" && (!card || !(card.outcomes ?? []).includes(e.resolve))) problems.push(`${where}: resolve "${e.resolve}" is not an outcome of its card`);
     if ("undo" in e && m.id !== BUILT_IN) problems.push(`${where}: only Bucky's own ability may undo a change to the settings`);
-    if ("decide" in e && m.id !== BUILT_IN) problems.push(`${where}: only Bucky's own ability may decide a change the bot left waiting`);
     for (const text of Object.values(e)) if (typeof text === "string") placeholders(where, text);
   };
   const placeholders = (where: string, text: string) => {
@@ -103,7 +102,6 @@ const ACTIONS: Record<string, string> = {
   "bucky.connector": "connector",
   "bucky.resolve": "resolve",
   "bucky.undo": "undo",
-  "bucky.decide": "decide",
 };
 
 function checkView(where: string, value: unknown, card: Card, effect: (where: string, e: Effect, card: Card) => void, problems: string[]): void {

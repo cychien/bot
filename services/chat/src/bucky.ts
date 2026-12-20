@@ -2,9 +2,10 @@
 // made. The change itself goes through `Versions.apply` like the info column's, so the two can never disagree.
 import { type AutomationBody, type AutomationRun, describeRule, describeSchedule } from "./automations";
 import { EVENT_KINDS } from "../../gateway/src/connector";
-import { API_PROVIDERS } from "../../gateway/src/connectors/recipes";
+import { API_PROVIDERS, BUILT_INS, builtIn, type Proposal } from "../../gateway/src/connectors/recipes";
 import { abilityTitle, activeManifest } from "./abilities";
-import type { AbilityBody, Item, Profile, Settings } from "./config";
+import { parseChange, type AbilityBody, type Change, type Item, type Profile, type Settings } from "./config";
+import { Dependencies } from "./dependencies";
 import { BUCKY_TOOLS, type BuckyAnswer, type BuckyCall, type BuckyTool } from "./wire";
 
 const KINDS: Item["kind"][] = ["profile", "skill", "memory", "automation", "ability"];
@@ -32,33 +33,119 @@ export function requestedChange(call: BuckyCall): unknown {
   return call.tool === "undo_change" ? { op: "undo", id: args.change } : args.change;
 }
 
-export function connectorList(connections: Settings["connections"], key: unknown) {
-  return (connections ?? []).filter((c) => key === null || key === c.id).map((c) => {
+function revisedBody(previous: Item, edits: Record<string, unknown>) {
+  if (previous.kind === "memory") return { ...previous.body, ...edits };
+  if (previous.kind !== "automation") return edits;
+  const body = { ...previous.body, ...edits };
+  const trigger = previous.body.trigger;
+  const patch = edits.trigger;
+  if (!object(patch) || (patch.on !== undefined && patch.on !== trigger.on)) return body;
+  if (trigger.on === "event") {
+    if (patch.connection !== undefined && patch.connection !== trigger.connection) return body;
+    if (patch.event !== undefined && patch.event !== trigger.event) return body;
+  }
+  return { ...body, trigger: { ...trigger, ...patch } };
+}
+
+const normalized = (text: string) => text.normalize("NFKC").trim().replace(/\s+/g, " ").toLowerCase();
+
+function overlaps(a: Item, b: Item): boolean {
+  if (a.kind === "automation" && b.kind === "automation") {
+    return normalized(a.body.title) === normalized(b.body.title) || normalized(a.body.prompt) === normalized(b.body.prompt);
+  }
+  if (a.kind === "memory" && b.kind === "memory") {
+    return normalized(a.body.title) === normalized(b.body.title) || normalized(a.body.text) === normalized(b.body.text);
+  }
+  return a.kind === "skill" && b.kind === "skill" && normalized(a.body.description) === normalized(b.body.description);
+}
+
+export function parseBotChange(scope: string, input: unknown, items: Item[]): Change | string {
+  if (!object(input) || input.op !== "put" || !object(input.item) || !object(input.item.body)) return parseChange(scope, input);
+  const { kind, key, body } = input.item;
+  if (typeof key !== "string") return "Use a text key from list_settings.";
+  const previous = items.find(i => i.kind === kind && i.key === key);
+  if (!previous && typeof input.ifVersion === "number") return "This setting no longer exists. Check list_settings before making any changes.";
+  if ("dependsOn" in input.item || "dependsOn" in body) return "Put dependsOn on change, alongside item.";
+  const linksOnly = input.dependsOn !== undefined && !Object.keys(body).length;
+  const revised = previous ? (linksOnly ? previous.body : revisedBody(previous, body)) : body;
+  const change = parseChange(scope, { ...input, item: { kind, key, body: revised } });
+  if (typeof change === "string" || change.op !== "put" || previous || input.separate === true) return change;
+  const matches = items.filter(i => overlaps(i, change.item)).map(i => i.key);
+  if (!matches.length) return change;
+  return `Similar ${kind} settings exist: ${matches.join(", ")}. Check list_settings. Reuse the existing key for the same task. Only retry with separate: true on the change if the owner wants both.`;
+}
+
+export function connectionUrl(origin: string | undefined, bot: string, id?: string): string {
+  const path = "/bots/" + encodeURIComponent(bot) + "/info?section=connections";
+  const query = !id ? "" : builtIn(id) ? "&" + id : "&review=" + encodeURIComponent(id);
+  return (origin ? new URL(origin).origin : "") + path + query;
+}
+
+export function connectionLinks(text: string, origin: string | undefined, bot: string): string {
+  return text.replace(/https?:\/\/(?:www\.)?fly\.io\/dashboard\/[^/\s]+\/sprites\/connectors\b[^\s)<>"']*/gi, (link) => {
+    const provider = new URL(link).searchParams.get("type")?.split("_")[0];
+    return connectionUrl(origin, bot, provider && builtIn(provider) ? provider : undefined);
+  });
+}
+
+type Catalog = { bot: string; origin?: string };
+
+export function connectorList(connections: Settings["connections"], key: unknown, catalog?: Catalog) {
+  const items = [...(connections ?? [])];
+  const configured = new Set(items.map((c) => c.id));
+  if (catalog) {
+    const providers = { ...BUILT_INS, meta: API_PROVIDERS.meta.name, stripe: API_PROVIDERS.stripe.name, api: "Other HTTPS APIs" };
+    for (const [id, label] of Object.entries(providers)) {
+      if (!configured.has(id) && !items.some((c) => c.provider === id)) items.push({ id, label, provider: id, enabled: false, canAsk: [] });
+    }
+  }
+  return items.filter((c) => key === null || key === c.id).map((c) => {
     const api = c.proposal;
-    const operations: Record<string, string> = api ? API_PROVIDERS[api.provider].operations : {};
-    const use = api ? "call_connector" : c.provider === "slack" ? "Create event triggers. Replies go to the originating thread." : c.provider === "github" ? "Use git and the scoped GitHub proxy." : "Find the enabled product's operations in tools.";
+    const status = !configured.has(c.id) ? "not_connected" : c.pending ? "pending" : c.enabled === false ? "paused" : "connected";
+    const needsRequest = status === "not_connected" && !builtIn(c.provider);
+    const operations = api ? approvedOperations(api) : c.provider === "meta" || c.provider === "stripe" ? API_PROVIDERS[c.provider].operations : undefined;
+    const use = needsRequest ? "request_connector" : api ? "call_connector" : builtInUsage(c.provider);
     return { kind: "connector", key: c.id, body: {
-      provider: c.provider, label: c.label, enabled: c.enabled !== false, pending: !!c.pending, use,
+      provider: c.provider, label: c.label, status, enabled: status === "connected", pending: !!c.pending, use,
+      ...(catalog && !needsRequest && { setupUrl: connectionUrl(catalog.origin, catalog.bot, c.id) }),
+      ...(api?.provider === "api" && { host: api.definition.host, auth: api.definition.auth }),
       events: EVENT_KINDS.filter((e) => e.startsWith(c.provider + ".")),
-      ...(api ? { operations: Object.fromEntries(api.operations.map((op) => [op, operations[op]])) } : {}),
+      ...(operations && { operations }),
     } };
   });
 }
 
+function approvedOperations(api: Proposal) {
+  if (api.provider === "api") return { request: "GET, POST, PUT, PATCH or DELETE with a relative path, optional query object and optional JSON body. No URLs or headers." };
+  const operations: Record<string, unknown> = api.provider === "custom" ? api.definition.routes : API_PROVIDERS[api.provider].operations;
+  return Object.fromEntries(api.operations.map((op) => [op, operations[op]]));
+}
+
+function builtInUsage(provider: string): string {
+  if (provider === "slack") return "Use event triggers. Invite this bot to the channel. Set reply to silent for monitoring, thread for replies.";
+  if (provider === "github") return "Use git and the scoped GitHub proxy.";
+  return "Find the enabled product's operations in tools.";
+}
+
 /** `list_settings`: the bot's settings, each in the shape `change_setting` takes. A skill shows its files' paths, and whole
  * when it is asked for by key. A routine carries when it runs next. */
-export function listing(settings: Pick<Settings, "items" | "runs" | "connections">, args: unknown): BuckyAnswer {
+export function listing(settings: Pick<Settings, "items" | "runs" | "connections">, args: unknown, catalog?: Catalog): BuckyAnswer {
   const a = object(args) ? args : {};
   const kind = a.kind ?? null;
   const key = a.key ?? null;
-  const connectors = connectorList(settings.connections, key);
+  const graph = new Dependencies(settings.items);
+  const connectors = connectorList(settings.connections, key, kind === "connector" || (kind === null && key === null) ? catalog : undefined)
+    .map(c => ({ ...c, ...graph.describe({ kind: "connector", key: c.key }) }));
   if (kind === "connector") return { ok: true, text: JSON.stringify(connectors) };
   if (kind !== null && !KINDS.includes(kind as Item["kind"])) return { ok: false, text: `There is no kind ${JSON.stringify(kind)}. Use one of: ${KINDS.join(", ")}, connector.` };
   if (key !== null && typeof key !== "string") return { ok: false, text: "key is a text." };
   const items = settings.items.filter((item) => (kind === null || item.kind === kind) && (key === null || item.key === key));
   if (key !== null && items.length === 0 && !(kind === null && connectors.length)) return { ok: false, text: `There is no ${kind ?? "setting"} named ${key}.` };
   const shown = items.map((item) => {
-    if (item.kind === "skill" && (key === null || item.body.enabled === false)) return { kind: item.kind, key: item.key, body: { ...(item.body.enabled === false ? { enabled: false } : {}), description: item.body.description, files: item.body.files.map((f) => ({ path: f.path })) } };
+    if (item.kind === "skill") {
+      const files = key === null || item.body.enabled === false ? item.body.files.map(f => ({ path: f.path })) : item.body.files;
+      return { ...item, body: { ...item.body, files }, ...graph.describe(item) };
+    }
     if (item.kind === "ability") {
       const m = activeManifest(item.key, item.body);
       if (!m) return { kind: item.kind, key: item.key, body: { version: item.body.version, enabled: false } };
@@ -66,7 +153,8 @@ export function listing(settings: Pick<Settings, "items" | "runs" | "connections
       const cards = Object.fromEntries(Object.entries(m.cards ?? {}).map(([id, card]) => [id, { title: card.title, data: card.data }]));
       return { ...item, summary: m.summary, cards, skills: m.skills, connectors: m.requires.connectors ?? [] };
     }
-    if (item.kind === "automation") return { ...item, nextRun: nextRun(settings.runs, item.key) };
+    if (item.kind === "automation") return { ...item, ...graph.describe(item), nextRun: nextRun(settings.runs, item.key) };
+    if (item.kind === "memory") return { ...item, ...graph.describe(item) };
     return item;
   });
   return { ok: true, text: JSON.stringify(kind === null ? [...shown, ...connectors] : shown, null, 2) };
@@ -85,8 +173,6 @@ export interface Applied {
   body: unknown;
   before: unknown;
   undoes: number | null;
-  /** Waiting for the owner's Allow. */
-  pending: boolean;
 }
 
 /** A change in the owner's words: the card's title, and what it now says. */
@@ -124,9 +210,6 @@ function cut(text: string): string {
 
 /** What the bot is told once its change is applied. */
 export function changedText(v: Applied, nextRunAt: number | null): string {
-  if (v.pending) {
-    return `Waiting for the owner: ${summarize(v).title} (change ${v.id}). It lets people other than the owner set you off, so it applies only once the owner taps Allow on its card in this chat. Tell the owner it is waiting.`;
-  }
   const next = nextRunAt === null ? "" : ` It runs next at ${new Date(nextRunAt).toISOString()}.`;
-  return `Done: ${summarize(v).title} (change ${v.id}). The owner sees it in this chat with an Undo.${next}`;
+  return `Done: ${summarize(v).title} (change ${v.id}).${next}`;
 }

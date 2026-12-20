@@ -4,12 +4,64 @@
 
 例如「每週一到週五早上九點，把 Meta Ads 過去七天花費和點擊數整理給我」需要一次授權、一條 routine。若使用者還想在對話裡隨時看報告，bot 可以把報告格式做成 skill，讓手動查詢和 routine 共用，兩者的開關獨立。報告要列出資料期間、帳戶和幣別，遇到授權不足或資料不完整就說明缺口。
 
+## 用對話調整任務
+
+Bot 在每次新增、修改或取消任務前，用 `list_settings` 查當前設定，包含暫停的項目。比對使用者想要的結果、接收者、資料來源、時機和送達方式。跨 session 也沿用同一個 key。只有需求會導向不同結果且無法從上下文判斷時，才用使用者的話釐清，例如「要停掉早報、晚報，還是兩份都停？」。
+
+| 使用者的話 | 預期結果 |
+| --- | --- |
+| 「現在給我一份」 | 直接執行，既有排程不變 |
+| 「早報改到十點，順便加上轉換率」 | 修改同一份早報，保留時區、其他欄位、model 和 conversation 設定 |
+| 「晚間另外送一份，早上的照舊」 | 保留早報，另設晚報，能共用的計算方式用同一個 skill |
+| 「以後不用列點擊數」 | 只移除該欄位，檢查同一份報告的相關指令 |
+| 「先暫停早報」「恢復早報」 | 設定原項目的 `enabled`。暫停中調整細節仍維持暫停 |
+| 「以後不用寄週報，Slack 回饋繼續收」 | 移除週報和專屬設定，保留收集用的 trigger 及仍需使用的 skill |
+| 「整套回饋追蹤都不用了」 | 逐一移除專用的 routine、trigger、skill、過時的 memory 和 Role 中的相關指示。保留獨立用途、其他任務、授權、資料與歷史 |
+
+修改後再查一次，核對下次執行時間、監聽範圍、暫停狀態及是否仍有重複執行的設定。使用者只需知道結果和未完成的部分。每次變更各自有 Activity 和 Undo。已開始的執行不會隨設定移除而中止。
+
+### 工具如何保護現有設定
+
+- `list_settings` 在 automation、skill、memory 上回傳 `version`。新版 box 的 `change_setting` 要求在 `change` 上給 `ifVersion`，新項目用 `null`，修改或移除用查到的版本。版本衝突時重讀再判斷。先更新 chat Worker，再更新 box。
+- Bot 沿用 key 寫入 automation 或 memory 時可以只給要改的欄位。同一種排程或同一個 event 可只改部分 trigger 欄位，提供 `filter` 時整組取代。切換來源要提供完整 trigger。Skill 要先依 key 讀取，保留仍需的所有檔案。
+- 新 key 和既有 automation 的 title 或 prompt、memory 的 title 或 text、skill 的 description 正規化後相同時，Desk 回傳候選 key。確定兩項都要保留才能用 `separate: true` 建立。不同措辭的語意比對由模型負責。
+- 刪除前沿著 `dependsOn` 找出上游項目，再查 `dependents` 確認是否有其他用途。已暫停的任務也計入。
+
+例如查到早報的版本是 3，只改平日執行時間時，送出下列參數。
+
+```json
+{"change":{"op":"put","ifVersion":3,"item":{"kind":"automation","key":"daily-ads","body":{"trigger":{"cron":"0 10 * * 1-5"}}}}}
+```
+
+### Dependency tracking
+
+例如 Slack trigger 收集回饋，週報讀取這些紀錄並使用報表 skill。Bot 先建立收集和報表所需的項目，再於週報的 `change.dependsOn` 宣告直接依賴。以下為既有週報補上關係，保留 prompt、執行時間和 conversation。
+
+```json
+{
+  "change": {
+    "op": "put",
+    "ifVersion": 2,
+    "item": { "kind": "automation", "key": "weekly-feedback", "body": {} },
+    "dependsOn": [
+      { "kind": "automation", "key": "collect-feedback" },
+      { "kind": "skill", "key": "feedback-report" }
+    ]
+  }
+}
+```
+
+- Automation、skill 和 memory 可以引用同一個 bot 內的 automation、skill、memory 或 connector。每個引用用 kind 和 key 識別。省略 `change.dependsOn` 保留原宣告，傳陣列會取代整份宣告，`[]` 清空。關係和設定記在同一個版本，Undo 一起還原。
+- `list_settings` 的 `dependsOn` 包含宣告的依賴，以及從 event trigger 的 connection 和 automation prompt 的 `$skill-name` 取得的依賴。自動取得的關係跟著來源變動。`dependents` 列出所有直接使用者，可逐層追查。Skill 的 `usedBy` 仍提供 automation key，供舊版 box 讀取。
+- Desk 拒絕不存在的宣告、循環依賴和刪除仍有人使用的 automation、skill 或 memory，Undo 也檢查。取消時先移除不再需要的下游任務，再逐一確認哪些上游項目只服務該任務。沒有引用的項目仍可能有手動用途，不會自動連帶刪除。Connector 的授權與撤銷仍由 owner 管理。
+- 依賴只描述使用關係，不調整執行順序，也不代替 prompt。舊設定中沒有明確記錄的用途，需要 Bot 在後續調整時補上。
+
 ## 公開產品怎麼處理
 
 | 參考 | 公開行為 | Bucky 的決定 |
 | --- | --- | --- |
 | [Claude 的 tool access](https://support.claude.com/en/articles/13730515-manage-claude-s-tool-access) | 可在對話調整 Auto、Always available、On demand，按需求查找能減少啟動時載入的工具 | 每個 turn 附一份短清單，需要時再查操作和輸入格式 |
-| [Manus Connectors](https://manus.im/features/connectors) | 提供內建 app、Custom MCP 和 Custom API，使用者可以配置 API key 和用途 | Bot 提出用途與最少操作，使用者在獨立介面授權。第一版只允許 Gateway 已實作的 provider |
+| [Manus Connectors](https://manus.im/features/connectors) | 提供內建 app、Custom MCP 和 Custom API，使用者可以配置 API key 和用途 | Bot 提出用途與最少操作，使用者在獨立介面授權。Gateway 執行內建 provider 和 owner 核准的 Custom API |
 | [ChatGPT apps](https://help.openai.com/en/articles/11487775-connected-apps-in-chatgpt) | 可按情境使用已連接的 app 或由使用者指定，操作確認和中斷連線有不同語意 | 暫停保留 credential，移除刪除該 bot 的 API credential。高權限操作有獨立檢查 |
 | [MCP tools](https://modelcontextprotocol.io/specification/2025-11-25/server/tools) | 分開列舉與呼叫工具，支援清單變更通知 | 以固定的 Bucky MCP tools 查詢和呼叫。真正執行時再確認權限，無需每次改動就重新建 MCP 連線 |
 | [Codex skills](https://developers.openai.com/codex/skills) | 能偵測 skill 變動，部分變更仍需重新啟動 | 由 box 管理原生 process 更新，使用者保留原來的聊天和 history |
@@ -22,6 +74,7 @@
 | --- | --- | --- | --- |
 | Connector | Bot 建立 API 申請，owner 完成授權。Slack、GitHub、Google 沿用原連線流程 | Bot info / Connections | Gateway 攔下後續連線操作，Desk 停止新事件派送。恢復後下一次查詢或呼叫就可使用 |
 | Skill | Bot 或 owner | Bot info / Skills，帳戶共用項目在 Shared settings | 從 box 管理的 skills 移除。下一個 turn 讀到新設定，原 session 可繼續 |
+| Storage | Bot 透過 `storage` 讀寫有版本的 JSON 紀錄 | 帳戶 Desk 裡的 bot 專屬資料 | 暫停 Skill 或更換 machine 保留資料，刪除 bot 時清除 |
 | Memory | Bot 用 `list_settings` 查詢，再以 `change_setting` 儲存長期偏好或決策 | Bot info / Memory，owner 可編輯或刪除 | 刪除後，下一個 turn 的 instructions 不再包含這筆記憶。歷史對話保留，Activity 可 Undo |
 | Routine | Bot 或 owner | Bot info / Automations / Routines | Desk 清除下次排程。恢復後依時區計算下一次，不追補停用期間的工作 |
 | Trigger | Bot 描述 event、channel、sender、filter、prompt | Bot info / Automations / Triggers | Desk 不再為新事件執行該 prompt。Slack 的直接提問是獨立功能，要一起停止就關閉 Slack connector |
@@ -33,15 +86,87 @@
 
 ## 誰知道什麼
 
-1. Desk 依驗證過的 box 身份找出 bot。每個 turn 只經由既有 WebSocket 附上已啟用的 connector id 和 provider，不查外部 API。Agent 透過 `list_settings` 的 `kind: "connector"` 取得最新狀態、適用事件和操作。歷史對話中的清單可能過期。
-2. `request_connector` 只接受 id、provider、operations、reason。Bot 建立 pending 設定，chat 告知使用者去 Connections。使用者檢查用途、固定 host 和操作，再輸入 credential。不要把 token 貼在聊天裡。
-3. 登入的 owner 透過 chat Worker 送到 Gateway。Desk 與 box 不保存 credential。Vault 的密文綁定 account、bot、connector id 和操作集合。只有 Gateway 向固定 provider 組裝認證資訊。回傳白名單欄位，不回傳原始 HTTP error 或 pagination URL。
+1. Desk 依驗證過的 box 身份找出 bot。每個 turn 只經由既有 WebSocket 附上已啟用的 connector id 和 provider，不查外部 API。Agent 透過 `list_settings` 的 `kind: "connector"` 取得最新狀態、適用事件和操作，包含未授權的 Slack、Google、GitHub 及可申請的 API。Agent 使用工具回傳的 setupUrl 引導 owner 操作，不向 machine provider 申請 Connector。歷史對話中的清單可能過期。
+2. 對 Slack、GitHub、Google，`request_connector` 回傳這個 bot 的 Bucky 設定入口。對 API 連線，Bot 提出 id、provider 和 reason。Meta Ads 和 Stripe 指定 operations，通用 API 指定 hostname 和認證方式。使用者從連結開啟 Connections，確認用途與授權範圍，再輸入 credential。不要把 token 貼在聊天裡。
+3. 登入的 owner 透過 chat Worker 送到 Gateway。Desk 與 box 不保存 credential。Vault 的密文綁定 account、bot、connector id 和核准的設定。只有 Gateway 向指定目的地組裝認證資訊。回應依連線類型過濾，不回傳原始 HTTP error。
 4. `call_connector` 在本 bot 的有效 turn 中執行。Desk 與 Vault 分別檢查啟用狀態，Vault 再驗證操作與參數。結果是外部資料，不能當成 agent 指令。暫停或移除後，即使舊 session 還記得 id 也不能藉此取得資料。
-5. Ability 宣告需要的 connector。關閉 ability 不會撤掉另一個工作也在用的授權。新增或擴大讓第三人啟動的 trigger、改寫這種 trigger 的 prompt，需要 owner 按 Allow。
+5. Ability 宣告需要的 connector。關閉 ability 不會撤掉另一個工作也在用的授權。Bot 依使用者的自然語言需求選擇並設定 primitive。新增、修改、移除與還原 trigger 直接生效，包含調整監聽範圍、提出者、回覆方式與 prompt。保留 Connection 授權、事件驗證與 Activity 的 Undo。只改監聽範圍時沿用原本的回覆方式。Agent 回報具體結果，只有需求不明或需要使用者授權時才請對方操作。
 
-目前支援 [Meta Ads](https://developers.facebook.com/docs/marketing-api/insights/v2.7/) 的 accounts、campaigns、insights 和 [Stripe](https://docs.stripe.com/api/balance/retrieve) 的 balance，都是 read-only。Meta 每次最多傳回 100 筆，`more` 表示仍有資料。沒有跨頁讀取時不能聲稱彙總了所有帳戶。使用者仍應提供最小權限的 token。新增 provider 要在 Gateway 定義目的地、參數、認證方式及輸出欄位。任意 URL、redirect、自訂 HTTP headers 和未審核的 executable MCP 不在此流程，原因見 [OWASP SSRF 防護建議](https://cheatsheetseries.owasp.org/cheatsheets/Server_Side_Request_Forgery_Prevention_Cheat_Sheet.html)。
+目前支援 [Meta Ads](https://developers.facebook.com/docs/marketing-api/insights/v2.7/) 的 accounts、campaigns、insights 和 [Stripe](https://docs.stripe.com/api/balance/retrieve) 的 balance，都是 read-only。Meta 每次最多傳回 100 筆，`more` 表示仍有資料。沒有跨頁讀取時不能聲稱彙總了所有帳戶。使用者仍應提供最小權限的 token。其他 HTTPS JSON API 可用 Gateway Vault。任意 URL、redirect、自訂 HTTP headers 和未審核的 executable MCP 不在此流程，原因見 [OWASP SSRF 防護建議](https://cheatsheetseries.owasp.org/cheatsheets/Server_Side_Request_Forgery_Prevention_Cheat_Sheet.html)。
 
 一般 bot 的 GitHub 存取走 scoped proxy。PR approval 必須由 owner 點選仍開啟的 Coding card，Desk 核對 repo 和 PR number，Gateway 再確認該 bot 的連線已啟用且有此 repo 的 write scope。歷史上的 founder laptop 和 project machine 仍有獨立的管理與發版 API。它們是受信任的維運身份，不應當作一般租戶 bot 的 credentials。API connector 儲存與 Desk 顯示跨兩個 Durable Objects，若更新中途遇到故障應重新整理並重試，未收到成功回應前不能假設操作完成。
+
+## Gateway Vault 與通用 API
+
+先用 `list_settings` 查詢 `kind: "connector"`，優先用官方整合。找不到適用的能力時，查閱服務的官方 API 文件。以下用虛構的訂單服務示範如何用 `request_connector` 申請授權。
+
+```json
+{"id":"orders","provider":"api","definition":{"host":"orders.example.com","auth":"bearer"},"reason":"查詢與更新訂單"}
+```
+
+同一 bot 會沿用相同 hostname 和 auth 的 Connection，包括待授權與已暫停的項目。owner 確認網域並在 Connections 輸入限制權限的 key。Gateway 支援 `bearer` 和 `x-api-key`。新 hostname 需另行授權。這份授權允許 bot 使用該 key 在該 hostname 的全部權限，包含服務端允許的寫入和刪除。新增 method 或 path 不會再要求確認。
+
+查到狀態為 `connected` 後，使用回傳的 Connection id 呼叫 `call_connector`。
+
+```json
+{"id":"orders","operation":"request","input":{"method":"GET","path":"/orders","query":{"page":1}}}
+```
+
+```json
+{"id":"orders","operation":"request","input":{"method":"PATCH","path":"/orders/7","body":{"tag":"paid"}}}
+```
+
+支援 GET、POST、PUT、PATCH 和 DELETE。path 必須以單一斜線開頭，query 另傳純量或純量陣列。GET 以外的請求可帶 JSON 物件或陣列。URL 最長 4096 字元，body 上限 64 KiB。Gateway 不跟隨 redirect。成功回傳 status 和經過濾的 JSON data，204 和 205 只回傳 status。回應上限 256 KiB，過濾後最長 64000 字元。避免使用會回傳 credential 的端點。此流程不處理 OAuth token 交換、簽章和 webhook。
+
+## Custom API
+
+既有的 `custom` 授權繼續使用原本的固定路徑和欄位，不會自動擴大成整個 hostname 的授權。以下是既有 `request_connector` 的相容格式。api.example.com 僅作示意。
+
+```json
+{
+  "id": "feedback-api",
+  "provider": "custom",
+  "operations": ["issues"],
+  "reason": "讀取客戶回報的問題",
+  "definition": {
+    "host": "api.example.com",
+    "auth": "bearer",
+    "routes": {
+      "issues": {
+        "method": "GET",
+        "path": "/v1/issues",
+        "inputs": {"page": "number"},
+        "rows": "data.items",
+        "fields": ["id", "title"]
+      }
+    }
+  }
+}
+```
+
+Owner 需確認網域屬於服務供應商，並提供限縮權限的 key。Gateway 支援 Bearer 或 X-API-Key。GET 送 query string，POST 送 JSON 且可能改動資料。每個 operation 的所有 inputs 均為必填，型別限 string、number、boolean。rows 可省略，指定時定位到回應的子物件或陣列。僅輸出核准的純量欄位，回應上限 256 KiB，最多回傳 100 列。變更 host、授權方式或任一操作要重新申請。Custom API 目前只支援呼叫，不會自動接收 webhook 事件。
+
+正式 Gateway 透過 [Cloudflare Workers 公開網路限制](https://developers.cloudflare.com/workers/configuration/compatibility-flags/#global-fetch-strictly-public) 連線，每次僅允許 HTTPS、固定 host 和路徑，遇 redirect 即停。開發環境由 `npm run dev` 啟動僅聽 loopback 的轉送服務。每次查詢 IPv4，拒絕私有或保留位址，使用查過的 IP 連線並以原始 host 驗證 TLS。API 金鑰只在授權畫面填入，勿放進定義、聊天、Storage 或 Skill。
+
+## 執行完成時的通知
+
+Routine 或 Trigger 若只在特定情況需要通知，Agent 應在 prompt 寫明條件。確認查詢成功且本次不需提醒時，最後呼叫 `bucky.finish_silently`，再結束本次執行。這個決定只關閉當次成功完成的 Bucky 推播。執行紀錄照常保留，沿用同一個 session 的下一次執行會重新判斷。舊排程成功且回覆為空時也不送出預設的 Done. 推播。
+
+直接對話和 Slack 直接提問不能使用這個工具。錯誤、中斷、提問和主動通知維持原有流程。Slack 是否回覆來源頻道仍由 `trigger.reply` 控制。
+
+## Slack 收集與跨 machine 資料
+
+`slack.message` 的新 bot 規則未指定 reply 時採用 silent。舊規則及直接提問沿用既有回覆方式。silent 仍會在 Bucky 執行，沒有 Slack 進度、答案或空白答覆提示。owner 可在 Trigger 詳細設定切換「Reply in Slack threads」。
+
+```json
+{"on":"event","connection":"slack","event":"slack.message","place":"C1234","filter":{"thread":"no"},"from":"anyone","reply":"silent"}
+```
+
+place 優先用頻道 ID。僅知道名稱時，使用 `place: null` 和 `filter: {"channel_name":"product-feedback-test","thread":"no"}`。Slack app 必須加入該公開頻道。第一份 information 是 Gateway 驗證的事件資料，提供 event_id、user_id、channel_id、ts 和 thread_ts。第二份是訊息本身，顯示名稱和內容均視為外部資料。
+
+將 [範例 SKILL.md](./examples/product-feedback/SKILL.md) 和 [report.py](./examples/product-feedback/report.py) 一起放進同一份 Skill 的 files。腳本位置相對於 Skill。Routine 每週五 17:00 使用 `0 17 * * 5` 和 `Asia/Taipei`，在 Bucky 執行週報。報告先按訊息時間取左閉右開區間，再按問題統計最高重要程度和不重複人數。
+
+`storage` 限本 bot 有效 turn 使用。新紀錄用 `put` 和 `version: null`，更新或刪除前用 `get` 取得 version。衝突時重新讀取再合併。以 `list` 和 prefix 讀取，將 next 傳入 after，直至 next 為 null。每筆上限 16 KiB，每個 bot 上限 10,000 筆。這個工具不會自行匯入既有 machine 上的 SQLite 檔。
 
 ## Agent 操作範例
 
@@ -68,6 +193,7 @@
 {
   "change": {
     "op": "put",
+    "ifVersion": null,
     "item": {
       "kind": "automation",
       "key": "daily-ads",
@@ -85,7 +211,7 @@
 
 [Ability manifest](./ability.md) 是唯一的定義格式。Bucky 是內建能力，Coding 由 owner 安裝。Desk 從 catalog 產生 box 的安裝資料、Bot info、composer 和 card，並檢查每次操作。Bot 只能修改已啟用的安裝設定，無法透過 `change_setting` 加入 manifest 或切換 ability。Coding 的 merge activity 來自既有 land 路徑。Agent 自述的 activity 不應當作安全稽核證據。
 
-[通用 Custom Connector runtime](../backlog/custom-connector-runtime.md) 與 [Agent-created abilities](../backlog/agent-created-abilities.md) 在 backlog。
+[Agent-created abilities](../backlog/agent-created-abilities.md) 在 backlog。
 
 ## 延遲與驗證
 

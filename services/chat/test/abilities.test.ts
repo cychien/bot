@@ -193,7 +193,7 @@ describe("installing an ability", () => {
   });
 
   it("reads by the ability's name in a change's title", () => {
-    const change = { id: 9, kind: "ability" as const, key: "coding", body: { version: "1" }, before: null, undoes: null, pending: false };
+    const change = { id: 9, kind: "ability" as const, key: "coding", body: { version: "1" }, before: null, undoes: null };
     expect(summarize(change)).toEqual({ title: "Added the Coding ability", detail: "Version 1" });
     expect(summarize({ ...change, body: null, before: { version: "1" } }).title).toBe("Removed the Coding ability");
   });

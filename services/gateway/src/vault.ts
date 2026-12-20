@@ -172,8 +172,8 @@ export class Vault extends DurableObject<Env> {
     return this.slack(account).links();
   }
 
-  async slackLink(account: AccountId, refresh: string): Promise<SlackLinkView | { error: string }> {
-    return this.slack(account).link(refresh, Date.now());
+  async slackLink(account: AccountId, refresh: string, replaceForBot?: BotId): Promise<SlackLinkView | { error: string }> {
+    return this.slack(account).link(refresh, Date.now(), replaceForBot);
   }
 
   async slackAttach(account: AccountId, bot: BotId, name: string, team: string, origin: string): Promise<{ url: string } | { error: string }> {

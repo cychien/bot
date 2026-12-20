@@ -22,6 +22,7 @@ import sprites2
 SPRITE = "bot-template"
 # The dev stack's template, beside production's while both share one organization.
 DEV_SPRITE = "bot-template-dev"
+CODEX_VERSION = "0.179.0"
 # The Sprite is built on again and again, and `skit install` only ever adds to what is selected.
 SKIT_UNINSTALL = '[ ! -f "$HOME/.agents/skit/state.json" ] || exec python3 "$HOME/.agents/skit/source/skit/skit.py" uninstall'
 CHECKPOINT = re.compile(r"t([0-9]+)")
@@ -51,7 +52,7 @@ class Template:
         step("installing the box", self.sprite, "box", "--sprite", self.sprite, "--url", sprites2.service_url(self.sprite, "http", self.org),
                "--project", "template", "--dir-name", "work", "--desk", urls["desk"], "--tools", urls["tools"],
                "--telemetry", urls["telemetry"], "--gateway", urls["gateway"], "--doorbell-port",
-               str(project.DOORBELL_PORT), "--daily-skills-update")
+               str(project.DOORBELL_PORT), "--daily-skills-update", "--codex-version", CODEX_VERSION)
         step("stopping the box", self.sprite, "park")
         step("checking the Sprite", self.sprite, "check", "--user", project.SPRITE_USER, "--parked", "--plain")
         checkpoint = self.next_checkpoint()

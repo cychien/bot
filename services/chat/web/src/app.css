@@ -27,9 +27,19 @@
   --color-wash: #fdf6e3;
   --color-wash-ink: #5c3d00;
 
+  --color-routine-soft: #e6f0ff;
+  --color-routine-ink: #2563cf;
+  --color-trigger-soft: #deeee8;
+  --color-trigger-ink: #17624d;
+  --color-skill-soft: #fce7f3;
+  --color-skill-ink: #c22670;
+  --color-ability-soft: #f0e8ff;
+  --color-ability-ink: #783bcc;
+
   --color-ok: #16a34a;
   --color-ok-soft: #dcfce7;
   --color-ok-ink: #15803d;
+  --color-ok-strong: #195443;
   --color-bad: #dc2626;
   --color-bad-hover: #b91c1c;
   --color-bad-soft: #fef2f2;

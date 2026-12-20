@@ -4,9 +4,9 @@ import type { MessageView, ServerFrame, TabView } from "../src/clientwire";
 import type { AbilityView } from "../src/abilities";
 import type { Settings, Version } from "../src/config";
 import { TEXT_LIMIT, cut } from "../src/wire";
-import { sectionCounts } from "../web/src/counts";
-import { change, describe as describe_, latestVersions } from "../web/src/history";
-import { EMPTY, cacheChanged, type State, closedTabs, conversationStarted, liveReply, markOf, openTabs, reduce, runningCount, tabLayout } from "../web/src/store";
+import { abilityUses } from "../web/src/abilityUses";
+import { activitySummary, change, describe as describe_, latestVersions } from "../web/src/history";
+import { EMPTY, cacheChanges, type State, closedTabs, conversationOf, conversationStarted, liveReply, markOf, openTabs, reduce, runningCount, tabLayout } from "../web/src/store";
 
 const tab = (id: string, extra: Partial<TabView> = {}): TabView => ({ id, bot: "brew", title: id, main: false, closedAt: null, running: false, queued: false, lastActivityAt: 0, model: null, effort: null, harness: "claude", ...extra });
 const message = (id: number, tabId: string, extra: Partial<MessageView> = {}): MessageView => ({
@@ -28,13 +28,29 @@ const snapshot = (tabs: TabView[], messages: MessageView[]): State =>
   reduce(EMPTY, { kind: "frame", frame: { t: "snapshot", seq: 1, bots: [{ id: "brew", name: "brew", online: true, state: "ready", paused: false, job: null, model: null, efforts: {}, harness: "claude", harnesses: ["claude"], provider: "sprites", avatar: null, avatarSeed: "k1" }], tabs, messages, turns: [], commands: {}, models: {} } });
 
 describe("tabs in the client", () => {
+  it("hides legacy Undo and rule approval cards without losing history or other cards", () => {
+    const a = tab("a");
+    const card = { id: "v:1", ability: "bucky", card: "change", data: { pending: false }, state: "open" as const, outcome: null };
+    const activity = message(1, "a", { role: "card", card });
+    const state = snapshot([a], [activity]);
+    expect(conversationOf(state, "a").messages).toEqual([]);
+    expect(state.messages.a).toEqual([activity]);
+    expect(markOf(state, a)).toBeNull();
+
+    const approval = message(2, "a", { role: "card", card: { ...card, id: "v:2", data: { pending: true } } });
+    const other = message(3, "a", { role: "card", card: { ...card, id: "c:3", ability: "coding", card: "change-ready" } });
+    const next = snapshot([a], [activity, approval, other]);
+    expect(conversationOf(next, "a").messages).toEqual([other]);
+    expect(markOf(next, a)).toBe("unread");
+  });
+
   it("keeps open tabs and the selected session per bot on this device, including an empty tab bar", () => {
     const tabs = [tab("main:brew", { main: true }), tab("a"), tab("b"), tab("main:seo", { main: true, bot: "seo" })];
     const original = snapshot(tabs, [message(1, "a")]);
     let state = reduce(original, { kind: "select-tab", bot: "brew", id: "a" });
     state = reduce(state, { kind: "close-tab", bot: "brew", id: "main:brew" });
     state = reduce(state, { kind: "close-tab", bot: "seo", id: "main:seo" });
-    expect(cacheChanged(original, state)).toBe(true);
+    expect(cacheChanges(original, state).chat).toBe(true);
     expect(state.tabs).toBe(original.tabs);
     expect(state.messages).toBe(original.messages);
     state = reduce(EMPTY, { kind: "restore", state: structuredClone(state) });
@@ -64,7 +80,7 @@ describe("tabs in the client", () => {
 
   it("removes a deleted tab and its cached data, ignoring a page of history that arrives late", () => {
     let state = snapshot([tab("a"), tab("b")], [message(1, "a"), message(2, "b")]);
-    state = reduce(state, { kind: "seen", tab: "a" });
+    state = reduce(state, { kind: "seen", seen: { a: 1 } });
     state = reduce(state, { kind: "frame", frame: { t: "event", seq: 2, kind: "tab-gone", bot: "brew", id: "a" } });
     state = reduce(state, { kind: "older", tab: "a", messages: [message(1, "a")], complete: true });
     expect(tabLayout(state, "brew")).toEqual({ open: ["b"], active: "b" });
@@ -90,12 +106,37 @@ describe("tabs in the client", () => {
   it("marks a tab that asks something, then one that runs, waits, or said something the owner has not seen", () => {
     const question = message(4, "q", { role: "card", card: { id: "q:1", ability: "bucky", card: "question", data: { question: "?" }, state: "open", outcome: null } });
     let state = snapshot([tab("q", { running: true }), tab("r", { running: true }), tab("w", { queued: true }), tab("u"), tab("s")], [question, message(5, "u"), message(6, "s"), message(7, "s", { role: "owner" })]);
-    state = reduce(state, { kind: "seen", tab: "s" });
+    state = reduce(state, { kind: "seen", seen: { s: 7 } });
     expect(state.tabs.map((t) => markOf(state, t))).toEqual(["question", "running", "queued", "unread", null]);
     state = reduce(state, { kind: "frame", frame: { t: "event", seq: 2, kind: "message", message: message(8, "s", { role: "owner" }) } });
     expect(markOf(state, state.tabs[4]!)).toBeNull();
     state = reduce(state, { kind: "frame", frame: { t: "event", seq: 3, kind: "message", message: message(9, "s") } });
     expect(markOf(state, state.tabs[4]!)).toBe("unread");
+  });
+
+  it("clears only the replies another window actually saw, even when reads arrive out of order", () => {
+    const a = tab("a");
+    const b = tab("b");
+    let state = snapshot([a, b], [message(1, "a"), message(2, "b"), message(3, "a")]);
+    state = reduce(state, { kind: "seen", seen: { a: 1 } });
+    expect(markOf(state, a)).toBe("unread");
+    state = reduce(state, { kind: "seen", seen: { a: 3 } });
+    expect(markOf(state, a)).toBeNull();
+    expect(markOf(state, b)).toBe("unread");
+    expect(reduce(state, { kind: "seen", seen: { a: 1 } })).toBe(state);
+    expect(reduce(state, { kind: "seen", seen: { a: 3 } })).toBe(state);
+  });
+
+  it("keeps a read that arrives before the cache and the matching reply", () => {
+    const a = tab("a");
+    const cached = snapshot([a, tab("b")], [message(1, "a"), message(2, "b")]);
+    const opening = reduce(EMPTY, { kind: "seen", seen: { a: 3 } });
+    let state = reduce(opening, { kind: "restore", state: { ...cached, seen: { a: 1, b: 2 } } });
+    expect(state.seen).toEqual({ a: 3, b: 2 });
+    state = reduce(state, { kind: "frame", frame: { t: "event", seq: 2, kind: "message", message: message(3, "a") } });
+    expect(markOf(state, a)).toBeNull();
+    state = reduce(state, { kind: "frame", frame: { t: "event", seq: 3, kind: "message", message: message(4, "a") } });
+    expect(markOf(state, a)).toBe("unread");
   });
 
   it("updates a tab from its event, and forgets a deleted bot's tabs and their messages", () => {
@@ -238,10 +279,23 @@ describe("the info column's history", () => {
     expect(describe_(version(3, "profile"))).toBe("Changed profile");
   });
 
+  it("pairs the activity title with a predicate without naming the author", () => {
+    expect(activitySummary(version(1, "automation", "ingest", { author: "bot", rule: true, added: true, automationTitle: "Triage" })))
+      .toEqual({ kind: "Trigger", title: "Triage", detail: "was added" });
+    expect(activitySummary(version(2, "automation", "weekly", { author: "user", toggle: { enabled: false, name: "Weekly report" } })))
+      .toEqual({ kind: "Routine", title: "Weekly report", detail: "was paused" });
+    expect(activitySummary(version(3, "memory", "context", { author: "bot", memoryTitle: "Team", removed: true })))
+      .toEqual({ kind: "Memory", title: "Team", detail: "was removed" });
+    expect(activitySummary(version(4, "profile", "", { roleOnly: true })))
+      .toEqual({ kind: "Role", title: "Role", detail: "was edited" });
+    expect(activitySummary(version(5, "skill", "weekly", { undoes: 4, removed: true })))
+      .toEqual({ kind: "Skill", title: "weekly", detail: "was reverted" });
+  });
+
   it("splits each version into a verb and what it touched, for the activity timeline", () => {
     expect(change(version(1, "memory", "tone", { added: true, memoryTitle: "Writing style" }))).toEqual({ verb: "added", what: "memory “Writing style”" });
     expect(change(version(1, "skill", "weekly", { added: true }))).toEqual({ verb: "added", what: "skill weekly" });
-    expect(change(version(2, "automation", "triage", { rule: true, removed: true }))).toEqual({ verb: "removed", what: "rule triage" });
+    expect(change(version(2, "automation", "triage", { rule: true, removed: true }))).toEqual({ verb: "removed", what: "trigger triage" });
     expect(change(version(3, "profile", "", { roleOnly: true, undoes: 1 }))).toEqual({ verb: "undid a change to", what: "role" });
     expect(change(version(4, "role"))).toEqual({ verb: "changed", what: "role" });
   });
@@ -252,23 +306,41 @@ describe("a bot's info sections", () => {
   const ability = (name: string, installed: string | null, uses: string[]): AbilityView =>
     ({ id: name.toLowerCase(), name, summary: "", installed, latest: "3", needs: [], actions: [], skills: [], uses: uses.map((use) => ({ use, invoke: null })), config: null, setup: null }) as AbilityView;
 
-  it("counts memories, automations, connections, and skills, crediting installed abilities' skills", () => {
-    const info = settings({
-      items: [
-        { kind: "memory", key: "tone", body: { title: "Tone", text: "Be concise." } },
-        { kind: "skill", key: "threat-model", body: { description: "", files: [] } },
-        { kind: "skill", key: "secret-scan", body: { description: "", files: [] } },
-        { kind: "automation", key: "digest", body: { title: "Digest", prompt: "", trigger: { on: "schedule", cron: "0 9 * * 1", timezone: "Asia/Taipei" }, conversation: "new", harness: null, model: null, effort: null, enabled: true } },
-        { kind: "profile", key: "", body: { name: "brew-site", job: "Calm." } },
-      ],
-      connections: [{ id: "c1", provider: "github", label: "acme", canAsk: [] }],
-      abilities: [ability("Coding", "3", ["./skills/eng"]), ability("Writing", null, ["./skills/draft"])],
-    });
-    expect(sectionCounts(info)).toEqual({ automations: 1, connections: 1, skills: 3, memory: 1 });
+  it("credits only skills from installed abilities", () => {
+    const info = settings({ abilities: [ability("Coding", "3", ["./skills/eng"]), ability("Writing", null, ["./skills/draft"])] });
+    expect(abilityUses(info)).toEqual([{ use: "./skills/eng", invoke: null, ability: "Coding" }]);
+    expect(abilityUses(settings({}))).toEqual([]);
+  });
+});
+
+describe("New conversation", () => {
+  const a = tab("a");
+  const divider = message(4, "a", { role: "divider", text: "" });
+  const reply = message(5, "a");
+
+  it("clears just that tab even if an earlier history request finishes later", () => {
+    const other = message(3, "b");
+    let state = snapshot([a, tab("b")], [message(2, "a"), other]);
+    state = reduce(state, { kind: "frame", frame: { t: "event", seq: 2, kind: "message", message: divider } });
+    expect(conversationOf(state, "a")).toEqual({ messages: [], complete: true });
+    expect(markOf(state, a)).toBeNull();
+    expect(conversationOf(state, "b")).toEqual({ messages: [other], complete: false });
+
+    state = reduce(state, { kind: "frame", frame: { t: "event", seq: 3, kind: "message", message: reply } });
+    state = reduce(state, { kind: "older", tab: "a", messages: [message(1, "a")], complete: false });
+    expect(conversationOf(state, "a")).toEqual({ messages: [reply], complete: true });
+    expect(markOf(state, a)).toBe("unread");
   });
 
-  it("counts nothing for a bot with no settings yet", () => {
-    expect(sectionCounts(settings({}))).toEqual({ automations: 0, connections: 0, skills: 0, memory: 0 });
+  it("starts at the latest divider in a snapshot, an old cache or a page of history", () => {
+    const previous = [message(1, "a"), { ...divider, id: 2 }, message(3, "a"), divider];
+    const all = [...previous, reply];
+    const recent = snapshot([a], [reply]);
+    const restored = reduce(EMPTY, { kind: "restore", state: { ...recent, messages: { a: all } } });
+    const paged = reduce(recent, { kind: "older", tab: "a", messages: previous, complete: false });
+    for (const state of [snapshot([a], all), restored, paged]) {
+      expect(conversationOf(state, "a")).toEqual({ messages: [reply], complete: true });
+    }
   });
 });
 
@@ -286,11 +358,11 @@ describe("a tab's conversation", () => {
   });
 });
 
-it("skips IndexedDB for live updates without skipping the durable event or a pending send", () => {
+it("persists reads separately from the chat and skips live updates", () => {
   const live = { ...EMPTY, live: {} };
-  expect(cacheChanged(null, live)).toBe(true);
-  expect(cacheChanged(EMPTY, live)).toBe(false);
-  expect(cacheChanged(EMPTY, { ...live, seq: 1 })).toBe(true);
-  expect(cacheChanged(EMPTY, { ...live, pending: [...live.pending] })).toBe(true);
-  expect(cacheChanged(EMPTY, { ...live, seen: { main: 4 } })).toBe(true);
+  expect(cacheChanges(null, live)).toEqual({ chat: true, seen: true });
+  expect(cacheChanges(EMPTY, live)).toEqual({ chat: false, seen: false });
+  expect(cacheChanges(EMPTY, { ...live, seq: 1 })).toEqual({ chat: true, seen: false });
+  expect(cacheChanges(EMPTY, { ...live, pending: [...live.pending] })).toEqual({ chat: true, seen: false });
+  expect(cacheChanges(EMPTY, { ...live, seen: { main: 4 } })).toEqual({ chat: false, seen: true });
 });

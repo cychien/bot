@@ -4,7 +4,7 @@ import type { BotView, MessageView } from "../../src/clientwire";
 import { cardLine } from "../../src/catalog";
 import { ago } from "./ago";
 import type { LinkState } from "./socket";
-import { type State, liveTurn, markOf, openTabs, runningCount } from "./store";
+import { type State, liveTurn, markOf, openTabs, runningCount, visibleInChat } from "./store";
 import type { Setup } from "./setup";
 import { NoBots, Welcome } from "./Welcome";
 import { cx } from "./ui/cx";
@@ -231,7 +231,7 @@ function useNow(): number {
 /** The newest message in any of a bot's open tabs. */
 function latest(state: State, bot: string): MessageView | undefined {
   return openTabs(state, bot)
-    .map((t) => state.messages[t.id]?.at(-1))
+    .map((t) => state.messages[t.id]?.findLast(visibleInChat))
     .filter((m): m is MessageView => m !== undefined)
     .sort((a, b) => b.id - a.id)[0];
 }
@@ -250,7 +250,7 @@ function preview(message: MessageView | undefined): string {
   if (!message) return "";
   if (message.role === "divider") return "New conversation";
   if (message.role === "card") return message.card ? `${cardLine(message.card)}${message.card.outcome ? ` · ${message.card.outcome}` : ""}` : "";
-  const words = message.text.replace(/[#*_`>]/g, "").replace(/\s+/g, " ").trim();
+  const words = message.text.replace(/\[([^\]\n]+)\]\(https?:\/\/[^\s)]+\)/g, "$1").replace(/[#*_`>]/g, "").replace(/\s+/g, " ").trim();
   const files = message.attachments?.length ?? 0;
   if (!words && message.outcome?.kind === "stopped") return "Stopped";
   const text = words || (files === 1 ? (message.attachments[0]!.mime.startsWith("image/") ? "Photo" : message.attachments[0]!.name) : files > 1 ? `${files} files` : "");

@@ -2,7 +2,8 @@
 // address (Cloudflare Access guards /admin in production, and Access cannot sit in front of 127.0.0.1), and
 // /__dev/signin, which signs this machine's browser in as the owner: Google refuses to sign in inside the frame a
 // review tool previews the client in.
-import gateway, { GatewayRpc, Ledger, MachinePool, Vault } from "../../services/gateway/src/index";
+import gateway, { GatewayRpc, Ledger, MachinePool } from "../../services/gateway/src/index";
+import { simulateMessage, simulatedSlack, Vault } from "./slack";
 import type { Env } from "../../services/gateway/src/env";
 import { FOUNDER } from "../../services/gateway/src/identity";
 import { ledger } from "../../services/gateway/src/ledger";
@@ -26,7 +27,7 @@ const realFetch = globalThis.fetch;
 globalThis.fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
   const url = input instanceof Request ? input.url : String(input);
   if (url === `https://${TEAM}/cdn-cgi/access/certs` && keys) return Response.json({ keys: [{ ...(await crypto.subtle.exportKey("jwk", keys.publicKey)), kid: "dev" }] });
-  return realFetch(input, init);
+  return simulatedSlack(url, init) ?? realFetch(input, init);
 };
 
 const SESSION_S = 30 * 86400;
@@ -44,6 +45,7 @@ export default {
   async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
     Object.assign(env, { ACCESS_TEAM_DOMAIN: TEAM, ACCESS_AUD: AUD });
     if (new URL(request.url).pathname === "/__dev/signin") return ownerSignIn(request, env);
+    if (new URL(request.url).pathname === "/__dev/slack") return simulateMessage(request, env);
     if (new URL(request.url).pathname.startsWith("/admin")) {
       const headers = new Headers(request.headers);
       headers.set("cf-access-jwt-assertion", await accessJwt((env.ADMIN_EMAILS ?? "").split(",")[0]!.trim()));

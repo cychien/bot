@@ -791,27 +791,6 @@
               ]
             }
           }
-        },
-        {
-          "additionalProperties": false,
-          "required": [
-            "decide",
-            "version"
-          ],
-          "properties": {
-            "decide": {
-              "enum": [
-                "allow",
-                "decline"
-              ]
-            },
-            "version": {
-              "type": [
-                "integer",
-                "object"
-              ]
-            }
-          }
         }
       ]
     },
@@ -1007,7 +986,6 @@
             "bucky.connector",
             "bucky.resolve",
             "bucky.undo",
-            "bucky.decide",
             "setState"
           ]
         },

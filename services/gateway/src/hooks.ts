@@ -67,7 +67,7 @@ async function installed(env: Env, url: URL): Promise<Response> {
   const code = url.searchParams.get("code");
   if (!account || !nonce || !ACCOUNT_ID.test(account)) return page("Slack was not connected", "This link is not one Bucky made. Connect Slack again from the bot's settings.");
   if (!code) return page("Slack was not connected", "Slack did not install the app. Connect Slack again from the bot's settings when you are ready.");
-  const origin = env.GATEWAY_ORIGIN ?? url.origin;
+  const origin = env.SLACK_CALLBACK_ORIGIN ?? env.GATEWAY_ORIGIN ?? url.origin;
   const done = await vault(env, account as AccountId).slackInstalled(account as AccountId, nonce, code, origin);
   if ("error" in done) return page("Slack was not connected", done.error);
   await env.NOTICES?.connectionChanged?.(account as AccountId, done.bot, { id: "slack", provider: "slack", label: done.label }, "slack");

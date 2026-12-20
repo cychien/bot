@@ -6,6 +6,7 @@
   "compatibility_date": "2026-11-01",
   "durable_objects": { "bindings": [{ "name": "LEDGER", "class_name": "Ledger" }, { "name": "VAULT", "class_name": "Vault" }, { "name": "POOL", "class_name": "MachinePool" }] },
   "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Ledger"] }, { "tag": "v2", "new_sqlite_classes": ["Vault"] }, { "tag": "v3", "new_sqlite_classes": ["MachinePool"] }],
+  "r2_buckets": [{ "binding": "RUNTIME", "bucket_name": "chat-files" }],
   "d1_databases": [{ "binding": "DIRECTORY", "database_name": "directory", "database_id": "bucky-dev-directory", "migrations_dir": "../../services/gateway/migrations" }],
   "vars": { "RP_ID": "127.0.0.1", "OWNER_GIT_NAME": "cychien", "OWNER_GIT_EMAIL": "xyz030206@gmail.com", "LAND_RELAY_URL": "https://land-relay.xyz030206.workers.dev", "RUN_DAILY_BUDGET_USD": "5" },
   "services": [

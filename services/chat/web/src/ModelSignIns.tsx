@@ -108,7 +108,7 @@ export function ModelSignIns({ bot, offline, title = "Model sign-ins", onLogins 
               return (
                 <Row
                   key={p}
-                  lead={<RowIcon>{p === "anthropic" ? <ClaudeLogo size={15} /> : <OpenAILogo size={15} />}</RowIcon>}
+                  lead={<RowIcon logo={p === "anthropic" ? ClaudeLogo : OpenAILogo} />}
                   title={PROVIDER[p]}
                   detail={running ? `${own[p] ? "" : "Account default: "}${running.label}${running.state === "expired" ? ", which expired" : ""}` : "None picked"}
                   warn={running?.state === "expired"}
