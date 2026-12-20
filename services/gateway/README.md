@@ -1,29 +1,26 @@
 # Gateway
 
-A Cloudflare Worker that holds the credentials of paid services, so no agent on any machine, laptop or cloud sandbox, ever holds them. A skill asks the gateway to run one call from a fixed menu; the gateway checks the call's fields, prices it itself, and runs it only when the owner allowed it with a passkey. Every call lands in an audit table and in Workers Logs.
+The Gateway runs connector calls for a bot using credentials stored in its account's Vault. The Ledger records calls, approvals and spending per account.
 
-It serves the `seo-data` skill: DataForSEO, which is paid, and Google Search Console and Google Ads, which are free. It also holds the private key of the GitHub App that the `land` skill pushes and opens pull requests as, and gives a machine a short-lived token for one repository (see "GitHub tokens for land"). For Google it holds the OAuth client and a refresh token whose Ads scope could also change the Ads account, so it offers only read-only calls: Search Console's sites, performance query, and URL inspection, and Google Ads' accessible accounts, query, keyword ideas, and historical metrics.
+## Workspace calls
 
-## Who allows what
+Tools resolves the bot token with the Gateway and sends the account, machine and credential digest over the service binding. `GatewayRpc.call` validates the task against `src/operations.ts`, resolves the bot and asks its Vault for the product grant. Only Gmail, Calendar and Drive are in this menu. Google sign-in is separate from the Google Workspace connector.
 
-- **One call at a time, by default.** A paid call answers `402` with an approval link and pushes it to the owner's phone. The owner opens it and approves with a passkey (Touch ID, Face ID); the agent reruns the same request and it runs once. A denied request stays denied.
-- **A whole autonomous run.** When an autonomous run that needs paid calls or a user-only command starts, autorun asks the gateway for a grant: the most the run may spend and which calls that counts, and the exact commands only the owner may allow, such as the deploy that publishes the work. A grant for spending alone needs no review: it is active at once, held by the daily budget for all runs below. A grant that names a command waits for the owner, who sees all of it on the grant's page, beside the price of each call, and allows or declines it as a whole; the gateway stores it with the request, so nothing can change it afterwards. Autorun's hooks let an allowed command through only while the grant is active and only exactly as written. An active grant lets that run's calls go through without asking, up to that amount, until the run ends: `done`, `stop`, or the owner leaving autonomous mode ends it, and so can the owner on the admin page. There is no time limit. The run proves it is the run with a run token, which works only while its grant is active.
+The legacy HTTP routes for Search Console, Google Ads and DataForSEO have been removed. Their operations are unavailable over RPC, including to old Tools sessions. A ticket or grant cannot enable a retired operation. Before retiring an old deployment, remove any `GOOGLE_REFRESH_TOKEN`, `DATAFORSEO_LOGIN` and `DATAFORSEO_PASSWORD` secrets from its Worker environments. Keep the Workspace and sign-in OAuth clients.
 
-For every paid service, a bot token can only ask, so an agent that reads it gains nothing. The GitHub route is the one exception: it hands the machine a credential, so what that credential can do is bounded by GitHub itself and is the same whoever asks (see "GitHub tokens for land"). Approving on the gateway's own pages needs the owner's passkey with user verification, which nothing on the machine can produce: an agent that drives the browser can click buttons, but not press Touch ID. A card in the chat client is decided with a tap, under the session the device signed in with its passkey: the owner chose (2026-12-14) to review every call there without a passkey each time, accepting that whatever drives a signed-in client could tap it, and the ledger records which device decided. For the same reason, adding a passkey needs an existing one, so nothing that drives the browser can enroll a virtual authenticator of its own. A grant's amount is stored when the run asks, and an approval carries no amount, so a page edited afterwards cannot change what was allowed.
+## GitHub connector
 
-The gateway cannot tell an interactive session from an autonomous one by what an agent says, so the mode is the owner's own act: a run spends without asking only after the owner allowed that run.
+A bot uses the Git and REST proxies. Its account must have linked the installation and have a current GitHub sign-in matching the installer. The Vault uses the [user access token repository list](https://docs.github.com/en/rest/apps/installations#list-repositories-accessible-to-the-user-access-token) for the picker, saving grants, proxy requests, webhook delivery and owner approvals. The picker shows repositories with confirmed pull permission. Granting write also requires push permission. The lookup is bounded to ten pages of 100 repositories and access outside those pages is denied.
 
-## How a call runs
+Before using an installation token, the proxy checks the saved bot grant, current user permissions, repository ID and name, and whether the connector is enabled. A cached installation token never replaces this check. Writes still require the branch ruleset. When GitHub cannot verify access, the Gateway denies the request. An installation missing a verified installer must be reconnected.
 
-1. The skill sends one task to `POST /v1/<dataforseo or google>/<operation>` with the machine's bot token (`Authorization: Bearer sg_...`) and, inside a run the owner allowed, the run token (`X-Bot-Run: sr_...`).
-2. The gateway rejects any field, size, or operation outside the menu (`GET /v1/operations` lists it), then prices the call from its own table.
-3. If the owner approved this exact request, or the run's grant has room for its price, the gateway reserves the price in the ledger (a Durable Object, so parallel calls cannot overspend), calls DataForSEO with the credentials only it holds, and charges what DataForSEO reports.
-4. Otherwise it answers `402` with the approval link.
-5. If the request went out and its answer was lost (a reset or a timeout), the provider may have run it: the gateway counts it at its estimate, records it as neither ok nor failed, and answers `424 upstream_uncertain`, a status `gateway.py` does not retry. Nothing sends it again on its own.
+## Machine token migration
 
-All runs together may spend a daily budget, `RUN_DAILY_BUDGET_USD` ($5 in `wrangler.jsonc`), or the daily limit the owner sets on `/admin` in its place. Past it, a run's call asks for the owner's approval like any other; approved one-off calls are outside it. With neither set, a spending grant waits for the owner's review too.
+The founder Ledger stores a role with each new machine credential. A bot binding takes precedence over the machine name. Only owner machines can issue Sprite tokens. Only owner and project machines can use the legacy GitHub routes. Older tokens with a bot binding or a dedicated bot name have bot scope. Unclassified tokens keep ordinary access but cannot use the legacy GitHub routes, Git proxy or Sprite issuance. Reissue affected owner and project tokens from `/admin` before relying on these privileges. Revoking a token ends its grants and expires outstanding approvals.
 
-The owner's other Workers call the same path over a service binding, `GatewayRpc` (`src/rpc.ts`, its types in `src/contract.ts`): `call` decides exactly as the route does (`src/call.ts` is the one decider for both), and also `operations`, `decision`, `requestGrant`, `spending`, `machineToken`, and `installationToken`. A ticket opened over RPC is bound: only that caller's explicit `redeem` of that ticket, for the same machine and the same request, uses it, so an identical request from another path cannot take an approval a paused execution waits on. Every approval request and decision goes to chat (`NOTICES`), as a card in the chat of the bot that asked; an approve link always points at `GATEWAY_ORIGIN`, the host the passkeys' RP ID covers.
+## Approvals
+
+The Ledger binds a paid request to its machine and task. A bound caller redeems the approved ticket once by ID. Outstanding reservations count against the grant and daily limit until settlement. A request that may have reached the provider is recorded as uncertain and charged at its estimate. The current Workspace menu has no paid operations.
 
 ## Set up
 
@@ -35,17 +32,16 @@ npm test
 npx wrangler deploy
 ```
 
-Every route refuses until it is configured: client calls need a token, the owner's pages need Access, approvals need a passkey, and DataForSEO and Google calls need their credentials.
+Client calls need a token. The owner's pages require Access and approvals on those pages require a passkey.
 
 **Secrets.** Set each with `npx wrangler secret put <NAME>`:
 
 | Name | Value |
 |---|---|
-| `DATAFORSEO_LOGIN`, `DATAFORSEO_PASSWORD` | DataForSEO's API login and password (dashboard, API Access) |
-| `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `GOOGLE_REFRESH_TOKEN` | The Google OAuth desktop client and the refresh token `seo_data.py connect google` obtains (seo-data's `references/setup.md`) |
+| `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` | OAuth client for account-specific Google Workspace grants |
+| `GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET`, `GITHUB_APP_SLUG` | GitHub App OAuth client and installation link |
 | `GITHUB_APP_ID`, `GITHUB_APP_PRIVATE_KEY` | The land App's id and its private key, the PEM file exactly as GitHub downloads it (`npx wrangler secret put GITHUB_APP_PRIVATE_KEY < app.pem`); a PKCS#8 PEM works too |
 | `SPRITES_TOKEN` | The Sprites organization's own token (`npx wrangler secret put SPRITES_TOKEN < <file>`): `/v1/sprites/url-auth` sets a project Sprite's preview URLs public with it, which no token limited to one Sprite may do |
-| `GOOGLE_ADS_VERSION` | Optional: the Google Ads API version, such as `v26`, when Google sunsets the gateway's default |
 | `TIMEZONE` | The IANA zone the admin page counts days in, such as `Asia/Taipei` (default UTC) |
 | `ACCESS_TEAM_DOMAIN` | Your Zero Trust team domain, such as `myteam.cloudflareaccess.com` |
 | `ACCESS_AUD` | The Access application's Audience (AUD) tag |
@@ -62,11 +58,9 @@ Every route refuses until it is configured: client calls need a token, the owner
 
 **Invites.** Bots is invite-only. On `/admin`, under Invites, make an invite named for the person it is for and send them its link, `APP_ORIGIN/?invite=<code>` (`APP_ORIGIN` is a var in `wrangler.jsonc`). It signs one person up with Google, once, within 14 days, into a new account on the free plan; the table shows when it was used, and Revoke ends an unused one.
 
-Also set a daily spending limit in DataForSEO's own dashboard. It is the only limit that holds even if the gateway were wrong.
-
 ## Telemetry
 
-The `telemetry` Worker (`services/telemetry`) owns the D1 `events` table. Every call the gateway makes, to DataForSEO, Google, or GitHub, is sent there over the `TELEMETRY` binding as one `gateway.call` record, off the call's path: a record telemetry cannot take is logged as `gateway.telemetry_failed` and never fails the call. `POST /otlp/v1/logs` here still takes a machine's OTLP logs under its bot token and forwards them, same body, to telemetry under the machine's name, until every machine sends to telemetry itself.
+The `telemetry` Worker (`services/telemetry`) owns the D1 `events` table. Every call the gateway makes, to Google or GitHub, is sent there over the `TELEMETRY` binding as one `gateway.call` record, off the call's path: a record telemetry cannot take is logged as `gateway.telemetry_failed` and never fails the call. `POST /otlp/v1/logs` here still takes a machine's OTLP logs under its bot token and forwards them, same body, to telemetry under the machine's name, until every machine sends to telemetry itself.
 
 ## GitHub tokens for land
 
@@ -74,7 +68,7 @@ The `telemetry` Worker (`services/telemetry`) owns the D1 `events` table. Every 
 
 `POST /v1/sprites/token` with `{"sprite": "project-<name>"}` and one of the owner's own machine tokens issues that Sprite's bot token and answers 201 `{sprite, token}` (`Cache-Control: no-store`), so `project.py new` needs no trip to `/admin`. A Sprite's own token (a name starting `project-`) is refused with 403, so no project mints another's identity, and a name that already has a token answers 409 `exists`, so a live Sprite keeps its token; revoking it on `/admin` frees the name.
 
-`POST /v1/github/installation-token` with `{"repo": "<owner>/<name>", "access": "read" | "write"}` and a bot token answers `{token, expires_at, bot, repo, access, permissions}`. The token is a GitHub App installation token: it works for that one repository and expires within the hour. The route takes no other field, so a request cannot name permissions or a second repository.
+`POST /v1/github/installation-token` with `{"repo": "<owner>/<name>", "access": "read" | "write"}` and an owner or project machine token answers `{token, expires_at, bot, repo, access, permissions}`. The token is a GitHub App installation token: it works for that one repository and expires within the hour. The route takes no other field, so a request cannot name permissions or a second repository.
 
 - **Where.** Only a repository the owner installed the App on; anything else answers `404 not_installed`. The App is private, so it installs only on the owner's account, and its installation list is the gateway's allowlist.
 - **`read`** carries read access to contents, pull requests, checks, statuses, and Actions. The land skill's probes and `land.py setup`'s check that the App is installed use it.
@@ -89,7 +83,7 @@ Register the App once from GitHub's settings as a private App with repository pe
 
 ## Adding an operation
 
-Add it to `src/operations.ts`: the provider path, the fields it accepts with their checks, and the price as an upper bound. Then map the provider path to the operation name in `seo-data`'s `GATEWAY_OPERATIONS`, and add a test.
+Add the Workspace product, field checks and target to `src/operations.ts`. The Gateway supplies the menu and schemas to Tools and Chat. Test allowed, paused, missing and revoked access through the service binding.
 
 ## Changing the ledger
 
@@ -99,7 +93,7 @@ Before rolling back past the change that made tickets opened over RPC `bound`, d
 
 ## Known limits
 
-- Every agent on a connected machine can ask for a GitHub write token for a gated repository, with or without the land skill's CLI. It can then push branches, open pull requests, and add the label that waives the owner's review of one pull request, which is local trust by design. It cannot merge past the ruleset into the default branch. A machine where the owner's own `gh` login has admin rights is a larger risk than this token: that login can remove the ruleset.
+- Every agent on an authorized legacy owner or project machine can ask for a GitHub write token for a gated repository, with or without the land skill's CLI. It can then push branches, open pull requests, and add the label that waives the owner's review of one pull request, which is local trust by design. It cannot merge past the ruleset into the default branch. A machine where the owner's own `gh` login has admin rights is a larger risk than this token: that login can remove the ruleset.
 - The ruleset guards only the default branch, and contents write reaches further. Measured on a sandbox with the App's write token: it pushes and deletes any other branch, pushes tags, creates a release with a new tag or on an existing one, and sends `repository_dispatch`. No narrower permission set helps, because pushing a branch needs the same contents write. A site that deploys from another branch, a tag, a release, or a dispatch can therefore ship without `land/policy`. A tag ruleset (restrict creation, update, and deletion on every tag, bypass for the Repository admin role) closes the tag part: the bot's tag pushes, its releases with a new tag, and its tag deletions are refused, while the owner still tags. It leaves other branches, releases on an existing tag, and dispatches open. `land.py setup` does not add it yet; add it by hand to a repository that deploys from tags.
 - An agent on a machine with Cloudflare deploy rights (`wrangler login`) could deploy a different gateway. Keep deploy rights off machines where agents run, or deploy from CI.
 - On one machine, every agent session can read an allowed run's token while the run lasts, so during a run the cap the owner set is what bounds it. A cloud sandbox per run isolates the token to that run.

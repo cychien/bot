@@ -157,7 +157,7 @@ it("checks paused built-in connectors before minting or posting", async () => {
   for (const id of ["slack", "github", "google"]) expect(await rpc.editConnector(owner, garden, id, { op: "toggle", enabled: false })).toEqual({ ok: true });
   expect(await store.googleAccess(FOUNDER, garden, "gmail")).toEqual({ error: "Google is paused." });
   expect(await store.slackReply(FOUNDER, garden, "ref", "text", null)).toEqual({ error: "Slack is paused." });
-  expect(await store.githubScope(garden)).toBeNull();
+  expect(await store.githubScope(FOUNDER, garden, null)).toBeNull();
   await rpc.editConnector(owner, garden, "google", { op: "toggle", enabled: true });
   expect(await store.googleAccess(FOUNDER, garden, "gmail")).toMatchObject({ error: expect.stringContaining("no Google connector") });
 });
@@ -212,6 +212,8 @@ it("only POSTs declared typed fields to the exact owner-approved path", async ()
   const recipe = { provider: "custom" as const, operations: ["ticket"], definition };
   expect(await rpc.editConnector(owner, garden, ads, { op: "connect", recipe, secret })).toEqual({ ok: true });
   const sent = vi.spyOn(globalThis, "fetch").mockImplementation(async () => Response.json({ id: "t1", customer: secret }));
+  expect(await rpc.readConnector(FOUNDER, garden, ads, "ticket", { title: "Login" }, recipe)).toHaveProperty("error");
+  expect(sent).not.toHaveBeenCalled();
   expect(await call(garden, "ticket", { title: "Login" })).toEqual({ ok: true, text: JSON.stringify({ values: [{ id: "t1" }], more: false }) });
   const [url, init] = sent.mock.calls[0]!;
   expect(url).toBe("https://support.example.com/tickets");
@@ -245,4 +247,36 @@ it("routes development calls only to the authenticated loopback service and neve
   expect(url).toBe("http://127.0.0.1:52431");
   expect(new Headers(init!.headers).get("x-dev-target")).toBe("https://api.example.com/v1/issues?page=1");
   expect(new Headers(init!.headers).get("x-dev-token")).toBe("demo-only");
+});
+
+it("never uses write authority or a changed recipe for a scoped connector read", async () => {
+  expect(await rpc.editConnector(owner, garden, ads, { op: "connect", recipe: access, secret })).toEqual({ ok: true });
+  const sent = vi.spyOn(globalThis, "fetch").mockImplementation(async () => Response.json({ amount: 12, apiKey: secret }));
+  const get = { method: "GET", path: "/orders" };
+  const read = (input: Record<string, unknown>) => rpc.readConnector(FOUNDER, garden, ads, "request", input, access);
+  for (const method of ["POST", "PUT", "DELETE", "PATCH", "get"]) expect(await read({ ...get, method })).toHaveProperty("error");
+  expect(await read({ ...get, body: {} })).toHaveProperty("error");
+  expect(await read({ ...get, path: "https://other.example.com" })).toHaveProperty("error");
+  expect(await rpc.readConnector(FOUNDER, garden, ads, "request", get, { ...access, definition: { ...access.definition, host: "other.example.org" } })).toHaveProperty("error");
+  expect(await rpc.readConnector(FOUNDER, "neighbor" as BotId, ads, "request", get, access)).toHaveProperty("error");
+  expect(sent).not.toHaveBeenCalled();
+  expect(await read(get)).toEqual({ ok: true, text: JSON.stringify({ status: 200, data: { amount: 12 } }) });
+  await rpc.editConnector(owner, garden, ads, { op: "toggle", enabled: false });
+  expect(await read(get)).toHaveProperty("error");
+  expect(sent).toHaveBeenCalledTimes(1);
+});
+
+it("rechecks the grant when a batch read completes after revocation", async () => {
+  await rpc.editConnector(owner, garden, ads, { op: "connect", recipe: custom, secret });
+  let release!: () => void;
+  const wait = new Promise<void>(resolve => { release = resolve; });
+  const sent = vi.spyOn(globalThis, "fetch").mockImplementation(async () => {
+    await wait;
+    return Response.json({ data: { items: [{ id: 1, title: "Private" }] } });
+  });
+  const response = rpc.readConnector(FOUNDER, garden, ads, "issues", { page: 1 }, custom);
+  await vi.waitFor(() => expect(sent).toHaveBeenCalledOnce());
+  await rpc.editConnector(owner, garden, ads, { op: "remove" });
+  release();
+  expect(await response).toHaveProperty("error");
 });

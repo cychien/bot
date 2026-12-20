@@ -123,7 +123,7 @@ export function approvalPage(ticket: Ticket, hasPasskey: boolean): Response {
     `<h1>Approve spending</h1>
      <div class="price">${usd(ticket.usd)}</div><p class="muted">upper bound, charged at what the provider reports</p>
      <dl>
-       <dt>Operation</dt><dd>DataForSEO ${e(ticket.operation)}</dd>
+       <dt>Operation</dt><dd>${e(ticket.operation)}</dd>
        <dt>Request</dt><dd>${e(ticket.detail)}</dd>
        <dt>Asked by</dt><dd>${e(ticket.token)}</dd>
        <dt>Asked at</dt><dd>${when(ticket.created_at)}</dd>
@@ -140,6 +140,7 @@ function pricesBlock(prices: ReturnType<typeof menu>): string {
     .filter((p) => p.pricing !== "free")
     .map((p) => `<tr><td>${e(p.summary)}</td><td>${e(p.pricing)}</td></tr>`)
     .join("");
+  if (!rows) return "";
   return `<details><summary>Prices per call</summary><div class="scroll"><table><tbody>${rows}</tbody></table></div></details>`;
 }
 

@@ -79,7 +79,7 @@ export const PASS_TIMEOUT_MS = 120_000;
 export const PAUSED_TTL_MS = 24 * 3600_000;
 
 export const INSTRUCTIONS = `Run JavaScript against the owner's third-party services. Call run with code that is an async arrow function.
-Inside it, each provider is an object with one method per operation (for example dataforseo.keywordIdeas({...})).
+Inside it, each provider is an object with one method per operation (for example gmail.gmailSearch({q: "is:unread"})).
 Find operations with await codemode.search("...") and await codemode.describe("provider.method").
 The sandbox has no network and no credentials; the owner's gateway makes every call, prices it, and counts it.
 A paid call may need the owner's passkey: run then answers "waiting" and the owner gets a notice. Call resume to wait.
@@ -87,7 +87,7 @@ Before many paid calls, ask once with budget({ cap_usd, basis }) so they run wit
 Prefer awaiting paid calls one at a time: under Promise.all each held call still needs its own approval, one after another.
 For time or randomness use codemode.step("name", () => Date.now()); everything else must be deterministic, because an approved run replays.
 A result too large to return inline comes back as { ref, chars, preview }; read slices with results.read({ ref, from, to }).
-Prefer one run that returns more over many small runs. Return small results; a result over ${RESULT_LIMIT} characters is cut.`;
+Prefer bulk endpoints. Chain deterministic reads in one run, passing IDs and pages in code. Filter, join and aggregate there. Return only requested fields, coverage and failures. Stop for judgment or separately reviewed writes. Results over ${RESULT_LIMIT} characters are cut.`;
 
 /** How often the expiry sweep runs while any execution is paused. */
 export const SWEEP_EVERY_S = 6 * 3600;
@@ -114,7 +114,7 @@ function spec(name: string, description: string, schema: z.ZodType): ToolSpec {
 export const TOOLS: readonly ToolSpec[] = [
   spec(
     "run",
-    "Run JavaScript against the owner's third-party services through the gateway, which holds the credentials, prices every call, and asks the owner before a paid one. Use it for any third-party data a task needs: keyword, search volume, and SERP data (DataForSEO), Google Search Console, and Google Ads, and the owner's Gmail (search, read, send), Google Calendar, and Google Drive when the bot's Google connector includes them. Find operations with codemode.search.",
+    "Run JavaScript against the bot's connected Gmail, Google Calendar, and Google Drive through the gateway. Find operations with codemode.search. Combine dependent reads in one program and return a compact answer.",
     RunArgs,
   ),
   spec("resume", "Wait for the owner's decision on a paused execution, and finish it once approved.", ResumeArgs),
@@ -221,7 +221,11 @@ export class ToolSession extends Agent<Env> {
     const sql = this.ctx.storage.sql;
     if (refresh || sql.exec("SELECT 1 FROM menu LIMIT 1").toArray().length === 0) {
       try {
-        for (const entry of await this.env.GATEWAY.operations()) {
+        const entries = await this.env.GATEWAY.operations();
+        for (const retired of ["google", "dataforseo"]) {
+          if (!entries.some((entry) => entry.provider === retired)) sql.exec("DELETE FROM menu WHERE json_extract(entry, '$.provider') = ?", retired);
+        }
+        for (const entry of entries) {
           sql.exec("INSERT OR REPLACE INTO menu (name, entry) VALUES (?, ?)", entry.name, JSON.stringify(entry));
         }
       } catch (err) {
@@ -236,7 +240,7 @@ export class ToolSession extends Agent<Env> {
    *
    * Code Mode requires every connector an execution started with to exist when it resumes, possibly after an eviction
    * and a gateway deploy that renamed or removed an operation. So the object stores the union of every menu it has
-   * seen (table `menu(name PRIMARY KEY, entry)`, rows only added), and builds connectors from that: an operation the
+   * seen except for retired shared credentials, and builds connectors from that: an operation the
    * gateway dropped still has a method here, and calling it gets the gateway's `unknown_operation` as a value, never a
    * broken replay. `run` refreshes the menu; `resume` and the sweep use what is stored. */
   private async ensureRuntime(refresh: boolean): Promise<CodemodeRuntimeHandle> {

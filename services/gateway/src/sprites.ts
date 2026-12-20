@@ -1,7 +1,7 @@
 // A project Sprite's preview URLs go public through here: the switch needs the organization's own token (a token limited
 // to one Sprite cannot change its URL settings), which only the gateway holds.
 import type { Env } from "./env";
-import { ledger } from "./ledger";
+import { ledger, type MachineKind } from "./ledger";
 import { recordCall } from "./telemetry";
 import { AGENT_HEADER, SESSION_HEADER, json } from "./util";
 
@@ -24,11 +24,13 @@ export interface UrlAuthRequest {
   auth: UrlAuth;
 }
 
-export function parseUrlAuth(body: unknown): UrlAuthRequest | string {
+export function parseUrlAuth(body: unknown, botMachine?: string): UrlAuthRequest | string {
   if (typeof body !== "object" || body === null || Array.isArray(body)) return "The body must be an object.";
   const { sprite, service, auth, ...rest } = body as Record<string, unknown>;
   if (Object.keys(rest).length) return `Unknown fields: ${Object.keys(rest).sort().join(", ")}.`;
-  if (typeof sprite !== "string" || !PROJECT_SPRITE.test(sprite)) return "sprite must be a project's or a bot's Sprite: project-<name> or bot-<id>.";
+  if (typeof sprite !== "string" || !(PROJECT_SPRITE.test(sprite) || (sprite === botMachine && /^[a-z0-9](?:-?[a-z0-9])*$/.test(sprite)))) {
+    return "sprite must identify the caller's own Sprite.";
+  }
   if (typeof service !== "string" || !PREVIEW_SERVICE.test(service) || service.length > LABEL_MAX) {
     return "service must be a preview service: <repository>-pr-<number>[-<target>].";
   }
@@ -39,7 +41,8 @@ export function parseUrlAuth(body: unknown): UrlAuthRequest | string {
 /** POST /v1/sprites/token, for a machine `client()` already named: the bot token of a project Sprite that has none,
  * issued to one of the owner's own machines so provisioning needs no trip to /admin. A Sprite's own token is refused,
  * so no project can mint another's identity, and an existing name is never reissued, so a live Sprite keeps its token. */
-export async function spriteTokenRoute(request: Request, env: Env, machine: string): Promise<Response> {
+export async function spriteTokenRoute(request: Request, env: Env, caller: { kind: MachineKind; name: string }): Promise<Response> {
+  const machine = caller.name;
   let body: unknown;
   try {
     body = await request.json();
@@ -51,8 +54,8 @@ export async function spriteTokenRoute(request: Request, env: Env, machine: stri
   if (typeof sprite !== "string" || !PROJECT_SPRITE.test(sprite)) {
     return json({ error: "invalid_params", message: "sprite must be a project's or a bot's Sprite: project-<name> or bot-<id>." }, 400);
   }
-  if (PROJECT_SPRITE.test(machine)) {
-    return json({ error: "forbidden", message: `${machine} is a Sprite's token; only the owner's own machines issue Sprite tokens.` }, 403);
+  if (caller.kind !== "owner") {
+    return json({ error: "forbidden", message: `Only the owner's own machines issue Sprite tokens.` }, 403);
   }
   const book = ledger(env);
   if ((await book.tokens()).some((t) => t.name === sprite)) {
@@ -65,7 +68,8 @@ export async function spriteTokenRoute(request: Request, env: Env, machine: stri
 
 /** POST /v1/sprites/url-auth, for a machine `client()` already named: sets one preview service's URL on the machine's
  * own Sprite, and on no other. */
-export async function urlAuthRoute(request: Request, env: Env, ctx: ExecutionContext, machine: string): Promise<Response> {
+export async function urlAuthRoute(request: Request, env: Env, ctx: ExecutionContext, caller: { kind: MachineKind; name: string; bot: string }): Promise<Response> {
+  const machine = caller.name;
   const started = Date.now();
   let body: unknown;
   try {
@@ -73,9 +77,9 @@ export async function urlAuthRoute(request: Request, env: Env, ctx: ExecutionCon
   } catch {
     return json({ error: "invalid_json", message: "The body must be a JSON object." }, 400);
   }
-  const parsed = parseUrlAuth(body);
+  const parsed = parseUrlAuth(body, caller.kind === "bot" ? machine : undefined);
   if (typeof parsed === "string") return json({ error: "invalid_params", message: parsed }, 400);
-  if (!PROJECT_SPRITE.test(machine)) {
+  if (caller.kind !== "project" && caller.kind !== "bot") {
     return json({ error: "forbidden", message: `${machine} is not a project Sprite's machine token, so it has no preview URLs.` }, 403);
   }
   if (parsed.sprite !== machine) {
@@ -85,6 +89,7 @@ export async function urlAuthRoute(request: Request, env: Env, ctx: ExecutionCon
   const answer = await setUrlAuth(env.SPRITES_TOKEN, machine, parsed);
   recordCall(env, ctx, {
     machine,
+    bot: caller.bot,
     session: request.headers.get(SESSION_HEADER),
     agent: request.headers.get(AGENT_HEADER),
     operation: `url-auth.${parsed.auth}`,
@@ -105,6 +110,7 @@ async function setUrlAuth(token: string, sprite: string, request: UrlAuthRequest
   try {
     response = await fetch(`${SPRITES_API}/sprites/${sprite}`, {
       method: "PUT",
+      redirect: "manual",
       body: JSON.stringify({ url_settings: { services: { [request.service]: { auth: request.auth } } } }),
       headers: { authorization: `Bearer ${token}`, "content-type": "application/json", "sprites-api-beta": SPRITES_API_BETA },
       signal: AbortSignal.timeout(CALL_TIMEOUT_MS),

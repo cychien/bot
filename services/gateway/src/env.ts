@@ -36,12 +36,8 @@ export interface Env {
   APP_ORIGIN?: string;
   /** Slack's Web API base; slack.com's unless the workspace lives elsewhere (GovSlack) or a test fakes Slack. */
   SLACK_API?: string;
-  DATAFORSEO_LOGIN?: string;
-  DATAFORSEO_PASSWORD?: string;
   GOOGLE_CLIENT_ID?: string;
   GOOGLE_CLIENT_SECRET?: string;
-  GOOGLE_REFRESH_TOKEN?: string;
-  GOOGLE_ADS_VERSION?: string;
   GITHUB_APP_ID?: string;
   GITHUB_APP_PRIVATE_KEY?: string;
   /** GitHub's API base; unset in production. A local run points it at a fake. */
@@ -97,7 +93,6 @@ export interface Env {
   GOOGLE_PUSH_AUDIENCE?: string;
   GOOGLE_PUSH_ACCOUNT?: string;
   TIMEZONE?: string;
-  DATAFORSEO_BASE?: string;
   /** The RP ID of the gateway's own passkey pages; unset, the page's host. On the owner's domain it is the domain itself,
    * so the client at app.<domain> and these pages share one passkey. */
   RP_ID?: string;

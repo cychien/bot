@@ -13,12 +13,13 @@
 import { CodemodeConnector, type ConnectorTool, type ConnectorTools } from "@cloudflare/codemode";
 import type { CallOutcome, Decided, MenuEntry } from "../../gateway/src/contract";
 import type { Env } from "./env";
+import { inputSchema, methodName, providerGlobal } from "../../gateway/src/operationSchema";
+export { inputSchema, methodName, providerGlobal };
 
 export type JsonSchema = NonNullable<ConnectorTool["inputSchema"]>;
 
 /** The most a connector returns inline. Code Mode records every connector result durably and fails the run past
- * 1,000,000 serialized characters, after the call already ran; a bigger upstream body (a DataForSEO list at limit 1000
- * can pass it) is stored and returned as a reference, because the call was already paid for. */
+ * 1,000,000 serialized characters, after the call already ran; a bigger upstream body is stored and returned as a reference, because the call was already paid for. */
 export const INLINE_LIMIT = 900_000;
 
 /** A gateway hold, as the sandbox sees it and as `approvals.wait` records it. */
@@ -66,30 +67,6 @@ export type GatewayDecision = (ticket: string) => Promise<Decided | null>;
 export interface ResultStore {
   put(text: string): StoredRef;
   read(ref: string, from: number, to: number): string;
-}
-
-/** `keyword-ideas` -> `keywordIdeas`. */
-export function methodName(operation: string): string {
-  return operation.replace(/-([a-z0-9])/g, (_, c: string) => c.toUpperCase());
-}
-
-const RESERVED = new Set(["codemode", "approvals", "results"]);
-
-/** A provider name usable as a sandbox binding, or null (then the provider is left out, and logged). */
-export function providerGlobal(provider: string): string | null {
-  return /^[a-z][a-z0-9]*$/.test(provider) && !RESERVED.has(provider) ? provider : null;
-}
-
-/** The JSON Schema of an operation's task: every param a property described by its check's sentence, the required ones
- * listed, nothing else allowed. Loose on types on purpose: the gateway validates, and its problems come back as text.
- * Built as mutable arrays: Code Mode's `JSONSchema7` does not take readonly ones. */
-export function inputSchema(entry: MenuEntry): JsonSchema {
-  return {
-    type: "object",
-    properties: Object.fromEntries(entry.params.map((p) => [p.name, { description: p.description }])),
-    required: entry.params.filter((p) => p.required).map((p) => p.name),
-    additionalProperties: false,
-  };
 }
 
 /** A CallOutcome as the sandbox receives it: done -> inline or stored by size; every other kind maps to its own
@@ -262,7 +239,9 @@ export function connectorsFor(
       console.warn(JSON.stringify({ event: "tools.provider_skipped", provider: entry.provider, operation: entry.name }));
       continue;
     }
-    byProvider.set(name, [...(byProvider.get(name) ?? []), entry]);
+    const group = byProvider.get(name);
+    if (group) group.push(entry);
+    else byProvider.set(name, [entry]);
   }
   return [
     ...[...byProvider].map(([provider, entries]) => new ProviderConnector(ctx, env, provider, entries, call, store)),

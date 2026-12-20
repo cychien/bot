@@ -4,6 +4,7 @@ import { beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { FOUNDER, accountId, type BotId } from "../src/identity";
 import { ledger } from "../src/ledger";
 import { live, identify, issueBotToken, mintBotToken, parseBotToken, revokeBot, tokenKeys, verifyBotToken } from "../src/tokens";
+import { sha256 } from "../src/util";
 import { vault } from "../src/vault";
 
 const rpc = exports.GatewayRpc;
@@ -14,6 +15,39 @@ const who = { account, bot };
 beforeAll(async () => {
   await applyD1Migrations(env.DIRECTORY, env.TEST_MIGRATIONS);
   await env.DIRECTORY.prepare("INSERT INTO accounts (id,email,name,created_at) VALUES (?, 'test@example.com', 'test', 1)").bind(account).run();
+});
+
+it("retires every shared Google and DataForSEO operation for signed-in founder and tenant callers", async () => {
+  const token = await ledger(env).createToken("owner-laptop");
+  const issued = await issueBotToken(env, { account, bot: "retirement" as BotId });
+  if ("error" in issued) throw new Error(issued.message);
+  const callers = [
+    { account: FOUNDER, machine: "owner-laptop", credential: await sha256(token) },
+    { account, machine: "retirement", credential: await sha256(issued.token) },
+  ];
+  const retired = {
+    google: ["gsc-sites", "gsc-query", "gsc-inspect", "ads-customers", "ads-search", "ads-keyword-ideas", "ads-historical-metrics"],
+    dataforseo: ["keyword-ideas", "keyword-suggestions", "related-keywords", "ranked-keywords", "serp-competitors", "search-volume", "keyword-difficulty", "search-intent", "serp", "user-data", "google-ads-languages"],
+  };
+  try {
+    const menu = await rpc.operations();
+    expect(menu.map((op) => op.name).sort()).toEqual(["calendar-events", "drive-read", "drive-search", "gmail-message", "gmail-search", "gmail-send"]);
+    for (const [provider, operations] of Object.entries(retired)) {
+      for (const operation of operations) {
+        const headers = { authorization: "Bearer " + token };
+        const method = ["gsc-sites", "ads-customers", "user-data", "google-ads-languages"].includes(operation) ? "GET" : "POST";
+        const res = await exports.default.fetch(new Request(`https://gateway.test/v1/${provider}/${operation}`, { method, headers }));
+        expect(res.status, operation).toBe(404);
+        for (const caller of callers) {
+          const who = { ...caller, session: null, agent: null, runToken: null };
+          expect(await rpc.call(operation, {}, who, "tools", null)).toMatchObject({ kind: "refused", error: "unknown_operation" });
+        }
+      }
+    }
+  } finally {
+    await revokeBot(env, { account, bot: "retirement" as BotId });
+    await ledger(env).revokeToken("owner-laptop");
+  }
 });
 
 it("keeps the founder Ledger and resolves its existing machines and devices", async () => {
@@ -70,8 +104,7 @@ it("never sends a valid self-routing token or a new session to founder-only endp
   expect(await rpc.clientSession("cs2.owner.test")).toBeNull();
   expect(await rpc.signedIn("cs2.owner.test")).toBeNull();
   for (const path of ["operations", "status", "tickets/t_1", "grants/g_1", "grants/current", "grants", "grants/current/end",
-    "github/installation-token", "github/setup-token", "github/deploy-secrets", "github/preview-boot", "sprites/url-auth", "sprites/token",
-    "dataforseo/search-volume", "google/gsc-query"]) {
+    "github/installation-token", "github/setup-token", "github/deploy-secrets", "github/preview-boot", "sprites/url-auth", "sprites/token"]) {
     const method = /^(operations|status|tickets\/t_1|grants\/g_1|grants\/current)$/.test(path) ? "GET" : "POST";
     const response = await exports.default.fetch(new Request("https://gateway.test/v1/" + path, { method, headers: { authorization: "Bearer " + token } }));
     expect(response.status, path).toBe(401);

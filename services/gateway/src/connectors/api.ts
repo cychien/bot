@@ -4,7 +4,7 @@ import { kek, seal, unseal } from "../seal";
 
 import { requestFor, customResult } from "./custom";
 import { apiRequest, apiResult } from "./request";
-import { API_PROVIDERS, ID, builtIn, validRecipe, type ApiProvider, type ConnectorEdit, type Outcome, type Recipe } from "./recipes";
+import { API_PROVIDERS, ID, builtIn, readAllowed, validRecipe, type ApiProvider, type ConnectorEdit, type Outcome, type Recipe } from "./recipes";
 
 export class ConnectorStore {
   constructor(private sql: SqlStorage, private env: Env) {
@@ -47,12 +47,14 @@ export class ConnectorStore {
     return { ok: true };
   }
 
-  async call(account: AccountId, bot: BotId, id: string, operation: string, input: Record<string, unknown>): Promise<Outcome> {
+  async call(account: AccountId, bot: BotId, id: string, operation: string, input: Record<string, unknown>, readRecipe?: Recipe): Promise<Outcome> {
     const refused = { error: "This connector or operation is unavailable. Check list_settings." };
     const row = this.sql.exec<{ recipe: string; sealed: string }>("SELECT recipe, sealed FROM connector_access WHERE bot = ? AND id = ? AND enabled = 1 AND sealed IS NOT NULL", bot, id).toArray()[0];
     if (!row) return refused;
     const r: Recipe = JSON.parse(row.recipe);
     if (!validRecipe(r) || !r.operations.includes(operation)) return refused;
+    if (readRecipe && (JSON.stringify(readRecipe) !== row.recipe || !readAllowed(r, operation, input))) return refused;
+    const current = () => this.sql.exec("SELECT 1 FROM connector_access WHERE bot = ? AND id = ? AND enabled = 1 AND sealed = ?", bot, id, row.sealed).toArray().length > 0;
     const endpoint = r.definition ? null : endpointFor(r.provider, operation, input);
     const egress = this.customEgress();
     const route = r.provider === "custom" ? r.definition.routes[operation] : undefined;
@@ -62,7 +64,7 @@ export class ConnectorStore {
       if (!endpoint && !request) return { error: "Invalid arguments. Use the operation's named inputs only." };
       if (request && !egress) return refused;
       const secret = await unseal(await kek(this.env), `${account}:connector:${bot}:${id}:${row.recipe}`, row.sealed);
-      if (!this.sql.exec("SELECT 1 FROM connector_access WHERE bot = ? AND id = ? AND enabled = 1 AND sealed = ?", bot, id, row.sealed).toArray().length) return refused;
+      if (!current()) return refused;
       if (r.definition && request && egress) {
         const headers = new Headers({ accept: "application/json" });
         if (r.definition.auth === "bearer") headers.set("authorization", "Bearer " + secret);
@@ -77,6 +79,7 @@ export class ConnectorStore {
         });
         if (!res.ok) return { error: `The provider returned HTTP ${res.status}.` };
         const text = route ? await customResult(res, route, secret) : await apiResult(res, secret);
+        if (readRecipe && !current()) return refused;
         return text ? { ok: true, text } : { error: "The response did not match the approved fields or safety limits." };
       }
       if (!endpoint) return refused;
@@ -93,6 +96,7 @@ export class ConnectorStore {
       })));
       const text = JSON.stringify({ values, more: !!(data.paging as { next?: unknown })?.next || rows.length > 100 });
       if (text.length > 64000 || [secret, encodeURIComponent(secret), auth.split(" ")[1]!].some((s) => text.includes(s))) return { error: "The response cannot be displayed safely." };
+      if (readRecipe && !current()) return refused;
       return { ok: true, text };
     } catch {
       return { error: "The connector returned no usable response." };

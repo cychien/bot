@@ -1,4 +1,4 @@
-import type { ConnectorEdit, Outcome as ConnectorOutcome } from "./connectors/recipes";
+import type { Recipe, ConnectorEdit, Outcome as ConnectorOutcome } from "./connectors/recipes";
 import type { Hold, LivenessReport, MachineOption, MachineRef, MachineSpec, MadeMachine, Placed, ProviderId, WakeAnswer, WakeReason } from "./machine";
 import { SPRITES, isTemplateSprite } from "./machines/sprites";
 import { machinePool } from "./machinepool";
@@ -53,7 +53,7 @@ import { PasskeyError, assertionOptions, register, registrationOptions, verifyAs
 import { setupCommand } from "./setup";
 import { spending } from "./spending";
 import { DEFAULT_BOT, MODEL_PROVIDERS, labelOf, parsePasted, type ModelLoginView, type ModelProvider, type ModelSettings, type SignInAnswer, type SignInStep } from "./modelauth";
-import { LINK_TTL_MS, installUrl, ownerSignInUrl, signLinkState, signOwnerState } from "./connectors/github";
+import { LINK_TTL_MS, installUrl, ownerSignInUrl, signLinkState, signOwnerState, type InstalledRepo } from "./connectors/github";
 import { GOOGLE_PRODUCTS, type GoogleProduct, connectUrl, signGoogleState } from "./connectors/google";
 import { vault } from "./vault";
 import { githubDelivered } from "./hooks";
@@ -107,8 +107,7 @@ export class GatewayRpc extends WorkerEntrypoint<Env> implements GatewayContract
   /** The bound Worker vouches for `onBehalf.machine` (it resolved the caller's bot token with `identify`); the
    * ledger records the call under that machine, exactly as if the machine had called over HTTP with its own token. */
   async call(operation: string, task: Record<string, unknown>, onBehalf: OnBehalf, caller: RpcCaller, redeem: string | null): Promise<CallOutcome> {
-    const ran = await runCall(this.env, this.ctx, origin(this.env, null), operation, task, onBehalf, caller, redeem);
-    return ran.outcome;
+    return runCall(this.env, this.ctx, origin(this.env, null), operation, task, onBehalf, caller, redeem);
   }
 
   async decision(id: string, machine: string, account: AccountId = FOUNDER): Promise<Decided | null> {
@@ -386,6 +385,10 @@ export class GatewayRpc extends WorkerEntrypoint<Env> implements GatewayContract
     return vault(this.env, who.account).editConnector(who.account, bot as BotId, id, edit);
   }
 
+  async readConnector(account: AccountId, bot: BotId, id: string, operation: string, input: Record<string, unknown>, recipe: Recipe): Promise<ConnectorOutcome> {
+    return vault(this.env, account).readConnector(account, bot, id, operation, input, recipe);
+  }
+
   async callConnector(account: AccountId, bot: BotId, id: string, operation: string, input: Record<string, unknown>): Promise<ConnectorOutcome> {
     return vault(this.env, account).callConnector(account, bot, id, operation, input);
   }
@@ -456,11 +459,11 @@ export class GatewayRpc extends WorkerEntrypoint<Env> implements GatewayContract
     return vault(this.env, who.account).githubApproveAsOwner(who.account, bot as BotId, repo, number);
   }
 
-  async githubRepos(token: string, installation: number): Promise<{ id: number; slug: string; private: boolean }[] | ClientRefusal> {
+  async githubRepos(token: string, installation: number): Promise<InstalledRepo[] | ClientRefusal> {
     const who = await this.signedIn(token);
     if (!who) return SIGNED_OUT;
     if (!Number.isSafeInteger(installation)) return { error: "No such installation." };
-    return vault(this.env, who.account).githubRepos(installation);
+    return vault(this.env, who.account).githubRepos(who.account, installation);
   }
 
   async githubAttach(token: string, bot: string, installation: number, repos: { id: number; access: "read" | "write" }[]) {
@@ -470,7 +473,7 @@ export class GatewayRpc extends WorkerEntrypoint<Env> implements GatewayContract
     if (!Number.isSafeInteger(installation) || !Array.isArray(repos) || !repos.every((r) => Number.isSafeInteger(r?.id) && (r.access === "read" || r.access === "write"))) {
       return { error: "Pick repositories, each read or write." };
     }
-    const done = await vault(this.env, who.account).githubAttach(bot as BotId, installation, repos.map(({ id, access }) => ({ id, access })));
+    const done = await vault(this.env, who.account).githubAttach(who.account, bot as BotId, installation, repos.map(({ id, access }) => ({ id, access })));
     return "error" in done ? done : { label: done.label, repos: done.repos };
   }
 
@@ -478,7 +481,7 @@ export class GatewayRpc extends WorkerEntrypoint<Env> implements GatewayContract
     const who = await this.signedIn(token);
     if (!who) return SIGNED_OUT;
     if (!BOT_ID.test(bot)) return { error: "No such bot." };
-    return vault(this.env, who.account).githubConnection(bot as BotId);
+    return vault(this.env, who.account).githubConnection(who.account, bot as BotId);
   }
 
   async githubDetach(token: string, bot: string): Promise<{ ok: true } | ClientRefusal> {

@@ -1,4 +1,4 @@
-import { FOUNDER, accountId, type AccountId } from "./identity";
+import { BOT_ID, FOUNDER, accountId, type AccountId } from "./identity";
 import { DurableObject } from "cloudflare:workers";
 import type { Env } from "./env";
 import { dayIn, randomToken, sha256 } from "./util";
@@ -85,6 +85,9 @@ export type Passkey = { id: string; public_key: string; counter: number; transpo
 export type ClientSession = { id: string; device: string; created_at: number; last_used_at: number };
 
 export type Challenge = { id: string; purpose: string; subject: string; data: string; challenge: string; created_at: number };
+
+export type MachineKind = "owner" | "project" | "bot" | "unclassified";
+export type TokenOwner = { name: string; bot: string | null; kind: MachineKind };
 
 export function tokenNameProblem(name: string): string | null {
   return /^[A-Za-z0-9._-]{1,64}$/.test(name) ? null : "a token name is 1 to 64 letters, digits, dots, dashes, or underscores";
@@ -193,8 +196,11 @@ export class Ledger extends DurableObject<Env> {
     if (!this.sql.exec<{ name: string }>("PRAGMA table_info(grants)").toArray().some((c) => c.name === "session")) {
       this.sql.exec("ALTER TABLE grants ADD COLUMN session TEXT");
     }
-    if (!this.sql.exec<{ name: string }>("PRAGMA table_info(tokens)").toArray().some((c) => c.name === "bot")) {
-      this.sql.exec("ALTER TABLE tokens ADD COLUMN bot TEXT");
+    const tokenColumns = this.sql.exec<{ name: string }>("PRAGMA table_info(tokens)").toArray().map((column) => column.name);
+    if (!tokenColumns.includes("bot")) this.sql.exec("ALTER TABLE tokens ADD COLUMN bot TEXT");
+    if (!tokenColumns.includes("kind")) {
+      this.sql.exec("ALTER TABLE tokens ADD COLUMN kind TEXT NOT NULL DEFAULT 'unclassified'");
+      this.sql.exec("UPDATE tokens SET kind = 'bot' WHERE bot IS NOT NULL OR name GLOB 'bot-*'");
     }
   }
 
@@ -229,8 +235,12 @@ export class Ledger extends DurableObject<Env> {
   }
 
   /** A live token's machine, and the Desk's bot it was issued for when one was named. */
-  async tokenOwner(token: string): Promise<{ name: string; bot: string | null } | null> {
-    return this.sql.exec<{ name: string; bot: string | null }>("SELECT name, bot FROM tokens WHERE hash = ? AND revoked_at IS NULL", await sha256(token)).toArray()[0] ?? null;
+  async tokenOwner(token: string): Promise<TokenOwner | null> {
+    return this.credentialOwner(await sha256(token));
+  }
+
+  credentialOwner(hash: string): TokenOwner | null {
+    return this.sql.exec<TokenOwner>("SELECT name, bot, kind FROM tokens WHERE hash = ? AND revoked_at IS NULL", hash).toArray()[0] ?? null;
   }
 
   private machineOf(credential: string): string | null {
@@ -725,8 +735,12 @@ export class Ledger extends DurableObject<Env> {
     const problem = tokenNameProblem(name);
     if (problem) throw new Error(problem);
     if (this.sql.exec("SELECT 1 FROM tokens WHERE name = ?", name).toArray().length) throw new Error(`a token named ${name} exists; revoke it first`);
+    if (bot !== null && !BOT_ID.test(bot)) throw new Error("Invalid bot");
+    const kind: MachineKind = bot !== null || name.startsWith("bot-") ? "bot"
+      : name.startsWith("project-") ? "project"
+      : name.startsWith("spare-") ? "unclassified" : "owner";
     const token = randomToken("sg_", 32);
-    this.sql.exec("INSERT INTO tokens (hash, name, created_at, bot) VALUES (?, ?, ?, ?)", await sha256(token), name, Date.now(), bot);
+    this.sql.exec("INSERT INTO tokens (hash, name, created_at, bot, kind) VALUES (?, ?, ?, ?, ?)", await sha256(token), name, Date.now(), bot, kind);
     return token;
   }
 
@@ -734,6 +748,7 @@ export class Ledger extends DurableObject<Env> {
    * token later issued under the same name starts with no approval. Answers the grants it ended. */
   revokeToken(name: string): GrantStatus[] {
     this.sql.exec("DELETE FROM tokens WHERE name = ?", name);
+    this.sql.exec("DELETE FROM setup_permits WHERE machine = ?", name);
     this.sql.exec("UPDATE tickets SET status = 'expired' WHERE token = ? AND status IN ('pending', 'approved')", name);
     const open = this.sql.exec<{ id: string }>("SELECT id FROM grants WHERE token = ? AND status IN ('pending', 'active')", name).toArray();
     return open.map((g) => this.endGrant(g.id)!);

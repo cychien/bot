@@ -150,6 +150,7 @@ export function setSlackCanAsk(bot: string, canAsk: { id: string; name: string }
 }
 
 export type GithubRepo = { id: number; slug: string; access: "read" | "write" };
+export type GithubRepository = GithubRepo & { private: boolean };
 export type GithubSettings = {
   links: { installation: number; label: string }[];
   installUrl: string | null;
@@ -170,7 +171,7 @@ export function githubOwnerLink(bot: string): Promise<{ url: string }> {
   return call("POST", `/v1/client/bots/${encodeURIComponent(bot)}/github/owner`, {});
 }
 
-export function githubRepos(installation: number): Promise<{ id: number; slug: string; private: boolean }[]> {
+export function githubRepos(installation: number): Promise<GithubRepository[]> {
   return call("GET", `/v1/client/github/${installation}/repos`);
 }
 
