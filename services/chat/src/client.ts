@@ -270,7 +270,7 @@ export async function clientRoute(request: Request, env: Env, path: string): Pro
     const cap = (await body(request)).capUsd;
     return answered(await env.GATEWAY.setCap(token, typeof cap === "number" ? cap : null));
   }
-  if (path === "/v1/client/plan/billing" && method === "POST") return answered(await env.GATEWAY.billingLink(token, `${site.origin}/settings`));
+  if (path === "/v1/client/plan/billing" && method === "POST") return answered(await env.GATEWAY.billingLink(token, `${site.origin}/billing`));
   const setup = /^\/v1\/client\/bots\/([^/]+)\/abilities\/([a-z0-9-]+)\/setup$/.exec(path);
   if (setup && method === "POST") {
     const b = await body(request);

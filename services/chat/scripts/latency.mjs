@@ -22,7 +22,7 @@ const samples = [];
 
 async function worker() {
   const outfile = join(root, "chat.mjs");
-  await build({ entryPoints: [join(chat, "src/index.ts")], outfile, bundle: true, format: "esm", external: ["cloudflare:*"] });
+  await build({ entryPoints: [join(chat, "src/index.ts")], outfile, bundle: true, format: "esm", external: ["cloudflare:*"], loader: { ".md": "text", ".yaml": "text" } });
   const common = { compatibilityDate: "2026-11-01", modules: true, modulesRoot: "/" };
   return new Miniflare(convertV4MiniflareOptions({
     host: "127.0.0.1", port: 0,

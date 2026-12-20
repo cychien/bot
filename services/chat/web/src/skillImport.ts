@@ -1,7 +1,12 @@
-import { frontmatter, MAX_SKILL_BYTES, MAX_SKILL_FILES, safePath, type SkillFile } from "../../src/skill";
+import { conflictingPath, frontmatter, MAX_SKILL_BYTES, MAX_SKILL_FILES, safePath, type SkillFile } from "../../src/skill";
 
 type Source = { name: string; size: number; webkitRelativePath?: string; arrayBuffer(): Promise<ArrayBuffer> };
 const MAX_ARCHIVE_BYTES = 2_000_000;
+const AGENT_POLICY = "agents/openai.yaml";
+
+export function editableSkillFiles(files: readonly SkillFile[]): SkillFile[] {
+  return files.filter(file => file.path !== AGENT_POLICY);
+}
 
 function include(path: string) {
   return !path.endsWith("/") && !path.startsWith("__MACOSX/") && !/(^|\/)(\.DS_Store|\._[^/]*)$/.test(path);
@@ -15,6 +20,30 @@ function decode(path: string, data: Uint8Array): SkillFile {
   } catch {
     throw invalid;
   }
+}
+
+export function filePathProblem(path: string, paths: readonly string[]): string | null {
+  if (path === AGENT_POLICY) return "This path is reserved for Codex settings. Choose another path.";
+  if (path.length > 240 || path.split("/").some(part => part.length > 100)) return "Use up to 240 characters for the path and 100 for each part.";
+  if (!safePath(path)) return "Use a relative path with letters, numbers, underscores, dots and dashes. Start each part with a letter, number or underscore.";
+  const conflict = conflictingPath(paths, path);
+  if (conflict) return `This path conflicts with ${conflict}. Choose another path.`;
+  return null;
+}
+
+export async function supportingFiles(current: readonly SkillFile[], sources: readonly Source[]): Promise<SkillFile[]> {
+  if (current.length + sources.length > MAX_SKILL_FILES) throw new Error(`A skill can have up to ${MAX_SKILL_FILES} files.`);
+  const encoder = new TextEncoder();
+  let bytes = current.reduce((sum, file) => sum + encoder.encode(file.text).length, 0);
+  const paths = current.map(file => file.path);
+  for (const file of sources) {
+    const problem = filePathProblem(file.name, paths);
+    if (problem) throw new Error(`${file.name}: ${problem}`);
+    paths.push(file.name);
+    bytes += file.size;
+    if (bytes > MAX_SKILL_BYTES) throw new Error("Skill files cannot exceed 400,000 bytes in total.");
+  }
+  return Promise.all(sources.map(async file => decode(file.name, new Uint8Array(await file.arrayBuffer()))));
 }
 
 async function readArchive(file: Source, accept: (path: string, size: number) => boolean) {
@@ -68,13 +97,12 @@ export async function importSkill(sources: readonly Source[]): Promise<{ key: st
   if (root.split("/").length > 2 || files.some((file) => !file.path.startsWith(root))) {
     throw new Error("Place SKILL.md at the top of the skill folder with all supporting files inside it.");
   }
-  const paths = new Set<string>();
+  const paths: string[] = [];
   for (const file of files) {
     file.path = file === manifest ? "SKILL.md" : file.path.slice(root.length);
     if (!safePath(file.path)) throw new Error(`Unsupported file path: ${file.path}`);
-    const path = file.path.toLowerCase();
-    if ([...paths].some((other) => other.startsWith(path + "/") || path.startsWith(other + "/"))) throw new Error(`Conflicting file path: ${file.path}`);
-    paths.add(path);
+    if (conflictingPath(paths, file.path)) throw new Error(`Conflicting file path: ${file.path}`);
+    paths.push(file.path);
   }
 
   const name = frontmatter(manifest.text)?.match(/^name:[ \t]*(.+)$/m)?.[1]?.trim().replace(/^["']|["']$/g, "");

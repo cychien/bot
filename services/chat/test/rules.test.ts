@@ -20,7 +20,7 @@ import {
 } from "../src/model";
 import { attachmentProblem, tabTitle, transcript } from "../src/clientwire";
 import { TEXT_LIMIT, type Step, cut, parseBoxFrame, parseDeskFrame } from "../src/wire";
-import { leadingCommand, suggest } from "../web/src/commands";
+import { composerCommands, groupedSuggestions, leadingCommand, suggest } from "../web/src/commands";
 import { activeLabel, activitySteps, activitySummary, parts, phrase, running } from "../web/src/toolGroups";
 
 const TPE = "Asia/Taipei";
@@ -270,6 +270,18 @@ describe("slash commands in the composer", () => {
     { name: "seo-page", description: "Produce one SEO page" },
   ];
 
+  it("merges skills and commands by name, dropping paused skills even with a stale box report", () => {
+    const commands = composerCommands(list, {
+      active: ["coding"], actions: [],
+      skills: [{ name: "feature", label: "Feature", hint: "Build a feature", ask: null }],
+      skillDescriptions: { "seo-data": null, "seo-page": "Updated", reflect: "Save a workflow" },
+    });
+    expect(suggest(commands, "/")!.map(c => c.name)).toEqual(["compact", "feature", "keyword-research", "reflect", "seo-page"]);
+    expect(suggest(commands, "/seo")).toEqual([{ name: "seo-page", description: "Updated" }]);
+    expect(suggest(commands, "/feat")).toEqual([{ name: "feature", description: "Build a feature" }]);
+    expect(suggest(commands, "/refl")).toEqual([{ name: "reflect", description: "Save a workflow" }]);
+  });
+
   it("offers names that start with what was typed, then names and descriptions that hold it", () => {
     expect(suggest(list, "/")!.map((c) => c.name)).toEqual(["compact", "keyword-research", "seo-data", "seo-page"]);
     expect(suggest(list, "/seo")!.map((c) => c.name)).toEqual(["seo-data", "seo-page"]);
@@ -277,6 +289,19 @@ describe("slash commands in the composer", () => {
     expect(suggest(list, "/ar")!.map((c) => c.name)).toEqual(["keyword-research", "compact", "seo-data"]);
     expect(suggest(list, "/k")!.map((c) => c.name)).toEqual(["keyword-research"]);
     expect(suggest(list, "/data")!.map((c) => c.name)).toEqual(["seo-data"]);
+  });
+
+  it("groups matching skills in keyboard order, keeping the best match selected across groups", () => {
+    const grouped = (text: string) => groupedSuggestions(list, text, ["seo-page", "keyword-research"]);
+    const all = grouped("/")!;
+    expect(all.options.map(c => c.name)).toEqual(["keyword-research", "seo-page", "compact", "seo-data"]);
+    expect(all.preferred).toBe(0);
+    const seo = grouped("/seo")!;
+    expect(seo.options.map(c => c.name)).toEqual(["seo-page", "seo-data"]);
+    expect(seo.options[seo.preferred]!.name).toBe("seo-data");
+    expect(grouped("/data")?.options).toEqual([list[0]]);
+    expect(grouped("/site")?.options).toEqual([list[1]]);
+    expect(grouped("/unknown")).toBeNull();
   });
 
   it("offers nothing once the name is followed by words, or when the message is not a command", () => {

@@ -1,11 +1,11 @@
-// ~/.agents/manual: the skills only the owner starts (spec/ability.md, Skills). No harness looks here, so no agent
-// picks one on its own. Beside them is a link to every other skill in ~/.agents/skills, so a manual skill's
-// `../<sibling>/` paths resolve exactly as they would among the others. The owner starts one by typing `/<name>`,
-// which the box turns into an instruction any harness can follow.
+// Sibling links preserve relative imports for both owner-only and deferred skills outside native discovery.
 import { lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import type { SkillFile } from "../../chat/src/config.ts";
+import type { HarnessId } from "../../chat/src/wire.ts";
 import type { UserBlock } from "./attachments.ts";
-import type { BotHome } from "./home.ts";
+import { userInvocable } from "./commands.ts";
+import { type BotHome, writeSkill } from "./home.ts";
 
 const LIST = ".manual.json";
 const NAME = /^[a-z0-9][a-z0-9-]{0,63}$/;
@@ -26,17 +26,25 @@ function target(path: string): string | null {
   }
 }
 
-/** Brings ~/.agents/manual to `manual` (name to folder), with a link to each other skill beside them. */
-export function mirrorManual(home: BotHome, manual: Readonly<Record<string, string>>): void {
-  const wanted = new Map<string, string>();
+export type ManualSkills = Record<string, string | readonly SkillFile[]>;
+
+export function mirrorManual(home: BotHome, manual: Readonly<ManualSkills>): void {
+  const wanted = new Map<string, ManualSkills[string]>();
   for (const name of entries(home.skills)) if (NAME.test(name)) wanted.set(name, join(home.skills, name));
-  for (const [name, dir] of Object.entries(manual)) wanted.set(name, dir);
+  for (const [name, source] of Object.entries(manual)) wanted.set(name, source);
   mkdirSync(home.manual, { recursive: true });
   for (const name of entries(home.manual)) {
     if (name === LIST) continue;
-    if (wanted.get(name) !== target(join(home.manual, name))) rmSync(join(home.manual, name), { recursive: true, force: true });
+    const source = wanted.get(name);
+    if (source === undefined || (typeof source === "string" && source !== target(join(home.manual, name)))) {
+      rmSync(join(home.manual, name), { recursive: true, force: true });
+    }
   }
-  for (const [name, dir] of wanted) if (target(join(home.manual, name)) === null) symlinkSync(dir, join(home.manual, name), "dir");
+  for (const [name, source] of wanted) {
+    const dir = join(home.manual, name);
+    if (typeof source !== "string") writeSkill(dir, source);
+    else if (target(dir) === null) symlinkSync(source, dir, "dir");
+  }
   writeFileSync(join(home.manual, LIST), `${JSON.stringify(Object.keys(manual).sort())}\n`);
 }
 
@@ -49,12 +57,17 @@ function manualNames(home: BotHome): string[] {
   }
 }
 
-/** `/<name> <input>` for a manual skill, as an instruction every harness follows; anything else as it was. */
-export function withManualSkill(content: string | UserBlock[], home: BotHome): string | UserBlock[] {
+export function withSkillCommand(content: string | UserBlock[], home: BotHome, harness: HarnessId): string | UserBlock[] {
   const text = typeof content === "string" ? content : content[0]?.type === "text" ? content[0].text : null;
-  const match = text === null ? null : /^\/([a-z0-9][a-z0-9-]*)(?:\s+([\s\S]*))?$/.exec(text.trim());
-  if (!match || !manualNames(home).includes(match[1]!)) return content;
+  const match = text === null ? null : /^[/$]([a-z0-9][a-z0-9-]*)(?:\s+([\s\S]*))?$/.exec(text.trim());
+  if (!match) return content;
+  const name = match[1]!;
   const input = match[2]?.trim();
-  const expanded = `Follow the skill in ${join(home.manual, match[1]!, "SKILL.md")}${input ? ` for this: ${input}` : "."}`;
+  let expanded: string;
+  if (manualNames(home).includes(name) && userInvocable(home.manual, name)) {
+    expanded = `Follow the skill in ${join(home.manual, name, "SKILL.md")}${input ? ` for this: ${input}` : "."}`;
+  } else if (harness === "codex" && userInvocable(home.skills, name)) {
+    expanded = input ? `$${name} ${input}` : `$${name}`;
+  } else return content;
   return typeof content === "string" ? expanded : [{ type: "text", text: expanded }, ...content.slice(1)];
 }

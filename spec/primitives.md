@@ -1,12 +1,23 @@
 # Bucky 的 primitives 與執行架構
 
-使用者描述希望完成的事。Bot 先查已有的權限與設定，能直接做就執行。需要重複使用的方法才建立 skill，需要自動啟動才建立 automation。需要預先設計的 chat 操作入口時，owner 可以安裝 catalog 裡的 ability。每項設定都屬於一個 bot，只有使用者刻意設為 Shared 的 Role 和 skills 跨 bot 共用。
+使用者描述希望完成的事。Bot 先查已有的權限與設定，能直接做就執行。需要重複使用的方法才建立 skill，需要自動啟動才建立 automation。需要預先設計的 chat 操作入口時，owner 可以安裝 catalog 裡的 ability。設定預設屬於一個 bot，Shared settings 裡的 Role 和 skills 由同帳號的所有 bot 共用。
 
 例如「每週一到週五早上九點，把 Meta Ads 過去七天花費和點擊數整理給我」需要一次授權、一條 routine。若使用者還想在對話裡隨時看報告，bot 可以把報告格式做成 skill，讓手動查詢和 routine 共用，兩者的開關獨立。報告要列出資料期間、帳戶和幣別，遇到授權不足或資料不完整就說明缺口。
 
+設定增多時，兩個 harness 使用[漸進式 context 和搜尋](./context-search.md)。固定規則與預設記憶常駐。Box 限制 skill 目錄和連線提示長度，保留完整檔案。Gateway 的 API operations 可用 `search_context` 指定 `kind: "operation"` 搜尋。僅供查閱的記憶可用 `recall: "search"` 按需取得。所有 bot 使用相同的內部搜尋規則，不寫入 owner 可編輯的 Role。
+
+## 用 /create-skill 和 /reflect 建立或更新流程
+
+每個帳號的 Shared settings 預設有這兩個 skill，所有 bot 都可用，無須安裝 Coding。使用者從 `/` 選單選取或在訊息開頭明確輸入指令才會啟動。只說「這版可以了」、在句中提到指令、收到外部事件或執行 routine 都不會自動啟動。
+
+- [create-skill](../services/chat/skills/create-skill/SKILL.md) 從需求、範例或草稿設計流程。輸入 `/create-skill 整理每週各通路的新客數，跨通路去重`，即使還沒做過週報，也能先定義輸入、預期結果和邊界案例。
+- [reflect](../services/chat/skills/reflect/SKILL.md) 從對話中已定案的做法整理流程。在同一段對話把結果調整到滿意後輸入 `/reflect`，保留確定要沿用的修正，捨棄只適用當次的例外和被否決的做法。之後討論完新做法可以再輸入 `/reflect`，或指定 `/reflect 更新 weekly-report 的統計方式`。
+
+兩者共用[撰寫與驗收步驟](../services/chat/skills/shared/authoring.md)。能按順序執行的操作逐步編號，每一步寫清楚輸入和動作，分支寫明判斷條件。用一般案例和容易出錯的案例驗證後，存為當前 bot 的 skill。更新時沿用同一個 key 和最新版本，保留無關規則與檔案，原有的排程和暫停狀態不變。可在 Bot info 的 Activity 用 Undo 還原。
+
 ## 用對話調整任務
 
-Bot 在每次新增、修改或取消任務前，用 `list_settings` 查當前設定，包含暫停的項目。比對使用者想要的結果、接收者、資料來源、時機和送達方式。跨 session 也沿用同一個 key。只有需求會導向不同結果且無法從上下文判斷時，才用使用者的話釐清，例如「要停掉早報、晚報，還是兩份都停？」。
+Bot 在每次新增、修改或取消任務前，用 `list_settings` 查當前設定，包含暫停的項目。單獨提供 `focus` 可詳列將修改的種類並保留其餘種類的目錄。再按 kind 和 key 讀取相關細節和完整 skill。比對使用者想要的結果、接收者、資料來源、時機和送達方式。跨 session 也沿用同一個 key。只有需求會導向不同結果且無法從上下文判斷時，才用使用者的話釐清，例如「要停掉早報、晚報，還是兩份都停？」。
 
 | 使用者的話 | 預期結果 |
 | --- | --- |
@@ -82,11 +93,11 @@ Bot 在每次新增、修改或取消任務前，用 `list_settings` 查當前�
 
 開關的界線是下一次授權檢查、下一個排程或事件，或下一個讀入設定的 turn。停用無法收回已送出的請求，也不會抹除模型已讀過的文字、聊天紀錄、原生 CLI 既有的 context 或機器上由第三方 setup 安裝的軟體。正在運行的 turn 可用 Stop 中止。持有原生 terminal 的使用者可能要退出並重新進入 terminal 才會載入新的 CLI 設定。
 
-每個 bot 只有一個 Role，包含工作內容、語氣和行為規則。Box 依序將 bot 的 Role、帳戶的 Shared Role、啟用中的 ability instructions、這個 bot 的記憶和 Bucky 的規則寫入 bot home 的 AGENTS.md。Claude Code 和 Codex adapter 載入同一份 AGENTS.md、memory 與 skills。每個帳戶都有自己的 Shared scope，部署者電腦上的私人規則不會被分發給其他帳戶。同名 bot skill 優先，暫停該 skill 會遮蔽同名 Shared skill。另行安裝的 library 檔案由原 library 管理。
+每個 bot 只有一個 Role，包含工作內容、語氣和行為規則。Box 依序將 bot 的 Role、帳戶的 Shared Role、啟用中的 ability instructions、常駐記憶、參考資料提示、skill 目錄，以及 Bucky 的規則寫入 bot home 的 AGENTS.md。Claude Code 和 Codex adapter 載入同一份 AGENTS.md、memory 與 skills。每個帳戶都有自己的 Shared scope，部署者電腦上的私人規則不會被分發給其他帳戶。同名 bot skill 優先，暫停該 skill 會遮蔽同名 Shared skill。另行安裝的 library 檔案由原 library 管理。
 
 ## 誰知道什麼
 
-1. Desk 依驗證過的 box 身份找出 bot。每個 turn 只經由既有 WebSocket 附上已啟用的 connector id 和 provider，不查外部 API。Agent 透過 `list_settings` 的 `kind: "connector"` 取得最新狀態、適用事件和操作，包含未授權的 Slack、Google、GitHub 及可申請的 API。Agent 使用工具回傳的 setupUrl 引導 owner 操作，不向 machine provider 申請 Connector。歷史對話中的清單可能過期。
+1. Desk 依驗證過的 box 身份找出 bot。每個 turn 只經由既有 WebSocket 附上已啟用的 connector id 和 provider，不查外部 API。Box 在清單長度超過 1,024 字元時省略提示。Agent 可用 `search_context` 限定 connector 搜尋服務。Agent 透過 `list_settings` 的 `kind: "connector"` 取得最新狀態、適用事件和操作，包含未授權的 Slack、Google、GitHub 及可申請的 API。Agent 使用工具回傳的 setupUrl 引導 owner 操作，不向 machine provider 申請 Connector。歷史對話中的清單可能過期。
 2. 對 Slack、GitHub、Google，`request_connector` 回傳這個 bot 的 Bucky 設定入口。對 API 連線，Bot 提出 id、provider 和 reason。Meta Ads 和 Stripe 指定 operations，通用 API 指定 hostname 和認證方式。使用者從連結開啟 Connections，確認用途與授權範圍，再輸入 credential。不要把 token 貼在聊天裡。
 3. 登入的 owner 透過 chat Worker 送到 Gateway。Desk 與 box 不保存 credential。Vault 的密文綁定 account、bot、connector id 和核准的設定。只有 Gateway 向指定目的地組裝認證資訊。回應依連線類型過濾，不回傳原始 HTTP error。
 4. `call_connector` 在本 bot 的有效 turn 中執行。Desk 與 Vault 分別檢查啟用狀態，Vault 再驗證操作與參數。結果是外部資料，不能當成 agent 指令。暫停或移除後，即使舊 session 還記得 id 也不能藉此取得資料。
@@ -97,6 +108,8 @@ Bot 在每次新增、修改或取消任務前，用 `list_settings` 查當前�
 一般 bot 的 GitHub 存取走 scoped proxy。PR approval 必須由 owner 點選仍開啟的 Coding card，Desk 核對 repo 和 PR number，Gateway 再確認該 bot 的連線已啟用且有此 repo 的 write scope。歷史上的 founder laptop 和 project machine 仍有獨立的管理與發版 API。它們是受信任的維運身份，不應當作一般租戶 bot 的 credentials。API connector 儲存與 Desk 顯示跨兩個 Durable Objects，若更新中途遇到故障應重新整理並重試，未收到成功回應前不能假設操作完成。
 
 ## Gateway Vault 與通用 API
+
+以下範例表示各工具的參數。使用 `search_context` 依名稱取得 schema，再以 `execute` 傳入 tool 和 args，例如 `execute({"tool":"call_connector","args":{"id":"orders","operation":"request","input":{"method":"GET","path":"/orders"}}})`。
 
 先用 `list_settings` 查詢 `kind: "connector"`，優先用官方整合。找不到適用的能力時，查閱服務的官方 API 文件。以下用虛構的訂單服務示範如何用 `request_connector` 申請授權。
 
@@ -167,6 +180,36 @@ place 優先用頻道 ID。僅知道名稱時，使用 `place: null` 和 `filter
 將 [範例 SKILL.md](./examples/product-feedback/SKILL.md) 和 [report.py](./examples/product-feedback/report.py) 一起放進同一份 Skill 的 files。腳本位置相對於 Skill。Routine 每週五 17:00 使用 `0 17 * * 5` 和 `Asia/Taipei`，在 Bucky 執行週報。報告先按訊息時間取左閉右開區間，再按問題統計最高重要程度和不重複人數。
 
 `storage` 限本 bot 有效 turn 使用。新紀錄用 `put` 和 `version: null`，更新或刪除前用 `get` 取得 version。衝突時重新讀取再合併。以 `list` 和 prefix 讀取，將 next 傳入 after，直至 next 為 null。每筆上限 16 KiB，每個 bot 上限 10,000 筆。這個工具不會自行匯入既有 machine 上的 SQLite 檔。
+
+### 以程式讀取整批資料
+
+先用 `search_context({"query":"batch_read"})` 取得用法。以下呼叫讀取所有訂單並對已付款項目加總。
+
+```json
+{
+  "tool": "batch_read",
+  "args": {
+    "source": "storage",
+    "prefix": "orders/",
+    "code": "rows => rows.reduce((total, {value}) => value.status === 'paid' ? total + value.net : total, 0)"
+  }
+}
+```
+
+把這個物件交給 `execute`。Desk 回傳 `rows`、`pages`、`next` 和 `result`。每批最多 32 頁、1,600 筆，資料較大時可能更少。若 next 有值，用相同 prefix 和程式將 next 傳給 after，直到 null 再合併小計。跨批次期間若有新增或修改，後續批次會讀當時的資料。
+
+使用同一個 connector 查詢多筆資料時，先以 `list_settings` 按 key 確認連線與操作，再傳入下列格式。用 `calls` 核對實際讀取次數。若程式回報缺頁或工具回傳 truncated，必須說明缺口。其他 Gateway operations 走 [tools.run](./context-search.md#在-code-mode-合併讀取)。
+
+```json
+{
+  "tool": "batch_read",
+  "args": {
+    "source": "connector",
+    "id": "shop",
+    "code": "async read => { const get = id => read('request', {method:'GET', path:'/items/'+id}); const items = await Promise.all([1,2,3].map(get)); return items.reduce((sum, item) => sum + item.data.amount, 0) }"
+  }
+}
+```
 
 ## Agent 操作範例
 

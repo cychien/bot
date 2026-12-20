@@ -185,7 +185,7 @@ export function BotPanel(props: BotPanelProps) {
         ) : section === "memory" ? (
           <Memory info={info} offline={offline} busy={busy} problem={problem} apply={apply} />
         ) : (
-          <Skills info={info} offline={offline} busy={busy} apply={apply} />
+          <Skills info={info} offline={offline} busy={busy} apply={apply} problem={problem} />
         )}
       </div>
     </section>

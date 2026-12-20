@@ -12,6 +12,7 @@ import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import type { AbilityInstall } from "../../chat/src/abilities.ts";
 import type { SkillEntry } from "../../chat/src/abilityFormat.ts";
+import { manualOnly } from "./invocation.ts";
 
 export interface InstalledAbility {
   id: string;
@@ -88,8 +89,7 @@ export function library(checkout: string): Library {
 
 function manualByDefault(dir: string): boolean {
   try {
-    const front = /^---\n([\s\S]*?)\n---/.exec(readFileSync(join(dir, "SKILL.md"), "utf8"))?.[1] ?? "";
-    return /^disable-model-invocation:\s*true\s*$/m.test(front);
+    return manualOnly(readFileSync(join(dir, "SKILL.md"), "utf8"));
   } catch {
     return false;
   }

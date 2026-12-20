@@ -1,8 +1,10 @@
-import { BubbleChatQuestionIcon, GitPullRequestIcon, Logout01Icon, Notification01Icon, Settings01Icon, SidebarLeftIcon, UserGroupIcon } from "@hugeicons/core-free-icons";
+import { BubbleChatQuestionIcon, CreditCardIcon, GitPullRequestIcon, Logout01Icon, Settings01Icon, SidebarLeftIcon, SlidersHorizontalIcon } from "@hugeicons/core-free-icons";
 import { type ReactNode, useEffect, useState } from "react";
 import type { BotView, MessageView } from "../../src/clientwire";
 import { cardLine } from "../../src/catalog";
 import { ago } from "./ago";
+import { needsInstallation } from "./notifications";
+import type { SettingsPath } from "./SharedSettings";
 import type { LinkState } from "./socket";
 import { type State, liveTurn, markOf, openTabs, runningCount, visibleInChat } from "./store";
 import type { Setup } from "./setup";
@@ -12,7 +14,7 @@ import { BotFace } from "./ui/avatar";
 import { AddButton, IconButton } from "./ui/button";
 import { Icon } from "./ui/icon";
 import { Lockup } from "./ui/mark";
-import { Menu, MenuItem, MenuSeparator } from "./ui/menu";
+import { Menu, MenuItem } from "./ui/menu";
 
 export interface SidebarProps {
   state: State;
@@ -21,51 +23,25 @@ export interface SidebarProps {
   narrow: boolean;
   selected: string | null;
   collapsed: boolean;
-  sharing: boolean;
+  settings: SettingsPath | null;
   setup: Setup;
   /** The account has no harness yet: every page but its Welcome page is shut. */
   locked: boolean;
   onHome: () => void;
   onOpen: (bot: string, tab?: string) => void;
-  onShared: () => void;
+  onSettings: (path: SettingsPath) => void;
   onNew: () => void;
   onCollapse: () => void;
   onSignOut: () => void;
 }
 
-/** The bots, and the way to everything else: Shared settings, a new bot, and the account's settings menu. */
-export function Sidebar({ state, loaded, link, narrow, selected, collapsed, sharing, setup, locked, onHome, onOpen, onShared, onNew, onCollapse, onSignOut }: SidebarProps) {
-  const notifications = useNotifications();
-  const now = useNow();
-  const settings = (
-    <Menu
-      side="top"
-      width={226}
-      trigger={
-        <button
-          type="button"
-          className={cx(ROW, "text-13 text-ink-2 data-[popup-open]:bg-ink/[0.06]", sharing ? "bg-ink/[0.06]" : "bg-transparent hover:bg-ink/[0.04]")}
-        >
-          <Icon icon={Settings01Icon} size={17} />
-          Settings
-        </button>
-      }
-    >
-      <MenuItem icon={UserGroupIcon} onSelect={onShared} disabled={locked}>
-        Shared settings
-      </MenuItem>
-      {notifications.offer && (
-        <MenuItem icon={Notification01Icon} onSelect={notifications.turnOn}>
-          Turn on notifications
-        </MenuItem>
-      )}
-      <MenuSeparator />
-      <MenuItem icon={Logout01Icon} onSelect={onSignOut}>
-        Sign out
-      </MenuItem>
-    </Menu>
-  );
+const SETTINGS_LINKS = [
+  { path: "/settings", label: "Global settings", icon: SlidersHorizontalIcon },
+  { path: "/billing", label: "Billing", icon: CreditCardIcon },
+] as const;
 
+export function Sidebar({ state, loaded, link, narrow, selected, collapsed, settings, setup, locked, onHome, onOpen, onSettings, onNew, onCollapse, onSignOut }: SidebarProps) {
+  const now = useNow();
   const toggle = (
     <IconButton
       icon={SidebarLeftIcon}
@@ -87,9 +63,8 @@ export function Sidebar({ state, loaded, link, narrow, selected, collapsed, shar
       </header>
       <div className="min-h-0 flex-1 overflow-y-auto px-2.5 pb-[calc(--spacing(4)+env(safe-area-inset-bottom))]">
         {link === "offline" && <SideNote>Offline. Showing what was loaded.</SideNote>}
-        {notifications.problem && <SideNote>{notifications.problem}</SideNote>}
         <InstallHint />
-        <SidebarSection title="Bots" action={<AddButton label="New bot" onClick={onNew} disabled={locked} className={SIDE_ICON} />}>
+        <SidebarSection title="Bots" compact action={<AddButton label="New bot" onClick={onNew} disabled={locked} className={SIDE_ICON} />}>
           {!loaded || (state.seq === null && state.bots.length === 0) ? (
             <p role="status" className="shimmer m-0 w-fit px-2.5 py-2 text-14 text-ink-3">Loading bots</p>
           ) : narrow && locked ? (
@@ -106,7 +81,29 @@ export function Sidebar({ state, loaded, link, narrow, selected, collapsed, shar
         </SidebarSection>
         {!locked && <NeedsYou state={state} onOpen={onOpen} />}
       </div>
-      <footer className="px-2.5 pt-2 pb-[calc(--spacing(2.5)+env(safe-area-inset-bottom))]">{settings}</footer>
+      <footer className="px-2.5 pt-2 pb-[calc(--spacing(2.5)+env(safe-area-inset-bottom))]">
+        {SETTINGS_LINKS.map(({ path, label, icon }) => (
+          <button
+            key={path}
+            type="button"
+            aria-current={settings === path ? "page" : undefined}
+            disabled={locked}
+            onClick={() => onSettings(path)}
+            className={cx(ROW, "bg-transparent text-13 text-ink-2 enabled:hover:bg-ink/[0.04] aria-[current=page]:bg-ink/[0.065] aria-[current=page]:text-ink")}
+          >
+            <Icon icon={icon} size={17} />
+            {label}
+          </button>
+        ))}
+        <hr className="-mx-2.5 my-1 h-px border-0 bg-line" />
+        <Menu
+          side="top"
+          width={160}
+          trigger={<IconButton icon={Settings01Icon} label="Settings" iconSize={17} className="size-9 text-ink-2 data-popup-open:bg-subtle" />}
+        >
+          <MenuItem icon={Logout01Icon} onSelect={onSignOut}>Sign out</MenuItem>
+        </Menu>
+      </footer>
     </aside>
   );
 }
@@ -114,10 +111,10 @@ export function Sidebar({ state, loaded, link, narrow, selected, collapsed, shar
 const SIDE_ICON = "mr-1 enabled:hover:bg-ink/[0.05]";
 const ROW = "m-0 flex h-9 w-full items-center gap-2 rounded-md border-0 px-2.5 text-left text-ink outline-none focus-visible:shadow-focus";
 
-function SidebarSection({ title, count, action, children }: { title: string; count?: number; action?: ReactNode; children: ReactNode }) {
+function SidebarSection({ title, count, action, compact, children }: { title: string; count?: number; action?: ReactNode; compact?: boolean; children: ReactNode }) {
   return (
     <nav aria-label={title} className="mt-5 first:mt-2">
-      <div className="mb-1 flex h-8 items-center gap-1.5 pl-2.5">
+      <div className={cx("flex h-8 items-center gap-1.5 pl-2.5", !compact && "mb-1")}>
         <h2 className="m-0 text-13 font-medium text-ink-2">{title}</h2>
         {count !== undefined && <span className="text-13 text-ink-3">{count}</span>}
         {action && <div className="ml-auto">{action}</div>}
@@ -187,7 +184,7 @@ function BotRow({ state, bot, selected, disabled, onOpen, now }: { now: number; 
           <span className="flex-1 truncate text-14 leading-5 font-medium text-ink">{bot.name}</span>
           {at > 0 && <span className="text-11 text-ink-3">{ago(at, now)}</span>}
         </span>
-        {summary && <span className="mt-0.5 block truncate text-13 leading-4.5 text-ink-3">{summary}</span>}
+        {summary && <span className="mt-0.5 block truncate text-12 leading-4.5 text-ink-3">{summary}</span>}
       </span>
     </button>
   );
@@ -257,55 +254,10 @@ function preview(message: MessageView | undefined): string {
   return message.role === "owner" ? `You: ${text}` : text;
 }
 
-/** Offers to turn notifications on: browsers, and iOS above all, ask only from a tap. Once allowed, the subscription
- * is sent again at each start, so a renewed one reaches the Desk. */
-function useNotifications(): { offer: boolean; turnOn: () => void; problem: string | null } {
-  const supported = "serviceWorker" in navigator && "PushManager" in window && "Notification" in window;
-  const [permission, setPermission] = useState(() => (supported ? Notification.permission : "denied"));
-  const [problem, setProblem] = useState<string | null>(null);
-
-  useEffect(() => {
-    if (permission === "granted") subscribe().catch(() => {});
-  }, [permission]);
-
-  async function turnOn() {
-    try {
-      const answer = await Notification.requestPermission();
-      setPermission(answer);
-      setProblem(answer === "granted" ? null : "Notifications are off for this app.");
-    } catch (error) {
-      setProblem(error instanceof Error ? error.message : String(error));
-    }
-  }
-
-  return { offer: supported && !(ios() && !standalone()) && permission === "default", turnOn: () => void turnOn(), problem };
-}
-
-async function subscribe(): Promise<void> {
-  const { key } = (await (await fetch("/v1/client/push", { credentials: "same-origin" })).json()) as { key: string | null };
-  if (!key) return;
-  const registration = await navigator.serviceWorker.ready;
-  const subscription = (await registration.pushManager.getSubscription()) ?? (await registration.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: key }));
-  await fetch("/v1/client/push", {
-    method: "POST",
-    credentials: "same-origin",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify({ subscription: subscription.toJSON() }),
-  });
-}
-
-function ios(): boolean {
-  return /iPhone|iPad/.test(navigator.userAgent);
-}
-
-function standalone(): boolean {
-  return window.matchMedia("(display-mode: standalone)").matches || (navigator as { standalone?: boolean }).standalone === true;
-}
-
 /** On an iPhone the app must be on the Home Screen before it can notify. */
 function InstallHint() {
   const [hidden, setHidden] = useState(() => localStorage.getItem("install-hint") === "hidden");
-  if (hidden || !ios() || standalone()) return null;
+  if (hidden || !needsInstallation()) return null;
   return (
     <p className="mx-2.5 mt-2 mb-0 flex items-start gap-3 rounded-field bg-subtle px-3 py-2 text-13 text-ink-2">
       <span className="flex-1">Add Bucky to your Home Screen: tap Share, then Add to Home Screen.</span>

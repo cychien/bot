@@ -16,7 +16,7 @@ export const BOT_ROLE_LIMIT = 4_000 + 2 * (64_000 + 2);
 export const MEMORY_TITLE_LIMIT = 80;
 export const MEMORY_TEXT_LIMIT = 1_000;
 
-export const CODEX_SIGN_IN = "Codex could not verify the ChatGPT sign-in. Try again. If it keeps failing, reconnect ChatGPT in Shared settings and select the new sign-in in Bot info.";
+export const CODEX_SIGN_IN = "Codex could not verify the ChatGPT sign-in. Try again. If it keeps failing, reconnect ChatGPT in Global settings and select the new sign-in in Bot info.";
 
 export function workspaceUnauthorized(message: string): boolean {
   return /workspace routing discovery unauthorized \(401\)/i.test(message);
@@ -300,7 +300,7 @@ export interface Command {
   description: string;
 }
 
-export const COMMANDS_LIMIT = 300;
+export const COMMANDS_LIMIT = 1500;
 export const COMMAND_DESCRIPTION_LIMIT = 300;
 const COMMAND_NAME = /^[A-Za-z0-9][A-Za-z0-9:._-]{0,79}$/;
 
@@ -381,7 +381,7 @@ export type TurnFrame = Extract<DurableBoxFrame, { t: "accepted" | "started" | "
 export const QUESTION_LIMIT = 2000;
 export const OPTIONS_LIMIT = 8;
 
-export const BUCKY_TOOLS = ["list_settings", "change_setting", "undo_change", "setup", "show_card", "update_card", "request_connector", "call_connector", "storage", "log_activity", "finish_silently"] as const;
+export const BUCKY_TOOLS = ["search_context", "list_settings", "change_setting", "undo_change", "setup", "show_card", "update_card", "request_connector", "call_connector", "storage", "batch_read", "log_activity", "finish_silently"] as const;
 export type BuckyTool = (typeof BUCKY_TOOLS)[number];
 
 /** One call of the bot's own `bucky` tools, as its box relays it to `POST /v1/box/change`. `id` is the MCP call's id,

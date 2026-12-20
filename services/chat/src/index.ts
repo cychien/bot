@@ -72,7 +72,7 @@ export default {
     if (path === "/v1/box/config" && request.method === "GET") {
       const box = await boxOf(request, env);
       if (!box) return new Response(null, { status: 401 });
-      const bundle = await box.desk.bundleFor(box.who);
+      const bundle = await box.desk.bundleFor(box.who, request.headers.get("x-bucky-context") === "search");
       if (!bundle) return new Response(null, { status: box.who.legacyMachine ? 403 : 401 });
       return Response.json(bundle, { headers: { "cache-control": "no-store" } });
     }

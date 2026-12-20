@@ -7,7 +7,8 @@ import type { BuckyAnswer, BuckyCall } from "../../chat/src/wire.ts";
 import { changeUrl, forward } from "../src/bucky.ts";
 import type { BoxConfig } from "../src/config.ts";
 import { codexArgs } from "../src/harness/codex.ts";
-import { OwnerTools, buckyAnswer } from "../src/owner.ts";
+import { buckyAnswer } from "../src/mcp.ts";
+import { OwnerTools } from "../src/owner.ts";
 
 const S = "0d7f3a52-6a8e-4c0b-9b0e-2f5d1c3e4a6b";
 const DESK = new URL("wss://chat.example.workers.dev/v1/box/connect");
@@ -67,8 +68,10 @@ test("lists bucky's tools and relays a call with the session's running turn", as
   assert.deepEqual(hello.result.serverInfo, { name: "bucky", version: "1" });
   const listed = (await ask({ jsonrpc: "2.0", id: 2, method: "tools/list" })) as { result: { tools: { name: string; description: string; inputSchema: object }[] } };
   assert.match(JSON.stringify(listed.result.tools.find((t) => t.name === "list_settings")?.inputSchema), /"memory"/);
+  assert.match(JSON.stringify(listed.result.tools.find((t) => t.name === "list_settings")?.inputSchema), /"focus"/);
+  assert.match(JSON.stringify(listed.result.tools.find((t) => t.name === "change_setting")?.inputSchema), /"required":\["kind","key","body"\]/);
   assert.match(listed.result.tools.find((t) => t.name === "change_setting")!.description, /kind 'memory'/);
-  assert.deepEqual(listed.result.tools.map((t) => t.name), ["list_settings", "change_setting", "request_connector", "call_connector", "storage", "log_activity", "finish_silently", "show_card", "update_card", "setup", "undo_change"]);
+  assert.deepEqual(listed.result.tools.map(t => t.name), ["search_context", "list_settings", "change_setting", "finish_silently", "execute"]);
 
   assert.deepEqual(await ask({ jsonrpc: "2.0", id: 7, method: "tools/call", params: { name: "change_setting", arguments: CALL.args } }), {
     jsonrpc: "2.0",
@@ -86,6 +89,31 @@ test("lists bucky's tools and relays a call with the session's running turn", as
     result: { content: [{ type: "text", text: "No tool named delete_setting." }], isError: true },
   });
   assert.deepEqual(sent, [CALL, { id: "8", turn: "c:turn-1", tool: "undo_change", args: { change: 3 } }]);
+});
+
+test("execute preserves the original session, tool and arguments and refuses extra authority", async () => {
+  const sent: BuckyCall[] = [];
+  const run = async (args: object) => {
+    const message = { id: 7, method: "tools/call", params: { name: "execute", arguments: args } };
+    const reply = await buckyAnswer(message, S, () => "c:turn-1", async call => (sent.push(call), { ok: true, text: "OK" }));
+    return (reply as { result: { isError?: boolean } }).result.isError;
+  };
+  const tools = ["request_connector", "call_connector", "storage", "batch_read", "log_activity", "show_card", "update_card", "setup", "undo_change"];
+  for (const tool of tools) {
+    const args = { key: "a/b" };
+    assert.equal(await run({ tool, args }), undefined);
+    assert.deepEqual(sent.at(-1), { id: "7", turn: "c:turn-1", tool, args });
+  }
+  for (const tool of ["execute", "change_setting", "finish_silently", "gmail.gmailSend", "__proto__"]) {
+    assert.equal(await run({ tool, args: {} }), true);
+  }
+  for (const args of [{}, { args: [] }, { args: null }, { args: {}, turn: "other" }]) {
+    assert.equal(await run({ tool: "storage", ...args }), true);
+  }
+  const setup = { id: 8, method: "tools/call", params: { name: "execute", arguments: { tool: "setup", args: {} } } };
+  const reply = await buckyAnswer(setup, S, () => null, async () => assert.fail("inactive turn"));
+  assert.match(JSON.stringify(reply), /no longer active/);
+  assert.equal(sent.length, tools.length);
 });
 
 test("binds silent completion to the current session's turn", async () => {

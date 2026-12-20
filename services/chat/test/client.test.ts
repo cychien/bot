@@ -547,8 +547,9 @@ describe("tabs", () => {
 
   it("deletes the only session, including its history and running work, and stays empty after a restart", async () => {
     await runInDurableObject(desk(env), (_, state) => { new Desk(state, env as unknown as Env); });
-    const box = await Box.connect();
-    await tick(0);
+    const box = await Box.connect("bot-brew", { caps: ["config"] });
+    const sync = box.received.find((f) => f.t === "sync")!;
+    await box.send({ t: "synced", rev: sync.rev, ok: true, detail: null });
     const phone = await device();
     const bot = "brew-site";
     const tab = "main:brew-site";
@@ -611,7 +612,7 @@ describe("setting a repository up from the client", () => {
 describe("the plan", () => {
   const post = (path: string, body: unknown) => call(path, { method: "POST", session: "cs_phone", body: JSON.stringify(body) });
 
-  it("reads the plan, sets the cap, and asks for Polar's page coming back to Shared settings, for a signed-in device only", async () => {
+  it("reads the plan, sets the cap, and asks for Polar's page coming back to Billing, for a signed-in device only", async () => {
     expect((await call("/v1/client/plan")).status).toBe(401);
     expect(await (await call("/v1/client/plan", { session: "cs_phone" })).json()).toMatchObject({ plan: "free", usedSeconds: 3600, billing: true });
     const refused = await post("/v1/client/plan/cap", { capUsd: 5 });
@@ -622,7 +623,7 @@ describe("the plan", () => {
     expect((await gateway().bots()).filter((c) => c[0] === "setCap" || c[0] === "billingLink")).toEqual([
       ["setCap", 5],
       ["setCap", null],
-      ["billingLink", "https://app.example.com/settings"],
+      ["billingLink", "https://app.example.com/billing"],
     ]);
   });
 });

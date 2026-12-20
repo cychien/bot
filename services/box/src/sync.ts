@@ -1,15 +1,16 @@
 // The bot's settings from the Desk (its profile, shared role, abilities, memories, and skills): pulled as one
 // bundle whenever the Desk names a newer revision, and written into the bot's home, ~/.agents, which every harness
 // reads (home.ts). Claude Code finds the skills through links in ~/.claude/skills.
-import { existsSync, lstatSync, mkdirSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readFileSync, rmSync, symlinkSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type { AbilityInstall } from "../../chat/src/abilities.ts";
 import type { BotBundle } from "../../chat/src/config.ts";
 import type { BoxFrame } from "../../chat/src/wire.ts";
 import { type AbilityHost, type AbilityRecord, NO_ABILITIES, applyAbilities, manualSkills } from "./abilities.ts";
 import { BUCKY_RULES } from "./bucky.ts";
-import { type BotHome, MEMORY_RULES, botHome } from "./home.ts";
-import { mirrorManual } from "./manual.ts";
+import { ownerOnly } from "./invocation.ts";
+import { type BotHome, MEMORY_RULES, botHome, writeAtomic, writeSkill } from "./home.ts";
+import { type ManualSkills, mirrorManual } from "./manual.ts";
 
 export type SyncedReport = Extract<BoxFrame, { t: "synced" }>;
 
@@ -23,7 +24,9 @@ export interface SyncPaths {
   oldRules: string;
 }
 
-const HOME_VERSION = 5;
+const HOME_VERSION = 11;
+const NATIVE_SKILL_LIMIT = 128;
+const NATIVE_DESCRIPTION_LIMIT = 12_000;
 
 interface Manifest {
   homeVersion: number;
@@ -65,10 +68,37 @@ function saveAbilities(path: string, abilities: AbilityRecord): void {
   writeAtomic(path, JSON.stringify({ ...readManifest(path), abilities } satisfies Manifest));
 }
 
-function writeAtomic(path: string, text: string): void {
-  mkdirSync(dirname(path), { recursive: true });
-  writeFileSync(`${path}.tmp`, text);
-  renameSync(`${path}.tmp`, path);
+function skillExamples(skills: BotBundle["skills"]) {
+  const examples = new Map<string, string>();
+  for (const { name, description } of skills) {
+    const family = name.replace(/[0-9]+/g, "#");
+    if (!examples.has(family)) examples.set(family, name + " " + JSON.stringify(description.slice(0, 100)));
+  }
+  let text = "";
+  for (const example of examples.values()) {
+    if (text.length + example.length > 1200) break;
+    text += "\n" + example;
+  }
+  return text;
+}
+
+function skillDirectory(skills: BotBundle["skills"], deferred: boolean) {
+  if (!skills.length) return "";
+  const keys = skills.map(s => s.name).join("\n");
+  const maxChars = 3200;
+  const location = deferred ? " Installed files and relative scripts are under ~/.agents/manual/<key>/." : "";
+  if (keys.length > maxChars) {
+    const examples = deferred ? " Selected installed skills:" + skillExamples(skills) : "";
+    return `The owner has ${skills.length} workflows and manuals in search_context (kind skill). When a request matches a skill below, call list_settings({"kind":"skill","key":"<key>"}) and follow its SKILL.md before answering. This works in read-only sessions. For other internal procedures or formats, search by topic first.${location}${examples}`;
+  }
+  const budget = Math.min(120, Math.floor(1600 / skills.length));
+  const lines = skills.map(({ name, description }) => {
+    if (budget < 12 || name === description) return name;
+    const hint = description.length > budget ? description.slice(0, budget) + "…" : description;
+    return name + " " + JSON.stringify(hint);
+  });
+  const directory = lines.join("\n");
+  return 'Bucky skill directory. For a matching workflow, call list_settings({"kind":"skill","key":"<key>"}) directly and follow its SKILL.md. For other internal procedures or formats, search_context by topic before answering. Never guess from names.' + location + "\n" + (directory.length <= maxChars ? directory : keys);
 }
 
 /** Write `bundle` over what the previous one wrote. A skill this box did not write (the library's, or one of the
@@ -77,7 +107,8 @@ function writeAtomic(path: string, text: string): void {
 export function applyBundle(paths: SyncPaths, bundle: BotBundle): string | null {
   const before = readManifest(paths.manifest);
   const owned = new Set(before.skills);
-  const written: string[] = [];
+  const manual: ManualSkills = manualSkills(before.abilities);
+  const installed: BotBundle["skills"] = [];
   const skipped: string[] = [];
   for (const skill of bundle.skills) {
     const dir = join(paths.home.skills, skill.name);
@@ -86,20 +117,35 @@ export function applyBundle(paths: SyncPaths, bundle: BotBundle): string | null 
       if (!holds(present(dir) ? dir : link, skill.files)) skipped.push(skill.name);
       continue;
     }
-    rmSync(dir, { recursive: true, force: true });
-    for (const file of skill.files) writeAtomic(join(dir, file.path), file.text);
-    linkSkill(link, dir);
-    written.push(skill.name);
+    if (ownerOnly(skill.files)) {
+      manual[skill.name] = skill.files;
+      continue;
+    }
+    delete manual[skill.name];
+    installed.push(skill);
+  }
+  // Keep siblings together so relative imports still resolve in either layout.
+  const deferred = installed.length > NATIVE_SKILL_LIMIT || installed.reduce((n, s) => n + s.description.length, 0) > NATIVE_DESCRIPTION_LIMIT;
+  const written: string[] = [];
+  for (const { name, files } of installed) {
+    if (deferred) {
+      manual[name] = files;
+      continue;
+    }
+    const dir = join(paths.home.skills, name);
+    writeSkill(dir, files);
+    linkSkill(join(paths.claudeSkills, name), dir);
+    written.push(name);
   }
   for (const name of before.skills) {
     if (written.includes(name)) continue;
     rmSync(join(paths.home.skills, name), { recursive: true, force: true });
     rmSync(join(paths.claudeSkills, name), { recursive: true, force: true });
   }
-  const instructions = [`# ${bundle.profile.name}`, bundle.instructions, BUCKY_RULES, MEMORY_RULES].filter(Boolean).join("\n\n");
+  const instructions = [`# ${bundle.profile.name}`, bundle.instructions, skillDirectory(installed, deferred), BUCKY_RULES, MEMORY_RULES].filter(Boolean).join("\n\n");
   writeAtomic(paths.home.agents, `${instructions}\n`);
   rmSync(join(paths.home.root, "SOUL.md"), { force: true });
-  mirrorManual(paths.home, manualSkills(before.abilities));
+  mirrorManual(paths.home, manual);
   rmSync(paths.oldRules, { force: true });
   writeAtomic(paths.manifest, JSON.stringify({ homeVersion: HOME_VERSION, rev: bundle.rev, skills: written, abilities: before.abilities, installs: bundle.abilities ?? [] } satisfies Manifest));
   return skipped.length ? `Skipped skills the library already installs: ${skipped.join(", ")}.` : null;
@@ -184,7 +230,7 @@ export class ConfigSync {
     while (this.wanted > this.held) {
       const asked = this.wanted;
       try {
-        const res = await this.fetcher(this.source.url, { headers: { authorization: `Bearer ${this.source.token}` } });
+        const res = await this.fetcher(this.source.url, { headers: { authorization: `Bearer ${this.source.token}`, "x-bucky-context": "search" } });
         if (!res.ok) throw new Error(`the Desk answered ${res.status}`);
         const bundle = (await res.json()) as BotBundle;
         if (this.abilities && bundle.abilities) {

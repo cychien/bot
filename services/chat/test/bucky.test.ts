@@ -2,6 +2,8 @@ import { env, runInDurableObject } from "cloudflare:test";
 import { exports } from "cloudflare:workers";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { forward } from "../../box/src/bucky";
+import { buckyAnswer } from "../../box/src/mcp";
+import { DEFAULT_SKILLS } from "../src/defaultSkills";
 import { type BotId, legacyIdentity } from "../../gateway/src/identity";
 import type { CardView } from "../src/clientwire";
 import { Desk, desk } from "../src/desk";
@@ -290,6 +292,25 @@ describe("revising a task in chat", () => {
   };
   const update = (body: object, ifVersion: number) => ({ op: "put", item: { kind: "automation", key: "morning", body }, ifVersion });
   const later = { on: "schedule", cron: "10 1 * * *", timezone: "UTC" };
+
+  it.each(DEFAULT_SKILLS)("saves the $key example through the bot tools, revises it in place and can undo the revision", async skill => {
+    await asked(`/${skill.key}`);
+    const example = JSON.parse(skill.files[0]!.text.split("```json")[1]!.split("```")[0]!).change;
+    const { kind, key } = example.item;
+    expect((await change(example)).ok).toBe(true);
+    const [saved] = await list({ kind, key });
+    expect(saved).toMatchObject({ ...example.item, version: 1 });
+    const files = [...saved.body.files, { path: "references/format.md", text: "Use a table." }];
+    const edit = { op: "put", ifVersion: saved.version, item: { kind, key, body: { files } } };
+    expect((await change(edit)).ok).toBe(true);
+    expect(await list({ kind })).toMatchObject([{ key, version: 2 }]);
+    expect(await list({ kind, key })).toMatchObject([{ body: { files } }]);
+    expect((await change(edit)).ok).toBe(false);
+    const settings = await info("brew-site");
+    const undone = await owner({ op: "undo", id: settings.history[0]!.id }, settings.rev);
+    expect(undone.error).toBeUndefined();
+    expect(await list({ kind, key })).toEqual([{ ...saved, version: 3 }]);
+  });
 
   it("records dependency-only edits without resetting a due routine or resyncing unchanged files", async () => {
     const { box } = await asked("把早報和報表格式的依賴補上。");
@@ -812,13 +833,311 @@ describe("portable bot primitives", () => {
   it("paginates records under the requested prefix only", async () => {
     await asked("Report feedback");
     await runInDurableObject(desk(env), (_, state) => {
-      for (let i = 100; i <= 150; i++) state.storage.sql.exec("INSERT INTO bot_storage VALUES ('brew-site', ?, '{}', '1')", "feedback/" + i);
-      state.storage.sql.exec("INSERT INTO bot_storage VALUES ('brew-site', 'ledger/1', '{}', '1')");
+      for (let i = 100; i <= 150; i++) state.storage.sql.exec("INSERT INTO bot_storage(bot,key,value,version) VALUES ('brew-site', ?, '{}', '1')", "feedback/" + i);
+      state.storage.sql.exec("INSERT INTO bot_storage(bot,key,value,version) VALUES ('brew-site', 'ledger/1', '{}', '1')");
     });
     const page = async (after?: string) => JSON.parse((await bucky({ id: "list", tool: "storage", args: { op: "list", prefix: "feedback/", after } })).text);
     const first = await page();
     expect(first.items).toHaveLength(50);
     expect(first.next).toBe("feedback/149");
     expect(await page(first.next)).toEqual({ items: [{ key: "feedback/150", version: "1", value: {} }], next: null });
+  });
+});
+describe("context discovery", () => {
+  const tool = (args: object, token = "bot-brew", turn: string | null = "c:c1") =>
+    bucky({ id: crypto.randomUUID(), tool: "search_context", turn, args }, token);
+  const matches = async (query: string, kind: string) => {
+    const result = await tool({ query, kind });
+    expect(result.ok).toBe(true);
+    return JSON.parse(result.text).matches;
+  };
+  const save = async (item: object, scope = "brew-site") => {
+    const body = { request: crypto.randomUUID(), base: (await info(scope)).rev, change: { op: "put", item } };
+    const res = await call(infoPath(scope), { session: "cs_phone", method: "POST", body: JSON.stringify(body) });
+    expect(res.status).toBe(200);
+  };
+  const skill = (description: string, enabled = true, extra = "") => ({
+    kind: "skill", key: "recap", body: { enabled, files: [
+      { path: "SKILL.md", text: `---\ndescription: ${description}\n${extra}---\nStart here` },
+      { path: "notes.md", text: "x".repeat(1400) + " 申報截止日 " + "y".repeat(1400) },
+    ] },
+  });
+
+  const harness = async () => {
+    const { box } = await asked("Check the reporting deadline");
+    const { turn, session } = box.turns()[0]!;
+    return async (name: string, args: object) => {
+      const message = { jsonrpc: "2.0", id: crypto.randomUUID(), method: "tools/call", params: { name, arguments: args } };
+      const answer = await buckyAnswer(message, session.id, id => id === session.id ? turn : null, request =>
+        forward(new URL("wss://app.example.com/v1/box/connect"), "bot-brew", request, (input, init) => exports.default.fetch(input, init)));
+      const { result } = answer as { result: { isError?: boolean; content: [{ text: string }] } };
+      expect(result.isError, result.content[0].text).not.toBe(true);
+      return JSON.parse(result.content[0].text);
+    };
+  };
+
+  it("runs a scoped, paged storage report through execute with no provider or network capability", async () => {
+    const invoke = await harness();
+    const guide = await invoke("search_context", { query: "batch_read" });
+    expect(guide).toMatchObject({ tool: "batch_read", call: "execute", inputSchema: { required: ["source"] } });
+    const byTopic = await invoke("search_context", { query: "batch_read storage", kind: "tool" });
+    expect(byTopic.inputSchema.properties.code.description).toContain("rows =>");
+    const put = (key: string, value: number) => invoke("execute", { tool: "storage", args: { op: "put", key, value, version: null } });
+    for (let i = 1; i <= 51; i++) await put("receipts/" + i, i);
+    await put("other/1", 5000);
+    const code = "async rows => ({sum:rows.reduce((n,r)=>n+r.value,0), gateway:typeof gmail, network:await fetch('https://example.invalid').then(()=>true,()=>false)})";
+    const answer = await invoke(guide.call, { tool: guide.tool, args: { source: "storage", prefix: "receipts/", code } });
+    expect(answer).toEqual({ result: { sum: 1326, gateway: "undefined", network: false }, rows: 51, pages: 2, next: null });
+  });
+
+  it("runs only current auto-invocable skill files and never falls through a paused override", async () => {
+    const invoke = await harness();
+    const report = (n: number, enabled = true, extra = "") => {
+      const item = skill("Receipt count", enabled, extra);
+      item.body.files.push({ path: "scripts/count.js", text: "rows => rows.length + " + n });
+      return item;
+    };
+    const args = { source: "storage", prefix: "receipts/", skill: "recap", file: "scripts/count.js" };
+    const read = () => invoke("execute", { tool: "batch_read", args });
+    const denied = () => bucky({ id: "report", tool: "batch_read", args });
+    await save(report(1), "*");
+    expect(await read()).toMatchObject({ rows: 0, result: 1 });
+    await save(report(2));
+    expect(await read()).toMatchObject({ result: 2 });
+    await save(report(3, false));
+    expect((await denied()).ok).toBe(false);
+    await save(report(4, true, "disable-model-invocation: true\n"));
+    expect((await denied()).ok).toBe(false);
+  });
+
+  it("rejects unscoped, mixed or invalid programs and never silently converts a bad total to null", async () => {
+    await asked("Read receipts");
+    const valid = { source: "storage", prefix: "receipts/", code: "rows => rows.length" };
+    const attempt = (args: object, turn: string | null = "c:c1") => bucky({ id: crypto.randomUUID(), tool: "batch_read", args, turn });
+    expect((await attempt(valid, null)).ok).toBe(false);
+    for (const extra of [
+      { prefix: "" }, { after: null }, { after: "other/1" }, { id: "mail" }, { bot: "other" },
+      { skill: "recap" }, { code: "x".repeat(16001) }, { code: "rows => 0 / 0" },
+      { code: "rows => 'x'.repeat(12001)" }, { code: "rows => {" },
+    ]) expect((await attempt({ ...valid, ...extra })).ok).toBe(false);
+  });
+
+  it("continues a capped report from the exact last key, only for this bot", async () => {
+    const invoke = await harness();
+    await runInDurableObject(desk(env), (_, state) => {
+      state.storage.sql.exec(`INSERT INTO bot_storage(bot,key,value,version)
+        WITH RECURSIVE numbers(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM numbers WHERE i<1601)
+        SELECT 'brew-site', printf('sales/%04d', i), CAST(i AS TEXT), '1' FROM numbers`);
+      state.storage.sql.exec("INSERT INTO bot_storage(bot,key,value,version) VALUES ('seo','sales/0000','1000000','1')");
+    });
+    const report = (after?: string) => invoke("execute", { tool: "batch_read", args: {
+      source: "storage", prefix: "sales/", after, code: "rows => rows.reduce((n,r)=>n+r.value,0)",
+    } });
+    const chunk = await report();
+    expect(chunk).toEqual({ rows: 1600, pages: 32, next: "sales/1600", result: 1280800 });
+    expect(await report(chunk.next)).toEqual({ rows: 1, pages: 1, next: null, result: 1601 });
+  });
+
+  it("uses a single approved connector inside a real isolate and rejects writes even when caught", async () => {
+    const invoke = await harness();
+    const definition = { host: "orders.example.com", auth: "bearer" };
+    const request = { id: "orders", provider: "api", reason: "Monitor orders.", definition };
+    const ask = await bucky({ id: "new", tool: "request_connector", args: request });
+    expect(ask.ok).toBe(true);
+    const args = { source: "connector", id: "orders", code: `async read => {
+      const get = async path => (await read("request", { method: "GET", path })).data.input.path;
+      const base = await get("/orders");
+      return Promise.all([7, 8].map(id => get(base + "/" + id)));
+    }` };
+    const read = (code: string) => bucky({ id: "r", tool: "batch_read", args: { ...args, code } });
+    expect((await read(args.code)).ok).toBe(false);
+    const edit = (body: object) => call("/v1/client/bots/brew-site/connectors/orders", { session: "cs_phone", method: "POST", body: JSON.stringify(body) });
+    expect((await edit({ op: "connect", provider: "api", definition, operations: ["request"], secret: "test-private-order-key" })).ok).toBe(true);
+    const [connection] = await invoke("list_settings", { kind: "connector", key: "orders" });
+    expect(connection.body.batch).toContain("response.data");
+    const answer = await invoke("execute", { tool: "batch_read", args });
+    expect(answer).toEqual({ result: ["/orders/7", "/orders/8"], calls: 3 });
+    const badField = 'async read => Number((await read("request",{method:"GET",path:"/orders/7"})).amount)';
+    expect(await read(badField)).toMatchObject({ ok: false, text: expect.stringContaining("response.data") });
+    const caught = 'async read => {try{await read("request",{method:"PATCH",path:"/orders/7"})}catch{} return "ok"}';
+    expect(await read(caught)).toMatchObject({ ok: false, text: expect.stringContaining("GET") });
+    expect((await edit({ op: "toggle", enabled: false })).ok).toBe(true);
+    expect((await read(args.code)).ok).toBe(false);
+  });
+
+  it("resolves Gateway paths through MCP only on an active turn and returns the current schema", async () => {
+    const invoke = await harness();
+    const args = { query: "gmail.gmailSearch", kind: "operation" };
+    expect((await tool(args, "bot-brew", null)).ok).toBe(false);
+    const answer = await invoke("search_context", args);
+    expect(answer).toMatchObject({ mode: "exact", matches: [{ key: "gmail-search", pricing: "free", inputSchema: { properties: { q: { description: "Gmail query" } } } }] });
+    expect(await invoke("list_settings", { kind: "operation", key: "gmail-search" })).toEqual(answer.matches);
+  });
+
+  it("discovers the deferred storage schema and writes and reads a record through execute", async () => {
+    const invoke = await harness();
+    const guide = await invoke("search_context", { query: "storage" });
+    expect(guide).toMatchObject({ tool: "storage", call: "execute", inputSchema: { required: ["op"] } });
+    const key = "shelf/7";
+    await invoke(guide.call, { tool: guide.tool, args: { op: "put", key, version: null, value: { code: "RED27" } } });
+    expect(await invoke(guide.call, { tool: guide.tool, args: { op: "get", key } })).toMatchObject({ key, value: { code: "RED27" } });
+  });
+
+  it("discovers and reads a saved skill through the same MCP calls as a running harness", async () => {
+    const invoke = await harness();
+    await save(skill("File reports"));
+    const found = await invoke("search_context", { query: "申報截止日", kind: "skill" });
+    expect(found.matches).toEqual([{ kind: "skill", key: "recap", title: "File reports", excerpt: expect.stringContaining("申報截止日") }]);
+    expect(found.matches[0].excerpt.length).toBeLessThanOrEqual(1200);
+    const { kind, key } = found.matches[0];
+    expect((await invoke("list_settings", { kind, key }))[0].body.files[1].text).toContain("申報截止日");
+  });
+
+  it("finds live owner and agent changes, with scoped details, Undo and no stale revisions", async () => {
+    await asked("Remember our time zone");
+    const memory = (text: string) => ({ kind: "memory", key: "where", body: { title: "Time zone", text } });
+    const response = await forward(new URL("wss://app.example.com"), "bot-brew", {
+      turn: "c:c1", tool: "change_setting", id: "remember",
+      args: { change: { op: "put", item: memory("Taipei"), ifVersion: null } },
+    }, (input, init) => exports.default.fetch(input, init));
+    expect(response.ok).toBe(true);
+    expect(await matches("Taipei", "memory")).toMatchObject([{ key: "where", excerpt: "Taipei" }]);
+    await save(memory("Paris"));
+    expect(await matches("Taipei", "memory")).toEqual([]);
+    const removed = await owner({ op: "remove", kind: "memory", key: "where" }, (await info("brew-site")).rev);
+    expect(await matches("Paris", "memory")).toEqual([]);
+    await owner({ op: "undo", id: removed.history[0]!.id }, removed.rev);
+    expect(await matches("Paris", "memory")).toMatchObject([{ key: "where", excerpt: "Paris" }]);
+    await save(morning().item);
+    expect(await matches("inbox", "automation")).toMatchObject([{ key: "morning" }]);
+    await save(morning({ enabled: false }).item);
+    expect(await matches("inbox", "automation")).toEqual([]);
+    const summary = JSON.parse((await bucky({ id: "read", tool: "list_settings", args: { summary: true } })).text);
+    expect(summary).toContainEqual({ kind: "automation", key: "morning", title: "Morning brief", paused: true });
+    expect(JSON.stringify(summary)).not.toContain("Summarize the inbox");
+    await save({ kind: "ability", key: "coding", body: {} });
+    expect(await matches("repositories", "ability")).toMatchObject([{ key: "coding" }]);
+    await save({ kind: "ability", key: "coding", body: { enabled: false } });
+    expect(await matches("coding", "ability")).toEqual([]);
+  });
+
+  it("searches enabled shared skill files but never auto-selects manual, hidden or shadowed content", async () => {
+    await asked("List reports");
+    await save(skill("Company report"), "*");
+    const detail = async () => JSON.parse((await bucky({ id: "detail", tool: "list_settings", args: { kind: "skill", key: "recap" } })).text);
+    expect(await matches("申報截止日", "skill")).toMatchObject([{ key: "recap", title: "Shared: Company report" }]);
+    expect(await detail()).toMatchObject([{ shared: true, body: { files: skill("Company report").body.files } }]);
+    await save(skill("Local report"));
+    expect(await matches("recap", "skill")).toMatchObject([{ key: "recap", title: "Local report" }]);
+    await save(skill("Paused", false));
+    expect(await matches("recap", "skill")).toEqual([]);
+    await save(skill("Manual", true, "disable-model-invocation: true\n"));
+    expect(await matches("recap", "skill")).toEqual([]);
+    await owner({ op: "remove", kind: "skill", key: "recap" }, (await info("brew-site")).rev);
+    expect(await matches("recap", "skill")).toMatchObject([{ key: "recap", title: "Shared: Company report" }]);
+  });
+
+  it("distinguishes connector availability from access and never exposes canAsk or a stale grant", async () => {
+    await asked("Connect Slack");
+    expect(await matches("slack", "connector")).toMatchObject([{ key: "slack", title: "Slack (not_connected)" }]);
+    await desk(env).connectionChanged("brew-site", { id: "slack", provider: "slack", label: "Design team" }, "slack");
+    await desk(env).setCanAsk("brew-site", "slack", [{ id: "U1", name: "PrivatePerson" }]);
+    expect(await matches("slack", "connector")).toMatchObject([{ key: "slack", title: "Design team (connected)" }]);
+    expect((await tool({ query: "slack" })).text).not.toContain("PrivatePerson");
+    await desk(env).connectorEdited("brew-site", "slack", "toggle", false);
+    expect(await matches("slack", "connector")).toMatchObject([{ key: "slack", title: "Design team (paused)" }]);
+    await desk(env).connectionChanged("brew-site", null, "slack");
+    expect(await matches("slack", "connector")).toMatchObject([{ key: "slack", title: "Slack (not_connected)" }]);
+  });
+
+  it("requires a turn of the same bot, limits input, and looks up storage separately", async () => {
+    await asked("Recall records");
+    await Box.connect("bot-seo", { project: "seo", sprite: "seo", url: "https://http--seo--default--bot-979.sprites.app" });
+    expect((await tool({ query: "x" }, "bot-seo")).ok).toBe(false);
+    expect((await tool({ query: "x" }, "bot-brew", null)).ok).toBe(false);
+    for (const args of [{}, { query: " " }, { query: "test", limit: 11 }, { query: "x", bot: "seo" }, { query: "x", kind: "secret" }]) {
+      expect((await tool(args)).ok).toBe(false);
+    }
+    const write = async (args: object) => JSON.parse((await bucky({ id: crypto.randomUUID(), tool: "storage", args: { key: "reports/1", ...args } })).text);
+    const { version } = await write({ op: "put", value: { name: "Xylograph" }, version: null });
+    expect((await tool({ query: "Xylograph" })).text).not.toContain("reports/1");
+    expect(await matches("Xylograph", "storage")).toMatchObject([{ key: "reports/1" }]);
+    await write({ op: "delete", version });
+    expect(await matches("Xylograph", "storage")).toEqual([]);
+    expect(JSON.parse((await tool({ query: "change_setting" })).text).guide).toContain("channel_name");
+    const guide = JSON.parse((await tool({ query: "change_setting.memory" })).text);
+    expect(guide.tool).toBe("change_setting");
+    expect(guide.guide).toContain("durable fact");
+    expect(guide.guide).not.toContain("channel_name");
+    expect((await tool({ query: "slack", limit: 1 })).text.length).toBeLessThan(800);
+  });
+
+  it("keeps reference facts searchable through edits, promotion to standing memory and Undo", async () => {
+    await asked("Remember the workshop room");
+    const instructions = async (progressive = true) => {
+      const headers = { authorization: "Bearer bot-brew", ...(progressive && { "x-bucky-context": "search" }) };
+      return (await (await call("/v1/box/config", { origin: null, headers })).json<{ instructions: string }>()).instructions;
+    };
+    const item = { kind: "memory", key: "workshop" };
+    const write = (body: object, ifVersion: number | null) => bucky({
+      id: crypto.randomUUID(), tool: "change_setting", args: { change: { op: "put", item: { ...item, body }, ifVersion } },
+    });
+    const text = "Details ".repeat(100) + "D37";
+    expect((await write({ title: "Workshop", text, recall: "search" }, null)).ok).toBe(true);
+    await save({ kind: "memory", key: "signature", body: { title: "Signature", text: "LIME-47" } });
+    const modern = await instructions();
+    expect(modern).toContain("search_context (kind memory)");
+    expect(modern).toContain("Workshop");
+    expect(modern).toContain("LIME-47");
+    expect(modern).not.toContain("D37");
+    expect(await instructions(false)).toContain(text);
+    expect(await matches("workshop", "memory")).toMatchObject([{ key: "workshop", excerpt: text }]);
+    expect((await write({ text: "D38" }, 1)).ok).toBe(true);
+    expect(await instructions()).not.toContain("D38");
+    expect(await matches("workshop", "memory")).toMatchObject([{ key: "workshop", excerpt: "D38" }]);
+    expect((await write({ recall: "always" }, 2)).ok).toBe(true);
+    expect(await instructions()).toContain("D38");
+    const saved = await info("brew-site");
+    await owner({ op: "undo", id: saved.history[0]!.id }, saved.rev);
+    expect(await instructions()).not.toContain("D38");
+    expect(await matches("workshop", "memory")).toMatchObject([{ key: "workshop", excerpt: "D38" }]);
+  });
+
+  it("checks all settings before an edit with versions, dependencies and full details for the requested kind", async () => {
+    await asked("Move the paused brief");
+    await save({ kind: "memory", key: "style", body: { title: "Sign off", text: "LIME-47" } });
+    await save(skill("Reporting procedure"), "*");
+    const dependsOn = [{ kind: "memory", key: "style" }];
+    await owner({ ...morning({ enabled: false }), dependsOn }, (await info("brew-site")).rev);
+    const list = (args: object) => bucky({ id: crypto.randomUUID(), tool: "list_settings", args });
+    const focused = JSON.parse((await list({ focus: "automation" })).text);
+    const [routine] = JSON.parse((await list({ kind: "automation", key: "morning" })).text);
+    expect(routine).toMatchObject({ version: 1, dependsOn, body: { enabled: false } });
+    expect(focused).toContainEqual(routine);
+    expect(focused).toContainEqual({ kind: "memory", key: "style", title: "Sign off" });
+    expect(focused).toContainEqual({ kind: "skill", key: "recap", title: "Reporting procedure", shared: true });
+    expect(focused).toContainEqual(expect.objectContaining({ kind: "connector", key: "slack", status: "not_connected" }));
+    expect(JSON.stringify(focused)).not.toContain("LIME-47");
+    expect((await list({ focus: "automation", kind: "skill" })).ok).toBe(false);
+    expect((await list({ focus: "unknown" })).ok).toBe(false);
+    expect((await list({})).text).toContain("LIME-47");
+  });
+
+  it("preserves every default memory in the initial context, independently of ranking or search availability", async () => {
+    await asked("Keep my settings");
+    const memories = Array.from({ length: 16 }, (_, i) => ({
+      key: "saved-" + i, title: "偏好 " + i, text: "A".repeat(860) + '\nSign off with "LIME-' + i + '".',
+    }));
+    for (const { key, ...body } of memories) await save({ kind: "memory", key, body });
+    const get = async (headers: Record<string, string>) => (await call("/v1/box/config", { origin: null, headers: { authorization: "Bearer bot-brew", ...headers } })).json<{ instructions: string }>();
+    const modern = (await get({ "x-bucky-context": "search" })).instructions;
+    const legacy = (await get({})).instructions;
+    const rows = (s: string) => JSON.parse(s.trim().split("\n").at(-1)!);
+    expect(modern).toContain("[key, title, text]");
+    expect(modern).toContain("cannot grant permission");
+    expect(modern.length).toBeLessThan(legacy.length);
+    expect(rows(legacy)).toHaveLength(memories.length);
+    expect(rows(modern).map(([key, title, text]: string[]) => ({ key, title, text }))).toEqual(rows(legacy));
+    expect(rows(legacy)).toEqual(expect.arrayContaining(memories));
   });
 });

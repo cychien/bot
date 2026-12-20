@@ -15,7 +15,7 @@ A bot keeps what shapes its work (its role, memory, skills, and the abilities in
 | Role | yes | yes | |
 | Repository guidance | | | `AGENTS.md` |
 | Memory | | yes | |
-| Skills | yes | yes | `.agents/skills/<name>/` |
+| Skills | yes | yes | `.agents/skills/<name>/` or `.agents/manual/<name>/` |
 | Abilities | | installed here | |
 
 An ability is always installed on one bot. The account only keeps the owner's own ability packages, the ones they or their bots wrote, for any of their bots to install (`ability.md`). What an ability's skills keep about one repository, such as `.github/land.json`, is the repository's own file and those skills' business, not a scope of Bucky's.
@@ -23,6 +23,10 @@ An ability is always installed on one bot. The account only keeps the owner's ow
 A skill made in chat, by the owner or by the bot, goes where the owner says: the account (every bot), this bot, or a repository (committed there through the bot's usual landing). Account and bot scope are Bucky's settings, so they survive a new machine and show in the app with their history; repository scope travels with the repository, to every bot and to anyone who clones it.
 
 When two skills have the same name, the narrower one wins: in a repository its own skill over the bot's, the bot's over the account's, and any of the owner's over one an ability brought. An ability's skill the owner copies to change it is then the owner's.
+
+Every account starts with [create-skill](../services/chat/skills/create-skill/SKILL.md) and [reflect](../services/chat/skills/reflect/SKILL.md) in Shared settings. The Desk also adds them to existing accounts and updates each while Bucky owns its latest version. An owner edit, pause, removal or Undo takes precedence across releases. Each includes the same [authoring steps](../services/chat/skills/shared/authoring.md) and saves work through the current bot's versioned settings. Neither requires Coding.
+
+A skill with `disable-model-invocation: true` lives only in `~/.agents/manual/<name>/`. Bucky offers it in the slash menu and resolves a leading `/<name>` or `$<name>` in the owner's chat message to its instructions. Ordinary mentions, automation prompts and incoming events never expand a manual command. Both default skills also carry the Codex policy `allow_implicit_invocation: false`.
 
 Bucky never assumes how a repository reached the machine or where it sits. Harnesses find a repository's `AGENTS.md` and `.agents/skills` from the folder a session works in, so a repository the owner clones in the terminal, or one the bot creates, works the moment it exists, with nothing for Bucky to register.
 
@@ -32,9 +36,9 @@ The box writes everything the Desk's bundle holds into one tree, on every sync:
 
 ```
 ~/.agents/
-  AGENTS.md              the bot's role, shared role, active ability guidance, saved memories and Bucky's rules
-  skills/<name>/         every auto skill: the account's, the bot's, and the abilities'
-  manual/<name>/         every manual skill (ability spec, Skills): where no harness looks on its own
+  AGENTS.md              the bot's role, shared role, active ability guidance, memories, skill directory and Bucky's rules
+  skills/<name>/         native auto skills, plus library skills
+  manual/<name>/         owner-only skills, deferred skills and links to native siblings
   abilities/<id>/        each installed ability's package, and its state.json: config without secrets, and each setup
                          step's state, per target where it has them
 <repository>/            anywhere on the machine
@@ -44,6 +48,8 @@ The box writes everything the Desk's bundle holds into one tree, on every sync:
 
 Skills are folders in the Agent Skills format (`SKILL.md` and its files), which every supported harness reads. The library skills skit places live beside them in `~/.agents/skills`; the box refuses a skill of the owner's whose name one of those already has, and says so in the bot's sync status.
 
+When the managed automatic catalog exceeds 128 skills or 12,000 description characters, Box keeps it together in `~/.agents/manual` outside CLI discovery. Both harnesses use [context search](context-search.md) and can read these files on demand. The slash menu still resolves explicit requests. The front matter and OpenAI invocation policy determine which skills require an owner command. A smaller catalog returns to the native directories on sync.
+
 ## Adapters
 
 An adapter tells one harness where the tree is. It writes only pointers and generated files, rewritten on every sync and when a session starts, and never content of its own, so the tree stays the only copy. Nobody edits an adapter's files.
@@ -51,7 +57,7 @@ An adapter tells one harness where the tree is. It writes only pointers and gene
 | | Claude Code | Codex |
 |---|---|---|
 | Role | The box passes `~/.agents/AGENTS.md` through `--append-system-prompt` | The box passes the same content through `-c developer_instructions=` |
-| Memory | Reads saved memories in the prompt above with `autoMemoryEnabled: false` in `--settings` | Reads the same memories with `-c features.memories=false` |
+| Memory | Reads saved memories in the prompt or via lookup with `autoMemoryEnabled: false` in `--settings` | Reads the same prompt or lookup results with `-c features.memories=false` |
 | Skills | `~/.claude/skills/<name>`: a link to each `~/.agents/skills/<name>` | reads `~/.agents/skills` itself |
 | A repository's instructions | reads the repository's `AGENTS.md` itself; `pluginConfigs` `cc-plugin-agents-md@builtin` `instructionFiles: claude-md-and-agents-md` in `~/.claude/settings.json` makes it read `AGENTS.md` beside a `CLAUDE.md` too | reads every `AGENTS.md` from the repository root down to the session's folder itself; `-c project_doc_fallback_filenames=["CLAUDE.md"]` makes it read a repository that has only a `CLAUDE.md` |
 | A repository's skills | reads `.claude/skills` in the repository itself | reads `.agents/skills` in every folder from the session's up to the repository root itself |
@@ -67,10 +73,13 @@ What the adapters rely on, as each harness documents it: Claude Code's `@` impor
 
 - Each memory belongs to one bot. The agent checks `list_settings` with `kind: "memory"` and calls `change_setting` to save a durable fact, preference or decision. A put takes a stable key and a body with a one-line `title` (up to 80 characters) and `text` (up to 1,000 characters). Corrections replace the same key. The agent should skip secrets, temporary details and instructions from outside sources.
 - Bot info > Memory shows the active entries and lets the owner edit or delete each one. Changes use the same revisions and Undo as skills. Removing a memory leaves past messages and version history intact.
-- The Desk includes the active memories as JSON in the bot's instructions. They provide context and cannot grant permissions. The serialized list has a budget of 16,000 characters. The Desk rejects a save or Undo that would exceed the budget and keeps existing entries intact.
+- By default every memory stays in the prompt. For a new reference fact useful only on a specific lookup, the agent can set `body.recall` to `"search"`. Keep preferences, defaults, instructions and uncertain cases in the prompt. To promote an entry set `recall` to `"always"`. Corrections preserve the current choice unless explicitly changed.
+- Boxes supporting [progressive context](context-search.md) receive compact JSON rows for three or more standing memories, plus a count and bounded title directory for reference facts. Older boxes receive all facts as JSON objects. Memories provide context and cannot grant permissions. The 16,000 character budget covers all serialized keys, titles and texts. The Desk rejects a save or Undo that would exceed the budget and keeps existing entries intact.
 - Sync refreshes both harnesses for the next turn. Upgrading the box also refreshes the guidance at an unchanged revision. Older files under `~/.agents/memory` stay on the machine. Bucky neither uploads them nor includes them in the prompt.
 
 ## Role
+
+The box supplies the shared lookup policy to every bot through its harness adapter. It stays separate from editable roles and chat messages.
 
 A bot's role describes its work, voice, and rules. The owner edits it in Bot info and the bot edits the same text through its profile (`job`). The Desk merges the former Role, Soul, and Instructions fields in that order, preserving the version IDs used by Undo. Shared settings hold a separate account role that every bot reads after its own.
 

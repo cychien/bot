@@ -68,7 +68,7 @@ it("brings a Desk that migrated before a table or column was added up to date on
 });
 
 it("gives a conversation from before context positions its messages in order, once, leaving a queued message out", async () => {
-  const box = await Box.connect("bot-brew");
+  const box = await Box.connect("bot-brew", { caps: ["config"] });
   await tick(0);
   const phone = await device();
   for (const text of ["one", "two"]) {

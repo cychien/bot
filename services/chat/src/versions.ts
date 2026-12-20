@@ -2,6 +2,8 @@ import { type ComposerOffers, type SetupReport, type Installed, abilityViews, ac
 import { type Automation, type AutomationBody, type AutomationRun, type BotConnection, automationProblems, nextDue } from "./automations";
 import { parseBotChange, type Applied } from "./bucky";
 import { Dependencies, type Dependency, tracksDependencies } from "./dependencies";
+import { type Skill, type SkillFile, frontmatter, parseSkill } from "./skill";
+import { COMMAND_DESCRIPTION_LIMIT, cut } from "./wire";
 import { bundle, memoryContext, MEMORY_CONTEXT_LIMIT, parseChange, type Item, type Profile, type Settings, type Version } from "./config";
 
 interface Stored extends Record<string, SqlStorageValue> {
@@ -10,6 +12,7 @@ interface Stored extends Record<string, SqlStorageValue> {
   key: string;
   version: number;
   body: string | null;
+  author: string;
   dependencies: string | null;
 }
 
@@ -101,9 +104,23 @@ export class Versions {
     }));
   }
 
-  forAgent(bot: string) {
+  skill(bot: string, key: string): Skill | undefined {
+    const body = this.newest(bot, "skill", key)?.body ?? this.newest("*", "skill", key)?.body;
+    return body ? JSON.parse(body) : undefined;
+  }
+
+  forAgent(bot: string, includeShared = false) {
     const { items } = this.snapshot(bot, true)!;
-    return { items, runs: this.runs(bot) };
+    const shared = new Set<string>();
+    if (includeShared) {
+      const own = new Set(items.filter(i => i.kind === "skill").map(i => i.key));
+      for (const item of this.snapshot("*")!.items) {
+        if (item.kind !== "skill" || own.has(item.key) || item.body.enabled === false) continue;
+        shared.add(item.key);
+        items.push(item);
+      }
+    }
+    return { items, shared, runs: this.runs(bot) };
   }
 
   settings(scope: string): Settings | null {
@@ -140,10 +157,10 @@ export class Versions {
     return { scope, rev, synced: !project || !runtimeRev || project.synced_rev === runtimeRev, detail: project?.synced_detail as string ?? null, items, history, runs, ...abilities };
   }
 
-  bundle(bot: string) {
+  bundle(bot: string, progressive = false) {
     const own = this.snapshot(bot);
     if (!own?.project) return null;
-    return bundle(this.snapshot("*")!, { scope: bot, items: own.items, rev: Number(own.project.rev) });
+    return bundle(this.snapshot("*")!, { scope: bot, items: own.items, rev: Number(own.project.rev) }, progressive);
   }
 
   apply(scope: string, request: string, input: unknown, source: ConfigSource, base?: number): ConfigOutcome {
@@ -304,15 +321,50 @@ export class Versions {
   }
 
   composer(bot: string): ComposerOffers {
-    return composerFor(this.installations(bot));
+    const offers = composerFor(this.installations(bot));
+    const skills = this.sql.exec<{ scope: string; key: string; body: string | null }>(
+      `SELECT scope, key, body, max(version) FROM config_versions
+       WHERE scope IN ('*', ?) AND kind = 'skill' AND state = 'applied'
+       GROUP BY scope, key
+       HAVING body IS NOT NULL OR id > coalesce((SELECT synced_rev FROM projects WHERE name = ?), 0)
+       ORDER BY scope = '*' DESC`, bot, bot,
+    );
+    const descriptions = new Map<string, string | null>();
+    const globalSkills = new Set<string>();
+    for (const { scope, key, body } of skills) {
+      if (body === null) {
+        if (!descriptions.has(key)) descriptions.set(key, null);
+        continue;
+      }
+      const skill: Skill = JSON.parse(body);
+      const manifest = skill.files.find(file => file.path === "SKILL.md");
+      const hidden = /^user-invocable:\s*false\s*$/m.test(frontmatter(manifest?.text ?? "") ?? "");
+      const description = skill.enabled === false || hidden ? null : cut(skill.description, COMMAND_DESCRIPTION_LIMIT);
+      descriptions.set(key, description);
+      if (scope === "*" && description !== null) globalSkills.add(key);
+      else globalSkills.delete(key);
+    }
+    if (descriptions.size) offers.skillDescriptions = Object.fromEntries(descriptions);
+    if (globalSkills.size) offers.globalSkills = [...globalSkills];
+    return offers;
   }
 
-  /** Lands a setting as Bucky with no check: Coding for bots made before abilities, and an installed ability moved to the
-   * version the catalog now has. */
-  give(scope: string, item: Item, at: number): void {
-    this.storage.transactionSync(() => {
+  syncSharedSkills(defaults: readonly { key: string; files: SkillFile[] }[], at: number): number | null {
+    let latest = null;
+    for (const { key, files } of defaults) {
+      const current = this.newest("*", "skill", key);
+      if (current && current.author !== "bucky") continue;
+      const body = parseSkill(files);
+      if (typeof body === "string") throw new Error(`Invalid built-in skill ${key}: ${body}`);
+      if (current?.body !== JSON.stringify(body)) latest = this.give("*", { kind: "skill", key, body }, at);
+    }
+    return latest;
+  }
+
+  give(scope: string, item: Item, at: number): number {
+    return this.storage.transactionSync(() => {
       const version = this.nextVersion(scope, item.kind, item.key);
-      this.land(scope, item.kind, item.key, version, JSON.stringify(item.body), "bucky", null, `give:${scope}:${item.kind}:${item.key}:${version}`, at);
+      return this.land(scope, item.kind, item.key, version, JSON.stringify(item.body), "bucky", null, `give:${scope}:${item.kind}:${item.key}:${version}`, at);
     });
   }
 
@@ -365,6 +417,10 @@ export class Versions {
       scope, kind, key, version, body, author, undoes, request, at, toggle ? JSON.stringify(toggle) : null, dependencies,
     ).one().id;
     if (kind === "automation" && !linksOnly) this.automationChanged(scope, key, body, at);
+    if (!linksOnly && (kind === "skill" || kind === "memory" || kind === "automation" || kind === "ability")) {
+      this.sql.exec("DELETE FROM context_catalog WHERE bot = ? OR ? = '*'", scope, scope);
+      this.sql.exec("DELETE FROM context_documents WHERE kind = ? AND key = ? AND (bot = ? OR ? = '*')", kind, key, scope, scope);
+    }
     if (kind === "ability") {
       if (!body || JSON.parse(body).enabled === false) this.sql.exec("DELETE FROM setup_asks WHERE bot = ? AND ability = ?", scope, key);
     }

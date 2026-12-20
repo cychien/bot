@@ -10,8 +10,10 @@ export default defineConfig({
   test: { include: ["test/**/*.test.ts"], testTimeout: 20_000, hookTimeout: 20_000 },
   plugins: [
     cloudflareTest({
+      remoteBindings: false,
       wrangler: { configPath: "./wrangler.jsonc" },
       miniflare: {
+        ai: { binding: "OFFLINE_AI" },
         // Every var the specs rely on, so a local .dev.vars (wrangler dev) cannot change what they see.
         bindings: {
           TIMEZONE: "Asia/Taipei",

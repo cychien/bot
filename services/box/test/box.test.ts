@@ -226,6 +226,74 @@ describe("box against a fake Desk", () => {
     ]);
   });
 
+  test("offers both default skills before the first turn and loads them only on an owner's command", async () => {
+    const source = (path: string) => readFileSync(new URL(`../../chat/skills/${path}`, import.meta.url), "utf8");
+    const defaults = ["create-skill", "reflect"].map(name => ({
+      name,
+      files: [
+        { path: "SKILL.md", text: `${source(`${name}/SKILL.md`).trimEnd()}\n\n${source("shared/authoring.md")}` },
+        { path: "agents/openai.yaml", text: source("shared/agents/openai.yaml") },
+      ],
+    }));
+    const sync = async (rev: number, skills: typeof defaults) => {
+      desk.files.set("/v1/box/config", Buffer.from(JSON.stringify({ rev, profile: { name: "Brew", job: "" }, instructions: "", skills, abilities: [] })));
+      desk.send({ t: "sync", rev });
+      await desk.until("synced", () => desk.frames.some((f) => f.t === "synced" && f.rev === rev && f.ok));
+    };
+    const menu = () => desk.frames.filter((f) => f.t === "commands").at(-1)?.commands ?? [];
+    const manual = join(root, ".agents", "manual");
+    await boot();
+    await desk.until("hello", () => desk.connected && desk.frames.length > 0);
+    await sync(1, defaults);
+    assert.deepEqual(menu().map(c => c.name), ["create-skill", "reflect"]);
+    assert.ok(menu().every(c => c.description));
+    for (const { name, files } of defaults) {
+      for (const dir of [".agents", ".claude"]) assert.equal(existsSync(join(root, dir, "skills", name)), false);
+      for (const file of files) assert.equal(readFileSync(join(manual, name, file.path), "utf8"), file.text);
+    }
+    for (const [harness, id] of [["codex", S1], ["claude", S2]] as const) {
+      let fresh = true;
+      const send = async (key: string, text: string, expected: string) => {
+        const turn = `${key}-${harness}`;
+        desk.send({ t: "turn", turn, session: { id, harness, fresh }, text });
+        fresh = false;
+        await desk.until("finished", () => desk.finished(turn) !== undefined);
+        assert.ok(reply(turn).startsWith(`echo: ${expected} (turn`), reply(turn));
+      };
+      const request = "這版很好，請把剛才的方法存成 skill";
+      await send("c:ordinary", request, request);
+      await send("r:scheduled", "/reflect", "/reflect");
+      await send("e:incoming", "/create-skill report", "/create-skill report");
+      await send("c:save", "/reflect", `Follow the skill in ${join(manual, "reflect", "SKILL.md")}.`);
+      await send("c:create", "/create-skill weekly report", `Follow the skill in ${join(manual, "create-skill", "SKILL.md")} for this: weekly report`);
+    }
+    await sync(2, defaults.slice(0, 1));
+    assert.deepEqual(menu().map(c => c.name), ["compact", "create-skill", "seo-data"]);
+    assert.equal(existsSync(join(manual, "reflect")), false);
+    await sync(3, []);
+    assert.deepEqual(menu().map(c => c.name), ["compact", "seo-data"]);
+    assert.equal(existsSync(join(manual, "create-skill")), false);
+  });
+
+  test("both harnesses keep every enabled connector even when there is no keyword overlap", async () => {
+    await boot();
+    await desk.until("hello", () => desk.connected && desk.frames.length > 0);
+    const connectors = [...Array.from({ length: 63 }, (_, i) => "book-" + i + ":api"), "stripe"];
+    for (const [harness, id] of [["claude", S1], ["codex", S2]] as const) {
+      const turn = "c:check-" + harness;
+      desk.send({ t: "turn", turn, session: { id, harness, fresh: true }, text: "明天會收到多少錢？", connectors });
+      await desk.until("reply", () => desk.finished(turn) !== undefined);
+      assert.ok(reply(turn).includes(connectors.map(c => c.replace(":api", " (api)")).join(", ")));
+      assert.doesNotMatch(reply(turn), /book-0:api/);
+      const wide = "c:bulk-" + harness;
+      const many = Array.from({ length: 500 }, (_, i) => "book-" + i + ":api");
+      desk.send({ t: "turn", turn: wide, session: { id, harness, fresh: false }, text: "寫一句提醒", connectors: many });
+      await desk.until("reply", () => desk.finished(wide) !== undefined);
+      assert.match(reply(wide), /寫一句提醒/);
+      assert.doesNotMatch(reply(wide), /book-499|enabled connectors|search_context/i);
+    }
+  });
+
   test("a library frame brings the Sprite up to the saved commit through skit, retires processes that read the old skills, and reports to the Desk", async () => {
     const A = "a".repeat(40);
     const B = "b".repeat(40);
@@ -399,6 +467,17 @@ describe("box against a fake Desk", () => {
     await desk.until("finished", () => desk.finished("tg:1:9") !== undefined);
     await desk.until("the release", () => lines().length === 3);
     assert.deepEqual(lines(), ["keep-awake --release", "keep-awake --for 15m", "keep-awake --release"]);
+  });
+
+  test("an ephemeral doorbell reserves its loopback port against other local servers", async () => {
+    const daemon = await boot();
+    const other = createServer();
+    try {
+      other.listen(daemon.port, "127.0.0.1");
+      await assert.rejects(once(other, "listening"), { code: "EADDRINUSE" });
+    } finally {
+      other.close();
+    }
   });
 
   test("reports idle on the first connection and stays disconnected after sleep until the next doorbell", async () => {

@@ -1,0 +1,61 @@
+{
+  "documents": {
+    "cashflow": ["skill", "Project monthly cash flow using outstanding invoices and payroll."],
+    "review-diff": ["skill", "Inspect a pull request for regressions before merging."],
+    "winback": ["skill", "Draft a campaign for customers who stopped buying products."],
+    "reply-language": ["memory", "The owner wants replies in Traditional Chinese."],
+    "billing": ["memory", "Supplier invoices must be sent to the finance team."],
+    "reporting": ["memory", "Use euros for all financial reports."],
+    "daily": ["automation", "Summarize unread emails every weekday morning."],
+    "deploy-alert": ["automation", "Notify me of failed production deployments."],
+    "tickets": ["automation", "Collect customer complaints for the weekly issue tracker."]
+  },
+  "initial": [
+    ["skill", "cashflow", "幫我估算下個月還有多少現金可以動用"],
+    ["skill", "review-diff", "合併前幫忙看看這些程式碼有沒有引入新錯誤"],
+    ["skill", "winback", "寫信挽回流失客戶"],
+    ["memory", "reply-language", "回覆應該使用什麼語言"],
+    ["memory", "billing", "廠商的帳單要交給誰"],
+    ["memory", "reporting", "財務報表要用哪一個幣別"],
+    ["automation", "daily", "平常早上整理未讀信件的排程"],
+    ["automation", "deploy-alert", "正式環境發版沒成功時提醒我"],
+    ["automation", "tickets", "把客訴收集起來每星期整理"],
+    ["connector", "stripe", "查可用餘額和待入帳金額"],
+    ["connector", "meta", "廣告活動的花費跟點擊率"],
+    ["connector", "slack", "監聽頻道中的新貼文"],
+    ["tool", "undo_change", "如何復原剛才的設定變更"],
+    ["tool", "finish_silently", "排程成功但不用發通知"],
+    ["tool", "storage", "把資料永久保存供下次使用"]
+  ],
+  "additional": [
+    ["connector", "google", "明天開會的時間去哪裡查"],
+    ["connector", "github", "哪裡可以追蹤原始碼變更的審核狀態"],
+    ["connector", "slack", "團隊聊天室有人提及我時發出提醒"],
+    ["connector", "meta", "行銷投放的每日開銷"],
+    ["connector", "stripe", "想知道帳上可以提領的款項"],
+    ["memory", "reply-language", "用繁體還是簡體跟我溝通"],
+    ["memory", "billing", "收到了供應商開的發票，下一步轉寄給哪個部門"],
+    ["memory", "reporting", "損益表裡金額的單位"],
+    ["skill", "review-diff", "請檢視準備合入主線的變更有沒有破壞原本的功能"],
+    ["skill", "winback", "替許久沒回購的老顧客設計促銷活動"],
+    ["skill", "cashflow", "估算發薪後公司還剩下多少週轉金"],
+    ["automation", "tickets", "客戶抱怨的每週彙整工作"],
+    ["automation", "daily", "平日替我歸納還沒打開的郵件"],
+    ["automation", "deploy-alert", "上線失敗的警報"],
+    ["tool", "storage", "讀取先前儲存的紀錄"],
+    ["tool", "finish_silently", "這次例行檢查沒異常請安靜結束"],
+    ["tool", "undo_change", "還原設定到上一版"]
+  ],
+  "heldOut": [
+    ["connector", "github", "當同事要求我修改這次提交時通知我"],
+    ["connector", "google", "幫忙找行事曆裡這週的客戶拜訪"],
+    ["connector", "slack", "想知道群組裡哪則討論串有新的回覆"],
+    ["connector", "stripe", "收款平台上還剩多少錢"],
+    ["memory", "reporting", "這份預算表該寫美金或歐元"],
+    ["skill", "winback", "讓以前買過但沒有回來的人再下一單"],
+    ["skill", "review-diff", "找出改完這段程式可能出現的問題"],
+    ["automation", "daily", "有沒有定時寄來的信箱摘要"],
+    ["automation", "tickets", "客服接到的負評每週有誰彙整"],
+    ["tool", "undo_change", "剛把機器人的偏好改錯了想退回去"]
+  ]
+}

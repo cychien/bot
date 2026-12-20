@@ -8,6 +8,8 @@ import type { Make } from "./NewBot";
 import { Spinner } from "./ui/spinner";
 import { INVITE, finishWindowSignIn } from "./signInWindow";
 import { Sidebar } from "./Sidebar";
+import { useNotifications } from "./notifications";
+import type { SettingsPath } from "./SharedSettings";
 import { warmHero } from "./ui/mark";
 import { useSetup } from "./setup";
 import { NoBots, Welcome } from "./Welcome";
@@ -20,7 +22,7 @@ import { EMPTY, type State, closedTabs, conversationOf, liveTurn, mainTabOf, mar
 const Chat = lazy(() => import("./Chat").then((m) => ({ default: m.Chat })));
 const SignIn = lazy(() => import("./SignIn").then((m) => ({ default: m.SignIn })));
 const NewBot = lazy(() => import("./NewBot").then((m) => ({ default: m.NewBot })));
-const SharedSettings = lazy(() => import("./SharedSettings").then((m) => ({ default: m.SharedSettings })));
+const SettingsPage = lazy(() => import("./SharedSettings").then((m) => ({ default: m.SettingsPage })));
 const Library = lazy(() => import("./Library").then((m) => ({ default: m.Library })));
 const BotPanel = lazy(() => import("./BotPanel").then((m) => ({ default: m.BotPanel })));
 const loading = <div className="grid h-full place-items-center"><Spinner size={20} /></div>;
@@ -64,7 +66,8 @@ function Home({ onSignedOut }: { onSignedOut: () => void }) {
   const [making, setDialog] = useState<boolean | null>(() => location.pathname === "/new" ? true : null);
   const setMaking = (open: boolean) => setDialog((previous) => previous === null && !open ? null : open);
   const [reading, setReading] = useState(() => location.pathname.startsWith("/library"));
-  const [sharing, setSharing] = useState(() => location.pathname === "/settings");
+  const [settings, setSettings] = useState(settingsInPath);
+  const notifications = useNotifications();
   const setup = useSetup();
   const wide = useWide();
   const narrow = useNarrow();
@@ -132,7 +135,7 @@ function Home({ onSignedOut }: { onSignedOut: () => void }) {
       setPlace(placeInPath());
       setMaking(false);
       setReading(location.pathname.startsWith("/library"));
-      setSharing(location.pathname === "/settings");
+      setSettings(settingsInPath());
     };
     window.addEventListener("popstate", onPop);
     return () => window.removeEventListener("popstate", onPop);
@@ -144,7 +147,7 @@ function Home({ onSignedOut }: { onSignedOut: () => void }) {
     setPlace(next);
     setMaking(false);
     setReading(false);
-    setSharing(false);
+    setSettings(null);
   }
 
   function toggleInfo(bot: string) {
@@ -153,12 +156,12 @@ function Home({ onSignedOut }: { onSignedOut: () => void }) {
     setInfoOpen(!infoOpen);
   }
 
-  function openShared() {
-    if (location.pathname !== "/settings") history.pushState(null, "", "/settings");
+  function openSettings(path: SettingsPath) {
+    if (location.pathname !== path) history.pushState(null, "", path);
     setPlace(null);
     setMaking(false);
     setReading(false);
-    setSharing(true);
+    setSettings(path);
   }
 
   function startMaking() {
@@ -172,7 +175,7 @@ function Home({ onSignedOut }: { onSignedOut: () => void }) {
     setPlace(null);
     setMaking(false);
     setReading(false);
-    setSharing(false);
+    setSettings(null);
   }, [setup.done]);
 
   // `/new` opens the New bot dialog over the home page; the dialog itself has no address.
@@ -252,7 +255,7 @@ function Home({ onSignedOut }: { onSignedOut: () => void }) {
   }
 
   const locked = setup.done === false || (setup.done === null && state.bots.length === 0);
-  const elsewhere = !locked && (reading || sharing);
+  const elsewhere = !locked && (reading || settings !== null);
   const homeBot = narrow || locked || elsewhere ? null : state.bots[0];
   const bot = (place ? state.bots.find((b) => b.id === place.bot) : homeBot) ?? null;
   const selected = bot?.id ?? null;
@@ -325,7 +328,7 @@ function Home({ onSignedOut }: { onSignedOut: () => void }) {
       setPlace(next && { ...next, tab: next.tab ?? mainTabOf(next.bot) });
       setMaking(false);
       setReading(false);
-      setSharing(false);
+      setSettings(null);
     };
     const onMessage = (e: MessageEvent) => {
       const url = (e.data as { open?: unknown } | null)?.open;
@@ -372,12 +375,12 @@ function Home({ onSignedOut }: { onSignedOut: () => void }) {
         narrow={narrow}
         selected={selected}
         collapsed={collapsed && !narrow}
-        sharing={sharing && !locked}
+        settings={locked ? null : settings}
         setup={setup}
         locked={locked}
         onHome={() => open(null)}
         onOpen={(b, t) => open(b, false, t)}
-        onShared={openShared}
+        onSettings={openSettings}
         onNew={startMaking}
         onCollapse={() => setCollapsed(!collapsed)}
         onSignOut={() => void leave()}
@@ -385,9 +388,9 @@ function Home({ onSignedOut }: { onSignedOut: () => void }) {
       <main className={`pane${chatting || elsewhere || locked ? "" : " empty"}`}>
         {locked ? (
           <Welcome offline={link !== "open"} setup={setup} onMake={startMaking} />
-        ) : sharing ? (
+        ) : settings ? (
           <Suspense fallback={loading}>
-            <SharedSettings seq={state.infoSeq["*"]} offline={link !== "open"} botName={(id) => state.bots.find((b) => b.id === id)?.name ?? null} onBack={() => open(null)} />
+            <SettingsPage key={settings} path={settings} notifications={notifications} seq={state.infoSeq["*"]} offline={link !== "open"} bots={state.bots} onBack={() => open(null)} />
           </Suspense>
         ) : reading ? (
           <Suspense fallback={loading}>
@@ -473,6 +476,11 @@ interface Place {
   tab: string | null;
   /** The bot's info instead of its chat, on a screen too narrow for both. */
   info: boolean;
+}
+
+function settingsInPath(): SettingsPath | null {
+  const path = location.pathname;
+  return path === "/settings" || path === "/billing" ? path : null;
 }
 
 function placeInPath(): Place | null {

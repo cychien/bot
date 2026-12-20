@@ -5,8 +5,9 @@
 import { randomBytes, timingSafeEqual } from "node:crypto";
 import { type IncomingMessage, type Server, createServer } from "node:http";
 import { type BuckyAnswer, type BuckyCall, OPTIONS_LIMIT, type TurnId } from "../../chat/src/wire.ts";
-import { BUCKY_TOOLS, unreachable } from "./bucky.ts";
+import { unreachable } from "./bucky.ts";
 import type { Emit } from "./claude.ts";
+import { type Rpc, buckyAnswer, rpc, text } from "./mcp.ts";
 
 /** Where a session reaches the server, and the secret it shows, which Claude Code reads from BOX_CHAT_SECRET. */
 export interface OwnerChannel {
@@ -43,53 +44,12 @@ export const TOOLS = [
   },
 ] as const;
 
-type Rpc = { jsonrpc?: unknown; id?: unknown; method?: unknown; params?: unknown };
 type OwnerFrame = Extract<Emit, { t: "ask" | "notify" }>;
-type ToolCall = { id: string | number; name: string; args: Record<string, unknown> };
-
-export function text(content: string, isError = false) {
-  return { content: [{ type: "text", text: content }], ...(isError ? { isError: true } : {}) };
-}
-
-/** The JSON-RPC every one of the box's MCP servers speaks alike: the answer to send (null for a notification), or the
- * tool call for the server itself to answer. */
-function rpc(message: Rpc, server: string, tools: readonly object[]): { done: object | null } | ToolCall {
-  const id = message.id ?? null;
-  const reply = (result: object) => ({ done: { jsonrpc: "2.0", id, result } });
-  if (typeof message.method !== "string") return { done: { jsonrpc: "2.0", id, error: { code: -32600, message: "Not a JSON-RPC request." } } };
-  if (message.id === undefined) return { done: null };
-  const params = (typeof message.params === "object" && message.params !== null ? message.params : {}) as Record<string, unknown>;
-  switch (message.method) {
-    case "initialize":
-      return reply({
-        protocolVersion: typeof params.protocolVersion === "string" ? params.protocolVersion : "2025-06-18",
-        capabilities: { tools: {} },
-        serverInfo: { name: server, version: "1" },
-      });
-    case "ping":
-      return reply({});
-    case "tools/list":
-      return reply({ tools });
-    case "tools/call":
-      return { id: message.id as string | number, name: String(params.name), args: (params.arguments ?? {}) as Record<string, unknown> };
-    default:
-      return { done: { jsonrpc: "2.0", id, error: { code: -32601, message: `No method ${message.method}.` } } };
-  }
-}
 
 /** One JSON-RPC message to `chat` from `session`'s harness. */
 export function answer(message: Rpc, session: string, turnOf: (session: string) => TurnId | null, emit: (frame: OwnerFrame) => void): object | null {
   const r = rpc(message, "chat", TOOLS);
   return "done" in r ? r.done : { jsonrpc: "2.0", id: r.id, result: call(r.name, r.args, session, turnOf, emit) };
-}
-
-/** One JSON-RPC message to `bucky` from `session`'s harness: each tool call goes to the Desk, which answers it. */
-export async function buckyAnswer(message: Rpc, session: string, turnOf: (session: string) => TurnId | null, send: (call: BuckyCall) => Promise<BuckyAnswer>): Promise<object | null> {
-  const r = rpc(message, "bucky", BUCKY_TOOLS);
-  if ("done" in r) return r.done;
-  const tool = BUCKY_TOOLS.find((t) => t.name === r.name)?.name;
-  const answer = tool ? await send({ id: String(r.id), turn: turnOf(session), tool, args: r.args }) : { ok: false, text: `No tool named ${r.name}.` };
-  return { jsonrpc: "2.0", id: r.id, result: text(answer.text, !answer.ok) };
 }
 
 function call(name: string, args: Record<string, unknown>, session: string, turnOf: (session: string) => TurnId | null, emit: (frame: OwnerFrame) => void) {

@@ -2,9 +2,13 @@
 // for the box to hold the newest revision, and devices that only hear `info` events when they said they understand them.
 import { env, runInDurableObject } from "cloudflare:test";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { ComposerOffers } from "../src/abilities";
 import { BOT_ROLE_LIMIT } from "../src/clientwire";
+import { accountId, legacyIdentity } from "../../gateway/src/identity";
 import { bundle, parseChange, type Settings } from "../src/config";
-import { Desk, desk } from "../src/desk";
+import { Desk, desk, deskOf } from "../src/desk";
+import { Versions } from "../src/versions";
+import { DEFAULT_SKILLS } from "../src/defaultSkills";
 import { Box, call, device, fakeWorld, reset, tick } from "./harness";
 
 const SKILL = (description: string, body = "Do it.") => `---\nname: x\ndescription: ${description}\n---\n\n${body}\n`;
@@ -32,6 +36,109 @@ async function change(scope: string, base: number, body: unknown, request: strin
 
 const role = (job: string) => ({ op: "put", item: { kind: "profile", key: "", body: { name: "brew-site", job } } });
 
+describe("default shared skills", () => {
+  const restart = () => runInDurableObject(desk(env), (_, state) => void new Desk(state, env));
+  const defaults = DEFAULT_SKILLS.map(({ key, files }) => ({ name: key, files }));
+
+  it("offers manual commands to new accounts and existing and future bots without an ability", async () => {
+    const fresh = await deskOf(env, accountId("abcdefghijklmnop")).info("*");
+    expect(fresh?.items.map(item => item.key)).toEqual(["create-skill", "reflect"]);
+    for (const { name, files } of defaults) {
+      expect(files[0]!.text).toContain(`name: ${name}\n`);
+      expect(files[0]!.text).toMatch(/^disable-model-invocation: true$/m);
+      expect(files[0]!.text).toContain("numbered steps in execution order");
+      expect(files[1]).toEqual({ path: "agents/openai.yaml", text: "policy:\n  allow_implicit_invocation: false\n" });
+    }
+    const box = await Box.connect("bot-brew", { caps: ["config"] });
+    await runInDurableObject(desk(env), (_, state) => {
+      state.storage.sql.exec("INSERT INTO settings (key, value) VALUES ('coding_given', '1')");
+    });
+    await restart();
+    await tick(0);
+    const shared = await info("*");
+    expect(shared.items).toEqual(fresh?.items);
+    expect(box.received).toContainEqual({ t: "sync", rev: (await info("brew-site")).rev });
+    await Box.connect("bot-seo", { project: "seo", sprite: "seo", url: "https://http--seo--default--bot-979.sprites.app", caps: ["config"] });
+    for (const bot of ["brew-site", "seo"]) {
+      expect(await desk(env).bundleFor(legacyIdentity(bot))).toMatchObject({ skills: defaults, abilities: [] });
+    }
+    await restart();
+    expect(await info("*")).toEqual(shared);
+  });
+
+  it("upgrades an existing reflect while adding create-skill, and respects Undo", async () => {
+    const old = [{ path: "SKILL.md", text: "---\nname: reflect\ndescription: Earlier guidance\n---\n" }];
+    await runInDurableObject(desk(env), (_, state) => {
+      new Versions(state.storage).syncSharedSkills([{ key: "reflect", files: old }], Date.now());
+    });
+    await restart();
+    const updated = await info("*");
+    expect(updated.items).toMatchObject(DEFAULT_SKILLS.map(({ key, files }) => ({ kind: "skill", key, body: { files } })));
+    const edits = updated.history.filter(item => item.key === "reflect");
+    expect(edits).toMatchObject([{ version: 2, author: "bucky" }, { version: 1, author: "bucky" }]);
+    const undo = await change("*", updated.rev, { op: "undo", id: edits[0]!.id });
+    expect(undo.status).toBe(200);
+    await restart();
+    expect((await info("*")).items.find(item => item.key === "reflect")).toMatchObject({ body: { files: old } });
+  });
+
+  it("offers invocable skills before the box reports, with bot settings overriding shared ones", async () => {
+    await Box.connect("bot-brew", { caps: ["config"] });
+    await restart();
+    const offers = async () => (await call("/v1/client/bots/brew-site/composer", { session: "cs_phone" })).json<ComposerOffers>();
+    const put = async (key: string, description: string, enabled = true) => {
+      const files = [{ path: "SKILL.md", text: SKILL(description) }];
+      const result = await change("brew-site", (await info("brew-site")).rev, { op: "put", item: { kind: "skill", key, body: { enabled, files } } });
+      expect(result.status).toBe(200);
+    };
+    const shared = await offers();
+    expect(shared.globalSkills?.sort()).toEqual(["create-skill", "reflect"]);
+    expect(Object.keys(shared.skillDescriptions!).sort()).toEqual(["create-skill", "reflect"]);
+    await put("weekly", "Sum up the week");
+    await put("private", "Agent only\nuser-invocable: false");
+    await put("reflect", "Custom reflection");
+    await put("create-skill", "Paused", false);
+    const overridden = await offers();
+    expect(overridden.globalSkills ?? []).toEqual([]);
+    expect(overridden.skillDescriptions).toEqual({
+      weekly: "Sum up the week", private: null, reflect: "Custom reflection", "create-skill": null,
+    });
+    for (const key of ["reflect", "weekly"]) {
+      const result = await change("brew-site", (await info("brew-site")).rev, { op: "remove", kind: "skill", key });
+      expect(result.status).toBe(200);
+    }
+    const restored = await offers();
+    expect(restored.globalSkills).toEqual(["reflect"]);
+    expect(restored.skillDescriptions).toMatchObject({ reflect: shared.skillDescriptions!.reflect, weekly: null });
+  });
+
+  it.each(DEFAULT_SKILLS)("preserves user edits, overrides, pauses, removal and Undo for $key", async ({ key, files }) => {
+    const skill = { kind: "skill", key };
+    const custom = [{ path: "SKILL.md", text: files[0]!.text + "\nUse my template." }];
+    const set = async (scope: string, body: object) => {
+      const result = await change(scope, (await info(scope)).rev, { op: "put", item: { ...skill, body } });
+      expect(result.status).toBe(200);
+    };
+    const pulled = async () => (await desk(env).bundleFor(legacyIdentity("brew-site")))!.skills.find(s => s.name === key);
+    await restart();
+    await set("*", { files: custom });
+    await restart();
+    await Box.connect("bot-brew", { caps: ["config"] });
+    expect(await pulled()).toMatchObject({ files: custom });
+    await set("*", { files: custom, enabled: false });
+    await restart();
+    expect(await pulled()).toBeUndefined();
+    await set("brew-site", { files });
+    await restart();
+    expect(await pulled()).toMatchObject({ files });
+    const removed = await change("*", (await info("*")).rev, { op: "remove", ...skill });
+    await restart();
+    expect((await info("*")).items.map(item => item.key)).toEqual(defaults.map(s => s.name).filter(name => name !== key));
+    const undo = await change("*", removed.body.rev, { op: "undo", id: removed.body.history[0]!.id });
+    expect(undo.body.items.find(item => item.key === key)).toMatchObject({ ...skill, body: { files: custom, enabled: false } });
+  });
+});
+
 describe("parseChange", () => {
   it("validates memory entries and never accepts a shared memory", () => {
     const put = (key: unknown, title: unknown, text: unknown) => ({ op: "put", item: { kind: "memory", key, body: { title, text } } });
@@ -50,6 +157,19 @@ describe("parseChange", () => {
     const result = bundle({ items: [memory("other")] }, { scope: "brew", rev: 1, items: [note] });
     expect(result.instructions).not.toContain("other");
     expect(JSON.parse(result.instructions.split("\n").at(-1)!)).toEqual([{ key: note.key, ...note.body }]);
+  });
+
+  it("bounds the directory of reference memories without clipping a preference or accepting unknown recall modes", () => {
+    const references = Array.from({ length: 60 }, (_, i) => ({
+      kind: "memory" as const, key: "office-" + i, body: { title: "Regional office " + i, text: "Meeting room " + i, recall: "search" as const },
+    }));
+    const own = { scope: "brew", rev: 1, items: [...references, { kind: "memory" as const, key: "tone", body: { title: "Tone", text: "Be concise" } }] };
+    const { instructions } = bundle({ items: [] }, own, true);
+    expect(instructions).toContain("60 additional reference memories");
+    expect(instructions).toContain("Be concise");
+    expect(instructions).not.toMatch(/Meeting room|Regional office/);
+    expect(bundle({ items: [] }, own).instructions).toContain("Meeting room 59");
+    expect(typeof parseChange("brew", { op: "put", item: { ...references[0], body: { ...references[0]!.body, recall: "never" } } })).toBe("string");
   });
 
   it("takes a skill's description from its SKILL.md and refuses one without", () => {
@@ -93,6 +213,9 @@ it("bounds the active memory context on save and Undo without evicting a fact", 
   for (let i = 0; i < 7; i++) view = (await change("brew-site", view.rev, put("entry-" + i))).body;
   const full = await change("brew-site", view.rev, put("new"));
   expect(full.body.error).toMatch(/Memory is full/);
+  const entry = put("reference").item;
+  const reference = await change("brew-site", view.rev, { op: "put", item: { ...entry, body: { ...entry.body, recall: "search" } } });
+  expect(reference.body.error).toMatch(/Memory is full/);
   const removed = await change("brew-site", view.rev, { op: "remove", kind: "memory", key: "entry-0" });
   const replacement = await change("brew-site", removed.body.rev, put("new"));
   expect(replacement.status).toBe(200);
@@ -134,7 +257,7 @@ describe("upgrading to a single role", () => {
     expect(merged.history.map((v) => [v.kind, v.id, v.version])).toEqual([["profile", 6, 4], ["profile", 5, 3], ["profile", 4, 2], ["profile", 2, 1]]);
     expect(merged.rev).toBeGreaterThan(6);
     expect(merged.synced).toBe(false);
-    expect((await info("*")).items).toEqual([{ kind: "role", key: "", body: { text: "Account rule." } }]);
+    expect((await info("*")).items).toMatchObject([{ kind: "role", key: "", body: { text: "Account rule." } }, { kind: "skill", key: "create-skill" }, { kind: "skill", key: "reflect" }]);
     const pulled = await call("/v1/box/config", { headers: { authorization: "Bearer bot-brew" }, origin: null });
     expect(await pulled.json()).toMatchObject({ instructions: `${job}\n\nAccount rule.`, rev: merged.rev });
     await runInDurableObject(desk(env), (_, state) => void new Desk(state, env));
@@ -196,6 +319,35 @@ describe("the info route", () => {
     const phone = await device("cs_phone", null, ["info"]);
     const snapshot = phone.frames.find((f) => f.t === "snapshot")!;
     expect(snapshot.bots[0]).toMatchObject({ id: "brew-site", name: "Brewer", job: "Keeps the blog." });
+  });
+
+  it("applies global AGENTS.md to existing and future bots alongside their own roles", async () => {
+    const brew = await Box.connect("bot-brew", { caps: ["config"] });
+    await tick(0);
+    const own = await change("brew-site", (await info("brew-site")).rev, role("Manage the site."));
+    expect(own.status).toBe(200);
+    const save = async (text: string) => {
+      const saved = await change("*", (await info("*")).rev, { op: "put", item: { kind: "role", key: "", body: { text } } });
+      expect(saved.status).toBe(200);
+    };
+    const instructions = async (token: string) => {
+      const res = await call("/v1/box/config", { headers: { authorization: `Bearer ${token}` }, origin: null });
+      expect(res.status).toBe(200);
+      return (await res.json<{ instructions: string }>()).instructions;
+    };
+
+    await save("Be brief.");
+    const seo = await Box.connect("bot-seo", { project: "seo", sprite: "seo", url: "https://http--seo--default--bot-979.sprites.app", caps: ["config"] });
+    await tick(0);
+    expect(await instructions("bot-brew")).toBe("Manage the site.\n\nBe brief.");
+    expect(await instructions("bot-seo")).toBe("Be brief.");
+
+    await save("Ask first.");
+    await tick(0);
+    expect(brew.received).toContainEqual({ t: "sync", rev: (await info("brew-site")).rev });
+    expect(seo.received).toContainEqual({ t: "sync", rev: (await info("seo")).rev });
+    expect(await instructions("bot-brew")).toBe("Manage the site.\n\nAsk first.");
+    expect(await instructions("bot-seo")).toBe("Ask first.");
   });
 
   it("serves the box its bundle with the account's shared settings, and refuses an unknown token", async () => {

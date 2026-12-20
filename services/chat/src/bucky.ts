@@ -1,8 +1,9 @@
 // The bot's own `bucky` tools, as the Desk answers them: what it may see of its settings, and the words of a change it
 // made. The change itself goes through `Versions.apply` like the info column's, so the two can never disagree.
+import { ownerOnly } from "../../box/src/invocation";
 import { type AutomationBody, type AutomationRun, describeRule, describeSchedule } from "./automations";
 import { EVENT_KINDS } from "../../gateway/src/connector";
-import { API_PROVIDERS, BUILT_INS, builtIn, type Proposal } from "../../gateway/src/connectors/recipes";
+import { API_PROVIDERS, BUILT_INS, builtIn, readAllowed, type Proposal } from "../../gateway/src/connectors/recipes";
 import { abilityTitle, activeManifest } from "./abilities";
 import { parseChange, type AbilityBody, type Change, type Item, type Profile, type Settings } from "./config";
 import { Dependencies } from "./dependencies";
@@ -111,12 +112,19 @@ export function connectorList(connections: Settings["connections"], key: unknown
       ...(api?.provider === "api" && { host: api.definition.host, auth: api.definition.auth }),
       events: EVENT_KINDS.filter((e) => e.startsWith(c.provider + ".")),
       ...(operations && { operations }),
+      ...(typeof key === "string" && status === "connected" && api && batchHint(api, c.id)),
     } };
   });
 }
 
+function batchHint(api: Proposal, id: string) {
+  if (!api.operations.some(op => readAllowed(api, op, { method: "GET" }))) return {};
+  const returns = api.provider === "api" ? 'read("request",{method:"GET",path}) returns {status,data}. Read fields from response.data.' : 'read(operation,input) returns {values,more}.';
+  return { batch: `For repeated GETs use execute({tool:"batch_read",args:{source:"connector",id:"${id}",code:"async read => ..."}}). ${returns}` };
+}
+
 function approvedOperations(api: Proposal) {
-  if (api.provider === "api") return { request: "GET, POST, PUT, PATCH or DELETE with a relative path, optional query object and optional JSON body. No URLs or headers." };
+  if (api.provider === "api") return { request: "GET, POST, PUT, PATCH or DELETE with a relative path, optional query object and optional JSON body. No URLs or headers. Returns {status,data}." };
   const operations: Record<string, unknown> = api.provider === "custom" ? api.definition.routes : API_PROVIDERS[api.provider].operations;
   return Object.fromEntries(api.operations.map((op) => [op, operations[op]]));
 }
@@ -129,22 +137,34 @@ function builtInUsage(provider: string): string {
 
 /** `list_settings`: the bot's settings, each in the shape `change_setting` takes. A skill shows its files' paths, and whole
  * when it is asked for by key. A routine carries when it runs next. */
-export function listing(settings: Pick<Settings, "items" | "runs" | "connections">, args: unknown, catalog?: Catalog): BuckyAnswer {
+export function listing(settings: Pick<Settings, "items" | "runs" | "connections"> & { shared?: Set<string> }, args: unknown, catalog?: Catalog): BuckyAnswer {
   const a = object(args) ? args : {};
   const kind = a.kind ?? null;
   const key = a.key ?? null;
   const graph = new Dependencies(settings.items);
   const connectors = connectorList(settings.connections, key, kind === "connector" || (kind === null && key === null) ? catalog : undefined)
     .map(c => ({ ...c, ...graph.describe({ kind: "connector", key: c.key }) }));
-  if (kind === "connector") return { ok: true, text: JSON.stringify(connectors) };
-  if (kind !== null && !KINDS.includes(kind as Item["kind"])) return { ok: false, text: `There is no kind ${JSON.stringify(kind)}. Use one of: ${KINDS.join(", ")}, connector.` };
+  const focus = a.focus;
+  if (focus !== undefined && (key !== null || kind !== null || a.summary === true || !KINDS.includes(focus as Item["kind"]))) {
+    return { ok: false, text: "Use focus alone with the kind being edited." };
+  }
+  if (kind !== null && kind !== "connector" && !KINDS.includes(kind as Item["kind"])) return { ok: false, text: `There is no kind ${JSON.stringify(kind)}. Use one of: ${KINDS.join(", ")}, connector.` };
   if (key !== null && typeof key !== "string") return { ok: false, text: "key is a text." };
+  const summary = a.summary === true && key === null;
+  const access = summary || focus ? connectors.map(({ kind, key, body }) => ({ kind, key, provider: body.provider, status: body.status })) : connectors;
+  if (kind === "connector") return { ok: true, text: JSON.stringify(access) };
   const items = settings.items.filter((item) => (kind === null || item.kind === kind) && (key === null || item.key === key));
   if (key !== null && items.length === 0 && !(kind === null && connectors.length)) return { ok: false, text: `There is no ${kind ?? "setting"} named ${key}.` };
   const shown = items.map((item) => {
+    if (summary || (focus && item.kind !== focus)) {
+      const { kind, key, body } = item;
+      const title = "title" in body ? body.title : "description" in body ? cut(body.description) : "name" in body ? body.name : undefined;
+      const paused = "enabled" in body && body.enabled === false;
+      return { kind, key, title, ...(paused && { paused }), ...(kind === "skill" && ownerOnly(body.files) && { manualOnly: true }), ...(kind === "skill" && settings.shared?.has(key) && { shared: true }) };
+    }
     if (item.kind === "skill") {
       const files = key === null || item.body.enabled === false ? item.body.files.map(f => ({ path: f.path })) : item.body.files;
-      return { ...item, body: { ...item.body, files }, ...graph.describe(item) };
+      return { ...item, body: { ...item.body, files }, ...(ownerOnly(item.body.files) && { manualOnly: true }), ...(settings.shared?.has(item.key) ? { shared: true } : graph.describe(item)) };
     }
     if (item.kind === "ability") {
       const m = activeManifest(item.key, item.body);
@@ -157,7 +177,7 @@ export function listing(settings: Pick<Settings, "items" | "runs" | "connections
     if (item.kind === "memory") return { ...item, ...graph.describe(item) };
     return item;
   });
-  return { ok: true, text: JSON.stringify(kind === null ? [...shown, ...connectors] : shown, null, 2) };
+  return { ok: true, text: JSON.stringify(kind === null ? [...shown, ...access] : shown) };
 }
 
 function nextRun(runs: AutomationRun[], id: string): string | null {

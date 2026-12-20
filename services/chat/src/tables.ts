@@ -1,4 +1,10 @@
 const SCHEMA = [
+  `CREATE TABLE IF NOT EXISTS context_catalog (bot TEXT PRIMARY KEY, revision TEXT NOT NULL)`,
+  `CREATE TABLE IF NOT EXISTS context_documents (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, bot TEXT NOT NULL, kind TEXT NOT NULL, key TEXT NOT NULL,
+    part INTEGER NOT NULL, title TEXT NOT NULL, content TEXT NOT NULL, vector BLOB, UNIQUE(bot,kind,key,part))`,
+  `CREATE INDEX IF NOT EXISTS context_missing_kind ON context_documents(bot,kind,id) WHERE vector IS NULL`,
+  `DROP INDEX IF EXISTS context_missing`,
   `CREATE TABLE IF NOT EXISTS bot_storage (bot TEXT NOT NULL, key TEXT NOT NULL, value TEXT NOT NULL,
     version TEXT NOT NULL, PRIMARY KEY (bot, key))`,
   `CREATE TABLE IF NOT EXISTS ability_activity (bot TEXT NOT NULL, id TEXT NOT NULL, ability TEXT NOT NULL,
@@ -31,6 +37,7 @@ const SCHEMA = [
 ] as const;
 
 const COLUMNS = [
+  ["bot_storage", "vector", "BLOB"],
   ["config_versions", "toggle", "TEXT"],
   ["config_versions", "dependencies", "TEXT"],
   ["connections", "enabled", "INTEGER NOT NULL DEFAULT 1"],
