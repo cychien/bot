@@ -84,6 +84,7 @@ export const RANK: Readonly<Record<TurnState, number>> = { queued: 0, sent: 1, a
 
 export interface Turn {
   timing?: DispatchTiming;
+  silentCompletion?: boolean;
   id: TurnId;
   session: SessionId;
   project: string;

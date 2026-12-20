@@ -3,7 +3,6 @@ import { type ReactNode, useState } from "react";
 import { Button } from "./button";
 import { Input } from "./field";
 import { Icon } from "./icon";
-import { RowIcon } from "./panel";
 
 export function BrowseButton({ children, onClick }: { children: ReactNode; onClick: () => void }) {
   return (
@@ -38,7 +37,7 @@ export function Catalog({ noun, entries }: { noun: string; entries: Entry[] }) {
         {matches.map((entry) => (
           <article key={entry.id} className="grid min-w-0 grid-cols-[1fr_auto] items-center gap-2 rounded-[14px] border border-solid border-line p-4 sm:flex sm:flex-col sm:items-start sm:gap-3">
             <div className="flex min-w-0 items-center gap-2.5">
-              <RowIcon size="lg">{entry.icon}</RowIcon>
+              {entry.icon}
               <div className="min-w-0 [overflow-wrap:anywhere]">
                 <h3 className="m-0 text-14 leading-5 font-medium">{entry.name}</h3>
                 <p className="m-0 text-12 leading-4 text-ink-3">By {entry.publisher}</p>

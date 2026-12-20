@@ -1,4 +1,6 @@
 const SCHEMA = [
+  `CREATE TABLE IF NOT EXISTS bot_storage (bot TEXT NOT NULL, key TEXT NOT NULL, value TEXT NOT NULL,
+    version TEXT NOT NULL, PRIMARY KEY (bot, key))`,
   `CREATE TABLE IF NOT EXISTS ability_activity (bot TEXT NOT NULL, id TEXT NOT NULL, ability TEXT NOT NULL,
     text TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY(bot, id))`,
   `CREATE INDEX IF NOT EXISTS recent_activity ON ability_activity(bot, at DESC)`,
@@ -30,6 +32,7 @@ const SCHEMA = [
 
 const COLUMNS = [
   ["config_versions", "toggle", "TEXT"],
+  ["config_versions", "dependencies", "TEXT"],
   ["connections", "enabled", "INTEGER NOT NULL DEFAULT 1"],
   ["connections", "proposal", "TEXT"],
   ["connections", "pending", "INTEGER NOT NULL DEFAULT 0"],
@@ -59,6 +62,7 @@ const COLUMNS = [
   ["turns", "info", "TEXT"],
   ["turns", "info_told", "INTEGER NOT NULL DEFAULT 0"],
   ["turns", "reply_to", "TEXT"],
+  ["turns", "silent_completion", "INTEGER NOT NULL DEFAULT 0"],
   ["outbox", "posted_at", "INTEGER"],
   ["tabs", "automation", "TEXT"],
   ["tabs", "view", "TEXT NOT NULL DEFAULT 'chat'"],

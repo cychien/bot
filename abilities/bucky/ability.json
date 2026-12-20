@@ -40,18 +40,15 @@
         "version": { "type": "number" },
         "pending": { "type": "toggle", "required": false }
       },
-      "outcomes": ["undone", "allowed", "declined"],
+      "outcomes": ["undone"],
       "view": {
         "root": "card",
         "elements": {
-          "card": { "type": "Stack", "props": { "gap": "s" }, "children": ["title", "detail", "undo-row", "decide-row"] },
+          "card": { "type": "Stack", "props": { "gap": "s" }, "children": ["title", "detail", "undo-row"] },
           "title": { "type": "Heading", "props": { "text": { "$state": "/data/title" } } },
           "detail": { "type": "Text", "props": { "text": { "$state": "/data/detail" } }, "visible": { "$state": "/data/detail" } },
           "undo-row": { "type": "Row", "props": { "align": "end" }, "children": ["undo"], "visible": [{ "$state": "/card/open" }, { "$state": "/data/pending", "not": true }] },
-          "undo": { "type": "Button", "props": { "label": "Undo" }, "on": { "press": { "action": "bucky.undo", "params": { "undo": { "$state": "/data/version" } } } } },
-          "decide-row": { "type": "Row", "props": { "gap": "s", "align": "end" }, "children": ["decline", "allow"], "visible": [{ "$state": "/card/open" }, { "$state": "/data/pending" }] },
-          "allow": { "type": "Button", "props": { "label": "Allow", "tone": "primary" }, "on": { "press": { "action": "bucky.decide", "params": { "decide": "allow", "version": { "$state": "/data/version" } } } } },
-          "decline": { "type": "Button", "props": { "label": "Decline" }, "on": { "press": { "action": "bucky.decide", "params": { "decide": "decline", "version": { "$state": "/data/version" } } } } }
+          "undo": { "type": "Button", "props": { "label": "Undo" }, "on": { "press": { "action": "bucky.undo", "params": { "undo": { "$state": "/data/version" } } } } }
         }
       }
     }

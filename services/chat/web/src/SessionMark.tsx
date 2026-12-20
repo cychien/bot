@@ -1,4 +1,4 @@
-import { Clock01Icon, FlashIcon, Message01Icon } from "@hugeicons/core-free-icons";
+import { Message01Icon } from "@hugeicons/core-free-icons";
 import type { TabView } from "../../src/clientwire";
 import type { Mark } from "./store";
 import { cx } from "./ui/cx";
@@ -21,14 +21,11 @@ const STATUS = {
   unread: { label: "New reply", color: "bg-ok" },
 };
 
-export function SessionIcon({ tab, mark, size = 16 }: Pick<Session, "tab" | "mark"> & { size?: number }) {
+export function SessionIcon({ mark, size = 16 }: Pick<Session, "mark"> & { size?: number }) {
   const status = mark && STATUS[mark];
-  const rule = tab.openedBy === "rule";
-  const icon = !tab.automation ? Message01Icon : rule ? FlashIcon : Clock01Icon;
-  const label = tab.automation ? (rule ? "Opened by a rule" : "Opened by a routine") : undefined;
   return (
     <span className="relative grid shrink-0 place-items-center">
-      <Icon icon={icon} size={size} label={label} className="text-ink-3" />
+      <Icon icon={Message01Icon} size={size} className="text-ink-3" />
       {status && (
         <span
           role="img"

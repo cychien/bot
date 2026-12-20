@@ -5,7 +5,7 @@ import { randomUUID } from "node:crypto";
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { basename } from "node:path";
 import { createInterface } from "node:readline";
-import { CODEX_SIGN_IN, DETAIL_LIMIT, workspaceUnauthorized, type ModelChoice, type Outcome, type Step, type TurnId, type TurnUsage, cut, effortValue, models } from "../../../chat/src/wire.ts";
+import { CODEX_SIGN_IN, DETAIL_LIMIT, OPTIONS_LIMIT, workspaceUnauthorized, type ModelChoice, type Outcome, type Step, type TurnId, type TurnUsage, cut, effortValue, models } from "../../../chat/src/wire.ts";
 import type { UserBlock } from "../attachments.ts";
 import { AuthError, summary, telemetryEnv } from "../claude.ts";
 import type { BoxConfig } from "../config.ts";
@@ -78,7 +78,7 @@ export function codexArgs(config: BoxConfig, session: string, machine: MachineAu
     overrides.push(`mcp_servers.chat.url=${toml(`${owner.url}/mcp/${session}`)}`, `mcp_servers.chat.bearer_token_env_var=${toml(SECRET_ENV)}`);
     overrides.push(`mcp_servers.bucky.url=${toml(`${owner.url}/bucky/${session}`)}`, `mcp_servers.bucky.bearer_token_env_var=${toml(SECRET_ENV)}`);
   }
-  overrides.push(...codexOverrides(botHome(home)));
+  overrides.push(...codexOverrides(botHome(home), !!owner));
   overrides.push("check_for_update_on_startup=false");
   return ["app-server", ...overrides.flatMap((o) => ["-c", o])];
 }
@@ -245,6 +245,7 @@ class CodexSession implements HarnessSession {
   private draft = "";
   private reply = "";
   private steps = new Set<string>();
+  private readonly questions = new Set<string>();
   private usage: TurnUsage | null = null;
   private choice: ModelChoice;
   private readonly commands = new Set<string>();
@@ -439,6 +440,18 @@ class CodexSession implements HarnessSession {
           const exit = typeof item.exitCode === "number" ? item.exitCode : null;
           this.step({ kind: "result", id: String(item.id), text: cut(String(item.aggregatedOutput ?? ""), DETAIL_LIMIT), failed: exit !== null && exit !== 0 });
         } else if (item.type === "agentMessage" && typeof item.text === "string") {
+          if (Array.isArray(item.questions) && item.questions.length && this.inflight !== null) {
+            const id = String(item.id);
+            if (this.questions.has(id)) return;
+            this.questions.add(id);
+            const first = item.questions[0];
+            const choices = Array.isArray(first?.options) ? first.options.filter((s: unknown) => typeof s === "string" && s.trim()) : [];
+            // An answer closes every question in the tab, so keep a batch together for one typed answer.
+            const single = item.questions.length === 1 && choices.length <= OPTIONS_LIMIT && typeof first?.title === "string" && first.title.trim();
+            this.on({ t: "ask", turn: this.inflight, question: single ? first.title : item.text, options: single ? choices : [], multi: false });
+            this.reply = "";
+            return;
+          }
           this.reply = item.text;
           if (item.text.trim() !== "") this.step({ kind: "text", text: item.text });
         } else if (item.type === "fileChange" && Array.isArray(item.changes)) {
@@ -502,6 +515,7 @@ class CodexSession implements HarnessSession {
     this.inflight = null;
     this.codexTurn = null;
     this.steps = new Set();
+    this.questions.clear();
     this.on({ t: "finished", turn, outcome, reply, usage, at: this.now() });
     // A Stop ends the app-server too, as it does Claude Code: the next turn resumes the thread on a fresh one.
     if (this.ending === "stop") void this.close("wait");

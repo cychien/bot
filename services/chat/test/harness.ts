@@ -175,7 +175,7 @@ export async function reset(): Promise<void> {
     vi.spyOn(state, "getWebSocketAutoResponseTimestamp").mockImplementation((ws) => new Date(quietSince.get(state.getTags(ws)[0] ?? "") ?? clock));
     for (const ws of state.getWebSockets()) ws.close(1000, "reset");
     await state.storage.deleteAlarm();
-    for (const t of ["projects", "sessions", "turns", "settings", "land_events", "deleted_event_runs", "push_subs", "chat_messages", "events", "tabs", "config_versions", "harness_sessions", "automations", "connections", "outbox", "ability_activity", "ability_setup", "setup_asks", "asks", "avatars"]) {
+    for (const t of ["projects", "sessions", "turns", "settings", "land_events", "deleted_event_runs", "push_subs", "chat_messages", "events", "tabs", "config_versions", "harness_sessions", "automations", "connections", "bot_storage", "outbox", "ability_activity", "ability_setup", "setup_asks", "asks", "avatars"]) {
       state.storage.sql.exec(`DELETE FROM ${t}`);
     }
   });
@@ -202,6 +202,14 @@ export function call(path: string, init: RequestInit & { session?: string; origi
   if (init.origin !== null) headers.set("origin", init.origin ?? APP);
   if (init.body !== undefined && !headers.has("content-type")) headers.set("content-type", "application/json");
   return exports.default.fetch(new Request(`${APP}${path}`, { ...init, headers }));
+}
+
+export async function finishSilently(turn: string) {
+  const res = await call("/v1/box/change", {
+    method: "POST", origin: null, headers: { authorization: "Bearer bot-brew" },
+    body: JSON.stringify({ id: "quiet", turn, tool: "finish_silently", args: {} }),
+  });
+  return res.json<{ ok: boolean; text: string }>();
 }
 
 export async function socket(session: string, query = "") {

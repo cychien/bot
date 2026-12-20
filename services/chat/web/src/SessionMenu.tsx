@@ -1,4 +1,4 @@
-import { Cancel01Icon, Delete02Icon } from "@hugeicons/core-free-icons";
+import { Delete02Icon } from "@hugeicons/core-free-icons";
 import { type ReactElement, type ReactNode, useState } from "react";
 import type { TabView } from "../../src/clientwire";
 import { tabName } from "./SessionMark";
@@ -11,18 +11,16 @@ interface Props {
   trigger: ReactElement;
   children?: ReactNode;
   disabled: boolean;
-  onClose?: (tab: TabView) => void;
   onDelete: (tab: TabView) => void;
 }
 
-export function SessionMenu({ tab, trigger, children, disabled, onClose, onDelete }: Props) {
+export function SessionMenu({ tab, trigger, children, disabled, onDelete }: Props) {
   const [deleting, setDeleting] = useState(false);
   return (
     <>
       <Menu align="end" width={210} trigger={trigger}>
         {children}
         {children && <MenuSeparator />}
-        {onClose && <MenuItem icon={Cancel01Icon} onSelect={() => onClose(tab)}>Close session</MenuItem>}
         <MenuItem icon={Delete02Icon} tone="danger" disabled={disabled} onSelect={() => setDeleting(true)}>Delete session</MenuItem>
       </Menu>
       <Dialog

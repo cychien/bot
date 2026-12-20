@@ -1,12 +1,13 @@
-import { Delete02Icon, MoreHorizontalIcon, PencilEdit02Icon } from "@hugeicons/core-free-icons";
+import { Delete02Icon, MoreHorizontalIcon } from "@hugeicons/core-free-icons";
 import { useId, useState } from "react";
 import type { Change, Item, Settings } from "../../src/config";
 import { MEMORY_TEXT_LIMIT, MEMORY_TITLE_LIMIT } from "../../src/wire";
 import { Button, IconButton } from "./ui/button";
+import { cx } from "./ui/cx";
 import { Dialog } from "./ui/dialog";
 import { Field, Input, Textarea } from "./ui/field";
-import { Menu, MenuItem, MenuSeparator } from "./ui/menu";
-import { CHIP, Group, Hint, List, Problem } from "./ui/panel";
+import { Menu, MenuItem } from "./ui/menu";
+import { CHIP, Group, List, Problem, ROW_PADDING } from "./ui/panel";
 
 type Entry = Extract<Item, { kind: "memory" }>;
 type Props = {
@@ -55,26 +56,28 @@ export function Memory({ info, offline, busy, problem, apply }: Props) {
       {entries.length === 0 ? (
         <span className={CHIP}>empty</span>
       ) : (
-        <>
-          <List>
-            {entries.map((entry) => (
-              <article key={entry.key} className="px-3.5 py-3 [overflow-wrap:anywhere]">
-                <div className="flex items-start gap-2">
-                  <h4 className="m-0 min-w-0 flex-1 text-14 leading-5 font-medium">{entry.body.title}</h4>
-                  <Menu align="end" width={148} trigger={
-                    <IconButton size="sm" icon={MoreHorizontalIcon} label={`Options for ${entry.body.title}`} disabled={offline || busy} className="-my-0.5 -mr-1 data-[popup-open]:bg-subtle pointer-coarse:-my-1.5 pointer-coarse:-mr-2 pointer-coarse:size-8" />
-                  }>
-                    <MenuItem icon={PencilEdit02Icon} onSelect={() => open(entry, "edit")}>Edit</MenuItem>
-                    <MenuSeparator />
-                    <MenuItem icon={Delete02Icon} tone="danger" onSelect={() => open(entry, "delete")}>Delete</MenuItem>
-                  </Menu>
-                </div>
-                <p className="m-0 mt-1 text-13 leading-[1.55] whitespace-pre-wrap text-ink-2">{entry.body.text}</p>
-              </article>
-            ))}
-          </List>
-          <Hint>Only this bot uses these memories. Changes take effect on the next message.</Hint>
-        </>
+        <List>
+          {entries.map((entry) => (
+            <article key={entry.key} className="relative">
+              <button
+                type="button"
+                aria-label={`Edit ${entry.body.title}`}
+                aria-haspopup="dialog"
+                disabled={offline || busy}
+                onClick={() => open(entry, "edit")}
+                className={cx(ROW_PADDING, "m-0 block w-full border-0 bg-transparent text-left [overflow-wrap:anywhere] outline-none enabled:hover:bg-canvas focus-visible:bg-canvas")}
+              >
+                <span className="block pr-7 text-14 leading-5 font-medium pointer-coarse:pr-8">{entry.body.title}</span>
+                <span className="mt-1 line-clamp-3 text-13 leading-[1.55] whitespace-pre-wrap text-ink-2">{entry.body.text}</span>
+              </button>
+              <Menu align="end" width={148} trigger={
+                <IconButton size="sm" icon={MoreHorizontalIcon} label={`Options for ${entry.body.title}`} disabled={offline || busy} className="absolute top-1.5 right-2 data-[popup-open]:bg-subtle pointer-coarse:top-0.5 pointer-coarse:right-1 pointer-coarse:size-8" />
+              }>
+                <MenuItem icon={Delete02Icon} tone="danger" onSelect={() => open(entry, "delete")}>Delete</MenuItem>
+              </Menu>
+            </article>
+          ))}
+        </List>
       )}
       <Dialog
         open={!!selected}

@@ -7,6 +7,9 @@ import type { Ledger } from "./ledger";
 import type { ConnectionSink, EventSink } from "./connector";
 
 export interface Env {
+  CUSTOM_CONNECTOR_EGRESS?: "public" | "development";
+  CONNECTOR_DEV_PORT?: string;
+  CONNECTOR_DEV_TOKEN?: string;
   /** A Cloudflare API token that can deploy Workers, and its account: `/land-setup` stores them as a repository's deploy secrets. */
   CLOUDFLARE_DEPLOY_TOKEN?: string;
   CLOUDFLARE_ACCOUNT_ID?: string;
@@ -28,6 +31,7 @@ export interface Env {
   NOTICES?: NoticeSink & Partial<MachineSink> & Partial<EventSink & ConnectionSink>;
   /** The gateway's own origin, for approve links built without a Request (RPC calls). Its hostname is the passkeys' rpID. */
   GATEWAY_ORIGIN?: string;
+  SLACK_CALLBACK_ORIGIN?: string;
   /** The chat client's origin, which an invite link opens. */
   APP_ORIGIN?: string;
   /** Slack's Web API base; slack.com's unless the workspace lives elsewhere (GovSlack) or a test fakes Slack. */

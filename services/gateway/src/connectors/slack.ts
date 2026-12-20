@@ -127,7 +127,7 @@ export function slackEvent(payload: Record<string, unknown>, botUser: string): S
   const kind = e.type === "app_mention" ? "slack.mention" : e.type === "message" && e.channel_type === "channel" ? "slack.message" : null;
   if (!kind) return null;
   const text = String(e.text ?? "").replaceAll(`<@${botUser}>`, "").trim();
-  return { id: payload.event_id, kind, user: e.user, channel: e.channel, text, ts: e.ts, thread: typeof e.thread_ts === "string" ? e.thread_ts : null };
+  return { id: payload.event_id, kind, user: e.user, channel: e.channel, text, ts: e.ts, thread: typeof e.thread_ts === "string" && e.thread_ts !== e.ts ? e.thread_ts : null };
 }
 
 export function connectorEvent(
@@ -145,7 +145,7 @@ export function connectorEvent(
     place: e.channel,
     source: `Slack #${names.channel}`,
     text: e.text,
-    fields: { thread: e.thread ? "yes" : "no" },
+    fields: { thread: e.thread ? "yes" : "no", ts: e.ts, thread_ts: e.thread ?? "", channel_name: names.channel },
     reply: { connection: who.connection, ref: JSON.stringify({ channel: e.channel, thread: e.thread ?? e.ts } satisfies SlackPlace) },
     at: now,
   };

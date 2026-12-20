@@ -2,11 +2,14 @@ import { env, runDurableObjectAlarm, runInDurableObject } from "cloudflare:test"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Settings } from "../src/config";
 import { desk } from "../src/desk";
-import { Box, T0, call, device, fakeWorld, reset, rows, setNow, tick } from "./harness";
+import { Box, T0, call, device, fakeWorld, finishSilently, reset, rows, setNow, tick, type World } from "./harness";
+import { subscriber } from "./push";
+
+let world: World;
 
 beforeEach(async () => {
   await reset();
-  fakeWorld();
+  world = fakeWorld();
 });
 
 afterEach(() => {
@@ -52,6 +55,38 @@ async function holds(box: Box, settings: Settings): Promise<void> {
 }
 
 describe("routines", () => {
+  it.each(["empty", "explicit", "error"])("decides completion notifications per run in a continuing session (%s)", async (mode) => {
+    const { sub, read } = await subscriber("https://push.example/phone");
+    const subscription = { endpoint: sub.endpoint, keys: { p256dh: sub.p256dh, auth: sub.auth } };
+    expect((await call("/v1/client/push", { method: "POST", session: "cs_phone", body: JSON.stringify({ subscription }) })).ok).toBe(true);
+    const box = await linked();
+    await holds(box, (await change("brew-site", morning({ conversation: "continue" }))).body);
+    await tick(DUE - T0);
+    const { turn, session } = box.turns()[0]!;
+    await box.durable({ t: "accepted", turn });
+    await box.durable({ t: "started", turn, session: session.id, at: DUE });
+    if (mode !== "empty") expect(await finishSilently(turn)).toMatchObject({ ok: true });
+    const outcome = mode === "error" ? { kind: "error" as const, message: "Connection failed" } : { kind: "done" as const };
+    const reply = mode === "empty" ? "" : mode === "error" ? "Connection failed" : "No tasks today.";
+    await box.durable({ t: "finished", turn, outcome, reply, usage: null, at: DUE });
+    await tick(0);
+    expect(await rows("SELECT text FROM chat_messages WHERE role = 'bot' AND turn = ?", turn)).toEqual([{ text: reply }]);
+    if (mode === "error") {
+      await vi.waitFor(() => expect(world.pushes).toHaveLength(1));
+      expect(JSON.parse(await read(world.pushes[0]!.body)).body).toBe("Connection failed");
+      return;
+    }
+    await tick(DAY);
+    const next = box.turns()[1]!;
+    expect(next.session.id).toBe(session.id);
+    await box.durable({ t: "accepted", turn: next.turn });
+    await box.durable({ t: "started", turn: next.turn, session: session.id, at: DUE + DAY });
+    await box.durable({ t: "finished", turn: next.turn, outcome: { kind: "done" }, reply: "One task due.", usage: null, at: DUE + DAY });
+    await vi.waitFor(() => expect(world.pushes.length).toBeGreaterThan(0));
+    expect(await Promise.all(world.pushes.map(async (p) => JSON.parse(await read(p.body)).body))).toEqual(["One task due."]);
+    expect(await finishSilently(turn)).toMatchObject({ ok: false });
+  });
+
   it("runs a routine at its time in a conversation of its own, beside the owner's", async () => {
     const box = await linked();
     const phone = await device("cs_phone", null, ["info"]);
@@ -68,6 +103,7 @@ describe("routines", () => {
     expect(infos()).toBe(before + 1);
 
     expect(box.turns().map((t) => t.turn)).toEqual(["c:c1", `r:brew-site:morning:${DUE}`]);
+    expect(await finishSilently("c:c1")).toMatchObject({ ok: false });
     const run = box.turns()[1]!;
     expect(run.text).toBe('This is a scheduled run of your routine "Morning brief" (Dec 7, 2093, 01:05, UTC).\n\nSummarize the inbox');
     expect(run.session.id).not.toBe(box.turns()[0]!.session.id);
@@ -80,6 +116,29 @@ describe("routines", () => {
 
     const after = await info("brew-site");
     expect(after.runs).toEqual([{ id: "morning", nextRunAt: DUE + DAY, lastRunAt: DUE, tab: tabs[0]!.id }]);
+  });
+
+  it.each(["done", "question", "error", "follow-up"])("archives unattended successful runs only (%s)", async (result) => {
+    const box = await linked();
+    const phone = await device("cs_phone", null, ["info"]);
+    await holds(box, (await change("brew-site", morning())).body);
+    await tick(DUE - T0);
+    const { turn, session } = box.turns()[0]!;
+    const tab = phone.events().filter((e) => e.kind === "tab" && e.tab.automation === "morning").at(-1)!.tab.id;
+    await box.durable({ t: "accepted", turn });
+    await box.durable({ t: "started", turn, session: session.id, at: DUE });
+    if (result === "question") await box.durable({ t: "ask", turn, question: "Which team?", options: ["Design", "Engineering"], multi: false });
+    if (result === "follow-up") await phone.send({ t: "send", bot: "brew-site", tab, clientId: "more", text: "Explain this" });
+    const outcome = result === "error" ? { kind: "error" as const, message: "Connection failed" } : { kind: "done" as const };
+    await box.durable({ t: "finished", turn, outcome, reply: "Report", usage: null, at: DUE });
+    await tick(0);
+    const last = phone.events().filter((e) => e.kind === "tab" && e.tab.id === tab).at(-1)!.tab;
+    expect(last.closedAt !== null).toBe(result === "done");
+    if (result === "done") {
+      await phone.send({ t: "tab", op: "reopen", bot: "brew-site", tab });
+      expect(await rows("SELECT closed_at FROM tabs WHERE automation = 'morning'")).toEqual([{ closed_at: null }]);
+      expect(await rows("SELECT text FROM chat_messages WHERE role = 'bot'")).toContainEqual({ text: "Report" });
+    }
   });
 
   it("makes one run of a due time, even if its turn was already made", async () => {
@@ -146,7 +205,7 @@ describe("routines", () => {
   it("refuses a rule on a connector the bot lacks, a routine more often than every 5 minutes, and a shared routine", async () => {
     await linked();
     const rule = { op: "put", item: { kind: "automation", key: "triage", body: { title: "Triage", prompt: "Sort it", trigger: { on: "event", event: "mention", connection: "slack" } } } };
-    expect(await change("brew-site", rule)).toMatchObject({ status: 400, body: { error: "This bot has no Slack connector. Add one in its settings first." } });
+    expect(await change("brew-site", rule)).toMatchObject({ status: 400, body: { error: "This bot has no Slack connector. Connect it in Bot info > Connections first." } });
     expect((await change("brew-site", morning({ trigger: { on: "schedule", cron: "*/2 * * * *", timezone: "UTC" } }))).body.error).toBe("A routine runs at most every 5 minutes.");
     expect((await change("*", morning())).body.error).toBe("Only the role and skills can be shared.");
   });

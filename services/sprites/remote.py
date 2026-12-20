@@ -8,7 +8,7 @@ usage: remote.py secret NAME < value
        remote.py repos URL [URL ...]
        remote.py land --relay URL URL [URL ...]
        remote.py box --sprite NAME --url URL --project NAME --dir-name NAME --desk URL --tools URL --telemetry URL
-                     --gateway URL --doorbell-port PORT
+                     --gateway URL --doorbell-port PORT [--codex-version VERSION]
        remote.py preview [--remove]
        remote.py check --user NAME [--parked] [--plain]
 """
@@ -389,6 +389,22 @@ def adopt_runtime(commit):
     print("runtime: installed for the next service start, running box untouched")
 
 
+def install_codex(node, checkout, folder, version):
+    script = """
+import { pinCli } from "./scripts/release-runtime.mjs";
+import { install, tarball } from "./services/box/src/runtime/artifacts.ts";
+const [root, version] = process.argv.slice(2);
+const pin = await pinCli("codex", version);
+const url = tarball("codex", version);
+console.log(await install(root, "codex", pin, () => fetch(url, { redirect: "error", signal: AbortSignal.timeout(300_000) })));
+"""
+    root = folder / "runtime" / "baseline"
+    binary = run([node, "--input-type=module", "-", str(root), version], cwd=checkout, input=script).strip()
+    if not binary or not os.access(binary, os.X_OK):
+        raise Failed(f"Codex {version} was not installed")
+    return binary
+
+
 def box(a):
     checkout = skit_checkout()
     main = checkout / "services" / "box" / "src" / "main.ts"
@@ -401,6 +417,7 @@ def box(a):
     if not sprite_env:
         raise Failed("sprite-env is not on PATH: this is not a Sprite")
     folder = private_dir(agents() / "box")
+    codex = install_codex(node, checkout, folder, a.codex_version) if a.codex_version else None
     project_dir = home() / a.dir_name
     project_dir.mkdir(exist_ok=True)
     trust(project_dir)
@@ -413,6 +430,7 @@ def box(a):
         "telemetry": a.telemetry,
         "gateway": a.gateway,
         "claude": shutil.which("claude") or "claude",
+        **({"codex": codex} if codex else {}),
         "modelAuth": MODEL_AUTH,
         "hold": {**HOLD, "doorbellPort": a.doorbell_port},
         "spriteEnv": sprite_env,
@@ -680,6 +698,7 @@ def main(argv):
         p.add_argument(f"--{flag}", required=True)
     p.add_argument("--doorbell-port", type=int, required=True)
     p.add_argument("--daily-skills-update", action="store_true")
+    p.add_argument("--codex-version")
     steps.add_parser("preview").add_argument("--remove", action="store_true")
     steps.add_parser("keep")
     steps.add_parser("park")

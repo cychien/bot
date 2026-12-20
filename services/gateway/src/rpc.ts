@@ -395,11 +395,12 @@ export class GatewayRpc extends WorkerEntrypoint<Env> implements GatewayContract
     return who ? vault(this.env, who.account).slackLinks(who.account) : SIGNED_OUT;
   }
 
-  async slackLink(token: string, refreshToken: string): Promise<SlackLinkView | ClientRefusal> {
+  async slackLink(token: string, refreshToken: string, replaceForBot?: string): Promise<SlackLinkView | ClientRefusal> {
     const who = await this.signedIn(token);
     if (!who) return SIGNED_OUT;
+    if (replaceForBot !== undefined && !BOT_ID.test(replaceForBot)) return { error: "No such bot." };
     if (!/^xoxe-\S+$/.test(String(refreshToken ?? "").trim())) return { error: "Paste the Refresh Token: it starts with xoxe-, not xoxe.xoxp-." };
-    const linked = await vault(this.env, who.account).slackLink(who.account, String(refreshToken));
+    const linked = await vault(this.env, who.account).slackLink(who.account, String(refreshToken), replaceForBot as BotId | undefined);
     console.log(JSON.stringify({ "event.name": "gateway.slack_linked", "gateway.ok": !("error" in linked) }));
     return linked;
   }
@@ -408,7 +409,7 @@ export class GatewayRpc extends WorkerEntrypoint<Env> implements GatewayContract
     const who = await this.signedIn(token);
     if (!who) return SIGNED_OUT;
     if (!BOT_ID.test(bot)) return { error: "No such bot." };
-    const origin = this.env.GATEWAY_ORIGIN;
+    const origin = this.env.SLACK_CALLBACK_ORIGIN ?? this.env.GATEWAY_ORIGIN;
     if (!origin) return { error: "This gateway has no public address (GATEWAY_ORIGIN), so Slack cannot reach it." };
     return vault(this.env, who.account).slackAttach(who.account, bot as BotId, String(name).trim() || bot, String(team), origin);
   }

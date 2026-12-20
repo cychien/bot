@@ -1,5 +1,5 @@
-import { ArrowRight01Icon } from "@hugeicons/core-free-icons";
-import type { ButtonHTMLAttributes, ReactNode } from "react";
+import { AdjustPositionIcon, ArrowRight01Icon, SourceCodeIcon, TimeQuarter02Icon, ToolCaseIcon } from "@hugeicons/core-free-icons";
+import { type ButtonHTMLAttributes, type ComponentType, type ReactNode, useState } from "react";
 import { cx } from "./cx";
 import { Icon, type IconData } from "./icon";
 
@@ -38,53 +38,86 @@ export function List({ children }: { readonly children: ReactNode }) {
   return <div className="overflow-hidden rounded-[14px] border border-solid border-line bg-white [&>*+*]:border-0 [&>*+*]:border-t [&>*+*]:border-solid [&>*+*]:border-line">{children}</div>;
 }
 
-/** A tile for a row's leading icon or brand mark. */
-export function RowIcon({ icon, children, size = "md" }: { readonly icon?: IconData; readonly children?: ReactNode; readonly size?: "md" | "lg" }) {
+export const ROW_PADDING = "px-3 py-2";
+
+export const ROW_ICONS = {
+  routine: { icon: TimeQuarter02Icon, tone: "text-routine-ink", background: "bg-routine-soft" },
+  trigger: { icon: AdjustPositionIcon, tone: "text-trigger-ink", background: "bg-trigger-soft" },
+  skill: { icon: ToolCaseIcon, tone: "text-skill-ink", background: "bg-skill-soft" },
+  ability: { icon: SourceCodeIcon, tone: "text-ability-ink", background: "bg-ability-soft" },
+};
+
+type RowIconProps = { kind: keyof typeof ROW_ICONS; image?: string } | { icon: IconData } | { logo: ComponentType<{ size: number }> };
+
+export function RowIcon(props: RowIconProps) {
+  const [broken, setBroken] = useState<string | null>(null);
+  const image = "image" in props && props.image !== broken ? props.image : undefined;
+  const { tone, background } = !image && "kind" in props ? ROW_ICONS[props.kind] : { tone: "text-ink-2", background: "bg-canvas shadow-tile" };
+  const size = 19;
   return (
-    <span className={cx("grid shrink-0 place-items-center rounded-md bg-canvas text-ink-2 shadow-tile", size === "lg" ? "size-8" : "size-7")}>
-      {icon ? <Icon icon={icon} size={size === "lg" ? 18 : 15} /> : children}
+    <span className={cx("grid size-8 shrink-0 place-items-center rounded-md", tone, background)}>
+      {image ? (
+        <img src={image} alt="" width={size} height={size} className="object-contain" onError={() => setBroken(image)} />
+      ) : "logo" in props ? (
+        <props.logo size={size} />
+      ) : (
+        <Icon icon={"kind" in props ? ROW_ICONS[props.kind].icon : props.icon} size={size} />
+      )}
     </span>
   );
 }
 
-/** One line of a list: a leading tile, a title over a detail, and what trails it. With `onClick` the row is a button
- * that ends in a chevron unless something else trails it. */
+/** Actions sit beside the row button so switches and other buttons have independent click targets. */
 export function Row({
   lead,
   title,
   detail,
   trail,
+  actions,
   onClick,
   disabled,
   warn = false,
-  compact = false,
 }: {
   readonly lead?: ReactNode;
   readonly title: ReactNode;
   readonly detail?: ReactNode;
   readonly trail?: ReactNode;
+  readonly actions?: ReactNode;
   readonly onClick?: () => void;
   readonly disabled?: boolean;
   readonly warn?: boolean;
-  /** A dependent line, such as a repository under its installation. */
-  readonly compact?: boolean;
 }) {
   const body = (
     <>
       {lead}
       <span className="min-w-0 flex-1 leading-[1.4]">
-        <span className={cx("block truncate", compact ? "text-13 text-ink" : "text-14 font-medium text-ink")}>{title}</span>
+        <span className="block truncate text-14 font-medium text-ink">{title}</span>
         {detail ? <span className={cx("block truncate text-12", warn ? "text-bad" : "text-ink-3")}>{detail}</span> : null}
       </span>
-      {trail ?? (onClick ? <Icon icon={ArrowRight01Icon} size={16} className="text-ink-3" /> : null)}
+      {trail ?? (onClick && !actions ? <Icon icon={ArrowRight01Icon} size={16} className="text-ink-3" /> : null)}
     </>
   );
-  const layout = cx("flex w-full items-center gap-3 text-left font-sans", compact ? "min-h-10 px-3.5 py-2" : "min-h-11.5 px-3.5 py-2.75");
-  if (!onClick) return <div className={layout}>{body}</div>;
-  return (
-    <button type="button" onClick={onClick} disabled={disabled} className={cx(layout, "m-0 cursor-pointer border-0 bg-white outline-none hover:bg-canvas focus-visible:bg-canvas disabled:cursor-default disabled:hover:bg-white")}>
+  const layout = cx(
+    "flex min-h-10 min-w-0 items-center gap-3 text-left font-sans",
+    ROW_PADDING,
+    actions ? "flex-1" : "w-full",
+  );
+  const content = onClick ? (
+    <button
+      type="button"
+      onClick={onClick}
+      disabled={disabled}
+      className={cx(layout, "m-0 cursor-pointer border-0 bg-transparent outline-none disabled:cursor-default", !actions && "enabled:hover:bg-canvas focus-visible:bg-canvas")}
+    >
       {body}
     </button>
+  ) : <div className={layout}>{body}</div>;
+  if (!actions) return content;
+  return (
+    <div className="flex items-center pr-3 hover:has-enabled:bg-canvas has-focus-visible:bg-canvas">
+      {content}
+      {actions}
+    </div>
   );
 }
 
@@ -108,13 +141,20 @@ export function Toggle({ on, label, disabled, onChange }: { readonly on: boolean
   );
 }
 
+const PILL_TONES = {
+  quiet: "bg-subtle text-ink-2",
+  ok: "bg-ok-soft text-ok-ink",
+  "ok-strong": "bg-ok-strong text-white",
+  wash: "bg-wash text-hat-ink",
+};
+
 /** A small label at a row's end, such as a repository's access. */
-export function Pill({ tone = "quiet", children }: { readonly tone?: "quiet" | "ok" | "wash"; readonly children: ReactNode }) {
+export function Pill({ tone = "quiet", children }: { readonly tone?: keyof typeof PILL_TONES; readonly children: ReactNode }) {
   return (
     <span
       className={cx(
         "inline-flex h-5 shrink-0 items-center rounded-sm px-1.75 text-11 font-medium whitespace-nowrap",
-        tone === "ok" ? "bg-ok-soft text-ok-ink" : tone === "wash" ? "bg-wash text-hat-ink" : "bg-subtle text-ink-2",
+        PILL_TONES[tone],
       )}
     >
       {children}

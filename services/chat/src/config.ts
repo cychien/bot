@@ -2,22 +2,24 @@ import { BOT_NAME_LIMIT, BOT_ROLE_LIMIT, MEMORY_TEXT_LIMIT, MEMORY_TITLE_LIMIT }
 import { BUILT_IN } from "./abilityFormat.ts";
 import { type AbilityInstall, type AbilityView, type Installed, activeManifest, catalog, installOf, parseConfig } from "./abilities.ts";
 import { type AutomationBody, type AutomationRun, parseAutomation } from "./automations.ts";
+import { type Dependency, parseDependencies, tracksDependencies } from "./dependencies.ts";
 import { type Skill, SKILL_NAME, parseSkill } from "./skill.ts";
 
 export { type Skill, type SkillFile, safePath } from "./skill.ts";
 export type Profile = { name: string; job: string };
 export type Memory = { title: string; text: string };
 export type AbilityBody = Installed;
-export type Item =
+export type Item = (
   | { kind: "profile"; key: ""; body: Profile }
   | { kind: "role"; key: ""; body: { text: string } }
   | { kind: "skill"; key: string; body: Skill }
   | { kind: "memory"; key: string; body: Memory }
   | { kind: "automation"; key: string; body: AutomationBody }
-  | { kind: "ability"; key: string; body: AbilityBody };
+  | { kind: "ability"; key: string; body: AbilityBody }
+) & { dependsOn?: Dependency[] };
 
 export type Change =
-  | { op: "put"; item: Item }
+  | { op: "put"; item: Item; dependsOn?: Dependency[] }
   | { op: "remove"; kind: "skill" | "memory" | "automation" | "ability"; key: string }
   | { op: "undo"; id: number };
 
@@ -32,6 +34,7 @@ export interface Version {
   author: string;
   roleOnly?: true;
   memoryTitle?: string;
+  automationTitle?: string;
   /** An automation set off by events rather than a schedule. */
   rule?: true;
   toggle?: { name: string; enabled: boolean };
@@ -79,6 +82,14 @@ const text = (v: unknown, max: number): v is string => typeof v === "string" && 
 const object = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v);
 
 export function parseChange(scope: string, input: unknown): Change | string {
+  const change = parseSetting(scope, input);
+  if (typeof change === "string" || !object(input) || input.dependsOn === undefined) return change;
+  if (change.op !== "put" || scope === "*" || !tracksDependencies(change.item.kind)) return "Only this bot's automations, skills and memories can declare dependencies on put.";
+  const dependsOn = parseDependencies(input.dependsOn);
+  return typeof dependsOn === "string" ? dependsOn : { ...change, dependsOn };
+}
+
+function parseSetting(scope: string, input: unknown): Change | string {
   if (!object(input)) return "Choose a setting to change.";
   if (input.op === "undo" && typeof input.id === "number" && Number.isSafeInteger(input.id)) return { op: "undo", id: input.id };
   if (input.op === "remove" && (input.kind === "skill" || input.kind === "memory" || input.kind === "automation" || input.kind === "ability") && typeof input.key === "string" && SKILL_NAME.test(input.key)) {

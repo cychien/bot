@@ -23,7 +23,7 @@ export interface SyncPaths {
   oldRules: string;
 }
 
-const HOME_VERSION = 2;
+const HOME_VERSION = 5;
 
 interface Manifest {
   homeVersion: number;

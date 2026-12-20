@@ -1,10 +1,11 @@
-import { File01Icon, FileUploadIcon, FileZipIcon, FolderOpenIcon, PencilEdit02Icon, SourceCodeIcon, SparklesIcon, Store01Icon } from "@hugeicons/core-free-icons";
+import { File01Icon, FileUploadIcon, FileZipIcon, FolderOpenIcon, PencilEdit02Icon, Store01Icon } from "@hugeicons/core-free-icons";
 import { type ChangeEvent, useId, useRef, useState } from "react";
 import type { Change, Item, Settings, SkillFile } from "../../src/config";
 import { parseSkill, SKILL_NAME } from "../../src/skill";
 import { Installed } from "./Abilities";
-import { abilityUses } from "./counts";
+import { abilityUses } from "./abilityUses";
 import { isCode } from "./libraryModel";
+import { abilityImage, skillImage } from "./rowImages";
 import { importSkill } from "./skillImport";
 import { AddButton, Button } from "./ui/button";
 import { Catalog } from "./ui/catalog";
@@ -67,14 +68,13 @@ function Abilities({ info, offline, busy, apply }: Props) {
             const behind = a.installed !== a.latest;
             return (
               <div key={a.id}>
-                <div className="flex items-center pr-3.5">
-                  <div className="min-w-0 flex-1">
-                    <Row lead={<RowIcon icon={SourceCodeIcon} />} title={a.name}
-                      detail={!enabled ? "Paused" : a.setup && !a.setup.ready ? "Finish setup" : a.summary}
-                      onClick={() => setOpen(open === a.id ? null : a.id)} trail={<span />} />
-                  </div>
-                  <Toggle on={enabled} label={`Enable ${a.name}`} disabled={offline || busy} onChange={(enabled) => void apply({ op: "put", item: { ...item, body: { ...item.body, enabled } } })} />
-                </div>
+                <Row
+                  lead={<RowIcon kind="ability" image={abilityImage(a.id)} />}
+                  title={a.name}
+                  detail={!enabled ? "Paused" : a.setup && !a.setup.ready ? "Finish setup" : a.summary}
+                  onClick={() => setOpen(open === a.id ? null : a.id)}
+                  actions={<Toggle on={enabled} label={`Enable ${a.name}`} disabled={offline || busy} onChange={(enabled) => void apply({ op: "put", item: { ...item, body: { ...item.body, enabled } } })} />}
+                />
                 {open === a.id && (
                   <div className="border-0 border-t border-solid border-line bg-canvas px-3.5 py-3 text-13">
                     {behind && enabled && (
@@ -110,7 +110,7 @@ function Abilities({ info, offline, busy, apply }: Props) {
           id: a.id,
           name: a.name,
           publisher: "Bucky",
-          icon: <Icon icon={SourceCodeIcon} size={18} />,
+          icon: <RowIcon kind="ability" image={abilityImage(a.id)} />,
           description: a.summary,
           keywords: a.needs.map((n) => n.connector).join(" "),
           action: items.has(a.id) ? <Pill tone="ok">Installed</Pill> : (
@@ -180,23 +180,27 @@ export function Skills(props: Props) {
         ) : (
           <List>
             {skills.map((s) => (
-              <div key={s.key} className="flex items-center pr-3.5">
-                <div className="min-w-0 flex-1">
-                  <Row lead={<RowIcon icon={SparklesIcon} />} title={s.key} detail={s.body.enabled === false ? "Paused" : s.body.description}
-                    disabled={offline || importing} trail={<span />}
-                    onClick={() => setEditing({ key: s.key, mode: "edit", enabled: s.body.enabled, files: s.body.files })} />
-                </div>
-                <Toggle on={s.body.enabled !== false} label={`Enable ${s.key}`} disabled={offline || busy} onChange={(enabled) => void apply({ op: "put", item: { ...s, body: { ...s.body, enabled } } })} />
-              </div>
-            ))}
-            {uses.map((u) => (
               <Row
-                key={`${u.ability}:${u.use}`}
-                lead={<RowIcon icon={SparklesIcon} />}
-                title={u.use.replace(/^\.\/skills\//, "")}
-                detail={`From ${u.ability}${u.invoke === "manual" ? ", started by you" : u.invoke === "auto" ? ", used when it fits" : ""}`}
+                key={s.key}
+                lead={<RowIcon kind="skill" image={skillImage(s.key, s.body.files)} />}
+                title={s.key}
+                detail={s.body.enabled === false ? "Paused" : s.body.description}
+                disabled={offline || importing}
+                onClick={() => setEditing({ key: s.key, mode: "edit", enabled: s.body.enabled, files: s.body.files })}
+                actions={<Toggle on={s.body.enabled !== false} label={`Enable ${s.key}`} disabled={offline || busy} onChange={(enabled) => void apply({ op: "put", item: { ...s, body: { ...s.body, enabled } } })} />}
               />
             ))}
+            {uses.map((u) => {
+              const name = u.use.replace(/^\.\/skills\//, "");
+              return (
+                <Row
+                  key={`${u.ability}:${u.use}`}
+                  lead={<RowIcon kind="skill" image={skillImage(name)} />}
+                  title={name}
+                  detail={`From ${u.ability}${u.invoke === "manual" ? ", started by you" : u.invoke === "auto" ? ", used when it fits" : ""}`}
+                />
+              );
+            })}
           </List>
         )}
       </Group>

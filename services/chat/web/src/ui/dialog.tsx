@@ -1,6 +1,6 @@
 import { Dialog as BaseDialog } from "@base-ui/react/dialog";
 import { Cancel01Icon } from "@hugeicons/core-free-icons";
-import type { ReactNode } from "react";
+import { memo, type ReactNode } from "react";
 import { cx } from "./cx";
 import { IconButton } from "./button";
 
@@ -34,13 +34,7 @@ export function Dialog({
       <BaseDialog.Portal>
         <BaseDialog.Backdrop className="fixed inset-0 z-50 bg-ink/22 transition-opacity duration-150 data-ending-style:opacity-0 data-starting-style:opacity-0" />
         <BaseDialog.Viewport className="fixed inset-0 z-50 grid place-items-center overflow-y-auto p-6 max-sm:place-items-end max-sm:p-0 max-sm:pt-12">
-          <BaseDialog.Popup
-            style={{ maxWidth: width }}
-            className={cx(
-              "relative w-full bg-white p-6 pb-5 font-sans text-15 text-ink [color-scheme:light] shadow-dialog outline-none sm:rounded-dialog max-sm:rounded-t-dialog max-sm:pb-[max(--spacing(5),env(safe-area-inset-bottom))]",
-              MOTION,
-            )}
-          >
+          <Popup open={open} width={width}>
             <div className="flex items-center gap-3">
               {tile ? <span className="grid size-10 shrink-0 place-items-center rounded-field bg-canvas text-ink-2 shadow-tile">{tile}</span> : null}
               <div className="min-w-0">
@@ -51,12 +45,27 @@ export function Dialog({
             </div>
             {children ? <div className="mt-5 grid gap-4">{children}</div> : null}
             {footer ? <div className="mt-4 flex items-center justify-end gap-2">{footer}</div> : null}
-          </BaseDialog.Popup>
+          </Popup>
         </BaseDialog.Viewport>
       </BaseDialog.Portal>
     </BaseDialog.Root>
   );
 }
+
+// Keep the last open content until Base UI unmounts the portal after the exit transition.
+const Popup = memo(function Popup({ width, children }: { open: boolean; width: number; children: ReactNode }) {
+  return (
+    <BaseDialog.Popup
+      style={{ maxWidth: width }}
+      className={cx(
+        "relative w-full bg-white p-6 pb-5 font-sans text-15 text-ink [color-scheme:light] shadow-dialog outline-none sm:rounded-dialog max-sm:rounded-t-dialog max-sm:pb-[max(--spacing(5),env(safe-area-inset-bottom))]",
+        MOTION,
+      )}
+    >
+      {children}
+    </BaseDialog.Popup>
+  );
+}, (_, next) => !next.open);
 
 /** A line under a dialog's body: a small icon and a quiet sentence. */
 export function DialogNote({ icon, children }: { readonly icon: ReactNode; readonly children: ReactNode }) {

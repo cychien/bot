@@ -1,11 +1,14 @@
-import { Clock01Icon, Delete02Icon, FlashIcon } from "@hugeicons/core-free-icons";
+import { HistoryIcon } from "@hugeicons/core-free-icons";
 import { useId, useState } from "react";
+import type { TabView } from "../../src/clientwire";
 import type { Change, Item, Settings } from "../../src/config";
 import { type AutomationBody, describeRule, describeSchedule } from "../../src/automations";
-import { AddButton, Button, IconButton } from "./ui/button";
+import { AddButton, Button } from "./ui/button";
 import { Dialog } from "./ui/dialog";
 import { Checkbox, Field, Input, Textarea } from "./ui/field";
-import { CHIP, Group, List, Row, RowIcon, Toggle } from "./ui/panel";
+import { tabName } from "./SessionMark";
+import { Icon } from "./ui/icon";
+import { CHIP, Group, List, Problem, Row, RowIcon, Toggle } from "./ui/panel";
 import { Select } from "./ui/select";
 import { TimePicker } from "./ui/time-picker";
 
@@ -32,13 +35,24 @@ const HERE = Intl.DateTimeFormat().resolvedOptions().timeZone;
 
 /** The bot's automations: routines that run on a schedule, and rules that someone else's event sets off. The owner
  * makes and edits routines here; the bot makes rules, and the owner pauses or removes them here. */
-export function Automations({ info, offline, busy, apply }: { info: Settings; offline: boolean; busy: boolean; apply: (change: Change) => Promise<boolean> }) {
+export function Automations({ info, offline, busy, apply, runs }: {
+  info: Settings;
+  offline: boolean;
+  busy: boolean;
+  apply: (change: Change) => Promise<boolean>;
+  runs: TabView[];
+}) {
+  const [selected, setSelected] = useState<string | null>(null);
   const [draft, setDraft] = useState<Draft | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
   const id = useId();
   const automations = info.items.filter((i): i is Routine => i.kind === "automation");
   const routines = automations.filter((r) => r.body.trigger.on === "schedule");
   const rules = automations.filter((r) => r.body.trigger.on === "event");
+
+  const rule = rules.find((r) => r.key === selected);
+  const trigger = rule?.body.trigger;
+  const ruleOpen = !!rule && trigger?.on === "event";
 
   async function save() {
     if (!draft) return;
@@ -87,70 +101,93 @@ export function Automations({ info, offline, busy, apply }: { info: Settings; of
         ) : (
           <List>
             {routines.map((r) => {
-              const run = info.runs.find((x) => x.id === r.key);
               const trigger = r.body.trigger as Extract<AutomationBody["trigger"], { on: "schedule" }>;
+              const schedule = describeSchedule(trigger.cron);
               return (
-                <div key={r.key} className="flex items-center pr-3.5">
-                  <div className="min-w-0 flex-1">
-                    <Row
-                      lead={<RowIcon icon={Clock01Icon} />}
-                      title={r.body.title}
-                      detail={`${describeSchedule(trigger.cron)}${trigger.timezone !== HERE ? ` · ${trigger.timezone}` : ""} · ${!r.body.enabled ? "Paused" : run?.nextRunAt ? `next ${nextLabel(run.nextRunAt)}` : "not scheduled"}`}
-                      trail={<span />}
-                      onClick={() => {
-                        setProblem(null);
-                        setDraft(draftOf(r));
-                      }}
-                      disabled={offline}
-                    />
-                  </div>
-                  <Toggle on={r.body.enabled} label={`${r.body.title} runs`} disabled={offline || busy} onChange={(on) => toggle(r, on)} />
-                </div>
+                <Row
+                  key={r.key}
+                  lead={<RowIcon kind="routine" />}
+                  title={r.body.title}
+                  detail={trigger.timezone === HERE ? schedule : `${schedule} · ${trigger.timezone}`}
+                  onClick={() => {
+                    setProblem(null);
+                    setDraft(draftOf(r));
+                  }}
+                  disabled={offline}
+                  actions={<Toggle on={r.body.enabled} label={`${r.body.title} runs`} disabled={offline || busy} onChange={(on) => toggle(r, on)} />}
+                />
               );
             })}
           </List>
         )}
       </Group>
       <Group title="Triggers" compact>
-        {rules.length > 0 && (
+        {rules.length ? (
           <List>
-            {rules.map((r) => (
-              <div key={r.key}>
-                <Row
-                  lead={<RowIcon icon={FlashIcon} />}
-                  title={r.body.title}
-                  detail={describeRule(r.body.trigger as Extract<AutomationBody["trigger"], { on: "event" }>)}
-                  trail={
-                    <span className="flex items-center gap-2">
-                      <IconButton
-                        icon={Delete02Icon}
-                        size="sm"
-                        className="enabled:hover:bg-bad-soft enabled:hover:text-bad-ink"
-                        label={`Remove ${r.body.title}`}
-                        title="Remove"
-                        disabled={offline || busy}
-                        onClick={() => void apply({ op: "remove", kind: "automation", key: r.key })}
-                      />
-                      <Toggle on={r.body.enabled} label={`${r.body.title} runs`} disabled={offline || busy} onChange={(on) => toggle(r, on)} />
-                    </span>
-                  }
-                />
-                <details className="px-3.5 pb-3 text-12 leading-relaxed text-ink-2">
-                  <summary className="cursor-pointer">Trigger and prompt</summary>
-                  <p className="my-1">{describeRule(r.body.trigger as Extract<AutomationBody["trigger"], { on: "event" }>)}</p>
-                  <p className="m-0 whitespace-pre-wrap [overflow-wrap:anywhere]">{r.body.prompt}</p>
-                </details>
-              </div>
+            {rules.map((r) => r.body.trigger.on === "event" && (
+              <Row
+                key={r.key}
+                lead={<RowIcon kind="trigger" />}
+                title={r.body.title}
+                detail={describeRule(r.body.trigger)}
+                onClick={() => {
+                  setProblem(null);
+                  setSelected(r.key);
+                }}
+                actions={<Toggle on={r.body.enabled} label={`${r.body.title} runs`} disabled={offline || busy} onChange={(on) => toggle(r, on)} />}
+              />
             ))}
           </List>
+        ) : (
+          <p className="m-0 mt-2 rounded-md bg-subtle px-3 py-2.5 text-12 leading-relaxed text-ink-2">
+            Tell your bot in chat what to do when something happens.
+            <q className="mt-2 block border-0 border-l-2 border-solid border-line-2 pl-2.5 text-balance text-ink">
+              When someone opens a GitHub issue, summarize it for me in two sentences.
+            </q>
+          </p>
         )}
-        <p className="m-0 mt-2 rounded-md bg-subtle px-3 py-2.5 text-12 leading-relaxed text-ink-2">
-          Ask your bot in chat to set up a trigger.
-          <q className="mt-2 block border-0 border-l-2 border-solid border-line-2 pl-2.5 text-balance text-ink">
-            When someone opens a GitHub issue, summarize it for me in two sentences.
-          </q>
-        </p>
       </Group>
+
+      {runs.length > 0 && <RunHistory runs={runs} />}
+
+      <Dialog
+        open={ruleOpen}
+        onOpenChange={(open) => !open && setSelected(null)}
+        title={rule?.body.title}
+        description={ruleOpen && <span className="mt-1.5 block">{describeRule(trigger)}</span>}
+        width={520}
+        footer={
+          ruleOpen && (
+            <>
+              <Button variant="danger-ghost" className="mr-auto" disabled={offline || busy} onClick={async () => {
+                if (await apply({ op: "remove", kind: "automation", key: rule.key })) setSelected(null);
+                else setProblem("Could not remove this trigger. Please try again.");
+              }}>Remove</Button>
+              <Button variant="primary" onClick={() => setSelected(null)}>Done</Button>
+            </>
+          )
+        }
+      >
+        {ruleOpen && (
+          <>
+            <div className="min-w-0">
+              <h3 className="m-0 mb-2 text-13 font-medium">How it works</h3>
+              <p className="m-0 max-h-[42dvh] overflow-y-auto overscroll-contain rounded-field bg-subtle p-3 text-13 leading-relaxed whitespace-pre-wrap text-ink-2 [overflow-wrap:anywhere]">{rule.body.prompt}</p>
+            </div>
+            {trigger.connection === "slack" && (
+              <div className="flex items-center justify-between gap-3 text-14">
+                Reply in Slack threads
+                <Toggle label="Reply in Slack threads" on={trigger.reply !== "silent"} disabled={offline || busy} onChange={async (on) => {
+                  setProblem(null);
+                  const body: AutomationBody = { ...rule.body, trigger: { ...trigger, reply: on ? "thread" : "silent" } };
+                  if (!await apply({ op: "put", item: { kind: "automation", key: rule.key, body } })) setProblem("Could not update replies. Please try again.");
+                }} />
+              </div>
+            )}
+            {problem && <Problem>{problem}</Problem>}
+          </>
+        )}
+      </Dialog>
 
       <Dialog
         open={draft !== null}
@@ -255,7 +292,7 @@ export function Automations({ info, offline, busy, apply }: { info: Settings; of
 }
 
 function blank(): Draft {
-  return { key: null, title: "", frequency: "day", time: "09:00", weekday: "1", minute: "0", cron: "0 9 * * *", timezone: HERE, prompt: "", continues: true, paused: false };
+  return { key: null, title: "", frequency: "day", time: "09:00", weekday: "1", minute: "0", cron: "0 9 * * *", timezone: HERE, prompt: "", continues: false, paused: false };
 }
 
 function draftOf(routine: Routine): Draft {
@@ -291,9 +328,34 @@ function freshKey(title: string, taken: Set<string>): string {
   return key;
 }
 
-/** In the same words and 24-hour clock as the schedule beside it. */
-function nextLabel(at: number): string {
-  const sameDay = new Date(at).toDateString() === new Date().toDateString();
-  const time = new Date(at).toLocaleTimeString("en-US", { hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
-  return sameDay ? `today ${time}` : `${new Date(at).toLocaleDateString("en-US", { weekday: "short", month: "short", day: "numeric" })} ${time}`;
+function RunHistory({ runs }: { runs: TabView[] }) {
+  const [open, setOpen] = useState(false);
+  const [limit, setLimit] = useState(30);
+  return (
+    <>
+      <button type="button" onClick={() => setOpen(true)} className="mt-4 flex min-h-6 cursor-pointer items-center gap-1 rounded-sm border-0 bg-transparent p-0.5 text-12 text-ink-3/80 hover:text-ink-2 focus-visible:shadow-focus">
+        <Icon icon={HistoryIcon} size={14} />
+        Run history
+      </button>
+      <Dialog open={open} onOpenChange={setOpen} title="Run history" width={480}>
+        {open && (
+          <div className="max-h-[65dvh] min-w-0 overflow-y-auto overscroll-contain">
+            <ol className="m-0 list-none p-0">
+              {runs.toSorted((a, b) => b.lastActivityAt - a.lastActivityAt).slice(0, limit).map((tab) => {
+                const title = tabName(tab);
+                const date = new Date(tab.lastActivityAt);
+                return (
+                  <li key={tab.id} className="flex items-center gap-3 border-0 border-t border-solid border-line py-2.5 first:border-t-0 first:pt-0 last:pb-0">
+                    <span className="truncate text-14" title={title}>{title}</span>
+                    <time dateTime={date.toISOString()} className="ml-auto shrink-0 text-12 whitespace-nowrap text-ink-3 tabular-nums">{date.toLocaleString()}</time>
+                  </li>
+                );
+              })}
+            </ol>
+            {runs.length > limit && <Button className="mt-3" variant="ghost" onClick={() => setLimit(limit + 30)}>Show more</Button>}
+          </div>
+        )}
+      </Dialog>
+    </>
+  );
 }

@@ -66,8 +66,7 @@ export type Effect =
   | { open: string }
   | ({ connector: ConnectorId; op: "approve" | "comment" } & Record<string, unknown>)
   | { resolve: string; note?: string }
-  | { undo: number | Record<string, unknown> }
-  | { decide: "allow" | "decline"; version: number | Record<string, unknown> };
+  | { undo: number | Record<string, unknown> };
 
 export interface Action {
   id: string;

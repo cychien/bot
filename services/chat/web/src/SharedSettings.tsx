@@ -3,7 +3,8 @@ import type { Change, Item, Settings, Skill } from "../../src/config";
 import { ApiError, botInfo, changeInfo } from "./api";
 import { LABEL, describe, latestVersions } from "./history";
 import { ModelSignIns } from "./ModelSignIns";
-import { Toggle } from "./ui/panel";
+import { skillImage } from "./rowImages";
+import { List, Row, RowIcon, Toggle } from "./ui/panel";
 import { Plan } from "./Plan";
 
 type Editing = { kind: "role"; text: string } | { kind: "skill"; key: string; fresh: boolean; text: string; files: Skill["files"] };
@@ -104,26 +105,19 @@ export function SharedSettings({ seq, offline, botName, onBack }: { seq: number 
               {skills.length === 0 ? (
                 <p className="muted info-empty">No skills shared yet.</p>
               ) : (
-                <ul className="library-list">
+                <List>
                   {skills.map((s) => (
-                    <li key={s.key} className="flex items-center gap-2 pr-3">
-                      <button
-                        className="library-row"
-                        disabled={offline}
-                        onClick={() => setEditing({ kind: "skill", key: s.key, fresh: false, text: s.body.files.find((f) => f.path === "SKILL.md")?.text ?? "", files: s.body.files })}
-                      >
-                        <span className="library-text">
-                          <span className="library-name">{s.key}</span>
-                          <span className="library-detail">{s.body.description}</span>
-                        </span>
-                        <span className="chevron" aria-hidden="true">
-                          ›
-                        </span>
-                      </button>
-                      <Toggle on={s.body.enabled !== false} label={`Enable ${s.key}`} disabled={offline || busy} onChange={(enabled) => void apply({ op: "put", item: { ...s, body: { ...s.body, enabled } } })} />
-                    </li>
+                    <Row
+                      key={s.key}
+                      lead={<RowIcon kind="skill" image={skillImage(s.key, s.body.files)} />}
+                      title={s.key}
+                      detail={s.body.enabled === false ? "Paused" : s.body.description}
+                      disabled={offline}
+                      onClick={() => setEditing({ kind: "skill", key: s.key, fresh: false, text: s.body.files.find((f) => f.path === "SKILL.md")?.text ?? "", files: s.body.files })}
+                      actions={<Toggle on={s.body.enabled !== false} label={`Enable ${s.key}`} disabled={offline || busy} onChange={(enabled) => void apply({ op: "put", item: { ...s, body: { ...s.body, enabled } } })} />}
+                    />
                   ))}
-                </ul>
+                </List>
               )}
             </section>
             {info.history.length > 0 && (

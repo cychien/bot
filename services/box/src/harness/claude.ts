@@ -60,7 +60,7 @@ export class ClaudeHarness implements Harness {
 
   terminal(spec: TerminalOpen): TerminalSpec {
     return {
-      argv: [this.config.claude, "--resume", spec.native, "--mcp-config", mcpConfig(this.config, spec.session.id, spec.owner), ...claudeArgs(botHome(this.env.HOME ?? homedir())), ...choiceArgs(this.config, spec.choice)],
+      argv: [this.config.claude, "--resume", spec.native, "--mcp-config", mcpConfig(this.config, spec.session.id, spec.owner), ...claudeArgs(botHome(this.env.HOME ?? homedir()), !!spec.owner), ...choiceArgs(this.config, spec.choice)],
       env: { ...childEnv(this.env, this.config.modelAuth, this.config, spec.machine), ...(spec.owner ? { [SECRET_ENV]: spec.owner.secret } : {}) },
       cwd: this.config.project.dir,
     };

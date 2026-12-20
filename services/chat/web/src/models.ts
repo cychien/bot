@@ -1,4 +1,5 @@
-import { DEFAULT_MODEL, type ModelOption } from "../../src/clientwire";
+import { type Catalogs, DEFAULT_MODEL, type ModelOption, type TabView } from "../../src/clientwire";
+import type { HarnessId } from "../../src/wire";
 
 /** The listed option a tab's model is, or undefined when the bot's harness does not list it. No pick is the harness's
  * default: Claude Code's `default`, or the model a harness without one lists first. */
@@ -16,7 +17,10 @@ export function effortLabel(effort: string): string {
  * is; a harness whose descriptions are prose is named by its listed name. */
 export function modelName(models: readonly ModelOption[], model: string | null): string {
   const option = optionOf(models, model);
-  if (!option) return model ?? "Default model";
+  return option ? optionName(option) : model ?? "Default model";
+}
+
+function optionName(option: ModelOption): string {
   return (option.description.includes(" · ") ? option.description.split(" · ")[0]!.trim() : "") || option.name;
 }
 
@@ -24,6 +28,17 @@ export function modelName(models: readonly ModelOption[], model: string | null):
 export function rememberedEffort(option: ModelOption, efforts: Record<string, string>): string | null {
   const effort = efforts[option.value];
   return effort !== undefined && option.efforts.includes(effort) ? effort : null;
+}
+
+export function modelChoices(catalogs: Catalogs, harnesses: HarnessId[], tab: Pick<TabView, "harness" | "model" | "effort">, efforts: Record<string, string>) {
+  const current = optionOf(catalogs[tab.harness] ?? [], tab.model);
+  const available = harnesses.includes(tab.harness) ? harnesses : [tab.harness, ...harnesses];
+  return available.flatMap((harness) => (catalogs[harness] ?? []).map((option) => {
+    const selected = harness === tab.harness && option === current;
+    const effort = selected ? tab.effort : rememberedEffort(option, efforts);
+    const name = optionName(option);
+    return { harness, option, selected, effort, name: option.value === DEFAULT_MODEL && name !== option.name ? `${name} (default)` : name };
+  }));
 }
 
 export type ModelCommand = { kind: "pick" } | { kind: "use"; model: string; effort: string | null };

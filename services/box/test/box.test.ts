@@ -884,6 +884,26 @@ describe("a conversation's harness", () => {
     journal.close();
   });
 
+  test("routes Codex questions to the owner's chat once, separately from progress and replies", async () => {
+    const c = config();
+    const seen = recorder();
+    const supervisor = new Supervisor(c, Journal.open(join(c.home, "journal.jsonl")), seen.out, undefined, undefined, env());
+    try {
+      for (const text of ["ask", "ask-group"]) {
+        supervisor.turn({ t: "turn", turn: text, session: { id: S1, fresh: text === "ask", harness: "codex" }, text });
+        await until(text, () => seen.frames.some((f) => f.turn === text && f.t === "finished"));
+      }
+      assert.deepEqual(seen.frames.filter((f) => f.t === "ask"), [
+        { t: "ask", turn: "ask", question: "Which timezone?", options: ["Taipei", "UTC"], multi: false },
+        { t: "ask", turn: "ask-group", question: "Which timezone?\n- Taipei\n- UTC\n\nWhich channel?", options: [], multi: false },
+      ]);
+      assert.doesNotMatch(JSON.stringify(seen.frames.filter((f) => f.t !== "ask")), /Which timezone/);
+      assert.match(seen.frames.find((f) => f.turn === "ask" && f.t === "finished")!.reply!, /echo: ask/);
+    } finally {
+      await supervisor.shutdown();
+    }
+  });
+
   test("runs a session that starts on Codex on Codex, and resumes its thread after the box restarts", async () => {
     const c = config();
     const journal = Journal.open(join(c.home, "journal.jsonl"));

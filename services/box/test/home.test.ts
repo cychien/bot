@@ -39,6 +39,7 @@ describe("adapters", () => {
       "--settings",
       JSON.stringify({
         autoMemoryEnabled: false,
+        permissions: { deny: ["Skill(sprite)", "Skill(sprite *)", "Bash(sprite-env connectors *)", "Bash(/.sprite/bin/sprite-env connectors *)"] },
         pluginConfigs: { "cc-plugin-agents-md@builtin": { options: { instructionFiles: "claude-md-and-agents-md" } } },
       }),
     ]);
@@ -50,6 +51,22 @@ describe("adapters", () => {
       "features.memories=false",
       'project_doc_fallback_filenames=["CLAUDE.md"]',
     ]);
+  });
+
+  test("gives both harnesses the Bucky connection policy even before the first settings sync", () => {
+    const h = botHome(mkdtempSync(join(tmpdir(), "empty-bot-")));
+    for (const args of [claudeArgs(h, true), codexOverrides(h, true)]) {
+      assert.match(args.join(" "), /Bucky Connections is the only way/);
+      assert.match(args.join(" "), /bucky storage/);
+    }
+  });
+
+  test("excludes the machine's Sprite skill from Codex discovery", () => {
+    const dir = home("# Brew");
+    const skill = join(dir, ".codex", "skills", "sprite");
+    mkdirSync(skill, { recursive: true });
+    writeFileSync(join(skill, "SKILL.md"), "Use sprite-env connectors");
+    assert.ok(codexOverrides(botHome(dir)).includes(`skills.config=[{ path = "${skill}/SKILL.md", enabled = false }]`));
   });
 
   test("each harness's session command carries its adapter", () => {

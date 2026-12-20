@@ -1,12 +1,14 @@
+import { Store01Icon } from "@hugeicons/core-free-icons";
 import { useState } from "react";
 import { ApiConnections, type ConnectionProps } from "./ConnectorAccess";
 import { GitHub } from "./GitHub";
 import { Google } from "./Google";
 import { Slack } from "./Slack";
-import { Button } from "./ui/button";
-import { BrowseButton, Catalog } from "./ui/catalog";
+import { AddButton, Button } from "./ui/button";
+import { Catalog } from "./ui/catalog";
 import { Dialog } from "./ui/dialog";
 import { GitHubLogo, GoogleLogo, SlackLogo } from "./ui/logos";
+import { Menu, MenuItem } from "./ui/menu";
 import { Group, List, Pill, Row, RowIcon } from "./ui/panel";
 
 const APPS = [
@@ -40,16 +42,18 @@ const APPS = [
 ] as const;
 
 type App = (typeof APPS)[number];
-type Props = ConnectionProps & { bot: string };
+type Props = ConnectionProps & { bot: string; link: ReturnType<typeof connectionLink> | null };
 
-export function Connections(props: Props) {
+export function connectionLink(query: URLSearchParams) {
+  return { provider: APPS.find((app) => query.has(app.id))?.id, review: query.get("review") };
+}
+
+export function Connections({ link, ...props }: Props) {
   const { info, offline, onInfo } = props;
   const connections = info.connections ?? [];
-  const connected = new Map(connections.filter((c) => !c.pending).map((c) => [c.provider, c]));
-  const [selected, setSelected] = useState<App | null>(() => {
-    const query = new URLSearchParams(location.search);
-    return APPS.find((app) => !connected.has(app.id) && query.has(app.id)) ?? null;
-  });
+  const connected = new Map(connections.filter((c) => !c.pending && !c.proposal).map((c) => [c.provider, c]));
+  const installed = connections.some((c) => !c.pending);
+  const [selected, setSelected] = useState<App | null>(() => APPS.find((app) => app.id === link?.provider && !connected.has(app.id)) ?? null);
   const [open, setOpen] = useState(selected !== null);
 
   function show(app: App | null) {
@@ -62,30 +66,40 @@ export function Connections(props: Props) {
 
   return (
     <div>
-      {connected.size === 0 && (
-        <Group title="Recommended">
-          <List>
-            {recommended.map((app) => (
-              <Row key={app.id} lead={<RowIcon size="lg"><app.Logo size={19} /></RowIcon>} title={app.name} detail={app.summary} disabled={offline} onClick={() => show(app)} />
-            ))}
-          </List>
+      <Group
+        title={installed ? "Connections" : "Recommended"}
+        compact
+        action={
+          <Menu align="end" width={224} trigger={<AddButton label="Add connection" size="sm" />}>
+            <MenuItem icon={Store01Icon} onSelect={() => show(null)}>Install from marketplace</MenuItem>
+          </Menu>
+        }
+      >
+        <List>
+          {installed ? APPS.map((app) => {
+            const connection = connected.get(app.id);
+            return connection && <app.Panel key={app.id} {...props} app={app} connection={connection} />;
+          }) : recommended.map((app) => (
+            <Row key={app.id} lead={<RowIcon logo={app.Logo} />} title={app.name} detail={app.summary} disabled={offline} onClick={() => show(app)} />
+          ))}
+          {installed && <ApiConnections {...props} review={link?.review ?? null} />}
+        </List>
+      </Group>
+      {!installed && connections.some((c) => c.pending) && (
+        <Group title="Requests" compact>
+          <List><ApiConnections {...props} review={link?.review ?? null} /></List>
         </Group>
       )}
-      <BrowseButton onClick={() => show(null)}>Browse connections</BrowseButton>
-      <ApiConnections {...props} />
-      {APPS.map(({ id, Panel }) => {
-        const connection = connected.get(id);
-        return connection && <Panel key={id} {...props} connection={connection} />;
-      })}
       <Dialog
         open={open}
         onOpenChange={setOpen}
-        title={selected ? `Connect ${selected.name}` : "Browse connections"}
+        title={selected ? `Connect ${selected.name}` : "Connection marketplace"}
         tile={selected && <selected.Logo size={22} />}
         width={selected ? 540 : 800}
       >
         {selected ? (
           <selected.Panel
+            app={selected}
             {...props}
             onInfo={(next) => {
               setOpen(false);
@@ -99,7 +113,7 @@ export function Connections(props: Props) {
               id: app.id,
               name: app.name,
               publisher: app.publisher,
-              icon: <app.Logo size={19} />,
+              icon: <RowIcon logo={app.Logo} />,
               description: app.description,
               keywords: app.summary,
               action: connection ? (

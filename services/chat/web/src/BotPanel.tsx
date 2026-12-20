@@ -1,14 +1,10 @@
 import {
+  AiBrain01Icon,
   ArrowLeft01Icon,
-  Bookmark02Icon,
-  Clock01Icon,
   Delete02Icon,
   MoreHorizontalIcon,
   PencilEdit02Icon,
-  PlusIcon,
-  PuzzleIcon,
-  SparklesIcon,
-  Undo02Icon,
+  UserCircleIcon,
 } from "@hugeicons/core-free-icons";
 import { type ReactNode, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { BOT_NAME_LIMIT, type BotView, type TabView } from "../../src/clientwire";
@@ -16,10 +12,9 @@ import type { Change, Profile, Settings, Version } from "../../src/config";
 import { HARNESSES, HARNESS_NAMES, type HarnessId } from "../../src/wire";
 import { ApiError, botInfo, changeInfo, plan } from "./api";
 import { Automations } from "./Automations";
-import { Connections } from "./Connections";
-import { sectionCounts } from "./counts";
+import { connectionLink, Connections } from "./Connections";
 import { DefaultAgentField, useDefaultAgent } from "./DefaultAgentField";
-import { change as changeWords, latestVersions } from "./history";
+import { activitySummary } from "./history";
 import { activeTime } from "./activeTime";
 import { Memory } from "./Memory";
 import { type Session, SessionIcon, tabName } from "./SessionMark";
@@ -31,19 +26,25 @@ import { AddButton, Button, IconButton } from "./ui/button";
 import { cx } from "./ui/cx";
 import { Dialog } from "./ui/dialog";
 import { Field, Input } from "./ui/field";
-import { Icon, type IconData } from "./ui/icon";
+import { Icon } from "./ui/icon";
 import { FlyLogo, HarnessLogo } from "./ui/logos";
 import { Menu, MenuItem, MenuSeparator } from "./ui/menu";
-import { CHIP, Group, Hint, Problem } from "./ui/panel";
+import { CHIP, Group, Hint, Problem, ROW_ICONS } from "./ui/panel";
 
-const SECTIONS = ["about", "automations", "connections", "skills", "memory"] as const;
-type Section = typeof SECTIONS[number];
+const SECTIONS = [
+  { id: "about", label: "About" },
+  { id: "automations", label: "Automations" },
+  { id: "connections", label: "Connections" },
+  { id: "skills", label: "Skills" },
+  { id: "memory", label: "Memory" },
+] as const;
 /** The query a link into the panel names its section with, such as a connector's redirect back from its consent. */
 const SECTION_QUERY = "section";
 
-function linkedSection(): Section {
-  const named = new URLSearchParams(location.search).get(SECTION_QUERY);
-  return SECTIONS.find((s) => s === named) ?? "about";
+function linkedSection() {
+  const query = new URLSearchParams(location.search);
+  const section = SECTIONS.find((s) => s.id === query.get(SECTION_QUERY))?.id ?? "about";
+  return { section, link: section === "connections" ? connectionLink(query) : null };
 }
 
 function updateTabFades(rail: HTMLElement) {
@@ -62,12 +63,12 @@ export interface BotPanelProps {
   currentTab: string | null;
   onNewTab: () => void;
   sessions: Session[];
+  runs: TabView[];
   offline: boolean;
   /** Beside the chat; otherwise it is the whole screen and leads back to the chat. */
   wide: boolean;
   onBack: () => void;
   onOpenTab: (tab: string) => void;
-  onCloseTab: (tab: TabView) => void;
   onDeleteTab: (tab: TabView) => void;
   onHarness: (harness: HarnessId) => boolean;
   /** A new picture as a data URL, or null to remove it. */
@@ -77,7 +78,7 @@ export interface BotPanelProps {
 
 export function BotPanel(props: BotPanelProps) {
   const { bot, seq, offline } = props;
-  const [section, setSection] = useState(linkedSection);
+  const [{ section, link }, select] = useState(linkedSection);
   const [info, setInfo] = useState<Settings | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -97,10 +98,14 @@ export function BotPanel(props: BotPanelProps) {
   }, [section]);
 
   useEffect(() => {
-    const query = new URLSearchParams(location.search);
-    if (!query.has(SECTION_QUERY)) return;
+    const url = new URL(location.href);
+    const query = url.searchParams;
+    const { provider, review } = connectionLink(query);
+    if (!query.has(SECTION_QUERY) && !provider && !review) return;
     query.delete(SECTION_QUERY);
-    history.replaceState(history.state, "", `${location.pathname}${query.size ? `?${query}` : ""}`);
+    if (provider && !query.get(provider)) query.delete(provider);
+    query.delete("review");
+    history.replaceState(history.state, "", url);
   }, []);
 
   useEffect(() => {
@@ -133,15 +138,6 @@ export function BotPanel(props: BotPanelProps) {
     }
   }
 
-  const counts = info ? sectionCounts(info) : null;
-  const tabs: { id: Section; label: string; count?: number | undefined }[] = [
-    { id: "about", label: "About" },
-    { id: "automations", label: "Automations", count: counts?.automations },
-    { id: "connections", label: "Connections", count: counts?.connections },
-    { id: "skills", label: "Skills", count: counts?.skills },
-    { id: "memory", label: "Memory", count: counts?.memory },
-  ];
-
   return (
     <section aria-label={`About ${bot.name}`} className="flex h-full min-h-0 flex-col bg-white font-sans text-15 text-ink antialiased [color-scheme:light]">
       <header className="flex h-[calc(--spacing(10)+env(safe-area-inset-top))] shrink-0 items-center gap-0.5 pr-2.5 pl-[var(--chat-inset,10px)] pt-[env(safe-area-inset-top)] shadow-[inset_0_-1px_var(--color-line)] max-md:pl-1">
@@ -153,23 +149,21 @@ export function BotPanel(props: BotPanelProps) {
           role="tablist"
           aria-label="Bot info"
           onScroll={(e) => updateTabFades(e.currentTarget)}
-          className="bot-info-tabs flex h-full min-w-0 flex-1 scroll-px-6 items-center gap-0.5 overflow-x-auto overscroll-x-contain [scrollbar-width:none]"
+          className="bot-info-tabs @container/tabs flex h-full min-w-0 flex-1 scroll-px-6 items-center gap-0.5 overflow-x-auto overscroll-x-contain [scrollbar-width:none]"
         >
-          {tabs.map((t) => (
+          {SECTIONS.map((t) => (
             <button
               key={t.id}
               type="button"
               role="tab"
-              aria-label={t.count ? `${t.label} (${t.count})` : t.label}
               aria-selected={section === t.id}
-              onClick={() => setSection(t.id)}
+              onClick={() => select({ section: t.id, link: null })}
               className={cx(
-                "m-0 shrink-0 cursor-pointer rounded-md border-0 px-2 py-1 font-sans text-13 leading-5 whitespace-nowrap outline-none focus-visible:shadow-focus",
+                "m-0 shrink-0 cursor-pointer rounded-md border-0 px-1.5 py-1 font-sans text-13 leading-5 whitespace-nowrap outline-none focus-visible:shadow-focus @min-[360px]/tabs:px-2",
                 section === t.id ? "bg-subtle font-medium text-ink" : "bg-transparent text-ink-3 hover:bg-canvas hover:text-ink",
               )}
             >
               {t.label}
-              {t.count ? <span className="ml-1 text-11 leading-none font-normal text-ink-3">{t.count}</span> : null}
             </button>
           ))}
         </nav>
@@ -185,9 +179,9 @@ export function BotPanel(props: BotPanelProps) {
         ) : section === "about" ? (
           <About {...props} info={info} busy={busy} apply={apply} />
         ) : section === "automations" ? (
-          <Automations info={info} offline={offline} busy={busy} apply={apply} />
+          <Automations info={info} offline={offline} busy={busy} apply={apply} runs={props.runs} />
         ) : section === "connections" ? (
-          <Connections bot={bot.id} info={info} offline={offline} onInfo={receive} />
+          <Connections bot={bot.id} info={info} offline={offline} onInfo={receive} link={link} />
         ) : section === "memory" ? (
           <Memory info={info} offline={offline} busy={busy} problem={problem} apply={apply} />
         ) : (
@@ -198,7 +192,7 @@ export function BotPanel(props: BotPanelProps) {
   );
 }
 
-function Sessions({ bot, sessions, currentTab, onNewTab, offline, onOpenTab, onCloseTab, onDeleteTab }: BotPanelProps) {
+function Sessions({ bot, sessions, currentTab, onNewTab, offline, onOpenTab, onDeleteTab }: BotPanelProps) {
   const disabled = offline || bot.state === "deleting";
   return (
     <Group
@@ -207,7 +201,7 @@ function Sessions({ bot, sessions, currentTab, onNewTab, offline, onOpenTab, onC
       action={<AddButton size="sm" label="New session" onClick={onNewTab} disabled={disabled} />}
     >
       <ul className="-mx-2 my-0 grid list-none p-0">
-        {sessions.map(({ tab, open, mark }) => (
+        {sessions.map(({ tab, mark }) => (
           <li key={tab.id} className="relative flex min-w-0 items-center rounded-md pr-2 hover:bg-canvas not-last:after:absolute not-last:after:inset-x-2 not-last:after:bottom-0 not-last:after:h-px not-last:after:bg-line">
             <button
               type="button"
@@ -217,14 +211,13 @@ function Sessions({ bot, sessions, currentTab, onNewTab, offline, onOpenTab, onC
               aria-current={tab.id === currentTab ? "page" : undefined}
               className="flex h-8 min-w-0 flex-1 cursor-pointer items-center gap-2 rounded-md border-0 bg-transparent px-2 text-left text-13 outline-none focus-visible:shadow-focus"
             >
-              <SessionIcon tab={tab} mark={mark} size={15} />
+              <SessionIcon mark={mark} size={15} />
               <span className="truncate">{tabName(tab)}</span>
             </button>
             <SessionMenu
               tab={tab}
               trigger={<MoreButton label={`More options for ${tabName(tab)}`} />}
               disabled={disabled}
-              onClose={open ? onCloseTab : undefined}
               onDelete={onDeleteTab}
             />
           </li>
@@ -310,7 +303,7 @@ function About(props: BotPanelProps & { info: Settings; busy: boolean; apply: (c
 
       {(info.history.length > 0 || !!info.activity?.length) && (
         <Group title="Activity" compact>
-          <Activity info={info} botName={bot.name} offline={offline} busy={busy} onUndo={(id) => void apply({ op: "undo", id })} />
+          <Activity info={info} />
         </Group>
       )}
 
@@ -355,45 +348,25 @@ function About(props: BotPanelProps & { info: Settings; busy: boolean; apply: (c
   );
 }
 
-/** The settings' history as a timeline, newest first, with Undo on each setting's latest change. */
-function Activity({ info, botName, offline, busy, onUndo }: { info: Settings; botName: string; offline: boolean; busy: boolean; onUndo: (id: number) => void }) {
-  const undoable = latestVersions(info.history);
+function Activity({ info }: { info: Settings }) {
   const shown = [...(info.activity ?? []), ...info.history].sort((a, b) => b.at - a.at).slice(0, 20);
   return (
-    <ol className="m-0 grid list-none p-0">
-      {shown.map((v, i) => {
-        if ("ability" in v) {
-          const name = info.abilities?.find((a) => a.id === v.ability)?.name ?? v.ability;
-          return (
-            <li key={v.id} className="flex items-start gap-3 pt-1.25 pb-2.25 text-13 leading-[1.45] text-ink-3">
-              <span className="grid h-4.75 w-4.25 place-items-center"><Icon icon={PuzzleIcon} size={14} /></span>
-              <span className="min-w-0 flex-1 [overflow-wrap:anywhere]"><b className="font-medium text-ink">{name}</b> · {v.text}</span>
-              <span className="text-12 leading-[19px] whitespace-nowrap tabular-nums">{when(v.at)}</span>
-            </li>
-          );
-        }
-        const { verb, what } = changeWords(v);
-        const who = v.author === "user" ? "You" : v.author === "bot" ? botName : v.author === "bucky" ? "Bucky" : v.author;
+    <ol className="m-0 list-none p-0 text-12 text-ink-3">
+      {shown.map((v) => {
+        const isLog = "ability" in v;
+        const { kind, title, detail } = isLog
+          ? { kind: "Ability", title: info.abilities?.find((a) => a.id === v.ability)?.name ?? v.ability, detail: `reported “${v.text}”` }
+          : activitySummary(v);
         return (
-          <li key={v.id} className="relative flex items-start gap-3 pt-1.25 pb-2.25 text-13 leading-[1.45]">
-            {i < shown.length - 1 && <span aria-hidden="true" className="absolute top-6.5 -bottom-0.75 left-2 w-px bg-line" />}
-            <span className="grid h-4.75 w-4.25 shrink-0 place-items-center text-ink-3">
-              <Icon icon={glyph(v)} size={14} />
+          <li key={`${isLog ? "log" : "change"}:${v.id}`} className="relative flex h-7 items-center gap-2 not-last:after:absolute not-last:after:top-6 not-last:after:left-2 not-last:after:h-2 not-last:after:w-px not-last:after:bg-line-2">
+            <span title={kind} className="grid size-4 shrink-0 place-items-center">
+              <Icon icon={activityIcon(v)} label={kind === title ? undefined : kind} size={14} strokeWidth={1.7} />
             </span>
-            <span className="min-w-0 flex-1 text-ink-3 [overflow-wrap:anywhere]">
-              <b className="font-medium text-ink">{who}</b> {verb} <b className="font-medium text-ink">{what}</b>
-              {undoable.has(v.id) && !v.fixed && (
-                <button
-                  type="button"
-                  disabled={busy || offline}
-                  onClick={() => onUndo(v.id)}
-                  className="m-0 ml-2 cursor-pointer border-0 bg-transparent p-0 font-sans text-12 font-medium text-ink-2 underline decoration-line underline-offset-3 outline-none hover:text-ink focus-visible:shadow-focus disabled:cursor-default disabled:opacity-45"
-                >
-                  {v.undoes === null ? "Undo" : "Redo"}
-                </button>
-              )}
+            <span title={`${title} ${detail}`} className="flex min-w-0 items-baseline gap-1 text-ink-2">
+              <strong className={cx("truncate font-medium text-ink", isLog && "max-w-1/2 shrink-0")}>{title}</strong>
+              <span className={cx("truncate", !isLog && "shrink-0")}> {detail}</span>
             </span>
-            <span className="text-12 leading-[19px] whitespace-nowrap text-ink-3 tabular-nums">{when(v.at)}</span>
+            <time dateTime={new Date(v.at).toISOString()} className="ml-auto shrink-0 whitespace-nowrap tabular-nums">{when(v.at)}</time>
           </li>
         );
       })}
@@ -401,14 +374,12 @@ function Activity({ info, botName, offline, busy, onUndo }: { info: Settings; bo
   );
 }
 
-function glyph(v: Version): IconData {
-  if (v.undoes !== null) return Undo02Icon;
-  if (v.removed) return Delete02Icon;
-  if (v.kind === "automation") return Clock01Icon;
-  if (v.kind === "ability") return PuzzleIcon;
-  if (v.kind === "memory") return Bookmark02Icon;
-  if (v.kind === "skill") return v.added ? PlusIcon : SparklesIcon;
-  return PencilEdit02Icon;
+function activityIcon(v: Version | NonNullable<Settings["activity"]>[number]) {
+  if ("ability" in v || v.kind === "ability") return ROW_ICONS.ability.icon;
+  if (v.kind === "automation") return v.rule ? ROW_ICONS.trigger.icon : ROW_ICONS.routine.icon;
+  if (v.kind === "skill") return ROW_ICONS.skill.icon;
+  if (v.kind === "memory") return AiBrain01Icon;
+  return UserCircleIcon;
 }
 
 function when(at: number): string {

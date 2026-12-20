@@ -8,6 +8,7 @@
 //   3. One writer: a session another process holds finishes its turn `in-terminal`.
 //   4. Nothing emitted carries a credential: steps are built from named fields, never a forwarded raw line.
 import type { UserBlock } from "../attachments.ts";
+import type { Emit } from "../claude.ts";
 import type { BackfillMessage, HarnessId, ModelChoice, ModelOption, Outcome, SessionRef, Step, TurnId, TurnUsage } from "../../../chat/src/wire.ts";
 import type { MachineAuth } from "../machineauth.ts";
 import type { OwnerChannel } from "../owner.ts";
@@ -41,6 +42,7 @@ export type HarnessEvent =
   /** The harness began a turn by itself, after background work ended, with none of the owner's open. */
   | { t: "own"; turn: TurnId; at: number }
   | { t: "progress"; turn: TurnId; steps: Step[] }
+  | Extract<Emit, { t: "ask" }>
   /** The reply being written, whole so far. */
   | { t: "delta"; turn: TurnId; text: string }
   | { t: "finished"; turn: TurnId; outcome: Outcome; reply: string; usage: TurnUsage | null; at: number }

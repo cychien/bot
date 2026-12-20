@@ -121,7 +121,7 @@ export async function undoChange(bot: string, id: number): Promise<void> {
   await call("POST", `/v1/client/bots/${encodeURIComponent(bot)}/info`, { request: crypto.randomUUID(), change: { op: "undo", id } });
 }
 
-export function editConnector(bot: string, id: string, change: { op: "toggle"; enabled: boolean } | { op: "remove" } | { op: "connect"; provider: string; operations: string[]; secret: string }): Promise<Settings> {
+export function editConnector(bot: string, id: string, change: { op: "toggle"; enabled: boolean } | { op: "remove" } | { op: "connect"; provider: string; operations: string[]; definition?: import("../../../gateway/src/connectors/recipes").ApiAccess; secret: string }): Promise<Settings> {
   return call("POST", `/v1/client/bots/${encodeURIComponent(bot)}/connectors/${encodeURIComponent(id)}`, change);
 }
 
@@ -131,6 +131,10 @@ export function slackLinks(): Promise<SlackLinkView[]> {
 
 export function linkSlack(refreshToken: string): Promise<SlackLinkView> {
   return call("POST", "/v1/client/slack", { refreshToken });
+}
+
+export function replaceSlackToken(bot: string, refreshToken: string): Promise<SlackLinkView> {
+  return call("PUT", `/v1/client/bots/${encodeURIComponent(bot)}/slack`, { refreshToken });
 }
 
 export function attachSlack(bot: string, team: string): Promise<{ url: string }> {
@@ -197,10 +201,6 @@ export function setGoogle(bot: string, subject: string, products: GoogleProduct[
 
 export function removeGoogle(bot: string): Promise<Settings> {
   return call("DELETE", `/v1/client/bots/${encodeURIComponent(bot)}/google`);
-}
-
-export async function decideChange(bot: string, id: number, allow: boolean): Promise<void> {
-  await call("POST", `/v1/client/bots/${encodeURIComponent(bot)}/changes/${id}`, { allow });
 }
 
 export function modelSettings(): Promise<ModelSettings> {

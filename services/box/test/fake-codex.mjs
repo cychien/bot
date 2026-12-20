@@ -63,6 +63,15 @@ async function run(turnId, text, model, effort) {
     if (text === "tool") complete();
     else setTimeout(complete, Number(text.slice(3)));
   }
+  if (text === "ask" || text === "ask-group") {
+    const questions = [{ title: "Which timezone?", options: ["Taipei", "UTC"] }];
+    if (text === "ask-group") questions.push({ title: "Which channel?", options: null });
+    const message = questions.map((q) => [q.title, ...(q.options ?? []).map((o) => "- " + o)].join("\n")).join("\n\n");
+    const item = { type: "agentMessage", id: randomUUID(), text: message, phase: "commentary", delivery: "async", questions };
+    notify("item/completed", { threadId: thread, turnId, item });
+    notify("item/completed", { threadId: thread, turnId, item });
+    if (text === "ask-group") return done("completed");
+  }
   turns += 1;
   const reply = text === "model?" ? `model ${model ?? "default"} effort ${effort ?? "default"}` : `echo: ${text} (turn ${turns} of this process)`;
   const id = randomUUID();

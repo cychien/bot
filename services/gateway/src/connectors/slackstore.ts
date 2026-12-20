@@ -45,9 +45,12 @@ export class SlackStore {
   }
 
   /** Link a workspace from the refresh token of a configuration token: rotating it proves it and gives a fresh pair. */
-  async link(refresh: string, now: number): Promise<SlackLinkView | { error: string }> {
+  async link(refresh: string, now: number, replaceForBot?: BotId): Promise<SlackLinkView | { error: string }> {
+    const current = replaceForBot === undefined ? null : this.row(replaceForBot);
+    if (replaceForBot !== undefined && current?.state !== "ok") return { error: "This bot has no connected Slack workspace." };
     const tokens = await rotate(this.call, refresh.trim(), now);
     if ("error" in tokens) return tokens;
+    if (current && tokens.team !== current.team) return { error: "Use a refresh token from the connected Slack workspace." };
     const label = String(this.sql.exec("SELECT label FROM slack_links WHERE team = ?", tokens.team).toArray()[0]?.label ?? `Slack workspace ${tokens.team}`);
     await this.keepTokens(tokens, label, now);
     return { team: tokens.team, label, createdAt: now };

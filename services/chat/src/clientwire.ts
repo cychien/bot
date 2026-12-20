@@ -50,7 +50,7 @@ export interface TabView {
   /** Empty until the tab's first message names it. */
   title: string;
   main: boolean;
-  /** Older clients closed sessions on the Desk. Current clients keep tab visibility on the device. */
+  /** Archived runs and sessions closed by older clients. Manual tab visibility stays on the device. */
   closedAt: number | null;
   /** A turn of it is on its way to the bot or running. */
   running: boolean;

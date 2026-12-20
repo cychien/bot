@@ -28,11 +28,22 @@ function settingName(v: Version): string {
   if (v.kind === "skill") return `skill ${v.key}`;
   if (v.kind === "memory") return `memory “${v.memoryTitle ?? v.key}”`;
   if (v.kind === "ability") return abilityTitle(v.key);
-  if (v.kind === "automation") return `${v.rule ? "rule" : "routine"} ${v.key}`;
+  if (v.kind === "automation") {
+    const name = v.automationTitle ? `“${v.automationTitle}”` : v.key;
+    return `${v.rule ? "trigger" : "routine"} ${name}`;
+  }
   return v.roleOnly ? "role" : LABEL[v.kind].toLowerCase();
 }
 
 export function describe(v: Version): string {
   const { verb, what } = change(v);
   return `${verb[0]!.toUpperCase()}${verb.slice(1)} ${what}`;
+}
+
+export function activitySummary(v: Version) {
+  const kind = v.rule ? "Trigger" : v.roleOnly ? "Role" : LABEL[v.kind];
+  const title = v.automationTitle ?? v.memoryTitle ?? v.toggle?.name ?? (v.kind === "ability" ? abilityTitle(v.key) : v.key || kind);
+  const action = v.undoes !== null ? "reverted" : v.fixed ? "updated" : v.removed ? "removed" : v.added ? "added" :
+    v.toggle ? (v.toggle.enabled ? "enabled" : "paused") : "edited";
+  return { kind, title, detail: `was ${action}` };
 }

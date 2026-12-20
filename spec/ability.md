@@ -249,7 +249,6 @@ What a button does, in an action, a card, or a setup step. Exactly one key:
 | `{ "connector": "<id>", "op": "<operation>", ...params }` | Does something as the owner through a connector, from the owner's own click only, with the operation's parameters beside `op`: `github` `approve` (`repo`, `number`: approve a pull request), `github` `comment` (`repo`, `number`, `body`). It needs the owner signed in to that service as themselves (Requires, `as: "owner"`). An approve that succeeds closes its card with the outcome `approved`. The bot can never do these, because they are the owner's acts. |
 | `{ "resolve": "<outcome>", "note": "<text>"? }` | Closes the card it is on with that outcome, and tells the bot (below). |
 | `{ "undo": <version> }` | Takes back one change to the bot's settings. Only Bucky's own ability (below) may use it. |
-| `{ "decide": "allow" \| "decline", "version": <version> }` | The owner's Allow or Decline of a change the bot left waiting. Only Bucky's own ability may use it. |
 
 Text in an effect may contain `{path}` placeholders, filled from the card's state when it runs, such as `{data.number}` or `{config.review}`.
 
@@ -320,7 +319,7 @@ The state a view reads:
 | `/result/<command>` | The last result of that command run from this card: `{ ok, output, at }`. |
 | `/ui` | Scratch state the view's own inputs write with `$bindState`; it is kept per card. |
 
-A view uses json-render's `$state`, `$item`, `$index`, `$bindState`, `repeat`, and `visible` conditions. Its events call these actions, one per effect: `bucky.send`, `bucky.compose`, `bucky.skill`, `bucky.command`, `bucky.open`, `bucky.connector`, `bucky.resolve`, `bucky.undo`, `bucky.decide`, with the effect's keys as `params`. json-render resolves each param's top level (`$state`, `$item`) when the event fires, so every value an effect reads is a top-level param. `bucky.send` takes a list as well as text, and sends its items joined by commas. json-render's `confirm` on a binding asks before it runs.
+A view uses json-render's `$state`, `$item`, `$index`, `$bindState`, `repeat`, and `visible` conditions. Its events call these actions, one per effect: `bucky.send`, `bucky.compose`, `bucky.skill`, `bucky.command`, `bucky.open`, `bucky.connector`, `bucky.resolve`, `bucky.undo`, with the effect's keys as `params`. json-render resolves each param's top level (`$state`, `$item`) when the event fires, so every value an effect reads is a top-level param. `bucky.send` takes a list as well as text, and sends its items joined by commas. json-render's `confirm` on a binding asks before it runs.
 
 ### The component catalog
 
@@ -358,7 +357,7 @@ Every card in the chat is an ability's card. What Bucky shows on its own comes f
 | Card | Data | Replaces |
 |---|---|---|
 | `question` | `question`, `options` (list), `multi` (toggle) | the question card: the options as `Choices`, whose pick it `send`s; any other answer is the owner's next message |
-| `change` | `title`, `detail`, `version` (number), `pending` (toggle) | the card for a change the bot made to its own settings, with Undo (`undo`) while it can still be taken back, or Allow and Decline (`decide`) while it waits for the owner |
+| `change` | `title`, `detail`, `version` (number), `pending` (legacy toggle) | Legacy cards stay in storage for compatibility. Chat hides them. Changes apply directly and the owner can undo them in Bot info > Activity. |
 
 The pull request review card becomes Coding's `change-ready`. Paid calls and run budgets have no card: the gateway's own approve page, reached from its notification, is where the owner decides them.
 

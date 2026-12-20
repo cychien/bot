@@ -11,7 +11,7 @@ import { OwnerTools, buckyAnswer } from "../src/owner.ts";
 
 const S = "0d7f3a52-6a8e-4c0b-9b0e-2f5d1c3e4a6b";
 const DESK = new URL("wss://chat.example.workers.dev/v1/box/connect");
-const CALL: BuckyCall = { id: "7", turn: "c:turn-1", tool: "change_setting", args: { change: { op: "remove", kind: "skill", key: "old" } } };
+const CALL: BuckyCall = { id: "7", turn: "c:turn-1", tool: "change_setting", args: { change: { op: "remove", kind: "skill", key: "old", ifVersion: 1 } } };
 
 function respond(status: number, body: unknown, seen: { url: string; init: RequestInit }[] = []): typeof fetch {
   return (async (url: string | URL | Request, init?: RequestInit) => {
@@ -30,6 +30,18 @@ test("forwards a call to the bot's Desk with its token, and returns the Desk's a
   assert.deepEqual(seen[0]!.init.headers, { authorization: "Bearer bot-1", "content-type": "application/json" });
   assert.deepEqual(JSON.parse(String(seen[0]!.init.body)), CALL);
   assert.equal(changeUrl(new URL("ws://127.0.0.1:8799/v1/box/connect")).href, "http://127.0.0.1:8799/v1/box/change");
+});
+
+test("requires version checks for task changes while allowing a deliberate create", async () => {
+  const sent: { url: string; init: RequestInit }[] = [];
+  const send = (change: object) => forward(DESK, "bot-1", { ...CALL, args: { change } }, respond(200, { ok: true, text: "Done" }, sent));
+  for (const kind of ["skill", "memory", "automation"]) {
+    const item = { kind, key: "morning", body: {} };
+    assert.match((await send({ op: "put", item })).text, /list_settings/);
+    assert.match((await send({ op: "remove", kind, key: item.key })).text, /list_settings/);
+    assert.equal((await send({ op: "put", item, ifVersion: null })).ok, true);
+  }
+  assert.equal(sent.length, 3);
 });
 
 test("tells the model nothing changed when the Desk cannot be reached or answers wrong", async () => {
@@ -56,7 +68,7 @@ test("lists bucky's tools and relays a call with the session's running turn", as
   const listed = (await ask({ jsonrpc: "2.0", id: 2, method: "tools/list" })) as { result: { tools: { name: string; description: string; inputSchema: object }[] } };
   assert.match(JSON.stringify(listed.result.tools.find((t) => t.name === "list_settings")?.inputSchema), /"memory"/);
   assert.match(listed.result.tools.find((t) => t.name === "change_setting")!.description, /kind 'memory'/);
-  assert.deepEqual(listed.result.tools.map((t) => t.name), ["list_settings", "change_setting", "request_connector", "call_connector", "log_activity", "show_card", "update_card", "setup", "undo_change"]);
+  assert.deepEqual(listed.result.tools.map((t) => t.name), ["list_settings", "change_setting", "request_connector", "call_connector", "storage", "log_activity", "finish_silently", "show_card", "update_card", "setup", "undo_change"]);
 
   assert.deepEqual(await ask({ jsonrpc: "2.0", id: 7, method: "tools/call", params: { name: "change_setting", arguments: CALL.args } }), {
     jsonrpc: "2.0",
@@ -74,6 +86,13 @@ test("lists bucky's tools and relays a call with the session's running turn", as
     result: { content: [{ type: "text", text: "No tool named delete_setting." }], isError: true },
   });
   assert.deepEqual(sent, [CALL, { id: "8", turn: "c:turn-1", tool: "undo_change", args: { change: 3 } }]);
+});
+
+test("binds silent completion to the current session's turn", async () => {
+  const sent: BuckyCall[] = [];
+  await buckyAnswer({ jsonrpc: "2.0", id: 11, method: "tools/call", params: { name: "finish_silently", arguments: {} } },
+    S, () => "r:bot:morning:1", async (call) => (sent.push(call), { ok: true, text: "OK" }));
+  assert.deepEqual(sent, [{ id: "11", turn: "r:bot:morning:1", tool: "finish_silently", args: {} }]);
 });
 
 test("serves bucky beside chat, behind the same secret", async () => {
