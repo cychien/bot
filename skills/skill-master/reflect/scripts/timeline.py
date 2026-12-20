@@ -16,6 +16,7 @@ are ever read in full. current finds this session's transcript the way profile.p
 import argparse
 import importlib.util
 import json
+import os
 import pathlib
 import re
 import sys
@@ -24,7 +25,7 @@ import sys
 def sibling(path, name):
     """A module from this skill or one installed beside it, loaded by path: profile.py would shadow the standard library's."""
     for base in (pathlib.Path(__file__).absolute().parent, pathlib.Path(__file__).resolve().parent):
-        found = base / path
+        found = pathlib.Path(os.path.normpath(base / path))
         if found.is_file():
             spec = importlib.util.spec_from_file_location(name, found)
             module = importlib.util.module_from_spec(spec)
@@ -33,7 +34,9 @@ def sibling(path, name):
     return None
 
 
-session_files = sibling("profile.py", "reflect_profile")
+session_files = sibling("../../telemetry/scripts/profile.py", "session_profile") or sibling(
+    "../../../shared/telemetry/scripts/profile.py", "session_profile"
+)
 chains = sibling("chains.py", "reflect_chains")
 REPEAT_TURNS = 4
 ERRORS = 2

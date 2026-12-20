@@ -8,7 +8,7 @@ disable-model-invocation: true
 
 **You own the design and the code. A reviewer from another model family reads it before it ships.** Build it yourself, because every hand-off costs a start and a brief. Spend the second opinion where it pays: a cross-family review finds the security, concurrency, failure-path, and cross-account defects that tests and a run on the real surface miss.
 
-Paths like `../how/SKILL.md` point to skills installed beside this one, relative to this file's folder.
+Paths like `../how/SKILL.md` point to skills installed beside this one. Resolve `..` against the installed folder before following symlinks.
 
 This is the tier for work that needs a design or reaches past its diff. A small, simple change belongs to the **quick-feature** skill (`../quick-feature/SKILL.md`), unless the user asked for this one. A feature that spans several PRs or is too vague to build is planned first by the **plan-feature** skill (`../plan-feature/SKILL.md`).
 
@@ -32,4 +32,4 @@ Open a todolist whose first items are the steps below, copied in verbatim. The `
 
 With a plan folder, tell the user where each phase ended: merged, held for their review, parked, or committed on its branch.
 
-**Reply:** what you built, what you chose and why, the reviewer and any quota relaxation, every review finding with its triage, how you ran it (and from which installed artifact), each item added to the backlog, and open decisions. Write it per the **reply** skill (`../reply/SKILL.md`). End with the run's profile from `../reflect/scripts/profile.py current --since '<first words of the task prompt>' --record <task label>`, so every run is measured against the last.
+**Reply:** what you built, what you chose and why, the reviewer and any quota relaxation, every review finding with its triage, how you ran it (and from which installed artifact), each item added to the backlog, and open decisions. Write it per the **reply** skill (`../reply/SKILL.md`). End with the run's profile from `../telemetry/scripts/profile.py current --since '<first words of the task prompt>' --record <task label>`, so every run is measured against the last.

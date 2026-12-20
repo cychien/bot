@@ -12,7 +12,7 @@ import unittest
 from unittest import mock
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
-PROFILE = ROOT / "skills" / "skill-master" / "reflect" / "scripts" / "profile.py"
+PROFILE = ROOT / "skills" / "shared" / "telemetry" / "scripts" / "profile.py"
 spec = importlib.util.spec_from_file_location("profile_script", PROFILE)
 profile = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(profile)

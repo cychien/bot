@@ -25,7 +25,7 @@ Improve skills from what a session measurably did, not from what anyone remember
 
 4. Propose the fixes as a table: stretch, minutes and tokens it cost, cause, fix, and the file it changes. Wait for the user's approval before editing, because a skill edit changes every future session that reads it. In an autonomous run, apply them without waiting, one commit each where the skills live in git, so the user can revert any one from the report.
 5. Apply the approved fixes and prove each one the cheapest way that shows it works: run the script it adds on the session's own inputs, or the validator for a text change. The session is the test case, so an edit to an existing skill needs no eval round; only a new skill goes through the **create-skill** skill (`../create-skill/SKILL.md`). Rerun the situation through the **salvo** skill (`../salvo/SKILL.md`), on one model, only when the fix changes what the agent decides and the situation can run without live services, and compare its timeline with the original's. Delete any temporary case afterwards, so the test suite does not grow with one-off repros. Run the skills repo's validator on every skill you touched.
-6. Record this run for the next comparison: `python3 scripts/profile.py current --record reflect`.
+6. Record this run for the next comparison with `python3 ../telemetry/scripts/profile.py current --record reflect`. Resolve `..` against the installed skill folder before following symlinks.
 
 ## Output
 
