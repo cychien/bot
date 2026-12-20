@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, test } from "node:test";
 import { botHome } from "../src/home.ts";
-import { mirrorManual, withManualSkill } from "../src/manual.ts";
+import { mirrorManual, withSkillCommand } from "../src/manual.ts";
 
 function setup() {
   const dir = mkdtempSync(join(tmpdir(), "bot-manual-"));
@@ -32,6 +32,17 @@ describe("mirrorManual", () => {
     assert.deepEqual(JSON.parse(readFileSync(join(home.manual, ".manual.json"), "utf8")), ["feature"]);
   });
 
+  test("replaces an ability link with the owner's copy without writing through the link", () => {
+    const { home, feature } = setup();
+    mirrorManual(home, { feature });
+    const original = readFileSync(join(feature, "SKILL.md"), "utf8");
+    mirrorManual(home, { feature: [{ path: "SKILL.md", text: "owner" }] });
+    assert.equal(readFileSync(join(home.manual, "feature", "SKILL.md"), "utf8"), "owner");
+    assert.equal(readFileSync(join(feature, "SKILL.md"), "utf8"), original);
+    mirrorManual(home, { feature });
+    assert.equal(readlinkSync(join(home.manual, "feature")), feature);
+  });
+
   test("drops a manual skill that went and a link to a skill that went", () => {
     const { home, feature } = setup();
     mirrorManual(home, { feature });
@@ -42,18 +53,24 @@ describe("mirrorManual", () => {
   });
 });
 
-describe("withManualSkill", () => {
-  test("turns /<manual skill> into an instruction any harness follows, and leaves anything else alone", () => {
+describe("withSkillCommand", () => {
+  test("expands manual skills on both harnesses and uses each harness's syntax for installed skills", () => {
     const { home, feature } = setup();
     mirrorManual(home, { feature });
     const path = join(home.manual, "feature", "SKILL.md");
-    assert.equal(withManualSkill("/feature add a pricing page", home), `Follow the skill in ${path} for this: add a pricing page`);
-    assert.equal(withManualSkill("/feature", home), `Follow the skill in ${path}.`);
-    assert.deepEqual(withManualSkill([{ type: "text", text: "/feature fix it" }, { type: "text", text: "more" }], home), [
+    assert.equal(withSkillCommand("/feature add a pricing page", home, "claude"), `Follow the skill in ${path} for this: add a pricing page`);
+    assert.equal(withSkillCommand("/feature", home, "codex"), `Follow the skill in ${path}.`);
+    assert.deepEqual(withSkillCommand([{ type: "text", text: "/feature fix it" }, { type: "text", text: "more" }], home, "codex"), [
       { type: "text", text: `Follow the skill in ${path} for this: fix it` },
       { type: "text", text: "more" },
     ]);
-    assert.equal(withManualSkill("/verify the build", home), "/verify the build");
-    assert.equal(withManualSkill("please /feature", home), "please /feature");
+    assert.equal(withSkillCommand("/verify the build", home, "claude"), "/verify the build");
+    assert.equal(withSkillCommand("/verify the build", home, "codex"), "$verify the build");
+    assert.equal(withSkillCommand("please /feature", home, "codex"), "please /feature");
+    assert.equal(withSkillCommand("/reflect", home, "codex"), "/reflect");
+    assert.equal(withSkillCommand("$feature edit", home, "codex"), `Follow the skill in ${path} for this: edit`);
+    for (const text of ["$feature-more", "try $feature", "/feature?", "run /feature now", "feature"]) {
+      assert.equal(withSkillCommand(text, home, "codex"), text);
+    }
   });
 });

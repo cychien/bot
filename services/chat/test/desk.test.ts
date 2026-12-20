@@ -200,6 +200,7 @@ describe("boxes", () => {
       sql.exec("ALTER TABLE projects ADD COLUMN topic INTEGER");
       for (const column of ["message INTEGER", "shown TEXT NOT NULL DEFAULT '{}'", "painted_at INTEGER", "settled INTEGER NOT NULL DEFAULT 0"]) sql.exec(`ALTER TABLE turns ADD COLUMN ${column}`);
       sql.exec("CREATE INDEX turns_open ON turns (settled, state)");
+      sql.exec("CREATE INDEX context_missing ON context_documents(bot,part,id) WHERE vector IS NULL");
       new Desk(state, env as unknown as Env);
       new Desk(state, env as unknown as Env);
       const tables = sql.exec("SELECT name FROM sqlite_master WHERE type IN ('table', 'index') AND name NOT LIKE 'sqlite_%' AND name NOT LIKE '_cf_%' ORDER BY name").toArray().map((r) => r.name);
@@ -219,6 +220,9 @@ describe("boxes", () => {
         "config_current",
         "config_versions",
         "connections",
+        "context_catalog",
+        "context_documents",
+        "context_missing_kind",
         "deleted_event_runs",
         "events",
         "harness_sessions",

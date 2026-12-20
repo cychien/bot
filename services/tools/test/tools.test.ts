@@ -77,7 +77,8 @@ describe("the MCP endpoint", () => {
       result: { tools: Array<{ name: string; description: string; inputSchema: unknown }> };
     };
     expect(listed.result.tools.map((t) => t.name)).toEqual(["run", "resume", "budget"]);
-    expect(listed.result.tools[0].description).toContain("Google Search Console");
+    expect(listed.result.tools[0].description).toContain("Gmail");
+    expect(listed.result.tools[0].description).not.toMatch(/Google Search Console|DataForSEO|Google Ads/);
     expect(listed.result.tools[0].inputSchema).toMatchObject({ type: "object", required: ["code"], additionalProperties: false });
   });
 
@@ -179,6 +180,19 @@ describe("auth", () => {
 });
 
 describe("run", () => {
+  it("discovers and chains Gateway reads in one program without relaying intermediate data", async () => {
+    const code = `async () => {
+      const { results } = await codemode.search("google");
+      const sites = await google.gscSites();
+      const balance = await dataforseo.userData();
+      return { found: results.some(item => item.path === "google.gscSites"), count: sites.n + balance.n };
+    }`;
+    const ran = await tool("run", { code }, { session: newSession() });
+    expect(ran.out).toMatchObject({ status: "completed", logs: [], result: { found: true, count: 2 } });
+    expect(ran.text).not.toContain("operation");
+    expect((await fake.snapshot()).ran).toEqual({ "gsc-sites": 1, "user-data": 1 });
+  });
+
   it("completes a free call in one pass and one gateway decision", async () => {
     const session = newSession();
     const ran = await tool("run", { code: "async () => { console.log('hi'); return [await dataforseo.userData(), await google.gscSites()]; }" }, { session });

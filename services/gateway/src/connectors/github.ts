@@ -5,7 +5,7 @@
 import type { Access } from "../contract";
 import type { Env } from "../env";
 import { type LinkState, readState, signState } from "./linkstate";
-import { appJwt, expect, github, GitHubFailure, aim, type RepoName } from "../github";
+import { repoName, expect, github, GitHubFailure, aim, type RepoName } from "../github";
 
 export const GITHUB_WEB = "https://github.com";
 export const LINK_TTL_MS = 30 * 60_000;
@@ -23,9 +23,7 @@ export interface GithubScope {
   repos: GithubRepo[];
 }
 
-export interface InstalledRepo {
-  id: number;
-  slug: string;
+export interface InstalledRepo extends GithubRepo {
   private: boolean;
 }
 
@@ -77,6 +75,7 @@ async function tokenCall(env: Env, grant: Record<string, string>, now: number): 
   try {
     response = await fetch(`${env.GITHUB_WEB || GITHUB_WEB}/login/oauth/access_token`, {
       method: "POST",
+      redirect: "manual",
       headers: { accept: "application/json", "content-type": "application/json", "user-agent": "gateway" },
       body: JSON.stringify({ client_id: env.GITHUB_CLIENT_ID, client_secret: env.GITHUB_CLIENT_SECRET, ...grant }),
     });
@@ -121,29 +120,33 @@ export async function installationOwned(env: Env, code: string, installation: nu
   return { error: "Your GitHub account cannot see that installation, so it was not connected." };
 }
 
-/** The repositories the installation covers, read with a token that can see only their metadata. */
-export async function installationRepos(env: Env, installation: number, now: number): Promise<InstalledRepo[] | { error: string }> {
-  if (!env.GITHUB_APP_ID || !env.GITHUB_APP_PRIVATE_KEY) return { error: "This Bucky has no GitHub App." };
+interface UserRepository {
+  id: number;
+  full_name: string;
+  private: boolean;
+  permissions?: { pull?: boolean; push?: boolean };
+}
+
+export async function installationRepos(env: Env, installation: number, access: string): Promise<InstalledRepo[] | { error: string }> {
   aim(env);
   try {
-    const jwt = await appJwt(env, now);
-    const { token } = await expect<{ token: string }>(
-      await github(`/app/installations/${installation}/access_tokens`, jwt, { method: "POST", body: { permissions: { metadata: "read" } } }),
-      "installation token",
-    );
     const repos: InstalledRepo[] = [];
     for (let page = 1; page <= PAGES; page++) {
-      const list = await expect<{ repositories: { id: number; full_name: string; private: boolean }[] }>(
-        await github(`/installation/repositories?per_page=100&page=${page}`, token),
-        "installation repositories",
+      const list = await expect<{ repositories: UserRepository[] }>(
+        await github(`/user/installations/${installation}/repositories?per_page=100&page=${page}`, access),
+        "your installation repositories",
       );
-      repos.push(...list.repositories.map((r) => ({ id: r.id, slug: r.full_name, private: r.private })));
+      for (const repo of list.repositories) {
+        if (!Number.isSafeInteger(repo.id) || repo.id <= 0 || !repoName(repo.full_name) || repo.permissions?.pull !== true) continue;
+        repos.push({ id: repo.id, slug: repo.full_name, private: repo.private, access: repo.permissions.push === true ? "write" : "read" });
+      }
       if (list.repositories.length < 100) break;
     }
     return repos;
   } catch (error) {
-    if (error instanceof GitHubFailure) return { error: error.status === 404 ? "The App is no longer installed there. Connect GitHub again." : error.message };
-    throw error;
+    if (error instanceof GitHubFailure && error.status === 401) return { error: "Sign in to GitHub again from the bot's settings." };
+    if (error instanceof GitHubFailure && error.status === 404) return { error: "GitHub no longer grants access to that installation. Connect GitHub again." };
+    return { error: "Could not verify your repository access with GitHub. Try again." };
   }
 }
 

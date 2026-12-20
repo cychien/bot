@@ -27,11 +27,11 @@ import {
 import { kek, seal, unseal } from "./seal";
 import { randomToken } from "./util";
 import { ConnectorStore } from "./connectors/api";
-import type { ConnectorEdit } from "./connectors/recipes";
+import type { Recipe, ConnectorEdit } from "./connectors/recipes";
 import { slackCall } from "./connectors/slack";
 import type { SlackLinkView } from "./connector";
 import { type SlackHook, SlackStore } from "./connectors/slackstore";
-import { gitAccess, installationRepos, refreshedOwner, type GithubScope, type OwnerToken } from "./connectors/github";
+import { gitAccess, installationRepos, refreshedOwner, type GithubScope, type InstalledRepo, type OwnerToken } from "./connectors/github";
 import { github, repoName } from "./github";
 import { type GithubConnectionView, type GithubLinkView, GithubStore, type RepoPick } from "./connectors/githubstore";
 import {
@@ -60,7 +60,7 @@ export interface Lent {
 
 export type NotLent = { refused: "stale" | "none" | "broken"; message: string };
 
-const RECONNECT_CHATGPT: NotLent = { refused: "none", message: "The ChatGPT sign-in expired. Sign in again from Shared settings > Model sign-ins." };
+const RECONNECT_CHATGPT: NotLent = { refused: "none", message: "The ChatGPT sign-in expired. Sign in again from Global settings > Model sign-ins." };
 const REFRESH_UNAVAILABLE: NotLent = { refused: "broken", message: "ChatGPT sign-in could not be refreshed. Try again in a minute." };
 
 const DEVICE_PENDING = "deviceauth_authorization_pending";
@@ -107,24 +107,39 @@ export class Vault extends DurableObject<Env> {
     this.ctx.storage.sql.exec("DELETE FROM owner_signins WHERE provider = 'github'");
   }
 
-  /** Approves a pull request as the account owner, from the owner's own tap on a card. The token is refreshed first
-   * when it is about to expire. */
-  async githubApproveAsOwner(account: AccountId, bot: BotId, repo: string, number: number): Promise<{ ok: true } | { error: string }> {
-    const row = this.ctx.storage.sql.exec<{ sealed: string }>("SELECT sealed FROM owner_signins WHERE provider = 'github'").toArray()[0];
-    if (!row) return { error: "Sign in to GitHub as yourself first, from the bot's settings, so an approval is yours." };
+  #refreshingGithub?: Promise<OwnerToken | { error: string }>;
+
+  private githubSeal(): string | null {
+    return this.ctx.storage.sql.exec<{ sealed: string }>("SELECT sealed FROM owner_signins WHERE provider = 'github'").toArray()[0]?.sealed ?? null;
+  }
+
+  async #githubToken(account: AccountId): Promise<OwnerToken | { error: string }> {
+    const sealed = this.githubSeal();
+    if (!sealed) return { error: "Sign in to GitHub as yourself first, from the bot's settings, so an approval is yours." };
     const key = `${account}:owner_signins:github`;
-    let token = JSON.parse(await unseal(await kek(this.env), key, row.sealed)) as OwnerToken;
+    const token = JSON.parse(await unseal(await kek(this.env), key, sealed)) as OwnerToken;
+    if (this.githubSeal() !== sealed) return { error: "Your GitHub sign-in changed. Try again." };
     const now = Date.now();
-    if (token.expiresAt !== null && token.expiresAt - OWNER_REFRESH_AHEAD_MS < now) {
+    if (token.expiresAt === null || token.expiresAt - OWNER_REFRESH_AHEAD_MS >= now) return token;
+    if (this.#refreshingGithub) return this.#refreshingGithub;
+    this.#refreshingGithub = (async () => {
       const next = await refreshedOwner(this.env, token, now);
       if ("error" in next) return next;
-      token = next;
-      await this.ownerGithubSet(account, token);
-    }
+      const updated = await seal(await kek(this.env), key, JSON.stringify(next));
+      const saved = this.ctx.storage.sql.exec("UPDATE owner_signins SET sealed = ?, at = ? WHERE provider = 'github' AND sealed = ?", updated, Date.now(), sealed);
+      return saved.rowsWritten ? next : { error: "Your GitHub sign-in changed. Try again." };
+    })().finally(() => { this.#refreshingGithub = undefined; });
+    return this.#refreshingGithub;
+  }
+
+  async githubApproveAsOwner(account: AccountId, bot: BotId, repo: string, number: number): Promise<{ ok: true } | { error: string }> {
     const target = repoName(repo);
     if (!target) return { error: "That is not a pull request." };
-    const access = gitAccess(await this.githubScope(bot), target, "write");
+    const token = await this.#githubToken(account);
+    if ("error" in token) return token;
+    const access = gitAccess(await this.#effectiveConnection(bot, token), target, "write");
     if ("status" in access) return { error: access.message };
+    if (!this.connectors.enabled(bot, "github")) return { error: "This bot's GitHub connection is paused." };
     const response = await github(`/repos/${repo}/pulls/${number}/reviews`, token.access, { method: "POST", body: { event: "APPROVE" } });
     if (response.ok) return { ok: true };
     if (response.status === 401) return { error: "GitHub no longer takes your sign-in. Sign in to GitHub as yourself again from the bot's settings." };
@@ -151,6 +166,11 @@ export class Vault extends DurableObject<Env> {
 
   async editConnector(account: AccountId, bot: BotId, id: string, edit: ConnectorEdit) {
     return this.connectors.edit(account, bot, id, edit);
+  }
+
+  async readConnector(account: AccountId, bot: BotId, id: string, operation: string, input: Record<string, unknown>, recipe: Recipe) {
+    if (!recipe) return { error: "Missing connector scope." };
+    return this.connectors.call(account, bot, id, operation, input, recipe);
   }
 
   async callConnector(account: AccountId, bot: BotId, id: string, operation: string, input: Record<string, unknown>) {
@@ -218,31 +238,67 @@ export class Vault extends DurableObject<Env> {
     this.github().link(installation, label, installer, Date.now());
   }
 
-  async githubAudience(installation: number, repoId: number): Promise<{ installer: string | null; bots: BotId[] }> {
-    const audience = this.github().audience(installation, repoId);
-    return { ...audience, bots: audience.bots.filter((bot) => this.connectors.enabled(bot, "github")) };
+  async #userRepos(installation: number, token: OwnerToken): Promise<InstalledRepo[] | { error: string }> {
+    const store = this.github();
+    const installer = store.installer(installation);
+    if (installer?.toLowerCase() !== token.login.toLowerCase()) return { error: "Reconnect this installation with your GitHub account." };
+    const sealed = this.githubSeal();
+    const repos = await installationRepos(this.env, installation, token.access);
+    if (!sealed || sealed !== this.githubSeal() || store.installer(installation) !== installer) return { error: "Your GitHub sign-in changed. Try again." };
+    return repos;
   }
 
-  async githubRepos(installation: number): Promise<{ id: number; slug: string; private: boolean }[] | { error: string }> {
-    if (!this.github().linked(installation)) return { error: "Connect that GitHub account first." };
-    return installationRepos(this.env, installation, Date.now());
+  async githubAudience(account: AccountId, installation: number, repoId: number): Promise<{ installer: string | null; bots: BotId[] }> {
+    const store = this.github();
+    const audience = store.audience(installation, repoId);
+    if (!audience.bots.some((bot) => this.connectors.enabled(bot, "github"))) return { installer: audience.installer, bots: [] };
+    const repos = await this.githubRepos(account, installation);
+    if ("error" in repos || !repos.some((r) => r.id === repoId)) return { installer: audience.installer, bots: [] };
+    const current = store.audience(installation, repoId);
+    return { ...current, bots: current.bots.filter((bot) => this.connectors.enabled(bot, "github")) };
   }
 
-  async githubAttach(bot: BotId, installation: number, picks: RepoPick[]): Promise<GithubConnectionView | { error: string }> {
+  async githubRepos(account: AccountId, installation: number): Promise<InstalledRepo[] | { error: string }> {
     if (!this.github().linked(installation)) return { error: "Connect that GitHub account first." };
-    const installed = await installationRepos(this.env, installation, Date.now());
+    const token = await this.#githubToken(account);
+    return "error" in token ? token : this.#userRepos(installation, token);
+  }
+
+  async githubAttach(account: AccountId, bot: BotId, installation: number, picks: RepoPick[]): Promise<GithubConnectionView | { error: string }> {
+    const installed = await this.githubRepos(account, installation);
     if ("error" in installed) return installed;
     return this.github().attach(bot, installation, picks, installed, Date.now());
   }
 
-  async githubConnection(bot: BotId): Promise<GithubConnectionView | null> {
-    return this.github().connection(bot);
+  async #effectiveConnection(bot: BotId, token: OwnerToken): Promise<GithubConnectionView | null> {
+    const store = this.github();
+    const saved = store.connection(bot);
+    if (!saved) return null;
+    const available = await this.#userRepos(saved.installation, token);
+    const current = store.connection(bot);
+    if ("error" in available || current?.installation !== saved.installation) return null;
+    const repos = current.repos.flatMap((grant) => {
+      const repo = available.find((r) => r.id === grant.id && r.slug.toLowerCase() === grant.slug.toLowerCase());
+      return repo ? [{ ...grant, access: repo.access === "write" ? grant.access : repo.access }] : [];
+    });
+    return { ...current, repos };
   }
 
-  async githubScope(bot: BotId): Promise<GithubScope | null> {
-    if (!this.connectors.enabled(bot, "github")) return null;
-    const found = this.github().connection(bot);
-    return found && this.github().linked(found.installation) ? { installation: found.installation, repos: found.repos } : null;
+  async githubConnection(account: AccountId, bot: BotId): Promise<GithubConnectionView | null> {
+    if (!this.github().connection(bot)) return null;
+    const token = await this.#githubToken(account);
+    return "error" in token ? null : this.#effectiveConnection(bot, token);
+  }
+
+  private currentEpoch(bot: BotId, epoch: number | null): boolean {
+    return epoch === null || this.ctx.storage.sql.exec<{ epoch: number }>("SELECT epoch FROM bots WHERE bot = ? AND ended_at IS NULL", bot).toArray()[0]?.epoch === epoch;
+  }
+
+  async githubScope(account: AccountId, bot: BotId, epoch: number | null): Promise<GithubScope | null> {
+    const enabled = () => this.currentEpoch(bot, epoch) && this.connectors.enabled(bot, "github");
+    if (!enabled()) return null;
+    const found = await this.githubConnection(account, bot);
+    return found && enabled() ? { installation: found.installation, repos: found.repos } : null;
   }
 
   async githubDetach(bot: BotId): Promise<{ ok: true }> {
@@ -529,7 +585,7 @@ export class Vault extends DurableObject<Env> {
    * stored before the answer, so one refresh token is never spent twice. */
   async lendModel(account: AccountId, bot: BotId, epoch: number | null, provider: ModelProvider, rejected?: { login: string; accessToken: string }): Promise<Lent | NotLent> {
     const sql = this.ctx.storage.sql;
-    const live = () => epoch === null || sql.exec<{ epoch: number }>("SELECT epoch FROM bots WHERE bot = ? AND ended_at IS NULL", bot).toArray()[0]?.epoch === epoch;
+    const live = () => this.currentEpoch(bot, epoch);
     const stale: NotLent = { refused: "stale", message: "This bot token was replaced or revoked." };
     if (!live()) return stale;
     const row = this.loginFor(bot, provider);

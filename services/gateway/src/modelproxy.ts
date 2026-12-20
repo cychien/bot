@@ -204,7 +204,7 @@ export async function modelProxy(request: Request, env: Env, ctx: ExecutionConte
       if (response.status === 401) {
         await response.body?.cancel();
         await vault(env, account).markModelLogin(login, "expired");
-        return providerError(route, 401, "ChatGPT refused the refreshed sign-in. Sign in again from Shared settings > Model sign-ins.");
+        return providerError(route, 401, "ChatGPT refused the refreshed sign-in. Sign in again from Global settings > Model sign-ins.");
       }
     } else {
       ctx.waitUntil(vault(env, caller.who.account).markModelLogin(login, "expired"));
@@ -237,6 +237,7 @@ async function forwardModel(request: Request, env: Env, ctx: ExecutionContext, c
     recordCall(env, ctx, {
       account: caller.who.account,
       machine: caller.who.legacyMachine ?? caller.who.bot,
+      bot: caller.who.bot,
       session: null,
       agent: null,
       operation: `model.${route}`,

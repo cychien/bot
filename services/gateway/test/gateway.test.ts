@@ -1,14 +1,14 @@
 import { applyD1Migrations, createExecutionContext, env, reset, runInDurableObject, waitOnExecutionContext } from "cloudflare:test";
 import { exports } from "cloudflare:workers";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
-import { httpAnswer } from "../src/call";
+import { origin, runMeteredCall } from "../src/call";
 import { FORBIDDEN, PERMISSIONS, SETUP_PERMISSIONS, isSpritePreview, pkcs8 } from "../src/github";
 import type { CallRecord } from "../../telemetry/src/contract";
 import type { CallOutcome, GatewayContract, Notice, OnBehalf } from "../src/contract";
 import type { Env as GatewayEnv } from "../src/env";
 import { grantCovers } from "../src/ledger";
 import { announce } from "../src/notices";
-import { canonical, sha256 } from "../src/util";
+import { canonical, sha256, unauthorized } from "../src/util";
 import worker from "../src/index";
 import { SoftAuthenticator } from "./authenticator";
 import { FakeHub } from "./fakehub";
@@ -25,7 +25,6 @@ let calls: Call[] = [];
 /** Every notice the gateway sent chat. */
 let told: Notice[] = [];
 let upstream: (url: string, body?: string) => Response;
-let google: (url: string, init?: RequestInit) => Response;
 let github: (url: string, init?: RequestInit) => Response;
 let sprites: (url: string, init?: RequestInit) => Response;
 let appKeyPem: string;
@@ -44,12 +43,38 @@ function gateway(path: string, init: RequestInit = {}) {
   return exports.default.fetch(new Request(`${ORIGIN}${path}`, { redirect: "manual", ...init }));
 }
 
-function call(op: string, task: unknown, token: string, runToken?: string, method = "POST", provider = "dataforseo") {
-  return gateway(`/v1/${provider}/${op}`, {
-    method,
-    headers: { authorization: `Bearer ${token}`, "content-type": "application/json", ...(runToken ? { "x-bot-run": runToken } : {}) },
-    body: method === "POST" ? JSON.stringify(task) : undefined,
+async function metered(operation: string, task: Record<string, unknown>, who: OnBehalf, caller: "tools" | "http", redeem: string | null, request: Request | null = null) {
+  const ctx = createExecutionContext();
+  const outcome = await runMeteredCall(env, ctx, origin(env, request), who, caller, redeem, {
+    operation, task, vouched: false, provider: "fixture", label: "Fixture", detail: operation,
+    price: operation === "user-data" ? 0 : 0.09,
+    async send() {
+      const response = await fetch("https://metered.example/" + operation, { method: "POST", body: JSON.stringify(task) });
+      const body = await response.json<{ status_code: number; cost: number }>();
+      return { body, status: response.status, ok: response.ok && body.status_code === 20000, chargedUsd: body.cost };
+    },
   });
+  await waitOnExecutionContext(ctx);
+  return outcome;
+}
+
+async function call(operation: string, task: Record<string, unknown>, token: string, runToken?: string, session: string | null = null, agent: string | null = null) {
+  const machine = await book().tokenName(token);
+  if (!machine) return unauthorized();
+  const who = { machine, credential: await sha256(token), runToken: runToken ?? null, session, agent };
+  const answer = await metered(operation, task, who, "http", null, new Request("https://gateway.someone.workers.dev/"));
+  switch (answer.kind) {
+    case "done":
+      return Response.json(answer.body, { status: answer.status, headers: { "x-gateway-via": answer.via } });
+    case "held":
+      return Response.json({ ...answer, approve_url: answer.approveUrl, price_usd: answer.priceUsd }, { status: 402 });
+    case "denied":
+      return Response.json({ error: "denied", ticket: answer.ticket }, { status: 403 });
+    case "uncertain":
+      return Response.json({ error: "upstream_uncertain", charge: answer.charge, operation, estimate_usd: answer.estimateUsd, message: answer.message }, { status: 424 });
+    case "refused":
+      throw new Error(answer.message);
+  }
 }
 
 function b64url(bytes: Uint8Array | string): string {
@@ -138,10 +163,6 @@ beforeEach(async () => {
   await telemetry.reset();
   calls = [];
   upstream = () => ok(0.075);
-  google = (url) =>
-    url === "https://oauth2.googleapis.com/token"
-      ? new Response(JSON.stringify({ access_token: "at-1", expires_in: 3600 }))
-      : new Response(JSON.stringify({ rows: [{ keys: ["線上課程"], clicks: 3 }] }));
   github = (url) => {
     throw new Error(`unmocked GitHub request ${url}`);
   };
@@ -156,8 +177,7 @@ beforeEach(async () => {
     const body = typeof init?.body === "string" ? init.body : undefined;
     calls.push({ url, init, body });
     if (url === `https://${TEAM}/cdn-cgi/access/certs`) return new Response(JSON.stringify({ keys: [jwk] }));
-    if (url.startsWith("https://api.dataforseo.com/v3/")) return upstream(url, body);
-    if (/^https:\/\/([a-z0-9]+\.)?googleapis\.com\//.test(url)) return google(url, init);
+    if (url.startsWith("https://metered.example/")) return upstream(url, body);
     if (/google/.test(url)) throw new Error(`unmocked Google request ${url}`);
     if (url.startsWith("https://api.github.com/")) return github(url, init);
     if (url.startsWith("https://api.sprites.dev/")) return sprites(url, init);
@@ -176,7 +196,7 @@ afterEach(async () => {
   await reset();
 });
 
-const upstreamCalls = () => calls.filter((c) => c.url.startsWith("https://api.dataforseo.com/"));
+const upstreamCalls = () => calls.filter((c) => c.url.startsWith("https://metered.example/"));
 /** The approval requests the gateway told chat of, in order; decisions are left out. */
 const requests = () => told.filter((n): n is Exclude<Notice, { kind: "decided" }> => n.kind !== "decided");
 
@@ -210,9 +230,9 @@ describe("invites", () => {
 describe("machine tokens", () => {
   it("refuses a request without a valid token and lists the menu with one", async () => {
     expect((await gateway("/v1/operations")).status).toBe(401);
-    expect((await call("search-volume", VOLUME, "sg_wrong")).status).toBe(401);
+    expect((await gateway("/v1/operations", { headers: { authorization: "Bearer sg_wrong" } })).status).toBe(401);
     const menu = (await (await gateway("/v1/operations", { headers: { authorization: `Bearer ${token}` } })).json()) as { operations: { name: string }[] };
-    expect(menu.operations.map((o) => o.name)).toContain("search-volume");
+    expect(menu.operations.map((o) => o.name)).toContain("gmail-search");
   });
 
   it("stops accepting a token the owner revokes", async () => {
@@ -223,46 +243,22 @@ describe("machine tokens", () => {
     expect((await gateway("/v1/status", { headers: { authorization: `Bearer ${desktop}` } })).status).toBe(401);
   });
 
-  it("answers a call the ledger refuses for a revoked token exactly as the route answers an unknown token", async () => {
-    const refused = httpAnswer("search-volume", { outcome: { kind: "refused", error: "unauthorized", message: "revoked", problems: [] }, raw: null });
-    const unknown = await call("search-volume", VOLUME, "sg_wrong");
-    expect([refused.status, refused.headers.get("content-type"), await refused.text()]).toEqual([
-      401,
-      "application/json",
-      '{"error":"unauthorized","message":"Send a machine token the gateway issued: Authorization: Bearer <token>."}',
-    ]);
-    expect([unknown.status, unknown.headers.get("content-type"), await unknown.text()]).toEqual([
-      401,
-      "application/json",
-      '{"error":"unauthorized","message":"Send a machine token the gateway issued: Authorization: Bearer <token>."}',
-    ]);
-  });
-});
-
-describe("the menu", () => {
-  it("rejects fields, sizes, and operations the menu does not allow, before any spending", async () => {
-    const bad = await call("search-volume", { ...VOLUME, keywords: Array(1001).fill("x"), url: "https://evil.example" }, token);
-    expect(bad.status).toBe(400);
-    expect(((await bad.json()) as { problems: string[] }).problems).toEqual([
-      "url: not a field of search-volume",
-      "keywords: must be a list of 1 to 1000 keywords of up to 80 characters each",
-    ]);
-    expect((await call("keyword-ideas", { location_code: 2158, language_code: "zh-TW", keywords: ["a"] }, token)).status).toBe(400);
-    expect((await call("serp", { location_code: 2158, language_code: "zh-TW", keyword: "a", depth: 700 }, token)).status).toBe(400);
-    expect((await call("everything", {}, token)).status).toBe(404);
-    expect(upstreamCalls()).toHaveLength(0);
+  it("rejects invalid Workspace tasks and unknown operations before accessing any connector", async () => {
+    const who = { machine: "laptop", credential: await sha256(token), session: null, agent: null, runToken: null };
+    const rpc = exports.GatewayRpc;
+    expect(await rpc.call("gmail-search", { max_results: 101, url: "https://other.example" }, who, "tools", null)).toMatchObject({
+      kind: "refused", error: "invalid_params", problems: ["url: not a field of gmail-search", "max_results: must be an integer from 1 to 100"],
+    });
+    expect(await rpc.call("gmail-send", {}, who, "tools", null)).toMatchObject({ kind: "refused", error: "invalid_params" });
+    expect(await rpc.call("everything", {}, who, "tools", null)).toMatchObject({ kind: "refused", error: "unknown_operation" });
+    expect(await rpc.call("gmail-search", {}, who, "tools", null)).toMatchObject({ kind: "refused", error: "not_connected" });
+    expect(await book().audit()).toEqual([]);
   });
 });
 
 describe("per-call approval", () => {
   it("points a held call's approve link at the gateway's own origin, even for a caller that reached another host", async () => {
-    const held = await exports.default.fetch(
-      new Request("https://gateway.someone.workers.dev/v1/dataforseo/search-volume", {
-        method: "POST",
-        headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
-        body: JSON.stringify(VOLUME),
-      }),
-    );
+    const held = await call("search-volume", VOLUME, token);
     const { ticket, approve_url } = (await held.json()) as { ticket: string; approve_url: string };
     expect(approve_url).toBe(`${ORIGIN}/approve/${ticket}`);
     await vi.waitFor(() => expect(requests()).toMatchObject([{ kind: "ticket", ticket, approveUrl: `${ORIGIN}/approve/${ticket}` }]));
@@ -288,9 +284,8 @@ describe("per-call approval", () => {
     expect(ran.status).toBe(200);
     expect(ran.headers.get("x-gateway-via")).toBe("ticket");
     const [sent] = upstreamCalls();
-    expect(sent.url).toBe("https://api.dataforseo.com/v3/keywords_data/google_ads/search_volume/live");
-    expect(new Headers(sent.init?.headers).get("authorization")).toBe(`Basic ${btoa("login:password")}`);
-    expect(JSON.parse(sent.body!)).toEqual([VOLUME]);
+    expect(sent.url).toBe("https://metered.example/search-volume");
+    expect(JSON.parse(sent.body!)).toEqual(VOLUME);
     expect((await book().status()).spent_usd).toBeCloseTo(0.075);
     expect((await call("search-volume", VOLUME, token)).status).toBe(402);
     expect(upstreamCalls()).toHaveLength(1);
@@ -339,66 +334,12 @@ describe("per-call approval", () => {
   });
 
   it("runs free operations without asking and charges nothing for a failed call", async () => {
-    upstream = (url) => (url.endsWith("appendix/user_data") ? ok(0) : new Response(JSON.stringify({ status_code: 40501, cost: 0 })));
-    expect((await call("user-data", null, token, undefined, "GET")).status).toBe(200);
+    upstream = (url) => (url.endsWith("/user-data") ? ok(0) : new Response(JSON.stringify({ status_code: 40501, cost: 0 })));
+    expect((await call("user-data", {}, token)).status).toBe(200);
     const { ticket } = (await (await call("search-volume", VOLUME, token)).json()) as { ticket: string };
     await approve(ticket, owner);
     expect((await call("search-volume", VOLUME, token)).status).toBe(200);
     expect((await book().status()).spent_usd).toBe(0);
-  });
-});
-
-describe("Google", () => {
-  const google_ = (op: string, task: unknown, method = "POST") => call(op, task, token, undefined, method, "google");
-  const query = { startDate: "2026-11-01", endDate: "2026-11-28", dimensions: ["query"], rowLimit: 25000, startRow: 0 };
-
-  it("runs read-only Search Console and Google Ads calls with credentials only the gateway holds", async () => {
-    const answer = await google_("gsc-query", { site_url: "sc-domain:coursekit.com", body: query });
-    expect(answer.status).toBe(200);
-    const text = await answer.text();
-    expect(JSON.parse(text).rows[0].clicks).toBe(3);
-    for (const secret of ["client-secret", "refresh-1", "at-1"]) expect(text).not.toContain(secret);
-    const refresh = calls.find((c) => c.url === "https://oauth2.googleapis.com/token")!;
-    expect(new URLSearchParams(refresh.body).get("refresh_token")).toBe("refresh-1");
-    const sent = calls.find((c) => c.url.includes("searchAnalytics"))!;
-    expect(sent.url).toBe("https://www.googleapis.com/webmasters/v3/sites/sc-domain%3Acoursekit.com/searchAnalytics/query");
-    expect(new Headers(sent.init?.headers).get("authorization")).toBe("Bearer at-1");
-    expect(JSON.parse(sent.body!)).toEqual(query);
-
-    const ideas = { language: "languageConstants/1018", geoTargetConstants: ["geoTargetConstants/2158"], keywordSeed: { keywords: ["線上課程"] } };
-    expect((await google_("ads-keyword-ideas", { customer_id: "123-456-7890", login_customer_id: "9876543210", body: ideas })).status).toBe(200);
-    const ads = calls.find((c) => c.url.includes("generateKeywordIdeas"))!;
-    expect(ads.url).toBe("https://googleads.googleapis.com/v26/customers/1234567890:generateKeywordIdeas");
-    expect(new Headers(ads.init?.headers).get("login-customer-id")).toBe("9876543210");
-    expect((await google_("gsc-sites", undefined, "GET")).status).toBe(200);
-    expect(calls.filter((c) => c.url === "https://oauth2.googleapis.com/token")).toHaveLength(1);
-  });
-
-  it("offers no call that changes anything, and refuses fields Google calls do not take", async () => {
-    const menu = (await (await gateway("/v1/operations", { headers: { authorization: `Bearer ${token}` } })).json()) as { operations: { name: string }[] };
-    expect(menu.operations.map((o) => o.name).filter((n) => /^(gsc|ads)-/.test(n)).sort()).toEqual(
-      ["ads-customers", "ads-historical-metrics", "ads-keyword-ideas", "ads-search", "gsc-inspect", "gsc-query", "gsc-sites"],
-    );
-    const refused = await google_("ads-search", { customer_id: "12345", query: "SELECT campaign.id FROM campaign", operations: [{ remove: "x" }] });
-    expect(refused.status).toBe(400);
-    expect(((await refused.json()) as { problems: string[] }).problems).toEqual(
-      expect.arrayContaining(["operations: not a field of ads-search", "customer_id: must be a Google Ads customer id of 10 digits"]),
-    );
-    expect((await google_("gsc-query", { site_url: "sc-domain:x.com", body: { ...query, mutate: true } })).status).toBe(400);
-    expect((await call("gsc-sites", undefined, token, undefined, "GET", "dataforseo")).status).toBe(404);
-    expect(calls.some((c) => c.url.includes("googleapis"))).toBe(false);
-  });
-
-  it("answers 503 until the owner gives it Google's credentials", async () => {
-    const saved = env.GOOGLE_REFRESH_TOKEN;
-    (env as { GOOGLE_REFRESH_TOKEN?: string }).GOOGLE_REFRESH_TOKEN = undefined;
-    try {
-      const answer = await google_("gsc-sites", undefined, "GET");
-      expect(answer.status).toBe(503);
-      expect(((await answer.json()) as { message: string }).message).toContain("GOOGLE_REFRESH_TOKEN");
-    } finally {
-      (env as { GOOGLE_REFRESH_TOKEN?: string }).GOOGLE_REFRESH_TOKEN = saved;
-    }
   });
 });
 
@@ -1076,6 +1017,16 @@ describe("a preview's URL setting", () => {
     ]);
   });
 
+  it("allows a founder bot to change only its own preview URL regardless of its machine name", async () => {
+    const names = ["bot-garden", "spare-1111111111", "renamed"];
+    for (const sprite of names) {
+      const bearer = await book().createToken(sprite, "garden");
+      expect((await set({ sprite: "project-site", service: "site-pr-7", auth: "public" }, bearer)).status).toBe(403);
+      expect((await set({ sprite, service: "site-pr-7", auth: "sprite" }, bearer)).status).toBe(200);
+    }
+    expect(puts.map((p) => p.url)).toEqual(names.map((name) => `PUT https://api.sprites.dev/v1/sprites/${name}`));
+  });
+
   it("touches no Sprite but the caller's, and no URL but a preview service's", async () => {
     expect((await outcome(await set({ sprite: "project-site", service: "site-pr-7", auth: "public" }, token))).body.error).toBe("forbidden");
     for (const body of [
@@ -1124,34 +1075,17 @@ describe("telemetry", () => {
   };
 
   it("records every call the gateway makes for a machine, with its session, cost, duration, and outcome", async () => {
-    const session = { "x-bot-session": "s-42", "x-bot-agent": "claude" };
-    const call_ = (op: string, task: unknown, provider = "dataforseo", headers: Record<string, string> = session) =>
-      gateway(`/v1/${provider}/${op}`, {
-        method: "POST",
-        headers: { authorization: `Bearer ${token}`, "content-type": "application/json", ...headers },
-        body: JSON.stringify(task),
-      });
     const grant = await requestGrant(token, { cap_usd: 1 });
     await allow(grant.body.grant, owner);
     const before = Date.now();
-    const paid = await gateway("/v1/dataforseo/search-volume", {
-      method: "POST",
-      headers: { authorization: `Bearer ${token}`, "content-type": "application/json", "x-bot-run": grant.body.run_token, ...session },
-      body: JSON.stringify(VOLUME),
-    });
+    const paid = await call("search-volume", VOLUME, token, grant.body.run_token, "s-42", "claude");
     expect(paid.status).toBe(200);
-    expect((await call_("gsc-sites", {}, "google")).status).toBe(405);
-    expect((await call_("gsc-query", { site_url: "sc-domain:x.com", body: { startDate: "2026-11-01", endDate: "2026-11-02" } }, "google", {})).status).toBe(200);
-    upstream = () => {
-      throw new Error("connection reset");
-    };
-    expect((await call_("user-data", {}, "dataforseo")).status).toBe(405);
-    expect((await gateway("/v1/dataforseo/user-data", { headers: { authorization: `Bearer ${token}`, ...session } })).status).toBe(424);
-    const records = await callRecords(3);
+    upstream = () => { throw new Error("connection reset"); };
+    expect((await call("user-data", {}, token, undefined, "s-42", "claude")).status).toBe(424);
+    const records = await callRecords(2);
     expect(records.map((c) => [c.operation, c.provider, c.session, c.agent, c.machine, c.via, c.chargedUsd, c.ok, c.status])).toEqual([
-      ["search-volume", "dataforseo", "s-42", "claude", "laptop", "grant", 0.075, true, 200],
-      ["gsc-query", "google", null, null, "laptop", "free", null, true, 200],
-      ["user-data", "dataforseo", "s-42", "claude", "laptop", "free", null, null, null],
+      ["search-volume", "fixture", "s-42", "claude", "laptop", "grant", 0.075, true, 200],
+      ["user-data", "fixture", "s-42", "claude", "laptop", "free", null, null, null],
     ]);
     expect(records[0].estimateUsd).toBeCloseTo(0.09);
     expect(records.every((c) => c.started >= before && c.started <= Date.now() && c.relayedBy === undefined)).toBe(true);
@@ -1163,7 +1097,7 @@ describe("telemetry", () => {
     const logged: string[] = [];
     vi.spyOn(console, "log").mockImplementation((line: unknown) => void logged.push(String(line)));
     try {
-      expect((await call("user-data", null, token, undefined, "GET")).status).toBe(200);
+      expect((await call("user-data", {}, token)).status).toBe(200);
       await vi.waitFor(() =>
         expect(logged.map((line) => JSON.parse(line))).toContainEqual({ "event.name": "gateway.telemetry_failed", operation: "user-data", error: "Error: telemetry is down" }),
       );
@@ -1226,14 +1160,14 @@ describe("autonomous grants", () => {
     expect(statuses.sort()).toEqual([200, 402]);
   });
 
-  it("ask the owner to allow exactly the cap the run asked for, with what it counts and the prices", async () => {
+  it("ask the owner to allow exactly the cap the run asked for, with what it counts", async () => {
     const requested = await requestGrant(token, { cap_usd: 0.62, basis: "40 keyword-ideas calls and 20 SERPs" });
     await vi.waitFor(() => expect(requests().at(-1)).toMatchObject({ kind: "grant", capUsd: 0.62, commands: 0 }));
     const page = await (await gateway(`/approve/grant/${requested.body.grant}`)).text();
     expect(page).toContain("This run asks to spend up to $0.62 without asking you.");
     expect(page).toContain("Allow with passkey");
     expect(page).toContain("40 keyword-ideas calls and 20 SERPs");
-    expect(page).toContain("per 10 results of depth");
+    expect(page).not.toContain("Prices per call");
     expect(page).not.toContain("<input");
 
     for (const bad of [{ cap_usd: undefined }, { cap_usd: 0 }, { cap_usd: -1 }, { cap_usd: "5" }, { basis: undefined }, { basis: " " }, { basis: "x".repeat(501) }]) {
@@ -1366,7 +1300,7 @@ describe("the owner's pages", () => {
   });
 });
 
-describe("calls over RPC", () => {
+describe("metering and RPC grants", () => {
   const rpc = () => (exports as unknown as { GatewayRpc: GatewayContract }).GatewayRpc;
   let laptop: OnBehalf;
   beforeEach(async () => {
@@ -1379,7 +1313,7 @@ describe("calls over RPC", () => {
   };
 
   it("run a free call and answer what the HTTP route would, recorded as relayed by tools", async () => {
-    const outcome = await rpc().call("user-data", {}, laptop, "tools", null);
+    const outcome = await metered("user-data", {}, laptop, "tools", null);
     expect(outcome).toEqual({
       kind: "done",
       ok: true,
@@ -1395,7 +1329,7 @@ describe("calls over RPC", () => {
   });
 
   it("hold a paid call on a bound ticket that only its redeem uses, once", async () => {
-    const first = held(await rpc().call("search-volume", VOLUME, laptop, "tools", null));
+    const first = held(await metered("search-volume", VOLUME, laptop, "tools", null));
     expect(first).toMatchObject({ operation: "search-volume", approveUrl: `${GATEWAY}/approve/${first.ticket}`, grant: null });
     expect(first.message).toBe(`Needs the user's approval. The user approves this one call ($0.09) on its card in their chat app, or at ${GATEWAY}/approve/${first.ticket}.`);
     expect(first.priceUsd).toBeCloseTo(0.09);
@@ -1406,13 +1340,13 @@ describe("calls over RPC", () => {
     const http = await call("search-volume", VOLUME, token);
     expect(http.status).toBe(402);
     expect(((await http.json()) as { ticket: string }).ticket).not.toBe(first.ticket);
-    expect(held(await rpc().call("search-volume", VOLUME, laptop, "tools", null)).ticket).not.toBe(first.ticket);
+    expect(held(await metered("search-volume", VOLUME, laptop, "tools", null)).ticket).not.toBe(first.ticket);
     expect(upstreamCalls()).toHaveLength(0);
 
-    const ran = await rpc().call("search-volume", VOLUME, laptop, "tools", first.ticket);
+    const ran = await metered("search-volume", VOLUME, laptop, "tools", first.ticket);
     expect(ran).toMatchObject({ kind: "done", ok: true, via: "ticket", chargedUsd: 0.075 });
     expect(upstreamCalls()).toHaveLength(1);
-    expect(await rpc().call("search-volume", VOLUME, laptop, "tools", first.ticket)).toEqual({
+    expect(await metered("search-volume", VOLUME, laptop, "tools", first.ticket)).toEqual({
       kind: "refused",
       error: "ticket_mismatch",
       message: `This call cannot redeem ticket ${first.ticket}: ticket ${first.ticket} is used.`,
@@ -1423,21 +1357,21 @@ describe("calls over RPC", () => {
 
   it("redeem only that ticket: approved, issued to the same machine, for the same request, never a grant instead", async () => {
     const desktop = await book().createToken("desktop");
-    const { ticket } = held(await rpc().call("search-volume", VOLUME, laptop, "tools", null));
+    const { ticket } = held(await metered("search-volume", VOLUME, laptop, "tools", null));
     const grant = await rpc().requestGrant({ run: "r-1", label: "research", capUsd: 1, basis: "search volume" }, laptop, "tools");
     await allow(grant.grant, owner);
     const withGrant = { ...laptop, runToken: grant.runToken };
 
-    const pending = held(await rpc().call("search-volume", VOLUME, withGrant, "tools", ticket));
+    const pending = held(await metered("search-volume", VOLUME, withGrant, "tools", ticket));
     expect([pending.ticket, pending.grant]).toEqual([ticket, null]);
     const mismatch = async (task: unknown, onBehalf: OnBehalf, redeem: string) =>
-      ((await rpc().call("search-volume", task as Record<string, unknown>, onBehalf, "tools", redeem)) as { error?: string; message?: string });
+      ((await metered("search-volume", task as Record<string, unknown>, onBehalf, "tools", redeem)) as { error?: string; message?: string });
     expect(await mismatch({ ...VOLUME, keywords: ["x"] }, laptop, ticket)).toMatchObject({ error: "ticket_mismatch", message: expect.stringContaining("another request") });
     expect(await mismatch(VOLUME, { ...laptop, machine: "desktop", credential: await sha256(desktop) }, ticket)).toMatchObject({ error: "ticket_mismatch", message: expect.stringContaining("no ticket") });
     expect(await mismatch(VOLUME, laptop, "t_nope")).toMatchObject({ error: "ticket_mismatch", message: expect.stringContaining("no ticket t_nope") });
 
     await decideTicket(ticket, "deny", owner);
-    expect(await rpc().call("search-volume", VOLUME, laptop, "tools", ticket)).toMatchObject({ kind: "denied", ticket });
+    expect(await metered("search-volume", VOLUME, laptop, "tools", ticket)).toMatchObject({ kind: "denied", ticket });
     expect(upstreamCalls()).toHaveLength(0);
     expect(requests()).toHaveLength(2);
   });
@@ -1445,14 +1379,14 @@ describe("calls over RPC", () => {
   it("never take an approval an HTTP caller waits on, and keep a request the owner denied denied on every path", async () => {
     const { ticket } = (await (await call("search-volume", VOLUME, token)).json()) as { ticket: string };
     await approve(ticket, owner);
-    expect(held(await rpc().call("search-volume", VOLUME, laptop, "tools", null)).ticket).not.toBe(ticket);
+    expect(held(await metered("search-volume", VOLUME, laptop, "tools", null)).ticket).not.toBe(ticket);
     const ran = await call("search-volume", VOLUME, token);
     expect([ran.status, ran.headers.get("x-gateway-via")]).toEqual([200, "ticket"]);
 
     const other = { ...VOLUME, keywords: ["denied"] };
     const refused = (await (await call("search-volume", other, token)).json()) as { ticket: string };
     await decideTicket(refused.ticket, "deny", owner);
-    expect(await rpc().call("search-volume", other, laptop, "tools", null)).toMatchObject({ kind: "denied", ticket: refused.ticket });
+    expect(await metered("search-volume", other, laptop, "tools", null)).toMatchObject({ kind: "denied", ticket: refused.ticket });
     expect(upstreamCalls()).toHaveLength(1);
   });
 
@@ -1476,13 +1410,13 @@ describe("calls over RPC", () => {
     const grant = await rpc().requestGrant({ run: "r-5", label: "research", capUsd: 1, basis: "search volume" }, laptop, "tools");
     await allow(grant.grant, owner);
     const spender = { ...laptop, runToken: grant.runToken };
-    expect(await rpc().call("search-volume", VOLUME, spender, "tools", null)).toMatchObject({ kind: "done", via: "grant" });
+    expect(await metered("search-volume", VOLUME, spender, "tools", null)).toMatchObject({ kind: "done", via: "grant" });
     expect((await asOwner("/admin/tokens/laptop/revoke", form({}))).status).toBe(303);
 
     const revoked = { kind: "refused", error: "unauthorized", message: "The bot token this call came with is revoked; nothing ran.", problems: [] };
-    expect(await rpc().call("search-volume", { ...VOLUME, keywords: ["again"] }, spender, "tools", null)).toEqual(revoked);
-    expect(await rpc().call("user-data", {}, laptop, "tools", null)).toEqual(revoked);
-    expect(await rpc().call("user-data", {}, { ...laptop, account: "owner" as AccountId }, "tools", null)).toEqual(revoked);
+    expect(await metered("search-volume", { ...VOLUME, keywords: ["again"] }, spender, "tools", null)).toEqual(revoked);
+    expect(await metered("user-data", {}, laptop, "tools", null)).toEqual(revoked);
+    expect(await metered("user-data", {}, { ...laptop, account: "owner" as AccountId }, "tools", null)).toEqual(revoked);
     const asked = await rpc().requestGrant({ run: "r-6", label: "more", capUsd: 1, basis: "b" }, laptop, "tools").then(() => null, (e: Error) => e.message);
     expect(asked).toBe("unauthorized: the bot token this grant was asked with is revoked");
     expect(upstreamCalls()).toHaveLength(1);
@@ -1492,12 +1426,12 @@ describe("calls over RPC", () => {
   it("end a revoked machine's grants and expire its open tickets, so a token reissued under its name inherits no approval", async () => {
     const grant = await rpc().requestGrant({ run: "r-7", label: "research", capUsd: 1, basis: "search volume" }, laptop, "tools");
     await allow(grant.grant, owner);
-    const bound = held(await rpc().call("search-volume", { ...VOLUME, keywords: ["bound"] }, laptop, "tools", null)).ticket;
+    const bound = held(await metered("search-volume", { ...VOLUME, keywords: ["bound"] }, laptop, "tools", null)).ticket;
     await approve(bound, owner);
     const unbound = { ...VOLUME, keywords: ["unbound"] };
     const { ticket: overHttp } = (await (await call("search-volume", unbound, token)).json()) as { ticket: string };
     await approve(overHttp, owner);
-    const waiting = held(await rpc().call("search-volume", { ...VOLUME, keywords: ["waiting"] }, laptop, "tools", null)).ticket;
+    const waiting = held(await metered("search-volume", { ...VOLUME, keywords: ["waiting"] }, laptop, "tools", null)).ticket;
 
     expect((await asOwner("/admin/tokens/laptop/revoke", form({}))).status).toBe(303);
     expect((await book().grant(grant.grant))!.status).toBe("ended");
@@ -1505,10 +1439,10 @@ describe("calls over RPC", () => {
 
     const reissued = await book().createToken("laptop");
     const heir = { ...laptop, credential: await sha256(reissued), runToken: grant.runToken };
-    const asked = held(await rpc().call("search-volume", VOLUME, heir, "tools", null));
+    const asked = held(await metered("search-volume", VOLUME, heir, "tools", null));
     expect(asked.grant).toEqual({ id: grant.grant, status: "ended", capUsd: 1, spentUsd: 0 });
     expect(asked.message).toBe(`This run's spending grant has ended. The user approves this one call ($0.09) on its card in their chat app, or at ${GATEWAY}/approve/${asked.ticket}.`);
-    expect(await rpc().call("search-volume", { ...VOLUME, keywords: ["bound"] }, heir, "tools", bound)).toEqual({
+    expect(await metered("search-volume", { ...VOLUME, keywords: ["bound"] }, heir, "tools", bound)).toEqual({
       kind: "refused",
       error: "ticket_mismatch",
       message: `This call cannot redeem ticket ${bound}: ticket ${bound} is expired.`,
@@ -1517,7 +1451,7 @@ describe("calls over RPC", () => {
     const again = await call("search-volume", unbound, reissued);
     expect(again.status).toBe(402);
     expect(((await again.json()) as { ticket: string }).ticket).not.toBe(overHttp);
-    expect(await rpc().call("user-data", {}, { ...heir, credential: laptop.credential }, "tools", null)).toMatchObject({ kind: "refused", error: "unauthorized" });
+    expect(await metered("user-data", {}, { ...heir, credential: laptop.credential }, "tools", null)).toMatchObject({ kind: "refused", error: "unauthorized" });
     expect(upstreamCalls()).toHaveLength(0);
   });
 
@@ -1526,14 +1460,14 @@ describe("calls over RPC", () => {
     const onDesktop = { ...laptop, machine: "desktop", credential: await sha256(desktop) };
     const kept = await rpc().requestGrant({ run: "r-8", label: "laptop's", capUsd: 1, basis: "b" }, laptop, "tools");
     await allow(kept.grant, owner);
-    const keptTicket = held(await rpc().call("search-volume", VOLUME, laptop, "tools", null)).ticket;
+    const keptTicket = held(await metered("search-volume", VOLUME, laptop, "tools", null)).ticket;
     const gone = await rpc().requestGrant({ run: "r-9", label: "desktop's", capUsd: 1, basis: "b" }, onDesktop, "tools");
 
     const ended = await book().revokeToken("desktop");
     expect(ended.map((g) => [g.id, g.token, g.status])).toEqual([[gone.grant, "desktop", "ended"]]);
     expect(await book().revokeToken("desktop")).toEqual([]);
     expect([(await book().grant(kept.grant))!.status, (await book().ticket(keptTicket))!.status]).toEqual(["active", "pending"]);
-    expect(await rpc().call("search-volume", { ...VOLUME, keywords: ["k"] }, { ...laptop, runToken: kept.runToken }, "tools", null)).toMatchObject({ kind: "done", via: "grant" });
+    expect(await metered("search-volume", { ...VOLUME, keywords: ["k"] }, { ...laptop, runToken: kept.runToken }, "tools", null)).toMatchObject({ kind: "done", via: "grant" });
   });
 
   it("settle a call whose answer was lost at its estimate, record it as neither ok nor failed, and never send it again", async () => {
@@ -1542,7 +1476,7 @@ describe("calls over RPC", () => {
     upstream = () => {
       throw new Error("Network connection lost.");
     };
-    const outcome = await rpc().call("search-volume", VOLUME, { ...laptop, runToken: grant.runToken }, "tools", null);
+    const outcome = await metered("search-volume", VOLUME, { ...laptop, runToken: grant.runToken }, "tools", null);
     expect(outcome).toMatchObject({ kind: "uncertain", operation: "search-volume", charge: expect.stringMatching(/^c_/) });
     expect((outcome as { estimateUsd: number }).estimateUsd).toBeCloseTo(0.09);
     expect((outcome as { message: string }).message).toContain("may have run this call (Network connection lost.)");
@@ -1566,28 +1500,9 @@ describe("calls over RPC", () => {
     expect(upstreamCalls()).toHaveLength(2);
   });
 
-  it("refuse a call whose request was never sent, and charge nothing for it", async () => {
-    google = (url) =>
-      url === "https://oauth2.googleapis.com/token" ? new Response(JSON.stringify({ error: "invalid_grant" }), { status: 400 }) : new Response("{}");
-    const saved = env.GOOGLE_REFRESH_TOKEN;
-    (env as { GOOGLE_REFRESH_TOKEN?: string }).GOOGLE_REFRESH_TOKEN = "refresh-revoked";
-    const outcome = await rpc().call("gsc-sites", {}, laptop, "tools", null).finally(() => {
-      (env as { GOOGLE_REFRESH_TOKEN?: string }).GOOGLE_REFRESH_TOKEN = saved;
-    });
-    expect(outcome).toEqual({
-      kind: "refused",
-      error: "upstream_unreachable",
-      message: "Google did not answer: Google refused the gateway's refresh token (invalid_grant); reconnect Google and update GOOGLE_REFRESH_TOKEN",
-      problems: [],
-    });
-    expect(calls.filter((c) => c.url.includes("webmasters"))).toHaveLength(0);
-    await vi.waitFor(async () => expect((await telemetry.seen()).calls).toHaveLength(1));
-    expect((await telemetry.seen()).calls[0]).toMatchObject({ operation: "gsc-sites", ok: false, status: null });
-  });
-
   it("answer the menu, a decision, a grant asked for, and what the ledger spent", async () => {
     const menu = await rpc().operations();
-    expect(menu.find((m) => m.name === "search-volume")).toMatchObject({ provider: "dataforseo", method: "POST", params: expect.arrayContaining([expect.objectContaining({ name: "keywords", required: true })]) });
+    expect(menu.find((m) => m.name === "gmail-message")).toMatchObject({ provider: "gmail", method: "POST", params: expect.arrayContaining([expect.objectContaining({ name: "id", required: true })]) });
 
     const asked = await rpc().requestGrant({ run: "r-3", label: "", capUsd: 0.1, basis: "two keyword sets" }, laptop, "tools");
     expect(asked).toEqual({ grant: expect.stringMatching(/^g_/), runToken: expect.stringMatching(/^sr_/), status: "pending", approveUrl: `${GATEWAY}/approve/grant/${asked.grant}` });
@@ -1603,13 +1518,13 @@ describe("calls over RPC", () => {
     expect(await rpc().decision(asked.grant, "laptop")).toEqual({ id: asked.grant, status: "active" });
 
     const since = Date.now();
-    const { ticket } = held(await rpc().call("search-volume", VOLUME, laptop, "tools", null));
+    const { ticket } = held(await metered("search-volume", VOLUME, laptop, "tools", null));
     await approve(ticket, owner);
-    await rpc().call("search-volume", VOLUME, laptop, "tools", ticket);
+    await metered("search-volume", VOLUME, laptop, "tools", ticket);
     upstream = () => ok(0.06);
-    await rpc().call("search-volume", { ...VOLUME, keywords: ["g"] }, { ...laptop, runToken: asked.runToken }, "tools", null);
+    await metered("search-volume", { ...VOLUME, keywords: ["g"] }, { ...laptop, runToken: asked.runToken }, "tools", null);
     upstream = () => ok(0);
-    await rpc().call("user-data", {}, laptop, "tools", null);
+    await metered("user-data", {}, laptop, "tools", null);
     expect(await rpc().decision(ticket, "laptop")).toEqual({ id: ticket, status: "used" });
     const spent = await rpc().spending({ since, until: Date.now() + 1 });
     expect(spent.spentUsd).toBeCloseTo(0.135);
@@ -1708,7 +1623,7 @@ describe("the daily grant ceiling", () => {
 describe("notices", () => {
   const ticketNotice: Notice = {
     kind: "ticket", ticket: "t_1", machine: "laptop", session: "s-9", operation: "search-volume", priceUsd: 0.09,
-    detail: "DataForSEO search-volume: 2 keywords (a, b)", approveUrl: "https://gw.example.com/approve/t_1",
+    detail: "Fixture search-volume", approveUrl: "https://gw.example.com/approve/t_1",
   };
   const grantNotice: Notice = { kind: "grant", grant: "g_1", machine: "laptop", session: null, label: "research", capUsd: 0.5, commands: 1, approveUrl: "https://gw.example.com/approve/grant/g_1" };
   const decided: Notice = { kind: "decided", id: "t_1", status: "approved", session: "s-9" };
@@ -1758,14 +1673,9 @@ describe("notices", () => {
     await vi.waitFor(() => expect(requests()).toHaveLength(3));
   });
 
-  it("say what a call asks for in words, one keyword or several", async () => {
-    await call("search-volume", { ...VOLUME, keywords: ["開課平台"] }, token);
+  it("include the provider and operation in a paid call notice", async () => {
     await call("search-volume", VOLUME, token);
-    await vi.waitFor(() => expect(requests()).toHaveLength(2));
-    expect(requests().map((n) => (n as { detail: string }).detail)).toEqual([
-      "DataForSEO search-volume: 1 keyword (開課平台), language_code zh_TW, location_code 2158",
-      "DataForSEO search-volume: 2 keywords (線上課程平台, 開課平台), language_code zh_TW, location_code 2158",
-    ]);
+    expect(requests()).toMatchObject([{ detail: "Fixture search-volume" }]);
   });
 });
 

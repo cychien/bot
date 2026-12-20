@@ -26,5 +26,5 @@ POLAR_WEBHOOK_SECRET=
 CLOUDFLARE_TUNNEL_TOKEN=
 
 # Optional: any other gateway variable (services/gateway/src/env.ts) goes to the gateway as is, for example a
-# connector's credentials (GITHUB_APP_ID, SLACK_API, DATAFORSEO_LOGIN, ...). VAPID_PUBLIC_KEY and VAPID_PRIVATE_KEY go
+# connector's credentials (GITHUB_APP_ID, SLACK_API, GOOGLE_CLIENT_ID, ...). VAPID_PUBLIC_KEY and VAPID_PRIVATE_KEY go
 # to chat for Web Push.

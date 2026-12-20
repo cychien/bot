@@ -149,6 +149,7 @@ export async function github(path: string, bearer: string, init: { method?: stri
   try {
     return await fetch(`${api}${path}`, {
       method: init.method ?? "GET",
+      redirect: "manual",
       headers: {
         accept: "application/vnd.github+json",
         authorization: `Bearer ${bearer}`,

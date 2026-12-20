@@ -1,8 +1,8 @@
 import { zipSync } from "fflate";
 import { describe, expect, it, vi } from "vitest";
 import { parseChange, type Settings } from "../src/config";
-import { MAX_SKILL_BYTES, MAX_SKILL_FILES } from "../src/skill";
-import { importSkill } from "../web/src/skillImport";
+import { MAX_SKILL_BYTES, MAX_SKILL_FILES, parseSkill } from "../src/skill";
+import { editableSkillFiles, filePathProblem, importSkill, supportingFiles } from "../web/src/skillImport";
 import { Box, call, fakeWorld, reset, tick } from "./harness";
 
 const manifest = '---\r\nname: "weekly-report"\r\ndescription: Sum up the week.\r\n---\r\n';
@@ -17,6 +17,52 @@ function source(path: string, data: string | Uint8Array) {
     arrayBuffer: async () => bytes.slice().buffer,
   };
 }
+
+describe("supporting files in the skill editor", () => {
+  const draft = [{ path: "SKILL.md", text: manifest }, { path: "scripts/report.py", text: "print(1)" }];
+
+  it("keeps the Codex policy on import and save while showing other files in the same directory", async () => {
+    const policy = { path: "agents/openai.yaml", text: "policy:\n  allow_implicit_invocation: false\n" };
+    const notes = { path: "agents/notes.md", text: "Notes" };
+    const { files } = await importSkill([draft[0], policy, notes].map(file => source(`report/${file.path}`, file.text)));
+    const visible = editableSkillFiles(files);
+    expect(visible).toEqual([draft[0], notes]);
+    expect(filePathProblem(policy.path, [])).toMatch(/reserved/);
+    const edited = files.map(file => file === visible[1] ? { ...file, text: "New notes" } : file);
+    expect(parseSkill(edited)).toMatchObject({ files: [draft[0], { ...notes, text: "New notes" }, policy] });
+  });
+
+  it("allows folders and rejects duplicate names, unsafe paths and file/folder conflicts before saving", () => {
+    const paths = draft.map(file => file.path);
+    expect(filePathProblem("scripts/new-file.ts", paths)).toBeNull();
+    expect(filePathProblem("references/docs/v2.0/header.md", paths)).toBeNull();
+    for (const path of ["SKILL.md", "skill.MD", "SCRIPTS/report.py", "Scripts", "SKILL.md/notes", "scripts/report.py/out"]) {
+      expect(filePathProblem(path, paths)).toMatch(/conflict/);
+      expect(parseSkill([...draft, { path, text: "" }])).toBe("Conflicting file names.");
+    }
+    for (const path of ["../danger", ".env", "scripts//x", "/x", "a/..", "x".repeat(101)]) {
+      expect(filePathProblem(path, paths)).toBeTruthy();
+    }
+  });
+
+  it("adds UTF-8 files without requiring a second manifest or renaming Markdown", async () => {
+    const files = await supportingFiles(draft, [source("notes.md", "筆記\r\n"), source("config.yml", "debug: true")]);
+    expect(files).toEqual([{ path: "notes.md", text: "筆記\r\n" }, { path: "config.yml", text: "debug: true" }]);
+    expect(parseSkill([...draft, ...files])).toEqual({ description: "Sum up the week.", files: [...draft, ...files] });
+  });
+
+  it("keeps the draft intact on failed uploads and checks remaining capacity before reading", async () => {
+    const original = structuredClone(draft);
+    const unread = { ...source("extra", ""), arrayBuffer: vi.fn(async () => { throw new Error("unexpected read"); }) };
+    await expect(supportingFiles(draft, [unread, source("Skill.md", "")])).rejects.toThrow(/conflict/);
+    await expect(supportingFiles(draft, [unread, source("EXTRA", "")])).rejects.toThrow(/conflict/);
+    await expect(supportingFiles(draft, [unread, source("icon", new Uint8Array(MAX_SKILL_BYTES))])).rejects.toThrow(/400,000/);
+    await expect(supportingFiles(draft, Array(MAX_SKILL_FILES - 1).fill(unread))).rejects.toThrow(/40 files/);
+    expect(unread.arrayBuffer).not.toHaveBeenCalled();
+    await expect(supportingFiles(draft, [source("notes.txt", "valid"), source("bad", new Uint8Array([0]))])).rejects.toThrow(/UTF-8/);
+    expect(draft).toEqual(original);
+  });
+});
 
 describe("skill import", () => {
   const files = [

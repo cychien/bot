@@ -1,7 +1,16 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useId, useState } from "react";
 import type { PlanView } from "../../../gateway/src/meter";
+import type { BotView } from "../../src/clientwire";
 import { activeTime } from "./activeTime";
 import { ApiError, billingLink, plan as readPlan, setCap } from "./api";
+import { BotFace } from "./ui/avatar";
+import { Button } from "./ui/button";
+import { cx } from "./ui/cx";
+import { Dialog } from "./ui/dialog";
+import { Field, Input } from "./ui/field";
+import { BuckyMark } from "./ui/mark";
+import { Group, GroupAction, Hint, List, Pill, Problem, RowButton } from "./ui/panel";
+import { GhostRiverStone } from "./ui/riverStone";
 
 function problemOf(error: unknown): string {
   return error instanceof ApiError ? error.message : "Could not reach the server. Check the connection and try again.";
@@ -10,25 +19,41 @@ function problemOf(error: unknown): string {
 const usd = (value: number) => (Number.isInteger(value) ? `$${value}` : `$${value.toFixed(2)}`);
 const day = (at: number) => new Date(at).toLocaleDateString("en-US", { month: "short", day: "numeric" });
 
-/** Each bot's active hours, with the bots since deleted together. */
-function shares(all: PlanView["byBot"], botName: (id: string) => string | null): string {
-  const byBot = all.filter((b) => b.seconds > 0);
-  const named = byBot.flatMap((b) => {
-    const name = botName(b.bot);
-    return name ? [`${name} ${activeTime(b.seconds)}`] : [];
-  });
-  const gone = byBot.filter((b) => !botName(b.bot)).reduce((sum, b) => sum + b.seconds, 0);
-  return [...named, ...(gone > 0 ? [`Deleted bots ${activeTime(gone)}`] : [])].join(" · ");
+function Usage({ byBot, bots }: { byBot: PlanView["byBot"]; bots: BotView[] }) {
+  const shares: { bot: BotView | null; seconds: number }[] = [];
+  let deleted = 0;
+  for (const { bot: id, seconds } of byBot) {
+    if (seconds <= 0) continue;
+    const bot = bots.find((b) => b.id === id);
+    if (bot) shares.push({ bot, seconds });
+    else deleted += seconds;
+  }
+  if (deleted) shares.push({ bot: null, seconds: deleted });
+  if (!shares.length) return null;
+
+  return (
+    <ul aria-label="Active time by bot" className="m-0 flex list-none flex-wrap gap-x-4 gap-y-2 px-4 py-3 @max-lg:flex-col">
+      {shares.map(({ bot, seconds }) => (
+        <li key={bot?.id ?? ""} className="flex min-w-0 items-center gap-1.5 text-13">
+          <span className="grid size-5 shrink-0 place-items-center rounded-sm bg-subtle text-ink-3">
+            {bot ? <BotFace seed={bot.avatarSeed} image={bot.avatar} /> : <GhostRiverStone />}
+          </span>
+          <span className="truncate text-ink-2 @max-lg:mr-auto">{bot?.name ?? "Deleted bots"}</span>
+          <Pill>{activeTime(seconds)}</Pill>
+        </li>
+      ))}
+    </ul>
+  );
 }
 
-/** The account's plan in Shared settings: this period's active hours, each bot's share, the cap for Plus's extra hours,
+/** The account's plan: this period's active hours, each bot's share, the cap for Plus's extra hours,
  * and Polar's checkout or portal. Polar sets the plan by webhook, so the section reads it again when the page returns. */
-export function Plan({ offline, botName }: { offline: boolean; botName: (id: string) => string | null }) {
+export function Plan({ offline, bots }: { offline: boolean; bots: BotView[] }) {
   const [view, setView] = useState<PlanView | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [cap, setCapText] = useState<string | null>(null);
-  const dialog = useRef<HTMLDialogElement>(null);
+  const id = useId();
 
   async function reload() {
     try {
@@ -45,11 +70,6 @@ export function Plan({ offline, botName }: { offline: boolean; botName: (id: str
     document.addEventListener("visibilitychange", back);
     return () => document.removeEventListener("visibilitychange", back);
   }, []);
-
-  useEffect(() => {
-    if (cap !== null) dialog.current?.showModal();
-    else dialog.current?.close();
-  }, [cap !== null]);
 
   async function openBilling() {
     setBusy(true);
@@ -82,94 +102,95 @@ export function Plan({ offline, botName }: { offline: boolean; botName: (id: str
   const included = view?.includedSeconds ?? null;
   const share = view && included ? Math.min(1, view.usedSeconds / included) : 0;
   return (
-    <section className="info-section">
-      <div className="info-section-head">
-        <h3>Plan</h3>
-        {manage && (
-          <button className="quiet small-link" disabled={offline || busy} onClick={() => void openBilling()}>
-            Manage
-          </button>
-        )}
-      </div>
-      {problem && cap === null && (
-        <p className="error" role="alert">
-          {problem}
-        </p>
-      )}
+    <Group title="Plan" className="@container" action={manage && (
+      <GroupAction disabled={offline || busy} onClick={() => void openBilling()}>Manage</GroupAction>
+    )}>
+      {problem && cap === null && <Problem>{problem}</Problem>}
       {!view ? (
-        !problem && <p className="muted info-empty">Loading…</p>
+        !problem && <p role="status" className="shimmer m-0 w-fit text-13 text-ink-3">Loading plan</p>
       ) : (
-        <div className="info-card plan">
-          <p className="info-name">{view.name}</p>
-          {included === null ? (
-            <p className="library-detail">Unmetered. {activeTime(view.usedSeconds)} active this month.</p>
-          ) : (
-            <>
-              <div className={`plan-meter${share >= 0.9 ? " full" : ""}`} role="meter" aria-label="Active time used" aria-valuemin={0} aria-valuemax={included} aria-valuenow={Math.min(view.usedSeconds, included)} aria-valuetext={`${activeTime(view.usedSeconds)} of ${activeTime(included)}`}>
-                <span style={{ width: `${share * 100}%` }} />
+        <>
+          <List>
+            <div className="px-4 py-3.5">
+              <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
+                <div className="flex items-center gap-2.5">
+                  <BuckyMark size={32} />
+                  <div className="flex items-center gap-2.5 @max-[340px]:flex-col @max-[340px]:items-start @max-[340px]:gap-0.5">
+                    <span className="text-16 font-semibold tracking-[-0.01em]">{view.name}</span>
+                    {included === null && <Pill tone="wash">Unmetered</Pill>}
+                  </div>
+                </div>
+                <div className="text-right">
+                  <p className="m-0 text-14 font-medium">
+                    {activeTime(view.usedSeconds)}
+                    {included !== null && <span className="font-normal text-ink-3"> of {activeTime(included)}</span>}
+                  </p>
+                  <p className="m-0 text-12 text-ink-3">
+                    {included === null ? "Active this month" : `${view.plan === "plus" ? "Renews" : "Resets"} ${day(view.periodEnd)}`}
+                  </p>
+                </div>
               </div>
-              <p className="library-detail">
-                {activeTime(view.usedSeconds)} of {activeTime(included)} used · {view.plan === "plus" ? "renews" : "resets"} {day(view.periodEnd)}
-              </p>
-              {view.overageUsd > 0 && <p className="library-detail">{usd(view.overageUsd)} in extra hours so far</p>}
-            </>
-          )}
-          {view.byBot.some((b) => b.seconds > 0) && <p className="library-detail">{shares(view.byBot, botName)}</p>}
-          <p className="library-detail">Active time counts tasks, background work and open terminals. Reading chats, drafting messages and idle time are free.</p>
-          {view.plan === "plus" && (
-            <div className="plan-row">
-              <span className="library-detail">
-                {view.capUsd === null
-                  ? `No cap for extra hours, so bots pause at ${(included ?? 0) / 3600} hours.`
-                  : `Extra hours up to ${usd(view.capUsd)} a month, at ${usd(view.overageUsdPerHour ?? 0)} an hour.`}
-              </span>
-              <button className="quiet small-link" disabled={offline} onClick={() => setCapText(view.capUsd === null ? "" : String(view.capUsd))}>
-                {view.capUsd === null ? "Set cap" : "Change"}
-              </button>
+              {included !== null && (
+                <div
+                  role="meter"
+                  aria-label="Active time used"
+                  aria-valuemin={0}
+                  aria-valuemax={included}
+                  aria-valuenow={Math.min(view.usedSeconds, included)}
+                  aria-valuetext={`${activeTime(view.usedSeconds)} of ${activeTime(included)}`}
+                  className="mt-3 h-1.5 overflow-hidden rounded-full bg-subtle"
+                >
+                  <div className={cx("h-full rounded-full", share >= 0.9 ? "bg-bad" : "bg-ink")} style={{ width: `${share * 100}%` }} />
+                </div>
+              )}
+              {view.overageUsd > 0 && <Hint>{usd(view.overageUsd)} in extra hours so far</Hint>}
             </div>
-          )}
-          {view.plan === "free" && view.billing && (
-            <div className="plan-upgrade">
-              <p className="library-detail">Plus holds 15 bots and 150 active hours a month, with extra hours up to a cap you set.</p>
-              <button className="primary small" disabled={offline || busy} onClick={() => void openBilling()}>
-                Upgrade to Plus
-              </button>
-            </div>
-          )}
-        </div>
-      )}
-      <dialog ref={dialog} className="confirm" aria-labelledby="plan-cap-title" onClose={() => setCapText(null)}>
-        {cap !== null && (
-          <form
-            onSubmit={(e) => {
-              e.preventDefault();
-              if (!busy) void saveCap();
-            }}
-          >
-            <h3 id="plan-cap-title">Cap for extra hours</h3>
-            <p className="muted">
-              Past {(included ?? 0) / 3600} hours, each active hour costs {usd(view?.overageUsdPerHour ?? 0)}. Bots pause when this month's extra hours reach the cap. Leave it empty for none.
-            </p>
-            <label className="field-label">
-              Monthly cap in dollars
-              <input className="field" inputMode="decimal" value={cap} placeholder="5" autoFocus onChange={(e) => setCapText(e.target.value)} />
-            </label>
-            {problem && (
-              <p className="error" role="alert">
-                {problem}
-              </p>
+            <Usage byBot={view.byBot} bots={bots} />
+            {view.plan === "plus" && (
+              <div className="flex items-center justify-between gap-3 py-2.5 pr-2 pl-4 text-13 text-ink-2">
+                <span>
+                  {view.capUsd === null
+                    ? `No cap for extra hours, so bots pause at ${(included ?? 0) / 3600} hours.`
+                    : `Extra hours up to ${usd(view.capUsd)} a month, at ${usd(view.overageUsdPerHour ?? 0)} an hour.`}
+                </span>
+                <RowButton disabled={offline || busy} onClick={() => setCapText(view.capUsd === null ? "" : String(view.capUsd))}>
+                  {view.capUsd === null ? "Set cap" : "Change"}
+                </RowButton>
+              </div>
             )}
-            <div className="confirm-actions">
-              <button type="button" className="quiet" onClick={() => setCapText(null)}>
-                Cancel
-              </button>
-              <button className="primary" disabled={busy || offline}>
-                Save
-              </button>
-            </div>
-          </form>
-        )}
-      </dialog>
-    </section>
+            {view.plan === "free" && view.billing && (
+              <div className="flex items-center justify-between gap-3 px-4 py-3 max-sm:flex-col max-sm:items-start">
+                <p className="m-0 text-13 text-ink-2">Plus holds 15 bots and 150 active hours a month, with extra hours up to a cap you set.</p>
+                <Button variant="primary" size="sm" disabled={offline} loading={busy} onClick={() => void openBilling()}>
+                  Upgrade to Plus
+                </Button>
+              </div>
+            )}
+          </List>
+          <Hint>Tasks, background work and open terminals count as active time. Reading, drafting and idle time are free.</Hint>
+        </>
+      )}
+      <Dialog
+        open={cap !== null}
+        onOpenChange={(open) => !open && !busy && setCapText(null)}
+        title="Cap for extra hours"
+        description={`Past ${(included ?? 0) / 3600} hours, each active hour costs ${usd(view?.overageUsdPerHour ?? 0)}. Bots pause when this month’s extra hours reach the cap. Leave it empty for none.`}
+        footer={
+          <>
+            <Button variant="ghost" disabled={busy} onClick={() => setCapText(null)}>Cancel</Button>
+            <Button variant="primary" type="submit" form={id} loading={busy} disabled={offline}>Save</Button>
+          </>
+        }
+      >
+        <form id={id} onSubmit={(e) => {
+          e.preventDefault();
+          if (!busy && !offline) void saveCap();
+        }}>
+          <Field label="Monthly cap in dollars" htmlFor={`${id}-cap`} error={problem}>
+            <Input id={`${id}-cap`} inputMode="decimal" value={cap ?? ""} placeholder="5" autoFocus onChange={(e) => setCapText(e.target.value)} />
+          </Field>
+        </form>
+      </Dialog>
+    </Group>
   );
 }

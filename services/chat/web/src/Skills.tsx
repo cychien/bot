@@ -1,23 +1,18 @@
-import { File01Icon, FileUploadIcon, FileZipIcon, FolderOpenIcon, PencilEdit02Icon, Store01Icon } from "@hugeicons/core-free-icons";
-import { type ChangeEvent, useId, useRef, useState } from "react";
-import type { Change, Item, Settings, SkillFile } from "../../src/config";
-import { parseSkill, SKILL_NAME } from "../../src/skill";
+import { FileUploadIcon, FileZipIcon, FolderOpenIcon, PencilEdit02Icon, Store01Icon } from "@hugeicons/core-free-icons";
+import { type ChangeEvent, useRef, useState } from "react";
+import type { Change, Item, Settings } from "../../src/config";
 import { Installed } from "./Abilities";
 import { abilityUses } from "./abilityUses";
-import { isCode } from "./libraryModel";
+import { type SkillDraft, SkillEditor } from "./SkillEditor";
 import { abilityImage, skillImage } from "./rowImages";
 import { importSkill } from "./skillImport";
 import { AddButton, Button } from "./ui/button";
 import { Catalog } from "./ui/catalog";
-import { cx } from "./ui/cx";
 import { Dialog } from "./ui/dialog";
-import { Field, Input, Textarea } from "./ui/field";
-import { Icon } from "./ui/icon";
 import { Menu, MenuItem, MenuSeparator } from "./ui/menu";
-import { CHIP, Group, List, Pill, Problem, Row, RowIcon, Toggle } from "./ui/panel";
+import { CHIP, Empty, Group, List, Pill, Problem, Row, RowIcon, Toggle } from "./ui/panel";
 
-type Props = { info: Settings; offline: boolean; busy: boolean; apply: (change: Change) => Promise<boolean> };
-type Editing = { enabled?: boolean; key: string; mode: "new" | "import" | "edit"; files: SkillFile[] };
+type Props = { info: Settings; problem: string | null; offline: boolean; busy: boolean; apply: (change: Change) => Promise<boolean> };
 type OwnSkill = Extract<Item, { kind: "skill" }>;
 type OwnAbility = Extract<Item, { kind: "ability" }>;
 
@@ -126,7 +121,8 @@ function Abilities({ info, offline, busy, apply }: Props) {
 
 export function Skills(props: Props) {
   const { info, offline, busy, apply } = props;
-  const [editing, setEditing] = useState<Editing | null>(null);
+  const shared = info.scope === "*";
+  const [editing, setEditing] = useState<SkillDraft | null>(null);
   const [importing, setImporting] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
   const folder = useRef<HTMLInputElement>(null);
@@ -152,17 +148,17 @@ export function Skills(props: Props) {
 
   return (
     <>
-      <Abilities {...props} />
+      {!shared && <Abilities {...props} />}
       <Group
         title="Skills"
-        compact
+        compact={!shared}
         action={
           <Menu align="end" width={224} trigger={<AddButton label="Add skill" size="sm" disabled={offline || busy || importing} />}>
             <MenuItem icon={PencilEdit02Icon} onSelect={() => {
               setProblem(null);
               setEditing({ key: "", mode: "new", files: [{ path: "SKILL.md", text: NEW_SKILL }] });
             }}>Create skill</MenuItem>
-            <MenuItem icon={Store01Icon} disabled onSelect={() => {}}>Install from marketplace</MenuItem>
+            {!shared && <MenuItem icon={Store01Icon} disabled onSelect={() => {}}>Install from marketplace</MenuItem>}
             <MenuSeparator />
             <MenuItem icon={FolderOpenIcon} onSelect={() => folder.current?.click()}>Import folder</MenuItem>
             <MenuItem icon={FileZipIcon} onSelect={() => archive.current?.click()}>Import ZIP</MenuItem>
@@ -176,7 +172,7 @@ export function Skills(props: Props) {
         {problem && <Problem>{problem}</Problem>}
         {importing && <p role="status" className="m-0 text-13 text-ink-3">Reading files…</p>}
         {skills.length === 0 && uses.length === 0 ? (
-          <span className={CHIP}>empty</span>
+          shared ? <Empty>No skills shared yet.</Empty> : <span className={CHIP}>empty</span>
         ) : (
           <List>
             {skills.map((s) => (
@@ -185,8 +181,8 @@ export function Skills(props: Props) {
                 lead={<RowIcon kind="skill" image={skillImage(s.key, s.body.files)} />}
                 title={s.key}
                 detail={s.body.enabled === false ? "Paused" : s.body.description}
-                disabled={offline || importing}
-                onClick={() => setEditing({ key: s.key, mode: "edit", enabled: s.body.enabled, files: s.body.files })}
+                disabled={offline || busy || importing}
+                onClick={() => setEditing({ key: s.key, mode: "edit", files: s.body.files })}
                 actions={<Toggle on={s.body.enabled !== false} label={`Enable ${s.key}`} disabled={offline || busy} onChange={(enabled) => void apply({ op: "put", item: { ...s, body: { ...s.body, enabled } } })} />}
               />
             ))}
@@ -204,132 +200,9 @@ export function Skills(props: Props) {
           </List>
         )}
       </Group>
-      <SkillEditor editing={editing} skills={skills} offline={offline} busy={busy} apply={apply} onChange={setEditing} />
-    </>
-  );
-}
-
-type EditorProps = Omit<Props, "info"> & { editing: Editing | null; skills: OwnSkill[]; onChange: (editing: Editing | null) => void };
-
-function SkillEditor({ editing, skills, offline, busy, apply, onChange }: EditorProps) {
-  const id = useId();
-  const [problem, setProblem] = useState<string | null>(null);
-  const [path, setPath] = useState("SKILL.md");
-  const multiple = (editing?.files.length ?? 0) > 1;
-  const importing = editing?.mode === "import";
-  const isManifest = path === "SKILL.md";
-  const current = editing?.files.find((file) => file.path === path);
-  const taken = editing && editing.mode !== "edit" && skills.some((skill) => skill.key === editing.key);
-
-  function close() {
-    setProblem(null);
-    setPath("SKILL.md");
-    onChange(null);
-  }
-
-  async function act(change: Change) {
-    setProblem(null);
-    if (await apply(change)) close();
-    else setProblem("Could not save. Check the connection and try again.");
-  }
-
-  function save() {
-    if (!editing || busy || offline || taken) return;
-    if (!SKILL_NAME.test(editing.key)) return setProblem("Use up to 40 lowercase letters, numbers and dashes. Start with a letter or number.");
-    if (!editing.files.find((file) => file.path === "SKILL.md")?.text.trim()) {
-      setPath("SKILL.md");
-      return setProblem("SKILL.md is required.");
-    }
-    const skill = parseSkill(editing.files);
-    if (typeof skill === "string") return setProblem(skill);
-    void act({ op: "put", item: { kind: "skill", key: editing.key, body: { ...skill, enabled: editing.enabled } } });
-  }
-
-  return (
-    <Dialog
-      open={editing !== null}
-      onOpenChange={(open) => !open && !busy && close()}
-      title={importing ? "Import skill" : editing?.mode === "new" ? "New skill" : editing?.key}
-      description={importing && "Review the files and only import skills from sources you trust."}
-      width={multiple ? 820 : 640}
-      footer={
-        editing && (
-          <>
-            {editing.mode === "edit" && (
-              <Button variant="danger-ghost" className="mr-auto" disabled={busy || offline} onClick={() => void act({ op: "remove", kind: "skill", key: editing.key })}>
-                Remove
-              </Button>
-            )}
-            <Button variant="ghost" disabled={busy} onClick={close}>Cancel</Button>
-            <Button variant="primary" type="submit" form={`${id}-form`} loading={busy} disabled={offline || !!taken}>
-              {importing ? "Import" : "Save"}
-            </Button>
-          </>
-        )
-      }
-    >
-      {editing && current && (
-        <form id={`${id}-form`} className="grid min-w-0 gap-4" onSubmit={(e) => { e.preventDefault(); save(); }}>
-          {editing.mode !== "edit" && (
-            <Field label="Name" required htmlFor={`${id}-name`} error={taken && "A skill with this name already exists. Choose another name."}>
-              <Input
-                id={`${id}-name`}
-                required
-                value={editing.key}
-                placeholder="weekly-report"
-                autoCapitalize="off"
-                autoCorrect="off"
-                spellCheck={false}
-                onChange={(e) => {
-                  setProblem(null);
-                  onChange({ ...editing, key: e.target.value.toLowerCase() });
-                }}
-              />
-            </Field>
-          )}
-          <div className={cx("grid min-w-0 gap-4", multiple && "sm:grid-cols-[minmax(0,1fr)_minmax(0,2.5fr)]")}>
-            {multiple && (
-              <div className="flex min-w-0 flex-col gap-1.5">
-                <span className="text-13 font-medium">Files <span className="font-normal text-ink-3">{editing.files.length}</span></span>
-                <div className="min-h-0 flex-1 overflow-y-auto rounded-field bg-canvas p-1 max-sm:max-h-26 sm:h-0">
-                  {editing.files.map((file) => (
-                    <button
-                      key={file.path}
-                      type="button"
-                      aria-pressed={file.path === path}
-                      title={file.path}
-                      onClick={() => setPath(file.path)}
-                      className="m-0 flex h-8 w-full items-center gap-2 rounded-md border-0 bg-transparent px-2 text-left font-sans text-13 text-ink-2 outline-none hover:bg-subtle focus-visible:shadow-focus aria-pressed:bg-white aria-pressed:text-ink aria-pressed:shadow-button"
-                    >
-                      <Icon icon={File01Icon} size={14} />
-                      <span className="truncate">{file.path}</span>
-                    </button>
-                  ))}
-                </div>
-              </div>
-            )}
-            <Field label={isManifest ? path : <span className="block truncate" title={path}>{path}</span>} required={isManifest} htmlFor={`${id}-text`}>
-              <Textarea
-                key={path}
-                id={`${id}-text`}
-                required={isManifest}
-                rows={14}
-                value={current.text}
-                autoCapitalize="off"
-                autoCorrect="off"
-                spellCheck={false}
-                className={cx("max-h-[42dvh] text-14!", isCode(path) && "font-mono!")}
-                onChange={(e) => {
-                  setProblem(null);
-                  const text = e.target.value;
-                  onChange({ ...editing, files: editing.files.map((file) => file === current ? { path, text } : file) });
-                }}
-              />
-            </Field>
-          </div>
-          {problem && <p role="alert" className="m-0 text-13 text-bad">{problem}</p>}
-        </form>
+      {editing && (
+        <SkillEditor initial={editing} skills={skills} offline={offline} busy={busy} apply={apply} error={props.problem} onClose={() => setEditing(null)} />
       )}
-    </Dialog>
+    </>
   );
 }

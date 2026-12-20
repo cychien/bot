@@ -2,7 +2,10 @@
   "$schema": "node_modules/wrangler/config-schema.json",
   "name": "chat",
   "main": "src/index.ts",
+  "rules": [{ "type": "Text", "globs": ["**/SKILL.md", "**/authoring.md", "**/agents/openai.yaml"], "fallthrough": true }],
   "compatibility_date": "2026-11-01",
+  "worker_loaders": [{ "binding": "READ_LOADER" }],
+  "ai": { "binding": "CONTEXT_AI", "remote": true },
   "observability": { "enabled": true },
   // The client's PWA; /v1/* always reaches the Worker first.
   "assets": { "directory": "./web/dist", "binding": "ASSETS", "not_found_handling": "single-page-application", "run_worker_first": ["/v1/*"] },

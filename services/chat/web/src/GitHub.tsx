@@ -1,13 +1,13 @@
 import { useEffect, useState } from "react";
 import type { Settings } from "../../src/config";
-import { ApiError, type GithubSettings, explain, githubOwner, githubOwnerLink, githubRepos, githubSettings, removeGithub, setGithub } from "./api";
+import { ApiError, type GithubRepository, type GithubSettings, explain, githubOwner, githubOwnerLink, githubRepos, githubSettings, removeGithub, setGithub } from "./api";
 import { NeededBy } from "./Abilities";
 import { type AppProps, ConnectForm, ConnectedApp } from "./ConnectorAccess";
 import { Checkbox } from "./ui/field";
 import { Hint } from "./ui/panel";
 
 type Access = "read" | "write";
-type Picking = { installation: number; repos: { id: number; slug: string; private: boolean }[] | null; chosen: Map<number, Access> };
+type Picking = { installation: number; repos: GithubRepository[] | null; chosen: Map<number, Access> };
 type Dialog = { kind: "pick"; picking: Picking } | { kind: "remove" };
 
 const RETURNED = "github";
@@ -50,12 +50,18 @@ export function GitHub(props: AppProps) {
 
   async function pick(installation: number, from = settings) {
     const chosen = new Map<number, Access>();
-    if (from?.connection?.installation === installation) for (const r of from.connection.repos) chosen.set(r.id, r.access);
     setProblem(null);
     setDialog({ kind: "pick", picking: { installation, repos: null, chosen } });
     try {
       const repos = await githubRepos(installation);
-      setDialog((d) => (d?.kind === "pick" && d.picking.installation === installation ? { kind: "pick", picking: { ...d.picking, repos } } : d));
+      const selected = new Map<number, Access>();
+      if (from?.connection?.installation === installation) {
+        for (const repo of repos) {
+          const saved = from.connection.repos.find((r) => r.id === repo.id && r.slug.toLowerCase() === repo.slug.toLowerCase());
+          if (saved) selected.set(repo.id, saved.access === "write" && repo.access === "write" ? "write" : "read");
+        }
+      }
+      setDialog((d) => (d?.kind === "pick" && d.picking.installation === installation ? { kind: "pick", picking: { installation, repos, chosen: selected } } : d));
     } catch (error) {
       setProblem(problemOf(error));
     }
@@ -94,7 +100,7 @@ export function GitHub(props: AppProps) {
 
   const picking = dialog?.kind === "pick" ? dialog.picking : null;
   function save() {
-    if (busy || offline || !picking?.chosen.size) return;
+    if (busy || offline || !picking?.repos || !picking.chosen.size) return;
     const picks = [...picking.chosen].map(([id, access]) => ({ id, access }));
     void act(() => setGithub(bot, picking.installation, picks));
   }
@@ -107,7 +113,7 @@ export function GitHub(props: AppProps) {
       {picking.repos === null ? (
         !problem && <p className="muted">Loading repositories…</p>
       ) : picking.repos.length === 0 ? (
-        <p className="muted">The App can see no repositories there yet.</p>
+        <p className="muted">No repositories are available to both you and the GitHub App.</p>
       ) : (
         <ul className="repo-list">
           {picking.repos.map((r) => {
@@ -119,9 +125,9 @@ export function GitHub(props: AppProps) {
                   <span className="truncate" title={r.slug}>{r.slug}</span>
                   {r.private && <span className="shrink-0 text-12 text-ink-3">Private</span>}
                 </label>
-                <select className="field repo-access rounded-md border-0 bg-canvas p-1.5 font-sans text-13 text-ink shadow-field" aria-label={`Access to ${r.slug}`} disabled={access === null} value={access ?? "read"} onChange={(e) => choose(picking, r.id, e.target.value as Access)}>
+                <select className="field repo-access rounded-md border-0 bg-canvas p-1.5 font-sans text-13 text-ink shadow-field" aria-label={`Access to ${r.slug}`} disabled={access === null || r.access !== "write"} value={access ?? "read"} onChange={(e) => choose(picking, r.id, e.target.value as Access)}>
                   <option value="read">Read only</option>
-                  <option value="write">Can push</option>
+                  {r.access === "write" && <option value="write">Can push</option>}
                 </select>
               </li>
             );
@@ -193,7 +199,7 @@ function OwnerSignIn({ bot, offline }: { bot: string; offline: boolean }) {
   if (login) return <Hint>Signed in as {login}: approvals from a card are yours.</Hint>;
   return (
     <Hint>
-      Not signed in as yourself, so a card cannot approve for you.{" "}
+      Sign in to verify repository access and approve pull requests.{" "}
       <button
         className="m-0 cursor-pointer border-0 bg-transparent p-0 font-sans text-12 font-medium text-ink-2 underline decoration-line underline-offset-3 hover:text-ink disabled:cursor-default"
         disabled={offline}

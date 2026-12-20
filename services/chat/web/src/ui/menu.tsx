@@ -12,15 +12,19 @@ interface PopupProps {
   readonly side?: "top" | "bottom" | "left" | "right";
   readonly align?: "start" | "center" | "end";
   readonly width?: number;
+  readonly className?: string;
 }
 
-function MenuPopup({ children, side, align = "start", width = 200 }: PopupProps) {
+function MenuPopup({ children, side, align = "start", width = 200, className }: PopupProps) {
   return (
     <BaseMenu.Portal>
       <BaseMenu.Positioner sideOffset={6} side={side} align={align} className="z-50 outline-none">
         <BaseMenu.Popup
           style={{ width }}
-          className="max-h-[var(--available-height)] origin-[var(--transform-origin)] overflow-y-auto rounded-lg bg-white p-1 font-sans shadow-pop outline-none transition-[opacity,scale] duration-100 data-ending-style:scale-[0.98] data-ending-style:opacity-0 data-starting-style:scale-[0.98] data-starting-style:opacity-0"
+          className={cx(
+            "max-h-[var(--available-height)] origin-[var(--transform-origin)] overflow-y-auto rounded-lg bg-white p-1 font-sans shadow-pop outline-none transition-[opacity,scale] duration-100 data-ending-style:scale-[0.98] data-ending-style:opacity-0 data-starting-style:scale-[0.98] data-starting-style:opacity-0",
+            className,
+          )}
         >
           {children}
         </BaseMenu.Popup>

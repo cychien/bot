@@ -124,7 +124,7 @@ export interface GoogleContract {
 export interface GithubContract {
   /** The account's linked installations, and where to install the App to add one (it comes back to `bot`'s settings). */
   githubLinks(token: string, bot: string): Promise<{ links: GithubLinkInfo[]; installUrl: string | null } | { error: string }>;
-  githubRepos(token: string, installation: number): Promise<{ id: number; slug: string; private: boolean }[] | { error: string }>;
+  githubRepos(token: string, installation: number): Promise<(GithubRepoInfo & { private: boolean })[] | { error: string }>;
   githubAttach(token: string, bot: string, installation: number, repos: { id: number; access: "read" | "write" }[]): Promise<{ label: string; repos: GithubRepoInfo[] } | { error: string }>;
   githubConnection(token: string, bot: string): Promise<{ installation: number; label: string; repos: GithubRepoInfo[] } | null | { error: string }>;
   githubDetach(token: string, bot: string): Promise<{ ok: true } | { error: string }>;

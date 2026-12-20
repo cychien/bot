@@ -22,9 +22,12 @@ import { isBotAttachment } from "./attachments";
 import { type Generation, type Hold, type LivenessReport, type MachineRef, SPRITES, type WakeAnswer, type WakeReason } from "../../gateway/src/machine";
 import { type DeskFacts, confirmIdle, interacted, livenessReport } from "./liveness";
 import { type ConfigOutcome, type ConfigSource, Versions } from "./versions";
+import { DEFAULT_SKILLS } from "./defaultSkills";
 import { cardData, catalog, hostFeature } from "./abilities";
 import { BUILT_IN } from "./abilityFormat";
+import { ContextIndex, documents, workersEmbed } from "./discovery";
 import { storage } from "./storage";
+import { readBatch } from "./readBatch";
 import { API_PROVIDERS, builtIn, proposal, type ConnectorEdit } from "../../gateway/src/connectors/recipes";
 import { type ConnectionInfo, type Item, type Settings } from "./config";
 import { directAsk, eventRunKey, fired, runInput, standing, type Standing } from "./rules";
@@ -230,6 +233,7 @@ export class Desk extends DurableObject<Env> {
   private readonly latency = new TurnLatency();
   private readonly sql: SqlStorage;
   private readonly versions: Versions;
+  private readonly discovery: ContextIndex;
   /** One gateway check per socket at a time, so the frames that wait on it are taken in the order they came. */
   private readonly rechecks = new Map<WebSocket, Promise<boolean>>();
 
@@ -248,6 +252,7 @@ export class Desk extends DurableObject<Env> {
     if (this.setting("tabs_migrated") === null) this.intoTabs(Date.now());
     migrateDesk(this.sql);
     if (this.setting("context_positions") === null) this.giveContextPositions();
+    this.discovery = new ContextIndex(ctx, env.CONTEXT_AI ? workersEmbed(env.CONTEXT_AI) : undefined, () => env.GATEWAY.operations());
     this.versions = new Versions(ctx.storage, (bot) => this.connections(bot), () => this.ownerSignIns());
     if (this.setting("roles_merged") === null) {
       for (const [bot, id] of this.versions.mergeRoles()) this.changed(bot, id);
@@ -265,6 +270,8 @@ export class Desk extends DurableObject<Env> {
     if (this.setting("coding_given") === null) this.giveCoding();
     if (this.setting("library_given") !== null) this.takeLibraryBack();
     this.updateAbilities();
+    const installed = this.versions.syncSharedSkills(DEFAULT_SKILLS, Date.now());
+    if (installed !== null) this.changed("*", installed);
     for (const table of RETIRED_TABLES) this.sql.exec(`DROP TABLE IF EXISTS ${table}`);
     this.sql.exec("DROP INDEX IF EXISTS turns_open");
     for (const [table, column] of RETIRED_COLUMNS) {
@@ -441,7 +448,6 @@ export class Desk extends DurableObject<Env> {
     }
   }
 
-  /** Every account starts with empty shared settings, so the library once given to the founder's goes back. */
   private takeLibraryBack(): void {
     this.versions.takeBackShared(Date.now());
     this.sql.exec("DELETE FROM settings WHERE key = 'library_given'");
@@ -811,9 +817,16 @@ export class Desk extends DurableObject<Env> {
     return { ...settings, ...(activity.length ? { activity } : {}), connections: this.connections(scope).map(({ events, ...c }) => c) };
   }
 
-  bundleFor(who: Identity) {
+  bundleFor(who: Identity, progressive = false) {
     const bot = this.botForBox(who);
-    return bot ? this.versions.bundle(bot) : null;
+    if (!bot) return null;
+    if (progressive) this.discovery.warm(bot, () => this.searchDocuments(bot));
+    return this.versions.bundle(bot, progressive);
+  }
+
+  private searchDocuments(bot: string) {
+    const { items, shared } = this.versions.forAgent(bot, true);
+    return documents(bot, items, shared, this.connections(bot));
   }
 
   configure(scope: string, request: string, input: unknown, source: ConfigSource, base?: number): ConfigOutcome {
@@ -827,6 +840,7 @@ export class Desk extends DurableObject<Env> {
   async connectionChanged(bot: string, connection: ConnectionView | null, id: string): Promise<void> {
     const now = Date.now();
     if (!this.project(bot)) return;
+    this.discovery.invalidate(bot, id);
     if (connection) {
       this.sql.exec(
         `INSERT INTO connections (bot, id, provider, label, at) VALUES (?, ?, ?, ?, ?)
@@ -941,6 +955,7 @@ export class Desk extends DurableObject<Env> {
     if (existing && (!existing.pending || JSON.stringify(existing.proposal) !== JSON.stringify(asked))) return { ok: false, text: "That id is taken. Check list_settings before requesting another." };
     if (!existing) {
       if (connections.length >= 64) return { ok: false, text: "Remove an unused connection first." };
+      this.discovery.invalidate(bot, id);
       const name = asked.definition ? asked.definition.host : API_PROVIDERS[asked.provider].name;
       const now = Date.now();
       this.sql.exec("INSERT INTO connections (bot, id, provider, label, proposal, pending, enabled, at) VALUES (?, ?, ?, ?, ?, 1, 0, ?)", bot, id, asked.provider, name, JSON.stringify(asked), now);
@@ -951,6 +966,7 @@ export class Desk extends DurableObject<Env> {
   }
 
   connectorEdited(bot: string, id: string, op: ConnectorEdit["op"], enabled: boolean): void {
+    this.discovery.invalidate(bot, id);
     if (op === "remove") this.sql.exec("DELETE FROM connections WHERE bot = ? AND id = ? AND proposal IS NOT NULL", bot, id);
     else if (op === "connect") this.sql.exec("UPDATE connections SET enabled = 1, pending = 0 WHERE bot = ? AND id = ? AND pending = 1", bot, id);
     else this.sql.exec("UPDATE connections SET enabled = ? WHERE bot = ? AND id = ?", enabled ? 1 : 0, bot, id);
@@ -1000,13 +1016,33 @@ export class Desk extends DurableObject<Env> {
     const call = parseBuckyCall(input);
     if (!bot || !call) return { ok: false, text: "Bucky could not read this call." };
     const args = (call.args ?? {}) as Record<string, unknown>;
-    if (call.tool === "list_settings") {
-      return listing({ ...this.versions.forAgent(bot), connections: this.connections(bot) }, args, { bot, origin: this.env.APP_ORIGIN });
+    if (call.tool === "list_settings" && args.kind !== "operation") {
+      return listing({ ...this.versions.forAgent(bot, args.summary === true || args.focus !== undefined || typeof args.key === "string" || args.kind === "skill"), connections: this.connections(bot) }, args, { bot, origin: this.env.APP_ORIGIN });
     }
     if (call.tool === "setup") return { ok: false, text: "setup runs on the bot's own machine; this box is too old for it." };
     const request = await requestOf(call);
     const turn = call.turn === null ? null : this.turn(call.turn);
     if (!turn || turn.project !== bot || turn.state === "finished" || turn.state === "queued") return { ok: false, text: "Settings can be changed only while a turn of this bot runs." };
+    if (call.tool === "search_context" || call.tool === "list_settings" || call.tool === "batch_read") {
+      const active = () => {
+        const live = this.turn(turn.id);
+        return !!live && live.project === bot && live.state !== "finished" && live.state !== "queued" && this.botForBox(who) === bot;
+      };
+      if (call.tool === "batch_read") {
+        return readBatch(this.env, {
+          sql: this.sql, account: this.account(), bot: bot as BotId, active,
+          skill: key => this.versions.skill(bot, key),
+          connector: id => {
+            const row = this.sql.exec<{ proposal: string }>(
+              "SELECT proposal FROM connections WHERE bot = ? AND id = ? AND enabled = 1 AND pending = 0 AND proposal IS NOT NULL", bot, id,
+            ).toArray()[0];
+            return row && json<NonNullable<ConnectionInfo["proposal"]>>(row.proposal);
+          },
+        }, args);
+      }
+      if (call.tool === "list_settings") return this.discovery.listOperations(args, active);
+      return this.discovery.search(bot, args, () => this.searchDocuments(bot), active);
+    }
     if (call.tool === "finish_silently") {
       if (!this.isAutomationRun(turn)) return { ok: false, text: "Only a routine or trigger run can finish silently." };
       this.sql.exec("UPDATE turns SET silent_completion = 1 WHERE id = ?", turn.id);
@@ -1599,6 +1635,7 @@ export class Desk extends DurableObject<Env> {
     this.sql.exec("DELETE FROM tabs WHERE bot = ?", bot);
     this.sql.exec("DELETE FROM avatars WHERE bot = ?", bot);
     this.sql.exec("DELETE FROM events WHERE bot = ?", bot);
+    this.discovery.invalidate(bot);
     this.sql.exec("DELETE FROM config_versions WHERE scope = ?", bot);
     for (const table of ["automations", "connections", "bot_storage", "ability_activity", "outbox", "ability_setup", "setup_asks", "asks", "deleted_event_runs"]) this.sql.exec(`DELETE FROM ${table} WHERE bot = ?`, bot);
     this.sql.exec("DELETE FROM projects WHERE name = ?", bot);

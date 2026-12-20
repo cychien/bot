@@ -192,7 +192,7 @@ export async function githubDelivered(env: Env, name: string, delivery: string, 
     .all<{ account: string }>();
   let bots = 0;
   for (const { account } of routed.results) {
-    const { installer, bots: audience } = await vault(env, account as AccountId).githubAudience(happening.installation, happening.repoId);
+    const { installer, bots: audience } = await vault(env, account as AccountId).githubAudience(account as AccountId, happening.installation, happening.repoId);
     if (audience.length === 0) continue;
     const events = audience.map((bot: BotId): ConnectorEvent => ({
       id: delivery,

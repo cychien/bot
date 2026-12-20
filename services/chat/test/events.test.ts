@@ -363,7 +363,7 @@ describe("the owner's GitHub settings for a bot", () => {
       installUrl: "https://github.com/apps/bucky/installations/new?state=brew-site",
       connection: null,
     });
-    expect(await (await call("/v1/client/github/77/repos", { session: "cs_phone" })).json()).toEqual([{ id: 501, slug: "cychien/garden", private: true }, { id: 502, slug: "cychien/notes", private: false }]);
+    expect(await (await call("/v1/client/github/77/repos", { session: "cs_phone" })).json()).toEqual([{ id: 501, slug: "cychien/garden", private: true, access: "write" }, { id: 502, slug: "cychien/notes", private: false, access: "read" }]);
     expect(await (await send("/v1/client/bots/brew-site/github", { installation: 77, repos: [] }, "PUT")).json()).toEqual({ error: "Pick at least one repository." });
 
     const info = (await (await send("/v1/client/bots/brew-site/github", { installation: 77, repos: [{ id: 501, access: "write" }, { id: 502, access: "read" }] }, "PUT")).json()) as Settings;

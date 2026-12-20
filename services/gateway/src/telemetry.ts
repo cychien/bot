@@ -15,7 +15,7 @@ export function recordCall(env: Env, ctx: ExecutionContext, call: CallRecord): v
 async function deliver(env: Env, call: CallRecord): Promise<void> {
   try {
     const account = call.account ?? FOUNDER;
-    const bot = account === FOUNDER ? legacyIdentity(call.machine).bot : call.machine;
+    const bot = call.bot ?? (account === FOUNDER ? legacyIdentity(call.machine).bot : call.machine);
     await env.TELEMETRY.recordCall({ ...call, account, bot });
   } catch (error) {
     console.log(JSON.stringify({ "event.name": "gateway.telemetry_failed", operation: call.operation, error: String(error) }));

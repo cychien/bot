@@ -111,6 +111,9 @@ export interface ComposerOffers {
   active: string[];
   actions: ActionView[];
   skills: ManualSkill[];
+  /** Settings override the box's last report. Null hides a skill until the box catches up. */
+  skillDescriptions?: Record<string, string | null>;
+  globalSkills?: string[];
 }
 
 export interface AbilityView {

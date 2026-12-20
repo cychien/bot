@@ -12,9 +12,9 @@ import {
   PencilEdit02Icon,
   PlusIcon,
 } from "@hugeicons/core-free-icons";
-import { Suspense, lazy, memo, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { Suspense, lazy, memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { type AttachmentRef, type BotView, type Catalogs, type Command, type MessageView, type Outcome, type Process as ProcessView, type TabView, TAB_TITLE_LIMIT, attachmentProblem } from "../../src/clientwire";
-import { leadingCommand, suggest } from "./commands";
+import { composerCommands, groupedSuggestions, leadingCommand } from "./commands";
 import { ConversationScroll, atBottom } from "./conversationScroll";
 import { RING_AGAIN_MS, RUNNING_TABS } from "../../src/model";
 import { CODEX_SIGN_IN, type HarnessId, workspaceUnauthorized } from "../../src/wire";
@@ -57,7 +57,6 @@ interface Props extends SessionProps {
   /** How many of the bot's tabs run now. */
   running: number;
   commands: Command[];
-  /** Moves whenever the bot's settings change, so its abilities' actions are read again. */
   infoSeq: number | undefined;
   /** The models each agent on the bot's machine offers; an agent's are missing until it said. */
   catalogs: Catalogs;
@@ -327,7 +326,8 @@ function Conversation(props: Props) {
   }
 
   const terminal = tab.view === "terminal" && !!tab.ticket;
-  const actions = useAbilityActions(bot.id, props.infoSeq);
+  const actions = useComposerOffers(bot.id, props.infoSeq);
+  const commands = useMemo(() => composerCommands(props.commands, actions), [props.commands, actions]);
   const [picking, setPicking] = useState(false);
   const offline = link !== "open";
   const making = bot.state === "making";
@@ -483,7 +483,7 @@ function Conversation(props: Props) {
         <Composer
           bot={bot.id}
           draft={tab.id}
-          commands={props.commands}
+          commands={commands}
           actions={actions}
           onCommand={command}
           onCompose={composing}
@@ -706,10 +706,9 @@ function FileIcon() {
   );
 }
 
-/** The actions of the abilities installed on `bot`, read again whenever its settings change. */
 const noOffers: ComposerOffers = { active: [], actions: [], skills: [] };
 
-function useAbilityActions(bot: string, seq: number | undefined): ComposerOffers {
+function useComposerOffers(bot: string, seq: number | undefined): ComposerOffers {
   const [cached, setCached] = useState<{ bot: string; seq: number | undefined; offers: ComposerOffers } | null>(null);
   useEffect(() => {
     let live = true;
@@ -750,10 +749,16 @@ function Composer(props: {
   const offline = props.offline || props.locked;
   const [text, setText] = useState(() => drafts.get(props.draft) ?? "");
   const [question, setQuestion] = useState<string | null>(null);
-  const [active, setActive] = useState(0);
-  const [dismissed, setDismissed] = useState<string | null>(null);
-  const offered = dismissed === text ? null : suggest(props.commands, text);
-  const offering = offered !== null && offered.length > 0;
+  const [active, setActive] = useState<number | null>(null);
+  const listId = useId();
+  const [dismissed, setDismissed] = useState(true);
+  const suggestions = useMemo(
+    () => dismissed ? null : groupedSuggestions(props.commands, text, props.actions.globalSkills),
+    [dismissed, props.commands, props.actions.globalSkills, text],
+  );
+  const offering = suggestions !== null;
+  const selected = offering ? Math.min(active ?? suggestions.preferred, suggestions.options.length - 1) : 0;
+  const selectedOption = useRef<HTMLButtonElement>(null);
   const [uploads, setUploads] = useState<Upload[]>([]);
   const [problem, setProblem] = useState<string | null>(null);
   const area = useRef<HTMLTextAreaElement>(null);
@@ -761,6 +766,10 @@ function Composer(props: {
   const touch = typeof window !== "undefined" && window.matchMedia("(pointer: coarse)").matches;
   const uploading = uploads.some((u) => u.ref === null && u.error === null);
   const ready = !offline && !uploading && uploads.every((u) => u.ref) && (text.trim() !== "" || uploads.length > 0);
+
+  useLayoutEffect(() => {
+    selectedOption.current?.scrollIntoView({ block: "nearest" });
+  }, [offering, selected, text]);
 
   useEffect(() => {
     const onCompose = (event: Event) => {
@@ -812,7 +821,7 @@ function Composer(props: {
 
   function pick(command: Command) {
     setText(`/${command.name} `);
-    setActive(0);
+    setActive(null);
     area.current?.focus();
   }
 
@@ -833,7 +842,7 @@ function Composer(props: {
   return (
     <form
       className={cx(
-        "thread composer mx-auto mt-2 flex flex-col border-0 border-t border-solid border-line bg-white pt-3.5 transition-[border-color,box-shadow]",
+        "thread composer relative mx-auto mt-2 flex flex-col border-0 border-t border-solid border-line bg-white pt-3.5 transition-[border-color,box-shadow]",
         "max-md:w-full max-md:gap-2 max-md:px-3 max-md:pb-[calc(--spacing(2.5)+env(safe-area-inset-bottom))]",
         "md:mb-[calc(--spacing(5)+env(safe-area-inset-bottom))] md:gap-3 md:rounded-[22px] md:border md:border-line-2 md:px-3.5 md:pb-2.5 md:shadow-[0_2px_6px_rgb(0_0_0/0.025)] md:focus-within:border-ink/25 md:focus-within:shadow-[0_2px_10px_rgb(0_0_0/0.05)]",
         props.locked && "opacity-55",
@@ -888,24 +897,27 @@ function Composer(props: {
         </div>
       )}
       {offering && (
-        <ul className="commands" role="listbox" aria-label="Commands">
-          {offered.map((c, i) => (
-            <li key={c.name} role="option" aria-selected={!touch && i === active}>
-              <button
-                type="button"
-                className={!touch && i === active ? "active" : ""}
-                onMouseDown={(e) => e.preventDefault()}
-                onClick={() => pick(c)}
-                ref={(el) => {
-                  if (i === active) el?.scrollIntoView({ block: "nearest" });
-                }}
-              >
-                <span className="command-name">/{c.name}</span>
-                {c.description && <span className="command-description">{c.description}</span>}
-              </button>
-            </li>
+        <div id={listId} className="commands absolute inset-x-0 bottom-full z-10 mb-2 overscroll-contain max-md:inset-x-3" role="listbox" aria-label="Commands">
+          {suggestions.options.map((command, i) => (
+            <button
+              key={command.name}
+              id={`${listId}-${i}`}
+              type="button"
+              role="option"
+              ref={i === selected ? selectedOption : null}
+              aria-selected={!touch && i === selected}
+              tabIndex={-1}
+              onMouseDown={(e) => e.preventDefault()}
+              onMouseMove={() => setActive(i)}
+              onClick={() => pick(command)}
+            >
+              <span className="command-name min-w-36 max-w-2/5 shrink-0 text-13 leading-4.5 font-semibold @max-lg/chat:max-w-full">/{command.name}</span>
+              {command.description && (
+                <span className="command-description line-clamp-2 text-13 leading-4.5 text-ink-3" title={command.description}>{command.description}</span>
+              )}
+            </button>
           ))}
-        </ul>
+        </div>
       )}
       <textarea
         ref={area}
@@ -915,11 +927,17 @@ function Composer(props: {
         placeholder={props.placeholder}
         name="message"
         aria-label="Message"
+        aria-autocomplete="list"
+        aria-controls={offering ? listId : undefined}
+        aria-activedescendant={offering && !touch ? `${listId}-${selected}` : undefined}
         className="m-0 block max-h-50 min-h-6 w-full resize-none border-0 bg-transparent px-1 py-0.5 font-sans text-15 leading-[1.6] text-ink outline-none placeholder:text-ink-3 disabled:bg-transparent max-md:text-14"
+        onFocus={() => setDismissed(false)}
+        onBlur={() => setDismissed(true)}
         onChange={(e) => {
           if (e.target.value) props.onCompose();
           setText(e.target.value);
-          setActive(0);
+          setDismissed(false);
+          setActive(null);
         }}
         onPaste={(e) => {
           const files = [...e.clipboardData.files];
@@ -930,13 +948,14 @@ function Composer(props: {
         }}
         onKeyDown={(e) => {
           if (offering && !e.nativeEvent.isComposing) {
+            const offered = suggestions.options;
             const move = e.key === "ArrowDown" ? 1 : e.key === "ArrowUp" ? -1 : 0;
             if (move) {
               e.preventDefault();
-              setActive((active + move + offered.length) % offered.length);
+              setActive((selected + move + offered.length) % offered.length);
               return;
             }
-            const chosen = offered[Math.min(active, offered.length - 1)]!;
+            const chosen = offered[selected]!;
             const complete = text === `/${chosen.name}`;
             if (e.key === "Tab" || (e.key === "Enter" && !e.shiftKey && !complete)) {
               e.preventDefault();
@@ -945,7 +964,7 @@ function Composer(props: {
             }
             if (e.key === "Escape") {
               e.preventDefault();
-              setDismissed(text);
+              setDismissed(true);
               return;
             }
           }

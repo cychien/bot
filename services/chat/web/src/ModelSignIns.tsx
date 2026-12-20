@@ -1,15 +1,16 @@
-import { useEffect, useRef, useState } from "react";
-import type { ModelLoginView, ModelProvider, ModelSettings } from "../../../gateway/src/modelauth";
-import { ApiError, addModelKey, modelSettings, pickModelLogin, removeModelLogin } from "./api";
-import { signInWithChatgpt } from "./chatgptSignIn";
+import { useEffect, useState } from "react";
+import type { ModelProvider, ModelSettings } from "../../../gateway/src/modelauth";
+import type { HarnessId } from "../../src/wire";
+import { ApiError, modelSettings, pickModelLogin } from "./api";
+import { ConnectHarness } from "./ConnectHarness";
+import { HARNESSES, HARNESS_PROVIDER, visibleLogins } from "./harnesses";
 import { ClaudeLogo, OpenAILogo } from "./ui/logos";
 import { Menu, MenuItem } from "./ui/menu";
 import { Empty, Group, List, Problem, Row, RowButton, RowIcon } from "./ui/panel";
 
+const PROVIDERS = ["anthropic", "openai"] as const;
 const PROVIDER: Record<ModelProvider, string> = { anthropic: "Claude", openai: "OpenAI" };
-const KIND: Record<ModelLoginView["kind"], string> = { subscription: "Subscription", "api-key": "API key" };
-
-type Adding = { provider: ModelProvider; value: string; code: { code: string; url: string } | null };
+const LOGO = { anthropic: ClaudeLogo, openai: OpenAILogo };
 
 function problemOf(error: unknown): string {
   return error instanceof ApiError ? error.message : "Could not reach the server. Check the connection and try again.";
@@ -20,12 +21,8 @@ function problemOf(error: unknown): string {
 export function ModelSignIns({ bot, offline, title = "Model sign-ins", onLogins }: { bot: string | null; offline: boolean; title?: string; onLogins?: (count: number) => void }) {
   const [settings, setSettings] = useState<ModelSettings | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
-  const [adding, setAdding] = useState<Adding | null>(null);
-  const [chosen, setChosen] = useState<ModelLoginView | null>(null);
+  const [connecting, setConnecting] = useState<{ harness: HarnessId; mode: "connect" | "reconnect" } | null>(null);
   const [busy, setBusy] = useState(false);
-  const addDialog = useRef<HTMLDialogElement>(null);
-  const loginDialog = useRef<HTMLDialogElement>(null);
-  const polling = useRef(0);
 
   async function reload() {
     try {
@@ -40,67 +37,33 @@ export function ModelSignIns({ bot, offline, title = "Model sign-ins", onLogins 
 
   useEffect(() => {
     void reload();
-    return () => {
-      polling.current++;
-    };
   }, []);
 
-  useEffect(() => {
-    if (adding) addDialog.current?.showModal();
-    else {
-      addDialog.current?.close();
-      polling.current++;
-    }
-  }, [adding !== null]);
-
-  useEffect(() => {
-    if (chosen) loginDialog.current?.showModal();
-    else loginDialog.current?.close();
-  }, [chosen]);
-
-  async function act(run: () => Promise<unknown>): Promise<boolean> {
+  async function act(run: () => Promise<unknown>) {
     setBusy(true);
     setProblem(null);
     try {
       await run();
       await reload();
-      return true;
     } catch (error) {
       setProblem(problemOf(error));
-      return false;
     } finally {
       setBusy(false);
     }
   }
 
-  async function startChatgpt() {
-    const run = ++polling.current;
-    setProblem(null);
-    try {
-      await signInWithChatgpt((code) => setAdding((a) => (a ? { ...a, code } : a)), () => polling.current !== run);
-      if (polling.current !== run) return;
-      await reload();
-      setAdding(null);
-    } catch (error) {
-      if (polling.current !== run) return;
-      setProblem(problemOf(error));
-      setAdding((a) => (a ? { ...a, code: null } : a));
-    }
-  }
-
-  const logins = settings?.logins ?? [];
   const defaults = settings?.defaults ?? {};
   const own = bot ? (settings?.bots[bot] ?? {}) : {};
-  const providers = (["anthropic", "openai"] as const).filter((p) => logins.some((l) => l.provider === p));
-
+  const logins = visibleLogins(settings?.logins ?? [], own.openai ?? defaults.openai);
   if (bot) {
+    const providers = PROVIDERS.filter((p) => logins.some((l) => l.provider === p));
     return (
       <Group title="Model sign-in">
         {problem && <Problem>{problem}</Problem>}
         {!settings ? (
           !problem && <p className="m-0 text-13 text-ink-3">Loading…</p>
         ) : providers.length === 0 ? (
-          <Empty>No model sign-in yet. Add one in Shared settings.</Empty>
+          <Empty>No model sign-in yet. Add one in Global settings.</Empty>
         ) : (
           <List>
             {providers.map((p) => {
@@ -108,7 +71,7 @@ export function ModelSignIns({ bot, offline, title = "Model sign-ins", onLogins 
               return (
                 <Row
                   key={p}
-                  lead={<RowIcon logo={p === "anthropic" ? ClaudeLogo : OpenAILogo} />}
+                  lead={<RowIcon logo={LOGO[p]} />}
                   title={PROVIDER[p]}
                   detail={running ? `${own[p] ? "" : "Account default: "}${running.label}${running.state === "expired" ? ", which expired" : ""}` : "None picked"}
                   warn={running?.state === "expired"}
@@ -136,156 +99,44 @@ export function ModelSignIns({ bot, offline, title = "Model sign-ins", onLogins 
   }
 
   return (
-    <section className="info-section">
-      <div className="info-section-head">
-        <h3>{title}</h3>
-        <button className="quiet small-link" disabled={offline || !settings} onClick={() => setAdding({ provider: "anthropic", value: "", code: null })}>
-          Add
-        </button>
-      </div>
-      {problem && !adding && !chosen && (
-        <p className="error" role="alert">
-          {problem}
-        </p>
-      )}
+    <Group title={title}>
+      {problem && <Problem>{problem}</Problem>}
       {!settings ? (
-        !problem && <p className="muted info-empty">Loading…</p>
-      ) : logins.length === 0 ? (
-        <p className="muted info-empty">Bots need a Claude or OpenAI sign-in to answer. Add one.</p>
+        !problem && <p role="status" className="shimmer m-0 w-fit text-13 text-ink-3">Loading sign-ins</p>
       ) : (
-        <ul className="library-list">
-          {logins.map((l) => (
-            <li key={l.id}>
-              <button className="library-row" disabled={offline} onClick={() => setChosen(l)}>
-                <span className="library-text">
-                  <span className="library-name">{l.label}</span>
-                  <span className={`library-detail${l.state === "expired" ? " warn" : ""}`}>
-                    {[PROVIDER[l.provider], KIND[l.kind], defaults[l.provider] === l.id ? "Every bot's default" : null, l.state === "expired" ? "Expired, add it again" : null]
-                      .filter(Boolean)
-                      .join(" · ")}
-                  </span>
-                </span>
-                <span className="chevron" aria-hidden="true">
-                  ›
-                </span>
-              </button>
-            </li>
-          ))}
-        </ul>
+        <List>
+          {HARNESSES.map((harness) => {
+            const provider = HARNESS_PROVIDER[harness];
+            const saved = logins.filter((login) => login.provider === provider);
+            const current = saved.find((login) => login.id === defaults[provider]) ?? saved[0];
+            const expired = current?.state === "expired";
+            const options = provider === "anthropic" ? "Subscription or API key" : "ChatGPT subscription or API key";
+            return (
+              <Row
+                key={provider}
+                lead={<RowIcon logo={LOGO[provider]} />}
+                title={PROVIDER[provider]}
+                detail={current ? `${expired ? "Expired · " : ""}${current.label}` : options}
+                warn={expired}
+                trail={current ? undefined : <span className="text-13 font-medium text-ink-2">Connect</span>}
+                disabled={offline || busy}
+                onClick={() => setConnecting({ harness, mode: current ? "reconnect" : "connect" })}
+              />
+            );
+          })}
+        </List>
       )}
 
-      <dialog ref={addDialog} className="confirm library-dialog info-dialog" aria-labelledby="model-add-title" onClose={() => setAdding(null)}>
-        {adding && (
-          <form
-            onSubmit={(e) => {
-              e.preventDefault();
-              if (!busy && adding.value.trim()) void act(() => addModelKey(adding.provider, adding.value.trim())).then((ok) => ok && setAdding(null));
-            }}
-          >
-            <h3 id="model-add-title">Add a model sign-in</h3>
-            <div className="effort-options" role="radiogroup" aria-label="Provider">
-              {(["anthropic", "openai"] as const).map((p) => (
-                <button
-                  key={p}
-                  type="button"
-                  role="radio"
-                  aria-checked={adding.provider === p}
-                  className="effort-option"
-                  disabled={adding.code !== null}
-                  onClick={() => setAdding({ provider: p, value: "", code: null })}
-                >
-                  {PROVIDER[p]}
-                </button>
-              ))}
-            </div>
-            {adding.provider === "openai" && (
-              <div className="device-signin">
-                {adding.code ? (
-                  <>
-                    <p className="device-step">
-                      Open{" "}
-                      <a href={adding.code.url} target="_blank" rel="noreferrer">
-                        {adding.code.url.replace(/^https:\/\//, "")}
-                      </a>
-                      , sign in to ChatGPT, and enter this code:
-                    </p>
-                    <p className="device-code">{adding.code.code}</p>
-                    <p className="muted device-step">Waiting for ChatGPT…</p>
-                  </>
-                ) : (
-                  <button type="button" className="primary" disabled={offline} onClick={() => void startChatgpt()}>
-                    Sign in with ChatGPT
-                  </button>
-                )}
-              </div>
-            )}
-            <label className="field-label">
-              {adding.provider === "anthropic" ? "Claude token or API key" : "Or paste an OpenAI API key"}
-              <input
-                className="field"
-                type="password"
-                value={adding.value}
-                placeholder={adding.provider === "anthropic" ? "sk-ant-…" : "sk-…"}
-                autoComplete="off"
-                autoCapitalize="off"
-                autoCorrect="off"
-                spellCheck={false}
-                onChange={(e) => setAdding({ ...adding, value: e.target.value })}
-              />
-            </label>
-            {adding.provider === "anthropic" && (
-              <p className="field-note muted">For a Claude subscription, paste the token that <code>claude setup-token</code> prints. It stays sealed on the server; bots never see it.</p>
-            )}
-            {problem && (
-              <p className="error" role="alert">
-                {problem}
-              </p>
-            )}
-            <div className="confirm-actions">
-              <button type="button" className="quiet" onClick={() => setAdding(null)}>
-                Cancel
-              </button>
-              <button className="primary" disabled={busy || offline || !adding.value.trim()}>
-                Add
-              </button>
-            </div>
-          </form>
-        )}
-      </dialog>
-
-      <dialog ref={loginDialog} className="confirm" aria-labelledby="model-login-title" onClose={() => setChosen(null)}>
-        {chosen && (
-          <form method="dialog">
-            <h3 id="model-login-title">{chosen.label}</h3>
-            <p className="muted">
-              {PROVIDER[chosen.provider]} · {KIND[chosen.kind]} · added {new Date(chosen.createdAt).toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" })}
-            </p>
-            {problem && (
-              <p className="error" role="alert">
-                {problem}
-              </p>
-            )}
-            <div className="confirm-actions">
-              <button
-                type="button"
-                className="quiet danger-text"
-                disabled={busy}
-                onClick={() => void act(() => removeModelLogin(chosen.id)).then((ok) => ok && setChosen(null))}
-              >
-                Remove
-              </button>
-              <button type="button" className="quiet" onClick={() => setChosen(null)}>
-                Close
-              </button>
-              {defaults[chosen.provider] !== chosen.id && (
-                <button type="button" className="primary" disabled={busy || offline} onClick={() => void act(() => pickModelLogin(null, chosen.provider, chosen.id)).then((ok) => ok && setChosen(null))}>
-                  Use for every bot
-                </button>
-              )}
-            </div>
-          </form>
-        )}
-      </dialog>
-    </section>
+      <ConnectHarness
+        harness={connecting?.harness ?? null}
+        mode={connecting?.mode}
+        offline={offline}
+        onClose={() => setConnecting(null)}
+        onConnected={() => {
+          setConnecting(null);
+          void reload();
+        }}
+      />
+    </Group>
   );
 }

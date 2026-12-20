@@ -7,20 +7,25 @@ const conflict = () => fail("This record changed. Get the latest version and mer
 type Row = { key: string; value: string; version: string };
 const record = ({ key, version, value }: Row) => ({ key, version, value: JSON.parse(value) });
 
+export function storagePage(sql: SqlStorage, bot: string, prefix: unknown, after: unknown) {
+  if (typeof prefix !== "string" || (prefix && !KEY.test(prefix)) || typeof after !== "string" || (after && (!KEY.test(after) || !after.startsWith(prefix)))) return null;
+  const items = [];
+  let bytes = 0;
+  for (const row of sql.exec<Row>("SELECT key, value, version FROM bot_storage WHERE bot = ? AND key GLOB ? AND key > ? ORDER BY key LIMIT 51", bot, prefix + "*", after)) {
+    bytes += row.value.length + row.key.length + 100;
+    if (items.length === 50 || bytes > 48000) return { items, next: items.at(-1)!.key };
+    items.push(record(row));
+  }
+  return { items, next: null };
+}
+
 export function storage(sql: SqlStorage, bot: string, args: Record<string, unknown>, request: string): BuckyAnswer {
   const { op, key, value, version, prefix = "", after = "" } = args;
   const allowed = op === "list" ? ["op", "prefix", "after"] : op === "get" ? ["op", "key"] : op === "delete" ? ["op", "key", "version"] : ["op", "key", "version", "value"];
   if (Object.keys(args).some((k) => !allowed.includes(k))) return fail("Unexpected storage argument.");
   if (op === "list") {
-    if (typeof prefix !== "string" || (prefix && !KEY.test(prefix)) || typeof after !== "string" || (after && (!KEY.test(after) || !after.startsWith(prefix)))) return fail("Check the prefix and cursor.");
-    const items = [];
-    let bytes = 0;
-    for (const row of sql.exec<Row>("SELECT key, value, version FROM bot_storage WHERE bot = ? AND key GLOB ? AND key > ? ORDER BY key LIMIT 51", bot, prefix + "*", after)) {
-      bytes += row.value.length + row.key.length + 100;
-      if (items.length === 50 || bytes > 48000) return answer({ items, next: items.at(-1)!.key });
-      items.push(record(row));
-    }
-    return answer({ items, next: null });
+    const page = storagePage(sql, bot, prefix, after);
+    return page ? answer(page) : fail("Check the prefix and cursor.");
   }
   if (typeof key !== "string" || !KEY.test(key)) return fail("Use a short record key like feedback/2026-12-18/E123.");
   const row = sql.exec<Row>("SELECT key, value, version FROM bot_storage WHERE bot = ? AND key = ?", bot, key).toArray()[0];

@@ -16,7 +16,7 @@ import { withInformation } from "./harness/information.ts";
 import { route } from "./harness/route.ts";
 import { homedir } from "node:os";
 import { type BotHome, botHome } from "./home.ts";
-import { withManualSkill } from "./manual.ts";
+import { withSkillCommand } from "./manual.ts";
 
 /** Where frames go: the link numbers durable ones and journals them before it sends whatever it can. A turn is finished
  * in the journal by its `finished` frame alone. */
@@ -345,9 +345,11 @@ export class Supervisor {
     this.record(hot, frame.turn, now);
     this.out.emit({ t: "accepted", turn: frame.turn });
     hot.inflight = frame.turn;
-    const content = withManualSkill(frame.content ?? frame.text, this.home);
+    const message = frame.content ?? frame.text;
+    const content = frame.turn.startsWith("c:") ? withSkillCommand(message, this.home, hot.process.harness) : message;
     const input = withHandoff(withInformation(content, frame.info ?? []), frame.handoff ?? null);
-    const hint = frame.connectors?.length ? "[Bucky] Enabled connectors: " + frame.connectors.join(", ") + ". Use list_settings for current access." : "";
+    const names = frame.connectors?.map(name => name.replace(/:(.+)$/, " ($1)")).join(", ");
+    const hint = names && names.length <= 1024 ? "[Bucky] External connector IDs (provider in parentheses): " + names + "." : "";
     const enriched = !hint ? input : typeof input === "string" ? hint + "\n\n" + input : [{ type: "text" as const, text: hint }, ...input];
     hot.process.send({ turn: frame.turn, content: enriched, choice: frame.choice ?? null });
   }

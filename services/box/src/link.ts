@@ -252,7 +252,7 @@ export class Doorbell {
   }
 
   /** Resolves with the port it listens on (the configured one, or the one picked for port 0). */
-  listen(host?: string): Promise<number> {
+  listen(host = this.port === 0 ? "127.0.0.1" : undefined): Promise<number> {
     const server = createServer((req, res) => {
       if (req.method !== "POST" || req.url !== "/doorbell") {
         res.writeHead(404).end();

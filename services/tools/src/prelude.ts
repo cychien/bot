@@ -53,10 +53,10 @@ const SETTLE = `async (got, task) => {
  * function, statements, or one expression), so the wrapper always calls a function.
  *
  *   async () => {
- *     const __shadow = ((raw) => { ...queue, settle, hold...; return { dataforseo: hold("dataforseo"), ... } })(
- *       { approvals, dataforseo, google });
- *     return await (async (approvals, __shadow, dataforseo, google) => await (CODE
- *     )())(undefined, undefined, __shadow.dataforseo, __shadow.google);
+ *     const __shadow = ((raw) => { ...queue, settle, hold...; return { gmail: hold("gmail"), ... } })(
+ *       { approvals, gmail, drive });
+ *     return await (async (approvals, __shadow, gmail, drive) => await (CODE
+ *     )())(undefined, undefined, __shadow.gmail, __shadow.drive);
  *   }
  *
  * Providers are identifiers from the menu (checked /^[a-z][a-z0-9]*$/ before they get here), never model text. */

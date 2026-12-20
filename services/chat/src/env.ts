@@ -4,6 +4,8 @@ import type { Desk } from "./desk";
 import type { Terminal } from "./terminal";
 
 export interface Env {
+  CONTEXT_AI?: Ai;
+  READ_LOADER?: WorkerLoader;
   DESK: DurableObjectNamespace<Desk>;
   /** One per terminal ticket: pairs a device with a box's PTY (terminal.ts). */
   TERMINALS: DurableObjectNamespace<Terminal>;

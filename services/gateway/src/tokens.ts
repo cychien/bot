@@ -1,8 +1,9 @@
 import { botLimit } from "./directory";
+import type { OnBehalf } from "./contract";
 import type { Env } from "./env";
-import { ACCOUNT_ID, BOT_ID, REVOCATION_LAG_MS, legacyIdentity, type AccountId, type BotId, type Identity, type TokenClaims } from "./identity";
-import { ledger } from "./ledger";
-import { base64url } from "./util";
+import { ACCOUNT_ID, BOT_ID, FOUNDER, REVOCATION_LAG_MS, legacyIdentity, type AccountId, type BotId, type Identity, type TokenClaims } from "./identity";
+import { ledger, type MachineKind, type TokenOwner } from "./ledger";
+import { base64url, sha256 } from "./util";
 import { vault } from "./vault";
 
 const encoder = new TextEncoder();
@@ -88,12 +89,7 @@ export async function live(env: Env, claims: TokenClaims, now: number): Promise<
 
 export async function identify(env: Env, token: string, now: number): Promise<Identity | null> {
   if (typeof token !== "string") return null;
-  if (token.startsWith("sg_")) {
-    const owner = await ledger(env).tokenOwner(token);
-    if (!owner) return null;
-    const legacy = legacyIdentity(owner.name);
-    return owner.bot && BOT_ID.test(owner.bot) ? { ...legacy, bot: owner.bot as BotId } : legacy;
-  }
+  if (token.startsWith("sg_")) return (await legacyCaller(env, token))?.who ?? null;
   if (!env.TOKEN_KEYS || !token.startsWith("bk1.")) return null;
   const claims = await verifyBotToken(await tokenKeys(env), token);
   if (!claims || !(await live(env, claims, now))) return null;
@@ -173,12 +169,48 @@ export function presentedToken(request: Request): string | null {
 }
 
 export interface MachineCaller {
+  kind: MachineKind;
   who: Identity;
   /** The token's epoch, which the Vault checks again before it lends a credential; null for a founder's legacy token. */
   epoch: number | null;
 }
 
-const legacyCallers = new Map<string, { until: number; who: Identity | null }>();
+export async function legacyCaller(env: Env, token: string): Promise<MachineCaller | null> {
+  return legacyPrincipal(await ledger(env).tokenOwner(token));
+}
+
+function legacyPrincipal(record: TokenOwner | null): MachineCaller | null {
+  if (!record) return null;
+  const who = legacyIdentity(record.name);
+  if (record.bot !== null) {
+    if (!BOT_ID.test(record.bot)) return null;
+    return { who: { ...who, bot: record.bot as BotId }, kind: "bot", epoch: null };
+  }
+  return { who, kind: record.kind ?? "unclassified", epoch: null };
+}
+
+export async function boundCaller(env: Env, { account = FOUNDER, machine, credential }: OnBehalf): Promise<MachineCaller | null> {
+  if (account === FOUNDER) {
+    const record = await ledger(env).credentialOwner(credential);
+    if (record) return record.name === machine ? legacyPrincipal(record) : null;
+  }
+  if (!env.TOKEN_KEYS || !BOT_ID.test(machine)) return null;
+  const epoch = (await vault(env, account).epochs())[machine];
+  if (!Number.isSafeInteger(epoch)) return null;
+  const who = { account, bot: machine as BotId };
+  const { keys } = await tokenKeys(env);
+  for (const current of keys.keys()) {
+    const token = await mintBotToken({ current, keys }, who, epoch);
+    if (await sha256(token) === credential) return { kind: "bot", who, epoch };
+  }
+  return null;
+}
+
+export function canUseLegacyGithub(kind: MachineKind): boolean {
+  return kind === "owner" || kind === "project";
+}
+
+const legacyCallers = new Map<string, { until: number; caller: MachineCaller | null }>();
 
 /** Who a machine's token names, with no storage read on a warm isolate. A legacy `sg_` token is looked up in the founder
  * Ledger once per REVOCATION_LAG_MS, the same lag a revoked `bk1` token has. */
@@ -187,16 +219,16 @@ export async function machineCaller(env: Env, token: string | null, now: number)
   if (token.startsWith("sg_")) {
     let held = legacyCallers.get(token);
     if (!held || held.until <= now) {
-      held = { until: now + REVOCATION_LAG_MS, who: await identify(env, token, now) };
+      held = { until: now + REVOCATION_LAG_MS, caller: await legacyCaller(env, token) };
       legacyCallers.set(token, held);
       if (legacyCallers.size > 5000) legacyCallers.delete(legacyCallers.keys().next().value!);
     }
-    return held.who && { who: held.who, epoch: null };
+    return held.caller;
   }
   if (!env.TOKEN_KEYS || !token.startsWith("bk1.")) return null;
   const claims = await verifyBotToken(await tokenKeys(env), token);
   if (!claims || !(await live(env, claims, now))) return null;
-  return { who: { account: claims.account, bot: claims.bot }, epoch: claims.epoch };
+  return { kind: "bot", who: { account: claims.account, bot: claims.bot }, epoch: claims.epoch };
 }
 
 /** Forgets what this isolate knows of an account's epochs, after the Vault said a token is stale. */

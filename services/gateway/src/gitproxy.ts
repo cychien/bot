@@ -7,7 +7,7 @@ import { gitAccess } from "./connectors/github";
 import { GitHubFailure, connectionToken, installationToken, repoName, type RepoName } from "./github";
 import { vault } from "./vault";
 import { recordCall } from "./telemetry";
-import { machineCaller, presentedToken, type MachineCaller } from "./tokens";
+import { canUseLegacyGithub, legacyCaller, machineCaller, presentedToken, type MachineCaller } from "./tokens";
 import { json } from "./util";
 
 export const GIT_UPSTREAM = "https://github.com";
@@ -54,12 +54,13 @@ const unauthorized = () =>
 
 /** An installation token for one repository and access, or the answer that refuses it. */
 async function tokenFor(env: Env, caller: MachineCaller, repo: RepoName, need: "read" | "write"): Promise<string | Response> {
-  if (!caller.who.legacyMachine || caller.who.legacyMachine.startsWith("bot-")) {
-    const allowed = gitAccess(await vault(env, caller.who.account).githubScope(caller.who.bot), repo, need);
+  if (caller.kind === "bot") {
+    const allowed = gitAccess(await vault(env, caller.who.account).githubScope(caller.who.account, caller.who.bot, caller.epoch), repo, need);
     if ("status" in allowed) return json({ message: allowed.message }, allowed.status);
     const token = await connectionToken(env, allowed.installation, repo, allowed.id, need, Date.now());
     return typeof token === "string" ? token : json({ message: token.message }, token.status === 409 ? 403 : token.status);
   }
+  if (!canUseLegacyGithub(caller.kind)) return json({ message: "Reissue this machine token from the admin page." }, 403);
   try {
     const minted = await installationToken(env, { repo, access: need }, Date.now());
     if (!("error" in minted)) return minted.token;
@@ -106,6 +107,7 @@ async function forward(url: string, request: Request, authorization: string, ext
 function record(env: Env, ctx: ExecutionContext, caller: MachineCaller, operation: string, repo: RepoName, status: number, started: number): void {
   recordCall(env, ctx, {
     account: caller.who.account,
+    bot: caller.who.bot,
     machine: caller.who.legacyMachine ?? caller.who.bot,
     session: null,
     agent: null,
@@ -121,9 +123,14 @@ function record(env: Env, ctx: ExecutionContext, caller: MachineCaller, operatio
   });
 }
 
+function gitCaller(request: Request, env: Env, now: number) {
+  const token = presentedToken(request);
+  return token?.startsWith("sg_") ? legacyCaller(env, token) : machineCaller(env, token, now);
+}
+
 export async function gitProxy(request: Request, env: Env, ctx: ExecutionContext, git: GitRequest): Promise<Response> {
   const started = Date.now();
-  const caller = await machineCaller(env, presentedToken(request), started);
+  const caller = await gitCaller(request, env, started);
   if (!caller) return unauthorized();
   const token = await tokenFor(env, caller, git.repo, git.service === "git-receive-pack" ? "write" : "read");
   if (token instanceof Response) {
@@ -140,7 +147,7 @@ export async function githubApiProxy(request: Request, env: Env, ctx: ExecutionC
   const started = Date.now();
   const api = parseApiPath(request.method, path);
   if (!api) return json({ message: "Only /github/api/repos/<owner>/<repo>/... is proxied." }, 404);
-  const caller = await machineCaller(env, presentedToken(request), started);
+  const caller = await gitCaller(request, env, started);
   if (!caller) return json({ message: "Send this bot's token as a Bearer token." }, 401);
   const token = await tokenFor(env, caller, api.repo, api.need);
   if (token instanceof Response) {

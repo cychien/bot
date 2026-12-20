@@ -1,6 +1,7 @@
 import datetime
 import json
 import pathlib
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -74,6 +75,19 @@ class Timeline(unittest.TestCase):
         r = subprocess.run([sys.executable, str(TIMELINE), str(self.session), *args], capture_output=True, text=True)
         self.assertEqual(r.returncode, 0, r.stderr)
         return r.stdout
+
+    def test_a_linked_skill_finds_the_installed_telemetry_script(self):
+        root = pathlib.Path(self.tmp.name)
+        source = root / "source" / "reflect"
+        shutil.copytree(TIMELINE.parent, source / "scripts", ignore=shutil.ignore_patterns("__pycache__"))
+        installed = root / "manual"
+        installed.mkdir()
+        (installed / "reflect").symlink_to(source, target_is_directory=True)
+        (installed / "telemetry").symlink_to(ROOT / "skills" / "shared" / "telemetry", target_is_directory=True)
+        script = installed / "reflect" / "scripts" / "timeline.py"
+        result = subprocess.run([sys.executable, str(script), str(self.session)], capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, self.timeline())
 
     def test_it_cuts_the_session_at_prompts_skills_and_steps_and_flags_what_wasted_time(self):
         self.timeline("--json", str(pathlib.Path(self.tmp.name) / "t.json"))

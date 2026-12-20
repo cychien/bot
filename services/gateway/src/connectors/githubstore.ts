@@ -54,16 +54,20 @@ export class GithubStore {
     );
   }
 
+  installer(installation: number): string | null {
+    return this.sql.exec<{ installer: string | null }>("SELECT installer FROM github_links WHERE installation = ?", installation).toArray()[0]?.installer ?? null;
+  }
+
   /** Who installed `installation` for this account, and the bots whose connection includes repository `repoId`. */
   audience(installation: number, repoId: number): { installer: string | null; bots: BotId[] } {
-    const link = this.sql.exec("SELECT installer FROM github_links WHERE installation = ?", installation).toArray()[0];
-    if (!link) return { installer: null, bots: [] };
+    const installer = this.installer(installation);
+    if (!installer) return { installer: null, bots: [] };
     const bots = this.sql
       .exec("SELECT bot, repos FROM github_connections WHERE installation = ?", installation)
       .toArray()
       .filter((r) => (JSON.parse(String(r.repos)) as GithubRepo[]).some((repo) => repo.id === repoId))
       .map((r) => String(r.bot) as BotId);
-    return { installer: link.installer === null ? null : String(link.installer), bots };
+    return { installer, bots };
   }
 
   /** The bot's repositories: picks the installation really covers (by id, so the slug is GitHub's own), at most
@@ -77,6 +81,7 @@ export class GithubStore {
     for (const pick of picks) {
       const found = installed.find((r) => r.id === pick.id);
       if (!found) return { error: "One of those repositories is not in the installation any more. Reload and pick again." };
+      if (pick.access === "write" && found.access !== "write") return { error: "You need push access to grant write access to this repository." };
       if (!repos.some((r) => r.id === found.id)) repos.push({ id: found.id, slug: found.slug, access: pick.access === "write" ? "write" : "read" });
     }
     this.sql.exec(

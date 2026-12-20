@@ -2,6 +2,9 @@
 // for Claude Code's skills; what the last one wrote removed, the library's and the owner's own skills left alone, and
 // the Desk told which revision the box holds.
 import { BUCKY_RULES } from "../src/bucky.ts";
+import { describe as menu, installedSkills } from "../src/commands.ts";
+import { withSkillCommand } from "../src/manual.ts";
+import { parseBoxFrame } from "../../chat/src/wire.ts";
 import { MEMORY_RULES, claudeArgs, codexOverrides } from "../src/home.ts";
 import assert from "node:assert/strict";
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, writeFileSync } from "node:fs";
@@ -26,18 +29,24 @@ describe("applyBundle", () => {
     mkdirSync(paths.home.root, { recursive: true });
     writeFileSync(join(paths.home.root, "SOUL.md"), "Old tone.");
     assert.equal(applyBundle(paths, bundle(3, [skill("weekly", undefined, [{ path: "references/notes.md", text: "n" }]), skill("draft")], "Be brief.")), null);
-    assert.equal(readFileSync(join(home, ".agents", "AGENTS.md"), "utf8"), `# Brew\n\nBe brief.\n\n${BUCKY_RULES}\n\n${MEMORY_RULES}\n`);
+    const instructions = readFileSync(paths.home.agents, "utf8");
+    assert.ok(instructions.startsWith("# Brew\n\nBe brief.\n\n"));
+    assert.match(instructions, /weekly\ndraft/);
+    assert.ok(instructions.endsWith(`${BUCKY_RULES}\n\n${MEMORY_RULES}\n`));
     assert.equal(existsSync(join(home, ".agents", "SOUL.md")), false);
     assert.equal(readFileSync(join(skills, "weekly", "references", "notes.md"), "utf8"), "n");
     assert.equal(readlinkSync(join(claude, "weekly")), join(skills, "weekly"));
     assert.equal(readFileSync(join(claude, "weekly", "SKILL.md"), "utf8"), "---\ndescription: weekly\n---\n");
-    assert.deepEqual(JSON.parse(readFileSync(paths.manifest, "utf8")), { homeVersion: 5, rev: 3, skills: ["weekly", "draft"], abilities: { abilities: [], targets: [], skit: false }, installs: [] });
+    assert.deepEqual(JSON.parse(readFileSync(paths.manifest, "utf8")), { homeVersion: 11, rev: 3, skills: ["weekly", "draft"], abilities: { abilities: [], targets: [], skit: false }, installs: [] });
 
     applyBundle(paths, bundle(4, [skill("weekly")], ""));
     assert.equal(existsSync(join(skills, "draft")), false);
     assert.equal(existsSync(join(claude, "draft")), false);
     assert.equal(existsSync(join(skills, "weekly", "references")), false);
-    assert.equal(readFileSync(join(home, ".agents", "AGENTS.md"), "utf8"), `# Brew\n\n${BUCKY_RULES}\n\n${MEMORY_RULES}\n`);
+    const updated = readFileSync(paths.home.agents, "utf8");
+    assert.match(updated, /weekly/);
+    assert.doesNotMatch(updated, /draft|Be brief/);
+    assert.ok(updated.endsWith(`${BUCKY_RULES}\n\n${MEMORY_RULES}\n`));
     assert.equal(existsSync(join(home, ".agents", "SOUL.md")), false);
   });
 
@@ -109,10 +118,26 @@ describe("applyBundle", () => {
 });
 
 describe("ConfigSync", () => {
+  test("moves a previously discoverable skill into manual only, even at the same revision", async () => {
+    const { paths, skills, claude } = machine();
+    applyBundle(paths, bundle(5, [skill("reflect")]));
+    writeFileSync(paths.manifest, JSON.stringify({ homeVersion: 5, rev: 5, skills: ["reflect"] }));
+    const manual = skill("reflect", "---\r\ndescription: Save\r\ndisable-model-invocation: true\r\n---\r\n");
+    const sync = new ConfigSync(paths, { url: new URL("https://app.example.com/v1/box/config"), token: "t" }, () => {}, () => {}, async () => Response.json(bundle(5, [manual])));
+    sync.need(5);
+    while (sync.busy()) await new Promise((r) => setTimeout(r, 1));
+    for (const dir of [skills, claude]) assert.equal(lstatSync(join(dir, "reflect"), { throwIfNoEntry: false }), undefined);
+    assert.equal(readFileSync(join(paths.home.manual, "reflect", "SKILL.md"), "utf8"), manual.files[0]!.text);
+    applyBundle(paths, bundle(6, [skill("reflect", "---\ndescription: Auto\n---\ndisable-model-invocation: true")]));
+    assert.equal(readlinkSync(join(paths.home.manual, "reflect")), join(skills, "reflect"));
+    assert.equal(readlinkSync(join(claude, "reflect")), join(skills, "reflect"));
+    assert.deepEqual(JSON.parse(readFileSync(join(paths.home.manual, ".manual.json"), "utf8")), []);
+  });
+
   test("refreshes task and memory guidance on a box upgrade even at the same revision", async () => {
     const { paths } = machine();
     mkdirSync(join(paths.home.root, "box"), { recursive: true });
-    writeFileSync(paths.manifest, JSON.stringify({ homeVersion: 4, rev: 5, skills: [] }));
+    writeFileSync(paths.manifest, JSON.stringify({ homeVersion: 10, rev: 5, skills: [] }));
     writeFileSync(paths.home.agents, "Save memories in files.");
     const sync = new ConfigSync(paths, { url: new URL("https://app.example.com/v1/box/config"), token: "t" }, () => {}, () => {}, (async () => Response.json(bundle(5, []))) as typeof fetch);
     sync.need(5);
@@ -120,6 +145,8 @@ describe("ConfigSync", () => {
     const instructions = readFileSync(paths.home.agents, "utf8");
     assert.ok(instructions.includes(MEMORY_RULES));
     assert.ok(instructions.includes(BUCKY_RULES));
+    assert.match(instructions, /search_context before answering even when no source was mentioned/);
+    assert.match(instructions, /recall: "search"/);
     assert.doesNotMatch(instructions, /Save memories in files/);
   });
 
@@ -181,4 +208,78 @@ describe("ConfigSync", () => {
     while (sync.busy()) await new Promise((r) => setTimeout(r, 1));
     assert.deepEqual(reports, [{ t: "synced", rev: 2, ok: false, detail: "Could not apply settings: the Desk answered 403" }]);
   });
+});
+
+test("both harnesses see all active skill keys without a search, including the last sibling", () => {
+  const { paths, skills, claude } = machine();
+  const catalog = Array.from({ length: 60 }, (_, i) => skill("report-" + i));
+  const manual = skill("archive", undefined, [{ path: "agents/openai.yaml", text: "policy:\n  allow_implicit_invocation: false\n" }]);
+  applyBundle(paths, bundle(1, [...catalog, manual]));
+  const keys = catalog.map(s => s.name).join("\n");
+  for (const args of [codexOverrides(paths.home), claudeArgs(paths.home)]) {
+    assert.ok(args.some(arg => arg.includes(keys) || arg.includes(keys.replaceAll("\n", "\\n"))));
+    assert.ok(!args.some(arg => arg.includes("archive")));
+  }
+  for (const { name, files } of catalog) {
+    for (const dir of [skills, claude, paths.home.manual]) {
+      assert.equal(readFileSync(join(dir, name, "SKILL.md"), "utf8"), files[0]!.text);
+    }
+  }
+  assert.equal(existsSync(join(skills, "archive")), false);
+  applyBundle(paths, bundle(2, [catalog[0]!]));
+  assert.doesNotMatch(readFileSync(paths.home.agents, "utf8"), /report-59/);
+  assert.equal(existsSync(join(skills, "report-59")), false);
+});
+
+test("a thousand managed skills remain callable without filling either harness's native directory", () => {
+  const { paths, skills, claude } = machine();
+  const catalog = Array.from({ length: 1000 }, (_, i) => skill("regional-operations-guide-" + i));
+  const first = catalog[0]!;
+  const last = catalog.at(-1)!;
+  applyBundle(paths, bundle(1, [first]));
+  applyBundle(paths, bundle(2, catalog));
+  for (const dir of [skills, claude]) assert.deepEqual(installedSkills([dir]), []);
+  const dirs = [paths.home.manual];
+  const commands = menu([], installedSkills(dirs), dirs);
+  assert.equal(commands.length, 1000);
+  assert.deepEqual(parseBoxFrame(JSON.stringify({ t: "commands", commands })), { t: "commands", commands });
+  for (const args of [codexOverrides(paths.home, true), claudeArgs(paths.home, true)]) {
+    const instructions = args.find(arg => arg.includes("1000 workflows and manuals"));
+    assert.ok(instructions);
+    assert.match(instructions, /regional-operations-guide-0/);
+    assert.doesNotMatch(instructions, /regional-operations-guide-[1-9]/);
+    assert.match(instructions, /search_context.*operation/);
+  }
+  const file = join(paths.home.manual, last.name, "SKILL.md");
+  for (const harness of ["codex", "claude"] as const) {
+    for (const prefix of ["/", "$"]) {
+      assert.equal(withSkillCommand(prefix + last.name + " check", paths.home, harness), "Follow the skill in " + file + " for this: check");
+    }
+  }
+  assert.equal(readFileSync(file, "utf8"), last.files[0]!.text);
+  applyBundle(paths, bundle(3, [first]));
+  assert.equal(existsSync(file), false);
+  for (const dir of [skills, claude, paths.home.manual]) {
+    assert.equal(readFileSync(join(dir, first.name, "SKILL.md"), "utf8"), first.files[0]!.text);
+  }
+});
+
+test("a large catalog keeps the global lookup rule in both harnesses and the full workflows on disk", () => {
+  const { paths, skills, claude } = machine();
+  const catalog = Array.from({ length: 128 }, (_, i) => skill("regional-operations-guide-" + i));
+  const settings = bundle(1, catalog);
+  applyBundle(paths, settings);
+  assert.equal(settings.instructions, "Be brief.");
+  for (const args of [codexOverrides(paths.home, true), claudeArgs(paths.home, true)]) {
+    const instructions = args.find(arg => arg.includes("128 workflows and manuals"));
+    assert.ok(instructions);
+    assert.match(instructions, /search_context \(kind skill\)/);
+    assert.match(instructions, /kind storage/);
+    assert.equal(instructions.split("## Your settings").length, 2);
+    assert.doesNotMatch(instructions, /regional-operations-guide/);
+  }
+  const last = catalog.at(-1)!;
+  for (const dir of [skills, claude, paths.home.manual]) {
+    assert.equal(readFileSync(join(dir, last.name, "SKILL.md"), "utf8"), last.files[0]!.text);
+  }
 });

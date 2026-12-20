@@ -2,6 +2,7 @@
 // description from its SKILL.md. Sent to the Desk when they change and on every link open.
 import { readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { frontMatter } from "./invocation.ts";
 import { COMMAND_DESCRIPTION_LIMIT, type Command, cut } from "../../chat/src/wire.ts";
 
 /** Claude Code's own commands worth offering in a chat, in its words. The rest (a heap dump, a terminal color, `/clear`,
@@ -17,9 +18,9 @@ const OWN: Record<string, string> = {
   recap: "Recap this session",
 };
 
-function frontMatter(path: string): string | null {
+function readFrontMatter(path: string): string | null {
   try {
-    return /^---\n([\s\S]*?)\n---/.exec(readFileSync(path, "utf8"))?.[1] ?? "";
+    return frontMatter(readFileSync(path, "utf8"));
   } catch {
     return null;
   }
@@ -28,15 +29,18 @@ function frontMatter(path: string): string | null {
 /** A skill's description, from the first SKILL.md of `dirs` that has one. */
 export function skillDescription(name: string, dirs: readonly string[]): string {
   for (const dir of dirs) {
-    const front = frontMatter(join(dir, name, "SKILL.md"));
+    const front = readFrontMatter(join(dir, name, "SKILL.md"));
     const line = front === null ? undefined : /^description:\s*(.*)$/m.exec(front)?.[1]?.trim();
     if (line) return cut(line.replace(/^(["'])(.*)\1$/, "$2"), COMMAND_DESCRIPTION_LIMIT);
   }
   return "";
 }
 
-/** The skills on disk in `dirs` that the owner may type: each folder with a SKILL.md, less those marked
- * `user-invocable: false`. */
+export function userInvocable(dir: string, name: string): boolean {
+  const front = readFrontMatter(join(dir, name, "SKILL.md"));
+  return front !== null && !/^user-invocable:\s*false\s*$/m.test(front);
+}
+
 export function installedSkills(dirs: readonly string[]): string[] {
   const names = new Set<string>();
   for (const dir of dirs) {
@@ -46,10 +50,7 @@ export function installedSkills(dirs: readonly string[]): string[] {
     } catch {
       continue;
     }
-    for (const name of entries) {
-      const front = frontMatter(join(dir, name, "SKILL.md"));
-      if (front !== null && !/^user-invocable:\s*false\s*$/m.test(front)) names.add(name);
-    }
+    for (const name of entries) if (userInvocable(dir, name)) names.add(name);
   }
   return [...names];
 }
@@ -87,16 +88,21 @@ export class Commands {
   }
 
   report(commands: readonly string[], skills: readonly string[]): void {
-    this.reported = { commands, skills: skills.filter((name) => commands.includes(name)) };
+    const installed = installedSkills(this.loaded);
+    this.reported = { commands, skills: skills.filter((name) => commands.includes(name) && !installed.includes(name)) };
     if (this.saved !== null) writeFileSync(this.saved, JSON.stringify(this.reported) + "\n");
-    this.rescan();
+    this.offer(installed);
   }
 
   /** The skills on disk may have changed: offer what a process started now would load. */
   rescan(): void {
-    if (this.reported === null) return;
-    const skills = [...new Set([...this.reported.skills, ...installedSkills(this.loaded)])];
-    const list = describe(this.reported.commands, skills, this.dirs);
+    this.offer(installedSkills(this.loaded));
+  }
+
+  private offer(installed: string[]): void {
+    if (!this.reported && !this.list && !installed.length) return;
+    const skills = [...installed, ...(this.reported?.skills ?? [])];
+    const list = describe(this.reported?.commands ?? [], skills, this.dirs);
     if (this.list !== null && JSON.stringify(list) === JSON.stringify(this.list)) return;
     this.list = list;
     this.send(list);

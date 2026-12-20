@@ -58,6 +58,17 @@ function validRoute(r: Route): boolean {
     Array.isArray(r.fields) && r.fields.length > 0 && r.fields.length <= 24 && r.fields.every(field) && new Set(r.fields).size === r.fields.length;
 }
 
+export function readAllowed(recipe: Recipe, operation: string, input: Record<string, unknown>): boolean {
+  if (!recipe.operations.includes(operation)) return false;
+  switch (recipe.provider) {
+    case "api": return operation === "request" && input.method === "GET" && !("body" in input);
+    case "custom": return recipe.definition.routes[operation]?.method === "GET";
+    case "meta": return ["accounts", "campaigns", "insights"].includes(operation);
+    case "stripe": return operation === "balance";
+    default: return false;
+  }
+}
+
 export function validRecipe(r: Recipe): boolean {
   if (!object(r) || !only(r, ["provider", "operations", "definition"]) || typeof r.provider !== "string" || !Array.isArray(r.operations)) return false;
   if (!r.operations.length || r.operations.length > 8 || new Set(r.operations).size !== r.operations.length || !r.operations.every((s) => typeof s === "string" && ID.test(s))) return false;

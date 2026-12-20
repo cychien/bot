@@ -1,15 +1,14 @@
 import { runtimeRoute, runtimeTarget } from "./runtime";
-import { identify, machineCaller, presentedToken } from "./tokens";
+import { canUseLegacyGithub, identify, legacyCaller, machineCaller, presentedToken } from "./tokens";
 import { machineAuth, modelProxy, type ModelRoute } from "./modelproxy";
 import { gitProxy, githubApiProxy, parseGitPath } from "./gitproxy";
 import { deploySecretsRoute, setupTokenRoute } from "./setup";
 import { AccessError, adminEmail, sameOrigin } from "./access";
-import { httpAnswer, origin, runCall } from "./call";
 import type { Env } from "./env";
 import { installationTokenRoute, previewBootRoute } from "./github";
-import { Ledger, type Passkey, ceilingProblem, grantRequestProblem, ledger, tokenNameProblem } from "./ledger";
+import { Ledger, type MachineKind, type Passkey, ceilingProblem, grantRequestProblem, ledger, tokenNameProblem } from "./ledger";
 import { announce } from "./notices";
-import { OPERATIONS, type Provider, type Task, menu } from "./operations";
+import { menu } from "./operations";
 import { DecisionError, decide, decisionKind, decisionOptions } from "./decisions";
 import { PasskeyError, assertionOptions, gatewaySite, register, registrationOptions, verifyAssertion } from "./passkey";
 import type { CellId, ProviderId } from "./machine";
@@ -19,7 +18,7 @@ import { adminPage, approvalPage, grantPage, messagePage, tokenCreatedPage } fro
 import { invites, issueInvite, revokeInvite } from "./directory";
 import { spriteTokenRoute, urlAuthRoute } from "./sprites";
 import { forwardLogs } from "./telemetry";
-import { AGENT_HEADER, SESSION_HEADER, json, sha256, unauthorized } from "./util";
+import { SESSION_HEADER, json, sha256, unauthorized } from "./util";
 import { GITHUB_INSTALLED, githubInstalled, githubSignedIn, googleConnected, googlePushed, isSlackHook, slackHooks } from "./hooks";
 import { GITHUB_SIGNED_IN } from "./connectors/github";
 import { polarWebhook } from "./polar";
@@ -34,6 +33,8 @@ const RUN_HEADER = "x-bot-run";
 
 /** The machine a request's bot token names, and the token's SHA-256, which the ledger checks again on every call. */
 interface Machine {
+  kind: MachineKind;
+  bot: string;
   name: string;
   credential: string;
 }
@@ -41,33 +42,9 @@ interface Machine {
 async function client(request: Request, env: Env): Promise<Machine | Response> {
   const match = /^Bearer\s+(\S+)$/i.exec(request.headers.get("authorization") ?? "");
   if (!match?.[1].startsWith("sg_")) return unauthorized();
-  const name = (await identify(env, match[1], Date.now()))?.legacyMachine ?? null;
-  return name === null ? unauthorized() : { name, credential: await sha256(match[1]) };
-}
-
-/** `POST /v1/<provider>/<op>`: the route's own checks (token, provider, method, JSON), then `runCall` decides. */
-async function execute(request: Request, env: Env, ctx: ExecutionContext, provider: Provider, name: string): Promise<Response> {
-  const machine = await client(request, env);
-  if (machine instanceof Response) return machine;
-  const op = OPERATIONS.get(name);
-  if (!op || op.provider !== provider) return json({ error: "unknown_operation", message: `No ${provider} operation ${name}; GET /v1/operations lists them.` }, 404);
-  if (request.method !== op.method) return json({ error: "method_not_allowed", message: `${name} takes ${op.method}.` }, 405);
-  let task: Task = {};
-  if (op.method === "POST") {
-    try {
-      task = (await request.json()) as Task;
-    } catch {
-      return json({ error: "invalid_json", message: "The body must be one task as a JSON object." }, 400);
-    }
-  }
-  const onBehalf = {
-    machine: machine.name,
-    credential: machine.credential,
-    session: request.headers.get(SESSION_HEADER),
-    agent: request.headers.get(AGENT_HEADER),
-    runToken: request.headers.get(RUN_HEADER),
-  };
-  return httpAnswer(name, await runCall(env, ctx, origin(env, request), name, task, onBehalf, "http", null));
+  const caller = await legacyCaller(env, match[1]);
+  if (!caller?.who.legacyMachine) return unauthorized();
+  return { name: caller.who.legacyMachine, bot: caller.who.bot, kind: caller.kind, credential: await sha256(match[1]) };
 }
 
 async function grants(request: Request, env: Env, ctx: ExecutionContext, path: string): Promise<Response> {
@@ -340,7 +317,7 @@ export default {
     if (path.startsWith("/v1/github/") && request.method === "POST") {
       const machine = await client(request, env);
       if (machine instanceof Response) return machine;
-      if (machine.name.startsWith("bot-")) return json({ message: "Use the bot's GitHub connector through the proxy." }, 403);
+      if (!canUseLegacyGithub(machine.kind)) return json({ message: "Use the bot's GitHub connector through the proxy." }, 403);
       if (path === "/v1/github/installation-token") return installationTokenRoute(request, env, ctx, machine.name);
       if (path === "/v1/github/setup-token") return setupTokenRoute(request, env, ctx, machine.name);
       if (path === "/v1/github/deploy-secrets") return deploySecretsRoute(request, env, ctx, machine.name);
@@ -348,14 +325,12 @@ export default {
     }
     if (path === "/v1/sprites/url-auth" && request.method === "POST") {
       const machine = await client(request, env);
-      return machine instanceof Response ? machine : urlAuthRoute(request, env, ctx, machine.name);
+      return machine instanceof Response ? machine : urlAuthRoute(request, env, ctx, machine);
     }
     if (path === "/v1/sprites/token" && request.method === "POST") {
       const machine = await client(request, env);
-      return machine instanceof Response ? machine : spriteTokenRoute(request, env, machine.name);
+      return machine instanceof Response ? machine : spriteTokenRoute(request, env, machine);
     }
-    const op = /^\/v1\/(dataforseo|google)\/([a-z-]+)$/.exec(path);
-    if (op) return execute(request, env, ctx, op[1] as Provider, op[2]);
     const decided = /^\/v1\/(tickets|grants)\/([tg]_[A-Za-z0-9_-]+)$/.exec(path);
     if (decided && request.method === "GET") return decisionStatus(request, env, decided[1] as "tickets" | "grants", decided[2]);
     if (path === "/v1/grants" || path.startsWith("/v1/grants/")) return grants(request, env, ctx, path);

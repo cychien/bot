@@ -3,8 +3,8 @@ import { exports } from "cloudflare:workers";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { gitAccess, githubHappening, readLinkState, signLinkState } from "../src/connectors/github";
 import type { ConnectorEvent } from "../src/connector";
-import { FOUNDER, type BotId } from "../src/identity";
-import { ledger } from "../src/ledger";
+import { FOUNDER, accountId, type BotId } from "../src/identity";
+import { Ledger, ledger } from "../src/ledger";
 import { vault } from "../src/vault";
 import { issueBotToken } from "../src/tokens";
 
@@ -22,6 +22,9 @@ const REPOS = [
   { id: 501, full_name: "cychien/garden", private: true },
   { id: 502, full_name: "cychien/notes", private: false },
 ];
+const visible = () => REPOS.map((repo) => ({ ...repo, permissions: { pull: true, push: repo.id === 501 } }));
+let userRepos = visible();
+let repositoryStatus = 200;
 
 function fakeGithub(one: Sent): Response {
   const { url, method } = one;
@@ -29,6 +32,13 @@ function fakeGithub(one: Sent): Response {
     return Response.json(JSON.parse(one.body).code === "good" ? { access_token: "ghu_user" } : { error: "bad_verification_code" });
   }
   if (url === "https://api.github.com/user") return Response.json({ login: "Cychien" });
+  if (url.startsWith("https://api.github.com/user/installations/77/repositories?")) {
+    if (one.auth === "Bearer ghu_restricted") return Response.json({ repositories: userRepos.filter((repo) => repo.id === 502) });
+    if (one.auth !== "Bearer ghu_user") return new Response(null, { status: 401 });
+    if (repositoryStatus !== 200) return new Response(null, { status: repositoryStatus });
+    const start = (Number(new URL(url).searchParams.get("page")) - 1) * 100;
+    return Response.json({ repositories: userRepos.slice(start, start + 100) });
+  }
   if (url.startsWith("https://api.github.com/user/installations")) return Response.json({ installations: [{ id: 77, account: { login: "cychien" } }] });
   const minting = /^https:\/\/api\.github\.com\/app\/installations\/(\d+)\/access_tokens$/.exec(url);
   if (minting && method === "POST") {
@@ -38,7 +48,6 @@ function fakeGithub(one: Sent): Response {
     const access = asked.permissions.contents ?? "meta";
     return Response.json({ token: `ghs_${ids.join("-") || "all"}_${access}`, expires_at: new Date(clock + 3600_000).toISOString(), permissions: asked.permissions, repositories: ids.map((id) => ({ id })) });
   }
-  if (url.startsWith("https://api.github.com/installation/repositories")) return Response.json({ repositories: REPOS });
   if (url === "https://api.github.com/repos/cychien/garden") return Response.json({ id: 501, default_branch: "main" });
   if (url.startsWith("https://api.github.com/repos/cychien/garden/rules/branches/main")) return Response.json([]);
   if (url.startsWith("https://github.com/cychien/garden.git/")) return new Response("001e# service=git-upload-pack\n", { status: 200, headers: { "content-type": "application/x-git-upload-pack-advertisement" } });
@@ -75,6 +84,8 @@ beforeEach(async () => {
   await applyD1Migrations(env.DIRECTORY, env.TEST_MIGRATIONS);
   sent = [];
   triggered = [];
+  userRepos = visible();
+  repositoryStatus = 200;
   (env as { NOTICES?: unknown }).NOTICES = {
     connectionChanged: async () => {},
     trigger: async (_account: string, events: ConnectorEvent[]) => {
@@ -156,9 +167,9 @@ describe("linking an installation", () => {
       state.storage.sql.exec("CREATE TABLE github_links (installation INTEGER PRIMARY KEY, label TEXT NOT NULL, created_at INTEGER NOT NULL)");
       state.storage.sql.exec("INSERT INTO github_links VALUES (77, 'cychien', 1)");
     });
-    expect(await box.githubAudience(77, 501)).toEqual({ installer: null, bots: [] });
+    expect(await box.githubAudience(FOUNDER, 77, 501)).toEqual({ installer: null, bots: [] });
     await box.githubLinked(77, "cychien", "Cychien");
-    expect(await box.githubAudience(77, 501)).toEqual({ installer: "Cychien", bots: [] });
+    expect(await box.githubAudience(FOUNDER, 77, 501)).toEqual({ installer: "Cychien", bots: [] });
   });
 
   it("says an organization's install waits for its owners", async () => {
@@ -171,11 +182,138 @@ describe("linking an installation", () => {
 });
 
 describe("a bot's repositories, through the git proxy", () => {
+  it("limits the picker and grants to the signed-in user's current repositories and access", async () => {
+    const session = await ledger(env).createClientSession("phone");
+    await installed();
+    userRepos = userRepos.filter((repo) => repo.id === 502);
+    expect(await rpc.githubRepos(session, 77)).toEqual([{ id: 502, slug: "cychien/notes", private: false, access: "read" }]);
+    expect(await rpc.githubAttach(session, "garden", 77, [{ id: 501, access: "read" }])).toHaveProperty("error");
+    expect(await rpc.githubAttach(session, "garden", 77, [{ id: 502, access: "write" }])).toHaveProperty("error");
+  });
+
+  it("isolates two accounts sharing an installation and a bot name", async () => {
+    const session = await ledger(env).createClientSession("phone");
+    const token = await botToken("garden");
+    await installed();
+    await rpc.githubAttach(session, "garden", 77, [{ id: 501, access: "write" }]);
+    expect((await git(token, "cychien/garden")).status).toBe(200);
+
+    const second = accountId("abbbbbbbbbbbbbbb");
+    const store = vault(env, second);
+    const other = await ledger(env, second).createClientSession("phone", `cs2.${second}.`);
+    await store.githubLinked(77, "cychien", "Restricted");
+    await store.ownerGithubSet(second, { login: "Restricted", access: "ghu_restricted", refresh: null, expiresAt: null });
+    expect(await rpc.githubRepos(other, 77)).toEqual([{ id: 502, slug: "cychien/notes", access: "read", private: false }]);
+    expect(await rpc.githubAttach(other, "garden", 77, [{ id: 501, access: "read" }])).toHaveProperty("error");
+    expect(await rpc.githubAttach(other, "garden", 77, [{ id: 502, access: "read" }])).toHaveProperty("repos");
+    expect(await rpc.githubConnection(other, "garden")).toMatchObject({ repos: [{ id: 502, access: "read" }] });
+    expect(await rpc.githubConnection(session, "garden")).toMatchObject({ repos: [{ id: 501, access: "write" }] });
+  });
+
+  it("follows the user token's pages and skips entries without confirmed pull access", async () => {
+    const session = await ledger(env).createClientSession("phone");
+    await installed();
+    userRepos = [...Array.from({ length: 100 }, (_, i) => ({ id: i + 1, full_name: "org/project-" + i, private: true, permissions: { pull: false, push: true } })), ...visible()];
+    expect(await rpc.githubRepos(session, 77)).toMatchObject([{ id: 501, access: "write" }, { id: 502, access: "read" }]);
+    expect(sent.filter((s) => s.url.includes("/77/repositories")).map((s) => s.auth)).toEqual(["Bearer ghu_user", "Bearer ghu_user"]);
+  });
+
+  it("downgrades a saved grant before a write, and denies unverified access even with a warm installation token", async () => {
+    const session = await ledger(env).createClientSession("phone");
+    const token = await botToken("garden");
+    await installed();
+    await rpc.githubAttach(session, "garden", 77, [{ id: 501, access: "write" }]);
+    userRepos[0]!.permissions.push = false;
+    expect((await git(token, "cychien/garden")).status).toBe(200);
+    expect(await rpc.githubConnection(session, "garden")).toMatchObject({ repos: [{ id: 501, access: "read" }] });
+    sent = [];
+    expect((await git(token, "cychien/garden", "git-receive-pack")).status).toBe(403);
+    const headers = { authorization: "Bearer " + token };
+    expect((await gateway("/github/api/repos/cychien/garden/issues", { method: "POST", headers })).status).toBe(403);
+    for (const status of [401, 403, 404, 500]) {
+      repositoryStatus = status;
+      expect((await git(token, "cychien/garden")).status).toBe(404);
+      expect(await rpc.githubEvent("issues", "unverified", JSON.stringify(ISSUE))).toEqual({ bots: 0 });
+    }
+    repositoryStatus = 200;
+    userRepos[0]!.id = 800;
+    expect((await git(token, "cychien/garden")).status).toBe(404);
+    userRepos = visible();
+    await vault(env, FOUNDER).ownerGithubForget();
+    expect((await git(token, "cychien/garden")).status).toBe(404);
+    expect(sent.every((s) => s.url.includes("/user/installations/"))).toBe(true);
+  });
+
+  it("stops git, REST and webhook delivery when the user's repository access ends", async () => {
+    const session = await ledger(env).createClientSession("phone");
+    const token = await botToken("garden");
+    await installed();
+    await rpc.githubAttach(session, "garden", 77, [{ id: 501, access: "write" }]);
+    expect((await git(token, "cychien/garden")).status).toBe(200);
+    userRepos = [];
+    sent = [];
+    expect((await git(token, "cychien/garden")).status).toBe(404);
+    expect((await gateway("/github/api/repos/cychien/garden", { headers: { authorization: "Bearer " + token } })).status).toBe(404);
+    expect(await rpc.githubEvent("issues", "lost", JSON.stringify(ISSUE))).toEqual({ bots: 0 });
+    expect(sent.every((s) => s.url.includes("/user/installations/"))).toBe(true);
+  });
+
+  it("applies the same bot scope on spare, dedicated and renamed founder machines", async () => {
+    const session = await ledger(env).createClientSession("phone");
+    const machines = ["spare-0011223344", "bot-garden", "renamed", "project-other"];
+    const tokens = await Promise.all(machines.map((machine) => ledger(env).createToken(machine, "garden")));
+    for (const token of tokens) {
+      const headers = { authorization: "Bearer " + token };
+      const post = (path: string, body: unknown) => gateway(path, { method: "POST", headers, body: JSON.stringify(body) });
+      expect((await post("/v1/sprites/token", { sprite: "project-another" })).status).toBe(403);
+      for (const action of ["installation-token", "setup-token", "deploy-secrets", "preview-boot"]) {
+        expect((await post("/v1/github/" + action, { repo: "cychien/garden", access: "read" })).status).toBe(403);
+      }
+      expect((await git(token, "cychien/garden")).status).toBe(404);
+      expect(sent).toEqual([]);
+    }
+    await installed();
+    await rpc.githubAttach(session, "garden", 77, [{ id: 501, access: "read" }]);
+    for (const token of tokens) {
+      expect((await git(token, "cychien/garden")).status).toBe(200);
+      expect((await git(token, "cychien/garden", "git-receive-pack")).status).toBe(403);
+      expect((await git(token, "cychien/notes")).status).toBe(404);
+    }
+    await rpc.editConnector(session, "garden", "github", { op: "toggle", enabled: false });
+    sent = [];
+    for (const token of tokens) expect((await git(token, "cychien/garden")).status).toBe(404);
+    expect(await rpc.githubEvent("issues", "paused", JSON.stringify(ISSUE))).toEqual({ bots: 0 });
+    expect(sent).toEqual([]);
+    await ledger(env).revokeToken(machines[0]!);
+    expect((await git(tokens[0]!, "cychien/garden")).status).toBe(401);
+  });
+
+  it("withholds management privileges from old unclassified tokens", async () => {
+    const book = ledger(env);
+    const token = await book.createToken("old-machine");
+    const assigned = await book.createToken("spare-1122334455", "garden");
+    const dedicated = await book.createToken("bot-garden");
+    await runInDurableObject(book, (_, state) => {
+      state.storage.sql.exec("ALTER TABLE tokens DROP COLUMN kind");
+      new Ledger(state, env);
+    });
+    expect(await book.tokenOwner(token)).toMatchObject({ kind: "unclassified" });
+    expect(await book.tokenOwner(assigned)).toMatchObject({ kind: "bot", bot: "garden" });
+    expect(await book.tokenOwner(dedicated)).toMatchObject({ kind: "bot" });
+    const headers = { authorization: "Bearer " + token };
+    expect((await git(token, "cychien/garden")).status).toBe(403);
+    expect((await git(assigned, "cychien/garden")).status).toBe(404);
+    expect((await git(dedicated, "cychien/garden")).status).toBe(404);
+    expect((await gateway("/v1/github/installation-token", { method: "POST", headers, body: "{}" })).status).toBe(403);
+    expect((await gateway("/v1/sprites/token", { method: "POST", headers, body: JSON.stringify({ sprite: "project-another" }) })).status).toBe(403);
+    expect(sent).toEqual([]);
+  });
+
   it("gives the bot the picked repositories by GitHub's own ids and names, and only those", async () => {
     const session = await ledger(env).createClientSession("phone");
     expect(await rpc.githubRepos(session, 77)).toEqual({ error: "Connect that GitHub account first." });
     await installed();
-    expect(await rpc.githubRepos(session, 77)).toEqual([{ id: 501, slug: "cychien/garden", private: true }, { id: 502, slug: "cychien/notes", private: false }]);
+    expect(await rpc.githubRepos(session, 77)).toEqual([{ id: 501, slug: "cychien/garden", private: true, access: "write" }, { id: 502, slug: "cychien/notes", private: false, access: "read" }]);
     expect(await rpc.githubAttach(session, "garden", 77, [{ id: 999, access: "write" }])).toEqual({ error: "One of those repositories is not in the installation any more. Reload and pick again." });
     expect(await rpc.githubAttach(session, "garden", 77, [])).toEqual({ error: "Pick at least one repository." });
     expect(await rpc.githubAttach(session, "garden", 77, [{ id: 501, access: "admin" as "write" }])).toEqual({ error: "Pick repositories, each read or write." });

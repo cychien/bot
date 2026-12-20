@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -74,6 +74,19 @@ test("a skill installed after its process started is offered at once, from disk"
   assert.deepEqual(sent, [["compact", "land"], ["compact", "land", "land-setup"]]);
 });
 
+test("a cached process report cannot bring a paused skill back into the menu", () => {
+  const { home } = skills();
+  const saved = join(home, "commands.json");
+  const sent: string[][] = [];
+  const scan = () => new Commands([home], [home], (list) => sent.push(list.map(c => c.name)), saved);
+  const commands = scan();
+  commands.report(["compact", "seo-data"], ["seo-data"]);
+  unlinkSync(join(home, "seo-data", "SKILL.md"));
+  commands.rescan();
+  scan().rescan();
+  assert.deepEqual(sent.map(list => list.includes("seo-data")), [true, false, false]);
+});
+
 test("a new box offers what a process last named, with the skills on disk now, before any process runs", () => {
   const root = mkdtempSync(join(tmpdir(), "commands-"));
   const saved = join(root, "commands.json");
@@ -88,5 +101,5 @@ test("a new box offers what a process last named, with the skills on disk now, b
   writeFileSync(saved, "not json");
   const unread = new Commands([root], [root], (list) => sent.push(list.map((c) => c.name)), saved);
   unread.rescan();
-  assert.equal(sent.length, 2);
+  assert.deepEqual(sent.slice(2), [["land-setup"]]);
 });

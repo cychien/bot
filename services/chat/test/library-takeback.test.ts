@@ -1,5 +1,3 @@
-// The library's instructions and skills Bucky once gave the founder's shared settings go back, so every account starts
-// with empty shared settings; what the owner wrote or changed stays.
 import { env, runInDurableObject } from "cloudflare:test";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Desk, desk } from "../src/desk";
@@ -43,7 +41,7 @@ const shared = async () => {
 };
 
 describe("the library given to the founder", () => {
-  it("goes back, leaving the shared settings as empty as a new account's, and a bot pulls a bundle without it", async () => {
+  it("leaves only the default shared skills in settings and the bot's bundle", async () => {
     await Box.connect("bot-brew", { caps: ["config"] });
     await tick(0);
     await giveLibrary();
@@ -52,11 +50,11 @@ describe("the library given to the founder", () => {
 
     await restart();
     const after = await shared();
-    expect(after.items).toEqual([]);
+    expect(after.items).toEqual([["skill", "create-skill", expect.any(Object)], ["skill", "reflect", expect.any(Object)]]);
     expect(after.rev).toBeGreaterThan(before.rev);
     const bundle = (await (await call("/v1/box/config", { headers: { authorization: "Bearer bot-brew" }, origin: null })).json()) as { instructions: string; skills: unknown[] };
     expect(bundle.instructions).not.toContain("General Guidelines");
-    expect(bundle.skills).toEqual([]);
+    expect(bundle.skills).toMatchObject([{ name: "create-skill" }, { name: "reflect" }]);
 
     await restart();
     expect((await shared()).rev).toBe(after.rev);
@@ -71,11 +69,14 @@ describe("the library given to the founder", () => {
     await restart();
     expect((await shared()).items).toEqual([
       ["role", "", { text: "Be brief.\n\nReply in Chinese.\n" }],
+      ["skill", "create-skill", expect.any(Object)],
+      ["skill", "reflect", expect.any(Object)],
       ["skill", "rewrite", skill("rewrite", "Mine now.")],
     ]);
   });
 
   it("is nothing to take back on a Desk that never had it", async () => {
+    await restart();
     const before = await shared();
     await restart();
     expect(await shared()).toEqual(before);

@@ -9,6 +9,14 @@ export function safePath(path: string) {
   return path.length <= 240 && path.split("/").every(part => /^[A-Za-z0-9_][A-Za-z0-9_.-]{0,99}$/.test(part));
 }
 
+export function conflictingPath(paths: Iterable<string>, candidate: string): string | undefined {
+  const name = candidate.toLowerCase();
+  for (const path of paths) {
+    const other = path.toLowerCase();
+    if (other === name || other.startsWith(name + "/") || name.startsWith(other + "/")) return path;
+  }
+}
+
 export function frontmatter(source: string) {
   return source.match(/^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/)?.[1];
 }
@@ -21,7 +29,7 @@ export function parseSkill(input: unknown): Skill | string {
   for (const file of input) {
     if (!file || typeof file !== "object" || Array.isArray(file) || typeof file.path !== "string" || !safePath(file.path) || typeof file.text !== "string") return "Invalid skill file.";
     const { path, text } = file;
-    if (files.some(f => f.path.toLowerCase() === path.toLowerCase() || f.path.startsWith(path + "/") || path.startsWith(f.path + "/"))) return "Conflicting file names.";
+    if (conflictingPath(files.map(f => f.path), path)) return "Conflicting file names.";
     bytes += encoder.encode(text).length;
     if (bytes > MAX_SKILL_BYTES) return "A skill cannot exceed 400,000 bytes.";
     files.push({ path, text });

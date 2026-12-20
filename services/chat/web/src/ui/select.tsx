@@ -15,7 +15,7 @@ export interface SelectOption<V extends string> {
 }
 
 /** The one dropdown for picking a value in a form, the height of an input. */
-export function Select<V extends string>({ id, value, onChange, options, label, placeholder, disabled, required }: { readonly id?: string | undefined; readonly value: V | null; readonly onChange: (value: V) => void; readonly options: readonly SelectOption<V>[]; readonly label: string; readonly placeholder?: string; readonly disabled?: boolean; readonly required?: boolean }) {
+export function Select<V extends string>({ id, value, onChange, options, label, placeholder, placeholderMark, disabled, required }: { readonly id?: string | undefined; readonly value: V | null; readonly onChange: (value: V) => void; readonly options: readonly SelectOption<V>[]; readonly label: string; readonly placeholder?: string; readonly placeholderMark?: ReactNode; readonly disabled?: boolean; readonly required?: boolean }) {
   const selected = options.find((option) => option.value === value);
   return (
     <BaseSelect.Root<V> value={value} onValueChange={(next) => next !== null && onChange(next)} disabled={disabled} required={required}>
@@ -24,7 +24,7 @@ export function Select<V extends string>({ id, value, onChange, options, label, 
         aria-label={label}
         className="m-0 flex h-10 w-full min-w-0 cursor-pointer items-center gap-2.5 rounded-field border-0 bg-white px-3 text-left font-sans text-14 text-ink shadow-field outline-none transition-shadow focus-visible:shadow-focus disabled:cursor-default disabled:bg-canvas disabled:text-ink-3 data-[popup-open]:shadow-focus"
       >
-        {selected?.mark}
+        {selected ? selected.mark : placeholderMark}
         <span className={cx("min-w-0 flex-1 truncate", !selected && "text-ink-3")}>{selected ? selected.label : (placeholder ?? label)}</span>
         {selected?.hint ? <span className="shrink-0 text-13 text-ink-3">{selected.hint}</span> : null}
         <Icon icon={ArrowDown01Icon} size={16} className="text-ink-3" />

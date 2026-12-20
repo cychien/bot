@@ -19,6 +19,7 @@ let signedIn: [string, string, string | null][] = [];
 /** What GitHub's token endpoint answers, and its review endpoint's status. */
 let token: Record<string, unknown> = {};
 let reviewStatus = 200;
+let canPush = true;
 
 function fakeGithub(one: Sent): Response {
   if (one.url === "https://github.com/login/oauth/access_token") {
@@ -27,6 +28,10 @@ function fakeGithub(one: Sent): Response {
     return Response.json(asked.code === "good" ? token : { error: "bad_verification_code" });
   }
   if (one.url === "https://api.github.com/user") return Response.json({ login: "Cychien" });
+  if (one.url.startsWith("https://api.github.com/user/installations/77/repositories?")) return Response.json({ repositories: [
+    { id: 1, full_name: "cychien/garden", private: true, permissions: { pull: true, push: canPush } },
+    { id: 2, full_name: "cychien/docs", private: true, permissions: { pull: true, push: false } },
+  ] });
   if (one.url.startsWith("https://api.github.com/user/installations")) return Response.json({ installations: [{ id: 77, account: { login: "cychien" } }] });
   if (/\/pulls\/\d+\/reviews$/.test(one.url)) return reviewStatus === 200 ? Response.json({ id: 1, state: "APPROVED" }) : Response.json({ message: "Can not approve your own pull request" }, { status: reviewStatus });
   return Response.json({ message: `unmocked ${one.method} ${one.url}` }, { status: 500 });
@@ -46,6 +51,7 @@ beforeEach(async () => {
   signedIn = [];
   token = { access_token: "ghu_1", refresh_token: "ghr_1", expires_in: 28800 };
   reviewStatus = 200;
+  canPush = true;
   (env as { NOTICES?: unknown }).NOTICES = {
     connectionChanged: async () => {},
     ownerSignedIn: async (account: string, provider: string, login: string | null) => void signedIn.push([account, provider, login]),
@@ -108,8 +114,8 @@ describe("approving as the owner", () => {
       const store = new GithubStore(state.storage.sql);
       store.link(77, "cychien", "Cychien", clock);
       store.attach("garden" as BotId, 77, [{ id: 1, access: "write" }, { id: 2, access: "read" }], [
-        { id: 1, slug: "cychien/garden", private: true },
-        { id: 2, slug: "cychien/docs", private: true },
+        { id: 1, slug: "cychien/garden", private: true, access: "write" },
+        { id: 2, slug: "cychien/docs", private: true, access: "read" },
       ], clock);
     });
   });
@@ -134,6 +140,28 @@ describe("approving as the owner", () => {
     await rpc.editConnector(token, "garden", "github", { op: "toggle", enabled: false });
     expect(await rpc.githubApprove(token, "cychien/garden", 12, "garden")).toHaveProperty("error");
     expect(reviews()).toEqual([]);
+  });
+
+  it("checks current write permission and the installer before approving a previously granted pull request", async () => {
+    const s = await session();
+    await signIn();
+    canPush = false;
+    expect(await rpc.githubApprove(s, "cychien/garden", 12, "garden")).toHaveProperty("error");
+    await vault(env, FOUNDER).ownerGithubSet(FOUNDER, { login: "Different", access: "ghu_other", refresh: null, expiresAt: null });
+    canPush = true;
+    expect(await rpc.githubApprove(s, "cychien/garden", 12, "garden")).toHaveProperty("error");
+    expect(reviews()).toEqual([]);
+  });
+
+  it("shares one expiring user token refresh between concurrent permission checks", async () => {
+    const s = await session();
+    await signIn();
+    clock += 8 * 3600_000;
+    sent = [];
+    const lists = await Promise.all([rpc.githubRepos(s, 77), rpc.githubRepos(s, 77)]);
+    for (const repos of lists) expect(repos).toMatchObject([{ id: 1, access: "write" }, { id: 2, access: "read" }]);
+    expect(sent.filter((r) => r.url.endsWith("access_token"))).toHaveLength(1);
+    expect(sent.filter((r) => r.url.includes("/repositories?")).map((r) => r.auth)).toEqual(["Bearer ghu_2", "Bearer ghu_2"]);
   });
 
   it("approves the pull request with the owner's own token", async () => {

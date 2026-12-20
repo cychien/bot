@@ -1,6 +1,6 @@
-// Brand marks, copied from LobeHub Icons (lobehub.com/icons), Simple Icons (GitHub), Slack, and Fly.io's Sprites app icon. Never redrawn.
+// Brand marks, copied from LobeHub Icons (lobehub.com/icons), Simple Icons (GitHub), Slack, and the supplied Fly brandmark. Never redrawn.
 import type { ReactNode } from "react";
-import flyUrl from "../assets/fly-sprites.webp";
+import flyUrl from "../assets/fly-brandmark.svg?inline";
 import type { HarnessId } from "../../../src/wire";
 
 function Logo({ size = 18, label, children, fill, evenOdd = false, viewBox = "0 0 24 24" }: { readonly viewBox?: string; readonly size?: number | undefined; readonly label?: string | undefined; readonly children: ReactNode; readonly fill?: string; readonly evenOdd?: boolean }) {

@@ -17,7 +17,7 @@ const CODING_VIEW = {
   name: "Coding",
   summary: "Builds, fixes, and ships changes in your repositories.",
   installed: null,
-  latest: "3.0.0",
+  latest: "3.1.0",
   needs: [{ connector: "github", why: "The bot reads your code there and opens a pull request for every change; you approve one as yourself." }],
   actions: [
     { id: "feature", label: "Build a feature", where: ["composer"], do: { skill: "feature" } },
@@ -163,7 +163,7 @@ describe("the catalog", () => {
     expect(parseChange("*", install)).toBe("Only the role and skills can be shared.");
     expect(parseChange("*", { op: "remove", kind: "ability", key: "coding" })).toBe("Abilities belong to one bot.");
     expect(parseChange("brew-site", { ...install, item: { ...install.item, key: "design" } })).toBe("There is no ability named design.");
-    expect(parseChange("brew-site", install)).toEqual({ op: "put", item: { kind: "ability", key: "coding", body: { version: "3.0.0" } } });
+    expect(parseChange("brew-site", install)).toEqual({ op: "put", item: { kind: "ability", key: "coding", body: { version: "3.1.0" } } });
   });
 });
 
@@ -177,10 +177,11 @@ describe("installing an ability", () => {
     const added = await change(install);
     expect(added.status).toBe(200);
     expect(added.body.rev).toBeGreaterThan(start.rev);
-    expect(added.body.abilities!.map((a) => [a.id, a.installed, a.setup!.steps[0]!.rows[0]!.state])).toEqual([["coding", "3.0.0", "todo"]]);
+    expect(added.body.abilities!.map((a) => [a.id, a.installed, a.setup!.steps[0]!.rows[0]!.state])).toEqual([["coding", "3.1.0", "todo"]]);
     expect(added.body.history[0]).toMatchObject({ kind: "ability", key: "coding", added: true, author: "user" });
     const bundle = await pulled();
     expect(bundle.abilities).toEqual([CODING_INSTALL]);
+    expect(CODING_INSTALL.skills.map(s => s.use)).not.toContain("skill-master");
     expect(bundle.instructions).toBe(catalog().get("coding")!.instructions);
 
     const removed = await change({ op: "remove", kind: "ability", key: "coding" });
@@ -188,7 +189,7 @@ describe("installing an ability", () => {
     expect(await pulled()).toMatchObject({ instructions: "", abilities: [] });
 
     const undone = await change({ op: "undo", id: removed.body.history[0]!.id });
-    expect(undone.body.abilities!.map((a) => a.installed)).toEqual(["3.0.0"]);
+    expect(undone.body.abilities!.map((a) => a.installed)).toEqual(["3.1.0"]);
     expect((await pulled()).abilities).toEqual([CODING_INSTALL]);
   });
 
@@ -210,6 +211,7 @@ describe("installing an ability", () => {
 
 describe("a release that changes an ability", () => {
   it("moves each bot that has it to the new version once, so its box pulls a new revision and applies it", async () => {
+    await runInDurableObject(desk(env), (_, state) => void new Desk(state, env));
     await Box.connect("bot-brew", { caps: ["config"] });
     await tick(0);
     await giveGitHub();
@@ -224,7 +226,7 @@ describe("a release that changes an ability", () => {
     await runInDurableObject(desk(env), (_, state) => void new Desk(state, env));
     expect(await rows()).toEqual([
       { version: 1, body: '{"version":"1"}', author: "user" },
-      { version: 2, body: '{"version":"3.0.0"}', author: "bucky" },
+      { version: 2, body: '{"version":"3.1.0"}', author: "bucky" },
     ]);
     expect((await pulled() as unknown as { rev: number }).rev).toBe(before + 1);
     const { id, at, ...entry } = (await info()).history[0]!;
@@ -267,11 +269,11 @@ describe("bots made before abilities", () => {
       expect(state.storage.sql.exec("SELECT 1 FROM settings WHERE key = 'coding_given'").toArray()).toEqual([]);
       new Desk(state, env);
     });
-    expect(await given()).toEqual([{ key: "coding", body: '{"version":"3.0.0"}', author: "bucky" }]);
+    expect(await given()).toEqual([{ key: "coding", body: '{"version":"3.1.0"}', author: "bucky" }]);
     expect((await pulled()).abilities).toEqual([CODING_INSTALL]);
 
     await change({ op: "remove", kind: "ability", key: "coding" });
     await runInDurableObject(desk(env), (_, state) => void new Desk(state, env));
-    expect((await given()).map((r) => r.body)).toEqual(['{"version":"3.0.0"}', null]);
+    expect((await given()).map((r) => r.body)).toEqual(['{"version":"3.1.0"}', null]);
   });
 });

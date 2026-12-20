@@ -62,9 +62,21 @@ const CLAUDE_LOGIN = { id: "ml_1", provider: "anthropic", kind: "subscription", 
 const modelLogins = [CLAUDE_LOGIN];
 
 export class GatewayRpc extends WorkerEntrypoint {
+  async operations() {
+    return [
+      { name: "gmail-search", provider: "gmail", method: "POST", summary: "Find mail in Gmail", pricing: "free", params: [{ name: "q", required: false, description: "Gmail query" }] },
+      { name: "search-volume", provider: "dataforseo", method: "POST", summary: "Keyword search volumes", pricing: "0.01 USD per task", params: [{ name: "keywords", required: true, description: "keywords" }] },
+    ];
+  }
+
   async editConnector(token, bot, id, edit) {
     if (!(await this.signedIn(token))) return { error: "Signed out" };
     return { ok: true };
+  }
+
+  async readConnector(account, bot, id, operation, input) {
+    const result = await this.callConnector(account, bot, id, operation, input);
+    return { ok: true, text: JSON.stringify({ status: 200, data: JSON.parse(result.text) }) };
   }
 
   async callConnector(account, bot, id, operation, input) {
@@ -311,7 +323,7 @@ export class GatewayRpc extends WorkerEntrypoint {
   }
 
   async githubRepos(token, installation) {
-    return installation === 77 ? [{ id: 501, slug: "cychien/garden", private: true }, { id: 502, slug: "cychien/notes", private: false }] : { error: "Connect that GitHub account first." };
+    return installation === 77 ? [{ id: 501, slug: "cychien/garden", private: true, access: "write" }, { id: 502, slug: "cychien/notes", private: false, access: "read" }] : { error: "Connect that GitHub account first." };
   }
 
   async githubAttach(token, bot, installation, repos) {

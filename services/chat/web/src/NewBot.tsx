@@ -39,6 +39,8 @@ export function NewBot({ open, ...props }: Props) {
 /** What the form knows of the computers: still asking, the answer, or no answer (the Desk then decides on Create). */
 type Computers = { kind: "loading" } | { kind: "known"; options: MachineOption[] } | { kind: "unknown" };
 
+const flyMark = <FlyLogo size={16} />;
+
 function NewBotForm({ open, offline, avatarSeeds, onClose, onMake }: Props) {
   const id = useId();
   const [clientId] = useState(() => newStoneSeed(avatarSeeds));
@@ -134,6 +136,7 @@ function NewBotForm({ open, offline, avatarSeeds, onClose, onMake }: Props) {
             label="Computer"
             value={computer}
             disabled={computers.kind !== "known"}
+            placeholderMark={computers.kind === "loading" ? flyMark : undefined}
             placeholder={computers.kind === "loading" ? "Checking which computers have room…" : computers.kind === "unknown" ? "The default computer" : "Pick a computer"}
             onChange={setComputer}
             options={
@@ -141,7 +144,7 @@ function NewBotForm({ open, offline, avatarSeeds, onClose, onMake }: Props) {
                 ? computers.options.map((o) => ({
                     value: o.provider,
                     label: o.name,
-                    mark: o.provider === SPRITES ? <FlyLogo size={16} /> : <Icon icon={ComputerIcon} size={16} className="text-ink-2" />,
+                    mark: o.provider === SPRITES ? flyMark : <Icon icon={ComputerIcon} size={16} className="text-ink-2" />,
                     hint: o.available ? "In stock" : "Out of stock",
                     disabled: !o.available,
                   }))

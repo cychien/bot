@@ -156,6 +156,21 @@ describe("granting Google", () => {
 });
 
 describe("a bot's Google calls", () => {
+  it("uses the Ledger bot binding for Workspace calls and refuses the revoked machine", async () => {
+    const session = await ledger(env).createClientSession("phone");
+    await connected();
+    await rpc.googleAttach(session, "garden", "1077", ["gmail"]);
+    const machine = "spare-1111111111";
+    const token = await ledger(env).createToken(machine, "garden");
+    const caller = { account: FOUNDER, machine, credential: await sha256(token), session: null, agent: null, runToken: null };
+    expect(await rpc.call("gmail-search", {}, caller, "tools", null)).toMatchObject({ kind: "done", ok: true });
+    await asBot(machine);
+    await ledger(env).revokeToken(machine);
+    sent = [];
+    expect(await rpc.call("gmail-search", {}, caller, "tools", null)).toMatchObject({ kind: "refused", error: "unauthorized" });
+    expect(sent).toEqual([]);
+  });
+
   it("runs on the account's grant only for the products the bot was given, minting one access token for many calls", async () => {
     const garden = await asBot("garden");
     expect(await rpc.call("gmail-search", { q: "from:ana" }, garden, "tools", null)).toMatchObject({

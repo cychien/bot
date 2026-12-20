@@ -27,7 +27,7 @@ export function Memory({ info, offline, busy, problem, apply }: Props) {
   const entries = info.items.filter((i) => i.kind === "memory").sort((a, b) => (recent.get(b.key) ?? 0) - (recent.get(a.key) ?? 0));
   const original = selected?.body;
   const current = entries.find((entry) => entry.key === selected?.key)?.body;
-  const stale = !!original && (original.title !== current?.title || original.text !== current?.text);
+  const stale = !!original && (original.title !== current?.title || original.text !== current?.text || original.recall !== current?.recall);
   const { deleting } = draft;
   const title = draft.title.trim();
   const text = draft.text.trim();
@@ -46,7 +46,7 @@ export function Memory({ info, offline, busy, problem, apply }: Props) {
     setFailed(false);
     const saved = await apply(deleting
       ? { op: "remove", kind: "memory", key }
-      : { op: "put", item: { kind: "memory", key, body: { title, text } } });
+      : { op: "put", item: { kind: "memory", key, body: { ...selected.body, title, text } } });
     if (saved) setSelected(null);
     else setFailed(true);
   }
