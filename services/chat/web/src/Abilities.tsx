@@ -1,178 +1,179 @@
-import { useState } from "react";
+import { useId, useState } from "react";
 import type { AbilityView, FieldView, StepView } from "../../src/abilities";
 import type { ConfigValue } from "../../src/abilityFormat";
 import type { Change, Settings } from "../../src/config";
-import type { StepState } from "../../src/wire";
-import { askSetup, explain } from "./api";
-import { Checkbox } from "./ui/field";
-import { Hint } from "./ui/panel";
+import { type AbilityReturn, settingsSteps } from "./abilitySettings";
+import { APPS, type ConnectionAccounts, ConnectionTitle, useConnectionSetup } from "./Connections";
+import { abilityImage } from "./rowImages";
+import { Button, ButtonAnchor } from "./ui/button";
+import { Dialog } from "./ui/dialog";
+import { Checkbox, Input, Textarea } from "./ui/field";
+import { List, Problem, Row, RowIcon } from "./ui/panel";
 
-const STATE: Record<StepState, string> = {
-  done: "Done",
-  todo: "To do",
-  running: "In progress",
-  failed: "Failed",
-  waiting: "Waiting",
-  skipped: "Not needed",
-};
+const OPTION = "flex cursor-pointer items-start gap-2.5 text-13 has-disabled:cursor-default [&>:first-child]:mt-0.5";
 
-const CONNECTORS: Record<string, string> = { github: "GitHub", slack: "Slack", google: "Google" };
-
-/** An installed ability's setup, rendered from its manifest: whether it is ready, and each step that gets it there. */
-export function Installed({ bot, ability, offline, busy, apply }: { bot: string; ability: AbilityView; offline: boolean; busy: boolean; apply: (change: Change) => Promise<boolean> }) {
-  const [problem, setProblem] = useState<string | null>(null);
-  const [asking, setAsking] = useState(false);
-  const setup = ability.setup;
-  const ask = async (run: boolean, target: string | null = null) => {
-    setAsking(true);
-    setProblem(null);
-    try {
-      await askSetup(bot, ability.id, run, target);
-    } catch (error) {
-      setProblem(explain(error));
-    } finally {
-      setAsking(false);
-    }
-  };
-  const save = (values: Record<string, ConfigValue>) => apply({ op: "put", item: { kind: "ability", key: ability.id, body: { version: ability.latest, config: values } } });
-  if (!setup) return null;
-  const open = setup.steps.some((s) => s.rows.some((r) => r.state === "todo" || r.state === "failed"));
-  return (
-    <div className="ability-setup">
-      <div className="ability-setup-head">
-        <span className={`ability-ready${setup.ready ? "" : " warn"}`}>{setup.ready ? "Ready" : "Setting up"}</span>
-        <span className="library-detail">{setup.checkedAt === null ? "Not checked yet" : `Checked ${ago(setup.checkedAt)}`}</span>
-        <span className="head-actions">
-          <button className="quiet small-link" disabled={offline || asking} onClick={() => void ask(false)}>
-            Scan again
-          </button>
-          <button className="quiet small-link" disabled={offline || asking || !open} onClick={() => void ask(true)}>
-            Set up
-          </button>
-        </span>
-      </div>
-      {problem && <p className="library-detail warn">{problem}</p>}
-      <ol className="ability-steps">
-        {setup.steps.map((step) => (
-          <Step key={step.id} step={step} ability={ability} offline={offline} busy={busy || asking} onRun={(target) => void ask(true, target)} onSave={save} />
-        ))}
-      </ol>
-    </div>
-  );
+interface AbilityDialogProps {
+  open: boolean;
+  onClose: () => void;
+  info: Settings;
+  onInfo: (next: Settings) => void;
+  resume: AbilityReturn | null;
+  ability: AbilityView;
+  accounts: ConnectionAccounts;
+  enabled: boolean;
+  offline: boolean;
+  busy: boolean;
+  problem: string | null;
+  apply: (change: Change) => Promise<boolean>;
 }
 
-function Step({ step, ability, offline, busy, onRun, onSave }: { step: StepView; ability: AbilityView; offline: boolean; busy: boolean; onRun: (target: string | null) => void; onSave: (values: Record<string, ConfigValue>) => Promise<boolean> }) {
-  const single = step.per === null ? step.rows[0] : undefined;
-  return (
-    <li className="ability-step">
-      <div className="ability-step-head">
-        <span className="library-name">{step.title}</span>
-        {single && <StateBadge state={single.state} />}
-      </div>
-      <span className="library-detail">
-        {step.why}
-        {step.optional ? " Optional." : ""}
-      </span>
-      {single?.detail && <span className={single.state === "failed" ? "library-detail warn" : "library-detail"}>{single.detail}</span>}
-      {step.kind === "connect" && single?.state === "todo" && <span className="library-detail">Add {CONNECTORS[step.connector ?? ""] ?? step.connector} in Connections.</span>}
-      {step.kind === "external" && single && single.state !== "done" && (
-        <span className="library-detail">
-          {step.body}
-          {step.link && (
-            <>
-              {" "}
-              <a href={step.link} target="_blank" rel="noopener">
-                Open
-              </a>
-            </>
-          )}
-        </span>
-      )}
-      {step.kind === "form" && ability.config && single?.state !== "skipped" && (
-        <ConfigForm fields={ability.config.fields.filter((f) => step.fields.includes(f.key))} values={ability.config.values} disabled={offline || busy} onSave={onSave} />
-      )}
-      {step.per !== null && (
-        <ul className="ability-targets">
-          {step.rows.length === 0 && <li className="library-detail">None found yet. Scan again after you add one.</li>}
-          {step.rows.map((row) => (
-            <li key={row.target} className="ability-target">
-              <span className="library-text">
-                <span className="ability-target-name">{row.label}</span>
-                {row.detail && <span className={row.state === "failed" ? "library-detail warn" : "library-detail"}>{row.detail}</span>}
-              </span>
-              <StateBadge state={row.state} />
-              {(row.state === "todo" || row.state === "failed") && step.kind !== "external" && (
-                <button className="quiet small-link" disabled={offline || busy} onClick={() => onRun(row.target)}>
-                  Set up
-                </button>
-              )}
-            </li>
-          ))}
-        </ul>
-      )}
-    </li>
-  );
-}
+export function AbilityDialog({ open, onClose, info, onInfo, resume, ability, accounts, enabled, offline, busy, problem, apply }: AbilityDialogProps) {
+  const form = useId();
+  const bot = info.scope;
+  const [draft, setDraft] = useState<Record<string, ConfigValue>>(resume?.draft ?? {});
+  const values = ability.config?.values ?? {};
+  const changed = Object.keys(draft).some((key) => JSON.stringify(draft[key]) !== JSON.stringify(values[key] ?? null));
+  const steps = settingsSteps(ability);
+  const apps = APPS.filter(a => steps.some(s => s.connector === a.id));
+  const initial = apps.find(a => a.id === resume?.picker);
+  const setup = useConnectionSetup({ info, offline, onInfo }, accounts,
+    initial ? { app: initial, returned: resume?.returned ?? null } : null,
+    { ability: ability.id, picker: null, draft });
+  const { app, busy: connecting } = setup;
+  const disabled = offline || busy || !!connecting;
 
-function StateBadge({ state }: { state: StepState }) {
-  return <span className={`ability-state ability-state-${state}`}>{STATE[state]}</span>;
-}
+  function close() {
+    setDraft({});
+    setup.back();
+    onClose();
+  }
 
-/** A form step's fields, saved together into the ability's config on this bot. */
-function ConfigForm({ fields, values, disabled, onSave }: { fields: FieldView[]; values: Record<string, ConfigValue>; disabled: boolean; onSave: (values: Record<string, ConfigValue>) => Promise<boolean> }) {
-  const [draft, setDraft] = useState<Record<string, ConfigValue>>(() => Object.fromEntries(fields.map((f) => [f.key, values[f.key] ?? null])));
-  const changed = fields.some((f) => JSON.stringify(draft[f.key]) !== JSON.stringify(values[f.key] ?? null));
-  const set = (key: string, value: ConfigValue) => setDraft((d) => ({ ...d, [key]: value }));
-  return (
-    <form
-      className="ability-form"
-      onSubmit={(e) => {
-        e.preventDefault();
-        void onSave({ ...values, ...draft });
-      }}
-    >
-      {fields.map((f) => (
-        <Input key={f.key} field={f} value={draft[f.key] ?? null} onChange={(v) => set(f.key, v)} />
-      ))}
-      <button className="primary small" disabled={disabled || !changed}>
-        Save
-      </button>
-    </form>
-  );
-}
+  async function save() {
+    if (disabled || !changed) return;
+    const body = { version: ability.latest, config: { ...values, ...draft } };
+    if (await apply({ op: "put", item: { kind: "ability", key: ability.id, body } })) close();
+  }
 
-function Input({ field, value, onChange }: { field: FieldView; value: ConfigValue; onChange: (value: ConfigValue) => void }) {
-  const label = (
-    <span className="ability-field-title">
-      {field.title}
-      {field.description && <span className="library-detail"> {field.description}</span>}
-    </span>
-  );
-  if (field.type === "choice") {
+  function connection(step: StepView) {
+    const provider = apps.find(a => a.id === step.connector);
+    if (!provider) return null;
+    const { id, name, Logo } = provider;
+    const { action, connected, connection, detail, loading } = setup.state(provider);
+    const Panel = provider.abilityPanels?.[ability.id];
     return (
-      <fieldset className="ability-field">
-        <legend>{label}</legend>
-        {field.options.map((o) => (
-          <label key={String(o.value)} className="ability-option">
-            <input type="radio" name={field.key} checked={value === o.value} onChange={() => onChange(o.value)} />
-            <span>
-              {o.label}
-              {o.description && <span className="library-detail"> {o.description}</span>}
-            </span>
-          </label>
-        ))}
-      </fieldset>
+      <List key={step.id}>
+        <Row
+          lead={<RowIcon logo={Logo} />}
+          title={<ConnectionTitle app={provider} connected={connected} />}
+          detail={detail ?? step.why}
+          actions={
+            <Button
+              size="sm"
+              className="relative disabled:aria-busy:opacity-100 [&>svg]:absolute"
+              aria-label={action === "Sign in" ? "Sign in to " + name : action + " " + name}
+              loading={loading || connecting === id}
+              disabled={disabled}
+              onClick={() => setup.show(provider)}
+            >
+              <span className={loading || connecting === id ? "invisible" : undefined}>{action}</span>
+            </Button>
+          }
+        />
+        {open && enabled && connection && connected && !loading && Panel && <Panel bot={bot} offline={offline} />}
+      </List>
     );
   }
-  if (field.type === "list" && field.options.length > 0) {
+
+  return (
+    <Dialog
+      open={open}
+      onOpenChange={(next) => {
+        if (next || busy || connecting) return;
+        if (app) setup.back();
+        else close();
+      }}
+      title={app ? `${app.name} for ${ability.name}` : ability.name}
+      tile={app ? <app.Logo size={22} /> : <RowIcon kind="ability" image={abilityImage(ability.id)} />}
+      description={app ? undefined : enabled ? ability.summary : "Paused"}
+      width={500}
+      footer={app ? null : (
+        <>
+          <Button variant="danger-ghost" className="-ml-3 mr-auto" disabled={disabled} aria-label={`Remove ${ability.name}`} onClick={async () => {
+            if (await apply({ op: "remove", kind: "ability", key: ability.id })) close();
+          }}>Remove</Button>
+          {changed ? (
+            <>
+              <Button variant="ghost" disabled={busy || !!connecting} onClick={close}>Cancel</Button>
+              <Button variant="primary" type="submit" form={form} disabled={disabled} loading={busy}>Save</Button>
+            </>
+          ) : (
+            <Button variant="primary" disabled={busy || !!connecting} onClick={close}>Done</Button>
+          )}
+        </>
+      )}
+    >
+      {setup.editor ?? (
+        <>
+          {enabled && ability.installed !== ability.latest && (
+            <div className="flex items-center gap-3 text-13 text-ink-2">
+              <span className="flex-1">Version {ability.latest} is available. You have {ability.installed}.</span>
+              <Button size="sm" disabled={disabled} onClick={() => void apply({ op: "put", item: { kind: "ability", key: ability.id, body: { version: ability.latest, config: values } } })}>Update</Button>
+            </div>
+          )}
+          {steps.length > 0 && (
+            <form id={form} onSubmit={(e) => { e.preventDefault(); void save(); }} className="-mx-1 grid max-h-[clamp(10rem,calc(100dvh-14rem),42rem)] min-w-0 gap-5 overflow-y-auto overscroll-contain px-1 pb-1 [overflow-wrap:anywhere]">
+              {steps.map((step) => {
+                if (step.kind === "connect") return connection(step);
+                if (step.kind === "external") return (
+                  <div key={step.id} className="grid justify-items-start gap-1 text-14">
+                    <span className="font-medium">{step.title}</span>
+                    <span className="text-13 text-ink-2">{step.body}</span>
+                    {step.link && <ButtonAnchor size="sm" href={step.link} target="_blank" rel="noopener">Open</ButtonAnchor>}
+                  </div>
+                );
+                return ability.config?.fields.filter((f) => step.fields.includes(f.key)).map((field) => (
+                  <SetupField
+                    key={field.key}
+                    field={field}
+                    value={Object.hasOwn(draft, field.key) ? draft[field.key]! : values[field.key] ?? null}
+                    disabled={disabled}
+                    onChange={(value) => setDraft((current) => ({ ...current, [field.key]: value }))}
+                  />
+                ));
+              })}
+            </form>
+          )}
+          {problem && <Problem>{problem}</Problem>}
+        </>
+      )}
+      {setup.feedback}
+    </Dialog>
+  );
+}
+
+function SetupField({ field, value, disabled, onChange }: { field: FieldView; value: ConfigValue; disabled: boolean; onChange: (value: ConfigValue) => void }) {
+  const label = (
+    <span className="text-14 font-medium">
+      {field.title}
+      {field.description && <span className="block text-13 font-normal text-ink-3"> {field.description}</span>}
+    </span>
+  );
+  if (field.type === "choice" || (field.type === "list" && field.options.length > 0)) {
     const chosen = Array.isArray(value) ? value : [];
     return (
-      <fieldset className="ability-field">
-        <legend>{label}</legend>
+      <fieldset disabled={disabled} className="m-0 grid min-w-0 gap-2 border-0 p-0">
+        <legend className="mb-3 p-0">{label}</legend>
         {field.options.map((o) => (
-          <label key={String(o.value)} className="ability-option">
-            <Checkbox checked={chosen.includes(o.value)} onChange={(e) => onChange(e.target.checked ? [...chosen, o.value] : chosen.filter((c) => c !== o.value))} />
-            <span>{o.label}</span>
+          <label key={String(o.value)} className={OPTION}>
+            {field.type === "choice" ? (
+              <input type="radio" className="m-0 size-4 shrink-0 accent-ink" name={field.key} checked={value === o.value} onChange={() => onChange(o.value)} />
+            ) : (
+              <Checkbox checked={chosen.includes(o.value)} onChange={(e) => onChange(e.target.checked ? [...chosen, o.value] : chosen.filter((c) => c !== o.value))} />
+            )}
+            <span className="min-w-0 font-medium">
+              {o.label}
+              {o.description && <span className="block text-12 font-normal text-pretty text-ink-3"> {o.description}</span>}
+            </span>
           </label>
         ))}
       </fieldset>
@@ -180,8 +181,8 @@ function Input({ field, value, onChange }: { field: FieldView; value: ConfigValu
   }
   if (field.type === "toggle") {
     return (
-      <label className="ability-option">
-        <Checkbox checked={value === true} onChange={(e) => onChange(e.target.checked)} />
+      <label className={OPTION}>
+        <Checkbox disabled={disabled} checked={value === true} onChange={(e) => onChange(e.target.checked)} />
         {label}
       </label>
     );
@@ -189,19 +190,19 @@ function Input({ field, value, onChange }: { field: FieldView; value: ConfigValu
   const text = field.type === "list" ? (Array.isArray(value) ? value.join("\n") : "") : value === null ? "" : String(value);
   const multiline = field.type === "longtext" || field.type === "list";
   return (
-    <label className="ability-field">
+    <label className="grid gap-1.5">
       {label}
       {multiline ? (
-        <textarea
-          className="field"
+        <Textarea
+          disabled={disabled}
           rows={field.type === "list" ? 3 : 4}
           value={text}
           placeholder={field.placeholder || (field.type === "list" ? "One per line" : "")}
           onChange={(e) => onChange(field.type === "list" ? e.target.value.split("\n").map((l) => l.trim()).filter(Boolean) : e.target.value)}
         />
       ) : (
-        <input
-          className="field"
+        <Input
+          disabled={disabled}
           type={field.type === "number" ? "number" : "text"}
           value={text}
           min={field.min ?? undefined}
@@ -212,18 +213,4 @@ function Input({ field, value, onChange }: { field: FieldView; value: ConfigValu
       )}
     </label>
   );
-}
-
-/** Under a connector's heading: the installed abilities that need it. */
-export function NeededBy({ info, connector }: { info: Settings; connector: string }) {
-  const names = (info.abilities ?? []).filter((a) => a.installed !== null && a.needs.some((n) => n.connector === connector)).map((a) => a.name);
-  return names.length ? <Hint>Needed by {names.join(" and ")}.</Hint> : null;
-}
-
-function ago(at: number): string {
-  const minutes = Math.round((Date.now() - at) / 60_000);
-  if (minutes < 1) return "just now";
-  if (minutes < 60) return `${minutes} min ago`;
-  const hours = Math.round(minutes / 60);
-  return hours < 24 ? `${hours} h ago` : `${Math.round(hours / 24)} d ago`;
 }

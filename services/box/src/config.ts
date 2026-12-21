@@ -27,8 +27,7 @@ export type ModelAuth =
   /** ANTHROPIC_API_KEY read from `keyEnv`; `baseUrl` (for example Cloudflare AI Gateway's Anthropic endpoint) when model
    * traffic should be metered and capped in dollars there. CLAUDE_CODE_OAUTH_TOKEN is removed. */
   | { kind: "api-key"; keyEnv: string; baseUrl: string | null }
-  /** The gateway's model proxy: the box asks `GET /v1/machine/auth` for placeholders that carry only the bot token, and
-   * the gateway swaps in the account's own sign-in. No model credential is on the machine. */
+  /** Box obtains scoped credentials for Gateway, which holds the provider login. */
   | { kind: "gateway" };
 
 /** When the box holds its link to the Desk and its Claude Code processes. The Sprite goes warm 17-50 s after it is idle
@@ -60,8 +59,7 @@ export interface BoxConfig {
   telemetry: URL;
   /** The gateway's URL, for the skills' own gateway.py (BOT_GATEWAY_URL). */
   gateway: URL;
-  /** The bot token, from BOT_TOKEN in the service's environment. One token authenticates the link, tools, telemetry,
-   * and the skills' gateway calls. */
+  /** Machine identity for control traffic, replaced with a local token in the CLI configuration. */
   botToken: string;
   claude: string;
   codex: string;

@@ -9,10 +9,21 @@
 // come from its settings.
 import { spawn } from "node:child_process";
 import { existsSync, readFileSync, readdirSync } from "node:fs";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import type { AbilityInstall } from "../../chat/src/abilities.ts";
 import type { SkillEntry } from "../../chat/src/abilityFormat.ts";
 import { manualOnly } from "./invocation.ts";
+import { writeAtomic } from "./home.ts";
+import { abilityFiles } from "./runtime/abilityFiles.ts";
+
+export function preparePackages(): string {
+  const root = resolve(import.meta.dirname, "../../..");
+  for (const [file, text] of Object.entries(abilityFiles)) {
+    const path = join(root, file);
+    if (!existsSync(path) || readFileSync(path, "utf8") !== text) writeAtomic(path, text);
+  }
+  return root;
+}
 
 export interface InstalledAbility {
   id: string;
@@ -42,8 +53,9 @@ export interface AbilityHost {
   skit: string[];
   /** skit's state.json, which names what is selected and where skills come from. */
   skitState: string;
-  /** The repository checkout this box runs from: the library and the packages, and skit's source when it has none. */
+  /** The checkout used for skit and library skills. */
   checkout: string;
+  packages?: string;
   run: Run;
 }
 
@@ -137,12 +149,14 @@ export async function applyAbilities(host: AbilityHost, before: AbilityRecord, w
     const { code, output } = await host.run(argv, cwd);
     if (code !== 0) throw new Error(`${argv.join(" ")} exited with ${code}: ${output.trim().slice(-OUTPUT_LIMIT)}`);
   };
-  const lib = library(host.checkout);
-  const resolved = new Map(wanted.map((a) => [a.id, resolveSkills(a.skills, lib, join(host.checkout, a.package))]));
+  const needsLibrary = wanted.some(a => a.skills.some(s => !s.use.startsWith("./skills/")));
+  const lib = needsLibrary ? library(host.checkout) : { skills: new Map(), bundles: new Map() };
+  const packages = host.packages ?? host.checkout;
+  const resolved = new Map(wanted.map((a) => [a.id, resolveSkills(a.skills, lib, join(packages, a.package))]));
   const wantedById = new Map(wanted.map((a) => [a.id, a]));
   let abilities = before.abilities;
   for (const gone of before.abilities.filter((a) => !wantedById.has(a.id))) {
-    for (const argv of gone.remove) await must(argv, gone.package ? join(host.checkout, gone.package) : host.checkout);
+    for (const argv of gone.remove) await must(argv, gone.package ? join(packages, gone.package) : host.checkout);
     abilities = abilities.filter((a) => a.id !== gone.id);
     save({ ...before, abilities });
   }
@@ -159,7 +173,7 @@ export async function applyAbilities(host: AbilityHost, before: AbilityRecord, w
     if (drop.length) await must([...host.skit, "remove", ...drop]);
   }
   const add = want.filter((t) => !skit.selections.includes(t));
-  if (add.length || (skit.source && skit.instructions && !uninstalled)) {
+  if (add.length || (want.length > 0 && skit.source && skit.instructions && !uninstalled)) {
     await must([...host.skit, "install", ...add, "--no-instructions", ...(skit.source ? [] : ["--source", host.checkout])]);
     ours ||= !skit.source;
   }
@@ -170,7 +184,7 @@ export async function applyAbilities(host: AbilityHost, before: AbilityRecord, w
     const manual = resolved.get(ability.id)!.manual;
     const had = abilities.find((a) => a.id === ability.id);
     if (had && had.version === ability.version && JSON.stringify(had.manual ?? {}) === JSON.stringify(manual)) continue;
-    const cwd = join(host.checkout, ability.package);
+    const cwd = join(packages, ability.package);
     for (const step of ability.machine) await must(step.run, cwd);
     const installed: InstalledAbility = { id: ability.id, version: ability.version, remove: ability.machine.flatMap((s) => (s.undo ? [s.undo] : [])), package: ability.package, manual };
     abilities = [...abilities.filter((a) => a.id !== ability.id), installed];
@@ -185,10 +199,10 @@ export function manualSkills(record: AbilityRecord): Record<string, string> {
 }
 
 /** Runs `argv` from `cwd`, killed after `timeoutS` when given; its output is stdout and stderr together. */
-export const spawnRun = (argv: string[], cwd: string, timeoutS?: number): ReturnType<Run> =>
+export const spawnRun = (argv: string[], cwd: string, timeoutS?: number, env = process.env): ReturnType<Run> =>
   new Promise((resolve) => {
     let output = "";
-    const child = spawn(argv[0]!, argv.slice(1), { cwd, stdio: ["ignore", "pipe", "pipe"] });
+    const child = spawn(argv[0]!, argv.slice(1), { cwd, env, stdio: ["ignore", "pipe", "pipe"] });
     const timer = timeoutS === undefined ? null : setTimeout(() => {
       output += `\nStopped after ${timeoutS}s.`;
       child.kill("SIGKILL");

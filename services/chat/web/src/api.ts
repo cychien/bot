@@ -2,7 +2,7 @@ import { startAuthentication, startRegistration } from "@simplewebauthn/browser"
 import type { LibraryChange, LibraryFile, LibrarySync, LibraryTree, TranscriptStep } from "../../src/clientwire";
 import type { ComposerOffers } from "../../src/abilities";
 import type { Change, Settings } from "../../src/config";
-import type { SlackLinkView } from "../../../gateway/src/connector";
+import type { CodingRepository, SlackLinkView } from "../../../gateway/src/connector";
 import type { ModelLoginView, ModelProvider, ModelSettings, SignInAnswer, SignInStep } from "../../../gateway/src/modelauth";
 import type { PlanView } from "../../../gateway/src/meter";
 import type { MachineOption } from "../../../gateway/src/machine";
@@ -111,11 +111,6 @@ export function changeInfo(scope: string, base: number, change: Change): Promise
   return call("POST", `/v1/client/bots/${encodeURIComponent(scope)}/info`, { request: crypto.randomUUID(), base, change });
 }
 
-/** An ability's Scan again (`run` false) or Set up (`run` true) on the bot's machine, for one target or all. */
-export async function askSetup(bot: string, ability: string, run: boolean, target: string | null = null): Promise<void> {
-  await call("POST", `/v1/client/bots/${encodeURIComponent(bot)}/abilities/${encodeURIComponent(ability)}/setup`, { run, ...(target === null ? {} : { target }) });
-}
-
 /** Takes back one change of a bot's settings; the Desk refuses it once a later change of the same setting exists. */
 export async function undoChange(bot: string, id: number): Promise<void> {
   await call("POST", `/v1/client/bots/${encodeURIComponent(bot)}/info`, { request: crypto.randomUUID(), change: { op: "undo", id } });
@@ -156,6 +151,10 @@ export type GithubSettings = {
   installUrl: string | null;
   connection: { installation: number; label: string; repos: GithubRepo[] } | null;
 };
+
+export function githubCoding(bot: string, repo: GithubRepo, plan: Extract<CodingRepository, { state: "enable" }> | null = null): Promise<CodingRepository> {
+  return call("POST", `/v1/client/bots/${encodeURIComponent(bot)}/github/coding`, { repo: repo.slug, id: repo.id, plan });
+}
 
 export function githubSettings(bot: string): Promise<GithubSettings> {
   return call("GET", `/v1/client/bots/${encodeURIComponent(bot)}/github`);

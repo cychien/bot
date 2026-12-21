@@ -196,6 +196,17 @@ describe("the client's files", () => {
 const MIN = 60_000;
 
 describe("chatting with a bot", () => {
+  it("carries the signed-in browser's timezone to the session and ignores an invalid replacement", async () => {
+    const box = await Box.connect();
+    await tick(0);
+    const phone = await device();
+    for (const timezone of ["Asia/Taipei", "../../etc/localtime", "Unknown/Place"]) {
+      await phone.send({ t: "hello", caps: ["info"], since: null, timezone });
+    }
+    await phone.send({ t: "send", bot: "brew-site", clientId: "local-day", text: "今天永和氣溫" });
+    await vi.waitFor(() => expect(box.turns()[0]?.session).toMatchObject({ timezone: "Asia/Taipei" }));
+  });
+
   it("shows a message sent on one device, and its streaming reply, on every device", async () => {
     const box = await Box.connect();
     await tick(0);

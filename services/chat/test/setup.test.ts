@@ -1,6 +1,3 @@
-// An ability's setup as the Desk keeps it (spec/ability.md, Setup): the owner's Set up and Scan again reach the box
-// that can do them, or wait for it; the box's report fills the setup screen, its rows per target; a step only the bot
-// can do opens a tab of its own; and the config a form saves decides which steps apply.
 import { env, runInDurableObject } from "cloudflare:test";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Settings } from "../src/config";
@@ -51,7 +48,6 @@ const REPORT = (at: number, repos: string[], rowsBy: Record<string, string>): Se
   targets: { repo: repos.map((r) => ({ id: `/home/sprite/${r}`, label: `cychien/${r}` })) },
   rows: [
     { step: "gh", target: null, state: "done", detail: null },
-    { step: "machine-previews", target: null, state: "done", detail: null },
     ...repos.flatMap((r) => [
       { step: "gate", target: `/home/sprite/${r}`, state: (rowsBy[r] ?? "todo") as "todo", detail: null },
       { step: "previews", target: `/home/sprite/${r}`, state: "waiting" as const, detail: null },
@@ -59,7 +55,22 @@ const REPORT = (at: number, repos: string[], rowsBy: Record<string, string>): Se
   ],
 });
 
-describe("the setup screen", () => {
+it("allows the owner to check and enable a repository only on a bot with Coding", async () => {
+  const check = (plan: unknown) => call("/v1/client/bots/brew-site/github/coding", {
+    session: "cs_phone", method: "POST", body: JSON.stringify({ repo: "cychien/garden", id: 501, plan }),
+  });
+  await Box.connect("bot-brew", { caps: CAPS });
+  await tick(0);
+  await giveGitHub();
+  expect((await check(null)).status).toBe(400);
+  await install();
+  const plan = { state: "enable", branch: "main", protect: true, settings: true };
+  expect(await (await check(null)).json()).toEqual(plan);
+  expect((await check({ state: "enable" })).status).toBe(400);
+  expect(await (await check(plan)).json()).toEqual({ state: "ready" });
+});
+
+describe("the setup report", () => {
   it("asks for the connector and the owner's own sign-in, judges the form from the config, and shows the machine's steps unchecked until it reports", async () => {
     await Box.connect("bot-brew", { caps: CAPS });
     await tick(0);
@@ -68,7 +79,6 @@ describe("the setup screen", () => {
       ["github", [[null, "todo"]]],
       ["review", [[null, "done"]]],
       ["gh", [[null, "waiting"]]],
-      ["machine-previews", [[null, "waiting"]]],
       ["gate", []],
       ["previews", []],
     ]);
@@ -76,7 +86,7 @@ describe("the setup screen", () => {
 
     await giveGitHub(false);
     const waiting = (await coding()).setup!.steps[0]!.rows[0]!;
-    expect([waiting.state, waiting.detail]).toEqual(["todo", "Sign in to it as yourself too, so an approval from a card is yours."]);
+    expect([waiting.state, waiting.detail]).toEqual(["todo", "Sign in to verify repository access."]);
 
     await runInDurableObject(desk(env), (instance: Desk) => instance.ownerSignedIn("github", "cychien"));
     expect((await states()).slice(0, 3)).toEqual([["github", [[null, "done"]]], ["review", [[null, "done"]]], ["gh", [[null, "todo"]]]]);
@@ -92,7 +102,7 @@ describe("the setup screen", () => {
     expect(setup.ready).toBe(true);
     expect(setup.checkedAt).toBe(1000);
     expect(setup.targets).toEqual([{ kind: "repo", title: "Repositories", found: [{ id: "/home/sprite/site", label: "cychien/site" }, { id: "/home/sprite/api", label: "cychien/api" }] }]);
-    expect((await states()).slice(4)).toEqual([
+    expect((await states()).slice(3)).toEqual([
       ["gate", [["cychien/site", "done"], ["cychien/api", "todo"]]],
       ["previews", [["cychien/site", "waiting"], ["cychien/api", "waiting"]]],
     ]);
@@ -162,11 +172,11 @@ describe("a step only the bot can do", () => {
     const box = await Box.connect("bot-brew", { caps: CAPS });
     await tick(0);
     await install();
-    await box.send({ t: "setup-turn", ability: "coding", step: "gate", target: "/home/sprite/site", title: "Set up site", text: "Follow the skill in /home/sprite/.agents/manual/land-setup/SKILL.md for this: /home/sprite/site" });
+    await box.send({ t: "setup-turn", ability: "coding", step: "gate", target: "/home/sprite/site", title: "Set up site", text: "Check repository rules using the Coding setup guide for /home/sprite/site" });
     const tabs = await rows("SELECT id, title FROM tabs WHERE bot = 'brew-site' AND main = 0");
     expect(tabs.map((t) => t.title)).toEqual(["Set up site"]);
     expect(await rows("SELECT t.text FROM turns t JOIN sessions s ON s.id = t.session WHERE s.tab = ?", tabs[0]!.id)).toEqual([
-      { text: "Follow the skill in /home/sprite/.agents/manual/land-setup/SKILL.md for this: /home/sprite/site" },
+      { text: "Check repository rules using the Coding setup guide for /home/sprite/site" },
     ]);
   });
 });
@@ -175,15 +185,16 @@ describe("the ability's config", () => {
   it("is saved with the install, checked against its fields, and decides which steps the box runs", async () => {
     await Box.connect("bot-brew", { caps: CAPS });
     await tick(0);
-    expect((await install({ review: "sometimes" })).body).toEqual({ error: "What waits for you is not a valid value." });
+    expect((await install({ review: "sometimes" })).body).toEqual({ error: "Approval on GitHub is not a valid value." });
     expect((await install({ colour: "blue" })).body).toEqual({ error: "Coding has no setting named colour." });
 
     await install({ review: "none" });
     expect((await coding()).config!.values).toEqual({ review: "none" });
     const bundle = (await (await call("/v1/box/config", { headers: { authorization: "Bearer bot-brew" }, origin: null })).json()) as { abilities: { steps: { id: string; active?: boolean }[] }[] };
+    expect(bundle.abilities[0]).toMatchObject({ config: { review: "none" }, skills: expect.arrayContaining([expect.objectContaining({ use: "./skills/pull-request", invoke: "manual" })]) });
     expect(bundle.abilities[0]!.steps.find((s) => s.id === "previews")!.active).toBe(false);
     expect((await states()).at(-1)).toEqual(["previews", []]);
-    expect((await coding()).actions.map((a) => a.id)).toEqual(["feature", "quick", "bug", "land"]);
+    expect((await coding()).actions).toEqual([]);
   });
 
   it("is the bot's to change once the owner installed the ability, never to install it", async () => {

@@ -1,11 +1,4 @@
-// GitHub App installation tokens for the land skill. The gateway holds the App's private key; a machine gets a token for
-// one repository, one hour, and one of two fixed permission sets. Unlike every other route, this one hands a credential
-// to the machine, so what bounds it is decided here and cannot be asked for:
-//   - the repository: exactly one, and only where the owner installed the App;
-//   - the permissions: READ or WRITE below, never anything the request names;
-//   - for WRITE, the gate, checked on every request: the default branch must be behind an active ruleset the App cannot
-//     bypass that takes changes by squash-only pull request and requires an up-to-date `land/policy` from GitHub Actions.
-// No token can report a check or a status, edit a workflow, rerun a run, write preview Deployments, or change repository settings.
+// Only the separate private land App can issue credentials to a machine. Connector tokens stay in Gateway.
 import type { Access, Level, Minted, Refusal } from "./contract";
 import type { Env } from "./env";
 import { recordCall } from "./telemetry";
@@ -123,18 +116,27 @@ export function pkcs8(pem: string): Uint8Array {
   return Uint8Array.from([0x30, ...derLength(inner), ...version, ...rsaEncryption, ...octets, ...der]);
 }
 
-/** The App's JWT: RS256 over {iat: now - 60, exp: now + 540, iss: GITHUB_APP_ID}. */
-export async function appJwt(env: Env, now: number): Promise<string> {
-  const pem = env.GITHUB_APP_PRIVATE_KEY!;
-  if (signer?.pem !== pem) {
-    const key = await crypto.subtle.importKey("pkcs8", pkcs8(pem), { name: "RSASSA-PKCS1-v1_5", hash: "SHA-256" }, false, ["sign"]);
-    signer = { pem, key };
-  }
+function landConfigured(env: Env) {
+  const id = env.LAND_GITHUB_APP_ID;
+  return !!id && /^[1-9]\d*$/.test(id) && Number(id) !== Number(env.GITHUB_APP_ID) &&
+    !!env.LAND_GITHUB_APP_PRIVATE_KEY && env.LAND_GITHUB_APP_PRIVATE_KEY !== env.GITHUB_APP_PRIVATE_KEY;
+}
+
+const NO_LAND_APP: Refusal = { status: 503, error: "not_configured", message: "Legacy land requires its own GitHub App." };
+
+export function landJwt(env: Env, now: number) {
+  if (!landConfigured(env)) throw new GitHubFailure(null, NO_LAND_APP.message);
+  return appJwt(env.LAND_GITHUB_APP_ID!, env.LAND_GITHUB_APP_PRIVATE_KEY!, now);
+}
+
+async function appJwt(id: string, pem: string, now: number): Promise<string> {
+  const key = signer?.pem === pem ? signer.key : await crypto.subtle.importKey("pkcs8", pkcs8(pem), { name: "RSASSA-PKCS1-v1_5", hash: "SHA-256" }, false, ["sign"]);
+  signer = { pem, key };
   const seconds = Math.floor(now / 1000);
   const signing = `${base64url(JSON.stringify({ alg: "RS256", typ: "JWT" }))}.${base64url(
-    JSON.stringify({ iat: seconds - JWT_BACKDATE_S, exp: seconds + JWT_LIFETIME_S, iss: env.GITHUB_APP_ID }),
+    JSON.stringify({ iat: seconds - JWT_BACKDATE_S, exp: seconds + JWT_LIFETIME_S, iss: id }),
   )}`;
-  const signature = await crypto.subtle.sign("RSASSA-PKCS1-v1_5", signer.key, new TextEncoder().encode(signing));
+  const signature = await crypto.subtle.sign("RSASSA-PKCS1-v1_5", key, new TextEncoder().encode(signing));
   return `${signing}.${base64url(new Uint8Array(signature))}`;
 }
 
@@ -183,7 +185,7 @@ export async function installation(repo: RepoName, jwt: string): Promise<{ id: n
 }
 
 async function installUrl(env: Env, jwt: string): Promise<string | null> {
-  const appId = env.GITHUB_APP_ID!;
+  const appId = env.LAND_GITHUB_APP_ID!;
   if (!slugs.has(appId)) {
     const response = await github("/app", jwt);
     if (!response.ok) return null;
@@ -264,21 +266,36 @@ function gaps(rules: BranchRule[], branch: string): string[] {
   return found;
 }
 
-/** The repository's id, and why its default branch is not behind the land gate (null when it is). Read with the App's
- * read token:
- *   GET /repos/{owner}/{name}                           -> id, default_branch
- *   GET /repos/{owner}/{name}/rules/branches/{default}  -> the active rules on it, each with its ruleset
- *   GET /repos/{owner}/{name}/rulesets/{id}             -> enforcement, rules, current_user_can_bypass for the App
- * Gated means one active ruleset holds every gate rule, still does when read on its own, and the App cannot bypass it.
- * A read token sees no bypass list, only whether its own App may bypass, so an owner-role bypass is setup's to remove. */
-export async function gate(repo: RepoName, readToken: string): Promise<{ repoId: number; reason: string | null }> {
+export type MergeMethod = "squash" | "merge" | "rebase";
+export type ManagedPulls = { branch: string; method: MergeMethod };
+export type ConnectionToken = { token: string; managed?: ManagedPulls };
+type RepositoryPolicy = { repoId: number; reason: string | null; managed?: ManagedPulls };
+type RepositoryInfo = {
+  id: number; default_branch: string; private?: boolean; archived?: boolean;
+  allow_squash_merge?: boolean; allow_merge_commit?: boolean; allow_rebase_merge?: boolean;
+};
+
+function managedPolicy(info: RepositoryInfo): RepositoryPolicy {
+  const method = info.allow_squash_merge !== false ? "squash" : info.allow_merge_commit ? "merge" : info.allow_rebase_merge ? "rebase" : null;
+  if (!method) return { repoId: info.id, reason: "No supported merge method is enabled." };
+  return { repoId: info.id, reason: null, managed: { branch: info.default_branch, method } };
+}
+
+export async function gate(repo: RepoName, readToken: string, viaConnector = false): Promise<RepositoryPolicy> {
   const base = `/repos/${repo.owner}/${repo.name}`;
-  const info = await expect<{ id: number; default_branch: string }>(await github(base, readToken), "repository");
+  const info = await expect<RepositoryInfo>(await github(base, readToken), "repository");
   const branch = info.default_branch;
-  const rules = await expect<BranchRule[]>(
-    await github(`${base}/rules/branches/${encodeURIComponent(branch)}?per_page=100`, readToken),
-    "branch rules",
-  );
+  if (!branch || info.archived) return { repoId: info.id, reason: "The repository has no writable default branch." };
+  const privateConnector = viaConnector && info.private === true;
+  const response = await github(`${base}/rules/branches/${encodeURIComponent(branch)}?per_page=100`, readToken);
+  if (privateConnector && response.status === 403) {
+    const { message } = await response.clone().json<{ message?: string }>().catch(() => ({ message: "" }));
+    if (/upgrade to github|make (?:this|the) repository public|not available (?:on|for) (?:your |this )?(?:current )?plan/i.test(message ?? "")) {
+      return managedPolicy(info);
+    }
+  }
+  const rules = await expect<BranchRule[]>(response, "branch rules");
+  if (privateConnector && !rules.length) return managedPolicy(info);
   const byRuleset = new Map<number, BranchRule[]>();
   for (const rule of rules) byRuleset.set(rule.ruleset_id, [...(byRuleset.get(rule.ruleset_id) ?? []), rule]);
   let nearest: string[] | null = null;
@@ -317,9 +334,7 @@ export async function gate(repo: RepoName, readToken: string): Promise<{ repoId:
  * slug renamed onto another repository) is dropped and the request retried once. */
 export async function installationToken(env: Env, request: TokenRequest, now: number): Promise<Minted | Refusal> {
   aim(env);
-  if (!env.GITHUB_APP_ID || !env.GITHUB_APP_PRIVATE_KEY) {
-    return { status: 503, error: "not_configured", message: "The gateway has no GitHub App; set GITHUB_APP_ID and GITHUB_APP_PRIVATE_KEY." };
-  }
+  if (!landConfigured(env)) return NO_LAND_APP;
   const { repo } = request;
   const slug = `${repo.owner}/${repo.name}`;
   const key = (access: Access) => cacheKey(env, slug, access);
@@ -328,7 +343,7 @@ export async function installationToken(env: Env, request: TokenRequest, now: nu
   const obtain = async (access: Access, repoId?: number): Promise<Held | null> => {
     const held = minted.get(key(access));
     if (held && held.expires - TOKEN_MARGIN_MS > now && (repoId === undefined || held.repoId === repoId)) return held;
-    jwt ??= await appJwt(env, now);
+    jwt ??= await landJwt(env, now);
     if (found === undefined) found = await installation(repo, jwt);
     if (!found) return null;
     const token = await mint(found.id, repo, access, jwt, repoId);
@@ -359,10 +374,7 @@ export async function installationToken(env: Env, request: TokenRequest, now: nu
   return write ? strip(write) : notInstalled();
 }
 
-/** A token for one repository a bot's connection grants: minted on the account's own installation for the repository's
- * id, so a renamed or recreated repository is not the one allowed. A write also needs the land ruleset, checked on every
- * request with the read token, and the repository GitHub reports must still be that id. */
-export async function connectionToken(env: Env, installation: number, repo: RepoName, repoId: number, access: Access, now: number): Promise<string | Refusal> {
+export async function connectionToken(env: Env, installation: number, repo: RepoName, repoId: number, access: Access, now: number): Promise<ConnectionToken | Refusal> {
   aim(env);
   if (!env.GITHUB_APP_ID || !env.GITHUB_APP_PRIVATE_KEY) return { status: 503, error: "not_configured", message: "The gateway has no GitHub App." };
   const slug = `${repo.owner}/${repo.name}`;
@@ -371,18 +383,18 @@ export async function connectionToken(env: Env, installation: number, repo: Repo
     const key = `${env.GITHUB_APP_ID}:i${installation}:${repoId}:${want}`;
     const held = minted.get(key);
     if (held && held.expires - TOKEN_MARGIN_MS > now) return held.token;
-    jwt ??= await appJwt(env, now);
+    jwt ??= await appJwt(env.GITHUB_APP_ID!, env.GITHUB_APP_PRIVATE_KEY!, now);
     const token = await mint(installation, repo, want, jwt, repoId);
     minted.set(key, { ...token, bot: "", repo: slug, access: want, permissions: PERMISSIONS[want], expires: Date.parse(token.expires_at) });
     return token.token;
   };
   try {
     const read = await obtain("read");
-    if (access === "read") return read;
-    const checked = await gate(repo, read);
+    if (access === "read") return { token: read };
+    const checked = await gate(repo, read, true);
     if (checked.repoId !== repoId) return { status: 404, error: "not_installed", message: `${slug} is no longer the repository this bot was given.` };
-    if (checked.reason) return { status: 409, error: "not_gated", message: `No write to ${slug}: ${checked.reason}. Run land.py setup there first.` };
-    return await obtain("write");
+    if (checked.reason) return { status: 409, error: "not_gated", message: `No write to ${slug}: ${checked.reason}. Open Coding settings and select Enable for ${slug}.` };
+    return { token: await obtain("write"), managed: checked.managed };
   } catch (error) {
     if (!(error instanceof GitHubFailure)) throw error;
     for (const want of ["read", "write"]) minted.delete(`${env.GITHUB_APP_ID}:i${installation}:${repoId}:${want}`);
@@ -420,7 +432,7 @@ export async function installedRepository(env: Env, repo: RepoName, now: number)
 }
 
 function cacheKey(env: Env, slug: string, access: Access): string {
-  return `${env.GITHUB_APP_ID}:${slug.toLowerCase()}:${access}`;
+  return `land:${env.LAND_GITHUB_APP_ID}:${slug.toLowerCase()}:${access}`;
 }
 
 function strip(entry: Minted): Minted {
@@ -548,14 +560,14 @@ export function isSpritePreview(url: string, repo: string, pr: number, org: stri
  * write token's (`installationToken`), the pull request must be open with exactly that head, and a ready report's url
  * must be that pull request's preview in the owner's Sprites organization. Each call writes a new check run; the
  * newest wins. */
-export async function reportBoot(env: Env, report: BootReport, now: number): Promise<{ check_run: number } | Refusal> {
+export async function reportBoot(env: Env, report: BootReport, now: number, scope?: { token: string; installation: number; id: number }): Promise<{ check_run: number } | Refusal> {
   const slug = `${report.repo.owner}/${report.repo.name}`;
   if (report.outcome === "ready" && !(env.SPRITES_ORG && isSpritePreview(report.url!, report.repo.name, report.pr, env.SPRITES_ORG))) {
     return env.SPRITES_ORG
       ? { status: 400, error: "invalid_params", message: `${report.url} is not pull request ${report.pr}'s preview in ${env.SPRITES_ORG}.` }
       : { status: 503, error: "not_configured", message: "The gateway has no SPRITES_ORG, so it cannot vouch for a preview's url." };
   }
-  const write = await installationToken(env, { repo: report.repo, access: "write" }, now);
+  const write = scope ?? await installationToken(env, { repo: report.repo, access: "write" }, now);
   if ("error" in write) return write;
   const pull = await expect<{ state: string; head: { sha: string } }>(
     await github(`/repos/${slug}/pulls/${report.pr}`, write.token),
@@ -565,9 +577,9 @@ export async function reportBoot(env: Env, report: BootReport, now: number): Pro
   if (pull.head.sha !== report.head) {
     return { status: 409, error: "stale_head", message: `${slug}#${report.pr} moved to ${pull.head.sha.slice(0, 12)}; that head gets its own report.` };
   }
-  const repoId = minted.get(cacheKey(env, slug, "write"))?.repoId;
-  const jwt = await appJwt(env, now);
-  const found = await installation(report.repo, jwt);
+  const repoId = scope?.id ?? minted.get(cacheKey(env, slug, "write"))?.repoId;
+  const jwt = scope ? await appJwt(env.GITHUB_APP_ID!, env.GITHUB_APP_PRIVATE_KEY!, now) : await landJwt(env, now);
+  const found = scope ? { id: scope.installation } : await installation(report.repo, jwt);
   if (!found || repoId === undefined) return { status: 404, error: "not_installed", message: `The land App is not installed on ${slug}.` };
   const boot = await mint(found.id, report.repo, "boot", jwt, repoId);
   const failed = report.outcome === "failed";
@@ -600,9 +612,7 @@ export async function previewBootRoute(request: Request, env: Env, ctx: Executio
   }
   const parsed = parseBootReport(body);
   if (typeof parsed === "string") return json({ error: "invalid_params", message: parsed }, 400);
-  if (!env.GITHUB_APP_ID || !env.GITHUB_APP_PRIVATE_KEY) {
-    return json({ error: "not_configured", message: "The gateway has no GitHub App; set GITHUB_APP_ID and GITHUB_APP_PRIVATE_KEY." }, 503);
-  }
+  if (!landConfigured(env)) return json({ error: NO_LAND_APP.error, message: NO_LAND_APP.message }, NO_LAND_APP.status);
   let result: { check_run: number } | Refusal;
   try {
     result = await reportBoot(env, parsed, started);

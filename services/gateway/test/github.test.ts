@@ -2,7 +2,7 @@ import { applyD1Migrations, env, reset, runInDurableObject } from "cloudflare:te
 import { exports } from "cloudflare:workers";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { gitAccess, githubHappening, readLinkState, signLinkState } from "../src/connectors/github";
-import type { ConnectorEvent } from "../src/connector";
+import type { CodingEvent, ConnectorEvent } from "../src/connector";
 import { FOUNDER, accountId, type BotId } from "../src/identity";
 import { Ledger, ledger } from "../src/ledger";
 import { vault } from "../src/vault";
@@ -17,6 +17,12 @@ let appKeyPem = "";
 type Sent = { url: string; method: string; auth: string | null; body: string };
 let sent: Sent[] = [];
 let triggered: ConnectorEvent[][] = [];
+let notices: CodingEvent[] = [];
+const live = () => ({
+  node_id: "pr12", body: `<!-- bucky:coding ${mode} -->`, user: { type: "Bot", login: "bucky-dev[bot]" }, state: "open",
+  head: { sha: head, ref: "topic", repo: { id: 501 } }, base: { ref: "main", repo: { id: 501, default_branch: "main" } },
+  mergeable_state: "clean",
+});
 
 const REPOS = [
   { id: 501, full_name: "cychien/garden", private: true },
@@ -25,8 +31,20 @@ const REPOS = [
 const visible = () => REPOS.map((repo) => ({ ...repo, permissions: { pull: true, push: repo.id === 501 } }));
 let userRepos = visible();
 let repositoryStatus = 200;
+let mode = "auto";
+let gated = false;
+let ready = false;
+const head = "a".repeat(40);
+const rules = [
+  { type: "pull_request", ruleset_id: 1, parameters: { allowed_merge_methods: ["squash"] } },
+  { type: "required_status_checks", ruleset_id: 1, parameters: { required_status_checks: [{ context: "land/policy", integration_id: 15368 }], strict_required_status_checks_policy: true } },
+];
+
+let codingApi: ((one: Sent) => Response | undefined) | undefined;
 
 function fakeGithub(one: Sent): Response {
+  const response = codingApi?.(one);
+  if (response) return response;
   const { url, method } = one;
   if (url === "https://github.com/login/oauth/access_token") {
     return Response.json(JSON.parse(one.body).code === "good" ? { access_token: "ghu_user" } : { error: "bad_verification_code" });
@@ -49,7 +67,15 @@ function fakeGithub(one: Sent): Response {
     return Response.json({ token: `ghs_${ids.join("-") || "all"}_${access}`, expires_at: new Date(clock + 3600_000).toISOString(), permissions: asked.permissions, repositories: ids.map((id) => ({ id })) });
   }
   if (url === "https://api.github.com/repos/cychien/garden") return Response.json({ id: 501, default_branch: "main" });
-  if (url.startsWith("https://api.github.com/repos/cychien/garden/rules/branches/main")) return Response.json([]);
+  if (url.startsWith("https://api.github.com/repos/cychien/garden/rules/branches/main")) return Response.json(gated ? rules : []);
+  if (url.endsWith("/rulesets/1")) return Response.json({ name: "main", enforcement: "active", conditions: { ref_name: { include: ["~DEFAULT_BRANCH"] } }, current_user_can_bypass: "never", rules });
+  if (url.endsWith("/pulls/12")) return Response.json(live());
+  if (url.includes("/reviews?")) return Response.json([]);
+  if (url.includes("/check-runs?")) return Response.json({ check_runs: [] });
+  if (url.endsWith("/status")) return Response.json({ state: "success" });
+  if (url.endsWith("/check-runs")) return Response.json({ id: 11 });
+  if (url.endsWith("/graphql")) return Response.json(ready ? { errors: [{ message: "Pull request is in clean status" }] } : { data: { enablePullRequestAutoMerge: { pullRequest: { autoMergeRequest: { enabledAt: "now" } } } } });
+  if (url.endsWith("/pulls/12/merge")) return Response.json({ merged: true });
   if (url.startsWith("https://github.com/cychien/garden.git/")) return new Response("001e# service=git-upload-pack\n", { status: 200, headers: { "content-type": "application/x-git-upload-pack-advertisement" } });
   return Response.json({ message: `unmocked ${method} ${url}` }, { status: 500 });
 }
@@ -82,12 +108,21 @@ beforeAll(async () => {
 
 beforeEach(async () => {
   await applyD1Migrations(env.DIRECTORY, env.TEST_MIGRATIONS);
+  mode = "auto";
+  gated = ready = false;
+  codingApi = undefined;
   sent = [];
+  notices = [];
   triggered = [];
   userRepos = visible();
   repositoryStatus = 200;
   (env as { NOTICES?: unknown }).NOTICES = {
     connectionChanged: async () => {},
+    coding: async (_account: string, bot: string, event: CodingEvent) => {
+      if (bot !== "garden") return false;
+      if (event.type !== "active") notices.push(event);
+      return true;
+    },
     trigger: async (_account: string, events: ConnectorEvent[]) => {
       triggered.push(events);
       return events.map((e) => ({ event: e.id, runs: 1, privateNote: null }));
@@ -226,6 +261,7 @@ describe("a bot's repositories, through the git proxy", () => {
     userRepos[0]!.permissions.push = false;
     expect((await git(token, "cychien/garden")).status).toBe(200);
     expect(await rpc.githubConnection(session, "garden")).toMatchObject({ repos: [{ id: 501, access: "read" }] });
+    codingApi = undefined;
     sent = [];
     expect((await git(token, "cychien/garden", "git-receive-pack")).status).toBe(403);
     const headers = { authorization: "Bearer " + token };
@@ -251,6 +287,7 @@ describe("a bot's repositories, through the git proxy", () => {
     await rpc.githubAttach(session, "garden", 77, [{ id: 501, access: "write" }]);
     expect((await git(token, "cychien/garden")).status).toBe(200);
     userRepos = [];
+    codingApi = undefined;
     sent = [];
     expect((await git(token, "cychien/garden")).status).toBe(404);
     expect((await gateway("/github/api/repos/cychien/garden", { headers: { authorization: "Bearer " + token } })).status).toBe(404);
@@ -280,6 +317,7 @@ describe("a bot's repositories, through the git proxy", () => {
       expect((await git(token, "cychien/notes")).status).toBe(404);
     }
     await rpc.editConnector(session, "garden", "github", { op: "toggle", enabled: false });
+    codingApi = undefined;
     sent = [];
     for (const token of tokens) expect((await git(token, "cychien/garden")).status).toBe(404);
     expect(await rpc.githubEvent("issues", "paused", JSON.stringify(ISSUE))).toEqual({ bots: 0 });
@@ -331,6 +369,7 @@ describe("a bot's repositories, through the git proxy", () => {
     expect(await (await git(token, "cychien/garden")).json()).toEqual({ message: "This bot's GitHub connection does not include cychien/garden." });
     await installed();
     await rpc.githubAttach(session, "garden", 77, [{ id: 501, access: "write" }, { id: 502, access: "read" }]);
+    codingApi = undefined;
     sent = [];
 
     const clone = await git(token, "cychien/garden");
@@ -344,7 +383,7 @@ describe("a bot's repositories, through the git proxy", () => {
     const readOnly = await git(token, "cychien/notes", "git-receive-pack");
     expect([readOnly.status, await readOnly.json()]).toEqual([403, { message: "This bot's GitHub connection is read-only for cychien/notes." }]);
     const ungated = await git(token, "cychien/garden", "git-receive-pack");
-    expect([ungated.status, await ungated.json()]).toEqual([403, { message: "No write to cychien/garden: no active ruleset applies to main. Run land.py setup there first." }]);
+    expect([ungated.status, await ungated.json()]).toEqual([403, { message: "No write to cychien/garden: no active ruleset applies to main. Open Coding settings and select Enable for cychien/garden." }]);
     const otherBot = await git(await botToken("seo"), "cychien/garden");
     expect(otherBot.status).toBe(404);
 
@@ -429,5 +468,543 @@ describe("GitHub events, to the bots whose connection grants the repository", ()
 
     await rpc.githubDetach(session, "garden");
     expect(await rpc.githubEvent("issues", "d-6", JSON.stringify(ISSUE))).toEqual({ bots: 0 });
+  });
+});
+
+describe("Coding auto-merge", () => {
+  const repo = "cychien/garden";
+  async function setup() {
+    const session = await ledger(env).createClientSession("phone");
+    const token = await botToken("garden");
+    await installed();
+    await rpc.githubAttach(session, "garden", 77, [{ id: 501, access: "write" }]);
+    gated = true;
+    const publish = (extra: object = {}) => gateway("/github/auto-merge", {
+      method: "POST", headers: { authorization: "Bearer " + token },
+      body: JSON.stringify({ repo, number: 12, head, review: false, ...extra }),
+    });
+    return { session, publish, token };
+  }
+
+  const deliver = (name: string, data: object, id = "delivery") => rpc.githubEvent(name, id, JSON.stringify({
+    ...PULL, pull_request: { number: 12, head: { sha: head } }, ...data,
+  }));
+  async function run() {
+    clock += 6000;
+    await runInDurableObject(vault(env, FOUNDER), instance => instance.alarm());
+  }
+
+  function privateRepository() {
+    const info = { id: 501, private: true, default_branch: "main", allow_auto_merge: false, allow_squash_merge: true };
+    const ci = { check_runs: [{ name: "build", status: "in_progress", conclusion: null as string | null }] };
+    const reviews: { user: { login: string }; state: string; commit_id: string }[] = [];
+    const status = { state: "pending", total_count: 0 };
+    let failure = "Upgrade to GitHub Pro or make this repository public to enable this feature.";
+    codingApi = ({ url, method }) => {
+      if (url.endsWith("/repos/" + repo)) return Response.json(info);
+      if (url.includes("/rules/branches/")) return Response.json({ message: failure }, { status: 403 });
+      if (url.includes("/check-runs?")) return Response.json(ci);
+      if (url.includes("/reviews?")) return Response.json(reviews);
+      if (url.endsWith("/status")) return Response.json(status);
+      if (url.endsWith("/pulls") && method === "POST") return Response.json({ ...live(), number: 12 });
+      if (url.endsWith("/pulls/12")) return Response.json({ ...live(), mergeable: true });
+    };
+    return { info, ci, reviews, status, refuse: () => { failure = "Resource not accessible by integration"; } };
+  }
+
+  it("ships private PRs with no native rulesets or auto-merge, waiting for the current CI", async () => {
+    const { session, publish } = await setup();
+    const { ci } = privateRepository();
+    expect(await rpc.githubCoding(session, "garden", repo, 501, null)).toEqual({ state: "ready" });
+    expect(await (await publish()).json()).toEqual({ state: "watching" });
+    await run();
+    const mutations = () => sent.filter(c => c.url.endsWith("/graphql") || c.url.endsWith("/merge"));
+    expect(mutations()).toHaveLength(0);
+    ci.check_runs[0] = { name: "build", status: "completed", conclusion: "success" };
+    await deliver("check_run", { action: "completed", check_run: { head_sha: head } });
+    clock += 60_000;
+    await run();
+    expect(mutations()).toHaveLength(1);
+    expect(JSON.parse(mutations()[0]!.body)).toEqual({ sha: head, merge_method: "squash" });
+  });
+
+  it("only accepts topic pushes and PR edits on managed private repositories", async () => {
+    const { token } = await setup();
+    const { refuse, info } = privateRepository();
+    const headers = { authorization: "Bearer " + token, "content-type": "application/json" };
+    const api = (route: string, method: string, data: object) =>
+      gateway("/github/api/repos/" + repo + route, { method, headers, body: JSON.stringify(data) });
+    const push = (...refs: string[]) => {
+      const commands = refs.map((ref, i) => {
+        const command = `${"0".repeat(40)} ${head} refs/${ref}${i ? "" : "\0 report-status side-band-64k"}\n`;
+        return (command.length + 4).toString(16).padStart(4, "0") + command;
+      });
+      return gateway("/git/" + repo + ".git/git-receive-pack", { method: "POST", headers, body: commands.join("") + "0000PACK" });
+    };
+    expect((await git(token, repo, "git-receive-pack")).status).toBe(200);
+    expect((await push("heads/feat/new")).status).toBe(200);
+    expect((await push("heads/main")).status).toBe(403);
+    expect((await push("heads/ok", "heads/main")).status).toBe(403);
+    expect((await push("tags/deploy")).status).toBe(403);
+    expect((await api("/pulls", "POST", { title: "Work", head: "topic", base: "main" })).status).toBe(200);
+    expect((await api("/pulls/12", "PATCH", { title: "Edited" })).status).toBe(200);
+    expect((await api("/pulls/12", "PATCH", { base: "main" })).status).toBe(403);
+    expect((await api("/pulls/12/merge", "PUT", { sha: head })).status).toBe(403);
+    expect((await api("/git/refs/heads/main", "PATCH", { sha: head })).status).toBe(403);
+    expect(sent.filter(c => c.url.endsWith("/git-receive-pack"))).toHaveLength(1);
+    expect(sent.filter(c => c.url.endsWith("/merge"))).toHaveLength(0);
+    info.private = false;
+    expect((await push("heads/feat/new")).status).not.toBe(200);
+    info.private = true;
+    refuse();
+    expect((await push("heads/feat/new")).status).not.toBe(200);
+    info.id = 502;
+    expect((await push("heads/feat/new")).status).not.toBe(200);
+  });
+
+  it("waits for approval on the actual private PR, outstanding requests and commit statuses", async () => {
+    const { publish } = await setup();
+    mode = "review";
+    const { reviews, ci, status } = privateRepository();
+    ci.check_runs = [];
+    expect(await (await publish({ review: true })).json()).toEqual({ state: "review" });
+    reviews.push({ user: { login: "Cychien" }, state: "APPROVED", commit_id: "e".repeat(40) });
+    const check = async () => {
+      await deliver("pull_request_review", { action: "submitted", review: { state: "approved" } });
+      clock += 60_000;
+      await run();
+      return sent.filter(c => c.url.endsWith("/merge")).length;
+    };
+    expect(await check()).toBe(0);
+    reviews.push({ user: { login: "Cychien" }, state: "APPROVED", commit_id: head });
+    reviews.push({ user: { login: "reviewer" }, state: "CHANGES_REQUESTED", commit_id: head });
+    expect(await check()).toBe(0);
+    reviews.push({ user: { login: "reviewer" }, state: "DISMISSED", commit_id: head });
+    status.total_count = 1;
+    expect(await check()).toBe(0);
+    status.state = "success";
+    expect(await check()).toBe(1);
+    expect(sent.some(c => c.url.endsWith("/graphql"))).toBe(false);
+  });
+
+  it("gives CI time to start and ships a private repo without checks using its enabled merge method", async () => {
+    const { publish } = await setup();
+    const { info, ci } = privateRepository();
+    Object.assign(info, { allow_squash_merge: false, allow_merge_commit: true });
+    ci.check_runs = [];
+    expect(await (await publish()).json()).toEqual({ state: "watching" });
+    await run();
+    expect(sent.some(c => c.url.endsWith("/merge"))).toBe(false);
+    clock += 60_000;
+    await run();
+    const merges = sent.filter(c => c.url.endsWith("/merge"));
+    expect(merges).toHaveLength(1);
+    expect(JSON.parse(merges[0]!.body)).toEqual({ sha: head, merge_method: "merge" });
+  });
+
+  it("dispatches failing CI once without merging a private PR", async () => {
+    const { publish } = await setup();
+    const { ci } = privateRepository();
+    ci.check_runs[0] = { name: "test", status: "completed", conclusion: "failure" };
+    await publish();
+    for (let i = 0; i < 2; i++) {
+      await deliver("check_run", { action: "completed", check_run: { head_sha: head } });
+      clock += 60_000;
+      await run();
+    }
+    expect(notices).toEqual([expect.objectContaining({ type: "repair", reasons: ["failed CI"] })]);
+    expect(sent.some(c => /graphql$|\/merge$/.test(c.url))).toBe(false);
+  });
+
+  it("waits for the owner on GitHub and merges only their latest approved commit", async () => {
+    const { publish } = await setup();
+    const org = env.SPRITES_ORG;
+    try {
+      Object.assign(env, { SPRITES_ORG: "example" });
+      mode = "visual";
+      const preview = "https://garden-pr-12--bot-garden--default--example.sprites.app/pricing";
+      const key = "123456789abcdef0";
+      expect((await publish({ review: true, preview: "https://unrelated.example/", key })).status).toBe(400);
+      expect(await (await publish({ review: true, preview, key })).json()).toEqual({ state: "review" });
+      const check = sent.find(c => c.url.endsWith("/check-runs"))!;
+      expect(JSON.parse(check.body)).toMatchObject({ head_sha: head, details_url: preview, external_id: "land-boot/v1/ready/" + key });
+      expect(check.auth).toBe("Bearer ghs_501_meta");
+      const reviews = [{ state: "APPROVED", user: { login: "cychien" }, commit_id: "b".repeat(40) },
+        { state: "APPROVED", user: { login: "other" }, commit_id: head }];
+      codingApi = c => c.url.includes("/reviews?") ? Response.json(reviews) : undefined;
+      const review = () => deliver("pull_request_review", { action: "submitted", review: { state: "approved" } });
+      await review();
+      await run();
+      reviews.push({ state: "APPROVED", user: { login: "cychien" }, commit_id: head });
+      reviews.push({ state: "DISMISSED", user: { login: "cychien" }, commit_id: head });
+      await review();
+      await run();
+      expect(sent.some(c => /graphql$|\/merge$/.test(c.url))).toBe(false);
+      reviews.push({ state: "APPROVED", user: { login: "cychien" }, commit_id: head });
+      await review();
+      await run();
+      const writes = sent.filter(c => /reviews|graphql$|\/merge$/.test(c.url) && c.method !== "GET");
+      expect(writes).toHaveLength(1);
+      expect(writes[0]!.auth).toBe("Bearer ghs_501_write");
+      expect(JSON.parse(writes[0]!.body)).toEqual({ sha: head, merge_method: "squash" });
+    } finally {
+      Object.assign(env, { SPRITES_ORG: org });
+    }
+  });
+
+  it("coalesces CI and trusted feedback, ignores replays and stops after disconnect", async () => {
+    const { session, publish } = await setup();
+    expect((await publish()).status).toBe(200);
+    const checks = [{ name: "land/policy", conclusion: "failure" }];
+    codingApi = c => c.url.includes("/check-runs?") ? Response.json({ check_runs: checks }) : undefined;
+    const feedback = { action: "created", comment: { body: "Please fix", commit_id: head } };
+    await deliver("pull_request_review_comment", { ...feedback, sender: { login: "stranger", type: "User" } });
+    await deliver("pull_request_review_comment", { ...feedback, sender: { login: "ci", type: "Bot" } });
+    await run();
+    expect(notices).toEqual([]);
+    checks.push({ name: "build", conclusion: "failure" });
+    const ci = () => deliver("check_run", { action: "completed", check_run: { head_sha: head } });
+    await ci();
+    await deliver("pull_request_review_comment", feedback);
+    await run();
+    await ci();
+    await deliver("pull_request_review_comment", feedback);
+    await run();
+    expect(notices).toEqual([{ type: "repair", reasons: ["review feedback", "failed CI"], repo, number: 12, head, id: "delivery" }]);
+    checks.pop();
+    await deliver("issue_comment", { action: "created", issue: { number: 12, pull_request: {} }, comment: { body: "follow up" } }, "next");
+    await run();
+    expect(notices[1]).toMatchObject({ type: "repair", reasons: ["review feedback"], id: "next" });
+    await rpc.githubDetach(session, "garden");
+    await deliver("pull_request_review_comment", feedback, "later");
+    await run();
+    expect(notices).toHaveLength(2);
+  });
+
+  it.each(["merged", "squashed", "closed"])("continues a stack safely when the parent is %s", async outcome => {
+    const { publish } = await setup();
+    let closed = false;
+    let base = "topic";
+    let childHead = "b".repeat(40);
+    const baseSha = "c".repeat(40);
+    codingApi = one => {
+      const pull = live();
+      if (one.url.endsWith("/pulls/12")) return Response.json({ ...pull, state: closed ? "closed" : "open", merged: closed && outcome !== "closed" });
+      if (one.url.endsWith("/pulls/13")) {
+        if (one.method === "PATCH") base = JSON.parse(one.body).base;
+        return Response.json({ ...pull, node_id: "pr13", base: { ...pull.base, ref: base, sha: baseSha }, head: { ...pull.head, ref: "layer", sha: childHead } });
+      }
+      if (one.url.includes(`/compare/${baseSha}...${childHead}`)) return Response.json({ behind_by: outcome === "squashed" ? 1 : 0 });
+      return undefined;
+    };
+    const child = () => publish({ number: 13, parent: base === "main" ? undefined : 12, head: childHead });
+    expect((await child()).status).toBe(409);
+    expect((await publish()).status).toBe(200);
+    expect(await (await child()).json()).toEqual({ state: "stacked" });
+    await run();
+    expect(base).toBe("topic");
+    const armed = () => sent.filter(c => c.url.endsWith("/graphql")).map(c => JSON.parse(c.body).variables.id);
+    expect(armed()).toEqual(["pr12"]);
+    closed = true;
+    await deliver("pull_request", { action: "closed", sender: { login: "bucky-dev[bot]", type: "Bot" } });
+    await run();
+    if (outcome === "closed") {
+      expect(base).toBe("topic");
+      expect(armed()).toEqual(["pr12"]);
+      expect(notices).toContainEqual(expect.objectContaining({ type: "blocked", number: 13 }));
+      return;
+    }
+    expect(base).toBe("main");
+    expect(notices).toContainEqual({ type: "merged", repo, number: 12, head });
+    if (outcome === "squashed") {
+      expect(armed()).toEqual(["pr12"]);
+      expect(notices).toContainEqual(expect.objectContaining({ type: "repair", number: 13, reasons: ["outdated branch"] }));
+      childHead = "d".repeat(40);
+      expect(await (await child()).json()).toEqual({ state: "armed" });
+    }
+    expect(armed()).toEqual(["pr12", "pr13"]);
+    expect(JSON.parse(sent.filter(c => c.url.endsWith("/graphql")).at(-1)!.body).variables.head).toBe(childHead);
+  });
+
+  it("allows a revision to disarm only a tracked automatic PR on the exact head", async () => {
+    const { publish } = await setup();
+    codingApi = c => {
+      if (c.url.endsWith("/pulls/12")) return Response.json({ ...live(), auto_merge: {} });
+      if (c.url.endsWith("/graphql") && c.body.includes("disablePullRequestAutoMerge")) {
+        return Response.json({ data: { disablePullRequestAutoMerge: { pullRequest: { autoMergeRequest: null } } } });
+      }
+      return undefined;
+    };
+    expect((await publish({ action: "revise" })).status).toBe(409);
+    expect(await (await publish()).json()).toEqual({ state: "armed" });
+    expect((await publish({ action: "revise", head: "f".repeat(40) })).status).toBe(409);
+    expect(await (await publish({ action: "revise" })).json()).toEqual({ state: "revising" });
+    expect(sent.filter(c => c.url.endsWith("/graphql"))).toHaveLength(1);
+  });
+
+  it("recovers a missed approval after checks and stops if repository access was revoked", async () => {
+    const { publish } = await setup();
+    mode = "review";
+    let state = "blocked";
+    codingApi = c => {
+      if (c.url.endsWith("/pulls/12")) return Response.json({ ...live(), mergeable_state: state });
+      if (c.url.includes("/reviews?")) return Response.json([{ user: { login: "cychien" }, state: "APPROVED", commit_id: head }]);
+      return undefined;
+    };
+    expect((await publish({ review: true })).status).toBe(200);
+    await run();
+    const merges = () => sent.filter(c => c.url.endsWith("/merge"));
+    expect(merges()).toHaveLength(0);
+    state = "clean";
+    userRepos = [];
+    clock += 600_000;
+    await run();
+    expect(merges()).toHaveLength(0);
+    userRepos = visible();
+    clock += 600_000;
+    await run();
+    expect(merges()).toHaveLength(1);
+  });
+
+  it("limits repeated failing repair commits and resumes on new owner feedback", async () => {
+    const { publish } = await setup();
+    let sha = head;
+    codingApi = c => {
+      if (c.url.endsWith("/pulls/12")) return Response.json({ ...live(), head: { ...live().head, sha } });
+      if (c.url.endsWith("/status")) return Response.json({ state: "failure" });
+      return undefined;
+    };
+    for (const char of "abcd") {
+      sha = char.repeat(40);
+      expect((await publish({ head: sha })).status).toBe(200);
+      await run();
+    }
+    expect(notices.map(n => n.type)).toEqual(["repair", "repair", "repair", "blocked"]);
+    await deliver("pull_request_review", { action: "submitted", review: { state: "changes_requested", commit_id: sha } });
+    await run();
+    expect(notices.at(-1)).toMatchObject({ type: "repair", reasons: ["review feedback", "failed CI"] });
+  });
+
+  it("does not start work on a moved head and repairs conflicts once for a published commit", async () => {
+    const { publish } = await setup();
+    let sha = head;
+    const pull = live();
+    codingApi = c => c.url.endsWith("/pulls/12") ? Response.json({ ...pull, mergeable_state: "dirty", head: { ...pull.head, sha } }) : undefined;
+    expect(await (await publish()).json()).toEqual({ state: "updating" });
+    sha = "b".repeat(40);
+    await run();
+    expect(notices).toEqual([]);
+    sha = head;
+    for (let i = 0; i < 2; i++) {
+      await deliver("pull_request", { action: "synchronize" });
+      await run();
+    }
+    expect(notices).toEqual([expect.objectContaining({ type: "repair", reasons: ["merge conflict"] })]);
+    expect(sent.some(c => c.url.endsWith("/graphql"))).toBe(false);
+  });
+
+  it("never arms a different head, an unconnected repo or a held PR even if clean", async () => {
+    const { publish } = await setup();
+    ready = true;
+    expect((await publish({ head: "b".repeat(40) })).status).toBe(409);
+    expect((await publish({ repo: "cychien/notes" })).status).toBe(404);
+    gated = false;
+    expect((await publish()).status).toBe(403);
+    gated = true;
+    mode = "review";
+    expect((await publish()).status).toBe(409);
+    expect(await (await publish({ review: true })).json()).toEqual({ state: "review" });
+    expect(sent.some(c => /graphql$|\/merge$/.test(c.url))).toBe(false);
+    mode = "auto";
+    expect((await publish()).status).toBe(409);
+  });
+
+  it("merges a clean automatic PR at its exact head", async () => {
+    const { publish } = await setup();
+    ready = true;
+    expect(await (await publish()).json()).toEqual({ state: "merged" });
+    const merge = sent.find(c => c.url.endsWith("/merge"))!;
+    expect(JSON.parse(merge.body)).toEqual({ sha: head, merge_method: "squash" });
+  });
+});
+
+describe("enabling Coding on one connected repository", () => {
+  const slug = "cychien/garden";
+  const plan = { state: "enable" as const, branch: "main", protect: true, settings: true };
+  const writes = () => sent.filter(s => s.url.includes("/repos/") && s.method !== "GET");
+
+  async function repository(protectedBranch = false) {
+    const session = await ledger(env).createClientSession("phone");
+    await installed();
+    await rpc.githubAttach(session, "garden", 77, [{ id: 501, access: "write" }]);
+    const info = { id: 501, default_branch: "main", permissions: { admin: true }, allow_auto_merge: false, allow_squash_merge: false };
+    const files = new Map<string, string>();
+    let tree: { path: string; content: string }[] = [];
+    const merge = () => tree.forEach(f => files.set(f.path, f.content));
+    codingApi = ({ url, method, body }) => {
+      const base = "https://api.github.com/repos/" + slug;
+      if (!url.startsWith(base)) return;
+      const path = url.slice(base.length).split("?")[0]!;
+      if (!path) {
+        if (method === "PATCH") Object.assign(info, JSON.parse(body));
+        return Response.json(info);
+      }
+      if (path.startsWith("/contents/")) {
+        const text = files.get(path.slice("/contents/".length));
+        if (text === undefined) return new Response(null, { status: 404 });
+        const binary = Array.from(new TextEncoder().encode(text), n => String.fromCharCode(n)).join("");
+        return Response.json({ type: "file", encoding: "base64", content: btoa(binary) });
+      }
+      if (path === "/branches/main") return Response.json({ protected: protectedBranch, commit: { sha: head, commit: { tree: { sha: "original" } } } });
+      if (path === "/actions/permissions") return Response.json({ enabled: true });
+      if (path === "/git/trees") {
+        tree = JSON.parse(body).tree;
+        return Response.json({ sha: "new" });
+      }
+      if (path === "/git/commits") return Response.json({ sha: "commit" });
+      if (path === "/git/refs/heads/main" && method === "PATCH") merge();
+      if (path.startsWith("/git/refs")) return Response.json({});
+      if (path === "/pulls") return Response.json(method === "GET" ? [] : { number: 13 });
+      if (path === "/pulls/13") return Response.json({ state: "open" });
+      if (path === "/rulesets") {
+        if (method === "POST") gated = true;
+        return Response.json([]);
+      }
+    };
+    const enable = (request: typeof plan | null = plan, id = 501) => rpc.githubCoding(session, "garden", slug, id, request);
+    return { info, enable, files, merge };
+  }
+
+  it("reads first, commits only missing files, then turns on the gate and verifies it with the app", async () => {
+    const { enable, files } = await repository();
+    expect(await enable(null)).toEqual(plan);
+    expect(writes()).toEqual([]);
+    expect(await enable()).toEqual({ state: "ready" });
+    expect(files.size).toBe(3);
+    for (const name of ["policy", "refresh"]) expect(files.get(`.github/workflows/land-${name}.yml`)).toContain('LAND_APP_ID: "424242"');
+    expect(files.get(".github/workflows/land-refresh.yml")).not.toContain("6004520");
+    expect(JSON.parse(files.get(".github/land.json")!)).toMatchObject({ mode: "gated", version: 1, reviewers: ["Cychien"] });
+    const saved = writes();
+    expect(saved.every(s => s.auth === "Bearer ghu_user")).toBe(true);
+    expect(JSON.parse(saved.find(s => s.url.endsWith("/git/refs/heads/main"))!.body)).toEqual({ sha: "commit", force: false });
+    expect(JSON.parse(saved.at(-1)!.body)).toMatchObject({
+      enforcement: "active", bypass_actors: [], conditions: { ref_name: { include: ["~DEFAULT_BRANCH"] } },
+      rules: expect.arrayContaining(rules.map(({ type, parameters }) => expect.objectContaining({ type, parameters: expect.objectContaining(parameters) }))),
+    });
+    expect(await enable()).toEqual({ state: "ready" });
+    expect(writes()).toEqual(saved);
+  });
+
+  it("accepts customized checks already using the connected App without rewriting them", async () => {
+    const { enable, files } = await repository();
+    expect(await enable()).toEqual({ state: "ready" });
+    const path = ".github/workflows/land-refresh.yml";
+    const customized = files.get(path)! + "\n# customized";
+    files.set(path, customized);
+    const before = writes().length;
+    expect(await enable(null)).toEqual({ state: "ready" });
+    expect(writes()).toHaveLength(before);
+    expect(files.get(path)).toBe(customized);
+    files.set(path, customized.replace('LAND_APP_ID: "424242"', 'LAND_APP_ID: "1234"'));
+    expect(await enable(null)).toMatchObject({ state: "blocked" });
+    expect(writes()).toHaveLength(before);
+  });
+
+  it("offers an update PR for the previous App ID and leaves customized workflows untouched", async () => {
+    const { enable, files, merge } = await repository();
+    expect(await enable()).toEqual({ state: "ready" });
+    const path = ".github/workflows/land-refresh.yml";
+    const current = files.get(path)!;
+    const previous = current
+      .replace("GATE_VERSION = 2", "GATE_VERSION = 1")
+      .replace("      && (github.event_name != 'check_run' || github.event.check_run.name == 'preview/boot')\n    env:\n      LAND_APP_ID: \"424242\"",
+        "      && (github.event_name != 'check_run'\n          || (github.event.check_run.name == 'preview/boot' && github.event.check_run.app.id == 6004520))")
+      .replace("        if: github.event_name != 'check_run' || github.event.check_run.app.id == fromJSON(env.LAND_APP_ID)\n", "")
+      .replace("          GH_TOKEN: ${{ github.token }}", '          GH_TOKEN: ${{ github.token }}\n          LAND_APP_ID: "424242"');
+    expect(previous).toContain("6004520");
+    files.set(path, previous);
+    const before = writes().length;
+    const refresh = { ...plan, protect: false, settings: false, refresh: true };
+    expect(await enable(null)).toEqual(refresh);
+    expect(await enable()).toMatchObject({ state: "blocked" });
+    files.set(path, previous + "\n# customized");
+    expect(await enable(refresh)).toMatchObject({ state: "blocked" });
+    expect(writes()).toHaveLength(before);
+    files.set(path, previous);
+    expect(await enable(refresh)).toMatchObject({ state: "review" });
+    expect(files.get(path)).toBe(previous);
+    merge();
+    expect(files.get(path)).toBe(current);
+    expect(writes().filter(c => c.url.endsWith("/rulesets"))).toHaveLength(1);
+  });
+
+  it("respects existing protections and only changes the two merge settings when already gated", async () => {
+    const { enable } = await repository();
+    gated = true;
+    expect(await enable(null)).toEqual({ ...plan, protect: false });
+    expect(await enable({ ...plan, protect: false })).toEqual({ state: "ready" });
+    expect(writes().map(s => JSON.parse(s.body))).toEqual([{ allow_auto_merge: true, allow_squash_merge: true }]);
+  });
+
+  it("does not write with a stale id, incomplete consent, non-admin access or conflicting workflows", async () => {
+    const { enable, info, files } = await repository();
+    expect(await enable(plan, 502)).toHaveProperty("error");
+    expect(await enable({ ...plan, protect: false })).toMatchObject({ state: "blocked" });
+    expect(await enable({ ...plan, branch: "other" })).toMatchObject({ state: "blocked" });
+    info.permissions.admin = false;
+    expect(await enable()).toMatchObject({ state: "blocked" });
+    info.permissions.admin = true;
+    files.set(".github/workflows/land-policy.yml", "custom");
+    expect(await enable()).toMatchObject({ state: "blocked", message: expect.stringContaining("land-policy.yml") });
+    expect(writes()).toEqual([]);
+  });
+
+  it("opens a PR on a protected branch, then finishes only for its merge and only once", async () => {
+    const { enable, merge } = await repository(true);
+    expect(await enable()).toEqual({ state: "review", number: 13 });
+    expect(await enable(null)).toEqual({ state: "review", number: 13 });
+    expect(await enable()).toEqual({ state: "review", number: 13 });
+    expect(writes().filter(s => s.url.endsWith("/pulls"))).toHaveLength(1);
+    expect(writes().some(s => s.method === "PATCH")).toBe(false);
+    merge();
+    const other = { ...PULL, pull_request: { ...PULL.pull_request, number: 14 } };
+    await rpc.githubEvent("pull_request", "other", JSON.stringify(other));
+    expect(gated).toBe(false);
+    await rpc.githubEvent("pull_request", "merged", JSON.stringify(PULL));
+    expect(gated).toBe(true);
+    await rpc.githubEvent("pull_request", "again", JSON.stringify(PULL));
+    expect(writes().filter(s => s.url.endsWith("/rulesets"))).toHaveLength(1);
+    expect(await enable(null)).toEqual({ state: "ready" });
+  });
+
+  it("does not activate a gate on a missing or altered workflow after a setup PR", async () => {
+    const { enable, merge, files } = await repository(true);
+    await enable();
+    merge();
+    files.delete(".github/workflows/land-refresh.yml");
+    await rpc.githubEvent("pull_request", "missing", JSON.stringify(PULL));
+    expect(gated).toBe(false);
+    expect(writes().some(s => s.method === "PATCH")).toBe(false);
+  });
+
+  it("finishes a setup PR merged by automation without triggering bot rules", async () => {
+    const { enable, merge } = await repository(true);
+    await enable();
+    merge();
+    const event = { ...PULL, sender: { login: "queue[bot]", type: "Bot" } };
+    expect(await rpc.githubEvent("pull_request", "queue", JSON.stringify(event))).toEqual({ bots: 0 });
+    expect(gated).toBe(true);
+    expect(triggered).toEqual([]);
+  });
+
+  it("expires setup authorization and never activates after the admin closes the PR", async () => {
+    const { enable, merge } = await repository(true);
+    await enable();
+    merge();
+    const closed = { ...PULL, pull_request: { ...PULL.pull_request, merged: false } };
+    await rpc.githubEvent("pull_request", "closed", JSON.stringify(closed));
+    await rpc.githubEvent("pull_request", "later", JSON.stringify(PULL));
+    expect(gated).toBe(false);
+    expect(writes().some(s => s.method === "PATCH")).toBe(false);
   });
 });

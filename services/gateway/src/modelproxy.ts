@@ -1,16 +1,14 @@
-// The model proxy: a harness on a bot's machine talks to this instead of its provider, presenting only its bot token
-// inside a provider-shaped placeholder, and the gateway swaps in the user's own credential. Nothing on the machine
-// holds a model credential (A9).
+// The model proxy swaps Box's provider-scoped credential for the selected login from the Vault.
 //
 // The upstream is fixed by the credential's kind, never by anything the machine sent, and so is the egress:
 // chatgpt.com refuses Cloudflare Workers egress, so a ChatGPT sign-in leaves through Bucky's egress relay on Fly, which
 // is handed the finished request and holds nothing at rest.
 import type { Env } from "./env";
 import type { Identity } from "./identity";
-import { LEND_MS, type MachineAuth, type MachineLogins, type ModelCredential, type ModelProvider } from "./modelauth";
+import { LEND_MS, type MachineAuth, type MachineLogins, type ModelCredential, type ModelProvider, type RuntimeLeases } from "./modelauth";
 import { recordCall } from "./telemetry";
 import { chatgptPlaceholder, dropEpochs, machineCaller, placeholder, presentedToken, type MachineCaller } from "./tokens";
-import { base64url } from "./util";
+import { base64url, sha256 } from "./util";
 import { vault, type Lent, type NotLent } from "./vault";
 
 export const MODEL_ROUTES = ["anthropic", "openai", "chatgpt"] as const;
@@ -34,25 +32,22 @@ export function routeOf(credential: ModelCredential): ModelRoute {
   return credential.kind === "subscription" ? "chatgpt" : "openai";
 }
 
-const ALLOWED: Readonly<Record<ModelRoute, readonly [string, RegExp][]>> = {
-  anthropic: [
-    ["POST", /^\/v1\/messages(?:\/count_tokens)?$/],
-    ["GET", /^\/v1\/models(?:\/[A-Za-z0-9._:-]+)?$/],
-  ],
-  openai: [
-    ["POST", /^\/v1\/responses(?:\/compact)?$/],
-    ["GET", /^\/v1\/models(?:\/[A-Za-z0-9._:-]+)?$/],
-  ],
-  chatgpt: [
-    ["GET", /^\/backend-api\/codex\/(?:models|responses)$/],
-    ["POST", /^\/backend-api\/codex\/responses(?:\/compact)?$/],
-    ["GET", /^\/backend-api\/wham\/(?:accounts\/check|settings\/user)$/],
-  ],
+const NATIVE_API: Record<ModelRoute, RegExp> = {
+  anthropic: /^\/(?:v\d+\/(?:messages|models|skills|mcp_servers|tools)|api\/(?:claude_code|hello))(?:\/|$)/,
+  openai: /^\/v\d+\/(?:responses|models|codex|chat\/completions|images|audio|tools|skills|mcp)(?:\/|$)/,
+  chatgpt: /^\/backend-api\/(?:codex|ps|plugins|connectors|wham|accounts\/verified_access)(?:\/|$)/,
 };
 
-/** The upstream paths a harness needs, per route; anything else is not proxied. */
 export function allowed(route: ModelRoute, method: string, path: string): boolean {
-  return ALLOWED[route].some(([m, pattern]) => m === method && pattern.test(path));
+  if (!/^(?:GET|HEAD|POST|PUT|PATCH|DELETE|OPTIONS)$/.test(method)) return false;
+  if (/\/\/|[\\?#;\s]|(?:^|\/)\.{1,2}(?:\/|$)|%(?:00|25|2e|2f|3f|23|5c|3b)|%(?![a-f0-9]{2})/i.test(path)) return false;
+  return NATIVE_API[route].test(path);
+}
+
+// A denied app or optional feature says nothing about the validity of the model login.
+function checksLogin(route: ModelRoute, path: string): boolean {
+  if (route === "chatgpt") return /^\/backend-api\/(?:codex\/(?:models|responses)|wham\/accounts\/check)$/.test(path);
+  return /^\/v1\/(?:messages|responses|models)$/.test(path);
 }
 
 export type Egress = "direct" | "relay";
@@ -90,7 +85,7 @@ export async function relayRequest(relay: EgressRelay, upstream: Request, now: n
   return new Request(relay.url + pathAndQuery, { method: upstream.method, headers, body: upstream.body, redirect: "manual" });
 }
 
-const DROPPED = /^(?:x-api-key|authorization|proxy-authorization|cookie|chatgpt-account-id|host|forwarded|x-real-ip|true-client-ip|x-forwarded-.*|cf-.*|x-relay-.*|connection|keep-alive|transfer-encoding|te|trailer|proxy-connection)$/i;
+const DROPPED = /^(?:x-api-key|x-(?:http-)?method(?:-override)?|x-(?:original|rewrite)-url|authorization|proxy-authorization|cookie|chatgpt-account-id|host|forwarded|x-real-ip|true-client-ip|x-forwarded-.*|cf-.*|x-relay-.*|connection|keep-alive|transfer-encoding|te|trailer|proxy-connection)$/i;
 
 /** `request` as the upstream should get it: same method, path, query and body at the credential's upstream, every
  * auth, cookie, account and routing header the machine sent replaced by the credential's own. */
@@ -165,9 +160,22 @@ function providerError(route: ModelRoute, status: number, message: string): Resp
 /** One machine request to `/model/<route><path>`, swapped and sent upstream; the answer streams back untouched. */
 export async function modelProxy(request: Request, env: Env, ctx: ExecutionContext, route: ModelRoute, path: string): Promise<Response> {
   const started = Date.now();
-  const caller = await machineCaller(env, presentedToken(request), started);
-  if (!caller) return providerError(route, 401, "This machine's bot token is not valid. Ask the owner to restart the bot.");
   const provider = providerOf(route);
+  const caller = await machineCaller(env, presentedToken(request), started, provider);
+  if (!caller) return providerError(route, 401, "This machine's bot token is not valid. Ask the owner to restart the bot.");
+  if (!allowed(route, request.method, path)) {
+    const namespace = /^\/(backend-api|v\d+|api)\/([a-z_][a-z_-]{0,39})(?:\/|$)/.exec(path);
+    const subject = namespace ? `/${namespace[1]}/${(await sha256(namespace[2])).slice(0, 12)}` : "unknown";
+    console.warn(JSON.stringify({ "event.name": "gateway.model_route_blocked", route, method: request.method, namespace: subject }));
+    recordCall(env, ctx, {
+      account: caller.who.account, bot: caller.who.bot, machine: caller.who.legacyMachine ?? caller.who.bot,
+      operation: `model.${route}.blocked`, session: null, agent: null, provider: route, subject, via: "proxy",
+      estimateUsd: 0, chargedUsd: null, ok: false, status: 404, started,
+    });
+    const response = providerError(route, 404, "Bucky Gateway does not support this provider route. Check Gateway compatibility. No additional Connection is needed.");
+    response.headers.set("x-bucky-error", "unsupported_model_route");
+    return response;
+  }
   const { key, source, answer } = await borrowModel(env, caller, provider, started);
   if ("refused" in answer) {
     if (answer.refused === "stale") {
@@ -180,9 +188,8 @@ export async function modelProxy(request: Request, env: Env, ctx: ExecutionConte
   if (routeOf(credential.value) !== route) {
     return providerError(route, 403, `This bot runs ${provider === "openai" ? "OpenAI" : "Anthropic"} on ${routeOf(credential.value) === "chatgpt" ? "a ChatGPT sign-in" : "an API key"}, not through /model/${route}.`);
   }
-  if (!allowed(route, request.method, path)) return providerError(route, 404, `${request.method} ${path} is not proxied.`);
   let response = await forwardModel(request, env, ctx, caller, route, path, credential, source, started);
-  if (response.status === 401) {
+  if (response.status === 401 && checksLogin(route, path)) {
     if (lent.get(key) === credential) lent.delete(key);
     const login = credential.value.login;
     if (credential.value.provider === "openai" && credential.value.kind === "subscription") {
@@ -209,7 +216,7 @@ export async function modelProxy(request: Request, env: Env, ctx: ExecutionConte
     } else {
       ctx.waitUntil(vault(env, caller.who.account).markModelLogin(login, "expired"));
     }
-  } else if (response.ok && credential.state !== "ok") {
+  } else if (response.ok && credential.state !== "ok" && checksLogin(route, path)) {
     credential.state = "ok";
     ctx.waitUntil(vault(env, caller.who.account).markModelLogin(credential.value.login, "ok"));
   }
@@ -247,7 +254,7 @@ async function forwardModel(request: Request, env: Env, ctx: ExecutionContext, c
         transport: upstream.headers.get("upgrade")?.toLowerCase() === "websocket" ? "websocket" : "http",
       },
       provider: route,
-      subject: path,
+      subject: checksLogin(route, path) ? path : path.split("/").slice(0, 3).join("/"),
       via: egressOf(credential.value),
       estimateUsd: 0,
       chargedUsd: null,
@@ -267,20 +274,18 @@ async function forwardModel(request: Request, env: Env, ctx: ExecutionContext, c
   return response;
 }
 
-/** The git configuration a machine gets so plain `git clone https://github.com/o/r` goes through the git proxy. */
 export function machineGitConfig(gatewayOrigin: string, token: string): Record<string, string> {
   return {
     GIT_CONFIG_COUNT: "2",
     GIT_CONFIG_KEY_0: `url.${gatewayOrigin}/git/.insteadOf`,
-    GIT_CONFIG_VALUE_0: "https://github.com/",
+    GIT_CONFIG_VALUE_0: "bucky://github.com/",
     GIT_CONFIG_KEY_1: `http.${gatewayOrigin}/git/.extraHeader`,
     GIT_CONFIG_VALUE_1: `Authorization: Bearer ${token}`,
   };
 }
 
-/** The routes and placeholders for one bot's machine. The only secret-like value in it is the machine's own bot token,
- * which the machine already holds. Answers `GET /v1/machine/auth`. */
-export async function machineAuth(env: Env, who: Identity, token: string, gatewayOrigin: string): Promise<MachineAuth> {
+/** Older launchers receive placeholders for their existing token until they opt into scoped credentials. */
+export async function machineAuth(env: Env, who: Identity, token: string, gatewayOrigin: string, leases?: RuntimeLeases): Promise<MachineAuth> {
   const logins = await vault(env, who.account).machineLogins(who.account, who.bot);
   const claude = logins.anthropic
     ? {
@@ -288,12 +293,12 @@ export async function machineAuth(env: Env, who: Identity, token: string, gatewa
           ANTHROPIC_BASE_URL: `${gatewayOrigin}/model/anthropic`,
           CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1",
           ...(logins.anthropic === "api-key"
-            ? { ANTHROPIC_API_KEY: placeholder("anthropic-key", token) }
-            : { CLAUDE_CODE_OAUTH_TOKEN: placeholder("anthropic-subscription", token) }),
+            ? { ANTHROPIC_API_KEY: placeholder("anthropic-key", leases?.anthropic ?? token) }
+            : { CLAUDE_CODE_OAUTH_TOKEN: placeholder("anthropic-subscription", leases?.anthropic ?? token) }),
         },
       }
     : null;
-  return { claude, codex: codexAuth(logins.openai, token, gatewayOrigin), git: machineGitConfig(gatewayOrigin, token) };
+  return { claude, codex: codexAuth(logins.openai, leases?.openai ?? token, gatewayOrigin), git: machineGitConfig(gatewayOrigin, leases?.git ?? token), leases };
 }
 
 const toml = (value: string) => JSON.stringify(value);

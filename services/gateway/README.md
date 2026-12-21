@@ -10,9 +10,11 @@ The legacy HTTP routes for Search Console, Google Ads and DataForSEO have been r
 
 ## GitHub connector
 
-A bot uses the Git and REST proxies. Its account must have linked the installation and have a current GitHub sign-in matching the installer. The Vault uses the [user access token repository list](https://docs.github.com/en/rest/apps/installations#list-repositories-accessible-to-the-user-access-token) for the picker, saving grants, proxy requests, webhook delivery and owner approvals. The picker shows repositories with confirmed pull permission. Granting write also requires push permission. The lookup is bounded to ten pages of 100 repositories and access outside those pages is denied.
+A bot uses the Git and REST proxies. Its account must have linked the installation and have a current GitHub sign-in matching the installer. The Vault uses the [user access token repository list](https://docs.github.com/en/rest/apps/installations#list-repositories-accessible-to-the-user-access-token) for the picker, saving grants, proxy requests, webhook delivery and Coding follow-ups. The picker shows repositories with confirmed pull permission. Granting write also requires push permission. The lookup is bounded to ten pages of 100 repositories and access outside those pages is denied.
 
-Before using an installation token, the proxy checks the saved bot grant, current user permissions, repository ID and name, and whether the connector is enabled. A cached installation token never replaces this check. Writes still require the branch ruleset. When GitHub cannot verify access, the Gateway denies the request. An installation missing a verified installer must be reconnected.
+Before using an installation token, the proxy checks the saved bot grant, current user permissions, repository ID and name, and whether the connector is enabled. A cached installation token never replaces this check. When GitHub cannot verify access, Gateway denies the request. An installation missing a verified installer must be reconnected.
+
+Writes require the branch ruleset except on private repositories with no active branch rules or an explicit GitHub plan restriction. For those repositories the [Coding connector](../../abilities/coding/README.md) limits pushes to topic branches, restricts REST writes to PR creation, title and body edits and issue comments, and handles merges internally. The bot never receives the installation token.
 
 ## Machine token migration
 
@@ -40,7 +42,8 @@ Client calls need a token. The owner's pages require Access and approvals on tho
 |---|---|
 | `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` | OAuth client for account-specific Google Workspace grants |
 | `GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET`, `GITHUB_APP_SLUG` | GitHub App OAuth client and installation link |
-| `GITHUB_APP_ID`, `GITHUB_APP_PRIVATE_KEY` | The land App's id and its private key, the PEM file exactly as GitHub downloads it (`npx wrangler secret put GITHUB_APP_PRIVATE_KEY < app.pem`); a PKCS#8 PEM works too |
+| `GITHUB_APP_ID`, `GITHUB_APP_PRIVATE_KEY` | Bucky GitHub App ID and private key. Use the PEM file from GitHub (`npx wrangler secret put GITHUB_APP_PRIVATE_KEY < app.pem`) or a PKCS#8 PEM. |
+| `LAND_GITHUB_APP_ID`, `LAND_GITHUB_APP_PRIVATE_KEY` | Optional separate private GitHub App for the original land runner and founder library. Use a distinct App ID and key. |
 | `SPRITES_TOKEN` | The Sprites organization's own token (`npx wrangler secret put SPRITES_TOKEN < <file>`): `/v1/sprites/url-auth` sets a project Sprite's preview URLs public with it, which no token limited to one Sprite may do |
 | `TIMEZONE` | The IANA zone the admin page counts days in, such as `Asia/Taipei` (default UTC) |
 | `ACCESS_TEAM_DOMAIN` | Your Zero Trust team domain, such as `myteam.cloudflareaccess.com` |
@@ -64,6 +67,8 @@ The `telemetry` Worker (`services/telemetry`) owns the D1 `events` table. Every 
 
 ## GitHub tokens for land
 
+Legacy machine and relay token requests use only `LAND_GITHUB_APP_ID` and `LAND_GITHUB_APP_PRIVATE_KEY`. Leaving these unset disables legacy access. Keep the private App installed only on the founder's repositories. Configure its separate [relay secret](../relay/README.md#set-up) to keep receiving legacy events.
+
 `POST /v1/sprites/url-auth` with `{"sprite": "project-<name>", "service": "<repo>-pr-<n>[-<target>]", "auth": "public" | "sprite"}` and a bot token named after that Sprite sets that one preview service's URL on it, and answers `{sprite, service, auth}`, or 404 `service_not_found`. The Sprite is the token's name: a request naming another answers 403 `wrong_sprite` before anything changes, and the service must be a preview's, so a project's machine reaches no other Sprite and no other URL.
 
 `POST /v1/sprites/token` with `{"sprite": "project-<name>"}` and one of the owner's own machine tokens issues that Sprite's bot token and answers 201 `{sprite, token}` (`Cache-Control: no-store`), so `project.py new` needs no trip to `/admin`. A Sprite's own token (a name starting `project-`) is refused with 403, so no project mints another's identity, and a name that already has a token answers 409 `exists`, so a live Sprite keeps its token; revoking it on `/admin` frees the name.
@@ -79,7 +84,7 @@ A read token cannot see a ruleset's bypass list, only whether its own App may by
 
 The route is free and needs no approval, as the Google calls do. It records a `gateway.call` row with the repository as its subject and never the token, and it never relays GitHub's answer verbatim, because on success that answer is the secret.
 
-Register the App once from GitHub's settings as a private App with repository permissions Contents, Pull requests, and Issues at read and write, Checks, Commit statuses, and Actions at read, and no Workflows or Administration permission; install it on each repository that runs `land.py setup`.
+Register the App with Contents, Pull requests and Issues read and write access, plus Commit statuses and Actions read access. Coding's preview reports need Checks write access. The [Coding repository settings](../../abilities/coding/README.md) also need Administration and Workflows write access on the App. Gateway uses the signed-in GitHub admin's user token for this setup after confirmation in the client. Ordinary installation tokens issued to bots retain the narrower permission sets above.
 
 ## Adding an operation
 

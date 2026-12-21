@@ -2,17 +2,17 @@
   "$schema": "../../spec/ability.schema.json",
   "format": 1,
   "id": "coding",
-  "version": "3.1.0",
+  "version": "4.2.0",
   "name": "Coding",
   "summary": "Builds, fixes, and ships changes in your repositories.",
-  "description": "Tell the bot what to build or fix. It works on its own branch, tests the change, and ships it once checks pass. Anything a visitor would see waits for you first, with a preview.",
+  "description": "Plan, build and test changes. Coding follows CI and feedback on its pull requests. Choose which changes wait for your approval on GitHub.",
   "icon": "code",
   "requires": {
     "connectors": [
       {
         "id": "github",
         "as": "owner",
-        "why": "The bot reads your code there and opens a pull request for every change; you approve one as yourself."
+        "why": "Open pull requests and follow checks and reviews on GitHub."
       }
     ],
     "host": [
@@ -22,21 +22,22 @@
   "config": {
     "review": {
       "type": "choice",
-      "title": "What waits for you",
+      "title": "Approval on GitHub",
       "options": [
         {
           "value": "all",
-          "label": "Every change"
+          "label": "Every pull request",
+          "description": "Review every PR. Visual changes include a preview."
         },
         {
           "value": "visible",
-          "label": "Changes a visitor would see",
-          "description": "Fixes and changes behind the scenes ship on their own."
+          "label": "Only visual changes",
+          "description": "Preview changes to layout, text, or appearance."
         },
         {
           "value": "none",
-          "label": "Nothing",
-          "description": "Every change ships once its checks pass."
+          "label": "Fully automatic merge",
+          "description": "Merge all PRs, including visual changes, once GitHub requirements are met."
         }
       ],
       "default": "visible"
@@ -48,7 +49,7 @@
       "kind": "connect",
       "connector": "github",
       "title": "Connect GitHub",
-      "why": "The bot reads and changes code there."
+      "why": "Repository access"
     },
     {
       "id": "review",
@@ -56,41 +57,31 @@
       "fields": [
         "review"
       ],
-      "title": "Choose what waits for you",
-      "why": "Small fixes can ship on their own; you decide what you want to see first."
+      "title": "Pull request reviews",
+      "why": "Choose which pull requests wait for your approval."
     },
     {
       "id": "gh",
       "kind": "command",
-      "command": "gh-install",
-      "undo": "gh-remove",
-      "title": "Prepare GitHub tools",
-      "why": "So the bot can read pull requests and their checks.",
-      "auto": true
-    },
-    {
-      "id": "machine-previews",
-      "kind": "command",
-      "command": "previews-install",
-      "undo": "previews-remove",
+      "command": "github-tools",
+      "title": "Prepare GitHub access",
+      "why": "Use the GitHub connector without changing your shell tools.",
       "auto": true,
-      "title": "Prepare previews",
-      "why": "So this computer can boot a preview of a change."
+      "undo": "previews-remove"
     },
     {
       "id": "gate",
       "kind": "agent",
       "per": "repo",
-      "skill": "land-setup",
       "check": "gate-ready",
-      "title": "Set up shipping",
-      "why": "Each change then ships on its own once its tests pass."
+      "title": "Check repository rules",
+      "why": "GitHub checks the pull request before merging it.",
+      "prompt": "Check whether Coding can publish PRs using the setup guide. Private repositories can use Bucky-managed merging."
     },
     {
       "id": "previews",
       "kind": "agent",
       "per": "repo",
-      "skill": "make-preview",
       "check": "previews-ready",
       "optional": true,
       "when": {
@@ -98,7 +89,8 @@
         "neq": "none"
       },
       "title": "Set up previews",
-      "why": "So you can see a change before it ships."
+      "why": "So you can see a change before it ships.",
+      "prompt": "Prepare this app for pull request previews using the Coding preview guide. Keep any changes on a branch for review."
     }
   ],
   "targets": {
@@ -109,79 +101,43 @@
   },
   "skills": [
     {
-      "use": "eng",
-      "invoke": "auto"
-    },
-    {
-      "use": "feature",
+      "use": "./skills/feature",
       "invoke": "manual",
-      "label": "Build a feature",
-      "hint": "Something new, planned, built, and tested end to end",
-      "ask": "What should it do?"
+      "label": "Build and test a feature"
     },
     {
-      "use": "plan-feature",
+      "use": "./skills/architect",
       "invoke": "manual",
-      "label": "Plan a big feature",
-      "hint": "A spec and phases before any code",
-      "ask": "What do you want to build?"
+      "label": "Plan a code change"
     },
     {
-      "use": "quick-feature",
+      "use": "./skills/bug-fix",
       "invoke": "manual",
-      "label": "Quick change",
-      "hint": "A small edit, done fast",
-      "ask": "What should change?"
+      "label": "Reproduce and fix a bug"
     },
     {
-      "use": "bug-fix",
+      "use": "./skills/review",
       "invoke": "manual",
-      "label": "Fix a bug",
-      "hint": "Reproduce it, find the cause, fix it",
-      "ask": "What goes wrong?"
+      "label": "Review code changes"
     },
     {
-      "use": "architect",
+      "use": "./skills/verify",
       "invoke": "manual",
-      "label": "Design the structure",
-      "hint": "Types and modules before building"
+      "label": "Test a change"
     },
     {
-      "use": "land",
-      "invoke": "auto"
-    },
-    {
-      "use": "land-setup",
-      "invoke": "auto"
-    },
-    {
-      "use": "make-preview",
+      "use": "./skills/pull-request",
       "invoke": "manual",
-      "label": "Set up previews"
+      "label": "Open a PR with auto-merge"
+    },
+    {
+      "use": "./skills/preview",
+      "invoke": "manual",
+      "label": "Preview the current work"
     }
   ],
-  "instructions": "You change code in the repositories on this machine. After you clone or create a repository, and before you start work in one whose shipping is not set up, call the bucky setup tool for it; if setup cannot finish, do the work anyway, keep it on its own branch, and tell the owner what is missing. Land finished work with the land skill: it opens the pull request and merges it once its checks pass. Never push, open, or merge a pull request by hand. When the owner's review setting is \"all\", ask for a preview on every change; when it is \"visible\", only on changes a visitor would see; when it is \"none\", on none. When a change waits for the owner, show the change-ready card with its summary, screenshots, and preview.",
+  "instructions": "Coding offers optional guides at ~/.agents/abilities/coding/package/skills/<topic>/SKILL.md for feature, bug-fix, architect, review, verify and setup. Use preview to show current work on request. For an authorized PR or merge, see pull-request for publishing, owner review and commit previews. Installation alone does not request publication.",
   "commands": {
-    "gh-install": {
-      "run": [
-        "python3",
-        "gh.py",
-        "install"
-      ]
-    },
-    "gh-remove": {
-      "run": [
-        "python3",
-        "gh.py",
-        "uninstall"
-      ]
-    },
-    "previews-install": {
-      "run": [
-        "python3",
-        "scripts/machine_previews.py"
-      ]
-    },
     "previews-remove": {
       "run": [
         "python3",
@@ -220,68 +176,18 @@
           "type": "text"
         }
       }
+    },
+    "github-tools": {
+      "run": [
+        "python3",
+        "gh.py",
+        "uninstall"
+      ]
     }
   },
-  "actions": [
-    {
-      "id": "feature",
-      "label": "Build a feature",
-      "where": [
-        "composer"
-      ],
-      "do": {
-        "skill": "feature"
-      }
-    },
-    {
-      "id": "quick",
-      "label": "Quick change",
-      "where": [
-        "composer"
-      ],
-      "do": {
-        "skill": "quick-feature"
-      }
-    },
-    {
-      "id": "bug",
-      "label": "Fix a bug",
-      "where": [
-        "composer"
-      ],
-      "do": {
-        "skill": "bug-fix"
-      }
-    },
-    {
-      "id": "land",
-      "label": "Open a pull request",
-      "where": [
-        "composer"
-      ],
-      "do": {
-        "compose": "Land the work in this conversation: commit it on its own branch and open its pull request with the land skill."
-      }
-    },
-    {
-      "id": "review",
-      "label": "What needs my review?",
-      "where": [
-        "composer",
-        "menu"
-      ],
-      "do": {
-        "compose": "List the changes waiting for my review, one line each: what it changes and why it waits."
-      },
-      "when": {
-        "$state": "/config/review",
-        "neq": "none"
-      }
-    }
-  ],
   "cards": {
     "change-ready": {
-      "title": "A change is ready",
+      "title": "Pull request",
       "data": {
         "repo": {
           "type": "text"
@@ -293,7 +199,8 @@
           "type": "text"
         },
         "summary": {
-          "type": "longtext"
+          "type": "longtext",
+          "required": false
         },
         "url": {
           "type": "text"
@@ -305,133 +212,53 @@
         "shots": {
           "type": "list",
           "required": false
+        },
+        "head": {
+          "type": "text",
+          "pattern": "^[0-9a-f]{40}$",
+          "required": false
+        },
+        "additions": {
+          "type": "number",
+          "min": 0,
+          "required": false
+        },
+        "deletions": {
+          "type": "number",
+          "min": 0,
+          "required": false
         }
       },
       "outcomes": [
-        "approved",
         "changes-asked",
         "closed"
       ],
       "view": {
-        "root": "card",
+        "root": "pr",
         "elements": {
-          "card": {
-            "type": "Stack",
-            "props": {
-              "gap": "m"
-            },
-            "children": [
-              "head",
-              "summary",
-              "shots",
-              "links",
-              "buttons"
-            ]
-          },
-          "head": {
-            "type": "Heading",
-            "props": {
-              "text": {
-                "$state": "/data/title"
-              }
-            }
-          },
-          "summary": {
-            "type": "Markdown",
-            "props": {
-              "text": {
-                "$state": "/data/summary"
-              }
-            }
-          },
-          "shots": {
-            "type": "Gallery",
-            "props": {
-              "images": {
-                "$state": "/data/shots"
-              }
-            },
-            "visible": {
-              "$state": "/data/shots"
-            }
-          },
-          "links": {
-            "type": "Row",
-            "props": {
-              "gap": "m"
-            },
-            "children": [
-              "preview",
-              "pr"
-            ]
-          },
-          "preview": {
-            "type": "Link",
-            "props": {
-              "label": "Open the preview",
-              "href": {
-                "$state": "/data/preview"
-              }
-            },
-            "visible": {
-              "$state": "/data/preview"
-            }
-          },
           "pr": {
-            "type": "Link",
+            "type": "PullRequest",
             "props": {
-              "label": "Pull request",
-              "href": {
-                "$state": "/data/url"
-              }
-            }
-          },
-          "buttons": {
-            "type": "Row",
-            "props": {
-              "gap": "s"
-            },
-            "children": [
-              "ship",
-              "change"
-            ],
-            "visible": {
-              "$state": "/card/open"
-            }
-          },
-          "ship": {
-            "type": "Button",
-            "props": {
-              "label": "Ship it",
-              "tone": "primary"
-            },
-            "on": {
-              "press": {
-                "action": "bucky.connector",
-                "params": {
-                  "connector": "github",
-                  "op": "approve",
-                  "repo": {
-                    "$state": "/data/repo"
-                  },
-                  "number": {
-                    "$state": "/data/number"
-                  }
-                }
-              }
-            }
-          },
-          "change": {
-            "type": "Button",
-            "props": {
-              "label": "I want changes"
-            },
-            "on": {
-              "press": {
-                "action": "bucky.compose",
-                "params": {
-                  "compose": "On {data.repo}#{data.number}: "
-                }
+              "title": {
+                "$state": "/data/title"
+              },
+              "repo": {
+                "$state": "/data/repo"
+              },
+              "number": {
+                "$state": "/data/number"
+              },
+              "additions": {
+                "$state": "/data/additions"
+              },
+              "deletions": {
+                "$state": "/data/deletions"
+              },
+              "preview": {
+                "$state": "/data/preview"
+              },
+              "open": {
+                "$state": "/card/open"
               }
             }
           }

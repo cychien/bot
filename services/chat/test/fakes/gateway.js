@@ -85,7 +85,7 @@ export class GatewayRpc extends WorkerEntrypoint {
 
   /** `bk1.<kid>.<account>.<bot>.<epoch>.<mac>` names its account and bot, unchecked: chat trusts identify's answer. */
   async identify(token) {
-    if (token.startsWith("bk1.")) {
+    if (token.startsWith("bk1.") || token.startsWith("bks1.")) {
       const [, , account, bot] = token.split(".");
       return revoked.has(token) ? null : { account, bot };
     }
@@ -338,17 +338,17 @@ export class GatewayRpc extends WorkerEntrypoint {
     return githubConnections.get(bot) ?? null;
   }
 
+  async githubCoding(token, bot, repo, id, plan) {
+    botCalls.push(["githubCoding", bot, repo, id, plan]);
+    return plan ? { state: "ready" } : { state: "enable", branch: "main", protect: true, settings: true };
+  }
+
   async githubOwner() {
     return ownerLogin === null ? null : { login: ownerLogin };
   }
 
   async githubOwnerLink(token, bot) {
     return { url: `https://github.com/login/oauth/authorize?state=${bot}` };
-  }
-
-  async githubApprove(token, repo, number, bot) {
-    botCalls.push(["githubApprove", repo, number, bot]);
-    return ownerLogin === null ? { error: "Sign in to GitHub as yourself first, from the bot's settings, so an approval is yours." } : { ok: true };
   }
 
   async signOwnerIn(login) {

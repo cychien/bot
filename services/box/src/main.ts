@@ -17,11 +17,12 @@ import { type BoxConfig, loadConfig } from "./config.ts";
 import { DeskLink, Doorbell, holdAction } from "./link.ts";
 import { Journal } from "./journal.ts";
 import { LandDrain } from "./land.ts";
-import { spawnRun } from "./abilities.ts";
+import { preparePackages, spawnRun } from "./abilities.ts";
 import { botHome } from "./home.ts";
 import { Setup, type SetupAsk, setupSummary } from "./setup.ts";
 import { LibrarySync, LibraryWatch } from "./library.ts";
 import { ConfigSync, configUrl, installedAbilities, syncPaths } from "./sync.ts";
+import { cleanPreviews, pullClosed } from "./preview/cleanup.ts";
 import { previewMain } from "./preview/cli.ts";
 
 async function readStdin(): Promise<string> {
@@ -56,7 +57,7 @@ export interface Daemon {
  * the link dialed, and the hold policy ticking. Booting counts as a ring: a Sprite service starts when the Sprite
  * wakes, and a wake is usually the Desk's doorbell. */
 export async function start(config: BoxConfig, env: NodeJS.ProcessEnv = process.env, retire?: () => void): Promise<Daemon> {
-  const trial = !!retire && env.BOX_TRIAL === "1";
+  let trial = !!retire && env.BOX_TRIAL === "1";
   const tell = (message: Answer) => {
     if (retire && process.connected) process.send?.(message);
   };
@@ -81,8 +82,16 @@ export async function start(config: BoxConfig, env: NodeJS.ProcessEnv = process.
     join(config.home, "commands.json"),
   );
   const models = new Map<HarnessId, ModelOption[]>();
+  const gatewayAuth = config.modelAuth.kind === "gateway" ? await GatewayAuth.start(config.gateway, () => config.botToken, config) : null;
+  const client = gatewayAuth?.client(config) ?? config;
+  if (gatewayAuth) {
+    env = { ...env, BOT_TOKEN: client.botToken, BOT_GATEWAY_URL: client.gateway.origin,
+      OTEL_EXPORTER_OTLP_LOGS_ENDPOINT: client.telemetry.href, OTEL_EXPORTER_OTLP_HEADERS: "Authorization=Bearer " + client.botToken };
+    for (const name of ["OPENAI_API_KEY", "CODEX_API_KEY", "BUCKY_OPENAI_KEY", "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN",
+      "CLAUDE_CODE_OAUTH_TOKEN", "CLAUDE_CODE_OAUTH_REFRESH_TOKEN", "OTEL_EXPORTER_OTLP_LOGS_HEADERS"]) delete env[name];
+  }
   const supervisor: Supervisor = new Supervisor(
-    config,
+    client,
     journal,
     {
       emit: (frame) => {
@@ -100,6 +109,7 @@ export async function start(config: BoxConfig, env: NodeJS.ProcessEnv = process.
     undefined,
     env,
   );
+  const runCommand = (argv: string[], cwd: string, timeoutS?: number) => spawnRun(argv, cwd, timeoutS, env);
   const land = new LandDrain(config.land, (frame) => link.emit(frame), env);
   const skitState = join(env.SKIT_HOME ?? join(home, ".agents", "skit"), "state.json");
   const watch = new LibraryWatch(skitState, () => {
@@ -107,9 +117,10 @@ export async function start(config: BoxConfig, env: NodeJS.ProcessEnv = process.
     commands.rescan();
   });
   const library = new LibrarySync(config.skit, (frame) => link.sendOffer(frame), () => watch.check(), env);
+  const packages = preparePackages();
   const settings = new ConfigSync(
     syncPaths(home, config.home),
-    { url: configUrl(config.desk), token: config.botToken },
+    { url: configUrl(config.desk), get token() { return config.botToken; } },
     (frame) => link.sendOffer(frame),
     () => {
       supervisor.refresh();
@@ -118,7 +129,7 @@ export async function start(config: BoxConfig, env: NodeJS.ProcessEnv = process.
       for (const held of installedAbilities(syncPaths(home, config.home).manifest)) void checkSetup(held.install.id, { run: false, target: null });
     },
     fetch,
-    { skit: config.skit, skitState, checkout: config.checkout, run: spawnRun },
+    { skit: config.skit, skitState, checkout: config.checkout, packages, run: runCommand },
   );
   const runners = new LibraryWatch(config.land.runnerJson, () => link.redial());
   if (!trial) land.sweep();
@@ -126,7 +137,6 @@ export async function start(config: BoxConfig, env: NodeJS.ProcessEnv = process.
   // Turns reach the supervisor in the order the Desk sent them, each after its attachments are on disk.
   let intake = Promise.resolve();
   let toldWhy: BusyReason[] | null = null;
-  const gatewayAuth = config.modelAuth.kind === "gateway" ? new GatewayAuth(config.gateway, config.botToken) : null;
   if (gatewayAuth) supervisor.useMachineAuth(() => gatewayAuth.current());
   const prepare = (session: SessionRef) => gatewayAuth?.ready(session.harness ?? "claude") ?? Promise.resolve();
   const take = async (frame: TurnFrame) => {
@@ -195,8 +205,8 @@ export async function start(config: BoxConfig, env: NodeJS.ProcessEnv = process.
     },
   });
   const setup = new Setup({
-    run: spawnRun,
-    checkout: config.checkout,
+    run: runCommand,
+    checkout: packages,
     state: join(config.home, "setup.json"),
     turn: (ability, step, target, title, text) => link.sendOffer({ t: "setup-turn", ability, step, target, title, text }),
     manual: botHome(home).manual,
@@ -274,8 +284,10 @@ export async function start(config: BoxConfig, env: NodeJS.ProcessEnv = process.
   }
   function command(msg: Command) {
     if (retiring) return;
+    if (msg.t === "identity") return link.renew();
     if (msg.t === "ring") ring(msg.warm);
     if (msg.t === "serve") {
+      trial = false;
       link.serve();
       land.sweep();
       void catalogs();
@@ -295,12 +307,21 @@ export async function start(config: BoxConfig, env: NodeJS.ProcessEnv = process.
     return why.length > 0;
   }
 
+  let cleaning = false;
+  let nextCleanup = 0;
   let lastTick = Date.now();
   const tick = () => {
     const now = Date.now();
     if (now - lastTick > WOKE_AFTER_MS) link.resetBackoff();
     lastTick = now;
     if (retiring) return;
+    if (!trial && !cleaning && now >= nextCleanup) {
+      cleaning = true;
+      nextCleanup = now + 60_000;
+      void track(cleanPreviews(join(home, ".agents"), (slug, pr) => pullClosed(client.gateway, client.botToken, slug, pr), false, env))
+        .catch(error => console.error("box: preview cleanup:", error))
+        .finally(() => { cleaning = false; });
+    }
     supervisor.reap();
     update(now);
     link.keepalive();
@@ -339,6 +360,7 @@ export async function start(config: BoxConfig, env: NodeJS.ProcessEnv = process.
       doorbell.close();
       owner.close();
       await Promise.all([terminals.shutdown(), supervisor.shutdown(), drained]);
+      gatewayAuth?.close();
       journal.compact();
       journal.close();
     },
@@ -375,8 +397,25 @@ function alive(pid: number): boolean {
  * exit without waiting on the Desk to finish the socket's close handshake. */
 export async function run(home: string): Promise<never> {
   const config = loadConfig(process.env, home);
+  if (config.modelAuth.kind === "gateway") {
+    delete process.env.BOT_TOKEN;
+    delete process.env.OTEL_EXPORTER_OTLP_HEADERS;
+  }
   const unlock = lock(home);
   const managed = process.send && process.env.BOX_MANAGED === "1";
+  if (config.botToken.startsWith("bkl1.")) {
+    if (!managed || config.modelAuth.kind !== "gateway") throw new Error("A machine session requires a managed Box with Gateway sign-in");
+    await new Promise<void>((resolve, reject) => {
+      const timeout = setTimeout(() => reject(new Error("No session from launcher")), 10_000);
+      process.on("message", (msg: Command) => {
+        if (msg.t !== "identity") return;
+        config.botToken = msg.token;
+        clearTimeout(timeout);
+        resolve();
+      });
+      process.send!({ t: "identity" } satisfies Answer);
+    });
+  }
   if (managed) {
     config.claude = process.env.BOX_CLAUDE || config.claude;
     config.codex = process.env.BOX_CODEX || config.codex;

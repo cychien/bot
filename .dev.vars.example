@@ -25,6 +25,19 @@ POLAR_WEBHOOK_SECRET=
 # dev-telemetry.hirebucky.com to this machine's Workers.
 CLOUDFLARE_TUNNEL_TOKEN=
 
+# Optional GitHub connector for Coding. Use the development GitHub App.
+# Enable OAuth during installation. Register these callback URLs in order.
+# http://127.0.0.1:8786/hooks/github/installed
+# http://127.0.0.1:8786/hooks/github/signed-in
+# Paste the PEM on one line with literal \n between lines.
+GITHUB_APP_ID=
+GITHUB_APP_SLUG=
+GITHUB_APP_PRIVATE_KEY=
+GITHUB_CLIENT_ID=
+GITHUB_CLIENT_SECRET=
+# The dev Gateway receives signed events at https://dev-gateway.hirebucky.com/github/webhook
+GITHUB_WEBHOOK_SECRET=
+
 # Optional: any other gateway variable (services/gateway/src/env.ts) goes to the gateway as is, for example a
 # connector's credentials (GITHUB_APP_ID, SLACK_API, GOOGLE_CLIENT_ID, ...). VAPID_PUBLIC_KEY and VAPID_PRIVATE_KEY go
 # to chat for Web Push.

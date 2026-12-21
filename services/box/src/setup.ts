@@ -1,7 +1,7 @@
 // An ability's setup on this machine (spec/ability.md, Setup): its targets found as they are now, and each step the
 // machine judges, judged from what is here now. A step is done when its check passes now, so a repository that
 // appears later, however it got here, gets its own rows, and one set up by hand counts as set up. Every run of a step
-// can happen again: the owner's Set up, the bot's setup tool, and a wake all come here and do the same thing.
+// can happen again: a client request, the bot's setup tool, and a wake all come here and do the same thing.
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type { AbilityInstall, BoxCommand, BoxStep } from "../../chat/src/abilities.ts";
@@ -90,8 +90,6 @@ export class Setup {
     }
     const rows: SetupRow[] = [];
     const steps = install.steps.filter((s): s is BoxStep => s.kind !== "connect" && s.kind !== "form");
-    // The Desk's own steps (connect, form) come before the machine's in every manifest Bucky has; the setup screen
-    // shows a machine step waiting on one that is not done, and Set up is offered only once they are.
     let blocked = false;
     for (const step of steps.filter((s) => s.per === null)) {
       const row = await this.step(install, step, null, null, cwd, mine, ask, blocked, machineDone);
@@ -138,9 +136,10 @@ export class Setup {
     if (step.kind === "external") return row("todo", now.detail);
     if (step.kind === "agent") {
       if (asked) return row("running");
+      const skills = install.skills.some(s => s.use === `./skills/${step.skill}`) ? join(cwd, "skills") : this.host.manual;
       const text = step.prompt
         ? target === null ? step.prompt : `${step.prompt}\n\nDo it for ${target}.`
-        : `Follow the skill in ${join(this.host.manual, step.skill!, "SKILL.md")} for this: ${target ?? "this machine"}`;
+        : `Follow the skill in ${join(skills, step.skill!, "SKILL.md")} for this: ${target ?? "this machine"}`;
       if (!this.host.turn(install.id, step.id, target, `Set up ${target === null ? install.id : target.split("/").at(-1)}`, text)) return row("todo", "Bucky could not be reached to start it; try again.");
       mine[key(step.id, target)] = { state: "asked", detail: null, at: this.host.now() };
       return row("running");

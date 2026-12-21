@@ -1,5 +1,5 @@
 // The account owner's own GitHub sign-in: kept when they install the App, or made from a bot's settings, sealed in the
-// Vault, refreshed before it expires, and used for the one thing only the owner may do from a card: approve.
+// Vault and refreshed before it expires to check repository access.
 import { applyD1Migrations, env, reset, runInDurableObject } from "cloudflare:test";
 import { exports } from "cloudflare:workers";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -16,9 +16,7 @@ let clock = Date.UTC(2094, 5, 1, 1, 0, 0);
 type Sent = { url: string; method: string; auth: string | null; body: string };
 let sent: Sent[] = [];
 let signedIn: [string, string, string | null][] = [];
-/** What GitHub's token endpoint answers, and its review endpoint's status. */
 let token: Record<string, unknown> = {};
-let reviewStatus = 200;
 let canPush = true;
 
 function fakeGithub(one: Sent): Response {
@@ -33,7 +31,6 @@ function fakeGithub(one: Sent): Response {
     { id: 2, full_name: "cychien/docs", private: true, permissions: { pull: true, push: false } },
   ] });
   if (one.url.startsWith("https://api.github.com/user/installations")) return Response.json({ installations: [{ id: 77, account: { login: "cychien" } }] });
-  if (/\/pulls\/\d+\/reviews$/.test(one.url)) return reviewStatus === 200 ? Response.json({ id: 1, state: "APPROVED" }) : Response.json({ message: "Can not approve your own pull request" }, { status: reviewStatus });
   return Response.json({ message: `unmocked ${one.method} ${one.url}` }, { status: 500 });
 }
 
@@ -50,7 +47,6 @@ beforeEach(async () => {
   sent = [];
   signedIn = [];
   token = { access_token: "ghu_1", refresh_token: "ghr_1", expires_in: 28800 };
-  reviewStatus = 200;
   canPush = true;
   (env as { NOTICES?: unknown }).NOTICES = {
     connectionChanged: async () => {},
@@ -108,7 +104,7 @@ describe("signing in to GitHub as yourself", () => {
   });
 });
 
-describe("approving as the owner", () => {
+describe("the owner connection", () => {
   beforeEach(async () => {
     await runInDurableObject(vault(env, FOUNDER), (_, state) => {
       const store = new GithubStore(state.storage.sql);
@@ -120,37 +116,14 @@ describe("approving as the owner", () => {
     });
   });
 
-  const reviews = () => sent.filter((s) => s.url.endsWith("/reviews")).map((s) => [s.url, s.method, s.auth, s.body]);
-
-  it("refuses until the owner signed in, and anything that is not a pull request", async () => {
-    const s = await session();
-    expect(await rpc.githubApprove(s, "cychien/garden", 12, "garden")).toEqual({ error: "Sign in to GitHub as yourself first, from the bot's settings, so an approval is yours." });
-    expect(await rpc.githubApprove(s, "cychien/garden/../x", 12, "garden")).toEqual({ error: "That is not a pull request." });
-    expect(await rpc.githubApprove(s, "cychien/garden", 0, "garden")).toEqual({ error: "That is not a pull request." });
-    expect(await rpc.githubApprove("cs_wrong", "cychien/garden", 12, "garden")).toEqual({ error: expect.stringContaining("Sign in again") });
-    expect(reviews()).toEqual([]);
-  });
-
-  it("rejects a card outside the bot's repository grants", async () => {
-    await signIn();
-    const token = await session();
-    expect(await rpc.githubApprove(token, "cychien/other", 12, "garden")).toHaveProperty("error");
-    expect(await rpc.githubApprove(token, "cychien/docs", 12, "garden")).toHaveProperty("error");
-    expect(await rpc.githubApprove(token, "cychien/garden", 12, "unrelated")).toHaveProperty("error");
-    await rpc.editConnector(token, "garden", "github", { op: "toggle", enabled: false });
-    expect(await rpc.githubApprove(token, "cychien/garden", 12, "garden")).toHaveProperty("error");
-    expect(reviews()).toEqual([]);
-  });
-
-  it("checks current write permission and the installer before approving a previously granted pull request", async () => {
+  it("rechecks current write permission and the identity of the installer", async () => {
     const s = await session();
     await signIn();
     canPush = false;
-    expect(await rpc.githubApprove(s, "cychien/garden", 12, "garden")).toHaveProperty("error");
+    expect(await rpc.githubConnection(s, "garden")).toMatchObject({ repos: [{ access: "read" }, { access: "read" }] });
     await vault(env, FOUNDER).ownerGithubSet(FOUNDER, { login: "Different", access: "ghu_other", refresh: null, expiresAt: null });
     canPush = true;
-    expect(await rpc.githubApprove(s, "cychien/garden", 12, "garden")).toHaveProperty("error");
-    expect(reviews()).toEqual([]);
+    expect(await rpc.githubConnection(s, "garden")).toBeNull();
   });
 
   it("shares one expiring user token refresh between concurrent permission checks", async () => {
@@ -164,26 +137,13 @@ describe("approving as the owner", () => {
     expect(sent.filter((r) => r.url.includes("/repositories?")).map((r) => r.auth)).toEqual(["Bearer ghu_2", "Bearer ghu_2"]);
   });
 
-  it("approves the pull request with the owner's own token", async () => {
-    await signIn();
-    expect(await rpc.githubApprove(await session(), "cychien/garden", 12, "garden")).toEqual({ ok: true });
-    expect(reviews()).toEqual([["https://api.github.com/repos/cychien/garden/pulls/12/reviews", "POST", "Bearer ghu_1", JSON.stringify({ event: "APPROVE" })]]);
-  });
-
-  it("buys the next token before one that is about to expire, and says to sign in again when it cannot", async () => {
+  it("refreshes expiring tokens and asks for sign-in again after expiration", async () => {
     await signIn();
     clock += 8 * 3600_000;
-    expect(await rpc.githubApprove(await session(), "cychien/garden", 12, "garden")).toEqual({ ok: true });
-    expect(reviews().map((r) => r[2])).toEqual(["Bearer ghu_2"]);
-
+    const s = await session();
+    expect(await rpc.githubRepos(s, 77)).toHaveLength(2);
+    expect(sent.filter(r => r.url.includes("/repositories?")).at(-1)?.auth).toBe("Bearer ghu_2");
     clock += 8 * 3600_000;
-    expect(await rpc.githubApprove(await session(), "cychien/garden", 13, "garden")).toEqual({ error: "Your GitHub sign-in expired. Sign in to GitHub as yourself again from the bot's settings." });
-    expect(reviews()).toHaveLength(1);
-  });
-
-  it("says what GitHub said when it does not take the approval", async () => {
-    await signIn();
-    reviewStatus = 422;
-    expect(await rpc.githubApprove(await session(), "cychien/garden", 12, "garden")).toEqual({ error: "GitHub did not take the approval: Can not approve your own pull request." });
+    expect(await rpc.githubRepos(s, 77)).toEqual({ error: "Your GitHub sign-in expired. Sign in to GitHub as yourself again from the bot's settings." });
   });
 });

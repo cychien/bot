@@ -746,24 +746,6 @@
           }
         },
         {
-          "additionalProperties": {},
-          "required": [
-            "connector",
-            "op"
-          ],
-          "properties": {
-            "connector": {
-              "$ref": "#/$defs/connector"
-            },
-            "op": {
-              "enum": [
-                "approve",
-                "comment"
-              ]
-            }
-          }
-        },
-        {
           "additionalProperties": false,
           "required": [
             "resolve"
@@ -901,6 +883,7 @@
                   "Stack",
                   "Row",
                   "Heading",
+                  "PullRequest",
                   "Text",
                   "Markdown",
                   "Badge",
@@ -983,7 +966,6 @@
             "bucky.skill",
             "bucky.command",
             "bucky.open",
-            "bucky.connector",
             "bucky.resolve",
             "bucky.undo",
             "setState"

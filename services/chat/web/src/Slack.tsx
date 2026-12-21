@@ -1,30 +1,23 @@
 import { Delete02Icon } from "@hugeicons/core-free-icons";
 import { useEffect, useId, useState } from "react";
 import type { SlackLinkView } from "../../../gateway/src/connector";
-import { ApiError, attachSlack, detachSlack, linkSlack, replaceSlackToken, setSlackCanAsk, slackLinks } from "./api";
-import { NeededBy } from "./Abilities";
-import { type AppProps, ConnectForm, ConnectedApp } from "./ConnectorAccess";
+import { attachSlack, explain, linkSlack, replaceSlackToken, setSlackCanAsk, slackLinks } from "./api";
+import { type AppProps, ConnectForm, NeededBy } from "./ConnectorAccess";
 import { Button, IconButton } from "./ui/button";
 import { Step, Steps } from "./ui/dialog";
 import { Field, Input } from "./ui/field";
 import { Hint } from "./ui/panel";
 
 type Person = { id: string; name: string };
-type Mode = "edit" | "token" | "remove";
-
-function problemOf(error: unknown): string {
-  return error instanceof ApiError ? error.message : "Could not reach the server. Check the connection and try again.";
-}
 
 /** The bot's Slack: its own app in a workspace the account linked, and who besides the owner may ask it there. */
 export function Slack(props: AppProps) {
-  const { bot, info, offline, onInfo, connection } = props;
+  const { bot, info, offline, busy, authorize, connection } = props;
   const field = useId();
   const [token, setToken] = useState("");
   const [links, setLinks] = useState<SlackLinkView[] | null>(null);
-  const [mode, setMode] = useState<Mode | null>(null);
-  const [people, setPeople] = useState<Person[]>([]);
-  const [busy, setBusy] = useState(false);
+  const [replacing, setReplacing] = useState(false);
+  const [people, setPeople] = useState<Person[]>(connection?.canAsk ?? []);
   const [problem, setProblem] = useState<string | null>(null);
 
   useEffect(() => {
@@ -32,76 +25,38 @@ export function Slack(props: AppProps) {
     let live = true;
     slackLinks().then(
       (l) => live && setLinks(l),
-      (e) => live && setProblem(problemOf(e)),
+      (e) => live && setProblem(explain(e)),
     );
     return () => {
       live = false;
     };
   }, [connection, offline]);
 
-  function show(next: Mode | null) {
-    setProblem(null);
-    setToken("");
-    setMode(next);
-  }
-
-  async function act<T>(work: () => Promise<T>): Promise<T | null> {
-    setBusy(true);
-    setProblem(null);
-    try {
-      return await work();
-    } catch (error) {
-      setProblem(problemOf(error));
-      return null;
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  async function install(team: string) {
-    const answer = await act(() => attachSlack(bot, team));
-    if (answer) location.assign(answer.url);
-  }
-
-  async function link(token: string) {
-    const made = await act(() => linkSlack(token));
-    if (!made) return;
-    setToken("");
-    setLinks([made]);
-    await install(made.team);
+  async function install() {
+    const { info: next } = await authorize({
+      provider: null,
+      url: async () => {
+        const linked = workspace ?? await linkSlack(token.trim());
+        setToken("");
+        setLinks([linked]);
+        return (await attachSlack(bot, linked.team)).url;
+      },
+    });
+    if (!next.connections?.some(c => c.provider === "slack" && !c.pending)) throw new Error("Slack didn’t finish connecting. Try again.");
+    return next;
   }
 
   const members = people.map((p) => ({ id: p.id.trim(), name: p.name.trim() })).filter((p) => p.id || p.name);
   const peopleChanged = members.length !== connection?.canAsk.length || members.some((p, i) => p.id !== connection?.canAsk[i]?.id || p.name !== connection?.canAsk[i]?.name);
-
-  async function save() {
-    if (mode === "token") {
-      if (await act(() => replaceSlackToken(bot, token.trim()))) show(null);
-      return;
-    }
-    const next = await act(() => setSlackCanAsk(bot, members));
-    if (next) {
-      onInfo(next);
-      show(null);
-    }
-  }
-
-  async function remove() {
-    const next = await act(() => detachSlack(bot));
-    if (next) {
-      onInfo(next);
-      show(null);
-    }
-  }
 
   const workspace = links?.find((l) => !import.meta.env.DEV || l.team !== "TBUCKYLOCAL");
 
   if (!connection) {
     return (
       <ConnectForm
-        onSubmit={() => workspace ? install(workspace.team) : link(token.trim())}
+        context={props}
+        onSubmit={install}
         label="Continue to Slack"
-        busy={busy}
         loading={!links}
         disabled={offline || (!workspace && !token.trim())}
         problem={problem}
@@ -119,7 +74,7 @@ export function Slack(props: AppProps) {
               <Step n={3}>Copy the Refresh Token and paste it below.</Step>
             </Steps>
             <Field label="Refresh Token" htmlFor={field} hint="Bucky uses this token to create one Slack app per bot. It stays on the server and is never shared with your bots.">
-              <Input id={field} type="password" value={token} placeholder="xoxe-…" autoComplete="off" autoCapitalize="off" autoCorrect="off" spellCheck={false}
+              <Input id={field} disabled={busy} type="password" value={token} placeholder="xoxe-…" autoComplete="off" autoCapitalize="off" autoCorrect="off" spellCheck={false}
                 onChange={(e) => setToken(e.target.value)} />
             </Field>
           </>
@@ -134,30 +89,27 @@ export function Slack(props: AppProps) {
   }
 
   return (
-    <ConnectedApp
-      {...props}
-      connection={connection}
-      busy={busy}
-      mode={mode}
-      problem={problem}
-      onEdit={() => { setPeople(connection.canAsk); show("edit"); }}
-      onClose={() => show(null)}
-      onSave={save}
-      onRemove={() => show("remove")}
-      onConfirm={remove}
-      invalid={mode === "token" ? !token.trim() : !peopleChanged}
-      saveLabel={mode === "token" ? "Replace token" : "Save"}
-      removeHint={`This deletes the bot’s app from ${connection.label}. Slack triggers will wait until you reconnect.`}
+    <ConnectForm
+      context={props}
+      onSubmit={async () => {
+        if (!replacing) return setSlackCanAsk(bot, members);
+        await replaceSlackToken(bot, token.trim());
+        setToken("");
+        setReplacing(false);
+      }}
+      onBack={replacing ? () => { setToken(""); setReplacing(false); } : undefined}
+      disabled={replacing ? !token.trim() : !peopleChanged}
+      label={replacing ? "Replace token" : "Save"}
     >
-      {mode === "token" ? (
+      {replacing ? (
         <Field htmlFor={field} label="New Refresh Token" required hint="Use a Slack app configuration token from this workspace. This updates the token for all your bots in the workspace.">
           <Input id={field} value={token} type="password" autoComplete="new-password" placeholder="xoxe-…" autoCapitalize="off" autoCorrect="off" spellCheck={false} required onChange={(e) => setToken(e.target.value)} />
         </Field>
-      ) : mode === "edit" && (
+      ) : (
         <>
           <div className="flex flex-wrap items-center justify-between gap-2">
             <span className="text-14 font-medium">Refresh Token</span>
-            <Button size="sm" disabled={busy || peopleChanged} onClick={() => show("token")}>Replace token</Button>
+            <Button size="sm" disabled={busy || peopleChanged} onClick={() => setReplacing(true)}>Replace token</Button>
           </div>
           <div className="grid min-w-0 gap-2 border-0 border-t border-solid border-line pt-4">
             <h3 className="m-0 text-14 font-medium">Who can ask in Slack</h3>
@@ -174,6 +126,6 @@ export function Slack(props: AppProps) {
           <NeededBy info={info} connector="slack" />
         </>
       )}
-    </ConnectedApp>
+    </ConnectForm>
   );
 }

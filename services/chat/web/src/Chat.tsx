@@ -14,7 +14,7 @@ import {
 } from "@hugeicons/core-free-icons";
 import { Suspense, lazy, memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { type AttachmentRef, type BotView, type Catalogs, type Command, type MessageView, type Outcome, type Process as ProcessView, type TabView, TAB_TITLE_LIMIT, attachmentProblem } from "../../src/clientwire";
-import { composerCommands, groupedSuggestions, leadingCommand } from "./commands";
+import { type ComposerCommand, commandSummary, composerCommands, groupedSuggestions, leadingCommand } from "./commands";
 import { ConversationScroll, atBottom } from "./conversationScroll";
 import { RING_AGAIN_MS, RUNNING_TABS } from "../../src/model";
 import { CODEX_SIGN_IN, type HarnessId, workspaceUnauthorized } from "../../src/wire";
@@ -657,6 +657,7 @@ function progressLabel(bot: BotView, live: Live, running: number, writing: boole
   if (live.turn.state === "queued") {
     if (bot.paused && !bot.online) return "Paused";
     if (running >= RUNNING_TABS) return `Waiting for ${running} running sessions`;
+    if (bot.online) return "Waiting to run";
   }
   if (bot.online || live.turn.state === "started") return "Thinking";
   if (bot.waiting === undefined) return "Waking up";
@@ -728,7 +729,7 @@ function Composer(props: {
   bot: string;
   /** The tab whose draft this is. */
   draft: string;
-  commands: Command[];
+  commands: ComposerCommand[];
   /** The installed abilities' actions, each offered while the composer is empty, and their manual skills. */
   actions: ComposerOffers;
   /** Acts on a message the chat handles itself, and says whether it did. */
@@ -911,9 +912,9 @@ function Composer(props: {
               onMouseMove={() => setActive(i)}
               onClick={() => pick(command)}
             >
-              <span className="command-name min-w-36 max-w-2/5 shrink-0 text-13 leading-4.5 font-semibold @max-lg/chat:max-w-full">/{command.name}</span>
+              <span className="command-name shrink-0 text-13 leading-4.5 font-semibold">/{command.name}</span>
               {command.description && (
-                <span className="command-description line-clamp-2 text-13 leading-4.5 text-ink-3" title={command.description}>{command.description}</span>
+                <span className="command-description max-w-full truncate text-13 leading-4.5 text-ink-3" title={command.description}>{commandSummary(command.description)}</span>
               )}
             </button>
           ))}

@@ -13,6 +13,10 @@ import type { BackfillMessage, HarnessId, ModelChoice, ModelOption, Outcome, Ses
 import type { MachineAuth } from "../machineauth.ts";
 import type { OwnerChannel } from "../owner.ts";
 
+export function sessionEnv(env: NodeJS.ProcessEnv, session: SessionRef): NodeJS.ProcessEnv {
+  return session.timezone ? { ...env, TZ: session.timezone } : env;
+}
+
 export interface Catalog {
   models: ModelOption[];
   defaultModel: string | null;
@@ -63,6 +67,7 @@ export interface Background {
 /** One session's live process on one harness. */
 export interface HarnessSession {
   readonly harness: HarnessId;
+  readonly closing?: boolean;
   /** Start a turn. One at a time: the supervisor sends the next after `finished`. */
   send(turn: TurnInput): void;
   /** Stop the turn in flight (the owner's Stop); it finishes `stopped` and the session stays resumable. */

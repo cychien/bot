@@ -714,19 +714,19 @@ describe("a rule the bot makes that others set off", () => {
 });
 
 describe("portable bot primitives", () => {
-  it("routes a missing grant and a stale machine setup link to the bot's Bucky Connections", async () => {
+  it("returns a bot-specific setup link without rewriting streamed or final replies", async () => {
     const { box, phone } = await asked("Connect Slack");
     const setupUrl = "https://app.example.com/bots/brew-site/info?section=connections&slack";
     const args = { id: "slack", provider: "slack", reason: "Watch feedback" };
     const setup = await bucky({ id: "slack", tool: "request_connector", args });
     expect(JSON.parse(setup.text).body).toMatchObject({ setupUrl, enabled: false, status: "not_connected" });
     expect((await info("brew-site")).connections).toEqual([]);
-    const reply = "[Connect](https://fly.io/dashboard/test/sprites/connectors/new?type=slack_bot&sprite=test)";
+    const reply = "原生回覆\n".repeat(14000) + "[Connect](https://fly.io/dashboard/test/sprites/connectors/new?type=slack_bot&sprite=test)";
     await box.send({ t: "delta", turn: "c:c1", text: reply });
     await tick(0);
     await box.durable({ t: "finished", turn: "c:c1", outcome: { kind: "done" }, reply, usage: null, at: now() });
-    expect(phone.frames.some((f) => f.t === "delta" && f.text === "[Connect](" + setupUrl + ")")).toBe(true);
-    expect(phone.lines("brew-site")).toContainEqual(["bot", "[Connect](" + setupUrl + ")"]);
+    expect(phone.frames.some((f) => f.t === "delta" && f.text === reply)).toBe(true);
+    expect(phone.lines("brew-site")).toContainEqual(["bot", reply]);
   });
 
   it("keeps scripts in the skill and refuses machine-specific automation dependencies", async () => {
@@ -741,7 +741,7 @@ describe("portable bot primitives", () => {
   });
 
   it("reuses a host grant for an unfamiliar API without exposing the key to the bot", async () => {
-    await asked("Show my orders, then tag order 7 as paid.");
+    const { phone } = await asked("Show my orders, then tag order 7 as paid.");
     const definition = { host: "orders.example.com", auth: "bearer" };
     const args = { id: "orders", provider: "api", reason: "Read and update orders.", definition };
     const ask = (id: string) => bucky({ id: crypto.randomUUID(), tool: "request_connector", args: { ...args, id } });
@@ -759,6 +759,12 @@ describe("portable bot primitives", () => {
     expect(approved.ok).toBe(true);
     expect(await approved.text()).not.toContain(grant.secret);
     expect(JSON.parse((await use(read)).text)).toMatchObject({ account: "owner", bot: "brew-site", id: "orders", operation: "request", input: read });
+    const other = await Box.connect("bot-seo", { project: "seo", sprite: "seo", url: "https://http--seo--default--bot-979.sprites.app", caps: ["config"] });
+    await phone.send({ t: "send", bot: "seo", clientId: "orders", text: "Read my orders" });
+    await other.durable({ t: "accepted", turn: "c:orders" });
+    const otherCall = { turn: "c:orders", id: "lookup", tool: "call_connector" as const, args: { id: "orders", operation: "request", input: read } };
+    expect((await bucky(otherCall, "bot-seo")).ok).toBe(false);
+    expect((await info("seo")).connections).toEqual([]);
     const write = { method: "PATCH", path: "/orders/7", body: { tag: "paid" } };
     expect(JSON.parse((await use(write)).text)).toMatchObject({ id: "orders", input: write });
     expect(JSON.parse((await ask("paid-orders")).text)).toMatchObject({ key: "orders", body: { ...definition, status: "connected", use: "call_connector" } });

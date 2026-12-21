@@ -1,6 +1,7 @@
 // A project Sprite's preview URLs go public through here: the switch needs the organization's own token (a token limited
 // to one Sprite cannot change its URL settings), which only the gateway holds.
 import type { Env } from "./env";
+import type { Identity } from "./identity";
 import { ledger, type MachineKind } from "./ledger";
 import { recordCall } from "./telemetry";
 import { AGENT_HEADER, SESSION_HEADER, json } from "./util";
@@ -11,8 +12,9 @@ const CALL_TIMEOUT_MS = 30_000;
 
 /** A project's or a bot's Sprite, which is also the name of its machine token. */
 const PROJECT_SPRITE = /^(?:project|bot)-[a-z0-9](?:-?[a-z0-9])*$/;
-/** `services/box/src/preview/names.ts`: `<repo key>-pr-<n>[-<target>]`. */
+/** Service names issued by services/box/src/preview/names.ts. */
 const PREVIEW_SERVICE = /^[a-z0-9](?:-?[a-z0-9])*-pr-[1-9][0-9]{0,9}(?:-(?=.{1,16}$)[a-z](?:-?[a-z0-9])*)?$/;
+const DRAFT_SERVICE = /^draft-[0-9a-f]{12}$/;
 const LABEL_MAX = 63;
 
 export type UrlAuth = "public" | "sprite";
@@ -31,8 +33,8 @@ export function parseUrlAuth(body: unknown, botMachine?: string): UrlAuthRequest
   if (typeof sprite !== "string" || !(PROJECT_SPRITE.test(sprite) || (sprite === botMachine && /^[a-z0-9](?:-?[a-z0-9])*$/.test(sprite)))) {
     return "sprite must identify the caller's own Sprite.";
   }
-  if (typeof service !== "string" || !PREVIEW_SERVICE.test(service) || service.length > LABEL_MAX) {
-    return "service must be a preview service: <repository>-pr-<number>[-<target>].";
+  if (typeof service !== "string" || service.length > LABEL_MAX || !(PREVIEW_SERVICE.test(service) || DRAFT_SERVICE.test(service))) {
+    return "service must be a PR or draft preview service.";
   }
   if (auth !== "public" && auth !== "sprite") return 'auth must be "public" or "sprite".';
   return { sprite, service, auth };
@@ -68,8 +70,7 @@ export async function spriteTokenRoute(request: Request, env: Env, caller: { kin
 
 /** POST /v1/sprites/url-auth, for a machine `client()` already named: sets one preview service's URL on the machine's
  * own Sprite, and on no other. */
-export async function urlAuthRoute(request: Request, env: Env, ctx: ExecutionContext, caller: { kind: MachineKind; name: string; bot: string }): Promise<Response> {
-  const machine = caller.name;
+export async function urlAuthRoute(request: Request, env: Env, ctx: ExecutionContext, caller: { kind: MachineKind; name: string; bot: string } | { kind: "bot"; who: Identity; apply: (data: UrlAuthRequest) => ReturnType<typeof setUrlAuth> }): Promise<Response> {
   const started = Date.now();
   let body: unknown;
   try {
@@ -77,6 +78,7 @@ export async function urlAuthRoute(request: Request, env: Env, ctx: ExecutionCon
   } catch {
     return json({ error: "invalid_json", message: "The body must be a JSON object." }, 400);
   }
+  const machine = "who" in caller ? (body as { sprite?: string } | null)?.sprite ?? "" : caller.name;
   const parsed = parseUrlAuth(body, caller.kind === "bot" ? machine : undefined);
   if (typeof parsed === "string") return json({ error: "invalid_params", message: parsed }, 400);
   if (caller.kind !== "project" && caller.kind !== "bot") {
@@ -85,11 +87,11 @@ export async function urlAuthRoute(request: Request, env: Env, ctx: ExecutionCon
   if (parsed.sprite !== machine) {
     return json({ error: "wrong_sprite", message: `This bot token is ${machine}'s; ${parsed.sprite} needs a bot token named ${parsed.sprite}.` }, 403);
   }
-  if (!env.SPRITES_TOKEN) return json({ error: "not_configured", message: "The gateway has no SPRITES_TOKEN." }, 503);
-  const answer = await setUrlAuth(env.SPRITES_TOKEN, machine, parsed);
+  if (!("who" in caller) && !env.SPRITES_TOKEN) return json({ error: "not_configured", message: "The gateway has no SPRITES_TOKEN." }, 503);
+  const answer = "who" in caller ? await caller.apply(parsed) : await setUrlAuth(env.SPRITES_TOKEN!, machine, parsed);
   recordCall(env, ctx, {
     machine,
-    bot: caller.bot,
+    ...("who" in caller ? { account: caller.who.account, bot: caller.who.bot } : { bot: caller.bot }),
     session: request.headers.get(SESSION_HEADER),
     agent: request.headers.get(AGENT_HEADER),
     operation: `url-auth.${parsed.auth}`,
@@ -105,7 +107,7 @@ export async function urlAuthRoute(request: Request, env: Env, ctx: ExecutionCon
   return json(answer.body, answer.status);
 }
 
-async function setUrlAuth(token: string, sprite: string, request: UrlAuthRequest): Promise<{ status: number; body: unknown }> {
+export async function setUrlAuth(token: string, sprite: string, request: UrlAuthRequest): Promise<{ status: number; body: unknown }> {
   let response: Response;
   try {
     response = await fetch(`${SPRITES_API}/sprites/${sprite}`, {

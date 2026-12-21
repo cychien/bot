@@ -89,7 +89,7 @@ const definitions: readonly { name: BuckyTool; description: string; inputSchema:
   },
   {
     name: "request_connector",
-    description: "Check list_settings kind connector and reuse the matching connection first. Prefer official providers. For slack, github or google use that provider as id, omit operations and share setupUrl. Meta Ads operations: accounts, campaigns, insights. Stripe: balance. For other HTTPS JSON APIs verify the provider's official docs for the required endpoint and auth. Use provider api, a service id and definition {host:'api.example.com',auth:'bearer'} or auth 'x-api-key'. Omit operations and routes. One key covers the exact host. Describe the purpose without URLs or secrets. Share the returned Bucky link so the owner can enter a restricted key privately.",
+    description: "Request a Bucky Connection for this bot only if native tools and existing account access cannot complete a task requiring sign-in or information unavailable from public sources. Check list_settings kind connector and reuse the matching connection first. Prefer official providers. For slack, github or google use that provider as id, omit operations and share setupUrl. Meta Ads operations: accounts, campaigns, insights. Stripe: balance. For other HTTPS JSON APIs verify the provider's official docs for the required endpoint and auth. Use provider api, a service id and definition {host:'api.example.com',auth:'bearer'} or auth 'x-api-key'. Omit operations and routes. One key covers the exact host. Describe the purpose without URLs or secrets. Share the returned Bucky link so the owner can enter a restricted key privately.",
     inputSchema: {
       type: "object", additionalProperties: false, required: ["id", "provider", "reason"],
       properties: { id: { type: "string", pattern: "^[a-z][a-z0-9-]{0,39}$" }, provider: { enum: ["slack", "github", "google", "meta", "stripe", "api"] }, definition: { type: "object", additionalProperties: false, required: ["host", "auth"], properties: { host: { type: "string" }, auth: { enum: ["bearer", "x-api-key"] } } }, operations: { type: "array", items: { type: "string" }, minItems: 1 }, reason: { type: "string", maxLength: 300 } },
@@ -161,7 +161,7 @@ Connector: check list_settings kind connector by key first. Use {source:"connect
   {
     name: "setup",
     description:
-      "Set up one of your abilities on this machine, as its setup screen's Set up does: find what it works on (such as the repositories here), and run every setup step that can run now, in order. Call it after you clone or create a repository, or when you start work in one that is not set up, with target its folder. The answer lists each step's state; a step only you can do opens a tab of its own, and one only the owner can do says what they need to do.",
+      "Find the targets of an installed ability and run its pending setup steps. Pass a repository folder as target to prepare just that checkout. Agent steps open their own tabs. The result lists each step's state and any action the owner needs to take.",
     inputSchema: {
       type: "object",
       properties: {

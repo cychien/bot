@@ -14,7 +14,9 @@ export { TelemetryRpc } from "./rpc";
 
 async function authenticated(request: Request, env: Env): Promise<Response> {
   const bearer = /^Bearer\s+(\S+)$/i.exec(request.headers.get("authorization") ?? "")?.[1];
-  const who = bearer ? await resolveBot(env.GATEWAY, bearer) : null;
+  const who = !bearer ? null : bearer.startsWith("bks1.") && request.method === "POST"
+    ? await env.GATEWAY.runtimeIdentity(bearer, "logs")
+    : await resolveBot(env.GATEWAY, bearer);
   if (!who) return json({ error: "unauthorized", message: "Send a bot token the gateway issued: Authorization: Bearer <token>." }, 401);
   return request.method === "GET" ? botEvents(request, env.EVENTS, who) : ingest(request, env.EVENTS, who);
 }

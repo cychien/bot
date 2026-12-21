@@ -129,6 +129,20 @@ describe("boxes", () => {
     }
   });
 
+  it("renews only the same bot on a running conversation without losing its reply", async () => {
+    const box = await project();
+    const { turn } = await ask(box, "hi");
+    await box.durable({ t: "accepted", turn });
+    await box.send({ t: "renew", token: "bks1.k.owner.brew-site.1.machine.123.sig" });
+    await gateway().revoke("bot-brew");
+    await tick(5 * MIN);
+    expect(box.closed).toBeNull();
+    await box.durable({ t: "finished", turn, outcome: { kind: "done" }, reply: "done", usage: null, at: now() });
+    expect(box.acks()).toEqual([1, 2]);
+    await box.send({ t: "renew", token: "bks1.k.owner.seo.1.machine.123.sig" });
+    expect(box.closed?.code).toBe(1008);
+  });
+
   it("a revoked bot token stops being served within five minutes, by the alarm, which keeps the owner's devices linked", async () => {
     const box = await project();
     await gateway().revoke("bot-brew");
@@ -309,6 +323,21 @@ describe("turn latency", () => {
 });
 
 describe("turns", () => {
+  it("preserves a long native response across storage rows and reconnects", async () => {
+    const box = await project();
+    const { turn } = await ask(box, "long response");
+    const reply = "x".repeat(256 * 1024 - 1) + "🔎" + "大段原文\n".repeat(55_000) + "完整結尾";
+    await box.durable({ t: "finished", turn, outcome: { kind: "done" }, reply, at: now(), usage: null });
+    const messages = phone.lines("brew-site").filter(([role]) => role === "bot").map(([, text]) => text);
+    expect(messages.length).toBeGreaterThan(1);
+    expect(messages.join("")).toBe(reply);
+    expect(messages.every(text => text === new TextDecoder().decode(new TextEncoder().encode(text)))).toBe(true);
+    const reloaded = await device();
+    const snapshot = reloaded.frames.find(frame => frame.t === "snapshot")!;
+    const saved = snapshot.messages.filter((m: { turn: string; role: string }) => m.turn === turn && m.role === "bot");
+    expect(saved.map((m: { text: string }) => m.text).join("")).toBe(reply);
+  });
+
   it("a follow-up continues the session, and a new conversation starts a fresh one", async () => {
     const box = await project();
     const a = await ask(box, "one");
@@ -450,6 +479,36 @@ describe("turns", () => {
 });
 
 describe("waking a Sprite", () => {
+  it("does not leave messages thinking on a failed settings sync or count unsent messages as consumed", async () => {
+    const box = await Box.connect("bot-brew", { caps: ["config", "warm"] });
+    phone = await device();
+    await rows("UPDATE projects SET rev = 2 WHERE name = 'brew-site'");
+    const first = await ask(box, "first");
+    const second = await ask(box, "second");
+    await box.send({ t: "synced", rev: 1, ok: false, detail: "stale" });
+    expect(await rows("SELECT state FROM turns WHERE id = ?", first.turn)).toEqual([{ state: "queued" }]);
+    await box.send({ t: "synced", rev: 2, ok: false, detail: "Timed out" });
+    for (const { turn } of [first, second]) {
+      expect(await rows("SELECT state, json_extract(outcome, '$.kind') as kind FROM turns WHERE id = ?", turn)).toEqual([{ state: "finished", kind: "error" }]);
+    }
+    expect(await rows("SELECT session FROM harness_sessions WHERE session = ?", first.session)).toEqual([]);
+    await box.send({ t: "synced", rev: 2, ok: true, detail: null });
+    expect(box.turns()).toHaveLength(0);
+    await ask(box, "try again");
+    expect(box.turns().map(t => t.session)).toEqual([{ id: first.session, fresh: true }]);
+  });
+
+  it("watches a silent box while messages are still waiting for the settings acknowledgement", async () => {
+    const box = await Box.connect("bot-brew", { caps: ["config"] });
+    phone = await device();
+    await rows("UPDATE projects SET rev = 1 WHERE name = 'brew-site'");
+    await ask(box, "hello");
+    fallSilent();
+    await tick(90_001);
+    expect(box.closed).toEqual({ code: 4000, reason: "silent" });
+    expect(await wakes()).toHaveLength(1);
+  });
+
   it("wakes a sleeping box while its new socket still owes a hello, then waits for sync and sends once", async () => {
     const first = await project();
     await first.leave(1000, "asleep");
@@ -784,7 +843,7 @@ describe("land work", () => {
     const merged = { t: "landed", id: `merged:${SANDBOX}#12:${t.session}`, pr: `${SANDBOX}#12`, session: t.session, text };
     await box.durable(merged);
     await box.durable(merged);
-    const resumed = { t: "turn", connectors: ["github"], rev: sync.rev, turn: `landed:brew-site:${merged.id}`, session: { id: t.session, fresh: false }, text: `[bot] ${text}`, choice: { model: null, effort: null } };
+    const resumed = { t: "turn", rev: sync.rev, turn: `landed:brew-site:${merged.id}`, session: { id: t.session, fresh: false }, text: `[bot] ${text}`, choice: { model: null, effort: null } };
     expect(box.turns().slice(1)).toEqual([resumed]);
     await box.durable({ ...merged, id: "merged:again" });
     await box.durable({ ...merged, id: "merged:nobody", session: "nobody" });

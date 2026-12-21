@@ -1,6 +1,6 @@
 ---
 name: create-skill
-description: "Build or revise a skill from a goal, examples or a draft."
+description: "Create or edit a skill"
 disable-model-invocation: true
 ---
 

@@ -7,4 +7,7 @@ import sys
 REMOTE = pathlib.Path(__file__).resolve().parents[3] / "services" / "sprites" / "remote.py"
 
 if __name__ == "__main__":
-    sys.exit(subprocess.run([sys.executable, str(REMOTE), "preview", *sys.argv[1:]]).returncode)
+    if sys.argv[1:] == ["--remove"]:
+        cleanup = REMOTE.parents[1] / "box" / "src" / "preview" / "cleanup.ts"
+        sys.exit(subprocess.run(["node", str(cleanup), "--remove"]).returncode)
+    sys.exit(subprocess.run([sys.executable, str(REMOTE), "preview"]).returncode)

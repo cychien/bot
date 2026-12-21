@@ -7,6 +7,7 @@ import { type BoxFrame, type DeskFrame, type HarnessId, type SessionRef, UPDATE_
 import type { Emit } from "./claude.ts";
 import type { BoxConfig, Hold } from "./config.ts";
 import type { Journal } from "./journal.ts";
+import type { Delivery } from "./runtime/session.ts";
 import { type Landed, landRepos } from "./land.ts";
 import type { Outbound } from "./supervisor.ts";
 
@@ -61,7 +62,8 @@ export class DeskLink implements Outbound {
   dial(): void {
     if (this.socket !== null || this.now() < this.nextDialAt) return;
     this.hungUp = false;
-    const socket = new WebSocket(this.config.desk, { headers: { Authorization: `Bearer ${this.config.botToken}` } } as WebSocketInit);
+    const token = this.config.botToken;
+    const socket = new WebSocket(this.config.desk, { headers: { Authorization: "Bearer " + token } } as WebSocketInit);
     this.socket = socket;
     this.welcomeBy = this.now() + HANDSHAKE_MS;
     socket.onopen = () => {
@@ -80,6 +82,7 @@ export class DeskLink implements Outbound {
         harnesses: this.handlers.harnesses?.() ?? ["claude"],
       });
       for (const frame of this.journal.unacked()) this.send(frame);
+      if (token !== this.config.botToken) this.renew();
       this.handlers.opened();
     };
     socket.onmessage = (event) => {
@@ -117,6 +120,10 @@ export class DeskLink implements Outbound {
       this.lastPing = now;
       socket.send("ping");
     }
+  }
+
+  renew(): void {
+    if (this.open) this.send({ t: "renew", token: this.config.botToken });
   }
 
   /** The Desk learns a Sprite's repositories only from its hello. */
@@ -246,9 +253,12 @@ export class Doorbell {
   private readonly port: number;
   private readonly ring: (warm: SessionRef | null) => void;
 
-  constructor(port: number, ring: (warm: SessionRef | null) => void) {
+  private readonly accept?: (delivery: Delivery) => boolean;
+
+  constructor(port: number, ring: (warm: SessionRef | null) => void, accept?: (delivery: Delivery) => boolean) {
     this.port = port;
     this.ring = ring;
+    this.accept = accept;
   }
 
   /** Resolves with the port it listens on (the configured one, or the one picked for port 0). */
@@ -265,6 +275,14 @@ export class Doorbell {
         if (body.length > BODY_LIMIT) req.destroy();
       });
       req.on("end", () => {
+        if (this.accept) {
+          let data;
+          try { data = JSON.parse(body); } catch { data = null; }
+          if (data?.session) {
+            res.writeHead(this.accept(data.session) ? 204 : 403).end();
+            return;
+          }
+        }
         res.writeHead(202).end();
         this.ring(warmHint(body));
       });

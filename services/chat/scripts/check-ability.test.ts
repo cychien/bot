@@ -49,3 +49,18 @@ test("names a sibling a skill uses that the ability does not bring", () => {
   assert.deepEqual(checkPackage(pkg, root), []);
 });
 
+
+test("a package can reference a private sibling without exposing a command", () => {
+  const root = mkdtempSync(join(tmpdir(), "check-ability-"));
+  const pkg = join(root, "abilities", "notes");
+  mkdirSync(join(pkg, "skills", "write"), { recursive: true });
+  writeFileSync(join(pkg, "ability.json"), JSON.stringify({
+    format: 1, id: "notes", version: "1.0.0", name: "Notes", summary: "s", requires: {}, setup: [],
+    skills: [{ use: "./skills/write", invoke: "manual", label: "Write a note" }],
+  }));
+  writeFileSync(join(pkg, "skills/write/SKILL.md"), "See ../format/SKILL.md");
+  assert.match(checkPackage(pkg, root).join(" "), /format\/SKILL.md is missing/);
+  mkdirSync(join(pkg, "skills", "format"));
+  writeFileSync(join(pkg, "skills/format/SKILL.md"), "Use plain text.");
+  assert.deepEqual(checkPackage(pkg, root), []);
+});

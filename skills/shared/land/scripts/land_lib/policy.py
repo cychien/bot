@@ -38,7 +38,7 @@ from typing import Callable, Literal, Optional
 CHECK_NAME = "land/policy"
 # Raised with every change to this file or the workflow assets (tests/test_land.py holds it to assets/gate.lock): setup
 # refuses to replace a repository's gate with an older one.
-GATE_VERSION = 1
+GATE_VERSION = 2
 REFRESH_NAME = "land/refresh"
 LABEL_PARKED = "land:parked"
 LABEL_NO_REVIEW = "land:no-review"

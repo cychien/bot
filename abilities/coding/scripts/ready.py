@@ -1,42 +1,48 @@
 #!/usr/bin/env python3
-"""Whether a repository is set up for one of Coding's steps, read from its default branch on GitHub as it is now:
-
-  ready.py gate <repo>       land's merge gate (.github/land.json)
-  ready.py previews <repo>   previews (.preview/app.json, version 2)
-
-Exits 0 when it is, 1 with the reason when it is not."""
+"""Check the repository's default branch through the bot's GitHub connection."""
 import json
+import pathlib
 import subprocess
 import sys
 
+from find_repos import label
 
-def default_file(repo, path):
-    subprocess.run(["git", "-C", repo, "fetch", "--quiet", "origin"], capture_output=True)
-    head = subprocess.run(["git", "-C", repo, "symbolic-ref", "--short", "refs/remotes/origin/HEAD"], capture_output=True, text=True)
-    branch = head.stdout.strip() or "origin/main"
-    shown = subprocess.run(["git", "-C", repo, "show", f"{branch}:{path}"], capture_output=True, text=True)
-    return shown.stdout if shown.returncode == 0 else None
+GH = pathlib.Path(__file__).resolve().parents[1] / "gh.py"
 
 
 def main(argv):
     if len(argv) != 2 or argv[0] not in ("gate", "previews"):
-        print(__doc__, file=sys.stderr)
         return 2
     what, repo = argv
-    if what == "gate":
-        if default_file(repo, ".github/land.json") is None:
-            print("Its default branch has no .github/land.json yet: the land-setup skill sets it up.")
-            return 1
-        return 0
-    text = default_file(repo, ".preview/app.json")
-    try:
-        version = json.loads(text).get("version") if text else None
-    except ValueError:
-        version = None
-    if version != 2:
-        print("Its default branch has no .preview/app.json version 2 yet: the make-preview skill sets it up.")
+    slug = label(repo)
+    if not slug:
+        print("This checkout needs a GitHub origin.")
         return 1
-    return 0
+    path = ".github/land.json" if what == "gate" else ".preview/app.json"
+    result = subprocess.run([sys.executable, str(GH), "api", f"repos/{slug}/contents/{path}",
+                             "-H", "Accept: application/vnd.github.raw+json"], capture_output=True, text=True)
+    if result.returncode and "HTTP 404" in result.stderr:
+        if what == "previews":
+            return 0
+        info = subprocess.run([sys.executable, str(GH), "api", f"repos/{slug}"], capture_output=True, text=True)
+        if not info.returncode:
+            repository = json.loads(info.stdout)
+            if repository.get("private") is True and not repository.get("archived"):
+                return 0
+    if result.returncode and "HTTP 404" not in result.stderr:
+        print(f"Could not read {path} in {slug}. Check the GitHub connection.")
+        return 1
+    try:
+        settings = json.loads(result.stdout or "{}")
+    except ValueError:
+        settings = {}
+    if isinstance(settings, dict):
+        if what == "gate" and settings.get("version") == 1 and settings.get("mode") == "gated":
+            return 0
+        if what == "previews" and settings.get("version") == 2 and settings.get("targets"):
+            return 0
+    print(f"Check {path} on the default branch using the Coding setup guide.")
+    return 1
 
 
 if __name__ == "__main__":

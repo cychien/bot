@@ -1,7 +1,7 @@
 // The bot's settings from the Desk (its profile, shared role, abilities, memories, and skills): pulled as one
 // bundle whenever the Desk names a newer revision, and written into the bot's home, ~/.agents, which every harness
 // reads (home.ts). Claude Code finds the skills through links in ~/.claude/skills.
-import { existsSync, lstatSync, mkdirSync, readFileSync, rmSync, symlinkSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readFileSync, readlinkSync, rmSync, symlinkSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type { AbilityInstall } from "../../chat/src/abilities.ts";
 import type { BotBundle } from "../../chat/src/config.ts";
@@ -24,7 +24,7 @@ export interface SyncPaths {
   oldRules: string;
 }
 
-const HOME_VERSION = 11;
+const HOME_VERSION = 14;
 const NATIVE_SKILL_LIMIT = 128;
 const NATIVE_DESCRIPTION_LIMIT = 12_000;
 
@@ -68,6 +68,29 @@ function saveAbilities(path: string, abilities: AbilityRecord): void {
   writeAtomic(path, JSON.stringify({ ...readManifest(path), abilities } satisfies Manifest));
 }
 
+function packageIsLinked(link: string, target: string): boolean {
+  return !!lstatSync(link, { throwIfNoEntry: false })?.isSymbolicLink() && readlinkSync(link) === target;
+}
+
+function syncPackages(home: BotHome, checkout: string, previous: AbilityInstall[], active: AbilityInstall[]) {
+  const root = join(home.root, "abilities");
+  for (const { id } of previous) {
+    if (active.some(a => a.id === id)) continue;
+    rmSync(join(root, id, "package"), { force: true });
+    rmSync(join(root, id, "config.json"), { force: true });
+  }
+  for (const install of active) {
+    const dir = join(root, install.id);
+    writeAtomic(join(dir, "config.json"), JSON.stringify(install.config ?? {}));
+    const link = join(dir, "package");
+    const target = join(checkout, install.package);
+    if (packageIsLinked(link, target)) continue;
+    if (present(link) && !lstatSync(link).isSymbolicLink()) throw new Error(`Cannot replace a local package at ${link}`);
+    rmSync(link, { force: true });
+    symlinkSync(target, link, "dir");
+  }
+}
+
 function skillExamples(skills: BotBundle["skills"]) {
   const examples = new Map<string, string>();
   for (const { name, description } of skills) {
@@ -108,6 +131,15 @@ export function applyBundle(paths: SyncPaths, bundle: BotBundle): string | null 
   const before = readManifest(paths.manifest);
   const owned = new Set(before.skills);
   const manual: ManualSkills = manualSkills(before.abilities);
+  const packaged: Record<string, string> = {};
+  for (const ability of bundle.abilities ?? []) {
+    for (const skill of ability.skills) {
+      if (!skill.use.startsWith("./skills/")) continue;
+      const name = skill.use.slice("./skills/".length);
+      delete manual[name];
+      packaged[name] = ability.id;
+    }
+  }
   const installed: BotBundle["skills"] = [];
   const skipped: string[] = [];
   for (const skill of bundle.skills) {
@@ -145,7 +177,7 @@ export function applyBundle(paths: SyncPaths, bundle: BotBundle): string | null 
   const instructions = [`# ${bundle.profile.name}`, bundle.instructions, skillDirectory(installed, deferred), BUCKY_RULES, MEMORY_RULES].filter(Boolean).join("\n\n");
   writeAtomic(paths.home.agents, `${instructions}\n`);
   rmSync(join(paths.home.root, "SOUL.md"), { force: true });
-  mirrorManual(paths.home, manual);
+  mirrorManual(paths.home, manual, packaged);
   rmSync(paths.oldRules, { force: true });
   writeAtomic(paths.manifest, JSON.stringify({ homeVersion: HOME_VERSION, rev: bundle.rev, skills: written, abilities: before.abilities, installs: bundle.abilities ?? [] } satisfies Manifest));
   return skipped.length ? `Skipped skills the library already installs: ${skipped.join(", ")}.` : null;
@@ -208,7 +240,11 @@ export class ConfigSync {
     this.fetcher = fetcher;
     this.abilities = abilities;
     const manifest = readManifest(paths.manifest);
-    this.held = manifest.homeVersion === HOME_VERSION ? manifest.rev : 0;
+    const moved = abilities?.packages && manifest.installs?.some(install => {
+      const link = join(paths.home.root, "abilities", install.id, "package");
+      return !packageIsLinked(link, join(abilities.packages!, install.package));
+    });
+    this.held = manifest.homeVersion === HOME_VERSION && !moved ? manifest.rev : 0;
   }
 
   busy(): boolean {
@@ -226,15 +262,32 @@ export class ConfigSync {
     });
   }
 
+  private async fetchBundle(): Promise<BotBundle> {
+    for (let attempt = 0; ; attempt++) {
+      const signal = AbortSignal.timeout(10_000);
+      try {
+        const res = await this.fetcher(this.source.url, {
+          headers: { authorization: `Bearer ${this.source.token}`, "x-bucky-context": "search" }, signal,
+        });
+        if (res.ok) return (await res.json()) as BotBundle;
+        await res.body?.cancel();
+        if (attempt === 0 && res.status >= 500) continue;
+        throw new Error(`the Desk answered ${res.status}`);
+      } catch (error) {
+        if (attempt || !(signal.aborted || error instanceof TypeError || (error as Error).name === "TimeoutError")) throw error;
+      }
+    }
+  }
+
   private async pull(): Promise<void> {
     while (this.wanted > this.held) {
       const asked = this.wanted;
       try {
-        const res = await this.fetcher(this.source.url, { headers: { authorization: `Bearer ${this.source.token}`, "x-bucky-context": "search" } });
-        if (!res.ok) throw new Error(`the Desk answered ${res.status}`);
-        const bundle = (await res.json()) as BotBundle;
+        const bundle = await this.fetchBundle();
         if (this.abilities && bundle.abilities) {
-          await applyAbilities(this.abilities, readManifest(this.paths.manifest).abilities, bundle.abilities, (record) => saveAbilities(this.paths.manifest, record));
+          const before = readManifest(this.paths.manifest);
+          await applyAbilities(this.abilities, before.abilities, bundle.abilities, (record) => saveAbilities(this.paths.manifest, record));
+          syncPackages(this.paths.home, this.abilities.packages ?? this.abilities.checkout, before.installs ?? [], bundle.abilities);
         }
         const detail = applyBundle(this.paths, bundle);
         this.held = bundle.rev;

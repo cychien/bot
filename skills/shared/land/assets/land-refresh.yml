@@ -35,15 +35,16 @@ jobs:
     name: land/refresh
     if: >-
       (github.event_name != 'push' || (github.event.forced && !github.event.deleted))
-      && (github.event_name != 'check_run'
-          || (github.event.check_run.name == 'preview/boot' && github.event.check_run.app.id == {{land.app_id}}))
+      && (github.event_name != 'check_run' || github.event.check_run.name == 'preview/boot')
+    env:
+      LAND_APP_ID: "{{land.app_id}}"
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
       - name: Rerun the verdict
+        if: github.event_name != 'check_run' || github.event.check_run.app.id == fromJSON(env.LAND_APP_ID)
         env:
           GH_TOKEN: ${{ github.token }}
-          LAND_APP_ID: "{{land.app_id}}"
         run: |
           python3 - <<'LAND_POLICY'
           # {{policy.py}}  `land.py setup` pastes skills/shared/land/scripts/land_lib/policy.py here, whole.

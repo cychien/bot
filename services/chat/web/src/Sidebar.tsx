@@ -145,19 +145,15 @@ function NeedsYou({ state, onOpen }: Pick<SidebarProps, "state" | "onOpen">) {
   );
 }
 
-type Status = "working" | "question" | "asleep" | null;
-
 function BotRow({ state, bot, selected, disabled, onOpen, now }: { now: number; state: State; bot: BotView; selected: boolean; disabled: boolean; onOpen: () => void }) {
   const tabs = openTabs(state, bot.id);
   const last = latest(state, bot.id);
   const working = runningCount(state, bot.id) || tabs.some((t) => liveTurn(state, t.id) !== null);
-  const status: Status = tabs.some((t) => markOf(state, t) === "question")
+  const status = tabs.some((t) => markOf(state, t) === "question")
     ? "question"
     : bot.state === "making" || working
       ? "working"
-      : bot.state === "ready" && !bot.online
-        ? "asleep"
-        : null;
+      : null;
   const summary = lastLine(bot, working, last);
   const at = Math.max(last?.at ?? 0, ...tabs.map((t) => t.lastActivityAt));
   return (
@@ -172,7 +168,7 @@ function BotRow({ state, bot, selected, disabled, onOpen, now }: { now: number; 
       )}
     >
       <span aria-hidden="true" className="relative grid size-9 shrink-0 place-items-center rounded-md">
-        <BotFace seed={bot.avatarSeed} image={bot.avatar} />
+        <BotFace seed={bot.avatarSeed} image={bot.avatar} variant="icon" />
         {status && (
           <span className="absolute -right-0.5 -bottom-0.5 grid rounded-full bg-surface p-0.5">
             <StatusBadge status={status} />
@@ -190,7 +186,7 @@ function BotRow({ state, bot, selected, disabled, onOpen, now }: { now: number; 
   );
 }
 
-function StatusBadge({ status }: { status: Exclude<Status, null> }) {
+function StatusBadge({ status }: { status: "working" | "question" }) {
   if (status === "working") {
     return (
       <svg width="12" height="12" viewBox="0 0 14 14" className="animate-[spin_1.1s_linear_infinite] motion-reduce:animate-none">
@@ -198,16 +194,9 @@ function StatusBadge({ status }: { status: Exclude<Status, null> }) {
       </svg>
     );
   }
-  if (status === "question") {
-    return (
-      <svg width="12" height="12" viewBox="0 0 14 14">
-        <circle cx="7" cy="7" r="4.5" fill="var(--color-attn)" />
-      </svg>
-    );
-  }
   return (
     <svg width="12" height="12" viewBox="0 0 14 14">
-      <circle cx="7" cy="7" r="4" fill="none" stroke="var(--color-ink-3)" strokeWidth="1.6" />
+      <circle cx="7" cy="7" r="4.5" fill="var(--color-attn)" />
     </svg>
   );
 }

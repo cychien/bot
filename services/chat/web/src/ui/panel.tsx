@@ -114,7 +114,7 @@ export function Row({
   ) : <div className={layout}>{body}</div>;
   if (!actions) return content;
   return (
-    <div className="flex items-center pr-3 hover:has-enabled:bg-canvas has-focus-visible:bg-canvas">
+    <div className={cx("flex items-center pr-3 has-focus-visible:bg-canvas", onClick && "hover:has-enabled:bg-canvas")}>
       {content}
       {actions}
     </div>

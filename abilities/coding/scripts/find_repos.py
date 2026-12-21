@@ -24,12 +24,12 @@ def checkouts(root, depth=DEPTH):
         yield pathlib.Path(root)
         return
     for entry in entries:
-        if entry.is_dir(follow_symlinks=False) and entry.name not in SKIP and not (entry.name.startswith(".") and entry.name != ".agents"):
+        if entry.is_dir(follow_symlinks=False) and entry.name not in SKIP and not entry.name.startswith("."):
             yield from checkouts(entry.path, depth - 1)
 
 
 def label(repo):
-    found = subprocess.run(["git", "-C", str(repo), "remote", "get-url", "origin"], capture_output=True, text=True)
+    found = subprocess.run(["git", "-C", str(repo), "config", "--get", "remote.origin.url"], capture_output=True, text=True)
     match = GITHUB.search(found.stdout.strip()) if found.returncode == 0 else None
     return match.group(1) if match else None
 

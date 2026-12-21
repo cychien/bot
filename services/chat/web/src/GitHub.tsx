@@ -1,218 +1,154 @@
 import { useEffect, useState } from "react";
-import type { Settings } from "../../src/config";
-import { ApiError, type GithubRepository, type GithubSettings, explain, githubOwner, githubOwnerLink, githubRepos, githubSettings, removeGithub, setGithub } from "./api";
-import { NeededBy } from "./Abilities";
-import { type AppProps, ConnectForm, ConnectedApp } from "./ConnectorAccess";
+import { explain, type GithubSettings, githubOwner, githubOwnerLink, githubRepos, githubSettings, setGithub } from "./api";
+import type { AccountStatus } from "./connectionState";
+import { type AppProps, ConnectForm, NeededBy } from "./ConnectorAccess";
+import { type Picker, repositorySelection } from "./githubSelection";
+import { Button } from "./ui/button";
 import { Checkbox } from "./ui/field";
 import { Hint } from "./ui/panel";
+import { Select } from "./ui/select";
 
-type Access = "read" | "write";
-type Picking = { installation: number; repos: GithubRepository[] | null; chosen: Map<number, Access> };
-type Dialog = { kind: "pick"; picking: Picking } | { kind: "remove" };
+const signIn = (bot: string) => ({ provider: null, url: async () => (await githubOwnerLink(bot)).url });
+const install = (bot: string) => ({
+  provider: "github",
+  url: async () => {
+    const { installUrl } = await githubSettings(bot);
+    if (!installUrl) throw new Error("The GitHub App isn’t configured on this server.");
+    return installUrl;
+  },
+});
 
-const RETURNED = "github";
-
-function problemOf(error: unknown): string {
-  return error instanceof ApiError ? error.message : "Could not reach the server. Check the connection and try again.";
+export async function githubAccount(bot: string, configured: boolean): Promise<AccountStatus> {
+  const [settings, owner] = await Promise.all([configured ? null : githubSettings(bot), githubOwner()]);
+  const account = settings?.links[0];
+  if (!configured && !account) return { authorize: install(bot) };
+  return {
+    linked: account && `${account.label} · No repositories selected`,
+    authorize: owner.login ? undefined : signIn(bot),
+  };
 }
 
-/** The repositories a bot may work on through the account's GitHub installations, each read only or with push. */
+type Access = "read" | "write";
+const READ_ONLY = [{ value: "read", label: "Read only" }] as const;
+const CAN_PUSH = [...READ_ONLY, { value: "write", label: "Can push" }] as const;
+
 export function GitHub(props: AppProps) {
-  const { bot, info, offline, onInfo, connection: connected } = props;
+  const { bot, info, offline, busy, connection, returned, authorize, run } = props;
   const [settings, setSettings] = useState<GithubSettings | null>(null);
-  const [dialog, setDialog] = useState<Dialog | null>(null);
-  const [busy, setBusy] = useState(false);
-  const [problem, setProblem] = useState<string | null>(null);
+  const [login, setLogin] = useState<string | null>(null);
+  const [picker, setPicker] = useState<Picker>();
+  const [problem, setProblem] = useState("");
+  const [target, setTarget] = useState({ installation: Number(returned) });
+  const [loading, setLoading] = useState(true);
 
   useEffect(() => {
     if (offline) return;
     let live = true;
-    githubSettings(bot).then(
-      (s) => {
-        if (!live) return;
-        setSettings(s);
-        const query = new URLSearchParams(location.search);
-        const returned = Number(query.get(RETURNED));
-        if (returned && s.links.some((l) => l.installation === returned)) {
-          query.delete(RETURNED);
-          history.replaceState(history.state, "", `${location.pathname}${query.size ? `?${query}` : ""}`);
-          void pick(returned, s);
-        } else if (!connected && s.links[0]) {
-          void pick(s.links[0].installation, s);
-        }
-      },
-      (e) => live && setProblem(problemOf(e)),
-    );
-    return () => {
-      live = false;
-    };
-  }, [bot, offline]);
-
-  async function pick(installation: number, from = settings) {
-    const chosen = new Map<number, Access>();
-    setProblem(null);
-    setDialog({ kind: "pick", picking: { installation, repos: null, chosen } });
-    try {
+    async function load() {
+      const [next, owner] = await Promise.all([githubSettings(bot), githubOwner()]);
+      if (!live) return;
+      setSettings(next);
+      setLogin(owner.login);
+      const installation = target.installation || next.connection?.installation || next.links[0]?.installation;
+      if (!installation || !owner.login) return;
+      if (!next.links.some(l => l.installation === installation)) throw new Error("That GitHub installation is unavailable. Reconnect it to continue.");
       const repos = await githubRepos(installation);
-      const selected = new Map<number, Access>();
-      if (from?.connection?.installation === installation) {
-        for (const repo of repos) {
-          const saved = from.connection.repos.find((r) => r.id === repo.id && r.slug.toLowerCase() === repo.slug.toLowerCase());
-          if (saved) selected.set(repo.id, saved.access === "write" && repo.access === "write" ? "write" : "read");
-        }
-      }
-      setDialog((d) => (d?.kind === "pick" && d.picking.installation === installation ? { kind: "pick", picking: { installation, repos, chosen: selected } } : d));
-    } catch (error) {
-      setProblem(problemOf(error));
+      const saved = next.connection?.installation === installation ? next.connection.repos : [];
+      if (live) setPicker(old => repositorySelection(installation, repos, saved, old));
     }
-  }
+    setProblem("");
+    setLoading(true);
+    void load().catch(e => { if (live) setProblem(explain(e)); }).finally(() => { if (live) setLoading(false); });
+    return () => { live = false; };
+  }, [bot, offline, target]);
 
-  function add() {
-    const link = settings?.connection ? settings.links.find((l) => l.installation === settings.connection!.installation) : settings?.links[0];
-    if (link) void pick(link.installation);
-    else if (settings?.installUrl) location.assign(settings.installUrl);
-    else setProblem("This Bucky cannot reach GitHub yet.");
-  }
-
-  async function act(work: () => Promise<Settings>) {
-    setBusy(true);
-    setProblem(null);
+  async function grant() {
     try {
-      const next = await work();
-      onInfo(next);
-      if (connected) {
-        setSettings(await githubSettings(bot));
-        setDialog(null);
-      }
+      const { returned: id } = await authorize(settings?.links.length && !login ? signIn(bot) : install(bot));
+      setTarget({ installation: Number(id) });
     } catch (error) {
-      setProblem(problemOf(error));
-    } finally {
-      setBusy(false);
+      if (error instanceof DOMException && error.name === "AbortError") setTarget({ ...target });
+      throw error;
     }
   }
 
-  function choose(picking: Picking, id: number, access: Access | null) {
-    const chosen = new Map(picking.chosen);
+  function choose(id: number, access: Access | null) {
+    if (!picker) return;
+    const chosen = new Map(picker.chosen);
     if (access) chosen.set(id, access);
     else chosen.delete(id);
-    setDialog({ kind: "pick", picking: { ...picking, chosen } });
+    setPicker({ ...picker, chosen });
   }
 
-  const picking = dialog?.kind === "pick" ? dialog.picking : null;
-  function save() {
-    if (busy || offline || !picking?.repos || !picking.chosen.size) return;
-    const picks = [...picking.chosen].map(([id, access]) => ({ id, access }));
-    void act(() => setGithub(bot, picking.installation, picks));
-  }
-
-  const picker = picking && (
-    <>
-      <p className="m-0 text-14 text-ink-2">
-        Choose repositories from {settings?.links.find((l) => l.installation === picking.installation)?.label ?? "GitHub"}. With push access, your bot can push branches and open pull requests. Repository rules still decide what merges.
-      </p>
-      {picking.repos === null ? (
-        !problem && <p className="muted">Loading repositories…</p>
-      ) : picking.repos.length === 0 ? (
-        <p className="muted">No repositories are available to both you and the GitHub App.</p>
-      ) : (
-        <ul className="repo-list">
-          {picking.repos.map((r) => {
-            const access = picking.chosen.get(r.id) ?? null;
-            return (
-              <li key={r.id} className="repo-row">
-                <label className="repo-name cursor-pointer text-14">
-                  <Checkbox checked={access !== null} onChange={(e) => choose(picking, r.id, e.target.checked ? "read" : null)} />
-                  <span className="truncate" title={r.slug}>{r.slug}</span>
-                  {r.private && <span className="shrink-0 text-12 text-ink-3">Private</span>}
-                </label>
-                <select className="field repo-access rounded-md border-0 bg-canvas p-1.5 font-sans text-13 text-ink shadow-field" aria-label={`Access to ${r.slug}`} disabled={access === null || r.access !== "write"} value={access ?? "read"} onChange={(e) => choose(picking, r.id, e.target.value as Access)}>
-                  <option value="read">Read only</option>
-                  {r.access === "write" && <option value="write">Can push</option>}
-                </select>
-              </li>
-            );
-          })}
-        </ul>
-      )}
-      {settings?.installUrl && (
-        <a className="small-link more-repos" href={settings.installUrl}>
-          Add repositories on GitHub
-        </a>
-      )}
-    </>
-  );
-
-  if (!connected) {
-    return (
-      <ConnectForm
-        onSubmit={picking ? save : add}
-        label={picking ? "Connect GitHub" : "Continue to GitHub"}
-        busy={busy}
-        loading={!settings}
-        disabled={offline || picking?.chosen.size === 0}
-        problem={problem}
-      >
-        {picker ?? <p className="m-0 text-14 text-ink-2">Install the GitHub App, then choose which repositories your bot can read or push to.</p>}
-        <NeededBy info={info} connector="github" />
-      </ConnectForm>
-    );
-  }
-
+  const account = settings?.links.find(l => l.installation === picker?.installation);
+  const chooseRepos = !!settings?.links.length && !!login;
+  const disabled = offline || busy || loading;
   return (
-    <ConnectedApp
-      {...props}
-      connection={connected}
-      mode={dialog?.kind === "remove" ? "remove" : picking ? "edit" : null}
+    <ConnectForm
+      context={props}
+      onSubmit={async () => {
+        if (!chooseRepos) return grant();
+        if (picker) return setGithub(bot, picker.installation, [...picker.chosen].map(([id, access]) => ({ id, access })));
+      }}
+      label={chooseRepos ? "Save" : "Continue to GitHub"}
       loading={!settings}
-      busy={busy}
+      disabled={loading || !!problem || (chooseRepos && !picker?.chosen.size)}
       problem={problem}
-      invalid={!picking?.chosen.size || !picking.repos}
-      onEdit={add}
-      onClose={() => { setProblem(null); setDialog(null); }}
-      onSave={save}
-      onRemove={() => { setProblem(null); setDialog({ kind: "remove" }); }}
-      onConfirm={() => void act(() => removeGithub(bot))}
-      removeHint="This bot will lose access to your repositories. The GitHub App stays installed for your other bots."
     >
-      {picker}
-      <NeededBy info={info} connector="github" />
-      <OwnerSignIn bot={bot} offline={offline} />
-    </ConnectedApp>
-  );
-}
-
-/** Whether the owner is signed in to GitHub as themselves, which makes an approval from a card theirs. */
-function OwnerSignIn({ bot, offline }: { bot: string; offline: boolean }) {
-  const [login, setLogin] = useState<string | null | undefined>(undefined);
-  const [problem, setProblem] = useState<string | null>(null);
-  useEffect(() => {
-    let live = true;
-    githubOwner().then(
-      (owner) => live && setLogin(owner.login),
-      () => live && setLogin(null),
-    );
-    return () => {
-      live = false;
-    };
-  }, [bot]);
-  if (login === undefined) return null;
-  if (login) return <Hint>Signed in as {login}: approvals from a card are yours.</Hint>;
-  return (
-    <Hint>
-      Sign in to verify repository access and approve pull requests.{" "}
-      <button
-        className="m-0 cursor-pointer border-0 bg-transparent p-0 font-sans text-12 font-medium text-ink-2 underline decoration-line underline-offset-3 hover:text-ink disabled:cursor-default"
-        disabled={offline}
-        onClick={() =>
-          githubOwnerLink(bot).then(
-            ({ url }) => window.location.assign(url),
-            (error) => setProblem(explain(error)),
-          )
-        }
-      >
-        Sign in
-      </button>
-      {problem && <span className="text-bad"> {problem}</span>}
-    </Hint>
+      {!chooseRepos ? (
+        <p className="m-0 text-14 text-ink-2">{settings?.links.length ? "Sign in to verify repository access." : "Install the GitHub App, then choose which repositories your bot can read or push to."}</p>
+      ) : (
+        <>
+          <p className="m-0 text-14 text-ink-2">
+            Choose repositories{account && <> from <strong className="font-medium">{account.label}</strong></>} for your bot. Select <strong className="font-medium">Can push</strong> to let it push branches and open pull requests.
+          </p>
+          {!picker ? (
+            !problem && <p role="status" className="m-0 text-13 text-ink-3">Loading repositories…</p>
+          ) : !picker.repos.length ? (
+            <Hint>No repositories are available to both you and the GitHub App.</Hint>
+          ) : (
+            <ul className="repo-list">
+              {picker.repos.map((repo) => {
+                const access = picker.chosen.get(repo.id);
+                return (
+                  <li key={repo.id} className="repo-row">
+                    <label className="repo-name cursor-pointer text-14">
+                      <Checkbox disabled={disabled} checked={!!access} onChange={(e) => choose(repo.id, e.target.checked ? "read" : null)} />
+                      <span className="truncate" title={repo.slug}>{repo.slug}</span>
+                      {repo.private && <span className="shrink-0 text-12 text-ink-3">Private</span>}
+                    </label>
+                    <Select<Access>
+                      size="sm"
+                      label={`Access to ${repo.slug}`}
+                      disabled={disabled || !access || repo.access !== "write"}
+                      value={access ?? "read"}
+                      options={repo.access === "write" ? CAN_PUSH : READ_ONLY}
+                      onChange={(access) => choose(repo.id, access)}
+                    />
+                  </li>
+                );
+              })}
+            </ul>
+          )}
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            {settings?.installUrl && (
+              <button type="button" className="cursor-pointer border-0 bg-transparent p-0 font-sans text-13 text-ink underline underline-offset-3 disabled:cursor-default disabled:opacity-45" disabled={disabled} onClick={() => run(grant)}>
+                Add repositories on GitHub
+              </button>
+            )}
+            {problem && <Button size="sm" disabled={disabled} onClick={() => setTarget({ ...target })}>Retry</Button>}
+          </div>
+          {connection && picker && settings?.connection && settings.connection.installation !== picker.installation && (
+            <Hint warn>Saving replaces this bot’s access to {settings.connection.label} with the repositories selected here.</Hint>
+          )}
+        </>
+      )}
+      {!props.fromAbility && (
+        <div className="flex flex-wrap gap-x-1">
+          <NeededBy info={info} connector="github" />
+          {login && <Hint>Signed in as {login}.</Hint>}
+        </div>
+      )}
+    </ConnectForm>
   );
 }

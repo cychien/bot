@@ -84,7 +84,7 @@ else process.stdin.once("data", () => console.log(JSON.stringify({ type: "contro
   assert(!records.has("releases/3.json"));
 });
 
-async function machine(t: TestContext, mode: "update" | "broken" | "corrupt" | "harness") {
+async function machine(t: TestContext, mode: "update" | "broken" | "corrupt" | "harness" | "session") {
   const home = mkdtempSync(join(tmpdir(), "runtime-"));
   const box = join(home, ".agents/box");
   const root = join(box, "runtime/base");
@@ -101,10 +101,31 @@ async function machine(t: TestContext, mode: "update" | "broken" | "corrupt" | "
   const pin = { version, digest: createHash("sha256").update(bytes).digest("hex") };
   const target: Release = { revision: 1, box: pin, claude: null, codex: null };
   const reports: Report[] = [];
-  const token = "test";
+  const locator = "bkl1.test.locator";
+  let expiresAt = Date.now() + 110_000;
+  let token = mode === "session" ? `bks1.k.account.bot.1.machine.${expiresAt}.signature` : "test";
+  let sessionsIssued = 0;
   const desk = await FakeDesk.start(token);
   const gateway = createServer(async (req, res) => {
     const path = "/v1/machine/runtime";
+    if (req.url === "/v1/machine/session" && req.headers.authorization === "Bearer " + locator) {
+      if (sessionsIssued++) {
+        expiresAt = Date.now() + 900_000;
+        token = `bks1.k.account.bot.1.machine.${expiresAt}.renewed`;
+      }
+      const deliver = (challenge: string) => fetch("http://127.0.0.1:" + doorbellPort + "/doorbell", {
+        method: "POST", body: JSON.stringify({ session: { challenge, token, expiresAt } }),
+      });
+      const challenge = String(req.headers["x-bucky-challenge"]);
+      assert.equal((await deliver("wrong")).status, 403);
+      assert.equal((await deliver(challenge)).status, 204);
+      assert.equal((await deliver(challenge)).status, 403);
+      return res.writeHead(204).end();
+    }
+    if (req.url === "/v1/machine/auth" && req.headers.authorization === "Bearer " + token) {
+      return res.end(JSON.stringify({ claude: { env: { CLAUDE_CODE_OAUTH_TOKEN: "sk-ant-oat01-bucky-test" } }, git: {}, codex: null,
+        leases: { expiresAt, anthropic: "test-claude", tools: "test-tools", git: "test-git", logs: "test-logs", openai: "test-openai" } }));
+    }
     if (req.headers.authorization !== "Bearer " + token || req.headers["x-machine"] !== "test") return res.writeHead(401).end();
     if (req.method === "POST") {
       let body = "";
@@ -112,7 +133,7 @@ async function machine(t: TestContext, mode: "update" | "broken" | "corrupt" | "
       reports.push(JSON.parse(body));
       return res.writeHead(204).end();
     }
-    if (req.url === path) return res.end(JSON.stringify(target));
+    if (req.url === path) return res.end(JSON.stringify(mode === "session" ? null : target));
     if (req.url === path + "/" + pin.digest) return res.end(mode === "corrupt" ? "corrupt" : bytes);
     res.writeHead(404).end();
   }).listen(0, "127.0.0.1");
@@ -125,10 +146,10 @@ async function machine(t: TestContext, mode: "update" | "broken" | "corrupt" | "
   const claude = join(import.meta.dirname, "fake-claude.mjs");
   const codex = join(import.meta.dirname, "fake-codex.mjs");
   const config = { sprite: "test", url, project: { name: "test", dir: project }, desk: desk.url, tools: url, telemetry: url,
-    gateway: url, claude, codex, modelAuth: { kind: "subscription" }, hold: { doorbellPort } };
+    gateway: url, claude, codex, modelAuth: { kind: mode === "session" ? "gateway" : "subscription" }, hold: { doorbellPort } };
   writeFileSync(join(box, "config.json"), JSON.stringify(config));
   const env = {
-    PATH: process.env.PATH, HOME: home, BOT_TOKEN: token, CLAUDE_CODE_OAUTH_TOKEN: "fake",
+    PATH: process.env.PATH, HOME: home, BOT_TOKEN: mode === "session" ? locator : token, CLAUDE_CODE_OAUTH_TOKEN: "fake",
     FAKE_CLAUDE_LOG: join(home, "claude.log"), FAKE_CLAUDE_STATE: home,
     FAKE_CODEX_LOG: join(home, "codex.log"), FAKE_CODEX_STATE: home,
     BOX_MANAGED: "1",
@@ -159,8 +180,22 @@ async function machine(t: TestContext, mode: "update" | "broken" | "corrupt" | "
   });
   const until = (phase: Report["phase"]) => desk.until(phase, () => reports.some((r) => r.phase === phase));
   await desk.until("started", () => desk.of("one").some((f) => f.t === "started"));
-  return { desk, reports, until, turn, home, child, codex, claude, box, target };
+  return { desk, reports, until, turn, home, child, codex, claude, box, target, doorbellPort };
 }
+
+test("a managed launcher starts the Box with only a locator and keeps its session out of the CLI", async t => {
+  const { desk, home, until, doorbellPort } = await machine(t, "session");
+  await until("current");
+  const ring = await fetch("http://127.0.0.1:" + doorbellPort + "/doorbell", { method: "POST", body: "{}" });
+  assert.equal(ring.status, 202);
+  await desk.until("renewal", () => desk.frames.some(frame => frame.t === "renew" && frame.token.endsWith(".renewed")));
+  await desk.until("session reply", () => !!desk.finished("one"));
+  assert.equal(desk.connections, 1);
+  assert.equal(desk.finished("one")!.outcome.kind, "done");
+  const logged = readFileSync(join(home, "claude.log"), "utf8");
+  assert.match(logged, /local-[a-f0-9]{64}/);
+  assert.doesNotMatch(logged, /bkl1\.|bks1\.|test-claude|test-tools/);
+});
 
 test("box downloads during work and switches only after the autonomous result and journal acks", async (t) => {
   const { desk, until, reports, box } = await machine(t, "update");

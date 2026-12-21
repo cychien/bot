@@ -14,7 +14,7 @@ export function boxStart(env: Env, sprite: string, url: string, bot: string): Bo
   return {
     argv: ["python3", "-I", REMOTE, "bot", "--sprite", sprite, "--url", url, "--project", bot],
     env: {
-      ...(env.CLAUDE_CODE_OAUTH_TOKEN ? { CLAUDE_CODE_OAUTH_TOKEN: env.CLAUDE_CODE_OAUTH_TOKEN } : {}),
+      ...(env.MACHINE_SESSIONS !== "1" && env.CLAUDE_CODE_OAUTH_TOKEN ? { CLAUDE_CODE_OAUTH_TOKEN: env.CLAUDE_CODE_OAUTH_TOKEN } : {}),
       ...(env.OWNER_GIT_NAME && env.OWNER_GIT_EMAIL ? { BOT_GIT_NAME: env.OWNER_GIT_NAME, BOT_GIT_EMAIL: env.OWNER_GIT_EMAIL } : {}),
     },
     timeoutMs: STEP_TIMEOUT_MS,

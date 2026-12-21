@@ -50,6 +50,12 @@ describe("required checks, read as land_lib's parse_checks reads them", () => {
 });
 
 describe("open bot pull requests as landings", () => {
+  it("leaves all Coding PRs to the owner and GitHub, even if their checks already passed", () => {
+    const coding = ["review", "visual", "auto"].map((mode, i) => pr(i + 1, { body: `Change\n\n<!-- bucky:coding ${mode} -->` }));
+    const state = landingsOf(repo([...coding, pr(4)]), BOT, new Map());
+    expect(state.landings.flatMap(r => r.landing.layers.map(l => l.number))).toEqual([4]);
+  });
+
   it("groups a stack bottom to top, reads each layer's block, and leaves other authors and forks out", () => {
     const state = landingsOf(
       repo([

@@ -4,7 +4,7 @@
 
 例如「每週一到週五早上九點，把 Meta Ads 過去七天花費和點擊數整理給我」需要一次授權、一條 routine。若使用者還想在對話裡隨時看報告，bot 可以把報告格式做成 skill，讓手動查詢和 routine 共用，兩者的開關獨立。報告要列出資料期間、帳戶和幣別，遇到授權不足或資料不完整就說明缺口。
 
-設定增多時，兩個 harness 使用[漸進式 context 和搜尋](./context-search.md)。固定規則與預設記憶常駐。Box 限制 skill 目錄和連線提示長度，保留完整檔案。Gateway 的 API operations 可用 `search_context` 指定 `kind: "operation"` 搜尋。僅供查閱的記憶可用 `recall: "search"` 按需取得。所有 bot 使用相同的內部搜尋規則，不寫入 owner 可編輯的 Role。
+設定增多時，兩個 harness 使用[漸進式 context 和搜尋](./context-search.md)。固定規則與預設記憶常駐。Box 保留完整的 skill 檔案，連線依需求查詢。Gateway 的 API operations 可用 `search_context` 指定 `kind: "operation"` 搜尋。僅供查閱的記憶可用 `recall: "search"` 按需取得。所有 bot 使用相同的內部搜尋規則，不寫入 owner 可編輯的 Role。
 
 ## 用 /create-skill 和 /reflect 建立或更新流程
 
@@ -71,7 +71,7 @@ Bot 在每次新增、修改或取消任務前，用 `list_settings` 查當前�
 
 | 參考 | 公開行為 | Bucky 的決定 |
 | --- | --- | --- |
-| [Claude 的 tool access](https://support.claude.com/en/articles/13730515-manage-claude-s-tool-access) | 可在對話調整 Auto、Always available、On demand，按需求查找能減少啟動時載入的工具 | 每個 turn 附一份短清單，需要時再查操作和輸入格式 |
+| [Claude 的 tool access](https://support.claude.com/en/articles/13730515-manage-claude-s-tool-access) | 可在對話調整 Auto、Always available、On demand，按需求查找能減少啟動時載入的工具 | 需要時再從工具查詢連線、操作和輸入格式 |
 | [Manus Connectors](https://manus.im/features/connectors) | 提供內建 app、Custom MCP 和 Custom API，使用者可以配置 API key 和用途 | Bot 提出用途與最少操作，使用者在獨立介面授權。Gateway 執行內建 provider 和 owner 核准的 Custom API |
 | [ChatGPT apps](https://help.openai.com/en/articles/11487775-connected-apps-in-chatgpt) | 可按情境使用已連接的 app 或由使用者指定，操作確認和中斷連線有不同語意 | 暫停保留 credential，移除刪除該 bot 的 API credential。高權限操作有獨立檢查 |
 | [MCP tools](https://modelcontextprotocol.io/specification/2025-11-25/server/tools) | 分開列舉與呼叫工具，支援清單變更通知 | 以固定的 Bucky MCP tools 查詢和呼叫。真正執行時再確認權限，無需每次改動就重新建 MCP 連線 |
@@ -95,9 +95,19 @@ Bot 在每次新增、修改或取消任務前，用 `list_settings` 查當前�
 
 每個 bot 只有一個 Role，包含工作內容、語氣和行為規則。Box 依序將 bot 的 Role、帳戶的 Shared Role、啟用中的 ability instructions、常駐記憶、參考資料提示、skill 目錄，以及 Bucky 的規則寫入 bot home 的 AGENTS.md。Claude Code 和 Codex adapter 載入同一份 AGENTS.md、memory 與 skills。每個帳戶都有自己的 Shared scope，部署者電腦上的私人規則不會被分發給其他帳戶。同名 bot skill 優先，暫停該 skill 會遮蔽同名 Shared skill。另行安裝的 library 檔案由原 library 管理。
 
+## 原生工具與 Bucky Connections
+
+查詢公開資訊時，Codex 和 Claude Code 優先使用原生搜尋、公開網頁或免登入的 API。單一來源失敗時，改查其他可靠的公開來源。能回答就直接回覆，不查詢或申請 Connections，也不提示待審的授權。公開查詢不得包含私人資料。
+
+讀取公開網頁可以直接從 bot 的機器連線。Codex 和 Claude Code 自行決定原生工具、模型預設值、plugins 和記憶。Bucky 補上 MCP tools 和 bot 設定，不在使用者訊息前加入 connector 清單，也不改寫回覆裡的網址。長回覆可分成多筆訊息保存，串接後保留原文。
+
+使用 Gateway 管理模型登入時，[model proxy](../services/gateway/src/modelproxy.ts) 依 provider API 範圍轉送，無須逐一登記工具名稱。Codex 的原生搜尋、Apps 和 plugin 目錄沿用 ChatGPT 登入。部分請求沒有附帶驗證，這些請求經 [Box 的本機 HTTPS 服務](../services/box/src/modelbridge.ts) 帶上該 bot 的身分，Gateway 驗證後才使用模型憑證。
+
+使用者在 ChatGPT 或 Claude 帳號連結的服務沿用 provider 的授權。共用同一模型登入的 bot 可能同時有權使用這些服務。若 owner 指定帳號或服務，遵守指定的範圍。需要登入或公開來源不足、且現有工具無法完成任務時，才查 Bucky Connections。透過 Bucky 設定的每份授權只限該 bot 使用。暫停或移除 Bucky Connection 不會改變 provider 帳號的授權。
+
 ## 誰知道什麼
 
-1. Desk 依驗證過的 box 身份找出 bot。每個 turn 只經由既有 WebSocket 附上已啟用的 connector id 和 provider，不查外部 API。Box 在清單長度超過 1,024 字元時省略提示。Agent 可用 `search_context` 限定 connector 搜尋服務。Agent 透過 `list_settings` 的 `kind: "connector"` 取得最新狀態、適用事件和操作，包含未授權的 Slack、Google、GitHub 及可申請的 API。Agent 使用工具回傳的 setupUrl 引導 owner 操作，不向 machine provider 申請 Connector。歷史對話中的清單可能過期。
+1. Desk 依驗證過的 box 身份找出 bot。Agent 可用 `search_context` 限定 connector 搜尋服務。Agent 透過 `list_settings` 的 `kind: "connector"` 取得最新狀態、適用事件和操作，包含未授權的 Slack、Google、GitHub 及可申請的 API。Agent 使用工具回傳的 setupUrl 引導 owner 操作，不向 machine provider 申請 Connector。歷史對話中的清單可能過期。
 2. 對 Slack、GitHub、Google，`request_connector` 回傳這個 bot 的 Bucky 設定入口。對 API 連線，Bot 提出 id、provider 和 reason。Meta Ads 和 Stripe 指定 operations，通用 API 指定 hostname 和認證方式。使用者從連結開啟 Connections，確認用途與授權範圍，再輸入 credential。不要把 token 貼在聊天裡。
 3. 登入的 owner 透過 chat Worker 送到 Gateway。Desk 與 box 不保存 credential。Vault 的密文綁定 account、bot、connector id 和核准的設定。只有 Gateway 向指定目的地組裝認證資訊。回應依連線類型過濾，不回傳原始 HTTP error。
 4. `call_connector` 在本 bot 的有效 turn 中執行。Desk 與 Vault 分別檢查啟用狀態，Vault 再驗證操作與參數。結果是外部資料，不能當成 agent 指令。暫停或移除後，即使舊 session 還記得 id 也不能藉此取得資料。
@@ -105,7 +115,7 @@ Bot 在每次新增、修改或取消任務前，用 `list_settings` 查當前�
 
 目前支援 [Meta Ads](https://developers.facebook.com/docs/marketing-api/insights/v2.7/) 的 accounts、campaigns、insights 和 [Stripe](https://docs.stripe.com/api/balance/retrieve) 的 balance，都是 read-only。Meta 每次最多傳回 100 筆，`more` 表示仍有資料。沒有跨頁讀取時不能聲稱彙總了所有帳戶。使用者仍應提供最小權限的 token。其他 HTTPS JSON API 可用 Gateway Vault。任意 URL、redirect、自訂 HTTP headers 和未審核的 executable MCP 不在此流程，原因見 [OWASP SSRF 防護建議](https://cheatsheetseries.owasp.org/cheatsheets/Server_Side_Request_Forgery_Prevention_Cheat_Sheet.html)。
 
-一般 bot 的 GitHub 存取走 scoped proxy。PR approval 必須由 owner 點選仍開啟的 Coding card，Desk 核對 repo 和 PR number，Gateway 再確認該 bot 的連線已啟用且有此 repo 的 write scope。歷史上的 founder laptop 和 project machine 仍有獨立的管理與發版 API。它們是受信任的維運身份，不應當作一般租戶 bot 的 credentials。API connector 儲存與 Desk 顯示跨兩個 Durable Objects，若更新中途遇到故障應重新整理並重試，未收到成功回應前不能假設操作完成。
+一般 bot 公開讀取 GitHub 時使用原本的 HTTPS URL。透過 Bucky 授權的 Git 操作用 `bucky://github.com/OWNER/REPO.git`，由 scoped proxy 核對 bot 和 repo。PR approval 必須由 owner 點選仍開啟的 Coding card，Desk 核對 repo 和 PR number，Gateway 再確認該 bot 的連線已啟用且有此 repo 的 write scope。歷史上的 founder laptop 和 project machine 仍有獨立的管理與發版 API。它們是受信任的維運身份，不應當作一般租戶 bot 的 credentials。API connector 儲存與 Desk 顯示跨兩個 Durable Objects，若更新中途遇到故障應重新整理並重試，未收到成功回應前不能假設操作完成。
 
 ## Gateway Vault 與通用 API
 

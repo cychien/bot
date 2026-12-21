@@ -55,7 +55,7 @@ export function parseApp(text: string): AppContract {
   }
   const top = object(raw, CONTRACT_PATH, ["version", "targets"]);
   if (top.version !== VERSION) {
-    throw new ContractError(`${CONTRACT_PATH} says version ${JSON.stringify(top.version)}; this runtime reads version ${VERSION} (run make-preview to move it)`);
+    throw new ContractError(`${CONTRACT_PATH} says version ${JSON.stringify(top.version)}; this runtime reads version ${VERSION}`);
   }
   if (!Array.isArray(top.targets) || top.targets.length < 1 || top.targets.length > MAX_TARGETS) {
     throw new ContractError(`targets must list 1 to ${MAX_TARGETS} targets`);
@@ -160,7 +160,7 @@ function relativeDir(value: unknown, at: string): string {
   return dir;
 }
 
-function pagePath(value: unknown, at: string): string {
+export function pagePath(value: unknown, at: string): string {
   const path = text(value, at);
   const segments = path.split(/[?#]/)[0]!.split("/").slice(1);
   if (!path.startsWith("/") || path.startsWith("//") || path.includes("\\") || CONTROL.test(path) || segments.some((s) => s === "." || s === "..")) {
@@ -172,7 +172,7 @@ function pagePath(value: unknown, at: string): string {
 export function readApp(source: TreeSource): AppContract {
   if (source.kind === "commit") {
     const shown = spawnSync("git", ["-C", source.repoDir, "show", `${source.head}:${CONTRACT_PATH}`], { encoding: "utf8" });
-    if (shown.status !== 0) throw new ContractError(`${source.head.slice(0, 12)} has no ${CONTRACT_PATH}: run make-preview first`);
+    if (shown.status !== 0) throw new ContractError(`${source.head.slice(0, 12)} has no ${CONTRACT_PATH}. Add a version 2 preview contract first.`);
     return parseApp(shown.stdout);
   }
   const path = join(source.dir, CONTRACT_PATH);

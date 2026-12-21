@@ -64,7 +64,6 @@ export type Effect =
   | { skill: string; input?: string }
   | ({ command: string } & Record<string, unknown>)
   | { open: string }
-  | ({ connector: ConnectorId; op: "approve" | "comment" } & Record<string, unknown>)
   | { resolve: string; note?: string }
   | { undo: number | Record<string, unknown> };
 

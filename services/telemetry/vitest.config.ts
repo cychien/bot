@@ -7,6 +7,9 @@ const migrations = await readD1Migrations(new URL("./migrations", import.meta.ur
 const GATEWAY = `
 import { WorkerEntrypoint } from "cloudflare:workers";
 export class GatewayRpc extends WorkerEntrypoint {
+  async runtimeIdentity(token, scope) {
+    return token === "bks1.logs" && scope === "logs" ? { account: "aaaaaaaaaaaaaaaa", bot: "laptop", credential: "" } : null;
+  }
   async identify(token) {
     if (token === "bot-token") return { account: "owner", bot: "laptop", legacyMachine: "laptop" };
     if (token === "second") return { account: "aaaaaaaaaaaaaaaa", bot: "laptop" };

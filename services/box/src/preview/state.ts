@@ -15,7 +15,8 @@ export const PORT_LAST = 4998;
 
 export interface PreviewState {
   repo: string;
-  pr: number;
+  slug?: string;
+  pr: number | null;
   target: string;
   head: string;
   port: number;

@@ -227,6 +227,22 @@ export function limitedUntil(outcome: Outcome, now: number): number | null {
   return outcome.until !== null && outcome.until > now ? outcome.until : now + LIMIT_FALLBACK_MS;
 }
 
+// Leave room for the process and JSON escaping in a Desk storage row.
+export const MESSAGE_PART = 256 * 1024;
+
+export function* messageParts(text: string) {
+  let start = 0;
+  while (text.length - start > MESSAGE_PART) {
+    let end = start + MESSAGE_PART;
+    const newline = text.lastIndexOf("\n", end - 1);
+    if (newline >= start + MESSAGE_PART / 2) end = newline + 1;
+    else if (/[\uD800-\uDBFF]/.test(text[end - 1])) end--;
+    yield text.slice(start, end);
+    start = end;
+  }
+  yield text.slice(start);
+}
+
 /** The steps a turn's transcript keeps: the newest STEPS_KEPT of what it had and what arrived. */
 export const STEPS_KEPT = 300;
 

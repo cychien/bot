@@ -12,6 +12,7 @@
   "scripts": {
     "start": "node src/main.ts run",
     "typecheck": "tsc --noEmit",
+    "test:native": "node --test test/native.smoke.mjs",
     "test": "node --test --test-concurrency=1 test/*.test.ts"
   },
   "devDependencies": {

@@ -7,10 +7,10 @@ import { homedir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import type { Readable } from "node:stream";
 import { fileURLToPath } from "node:url";
-import { ContractError, landingPath, readApp, readTestValues, resolveEnvironment, type Target, type TreeSource } from "./app.ts";
+import { ContractError, landingPath, readApp, readTestValues, resolveEnvironment, type AppContract, type Target, type TreeSource } from "./app.ts";
 import { ConfigError, spriteIdentity } from "../config.ts";
 import { Jail, JAIL_FAILED, SPEC_VERSION, type ServeSpec, type ServiceTask, type Visit } from "./jail.ts";
-import { hostOf, LABEL_MAX, NameError, parseService, repoKey, serviceNames, serviceUrl, type Host, type ServiceName } from "./names.ts";
+import { draftService, hostOf, LABEL_MAX, NameError, parseService, repoKey, serviceNames, serviceUrl, type Host, type ServiceName } from "./names.ts";
 import { Platform, runFile, type Registered } from "./platform.ts";
 import { type PreviewState, StateDir } from "./state.ts";
 import type { DownOk, Failed, FailedStage, ShootOk, ShootRequest, ShotOk, StatusOk, StatusRow, UpOk, UpTarget } from "./wire.ts";
@@ -19,17 +19,19 @@ import { MAX_PNG_BYTES, type ShotFrame } from "./shoot.ts";
 export const HEALTH_S = 180;
 export const HEALTH_EVERY_MS = 1000;
 export const INSPECT_EVERY_MS = 5000;
+export const DRAFT_LIFETIME_MS = 24 * 60 * 60_000;
 
 /** This machine cannot serve a preview; the message says what is missing. */
 export class Unavailable extends Error {}
 
-export interface UpRequest {
+export type UpRequest = {
   repoDir: string;
+  contract?: AppContract;
   source: TreeSource;
-  pr: number;
-  /** One target of the contract, for a person trying it; land boots them all. */
-  only: string | null;
-}
+} & (
+  | { pr: number; slug?: string; only: string | null }
+  | { pr: null; draft: string; slug?: never; only: string; checkLink?: (origin: string) => Promise<void> }
+);
 
 export interface Probe {
   status: number;
@@ -71,9 +73,9 @@ export function upPlan(names: readonly ServiceName[], have: readonly Have[], hea
  * preview service with no state whose name carries the repository's key, or a key cut from it when the host label
  * forced a cut. A key another repository's state holds is never this one's. Pure. */
 export function sweepPlan(repo: string, keep: ReadonlySet<number>, have: readonly Have[], registered: readonly Registered[], isPreview: (argv: readonly string[]) => boolean, host: Host): ServiceName[] {
-  const fromState = have.filter((h) => h.state.repo === repo && !keep.has(h.state.pr)).map((h) => h.service);
+  const fromState = have.filter((h) => h.state.pr !== null && !h.state.slug && h.state.repo === repo && !keep.has(h.state.pr)).map((h) => h.service);
   const known = new Set(have.map((h) => h.service as string));
-  const claimed = new Set(have.filter((h) => h.state.repo !== repo).map((h) => parseService(h.service)!.key));
+  const claimed = new Set(have.filter((h) => h.state.pr !== null && h.state.repo !== repo).map((h) => parseService(h.service)!.key));
   const key = repoKey(repo);
   const tail = `--${host.sprite}--default--${host.org}`.length;
   // A cut keeps as much of the key as the longest target name allows, and drops at most one trailing dash.
@@ -81,7 +83,7 @@ export function sweepPlan(repo: string, keep: ReadonlySet<number>, have: readonl
   const ours = (found: string, pr: number) => found === key || (key.startsWith(found) && found.length >= shortestCut(pr) && key.length > found.length);
   const orphans = registered.flatMap((r) => {
     const parsed = parseService(r.name);
-    if (!parsed || known.has(r.name) || !isPreview(r.argv) || keep.has(parsed.pr) || claimed.has(parsed.key)) return [];
+    if (!parsed || parsed.pr === null || known.has(r.name) || !isPreview(r.argv) || keep.has(parsed.pr) || claimed.has(parsed.key)) return [];
     return ours(parsed.key, parsed.pr) ? [parsed.service] : [];
   });
   return [...new Set([...fromState, ...orphans])].sort();
@@ -148,29 +150,41 @@ export class PreviewRuntime {
 
   async up(request: UpRequest): Promise<UpOk | Failed> {
     const began = this.deps.now();
+    if (request.pr === null && !this.deps.platform.canExpose) return failed("contract", request.only, "A draft link requires a connected Sprite.");
     let contract;
     try {
-      contract = readApp(request.source);
+      contract = request.contract ?? readApp(request.source);
     } catch (error) {
       if (error instanceof ContractError) return failed("contract", null, error.message);
       throw error;
     }
-    const repo = repoName(request.repoDir);
+    const repo = request.pr === null ? request.draft : repoName(request.repoDir);
     const head = request.source.head;
+    const candidates = request.pr === null ? contract.targets.filter(t => t.name === request.only) : contract.targets;
     let names: ServiceName[];
     try {
-      names = serviceNames(repo, request.pr, contract.targets.map((t) => t.name), this.deps.host);
+      names = request.pr === null ? [draftService(request.draft, this.deps.host)]
+        : serviceNames(repo, request.pr, candidates.map((t) => t.name), this.deps.host);
     } catch (error) {
       if (error instanceof NameError) return failed("contract", null, error.message);
       throw error;
     }
-    const chosen = contract.targets.flatMap((target, i) => (request.only === null || request.only === target.name ? [{ target, service: names[i]! }] : []));
+    const chosen = candidates.flatMap((target, i) => (request.only === null || request.only === target.name ? [{ target, service: names[i]! }] : []));
     if (chosen.length === 0) return failed("contract", request.only, `.preview/app.json declares no target ${request.only}`);
     const have = this.deps.state.list().filter((h) => h.state.repo === repo && h.state.pr === request.pr);
+    if (have.some(h => h.state.slug && h.state.slug.toLowerCase() !== request.slug?.toLowerCase())) {
+      return failed("contract", null, "A different repository already owns this preview URL.");
+    }
     const plan = upPlan(names, have, head);
-    const testValues = readTestValues(join(this.deps.testValuesDir, `${repo}.json`));
+    const testValues = request.pr === null ? new Map<string, string>() : readTestValues(join(this.deps.testValuesDir, `${repo}.json`));
     const releases = chosen.map((c) => c.service).sort().map((service) => this.deps.state.lock(service));
     try {
+      for (const { service } of chosen) {
+        const current = this.deps.state.read(service);
+        if (current && (current.repo !== repo || current.slug?.toLowerCase() !== request.slug?.toLowerCase())) {
+          return failed("contract", null, "A different preview already owns this service.");
+        }
+      }
       const settled = await Promise.allSettled(chosen.map(({ target, service }) => this.boot(request.source, target, service, testValues)));
       const ready = settled.flatMap((s) => (s.status === "fulfilled" && !("failed" in s.value) ? [s.value] : []));
       const rejected = settled.find((s): s is PromiseRejectedResult => s.status === "rejected");
@@ -182,15 +196,22 @@ export class PreviewRuntime {
       }
       try {
         if (this.deps.platform.canExpose) for (const { answer } of ready) await this.deps.platform.expose(answer.service as ServiceName);
+        if (request.pr === null) await request.checkLink?.(new URL(ready[0]!.answer.url).origin);
       } catch (error) {
         for (const r of ready) if (r.started) await this.putBack(r.answer.service as ServiceName, r.started.previous, r.started.port);
         throw error;
       }
       for (const { answer, started } of ready) {
         const service = answer.service as ServiceName;
-        if (!started) continue;
+        if (!started) {
+          if (request.pr === null) {
+            const current = this.deps.state.read(service)!;
+            this.deps.state.write(service, { ...current, booted_at: new Date(this.deps.now()).toISOString() });
+          }
+          continue;
+        }
         await this.task({ v: SPEC_VERSION, kind: "switch", service, head });
-        this.deps.state.write(service, { repo, pr: request.pr, target: answer.name, head, port: started.port, url: answer.url, booted_at: new Date(this.deps.now()).toISOString() });
+        this.deps.state.write(service, { repo, slug: request.slug, pr: request.pr, target: answer.name, head, port: started.port, url: answer.url, booted_at: new Date(this.deps.now()).toISOString() });
       }
       if (request.only === null) for (const service of plan.drop) await this.takeDown(service);
       const targets = ready.map((r) => r.answer);
@@ -370,13 +391,17 @@ export class PreviewRuntime {
     const repo = repoName(repoDir);
     const plan = sweepPlan(repo, keep, this.deps.state.list(), await this.deps.platform.list(), (argv) => this.deps.jail.isService(argv), this.deps.host);
     for (const service of plan) await this.takeDown(service);
-    return { down: plan.map((service) => ({ service, pr: parseService(service)!.pr })) };
+    return { down: plan.map((service) => ({ service, pr: parseService(service)!.pr! })) };
   }
 
   /** Private first, because the public setting stays with the name; each step is fine when already done. */
-  private async takeDown(service: ServiceName): Promise<void> {
+  private async takeDown(service: ServiceName, expected?: PreviewState): Promise<void> {
     const release = this.deps.state.lock(service);
     try {
+      if (expected) {
+        const current = this.deps.state.read(service);
+        if (!current || current.slug !== expected.slug || current.pr !== expected.pr || current.head !== expected.head || current.booted_at !== expected.booted_at) return;
+      }
       if (this.deps.platform.canExpose) await this.deps.platform.conceal(service);
       await this.deps.platform.remove(service);
       await this.task({ v: SPEC_VERSION, kind: "remove", service });
@@ -387,16 +412,41 @@ export class PreviewRuntime {
     }
   }
 
+  async stopDraft(key: string) {
+    const service = draftService(key, this.deps.host);
+    const state = this.deps.state.read(service);
+    if (state?.pr === null) await this.takeDown(service, state);
+  }
+
+  async collect(closed: (slug: string, number: number) => Promise<boolean>, removeDrafts = false) {
+    const pulls = new Map<string, Promise<boolean>>();
+    for (const { service, state } of this.deps.state.list()) {
+      const key = state.pr === null ? service : `${state.slug}#${state.pr}`;
+      try {
+        if (state.pr === null) {
+          if (removeDrafts || this.deps.now() - Date.parse(state.booted_at) >= DRAFT_LIFETIME_MS) await this.takeDown(service, state);
+          continue;
+        }
+        if (!state.slug) continue;
+        if (!pulls.has(key)) pulls.set(key, closed(state.slug, state.pr));
+        if (await pulls.get(key)) await this.takeDown(service, state);
+      } catch (error) {
+        console.error(`Preview cleanup for ${key} will retry:`, (error as Error).message);
+      }
+    }
+  }
+
   async status(): Promise<StatusOk> {
     const registered = await this.deps.platform.list();
     const rows: StatusRow[] = [];
     for (const { service, state } of this.deps.state.list()) {
+      if (state.pr === null) continue;
       const r = registered.find((x) => x.name === service);
       rows.push({ service, repo: state.repo, pr: state.pr, target: state.target, head: state.head, url: state.url, public: r?.exposure === "public", ready: r !== undefined && (await this.healthy(state.port, "/", state.head)) });
     }
     for (const r of registered) {
       const parsed = parseService(r.name);
-      if (!parsed || !this.deps.jail.isService(r.argv) || rows.some((row) => row.service === r.name)) continue;
+      if (!parsed || parsed.pr === null || !this.deps.jail.isService(r.argv) || rows.some((row) => row.service === r.name)) continue;
       rows.push({ service: r.name, repo: null, pr: parsed.pr, target: parsed.target, head: null, url: serviceUrl(parsed.service, this.deps.host).href, public: r.exposure === "public", ready: false });
     }
     return { sprite: this.deps.host.sprite, previews: rows };
@@ -433,7 +483,7 @@ export function archiveOf(source: TreeSource): Readable {
 
 /** The runtime of this Sprite, or Unavailable. Reads the box's config for the Sprite's name, its gateway, and `sprite-env`,
  * and BOT_TOKEN from its file, which the jail never sees. */
-export function connect(agents: string = join(homedir(), ".agents")): PreviewRuntime {
+export function connect(agents: string = join(homedir(), ".agents"), env = process.env): PreviewRuntime {
   let identity;
   try {
     identity = spriteIdentity(join(agents, "box"));
@@ -446,8 +496,10 @@ export function connect(agents: string = join(homedir(), ".agents")): PreviewRun
     throw new Unavailable("this Sprite has no preview user or /srv/preview: run project.py new again");
   }
   const tokenPath = join(agents, "secrets", "BOT_TOKEN");
-  const token = existsSync(tokenPath) ? readFileSync(tokenPath, "utf8").trim() || null : null;
-  const gateway = token === null ? null : { url: identity.gateway.href.replace(/\/$/, ""), token };
+  const token = env.BOT_TOKEN?.trim() || (existsSync(tokenPath) && readFileSync(tokenPath, "utf8").trim()) || null;
+  const local = env.BOT_GATEWAY_URL ?? "";
+  const url = token?.startsWith("local-") ? (/^http:\/\/127\.0\.0\.1:\d+$/.test(local) ? local : null) : identity.gateway.origin;
+  const gateway = token && !token.startsWith("bkl1.") && url ? { url, token } : null;
   const state = new StateDir(join(agents, "preview"));
   return new PreviewRuntime({
     host: hostOf(identity.url),

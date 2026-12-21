@@ -10,6 +10,9 @@ import { z } from "zod";
 import { cardView } from "../../src/catalog";
 import type { CardView } from "../../src/clientwire";
 import { cardAction, explain } from "./api";
+import { GitPullRequestIcon } from "@hugeicons/core-free-icons";
+import { ButtonAnchor } from "./ui/button";
+import { Icon } from "./ui/icon";
 import { Checkbox } from "./ui/field";
 
 const tone = z.enum(["normal", "muted", "warn", "good"]).nullish();
@@ -20,6 +23,7 @@ const catalog = defineCatalog(schema, {
   components: {
     Stack: { props: z.object({ gap }), slots: ["default"], description: "Children top to bottom" },
     Row: { props: z.object({ gap, align: z.enum(["start", "end", "between"]).nullish() }), slots: ["default"], description: "Children side by side" },
+    PullRequest: { props: z.object({ title: text, repo: text, number: z.number(), additions: z.number().nullish(), deletions: z.number().nullish(), preview: text, open: z.boolean() }), description: "GitHub pull request and optional preview" },
     Heading: { props: z.object({ text }), description: "A heading" },
     Text: { props: z.object({ text, tone }), description: "A line of text" },
     Markdown: { props: z.object({ text }), description: "Markdown, without raw HTML or images" },
@@ -47,6 +51,23 @@ const { registry } = defineRegistry(catalog, {
   components: {
     Stack: ({ props, children }) => <div className={`jr-stack jr-gap-${props.gap ?? "m"}`}>{children}</div>,
     Row: ({ props, children }) => <div className={`jr-row jr-gap-${props.gap ?? "s"} jr-align-${props.align ?? "start"}`}>{children}</div>,
+    PullRequest: ({ props: { title, repo, number, additions, deletions, preview, open } }) => {
+      const url = repo && /^[\w.-]+\/[\w.-]+$/.test(repo) && !repo.split("/").some(part => part === "." || part === "..") && Number.isSafeInteger(number) && number > 0
+        ? `https://github.com/${repo}/pull/${number}` : null;
+      return <div className="flex min-w-0 flex-col items-start gap-1">
+        <h3>{title}</h3>
+        <div className="flex w-full items-start gap-1.5 text-14 text-ink-2">
+          <Icon icon={GitPullRequestIcon} size={16} className="mt-0.5 shrink-0 text-ok" />
+          <span className="min-w-0 [overflow-wrap:anywhere]">{repo} #{number}
+            {additions != null && deletions != null && <> · <span className="whitespace-nowrap"><span className="text-ok">+{additions}</span> <span className="text-bad-ink">-{deletions}</span></span></>}
+          </span>
+        </div>
+        <div className="mt-2 flex flex-wrap gap-2">
+          {url && <ButtonAnchor variant="primary" size="sm" href={url} target="_blank" rel="noreferrer">View PR</ButtonAnchor>}
+          {open && https(preview) && <ButtonAnchor size="sm" href={preview!} target="_blank" rel="noreferrer">Preview</ButtonAnchor>}
+        </div>
+      </div>;
+    },
     Heading: ({ props }) => <h3>{shown(props.text)}</h3>,
     Text: ({ props }) => <p className={`card-detail jr-tone-${props.tone ?? "normal"}`}>{shown(props.text)}</p>,
     Markdown: ({ props }) => (
@@ -222,7 +243,6 @@ export function AbilityCard({ card, host }: { card: CardView; host: CardHost }) 
         const url = https(params.open);
         if (url) window.open(url, "_blank", "noopener");
       },
-      "bucky.connector": remote("bucky.connector"),
       "bucky.resolve": remote("bucky.resolve"),
       "bucky.undo": remote("bucky.undo"),
       "bucky.command": async () => setProblem("This button is not available yet."),

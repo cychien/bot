@@ -4,7 +4,7 @@
 // never handed out: the repository's scripts and hooks run on every machine, so a session alone must not change them.
 import type { LibraryChange, LibraryFile, LibraryRefusal, LibrarySaved, LibraryTree } from "./contract";
 import type { Env } from "./env";
-import { GitHubFailure, aim, appJwt, expect, github, installation, installationToken, mint, repoName, type RepoName } from "./github";
+import { GitHubFailure, aim, landJwt, expect, github, installation, installationToken, mint, repoName, type RepoName } from "./github";
 
 export const INSTRUCTIONS_PATH = "global/AGENTS.md";
 export const LIBRARY_LIMITS = { files: 50, deletes: 500, fileBytes: 512 * 1024, totalBytes: 1024 * 1024, pathChars: 300 };
@@ -175,7 +175,7 @@ export function commitChange(env: Env, change: LibraryChange, device: string): P
     const repo = repoOf(env);
     const branch = branchOf(env);
     const read = await readToken(env, repo);
-    const jwt = await appJwt(env, Date.now());
+    const jwt = await landJwt(env, Date.now());
     const found = await installation(repo, jwt);
     if (!found) throw new LibraryError(`The land App is not installed on ${repo.owner}/${repo.name}.`);
     const write = (await mint(found.id, repo, "library", jwt)).token;

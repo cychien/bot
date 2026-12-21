@@ -31,8 +31,11 @@ import type { Recipe, ConnectorEdit } from "./connectors/recipes";
 import { slackCall } from "./connectors/slack";
 import type { SlackLinkView } from "./connector";
 import { type SlackHook, SlackStore } from "./connectors/slackstore";
+import { CodingPulls, type CodingSignal, type Publication } from "./pulls";
 import { gitAccess, installationRepos, refreshedOwner, type GithubScope, type InstalledRepo, type OwnerToken } from "./connectors/github";
-import { github, repoName } from "./github";
+import type { CodingRepository } from "./connector";
+import { codingRepository } from "./coding";
+import { github, repoName, connectionToken, expect, GitHubFailure } from "./github";
 import { type GithubConnectionView, type GithubLinkView, GithubStore, type RepoPick } from "./connectors/githubstore";
 import {
   type CalendarEvent,
@@ -71,12 +74,14 @@ type LoginRow = { id: string; provider: ModelProvider; kind: ModelLoginView["kin
 const view = (row: LoginRow): ModelLoginView => ({ id: row.id, provider: row.provider, kind: row.kind, label: row.label, state: row.state, createdAt: row.created_at });
 
 export class Vault extends DurableObject<Env> {
+  private pulls: CodingPulls;
   private connectors: ConnectorStore;
   private refreshing = new Map<string, Promise<Lent | NotLent>>();
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
     const sql = ctx.storage.sql;
+    this.pulls = new CodingPulls(sql, env);
     this.connectors = new ConnectorStore(sql, env);
     sql.exec("CREATE TABLE IF NOT EXISTS bots (bot TEXT PRIMARY KEY, epoch INTEGER NOT NULL, ended_at INTEGER)");
     sql.exec(
@@ -89,6 +94,7 @@ export class Vault extends DurableObject<Env> {
       sql.exec("ALTER TABLE model_recovery ADD COLUMN transient INTEGER NOT NULL DEFAULT 0");
     }
     sql.exec("CREATE TABLE IF NOT EXISTS model_pending (id TEXT PRIMARY KEY, sealed TEXT NOT NULL, expires_at INTEGER NOT NULL)");
+    sql.exec("CREATE TABLE IF NOT EXISTS coding_setup (repo INTEGER PRIMARY KEY, installation INTEGER, bot TEXT, slug TEXT, login TEXT, pr INTEGER, plan TEXT, expires INTEGER)");
     sql.exec("CREATE TABLE IF NOT EXISTS owner_signins (provider TEXT PRIMARY KEY, login TEXT NOT NULL, sealed TEXT NOT NULL, at INTEGER NOT NULL)");
   }
 
@@ -104,6 +110,8 @@ export class Vault extends DurableObject<Env> {
   }
 
   async ownerGithubForget(): Promise<void> {
+    this.pulls.forget();
+    this.ctx.storage.sql.exec("DELETE FROM coding_setup");
     this.ctx.storage.sql.exec("DELETE FROM owner_signins WHERE provider = 'github'");
   }
 
@@ -115,7 +123,7 @@ export class Vault extends DurableObject<Env> {
 
   async #githubToken(account: AccountId): Promise<OwnerToken | { error: string }> {
     const sealed = this.githubSeal();
-    if (!sealed) return { error: "Sign in to GitHub as yourself first, from the bot's settings, so an approval is yours." };
+    if (!sealed) return { error: "Sign in to GitHub to verify repository access." };
     const key = `${account}:owner_signins:github`;
     const token = JSON.parse(await unseal(await kek(this.env), key, sealed)) as OwnerToken;
     if (this.githubSeal() !== sealed) return { error: "Your GitHub sign-in changed. Try again." };
@@ -130,21 +138,6 @@ export class Vault extends DurableObject<Env> {
       return saved.rowsWritten ? next : { error: "Your GitHub sign-in changed. Try again." };
     })().finally(() => { this.#refreshingGithub = undefined; });
     return this.#refreshingGithub;
-  }
-
-  async githubApproveAsOwner(account: AccountId, bot: BotId, repo: string, number: number): Promise<{ ok: true } | { error: string }> {
-    const target = repoName(repo);
-    if (!target) return { error: "That is not a pull request." };
-    const token = await this.#githubToken(account);
-    if ("error" in token) return token;
-    const access = gitAccess(await this.#effectiveConnection(bot, token), target, "write");
-    if ("status" in access) return { error: access.message };
-    if (!this.connectors.enabled(bot, "github")) return { error: "This bot's GitHub connection is paused." };
-    const response = await github(`/repos/${repo}/pulls/${number}/reviews`, token.access, { method: "POST", body: { event: "APPROVE" } });
-    if (response.ok) return { ok: true };
-    if (response.status === 401) return { error: "GitHub no longer takes your sign-in. Sign in to GitHub as yourself again from the bot's settings." };
-    const said = (await response.json().catch(() => ({}))) as { message?: string };
-    return { error: `GitHub did not take the approval: ${said.message ?? response.status}.` };
   }
 
   async epochs(): Promise<Record<string, number>> {
@@ -178,6 +171,8 @@ export class Vault extends DurableObject<Env> {
   }
 
   async endBot(bot: BotId, account?: AccountId): Promise<void> {
+    this.pulls.forget(bot);
+    this.ctx.storage.sql.exec("DELETE FROM coding_setup WHERE bot = ?", bot);
     this.connectors.clear(bot);
     this.ctx.storage.sql.exec("UPDATE bots SET ended_at = ? WHERE bot = ? AND ended_at IS NULL", Date.now(), bot);
     if (account) await this.slack(account).detach(bot, Date.now());
@@ -301,7 +296,82 @@ export class Vault extends DurableObject<Env> {
     return found && enabled() ? { installation: found.installation, repos: found.repos } : null;
   }
 
+  async trackPull(publication: Publication, revise: boolean, pending: boolean) {
+    const login = this.github().installer(publication.installation);
+    if (!login) return "Reconnect this GitHub installation.";
+    const error = this.pulls.register(publication, login, revise, pending);
+    if (!error) await this.schedule();
+    return error;
+  }
+
+  async codingSignal(signal: CodingSignal) {
+    if (this.pulls.signal(signal)) await this.schedule();
+  }
+
+  private async codingToken(p: Publication, login: string) {
+    const repo = repoName(p.slug);
+    if (!repo || this.github().installer(p.installation) !== login) return null;
+    const access = gitAccess(await this.githubScope(p.account, p.bot, null), repo, "write");
+    if ("status" in access || access.id !== p.repo || access.installation !== p.installation) return null;
+    const token = await connectionToken(this.env, p.installation, repo, p.repo, "write", Date.now());
+    return "error" in token ? null : token;
+  }
+
+  readonly #enablingCoding = new Set<number>();
+
+  async githubCoding(account: AccountId, bot: BotId, slug: string, id: number, plan: Extract<CodingRepository, { state: "enable" }> | null,
+    pending?: { installation: number; login: string }): Promise<CodingRepository | { error: string }> {
+    const repo = repoName(slug);
+    if (!repo) return { error: "Select a repository." };
+    const token = await this.#githubToken(account);
+    if ("error" in token) return token;
+    const scope = await this.#effectiveConnection(bot, token);
+    const access = gitAccess(scope, repo, "write");
+    if ("status" in access) return { error: access.message };
+    if (id !== access.id || !this.connectors.enabled(bot, "github") ||
+        (pending && (pending.installation !== access.installation || pending.login !== token.login))) return { error: "GitHub access changed. Check the connection." };
+    const sql = this.ctx.storage.sql;
+    if (plan && this.#enablingCoding.has(id)) return { error: "Already enabling pull requests. Check again shortly." };
+    if (plan) this.#enablingCoding.add(id);
+    try {
+      const auth = await connectionToken(this.env, access.installation, repo, id, "read", Date.now());
+      if ("error" in auth) return { error: auth.message };
+      const read = auth.token;
+      if (!pending) {
+        const [held] = sql.exec<{ pr: number }>("SELECT pr FROM coding_setup WHERE repo = ? AND installation = ? AND login = ? AND expires > ?", id, access.installation, token.login, Date.now()).toArray();
+        if (held) {
+          const response = await github(`/repos/${slug}/pulls/${held.pr}`, read);
+          const pull = await expect<{ state: string }>(response, "Setup pull request");
+          if (pull.state === "open") return { state: "review", number: held.pr };
+        }
+      }
+      const result = await codingRepository({ repo, id, owner: token.access, login: token.login, read, appId: this.env.GITHUB_APP_ID! }, plan, !!pending);
+      if (result.state === "review") {
+        sql.exec("INSERT OR REPLACE INTO coding_setup VALUES (?, ?, ?, ?, ?, ?, ?, ?)", id, access.installation, bot, slug, token.login, result.number, JSON.stringify(plan), Date.now() + 7 * 86400_000);
+      } else if (result.state === "ready") sql.exec("DELETE FROM coding_setup WHERE repo = ?", id);
+      return result;
+    } catch (error) {
+      if (!(error instanceof GitHubFailure)) throw error;
+      if (error.status === 403 && /resource not accessible|permission/i.test(error.message)) {
+        return { error: "Check the GitHub App’s Administration and Workflows permissions for this repository." };
+      }
+      return { error: error.message };
+    } finally {
+      if (plan) this.#enablingCoding.delete(id);
+    }
+  }
+
+  async finishCodingSetup(account: AccountId, installation: number, id: number, number: number, merged: boolean) {
+    const [held] = this.ctx.storage.sql.exec<{ bot: BotId; slug: string; login: string; plan: string; expires: number }>(
+      "DELETE FROM coding_setup WHERE repo = ? AND installation = ? AND pr = ? RETURNING bot, slug, login, plan, expires", id, installation, number,
+    ).toArray();
+    if (!held || !merged || held.expires < Date.now()) return;
+    return this.githubCoding(account, held.bot, held.slug, id, JSON.parse(held.plan), { installation, login: held.login });
+  }
+
   async githubDetach(bot: BotId): Promise<{ ok: true }> {
+    this.pulls.forget(bot);
+    this.ctx.storage.sql.exec("DELETE FROM coding_setup WHERE bot = ?", bot);
     this.connectors.clear(bot, "github");
     this.github().detach(bot);
     return { ok: true };
@@ -388,11 +458,27 @@ export class Vault extends DurableObject<Env> {
       });
   }
 
-  /** Keeps each link's Gmail watch while a bot is given Gmail (renewed about daily, stopped when none is), and announces
-   * Calendar events about to start to the bots given Calendar. */
+  private async schedule() {
+    const google = await this.ctx.storage.get<number>("google_due") ??
+      (GoogleStore.account(this.ctx.storage.sql) ? await this.ctx.storage.getAlarm() : null);
+    const next = Math.min(google || Infinity, this.pulls.next() ?? Infinity);
+    if (Number.isFinite(next)) await this.ctx.storage.setAlarm(Math.max(Date.now() + 1, next));
+    else await this.ctx.storage.deleteAlarm();
+  }
+
   async alarm(): Promise<void> {
+    const google = await this.ctx.storage.get<number>("google_due");
+    if (google === undefined || this.pulls.next() === null || (google > 0 && google <= Date.now())) await this.refreshGoogle();
+    await this.pulls.run((p, login) => this.codingToken(p, login));
+    await this.schedule();
+  }
+
+  private async refreshGoogle(): Promise<void> {
     const account = GoogleStore.account(this.ctx.storage.sql) as AccountId | null;
-    if (!account) return;
+    if (!account) {
+      await this.ctx.storage.put("google_due", 0);
+      return;
+    }
     const store = this.google(account);
     const now = Date.now();
     for (const link of store.watches()) {
@@ -457,15 +543,18 @@ export class Vault extends DurableObject<Env> {
     const account = GoogleStore.account(this.ctx.storage.sql) as AccountId | null;
     if (!account) return;
     const at = Date.now();
-    if (now) return this.ctx.storage.setAlarm(at + 1_000);
+    if (now) {
+      await this.ctx.storage.put("google_due", at + 1000);
+      return this.schedule();
+    }
     const links = this.google(account).watches();
     const due = [
       ...(links.some((l) => l.calendar.length) ? [at + SOON_EVERY_MS] : []),
       ...links.filter((l) => l.gmail.length && l.watchExpires !== null).map((l) => Math.max(at + 60_000, l.watchExpires! - WATCH_RENEW_LEFT_MS)),
       ...(links.some((l) => l.gmail.length && l.watchExpires === null && this.env.GOOGLE_PUSH_TOPIC) ? [at + 3_600_000] : []),
     ];
-    if (due.length) await this.ctx.storage.setAlarm(Math.min(...due));
-    else await this.ctx.storage.deleteAlarm();
+    if (due.length) await this.ctx.storage.put("google_due", Math.min(...due));
+    else await this.ctx.storage.put("google_due", 0);
   }
 
   private async googleToken(store: GoogleStore, subject: string): Promise<{ token: string } | { error: string }> {

@@ -1,5 +1,5 @@
 // An ability's cards in a bot's chat (spec/ability.md, Cards): the bot shows one of an ability it has, with data its
-// fields allow; the owner's buttons close it, undo a change, or approve as themselves; the bot hears how it
+// fields allow; the owner's buttons close it, or undo a change; the bot hears how it
 // ended; and a card stored before abilities drew cards still reads.
 import { env, runInDurableObject } from "cloudflare:test";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -46,9 +46,29 @@ describe("the bot's show_card", () => {
     await working();
     const answer = await bucky("show_card", { ability: "coding", card: "change-ready", data: READY });
     const [card] = await shown();
-    expect(answer).toEqual({ ok: true, text: `Shown as card ${card!.id}. Change it with update_card; close it with an outcome: approved, changes-asked, closed.` });
-    expect(card).toEqual({ id: card!.id, ability: "coding", card: "change-ready", data: { ...READY, preview: null, shots: null }, state: "open", outcome: null });
+    expect(answer).toEqual({ ok: true, text: `Shown as card ${card!.id}. Change it with update_card; close it with an outcome: changes-asked, closed.` });
+    expect(card).toEqual({ id: card!.id, ability: "coding", card: "change-ready", data: { ...READY, preview: null, shots: null, head: null, additions: null, deletions: null }, state: "open", outcome: null });
     expect(card!.id).toMatch(/^a:[0-9a-f-]{36}$/);
+  });
+
+  it("runs follow-ups once in a PR conversation and settles the latest card on merge", async () => {
+    const { box } = await working();
+    const deskBot = desk(env);
+    const event = { repo: READY.repo, number: READY.number, head: "a".repeat(40) };
+    const repair = { ...event, type: "repair" as const, id: "delivery", reasons: ["failed CI", "review feedback"] };
+    expect(await deskBot.coding("other", repair)).toBe(false);
+    await bucky("show_card", { ability: "coding", card: "change-ready", data: READY });
+    await bucky("show_card", { ability: "coding", card: "change-ready", data: { ...READY, head: event.head } });
+    expect((await shown()).map(c => c.outcome)).toEqual(["Updated", null]);
+    for (const id of ["delivery", "delivery", "comment"]) expect(await deskBot.coding("brew-site", { ...repair, id })).toBe(true);
+    const turns = await rows("SELECT text, session FROM turns WHERE id GLOB 'e:*:coding:*'");
+    expect(turns).toHaveLength(2);
+    expect(turns[0]!.session).toEqual(turns[1]!.session);
+    expect(turns[0]!.text).toContain(READY.url);
+    expect(turns[0]!.text).toContain(event.head);
+    expect(box.turns().some(t => t.session.id === turns[0]!.session)).toBe(true);
+    expect(await deskBot.coding("brew-site", { ...event, type: "merged" })).toBe(true);
+    expect((await shown()).map(c => c.outcome)).toEqual(["Updated", "Merged"]);
   });
 
   it("blocks a historical card while its ability is off, then allows it in the same conversation", async () => {
@@ -85,7 +105,7 @@ describe("the bot's show_card", () => {
     const id = (await shown())[0]!.id;
     expect(await bucky("update_card", { card: id, data: { preview: "https://pr-12.preview.example" } })).toEqual({ ok: true, text: `Card ${id} updated.` });
     expect((await shown())[0]!.data).toMatchObject({ title: "Make the hero blue", preview: "https://pr-12.preview.example" });
-    expect(await bucky("update_card", { card: id, outcome: "shipped" })).toEqual({ ok: false, text: "shipped is not one of this card's outcomes: approved, changes-asked, closed." });
+    expect(await bucky("update_card", { card: id, outcome: "shipped" })).toEqual({ ok: false, text: "shipped is not one of this card's outcomes: changes-asked, closed." });
     expect(await bucky("update_card", { card: id, outcome: "closed" })).toEqual({ ok: true, text: `Card ${id} updated.` });
     expect((await shown())[0]).toMatchObject({ state: "closed", outcome: "Closed" });
     expect(await bucky("update_card", { card: id, outcome: "closed" })).toEqual({ ok: false, text: `Card ${id} is closed already.` });
@@ -94,34 +114,34 @@ describe("the bot's show_card", () => {
 });
 
 describe("the owner's buttons", () => {
+  it("directs approval to GitHub, including legacy buttons and forged outcomes", async () => {
+    await working();
+    await gateway().signOwnerIn("cychien");
+    const head = "a".repeat(40);
+    const data = { ...READY, head, additions: 9, deletions: 14 };
+    await bucky("show_card", { ability: "coding", card: "change-ready", data });
+    const id = (await shown())[0]!.id;
+    for (const commit of [head, undefined]) {
+      const res = await press(id, "bucky.connector", { connector: "github", op: "approve", repo: READY.repo, number: READY.number, head: commit });
+      expect(res.status).toBe(400);
+    }
+    expect((await press(id, "approved")).status).toBe(400);
+    expect((await press(id, "bucky.resolve", { resolve: "approved" })).status).toBe(400);
+    expect((await bucky("update_card", { card: id, outcome: "approved" })).ok).toBe(false);
+    expect((await shown())[0]).toMatchObject({ state: "open", data });
+  });
+
   it("resolve closes the card with one of its outcomes, and tells the bot once its session is idle", async () => {
     const { box, session } = await working();
     await bucky("show_card", { ability: "coding", card: "change-ready", data: READY });
     const id = (await shown())[0]!.id;
     await box.durable({ t: "finished", turn: "c:c1", outcome: { kind: "done" }, reply: "It waits for you.", usage: null, at: now() });
 
-    expect(await (await press(id, "bucky.resolve", { resolve: "merged" })).json()).toEqual({ error: "A A change is ready cannot end as merged." });
+    expect(await (await press(id, "bucky.resolve", { resolve: "merged" })).json()).toEqual({ error: "A Pull request cannot end as merged." });
     expect((await press(id, "bucky.resolve", { resolve: "changes-asked", note: "Make it darker" })).status).toBe(200);
     expect((await shown())[0]).toMatchObject({ state: "closed", outcome: "Changes asked: Make it darker" });
-    expect(box.turns().at(-1)).toMatchObject({ turn: `card:${id}:changes-asked`, session: { id: session }, text: `[bot] The owner closed the A change is ready card ${id} as changes-asked: Make it darker` });
+    expect(box.turns().at(-1)).toMatchObject({ turn: `card:${id}:changes-asked`, session: { id: session }, text: `[bot] The owner closed the Pull request card ${id} as changes-asked: Make it darker` });
     expect(await (await press(id, "bucky.resolve", { resolve: "closed" })).json()).toEqual({ error: "That card is closed already." });
-  });
-
-  it("a GitHub approve goes out as the owner, and closes the card as approved; without the owner's sign-in it says so and stays open", async () => {
-    await working();
-    await bucky("show_card", { ability: "coding", card: "change-ready", data: READY });
-    const id = (await shown())[0]!.id;
-    expect((await press(id, "approved", {})).status).toBe(400);
-    expect((await press(id, "bucky.connector", { connector: "github", op: "approve", repo: "cychien/other", number: 12 })).status).toBe(400);
-    const approve = () => press(id, "bucky.connector", { connector: "github", op: "approve", repo: "cychien/brew-site", number: 12 });
-    expect(await (await approve()).json()).toEqual({ error: "Sign in to GitHub as yourself first, from the bot's settings, so an approval is yours." });
-    expect((await shown())[0]!.state).toBe("open");
-
-    await gateway().signOwnerIn("cychien");
-    expect((await approve()).status).toBe(200);
-    expect((await gateway().bots()).filter((c) => c[0] === "githubApprove")).toEqual([["githubApprove", "cychien/brew-site", 12, "brew-site"], ["githubApprove", "cychien/brew-site", 12, "brew-site"]]);
-    expect((await shown())[0]).toMatchObject({ state: "closed", outcome: "Approved" });
-    expect(await (await press(id, "bucky.connector", { connector: "slack", op: "post" })).json()).toEqual({ error: "Only a GitHub approve is a connector button yet." });
   });
 
   it("honors Undo on an older change card and refuses it on unrelated cards", async () => {

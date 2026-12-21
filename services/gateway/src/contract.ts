@@ -219,6 +219,7 @@ export interface GatewayContract extends SlackContract, GithubContract, GoogleCo
   installationToken(repo: string, access: Access, caller: RpcCaller): Promise<Minted | Refusal>;
   /** The name of the machine this token was issued to, or null when the gateway issued no such token or revoked it. */
   identify(token: string): Promise<Identity | null>;
+  runtimeIdentity(token: string, scope: "tools" | "logs"): Promise<(Identity & { credential: string }) | null>;
   signedIn(token: string): Promise<SignedIn | null>;
   /** Which sign-in methods the client may offer. */
   signInMethods(): Promise<{ google: boolean }>;

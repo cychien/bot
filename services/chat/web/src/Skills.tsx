@@ -1,7 +1,9 @@
 import { FileUploadIcon, FileZipIcon, FolderOpenIcon, PencilEdit02Icon, Store01Icon } from "@hugeicons/core-free-icons";
 import { type ChangeEvent, useRef, useState } from "react";
 import type { Change, Item, Settings } from "../../src/config";
-import { Installed } from "./Abilities";
+import { AbilityDialog } from "./Abilities";
+import { abilityDetail, type AbilityReturn } from "./abilitySettings";
+import { APPS, useConnectionAccounts } from "./Connections";
 import { abilityUses } from "./abilityUses";
 import { type SkillDraft, SkillEditor } from "./SkillEditor";
 import { abilityImage, skillImage } from "./rowImages";
@@ -12,14 +14,14 @@ import { Dialog } from "./ui/dialog";
 import { Menu, MenuItem, MenuSeparator } from "./ui/menu";
 import { CHIP, Empty, Group, List, Pill, Problem, Row, RowIcon, Toggle } from "./ui/panel";
 
-type Props = { info: Settings; problem: string | null; offline: boolean; busy: boolean; apply: (change: Change) => Promise<boolean> };
+type Props = { info: Settings; onInfo: (next: Settings) => void; resume?: AbilityReturn | null; problem: string | null; offline: boolean; busy: boolean; apply: (change: Change) => Promise<boolean> };
 type OwnSkill = Extract<Item, { kind: "skill" }>;
 type OwnAbility = Extract<Item, { kind: "ability" }>;
 
 const NEW_SKILL = "---\nname: \ndescription: \n---\n\n";
 
-function Abilities({ info, offline, busy, apply }: Props) {
-  const [open, setOpen] = useState<string | null>(null);
+function Abilities({ info, onInfo, resume, problem, offline, busy, apply }: Props) {
+  const [open, setOpen] = useState<string | null>(resume?.ability ?? null);
   const [browsing, setBrowsing] = useState(false);
   const [installing, setInstalling] = useState<string | null>(null);
   const [failed, setFailed] = useState(false);
@@ -29,6 +31,8 @@ function Abilities({ info, offline, busy, apply }: Props) {
     const item = items.get(a.id);
     return item ? [{ a, item }] : [];
   });
+
+  const accounts = useConnectionAccounts(info, offline, APPS.filter(app => installed.some(({ a }) => a.needs.some(n => n.connector === app.id))));
 
   async function install(id: string, version: string) {
     setFailed(false);
@@ -60,34 +64,29 @@ function Abilities({ info, offline, busy, apply }: Props) {
         <List>
           {installed.map(({ a, item }) => {
             const enabled = item.body.enabled !== false;
-            const behind = a.installed !== a.latest;
             return (
               <div key={a.id}>
                 <Row
                   lead={<RowIcon kind="ability" image={abilityImage(a.id)} />}
                   title={a.name}
-                  detail={!enabled ? "Paused" : a.setup && !a.setup.ready ? "Finish setup" : a.summary}
-                  onClick={() => setOpen(open === a.id ? null : a.id)}
+                  detail={enabled ? abilityDetail(a, accounts.nextStep) : "Paused"}
+                  onClick={() => setOpen(a.id)}
                   actions={<Toggle on={enabled} label={`Enable ${a.name}`} disabled={offline || busy} onChange={(enabled) => void apply({ op: "put", item: { ...item, body: { ...item.body, enabled } } })} />}
                 />
-                {open === a.id && (
-                  <div className="border-0 border-t border-solid border-line bg-canvas px-3.5 py-3 text-13">
-                    {behind && enabled && (
-                      <p className="m-0 mb-3 flex items-center gap-3 text-ink-2">
-                        <span className="flex-1">
-                          Version {a.latest} is ready; it runs {a.installed}.
-                        </span>
-                        <Button size="sm" variant="primary" disabled={offline || busy} onClick={() => void apply({ op: "put", item: { kind: "ability", key: a.id, body: { version: a.latest } } })}>
-                          Update
-                        </Button>
-                      </p>
-                    )}
-                    {enabled && <Installed bot={info.scope} ability={a} offline={offline} busy={busy} apply={apply} />}
-                    <Button size="sm" variant="danger-ghost" className="mt-2 -ml-3" disabled={offline || busy} onClick={() => void apply({ op: "remove", kind: "ability", key: a.id })}>
-                      Remove {a.name}
-                    </Button>
-                  </div>
-                )}
+                <AbilityDialog
+                  open={open === a.id}
+                  onClose={() => setOpen(null)}
+                  info={info}
+                  onInfo={onInfo}
+                  resume={enabled && resume?.ability === a.id ? resume : null}
+                  ability={a}
+                  accounts={accounts}
+                  enabled={enabled}
+                  offline={offline}
+                  busy={busy}
+                  problem={problem}
+                  apply={apply}
+                />
               </div>
             );
           })}

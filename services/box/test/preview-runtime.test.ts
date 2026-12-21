@@ -9,7 +9,7 @@ import type { TreeSource } from "../src/preview/app.ts";
 import type { Jail, JailTask, ServeSpec, TaskResult } from "../src/preview/jail.ts";
 import type { ServiceName } from "../src/preview/names.ts";
 import { Platform, type Ran, type Registered } from "../src/preview/platform.ts";
-import { PreviewRuntime, sweepPlan, upPlan, type Have } from "../src/preview/runtime.ts";
+import { DRAFT_LIFETIME_MS, PreviewRuntime, sweepPlan, upPlan, type Have } from "../src/preview/runtime.ts";
 import { holdLock, StateDir, type PreviewState } from "../src/preview/state.ts";
 import { parseArgs, parseShootRequest, UsageError } from "../src/preview/cli.ts";
 
@@ -322,7 +322,109 @@ describe("preview up", () => {
   });
 });
 
+describe("working previews", () => {
+  const draft = "123456abcdef";
+  const service = `draft-${draft}` as ServiceName;
+  const repoDir = "/home/sprite/site";
+  const text = contract([{ name: "api" }, { name: "web", environment: { KEY: { test_key: "PRIVATE" } } }]);
+
+  test("refreshes a single draft independently of PR review, retains the last good revision and reclaims it", async () => {
+    const world = new World();
+    world.testValues.set(draft, { PRIVATE: "repository-value" });
+    const runtime = world.runtime();
+    const request = { repoDir, source: world.source(A, text), pr: null, only: "web", draft };
+    const first = await runtime.up(request);
+    assert.ok("targets" in first);
+    assert.deepEqual(first.targets.map(t => [t.service, t.public, t.waiting]), [[service, true, ["PRIVATE"]]]);
+    await runtime.up({ repoDir, source: request.source, pr: 7, only: "web", slug: "owner/site" });
+    world.broken.add(B);
+    const next = { ...request, source: world.source(B, text) };
+    assert.ok("failed" in await runtime.up(next));
+    assert.equal(world.state.read(service)?.head, A);
+    world.broken.delete(B);
+    await assert.rejects(runtime.up({ ...next, checkLink: async () => { throw new Error("page missing"); } }), /page missing/);
+    assert.equal(world.serving.get(world.state.read(service)!.port), A);
+    const refreshed = await runtime.up(next);
+    assert.ok("url" in refreshed);
+    assert.equal(refreshed.url, first.url);
+    assert.equal(world.state.read(service)?.head, B);
+    await runtime.sweep(repoDir, new Set());
+    await runtime.collect(async (slug, pr) => {
+      assert.deepEqual([slug, pr], ["owner/site", 7]);
+      return true;
+    });
+    assert.deepEqual(Object.keys(world.services), [service]);
+    const expire = () => world.state.write(service, { ...world.state.read(service)!, booted_at: new Date(-DRAFT_LIFETIME_MS).toISOString() });
+    expire();
+    await runtime.up(next);
+    let queries = 0;
+    const closed = async () => { queries++; return true; };
+    await runtime.collect(closed);
+    assert.ok(world.state.read(service));
+    expire();
+    await runtime.collect(closed);
+    assert.equal(queries, 0);
+    assert.equal(world.urlSettings.services[service]?.auth, "sprite");
+    assert.deepEqual(world.services, {});
+    assert.deepEqual(world.state.list(), []);
+    assert.deepEqual(fs.readdirSync(join(world.state.root, "ports")), []);
+    assert.equal(world.trees.size, 0);
+  });
+
+  test("stop and uninstall affect only the intended drafts and cannot create private or misnamed links", async () => {
+    const world = new World();
+    const runtime = world.runtime();
+    const request = { repoDir, source: world.source(A, text), pr: null, only: "web", draft };
+    assert.ok("failed" in await world.runtime(null).up(request));
+    assert.ok("failed" in await runtime.up({ ...request, draft: "site-pr-7" }));
+    await assert.rejects(runtime.up({ ...request, checkLink: async () => { throw new Error("unreachable"); } }), /unreachable/);
+    assert.deepEqual(world.state.list(), []);
+    assert.equal(world.urlSettings.services[service]?.auth, "sprite");
+    assert.deepEqual(world.services, {});
+    await runtime.up(request);
+    await runtime.up({ ...request, draft: "987654abcdef" });
+    await runtime.stopDraft(draft);
+    await runtime.stopDraft(draft);
+    assert.deepEqual(Object.keys(world.services), ["draft-987654abcdef"]);
+    await runtime.collect(async () => false, true);
+    assert.deepEqual(world.services, {});
+  });
+});
+
 describe("preview down and sweep", () => {
+  test("collects only closed Coding pulls, once per repo and PR, without deleting a new deployment", async () => {
+    const world = new World();
+    const runtime = world.runtime();
+    const repoDir = "/home/sprite/site";
+    const source = world.source(A, contract([{ name: "app" }, { name: "api" }]));
+    const request = { repoDir, source, pr: 7, only: null, slug: "owner/site" };
+    await runtime.up(request);
+    await runtime.up({ ...request, pr: 8, only: "app" });
+    await runtime.up({ repoDir, source, pr: 9, only: "app" });
+    assert.ok("failed" in await runtime.up({ ...request, slug: "other/site" }));
+    const seen: string[] = [];
+    await runtime.collect(async (slug, pr) => {
+      seen.push(`${slug}#${pr}`);
+      return pr === 7;
+    });
+    assert.deepEqual(seen.sort(), ["owner/site#7", "owner/site#8"]);
+    assert.deepEqual(Object.keys(world.services), ["site-pr-8", "site-pr-9"]);
+    assert.equal(world.urlSettings.services["site-pr-7"]!.auth, "sprite");
+    assert.equal(world.urlSettings.services["site-pr-7-api"]!.auth, "sprite");
+    assert.deepEqual(world.state.launches().map(l => l.service).sort(), ["site-pr-8", "site-pr-9"]);
+    assert.deepEqual(fs.readdirSync(join(world.state.root, "ports")).sort(), ["site-pr-8", "site-pr-9"]);
+    assert.deepEqual([...world.trees], [`site-pr-8/${A}`, `site-pr-9/${A}`]);
+    await runtime.collect(async () => {
+      await runtime.up({ ...request, pr: 8, only: "app", source: world.source(B, contract([{ name: "app" }])) });
+      return true;
+    });
+    assert.equal(world.state.list().find(h => h.state.pr === 8)?.state.head, B);
+    await runtime.sweep(repoDir, new Set());
+    assert.deepEqual(Object.keys(world.services), ["site-pr-8"]);
+    await runtime.collect(async () => true);
+    assert.deepEqual(world.services, {});
+  });
+
   test("down conceals, unregisters, and removes the trees and the state of the pull request alone", async () => {
     const world = new World();
     const runtime = world.runtime();

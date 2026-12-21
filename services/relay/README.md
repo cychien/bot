@@ -2,7 +2,7 @@
 
 A Cloudflare Worker that receives the GitHub App's webhooks and does, in real time, the part of landing that needs no agent: it keeps a stack rebased, keeps the owner asked for review, and keeps the one merge request on the frontier. What needs an agent (a red check, a conflict GitHub cannot rebase, a review comment, and a merge the session that landed it may wait on) it puts in an inbox, which a land runner reads: the owner's laptop in phase 1, the project's Sprite in phase 2.
 
-It holds one secret, the webhook secret. GitHub tokens and the check of a machine's token are the gateway's, asked over a service binding (`GATEWAY`, the gateway's `GatewayRpc` entrypoint). Whenever a repository has inbox work a runner could take now, it tells chat over another (`CHAT`, chat's `ChatRpc`), whose Desk wakes the Sprite holding that repository in phase 2.
+The relay routes deliveries by webhook signature. Bucky events go to Gateway for account and bot authorization. Only events signed by the separate private land App enter the legacy queue. Gateway holds the GitHub tokens and checks each machine's token over the `GATEWAY` service binding. The legacy inbox wakes runners through `CHAT`.
 
 ## How it divides the work
 
@@ -27,4 +27,8 @@ npx wrangler deploy
 npx wrangler secret put GITHUB_WEBHOOK_SECRET
 ```
 
-Then set the GitHub App's webhook URL to `https://<relay>/github/webhook` with the same secret.
+Set the Bucky GitHub App's webhook URL to `https://<relay>/github/webhook` with the same secret.
+
+If you still run the original private land App, use the same endpoint with its own secret. Store it with `npx wrangler secret put LAND_GITHUB_WEBHOOK_SECRET` and set its [separate App credentials](../gateway/README.md#github-tokens-for-land) on Gateway. Reusing one secret for both Apps disables webhook processing.
+
+For Coding, subscribe to pull requests, pull request reviews, pull request review comments, issue comments, checks (runs and suites), workflow runs, commit statuses and pushes. The relay forwards signed events to the account Gateway. Coding tracks PRs published by a connected bot, separately from the land runner.

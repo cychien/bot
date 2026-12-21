@@ -11,6 +11,7 @@ import { BOT_NAME_LIMIT, type BotView, type TabView } from "../../src/clientwire
 import type { Change, Profile, Settings, Version } from "../../src/config";
 import { HARNESSES, HARNESS_NAMES, type HarnessId } from "../../src/wire";
 import { ApiError, botInfo, changeInfo, plan } from "./api";
+import { RETURN_KEY, returningAbility } from "./abilitySettings";
 import { Automations } from "./Automations";
 import { connectionLink, Connections } from "./Connections";
 import { DefaultAgentField, useDefaultAgent } from "./DefaultAgentField";
@@ -41,10 +42,12 @@ const SECTIONS = [
 /** The query a link into the panel names its section with, such as a connector's redirect back from its consent. */
 const SECTION_QUERY = "section";
 
-function linkedSection() {
+function linkedSection(bot: string) {
   const query = new URLSearchParams(location.search);
-  const section = SECTIONS.find((s) => s.id === query.get(SECTION_QUERY))?.id ?? "about";
-  return { section, link: section === "connections" ? connectionLink(query) : null };
+  const resume = returningAbility(bot, query, sessionStorage.getItem(RETURN_KEY));
+  if (resume?.picker) resume.returned = query.get(resume.picker);
+  const section = resume ? "skills" : SECTIONS.find((s) => s.id === query.get(SECTION_QUERY))?.id ?? "about";
+  return { section, resume, link: section === "connections" ? connectionLink(query) : null };
 }
 
 function updateTabFades(rail: HTMLElement) {
@@ -78,11 +81,12 @@ export interface BotPanelProps {
 
 export function BotPanel(props: BotPanelProps) {
   const { bot, seq, offline } = props;
-  const [{ section, link }, select] = useState(linkedSection);
+  const [{ section, resume, link }, select] = useState(() => linkedSection(bot.id));
   const [info, setInfo] = useState<Settings | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const tabList = useRef<HTMLElement>(null);
+  const received = useRef(0);
 
   useLayoutEffect(() => {
     const rail = tabList.current!;
@@ -98,29 +102,34 @@ export function BotPanel(props: BotPanelProps) {
   }, [section]);
 
   useEffect(() => {
+    sessionStorage.removeItem(RETURN_KEY);
     const url = new URL(location.href);
     const query = url.searchParams;
     const { provider, review } = connectionLink(query);
     if (!query.has(SECTION_QUERY) && !provider && !review) return;
     query.delete(SECTION_QUERY);
-    if (provider && !query.get(provider)) query.delete(provider);
+    if (provider) query.delete(provider);
     query.delete("review");
     history.replaceState(history.state, "", url);
   }, []);
 
   useEffect(() => {
     let live = true;
+    const before = received.current;
     botInfo(bot.id).then(
-      (next) => live && receive(next),
-      (error: Error) => live && setProblem(error.message),
+      (next) => live && receive(next, before),
+      (error: Error) => live && received.current === before && setProblem(error.message),
     );
     return () => {
       live = false;
     };
   }, [bot.id, seq]);
 
-  function receive(next: Settings) {
-    setInfo((current) => current && current.rev > next.rev ? current : next);
+  function receive(next: Settings, before = received.current) {
+    // Connector changes can share a revision with a settings read already in flight.
+    const stale = before !== received.current;
+    received.current++;
+    setInfo(current => current && (current.rev > next.rev || (stale && current.rev === next.rev)) ? current : next);
   }
 
   async function apply(change: Change): Promise<boolean> {
@@ -157,7 +166,7 @@ export function BotPanel(props: BotPanelProps) {
               type="button"
               role="tab"
               aria-selected={section === t.id}
-              onClick={() => select({ section: t.id, link: null })}
+              onClick={() => select({ section: t.id, link: null, resume: null })}
               className={cx(
                 "m-0 shrink-0 cursor-pointer rounded-md border-0 px-1.5 py-1 font-sans text-13 leading-5 whitespace-nowrap outline-none focus-visible:shadow-focus @min-[360px]/tabs:px-2",
                 section === t.id ? "bg-subtle font-medium text-ink" : "bg-transparent text-ink-3 hover:bg-canvas hover:text-ink",
@@ -185,7 +194,7 @@ export function BotPanel(props: BotPanelProps) {
         ) : section === "memory" ? (
           <Memory info={info} offline={offline} busy={busy} problem={problem} apply={apply} />
         ) : (
-          <Skills info={info} offline={offline} busy={busy} apply={apply} problem={problem} />
+          <Skills info={info} onInfo={receive} resume={resume} offline={offline} busy={busy} apply={apply} problem={problem} />
         )}
       </div>
     </section>
@@ -242,7 +251,7 @@ function About(props: BotPanelProps & { info: Settings; busy: boolean; apply: (c
     <>
       <div className="flex items-center gap-2.5">
         <span aria-hidden="true" className="grid size-8 shrink-0 place-items-center rounded-md">
-          <BotFace seed={bot.avatarSeed} image={bot.avatar} />
+          <BotFace seed={bot.avatarSeed} image={bot.avatar} variant="icon" />
         </span>
         <div className="min-w-0 flex-1">
           <h2 className="m-0 truncate text-15 leading-5 font-semibold tracking-[-0.01em]">{bot.name}</h2>

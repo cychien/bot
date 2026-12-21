@@ -15,7 +15,7 @@ import { botHome, codexOverrides } from "../home.ts";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import type { BackfillMessage } from "../../../chat/src/wire.ts";
-import type { Background, Catalog, Harness, HarnessEvent, HarnessSession, OpenSpec, TerminalOpen, TerminalSpec, TurnInput } from "./harness.ts";
+import { sessionEnv, type Background, type Catalog, type Harness, type HarnessEvent, type HarnessSession, type OpenSpec, type TerminalOpen, type TerminalSpec, type TurnInput } from "./harness.ts";
 import { codexMessages, codexModel, codexRollout, readText } from "./transcripts.ts";
 
 export const END_GRACE_MS = 10_000;
@@ -56,9 +56,7 @@ const toml = (value: string) => JSON.stringify(value);
 
 type ChatgptLogin = NonNullable<NonNullable<MachineAuth["codex"]>["chatgpt"]>;
 
-/** The TUI has no `chatgptAuthTokens` login like the app-server's, so a ChatGPT sign-in reaches it as `auth.json`:
- * the gateway's placeholder, which carries only the bot token this machine already holds. Any other sign-in removes
- * it, so the TUI never runs on a ChatGPT login the owner switched away from. */
+/** The TUI needs the local placeholder in auth.json. Remove it when switching away from ChatGPT. */
 export function signTerminalIn(home: string, chatgpt: ChatgptLogin | null, now: number): void {
   const dir = join(home, ".codex");
   const file = join(dir, "auth.json");
@@ -72,6 +70,7 @@ export function signTerminalIn(home: string, chatgpt: ChatgptLogin | null, now: 
  * values are read by Codex from the environment, so no secret is written to an argument. */
 export function codexArgs(config: BoxConfig, session: string, machine: MachineAuth | null, owner: OwnerChannel | null, home: string): string[] {
   const overrides: string[] = [];
+  if (config.modelAuth.kind === "gateway") overrides.push('web_search="live"');
   for (const [key, value] of Object.entries(machine?.codex?.config ?? {})) overrides.push(`${key}=${value}`);
   overrides.push(`mcp_servers.tools.url=${toml(config.tools.href)}`, `mcp_servers.tools.bearer_token_env_var=${toml("BOT_TOKEN")}`, `mcp_servers.tools.http_headers={ "X-Session" = ${toml(session)} }`);
   if (owner) {
@@ -142,7 +141,7 @@ export class CodexHarness implements Harness {
     const overrides = codexArgs(this.config, spec.session.id, spec.machine, spec.owner, this.home()).slice(1);
     if (spec.choice.model !== null) overrides.push("-c", `model=${toml(spec.choice.model)}`);
     if (spec.choice.effort !== null) overrides.push("-c", `model_reasoning_effort=${toml(spec.choice.effort)}`);
-    const env = codexEnv(this.env, this.config, spec.machine, spec.owner);
+    const env = codexEnv(sessionEnv(this.env, spec.session), this.config, spec.machine, spec.owner);
     if (this.config.modelAuth.kind === "gateway") signTerminalIn(this.home(), spec.machine?.codex?.chatgpt ?? null, this.now());
     return { argv: [this.config.codex, "resume", ...overrides, spec.native], env, cwd: this.config.project.dir };
   }
@@ -210,7 +209,7 @@ export class CodexHarness implements Harness {
   }
 
   open(spec: OpenSpec, on: (event: HarnessEvent) => void): HarnessSession {
-    const env = codexEnv(this.env, this.config, spec.machine, spec.owner);
+    const env = codexEnv(sessionEnv(this.env, spec.session), this.config, spec.machine, spec.owner);
     const argv = codexArgs(this.config, spec.session.id, spec.machine, spec.owner, this.home());
     const askCatalog = !this.catalogKnown;
     return new CodexSession(this.spawner(this.config.codex, argv, { cwd: this.config.project.dir, env, detached: true, stdio: ["pipe", "pipe", "pipe"] }), spec, this.config.project.dir, this.now, askCatalog, (event) => {
@@ -236,6 +235,7 @@ class CodexSession implements HarnessSession {
   private readonly pending = new Map<number, Pending>();
   private next = 0;
   private thread: string | null = null;
+  private newThread = false;
   private ready = false;
   private queued: TurnInput | null = null;
   private inflight: TurnId | null = null;
@@ -293,7 +293,7 @@ class CodexSession implements HarnessSession {
     const settings = { cwd, approvalPolicy: "never", sandbox: "danger-full-access", model: spec.choice.model };
     const opened = spec.native ? await this.call("thread/resume", { threadId: spec.native, ...settings }) : await this.call("thread/start", settings);
     this.thread = String((opened.thread as { id?: unknown } | undefined)?.id ?? spec.native);
-    if (!spec.native) this.on({ t: "native", id: this.thread });
+    this.newThread = !spec.native;
     this.ready = true;
     const queued = this.queued;
     this.queued = null;
@@ -406,6 +406,11 @@ class CodexSession implements HarnessSession {
     const item = (p.item ?? null) as Record<string, unknown> | null;
     switch (method) {
       case "turn/started": {
+        // Codex only persists a rollout once the first turn begins.
+        if (this.newThread && this.thread) {
+          this.newThread = false;
+          this.on({ t: "native", id: this.thread });
+        }
         const id = String((p.turn as { id?: unknown } | undefined)?.id ?? "");
         if (this.inflight === null && this.ending === null) {
           const own = `own:${randomUUID()}`;
@@ -498,14 +503,18 @@ class CodexSession implements HarnessSession {
 
   /** The session could not be opened: a turn waiting for it finishes with Codex's words, then the process ends. */
   private refused(message: string): void {
+    this.ending ??= "now";
     const turn = this.queued?.turn ?? this.inflight;
     this.queued = null;
     if (turn !== null) {
       this.inflight = turn;
       this.finish(/active writer/i.test(message) ? { kind: "in-terminal" } : { kind: "error", message });
     }
-    this.ending ??= "now";
     this.signal("SIGTERM");
+  }
+
+  get closing(): boolean {
+    return this.gone || this.ending !== null;
   }
 
   private finish(outcome: Outcome, reply = ""): void {

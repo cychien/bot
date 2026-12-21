@@ -322,6 +322,20 @@ export async function clientRoute(request: Request, env: Env, path: string): Pro
   if (path === "/v1/client/slack" && method === "POST") return answered(await env.GATEWAY.slackLink(token, String((await body(request)).refreshToken ?? "")));
   const repos = /^\/v1\/client\/github\/(\d+)\/repos$/.exec(path);
   if (repos && method === "GET") return answered(await env.GATEWAY.githubRepos(token, Number(repos[1])));
+  const coding = /^\/v1\/client\/bots\/([^/]+)\/github\/coding$/.exec(path);
+  if (coding && method === "POST") {
+    const bot = decodeURIComponent(coding[1]!);
+    if (bot === "*" || !(await desk().composer(bot))?.active.includes("coding")) return json({ error: "Enable Coding for this bot first." }, 400);
+    const { repo, id, plan } = await body(request);
+    if (!plan) return answered(await env.GATEWAY.githubCoding(token, bot, String(repo), Number(id), null));
+    if (typeof plan !== "object" || !("state" in plan && plan.state === "enable" && "branch" in plan && typeof plan.branch === "string" &&
+      "protect" in plan && typeof plan.protect === "boolean" && "settings" in plan && typeof plan.settings === "boolean")) {
+      return json({ error: "Check repository settings first." }, 400);
+    }
+    return answered(await env.GATEWAY.githubCoding(token, bot, String(repo), Number(id), {
+      state: "enable", branch: plan.branch, protect: plan.protect, settings: plan.settings, ...("refresh" in plan && plan.refresh === true && { refresh: true }),
+    }));
+  }
   const github = /^\/v1\/client\/bots\/([^/]+)\/github$/.exec(path);
   if (github) {
     const bot = decodeURIComponent(github[1]!);
@@ -430,16 +444,7 @@ export async function clientRoute(request: Request, env: Env, path: string): Pro
     const b = await body(request);
     const action = String(b.action ?? "");
     const params = (b.params && typeof b.params === "object" ? b.params : {}) as Record<string, unknown>;
-    if (action === "approved") return json({ error: "Only GitHub can confirm approval." }, 400);
-    if (action === "bucky.connector") {
-      if (params.connector !== "github" || params.op !== "approve") return json({ error: "Only a GitHub approve is a connector button yet." }, 400);
-      const bot = await desk().approvalBot(id, params.repo, params.number);
-      if (!bot) return json({ error: "This card cannot approve that pull request." }, 400);
-      const approved = await env.GATEWAY.githubApprove(token, String(params.repo ?? ""), Number(params.number), bot);
-      if ("error" in approved) return json(approved, 400);
-      const closed = await desk().cardAction(id, "approved", {});
-      return "error" in closed ? json(closed, 400) : json(closed);
-    }
+    if (action === "approved" || action === "bucky.connector") return json({ error: "Review this pull request on GitHub." }, 400);
     const done = await desk().cardAction(id, action, params);
     return "error" in done ? json(done, 400) : json(done);
   }

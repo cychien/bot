@@ -3,7 +3,7 @@ import { FOUNDER, type AccountId, type BotId } from "../../gateway/src/identity"
 import type { Generation } from "../../gateway/src/machine";
 import { WorkerEntrypoint } from "cloudflare:workers";
 import type { Notice, NoticeSink } from "../../gateway/src/contract";
-import type { ConnectionId, ConnectionSink, ConnectionView, ConnectorEvent, ConnectorId, EventSink, Triggered } from "../../gateway/src/connector";
+import type { CodingEvent, ConnectionId, ConnectionSink, ConnectionView, ConnectorEvent, ConnectorId, EventSink, Triggered } from "../../gateway/src/connector";
 import type { LandReview, LandWorkSink } from "../../relay/src/env";
 import type { Env } from "./env";
 import { deskOf } from "./desk";
@@ -27,6 +27,10 @@ export class ChatRpc extends WorkerEntrypoint<Env> implements NoticeSink, LandWo
 
   async landReview(reviews: LandReview[], account: AccountId = FOUNDER): Promise<void> {
     await deskOf(this.env, account).landReview(reviews);
+  }
+
+  async coding(account: AccountId, bot: BotId, event: CodingEvent): Promise<boolean> {
+    return deskOf(this.env, account).coding(bot, event);
   }
 
   async trigger(account: AccountId, events: ConnectorEvent[]): Promise<Triggered[]> {

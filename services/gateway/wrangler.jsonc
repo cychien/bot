@@ -3,6 +3,7 @@
   "name": "gateway",
   "main": "src/index.ts",
   "compatibility_flags": ["global_fetch_strictly_public"],
+  "rules": [{ "type": "Text", "globs": ["**/land-policy.yml", "**/land-refresh.yml"], "fallthrough": true }],
   "compatibility_date": "2026-11-01",
   "observability": { "enabled": true },
   "durable_objects": { "bindings": [{ "name": "LEDGER", "class_name": "Ledger" }, { "name": "VAULT", "class_name": "Vault" }, { "name": "POOL", "class_name": "MachinePool" }] },

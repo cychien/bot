@@ -1,7 +1,7 @@
 // The client's WebSocket protocol, JSON both ways. The PWA (web/) imports these types, so a frame changed here fails
 // the other side's typecheck.
 import type { BotState, TurnState } from "./model";
-import { ATTACHMENTS_PER_MESSAGE, ATTACHMENT_MAX_BYTES, BOT_NAME_LIMIT, BOT_ROLE_LIMIT, type AttachmentRef, type Command, type ModelOption, type Outcome, type Step, type HarnessId, TERMINAL_SIZE_LIMIT, attachmentRefs, effortValue, harnessId, modelValue } from "./wire";
+import { ATTACHMENTS_PER_MESSAGE, ATTACHMENT_MAX_BYTES, BOT_NAME_LIMIT, BOT_ROLE_LIMIT, type AttachmentRef, type Command, type ModelOption, type Outcome, type Step, type HarnessId, TERMINAL_SIZE_LIMIT, attachmentRefs, effortValue, harnessId, modelValue, validTimezone } from "./wire";
 
 export type { AttachmentRef, BotState, Command, ModelOption, Outcome, Step, TurnState };
 export type { LibraryChange, LibraryEntry, LibraryFile, LibraryTree } from "../../gateway/src/contract";
@@ -265,7 +265,7 @@ function browserTiming(value: unknown): BrowserTiming | null {
 
 export type ClientFrame =
   | { t: "timing"; clientId: string; timing: BrowserTiming }
-  | { t: "hello"; since: number | null; caps?: string[] }
+  | { t: "hello"; since: number | null; caps?: string[]; timezone?: string }
   /** The tab this device shows while it is in front of the owner, or null when it shows none or is hidden: a tab a
    * device focuses gets no push. `tab` null means the bot's main tab, as an older page says it. */
   | { t: "focus"; bot: string | null; tab: string | null; composing?: true }
@@ -374,7 +374,12 @@ export function parseClientFrame(data: string): ClientFrame | null {
   if (tab === undefined) return null;
   switch (frame.t) {
     case "hello":
-      return { t: "hello", ...(Array.isArray(frame.caps) && frame.caps.includes("info") ? { caps: ["info"] } : {}), since: typeof frame.since === "number" && Number.isSafeInteger(frame.since) ? frame.since : null };
+      return {
+        t: "hello",
+        ...(Array.isArray(frame.caps) && frame.caps.includes("info") ? { caps: ["info"] } : {}),
+        ...(validTimezone(frame.timezone) ? { timezone: frame.timezone } : {}),
+        since: typeof frame.since === "number" && Number.isSafeInteger(frame.since) ? frame.since : null,
+      };
     case "focus":
       return frame.bot === null ? { t: "focus", bot: null, tab: null } : typeof frame.bot === "string" && frame.bot.length <= 64 ? { t: "focus", bot: frame.bot, tab, ...(frame.composing === true ? { composing: true } : {}) } : null;
     case "active":

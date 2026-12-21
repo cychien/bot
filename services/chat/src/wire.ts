@@ -24,8 +24,6 @@ export function workspaceUnauthorized(message: string): boolean {
 
 /** The longest text one step a frame carries may hold. */
 export const TEXT_LIMIT = 4096;
-/** The longest reply a turn may carry. */
-export const REPLY_LIMIT = 16 * TEXT_LIMIT;
 
 /** A Claude Code session id: the UUID the Desk chose when the session started, passed to `--session-id`. */
 export type SessionId = string;
@@ -39,6 +37,7 @@ export type TurnId = string;
 export interface SessionRef {
   id: SessionId;
   fresh: boolean;
+  timezone?: string;
   /** The harness the turn runs on. None means Claude Code. */
   harness?: HarnessId;
 }
@@ -264,6 +263,7 @@ export type BoxFrame =
   | { t: "finished"; seq: number; turn: TurnId; outcome: Outcome; reply: string; usage: TurnUsage | null; at: number; timing?: BoxTiming }
   /** The box closes the link on purpose (its hold policy), so the Desk rings the doorbell next time instead of waiting. */
   | { t: "leaving" }
+  | { t: "renew"; token: string }
   | { t: "retire" }
   /** Current work on every change and after each welcome, including before the pool takes over the lease. */
   | { t: "busy"; why: BusyReason[] }
@@ -502,11 +502,21 @@ export function harnessId(value: unknown): value is HarnessId {
   return (HARNESSES as readonly unknown[]).includes(value);
 }
 
+export function validTimezone(value: unknown): value is string {
+  if (typeof value !== "string" || value.length > 64 || !/^[A-Za-z][A-Za-z0-9_+/-]*$/.test(value)) return false;
+  try {
+    new Intl.DateTimeFormat("en", { timeZone: value });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export function sessionRef(value: unknown): SessionRef | null {
   const v = object(value);
   if (!v || !id(v.id) || typeof v.fresh !== "boolean") return null;
   if (v.harness !== undefined && !harnessId(v.harness)) return null;
-  return { id: v.id, fresh: v.fresh, ...(v.harness === undefined ? {} : { harness: v.harness }) };
+  return { id: v.id, fresh: v.fresh, ...(v.harness === undefined ? {} : { harness: v.harness }), ...(validTimezone(v.timezone) ? { timezone: v.timezone } : {}) };
 }
 
 /** The information a turn carries, or null when any of it is malformed or there is too much. */
@@ -698,7 +708,7 @@ export function parseBoxFrame(data: string): BoxFrame | null {
       for (const item of f.messages) {
         const m = object(item);
         if (!m || !id(m.id) || (m.role !== "owner" && m.role !== "bot") || typeof m.text !== "string" || !finite(m.at)) return null;
-        messages.push({ id: m.id, role: m.role, text: cut(m.text, REPLY_LIMIT), at: m.at });
+        messages.push({ id: m.id, role: m.role, text: m.text, at: m.at });
       }
       return { t: "backfill", seq: f.seq, session: f.session, harness: f.harness, writerEpoch: f.writerEpoch, after: f.after, cursor: f.cursor, more: f.more, messages };
     }
@@ -712,18 +722,20 @@ export function parseBoxFrame(data: string): BoxFrame | null {
       return steps.every((s) => s !== null) ? { t: "progress", turn: f.turn, steps: steps as Step[] } : null;
     }
     case "delta":
-      return id(f.turn) && typeof f.text === "string" ? { t: "delta", turn: f.turn, text: cut(f.text, REPLY_LIMIT) } : null;
+      return id(f.turn) && typeof f.text === "string" ? { t: "delta", turn: f.turn, text: f.text } : null;
     case "finished": {
       const o = outcome(f.outcome);
       const u = usage(f.usage);
       if (!count(f.seq) || !id(f.turn) || !o || typeof f.reply !== "string" || u === undefined || !finite(f.at)) return null;
       const timing = boxTiming(f.timing);
-      return { t: "finished", seq: f.seq, turn: f.turn, outcome: o, reply: cut(f.reply, REPLY_LIMIT), usage: u, at: f.at, ...(timing ? { timing } : {}) };
+      return { t: "finished", seq: f.seq, turn: f.turn, outcome: o, reply: f.reply, usage: u, at: f.at, ...(timing ? { timing } : {}) };
     }
     case "retire":
       return { t: "retire" };
     case "leaving":
       return { t: "leaving" };
+    case "renew":
+      return typeof f.token === "string" && f.token.length <= 256 && f.token.startsWith("bks1.") ? { t: "renew", token: f.token } : null;
     case "busy":
       return Array.isArray(f.why) && f.why.length <= BUSY_REASONS.length && f.why.every((w) => (BUSY_REASONS as readonly unknown[]).includes(w)) ? { t: "busy", why: f.why as BusyReason[] } : null;
     case "commands": {

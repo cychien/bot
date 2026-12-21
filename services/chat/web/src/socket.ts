@@ -59,7 +59,7 @@ export class Link {
     ws.onopen = () => {
       this.retry = 0;
       this.status.opened();
-      const legacyHello: ClientFrame = { t: "hello", since, caps: ["info"] };
+      const legacyHello: ClientFrame = { t: "hello", since, caps: ["info"], timezone: Intl.DateTimeFormat().resolvedOptions().timeZone };
       this.send(legacyHello);
     };
     ws.onmessage = (event) => {
