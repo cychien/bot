@@ -37,7 +37,7 @@ describe("applyBundle", () => {
     assert.equal(readFileSync(join(skills, "weekly", "references", "notes.md"), "utf8"), "n");
     assert.equal(readlinkSync(join(claude, "weekly")), join(skills, "weekly"));
     assert.equal(readFileSync(join(claude, "weekly", "SKILL.md"), "utf8"), "---\ndescription: weekly\n---\n");
-    assert.deepEqual(JSON.parse(readFileSync(paths.manifest, "utf8")), { homeVersion: 11, rev: 3, skills: ["weekly", "draft"], abilities: { abilities: [], targets: [], skit: false }, installs: [] });
+    assert.deepEqual(JSON.parse(readFileSync(paths.manifest, "utf8")), { homeVersion: 14, rev: 3, skills: ["weekly", "draft"], abilities: { abilities: [], targets: [], skit: false }, installs: [] });
 
     applyBundle(paths, bundle(4, [skill("weekly")], ""));
     assert.equal(existsSync(join(skills, "draft")), false);
@@ -134,11 +134,11 @@ describe("ConfigSync", () => {
     assert.deepEqual(JSON.parse(readFileSync(join(paths.home.manual, ".manual.json"), "utf8")), []);
   });
 
-  test("refreshes task and memory guidance on a box upgrade even at the same revision", async () => {
+  test("refreshes connection and memory guidance on a box upgrade even at the same revision", async () => {
     const { paths } = machine();
     mkdirSync(join(paths.home.root, "box"), { recursive: true });
-    writeFileSync(paths.manifest, JSON.stringify({ homeVersion: 10, rev: 5, skills: [] }));
-    writeFileSync(paths.home.agents, "Save memories in files.");
+    writeFileSync(paths.manifest, JSON.stringify({ homeVersion: 13, rev: 5, skills: [] }));
+    writeFileSync(paths.home.agents, "Bucky Connections is the only way to access external services.");
     const sync = new ConfigSync(paths, { url: new URL("https://app.example.com/v1/box/config"), token: "t" }, () => {}, () => {}, (async () => Response.json(bundle(5, []))) as typeof fetch);
     sync.need(5);
     while (sync.busy()) await new Promise((r) => setTimeout(r, 1));
@@ -147,7 +147,7 @@ describe("ConfigSync", () => {
     assert.ok(instructions.includes(BUCKY_RULES));
     assert.match(instructions, /search_context before answering even when no source was mentioned/);
     assert.match(instructions, /recall: "search"/);
-    assert.doesNotMatch(instructions, /Save memories in files/);
+    assert.doesNotMatch(instructions, /only way to access external services/);
   });
 
   test("pulls the newest revision once, reports it, and answers a revision it holds at once", async () => {
@@ -198,6 +198,25 @@ describe("ConfigSync", () => {
     assert.deepEqual(reports.at(-1), { t: "synced", rev: 4, ok: true, detail: null });
     assert.deepEqual(calls, [["skit", "install", "verify", "--no-instructions", "--source", repo], ["make", "install"], ["make", "install"]]);
     assert.deepEqual(JSON.parse(readFileSync(paths.manifest, "utf8")).abilities, { abilities: [{ id: "coding", version: "1", remove: [["make", "remove"]], package: "abilities/coding", manual: {} }], targets: ["verify"], skit: true });
+  });
+
+  test("a stalled settings request after wake has a deadline and retries before releasing queued turns", async () => {
+    const { paths } = machine();
+    const reports: SyncedReport[] = [];
+    const signals: (AbortSignal | null | undefined)[] = [];
+    const fetcher: typeof fetch = async (_url, init) => {
+      signals.push(init?.signal);
+      if (signals.length === 1) throw new DOMException("Timed out", "TimeoutError");
+      return Response.json(bundle(7, []));
+    };
+    const sync = new ConfigSync(paths, { url: new URL("https://app.example.com/v1/box/config"), token: "t" }, r => reports.push(r), () => {}, fetcher);
+    sync.need(7);
+    sync.need(7);
+    while (sync.busy()) await new Promise(r => setTimeout(r, 1));
+    assert.deepEqual(reports, [{ t: "synced", rev: 7, ok: true, detail: null }]);
+    assert.equal(signals.length, 2);
+    assert.ok(signals.every(s => s instanceof AbortSignal));
+    assert.notEqual(signals[0], signals[1]);
   });
 
   test("reports a failed pull with the Desk's status", async () => {

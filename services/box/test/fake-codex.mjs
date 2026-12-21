@@ -100,7 +100,6 @@ async function handle(m) {
       return answer(m.id, { type: p.type });
     case "thread/start":
       thread = `0199${randomUUID().slice(4)}`;
-      writeFileSync(threadFile(thread), "");
       answer(m.id, { thread: { id: thread }, model: p.model ?? "gpt-6.3-astra", cwd: p.cwd });
       return notify("thread/started", { thread: { id: thread } });
     case "thread/resume":

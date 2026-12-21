@@ -11,6 +11,7 @@ import { RENEW_BEFORE_MS, type Refusal, type WorkInterval } from "./meter";
 import { type CellId, type Generation, type Hold, type LivenessReport, MachineNameTaken, type MachineName, type MachineOption, type MachineProvider, type MachineRef, type MachineSink, type MachineSpec, type MadeMachine, OUT_OF_STOCK, type Placed, type ProviderId, type WakeAnswer, type WakeReason } from "./machine";
 import { provider, providerName } from "./machines";
 import { SPRITES, spriteUrl } from "./machines/sprites";
+import { parseUrlAuth, setUrlAuth, type UrlAuthRequest } from "./sprites";
 import {
   type Admitted,
   type CellLoad,
@@ -271,7 +272,31 @@ export class MachinePool extends DurableObject<Env> {
     return owner?.account === who.account && owner.bot === who.bot ? ref : null;
   }
 
+  private readonly lastDelivery = new Map<string, number>();
+
+  async previewAuth(who: Identity, request: UrlAuthRequest) {
+    const ref = await this.ownedMachine(who, request.sprite);
+    if (!ref || ref.provider !== SPRITES || typeof parseUrlAuth(request, ref.name) === "string") {
+      return { status: 403, body: { error: "wrong_sprite" } };
+    }
+    return setUrlAuth(await this.token(ref.provider, ref.cell), ref.name, request);
+  }
+
+  async deliverSession(who: Identity, name: string, challenge: string, token: string, expiresAt: number): Promise<boolean> {
+    const ref = await this.ownedMachine(who, name);
+    if (!ref || ref.provider !== SPRITES || spriteUrl(ref.cell, name) !== ref.origin) return false;
+    const cell = this.cells.get(key(ref.provider, ref.cell));
+    const resident = cell?.state.residents.get(name);
+    if (!cell || (resident?.phase !== "running" && resident?.phase !== "waking")) return false;
+    const now = Date.now();
+    if ((this.lastDelivery.get(name) ?? 0) > now) return false;
+    this.lastDelivery.set(name, now + 5_000);
+    const result = await this.provider(cell).wake(ref, JSON.stringify({ session: { challenge, token, expiresAt } }));
+    return "woke" in result;
+  }
+
   async destroyOwned(who: Identity, name: string): Promise<void> {
+    this.lastDelivery.delete(name);
     const ref = await this.ownedMachine(who, name);
     if (!ref || this.refs.get(name) !== ref) throw new Error("Machine ownership changed.");
     const cell = this.cells.get(key(ref.provider, ref.cell))!;

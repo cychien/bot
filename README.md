@@ -93,7 +93,7 @@ To work on the skills themselves, install your working tree by link, so every ed
 
 ## Gateway for paid services
 
-`services/gateway/` is a Cloudflare Worker that holds the credentials of paid services (DataForSEO today), so no agent ever holds them: skills ask it to run calls from a fixed menu, it prices each call itself, and runs it only when the owner approved that call with a passkey or allowed the autonomous run it belongs to, until that run ends. It also holds the private key of the `land` skill's GitHub App, and mints short-lived tokens for one repository at a time, with write access only to a repository behind land's merge gate. [services/gateway/README.md](./services/gateway/README.md) has the setup.
+`services/gateway/` is a Cloudflare Worker that holds service credentials, checks account grants and handles approvals. Its GitHub connector checks each bot's access and uses short-lived tokens scoped to one repository. The optional legacy `land` runner uses a separate private GitHub App. See the [Gateway setup](./services/gateway/README.md).
 
 ## Authoring
 

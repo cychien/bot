@@ -6,6 +6,7 @@
 // write, so a repository whose ruleset was turned off gets no write from here either.
 //
 // GraphQL nodes and REST bodies stop in this file. `read` returns the `Landing`s `drive` takes.
+import { pullMode } from "../../../abilities/coding/pull-mode";
 import type { Action, Block, Landing, Layer, LayerHead } from "./drive";
 import { type Env, type RepoName, slug } from "./env";
 
@@ -84,7 +85,7 @@ query($owner: String!, $name: String!, $after: String) {
       mergeable
       autoMergeRequest { enabledAt }
       labels(first: 50) { nodes { name } }
-      stack { number baseRefName entries(first: 50) { nodes { pullRequest { state author { login __typename } } } } }
+      stack { number baseRefName entries(first: 50) { nodes { pullRequest { state body author { login __typename } } } } }
       stackEntry { position }
       head: commits(last: 1) { nodes { commit { oid
         checkSuites(first: 50) { nodes { status app { slug } workflowRun { event } } }
@@ -236,7 +237,7 @@ export function reviewOf(pr: Json): Review | null {
 
 /** A pull request the land bot opened in this repository: authored by the App's bot (not a user who took its name). */
 function isMine(pr: Json, bot: string): boolean {
-  return pr.author?.__typename === "Bot" && (pr.author?.login === bot.replace(/\[bot\]$/, "") || pr.author?.login === bot) && !pr.isCrossRepository;
+  return !pullMode(pr.body) && pr.author?.__typename === "Bot" && (pr.author?.login === bot.replace(/\[bot\]$/, "") || pr.author?.login === bot) && !pr.isCrossRepository;
 }
 
 /** The repository's open bot pull requests grouped into landings, stacks bottom to top. A stack with any layer the bot

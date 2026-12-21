@@ -196,7 +196,8 @@ def claude(tools, git_name=None, git_email=None):
     rerun."""
     marker = agents() / "sprites" / "claude-replaced"
     config, state_file = home() / ".claude", home() / ".claude.json"
-    if not marker.exists():
+    first_install = not marker.exists()
+    if first_install:
         if config.exists() or state_file.exists():
             backup = unique(home() / IMAGE_BACKUP)
             backup.mkdir()
@@ -215,21 +216,28 @@ def claude(tools, git_name=None, git_email=None):
     commit_as(git_name, git_email)
     state = read_json(state_file)
     state["bypassPermissionsModeAccepted"] = True
-    state["mcpServers"] = {"tools": {"type": "http", "url": tools, "headers": {"Authorization": "Bearer ${BOT_TOKEN}"}}}
+    if first_install:
+        state["mcpServers"] = {}
+    state.setdefault("mcpServers", {})["tools"] = {"type": "http", "url": tools, "headers": {"Authorization": "Bearer ${BOT_TOKEN}"}}
     write_json(state_file, state, 0o600)
     print("claude: settings and the tools MCP server written")
 
 
-def env(gateway, telemetry):
-    """Every shell, and the box, gets the secrets from their files at start: they are never written into a script."""
+def box_identity():
+    return f'export BOT_TOKEN="$(cat {shlex.quote(str(agents() / "secrets" / "BOT_TOKEN"))})"'
+
+
+def env(gateway):
+    wrapper = agents() / "box" / "run"
+    if wrapper.is_file():
+        lines = wrapper.read_text().splitlines()
+        if box_identity() not in lines:
+            if not lines or not lines[-1].startswith("exec "):
+                raise Failed("unrecognized box wrapper")
+            write(wrapper, "\n".join([*lines[:-1], box_identity(), lines[-1]]) + "\n", 0o700)
     secrets = agents() / "secrets"
-    lines = ["# Written by services/sprites. Secrets are read from their files, never written here."]
-    lines += [f'export {name}="$(cat {shlex.quote(str(secrets / name))})"' for name in SECRETS]
-    lines += [
-        f"export BOT_GATEWAY_URL={shlex.quote(gateway)}",
-        "export CLAUDE_CODE_ENABLE_TELEMETRY=1 OTEL_LOGS_EXPORTER=otlp OTEL_METRICS_EXPORTER=none",
-        f"export OTEL_EXPORTER_OTLP_LOGS_PROTOCOL=http/json OTEL_EXPORTER_OTLP_LOGS_ENDPOINT={shlex.quote(telemetry)}",
-        'export OTEL_EXPORTER_OTLP_HEADERS="Authorization=Bearer $BOT_TOKEN" OTEL_LOGS_EXPORT_INTERVAL=10000',
+    lines = [
+        f'[ -n "$BOT_GATEWAY_URL" ] || export BOT_GATEWAY_URL={shlex.quote(gateway)}',
         f'export PATH="{home() / ".local" / "bin"}:$PATH"',
     ]
     write(agents() / "env.sh", "\n".join(lines) + "\n")
@@ -339,7 +347,8 @@ def trust(folder):
 
 
 LAUNCHER = "services/box/src/runtime/launcher.ts"
-RUNTIME_FILES = ("services/box/package.json", "services/box/src", "services/chat/src/wire.ts")
+RUNTIME_FILES = ("services/box/package.json", "services/box/src", "services/chat/src/wire.ts",
+                 "services/sprites/remote.py", "abilities")
 
 
 def runtime_base(commit, stream):
@@ -356,7 +365,7 @@ def runtime_base(commit, stream):
                 if not item.isfile():
                     continue
                 if ".." in pathlib.PurePosixPath(item.name).parts or not (
-                        item.name in RUNTIME_FILES or item.name.startswith("services/box/src/")):
+                        item.name in RUNTIME_FILES or item.name.startswith(("services/box/src/", "abilities/"))):
                     raise Failed("invalid runtime file")
                 write(stage / item.name, archive.extractfile(item).read().decode(), 0o700 if item.name.endswith(".sh") else 0o600)
         required = (LAUNCHER, "services/box/src/main.ts", "services/box/package.json", "services/chat/src/wire.ts")
@@ -458,6 +467,7 @@ def box(a):
         f". {shlex.quote(str(agents() / 'env.sh'))}",
         *daily,
         f"cd {shlex.quote(str(project_dir))}",
+        box_identity(),
         *command,
     ]) + "\n", 0o700)
     if a.daily_skills_update:
@@ -581,7 +591,9 @@ def bot(a):
     config = read_json(config_file)
     if not config:
         raise Failed(f"{config_file} is missing: this Sprite was not forked from the bot template")
-    values = {name: os.environ.get(name, "").strip() for name in BOT_SECRETS}
+    values = {name: os.environ.pop(name, "").strip() for name in BOT_SECRETS}
+    for name in RETIRED_SECRETS:
+        os.environ.pop(name, None)
     unset = [name for name, value in values.items() if not value or "\n" in value]
     if unset:
         raise Failed(f"{', '.join(unset)} must be one line in this step's environment")
@@ -619,7 +631,7 @@ def gateway():
         raise Failed(f"{config_file} is missing: this Sprite has no box")
     config["modelAuth"] = MODEL_AUTH
     write_json(config_file, config)
-    env(config["gateway"], config["telemetry"])
+    env(config["gateway"])
     stopped = subprocess.run(["sprite-env", "services", "stop", "http"], capture_output=True, text=True)
     if stopped.returncode != 0 and "not running" not in stopped.stderr + stopped.stdout:
         raise Failed(f"stopping the box: {stopped.stderr.strip() or stopped.stdout.strip()}")
@@ -651,11 +663,6 @@ def check(user, parked=False, plain=False):
             problems.append(f"{name} is still on this Sprite")
     if "tools" not in read_json(home() / ".claude.json").get("mcpServers", {}):
         problems.append("the tools MCP server is missing")
-    skills, ours = home() / ".claude" / "skills", agents() / "skills"
-    for entry in sorted(skills.iterdir()) if skills.is_dir() else []:
-        target = pathlib.Path(os.path.normpath(entry.parent / os.readlink(entry))) if entry.is_symlink() else entry
-        if ours not in target.parents:
-            problems.append(f"{entry} is not one of ours")
     listed = subprocess.run(["sprite-env", "services", "list"], capture_output=True, text=True)
     services = json.loads(listed.stdout).get("services", {}) if listed.returncode == 0 else {}
     if listed.returncode != 0:
@@ -720,7 +727,7 @@ def main(argv):
         elif a.step == "claude":
             claude(a.tools, a.git_name, a.git_email)
         elif a.step == "env":
-            env(a.gateway, a.telemetry)
+            env(a.gateway)
         elif a.step == "repos":
             repos(a.urls)
         elif a.step == "land":

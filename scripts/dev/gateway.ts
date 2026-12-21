@@ -7,6 +7,9 @@ import { simulateMessage, simulatedSlack, Vault } from "./slack";
 import type { Env } from "../../services/gateway/src/env";
 import { FOUNDER } from "../../services/gateway/src/identity";
 import { ledger } from "../../services/gateway/src/ledger";
+import { githubDelivered } from "../../services/gateway/src/hooks";
+import { sha256 } from "../../services/gateway/src/util";
+import { verify } from "../../services/relay/src/webhook";
 
 export { GatewayRpc, Ledger, MachinePool, Vault };
 
@@ -42,8 +45,18 @@ async function ownerSignIn(request: Request, env: Env): Promise<Response> {
 }
 
 export default {
-  async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
+  async fetch(request: Request, env: Env & { GITHUB_WEBHOOK_SECRET?: string }, ctx: ExecutionContext): Promise<Response> {
     Object.assign(env, { ACCESS_TEAM_DOMAIN: TEAM, ACCESS_AUD: AUD });
+    if (new URL(request.url).pathname === "/github/webhook" && request.method === "POST" && env.GITHUB_WEBHOOK_SECRET) {
+      const raw = await request.arrayBuffer();
+      if (!await verify(env.GITHUB_WEBHOOK_SECRET, raw, request.headers.get("x-hub-signature-256"))) {
+        return Response.json({ error: "bad_signature" }, { status: 401 });
+      }
+      const event = request.headers.get("x-github-event") ?? "";
+      const text = new TextDecoder().decode(raw);
+      await githubDelivered(env, event, await sha256(text), text, Date.now());
+      return Response.json({ accepted: true }, { status: 202 });
+    }
     if (new URL(request.url).pathname === "/__dev/signin") return ownerSignIn(request, env);
     if (new URL(request.url).pathname === "/__dev/slack") return simulateMessage(request, env);
     if (new URL(request.url).pathname.startsWith("/admin")) {

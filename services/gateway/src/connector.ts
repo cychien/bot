@@ -60,9 +60,16 @@ export interface Triggered {
   privateNote: string | null;
 }
 
+export type CodingEvent = { repo: string; number: number; head: string } & (
+  | { type: "active" | "merged" | "closed" }
+  | { type: "blocked"; reason: "parent closed without merging" | "automatic repairs need review" }
+  | { type: "repair"; id: string; reasons: string[] }
+);
+
 /** Implemented by chat's `ChatRpc`. The gateway answers the provider's webhook before this resolves, and decides
  * nothing about rules or who may ask: the Desk does, from its own record of the bot's connections. */
 export interface EventSink {
+  coding(account: AccountId, bot: BotId, event: CodingEvent): Promise<boolean>;
   trigger(account: AccountId, events: ConnectorEvent[]): Promise<Triggered[]>;
 }
 
@@ -104,6 +111,12 @@ export interface GithubLinkInfo {
   label: string;
 }
 
+export type CodingRepository =
+  | { state: "ready" }
+  | { state: "enable"; branch: string; protect: boolean; settings: boolean; refresh?: boolean }
+  | { state: "review"; number: number }
+  | { state: "blocked"; message: string };
+
 export interface GithubRepoInfo {
   id: number;
   slug: string;
@@ -127,11 +140,11 @@ export interface GithubContract {
   githubRepos(token: string, installation: number): Promise<(GithubRepoInfo & { private: boolean })[] | { error: string }>;
   githubAttach(token: string, bot: string, installation: number, repos: { id: number; access: "read" | "write" }[]): Promise<{ label: string; repos: GithubRepoInfo[] } | { error: string }>;
   githubConnection(token: string, bot: string): Promise<{ installation: number; label: string; repos: GithubRepoInfo[] } | null | { error: string }>;
+  githubCoding(token: string, bot: string, repo: string, id: number, plan: Extract<CodingRepository, { state: "enable" }> | null): Promise<CodingRepository | { error: string }>;
   githubDetach(token: string, bot: string): Promise<{ ok: true } | { error: string }>;
-  /** The owner's own GitHub sign-in (their login, or null), where they sign in, and an approval made as them. */
+  /** The owner's own GitHub sign-in (their login, or null), where they sign in. */
   githubOwner(token: string): Promise<{ login: string } | null | { error: string }>;
   githubOwnerLink(token: string, bot: string): Promise<{ url: string } | { error: string }>;
-  githubApprove(token: string, repo: string, number: number, bot: string): Promise<{ ok: true } | { error: string }>;
   /** A webhook the relay verified with GITHUB_WEBHOOK_SECRET, by its `X-GitHub-Event` name, the digest of its signed
    * body, and the body. Handed to every bot whose connection grants the repository; how many it reached. */
   githubEvent(event: string, delivery: string, body: string): Promise<{ bots: number }>;

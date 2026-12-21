@@ -18,6 +18,7 @@ const API = "https://api.sprites.dev/v1";
 /** Sprites' control plane for one organization, with Fly's behavior at the limit: a doorbell past it answers 502
  * "sprite is unavailable", and the listing counts what runs. */
 class FakeSprites {
+  readonly deliveries: { name: string; challenge: string; token: string; expiresAt: number }[] = [];
   limit = 2;
   readonly status = new Map<string, "running" | "suspended">();
   readonly leases = new Map<string, number | null>();
@@ -35,6 +36,8 @@ class FakeSprites {
     const bell = /^https:\/\/http--([a-z0-9-]+)--default--([a-z0-9-]+)\.sprites\.app\/doorbell$/.exec(url);
     if (bell) {
       const name = bell[1]!;
+      const { session } = JSON.parse(String(init?.body ?? "{}"));
+      if (session) this.deliveries.push({ name, ...session });
       this.log.push(`doorbell ${name}`);
       if (this.status.get(name) !== "running" && this.running().length >= this.limit) return Response.json({ error: "sprite is unavailable" }, { status: 502 });
       this.status.set(name, "running");
@@ -75,6 +78,10 @@ class FakeSprites {
       return new Response(`${JSON.stringify({ type: "exec", exit_status: 0, stdout: "", stderr: "" })}\n`);
     }
     const one = /^\/sprites\/([a-z0-9-]+)$/.exec(path);
+    if (one && method === "PUT") {
+      this.log.push("preview " + one[1]);
+      return Response.json({});
+    }
     if (one && method === "DELETE") {
       this.status.delete(one[1]!);
       this.log.push(`destroy ${one[1]}`);
@@ -218,6 +225,64 @@ describe("machine RPC authorization", () => {
     expect(await rpc.deleteBot(machine.name, FOUNDER, garden.bot, fresh)).toEqual({ ok: true });
     expect(await ledger(env).tokenName(issued)).toBeNull();
     expect(fly.log.at(-1)).toBe("destroy bot-garden");
+  });
+
+  it("delivers short sessions only to the active assigned machine and stores no reusable bearer there", async ({ onTestFinished }) => {
+    await danaOn("free", null, 0);
+    const { MACHINE_SESSIONS, CLAUDE_CODE_OAUTH_TOKEN } = env;
+    onTestFinished(() => { Object.assign(env, { MACHINE_SESSIONS, CLAUDE_CODE_OAUTH_TOKEN }); });
+    Object.assign(env, { SPRITES_TOKEN: "org-token", MACHINE_SESSIONS: "1", CLAUDE_CODE_OAUTH_TOKEN: "old-template-only" });
+    const session = await ledger(env, DANA).createClientSession("phone", `cs2.${DANA}.`);
+    const machine = ref("m5n6p7q2r3s4");
+    expect(await rpc.placeMachine(DANA, garden.bot, machine.name, "sprites", session)).toEqual({ machine });
+    expect(await rpc.makeMachine(DANA, garden.bot, machine, spec, session)).toMatchObject({ kind: "made" });
+    const locator = fly.execs[0]!.env.BOT_TOKEN!;
+    expect(fly.execs[0]!.env.CLAUDE_CODE_OAUTH_TOKEN).toBeUndefined();
+    expect(locator).toMatch(/^bkl1\./);
+    expect(await rpc.identify(locator)).toBeNull();
+    const challenge = "c".repeat(64);
+    const request = (token: string, path = "session") => exports.default.fetch(new Request("https://gw.example.com/v1/machine/" + path, {
+      method: path === "session" ? "POST" : "GET", headers: { authorization: "Bearer " + token, "x-bucky-challenge": challenge, "x-machine": "attacker" },
+    }));
+    expect((await request(locator, "auth")).status).toBe(401);
+    expect((await request(locator.replace(machine.name, "other"))).status).toBe(401);
+    const delivered = await request(locator);
+    expect(delivered.status).toBe(204);
+    expect(await delivered.text()).toBe("");
+    expect(fly.deliveries).toEqual([expect.objectContaining({ name: machine.name, challenge })]);
+    const { token, expiresAt } = fly.deliveries[0]!;
+    expect(expiresAt).toBeLessThanOrEqual(Date.now() + 900_000);
+    expect(await rpc.identify(token)).toEqual(dana("garden"));
+    expect((await request(token)).status).toBe(401);
+    const auth = await (await request(token, "auth")).json() as { leases: { tools: string; preview: string } };
+    expect(auth.leases.tools).toMatch(/^bks1\./);
+    expect(await rpc.identify(auth.leases.tools)).toBeNull();
+    const preview = (credential: string, sprite: string) => exports.default.fetch(new Request("https://gw.example.com/v1/sprites/url-auth", {
+      method: "POST", headers: { authorization: "Bearer " + credential },
+      body: JSON.stringify({ sprite, service: "draft-0fedcba98765", auth: "public" }),
+    }));
+    expect((await preview(auth.leases.tools, machine.name)).status).toBe(401);
+    expect((await preview(auth.leases.preview, "bot-someone-else")).status).toBe(403);
+    expect((await preview(auth.leases.preview, machine.name)).status).toBe(200);
+    expect(fly.log.filter(line => line.startsWith("preview "))).toEqual(["preview " + machine.name]);
+    expect(await rpc.deleteBot(machine.name, DANA, garden.bot, session)).toEqual({ ok: true });
+    expect((await request(locator)).status).toBe(401);
+    expect(await rpc.identify(token)).toBeNull();
+    expect(fly.deliveries).toHaveLength(1);
+  });
+
+  it("uses the same session handoff for newly provisioned founder bots", async ({ onTestFinished }) => {
+    const { MACHINE_SESSIONS } = env;
+    onTestFinished(() => { Object.assign(env, { MACHINE_SESSIONS }); });
+    Object.assign(env, { SPRITES_TOKEN: "org-token", MACHINE_SESSIONS: "1" });
+    const session = await ledger(env).createClientSession("owner phone");
+    const machine = ref("garden");
+    expect(await rpc.placeMachine(FOUNDER, garden.bot, machine.name, "sprites", session)).toEqual({ machine });
+    expect(await rpc.makeMachine(FOUNDER, garden.bot, machine, spec, session)).toMatchObject({ kind: "made" });
+    const locator = fly.execs[0]!.env.BOT_TOKEN!;
+    expect(locator).toMatch(/^bkl1\./);
+    expect(await rpc.identify(locator)).toBeNull();
+    expect(await rpc.deleteBot(machine.name, FOUNDER, garden.bot, session)).toEqual({ ok: true });
   });
 
   it("limits another account at placement and revokes only its own issued token", async () => {

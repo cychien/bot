@@ -47,8 +47,6 @@ export function installUrl(env: Env, state: string): string | null {
   return `${env.GITHUB_WEB || GITHUB_WEB}/apps/${env.GITHUB_APP_SLUG}/installations/new?state=${encodeURIComponent(state)}`;
 }
 
-/** The account owner's own GitHub sign-in, kept so a card's approve is a real review by them (spec/ability.md,
- * Requires `as: "owner"`). GitHub App user tokens expire; `refresh` buys the next one. */
 export interface OwnerToken {
   login: string;
   access: string;
@@ -175,14 +173,14 @@ export interface GithubHappening {
   fields: Record<string, string>;
 }
 
-export function githubHappening(event: string, payload: unknown): GithubHappening | null {
+export function githubHappening(event: string, payload: unknown, includeBot = false): GithubHappening | null {
   const p = (payload ?? {}) as { action?: string; issue?: Item & { pull_request?: unknown }; pull_request?: Item; review?: { state?: string; body?: string | null; html_url?: string }; repository?: { id?: number; full_name?: string }; sender?: Who; installation?: { id?: number } };
   if (!GITHUB_HOOKS[event]?.includes(p.action ?? "")) return null;
   const installation = p.installation?.id;
   const repoId = p.repository?.id;
   const slug = p.repository?.full_name;
   const actor = p.sender?.login;
-  if (!Number.isSafeInteger(installation) || !Number.isSafeInteger(repoId) || !slug || !actor || p.sender?.type === "Bot") return null;
+  if (!Number.isSafeInteger(installation) || !Number.isSafeInteger(repoId) || !slug || !actor || (!includeBot && p.sender?.type === "Bot")) return null;
   const item = event === "issues" ? p.issue : p.pull_request;
   if (!item || !Number.isSafeInteger(item.number) || (event === "issues" && p.issue?.pull_request)) return null;
   const fields: Record<string, string> = {

@@ -1,9 +1,6 @@
-// land-relay: turns GitHub's webhooks into the work land does with no agent, in real time, and queues the work that
-// needs one for a runner. It holds no credential but the webhook secret: GitHub tokens and the check of a machine's
-// token are the gateway's, asked over a service binding.
+// The signing secret selects the GitHub App before any delivery reaches a tenant or the legacy inbox.
 //
-//   POST /github/webhook            GitHub -> verify -> RepoHub.deliver, answered 202 before any work; issues and pull
-//                                   requests also go to the gateway, which hands them to the bots that may hear them
+//   POST /github/webhook            Bucky -> Gateway, private land -> RepoHub
 //   GET  /v1/inbox?wait=&limit=&repo=  a runner's long poll, under a machine token, for its own repositories
 //   POST /v1/inbox/<id>/ack
 //   POST /v1/inbox/<id>/release     {"not_before": <epoch seconds>}
@@ -31,22 +28,31 @@ async function machine(request: Request, env: Env): Promise<string | Response> {
   return name ?? json({ error: "unauthorized", message: "Send a machine token the gateway issued: Authorization: Bearer <token>." }, 401);
 }
 
-/** The webhooks that may set off a bot's rule; the gateway decides which bots, if any, hear of one. */
-const RULE_EVENTS = new Set(["issues", "pull_request", "pull_request_review"]);
+/** Signed deliveries for connector rules and Coding pull requests. */
+const GATEWAY_EVENTS = new Set([
+  "issues", "pull_request", "pull_request_review", "pull_request_review_comment", "issue_comment",
+  "check_run", "check_suite", "workflow_run", "status", "push",
+]);
 
 /** POST /github/webhook. A delivery is known by the hash of its signed body, not by its unsigned id header, so a replay
  * under a new id is still a duplicate. It is stored before the 202, so an accepted delivery is never lost; a failure to
  * store answers 500, which GitHub shows as a failed delivery to redeliver. */
 async function webhook(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
-  if (!env.GITHUB_WEBHOOK_SECRET) return json({ error: "not_configured", message: "GITHUB_WEBHOOK_SECRET is not set." }, 503);
+  const { GITHUB_WEBHOOK_SECRET: bucky, LAND_GITHUB_WEBHOOK_SECRET: land } = env;
+  if (!bucky && !land) return json({ error: "not_configured", message: "No webhook secret is set." }, 503);
+  if (bucky && bucky === land) return json({ error: "not_configured", message: "Use separate webhook secrets." }, 503);
   const raw = await request.arrayBuffer();
-  if (!(await verify(env.GITHUB_WEBHOOK_SECRET, raw, request.headers.get("x-hub-signature-256")))) {
-    return json({ error: "bad_signature" }, 401);
-  }
+  const signature = request.headers.get("x-hub-signature-256");
+  const connector = bucky && await verify(bucky, raw, signature);
+  if (!connector && !(land && await verify(land, raw, signature))) return json({ error: "bad_signature" }, 401);
   const digest = Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", raw)), (b) => b.toString(16).padStart(2, "0")).join("");
   const name = request.headers.get("x-github-event") ?? "";
   const text = new TextDecoder().decode(raw);
-  if (RULE_EVENTS.has(name)) ctx.waitUntil(env.GATEWAY.githubEvent(name, digest, text).catch((e) => console.log(JSON.stringify({ "event.name": "relay.rule_event_failed", "relay.error": String(e) }))));
+  if (connector) {
+    if (!GATEWAY_EVENTS.has(name)) return json({ ignored: true }, 202);
+    ctx.waitUntil(env.GATEWAY.githubEvent(name, digest, text).catch((e) => console.log(JSON.stringify({ "event.name": "relay.rule_event_failed", "relay.error": String(e) }))));
+    return json({ accepted: true }, 202);
+  }
   const delivery = parse(name, digest, text);
   if (!delivery) return json({ ignored: true }, 202);
   await hub(env, delivery.repo).deliver(delivery, Date.now());

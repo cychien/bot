@@ -1,7 +1,7 @@
 import { runtimeRoute, runtimeTarget } from "./runtime";
-import { canUseLegacyGithub, identify, legacyCaller, machineCaller, presentedToken } from "./tokens";
+import { canUseLegacyGithub, identify, legacyCaller, machineCaller, machineSession, presentedToken, runtimeIdentity, runtimeLeases } from "./tokens";
 import { machineAuth, modelProxy, type ModelRoute } from "./modelproxy";
-import { gitProxy, githubApiProxy, parseGitPath } from "./gitproxy";
+import { gitProxy, githubApiProxy, parseGitPath, publishPull } from "./gitproxy";
 import { deploySecretsRoute, setupTokenRoute } from "./setup";
 import { AccessError, adminEmail, sameOrigin } from "./access";
 import type { Env } from "./env";
@@ -291,12 +291,25 @@ export default {
       const git = parseGitPath(request.method, path, url.search);
       return git ? gitProxy(request, env, ctx, git) : json({ message: "Only git's smart-HTTP paths are proxied." }, 404);
     }
+    if (path === "/github/auto-merge" && request.method === "POST") return publishPull(request, env, ctx);
     if (path.startsWith("/github/api/")) return githubApiProxy(request, env, ctx, path, url.search);
     if (/^\/v1\/machine\/runtime(?:\/[0-9a-f]{64})?$/.test(path)) return runtimeRoute(request, env, path);
+    if (path === "/v1/machine/session" && request.method === "POST") {
+      const challenge = request.headers.get("x-bucky-challenge") ?? "";
+      if (!/^[a-f0-9]{64}$/.test(challenge)) return unauthorized();
+      const session = await machineSession(env, presentedToken(request) ?? "", Date.now());
+      if (!session) return unauthorized();
+      const { who, machine, token, expiresAt } = session;
+      const delivered = await machinePool(env).deliverSession(who, machine, challenge, token, expiresAt).catch(() => false);
+      return new Response(null, { status: delivered ? 204 : 503, headers: { "cache-control": "no-store" } });
+    }
     if (path === "/v1/machine/auth" && request.method === "GET") {
       const token = presentedToken(request);
       const caller = await machineCaller(env, token, Date.now());
-      return caller && token ? json(await machineAuth(env, caller.who, token, reachedAt(request, url)), 200, { "cache-control": "no-store" }) : unauthorized();
+      if (!caller || !token) return unauthorized();
+      const leases = caller.epoch !== null && (token.startsWith("bks1.") || request.headers.get("x-bucky-credentials") === "scoped")
+        ? await runtimeLeases(env, caller, Date.now()) : undefined;
+      return json(await machineAuth(env, caller.who, token, reachedAt(request, url), leases), 200, { "cache-control": "no-store" });
     }
     if (path === "/v1/operations") {
       const machine = await client(request, env);
@@ -311,7 +324,7 @@ export default {
     }
     if (path === "/otlp/v1/logs" && request.method === "POST") {
       const token = /^Bearer\s+(\S+)$/i.exec(request.headers.get("authorization") ?? "")?.[1];
-      const who = token ? await identify(env, token, Date.now()) : null;
+      const who = !token ? null : token.startsWith("bks1.") ? await runtimeIdentity(env, token, "logs", Date.now()) : await identify(env, token, Date.now());
       return who ? forwardLogs(request, env, who) : unauthorized();
     }
     if (path.startsWith("/v1/github/") && request.method === "POST") {
@@ -324,6 +337,12 @@ export default {
       if (path === "/v1/github/preview-boot") return previewBootRoute(request, env, ctx, machine.name);
     }
     if (path === "/v1/sprites/url-auth" && request.method === "POST") {
+      const token = presentedToken(request);
+      if (token?.startsWith("bks1.")) {
+        const caller = await machineCaller(env, token, Date.now(), "preview");
+        if (!caller) return unauthorized();
+        return urlAuthRoute(request, env, ctx, { kind: "bot", who: caller.who, apply: data => machinePool(env).previewAuth(caller.who, data) });
+      }
       const machine = await client(request, env);
       return machine instanceof Response ? machine : urlAuthRoute(request, env, ctx, machine);
     }

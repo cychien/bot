@@ -26,6 +26,14 @@ class Gateway(http.server.BaseHTTPRequestHandler):
             self.reply(200, b"diff --git a/a.md b/a.md\n+search\n")
         elif self.path == "/github/api/repos/acme/blog/pulls/7":
             self.reply(200, json.dumps(PULL).encode())
+        elif self.path == "/github/api/repos/acme/blog/contents/.github/land.json":
+            self.reply(200, b'{"version":1,"mode":"gated"}')
+        elif self.path == "/github/api/repos/acme/blog/contents/.preview/app.json":
+            self.reply(200, b'{"version":2,"targets":[{"name":"web","boot":{"serve":"npm start"}}]}')
+        elif self.path == "/github/api/repos/acme/site":
+            self.reply(200, b'{"private":true,"archived":false}')
+        elif self.path in ("/github/api/repos/acme/site/contents/.preview/app.json", "/github/api/repos/acme/site/contents/.github/land.json"):
+            self.reply(404, b'{"message": "Not Found"}')
         elif self.path.startswith("/github/api/repos/acme/secret"):
             self.reply(403, b'{"message": "This bot was not given acme/secret."}')
         else:
@@ -63,6 +71,29 @@ class CodingGh(unittest.TestCase):
     def gh(self, *args, env=None):
         r = subprocess.run([sys.executable, str(GH), *args], cwd=self.repo, capture_output=True, text=True, env=env or self.env)
         return r.returncode, r.stdout, r.stderr
+
+    def test_setup_finds_the_origin_behind_a_rewrite_and_checks_the_default_branch_through_the_connector(self):
+        env = self.env | {"GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "url.https://example.invalid/git/.insteadOf",
+                          "GIT_CONFIG_VALUE_0": "https://github.com/"}
+        scripts = GH.parent / "scripts"
+        found = subprocess.check_output([sys.executable, str(scripts / "find_repos.py"), str(self.home)], env=env)
+        self.assertEqual(json.loads(found), [{"id": str(self.repo), "label": "acme/blog"}])
+        for step in ("gate", "previews"):
+            subprocess.run([sys.executable, str(scripts / "ready.py"), step, str(self.repo)], env=env, check=True)
+        self.assertEqual([seen["path"] for seen in Gateway.seen], [
+            "/github/api/repos/acme/blog/contents/.github/land.json", "/github/api/repos/acme/blog/contents/.preview/app.json"])
+        for seen in Gateway.seen:
+            self.assertEqual((seen["auth"], seen["accept"]), ("Bearer bot-t", "application/vnd.github.raw+json"))
+
+    def test_a_private_repo_does_not_need_a_land_config_file(self):
+        subprocess.run(["git", "remote", "set-url", "origin", "https://github.com/acme/site.git"], cwd=self.repo, check=True)
+        subprocess.run([sys.executable, str(GH.parent / "scripts/ready.py"), "gate", str(self.repo)], env=self.env, check=True)
+        self.assertEqual(Gateway.seen[-1]["path"], "/github/api/repos/acme/site")
+
+    def test_a_missing_preview_contract_leaves_detection_to_publish_time(self):
+        subprocess.run(["git", "remote", "set-url", "origin", "https://github.com/acme/site.git"], cwd=self.repo, check=True)
+        subprocess.run([sys.executable, str(GH.parent / "scripts/ready.py"), "previews", str(self.repo)], env=self.env, check=True)
+        self.assertEqual(Gateway.seen[0]["path"], "/github/api/repos/acme/site/contents/.preview/app.json")
 
     def test_pr_diff_reads_the_current_folders_repository_with_the_bots_token(self):
         self.assertEqual(self.gh("pr", "diff", "7"), (0, "diff --git a/a.md b/a.md\n+search\n", ""))

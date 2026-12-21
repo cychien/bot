@@ -223,7 +223,8 @@ describe("events reaching the Desk", () => {
     expect((await toggle(true)).status).toBe(200);
     expect((await trigger(messages)).map((r) => r.runs)).toEqual([1, 1]);
     await tick(0);
-    expect(box.turns().map((t) => t.connectors)).toEqual([["slack"], ["slack"]]);
+    expect(box.turns()).toHaveLength(2);
+    for (const turn of box.turns()) expect(turn).not.toHaveProperty("connectors");
   });
 
   it("acts on nothing for a connection the bot does not have", async () => {

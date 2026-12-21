@@ -169,7 +169,7 @@ beforeEach(async () => {
   sprites = (url) => {
     throw new Error(`unmocked Sprites request ${url}`);
   };
-  (env as { GITHUB_APP_PRIVATE_KEY?: string }).GITHUB_APP_PRIVATE_KEY = appKeyPem;
+  Object.assign(env, { LAND_GITHUB_APP_ID: "617123", LAND_GITHUB_APP_PRIVATE_KEY: appKeyPem });
   told = [];
   (env as { NOTICES?: unknown }).NOTICES = { notice: async (n: Notice) => void told.push(n) };
   vi.spyOn(globalThis, "fetch").mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -427,6 +427,20 @@ describe("GitHub installation tokens", () => {
     hub.rules.set(repo, rules);
   };
 
+  it("never gives a legacy machine or the relay a token from the multi-tenant GitHub App", async () => {
+    setUp("customer/private");
+    const rpc = exports.GatewayRpc;
+    Object.assign(env, { GITHUB_APP_PRIVATE_KEY: appKeyPem, LAND_GITHUB_APP_ID: undefined, LAND_GITHUB_APP_PRIVATE_KEY: undefined });
+    expect((await mint({ repo: "customer/private", access: "read" })).status).toBe(503);
+    expect(await rpc.installationToken("customer/private", "read", "relay")).toMatchObject({ error: "not_configured" });
+    Object.assign(env, { LAND_GITHUB_APP_ID: env.GITHUB_APP_ID, LAND_GITHUB_APP_PRIVATE_KEY: "different" });
+    expect((await mint({ repo: "customer/private", access: "read" })).status).toBe(503);
+    Object.assign(env, { LAND_GITHUB_APP_ID: "617123", LAND_GITHUB_APP_PRIVATE_KEY: appKeyPem });
+    expect((await mint({ repo: "customer/private", access: "read" })).status).toBe(503);
+    Object.assign(env, { GITHUB_APP_PRIVATE_KEY: undefined });
+    expect(ghCalls()).toEqual([]);
+  });
+
   it("needs a machine token", async () => {
     expect((await mint({ repo: "cychien/site", access: "read" }, "sg_wrong")).status).toBe(401);
     expect(ghCalls()).toEqual([]);
@@ -454,7 +468,7 @@ describe("GitHub installation tokens", () => {
     const decode = (part: string) => JSON.parse(atob(part.replace(/-/g, "+").replace(/_/g, "/")));
     expect(decode(head)).toEqual({ alg: "RS256", typ: "JWT" });
     const payload = decode(claims) as { iat: number; exp: number; iss: string };
-    expect(payload.iss).toBe("424242");
+    expect(payload.iss).toBe("617123");
     expect(payload.exp - payload.iat).toBe(600);
     expect(Math.abs(payload.iat + 60 - Date.now() / 1000)).toBeLessThan(5);
     const raw = Uint8Array.from(atob(signature.replace(/-/g, "+").replace(/_/g, "/")), (c) => c.charCodeAt(0));
@@ -652,10 +666,10 @@ describe("GitHub installation tokens", () => {
   });
 
   it("answers 503 until the owner gives it the App's id and key", async () => {
-    (env as { GITHUB_APP_PRIVATE_KEY?: string }).GITHUB_APP_PRIVATE_KEY = undefined;
+    (env as { LAND_GITHUB_APP_PRIVATE_KEY?: string }).LAND_GITHUB_APP_PRIVATE_KEY = undefined;
     expect(await answer(await mint({ repo: "cychien/site", access: "read" }))).toEqual({
       status: 503,
-      body: { error: "not_configured", message: "The gateway has no GitHub App; set GITHUB_APP_ID and GITHUB_APP_PRIVATE_KEY." },
+      body: { error: "not_configured", message: "Legacy land requires its own GitHub App." },
     });
     expect(ghCalls()).toEqual([]);
   });
@@ -667,7 +681,7 @@ describe("GitHub installation tokens", () => {
     expect(pkcs8(pem("RSA PRIVATE KEY", pkcs1))).toEqual(der);
     expect(pkcs8(pem("PRIVATE KEY", der))).toEqual(der);
     expect(pkcs8(pem("RSA PRIVATE KEY", pkcs1).replace(/\n/g, "\\n"))).toEqual(der);
-    (env as { GITHUB_APP_PRIVATE_KEY?: string }).GITHUB_APP_PRIVATE_KEY = pem("RSA PRIVATE KEY", pkcs1);
+    (env as { LAND_GITHUB_APP_PRIVATE_KEY?: string }).LAND_GITHUB_APP_PRIVATE_KEY = pem("RSA PRIVATE KEY", pkcs1);
     setUp("cychien/pkcs1");
     expect((await mint({ repo: "cychien/pkcs1", access: "read" })).status).toBe(200);
   });
@@ -1015,6 +1029,18 @@ describe("a preview's URL setting", () => {
       { url: "PUT https://api.sprites.dev/v1/sprites/project-site", authorization: "Bearer org-token", beta: "2026-12-01", body: { url_settings: { services: { "site-pr-7-admin": { auth: "public" } } } } },
       { url: "PUT https://api.sprites.dev/v1/sprites/project-site", authorization: "Bearer org-token", beta: "2026-12-01", body: { url_settings: { services: { "site-pr-7": { auth: "sprite" } } } } },
     ]);
+  });
+
+  it("allows a draft preview on this Sprite and only a well-formed draft service name", async () => {
+    const service = "draft-0fedcba98765";
+    for (const auth of ["public", "sprite"]) {
+      expect((await set({ sprite: "project-site", service, auth })).status).toBe(200);
+    }
+    for (const invalid of ["draft", "draft-1", service + "a", service + "--other", "draft-zfedcba98765"]) {
+      expect((await set({ sprite: "project-site", service: invalid, auth: "public" })).status).toBe(400);
+    }
+    expect((await set({ sprite: "project-other", service, auth: "public" })).status).toBe(403);
+    expect(puts).toHaveLength(2);
   });
 
   it("allows a founder bot to change only its own preview URL regardless of its machine name", async () => {

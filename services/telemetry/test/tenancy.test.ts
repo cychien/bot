@@ -27,6 +27,14 @@ beforeAll(async () => {
   await applyD1Migrations(env.EVENTS, env.TEST_MIGRATIONS);
 });
 
+it("a log lease only writes telemetry for its own bot", async ({ onTestFinished }) => {
+  onTestFinished(async () => { await env.EVENTS.exec("DELETE FROM events WHERE event = 'scoped_test'"); });
+  expect((await send("bks1.logs", "scoped_test")).status).toBe(200);
+  expect((await send("bks1.tools", "scoped_test")).status).toBe(401);
+  expect((await get("bks1.logs", "event=scoped_test")).status).toBe(401);
+  expect((await rpc.events({ account, bot }, { ...query, event: "scoped_test" })).rows).toHaveLength(1);
+});
+
 it("keeps pre-migration history under the founder and maps Sprite names to Desk ids", async () => {
   await env.EVENTS.exec("INSERT INTO events(ts, received, machine, event, attrs) VALUES (2,2,'bot-blog','old','{}')");
   const old = { ...query, event: "old" };

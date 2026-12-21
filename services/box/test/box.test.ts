@@ -171,9 +171,11 @@ describe("box against a fake Desk", () => {
       await desk.until("finished", () => desk.finished("tg:1:41") !== undefined);
       assert.deepEqual(desk.finished("tg:1:41")!.outcome, { kind: "done" });
       const started = starts()[0]!;
-      assert.equal(started.env.CLAUDE_CODE_OAUTH_TOKEN, `sk-ant-oat01-bucky-${TOKEN}`);
-      assert.equal(started.env.ANTHROPIC_BASE_URL, `${at}model/anthropic`);
-      assert.equal(started.args[started.args.indexOf("--model") + 1], "opus");
+      assert.equal(started.env.CLAUDE_CODE_OAUTH_TOKEN, "sk-ant-oat01-bucky-local");
+      assert.notEqual(started.env.BOT_TOKEN, TOKEN);
+      assert.match(started.env.OTEL_EXPORTER_OTLP_LOGS_ENDPOINT ?? "", /^http:\/\/127\.0\.0\.1:/);
+      assert.match(started.env.ANTHROPIC_BASE_URL ?? "", /^https:\/\/127\.0\.0\.1:\d+\/[a-f0-9]+\/anthropic$/);
+      assert.ok(!started.args.includes("--model"));
       assert.ok(asked.every((line) => line === `/v1/machine/auth Bearer ${TOKEN}`));
     } finally {
       gateway.close();
@@ -204,6 +206,7 @@ describe("box against a fake Desk", () => {
         assert.ok(timing.firstTextMs !== null && timing.firstTextMs <= timing.completeMs);
       }
       assert.equal(requests, 1);
+      assert.ok(!readFileSync(join(root, "codex.jsonl"), "utf8").includes(TOKEN));
     } finally {
       gateway.close();
     }
@@ -275,7 +278,7 @@ describe("box against a fake Desk", () => {
     assert.equal(existsSync(join(manual, "create-skill")), false);
   });
 
-  test("both harnesses keep every enabled connector even when there is no keyword overlap", async () => {
+  test("both harnesses keep old Desk connector hints out of the user message", async () => {
     await boot();
     await desk.until("hello", () => desk.connected && desk.frames.length > 0);
     const connectors = [...Array.from({ length: 63 }, (_, i) => "book-" + i + ":api"), "stripe"];
@@ -283,8 +286,8 @@ describe("box against a fake Desk", () => {
       const turn = "c:check-" + harness;
       desk.send({ t: "turn", turn, session: { id, harness, fresh: true }, text: "明天會收到多少錢？", connectors });
       await desk.until("reply", () => desk.finished(turn) !== undefined);
-      assert.ok(reply(turn).includes(connectors.map(c => c.replace(":api", " (api)")).join(", ")));
-      assert.doesNotMatch(reply(turn), /book-0:api/);
+      assert.match(reply(turn), /明天會收到多少錢？/);
+      assert.doesNotMatch(reply(turn), /book-0|stripe|External connector IDs/);
       const wide = "c:bulk-" + harness;
       const many = Array.from({ length: 500 }, (_, i) => "book-" + i + ":api");
       desk.send({ t: "turn", turn: wide, session: { id, harness, fresh: false }, text: "寫一句提醒", connectors: many });
@@ -980,6 +983,54 @@ describe("a conversation's harness", () => {
       assert.match(seen.frames.find((f) => f.turn === "ask" && f.t === "finished")!.reply!, /echo: ask/);
     } finally {
       await supervisor.shutdown();
+    }
+  });
+
+  test("a settings refresh after Codex prewarming still serves both queued messages", async () => {
+    const c = config();
+    const journal = Journal.open(join(c.home, "journal.jsonl"));
+    const seen = recorder();
+    let ready = false;
+    const supervisor = new Supervisor(c, journal, { ...seen.out, models: () => { ready = true; } }, undefined, undefined, env());
+    const session = { id: S1, fresh: true, harness: "codex" as const };
+    try {
+      supervisor.warm(session);
+      await until("warm Codex", () => ready);
+      supervisor.refresh();
+      await until("retirement", () => !supervisor.sessions().length);
+      supervisor.turn({ t: "turn", turn: "first", session, text: "can you search?" });
+      supervisor.turn({ t: "turn", turn: "second", session: { ...session, fresh: false }, text: "today's weather" });
+      await until("both answers", () => seen.frames.filter(f => f.t === "finished").length === 2);
+      assert.deepEqual(seen.frames.filter(f => f.t === "finished").map(f => f.outcome), [{ kind: "done" }, { kind: "done" }]);
+      assert.match(seen.frames.find(f => f.turn === "second" && f.t === "finished")!.reply!, /turn 2/);
+    } finally {
+      await supervisor.shutdown();
+      journal.close();
+    }
+  });
+
+  test("a legacy Codex prewarm without a session asks the Desk for history before continuing", async () => {
+    const c = config();
+    const path = join(c.home, "journal.jsonl");
+    const old = Journal.open(path);
+    old.record({ k: "native", session: S1, harness: "codex", native: "0199-unused", at: 1 });
+    old.record({ k: "accepted", session: S1, turn: "previous", at: 2 });
+    old.record({ k: "finished", turn: "previous", at: 3 });
+    old.close();
+    const journal = Journal.open(path);
+    const seen = recorder();
+    const supervisor = new Supervisor(c, journal, seen.out, undefined, undefined, env());
+    const turn = { t: "turn" as const, turn: "again", session: { id: S1, fresh: false, harness: "codex" as const }, text: "continue" };
+    try {
+      supervisor.turn(turn);
+      assert.deepEqual(seen.frames.slice(), [{ t: "reseed", turn: "again" }]);
+      supervisor.turn({ ...turn, handoff: { kind: "seed", messages: [{ role: "owner", text: "weather", at: 1, via: null }], omitted: 0 } });
+      await until("recovered conversation", () => seen.frames.some(f => f.t === "finished"));
+      assert.match(seen.frames.find(f => f.t === "finished")!.reply!, /weather/);
+      assert.notEqual(journal.native(S1, "codex"), "0199-unused");
+    } finally {
+      await supervisor.shutdown();
+      journal.close();
     }
   });
 

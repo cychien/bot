@@ -7,7 +7,8 @@ import { ledger } from "../src/ledger";
 import { DEFAULT_BOT, parsePasted } from "../src/modelauth";
 import { allowed, modelProxy, relayMac, relayRequest, routeOf } from "../src/modelproxy";
 import { kek, seal, unseal } from "../src/seal";
-import { issueBotToken, placeholder, presentedToken } from "../src/tokens";
+import { issueBotToken, machineCaller, placeholder, presentedToken } from "../src/tokens";
+import { sha256 } from "../src/util";
 import { vault } from "../src/vault";
 
 const ORIGIN = "https://gw.example.com";
@@ -292,6 +293,39 @@ describe("the model proxy", () => {
     expect(headers["x-relay-mac"]).toBe(await relayMac("relay-secret", headers["x-relay-at"], "GET", "/backend-api/codex/models?client_version=1"));
   });
 
+  it("relays Codex search, native apps and new tool paths without interpreting their payloads", async () => {
+    Object.assign(env, { EGRESS_RELAY_URL: "https://relay.example.com", EGRESS_RELAY_SECRET: "relay-secret" });
+    const token = await bot("web-search");
+    await vault(env, account).putModelLogin(account, { provider: "openai", kind: "subscription", accessToken: "at-real", refreshToken: "rt", accountId: "acct-7", expiresAt: Date.now() + 3_600_000 }, "ChatGPT");
+    const path = "/backend-api/codex/alpha/search";
+    const headers = { authorization: `Bearer ${token}`, "content-type": "application/json" };
+    const body = JSON.stringify({ search_query: [{ q: "新北市永和區氣溫" }] });
+    const response = await gateway(`/model/chatgpt${path}`, { method: "POST", headers, body });
+    expect(response.status).toBe(200);
+    expect(sent).toHaveLength(1);
+    expect(sent[0]).toMatchObject({
+      url: `https://relay.example.com${path}`, method: "POST", body,
+      headers: { authorization: "Bearer at-real", "chatgpt-account-id": "acct-7" },
+    });
+    for (const [method, resource] of [
+      ["POST", "ps/mcp"], ["GET", "ps/plugins/installed"], ["GET", "connectors/directory/list"],
+      ["GET", "plugins/featured"], ["PATCH", "codex/future/tool?version=2"], ["GET", "wham/usage"],
+    ]) {
+      const url = "/backend-api/" + resource;
+      const payload = method === "GET" ? undefined : '{"method":"tools/list"}';
+      const result = await gateway("/model/chatgpt" + url, { method, headers, body: payload });
+      expect(result.status).toBe(200);
+      expect(sent.at(-1)).toMatchObject({ method, url: "https://relay.example.com" + url, headers: { authorization: "Bearer at-real" } });
+      if (payload) expect(sent.at(-1)?.body).toBe(payload);
+    }
+    expect((await gateway("/model/chatgpt/backend-api/ps/mcp", { method: "POST", body })).status).toBe(401);
+    answer = () => Response.json({}, { status: 401 });
+    const refused = await gateway("/model/chatgpt/backend-api/ps/mcp", { method: "POST", headers, body });
+    expect(refused.status).toBe(401);
+    expect(sent).toHaveLength(8);
+    expect((await vault(env, account).modelSettings()).logins[0].state).toBe("ok");
+  });
+
   describe("ChatGPT workspace discovery", () => {
     const path = "/model/chatgpt/backend-api/wham/accounts/check?timezone_offset_min=-480";
     const ask = (token: string) => gateway(path, { headers: { authorization: `Bearer ${token}` } });
@@ -389,15 +423,41 @@ describe("the model proxy", () => {
     });
   });
 
+  it("reports unsupported provider routes without borrowing a login or logging request data", async () => {
+    const token = await bot("next-cli");
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const response = await gateway("/model/chatgpt/backend-api/new_namespace/private-document?q=secret", {
+      headers: { authorization: "Bearer " + token },
+    });
+    expect(response.status).toBe(404);
+    expect(response.headers.get("x-bucky-error")).toBe("unsupported_model_route");
+    const log = JSON.stringify(warn.mock.calls);
+    expect(log).toContain("gateway.model_route_blocked");
+    expect(log).not.toMatch(/new_namespace|private-document|secret|bk1\./);
+    expect(sent).toEqual([]);
+  });
+
   it("decides routes, paths and relay signatures by fixed rules", async () => {
     expect(routeOf({ login: "l", provider: "openai", kind: "subscription", accessToken: "a", refreshToken: "r", accountId: "c", expiresAt: 0 })).toBe("chatgpt");
     expect(routeOf({ login: "l", provider: "openai", kind: "api-key", key: "k" })).toBe("openai");
     expect(allowed("anthropic", "POST", "/v1/messages")).toBe(true);
     expect(allowed("anthropic", "POST", "/v1/messages/count_tokens")).toBe(true);
-    expect(allowed("anthropic", "GET", "/v1/messages")).toBe(false);
+    expect(allowed("anthropic", "HEAD", "/api/hello")).toBe(true);
+    expect(allowed("anthropic", "GET", "/api/claude_code/plugins")).toBe(true);
+    expect(allowed("anthropic", "GET", "/v1/mcp_servers")).toBe(true);
+    expect(allowed("openai", "POST", "/v1/responses/future")).toBe(true);
     expect(allowed("anthropic", "POST", "/v1/organizations/x")).toBe(false);
     expect(allowed("chatgpt", "GET", "/backend-api/codex/responses")).toBe(true);
-    expect(allowed("chatgpt", "POST", "/backend-api/ps/mcp")).toBe(false);
+    expect(allowed("chatgpt", "POST", "/backend-api/ps/mcp")).toBe(true);
+    for (const path of ["/backend-api/conversations", "/backend-api/codex/../billing", "/backend-api/ps/%2e%2e/other", "/backend-api/ps/%252e%252e", "/backend-api/codex/%2f", "/backend-api/ps//host", "//other"]) {
+      expect(allowed("chatgpt", "POST", path)).toBe(false);
+    }
+    expect(allowed("openai", "GET", "/v1/organization/admin_api_keys")).toBe(false);
+    expect(allowed("openai", "POST", "/v1/realtime/client_secrets")).toBe(false);
+    expect(allowed("openai", "GET", "/v1/models/test%3Amodel")).toBe(true);
+    expect(allowed("openai", "POST", "/v1/%6frganization/api_keys")).toBe(false);
+    expect(allowed("anthropic", "POST", "/api/oauth/token")).toBe(false);
+    expect(allowed("chatgpt", "CONNECT", "/backend-api/ps/mcp")).toBe(false);
     const relayed = await relayRequest({ url: "https://relay.example.com", secret: "s" }, new Request("https://chatgpt.com/backend-api/codex/responses?x=1", { method: "POST", body: "{}" }), 1_000);
     expect(relayed.url).toBe("https://relay.example.com/backend-api/codex/responses?x=1");
     expect(relayed.headers.get("x-relay-at")).toBe("1000");
@@ -407,6 +467,33 @@ describe("the model proxy", () => {
 });
 
 describe("what a machine is given", () => {
+  it("keeps public Git direct and delegates model and Git requests without sharing the machine identity", async () => {
+    const token = await bot("runtime");
+    await vault(env, account).putModelLogin(account, { provider: "anthropic", kind: "subscription", token: CLAUDE }, "Claude");
+    const auth = (await (await gateway("/v1/machine/auth", { headers: { authorization: "Bearer " + token, "x-bucky-credentials": "scoped" } })).json()) as {
+      leases: { anthropic: string; git: string; tools: string; logs: string; expiresAt: number };
+      git: Record<string, string>;
+    };
+    expect(auth.git.GIT_CONFIG_VALUE_0).toBe("bucky://github.com/");
+    expect(JSON.stringify(auth)).not.toContain(token);
+    expect(auth.leases.expiresAt).toBeGreaterThan(Date.now());
+    expect((await message(auth.leases.anthropic)).status).toBe(200);
+    expect((await message(auth.leases.git)).status).toBe(401);
+    const headers = { authorization: "Bearer " + auth.leases.anthropic };
+    expect((await gateway("/v1/machine/auth", { headers })).status).toBe(401);
+    expect((await gateway("/git/o/r.git/info/refs?service=git-upload-pack", { headers })).status).toBe(401);
+    expect((await gateway("/git/o/r.git/info/refs?service=git-upload-pack", { headers: { authorization: "Bearer " + auth.leases.git } })).status).toBe(404);
+    expect(await rpc.identify(auth.leases.anthropic)).toBeNull();
+    expect(await rpc.runtimeIdentity(auth.leases.tools, "tools")).toEqual({ account, bot: "runtime", credential: await sha256(token) });
+    expect(await rpc.runtimeIdentity(auth.leases.logs, "tools")).toBeNull();
+    expect(await rpc.runtimeIdentity(auth.leases.tools, "logs")).toBeNull();
+    expect(await rpc.runtimeIdentity(auth.leases.logs.replace(".logs.", ".tools."), "tools")).toBeNull();
+    expect(await machineCaller(env, auth.leases.git, auth.leases.expiresAt, "git")).toBeNull();
+    await bot("runtime");
+    expect(await rpc.runtimeIdentity(auth.leases.tools, "tools")).toBeNull();
+    expect((await message(auth.leases.anthropic)).status).toBe(401);
+  });
+
   it("names the HTTPS origin a tunnel says the machine reached, never a downgrade", async () => {
     const token = await bot("tunneled");
     const reached = async (forwarded: string | null) => {
@@ -430,7 +517,7 @@ describe("what a machine is given", () => {
     expect(before.git).toEqual({
       GIT_CONFIG_COUNT: "2",
       GIT_CONFIG_KEY_0: `url.${ORIGIN}/git/.insteadOf`,
-      GIT_CONFIG_VALUE_0: "https://github.com/",
+      GIT_CONFIG_VALUE_0: "bucky://github.com/",
       GIT_CONFIG_KEY_1: `http.${ORIGIN}/git/.extraHeader`,
       GIT_CONFIG_VALUE_1: `Authorization: Bearer ${token}`,
     });

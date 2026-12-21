@@ -7,7 +7,7 @@ import type { ModelChoice, Outcome, TurnId } from "../../../chat/src/wire.ts";
 import { Background as Tasks } from "../background.ts";
 import { join } from "node:path";
 import { homedir } from "node:os";
-import { FRESH_READING, INITIALIZE_LINE, LIMIT, type Reading, childEnv, choiceArgs, choiceLines, pickable, unsetModel, inTerminal, limitResetsAt, mcpConfig, parseLine, spawnSpec, translate, userLine } from "../claude.ts";
+import { FRESH_READING, INITIALIZE_LINE, LIMIT, type Reading, childEnv, choiceArgs, choiceLines, inTerminal, limitResetsAt, mcpConfig, parseLine, spawnSpec, translate, userLine } from "../claude.ts";
 import { SECRET_ENV } from "../owner.ts";
 import { botHome, claudeArgs } from "../home.ts";
 import { claudeMessages, claudeModel, claudeProjectDir, readText } from "./transcripts.ts";
@@ -47,7 +47,7 @@ export class ClaudeHarness implements Harness {
       child.stdin?.on("error", () => {});
       createInterface({ input: child.stdout! }).on("line", (line) => {
         const message = parseLine(line);
-        if (message?.type === "models") resolve({ models: pickable(message.models, unsetModel(this.config)), defaultModel: null });
+        if (message?.type === "models") resolve({ models: message.models, defaultModel: null });
       });
       const timeout = setTimeout(() => resolve(null), 15_000);
       child.once("close", () => clearTimeout(timeout));
@@ -60,7 +60,7 @@ export class ClaudeHarness implements Harness {
 
   terminal(spec: TerminalOpen): TerminalSpec {
     return {
-      argv: [this.config.claude, "--resume", spec.native, "--mcp-config", mcpConfig(this.config, spec.session.id, spec.owner), ...claudeArgs(botHome(this.env.HOME ?? homedir()), !!spec.owner), ...choiceArgs(this.config, spec.choice)],
+      argv: [this.config.claude, "--resume", spec.native, "--mcp-config", mcpConfig(this.config, spec.session.id, spec.owner), ...claudeArgs(botHome(this.env.HOME ?? homedir()), !!spec.owner), ...choiceArgs(spec.choice)],
       env: { ...childEnv(this.env, this.config.modelAuth, this.config, spec.machine), ...(spec.owner ? { [SECRET_ENV]: spec.owner.secret } : {}) },
       cwd: this.config.project.dir,
     };
@@ -82,7 +82,7 @@ export class ClaudeHarness implements Harness {
   open(spec: OpenSpec, on: (event: HarnessEvent) => void): HarnessSession {
     const argv = spawnSpec(this.config, spec.session, spec.resume, this.env, spec.owner, spec.choice, spec.machine);
     const askCatalog = !this.catalogKnown;
-    return new ClaudeSession(argv, spec.choice, unsetModel(this.config), this.spawner, this.now, askCatalog, (event) => {
+    return new ClaudeSession(argv, spec.choice, this.spawner, this.now, askCatalog, (event) => {
       if (event.t === "catalog") {
         if (this.catalogKnown) return;
         this.catalogKnown = true;
@@ -99,7 +99,6 @@ class ClaudeSession implements HarnessSession {
   private inflight: TurnId | null = null;
   private reading: Reading = FRESH_READING;
   private choice: ModelChoice;
-  private readonly unset: string | null;
   private active: number;
   /** Claude Code said it started (its first system init): every later init with no turn in flight opens one it started
    * itself. */
@@ -112,11 +111,10 @@ class ClaudeSession implements HarnessSession {
   private readonly now: () => number;
   private readonly on: (event: HarnessEvent) => void;
 
-  constructor(spec: ReturnType<typeof spawnSpec>, choice: ModelChoice, unset: string | null, spawner: typeof spawn, now: () => number, askCatalog: boolean, on: (event: HarnessEvent) => void) {
+  constructor(spec: ReturnType<typeof spawnSpec>, choice: ModelChoice, spawner: typeof spawn, now: () => number, askCatalog: boolean, on: (event: HarnessEvent) => void) {
     this.now = now;
     this.on = on;
     this.choice = choice;
-    this.unset = unset;
     this.active = now();
     this.tasks = new Tasks(now);
     // Its own process group (`detached`, never unref'd), so a Stop ends what it started too.
@@ -149,7 +147,7 @@ class ClaudeSession implements HarnessSession {
     this.reading = { ...this.reading, turn: input.turn, started: false };
     this.active = this.now();
     const choice = input.choice ?? this.choice;
-    this.child.stdin?.write(choiceLines(this.choice, choice, this.unset) + userLine(input.content));
+    this.child.stdin?.write(choiceLines(this.choice, choice) + userLine(input.content));
     this.choice = choice;
   }
 
@@ -189,7 +187,7 @@ class ClaudeSession implements HarnessSession {
       if (line.trim() !== "") this.keep(line + "\n");
       return;
     }
-    if (message.type === "models") return this.on({ t: "catalog", catalog: { models: pickable(message.models, this.unset), defaultModel: null } });
+    if (message.type === "models") return this.on({ t: "catalog", catalog: { models: message.models, defaultModel: null } });
     if (message.type === "control") return;
     if (this.inflight === null && this.ending === null && ((message.type === "system" && this.initialized) || (message.type === "assistant" && !message.subagent))) this.own();
     if (message.type === "system") {

@@ -25,6 +25,21 @@ const TOK_A = "4f66a4283f8bc9768c3cb97fd06d267b79315aee941c9c1727b9354509242ffe"
 const TOK_B = "efa1cd32d437a4dd30463a379503cadfb2b13481660f6345110f3bde01f2e773";
 
 describe("caller", () => {
+  it("keeps the same session across scoped lease rotation and checks revocation on every request", async () => {
+    let revoked = false;
+    const env = { GATEWAY: { async runtimeIdentity(token: string, scope: string) {
+      if (revoked || scope !== "tools" || !token.startsWith("bks1.tools.")) return null;
+      return { account: "account", bot: "brew", credential: TOK_A };
+    } } } as unknown as Env;
+    const run = (token: string) => caller(request({ authorization: "Bearer " + token, "x-session": SESSION }), env, 0);
+    const expected = { owner: "account", machine: "brew", credential: TOK_A, session: SESSION };
+    expect(await run("bks1.tools.one")).toEqual(expected);
+    expect(await run("bks1.tools.two")).toEqual(expected);
+    expect((await run("bks1.logs.one") as Response).status).toBe(401);
+    revoked = true;
+    expect((await run("bks1.tools.two") as Response).status).toBe(401);
+  });
+
   it("names the machine its bot token was issued to, the token's SHA-256, and the session the box sent", async () => {
     const { env } = gateway({ "tok-a": "laptop" });
     expect(await caller(request({ authorization: "Bearer tok-a" }), env, 0)).toEqual({ owner: "owner", machine: "laptop", credential: TOK_A, session: null });

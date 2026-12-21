@@ -1,11 +1,11 @@
 // Sibling links preserve relative imports for both owner-only and deferred skills outside native discovery.
-import { lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, rmSync, symlinkSync } from "node:fs";
 import { join } from "node:path";
 import type { SkillFile } from "../../chat/src/config.ts";
 import type { HarnessId } from "../../chat/src/wire.ts";
 import type { UserBlock } from "./attachments.ts";
 import { userInvocable } from "./commands.ts";
-import { type BotHome, writeSkill } from "./home.ts";
+import { type BotHome, writeAtomic, writeSkill } from "./home.ts";
 
 const LIST = ".manual.json";
 const NAME = /^[a-z0-9][a-z0-9-]{0,63}$/;
@@ -28,7 +28,7 @@ function target(path: string): string | null {
 
 export type ManualSkills = Record<string, string | readonly SkillFile[]>;
 
-export function mirrorManual(home: BotHome, manual: Readonly<ManualSkills>): void {
+export function mirrorManual(home: BotHome, manual: Readonly<ManualSkills>, packaged: Readonly<Record<string, string>> = {}): void {
   const wanted = new Map<string, ManualSkills[string]>();
   for (const name of entries(home.skills)) if (NAME.test(name)) wanted.set(name, join(home.skills, name));
   for (const [name, source] of Object.entries(manual)) wanted.set(name, source);
@@ -45,15 +45,19 @@ export function mirrorManual(home: BotHome, manual: Readonly<ManualSkills>): voi
     if (typeof source !== "string") writeSkill(dir, source);
     else if (target(dir) === null) symlinkSync(source, dir, "dir");
   }
-  writeFileSync(join(home.manual, LIST), `${JSON.stringify(Object.keys(manual).sort())}\n`);
+  const commands = Object.entries(packaged).filter(([name]) => !wanted.has(name)).map(([name, ability]) => ({ name, ability }));
+  writeAtomic(join(home.manual, LIST), `${JSON.stringify([...Object.keys(manual).sort(), ...commands])}\n`);
 }
 
-function manualNames(home: BotHome): string[] {
+function manualRoot(home: BotHome, name: string): string | null {
   try {
     const list = JSON.parse(readFileSync(join(home.manual, LIST), "utf8")) as unknown;
-    return Array.isArray(list) ? list.filter((n): n is string => typeof n === "string") : [];
+    if (!Array.isArray(list)) return null;
+    if (list.includes(name)) return home.manual;
+    const ability = list.find(entry => entry?.name === name)?.ability;
+    return typeof ability === "string" && NAME.test(ability) ? join(home.root, "abilities", ability, "package", "skills") : null;
   } catch {
-    return [];
+    return null;
   }
 }
 
@@ -64,8 +68,9 @@ export function withSkillCommand(content: string | UserBlock[], home: BotHome, h
   const name = match[1]!;
   const input = match[2]?.trim();
   let expanded: string;
-  if (manualNames(home).includes(name) && userInvocable(home.manual, name)) {
-    expanded = `Follow the skill in ${join(home.manual, name, "SKILL.md")}${input ? ` for this: ${input}` : "."}`;
+  const root = manualRoot(home, name);
+  if (root && userInvocable(root, name)) {
+    expanded = `Follow the skill in ${join(root, name, "SKILL.md")}${input ? ` for this: ${input}` : "."}`;
   } else if (harness === "codex" && userInvocable(home.skills, name)) {
     expanded = input ? `$${name} ${input}` : `$${name}`;
   } else return content;

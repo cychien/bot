@@ -1,6 +1,6 @@
 // Model sign-ins as every Worker speaks of them. A login is the user's own model account: a claude.ai or ChatGPT sign-in,
 // or an API key. Its secret lives sealed in the account's Vault and is used only by modelproxy.ts; a machine gets
-// `MachineAuth`, whose only secret-like value is its own bot token.
+// scoped routing credentials in `MachineAuth`.
 
 export const MODEL_PROVIDERS = ["anthropic", "openai"] as const;
 export type ModelProvider = (typeof MODEL_PROVIDERS)[number];
@@ -41,7 +41,11 @@ export interface MachineLogins {
   openai?: { kind: "api-key" } | { kind: "subscription"; accountId: string; planType: string | null };
 }
 
+export type RuntimeScope = "anthropic" | "openai" | "git" | "tools" | "logs" | "preview";
+export type RuntimeLeases = Record<RuntimeScope, string> & { expiresAt: number };
+
 export interface MachineAuth {
+  leases?: RuntimeLeases;
   claude: { env: Record<string, string> } | null;
   codex: { env: Record<string, string>; config: Record<string, string>; chatgpt: { accessToken: string; accountId: string; planType: string | null } | null } | null;
   git: Record<string, string>;

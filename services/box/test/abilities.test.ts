@@ -98,6 +98,16 @@ describe("applyAbilities", () => {
     assert.deepEqual(m.calls, [[["make", "remove"], pkg], [["skit", "uninstall"], m.repo]]);
   });
 
+  test("upgrading to a self-contained ability drops only its old selections and leaves user instructions alone", async () => {
+    const m = machine();
+    m.skit(["verify", "land", "notes"], true, true);
+    const old: AbilityRecord = { abilities: [{ id: "coding", version: "3.1.0", remove: [], manual: { feature: "/old" } }], targets: ["verify", "land"], skit: false };
+    const next = await applyAbilities(m.host, old, [{ ...CODING, version: "4.0.0", skills: [], machine: [] }], m.save);
+    assert.deepEqual(m.argv(), [["skit", "remove", "verify", "land"]]);
+    assert.deepEqual(next.targets, []);
+    assert.deepEqual(next.abilities[0]?.manual, {});
+  });
+
   test("moves a bot from a bundle selected whole to the skills its ability names", async () => {
     const m = machine();
     m.skit(["eng"]);

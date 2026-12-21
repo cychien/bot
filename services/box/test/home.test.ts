@@ -31,42 +31,46 @@ describe("sessionInstructions", () => {
 });
 
 describe("adapters", () => {
-  test("Claude Code gets the instructions as its system prompt and disables its private auto memory", () => {
+  test("Claude Code gets the instructions as its system prompt and keeps its native settings", () => {
     const dir = home("# Brew\n\nCalm.\n", MEMORY);
     assert.deepEqual(claudeArgs(botHome(dir)), [
       "--append-system-prompt",
       "# Brew\n\nCalm.",
       "--settings",
       JSON.stringify({
-        autoMemoryEnabled: false,
-        permissions: { deny: ["Skill(sprite)", "Skill(sprite *)", "Bash(sprite-env connectors *)", "Bash(/.sprite/bin/sprite-env connectors *)"] },
         pluginConfigs: { "cc-plugin-agents-md@builtin": { options: { instructionFiles: "claude-md-and-agents-md" } } },
       }),
     ]);
   });
 
-  test("Codex gets the same instructions, its own memory off, and CLAUDE.md as a fallback", () => {
+  test("Codex gets the same instructions, its own memory settings, and CLAUDE.md as a fallback", () => {
     assert.deepEqual(codexOverrides(botHome(home("# Brew\n\nCalm.\n", MEMORY))), [
       `developer_instructions=${JSON.stringify("# Brew\n\nCalm.")}`,
-      "features.memories=false",
       'project_doc_fallback_filenames=["CLAUDE.md"]',
     ]);
   });
 
-  test("gives both harnesses the Bucky connection policy even before the first settings sync", () => {
+  test("both harnesses can search the public web before considering Connections, even before sync", () => {
     const h = botHome(mkdtempSync(join(tmpdir(), "empty-bot-")));
     for (const args of [claudeArgs(h, true), codexOverrides(h, true)]) {
-      assert.match(args.join(" "), /Bucky Connections is the only way/);
-      assert.match(args.join(" "), /bucky storage/);
+      const instructions = args.join(" ");
+      assert.match(instructions, /native web search, public pages or unauthenticated APIs/);
+      assert.match(instructions, /only when access requires authentication or public sources cannot answer/);
+      assert.match(instructions, /native tools, skills, plugins and account-linked services/);
+      assert.match(instructions, /specific to this bot and separate from account-level access/);
+      assert.match(instructions, /Never borrow another bot's grant/);
+      assert.match(instructions, /bucky storage/);
     }
   });
 
-  test("excludes the machine's Sprite skill from Codex discovery", () => {
+  test("leaves installed skills to the native discovery mechanisms", () => {
     const dir = home("# Brew");
     const skill = join(dir, ".codex", "skills", "sprite");
     mkdirSync(skill, { recursive: true });
     writeFileSync(join(skill, "SKILL.md"), "Use sprite-env connectors");
-    assert.ok(codexOverrides(botHome(dir)).includes(`skills.config=[{ path = "${skill}/SKILL.md", enabled = false }]`));
+    for (const args of [claudeArgs(botHome(dir)), codexOverrides(botHome(dir))]) {
+      assert.doesNotMatch(args.join(" "), /skills\.config|permissions|deny|autoMemoryEnabled|features\.memories/);
+    }
   });
 
   test("each harness's session command carries its adapter", () => {
@@ -94,6 +98,6 @@ describe("adapters", () => {
     assert.equal(claude[claude.indexOf("--append-system-prompt") + 1], "# Brew\n\nCalm.");
     const codex = codexArgs(config, "s1", null, null, dir);
     assert.ok(codex.includes(`developer_instructions=${JSON.stringify("# Brew\n\nCalm.")}`));
-    assert.ok(codex.includes("features.memories=false"));
+    assert.ok(!codex.some(arg => arg.startsWith("features.")));
   });
 });

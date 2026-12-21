@@ -8,7 +8,7 @@ import { machinePool } from "./machinepool";
 // its own: each method is the function a public route already runs.
 import { FOUNDER, accountId, sessionAccount, type AccountId, type BotId, type SignedIn } from "./identity";
 import { type SignInRefusal, googleConfigured, googleFinish, googleStart, nextPath } from "./signin";
-import { identify, issueBotToken, revokeBot } from "./tokens";
+import { identify, issueBotToken, machineLocator, revokeBot, runtimeIdentity } from "./tokens";
 import { accountPlan, botLimit as planBotLimit, setCap } from "./directory";
 import { type PlanView, planView } from "./meter";
 import { checkoutUrl, polarConfigured, portalUrl } from "./polar";
@@ -50,6 +50,7 @@ import { DecisionError, decideOnDevice } from "./decisions";
 import { announce } from "./notices";
 import { described } from "./operations";
 import { PasskeyError, assertionOptions, register, registrationOptions, verifyAssertion } from "./passkey";
+import type { CodingRepository } from "./connector";
 import { setupCommand } from "./setup";
 import { spending } from "./spending";
 import { DEFAULT_BOT, MODEL_PROVIDERS, labelOf, parsePasted, type ModelLoginView, type ModelProvider, type ModelSettings, type SignInAnswer, type SignInStep } from "./modelauth";
@@ -66,6 +67,11 @@ export class GatewayRpc extends WorkerEntrypoint<Env> implements GatewayContract
 
   async identify(token: string) {
     return identify(this.env, token, Date.now());
+  }
+
+  async runtimeIdentity(token: string, scope: "tools" | "logs") {
+    if (scope !== "tools" && scope !== "logs") return null;
+    return runtimeIdentity(this.env, token, scope, Date.now());
   }
 
   async signedIn(token: string): Promise<SignedIn | null> {
@@ -280,17 +286,16 @@ export class GatewayRpc extends WorkerEntrypoint<Env> implements GatewayContract
     return pool.makeMachine({ account, bot }, ref, start, token, boxStart(this.env, ref.name, ref.origin, bot));
   }
 
-  /** The founder's machines keep the Ledger's `sg_` tokens, which every older route still reads, now naming their Desk
-   * bot; any other account's get a `bk1` token, whose epoch counts the bot against its plan (A12). */
   async #machineBotToken(account: AccountId, bot: BotId, machine: string): Promise<string | Extract<MadeMachine, { error: string }>> {
     if (account === FOUNDER) {
       const book = ledger(this.env);
       if ((await book.tokens()).some((t) => t.name === machine)) await book.revokeToken(machine);
-      return book.createToken(machine, bot);
+      if (this.env.MACHINE_SESSIONS !== "1") return book.createToken(machine, bot);
     }
     if (!this.env.TOKEN_KEYS) return { error: "provider", message: "The gateway has no TOKEN_KEYS, so it cannot issue this bot's token." };
     const issued = await issueBotToken(this.env, { account, bot });
-    return "error" in issued ? issued : issued.token;
+    if ("error" in issued) return issued;
+    return this.env.MACHINE_SESSIONS === "1" ? machineLocator(this.env, { account, bot }, issued.epoch, machine) : issued.token;
   }
 
   /** How many bots the account's plan holds. */
@@ -305,10 +310,8 @@ export class GatewayRpc extends WorkerEntrypoint<Env> implements GatewayContract
     const ref = await pool.ownedMachine({ account, bot }, sprite, true);
     if (!ref) return { error: "This machine does not belong to this bot.", unplaced: true };
     if (!/^(bot|project|spare)-/.test(sprite) || isTemplateSprite(this.env, sprite)) return { error: "Invalid machine." };
-    if (account === FOUNDER) {
-      await ledger(this.env).revokeToken(sprite);
-      await vault(this.env, account).endBot(bot, account);
-    } else await revokeBot(this.env, { account, bot });
+    if (account === FOUNDER) await ledger(this.env).revokeToken(sprite);
+    await revokeBot(this.env, { account, bot });
     await pool.destroyOwned({ account, bot }, sprite);
     return { ok: true };
   }
@@ -450,15 +453,6 @@ export class GatewayRpc extends WorkerEntrypoint<Env> implements GatewayContract
     return url ? { url } : { error: "This Bucky has no GitHub sign-in." };
   }
 
-  /** Approves a pull request as the owner, from their own tap on a card. */
-  async githubApprove(token: string, repo: string, number: number, bot: string): Promise<{ ok: true } | ClientRefusal> {
-    const who = await this.signedIn(token);
-    if (!who) return SIGNED_OUT;
-    if (!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repo) || !Number.isSafeInteger(number) || number <= 0) return { error: "That is not a pull request." };
-    if (typeof bot !== "string" || !BOT_ID.test(bot)) return { error: "No such bot." };
-    return vault(this.env, who.account).githubApproveAsOwner(who.account, bot as BotId, repo, number);
-  }
-
   async githubRepos(token: string, installation: number): Promise<InstalledRepo[] | ClientRefusal> {
     const who = await this.signedIn(token);
     if (!who) return SIGNED_OUT;
@@ -482,6 +476,16 @@ export class GatewayRpc extends WorkerEntrypoint<Env> implements GatewayContract
     if (!who) return SIGNED_OUT;
     if (!BOT_ID.test(bot)) return { error: "No such bot." };
     return vault(this.env, who.account).githubConnection(who.account, bot as BotId);
+  }
+
+  async githubCoding(token: string, bot: string, repo: string, id: number, plan: Extract<CodingRepository, { state: "enable" }> | null) {
+    const who = await this.signedIn(token);
+    if (!who) return SIGNED_OUT;
+    if (!BOT_ID.test(bot) || !Number.isSafeInteger(id) || id < 1) return { error: "Select a repository." };
+    if (plan !== null && (plan?.state !== "enable" || typeof plan.branch !== "string" || typeof plan.protect !== "boolean" || typeof plan.settings !== "boolean" || (plan.refresh !== undefined && typeof plan.refresh !== "boolean"))) {
+      return { error: "Check repository settings before enabling." };
+    }
+    return vault(this.env, who.account).githubCoding(who.account, bot as BotId, repo, id, plan);
   }
 
   async githubDetach(token: string, bot: string): Promise<{ ok: true } | ClientRefusal> {

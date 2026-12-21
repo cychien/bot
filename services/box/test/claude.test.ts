@@ -2,7 +2,6 @@ import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 import {
   AuthError,
-  GATEWAY_DEFAULT_MODEL,
   INITIALIZE_LINE,
   type Reading,
   childEnv,
@@ -11,7 +10,6 @@ import {
   inTerminal,
   limitResetsAt,
   parseLine,
-  pickable,
   resultOutcome,
   spawnSpec,
   detail,
@@ -19,7 +17,6 @@ import {
   telemetryEnv,
   translate,
   turnUsage,
-  unsetModel,
   userLine,
 } from "../src/claude.ts";
 import type { BoxConfig } from "../src/config.ts";
@@ -56,8 +53,6 @@ const TELEMETRY = {
   OTEL_EXPORTER_OTLP_HEADERS: "Authorization=Bearer bot-1",
   OTEL_LOGS_EXPORT_INTERVAL: "10000",
   BOT_GATEWAY_URL: "https://gateway.example.workers.dev",
-  MCP_TOOL_TIMEOUT: "180000",
-  MCP_DISCOVERY_CACHE: "1",
 };
 
 describe("spawning", () => {
@@ -68,7 +63,7 @@ describe("spawning", () => {
       "--replay-user-messages", "--include-partial-messages", "--session-id", S, "--mcp-config",
       `{"mcpServers":{"tools":{"type":"http","url":"https://tools.example.workers.dev/mcp","headers":{"Authorization":"Bearer \${BOT_TOKEN}","X-Session":"${S}"}}}}`,
       "--settings",
-      '{"autoMemoryEnabled":false,"permissions":{"deny":["Skill(sprite)","Skill(sprite *)","Bash(sprite-env connectors *)","Bash(/.sprite/bin/sprite-env connectors *)"]},"pluginConfigs":{"cc-plugin-agents-md@builtin":{"options":{"instructionFiles":"claude-md-and-agents-md"}}}}',
+      '{"pluginConfigs":{"cc-plugin-agents-md@builtin":{"options":{"instructionFiles":"claude-md-and-agents-md"}}}}',
     ]);
     assert.equal(fresh.cwd, "/home/sprite/brew-site");
     assert.deepEqual(spawnSpec(config, { id: S, fresh: false }, true, {}).argv.slice(9, 11), ["--resume", S]);
@@ -96,37 +91,22 @@ describe("spawning", () => {
 
   test("a live process switches model and effort with the control requests /model sends, and only what changed", () => {
     const requests = (lines: string) => lines.split("\n").filter(Boolean).map((l) => JSON.parse(l).request);
-    assert.deepEqual(requests(choiceLines({ model: null, effort: null }, { model: "opus", effort: "low" }, null)), [
+    assert.deepEqual(requests(choiceLines({ model: null, effort: null }, { model: "opus", effort: "low" })), [
       { subtype: "set_model", model: "opus" },
       { subtype: "apply_flag_settings", settings: { effortLevel: "low" } },
     ]);
-    assert.deepEqual(requests(choiceLines({ model: "opus", effort: "low" }, { model: null, effort: "low" }, null)), [{ subtype: "set_model" }]);
-    assert.deepEqual(requests(choiceLines({ model: "opus", effort: "low" }, { model: "opus", effort: null }, null)), [{ subtype: "apply_flag_settings", settings: { effortLevel: null } }]);
-    assert.equal(choiceLines({ model: "opus", effort: "low" }, { model: "opus", effort: "low" }, null), "");
+    assert.deepEqual(requests(choiceLines({ model: "opus", effort: "low" }, { model: null, effort: "low" })), [{ subtype: "set_model" }]);
+    assert.deepEqual(requests(choiceLines({ model: "opus", effort: "low" }, { model: "opus", effort: null })), [{ subtype: "apply_flag_settings", settings: { effortLevel: null } }]);
+    assert.equal(choiceLines({ model: "opus", effort: "low" }, { model: "opus", effort: "low" }), "");
     assert.deepEqual(requests(INITIALIZE_LINE), [{ subtype: "initialize" }]);
   });
 
-  test("behind the gateway an unset model and Claude Code's default both run GATEWAY_DEFAULT_MODEL, in the flags, a switch, and the picker alike", () => {
-    const gateway = { ...config, modelAuth: { kind: "gateway" as const } };
-    assert.equal(unsetModel(gateway), GATEWAY_DEFAULT_MODEL);
-    assert.equal(unsetModel(config), null);
-    assert.deepEqual(choiceArgs(gateway, { model: null, effort: null }), ["--model", GATEWAY_DEFAULT_MODEL]);
-    assert.deepEqual(choiceArgs(gateway, { model: "default", effort: "low" }), ["--model", GATEWAY_DEFAULT_MODEL, "--effort", "low"]);
-    assert.deepEqual(choiceArgs(config, { model: "default", effort: null }), []);
-    const requests = (lines: string) => lines.split("\n").filter(Boolean).map((l) => JSON.parse(l).request);
-    assert.deepEqual(requests(choiceLines({ model: "sonnet", effort: null }, { model: null, effort: null }, GATEWAY_DEFAULT_MODEL)), [{ subtype: "set_model", model: GATEWAY_DEFAULT_MODEL }]);
-    assert.equal(choiceLines({ model: GATEWAY_DEFAULT_MODEL, effort: null }, { model: null, effort: null }, GATEWAY_DEFAULT_MODEL), "");
-    assert.equal(choiceLines({ model: null, effort: null }, { model: "default", effort: null }, GATEWAY_DEFAULT_MODEL), "");
-    assert.deepEqual(requests(choiceLines({ model: "sonnet", effort: null }, { model: "default", effort: null }, GATEWAY_DEFAULT_MODEL)), [{ subtype: "set_model", model: GATEWAY_DEFAULT_MODEL }]);
-
-    const listed = [
-      { value: "default", name: "Default (recommended)", description: "Sonnet 5.5 · Best for everyday tasks", efforts: ["low", "high"] },
-      { value: "opus", name: "Opus", description: "Opus 5.5 · Most capable", efforts: ["low", "high", "max"] },
-      { value: "sonnet", name: "Sonnet", description: "Sonnet 5.5 · Best for everyday tasks", efforts: ["low", "high"] },
-    ];
-    assert.deepEqual(pickable(listed, GATEWAY_DEFAULT_MODEL), [{ ...listed[0]!, description: "Opus 5.5 · Most capable", efforts: ["low", "high", "max"] }, listed[1], listed[2]]);
-    assert.deepEqual(pickable(listed, null), listed);
-    assert.deepEqual(pickable(listed.slice(0, 1), GATEWAY_DEFAULT_MODEL), listed.slice(0, 1));
+  test("a default model choice stays native on launch and when switching back", () => {
+    assert.deepEqual(choiceArgs({ model: null, effort: null }), []);
+    assert.deepEqual(choiceArgs({ model: "default", effort: "low" }), ["--effort", "low"]);
+    assert.equal(choiceLines({ model: null, effort: null }, { model: "default", effort: null }), "");
+    const reset = choiceLines({ model: "sonnet", effort: null }, { model: "default", effort: null });
+    assert.deepEqual(JSON.parse(reset).request, { subtype: "set_model" });
   });
 
   test("telemetry goes to the telemetry service under the bot token, logs only", () => {
@@ -224,7 +204,7 @@ describe("spawning", () => {
     assert.throws(() => childEnv({}, gateway.modelAuth, gateway, null), /has not said how this bot signs in/);
     assert.throws(() => childEnv({}, gateway.modelAuth, gateway, { ...machine, claude: null }), /no Claude sign-in/);
     const spec = spawnSpec(gateway, { id: S, fresh: true }, false, {}, null, { model: null, effort: null }, machine);
-    assert.deepEqual(spec.argv.slice(spec.argv.indexOf("--model"), spec.argv.indexOf("--model") + 2), ["--model", "opus"]);
+    assert.ok(!spec.argv.includes("--model"));
     const chosen = spawnSpec(gateway, { id: S, fresh: true }, false, {}, null, { model: "haiku", effort: null }, machine);
     assert.equal(chosen.argv[chosen.argv.indexOf("--model") + 1], "haiku");
   });

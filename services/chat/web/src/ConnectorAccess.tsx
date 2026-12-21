@@ -3,32 +3,84 @@ import { type ComponentType, type ReactNode, useId, useState } from "react";
 import { API_PROVIDERS } from "../../../gateway/src/connectors/recipes";
 import type { ConnectionInfo, Settings } from "../../src/config";
 import { editConnector, explain } from "./api";
+import type { AccountStatus, Authorization } from "./connectionState";
 import { Button } from "./ui/button";
 import { Dialog } from "./ui/dialog";
 import { Field, Input } from "./ui/field";
 import { Hint, Problem, Row, RowIcon, Toggle } from "./ui/panel";
 
 export type ConnectionProps = { info: Settings; offline: boolean; onInfo: (next: Settings) => void };
-export type AppProps = ConnectionProps & { bot: string; app: { id: string; name: string; summary: string; Logo: ComponentType<{ size: number }> }; connection?: ConnectionInfo };
 
-export function ConnectForm({ onSubmit, label, busy, loading, disabled, problem, children }: {
-  onSubmit: () => void;
-  label: string;
+export interface ConnectionApp {
+  id: string;
+  name: string;
+  publisher: string;
+  summary: string;
+  description: string;
+  Logo: ComponentType<{ size: number }>;
+  Panel: ComponentType<AppProps>;
+  abilityPanels?: Record<string, ComponentType<{ bot: string; offline: boolean }>>;
+  account?: (bot: string, configured: boolean) => Promise<AccountStatus>;
+  remove: (bot: string) => Promise<Settings>;
+  removeHint: (connection: ConnectionInfo) => string;
+}
+
+export interface AppProps extends Omit<ConnectionProps, "onInfo"> {
+  bot: string;
+  app: ConnectionApp;
+  connection?: ConnectionInfo;
+  returned: string | null;
+  fromAbility: boolean;
   busy: boolean;
-  loading: boolean;
-  disabled: boolean;
-  problem: string | null;
+  onBack: () => void;
+  run: (work: () => Promise<Settings | void>) => void;
+  authorize: (request: Authorization) => Promise<{ returned: string | null; info: Settings }>;
+}
+
+/** Under a connector's heading: the installed abilities that need it. */
+export function NeededBy({ info, connector }: { info: Settings; connector: string }) {
+  const names = (info.abilities ?? []).filter((a) => a.installed !== null && a.needs.some((n) => n.connector === connector)).map((a) => a.name);
+  return names.length ? <Hint>Needed by {names.join(" and ")}.</Hint> : null;
+}
+
+export function ConnectForm({ context, onSubmit, label, loading, disabled, problem, children, onBack }: {
+  context: AppProps;
+  onSubmit: () => Promise<Settings | void>;
+  label: string;
+  loading?: boolean;
+  disabled?: boolean;
+  problem?: string | null;
   children: ReactNode;
+  onBack?: () => void;
 }) {
-  const blocked = loading || busy || disabled;
+  const [removing, setRemoving] = useState(false);
+  const { app, connection, bot, busy, offline, fromAbility, run } = context;
+  const blocked = busy || offline || (!removing && (loading || disabled));
   return (
     <form className="grid min-w-0 gap-4 [overflow-wrap:anywhere]" onSubmit={(e) => {
       e.preventDefault();
-      if (!blocked) onSubmit();
+      if (!blocked) run(removing ? () => app.remove(bot) : onSubmit);
     }}>
-      {loading ? !problem && <p role="status" className="m-0 text-13 text-ink-3">Loading…</p> : children}
-      {problem && <Problem>{problem}</Problem>}
-      <Button className="justify-self-end" variant="primary" type="submit" loading={busy} disabled={blocked}>{label}</Button>
+      {removing && connection ? (
+        <div className="grid gap-1 text-14">
+          <span className="font-medium">Remove {app.name}?</span>
+          <span className="text-ink-2">{app.removeHint(connection)}</span>
+        </div>
+      ) : (
+        <>
+          {loading ? !problem && <p role="status" className="m-0 text-13 text-ink-3">Loading…</p> : children}
+          {problem && <Problem>{problem}</Problem>}
+        </>
+      )}
+      <div className="flex items-center justify-end gap-2">
+        {connection && !removing && !fromAbility && !onBack && (
+          <Button variant="danger-ghost" className="-ml-3 mr-auto" disabled={busy} onClick={() => setRemoving(true)}>Remove</Button>
+        )}
+        <Button variant="ghost" disabled={busy} onClick={removing ? () => setRemoving(false) : onBack ?? context.onBack}>
+          {removing || (!fromAbility && !onBack) ? "Cancel" : "Back"}
+        </Button>
+        <Button variant={removing ? "danger" : "primary"} type="submit" loading={busy} disabled={blocked}>{removing ? "Remove" : label}</Button>
+      </div>
     </form>
   );
 }
@@ -56,66 +108,6 @@ export function ConnectorToggle({ info, id, offline, onInfo }: ConnectionProps &
   );
 }
 
-export function ConnectedApp({ app, connection, busy, loading, problem, onEdit, onClose, onSave, onRemove, onConfirm, mode, removeHint, saveLabel = "Save", invalid, children, ...props }: AppProps & {
-  connection: ConnectionInfo;
-  busy: boolean;
-  loading?: boolean;
-  problem: string | null;
-  mode: "edit" | "remove" | "token" | null;
-  onEdit: () => void;
-  onClose: () => void;
-  onSave: () => void;
-  onRemove: () => void;
-  onConfirm: () => void;
-  removeHint: string;
-  saveLabel?: string;
-  invalid?: boolean;
-  children: ReactNode;
-}) {
-  const id = useId();
-  const removing = mode === "remove";
-  return (
-    <div>
-      <Row
-        lead={<RowIcon logo={app.Logo} />}
-        title={app.name}
-        detail={app.summary}
-        disabled={loading || busy || props.offline}
-        onClick={onEdit}
-        actions={<ConnectorToggle {...props} id={connection.id} offline={props.offline || busy} />}
-      />
-      {problem && !mode && <Problem>{problem}</Problem>}
-      <Dialog
-        open={mode !== null}
-        onOpenChange={(open) => { if (!open && !busy) onClose(); }}
-        title={removing ? `Remove ${app.name}?` : app.name}
-        tile={<app.Logo size={22} />}
-        description={connection.label}
-        width={520}
-        footer={
-          <>
-            {mode === "edit" && <Button variant="danger-ghost" className="mr-auto" disabled={busy} onClick={onRemove}>Remove</Button>}
-            <Button variant="ghost" disabled={busy} onClick={onClose}>Cancel</Button>
-            <Button form={id} type="submit" variant={removing ? "danger" : "primary"} disabled={props.offline || (!removing && invalid)} loading={busy}>
-              {removing ? "Remove" : saveLabel}
-            </Button>
-          </>
-        }
-      >
-        <form className="grid min-w-0 gap-4" id={id} onSubmit={(e) => {
-          e.preventDefault();
-          if (props.offline || busy) return;
-          if (removing) onConfirm();
-          else if (!invalid) onSave();
-        }}>
-          {removing ? <Hint>{removeHint}</Hint> : children}
-          {problem && <Problem>{problem}</Problem>}
-        </form>
-      </Dialog>
-    </div>
-  );
-}
-
 export function ApiConnections({ review, ...props }: ConnectionProps & { review: string | null }) {
   return props.info.connections?.filter((c) => c.proposal).map((c) => (
     <Access key={c.id} {...props} connection={c} review={review === c.id && (c.pending || c.enabled === false)} />
@@ -132,6 +124,8 @@ function Access({ connection: c, review, ...props }: ConnectionProps & { connect
   const descriptions: Record<string, string> = api.operations;
   const access = provider === "custom" && operations.some((op) => definition.routes[op]?.method === "POST") ? "Can send data" : "Read only";
   const title = provider === "api" ? definition.host : api.name + " · " + c.id;
+  const removing = dialog === "remove";
+  const problem = error && <Problem>{error}</Problem>;
 
   async function save(secret?: string) {
     setBusy(true);
@@ -159,17 +153,17 @@ function Access({ connection: c, review, ...props }: ConnectionProps & { connect
         actions={!c.pending && <ConnectorToggle {...props} id={c.id} />}
       />
       <Dialog open={dialog !== null} onOpenChange={(open) => { if (!open && !busy) setDialog(null); }}
-        title={<span className="[overflow-wrap:anywhere]">{dialog === "remove" ? "Remove " + title + "?" : provider === "api" && c.pending ? "Connect " + title : title}</span>}
+        title={<span className="[overflow-wrap:anywhere]">{removing ? "Remove " + title + "?" : provider === "api" && c.pending ? "Connect " + title : title}</span>}
+        description={removing && <span className="mt-2 block">This deletes the connection and any saved credential for this bot.</span>}
         footer={
           <>
             {dialog === "edit" && <Button className="mr-auto" variant="danger-ghost" disabled={busy} onClick={() => setDialog("remove")}>{c.pending ? "Decline" : "Remove"}</Button>}
             <Button variant="ghost" disabled={busy} onClick={() => setDialog(null)}>Cancel</Button>
-            {dialog === "remove" ? <Button variant="primary" className="enabled:hover:bg-bad-hover" loading={busy} onClick={() => void save()}>Remove</Button> :
+            {removing ? <Button variant="primary" className="enabled:hover:bg-bad-hover" loading={busy} onClick={() => void save()}>Remove</Button> :
               <Button form={field + "-form"} type="submit" loading={busy} disabled={props.offline} variant="primary">{c.pending ? "Connect" : "Replace key"}</Button>}
           </>
         }>
-        {error && <Problem>{error}</Problem>}
-        {dialog === "remove" ? <Hint>This deletes the connection and any saved credential for this bot.</Hint> : dialog === "edit" && (
+        {dialog === "edit" ? (
           <form className="grid min-w-0 gap-4" id={field + "-form"} onSubmit={(e) => {
             e.preventDefault();
             const form = e.currentTarget;
@@ -177,6 +171,7 @@ function Access({ connection: c, review, ...props }: ConnectionProps & { connect
             form.reset();
             void save(value);
           }}>
+            {problem}
             <div className="grid gap-1 text-14 leading-relaxed text-ink">
               <span className="text-12 text-ink-3">Why the bot asked</span>
               <p className="m-0 [overflow-wrap:anywhere]">{reason}</p>
@@ -206,7 +201,7 @@ function Access({ connection: c, review, ...props }: ConnectionProps & { connect
               <Input id={field} name="secret" type="password" minLength={8} maxLength={4096} autoComplete="new-password" required />
             </Field>
           </form>
-        )}
+        ) : problem}
       </Dialog>
     </div>
   );

@@ -36,6 +36,7 @@ CONTROL = [*SSH, "acme@sprites.dev"]
 GUEST = [*SSH, "project-blog--default--acme@sprites.dev"]
 SCP = ["scp", "-q", "-o", "BatchMode=yes"]
 IDLE_JSON = '{"config":{"auto_idle":"suspend","idle_timeout_ms":300000}}'
+TEMPLATE_JSON = '{"config":{"auto_idle":"suspend","idle_timeout_ms":300000,"max_cpus":8,"max_ram_gb":8,"max_disk_gb":100}}'
 NOT_FOUND = '{"error":{"code":"not_found","details":{"id":"x"},"message":"Resource not found.","request_id":null},"type":"error"}\n'
 
 
@@ -203,11 +204,11 @@ class New(Harness):
         self.assertEqual((code, err), (0, ""))
         self.assertEqual(plane.calls[:2], [(control("sprite get project-blog"), None),
                                            (control(f"sprite update project-blog --input-json '{IDLE_JSON}'"), None)])
-        self.assertIn("project-blog: the idle policy applies from its next cold start", self.said)
+        self.assertIn("project-blog: the updated settings apply from its next cold start", self.said)
 
     def test_a_public_url_stops_before_anything_reaches_the_sprite(self):
         for public, named in (({"http"}, "http"), ({"admin", "blog-pr-1", "http"}, "http, admin")):
-            plane = ControlPlane(existing={"project-blog"}, public=public)
+            plane = ControlPlane(existing={"project-blog"}, public=public, config={"auto_idle": False})
             code, _, err = self.new(plane)
             self.assertEqual(code, 1)
             self.assertEqual(err, f"project new: project-blog has URLs not shown private ({named}); make them private "
@@ -731,6 +732,23 @@ class OnTheSprite(Harness):
         self.assertFalse((self.sprite.home / ".claude.image-2").exists())
         self.assertEqual((self.sprite.home / ".profile").read_text(), remote.PROFILE_LINE + "\n")
 
+    def test_a_rerun_preserves_added_mcp_servers_and_skills(self):
+        self.provision()
+        state_file = self.sprite.home / ".claude.json"
+        state = json.loads(state_file.read_text())
+        server = {"type": "stdio", "command": "local-tools"}
+        state["mcpServers"]["local"] = server
+        state_file.write_text(json.dumps(state))
+        skill = self.sprite.home / ".claude" / "skills" / "local"
+        skill.mkdir()
+        (skill / "SKILL.md").write_text("Local skill")
+        code, _, err = self.provision()
+        self.assertEqual((code, err), (0, ""), self.sprite.outputs)
+        servers = json.loads(state_file.read_text())["mcpServers"]
+        self.assertEqual(servers["local"], server)
+        self.assertIn("tools", servers)
+        self.assertEqual((skill / "SKILL.md").read_text(), "Local skill")
+
     def test_secrets_live_only_in_their_own_files(self):
         self.provision()
         h = self.sprite.home
@@ -755,12 +773,16 @@ class OnTheSprite(Harness):
         self.assertEqual(sorted(p.name for p in secrets.iterdir()), ["BOT_TOKEN"])
         self.assertNotIn("CLAUDE_CODE_OAUTH_TOKEN", (self.sprite.home / ".agents" / "env.sh").read_text())
 
-    def test_a_shell_and_the_box_wrapper_get_the_secrets_from_their_files(self):
+    def test_only_the_box_wrapper_loads_the_machine_identity(self):
         self.provision()
         h = self.sprite.home
         shell = subprocess.run(["sh", "-c", '. "$HOME/.profile"; printf "%s|%s|%s" "$BOT_TOKEN" "$CLAUDE_CODE_OAUTH_TOKEN" '
                                 '"$OTEL_EXPORTER_OTLP_HEADERS"'], env=self.sprite.env, capture_output=True, text=True)
-        self.assertEqual((shell.stdout, shell.stderr), (f"{BOT}||Authorization=Bearer {BOT}", ""))
+        self.assertEqual((shell.stdout, shell.stderr), ("||", ""))
+        child = subprocess.run(["sh", "-c", '. "$HOME/.profile"; printf "%s|%s" "$BOT_TOKEN" "$BOT_GATEWAY_URL"'],
+                               env={**self.sprite.env, "BOT_TOKEN": "local-session", "BOT_GATEWAY_URL": "http://127.0.0.1:1234"},
+                               capture_output=True, text=True)
+        self.assertEqual((child.stdout, child.stderr), ("local-session|http://127.0.0.1:1234", ""))
         node = self.sprite.bin / "node"
         node.write_text('#!/bin/sh\nprintf "%s|%s|%s|%s" "$PWD" "$BOT_TOKEN" "$CLAUDE_CODE_OAUTH_TOKEN" "$*"\n')
         box = subprocess.run([str(h / ".agents" / "box" / "run")], env={"PATH": "/usr/bin:/bin"}, capture_output=True, text=True)
@@ -792,7 +814,7 @@ class Template(Harness):
         urls = project.endpoints(project.WORKERS)
         self.assertEqual(plane.calls, [
             (control("sprite get bot-template"), None),
-            (control(f"sprite create bot-template --input-json '{IDLE_JSON}'"), None),
+            (control(f"sprite create bot-template --input-json '{TEMPLATE_JSON}'"), None),
             (control("sprite get bot-template"), None),
             ([*SCP, str(SPRITES / "remote.py"), "bot-template--default--acme@sprites.dev:/tmp/sprites-remote.py"], None),
             (self.tstep("keep"), None),
@@ -818,6 +840,7 @@ class Template(Harness):
         plane = TemplatePlane(checkpoints=["t1"])
         code, out, err = self.build(plane, options=["--dev"])
         self.assertEqual((code, err), (0, ""))
+        self.assertIn((control(f"sprite create bot-template-dev --input-json '{TEMPLATE_JSON}'"), None), plane.calls)
         box = next(argv for argv, _ in plane.calls if "sprites-remote.py box " in argv[-1])
         self.assertIn("bot-template-dev--default--acme@sprites.dev", box)
         self.assertIn("--codex-version " + template.CODEX_VERSION, box[-1])
@@ -827,6 +850,30 @@ class Template(Harness):
                                   "--telemetry", "https://dev-telemetry.hirebucky.com/otlp/v1/logs", "--gateway", "https://dev-gateway.hirebucky.com"]),
                       shlex.join(box))
         self.assertIn("bot-template-dev: checkpoint t2. Set BOT_TEMPLATE in .dev.vars to it and restart npm run dev", out)
+
+    def test_rebuilding_either_template_only_updates_outdated_settings(self):
+        for name, options in (("bot-template", []), ("bot-template-dev", ["--dev"])):
+            with self.subTest(name=name):
+                expected = {**json.loads(TEMPLATE_JSON)["config"], "ephemeral_disk": False}
+                plane = TemplatePlane(existing={name}, config={**expected, "max_ram_gb": 4})
+                code, _, err = self.build(plane, options=options)
+                self.assertEqual((code, err), (0, ""))
+                self.assertEqual(plane.sprites[name]["config"], expected)
+                update = '{"config":{"max_ram_gb":8}}'
+                self.assertIn((control(f"sprite update {name} --input-json '{update}'"), None), plane.calls)
+                plane.calls.clear()
+                code, _, err = self.build(plane, options=options)
+                self.assertEqual((code, err), (0, ""))
+                self.assertFalse(any("sprite update" in argv[-1] for argv, _ in plane.calls))
+
+    def test_a_template_with_unapplied_settings_is_never_checkpointed(self):
+        plane = TemplatePlane(existing={"bot-template"}, config={**json.loads(TEMPLATE_JSON)["config"], "max_ram_gb": 4})
+        control_plane = plane.control
+        plane.control = lambda words: (0, '{"type":"ok"}\n') if words[1] == "update" else control_plane(words)
+        code, _, err = self.build(plane)
+        self.assertEqual(code, 1)
+        self.assertIn("did not keep the requested settings (max_ram_gb)", err)
+        self.assertEqual(plane.checkpoints, [])
 
     def test_a_failed_step_checkpoints_nothing(self):
         plane = TemplatePlane(fail_on="check")
@@ -1225,7 +1272,8 @@ class RemoteSteps(unittest.TestCase):
 
     def managed_checkout(self):
         source = self.sprite.home / ".agents/skit/source"
-        for name in ("services/box/package.json", "services/chat/src/wire.ts", remote.LAUNCHER):
+        for name in ("services/box/package.json", "services/chat/src/wire.ts", remote.LAUNCHER,
+                     "services/sprites/remote.py", "abilities/coding/skills/feature/SKILL.md"):
             path = source / name
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text("snapshot")
@@ -1241,6 +1289,7 @@ class RemoteSteps(unittest.TestCase):
         folder = self.sprite.home / ".agents/box"
         self.assertIn(f"BOX_LIBRARY_ROOT={source}", (folder / "run").read_text())
         self.assertIn("runtime/base/" + remote.LAUNCHER, (folder / "run").read_text())
+        self.assertEqual((folder / "runtime/base/abilities/coding/skills/feature/SKILL.md").read_text(), "snapshot")
         self.sprite.commit_box("unpublished")
         self.assertEqual(self.step(*args), (0, "service http: unchanged\n", ""))
         self.assertEqual((folder / "runtime/base/services/box/src/main.ts").read_text(), "new")
@@ -1415,12 +1464,11 @@ class RemoteSteps(unittest.TestCase):
             f"{h / '.claude' / 'settings.json'} lets Claude Code add its co-author line to commits",
             f"{h / '.claude' / 'settings.json'} registers no hooks",
             "the tools MCP server is missing",
-            f"{h / '.claude' / 'skills' / 'sprites'} is not one of ours",
             "service http (the box) is missing",
             "service blog-pr-1 is not ours",
             "service http is not private (exposure public)",
         ]))
-        self.assertEqual(err, "remote.py check: 8 problems\n")
+        self.assertEqual(err, "remote.py check: 7 problems\n")
         self.sprite.tool("sprite-env", "#!/bin/sh\necho 'permission denied' >&2\nexit 1\n")
         self.assertIn("check: the guest API does not answer: permission denied\n", self.step("check", "--user", "sprite")[1])
 

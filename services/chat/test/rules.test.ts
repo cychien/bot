@@ -20,7 +20,7 @@ import {
 } from "../src/model";
 import { attachmentProblem, tabTitle, transcript } from "../src/clientwire";
 import { TEXT_LIMIT, type Step, cut, parseBoxFrame, parseDeskFrame } from "../src/wire";
-import { composerCommands, groupedSuggestions, leadingCommand, suggest } from "../web/src/commands";
+import { commandSummary, composerCommands, groupedSuggestions, leadingCommand, suggest } from "../web/src/commands";
 import { activeLabel, activitySteps, activitySummary, parts, phrase, running } from "../web/src/toolGroups";
 
 const TPE = "Asia/Taipei";
@@ -270,16 +270,34 @@ describe("slash commands in the composer", () => {
     { name: "seo-page", description: "Produce one SEO page" },
   ];
 
+  it("shows the first sentence and keeps the full description searchable", () => {
+    const description = "記錄日常收支。也能查詢分類。";
+    expect(commandSummary(description)).toBe("記錄日常收支。");
+    expect(commandSummary("Build a feature")).toBe("Build a feature");
+    expect(suggest([{ name: "ledger", description }], "/分類")).toEqual([{ name: "ledger", description }]);
+  });
+
   it("merges skills and commands by name, dropping paused skills even with a stale box report", () => {
     const commands = composerCommands(list, {
       active: ["coding"], actions: [],
-      skills: [{ name: "feature", label: "Feature", hint: "Build a feature", ask: null }],
+      skills: [{ name: "feature", group: "Coding", label: "Feature", hint: "Build a feature", ask: null }],
       skillDescriptions: { "seo-data": null, "seo-page": "Updated", reflect: "Save a workflow" },
     });
     expect(suggest(commands, "/")!.map(c => c.name)).toEqual(["compact", "feature", "keyword-research", "reflect", "seo-page"]);
     expect(suggest(commands, "/seo")).toEqual([{ name: "seo-page", description: "Updated" }]);
-    expect(suggest(commands, "/feat")).toEqual([{ name: "feature", description: "Build a feature" }]);
+    expect(suggest(commands, "/feat")).toEqual([{ name: "feature", group: "Coding", description: "Build a feature" }]);
+    expect(suggest(commands, "/coding")).toEqual(suggest(commands, "/feat"));
     expect(suggest(commands, "/refl")).toEqual([{ name: "reflect", description: "Save a workflow" }]);
+  });
+
+  it("keeps the owner’s command when an ability has the same name", () => {
+    const commands = composerCommands([], {
+      active: ["coding"], actions: [],
+      skills: [{ name: "review", group: "Coding", label: "Review code", hint: "", ask: null }],
+      skillDescriptions: { review: "Review my notes" },
+    });
+    expect(commands).toEqual([{ name: "review", description: "Review my notes" }]);
+    expect(suggest(commands, "/coding")).toEqual([]);
   });
 
   it("offers names that start with what was typed, then names and descriptions that hold it", () => {
@@ -438,7 +456,7 @@ describe("wire", () => {
     expect(parseBoxFrame(JSON.stringify(finished))).toEqual(finished);
     expect(parseBoxFrame(JSON.stringify({ ...finished, usage: { ...usage, durationMs: "5" } }))).toBeNull();
     expect(parseBoxFrame(JSON.stringify({ ...finished, outcome: { kind: "error" } }))).toBeNull();
-    expect((parseBoxFrame(JSON.stringify({ ...finished, reply: "z".repeat(70_000) })) as { reply: string }).reply).toHaveLength(65_536);
+    expect((parseBoxFrame(JSON.stringify({ ...finished, reply: "z".repeat(70_000) })) as { reply: string }).reply).toHaveLength(70_000);
     expect(parseBoxFrame(JSON.stringify({ t: "started", seq: 1, turn: "t", session: "s", at: 1 }))).toEqual({ t: "started", seq: 1, turn: "t", session: "s", at: 1 });
     expect(parseBoxFrame(JSON.stringify({ t: "accepted", seq: 1 }))).toBeNull();
     expect(parseBoxFrame('{"t":"leaving"}')).toEqual({ t: "leaving" });

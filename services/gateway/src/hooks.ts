@@ -1,3 +1,4 @@
+import { codingSignal } from "./pulls";
 // Webhooks from connectors. A Slack event arrives at its connection's own URL (`/hooks/slack/<account>/<hook>`), is
 // verified with that app's signing secret, answered at once, and handed to the account's Desk afterwards; the gateway
 // decides nothing about rules or who may ask. A note the Desk returns for the sender goes to them alone.
@@ -103,8 +104,6 @@ export async function githubInstalled(env: Env, url: URL): Promise<Response> {
   return back ? Response.redirect(back, 302) : page("GitHub is connected", `${owned.label} is linked. Pick the bot's repositories in its settings.`);
 }
 
-/** GitHub's redirect after the owner signed in as themselves from a bot's settings: their sign-in is kept, so a card's
- * approve is a real review by them. */
 export async function githubSignedIn(env: Env, url: URL): Promise<Response> {
   const state = await readOwnerState(env, url.searchParams.get("state") ?? "", Date.now());
   if (!state) return page("GitHub was not signed in", "This link is not one Bucky made, or it expired. Sign in again from the bot's settings.");
@@ -115,7 +114,7 @@ export async function githubSignedIn(env: Env, url: URL): Promise<Response> {
   await vault(env, state.account).ownerGithubSet(state.account, owner);
   await env.NOTICES?.ownerSignedIn?.(state.account, "github", owner.login);
   const back = env.APP_ORIGIN ? `${env.APP_ORIGIN}/bots/${encodeURIComponent(state.bot)}/info?section=connections` : null;
-  return back ? Response.redirect(back, 302) : page("Signed in to GitHub", `Approvals from your cards are now yours, as ${owner.login}.`);
+  return back ? Response.redirect(back, 302) : page("Signed in to GitHub", `Connected as ${owner.login}.`);
 }
 
 /** Google's redirect after consent: the grant joins the account the signed state names, and the owner goes back to the
@@ -185,15 +184,25 @@ export async function githubDelivered(env: Env, name: string, delivery: string, 
   } catch {
     return { bots: 0 };
   }
-  const happening = githubHappening(name, payload);
-  if (!happening) return { bots: 0 };
+  const pull = payload as { sender?: { type?: string }; action?: string } | null;
+  const closing = name === "pull_request" && pull?.action === "closed";
+  const happening = githubHappening(name, payload, closing);
+  const signal = codingSignal(name, payload, delivery);
+  const installation = happening?.installation ?? signal?.installation;
+  if (!installation) return { bots: 0 };
   const routed = await env.DIRECTORY.prepare("SELECT account FROM routes WHERE provider = 'github' AND external = ?")
-    .bind(String(happening.installation))
+    .bind(String(installation))
     .all<{ account: string }>();
   let bots = 0;
   for (const { account } of routed.results) {
+    if (signal) await vault(env, account as AccountId).codingSignal(signal);
+    if (!happening) continue;
     const { installer, bots: audience } = await vault(env, account as AccountId).githubAudience(account as AccountId, happening.installation, happening.repoId);
     if (audience.length === 0) continue;
+    if (closing) {
+      await vault(env, account as AccountId).finishCodingSetup(account as AccountId, happening.installation, happening.repoId, Number(happening.fields.number), happening.fields.merged === "yes");
+      if (pull.sender?.type === "Bot") continue;
+    }
     const events = audience.map((bot: BotId): ConnectorEvent => ({
       id: delivery,
       kind: happening.kind,

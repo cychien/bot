@@ -53,7 +53,7 @@ export default defineConfig({
     cloudflareTest({
       wrangler: { configPath: "./wrangler.jsonc" },
       miniflare: {
-        bindings: { GITHUB_WEBHOOK_SECRET: "webhook-secret" },
+        bindings: { GITHUB_WEBHOOK_SECRET: "webhook-secret", LAND_GITHUB_WEBHOOK_SECRET: "land-secret" },
         workers: [
           {
             name: "gateway",

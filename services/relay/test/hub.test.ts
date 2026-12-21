@@ -69,7 +69,7 @@ describe("the webhook route", () => {
 
   it("knows a delivery by its signed body, so a replay under a new id header is still a duplicate", async () => {
     const body = { ref: "refs/heads/main", repository: { full_name: "refused/hub-test" }, after: "x".repeat(40) };
-    expect(await (await signed("push", "d-a", body)).json()).toEqual({ accepted: "refused/hub-test" });
+    expect(await (await signed("push", "d-a", body, "land-secret")).json()).toEqual({ accepted: "refused/hub-test" });
     const hub = env.REPO_HUB.get(env.REPO_HUB.idFromName("refused/hub-test"));
     const raw = new TextEncoder().encode(JSON.stringify(body));
     const digest = Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", raw)), (b) => b.toString(16).padStart(2, "0")).join("");
@@ -98,7 +98,7 @@ describe("the webhook route", () => {
   });
 
   it("accepts a signed delivery at once, and a replay of its id changes nothing", async () => {
-    expect((await signed("push", "d-1", push)).status).toBe(202);
+    expect((await signed("push", "d-1", push, "land-secret")).status).toBe(202);
     expect(await (await signed("ping", "d-2", { zen: "x", repository: { full_name: "refused/hub-test" } })).json()).toEqual({ ignored: true });
     const hub = env.REPO_HUB.get(env.REPO_HUB.idFromName("refused/hub-test"));
     const again = { id: "d-replay", repo: { owner: "refused", name: "hub-test" }, touch: { kind: "base" as const, branch: "main" } };
@@ -106,24 +106,39 @@ describe("the webhook route", () => {
     expect(await hub.deliver(again, Date.now())).toBe("duplicate");
   });
 
-  it("hands issues and pull requests to the gateway for the bots' rules, by the digest of the signed body, and nothing else", async () => {
+  it("keeps public app webhooks out of the legacy hub and legacy webhooks out of the connector", async () => {
+    const gateway = env.GATEWAY as unknown as { heard(): Promise<{ event: string }[]> };
+    await gateway.heard();
+    const body = { ref: "refs/heads/main", repository: { full_name: "refused/isolation" } };
+    expect(await (await signed("push", "new", body)).json()).toEqual({ accepted: true });
+    expect(await (await signed("push", "old", body, "land-secret")).json()).toEqual({ accepted: "refused/isolation" });
+    await vi.waitFor(async () => expect((await gateway.heard()).map(r => r.event)).toEqual(["push"]));
+  });
+
+  it("hands only signed rule and Coding events to the gateway by body digest", async () => {
     const gateway = env.GATEWAY as unknown as { heard(): Promise<{ event: string; delivery: string; action: string }[]> };
     await gateway.heard();
     const issue = { action: "opened", issue: { number: 7 }, repository: { full_name: "refused/hub-test" } };
     expect((await signed("issues", "i-1", issue)).status).toBe(202);
     expect((await signed("pull_request_review", "r-1", { action: "submitted", pull_request: { number: 8 }, repository: { full_name: "refused/hub-test" } })).status).toBe(202);
     expect((await signed("push", "p-1", push)).status).toBe(202);
+    const more = ["issue_comment", "pull_request_review_comment", "workflow_run", "check_suite", "check_run", "status"];
+    for (const name of more) expect((await signed(name, name, { ...issue, action: name })).status).toBe(202);
+    expect((await signed("ping", "ping", issue)).status).toBe(202);
     expect((await signed("issues", "i-bad", issue, "not-the-secret")).status).toBe(401);
     let heard: Awaited<ReturnType<typeof gateway.heard>> = [];
-    for (let i = 0; i < 50 && heard.length < 2; i++) {
+    for (let i = 0; i < 50 && heard.length < 3 + more.length; i++) {
       heard.push(...(await gateway.heard()));
       await new Promise((r) => setTimeout(r, 10));
     }
     const digest = Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(JSON.stringify(issue)))), (b) => b.toString(16).padStart(2, "0")).join("");
-    expect(heard).toEqual([
+    expect(heard).toHaveLength(3 + more.length);
+    expect(heard).toEqual(expect.arrayContaining([
       { event: "issues", delivery: digest, action: "opened" },
       { event: "pull_request_review", delivery: expect.stringMatching(/^[0-9a-f]{64}$/), action: "submitted" },
-    ]);
+      expect.objectContaining({ event: "push" }),
+      ...more.map(event => ({ event, delivery: expect.stringMatching(/^[0-9a-f]{64}$/), action: event })),
+    ]));
   });
 });
 

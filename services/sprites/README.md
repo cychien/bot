@@ -41,8 +41,8 @@ In order, each step safe to run again:
    `Authorization: Bearer ${BOT_TOKEN}`.
 5. Installs this repository's skills and hook-runtime with `install.py all --agent claude --ref <ref>`, then runs
    `skit update`, so a rerun brings them to the ref's newest commit. A rerun with another ref moves the checkout to it.
-6. Writes `~/.agents/env.sh`, sourced by every shell and by the box: the secrets read from their files, the gateway URL,
-   and Claude Code's OpenTelemetry into telemetry.
+6. Writes `~/.agents/env.sh` for PATH and a default gateway URL. Only the service wrapper loads the machine identity.
+   Shells started by Box keep their loopback URL and local credentials across profile reloads.
 7. Clones the repositories into the home folder; the first is where sessions run. A URL with credentials in it is
    refused before anything runs: it would be printed and stored as the clone's origin.
 8. Writes the land runner's `~/.agents/land/runner.json` (`land.py runner install`) for each GitHub repository whose
@@ -99,6 +99,11 @@ Bots made in the chat client each get a Sprite `bot-<id>`, forked from the check
 python3 services/sprites/template.py build [--ref main] [--dry-run]
 ```
 
+Production (`bot-template`) and `--dev` (`bot-template-dev`) share limits of 8 vCPUs, 8 GB RAM and 100 GB disk.
+A build checks the settings before checkpointing. New bots inherit the source Sprite's current limits when forked.
+The gateway's MachinePool normally suspends idle bots after 10 seconds. Its 10-second window after user interaction
+overlaps the idle timer. Both templates keep Fly's 5-minute auto-suspend as a fallback.
+
 `build` runs the steps of `new` that every bot shares, with no secret and no repository: our Claude Code
 configuration, skit's checkout of this repository with nothing selected, the shell environment, a kept copy of
 `remote.py` at `~/.agents/sprites/remote.py`, and the box registered as the `http` service in `~/work`, then stopped.
@@ -115,6 +120,15 @@ the bot in the box's config, and starts the box. What the bot is for is its prof
 settings on the box's first sync. Deleting a bot revokes its token and deletes its Sprite. While `BOT_TEMPLATE` names a checkpoint built before the model proxy, whose kept `remote.py bot`
 still requires `CLAUDE_CODE_OAUTH_TOKEN`, the gateway passes its own copy of that secret; the new `remote.py bot`
 ignores it.
+
+## Managed machine sessions
+
+Roll out the new Gateway, Tools, Telemetry and Chat Workers before releasing Box. The new Box needs OpenSSL with `req -addext`. Run `npm run test:native` from `services/box` with the pinned CLIs. Check the scoped machine auth, live search flag, Apps routing, WebSocket and SSE before changing the template.
+
+1. Build a fresh checkpoint with the managed launcher, `runtime/session.ts`, the current Box and current `remote.py`. Verify its shell profile loads no bearer. Keep the locator signing key in `TOKEN_KEYS` while any deployed locator still uses that key.
+2. Set the Gateway's `BOT_TEMPLATE` to this checkpoint and `MACHINE_SESSIONS` to `1` together. Start a test bot. The file named `BOT_TOKEN` should contain only a `bkl1.` locator. Check the prefix without printing the value. Never install a locator on an old launcher.
+3. Test a cold start, sleep and wake, a conversation longer than 15 minutes, a public search, a private repository and a revoked grant. A short-lived session is delivered only through the registered active machine's private doorbell. The machine's own request gets an empty response. Repeated renewal failures should be investigated at the launcher and MachinePool.
+4. Clearing the flag rolls back issuance for future bots. Keep the session endpoint, launcher and signing keys available for bots with locators. Existing `sg_` and `bk1.` machines retain their original credentials. Updating Box alone cannot rotate them or replace the launcher. Reprovision deliberately after preserving bot data and retiring the old machine identity.
 
 ## Moving a running Sprite onto the gateway
 

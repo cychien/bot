@@ -1,6 +1,4 @@
-// Who is calling: the bot token is the only credential. Every machine already holds it (its skills, land, and telemetry
-// use it), and the gateway's passkey is what stops spending. `caller()` is the only code that reads it; everything past
-// it sees a `Caller`. Moving to another credential later (a tenant's OAuth) changes this one function, nothing else.
+// Resolve scoped leases and legacy bot tokens to the same durable ToolSession identity.
 import { resolveBot } from "../../gateway/src/principal";
 import { getAgentByName } from "agents";
 import type { Env } from "./env";
@@ -26,10 +24,16 @@ function unauthorized(): Response {
  * `X-Session` is sent by a project Sprite's box, which writes each session's id into that session's MCP config.
  * Interactive Claude Code sends none (Claude Code does not tell an MCP server its session id), so `session` is null and
  * the machine's interactive sessions share one ToolSession, their executions apart by execution id. The session id is
- * the box's word, not signed: every session on a machine is the owner's and already holds the machine's bot token. */
+ * supplied by Box. Authorization is bound to the authenticated bot. */
 export async function caller(request: Request, env: Env, now: number): Promise<Caller | Response> {
   const token = /^Bearer (\S+)$/.exec(request.headers.get("authorization") ?? "")?.[1];
   if (!token) return unauthorized();
+  if (token.startsWith("bks1.")) {
+    const who = await env.GATEWAY.runtimeIdentity(token, "tools");
+    if (!who) return unauthorized();
+    const session = request.headers.get(SESSION_HEADER);
+    return { owner: who.account, machine: who.bot, credential: who.credential, session: session !== null && SESSION.test(session) ? session : null };
+  }
   const credential = await sha256(token);
   let machine = machines.get(credential);
   if (!machine || machine.until <= now) {

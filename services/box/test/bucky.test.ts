@@ -145,8 +145,9 @@ test("serves bucky beside chat, behind the same secret", async () => {
 });
 
 test("offers bucky to Codex beside chat", () => {
-  const config = { tools: new URL("https://tools.example.workers.dev/mcp") } as BoxConfig;
+  const config = { tools: new URL("https://tools.example.workers.dev/mcp"), modelAuth: { kind: "gateway" } } as BoxConfig;
   const args = codexArgs(config, S, null, { url: "http://127.0.0.1:4100", secret: "s3cret" }, mkdtempSync(join(tmpdir(), "box-home-")));
+  assert.ok(args.includes('web_search="live"'));
   assert.deepEqual(args.filter((a) => a.startsWith("mcp_servers.bucky")), [
     `mcp_servers.bucky.url="http://127.0.0.1:4100/bucky/${S}"`,
     'mcp_servers.bucky.bearer_token_env_var="BOX_CHAT_SECRET"',

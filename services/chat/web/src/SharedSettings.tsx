@@ -93,7 +93,7 @@ function GlobalSettings({ seq, offline, notifications }: Pick<Props, "seq" | "of
             disabled={offline || busy}
             onSave={(text) => apply({ op: "put", item: { kind: "role", key: "", body: { text } } })}
           />
-          <Skills info={info} offline={offline} busy={busy} apply={apply} problem={problem} />
+          <Skills info={info} onInfo={setInfo} offline={offline} busy={busy} apply={apply} problem={problem} />
         </>
       )}
       {notifications.offer && (

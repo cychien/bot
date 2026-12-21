@@ -38,6 +38,8 @@ export interface Env {
   SLACK_API?: string;
   GOOGLE_CLIENT_ID?: string;
   GOOGLE_CLIENT_SECRET?: string;
+  LAND_GITHUB_APP_ID?: string;
+  LAND_GITHUB_APP_PRIVATE_KEY?: string;
   GITHUB_APP_ID?: string;
   GITHUB_APP_PRIVATE_KEY?: string;
   /** GitHub's API base; unset in production. A local run points it at a fake. */
@@ -61,6 +63,8 @@ export interface Env {
   SPRITES_API?: string;
   /** The checkpoint of the template Sprite a new bot forks from, as `services/sprites/template.py build` prints it. */
   BOT_TEMPLATE?: string;
+  /** Enable only after the template includes the session-aware managed launcher. */
+  MACHINE_SESSIONS?: string;
   /** The template Sprite itself; unset, `bot-template`. The dev stack's is `bot-template-dev`, in the same organization. */
   BOT_TEMPLATE_SPRITE?: string;
   /** The owner's git name and email: a bot's commits are the owner's, and the bot only lands them. */

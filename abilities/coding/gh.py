@@ -7,8 +7,8 @@ and the real gh cannot be pointed there (most of its commands use GraphQL), so t
   gh pr diff <number> [-R owner/repo]
   gh pr view <number> [-R owner/repo] [--json field,...]
 
-Without -R the repository is the current folder's origin. The Coding ability installs it as ~/.local/bin/gh
-(`gh.py install`) and takes it away (`gh.py uninstall`).
+Without -R the repository is the current folder's origin. Coding invokes this file directly.
+The uninstall command retires the launcher from older releases.
 """
 import json
 import os
@@ -59,7 +59,7 @@ def install():
 
 def uninstall():
     path = launcher()
-    if path.exists() and MARK in path.read_text(errors="replace"):
+    if not path.is_symlink() and path.is_file() and path.stat().st_size < 4096 and MARK in path.read_text(errors="replace"):
         path.unlink()
         print(f"gh: {path} removed")
 

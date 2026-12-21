@@ -44,21 +44,28 @@ function library(root: string): Library {
 
 const ALWAYS = "shared";
 
-/** A skill that names `../<sibling>/` needs that sibling on the machine too: the ability's skills, with skit's
- * shared bundle, must hold every sibling any of them names. */
 function siblings(m: AbilityManifest, lib: Library, pkg: string): string[] {
-  const placed = new Map<string, string>();
-  for (const name of lib.bundles.get(ALWAYS) ?? []) placed.set(name, lib.skills.get(name)!);
+  const placed = new Set<string>();
+  const packaged = new Set<string>();
   for (const entry of m.skills) {
-    if (entry.use.startsWith("./skills/")) placed.set(entry.use.slice("./skills/".length), join(pkg, entry.use));
-    else for (const name of lib.bundles.get(entry.use) ?? [entry.use]) if (lib.skills.has(name)) placed.set(name, lib.skills.get(name)!);
+    if (entry.use.startsWith("./skills/")) packaged.add(entry.use.slice("./skills/".length));
+    else for (const name of lib.bundles.get(entry.use) ?? [entry.use]) placed.add(name);
   }
+  const shared = new Set(lib.bundles.get(ALWAYS));
   const problems: string[] = [];
-  for (const [name, dir] of placed) {
-    if (!m.skills.some((e) => e.use === name || lib.bundles.get(e.use)?.includes(name) || e.use === `./skills/${name}`)) continue;
+  const references = (dir: string) => {
     const text = readFileSync(join(dir, "SKILL.md"), "utf8");
-    for (const sibling of new Set([...text.matchAll(/\.\.\/([a-z0-9][a-z0-9-]*)\//g)].map((x) => x[1]!))) {
-      if (!placed.has(sibling)) problems.push(`skills: ${name} uses ../${sibling}/, which this ability does not bring; add it to skills`);
+    return new Set([...text.matchAll(/\.\.\/([a-z0-9][a-z0-9-]*)\//g)].map(x => x[1]!));
+  };
+  for (const name of placed) {
+    for (const sibling of references(lib.skills.get(name)!)) {
+      if (!placed.has(sibling) && !shared.has(sibling)) problems.push(`skills: ${name} uses ../${sibling}/, which this ability does not bring; add it to skills`);
+    }
+  }
+  for (const name of packaged) {
+    for (const sibling of references(join(pkg, "skills", name))) {
+      const file = join("skills", sibling, "SKILL.md");
+      if (!inside(pkg, file) || !existsSync(join(pkg, file))) problems.push(`skills: ${name} uses ../${sibling}/, but ${file} is missing from the package`);
     }
   }
   return problems;
@@ -93,7 +100,7 @@ export function checkPackage(pkg: string, root: string): string[] {
   const known = lib.names;
   for (const [i, entry] of m.skills.entries()) {
     if (entry.use.startsWith("./skills/")) {
-      if (!existsSync(join(pkg, entry.use, "SKILL.md"))) problems.push(`skills[${i}]: ${entry.use} has no SKILL.md in the package`);
+      if (!inside(pkg, join(entry.use, "SKILL.md")) || !existsSync(join(pkg, entry.use, "SKILL.md"))) problems.push(`skills[${i}]: ${entry.use} has no SKILL.md in the package`);
     } else if (!known.has(entry.use)) problems.push(`skills[${i}]: the library has no skill or bundle named ${entry.use}`);
   }
   for (const [id, command] of Object.entries(m.commands ?? {})) {

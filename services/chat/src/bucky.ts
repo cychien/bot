@@ -82,13 +82,6 @@ export function connectionUrl(origin: string | undefined, bot: string, id?: stri
   return (origin ? new URL(origin).origin : "") + path + query;
 }
 
-export function connectionLinks(text: string, origin: string | undefined, bot: string): string {
-  return text.replace(/https?:\/\/(?:www\.)?fly\.io\/dashboard\/[^/\s]+\/sprites\/connectors\b[^\s)<>"']*/gi, (link) => {
-    const provider = new URL(link).searchParams.get("type")?.split("_")[0];
-    return connectionUrl(origin, bot, provider && builtIn(provider) ? provider : undefined);
-  });
-}
-
 type Catalog = { bot: string; origin?: string };
 
 export function connectorList(connections: Settings["connections"], key: unknown, catalog?: Catalog) {
@@ -131,7 +124,7 @@ function approvedOperations(api: Proposal) {
 
 function builtInUsage(provider: string): string {
   if (provider === "slack") return "Use event triggers. Invite this bot to the channel. Set reply to silent for monitoring, thread for replies.";
-  if (provider === "github") return "Use git and the scoped GitHub proxy.";
+  if (provider === "github") return "For this bot's authenticated Git operations use bucky://github.com/OWNER/REPO.git. Public clones use regular https://github.com/ URLs.";
   return "Find the enabled product's operations in tools.";
 }
 

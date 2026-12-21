@@ -1,9 +1,9 @@
 /// <reference types="vite/client" />
 // Abilities: the catalog this repository holds, installed on one bot by its owner like any other setting, versioned
-// and undone, expanded into the bundle its box pulls, and Coding given to every bot made before abilities.
+// and undone, expanded into the bundle its box pulls.
 import { env, runInDurableObject } from "cloudflare:test";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { catalog, installOf } from "../src/abilities";
+import { catalog, composerFor, installOf } from "../src/abilities";
 import { checkManifest } from "../src/abilityCheck";
 import { summarize } from "../src/bucky";
 import { parseChange, type Settings } from "../src/config";
@@ -17,24 +17,11 @@ const CODING_VIEW = {
   name: "Coding",
   summary: "Builds, fixes, and ships changes in your repositories.",
   installed: null,
-  latest: "3.1.0",
-  needs: [{ connector: "github", why: "The bot reads your code there and opens a pull request for every change; you approve one as yourself." }],
-  actions: [
-    { id: "feature", label: "Build a feature", where: ["composer"], do: { skill: "feature" } },
-    { id: "quick", label: "Quick change", where: ["composer"], do: { skill: "quick-feature" } },
-    { id: "bug", label: "Fix a bug", where: ["composer"], do: { skill: "bug-fix" } },
-    { id: "land", label: "Open a pull request", where: ["composer"], do: { compose: "Land the work in this conversation: commit it on its own branch and open its pull request with the land skill." } },
-    { id: "review", label: "What needs my review?", where: ["composer", "menu"], do: { compose: "List the changes waiting for my review, one line each: what it changes and why it waits." } },
-  ],
-  skills: [
-    { name: "feature", label: "Build a feature", hint: "Something new, planned, built, and tested end to end", ask: "What should it do?" },
-    { name: "plan-feature", label: "Plan a big feature", hint: "A spec and phases before any code", ask: "What do you want to build?" },
-    { name: "quick-feature", label: "Quick change", hint: "A small edit, done fast", ask: "What should change?" },
-    { name: "bug-fix", label: "Fix a bug", hint: "Reproduce it, find the cause, fix it", ask: "What goes wrong?" },
-    { name: "architect", label: "Design the structure", hint: "Types and modules before building", ask: null },
-    { name: "make-preview", label: "Set up previews", hint: "", ask: null },
-  ],
-  uses: catalog().get("coding")!.skills.map((s) => ({ use: s.use, invoke: s.invoke ?? null })),
+  latest: "4.2.0",
+  needs: [{ connector: "github", why: "Open pull requests and follow checks and reviews on GitHub." }],
+  actions: [],
+  skills: [],
+  uses: [],
   config: null,
   setup: null,
 };
@@ -89,16 +76,20 @@ async function giveGitHub() {
 const install = { op: "put", item: { kind: "ability", key: "coding", body: {} } };
 
 describe("the catalog", () => {
-  it("holds every package in abilities/, each passing the check, and naming only skills and bundles the library has", () => {
+  it("holds every package in abilities/, each passing the check, and naming skills in the package or library", () => {
     const manifests = import.meta.glob("../../../abilities/*/ability.json", { eager: true, import: "default" });
     const library = Object.keys(import.meta.glob("../../../skills/*/*/SKILL.md", { query: "?raw" })).map((p) => p.split("/").slice(-3, -1));
     const known = new Set(library.flat());
+    const packaged = import.meta.glob("../../../abilities/*/skills/*/SKILL.md", { query: "?raw" });
     expect(Object.keys(manifests).sort()).toEqual([...catalog().keys()].map((id) => `../../../abilities/${id}/ability.json`).sort());
     for (const value of Object.values(manifests)) {
       expect(checkManifest(value)).toEqual([]);
       const manifest = value as { id: string; skills: { use: string }[] };
       expect(catalog().get(manifest.id)).toEqual(manifest);
-      expect(manifest.skills.map((s) => s.use).filter((use) => !known.has(use))).toEqual([]);
+      for (const { use } of manifest.skills) {
+        if (use.startsWith("./skills/")) expect(`../../../abilities/${manifest.id}/${use.slice(2)}/SKILL.md` in packaged).toBe(true);
+        else expect(known.has(use)).toBe(true);
+      }
     }
   });
 
@@ -163,7 +154,7 @@ describe("the catalog", () => {
     expect(parseChange("*", install)).toBe("Only the role and skills can be shared.");
     expect(parseChange("*", { op: "remove", kind: "ability", key: "coding" })).toBe("Abilities belong to one bot.");
     expect(parseChange("brew-site", { ...install, item: { ...install.item, key: "design" } })).toBe("There is no ability named design.");
-    expect(parseChange("brew-site", install)).toEqual({ op: "put", item: { kind: "ability", key: "coding", body: { version: "3.1.0" } } });
+    expect(parseChange("brew-site", install)).toEqual({ op: "put", item: { kind: "ability", key: "coding", body: { version: "4.2.0" } } });
   });
 });
 
@@ -177,11 +168,18 @@ describe("installing an ability", () => {
     const added = await change(install);
     expect(added.status).toBe(200);
     expect(added.body.rev).toBeGreaterThan(start.rev);
-    expect(added.body.abilities!.map((a) => [a.id, a.installed, a.setup!.steps[0]!.rows[0]!.state])).toEqual([["coding", "3.1.0", "todo"]]);
+    expect(added.body.abilities!.map((a) => [a.id, a.installed, a.setup!.steps[0]!.rows[0]!.state])).toEqual([["coding", "4.2.0", "todo"]]);
     expect(added.body.history[0]).toMatchObject({ kind: "ability", key: "coding", added: true, author: "user" });
     const bundle = await pulled();
     expect(bundle.abilities).toEqual([CODING_INSTALL]);
-    expect(CODING_INSTALL.skills.map(s => s.use)).not.toContain("skill-master");
+    const names = ["feature", "architect", "bug-fix", "review", "verify", "pull-request", "preview"];
+    expect(CODING_INSTALL.skills.map(s => s.use)).toEqual(names.map(name => `./skills/${name}`));
+    const offers = (enabled: boolean) => composerFor(new Map([["coding", { version: CODING_INSTALL.version, enabled }]])).skills;
+    expect(offers(true)).toEqual(names.map(name => expect.objectContaining({ name, group: "Coding", label: expect.any(String) })));
+    expect(offers(false)).toEqual([]);
+    expect(composerFor(new Map([["coding", { version: CODING_INSTALL.version }]])).actions).toEqual([]);
+    expect(added.body.abilities![0]).toMatchObject({ skills: offers(true), uses: [] });
+    expect(CODING_INSTALL.config).toEqual({ review: "visible" });
     expect(bundle.instructions).toBe(catalog().get("coding")!.instructions);
 
     const removed = await change({ op: "remove", kind: "ability", key: "coding" });
@@ -189,7 +187,7 @@ describe("installing an ability", () => {
     expect(await pulled()).toMatchObject({ instructions: "", abilities: [] });
 
     const undone = await change({ op: "undo", id: removed.body.history[0]!.id });
-    expect(undone.body.abilities!.map((a) => a.installed)).toEqual(["3.1.0"]);
+    expect(undone.body.abilities!.map((a) => a.installed)).toEqual(["4.2.0"]);
     expect((await pulled()).abilities).toEqual([CODING_INSTALL]);
   });
 
@@ -226,7 +224,7 @@ describe("a release that changes an ability", () => {
     await runInDurableObject(desk(env), (_, state) => void new Desk(state, env));
     expect(await rows()).toEqual([
       { version: 1, body: '{"version":"1"}', author: "user" },
-      { version: 2, body: '{"version":"3.1.0"}', author: "bucky" },
+      { version: 2, body: '{"version":"4.2.0"}', author: "bucky" },
     ]);
     expect((await pulled() as unknown as { rev: number }).rev).toBe(before + 1);
     const { id, at, ...entry } = (await info()).history[0]!;
@@ -260,7 +258,7 @@ describe("retiring inline packages", () => {
 });
 
 describe("bots made before abilities", () => {
-  it("each get Coding once, with no connector check, so land work keeps reaching them", async () => {
+  it("only get Coding when their owner installs it", async () => {
     await Box.connect("bot-brew", { caps: ["config"] });
     await tick(0);
     expect((await pulled()).abilities).toEqual([]);
@@ -269,11 +267,11 @@ describe("bots made before abilities", () => {
       expect(state.storage.sql.exec("SELECT 1 FROM settings WHERE key = 'coding_given'").toArray()).toEqual([]);
       new Desk(state, env);
     });
-    expect(await given()).toEqual([{ key: "coding", body: '{"version":"3.1.0"}', author: "bucky" }]);
-    expect((await pulled()).abilities).toEqual([CODING_INSTALL]);
-
+    expect(await given()).toEqual([]);
+    await change(install);
     await change({ op: "remove", kind: "ability", key: "coding" });
     await runInDurableObject(desk(env), (_, state) => void new Desk(state, env));
-    expect((await given()).map((r) => r.body)).toEqual(['{"version":"3.1.0"}', null]);
+    expect((await pulled()).abilities).toEqual([]);
+    expect((await given()).map((r) => r.author)).toEqual(["user", "user"]);
   });
 });

@@ -9,13 +9,14 @@ export interface Offer {
 }
 
 export type Command =
+  | { t: "identity"; token: string }
   | { t: "offer"; offer: Offer | null }
   | { t: "approve"; revision: number }
   | { t: "serve" }
   | { t: "ring"; warm: SessionRef | null };
 
 export type Answer =
-  | { t: "ready" | "online" }
+  | { t: "ready" | "online" | "identity" }
   | { t: "confirm" | "applied" | "drained" | "rejected"; revision: number };
 
 export const SWITCH_EXIT = 75;

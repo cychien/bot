@@ -22,6 +22,7 @@ import sprites2
 SPRITE = "bot-template"
 # The dev stack's template, beside production's while both share one organization.
 DEV_SPRITE = "bot-template-dev"
+TEMPLATE_CONFIG = {**project.IDLE, "max_cpus": 8, "max_ram_gb": 8, "max_disk_gb": 100}
 CODEX_VERSION = "0.179.0"
 # The Sprite is built on again and again, and `skit install` only ever adds to what is selected.
 SKIT_UNINSTALL = '[ ! -f "$HOME/.agents/skit/state.json" ] || exec python3 "$HOME/.agents/skit/source/skit/skit.py" uninstall'
@@ -38,7 +39,7 @@ class Template:
         urls = urls or project.endpoints(project.WORKERS)
         step = self.projects.remote
         self.say(f"{self.sprite}: the Sprite")
-        self.projects.ensure_sprite(self.sprite)
+        self.projects.ensure_sprite(self.sprite, config=TEMPLATE_CONFIG)
         self.sprites.upload("uploading the provisioning steps", self.sprite, project.HERE / "remote.py", project.REMOTE)
         step("keeping the provisioning steps", self.sprite, "keep")
         self.say(f"{self.sprite}: Claude Code configuration and skit, with nothing selected")

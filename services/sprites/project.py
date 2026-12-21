@@ -200,24 +200,36 @@ class Projects:
         self.say(f"{sprite}: a bot token from the gateway")
         return Value("<the bot token the gateway issued>", self.issue(sprite))
 
-    def ensure_sprite(self, sprite):
-        """Create the Sprite unless it exists, suspending after 5 idle minutes, and require every URL of it private."""
-        idle = json.dumps({"config": IDLE}, separators=(",", ":"))
+    def private_sprite(self, sprite):
         found = self.sprites.get(sprite)
         if found is None:
-            self.sprites.control("creating the Sprite", "sprite", "create", sprite, "--input-json", idle)
-            found = self.sprites.get(sprite)
-        elif any((found.get("config") or {}).get(k) != v for k, v in IDLE.items()):
-            self.sprites.control("setting the idle policy", "sprite", "update", sprite, "--input-json", idle)
-            self.say(f"{sprite}: the idle policy applies from its next cold start")
-        if found is None:
-            if self.runner.dry:
-                return
-            raise Failed(f"{sprite} is not there after its create")
+            return None
         public = not_private(found)
         if public:
             raise Failed(f"{sprite} has URLs not shown private ({', '.join(public)}); make them private first, as in "
                          f"`ssh {self.org}@{sprites2.HOST} sprite update {sprite} --private`")
+        return found
+
+    def ensure_sprite(self, sprite, *, config):
+        found = self.private_sprite(sprite)
+        current = (found or {}).get("config") or {}
+        changes = {k: v for k, v in config.items() if current.get(k) != v}
+        if not changes:
+            return
+        action = "create" if found is None else "update"
+        request = json.dumps({"config": changes}, separators=(",", ":"))
+        self.sprites.control(f"applying the Sprite settings to {sprite}", "sprite", action, sprite, "--input-json", request)
+        applied = self.private_sprite(sprite)
+        if self.runner.dry:
+            return
+        if applied is None:
+            raise Failed(f"{sprite} is not there after its {action}")
+        actual = applied.get("config") or {}
+        missing = [k for k, v in config.items() if actual.get(k) != v]
+        if missing:
+            raise Failed(f"{sprite} did not keep the requested settings ({', '.join(missing)})")
+        if action == "update":
+            self.say(f"{sprite}: the updated settings apply from its next cold start")
 
     def new(self, name, repos, bot_token_file, ref="main", workers=WORKERS):
         sprite = sprite_name(name, self.org)
@@ -231,7 +243,7 @@ class Projects:
         urls = endpoints(workers)
 
         self.say(f"{sprite}: the Sprite")
-        self.ensure_sprite(sprite)
+        self.ensure_sprite(sprite, config=IDLE)
         self.sprites.upload("uploading the provisioning steps", sprite, HERE / "remote.py", REMOTE)
         self.say(f"{sprite}: secrets")
         bot = bot or self.bot_token(sprite)

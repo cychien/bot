@@ -1,6 +1,6 @@
 ---
 name: reflect
-description: "Save the workflow we settled on in this chat as a new or revised skill."
+description: "Turn this chat into a skill"
 disable-model-invocation: true
 ---
 

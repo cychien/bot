@@ -4,6 +4,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { loadConfig } from "../config.ts";
 import { Doorbell } from "../link.ts";
+import { MachineSession } from "./session.ts";
 import type { SessionRef } from "../../../chat/src/wire.ts";
 import { MAIN, binaryVersion, install, tarball } from "./artifacts.ts";
 import { type Answer, type Command, type Offer, SWITCH_EXIT } from "./control.ts";
@@ -19,7 +20,11 @@ const slots = join(root, "slots");
 const record = join(root, "state.json");
 const config = loadConfig(process.env, home);
 const endpoint = new URL("/v1/machine/runtime", config.gateway);
-const headers = { Authorization: "Bearer " + config.botToken, "X-Machine": config.sprite };
+const headers = { get Authorization() { return "Bearer " + config.botToken; }, "X-Machine": config.sprite };
+const session = config.botToken.startsWith("bkl1.") ? new MachineSession(config.gateway, config.botToken, token => {
+  config.botToken = token;
+  if (child?.connected) send({ t: "identity", token });
+}) : null;
 const interval = 600_000;
 let state: State;
 let child: ChildProcess;
@@ -178,7 +183,9 @@ function launch(candidate?: Installed) {
   const timer = trial ? setTimeout(abortTrial, 20_000) : undefined;
   daemon.on("message", (answer: Answer) => {
     if (daemon !== child || stopping || failed) return;
-    if (answer.t === "ready" && trial) {
+    if (answer.t === "identity" && session) {
+      send({ t: "identity", token: config.botToken });
+    } else if (answer.t === "ready" && trial) {
       clearTimeout(timer);
       if (!commit()) return abortTrial();
       trial = false;
@@ -227,12 +234,21 @@ async function run() {
     save({ active: { box, revision: 0, main: join(base, MAIN), paths, claude, codex } });
   }
   lastRevision = Math.max(state.active.revision, state.rejected ?? 0);
-  const bell = new Doorbell(config.hold.doorbellPort, (session) => {
-    if (online && !drained) send({ t: "ring", warm: session });
-    else if (session) warm = session;
+  const ring = (hint: SessionRef | null) => {
+    if (online && !drained) send({ t: "ring", warm: hint });
+    else if (hint) warm = hint;
     void check();
-  });
+  };
+  const failed = () => console.error("runtime: waiting for a fresh machine session");
+  const bell = new Doorbell(config.hold.doorbellPort, hint => {
+    if (session) void session.ready().then(() => ring(hint), failed);
+    else ring(hint);
+  }, session ? delivery => session.accept(delivery) : undefined);
   await bell.listen();
+  if (session) {
+    await session.ready();
+    setInterval(() => void session.ready().catch(failed), 30_000).unref();
+  }
   for (const signal of ["SIGTERM", "SIGINT"] as const) process.once(signal, () => {
     stopping = true;
     child.kill(signal);

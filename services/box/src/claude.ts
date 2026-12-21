@@ -52,7 +52,7 @@ export function spawnSpec(
       "--mcp-config",
       mcpConfig(config, session.id, owner),
       ...claudeArgs(botHome(base.HOME ?? homedir()), !!owner),
-      ...choiceArgs(config, choice),
+      ...choiceArgs(choice),
     ],
     env: { ...childEnv(base, config.modelAuth, config, machine), ...(owner ? { [SECRET_ENV]: owner.secret } : {}) },
     cwd: config.project.dir,
@@ -102,20 +102,7 @@ const SUBSCRIPTION_CREDENTIALS = ["CLAUDE_CODE_OAUTH_TOKEN", "CLAUDE_CODE_OAUTH_
 
 export class AuthError extends Error {}
 
-/** Behind the gateway Claude Code cannot learn the account's default model (its bootstrap call is off), so a session the
- * owner set no model for runs this one. */
-export const GATEWAY_DEFAULT_MODEL = "opus";
-
-/** Claude Code's models as the owner picks from them: its `default` reads as the model an unset session runs, which
- * behind the gateway is not the one Claude Code describes. */
-export function pickable(models: ModelOption[], unset: string | null): ModelOption[] {
-  const runs = unset === null ? undefined : models.find((m) => m.value === unset);
-  return runs ? models.map((m) => (m.value === DEFAULT_MODEL ? { ...m, description: runs.description, efforts: runs.efforts } : m)) : models;
-}
-
-/** The child's environment: `base` with no ANTHROPIC_* name or other route, then only what the model auth needs, then
- * telemetry and the gateway connection. The bot token passes through (tools and the skills read it); nothing else of
- * the service's secrets is added. */
+/** The harness receives the configured sign-in and the local endpoints for telemetry and tools. */
 export function childEnv(base: NodeJS.ProcessEnv, auth: ModelAuth, config: BoxConfig, machine: MachineAuth | null = null): Record<string, string> {
   const env: Record<string, string> = {};
   for (const [key, value] of Object.entries(base)) if (value !== undefined && !key.startsWith("ANTHROPIC_")) env[key] = value;
@@ -138,8 +125,7 @@ export function childEnv(base: NodeJS.ProcessEnv, auth: ModelAuth, config: BoxCo
 }
 
 /** Claude Code's native OpenTelemetry, into telemetry's OTLP route: `claude_code.api_request` rows land in the typed
- * columns (model, cost_usd, input_tokens, output_tokens, session) that were built for them. Logs only: telemetry has no
- * metrics route. MCP_DISCOVERY_CACHE starts with the cached tool list instead of waiting on the MCP handshake. */
+ * columns (model, cost_usd, input_tokens, output_tokens, session) that were built for them. Logs only. */
 export function telemetryEnv(config: BoxConfig): Record<string, string> {
   return {
     CLAUDE_CODE_ENABLE_TELEMETRY: "1",
@@ -150,8 +136,6 @@ export function telemetryEnv(config: BoxConfig): Record<string, string> {
     OTEL_EXPORTER_OTLP_HEADERS: `Authorization=Bearer ${config.botToken}`,
     OTEL_LOGS_EXPORT_INTERVAL: "10000",
     BOT_GATEWAY_URL: config.gateway.href.replace(/\/$/, ""),
-    MCP_TOOL_TIMEOUT: "180000",
-    MCP_DISCOVERY_CACHE: "1",
   };
 }
 
@@ -170,28 +154,19 @@ function controlLine(request: Record<string, unknown>): string {
 /** Asks Claude Code what it offers, its models among them: answered by a `control_response` that parseLine reads. */
 export const INITIALIZE_LINE = controlLine({ subtype: "initialize" });
 
-/** The model a session the owner set no model for runs: null leaves it to Claude Code's own default. */
-export function unsetModel(config: BoxConfig): string | null {
-  return config.modelAuth.kind === "gateway" ? GATEWAY_DEFAULT_MODEL : null;
+function selectedModel(model: string | null): string | null {
+  return model === DEFAULT_MODEL ? null : model;
 }
 
-/** The model a pick runs: no pick and Claude Code's `default` alike run what an unset session does (`unset`). */
-function runs(model: string | null, unset: string | null): string | null {
-  return model === null || model === DEFAULT_MODEL ? unset : model;
-}
-
-/** Claude Code's flags for `choice`, for the headless process and the owner's TUI alike. */
-export function choiceArgs(config: BoxConfig, choice: ModelChoice): string[] {
-  const model = runs(choice.model, unsetModel(config));
+export function choiceArgs(choice: ModelChoice): string[] {
+  const model = selectedModel(choice.model);
   return [...(model === null ? [] : ["--model", model]), ...(choice.effort === null ? [] : ["--effort", choice.effort])];
 }
 
-/** What moves a live process from `from` to `to`, as `/model` does mid-session; empty when nothing changes. Claude Code
- * applies each before it reads the next line, so the turn written after them runs with `to`. No model is `unset`. */
-export function choiceLines(from: ModelChoice, to: ModelChoice, unset: string | null): string {
-  const model = runs(to.model, unset);
+export function choiceLines(from: ModelChoice, to: ModelChoice): string {
+  const model = selectedModel(to.model);
   return (
-    (runs(from.model, unset) === model ? "" : controlLine(model === null ? { subtype: "set_model" } : { subtype: "set_model", model })) +
+    (selectedModel(from.model) === model ? "" : controlLine(model === null ? { subtype: "set_model" } : { subtype: "set_model", model })) +
     (from.effort === to.effort ? "" : controlLine({ subtype: "apply_flag_settings", settings: { effortLevel: to.effort } }))
   );
 }

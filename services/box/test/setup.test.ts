@@ -53,6 +53,12 @@ const rows = (report: { rows: { step: string; target: string | null; state: stri
 const LOOK = { run: false, target: null };
 
 describe("Setup.report", () => {
+  test("starts a packaged setup skill beside its private guides", async () => {
+    const m = machine({ ...REPOS, "hooks install": { code: 0, output: "" } });
+    await m.setup.report({ ...CODING, skills: [{ use: "./skills/land-setup", invoke: "manual" }] }, { run: true, target: "/home/sprite/site" }, ["gh"]);
+    assert.equal(m.turns[0]?.text, "Follow the skill in /repo/abilities/coding/skills/land-setup/SKILL.md for this: /home/sprite/site");
+  });
+
   test("finds the targets and judges each step from what is on the machine: one already done counts, and the rest wait on the steps before them", async () => {
     const m = machine({ ...REPOS, "ready gate /home/sprite/site": { code: 0, output: "" } });
     const report = await m.setup.report(CODING, LOOK, ["gh"]);

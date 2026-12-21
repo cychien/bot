@@ -16,7 +16,7 @@ way the `land` skill lands it: a pull request, its CI, and auto-merge on green.
 ## Steps
 
 1. **Take the repository.** The argument is `<owner>/<name>`; anything else, answer with the exact form and stop. Clone it
-   to `~/work/<name>` with `git clone https://github.com/<owner>/<name>` (git's credentials come from the gateway), or
+   to `~/work/<name>` with `git clone bucky://github.com/<owner>/<name>.git` for authenticated work through the gateway, or
    bring an existing clone to the default branch's tip. When the clone fails because the land App is not installed,
    give the owner the install link the error names and stop: that is the one step only they can take.
 2. **Learn how it is built.** Read the manifests, lockfiles, the existing `.github/workflows/`, and the README for the

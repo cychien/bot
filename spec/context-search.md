@@ -16,7 +16,7 @@ Box 把搜尋規則寫入每個 bot home 的共用 instructions。Claude Code �
 | Bot 與 Shared skills | Box 目錄最多 3,200 字元，內含最多 1,600 字元的用途摘要。若名稱清單也超過預算，改列數量與搜尋方法。可自動使用的 managed skills 超過 128 個或描述合計超過 12,000 字元時，整批保留於 `~/.agents/manual/<key>/`，避免 CLI 重複注入原生目錄。此時若名稱清單放不下，另列至多 1,200 字元的例子，相同數字命名模式取一例。搜尋、精確讀取、相對路徑和 slash menu 繼續運作。縮小後恢復原生目錄 |
 | Manual skills | 只有 owner 的明確指令能啟動。搜尋排除 `disable-model-invocation: true` 和 `allow_implicit_invocation: false`。暫停 bot skill 繼續遮蔽同名 Shared skill |
 | Memory | 既有記憶、偏好、預設值和不確定的項目都保留 key、title、text。三筆以上使用 JSON 陣列。新增只供查詢的背景事實時，agent 可設定 `body.recall` 為 `"search"`。只預載總數及 800 字元內可完整列出的標題。依標題和語意搜全文。所有記憶合計仍受 16,000 字元上限保護 |
-| Connectors | 啟用清單在 1,024 字元內時附上 id 和 provider。超過時由共用規則引導搜尋，避免把服務提示當成 owner 要求。可查名稱、用途、操作、事件和狀態。執行前核對即時授權 |
+| Connectors | 需要 Bucky Connections 時再用工具查詢。Desk 送出的 turn 不附連線清單。可查名稱、用途、操作、事件和狀態。執行前核對即時授權 |
 | Routines、triggers、abilities | 搜尋已啟用項目的用途、prompt、事件或排程，以及安裝的 ability 摘要與 card 名稱。執行時完整保留原任務和事件邊界。修改前另查含暫停項目的清單 |
 | Bucky MCP | 常駐 `search_context`、`list_settings`、`change_setting`、`finish_silently`、`execute`。其他九個工具保留名稱，按需取得說明和 schema |
 | Storage | 只在明確指定 `kind: "storage"` 時搜尋本 bot 紀錄。向量使用 key 及 JSON 前 1,200 個字元，文字比對使用完整 JSON。用 `storage` 的 get 取回完整版本。統計、去重和期間報告用 `batch_read` 自動翻頁或用 list 逐頁核對 |
@@ -111,7 +111,7 @@ node services/chat/scripts/eval-context.mjs /path/to/model --check
 
 先做每版 32 次，完成時間 p95 為 8.932 和 10.209 秒。再針對 Slack 與排程各交錯重測四次，新增的八次 p95 為 14.989 和 11.140 秒。表中合併兩輪，因此這兩類任務比重較高。兩組的連線和排程操作都有相同的 MCP 步驟，沒有多呼叫搜尋。這些小樣本不足以證明尾端延遲等效。另要求兩個模型明確使用 search_context 查找文件，各一次，均取得 WM-381 且有再讀原始檔案，未納入兩版對照。
 
-本機試驗的去識別化逐題輸入、輸出、工具名稱、時間和設定狀態保存在本工作區的 `docs/evals/context-search/trials.json`，可用 `python3 docs/evals/context-search/replay.py` 重新評分。這個目錄依 repo 慣例不進版控。固定回歸測試在 Chat 與 Box 的測試套件，驗證 16 筆接近容量上限的記憶逐欄相同、60 個 skill 原生檔案及目錄、64 個連線全部傳入、跨種類補查、異動與 Undo，以及向量失敗時的文字搜尋。
+本機試驗的去識別化逐題輸入、輸出、工具名稱、時間和設定狀態保存在本工作區的 `docs/evals/context-search/trials.json`，可用 `python3 docs/evals/context-search/replay.py` 重新評分。這個目錄依 repo 慣例不進版控。固定回歸測試在 Chat 與 Box 的測試套件，驗證 16 筆接近容量上限的記憶逐欄相同、60 個 skill 原生檔案及目錄、大小連線清單均不插入原始訊息、跨種類補查、異動與 Undo，以及向量失敗時的文字搜尋。
 
 本機沒有走遠端 Sprite、正式 Gateway、Workers AI 或瀏覽器。這批題目驗證了列出的行為與結果，沒有涵蓋任意未來工作。上線評估應保留同模型與相同任務的對照，分別檢查首段文字、完成時間、召回缺漏及寫入正確性。
 

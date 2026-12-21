@@ -1,10 +1,12 @@
-// Git and the GitHub API for a bot, with no GitHub token on its machine. The machine's git rewrites https://github.com/
+// Git and the GitHub API for a bot, with no GitHub token on its machine. The machine's git rewrites bucky://github.com/
 // to <gateway>/git/ and sends its bot token; the gateway mints a token for that one repository per request, on the
 // installation the bot's own connection names, and forwards to GitHub. The founder's older project machines, which are
 // not bots, keep reaching what the founder's App is installed on.
 import type { Env } from "./env";
 import { gitAccess } from "./connectors/github";
-import { GitHubFailure, connectionToken, installationToken, repoName, type RepoName } from "./github";
+import { GitHubFailure, type ConnectionToken, connectionToken, installationToken, repoName, type RepoName, reportBoot, parseBootReport } from "./github";
+import { codingPull, disableMerge, enableMerge } from "./merge";
+import { topicPush, pullEdit } from "./topic";
 import { vault } from "./vault";
 import { recordCall } from "./telemetry";
 import { canUseLegacyGithub, legacyCaller, machineCaller, presentedToken, type MachineCaller } from "./tokens";
@@ -53,17 +55,17 @@ const unauthorized = () =>
   new Response("Send this bot's token as the password.\n", { status: 401, headers: { "www-authenticate": 'Basic realm="Bucky"', "content-type": "text/plain" } });
 
 /** An installation token for one repository and access, or the answer that refuses it. */
-async function tokenFor(env: Env, caller: MachineCaller, repo: RepoName, need: "read" | "write"): Promise<string | Response> {
+async function tokenFor(env: Env, caller: MachineCaller, repo: RepoName, need: "read" | "write"): Promise<(ConnectionToken & { scope?: { installation: number; id: number } }) | Response> {
   if (caller.kind === "bot") {
     const allowed = gitAccess(await vault(env, caller.who.account).githubScope(caller.who.account, caller.who.bot, caller.epoch), repo, need);
     if ("status" in allowed) return json({ message: allowed.message }, allowed.status);
-    const token = await connectionToken(env, allowed.installation, repo, allowed.id, need, Date.now());
-    return typeof token === "string" ? token : json({ message: token.message }, token.status === 409 ? 403 : token.status);
+    const auth = await connectionToken(env, allowed.installation, repo, allowed.id, need, Date.now());
+    return "error" in auth ? json({ message: auth.message }, auth.status === 409 ? 403 : auth.status) : { ...auth, scope: allowed };
   }
   if (!canUseLegacyGithub(caller.kind)) return json({ message: "Reissue this machine token from the admin page." }, 403);
   try {
     const minted = await installationToken(env, { repo, access: need }, Date.now());
-    if (!("error" in minted)) return minted.token;
+    if (!("error" in minted)) return { token: minted.token };
     return json({ message: minted.message }, minted.status === 409 ? 403 : minted.status);
   } catch (error) {
     if (!(error instanceof GitHubFailure)) throw error;
@@ -125,19 +127,23 @@ function record(env: Env, ctx: ExecutionContext, caller: MachineCaller, operatio
 
 function gitCaller(request: Request, env: Env, now: number) {
   const token = presentedToken(request);
-  return token?.startsWith("sg_") ? legacyCaller(env, token) : machineCaller(env, token, now);
+  return token?.startsWith("sg_") ? legacyCaller(env, token) : machineCaller(env, token, now, "git");
 }
 
 export async function gitProxy(request: Request, env: Env, ctx: ExecutionContext, git: GitRequest): Promise<Response> {
   const started = Date.now();
   const caller = await gitCaller(request, env, started);
   if (!caller) return unauthorized();
-  const token = await tokenFor(env, caller, git.repo, git.service === "git-receive-pack" ? "write" : "read");
-  if (token instanceof Response) {
-    record(env, ctx, caller, `git.${git.service}`, git.repo, token.status, started);
-    return token;
+  const auth = await tokenFor(env, caller, git.repo, git.service === "git-receive-pack" ? "write" : "read");
+  if (auth instanceof Response) {
+    record(env, ctx, caller, `git.${git.service}`, git.repo, auth.status, started);
+    return auth;
   }
-  const basic = `Basic ${btoa(`x-access-token:${token}`)}`;
+  if (auth.managed && !await topicPush(request, auth.managed.branch)) {
+    record(env, ctx, caller, `git.${git.service}`, git.repo, 403, started);
+    return json({ message: "Push to a topic branch and open a pull request. Bucky keeps the default branch and tags unchanged." }, 403);
+  }
+  const basic = `Basic ${btoa(`x-access-token:${auth.token}`)}`;
   const response = await forward(`${env.GITHUB_WEB || GIT_UPSTREAM}/${git.repo.owner}/${git.repo.name}.git/${git.rest}`, request, basic);
   record(env, ctx, caller, `git.${git.service}`, git.repo, response.status, started);
   return response;
@@ -149,12 +155,79 @@ export async function githubApiProxy(request: Request, env: Env, ctx: ExecutionC
   if (!api) return json({ message: "Only /github/api/repos/<owner>/<repo>/... is proxied." }, 404);
   const caller = await gitCaller(request, env, started);
   if (!caller) return json({ message: "Send this bot's token as a Bearer token." }, 401);
-  const token = await tokenFor(env, caller, api.repo, api.need);
-  if (token instanceof Response) {
-    record(env, ctx, caller, `github.${api.need}`, api.repo, token.status, started);
-    return token;
+  const auth = await tokenFor(env, caller, api.repo, api.need);
+  if (auth instanceof Response) {
+    record(env, ctx, caller, `github.${api.need}`, api.repo, auth.status, started);
+    return auth;
   }
-  const response = await forward(`${env.GITHUB_API || API_UPSTREAM}${api.rest}${search}`, request, `Bearer ${token}`, { "x-github-api-version": "2022-11-28" });
+  if (auth.managed && !await pullEdit(request, api.repo, api.rest)) {
+    record(env, ctx, caller, "github.write", api.repo, 403, started);
+    return json({ message: "For this private repository, push a topic branch and use Coding to publish the PR." }, 403);
+  }
+  const response = await forward(`${env.GITHUB_API || API_UPSTREAM}${api.rest}${search}`, request, `Bearer ${auth.token}`, { "x-github-api-version": "2022-11-28" });
   record(env, ctx, caller, `github.${api.need}`, api.repo, response.status, started);
   return response;
+}
+
+export async function publishPull(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
+  const started = Date.now();
+  const caller = await gitCaller(request, env, started);
+  if (!caller) return unauthorized();
+  const input = await request.json<{ repo: string; number: number; head: string; review: boolean; preview?: string; key?: string; parent?: number; action?: "revise" }>().catch(() => null);
+  const repo = repoName(input?.repo);
+  if (!input || !repo || !Number.isSafeInteger(input.number) || input.number < 1 || typeof input.head !== "string" ||
+      !/^[a-f0-9]{40}$/.test(input.head) || typeof input.review !== "boolean" ||
+      (input.action !== undefined && input.action !== "revise") ||
+      (input.parent !== undefined && (!Number.isSafeInteger(input.parent) || input.parent < 1 || input.parent === input.number)) || (input.preview !== undefined && !input.review)) {
+    return json({ message: "Give the repository, pull request number, full commit id and review decision." }, 400);
+  }
+  const { number, head, review, preview } = input;
+  const result = (status: number, body: object) => {
+    record(env, ctx, caller, "github.auto-merge", repo, status, started);
+    return json(body, status);
+  };
+  try {
+    const auth = await tokenFor(env, caller, repo, "write");
+    if (auth instanceof Response) return auth;
+    const { token, scope, managed } = auth;
+    const path = `/repos/${input.repo}/pulls/${number}`;
+    const pull = await codingPull(env, input.repo, number, token, head, input.parent);
+    if ("error" in pull) return result(409, { message: pull.error });
+    if (scope && scope.id !== pull.base.repo.id) return result(403, { message: "Repository access changed." });
+    if (review !== (pull.mode !== "auto") || (preview !== undefined) !== (pull.mode === "visual")) {
+      return result(409, { message: "The review or preview request changed. Check the current pull request." });
+    }
+    const revise = input.action === "revise";
+    const stacked = input.parent !== undefined;
+    const updating = pull.mergeable === false || ["dirty", "behind"].includes(pull.mergeable_state ?? "");
+    if (revise && (review || stacked || !pull.auto_merge)) return result(409, { message: "Check the current auto-merge state." });
+    if ((review || stacked || (managed && !revise)) && pull.auto_merge) return result(409, { message: "Disable the existing auto-merge before requesting review." });
+    if (preview !== undefined) {
+      const report = parseBootReport({ repo: input.repo, pr: number, head, outcome: "ready", url: preview, key: input.key, summary: "Preview ready for review" });
+      if (typeof report === "string") return result(400, { message: report });
+      const boot = await reportBoot(env, report, started, scope && { ...scope, token });
+      if ("error" in boot) return result(boot.status, { message: boot.message });
+    }
+    if (caller.kind === "bot" && scope) {
+      const { account, bot } = caller.who;
+      const error = await vault(env, account).trackPull({
+        account, bot, installation: scope.installation, repo: scope.id, slug: input.repo, number, head,
+        branch: pull.head.ref, base: pull.base.ref, parent: input.parent ?? null, mode: pull.mode,
+      }, revise, !review && (stacked || updating || !!managed));
+      if (error) return result(409, { message: error });
+      if (revise) {
+        if (!await disableMerge(pull, token)) return result(409, { message: "Check GitHub before revising this pull request." });
+        return result(200, { state: "revising" });
+      }
+      if (stacked) return result(200, { state: "stacked" });
+      if (updating) return result(200, { state: "updating" });
+      if (managed && !review) return result(200, { state: "watching" });
+    } else if (revise || stacked) return result(403, { message: "Publish through the connected bot." });
+    if (review) return result(200, { state: "review" });
+    const answer = await enableMerge(path, pull, token);
+    return "error" in answer ? result(409, { message: answer.error }) : result(200, answer);
+  } catch (error) {
+    if (!(error instanceof GitHubFailure)) throw error;
+    return result(502, { message: error.message });
+  }
 }

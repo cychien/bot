@@ -326,7 +326,7 @@ class Workflows(unittest.TestCase):
             self.assertEqual(setup.land_app_of(text), APP_ID)
             self.assertIsNone(setup.land_app_of(setup.render_workflow(path)))
         refresh = setup.render_workflow(model.REFRESH_PATH, APP_ID)
-        self.assertIn(f"github.event.check_run.app.id == {APP_ID}", refresh)
+        self.assertIn("github.event.check_run.app.id == fromJSON(env.LAND_APP_ID)", refresh)
         self.assertIn("github.event.check_run.head_sha", refresh)
         self.assertIn("check_run", setup.EVENT_POLICY["rules"][0]["parameters"]["allowed_events"])
 

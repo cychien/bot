@@ -10,7 +10,7 @@ import nacl from "tweetnacl";
 import { blake2b } from "@noble/hashes/blake2.js";
 import type { Level, Refusal } from "./contract";
 import type { Env } from "./env";
-import { GitHubFailure, SETUP_PERMISSIONS, aim, appJwt, expect, gate, github, installation, installationToken, mint, repoName, type RepoName } from "./github";
+import { GitHubFailure, SETUP_PERMISSIONS, aim, landJwt, expect, gate, github, installation, installationToken, mint, repoName, type RepoName } from "./github";
 import { ledger } from "./ledger";
 import { recordCall } from "./telemetry";
 import { AGENT_HEADER, SESSION_HEADER, json } from "./util";
@@ -92,7 +92,7 @@ export async function setupToken(env: Env, machine: string, repo: RepoName, now:
       message: `${slugOf(repo)} is gated already, so setup changes nothing here: change its gate with a pull request the owner reviews.`,
     };
   }
-  const jwt = await appJwt(env, now);
+  const jwt = await landJwt(env, now);
   const found = await installation(repo, jwt);
   if (!found) return { status: 404, error: "not_installed", message: `The land App is not installed on ${slugOf(repo)}.` };
   const token = await mint(found.id, repo, "setup", jwt, checked.repoId);
@@ -108,7 +108,7 @@ export async function storeDeploySecrets(env: Env, machine: string, repo: RepoNa
   }
   const installed = await installationToken(env, { repo, access: "read" }, now);
   if ("error" in installed) return installed;
-  const jwt = await appJwt(env, now);
+  const jwt = await landJwt(env, now);
   const found = await installation(repo, jwt);
   if (!found) return { status: 404, error: "not_installed", message: `The land App is not installed on ${slugOf(repo)}.` };
   const token = (await mint(found.id, repo, "secrets", jwt)).token;

@@ -80,6 +80,10 @@ export class Journal {
         continue;
       }
     }
+    // Older boxes recorded a Codex thread during prewarm, before a session had any transcript.
+    for (const [session, natives] of journal.natives) {
+      if (!journal.hasSession(session)) natives.delete("codex");
+    }
     return journal;
   }
 

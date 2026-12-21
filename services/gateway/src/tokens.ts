@@ -5,6 +5,7 @@ import { ACCOUNT_ID, BOT_ID, FOUNDER, REVOCATION_LAG_MS, legacyIdentity, type Ac
 import { ledger, type MachineKind, type TokenOwner } from "./ledger";
 import { base64url, sha256 } from "./util";
 import { vault } from "./vault";
+import type { RuntimeLeases, RuntimeScope } from "./modelauth";
 
 const encoder = new TextEncoder();
 const KEY_ID = /^[A-Za-z0-9_-]{1,32}$/;
@@ -89,6 +90,7 @@ export async function live(env: Env, claims: TokenClaims, now: number): Promise<
 
 export async function identify(env: Env, token: string, now: number): Promise<Identity | null> {
   if (typeof token !== "string") return null;
+  if (token.startsWith("bks1.")) return (await runtimeCaller(env, token, "machine", now))?.caller.who ?? null;
   if (token.startsWith("sg_")) return (await legacyCaller(env, token))?.who ?? null;
   if (!env.TOKEN_KEYS || !token.startsWith("bk1.")) return null;
   const claims = await verifyBotToken(await tokenKeys(env), token);
@@ -171,6 +173,7 @@ export function presentedToken(request: Request): string | null {
 export interface MachineCaller {
   kind: MachineKind;
   who: Identity;
+  expiresAt?: number;
   /** The token's epoch, which the Vault checks again before it lends a credential; null for a founder's legacy token. */
   epoch: number | null;
 }
@@ -214,8 +217,12 @@ const legacyCallers = new Map<string, { until: number; caller: MachineCaller | n
 
 /** Who a machine's token names, with no storage read on a warm isolate. A legacy `sg_` token is looked up in the founder
  * Ledger once per REVOCATION_LAG_MS, the same lag a revoked `bk1` token has. */
-export async function machineCaller(env: Env, token: string | null, now: number): Promise<MachineCaller | null> {
+export async function machineCaller(env: Env, token: string | null, now: number, scope?: RuntimeScope): Promise<MachineCaller | null> {
   if (!token) return null;
+  if (token.startsWith("bks1.")) {
+    const verified = await runtimeCaller(env, token, scope ?? "machine", now);
+    return verified?.caller ?? null;
+  }
   if (token.startsWith("sg_")) {
     let held = legacyCallers.get(token);
     if (!held || held.until <= now) {
@@ -234,4 +241,76 @@ export async function machineCaller(env: Env, token: string | null, now: number)
 /** Forgets what this isolate knows of an account's epochs, after the Vault said a token is stale. */
 export function dropEpochs(account: AccountId): void {
   epochs.delete(account);
+}
+
+const LEASE_MS = 5 * 60_000;
+const SESSION_MS = 15 * 60_000;
+
+async function signedValue(keys: TokenKeys, text: string): Promise<string> {
+  const mac = await crypto.subtle.sign("HMAC", keys.keys.get(keys.current)!, encoder.encode(text));
+  return text + "." + base64url(new Uint8Array(mac));
+}
+
+export async function machineLocator(env: Env, who: Identity, epoch: number, machine: string): Promise<string> {
+  const keys = await tokenKeys(env);
+  return signedValue(keys, ["bkl1", keys.current, who.account, who.bot, epoch, machine].join("."));
+}
+
+export async function machineSession(env: Env, locator: string, now: number) {
+  const [prefix, kid, account, bot, generation, machine, mac, ...extra] = locator.split(".");
+  const epoch = Number(generation);
+  if (!env.TOKEN_KEYS || prefix !== "bkl1" || !KEY_ID.test(kid) || !ACCOUNT_ID.test(account) || !BOT_ID.test(bot) ||
+      !Number.isSafeInteger(epoch) || epoch < 1 || !/^[a-z0-9-]{1,63}$/.test(machine) || !/^[A-Za-z0-9_-]{43}$/.test(mac) || extra.length) return null;
+  const keys = await tokenKeys(env);
+  const key = keys.keys.get(kid);
+  if (!key) return null;
+  try {
+    if (!(await crypto.subtle.verify("HMAC", key, decode(mac), encoder.encode(locator.slice(0, -mac.length - 1))))) return null;
+  } catch {
+    return null;
+  }
+  const who = { account: account as AccountId, bot: bot as BotId };
+  if ((await vault(env, who.account).epochs())[bot] !== epoch) return null;
+  const expiresAt = now + SESSION_MS;
+  const token = await signedValue(keys, ["bks1", keys.current, account, bot, epoch, "machine", expiresAt].join("."));
+  return { who, machine, token, expiresAt };
+}
+
+export async function runtimeLeases(env: Env, caller: MachineCaller, now: number): Promise<RuntimeLeases> {
+  if (caller.epoch === null) throw new Error("A runtime lease requires a versioned bot identity");
+  const keys = await tokenKeys(env);
+  const expiresAt = Math.min(now + LEASE_MS, caller.expiresAt ?? Infinity);
+  const issue = (scope: RuntimeScope) => signedValue(keys, ["bks1", keys.current, caller.who.account, caller.who.bot, caller.epoch, scope, expiresAt].join("."));
+  const [anthropic, openai, git, tools, logs, preview] = await Promise.all([issue("anthropic"), issue("openai"), issue("git"), issue("tools"), issue("logs"), issue("preview")]);
+  return { expiresAt, anthropic, openai, git, tools, logs, preview };
+}
+
+async function runtimeCaller(env: Env, token: string, scope: RuntimeScope | "machine", now: number) {
+  if (!env.TOKEN_KEYS) return null;
+  const [prefix, kid, account, bot, generation, audience, expiry, mac, ...extra] = token.split(".");
+  const epoch = Number(generation);
+  const end = Number(expiry);
+  if (prefix !== "bks1" || !kid || !account || !bot || !mac || extra.length || audience !== scope ||
+      !KEY_ID.test(kid) || !ACCOUNT_ID.test(account) || !BOT_ID.test(bot) || !/^[A-Za-z0-9_-]{43}$/.test(mac) ||
+      !Number.isSafeInteger(epoch) || epoch < 1 || !Number.isSafeInteger(end) || end <= now || end > now + (scope === "machine" ? SESSION_MS : LEASE_MS)) return null;
+  const { keys } = await tokenKeys(env);
+  const key = keys.get(kid);
+  if (!key) return null;
+  try {
+    if (!(await crypto.subtle.verify("HMAC", key, decode(mac), encoder.encode(token.slice(0, -44))))) return null;
+  } catch {
+    return null;
+  }
+  const who = { account: account as AccountId, bot: bot as BotId };
+  if (!(await live(env, { ...who, kid, epoch }, now))) return null;
+  return { caller: { kind: "bot" as const, who, epoch, expiresAt: end }, kid, keys };
+}
+
+export async function runtimeIdentity(env: Env, token: string, scope: "tools" | "logs", now: number) {
+  const verified = await runtimeCaller(env, token, scope, now);
+  if (!verified) return null;
+  const { caller, kid, keys } = verified;
+  // A ToolSession and its existing approvals survive lease rotation.
+  const credential = scope === "tools" ? await sha256(await mintBotToken({ current: kid, keys }, caller.who, caller.epoch)) : "";
+  return { ...caller.who, credential };
 }

@@ -1,0 +1,142 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Bucky · 執行環境成本試算</title>
+<style>
+:root{font:16px/1.65 system-ui,"PingFang TC",sans-serif;color:#152f34;background:#f3f5f1;--ink:#14383b;--teal:#087567;--line:#d9e0dc;--muted:#506569}
+*{box-sizing:border-box}
+body,h1,h2,p{margin:0}
+main{width:min(1080px,94%);margin:36px auto 60px}
+header,.caption,.row,label,nav{display:flex;align-items:center;justify-content:space-between;gap:12px}
+header{border-bottom:1px solid #c6d2cc;padding-bottom:13px;font-size:14px;color:var(--muted)}
+header strong{letter-spacing:1.2px;color:var(--ink);font-size:18px}
+h1{font-size:clamp(26px,4vw,38px);line-height:1.25;margin:28px 0 10px;letter-spacing:-.03em}
+h2{font-size:19px;line-height:1.4}
+p,.hint,small{color:var(--muted);font-size:14px}
+.lead{margin-bottom:24px;font-size:16px}
+.grid{display:grid;grid-template-columns:36% 1fr;gap:18px;align-items:stretch}
+section{padding:25px 28px;background:white;border:1px solid var(--line);border-radius:17px;min-width:0}
+nav{justify-content:flex-start;gap:6px;margin:19px 0;flex-wrap:wrap}
+button,select{background:white;color:var(--ink);font:inherit;font-size:14px;border:1px solid #c5d3cd;border-radius:9px;padding:7px 12px;cursor:pointer}
+button:hover,button[aria-pressed=true]{background:var(--ink);border-color:var(--ink);color:#fff}
+label,.field{margin:17px 0 6px;font-size:14px;font-weight:550}
+select{width:100%;padding:8px}
+input[type=range]{accent-color:var(--teal);display:block;width:100%;margin:0;height:22px;cursor:pointer}
+output,b,.number{font-variant-numeric:tabular-nums}
+output{color:var(--teal);white-space:nowrap;font-weight:650}
+#reset{color:var(--teal);font-size:14px;border:0;padding:3px 6px;background:none}
+.hero{display:flex;align-items:center;justify-content:space-between;background:#14383b;color:white;padding:18px 22px;border-radius:12px;gap:12px;margin:17px 0 22px;flex-wrap:wrap}
+.hero small{color:#d7ebe5;display:block}
+.hero b{font-size:30px;line-height:1.35}
+.row{margin:14px 0 6px;font-size:15px}
+.track{height:12px;border-radius:4px;display:flex;overflow:hidden;background:#edf1ee}
+.track i{display:block;background:var(--teal)}
+.track i+i,.legend em+em:before{background:#d78948}
+.legend{margin:19px 0 9px;display:flex;gap:18px;font-size:13px;color:var(--muted)}
+.legend em{font-style:normal}
+.legend em:before{display:inline-block;content:"";width:10px;height:10px;border-radius:2px;background:var(--teal);margin-right:7px}
+.note{padding-top:14px;border-top:1px solid var(--line);margin-top:17px}
+.wide{margin-top:18px}
+.timing{display:grid;grid-template-columns:1fr 1fr 1.05fr;gap:28px;align-items:center;margin:14px 0}
+.timing label{margin-top:0}
+.impact{background:#e6f2ed;color:#0d594e;border-radius:12px;padding:14px 18px}
+.impact b{font-size:25px;display:block}
+summary{cursor:pointer;font-weight:600}
+details p{margin-top:12px}
+a{color:var(--teal)}
+@media(max-width:810px){.grid,.timing{grid-template-columns:1fr;gap:14px}main{width:92%;margin-top:21px}section{padding:20px}.timing{gap:19px}.hero b{font-size:25px}.row{font-size:14px}.wide{margin-top:14px}header{font-size:12px}nav{margin:13px 0}}
+</style>
+</head>
+<body>
+<main>
+<header><strong>BUCKY</strong><span>架構決策試算　/　2026.12.22</span></header>
+<h1>每個 bot 多開一台 Sprite，值得嗎？</h1>
+<p class="lead">比較使用一台、按需啟動第二台，以及第二台整月常駐的成本。以下均為試算，單位為美元。</p>
+<div class="grid">
+<section>
+<div class="caption"><h2>每月使用情境</h2><button id="reset">重設</button></div>
+<nav aria-label="每台主機的使用時數範例">
+<button data-h="15">15 小時</button><button data-h="60">60 小時</button><button data-h="150">150 小時</button>
+</nav>
+<label for="bots">Bot 數量<output id="nb"></output></label><input type="range" min="1" max="50" id="bots" value="1">
+<label for="hours">每個 bot 的主機開機時間<output id="nh"></output></label><input type="range" min="0" max="730" id="hours" value="60">
+<label for="mainRate">原主機每小時成本</label>
+<select id="mainRate"><option value="0.047">輕量 · $0.047</option><option selected value="0.059">一般 · $0.059</option><option value="0.102">較重的建置 · $0.102</option></select>
+<label for="duty">第二台按需運行時間占比<output id="nd"></output></label><input type="range" min="0" max="100" value="100" id="duty">
+<label for="rate">第二台每小時成本<output id="nr"></output></label><input type="range" min="0.005" max="0.25" step="0.001" value="0.039" id="rate">
+</section>
+<section aria-live="polite">
+<h2>每月運算成本</h2>
+<div class="hero">
+<div><small>按需增加</small><b id="extra"></b></div>
+<div><small>整月常駐增加</small><b id="always"></b></div>
+</div>
+<div class="row"><span>單一 Sprite</span><b id="base"></b></div>
+<div class="track"><i></i></div>
+<div class="row"><span>第二台按需運行</span><b id="partial"></b></div>
+<div class="track"><i></i><i id="bar1"></i></div>
+<div class="row"><span>第二台整月常駐</span><b id="full"></b></div>
+<div class="track"><i></i><i id="bar2"></i></div>
+<div class="legend"><em>原主機</em><em>第二台</em></div>
+<p id="explain"></p>
+<p class="note">預設採用 Bucky 過去帳單中，Box 閒置時每小時 $0.039 作為額外主機的參考。執行建置時請調高費率。若工作會從原機移走，請同時調低原機費率，避免高估。</p>
+</section>
+</div>
+<section class="wide">
+<h2>跨主機執行會多等多久？</h2>
+<div class="timing">
+<div><label for="calls">多出的串行往返<output id="nc"></output></label><input type="range" id="calls" min="0" max="100" value="20"></div>
+<div><label for="rtt">每次額外往返時間<output id="nt"></output></label><input type="range" id="rtt" min="0" max="250" value="50"></div>
+<div class="impact"><span>每個任務額外等候</span><b id="lag"></b></div>
+</div>
+<p>這是敏感度試算。只計算必須依序等待的新增往返，不計可並行的請求、檔案傳輸和模型時間。若第二台需要單獨喚醒且無法與其他工作重疊，另計冷啟動。Bucky 過去從休眠以 HTTP 喚醒一台 Sprite 約需 2.3 至 2.4 秒。</p>
+</section>
+<section class="wide">
+<details open><summary>如何解讀這份試算</summary>
+<p>原主機月費等於 bot 數量 × 每台開機小時 × 原機費率。按需的增量等於 bot 數量 × 原機開機小時 × 運行占比 × 第二台費率。常駐以 730 小時計，每個 bot 各有一台額外主機。未模擬共用主機。</p>
+<p>2026 年 12 月 1 至 16 日的 Bucky 帳單樣本反映當時 CPU、記憶體與儲存寫入等用量。原機一般費率採樣本中位數範圍上緣，較重建置採重負載 bot 的平均值。歷史帳單中 CPU、RAM 用量約為 usage API 的 2 倍，差異原因未確認，試算不再乘 2。最新單價見 <a href="https://fly.io/pricing/" rel="noreferrer">Fly.io 定價</a>。</p>
+<p>主機開機時間包含預熱和閒置，可能超過 Bucky 計入方案的工作時數。此處不另計休眠儲存、模型用量、網路、其他平台費與維運成本。原生登入或 API 的功能及費率需分開比較。所有試算均在本機完成。</p>
+</details>
+</section>
+</main>
+<script>
+const get=id=>document.getElementById(id)
+const value=id=>Number(get(id).value)
+const set=(id,text)=>{get(id).textContent=text}
+const usd=amount=>amount.toLocaleString("en-US",{style:"currency",currency:"USD"})
+const scenarios=document.querySelectorAll("[data-h]")
+function render(){
+  const n=value("bots"),h=value("hours"),d=value("duty")/100,r=value("rate")
+  const base=n*h*value("mainRate"),extra=n*h*d*r,always=n*730*r
+  const fraction=cost=>(100*cost/(base+always))+"%"
+  set("nb",n+" 個")
+  set("nh",h+" 小時")
+  set("nd",value("duty")+"%")
+  set("nr","$"+r.toFixed(3))
+  set("base",usd(base))
+  set("partial",usd(base+extra))
+  set("full",usd(base+always))
+  set("extra","+"+usd(extra))
+  set("always","+"+usd(always))
+  document.querySelectorAll(".track i:first-child").forEach(bar=>bar.style.width=fraction(base))
+  get("bar1").style.width=fraction(extra)
+  get("bar2").style.width=fraction(always)
+  set("explain","每台額外主機每月運行 "+Number((h*d).toFixed(2))+" 小時，採按需運行共可比常駐節省 "+usd(always-extra)+"。")
+  set("nc",value("calls")+" 次")
+  set("nt",value("rtt")+" ms")
+  set("lag","+"+(value("calls")*value("rtt")/1000).toFixed(2)+" 秒")
+  scenarios.forEach(button=>button.setAttribute("aria-pressed",Number(button.dataset.h)===h))
+}
+scenarios.forEach(button=>button.onclick=()=>{get("hours").value=button.dataset.h;render()})
+get("reset").onclick=()=>{
+  document.querySelectorAll("input").forEach(input=>input.value=input.defaultValue)
+  get("mainRate").selectedIndex=1
+  render()
+}
+document.addEventListener("input",render)
+render()
+</script>
+</body>
+</html>

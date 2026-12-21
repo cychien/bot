@@ -1,5 +1,7 @@
 import type { HarnessId } from "../../chat/src/wire.ts";
-import type { MachineAuth } from "../../gateway/src/modelauth.ts";
+import type { MachineAuth, RuntimeLeases, RuntimeScope } from "../../gateway/src/modelauth.ts";
+import type { BoxConfig } from "./config.ts";
+import { modelBridge } from "./modelbridge.ts";
 
 export type { MachineAuth };
 
@@ -10,19 +12,47 @@ type Fetcher = (url: string, init: RequestInit) => Promise<Response>;
 
 export class GatewayAuth {
   private held: MachineAuth | null = null;
+  private leases?: RuntimeLeases;
+  private bridge: Awaited<ReturnType<typeof modelBridge>> | null = null;
+
   private at = 0;
   private asking: Promise<void> | null = null;
 
   private readonly gateway: URL;
-  private readonly token: string;
+  private readonly readToken: () => string;
   private readonly fetcher: Fetcher;
   private readonly now: () => number;
 
-  constructor(gateway: URL, token: string, fetcher: Fetcher = fetch, now: () => number = Date.now) {
+  constructor(gateway: URL, token: string | (() => string), fetcher: Fetcher = fetch, now: () => number = Date.now) {
     this.gateway = gateway;
-    this.token = token;
+    this.readToken = typeof token === "string" ? () => token : token;
     this.fetcher = fetcher;
     this.now = now;
+  }
+
+  static async start(gateway: URL, token: string | (() => string), services?: Pick<BoxConfig, "tools" | "telemetry">): Promise<GatewayAuth> {
+    const auth = new GatewayAuth(gateway, token);
+    auth.bridge = await modelBridge(gateway, scope => auth.credential(scope), services);
+    return auth;
+  }
+
+  client(config: BoxConfig): BoxConfig {
+    if (!this.bridge) throw new Error("Gateway transport is not running");
+    return { ...config, ...this.bridge.client };
+  }
+
+  private async credential(scope: RuntimeScope | "legacy"): Promise<string | null> {
+    const token = this.readToken();
+    if (scope === "legacy") return token.startsWith("sg_") ? token : null;
+    if (token.startsWith("sg_")) return token;
+    if (!this.leases || this.leases.expiresAt <= this.now() + 30_000) await this.refresh();
+    return this.leases && this.leases.expiresAt > this.now() ? this.leases[scope] : null;
+  }
+
+  close(): void {
+    this.bridge?.close();
+    this.leases = undefined;
+    this.held = null;
   }
 
   current(): MachineAuth | null {
@@ -31,6 +61,10 @@ export class GatewayAuth {
 
   async ready(harness?: HarnessId): Promise<void> {
     if (this.held && (!harness || this.held[harness]) && this.now() - this.at < FRESH_MS) return;
+    return this.refresh();
+  }
+
+  private async refresh(): Promise<void> {
     this.asking ??= this.ask().finally(() => {
       this.asking = null;
     });
@@ -40,14 +74,21 @@ export class GatewayAuth {
   private async ask(): Promise<void> {
     try {
       const response = await this.fetcher(new URL("/v1/machine/auth", this.gateway).href, {
-        headers: { authorization: `Bearer ${this.token}` },
+        headers: { authorization: `Bearer ${this.readToken()}`, "x-bucky-credentials": "scoped" },
+        redirect: "error",
         signal: AbortSignal.timeout(TIMEOUT_MS),
       });
       if (!response.ok) {
+        if (response.status === 401 || response.status === 403) {
+          this.leases = undefined;
+          this.held = null;
+        }
         console.error(`box: the gateway answered ${response.status} for this machine's model sign-in`);
         return;
       }
-      this.held = (await response.json()) as MachineAuth;
+      const machine = (await response.json()) as MachineAuth;
+      this.leases = machine.leases;
+      this.held = this.bridge?.forMachine(machine) ?? machine;
       this.at = this.now();
     } catch (error) {
       console.error(`box: cannot reach the gateway for this machine's model sign-in: ${(error as Error).message}`);

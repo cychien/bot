@@ -348,10 +348,7 @@ export class Supervisor {
     const message = frame.content ?? frame.text;
     const content = frame.turn.startsWith("c:") ? withSkillCommand(message, this.home, hot.process.harness) : message;
     const input = withHandoff(withInformation(content, frame.info ?? []), frame.handoff ?? null);
-    const names = frame.connectors?.map(name => name.replace(/:(.+)$/, " ($1)")).join(", ");
-    const hint = names && names.length <= 1024 ? "[Bucky] External connector IDs (provider in parentheses): " + names + "." : "";
-    const enriched = !hint ? input : typeof input === "string" ? hint + "\n\n" + input : [{ type: "text" as const, text: hint }, ...input];
-    hot.process.send({ turn: frame.turn, content: enriched, choice: frame.choice ?? null });
+    hot.process.send({ turn: frame.turn, content: input, choice: frame.choice ?? null });
   }
 
   /** Close the session's process so it can move to another harness; the turns waiting on it go there once it is gone. */
@@ -406,6 +403,7 @@ export class Supervisor {
   /** A turn's result: send it (its durable frame is the journal's record of the finish), and give the process the next
    * waiting turn. */
   private settle(hot: Hot, finished: Extract<HarnessEvent, { t: "finished" }>): void {
+    if (hot.process.closing) hot.ending ??= "reap";
     if (hot.timing && hot.inflight === finished.turn) {
       const { receivedAt, ...timing } = hot.timing;
       timing.completeMs = this.now() - receivedAt;

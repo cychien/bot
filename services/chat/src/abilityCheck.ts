@@ -99,7 +99,6 @@ const ACTIONS: Record<string, string> = {
   "bucky.skill": "skill",
   "bucky.command": "command",
   "bucky.open": "open",
-  "bucky.connector": "connector",
   "bucky.resolve": "resolve",
   "bucky.undo": "undo",
 };

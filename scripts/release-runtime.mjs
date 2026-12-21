@@ -15,7 +15,16 @@ export function packBox(version) {
     .filter((e) => e.isFile() && /\.(ts|py|sh)$/.test(e.name))
     .map((e) => join(e.parentPath, e.name).slice(root.length));
   files.push("services/box/package.json", "services/chat/src/wire.ts");
-  const bytes = gzipSync(JSON.stringify(Object.fromEntries(files.sort().map((p) => [p, readFileSync(join(root, p), "utf8")]))));
+  const contents = paths => Object.fromEntries(paths.sort().map(p => [p, readFileSync(join(root, p), "utf8")]));
+  const runtime = contents(files);
+  const assets = readdirSync(join(root, "abilities"), { recursive: true, withFileTypes: true })
+    .filter(e => e.isFile())
+    .map(e => join(e.parentPath, e.name).slice(root.length))
+    .filter(p => /^abilities\/[a-z0-9-]+\/(?:ability\.json|package\.json|[\w-]+\.(?:py|ts)|scripts\/[\w-]+\.(?:py|ts)|skills\/[a-z0-9-]+\/SKILL\.md)$/.test(p));
+  assets.push("services/sprites/remote.py");
+  // Existing launchers accept only Box source modules and the wire protocol.
+  runtime["services/box/src/runtime/abilityFiles.ts"] = `export const abilityFiles = ${JSON.stringify(contents(assets))};\n`;
+  const bytes = gzipSync(JSON.stringify(runtime));
   return { pin: { version, digest: createHash("sha256").update(bytes).digest("hex") }, bytes };
 }
 

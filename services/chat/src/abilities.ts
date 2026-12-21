@@ -42,6 +42,7 @@ export interface AbilityInstall {
   version: string;
   /** The package's folder in the box's checkout, where its commands run. */
   package: string;
+  config?: Record<string, ConfigValue>;
   /** In order; a later entry overrides how an earlier bundle's skill is invoked. */
   skills: SkillEntry[];
   /** The setup steps that only prepare the machine (`command`, `auto`, not per target): run on install, undone on
@@ -66,7 +67,7 @@ export interface FieldView {
   placeholder: string;
 }
 
-/** A setup step as the setup screen draws it, with a row per target when it runs per target. */
+/** A step has one row per target, or one row for the bot. */
 export interface StepView {
   id: string;
   kind: Step["kind"];
@@ -102,6 +103,7 @@ export interface ActionView {
 /** A manual skill as the composer offers it. */
 export interface ManualSkill {
   name: string;
+  group: string;
   label: string;
   hint: string;
   ask: string | null;
@@ -129,7 +131,7 @@ export interface AbilityView {
   skills: ManualSkill[];
   /** What it puts in the bot's skills, as bot info credits them to it: a skill or a whole bundle, and who starts it. */
   uses: { use: string; invoke: "manual" | "auto" | null }[];
-  /** Its settings form and setup screen, once installed. */
+  /** Available once installed. */
   config: { fields: FieldView[]; values: Record<string, ConfigValue> } | null;
   setup: SetupView | null;
 }
@@ -167,7 +169,7 @@ export function installOf(m: AbilityManifest, config: Readonly<Record<string, Co
     };
   });
   const targets = Object.fromEntries(Object.entries(m.targets ?? {}).map(([name, t]) => [name, boxCommand(m, t.find)!]));
-  return { id: m.id, version: m.version, package: `abilities/${m.id}`, skills: m.skills, machine, steps, targets };
+  return { id: m.id, version: m.version, package: `abilities/${m.id}`, config: state.config, skills: m.skills, machine, steps, targets };
 }
 
 /** A config field's value, checked against its type, or why it cannot be one. */
@@ -252,7 +254,7 @@ function fieldView(key: string, f: Field): FieldView {
   };
 }
 
-/** The setup screen for one bot: the Desk's own steps judged here, the machine's from its last report. Steps run in
+/** The Desk evaluates its own steps and uses the last report from the machine. Steps run in
  * order: one waits while an earlier step it needs is not done. */
 export function setupView(m: AbilityManifest, config: Readonly<Record<string, ConfigValue>>, providers: readonly string[], report: SetupReport | null, owners: readonly string[] = []): SetupView {
   const values = configValues(m, config);
@@ -273,7 +275,7 @@ export function setupView(m: AbilityManifest, config: Readonly<Record<string, Co
       const connected = step.kind === "connect" && providers.includes(step.connector) && (!asOwner || owners.includes(step.connector));
       const s = own(step.kind === "connect" ? connected : formDone(m, step.fields, values));
       if (s !== "done" && s !== "skipped" && !step.optional) blocked = true;
-      const detail = step.kind === "connect" && asOwner && providers.includes(step.connector) && !owners.includes(step.connector) ? "Sign in to it as yourself too, so an approval from a card is yours." : null;
+      const detail = step.kind === "connect" && asOwner && providers.includes(step.connector) && !owners.includes(step.connector) ? "Sign in to verify repository access." : null;
       return { ...base, rows: [{ target: null, label: null, state: s, detail }] };
     }
     const machine = (target: string | null): { state: StepState; detail: string | null } => {
@@ -317,7 +319,7 @@ export function missingConnectors(manifest: AbilityManifest, providers: readonly
 const manualSkills = (m: AbilityManifest): ManualSkill[] =>
   m.skills
     .filter((s) => s.invoke === "manual" && s.label !== undefined)
-    .map((s) => ({ name: skillName(s.use), label: s.label!, hint: s.hint ?? "", ask: s.ask ?? null }));
+    .map((s) => ({ name: skillName(s.use), group: m.name, label: s.label!, hint: s.hint ?? "", ask: s.ask ?? null }));
 
 /** The actions whose condition holds on the bot's config, in the shapes a device can carry out. */
 function actionViews(m: AbilityManifest, config: Readonly<Record<string, ConfigValue>>): ActionView[] {
@@ -361,8 +363,8 @@ export function abilityViews(installed: ReadonlyMap<string, Installed>, provider
       latest: m.version,
       needs: (m.requires.connectors ?? []).map((c) => ({ connector: c.id, why: c.why })),
       actions: own?.enabled === false ? [] : actionViews(m, own?.config ?? {}),
-      skills: own?.enabled === false ? [] : manualSkills(m),
-      uses: own?.enabled === false ? [] : m.skills.map((s) => ({ use: s.use, invoke: s.invoke ?? null })),
+      skills: own && own.enabled !== false ? manualSkills(m) : [],
+      uses: own?.enabled === false ? [] : m.skills.filter(s => !s.use.startsWith("./skills/")).map(s => ({ use: s.use, invoke: s.invoke ?? null })),
       config: own ? configView(m, own.config ?? {}) : null,
       setup: own && own.enabled !== false ? setupView(m, own.config ?? {}, providers, reports.get(m.id) ?? null, owners) : null,
     };

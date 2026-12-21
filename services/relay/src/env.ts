@@ -12,6 +12,7 @@ export interface Env {
    * them, and which pull requests wait for the owner's review. Unbound, the inbox still serves the laptop's runner. */
   CHAT?: LandWorkSink;
   GITHUB_WEBHOOK_SECRET?: string;
+  LAND_GITHUB_WEBHOOK_SECRET?: string;
 }
 
 /** What the inbox tells chat. `repos` is lowercase `owner/name`, each once; calling again with the same repos is harmless. */

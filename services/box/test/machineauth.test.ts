@@ -28,7 +28,7 @@ test("asks the gateway with the bot token, holds the answer while fresh, and kee
   assert.deepEqual(auth.current(), AUTH);
   answer = async () => new Response("no", { status: 401 });
   await auth.ready();
-  assert.deepEqual(auth.current(), AUTH);
+  assert.equal(auth.current(), null);
 });
 
 test("only a fresh sign-in for the requested harness avoids a lookup", async () => {
