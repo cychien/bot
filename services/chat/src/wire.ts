@@ -37,6 +37,7 @@ export type TurnId = string;
 export interface SessionRef {
   id: SessionId;
   fresh: boolean;
+  timezone?: string;
   /** The harness the turn runs on. None means Claude Code. */
   harness?: HarnessId;
 }
@@ -501,11 +502,21 @@ export function harnessId(value: unknown): value is HarnessId {
   return (HARNESSES as readonly unknown[]).includes(value);
 }
 
+export function validTimezone(value: unknown): value is string {
+  if (typeof value !== "string" || value.length > 64 || !/^[A-Za-z][A-Za-z0-9_+/-]*$/.test(value)) return false;
+  try {
+    new Intl.DateTimeFormat("en", { timeZone: value });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export function sessionRef(value: unknown): SessionRef | null {
   const v = object(value);
   if (!v || !id(v.id) || typeof v.fresh !== "boolean") return null;
   if (v.harness !== undefined && !harnessId(v.harness)) return null;
-  return { id: v.id, fresh: v.fresh, ...(v.harness === undefined ? {} : { harness: v.harness }) };
+  return { id: v.id, fresh: v.fresh, ...(v.harness === undefined ? {} : { harness: v.harness }), ...(validTimezone(v.timezone) ? { timezone: v.timezone } : {}) };
 }
 
 /** The information a turn carries, or null when any of it is malformed or there is too much. */

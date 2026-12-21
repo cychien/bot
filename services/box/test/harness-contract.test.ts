@@ -126,6 +126,16 @@ afterEach(() => rmSync(root, { recursive: true, force: true }));
 for (const [name, the] of HARNESSES) {
   const make = the.make;
   describe(`the ${name} harness keeps the contract`, () => {
+    it("starts the terminal in the session timezone without changing the next session", () => {
+      const harness = make();
+      const spec = { native: SESSION, choice: { model: null, effort: null }, owner: null, machine: null };
+      const session = { id: SESSION, fresh: false };
+      const local = () => harness.terminal({ ...spec, session }).env.TZ;
+      const before = local();
+      assert.equal(harness.terminal({ ...spec, session: { ...session, timezone: "Asia/Taipei" } }).env.TZ, "Asia/Taipei");
+      assert.equal(local(), before);
+    });
+
     it("finishes each sent turn exactly once, with its reply", async () => {
       const run = new Run(make());
       run.session.send({ turn: "t1", content: "hello", choice: null });

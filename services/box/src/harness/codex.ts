@@ -15,7 +15,7 @@ import { botHome, codexOverrides } from "../home.ts";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import type { BackfillMessage } from "../../../chat/src/wire.ts";
-import type { Background, Catalog, Harness, HarnessEvent, HarnessSession, OpenSpec, TerminalOpen, TerminalSpec, TurnInput } from "./harness.ts";
+import { sessionEnv, type Background, type Catalog, type Harness, type HarnessEvent, type HarnessSession, type OpenSpec, type TerminalOpen, type TerminalSpec, type TurnInput } from "./harness.ts";
 import { codexMessages, codexModel, codexRollout, readText } from "./transcripts.ts";
 
 export const END_GRACE_MS = 10_000;
@@ -141,7 +141,7 @@ export class CodexHarness implements Harness {
     const overrides = codexArgs(this.config, spec.session.id, spec.machine, spec.owner, this.home()).slice(1);
     if (spec.choice.model !== null) overrides.push("-c", `model=${toml(spec.choice.model)}`);
     if (spec.choice.effort !== null) overrides.push("-c", `model_reasoning_effort=${toml(spec.choice.effort)}`);
-    const env = codexEnv(this.env, this.config, spec.machine, spec.owner);
+    const env = codexEnv(sessionEnv(this.env, spec.session), this.config, spec.machine, spec.owner);
     if (this.config.modelAuth.kind === "gateway") signTerminalIn(this.home(), spec.machine?.codex?.chatgpt ?? null, this.now());
     return { argv: [this.config.codex, "resume", ...overrides, spec.native], env, cwd: this.config.project.dir };
   }
@@ -209,7 +209,7 @@ export class CodexHarness implements Harness {
   }
 
   open(spec: OpenSpec, on: (event: HarnessEvent) => void): HarnessSession {
-    const env = codexEnv(this.env, this.config, spec.machine, spec.owner);
+    const env = codexEnv(sessionEnv(this.env, spec.session), this.config, spec.machine, spec.owner);
     const argv = codexArgs(this.config, spec.session.id, spec.machine, spec.owner, this.home());
     const askCatalog = !this.catalogKnown;
     return new CodexSession(this.spawner(this.config.codex, argv, { cwd: this.config.project.dir, env, detached: true, stdio: ["pipe", "pipe", "pipe"] }), spec, this.config.project.dir, this.now, askCatalog, (event) => {

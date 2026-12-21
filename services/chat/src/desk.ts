@@ -330,6 +330,9 @@ export class Desk extends DurableObject<Env> {
     switch (frame.t) {
       case "hello": {
         const { initialSince, ...client } = ws.deserializeAttachment() as ClientAttachment;
+        if (frame.timezone && frame.timezone !== this.setting("agent_timezone")) {
+          this.sql.exec("INSERT OR REPLACE INTO settings (key, value) VALUES ('agent_timezone', ?)", frame.timezone);
+        }
         const info = !!frame.caps?.includes("info");
         ws.serializeAttachment({ ...client, info });
         if (info && initialSince === frame.since) return;
@@ -2104,7 +2107,8 @@ export class Desk extends DurableObject<Env> {
   /** What a box is told about a session: the harness its next turn runs on. */
   private ref(session: Session): SessionRef {
     const harness = this.harnessOf(session.id) ?? "claude";
-    return { id: session.id, fresh: session.fresh, ...(harness === "claude" ? {} : { harness }) };
+    const timezone = this.setting("agent_timezone");
+    return { id: session.id, fresh: session.fresh, ...(harness === "claude" ? {} : { harness }), ...(timezone ? { timezone } : {}) };
   }
 
   /** The box has no native session for a sent turn's harness here (a machine that lost it): seed it again from the

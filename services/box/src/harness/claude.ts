@@ -14,7 +14,7 @@ import { claudeMessages, claudeModel, claudeProjectDir, readText } from "./trans
 import type { BoxConfig } from "../config.ts";
 import type { MachineAuth } from "../machineauth.ts";
 import type { BackfillMessage } from "../../../chat/src/wire.ts";
-import type { Background, Catalog, Harness, HarnessEvent, HarnessSession, OpenSpec, TerminalOpen, TerminalSpec, TurnInput } from "./harness.ts";
+import { sessionEnv, type Background, type Catalog, type Harness, type HarnessEvent, type HarnessSession, type OpenSpec, type TerminalOpen, type TerminalSpec, type TurnInput } from "./harness.ts";
 
 export const END_GRACE_MS = 10_000;
 const TAIL_LIMIT = 4000;
@@ -61,7 +61,7 @@ export class ClaudeHarness implements Harness {
   terminal(spec: TerminalOpen): TerminalSpec {
     return {
       argv: [this.config.claude, "--resume", spec.native, "--mcp-config", mcpConfig(this.config, spec.session.id, spec.owner), ...claudeArgs(botHome(this.env.HOME ?? homedir()), !!spec.owner), ...choiceArgs(spec.choice)],
-      env: { ...childEnv(this.env, this.config.modelAuth, this.config, spec.machine), ...(spec.owner ? { [SECRET_ENV]: spec.owner.secret } : {}) },
+      env: { ...childEnv(sessionEnv(this.env, spec.session), this.config.modelAuth, this.config, spec.machine), ...(spec.owner ? { [SECRET_ENV]: spec.owner.secret } : {}) },
       cwd: this.config.project.dir,
     };
   }
@@ -80,7 +80,7 @@ export class ClaudeHarness implements Harness {
   }
 
   open(spec: OpenSpec, on: (event: HarnessEvent) => void): HarnessSession {
-    const argv = spawnSpec(this.config, spec.session, spec.resume, this.env, spec.owner, spec.choice, spec.machine);
+    const argv = spawnSpec(this.config, spec.session, spec.resume, sessionEnv(this.env, spec.session), spec.owner, spec.choice, spec.machine);
     const askCatalog = !this.catalogKnown;
     return new ClaudeSession(argv, spec.choice, this.spawner, this.now, askCatalog, (event) => {
       if (event.t === "catalog") {
