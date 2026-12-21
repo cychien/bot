@@ -23,7 +23,7 @@ function endToEnd(headers: IncomingHttpHeaders): IncomingHttpHeaders {
   return out;
 }
 
-// Codex requires HTTPS even on loopback. Only the public certificate goes to disk.
+// Codex requires HTTPS even on loopback.
 async function loopbackCertificate(path: string) {
   const { stdout: key } = await promisify(execFile)("openssl", [
     "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1", "-nodes", "-days", "365",
@@ -62,7 +62,7 @@ async function workspace(incoming: IncomingMessage, res: ServerResponse, origin:
     }
     const data = JSON.parse(Buffer.concat(chunks).toString(), (name, value) => {
       if (name !== "workspace_backend_origin" || value == null) return value;
-      if (value !== "https://chatgpt.com" && value !== "https://chatgpt.com/") throw new Error();
+      if (value !== "NO_CONSTRAINT" && value !== "https://chatgpt.com" && value !== "https://chatgpt.com/") throw new Error();
       return origin;
     });
     res.writeHead(200, { "content-type": "application/json", "cache-control": "no-store" }).end(JSON.stringify(data));
@@ -133,8 +133,7 @@ async function upgrade(req: IncomingMessage, downstream: Duplex, head: Buffer, t
   request.end();
 }
 
-// The placeholder only lets Codex identify the selected account. It never contains a usable bearer.
-function localLogin(login: NonNullable<NonNullable<MachineAuth["codex"]>["chatgpt"]>) {
+function codexAccountPlaceholderJwt(login: NonNullable<NonNullable<MachineAuth["codex"]>["chatgpt"]>) {
   const at = Math.floor(Date.now() / 1000);
   const claims = { iss: "https://auth.openai.com", aud: ["https://api.openai.com/v1"], sub: "bucky", iat: at, nbf: at, exp: at + 365 * 86400,
     "https://api.openai.com/auth": { chatgpt_account_id: login.accountId, ...(login.planType ? { chatgpt_plan_type: login.planType } : {}) } };
@@ -219,7 +218,7 @@ export async function modelBridge(gateway: URL, credential: Credential, services
         if (codex.chatgpt) {
           codex.config.chatgpt_base_url = JSON.stringify(base + "/chatgpt/backend-api/");
           codex.config.openai_base_url = JSON.stringify(base + "/chatgpt/backend-api/codex");
-          codex.chatgpt.accessToken = localLogin(codex.chatgpt);
+          codex.chatgpt.accessToken = codexAccountPlaceholderJwt(codex.chatgpt);
         } else if (codex.env.BUCKY_OPENAI_KEY) {
           codex.config["model_providers.bucky.base_url"] = JSON.stringify(base + "/openai/v1");
           codex.env.BUCKY_OPENAI_KEY = "sk-bucky-local";

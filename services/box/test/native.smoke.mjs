@@ -74,8 +74,9 @@ test("installed CLIs use Box routing, native search and streaming with a synthet
       claude: { env: { ANTHROPIC_API_KEY: "fake-key" } }, codex: { env: {}, config: {}, chatgpt: { accountId, planType: "plus" } }, git: {},
     });
     if (path === "/model/anthropic/v1/messages" && req.headers.authorization === "Bearer fake-claude") return claudeStream(res);
-    if (path.endsWith("/wham/accounts/check")) return json({ accounts: { [accountId]: { account: { account_id: accountId, plan_type: "plus",
-      workspace_backend_origin: "https://chatgpt.com", account_routing_override: "us", is_deactivated: false, structure: "personal" } } }, account_ordering: [accountId] });
+    if (path.endsWith("/wham/accounts/check")) return json({ accounts: [{ id: accountId, plan_type: "plus",
+      workspace_backend_origin: "NO_CONSTRAINT", account_routing_override: "NO_CONSTRAINT", is_deactivated: false, structure: "personal" }],
+      default_account_id: accountId, account_ordering: [accountId] });
     if (path.endsWith("/codex/models")) return json({ models: [] });
     res.writeHead(404).end();
   });

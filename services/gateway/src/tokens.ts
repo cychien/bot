@@ -306,11 +306,14 @@ async function runtimeCaller(env: Env, token: string, scope: RuntimeScope | "mac
   return { caller: { kind: "bot" as const, who, epoch, expiresAt: end }, kid, keys };
 }
 
+async function stableToolSessionCredential(keys: TokenKeys, who: Identity, epoch: number) {
+  return sha256(await mintBotToken(keys, who, epoch));
+}
+
 export async function runtimeIdentity(env: Env, token: string, scope: "tools" | "logs", now: number) {
   const verified = await runtimeCaller(env, token, scope, now);
   if (!verified) return null;
   const { caller, kid, keys } = verified;
-  // A ToolSession and its existing approvals survive lease rotation.
-  const credential = scope === "tools" ? await sha256(await mintBotToken({ current: kid, keys }, caller.who, caller.epoch)) : "";
+  const credential = scope === "tools" ? await stableToolSessionCredential({ current: kid, keys }, caller.who, caller.epoch) : "";
   return { ...caller.who, credential };
 }

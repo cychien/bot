@@ -1280,6 +1280,24 @@ class RemoteSteps(unittest.TestCase):
         self.sprite.commit_box("new")
         return source
 
+    def test_rebuilding_a_template_replaces_the_launcher_and_box_before_checkpointing(self):
+        source = self.managed_checkout()
+        args = ("box", "--sprite", "bot-template", "--url", URL, "--project", "template", "--dir-name", "work",
+                "--desk", "wss://d", "--tools", "https://t", "--telemetry", "https://o", "--gateway", "https://g",
+                "--doorbell-port", str(self.listening()))
+        self.assertEqual(self.step(*args)[0], 0)
+        base = self.sprite.home / ".agents/box/runtime/base"
+        state = base.parent / "state.json"
+        state.write_text('{"active": {"box": "previous"}}')
+        (source / remote.LAUNCHER).write_text("new launcher")
+        self.sprite.commit_box("next")
+        self.assertEqual(self.step(*args)[0], 0)
+        self.assertEqual((base / remote.LAUNCHER).read_text(), "new launcher")
+        self.assertEqual((base / "services/box/src/main.ts").read_text(), "next")
+        commit = subprocess.check_output(["git", "-C", str(source), "rev-parse", "HEAD"], text=True)
+        self.assertEqual((base / "commit").read_text(), commit)
+        self.assertFalse(state.exists())
+
     def test_a_fresh_service_installs_the_launcher_and_keeps_the_box_on_its_original_commit(self):
         source = self.managed_checkout()
         args = ("box", "--sprite", "project-blog", "--url", URL, "--project", "blog", "--dir-name", "blog",
@@ -1421,6 +1439,13 @@ class RemoteSteps(unittest.TestCase):
         self.assertFalse((self.sprite.home / ".agents" / "preview").exists())
         (self.sprite.bin / "sprite-env").unlink()
         self.assertEqual(self.step("preview"), (0, "previews: not a Sprite, so there is nothing to prepare\n", ""))
+
+    def test_a_template_cannot_be_checkpointed_with_a_machine_identity(self):
+        token = self.sprite.home / ".agents/secrets/BOT_TOKEN"
+        token.parent.mkdir(parents=True, exist_ok=True)
+        token.write_text("fixture")
+        _, out, _ = self.step("check", "--user", "sprite", "--parked", "--plain")
+        self.assertIn("the template still has a machine identity", out)
 
     def test_check_of_a_plain_machine_wants_no_hooks(self):
         settings = self.sprite.home / ".claude" / "settings.json"

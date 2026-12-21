@@ -6,6 +6,7 @@ import { type Picker, repositorySelection } from "./githubSelection";
 import { Button } from "./ui/button";
 import { Checkbox } from "./ui/field";
 import { Hint } from "./ui/panel";
+import { Select } from "./ui/select";
 
 const signIn = (bot: string) => ({ provider: null, url: async () => (await githubOwnerLink(bot)).url });
 const install = (bot: string) => ({
@@ -28,6 +29,8 @@ export async function githubAccount(bot: string, configured: boolean): Promise<A
 }
 
 type Access = "read" | "write";
+const READ_ONLY = [{ value: "read", label: "Read only" }] as const;
+const CAN_PUSH = [...READ_ONLY, { value: "write", label: "Can push" }] as const;
 
 export function GitHub(props: AppProps) {
   const { bot, info, offline, busy, connection, returned, authorize, run } = props;
@@ -114,10 +117,14 @@ export function GitHub(props: AppProps) {
                       <span className="truncate" title={repo.slug}>{repo.slug}</span>
                       {repo.private && <span className="shrink-0 text-12 text-ink-3">Private</span>}
                     </label>
-                    <select className="field repo-access rounded-md border-0 bg-canvas p-1.5 font-sans text-13 text-ink shadow-field" aria-label={`Access to ${repo.slug}`} disabled={disabled || !access || repo.access !== "write"} value={access ?? "read"} onChange={(e) => choose(repo.id, e.target.value as Access)}>
-                      <option value="read">Read only</option>
-                      {repo.access === "write" && <option value="write">Can push</option>}
-                    </select>
+                    <Select<Access>
+                      size="sm"
+                      label={`Access to ${repo.slug}`}
+                      disabled={disabled || !access || repo.access !== "write"}
+                      value={access ?? "read"}
+                      options={repo.access === "write" ? CAN_PUSH : READ_ONLY}
+                      onChange={(access) => choose(repo.id, access)}
+                    />
                   </li>
                 );
               })}
@@ -137,7 +144,7 @@ export function GitHub(props: AppProps) {
         </>
       )}
       {!props.fromAbility && (
-        <div>
+        <div className="flex flex-wrap gap-x-1">
           <NeededBy info={info} connector="github" />
           {login && <Hint>Signed in as {login}.</Hint>}
         </div>

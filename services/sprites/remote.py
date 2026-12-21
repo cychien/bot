@@ -351,10 +351,10 @@ RUNTIME_FILES = ("services/box/package.json", "services/box/src", "services/chat
                  "services/sprites/remote.py", "abilities")
 
 
-def runtime_base(commit, stream):
+def runtime_base(commit, stream, *, rebuild=False):
     folder = private_dir(agents() / "box" / "runtime")
     base = folder / "base"
-    if base.exists():
+    if base.exists() and not rebuild:
         return base / LAUNCHER
     if not re.fullmatch("[0-9a-f]{40}", commit):
         raise Failed("invalid runtime commit")
@@ -372,7 +372,15 @@ def runtime_base(commit, stream):
         if not all((stage / name).is_file() for name in required):
             raise Failed("incomplete runtime archive")
         write(stage / "commit", commit + "\n")
-        stage.rename(base)
+        previous = pathlib.Path(tmp) / "previous"
+        if base.exists():
+            base.rename(previous)
+        try:
+            stage.rename(base)
+        except OSError:
+            if previous.exists():
+                previous.rename(base)
+            raise
     return base / LAUNCHER
 
 
@@ -446,14 +454,17 @@ def box(a):
     })
     wrapper = folder / "run"
     commit = run(["git", "-C", str(checkout), "rev-parse", "HEAD"]).strip()
+    template = a.sprite in ("bot-template", "bot-template-dev") and a.project == "template"
     managed = (checkout / LAUNCHER).is_file() or (folder / "runtime/base" / LAUNCHER).is_file()
     if managed:
         launcher = folder / "runtime/base" / LAUNCHER
-        if not launcher.is_file():
+        if template or not launcher.is_file():
             with tempfile.TemporaryFile() as archive:
                 subprocess.run(["git", "-C", str(checkout), "archive", commit, *RUNTIME_FILES], stdout=archive, check=True)
                 archive.seek(0)
-                runtime_base(commit, archive)
+                runtime_base(commit, archive, rebuild=template)
+            if template:
+                (folder / "runtime/state.json").unlink(missing_ok=True)
         command = runtime_command(node, launcher)
     else:
         command = [f"exec {shlex.quote(node)} {shlex.quote(str(main))} run"]
@@ -658,6 +669,8 @@ def check(user, parked=False, plain=False):
         problems.append(f"{settings_file} registers no hooks")
     env_sh = agents() / "env.sh"
     exported = env_sh.read_text(errors="replace") if env_sh.exists() else ""
+    if parked and (agents() / "secrets" / "BOT_TOKEN").exists():
+        problems.append("the template still has a machine identity")
     for name in RETIRED_SECRETS:
         if (agents() / "secrets" / name).exists() or name in exported:
             problems.append(f"{name} is still on this Sprite")
