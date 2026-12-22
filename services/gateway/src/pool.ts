@@ -44,6 +44,9 @@ export interface SleepSettings {
   idleTimeoutMs: number;
   /** A bot a person interacted with this recently is watched: kept awake and never evicted. */
   watchWindowMs: number;
+  /** How long a bot lingers after an answer that a person still has in front of them, so what they write next finds it
+   * awake. It gives its slot up to a bot that needs one, and none of it counts as active time. */
+  lingerMs: number;
   /** How far ahead of a routine's due time its machine is woken, so the run starts on time (A6). */
   prewakeMs: number;
 }
@@ -58,7 +61,7 @@ export interface Settings {
 
 export const DEFAULT_SETTINGS: Settings = {
   pool: { freeSlotMargin: 1, alertAt: 0.7 },
-  sleep: { idleTimeoutMs: 10_000, watchWindowMs: 10_000, prewakeMs: 15_000 },
+  sleep: { idleTimeoutMs: 10_000, watchWindowMs: 10_000, lingerMs: 60_000, prewakeMs: 15_000 },
   providers: { sprites: { perAccount: 10 } },
   cellDefaults: { reserve: 2, spares: 1, state: "open" },
 };
@@ -182,23 +185,31 @@ export function alerts(cells: readonly CellLoad[], settings: PoolSettings): stri
 }
 
 /** How a running bot stands, as the pool decides it from the Desk's last report and its own settings. */
-export type Standing = "busy" | "watched" | "idle";
+export type Standing = "busy" | "watched" | "lingering" | "idle";
 
 /** busy when the report names work; watched when `interactedAt` is within the watch window or `workDueAt` is within
- * the prewake; otherwise idle. Pure, and the only place the watch window is applied. */
+ * the prewake; lingering when `answeredAt` is within the linger time; otherwise idle. Pure, and the only place these
+ * windows are applied. */
 export function standing(report: LivenessReport | null, sleep: SleepSettings, now: number): Standing {
   if (!report || report.busy.length) return "busy";
   if (report.interactedAt !== null && now - report.interactedAt < sleep.watchWindowMs) return "watched";
   if (report.workDueAt !== null && report.workDueAt - now <= sleep.prewakeMs) return "watched";
+  if (report.answeredAt != null && now - report.answeredAt < sleep.lingerMs) return "lingering";
   return "idle";
 }
 
-/** When a running bot's standing changes by time alone (its watch window lapses, a due time comes into the prewake),
- * so the pool's alarm wakes for it. Null when only a new report can change it. */
+/** Whether a bot standing so gives its slot up to another's need. */
+function yields(standing: Standing): boolean {
+  return standing === "idle" || standing === "lingering";
+}
+
+/** When a running bot's standing changes by time alone (its watch window or linger time lapses, a due time comes into
+ * the prewake), so the pool's alarm wakes for it. Null when only a new report can change it. */
 export function standingChangesAt(report: LivenessReport | null, sleep: SleepSettings, now: number): number | null {
   if (!report || report.busy.length) return null;
   const times = [
     report.interactedAt === null ? null : report.interactedAt + sleep.watchWindowMs,
+    report.answeredAt == null ? null : report.answeredAt + sleep.lingerMs,
     report.workDueAt === null ? null : report.workDueAt - sleep.prewakeMs,
   ].filter((t): t is number => t !== null && t > now);
   return times.length ? Math.min(...times) : null;
@@ -305,17 +316,17 @@ function waitsForCell(state: CellState, waiter: { machine: MachineName }, perAcc
   return owner === null || accountAwake(state, owner.account) < perAccountLimit;
 }
 
-/** The bot that matters least right now: idle, the longest so. Never busy, watched, waking, suspending, or one with
- * no report yet. With `of`, only that account's bots, and when `of.watched` also one watched only because someone
- * looked at it (never one with work due), the least recently looked at, after every idle one. Null when there is none. */
+/** The bot that matters least right now: idle, the longest so, then lingering. Never busy, watched, waking, suspending,
+ * or one with no report yet. With `of`, only that account's bots, and when `of.watched` also one watched only because
+ * someone looked at it (never one with work due), the least recently looked at, last of all. Null when there is none. */
 export function victim(state: CellState, sleep: SleepSettings, now: number, of?: { account: AccountId; watched: boolean }): MachineName | null {
   let best: { r: Resident; rank: number; at: number } | null = null;
   for (const r of state.residents.values()) {
     if (r.phase !== "running" || !r.owner || (of && r.owner.account !== of.account)) continue;
     const s = standing(r.report, sleep, now);
     const lookedAt = s === "watched" && of?.watched && !dueSoon(r.report!, sleep, now);
-    if (s !== "idle" && !lookedAt) continue;
-    const candidate = { r, rank: s === "idle" ? 0 : 1, at: s === "idle" ? idleAt(r) : r.report!.interactedAt ?? 0 };
+    if (!yields(s) && !lookedAt) continue;
+    const candidate = { r, rank: ["idle", "lingering", "watched"].indexOf(s), at: yields(s) ? idleAt(r) : r.report!.interactedAt ?? 0 };
     if (!best || candidate.rank < best.rank || (candidate.rank === best.rank && (candidate.at < best.at || (candidate.at === best.at && r.machine < best.r.machine)))) best = candidate;
   }
   return best?.r.machine ?? null;
@@ -326,7 +337,7 @@ function dueSoon(report: LivenessReport, sleep: SleepSettings, now: number): boo
 }
 
 /** Apply a Desk's report. Dropped when its generation is not the resident's or its seq is not above the last.
- * `hold` is the keep-awake lease to set: until a while ahead for busy or watched, null to release for idle. */
+ * `hold` is the keep-awake lease to set: until a while ahead, or null to release it for idle. */
 export function reported(state: CellState, machine: MachineName, report: LivenessReport, sleep: SleepSettings, now: number): { state: CellState; hold: number | null; dropped: boolean } {
   const resident = state.residents.get(machine);
   if (!resident || report.generation !== resident.generation || (resident.report && report.seq <= resident.report.seq) || resident.phase === "asleep" || resident.phase === "suspending") {
@@ -345,21 +356,22 @@ export function reported(state: CellState, machine: MachineName, report: Livenes
 
 /** Bots to suspend now, each to be confirmed idle at its Desk first (`MachineSink.confirmIdle`):
  *   - every idle bot whose idle time passed `sleep.idleTimeoutMs` (A7)
- *   - and, while fewer than `margin` slots are free, the idlest others (the safety net)
+ *   - and, while fewer than `margin` slots are free, the idlest others, lingering ones last (the safety net)
  * Oldest idle first. A suspend whose confirm answers `busy` is dropped; the bot stays running. */
 export function toSuspend(state: CellState, sleep: SleepSettings, margin: number, now: number): MachineName[] {
-  const idle = [...state.residents.values()]
-    .filter((r) => r.phase === "running" && r.owner && standing(r.report, sleep, now) === "idle")
-    .sort((a, b) => idleAt(a) - idleAt(b) || a.machine.localeCompare(b.machine));
-  const chosen = idle.filter((r) => now - idleAt(r) >= sleep.idleTimeoutMs).map((r) => r.machine);
+  const lingers = (r: Resident) => standing(r.report, sleep, now) === "lingering";
+  const yielding = [...state.residents.values()]
+    .filter((r) => r.phase === "running" && r.owner && yields(standing(r.report, sleep, now)))
+    .sort((a, b) => Number(lingers(a)) - Number(lingers(b)) || idleAt(a) - idleAt(b) || a.machine.localeCompare(b.machine));
+  const chosen = yielding.filter((r) => !lingers(r) && now - idleAt(r) >= sleep.idleTimeoutMs).map((r) => r.machine);
   let free = runningLimit(state) - occupied(state) + chosen.length;
-  for (const r of idle) {
+  for (const r of yielding) {
     if (free >= margin) break;
     if (chosen.includes(r.machine)) continue;
     chosen.push(r.machine);
     free++;
   }
-  return idle.map((r) => r.machine).filter((m) => chosen.includes(m));
+  return yielding.map((r) => r.machine).filter((m) => chosen.includes(m));
 }
 
 /** A wake let out of the line, with what it was asked for. */

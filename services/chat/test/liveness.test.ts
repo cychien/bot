@@ -1,18 +1,29 @@
 import { describe, expect, it } from "vitest";
 import { confirmIdle, interacted, livenessReport } from "../src/liveness";
 
-const idle = { turns: 0, box: [], interactedAt: null, workDueAt: null };
+const idle = { turns: 0, box: [], interactedAt: null, answeredAt: null, workDueAt: null };
 
 describe("the Desk's liveness report", () => {
   it("merges the Desk's turns with the box's own reasons, sorted, and counts seq on", () => {
-    expect(livenessReport({ ...idle, turns: 2, box: ["session", "land"] }, 3, null)).toEqual({ generation: 3, seq: 1, busy: ["land", "session", "turn"], interactedAt: null, workDueAt: null });
+    expect(livenessReport({ ...idle, turns: 2, box: ["session", "land"] }, 3, null)).toEqual({ generation: 3, seq: 1, busy: ["land", "session", "turn"], interactedAt: null, answeredAt: null, workDueAt: null });
   });
 
   it("says nothing new as nothing, and a new generation as a report", () => {
     const first = livenessReport({ ...idle, turns: 1 }, 1, null)!;
     expect(livenessReport({ ...idle, turns: 3 }, 1, first)).toBe(null);
-    expect(livenessReport({ ...idle, turns: 1 }, 2, first)).toEqual({ generation: 2, seq: 2, busy: ["turn"], interactedAt: null, workDueAt: null });
-    expect(livenessReport({ ...idle, interactedAt: 50 }, 1, first)).toEqual({ generation: 1, seq: 2, busy: [], interactedAt: 50, workDueAt: null });
+    expect(livenessReport({ ...idle, turns: 1 }, 2, first)).toEqual({ generation: 2, seq: 2, busy: ["turn"], interactedAt: null, answeredAt: null, workDueAt: null });
+    expect(livenessReport({ ...idle, interactedAt: 50 }, 1, first)).toEqual({ generation: 1, seq: 2, busy: [], interactedAt: 50, answeredAt: null, workDueAt: null });
+  });
+
+  it("tells of an answer still in front, and of nobody having it in front any more", () => {
+    const answered = livenessReport({ ...idle, answeredAt: 70 }, 1, livenessReport({ ...idle, turns: 1 }, 1, null))!;
+    expect(answered).toMatchObject({ seq: 2, busy: [], answeredAt: 70 });
+    expect(livenessReport({ ...idle, answeredAt: 70 }, 1, answered)).toBe(null);
+    expect(livenessReport(idle, 1, answered)).toMatchObject({ seq: 3, answeredAt: null });
+  });
+
+  it("reads the last report of a Desk from before answers were told as one with none", () => {
+    expect(livenessReport(idle, 1, { generation: 1, seq: 4, busy: [], interactedAt: null, workDueAt: null })).toBe(null);
   });
 });
 
