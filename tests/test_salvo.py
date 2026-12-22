@@ -270,8 +270,8 @@ class Lifecycle(Harness):
         return None, stdout.getvalue()
 
     def test_a_timed_out_runner_dies_with_its_whole_tree(self):
-        run, _, _ = self.salvo("hang", "claude:m", "--timeout", "1")
-        self.assertEqual(run["error"], "timed out after 1s")
+        run, _, _ = self.salvo("hang", "claude:m", "--timeout", "5")
+        self.assertEqual(run["error"], "timed out after 5s")
         self.assertTrue(gone(self.grandchild()))
 
     def test_a_runner_that_finishes_leaves_none_of_its_children_running(self):
